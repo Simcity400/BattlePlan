@@ -165,14 +165,14 @@ test "ships keep their names and what names them, and less than a step of experi
     }
 }
 
-test "without a game nobody goes along, and all of battles and ships is refused" {
+test "without a game nobody is met, and all of battles and ships is refused" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             let (combats, forces, times) = (fought(), afloat(), collector.timing.TableTimes.new())
             let met: u64 = 0
             assert combats.read(at_hour(2), mut times) { _battle => met += 1 } is .Unavailable(_)
-            let went = forces.read(at_hour(2), true, mut times) { _met => met += 1 }
-            assert went.fleets is .Unavailable(_) && went.task_forces is .Unavailable(_) && went.ships is .Unavailable(_) && forces.ships().is_empty() && met == 0
+            let went = forces.read(at_hour(2), mut times)
+            assert went.fleets is .Unavailable(_) && went.task_forces is .Unavailable(_) && went.ships is .Unavailable(_) && forces.ships().is_empty() && forces.pointers().is_empty() && forces.met().is_empty() && forces.tasks().is_empty() && met == 0
             let told = combats.tell(stretch(), mut times)
             assert told.land is .Unavailable(_) && told.naval is .Unavailable(_) && told.participants is .Unavailable(_)
         }

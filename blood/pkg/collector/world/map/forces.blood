@@ -35,6 +35,9 @@ priv struct Naming { kind: i32, order: i32, ordered: u8, programmatic: u8, equip
 pub struct Forces {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    /// The hooks stand which see a ship's crew change (K17 sets it before each `read`: `collector.core.is_watched(.Crews)`). Without them another thread of the game may be writing a crew while we read it, and as in Rust the crews are
+    /// missing then. A watch can't tell that itself, for a blind one counts as touched at the look that asks.
+    pub has_crews: bool
     priv hour: i32
     priv fleets: Vec<engine.ship.FleetRow>
     priv fleet_names: Vec<u8>
@@ -42,6 +45,8 @@ pub struct Forces {
     priv ships: Vec<engine.ship.ShipRow>
     /// Where each ship lies.
     priv places: Vec<u64>
+    priv met: Vec<engine.ship.CensusVisit>
+    priv tasks: Vec<engine.ship.TaskForceFields>
     priv naming: engine.ship.FleetShipNaming
     priv went: engine.ship.FleetCapture
     priv held_fleets: collector.projection.Held<FleetNote>
@@ -51,60 +56,58 @@ pub struct Forces {
 priv fn no_capture() -> engine.ship.FleetCapture { engine.ship.FleetCapture { fleets: .Unavailable(NOT_READ), task_forces: .Unavailable(NOT_READ), ships: .Unavailable(NOT_READ) } }
 pub fn Forces.new() -> Forces {
     Forces {
-        withheld: collector.memory.Withheld.nothing(), hour: 0, fleets: [], fleet_names: [], task_forces: [], ships: [], places: [], naming: engine.ship.FleetShipNaming.new(), went: no_capture()
+        withheld: collector.memory.Withheld.nothing(), has_crews: false, hour: 0, fleets: [], fleet_names: [], task_forces: [], ships: [], places: [], met: [], tasks: [], naming: engine.ship.FleetShipNaming.new(), went: no_capture()
         held_fleets: collector.projection.Held.new(), kept_task_forces: collector.projection.Rows.new(), held_ships: collector.projection.Held.new()
     }
 }
 
-/// What the walk comes across.
-pub enum Met { Ship { address: u64, row: engine.ship.ShipRow }, Other(engine.ship.CensusVisit) }
-
-/// Behind the closed gate. This is the one walk over everything that floats, and two others go along with it: repairs and management (K12), the models of ships (K10). `goes_along` is called for every country, fleet and task force
-/// before what belongs to it. The ships come behind all of these, in the game's order, once every one of them is read, and none comes when their table is refused. The game stands all the while. A ship's row says whose it is. Answers how
-/// the three tables went, which both want to know at the end.
+/// Behind the closed gate. This is the one walk over everything that floats. What it met stands in lists until the next `read`, for the repairs (K12) and the models of ships (K10), so nobody walks it a second time. Answers how the three
+/// tables went, which both want to know.
 ///
-///     let went = forces.read(at, has_crews, mut times) { met => match met {
-///         .Ship { address, .. } => ships.push(address)
-///         .Other(visit) => { repairs.visit(visit); if visit is .TaskForceFields(fields) { models.task_force(fields) } }
-///     } }
-///     repairs.read(at, ships, forces.ships(), went, is_followed, mut times)
+///     forces.has_crews = collector.core.is_watched(.Crews)
+///     let went = forces.read(at, mut times)
+///     repairs.read(at, forces.met(), forces.pointers(), forces.ships(), went, is_followed, mut times)
+///     models.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
 ///
-/// `has_crews` says that the hooks stand which see a ship's crew change: neither `country_input_changes` nor `equipment_destruction` is refused (K17). Without them another thread of the game may be writing a crew while we read it, and as in Rust
-/// the crews are missing then. A watch can't tell that, for a blind one counts as touched at the look that asks.
-///
-/// **Cost, counted and not measured:** the plain fields of every fleet, task force and ship, and the text of its name. It grows with the ships of the world, and nothing of it is left out in a quiet hour. What goes along costs what its unit says.
-pub fn Forces.read(mut forces: Forces, at: collector.observe.events.market.At, has_crews: bool, mut times: collector.timing.TableTimes, goes_along: (Met) -> ()) -> engine.ship.FleetCapture needs { collector.core.Reading } {
+/// **Cost, counted and not measured:** the plain fields of every fleet, task force and ship, and the text of its name. It grows with the ships of the world, and nothing of it is left out in a quiet hour. The lists cost 8 bytes a ship and
+/// about 100 a task force; their room is kept.
+pub fn Forces.read(mut forces: Forces, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> engine.ship.FleetCapture needs { collector.core.Reading } {
     forces.hour = at.hour
     // The clock of the tables knows no parts of a walk, so what fleets and task forces took counts for the ships, by far the most of it.
-    times.timed(SHIPS) { mut _inner => forces.walk(at.game, has_crews, goes_along) }
+    times.timed(SHIPS) { mut _inner => forces.walk(at.game) }
     forces.went.clone()
 }
-priv fn Forces.walk(mut forces: Forces, state: u64, has_crews: bool, goes_along: (Met) -> ()) needs { engine.memory.Game } {
+priv fn Forces.walk(mut forces: Forces, state: u64) needs { engine.memory.Game } {
     let (fleets, fleet_names, task_forces) = (std.mem.take(mut forces.fleets), std.mem.take(mut forces.fleet_names), std.mem.take(mut forces.task_forces))
     let (ships, places) = (std.mem.take(mut forces.ships), std.mem.take(mut forces.places))
+    let (met, tasks) = (std.mem.take(mut forces.met), std.mem.take(mut forces.tasks))
     let naming = std.mem.replace(mut forces.naming, engine.ship.FleetShipNaming.new())
+    let has_crews = forces.has_crews
     fleets.clear()
     fleet_names.clear()
     task_forces.clear()
     ships.clear()
     places.clear()
+    met.clear()
+    tasks.clear()
     naming.ship_names.clear()
     naming.ship_overrides.clear()
     let phases = Phases.new([FLEETS, TASK_FORCES, SHIPS])
     let walk = forces.withheld.reading(FLEETS, { =>
         let walk = engine.ship.Fleet.walk_timed_with_management_and_names(state, mut fleets, mut task_forces, mut ships, { phase => phases.turn(phase) }, { address, mut _row => places.push(address) }, mut fleet_names
-            { visit => goes_along(.Other(visit)) }, mut naming, { => if has_crews { Option<(u64, u64)>.Some((0, 0)) } else { Option<(u64, u64)>.None } })
+            { visit => if visit is .TaskForceFields(fields) { tasks.push(fields) } else { met.push(visit) } }, mut naming, { => if has_crews { Option<(u64, u64)>.Some((0, 0)) } else { Option<(u64, u64)>.None } })
         let _ = phases.turn(0)
         walk
     })
     phases.note(mut forces.withheld)
-    if walk.capture.ships is .Rows(_) { for i in 0..ships.len() { goes_along(.Ship { address: places[i], row: ships[i].clone() }) } }
     forces.went = walk.capture.clone()
     forces.fleets = move fleets
     forces.fleet_names = move fleet_names
     forces.task_forces = move task_forces
     forces.ships = move ships
     forces.places = move places
+    forces.met = move met
+    forces.tasks = move tasks
     forces.naming = move naming
 }
 
@@ -195,6 +198,8 @@ pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, 
 pub fn Forces.forget(mut forces: Forces) {
     forces.ships.clear()
     forces.places.clear()
+    forces.met.clear()
+    forces.tasks.clear()
     forces.went = no_capture()
     forces.held_fleets.forget()
     forces.kept_task_forces.forget()
@@ -203,3 +208,9 @@ pub fn Forces.forget(mut forces: Forces) {
 
 /// The ships that the last `read` found, in the game's order, lent until the next one. They count only when `went.ships` was `.Rows`.
 pub fn Forces.ships(forces: Forces) -> [engine.ship.ShipRow] from { forces } { forces.ships.view_of() }
+/// Where each of them lies, in the same order.
+pub fn Forces.pointers(forces: Forces) -> [u64] from { forces } { forces.places.view_of() }
+/// Countries, fleets and task forces, as the count met them: each before what belongs to it.
+pub fn Forces.met(forces: Forces) -> [engine.ship.CensusVisit] from { forces } { forces.met.view_of() }
+/// The fields of the task forces. These aren't in `met`.
+pub fn Forces.tasks(forces: Forces) -> [engine.ship.TaskForceFields] from { forces } { forces.tasks.view_of() }
