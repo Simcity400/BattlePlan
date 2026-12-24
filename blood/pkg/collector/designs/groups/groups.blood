@@ -2,24 +2,203 @@
 /// Rust: `extended/group_counters.rs` of `collector-division-templates`.
 ///
 /// **Who vouches for what isn't read again.** `templates.HEADQUARTERS` for the headquarters with its equipment and its needs. No hook tells of the rest, so the numbers of every army and those of its commander are read
-/// at every hour, as in Rust.
+/// at every hour, as in Rust. Which armies there are K8 has read already, so that isn't read a second time.
 ///
-/// **What it costs.** It takes no part in a frame of the app. Behind the gate the list of all armies, about 560 bytes for each, and for each commander his numbers for every terrain. A row is made only for an army that says
-/// something else than an hour before.
+/// **What it costs.** It takes no part in a frame of the app. Behind the gate about 50 bytes for each army, and for each commander his numbers for every terrain. A row is made only for an army that says something else than an hour before.
 namespace collector.designs.groups
 
 /// What the unit keeps from hour to hour.
 pub struct Groups {
     /// The table, if this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
+    priv held: collector.projection.Held<GroupNote>
+    /// The headquarters of each army, in the order of `armies`.
+    priv quarters: Vec<Quarters>
+    /// The last number that was given out for a headquarters.
+    priv stamp: u64
+    /// What the last walk read, until it is told, and how it went. `.None` when there was none.
+    priv armies: Vec<Army>
+    priv outcome: Option<engine.memory.Outcome>
+    /// The look of the last frame that was staged, from which on touches count. 0 before the first.
+    priv since: u32
+    priv look: u32
+    priv is_read: bool
 }
-pub fn Groups.new() -> Groups { sys.missing() }
+pub fn Groups.new() -> Groups { Groups { withheld: collector.memory.Withheld.nothing(), held: collector.projection.Held.new(), quarters: [], stamp: 0, armies: [], outcome: .None, since: 0, look: 0, is_read: false } }
 /// Another world: nothing that is held stands, and all is read and told whole.
-pub fn Groups.forget(mut groups: Groups) { sys.missing() }
+pub fn Groups.forget(mut groups: Groups) {
+    let withheld = std.mem.replace(mut groups.withheld, collector.memory.Withheld.nothing())
+    groups = Groups.new()
+    groups.withheld = move withheld
+}
 
-/// Behind the closed gate. An army whose commander or headquarters can't be read is told without them; one that can't be read itself makes the table unavailable for this hour.
-pub fn Groups.walk(mut groups: Groups, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+enum Commander { Unreadable, Nobody, Known(engine.army.ArmyLeaderAttackStats) }
+struct Army { row: engine.army.CounterInputsRow, commander: Commander }
+
+/// The headquarters of an army as it was read last. `context` is `.None` when it couldn't be read; that isn't tried again until somebody touches it.
+struct Quarters {
+    group: u64
+    army: u64
+    holder: u64
+    is_read: bool
+    context: Option<record.tables.base.TemplateHqContext>
+    /// Goes up whenever `context` is another one. 0 for none.
+    stamp: u64
+}
+priv fn Quarters.of(root: engine.army.OrdersGroupRoot) -> Quarters { Quarters { group: root.handle, army: root.pointer, holder: 0, is_read: false, context: .None, stamp: 0 } }
+priv fn Quarters.is_of(quarters: Quarters, root: engine.army.OrdersGroupRoot) -> bool { quarters.group == root.handle && quarters.army == root.pointer }
+priv fn Quarters.stands(quarters: Quarters, since: u32) -> bool needs { collector.timing.Marking } {
+    let watch = collector.designs.templates.HEADQUARTERS
+    quarters.is_read && since != 0 && watch.is_same(quarters.army, since) && (quarters.holder == 0 || watch.is_same(quarters.holder, since))
+}
+
+/// Behind the closed gate. `roots` are all armies by their handles and `went` how reading them went: `orders.groups()` and `orders.groups_outcome()` of K8. An army whose commander or headquarters can't be read is told without them; one
+/// that can't be read itself makes the table unavailable for this hour.
+pub fn Groups.walk(mut groups: Groups, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    groups.look = at.look
+    groups.armies.clear()
+    if at.is_forced { groups.quarters.clear() }
+    let withheld = collector.memory.Withheld.nothing()
+    let read = times.timed(.OrdersGroupCounterInputs) { mut _more => try withheld.reading(.OrdersGroupCounterInputs, { => groups.read(at.game, roots, went)? }) }
+    groups.withheld.add(withheld)
+    groups.is_read = read.is_ok()
+    groups.outcome = .Some(if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(groups.armies.len()) })
+}
+priv fn Groups.read(mut groups: Groups, game: u64, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let rows: Vec<engine.army.CounterInputsRow> = Vec.with_capacity(roots.len())
+    engine.army.OrdersGroup.walk_counter_inputs(game, roots, went, mut rows)?
+    let read = roots[..rows.len()]
+    groups.line_up(read)
+    let pools: engine.land.TemplateHqContextPools = engine.land.TemplateHqContextPools { equipment: [], required: [] }
+    for i in 0..read.len() {
+        if !groups.quarters[i].stands(groups.since) { groups.read_quarters(i, read[i], mut pools) }
+        groups.armies.push(Army { row: rows[i], commander: commander_of(read[i]) })
+    }
+}
+/// Puts the headquarters into the order of the armies. Both rise, and mostly they are the same.
+priv fn Groups.line_up(mut groups: Groups, roots: [engine.army.OrdersGroupRoot]) {
+    let is_same = groups.quarters.len() == roots.len()
+    for i in 0..roots.len() {
+        if !is_same { break }
+        is_same = groups.quarters[i].is_of(roots[i])
+    }
+    if is_same { return }
+    let old = std.mem.replace(mut groups.quarters, Vec.with_capacity(roots.len()))
+    let next: u64 = 0
+    for root in roots {
+        while next < old.len() && old[next].group < root.handle { next += 1 }
+        groups.quarters.push(if next < old.len() && old[next].is_of(root) { std.mem.replace(mut old[next], Quarters.of(root)) } else { Quarters.of(root) })
+    }
+}
+priv fn Groups.read_quarters(mut groups: Groups, at: u64, root: engine.army.OrdersGroupRoot, mut pools: engine.land.TemplateHqContextPools) needs { engine.memory.Game } {
+    // The holder counts also when nothing behind it can be read, for a touch of his says when to try again.
+    groups.quarters[at].holder = engine.memory.read<u64>(root.pointer.wrapping_add(engine.land.TemplateHqContext.HOLDER.offset)) ?? 0
+    groups.quarters[at].is_read = true
+    let context: Option<record.tables.base.TemplateHqContext> = (try context_of(root, mut pools)).ok()
+    if groups.quarters[at].context == context { return }
+    groups.stamp += 1
+    groups.quarters[at].stamp = if context.is_some() { groups.stamp } else { 0 }
+    groups.quarters[at].context = move context
+}
+fn context_of(root: engine.army.OrdersGroupRoot, mut pools: engine.land.TemplateHqContextPools) -> record.tables.base.TemplateHqContext needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = engine.land.TemplateHqContext.header(root)?
+    engine.land.TemplateHqContext.pools(header, mut pools)?
+    let deployment: Option<record.tables.base.HqDeployment> = .None
+    if header.deployment is .Some(own) {
+        deployment = .Some(record.tables.base.HqDeployment {
+            country: own.country
+            priority: own.priority
+            allow_zero: own.allow_zero
+            assembled_manpower: own.assembled_manpower
+            requested_manpower: own.requested_manpower
+            order: own.order
+            requisitioned: own.requisitioned
+        })
+    }
+    record.tables.base.TemplateHqContext {
+        target: header.target
+        deployed: header.state[0]
+        queued: header.state[1]
+        deployment
+        equipment: Vec.from_fn(pools.equipment.len()) { i => record.tables.base.HqEquipment { variant: pools.equipment[i].variant, amount: pools.equipment[i].amount } }
+        required: Vec.from_fn(pools.required.len()) { i => record.tables.base.HqRequirement { token: pools.required[i].token, amount: pools.required[i].amount } }
+    }
+}
+fn commander_of(root: engine.army.OrdersGroupRoot) -> Commander needs { engine.memory.Game } {
+    let .Some(leader) = engine.memory.read<u64>(root.pointer.wrapping_add(engine.army.OrdersGroup.LEADER.offset)) else { return .Unreadable }
+    if leader == 0 { return .Nobody }
+    let read = try engine.army.ArmyLeader.attack_stats(leader)
+    if move read is .Ok(stats) { .Known(move stats) } else { .Unreadable }
+}
+
+/// What a row is made from. The numbers for each terrain stand in its record.
+@derive(Copy, Eq)
+struct GroupNote { row: engine.army.CounterInputsRow, commander: CommanderNote, quarters: u64 }
+@derive(Copy, Eq)
+enum CommanderNote { Unreadable, Nobody, Known { leader: u64, fort: i64, river: i64, snow: i64, night: i64 } }
+priv fn Army.noted(army: Army, stamp: u64, mut record: collector.projection.Record) -> (uint.U128, Option<GroupNote>) {
+    let commander: CommanderNote = match army.commander {
+        .Unreadable => .Unreadable
+        .Nobody => .Nobody
+        .Known(stats) => {
+            record.numbers(stats.terrain)
+            record.numbers(stats.movement_terrain)
+            .Known { leader: stats.leader, fort: stats.fort, river: stats.river, snow: stats.snow, night: stats.night }
+        }
+    }
+    (uint.U128.from_u64(army.row.group), .Some(GroupNote { row: army.row, commander, quarters: stamp }))
+}
+priv fn Army.told(army: Army, context: Option<record.tables.base.TemplateHqContext>) -> record.tables.domains.presentation.OrdersGroupCounterInputRow {
+    let attack: Option<Option<record.tables.base.CommanderAttackStats>> = .None
+    let movement: Option<Option<record.tables.base.CommanderMovementStats>> = .None
+    match army.commander {
+        .Unreadable => {}
+        .Nobody => {
+            attack = .Some(.None)
+            movement = .Some(.None)
+        }
+        .Known(stats) => {
+            attack = .Some(.Some(record.tables.base.CommanderAttackStats { leader: stats.leader, terrain: stats.terrain.clone(), fort: stats.fort, river: stats.river, snow: stats.snow, night: stats.night }))
+            movement = .Some(.Some(record.tables.base.CommanderMovementStats { terrain: stats.movement_terrain.clone() }))
+        }
+    }
+    record.tables.domains.presentation.OrdersGroupCounterInputRow {
+        group: army.row.group
+        withdrawing: army.row.withdrawing
+        hq_distance: .Value(army.row.hq_distance)
+        leader_enroute_days: .Value(army.row.leader_enroute_days)
+        border_war_presence: .Value(army.row.border_war_presence)
+        invasion_source_distance: .Value(army.row.invasion_source_distance)
+        attack: .Value(record.rows.Witnessed { value: .None })
+        commander_attack: .Value(move attack)
+        commander_movement: .Value(move movement)
+        hq_nearest_front: .Value(army.row.hq_nearest_front)
+        template_context: .Value(context.clone())
+    }
+}
+
 /// The gate is open again.
-pub fn Groups.tell(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { collector.core.Reading } { sys.missing() }
-pub fn Groups.missed(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> { sys.missing() }
-pub fn Groups.settled(mut groups: Groups) { sys.missing() }
+pub fn Groups.tell(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { std.sys.Clock } {
+    let walked = std.mem.replace(mut groups.outcome, .None)
+    let .Some(outcome) = move walked else { return .NotRead }
+    times.timed(.OrdersGroupCounterInputs) { mut _more => groups.tell_armies(stretch.at(.OrdersGroupCounterInputs, at.hour), outcome) }
+}
+priv fn Groups.tell_armies(mut groups: Groups, moment: collector.projection.Moment, outcome: engine.memory.Outcome) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> {
+    let held = std.mem.replace(mut groups.held, collector.projection.Held.new())
+    // An army and its headquarters stand at the same place of two lists.
+    let places: Vec<u64> = Vec.from_fn(groups.armies.len()) { i => i }
+    let told: collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> = held.tell_noted(moment, outcome, places,
+        { place, mut record => groups.armies[place].noted(groups.quarters[place].stamp, mut record) },
+        { place => groups.armies[place].told(groups.quarters[place].context) })
+    groups.held = move held
+    told
+}
+pub fn Groups.missed(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> {
+    groups.outcome = .None
+    groups.is_read = false
+    groups.held.missed(.OrdersGroupCounterInputs, stretch.at(.OrdersGroupCounterInputs, at.hour), at.is_forced, why)
+}
+pub fn Groups.settled(mut groups: Groups) {
+    if groups.is_read { groups.since = groups.look }
+    groups.is_read = false
+}

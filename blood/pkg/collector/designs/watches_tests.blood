@@ -8,6 +8,7 @@ test "only what was touched is read and told again, and all of it after a frame 
         let _ = collector.observe.changes.begin(all)
         subunits.scenario()
         templates.scenario()
+        groups.scenario()
         collector.observe.changes.end(all)
     }
 }
