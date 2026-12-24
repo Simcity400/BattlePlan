@@ -86,11 +86,14 @@ pub fn Log.refusal(log: Log) -> Option<str> { if log.torn { .Some(TORN) } else {
 
 /// Copies `length` bytes, and answers where they begin. `.None`, and a fault for each of `tables`, when they can't be read. Nothing
 /// is copied for a length of 0. `tables` has a bit for each table of the unit.
+@inline
 pub fn Log.take(mut log: Log, address: u64, length: u64, tables: u32) -> Option<u64> needs { engine.memory.Memory } {
+    if log.finds(address, length) { .Some(log.used - length) } else { log.take_anew(address, length, tables) }
+}
+priv fn Log.take_anew(mut log: Log, address: u64, length: u64, tables: u32) -> Option<u64> needs { engine.memory.Memory } {
     let at = log.used
     if length == 0 { return .Some(at) }
     if !log.can_hold(length, tables) { return .None }
-    if log.finds(address, length) { return .Some(at) }
     if !log.fill(address, at, length) {
         log.faults |= tables
         return .None
@@ -103,8 +106,8 @@ pub fn Log.take(mut log: Log, address: u64, length: u64, tables: u32) -> Option<
 @inline
 pub fn Log.read<T: engine.memory.Raw>(mut log: Log, address: u64, tables: u32) -> Option<T> needs { engine.memory.Memory } {
     let width = engine.memory.Raw.width<T>()
+    if log.finds(address, width) { return .Some(engine.memory.Raw.from_word(word_at(log.bytes, log.used - width, width))) }
     if log.can_hold(width, tables) {
-        if log.finds(address, width) { return .Some(engine.memory.Raw.from_word(word_at(log.bytes, log.used - width, width))) }
         if engine.memory.Memory.word(address, width) is .Some(word) {
             log.keep_word(address, width, word)
             return .Some(engine.memory.Raw.from_word(word))
