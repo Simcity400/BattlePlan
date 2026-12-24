@@ -128,6 +128,8 @@ priv struct Shown {
     last: draw.marks.Point
     keys: Option<str>
     layout: Option<(str, draw.marks.Rect)>
+    /// A list that is dragged was wheeled or walked as well.
+    is_touched: bool
 }
 priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if !s.w.is_stale(s.given, 0) { return }
@@ -303,7 +305,7 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
         1 => {
             if is_choice {
                 let half = room.width().min(cx.styles.card.row_max_width) * 0.5
-                let x = (room.x0 + room.x1) * 0.5 + half - d.below(16).to_f32()
+                let x = (room.x0 + room.x1) * 0.5 + half + d.below(16).to_f32() - 4.0
                 draw.marks.Point { x, y: room.y0 + d.below(high).to_f32() }
             } else { draw.marks.Point { x: (wide - 1 - d.below(60)).to_f32(), y: 20.0 } }
         }
@@ -326,6 +328,8 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
     let f = cx.styles.frame
     let input = ""
     let meant: widget.core.Meant = .Nothing
+    let (is_dragged, was_due) = (s.p.drag is .Some(_), s.w.is_due)
+    if is_dragged { s.w.is_due = false }
     let (was_inside, was_focused, was_keyed, was_hover) = (s.p.at is .Some(_), s.p.is_focused, s.given.keyed, s.given.hover)
     if what <= 2 {
         input = "move"
@@ -361,6 +365,10 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
         // The Rust app still acts on a control that is gone from the sheet, as long as it remembers it; ours does not.
         if (is_there || !nodes.is_empty()) && (s.w.kept.sheet.hit_keys().contains(key) || !is_control(key)) { meant = s.p.activate(mut s.w, mut s.given, key, f) }
     }
+    let is_grabbed = false
+    if what == 4 || what == 5 { for rail in s.w.rails { if button is .Primary && rail.hit(f.click_slop).contains(at) { is_grabbed = true } } }
+    s.is_touched = s.p.drag is .Some(_) && !is_grabbed && (s.is_touched || is_dragged && what >= 9 && what != 12 && s.w.is_due)
+    if was_due { s.w.is_due = true }
     // The Rust app builds again when the pointer or the ring comes or goes, also where both are back before the next build.
     if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused || was_keyed != s.given.keyed || was_hover != s.given.hover { s.w.is_due = true }
     let said = obey_meant(mut s, input, meant)
@@ -377,7 +385,7 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
     let width = 60.0 + d.below(700).to_f32()
     let height = 60.0 + d.below(500).to_f32()
     let subject = any_subject(mut d)
-    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame, body: .Loading { label: .Loading, label_shown: false }, subject, width, height, fades_in_play }, model: .None, model_count: 0, p: widget.core.Pointing.new(), last: draw.marks.Point {}, keys: .None, layout: .None }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame, body: .Loading { label: .Loading, label_shown: false }, subject, width, height, fades_in_play }, model: .None, model_count: 0, p: widget.core.Pointing.new(), last: draw.marks.Point {}, keys: .None, layout: .None, is_touched: false }
     let playing = d.one_in(2)
     let now: u64 = 0
     for step in 0..7u64 {
@@ -398,6 +406,8 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
             if looked { s.p.look(mut s.w, mut s.given) }
             // The Rust app does not ask again after a build that brought the list to rest, and looks once more.
             let due = s.w.next_step(cx.styles.frame)
+            // While a dragged list was wheeled as well, it goes on looking until the drag ends.
+            if s.is_touched && due is .None { due = s.w.choosing.scroll.due(cx.styles.frame.scroll_rest_ms.to_f32() / 1000.0) }
             renew(mut s, if d.one_in(4) { draw.marks.Fades.NONE } else { SOFT }, cx, design)
             out.push("frame $looked ${s.w.is_said} ${p(due)}\n")
             see(mut s, mut out, cx.styles.frame)

@@ -266,7 +266,7 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
         0 => Point::new(d.below(wide) as f32, d.below(40) as f32),
         1 if is_choice => {
             let half = room.width().min(cx.styles.card.row_max_width) * 0.5;
-            Point::new((room.x0 + room.x1) * 0.5 + half - d.below(16) as f32, room.y0 + d.below(high) as f32)
+            Point::new((room.x0 + room.x1) * 0.5 + half + d.below(16) as f32 - 4.0, room.y0 + d.below(high) as f32)
         }
         1 => Point::new((wide - 1 - d.below(60)) as f32, 20.0),
         2 => Point::new(d.below(wide) as f32, d.below(high) as f32),
