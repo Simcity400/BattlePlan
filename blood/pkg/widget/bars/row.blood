@@ -770,8 +770,10 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, c
     let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
     if c.list.keyboard && c.list.focus is .Some(key) { if holds_key(c.given, row, key) { r.push_plain(.Focus(draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height))) } }
     // The Rust app takes every rule in the colour of the header's out again, so that rows and headings have none in the design
-    // as it is.
-    if st.show_row_rules && st.row_rule != cx.styles.frame.header_rule && spec.form is .Net | .Paired && !is_last { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
+    // as it is. It still counts: what follows is numbered after it, so a row that becomes the last has new marks.
+    if st.show_row_rules && spec.form is .Net | .Paired && !is_last {
+        if st.row_rule == cx.styles.frame.header_rule { r.count += 1 } else { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
+    }
     if given_click(c.given, i) is .Some(_) {
         let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
         r.words(g.right + cx.drill_cue_width() - cue.width, cue, cx.ink(cx.styles.legend.hidden_ink))

@@ -7,17 +7,7 @@ priv fn axis_key(i: u64) -> draw.marks.Key { draw.marks.Key.of(("bars-axis", i))
 
 // Stamps: all that can be seen of a part.
 
-priv fn feed_line(line: draw.text.Line, mut d: draw.marks.Digest) {
-    d.u64(line.glyphs.len())
-    for own in line.glyphs {
-        d.u32(own.id.number)
-        d.u64(own.x.to_u32().to_u64() << 32 | own.y.to_u32().to_u64())
-    }
-    d.f32(line.width)
-    d.u8(if line.is_number { 1 } else { 0 })
-    for pill in line.pills { draw.marks.Keyed.feed((pill.first, pill.lead, pill.width), mut d) }
-}
-priv fn feed_maybe_line(line: Option<draw.text.Line>, mut d: draw.marks.Digest) { if line is .Some(own) { feed_line(own, mut d) } else { d.u8(9) } }
+priv fn feed_maybe_line(line: Option<draw.text.Line>, mut d: draw.marks.Digest) { if line is .Some(own) { widget.family.feed_line(own, mut d) } else { d.u8(9) } }
 priv fn feed_look(cx: widget.core.Cx, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut d) }
 priv fn feed_tween(rect: draw.marks.Tween<draw.marks.Rect>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((rect.from, rect.to), mut d) }
 priv fn corner_number(corners: draw.marks.Corners) -> u8 { match corners { .Round => 0, .Square => 1, .RoundRight => 2, .RoundLeft => 3, .RoundTop => 4 } }
@@ -29,7 +19,7 @@ priv fn feed_plain(marks: [PlainMark], mut d: draw.marks.Digest) {
             .Picture { rect, art, is_alone } => draw.marks.Keyed.feed((2u8, rect, art.handle.clone(), is_alone), mut d)
             .Words { at, line, ink, .. } => {
                 draw.marks.Keyed.feed((3u8, at.x, at.y, ink), mut d)
-                feed_line(line, mut d)
+                widget.family.feed_line(line, mut d)
             }
         }
     }
@@ -56,7 +46,7 @@ priv fn feed_mark(mark: BarMark, mut d: draw.marks.Digest) {
         }
         .Label { axis, x, y, line, ink } => {
             draw.marks.Keyed.feed((4u8, axis, ink, (x.from, x.to, y)), mut d)
-            feed_line(line, mut d)
+            widget.family.feed_line(line, mut d)
         }
     }
 }
@@ -330,12 +320,12 @@ priv fn chrome_stamp(l: BarsLayout, given: BarsGiven, cx: widget.core.Cx) -> dra
         for tick in own.ticks {
             d.u64(tick.at.units.to_i64_wrapping().to_u64())
             d.u8(tick.at.scale)
-            feed_line(tick.label, mut d)
+            widget.family.feed_line(tick.label, mut d)
         }
     }
     if l.axis_unit is .Some(own) {
         d.f32(own.0)
-        feed_line(own.1, mut d)
+        widget.family.feed_line(own.1, mut d)
     }
     d.stamp()
 }

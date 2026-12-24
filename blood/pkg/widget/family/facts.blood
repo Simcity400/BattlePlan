@@ -60,3 +60,14 @@ pub fn letter_count(text: str) -> u64 {
 }
 /// A text cut anywhere, with three dots behind it: for what no word of fits.
 pub fn clip_label(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if text.is_empty() || width <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(text, role, .Some(width)) } }
+/// All that can be seen of a line of letters, for the stamp of the part that draws it.
+pub fn feed_line(line: draw.text.Line, mut d: draw.marks.Digest) {
+    d.u64(line.glyphs.len())
+    for own in line.glyphs {
+        d.u32(own.id.number)
+        d.u64(own.x.to_u32().to_u64() << 32 | own.y.to_u32().to_u64())
+    }
+    d.f32(line.width)
+    d.u8(if line.is_number { 1 } else { 0 })
+    for pill in line.pills { draw.marks.Keyed.feed((pill.first, pill.lead, pill.width), mut d) }
+}

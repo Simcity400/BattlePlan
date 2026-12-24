@@ -1,0 +1,353 @@
+/// Which nodes have room of their own, which are one together, and how high every bar and ribbon is.
+namespace widget.flow
+
+/// `members`: numbers of nodes; several only for the others of a side.
+@derive(Eq)
+priv struct Entry { end: End, side: Side, members: Vec<u64> }
+/// `from` and `to`: numbers of entries. `edges`: numbers of edges.
+@derive(Eq)
+priv struct Link { from: u64, to: u64, edges: Vec<u64> }
+/// `cut`: how many nodes of a side are shown, where not all are.
+priv struct Plan { entries: Vec<Entry>, links: Vec<Link>, cut: Option<u64> }
+priv fn plan_position(plan: Plan, end: End) -> Option<u64> { plan.entries.find_index { own => own.end == end } }
+priv fn plan_ends(plan: Plan) -> Vec<End> { [own.end.clone() for own in plan.entries] }
+priv fn link_target(plan: Plan, link: Link) -> FlowTarget { .Ribbon(plan.entries[link.from].end.clone(), plan.entries[link.to].end.clone()) }
+
+/// How many nodes with a line of letters each have room above each other.
+priv fn slot_count(viewport: f32, cx: widget.core.Cx) -> u64 {
+    let st = cx.styles.flow
+    let fit = ((viewport + st.node_gap) / (st.label_min + st.node_gap)).floor()
+    if fit.is_finite() && fit > 1.0 { fit.to_u64() - 1 } else { 1 }
+}
+
+/// Ranked nodes of a side while it is decided how many are kept.
+@derive(Copy)
+priv struct Lane { flow: view Flow, reads: [NodeRead], limit: u64, top: Option<u32>, is_unread: bool }
+priv fn Lane.keep(own: Lane, ranked: [(u64, value.number.Fixed)], reserved: u64) -> u64 {
+    let placed = ranked.len()
+    if own.top is .Some(_) {
+        let figures = [own.reads[r.0].figure.clone() for r in ranked]
+        if !value.ranks_zero(.Descending, figures) {
+            placed = 0
+            while placed < figures.len() && value.holds_place(figures.view_of()[placed..placed + 1]) { placed += 1 }
+        }
+    }
+    let limit = std.num.max(if own.limit > reserved { own.limit - reserved } else { 0 }, 1)
+    // One more than there is room for is shown rather than called the others.
+    let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() }
+    // Behind a figure that is not known nobody can say who is among the first.
+    if own.top is .Some(top) { if !own.is_unread { return std.num.min(std.num.min(top.to_u64(), shown), placed) } }
+    shown
+}
+priv fn Lane.kept(own: Lane, ranked: [(u64, value.number.Fixed)], held: u64) -> u64 {
+    let keep = own.keep(ranked, held)
+    let is_followed_out = false
+    for i in keep..ranked.len() { if own.flow.nodes[ranked[i].0].is_held { is_followed_out = true } }
+    if !is_followed_out { return keep }
+    let followed: u64 = 0
+    for own_row in ranked { if own.flow.nodes[own_row.0].is_held { followed += 1 } }
+    own.keep(ranked, held + followed)
+}
+/// The entries of one side, the largest first, then the others, then those whose figure is not known. `opened`: how often the
+/// others were opened. Answers how many are shown as well, where not all are.
+priv fn lay_lane(flow: Flow, ix: FlowIndex, reads: [NodeRead], side: Side, limit: u64, top: Option<u32>, opened: u16) -> (Vec<Entry>, Option<u64>) {
+    let ranked: Vec<(u64, value.number.Fixed)> = []
+    let held: Vec<u64> = []
+    for i in 0..flow.nodes.len() {
+        if flow.nodes[i].side != side { continue }
+        let figure = reads[i].figure
+        // Nothing, of which only a part is known, may be anything if one of its flows is not known.
+        let is_unread = figure is .Part { .. } && figure.is_nothing() && has_unread_edge(flow, ix, i, side)
+        let known: Option<value.number.Fixed> = if is_unread { .None } else { figure.figure() }
+        if known is .Some(x) { ranked.push((i, x)) } else { held.push(i) }
+    }
+    let nodes = flow.nodes.view_of()
+    ranked.sort_by({ a, b => match std.Ord.cmp(b.1, a.1) { .Equal => std.Ord.cmp(nodes[a.0].key, nodes[b.0].key), by => by } })
+    held.sort_by({ a, b => std.Ord.cmp(nodes[a].key, nodes[b].key) })
+    let lane = Lane { flow, reads, limit, top, is_unread: !held.is_empty() }
+    for _ in 0..opened {
+        let keep = lane.kept(ranked, held.len())
+        let rest = [ranked[i] for i in keep..ranked.len() if !nodes[ranked[i].0].is_held]
+        if rest.is_empty() { break }
+        ranked = rest
+        held = []
+    }
+    let keep = lane.kept(ranked, held.len())
+    let entries: Vec<Entry> = []
+    let folded: Vec<u64> = []
+    for i in 0..ranked.len() { if i < keep { entries.push(alone(flow, ranked[i].0)) } }
+    for i in keep..ranked.len() { let at = ranked[i].0; if nodes[at].is_held { entries.push(alone(flow, at)) } else { folded.push(at) } }
+    let cut: Option<u64> = if !folded.is_empty() && opened == 0 { .Some(keep) } else { .None }
+    if !folded.is_empty() { entries.push(Entry { end: .Others(side), side, members: folded }) }
+    for i in held { entries.push(alone(flow, i)) }
+    (entries, cut)
+}
+priv fn alone(flow: Flow, i: u64) -> Entry { Entry { end: .Node(flow.nodes[i].key.clone()), side: flow.nodes[i].side, members: [i] } }
+priv fn has_unread_edge(flow: Flow, ix: FlowIndex, i: u64, side: Side) -> bool {
+    if side is .Centre { return false }
+    for e in (if side is .Left { ix.leaving[i] } else { ix.reaching[i] }) { if flow.edges[e].amount is .Absent { gap, .. } { if !(gap is .NotApplicable) { return true } } }
+    false
+}
+/// `opened`: whose others are shown, and how many times over.
+priv fn fold(flow: Flow, ix: FlowIndex, reads: [NodeRead], limit: u64, top: Option<u32>, opened: Option<(Side, u16)>) -> Plan {
+    let (entries, left) = lay_lane(flow, ix, reads, .Left, limit, top, pages(opened, .Left))
+    if flow.spec.form is .Centred { for own in lay_lane(flow, ix, reads, .Centre, std.u64.MAX, .None, 0).0 { entries.push(own.clone()) } }
+    let (others, right) = lay_lane(flow, ix, reads, .Right, limit, top, pages(opened, .Right))
+    for own in others { entries.push(own.clone()) }
+    let cut = left
+    if right is .Some(n) { cut = .Some(if left is .Some(m) { std.num.max(n, m) } else { n }) }
+    Plan { links: linked(flow, ix, entries), entries, cut }
+}
+priv fn pages(opened: Option<(Side, u16)>, side: Side) -> u16 { if opened is .Some(own) { if own.0 == side { return own.1 } }; 0 }
+/// One link for all edges between the same two entries; from the top to the bottom of the side they lie closer to.
+priv fn linked(flow: Flow, ix: FlowIndex, entries: [Entry]) -> Vec<Link> {
+    let at = Vec.filled(flow.nodes.len(), std.u64.MAX)
+    for i in 0..entries.len() { for node in entries[i].members { at[node] = i } }
+    let links: Vec<Link> = []
+    let known: Map<(u64, u64), u64> = Map.new()
+    for e in 0..ix.ends.len() {
+        let pair = (at[ix.ends[e].0], at[ix.ends[e].1])
+        if pair.0 == std.u64.MAX || pair.1 == std.u64.MAX { continue }
+        if known.lookup(pair) is .Some(own) { links[own].edges.push(e) } else {
+            let _ = known.insert(pair, links.len())
+            links.push(Link { from: pair.0, to: pair.1, edges: [e] })
+        }
+    }
+    let centre = entries.find_index { own => own.side is .Centre }
+    links.sort_by({ x, y =>
+        if centre is .Some(c) {
+            // Those that reach the middle first.
+            if (x.to == c) != (y.to == c) { if x.to == c { .Less } else { .Greater } } else if x.to == c { std.Ord.cmp(x.from, y.from) } else { std.Ord.cmp(x.to, y.to) }
+        } else { match std.Ord.cmp(x.to, y.to) { .Equal => std.Ord.cmp(x.from, y.from), by => by } }
+    })
+    links
+}
+/// Whether both name the same ends, in whatever order.
+priv fn is_same_set(a: [End], b: [End]) -> bool {
+    let (first, second) = (a.to_vec(), b.to_vec())
+    first.sort()
+    second.sort()
+    first == second
+}
+/// The plan with its entries in this order, if it is an order of just these.
+priv fn plan_in_order(move plan: Plan, order: [End], flow: Flow, ix: FlowIndex) -> Plan {
+    let own = plan_ends(plan)
+    if own.view_of() == order || !is_same_set(own, order) { return plan }
+    let entries: Vec<Entry> = []
+    for end in order { if plan_position(plan, end) is .Some(i) { entries.push(plan.entries[i].clone()) } }
+    Plan { links: linked(flow, ix, entries), entries, cut: plan.cut }
+}
+
+/// The figures of all entries and links.
+priv struct Reading { entries: Vec<NodeRead>, links: Vec<value.Value<value.number.Fixed>> }
+priv fn read_plan(plan: Plan, flow: Flow, reads: [NodeRead]) -> Reading {
+    let entries = [if entry.end is .Node(_) { reads[entry.members[0]].clone() } else { read_others(entry, reads) } for entry in plan.entries]
+    let links: Vec<value.Value<value.number.Fixed>> = []
+    for link in plan.links { let amounts = flow_amounts(flow, link.edges); links.push(summed(amounts)) }
+    Reading { entries, links }
+}
+priv fn read_others(entry: Entry, reads: [NodeRead]) -> NodeRead {
+    let figures = [reads[i].figure.clone() for i in entry.members]
+    let left: Vec<value.Value<value.number.Fixed>> = []
+    let is_unknown = false
+    for i in entry.members { match reads[i].unexplained { .Unknown => is_unknown = true, .Amount(own) => left.push(own.clone()), .Nothing => {} } }
+    NodeRead { figure: summed(figures), unexplained: if is_unknown { .Unknown } else if left.is_empty() { .Nothing } else { .Amount(summed(left)) } }
+}
+
+/// A node in the units of the sheet. `slot`: the room it has with its letters. `bar`: where the bar begins and its height.
+/// `solid`: how much of it is its own figure, `known`: how much its flows explain. `total`: the height of its total, if known.
+@derive(Copy, Eq)
+priv struct NodeGeo { slot: (f32, f32), bar: (f32, f32), solid: f32, known: f32, total: Option<f32> }
+priv const NO_SPAN: (f32, f32) = (0.0, 0.0)
+/// Where a ribbon begins on both sides and how high it is. `is_stub`: how much goes there is not known.
+@derive(Copy, Eq)
+priv struct LinkGeo { a: f32 = 0.0f32, b: f32 = 0.0f32, band: f32 = 0.0f32, is_stub: bool = false }
+priv struct FlowGeo { nodes: Vec<NodeGeo>, links: Vec<LinkGeo>, extent: f32 }
+
+/// `least`: the least height of a ribbon. `missing`: the height of one that is not known. `label`: that of a line of letters.
+@derive(Copy)
+priv struct Sizes { least: f32, missing: f32, gap: f32, label: f32, top: f32, node_max: f32 }
+priv fn sizes_of(cx: widget.core.Cx, is_centred: bool) -> Sizes {
+    let st = cx.styles.flow
+    Sizes { least: st.ribbon_min, missing: st.missing_ribbon_height, gap: st.node_gap, label: st.label_min, top: if is_centred { st.centre_label_height } else { 0.0 }, node_max: st.node_max_height }
+}
+priv fn scaled(amount: f64, scale: f64, least: f32) -> f32 {
+    if amount <= 0.0 { return 0.0 }
+    let px = (amount * scale).to_f32()
+    if px.is_finite() { px.max(least) } else { least }
+}
+priv fn band_height(g: LinkGeo, s: Sizes) -> f32 { g.band + if g.is_stub { s.missing } else { 0.0 } }
+
+@derive(Copy)
+priv struct NodeHeight { height: f32, solid: f32, known: f32, total: Option<f32> }
+/// All heights at one scale. The lists are used again for every scale that is tried. `reached` and `known`: how high the
+/// ribbons are that reach each entry and that leave it, with and without those that are not known.
+priv struct Heights { amounts: Vec<Option<f64>>, bands: Vec<Option<f64>>, nodes: Vec<NodeHeight> = [], links: Vec<LinkGeo> = [], reached: Vec<(f32, f32)> = [], known: Vec<(f32, f32)> = [] }
+priv fn Heights.of(r: Reading) -> Heights { Heights { amounts: [approximate(own.figure) for own in r.entries], bands: [approximate(own) for own in r.links] } }
+priv fn approximate(figure: value.Value<value.number.Fixed>) -> Option<f64> { if figure.figure() is .Some(x) { .Some(x.approx_f64()) } else { .None } }
+priv fn Heights.scale_to(mut h: Heights, plan: Plan, scale: f64, s: Sizes) {
+    h.reached.clear()
+    h.known.clear()
+    h.links.clear()
+    h.nodes.clear()
+    for _ in plan.entries { h.reached.push(NO_SPAN); h.known.push(NO_SPAN) }
+    for i in 0..plan.links.len() {
+        let g = if h.bands[i] is .Some(amount) { LinkGeo { band: scaled(amount, scale, s.least) } } else { LinkGeo { is_stub: true } }
+        let link = plan.links[i]
+        let height = band_height(g, s)
+        h.reached[link.from].1 += height
+        h.reached[link.to].0 += height
+        h.known[link.from].1 += g.band
+        h.known[link.to].0 += g.band
+        h.links.push(g)
+    }
+    for i in 0..plan.entries.len() {
+        let (all, known) = (h.reached[i], h.known[i])
+        h.nodes.push(match plan.entries[i].side {
+            .Centre => { let own = known.0.max(known.1); NodeHeight { height: all.0.max(all.1).max(s.least), solid: own, known: own, total: .None } }
+            .Left => node_height(h.amounts[i], all.1, known.1, scale, s)
+            .Right => node_height(h.amounts[i], all.0, known.0, scale, s)
+        })
+    }
+}
+priv fn node_height(amount: Option<f64>, flows: f32, known: f32, scale: f64, s: Sizes) -> NodeHeight {
+    let .Some(own) = amount else { return NodeHeight { height: flows.max(s.missing), solid: 0.0, known, total: .None } }
+    let total = scaled(own, scale, s.least)
+    NodeHeight { height: total.max(flows), solid: total, known, total: .Some(total) }
+}
+/// How high the higher side is.
+priv fn Heights.extent(h: Heights, plan: Plan, s: Sizes) -> f32 {
+    let (left, right, centre): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (n_left, n_right) = (0u64, 0u64)
+    for i in 0..plan.entries.len() {
+        let slot = h.nodes[i].height.max(s.label)
+        match plan.entries[i].side {
+            .Left => { left += slot; n_left += 1 }
+            .Right => { right += slot; n_right += 1 }
+            .Centre => centre = centre.max(h.nodes[i].height)
+        }
+    }
+    (left + gaps(n_left, s)).max(right + gaps(n_right, s)).max(centre)
+}
+priv fn gaps(n: u64, s: Sizes) -> f32 { if n > 1 { (n - 1).to_f32() * s.gap } else { 0.0 } }
+priv fn Heights.extent_at(mut h: Heights, plan: Plan, scale: f64, s: Sizes) -> f32 {
+    h.scale_to(plan, scale, s)
+    h.extent(plan, s)
+}
+
+/// So many times a height or a scale is halved to find it: as many as it has digits.
+priv const HEIGHT_STEPS: u64 = 24
+priv const SCALE_STEPS: u64 = 32
+/// Makes the thinnest ribbons thinner where they alone would fill the room.
+priv fn thinned(mut h: Heights, plan: Plan, viewport: f32, s: Sizes) -> Sizes {
+    let labels = h.extent_at(plan, 0.0, Sizes { least: 0.0, ..s })
+    let target = if labels < viewport { draw.marks.midpoint(labels, viewport) } else { labels }
+    if h.extent_at(plan, 0.0, s) <= viewport { return s }
+    let (low, high): (f32, f32) = (0.0, s.least)
+    for _ in 0..HEIGHT_STEPS {
+        let middle = draw.marks.midpoint(low, high)
+        if h.extent_at(plan, 0.0, Sizes { least: middle, ..s }) <= target { low = middle } else { high = middle }
+    }
+    Sizes { least: low, ..s }
+}
+/// Finds the largest scale at which both sides fit, and places everything.
+priv fn geometry(plan: Plan, r: Reading, viewport: f32, sizes: Sizes) -> FlowGeo {
+    let h = Heights.of(r)
+    let s = thinned(mut h, plan, viewport, sizes)
+    let floor = h.extent_at(plan, 0.0, s)
+    let (n_left, n_right) = (0u64, 0u64)
+    let (left, right): (f64, f64) = (0.0, 0.0)
+    for i in 0..plan.entries.len() {
+        let own = (h.amounts[i] ?? 0.0).max(0.0)
+        match plan.entries[i].side { .Left => { n_left += 1; left += own }, .Right => { n_right += 1; right += own }, .Centre => {} }
+    }
+    // Few nodes do not grow into all the room there is.
+    let n = std.num.max(std.num.max(n_left, n_right), 1)
+    let per_node = s.label + (s.node_max - s.label).max(0.0) * (1.0 - 1.0 / n.to_f32())
+    let sparse = n.to_f32() * per_node + (n - 1).to_f32() * s.gap
+    let available = viewport.min(sparse).max(floor)
+    let most = left.max(right)
+    let scale: f64 = 0.0
+    if most > 0.0 {
+        let (low, high): (f64, f64) = (0.0, available.max(0.0).to_f64() / most)
+        for _ in 0..SCALE_STEPS {
+            let middle = (low + high) / 2.0
+            if h.extent_at(plan, middle, s) <= available { low = middle } else { high = middle }
+        }
+        scale = low
+    }
+    h.scale_to(plan, scale, s)
+    place(plan, h, s)
+}
+priv fn place(plan: Plan, h: Heights, s: Sizes) -> FlowGeo {
+    let nodes = Vec.filled(plan.entries.len(), NodeGeo { slot: NO_SPAN, bar: NO_SPAN, solid: 0.0, known: 0.0, total: .None })
+    let bottom = s.top
+    for side in [Side.Left, Side.Right] {
+        let y = s.top
+        for i in 0..plan.entries.len() {
+            if plan.entries[i].side != side { continue }
+            let own = h.nodes[i]
+            let slot = own.height.max(s.label)
+            nodes[i] = NodeGeo { slot: (y, slot), bar: (y + draw.marks.midpoint(slot - own.height, 0.0), own.height), solid: own.solid, known: own.known, total: own.total }
+            y += slot + s.gap
+            bottom = bottom.max(y - s.gap)
+        }
+    }
+    let span = bottom - s.top
+    // Where the next ribbon that reaches and that leaves each entry begins.
+    let starts = [(own.bar.0, own.bar.0) for own in nodes]
+    if plan.entries.find_index({ own => own.side is .Centre }) is .Some(c) {
+        let own = h.nodes[c]
+        let top = s.top + draw.marks.midpoint(span - own.height, 0.0).max(0.0)
+        nodes[c] = NodeGeo { slot: (top - s.top, own.height + s.top), bar: (top, own.height), solid: own.known, known: own.known, total: .None }
+        bottom = bottom.max(top + own.height)
+        starts[c] = (top + draw.marks.midpoint(own.height - h.reached[c].0, 0.0), top + draw.marks.midpoint(own.height - h.reached[c].1, 0.0))
+    }
+    let links: Vec<LinkGeo> = []
+    for i in 0..plan.links.len() {
+        let (from, to) = (plan.links[i].from, plan.links[i].to)
+        let height = band_height(h.links[i], s)
+        links.push(LinkGeo { a: starts[from].1, b: starts[to].0, ..h.links[i] })
+        starts[from].1 += height
+        starts[to].0 += height
+    }
+    FlowGeo { nodes, links, extent: bottom }
+}
+
+/// Where the entries and links of this hour are at the next one; what is gone by then shrinks to its middle.
+priv fn aligned(plan: Plan, now: FlowGeo, next: Plan, geo: FlowGeo, reading: Reading) -> (FlowGeo, Reading) {
+    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let nodes: Vec<NodeGeo> = []
+    let entries: Vec<NodeRead> = []
+    let at: Vec<Option<u64>> = []
+    for i in 0..plan.entries.len() {
+        let found = plan_position(next, plan.entries[i].end)
+        at.push(found)
+        if found is .Some(j) {
+            nodes.push(geo.nodes[j])
+            entries.push(reading.entries[j].clone())
+        } else {
+            let g = now.nodes[i]
+            nodes.push(NodeGeo { slot: g.slot, bar: (g.bar.0 + draw.marks.midpoint(g.bar.1, 0.0), 0.0), solid: 0.0, known: 0.0, total: if g.total is .Some(_) { .Some(0.0) } else { .None } })
+            entries.push(no_read())
+        }
+    }
+    let places: Map<(u64, u64), u64> = Map.new()
+    for k in 0..next.links.len() { let _ = places.insert((next.links[k].from, next.links[k].to), k) }
+    let links: Vec<LinkGeo> = []
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    for i in 0..plan.links.len() {
+        let found: Option<u64> = .None
+        if at[plan.links[i].from] is .Some(from) { if at[plan.links[i].to] is .Some(to) { found = places.lookup((from, to)) } }
+        if found is .Some(k) {
+            links.push(geo.links[k])
+            figures.push(reading.links[k].clone())
+        } else {
+            let g = now.links[i]
+            let half = draw.marks.midpoint(g.band, 0.0)
+            links.push(LinkGeo { a: g.a + half, b: g.b + half })
+            figures.push(nothing.clone())
+        }
+    }
+    (FlowGeo { nodes, links, extent: geo.extent }, Reading { entries, links: figures })
+}
