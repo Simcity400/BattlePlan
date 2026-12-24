@@ -1,0 +1,144 @@
+/// The twin of cost.rs: does the same frames and measures each. A frame is what an app does between two pictures: an input if
+/// there is one, a build where something changed, a step, and the hover card.
+namespace parity.w5
+
+priv fn a_shown(family: Family, width: f32, height: f32, offers: bool) -> Shown {
+    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
+    let given = widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }
+    Shown { w: widget.core.Widget.new(), given, hour: 0, models: 0, offers, family, breakdown: BreakdownHeld.new(), lanes: LanesHeld.new(), matrix: MatrixHeld.new() }
+}
+/// Where the time of a frame went, in nanoseconds: what the page asks before a build, laying out, drawing, the rest of the
+/// build, the step, the hover card.
+@derive(Copy)
+priv struct Split { ready: u64 = 0, lay: u64 = 0, draw: u64 = 0, build: u64 = 0, step: u64 = 0, card: u64 = 0 }
+priv fn since(mut from: u64) -> u64 { let now = std.perf.now_ns(); let took = now - from; from = now; took }
+/// `renew` with a clock in it.
+priv fn renew_timed(mut s: Shown, mut into: Split, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let clock = std.perf.now_ns()
+    match s.family { .Breakdowns => s.breakdown.ready(mut s.w, mut s.given, cx), .Lanes => s.lanes.ready(mut s.given), .Matrices => s.matrix.ready(mut s.w, mut s.given, cx) }
+    into.ready = since(mut clock)
+    if s.w.keep(s.given, s.hour, cx) { return false }
+    let (laying, drawing) = match s.family {
+        .Breakdowns => s.breakdown.build_timed(mut s.w, s.given, cx, design)
+        .Lanes => s.lanes.build_timed(mut s.w, s.given, cx, design)
+        .Matrices => s.matrix.build_timed(mut s.w, s.given, cx, design)
+    }
+    into.lay = laying
+    into.draw = drawing
+    into.build = since(mut clock).saturating_sub(laying + drawing)
+    true
+}
+priv fn lay_a_breakdown(own: widget.breakdown.Given, mut opened: widget.breakdown.Opened, room: widget.core.BodyGiven, move before: Option<widget.breakdown.Layout>, look: widget.core.Cx, mut lay: u64) -> (widget.core.BodyLaid, widget.breakdown.Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let from = std.perf.now_ns()
+    let out = widget.breakdown.lay_breakdown(own, mut opened, room, move before, look)
+    lay += std.perf.now_ns() - from
+    out
+}
+priv fn lay_a_matrix(own: widget.matrix.Given, mut state: widget.matrix.State, room: widget.core.BodyGiven, move before: Option<widget.matrix.Layout>, look: widget.core.Cx, mut lay: u64) -> (widget.core.BodyLaid, widget.matrix.Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let from = std.perf.now_ns()
+    let out = widget.matrix.lay_matrix(own, mut state, room, move before, look)
+    lay += std.perf.now_ns() - from
+    out
+}
+priv fn lay_some_lanes(own: widget.lanes.Given, state: widget.lanes.State, room: widget.core.BodyGiven, move before: Option<widget.lanes.Layout>, look: widget.core.Cx, mut lay: u64) -> (widget.core.BodyLaid, widget.lanes.Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let from = std.perf.now_ns()
+    let out = widget.lanes.lay_lanes(own, state, room, move before, look)
+    lay += std.perf.now_ns() - from
+    out
+}
+pub fn BreakdownHeld.build_timed(mut held: BreakdownHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, cx: widget.core.Cx, design: draw.style.Design) -> (u64, u64) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let (laying, drawing): (u64, u64) = (0, 0)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return (laying, drawing) }
+    let opened = std.mem.replace(mut held.opened, widget.breakdown.Opened.new())
+    let laid = std.mem.replace(mut held.laid, .None)
+    w.build(given, mut laid, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_a_breakdown(own, mut opened, room, move before, look, mut laying) } }, { out, moves, rails, l, _, look =>
+        let from = std.perf.now_ns()
+        let due = widget.breakdown.draw_breakdown(own, l, .None, mut out, mut moves, mut rails, look)
+        drawing += std.perf.now_ns() - from
+        due
+    })
+    held.opened = opened
+    held.laid = laid
+    held.given = .Some(own)
+    (laying, drawing)
+}
+pub fn MatrixHeld.build_timed(mut held: MatrixHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, cx: widget.core.Cx, design: draw.style.Design) -> (u64, u64) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let (laying, drawing): (u64, u64) = (0, 0)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return (laying, drawing) }
+    let drag = held.state.drag.clone()
+    let state = std.mem.replace(mut held.state, widget.matrix.State.new())
+    let laid = std.mem.replace(mut held.laid, .None)
+    w.build(given, mut laid, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_a_matrix(own, mut state, room, move before, look, mut laying) } }, { out, moves, rails, l, _, look =>
+        let from = std.perf.now_ns()
+        let due = widget.matrix.draw_matrix(own, drag, l, mut out, mut moves, mut rails, look)
+        drawing += std.perf.now_ns() - from
+        due
+    })
+    held.state = state
+    held.laid = laid
+    held.given = .Some(own)
+    (laying, drawing)
+}
+pub fn LanesHeld.build_timed(mut held: LanesHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, cx: widget.core.Cx, design: draw.style.Design) -> (u64, u64) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let (laying, drawing): (u64, u64) = (0, 0)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return (laying, drawing) }
+    let state = held.state.clone()
+    let laid = std.mem.replace(mut held.laid, .None)
+    w.build(given, mut laid, SOFT, cx, design, { room, move before, look => provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_some_lanes(own, state, room, move before, look, mut laying) } }, { out, moves, rails, l, _, look =>
+        let from = std.perf.now_ns()
+        let due = widget.lanes.draw_lanes(own, state, l, mut out, mut moves, mut rails, look)
+        drawing += std.perf.now_ns() - from
+        due
+    })
+    held.laid = laid
+    held.given = .Some(own)
+    (laying, drawing)
+}
+/// For every frame a line: the phase, its nanoseconds, how often memory was taken, whether it was built, whether there is a card,
+/// and the split.
+priv fn measure(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let family: Family = match g.word() { "matrix" => .Matrices, "lanes" => .Lanes, _ => .Breakdowns }
+    let cx = a_look(looks, 0)
+    let f = cx.styles.frame
+    let width = g.float()
+    let height = g.float()
+    let s = a_shown(family, width, height, false)
+    let phase = ""
+    let models: u64 = 0
+    loop {
+        match g.word() {
+            "end" => return
+            "mark" => phase = g.word()
+            "new" => s = a_shown(family, width, height, false)
+            "model" => { s.models = models; read_model(mut s, mut g); models = s.models }
+            _ => {
+                let what = g.word()
+                let at = draw.marks.Point { x: 0.0, y: 0.0 }
+                let by: f32 = 0.0
+                if what != "nothing" { let x = g.float(); at = draw.marks.Point { x, y: g.float() } }
+                if what == "wheel" { by = g.float() }
+                let fraction = g.float()
+                let time = widget.core.FrameTime { dt: 0.016, fraction, interval: 0.5, playing: g.flag(), reduced: false, reset: false }
+                let done: Vec<str> = []
+                let own = Split {}
+                let taken = std.perf.heap_allocs()
+                let begun = std.perf.now_ns()
+                if what == "move" { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, cx) } else if what == "wheel" {
+                    let meant = s.w.wheel(s.given, at, draw.marks.Point { x: 0.0, y: by }, .Free, f)
+                    obey(mut s, meant, mut done, cx)
+                }
+                let is_built = renew_timed(mut s, mut own, cx, design)
+                let clock = std.perf.now_ns()
+                let (_, meant) = s.w.step(s.given, time, cx)
+                obey(mut s, meant, mut done, cx)
+                own.step = since(mut clock)
+                let card = card_of(mut s, cx)
+                own.card = since(mut clock)
+                let took = std.perf.now_ns() - begun
+                let allocs = std.perf.heap_allocs() - taken
+                out.push("$phase $took $allocs ${p(is_built)} ${p(card is .Some(_))} ${own.ready} ${own.lay} ${own.draw} ${own.build} ${own.step} ${own.card}\n")
+            }
+        }
+    }
+}
