@@ -11,6 +11,7 @@ reader can refuse. Into this world it puts, each with its own values:
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
 - states that the reserved country owns, and numbers that mean another country's slot.
+While the memory is collected that war still goes on, so that the strength of every country in it can be read.
 What a reader asks for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is
 run until it misses nothing.
 
@@ -252,7 +253,6 @@ class World:
         memory = self.memory
         memory.set(self.state + PLAYER, 2, 4)
         self.fight(5, 33)
-        memory.set(memory.number(self.status(2, 5) + WAR) + RETIRED, 1, 1)
         handles = [2 ** 64 - 1, 0, 4713 << 32 | 88, 7 << 32 | 88]
         memory.set_list(self.country(1) + 0x2f8, handles)
         memory.set_list(self.country(77) + 0x2f8, handles[2:3])
@@ -409,6 +409,7 @@ def main():
     world.fill()
     empty = [([], [])] * 24
     small, zeros = options.out / "small.trace", 0
+    over = world.memory.number(world.status(2, 5) + WAR) + RETIRED
     for turn in range(100):
         write(small, base, sites, last, [*empty, (whole(world.memory), []), ([], [])])
         done = subprocess.run([options.rust, "countries", options.game / "hoi4.exe", small], capture_output=True, env={**os.environ, "E4_FROM": "25", "E4_SEEDS": "0"})
@@ -416,8 +417,10 @@ def main():
         holes = {(int(address, 16), int(count)) for count, address in re.findall(r"reads (\d+) bytes at (0x[0-9a-f]+)", told)}
         if done.returncode:
             raise SystemExit(told[-2000:])
-        if not holes:
+        if not holes and world.memory.number(over, 1):
             break
+        if not holes:
+            world.memory.set(over, 1, 1)
         print(turn, *(f"{name}" for name in re.findall(r"hour \d+: (\w+) reads", told)), flush=True)
         for address, count in holes:
             world.take(address - 0x40, count + 0x2000, 3)
