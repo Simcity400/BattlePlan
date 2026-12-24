@@ -21,7 +21,7 @@ struct Cut {
 }
 
 struct Cuts {
-    /// Where the epochs of a column lie in `cuts`, by the number of the table and the column in the run's directory.
+    /// Where the epochs of a column lie in `cuts`, by its name. Its place may change until the run is laid out.
     priv places: Map<u64, (u64, u64)>
     priv cuts: Vec<Cut>
     /// How many more bytes the states take than those that the file had.
@@ -30,8 +30,8 @@ struct Cuts {
 
 fn Cuts.none() -> Cuts { Cuts { places: Map.new(), cuts: [], added: 0 } }
 
-fn Cuts.of(cuts: Cuts, table: u64, column: u64) -> Option<[Cut]> from { cuts } {
-    let .Some((from, to)) = cuts.places.get_cloned(table << 32 | column) else { return .None }
+fn Cuts.of(cuts: Cuts, table: record.file.TableId, field: record.file.Field) -> Option<[Cut]> from { cuts } {
+    let .Some((from, to)) = cuts.places.get_cloned(column_name(table, field)) else { return .None }
     .Some(cuts.cuts.view_of()[from..to])
 }
 
@@ -43,7 +43,7 @@ priv const UNREAD: u64 = 16
 /// Decides about every column of a run, its tables side by side.
 fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64) -> Cuts needs { Writing } fails { NotWritten } {
     let tables: Vec<u64> = [at for at in 0..directory.tables.len() if directory.tables[at].shape == .State]
-    let planned = std.tasks.par_map_dynamic(tables, 1) { at => try plan_table(container, directory.tables[at], at, kappa) }
+    let planned = std.tasks.par_map_dynamic(tables, 1) { at => try plan_table(container, directory.tables[at], kappa) }
     let all = Cuts.none()
     for made in move planned { all.take((move made)?) }
     all
@@ -68,7 +68,7 @@ fn all_epochs(container: record.file.Container, column: record.file.ColumnDirect
     all
 }
 
-priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, number: u64, kappa: u64) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, kappa: u64) -> Cuts needs { record.file.Reading } fails { NotWritten } {
     let presses = Presses.new()
     defer presses.close()
     let unpacker = container.unpacker()
@@ -82,7 +82,7 @@ priv fn plan_table(container: record.file.Container, table: record.file.TableDir
         let is_read = record.layout.reader_of(record.file.Column { table: table.table, field: held.field }) != .Nobody
         let from = cuts.cuts.len()
         cuts.cut_column(container, epochs, held.kind, if is_read { kappa } else { kappa * UNREAD }, mut presses, mut unpacker)?
-        let _ = cuts.places.insert(number << 32 | column, (from, cuts.cuts.len()))
+        let _ = cuts.places.insert(column_name(table.table, held.field), (from, cuts.cuts.len()))
     }
     cuts
 }
@@ -152,13 +152,13 @@ priv fn Replay.state(mut replay: Replay, mut presses: Presses) -> (u64, u64) nee
 }
 
 /// Gives a table the epochs that were decided on. The epochs of a year stand on a page of their own when a column has more than two.
-fn Laying.recut_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, number: u64, first: i32, mut laid: LaidTable, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+fn Laying.recut_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, first: i32, mut laid: LaidTable, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
     let pages: Vec<LaidList> = []
     let recent: Vec<LaidList> = []
     for column in 0..table.columns.len() {
         let epochs: Vec<LaidEpoch> = []
         let sources = all_epochs(container, table.columns[column], mut unpacker)?
-        if laying.cuts.of(number, column) is .Some(cuts) {
+        if laying.cuts.of(table.table, table.columns[column].field) is .Some(cuts) {
             for cut in cuts { epochs.push(cut.epoch(sources)) }
         } else {
             for source in sources { epochs.push(LaidEpoch { entry: source.entry, parts: source.parts.clone(), is_done: false, sources: [], raw: 0 }) }

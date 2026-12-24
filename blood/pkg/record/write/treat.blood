@@ -59,11 +59,11 @@ priv fn Writer.treat_with(
     let pressed = move tables
     let most = container.length / 100 * MOST_ADDED
     let kappa = record.layout.KAPPA
-    let plans = plan_runs(container, kappa, mut tightener, go_on)?
+    let plans = plan_runs(container, forms, kappa, mut tightener, go_on)?
     for _ in 0..DOUBLINGS {
         if states_of(plans) + bytes_of(pressed) <= most { break }
         kappa *= 2
-        plans = plan_runs(container, kappa, mut tightener, go_on)?
+        plans = plan_runs(container, forms, kappa, mut tightener, go_on)?
     }
     let states = states_of(plans)
     let all = pressed.len()
@@ -135,11 +135,12 @@ priv const GONE: u16 = std.u16.MAX
 
 priv fn new_form(forms: [Option<u16>], id: u16) -> u16 { if id.to_u64() < forms.len() { forms[id.to_u64()] ?? GONE } else { GONE } }
 
-priv fn plan_runs(container: record.file.Container, kappa: u64, mut tightener: Tightener, go_on: () -> bool) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
+priv fn plan_runs(container: record.file.Container, forms: [Option<u16>], kappa: u64, mut tightener: Tightener, go_on: () -> bool) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
     let plans: Vec<Cuts> = []
     for run in container.runs {
         if !go_on() { fail .Stopped }
         let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+        keep_tables(mut directory, forms)
         plans.push(plan_cuts(container, directory, kappa)?)
     }
     plans
