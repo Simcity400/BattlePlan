@@ -1,0 +1,94 @@
+/// The provinces of an hour, with the areas that they form (Rust: `province_changes.rs` and `area_changes.rs`). Both are kept from hour to hour by the stores of `engine.world`, which need to know which provinces and
+/// states were touched since.
+namespace collector.observe.changes.territory
+
+/// The unit that reads the provinces keeps one of these.
+pub struct ProvinceWalk {
+    /// What the last walk read. `is_carrying` and `has_areas` in it say which of the two is kept.
+    pub capture: engine.world.ProvinceCapture
+    /// Why the last walk has no areas, for the status.
+    pub areas_refusal: Option<str>
+    /// The look as of which the stores are right, 0 before the first.
+    priv looked: u32
+    /// How often nobody could vouch for what lies in the stores: for the land, for the buildings, for the modifiers of states. The stores hold on to what they have as long as they hear
+    /// the same number.
+    priv lost: [u64; 3]
+}
+pub fn ProvinceWalk.new() -> ProvinceWalk { ProvinceWalk { capture: engine.world.ProvinceCapture.new(), areas_refusal: .None, looked: 0, lost: [1; 3] } }
+/// Another world: nothing holds.
+pub fn ProvinceWalk.forget(mut walk: ProvinceWalk) {
+    walk.looked = 0
+    walk.capture.province_store.forget()
+    walk.capture.area_store.forget()
+}
+
+/// Reads all provinces, behind the closed gate. `look` is the number of the look at hand. What is kept is right as of this walk, whatever becomes of the frame.
+pub fn ProvinceWalk.walk(mut walk: ProvinceWalk, game_state: u64, look: u32) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    walk.areas_refusal = .None
+    let take = walk.take_marks()
+    walk.looked = 0
+    walk.capture.walk_carrying(game_state, take)?
+    if walk.capture.has_areas { walk.read_areas(take)? }
+    walk.looked = look
+}
+
+/// Hands the stores what was touched since the last walk, and answers how far they may be trusted.
+priv fn ProvinceWalk.take_marks(mut walk: ProvinceWalk) -> Option<[u64; 2]> needs { collector.timing.Marking } {
+    if !walk.capture.is_carrying && !walk.capture.has_areas { return .None }
+    let provinces: Vec<u64> = []
+    let states: Vec<u64> = []
+    let buildings: Vec<u64> = []
+    let modifiers: Vec<u64> = []
+    if !PROVINCES.touched(walk.looked, mut provinces) || !PROVINCE_STATES.touched(walk.looked, mut states) { walk.lost[0] += 1 }
+    if !BUILDING_PROVINCES.touched(walk.looked, mut buildings) { walk.lost[1] += 1 }
+    if !MODIFIER_STATES.touched(walk.looked, mut modifiers) { walk.lost[2] += 1 }
+    walk.capture.area_store.marks = numbers(provinces)
+    let store: Vec<u32> = numbers(provinces)
+    for province in numbers(buildings) { store.push(province) }
+    walk.capture.province_store.marks = move store
+    walk.capture.province_store.state_marks = numbers(states)
+    walk.capture.province_store.modifier_marks = numbers(modifiers)
+    walk.capture.province_store.set_building_take(.Some(walk.lost[1]))
+    walk.capture.province_store.modifier_take = .Some(walk.lost[2])
+    .Some([walk.lost[0], walk.lost[0]])
+}
+priv fn numbers(keys: [u64]) -> Vec<u32> { [key.to_u32() for key in keys] }
+
+/// The areas change without a mark: a province that gets another controller moves the borders of its neighbours. So those of the marked provinces, of their neighbours and of all in the same areas are read
+/// again, or all of them when that can't be told.
+priv fn ProvinceWalk.read_areas(mut walk: ProvinceWalk, take: Option<[u64; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    walk.capture.area_nodes.clear()
+    let is_quiet = walk.capture.area_store.carries_quietly(take, walk.capture.rows.len())
+    let some: Option<Vec<u32>> = if is_quiet || take.is_none() { .None } else { walk.capture.area_store.repointable(walk.capture.rows) }
+    let is_bounded = some.is_some()
+    let scope = some ?? []
+    if !is_quiet { walk.refresh({ id => !is_bounded || contains(scope, id) })? }
+    let read = walk.areas_of(take)
+    let has_fallen_back = if read is .Ok(counts) { counts.full || is_quiet && !counts.quiet } else { true }
+    if (is_quiet || is_bounded) && has_fallen_back && walk.capture.carried_rows() != 0 {
+        walk.refresh({ _ => true })?
+        read = walk.areas_of(take)
+    }
+    if read is .Err(refused) { walk.areas_refusal = .Some(refused.why.clone()) }
+}
+priv fn contains(sorted: [u32], id: u32) -> bool {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if sorted[middle] < id { low = middle + 1 } else { high = middle }
+    }
+    low < sorted.len() && sorted[low] == id
+}
+/// If the places of the areas can't be read, the provinces themselves can't be trusted.
+priv fn ProvinceWalk.refresh(mut walk: ProvinceWalk, keep: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    walk.capture.refresh_carried_areas(keep) catch { engine.memory.Refused { why } => {
+        walk.capture.area_store.forget()
+        walk.capture.province_store.forget()
+        walk.capture.refuse_conflicts(why)
+        fail engine.memory.Refused { why: why.clone() }
+    } }
+}
+priv fn ProvinceWalk.areas_of(mut walk: ProvinceWalk, take: Option<[u64; 2]>) -> Result<engine.world.ProvinceControllerAreasCounts, engine.memory.Refused> needs { engine.memory.Game } {
+    try walk.capture.area_store.capture(mut walk.capture.rows, walk.capture.areas, mut walk.capture.area_nodes, take)
+}
