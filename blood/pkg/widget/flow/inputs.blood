@@ -145,6 +145,6 @@ priv fn flow_card_of(given: Given, l: Layout, target: Target, stops: [(str, draw
 priv fn l_ends(flow: Flow, e: u64) -> (u64, u64) { (flow.position(flow.edges[e].from) ?? 0, flow.position(flow.edges[e].to) ?? 0) }
 priv fn flow_anchor(l: Layout, target: Target) -> draw.marks.Rect {
     if layout_placed(l, target) is .Some(own) { return own.rect.moved(0.0, l.top) }
-    for stop in l.stops { if stop.target == target { return l.body.with_y(l.top + stop.span.0, l.top + stop.span.0 + stop.span.1) } }
+    for stop in l.stops { if stop.target == target { return l.body.with_y(stop.span.0, stop.span.0 + stop.span.1).moved(0.0, l.top) } }
     l.body.with_y(l.top, l.top)
 }
