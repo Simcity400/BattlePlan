@@ -48,6 +48,28 @@ test "a picture that plays nothing is told once and asks for no memory" {
     }
 }
 
+test "other volumes are told without a picture, once, and only while a map is heard" {
+    provide { std.sys.Clock.Live } {
+        let (line, player) = open(How { silent: true, log: .None })
+        let quieter = Mix { master: 0.25, ..Mix.usual() }
+        line.volumes(quieter)
+        assert player.told.len() == 0
+        line.picture(listened(1, .None))
+        line.volumes(Mix.usual())
+        assert told_since(player).0 == 1
+        line.volumes(quieter)
+        line.volumes(quieter)
+        assert player.told.len() == 1
+        let one = player.told.try_recv()
+        if move one is .Ok(one) {
+            let Told { what, score } = move one
+            assert what is .Volumes(mix) && mix == quieter && score is .None
+            if move score is .Some(score) { score.close() }
+        }
+        put_away(move line, move player)
+    }
+}
+
 test "events come first, then taps, and the last tap on a control wins" {
     provide { std.sys.Clock.Live } {
         let (line, player) = open(How { silent: true, log: .None })
