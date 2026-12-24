@@ -1,0 +1,109 @@
+/// How countries look and what their counters on the map say (Rust: `collector-country-counters`): `CountryAppearance`, `ReservedCountryNaming`, `CountryCounterInputs`, `CountryCivilWars`.
+///
+///     let countries = Countries.new()
+///     countries.walk(at)                                                          // behind the closed gate
+///     if !countries.has_reserved_prefix() { .. }                                  // K12: the reserved country's own divisions aren't told either
+///     let tables = countries.tell(at, stretch, Neighbours { launch_bases, land_theatres, country_intel })
+///     ..                                                                          // the frame with the tables is staged
+///     countries.settled()                                                         // and only then
+///
+/// **No `forget`.** If the last hour never came to `settled`, or the world is another one, every row is told. What was read stands all the same: the watches answer for the look in which it was read,
+/// whatever became of the frame. In another world every country is read.
+///
+/// **What vouches.** For a country's look `collector.observe.changes.countries.APPEARANCES`, together with the list of the tags and the number at which made-up tags begin. For its counters
+/// `.COUNTERS`, together with the two lists of countries and three pointers of the country (its production, its diplomacy, its characters), which no hook covers. For the name of its flagship, for
+/// `ReservedCountryNaming` and for `CountryCivilWars` nobody: they are read in every hour, as in Rust. A country of which anything couldn't be read is not kept.
+///
+/// **What it costs.** For a country that nobody touched its identity and 3 pointers; its rows aren't made. A country that was touched is read whole, and its relation to every other. The reserved country is
+/// read against every other one in each hour. The first hour and every hour without these hooks read all. Not timed yet.
+///
+/// All of it is one job for `collector.workers.Crew.Readers`: the counters need what the looks have found of the reserved country.
+namespace collector.combat.countries
+
+pub struct Tables {
+    pub appearance: collector.projection.Told<record.tables.domains.presentation.CountryAppearanceRow>
+    pub reserved: collector.projection.Told<record.tables.domains.presentation.ReservedCountryNamingRow>
+    pub counters: collector.projection.Told<record.tables.domains.presentation.CountryCounterInputRow>
+    pub civil_wars: collector.projection.Told<record.tables.domains.politics.CountryCivilWarRow>
+}
+
+/// What other units have read for `ReservedCountryNaming` in the same hour. `.None`: they didn't look, and the recording says that it isn't known.
+pub struct Neighbours {
+    /// The naval bases from which the reserved country could launch, out of the first navy (K12).
+    pub launch_bases: Option<record.tables.domains.presentation.LaunchNavalBases>
+    /// How many theatres on land the reserved country has (K12).
+    pub land_theatres: Option<u32>
+    /// How many countries the reserved country knows something of, and in which hour that was read (K7).
+    pub country_intel: Option<record.tables.domains.presentation.ReservedCountryIntelSample>
+}
+
+pub struct Countries {
+    priv world: u64
+    /// The frame of the last hour hasn't been staged. `is_anew`: that was so when this hour began, or there was no hour before.
+    priv is_open: bool
+    priv is_anew: bool
+    priv looks: Kept<record.tables.domains.presentation.CountryAppearanceRow>
+    priv counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>
+    priv nobody: Nobody
+    priv cells: Cells
+    priv reserved: collector.projection.Held<Said>
+    priv wars: Vec<record.tables.domains.politics.CountryCivilWarRow>
+    priv wars_outcome: engine.memory.Outcome
+    priv civil_wars: collector.projection.Rows<record.tables.domains.politics.CountryCivilWarRow>
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Countries.new() -> Countries {
+    Countries {
+        world: 0, is_open: false, is_anew: true, looks: Kept.new(), counts: Kept.new(), nobody: Nobody.unread(), cells: Cells.nothing(), reserved: collector.projection.Held.new(), wars: [], wars_outcome: .Rows(0)
+        civil_wars: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// Behind the closed gate.
+pub fn Countries.walk(mut countries: Countries, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    countries.is_anew = countries.is_open || countries.world != at.world
+    countries.is_open = true
+    if countries.world != at.world {
+        countries.looks.forget()
+        countries.counts.forget()
+        countries.world = at.world
+    }
+    let withheld = std.mem.replace(mut countries.withheld, collector.memory.Withheld.nothing())
+    withheld.reading(.CountryAppearance, { => read_looks(mut countries.looks, at) })
+    withheld.reading(.ReservedCountryNaming, { => countries.read_reserved(at.game) })
+    withheld.reading(.CountryCounterInputs, { => read_counts(mut countries.counts, at, mut countries.cells) })
+    withheld.reading(.CountryCivilWars, { => countries.read_wars(at.game) })
+    countries.withheld = move withheld
+}
+priv fn Countries.read_reserved(mut countries: Countries, game: u64) needs { engine.memory.Game } { countries.nobody = read_nobody(game, mut countries.cells) }
+priv fn Countries.read_wars(mut countries: Countries, game: u64) needs { engine.memory.Game } {
+    let found: Vec<engine.country.CivilWarRow> = []
+    let went = try engine.country.Country.walk_civil_wars(game, mut found)
+    countries.wars_outcome = engine.memory.Outcome.of(went, mut found, 0)
+    countries.wars = [record.tables.domains.politics.CountryCivilWarRow { country: row.country, ordinal: row.ordinal, target: row.target } for row in found]
+}
+
+/// Whether the reserved country's tag, names, group and autonomy could all be read in this hour. Stands from `walk` to the next `walk`.
+pub fn Countries.has_reserved_prefix(countries: Countries) -> bool { countries.nobody.outcome is .Rows(_) }
+
+/// The tables of the hour that `walk` was given last.
+pub fn Countries.tell(mut countries: Countries, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, neighbours: Neighbours) -> Tables {
+    let is_anew = countries.is_anew
+    let wars = std.mem.take(mut countries.wars)
+    let civil_wars: collector.projection.Told<record.tables.domains.politics.CountryCivilWarRow> = .NotRead
+    let moment = stretch.at(.CountryCivilWars, at.hour)
+    let why: Option<str> = if countries.wars_outcome is .Unavailable(reason) { .Some(reason.clone()) } else { .None }
+    if why is .Some(reason) { civil_wars = countries.civil_wars.missed(.CountryCivilWars, moment, at.is_forced, reason) }
+    else { civil_wars = countries.civil_wars.tell(moment, .Rows(wars.len()), move wars) }
+    Tables {
+        appearance: countries.looks.tell(.CountryAppearance, stretch.at(.CountryAppearance, at.hour), at.is_forced, is_anew)
+        reserved: countries.nobody.tell(countries.cells, mut countries.reserved, stretch.at(.ReservedCountryNaming, at.hour), at.is_forced, neighbours)
+        counters: countries.counts.tell(.CountryCounterInputs, stretch.at(.CountryCounterInputs, at.hour), at.is_forced, is_anew)
+        civil_wars: move civil_wars
+    }
+}
+
+/// The frame with the last tables is staged. Only now does what changed since say all there is to tell.
+pub fn Countries.settled(mut countries: Countries) { countries.is_open = false }

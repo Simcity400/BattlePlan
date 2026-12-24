@@ -1,0 +1,208 @@
+/// Two countries and the one that is nobody over several hours, with the touches that the hooks would tell.
+namespace collector.combat.countries
+
+priv const BASE: u64 = 0x10_0000
+priv const TABLE_AT: u64 = 0x10_1000
+priv const LINKS_AT: u64 = 0x10_1100
+priv const TAGS_AT: u64 = 0x10_1200
+priv const DATABASE_AT: u64 = 0x10_1300
+priv const NUMBERS_AT: u64 = 0x10_1400
+priv const CHARACTERS_AT: u64 = 0x10_1800
+priv const NOWHERE: u64 = 0x90_0000
+
+/// The game's memory from BASE on.
+priv struct Ground { bytes: Vec<u8>, has_database: bool }
+priv fn Ground.put_32(mut ground: Ground, at: u64, value: u32) { ground.bytes.put_u32_le(at - BASE, value) }
+priv fn Ground.put_64(mut ground: Ground, at: u64, value: u64) { ground.bytes.put_u64_le(at - BASE, value) }
+priv fn Ground.put_text(mut ground: Ground, at: u64, text: [u8]) {
+    for i in 0..text.len() { ground.bytes[at - BASE + i] = text[i] }
+    ground.put_64(at + 16, text.len())
+    ground.put_64(at + 24, 15)
+}
+priv fn Ground.put_list(mut ground: Ground, at: u64, data: u64, count: u32) {
+    ground.put_64(at, data)
+    ground.put_32(at + 8, count)
+    ground.put_32(at + 12, count)
+}
+priv fn Ground.image(ground: Ground) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: BASE, bytes: ground.bytes.clone() }]
+    if ground.has_database {
+        let word: Vec<u8> = Vec.filled(8, 0)
+        word.put_u64_le(0, DATABASE_AT)
+        stretches.push(engine.memory.Stretch { address: engine.parts.CountryDatabase.SINGLETON_RVA.at, bytes: move word })
+    }
+    engine.memory.Image.new(move stretches)
+}
+priv fn country_at(slot: u64) -> u64 { 0x10_2000 + slot * 0x1600 }
+priv fn diplomacy_at(slot: u64) -> u64 { 0x10_7000 + slot * 0x400 }
+priv fn status_at(owner: u64, target: u64) -> u64 { 0x10_8000 + (owner * 3 + target) * 0x400 }
+
+/// Slot 0 is nobody, with the tag ZER; the countries 1 and 2 stand in their own slots. 2 is a subject of 1 and its neighbour.
+priv fn small_world() -> Ground {
+    let ground = Ground { bytes: Vec.filled(0xb000, 0), has_database: true }
+    ground.put_list(BASE + engine.world.GameState.COUNTRIES.offset, TABLE_AT, 3)
+    ground.put_list(BASE + engine.world.GameState.COUNTRY_LINKS.offset, LINKS_AT, 3)
+    ground.put_list(BASE + engine.world.GameState.COUNTRY_TAGS.offset, TAGS_AT, 3)
+    ground.put_list(DATABASE_AT + engine.parts.CountryDatabase.TAGS.offset, TAGS_AT, 3)
+    ground.put_32(DATABASE_AT + engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY.offset, 3)
+    for (slot, tag) in [(0u64, b"ZER"), (1, b"GER"), (2, b"SLO")] {
+        let country = country_at(slot)
+        ground.put_text(TAGS_AT + slot * engine.memory.Text.STRIDE, tag)
+        ground.put_64(TABLE_AT + slot * 8, country)
+        ground.put_32(LINKS_AT + slot * 4, slot.to_u32())
+        ground.put_64(country, engine.country.Country.VTABLE_RVA.at)
+        ground.put_32(country + engine.country.Country.ID.offset, slot.to_u32())
+        for text in [engine.country.Country.COSMETIC_TAG, engine.country.Country.GRAPHICAL_CULTURE, engine.country.Country.GRAPHICAL_CULTURE_2D, engine.country.Country.OLD_NAME, engine.country.Country.OLD_ADJECTIVE, engine.country.Country.OLD_DEFINITE_NAME] {
+            ground.put_text(country + text.offset, [])
+        }
+        ground.put_64(country + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy_at(slot))
+        ground.put_64(diplomacy_at(slot), engine.parts.DiplomacyStatus.VTABLE_RVA.at)
+        ground.put_64(diplomacy_at(slot) + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+        let matrix = 0x10_7c00 + slot * 0x40
+        ground.put_list(diplomacy_at(slot) + engine.parts.DiplomacyStatus.RELATIONS.offset, matrix, 3)
+        for target in 0u64..3 {
+            let status = status_at(slot, target)
+            ground.put_64(matrix + target * 8, status)
+            ground.put_64(status, engine.country.RelationStatus.VTABLE_RVA.at)
+            ground.put_64(status + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, diplomacy_at(slot))
+            ground.put_32(status + engine.country.RelationStatus.TARGET_COUNTRY.offset, target.to_u32())
+        }
+    }
+    ground.put_32(NUMBERS_AT, 2)
+    ground.put_list(diplomacy_at(1) + engine.parts.DiplomacyStatus.SUBJECTS.offset, NUMBERS_AT, 1)
+    ground.put_32(diplomacy_at(2) + engine.parts.DiplomacyStatus.OVERLORD.offset, 1)
+    ground.put_list(country_at(1) + engine.country.Country.NEIGHBORS.offset, NUMBERS_AT, 1)
+    ground.put_list(country_at(1) + engine.country.Country.CIVIL_WAR_TARGETS.offset, NUMBERS_AT, 1)
+    ground
+}
+priv fn nobody_looked() -> Neighbours { Neighbours { launch_bases: .None, land_theatres: .None, country_intel: .None } }
+priv fn play(mut countries: Countries, ground: Ground, hour: i32, stretch: collector.projection.Stretch, neighbours: Neighbours) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: BASE, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        countries.walk(at)
+        countries.tell(at, stretch, neighbours)
+    }
+}
+
+test "a country that nobody touched is neither read nor told, and one that was is told alone" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (looks, counts) = (collector.observe.changes.countries.APPEARANCES, collector.observe.changes.countries.COUNTERS)
+        let _ = collector.observe.changes.begin([looks, counts])
+        let countries = Countries.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 7)
+        let ground = small_world()
+        let first = play(mut countries, ground, 7, stretch, nobody_looked())
+        countries.settled()
+        assert first.appearance is .Whole(all) && [row.country for row in all] == [1u32, 2] && all[0].subjects == .Value([2]) && all[1].overlord == 1 && all[1].old_name == .Some([]) && all[0].original_tag == .Value(.Some([]))
+        assert first.counters is .Whole(own) && [row.country for row in own] == [1u32, 2] && own[0].neighbors == .Value(.Some([2])) && own[0].mio_policies == .Value(.None) && own[0].zero_war == .Value(.Some([0, 0]))
+        assert first.counters is .Whole(some) && some[1].co_belligerents == .Value(.Some([])) && some[1].attack_modifiers.require("attack_modifiers")?.is_some() && some[1].air_combat_modifiers_known == .Value(true)
+        assert first.civil_wars == .Whole([record.tables.domains.politics.CountryCivilWarRow { country: 1, ordinal: 0, target: 2 }])
+        // Both changed, but no hook has said so. The civil war is read in every hour.
+        ground.put_text(country_at(2) + engine.country.Country.COSMETIC_TAG.offset, b"SLO_free")
+        ground.put_32(country_at(1) + engine.country.Country.DIVISIONS_COUNT.offset, 0)
+        ground.put_list(country_at(1) + engine.country.Country.NEIGHBORS.offset, 0, 0)
+        ground.put_list(country_at(1) + engine.country.Country.CIVIL_WAR_TARGETS.offset, 0, 0)
+        let quiet = play(mut countries, ground, 8, stretch, nobody_looked())
+        countries.settled()
+        assert quiet.appearance == .Same { on: 7 } && quiet.counters == .Same { on: 7 } && quiet.reserved == .Same { on: 7 }
+        assert quiet.civil_wars is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        looks.touch_also(2)
+        let named = play(mut countries, ground, 9, stretch, nobody_looked())
+        countries.settled()
+        assert named.appearance is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].cosmetic_tag == b"SLO_free" && gone.is_empty() && named.counters == .Same { on: 8 }
+        // No hook covers the pointer to the characters, so another one means that all is read.
+        ground.put_64(country_at(1) + engine.country.Country.CHARACTERS.offset, CHARACTERS_AT)
+        ground.put_64(CHARACTERS_AT, engine.country.CountryRosters.VTABLE_RVA.at)
+        ground.put_64(CHARACTERS_AT + engine.country.CountryRosters.OWNER.offset, country_at(1))
+        let moved = play(mut countries, ground, 10, stretch, nobody_looked())
+        countries.settled()
+        assert moved.counters is .Changed { rows, .. } && rows.len() == 1 && rows[0].country == 1 && rows[0].neighbors == .Value(.Some([])) && moved.appearance == .Same { on: 9 }
+        // One list of subjects can't be read. The others stand, and nothing is carried over from this hour.
+        ground.put_64(diplomacy_at(1) + engine.parts.DiplomacyStatus.SUBJECTS.offset, NOWHERE)
+        looks.touch_also(1)
+        let torn = play(mut countries, ground, 11, stretch, nobody_looked())
+        countries.settled()
+        assert torn.appearance is .Partial { rows, missing } && rows.len() == 1 && rows[0].country == 2 && missing == 1
+        ground.put_64(diplomacy_at(1) + engine.parts.DiplomacyStatus.SUBJECTS.offset, NUMBERS_AT)
+        // Nobody stages this frame, so the next one tells every country.
+        let whole = play(mut countries, ground, 12, stretch, nobody_looked())
+        assert whole.appearance is .Whole(rows) && rows.len() == 2 && whole.counters == .Same { on: 11 }
+        let again = play(mut countries, ground, 13, collector.projection.Stretch.from_hour(1, 13), nobody_looked())
+        countries.settled()
+        assert again.appearance is .Whole(_) && again.counters is .Whole(_) && again.civil_wars is .Whole(_) && again.reserved is .Whole(_)
+        collector.observe.changes.end([looks, counts])
+    }
+}
+
+test "the country that is nobody is told with what the others are to it, and its names decide for its divisions too" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let countries = Countries.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 7)
+        let ground = small_world()
+        ground.put_64(status_at(0, 2) + engine.country.RelationStatus.MILITARY_ACCESS.offset, 1)
+        let first = play(mut countries, ground, 7, stretch, nobody_looked())
+        countries.settled()
+        let .Whole(rows) = first.reserved else {
+            assert false
+            return
+        }
+        assert rows.len() == 1 && rows[0].tag == b"ZER" && rows[0].country_array == .Value(.Some([0, 1, 2])) && rows[0].original_tag_buckets == .Value(.Some([])) && rows[0].faction == .Value(.Some(0))
+        assert rows[0].launch_sources == .Value(.None) && rows[0].dynamic_tag_boundary == .Value(.Some(3)) && countries.has_reserved_prefix()
+        let .Value(.Some(sight)) = rows[0].reverse_visibility else {
+            assert false
+            return
+        }
+        assert sight.cells.len() == 3 && sight.cells.all({ cell => cell.is_some() })
+        assert sight.cells[1] is .Some(one) && one.target == .Some(1) && one.war == .Some([0, 0]) && one.military_access == .Some(0) && sight.cells[2] is .Some(two) && two.military_access == .Some(1)
+        // Another unit has looked by now.
+        let bases: Option<record.tables.domains.presentation.LaunchNavalBases> = .Some(.Bases([record.tables.domains.presentation.LaunchNavalBase { base_province: 9, country: 0 }]))
+        let next = play(mut countries, ground, 8, stretch, Neighbours { launch_bases: bases, land_theatres: .Some(4), country_intel: .None })
+        countries.settled()
+        assert next.reserved is .Changed { rows, .. } && rows.len() == 1 && rows[0].land_theatre_count == .Value(.Some(4)) && rows[0].launch_sources.require("launch_sources")?.is_some()
+        ground.has_database = false
+        let nameless = play(mut countries, ground, 9, stretch, nobody_looked())
+        countries.settled()
+        assert nameless.reserved is .Unavailable(_) && nameless.appearance == .Unavailable("country tag database unreadable") && !countries.has_reserved_prefix() && !(nameless.counters is .Unavailable(_))
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+priv struct SmallRow { @record.rows.Row(key_shift: 0) country: u32, value: i32 }
+priv fn someone(slot: u32, id: u32) -> engine.memory.Country { engine.memory.Country { pointer: 0x1000 + id.to_u64(), canonical_slot: slot, id } }
+
+test "a country that changes its slot is still there, and one that leaves is gone" {
+    let kept: Kept<SmallRow> = Kept.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 7)
+    let _ = kept.begins()
+    for (slot, id) in [(1u32, 1u32), (2, 2), (5, 7)] { kept.takes(someone(slot, id), [0; 3], id != 2, SmallRow { country: id, value: 10 }) }
+    kept.ends(3, [0; 4], 0)
+    assert kept.tell(.CountryAppearance, stretch.at(.CountryAppearance, 7), false, false) is .Whole(rows) && rows.len() == 3
+    assert kept.begins() == .Some(3)
+    // Not the same object, not the same words, or something of it was missing.
+    assert kept.holds(someone(1, 1), [0; 3]) && !kept.holds(someone(1, 1), [1, 0, 0]) && !kept.holds(someone(2, 2), [0; 3]) && !kept.holds(someone(5, 8), [0; 3]) && !kept.holds(someone(9, 9), [0; 3])
+    kept.stays(someone(1, 1))
+    kept.takes(someone(2, 7), [0; 3], true, SmallRow { country: 7, value: 11 })
+    kept.ends(4, [0; 4], 0)
+    let told = kept.tell(.CountryAppearance, stretch.at(.CountryAppearance, 8), false, false)
+    assert told == .Changed { on: 7, rows: [SmallRow { country: 7, value: 11 }], gone: [uint.U128.from_u64(2)], kept: [] }
+    // A reader that never came to its end leaves nothing to carry over.
+    let _ = kept.begins()
+    assert kept.begins().is_none()
+}
+
+test "a flagship that got another name changes a country that nobody touched" {
+    let counts: Kept<record.tables.domains.presentation.CountryCounterInputRow> = Kept.new()
+    let _ = counts.begins()
+    let empty = counts_row(blank_counts(1), engine.country.CounterRosters { capture_sent_expeditionaries: true }, engine.country.EffectRosters {}, .None)
+    counts.takes(someone(1, 1), [0; 3], true, move empty)
+    counts.ends(1, [0; 4], 0)
+    let _ = counts.begins()
+    counts.stays(someone(1, 1))
+    rename_flagship(mut counts, 1, false, [])
+    assert counts.changed.is_empty()
+    rename_flagship(mut counts, 1, true, b"Tirpitz")
+    assert counts.changed == [1] && counts.all[0].row.pride_name == .Value(.Some(b"Tirpitz".to_vec()))
+    rename_flagship(mut counts, 1, true, b"Tirpitz")
+    assert counts.changed == [1]
+}

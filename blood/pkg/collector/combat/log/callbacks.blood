@@ -1,0 +1,113 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
+///
+/// `log_template` is a tap in the middle of the function that `log_result` stands around (0xd3b290, 1079 bytes), so it only ever comes inside of that one.
+namespace collector.combat.log
+
+priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the combat log came before the game was located") }
+
+pub fn log_pruned_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let before: Option<u64> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        before = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { pruning_begins(call.arguments[0]) } }
+    }
+    call.kept[0] = before ?? 0
+    went_on(.Some(before.is_some()))
+}
+pub fn log_pruned_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    pruning_ends(call.kept[0])
+    true
+}
+pub fn log_group_created_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            group_created(call.arguments[0], call.arguments[1])
+            true
+        } }
+    })
+}
+priv fn month_after(call: collector.core.Call, kind: u8) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            month_written(call.arguments[0], kind)
+            true
+        } }
+    })
+}
+/// The second argument is the reason for the loss, which is the kind of the list.
+pub fn log_own_equipment_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { month_after(call, call.arguments[1].to_u8()) }
+pub fn log_own_variant_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { month_after(call, call.arguments[1].to_u8()) }
+pub fn log_enemy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { month_after(call, ENEMY_KIND) }
+pub fn log_recovered_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { month_after(call, RECOVERED_KIND) }
+pub fn log_manpower_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            manpower_written(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn log_result_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            result_written(call.arguments[0], call.arguments[1], call.arguments[2].to_u32())
+            true
+        } }
+    })
+}
+pub fn log_template_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    let (owner, entry) = (notice.register(.R13), notice.register(.Rdi))
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            template_counted(owner, entry)
+            true
+        } }
+    })
+}
+pub fn log_group_pruned_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let kept: Option<[u64; 2]> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        kept = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { lists_counted(call.arguments[0]) } }
+    }
+    call.kept = kept ?? UNCOUNTED
+    went_on(.Some(kept.is_some()))
+}
+pub fn log_group_pruned_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            lists_pruned(call.arguments[0], call.kept)
+            true
+        } }
+    })
+}
+pub fn log_group_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            group_destroyed(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn log_battle_allocated_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            battle_kept(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn log_battle_allocated_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { battle_placed(call.result.to_u32()) }
+    true
+}
+pub fn log_battle_released_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { battle_released(call.arguments[0].to_u32()) }
+    true
+}
+pub fn log_battles_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { lose(WAS_RESET) }
+    true
+}
+pub fn log_battles_loaded_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { lose(WAS_LOADED) }
+    true
+}
