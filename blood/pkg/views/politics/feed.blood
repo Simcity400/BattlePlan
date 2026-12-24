@@ -225,7 +225,19 @@ fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.
         if flag_of_change(moment, side, members, on) is .Some(art) { told.art = art }
         table.push(moment_line(moment, told, columns, on))
     }
-    log_ended(options, move table, page, false, "No Matching Events", "No Events")?
+    let (newer, older) = around_page(page)
+    if newer > 0 || older > 0 { table.spec.paged = .Some(widget.table.Paged { newer, older }) }
+    views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", false)?
+}
+/// How many moments are newer than those of the page, and how many older. A moment has several rows, so its place counts and not theirs.
+priv fn around_page(page: facts.kit.Page) -> (u64, u64) {
+    if page.rows.is_empty() { return (0, 0) }
+    let (least, most) = (page.rows[0].position, page.rows[0].position)
+    for row in page.rows {
+        least = std.num.min(least, row.position)
+        most = std.num.max(most, row.position)
+    }
+    (page.total.saturating_sub(most + 1), least)
 }
 /// The flag of the faction that a country joined or left, instead of the moment's own picture. The outer nothing: it is no such moment, or
 /// nobody knows of which faction the country was a member.

@@ -95,38 +95,6 @@ fn choices_page(options: views.shared.Options, on: views.shared.Known) -> facts.
     ask
 }
 
-/// The end of a log's table. `noun`: one row and many. An empty one says whether the search, a switch or the country leaves none, or that
-/// there are none at all; the search and the country can be cleared right there. `is_sifted`: some kinds of rows are switched off.
-fn log_ended(options: views.shared.Options, move table: widget.table.Builder, page: facts.kit.Page, is_sifted: bool, matching: str, every: str) -> widget.table.Model fails { views.shared.Fault } {
-    let own = move table
-    let (offset, older) = around_page(page)
-    if offset > 0 || older > 0 { own.spec.paged = .Some(widget.table.Paged { newer: offset, older }) }
-    if page.total == 0 {
-        own.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) })
-        if page.gaps.is_empty() {
-            if !game.text.trim(options.text(views.shared.SEARCH)).is_empty() { fail nothing_matches(matching, views.shared.SEARCH, views.shared.CLEAR_SEARCH) }
-            if !is_sifted {
-                // The country in the page's header is not the widget's to clear.
-                let is_one = options.country(views.shared.COUNTRY) is .Some(_)
-                if is_one && !options.look.follows_header { fail nothing_matches(matching, views.shared.COUNTRY, views.shared.CLEAR_FILTER) }
-                if !is_one && !options.countries(views.shared.COUNTRIES).is_empty() { fail nothing_matches(matching, views.shared.COUNTRIES, views.shared.CLEAR_FILTER) }
-                own.spec.empty = .Some(widget.table.NoRows { message: every.clone() })
-            }
-        }
-    }
-    views.shared.built(move own)?
-}
-priv fn nothing_matches(words: str, option: str, label: str) -> views.shared.Fault { views.shared.asking(.NoMatch, value.body.Ask { title: .Some(words.clone()), control: .Some(.Pick(value.body.Pick.every(option, label))), rows: [] }) }
-/// How many rows are newer than those of the page, and how many older. Places are counted from the oldest.
-fn around_page(page: facts.kit.Page) -> (u64, u64) {
-    if page.rows.is_empty() { return (0, 0) }
-    let (least, most) = (page.rows[0].position, page.rows[0].position)
-    for row in page.rows {
-        least = std.num.min(least, row.position)
-        most = std.num.max(most, row.position)
-    }
-    (page.total.saturating_sub(most + 1), least)
-}
 /// The rows of a page in the order in which a log's table takes them, the newest last.
 fn oldest_first(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
 
@@ -214,8 +182,8 @@ fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut w
             table.push(move below)
         }
     }
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Decision" } else { "Decisions" }}")
-    log_ended(options, move table, page, kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(_), "No Matching Decisions", "No Decisions")?
+    views.shared.log_counted(page, "Decision", "Decisions", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Decisions", "No Decisions", kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(_))?
 }
 /// Whether what a row says changes with the hour: an active decision with a timer.
 priv fn runs_out(work: views.shared.Work, names: facts.kit.Names, row: u64) -> bool { if status_word(names, row) != "Active" { false } else if (try work.page(0)) is .Ok(page) { exact_at(page.answer, DECISION_TIMER, row) is .Some(_) } else { false } }
@@ -438,9 +406,9 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
             table.push(move below)
         }
     }
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Event" } else { "Events" }}")
+    views.shared.log_counted(page, "Event", "Events", mut table)
     let is_sifted = options.toggle(AWAITING_OPTION) || kept_words(options, CHOICE_KIND_COLUMN, EVENT_SWITCHES, "") is .Some(_)
-    log_ended(options, move table, page, is_sifted, "No Matching Events", "No Events")?
+    views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", is_sifted)?
 }
 /// Whether the row counts time: it waits, or nobody knows what became of it.
 priv fn is_waiting(option: value.Value<value.Text>) -> bool {
