@@ -284,21 +284,52 @@ priv struct LaneOfRun {
     lane: u64
 }
 
+/// What is read of a file before its epochs, one piece on each thread: the keys of a table, or the notes of a run. In a long run these
+/// take longer than all keys.
+priv enum Early {
+    Notes(u64)
+    Keys(u64)
+}
+
+priv enum EarlyRead {
+    Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
+    Keys(RowsNews)
+}
+
+/// The place in the history of a run that is where it was, or none when it has to be read.
+priv fn History.same_run(history: History, place: record.file.RunRef) -> Option<u64> {
+    let before = history.run_place(place.run)
+    if before is .Some(held) && history.runs[held].place is .Some(known) && known == place { before } else { .None }
+}
+
 /// Reads what `on` has that the history lacks: the runs that lie elsewhere in the file than before, and of them the epochs and keys
 /// that do. Everything else is as it was, and stays. `on` should hold its epochs.
 pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
-    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], rows: history.rows.follow(on), unheld: [], epochs: 0, keys: 0, joints: 0 }
-    for table in news.rows { news.keys += table.read }
+    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], rows: [], unheld: [], epochs: 0, keys: 0, joints: 0 }
+    let early: Vec<Early> = []
+    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None { early.push(.Notes(at)) } }
+    for at in 0..history.rows.tables.len() { early.push(.Keys(at)) }
+    let notes: Vec<Option<Result<Option<record.hour.ReadMarks>, record.file.Refused>>> = [.None for _ in on.runs]
+    let early_read = std.tasks.par_map_dynamic(early, 1) { piece => history.read_early(on, piece) }
+    for one in move early_read {
+        match move one {
+            .Notes(at, read) => { notes[at] = .Some(read) }
+            .Keys(rows) => {
+                news.keys += rows.read
+                news.rows.push(rows)
+            }
+        }
+    }
     for at in 0..on.runs.len() {
         let place = on.container.runs[at].clone()
         let before = history.run_place(place.run)
-        if before is .Some(held) && history.runs[held].place is .Some(known) && known == place {
+        let .Some(read) = std.mem.replace(mut notes[at], .None) else {
             news.runs.push(RunNews { before, is_new: false, now: RunHistory.nothing(), stay: [] })
             continue
         }
         // A run that begins at another hour is another run.
         if before is .Some(held) && history.runs[held].first != place.first { before = .None }
-        let now = history.begin_run(on, on.runs[at], place, mut news.unheld)
+        let now = history.begin_run(on, on.runs[at], place, read, mut news.unheld)
         news.runs.push(RunNews { before, is_new: true, now, stay: Vec.filled(history.lanes.len(), 0u64) })
     }
     // With other runs the eras get other numbers. No two states of any recording have the same digest.
@@ -339,6 +370,17 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     news.take_eras(history, move made)
     news.check_joints(history)
     news
+}
+
+priv fn History.read_early(history: History, on: record.file.Recording, piece: Early) -> EarlyRead needs { record.file.Reading, std.tasks.Tasks } {
+    match piece {
+        .Notes(at) => {
+            let unpacker = on.container.unpacker()
+            defer unpacker.close()
+            .Notes(at, try on.read_marks(on.runs[at], mut unpacker))
+        }
+        .Keys(at) => .Keys(history.rows.tables[at].follow(on))
+    }
 }
 
 /// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. When there was something new, a view has
@@ -441,12 +483,10 @@ priv fn stamped(stamp: u64, value: u64) -> u64 {
 }
 
 /// A run before its epochs are read: how its tables stand, and which of them can be held.
-priv fn History.begin_run(history: History, on: record.file.Recording, run: record.file.Run, move place: record.file.RunRef, mut unheld: Vec<Unheld>) -> RunHistory needs { record.file.Reading } {
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
+priv fn History.begin_run(history: History, on: record.file.Recording, run: record.file.Run, move place: record.file.RunRef, move notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>, mut unheld: Vec<Unheld>) -> RunHistory {
     let begun = RunHistory {
         run: run.directory.run, first: run.directory.first, through: run.directory.through, place: .Some(place), lanes: [[] for _ in history.lanes], marks: [], tables: []
-        rules: [(table.table, table.refresh) for table in run.directory.tables], notes: try on.read_marks(run, mut unpacker)
+        rules: [(table.table, table.refresh) for table in run.directory.tables], notes
     }
     for at in 0..history.tables.len() {
         let id = history.tables[at]
