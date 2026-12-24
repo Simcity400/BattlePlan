@@ -1,0 +1,40 @@
+/// `world.weather-temperature`: the mean temperature of each strategic region.
+///
+/// The recording has the temperature of the provinces only now and then, and a number to check each hour by. What lies between is worked out
+/// as the game does it (`record.tables.domains.weather.temperature`), hour after hour from the last whole reading. That is too much for a
+/// frame, and the means are too many for the file. So they are found when a page shows them first, one chain for each whole reading, side by
+/// side, and stay in memory as long as a page wants them. An hour whose check does not hold is refused.
+namespace facts.world
+
+/// The means of a run, by region and hour. No recording holds them.
+pub struct Temperatures {
+    pub run: u32
+    first: i32
+    areas: Vec<u32>
+    /// Hour after hour, a mean in hundred-thousandths of a degree for each region.
+    means: Vec<i32>
+    dark: Vec<facts.kit.DarkHours>
+    reasons: Vec<str>
+}
+
+/// What the game's files say of the weather: as the recording has it, else from the files themselves.
+pub fn temperature_content(tables: facts.kit.Tables) -> Result<record.tables.domains.weather.temperature.Content, str> needs { facts.kit.Content } { sys.missing() }
+/// Works out the means of a run. Fails when the recording was written anew.
+///
+///     let content = facts.world.temperature_content(tables)
+///     let own = facts.world.find_temperatures(on, run, content, mut unpacker)?
+///
+/// Never in a frame. The design reckons with 0.1 to 0.2 s for the whole campaign on this computer, 0.3 to 0.4 s on four cores, and 25 MB.
+pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } { sys.missing() }
+/// Adds the hours that were recorded since, for a recording that goes on.
+pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } { sys.missing() }
+
+/// The place of the figure, in degrees with five decimals.
+pub const TEMPERATURE: u64 = 0
+pub fn temperatures_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// A row for each region with provinces, by number. Names and keys: `weather_region_names`, `weather_key`.
+/// In a frame: one row of means is copied, a figure for each region.
+pub fn temperatures(at: record.file.RunHour, found: Temperatures) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Puts the lines of some hours of the run into a chart, a line for each region that is not left out.
+/// In a frame: nothing, unless a step of the chart ends; then the means of its hours.
+pub fn Temperatures.draw(found: Temperatures, first: i32, last: i32, unshown: [u32], mut out: facts.kit.Points) { sys.missing() }

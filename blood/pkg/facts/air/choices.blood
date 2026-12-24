@@ -1,0 +1,37 @@
+/// The lists that options are chosen from: `air.loss-regions`, `air.loss-causes` and `air.strategic-regions`. Their rows have a name
+/// and no figure, and each holds for as long as no row comes or goes.
+namespace facts.air
+
+@derive(Copy, Eq, Hash)
+pub enum RegionList { WithLosses, All }
+
+pub fn regions_reads(list: RegionList) -> Vec<facts.kit.Field> { sys.missing() }
+pub fn regions_refused(tables: facts.kit.Tables, list: RegionList) -> Option<value.missing.Missing> { sys.missing() }
+/// Strategic regions by number: those that `AirLossTotals` counts something in, or all that `WeatherRegions` has. Empty ones are left out
+/// of all unless hidden regions are shown.
+/// In a frame: nothing while the rows stay; else one pass over the table.
+pub fn regions(tables: facts.kit.Tables, at: record.file.RunHour, list: RegionList) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// One text: the region's name.
+pub fn region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+pub fn causes_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn causes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The causes that `AirLossTotals` counts something for, by number.
+pub fn causes(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn cause_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// The number that stands for a row of these lists, `16`.
+pub fn number_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// "Aircraft Combat", or "Cause 9 (Unproved)" for a number that nobody has explained.
+pub fn cause_label(cause: u32) -> str { sys.missing() }
+
+/// The name of a strategic region in the game's texts, or "Region 16" with the reason. `absent`: what is said of one that the game's files
+/// do not have; the datasets have different words for it.
+///
+///     facts.air.region_name(16, facts.air.NO_REGION)
+///
+/// In a frame: only for names that the page has not asked yet.
+pub fn region_name(area: u32, absent: str) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub const NO_REGION: str = "This strategic region is not in the recording's game content"
+/// Whether a region is left out: number 0 where the game's files have none, and empty ones unless hidden regions are shown.
+pub fn is_region_unshown(area: u32) -> bool needs { facts.kit.Content } { sys.missing() }

@@ -1,0 +1,90 @@
+/// `air.losses`: aircraft that each country lost and shot down, and what it lost them to.
+///
+/// The recorder counts them from nothing in every run, by country, strategic region and cause, so a line takes along what the runs before
+/// had counted. Whether something is missing from that count tells the log of losses, which is a finding. The hour of a load is the
+/// parent's.
+namespace facts.air
+
+/// Which regions and causes are counted. A dataset is copied all over the page, so this is only a number for lists that `LossFilters` holds.
+@derive(Copy, Eq, Hash)
+pub struct LossFilter { regions: u32, causes: u32 }
+/// Everything is counted. It needs no list.
+pub const EVERY_LOSS: LossFilter = LossFilter { regions: 0, causes: 0 }
+
+/// The lists behind all filters of a recording that is open, each once. Whoever keeps the entries of its lines keeps this beside them.
+pub struct LossFilters { lists: Vec<Vec<u32>>, refused: Vec<str> }
+pub fn LossFilters.new() -> LossFilters { sys.missing() }
+/// The filter of some regions and causes, in any order. Without any all of them count.
+///
+///     let only = filters.of([16, 17], [])
+///     Dataset.AirLosses { only }
+pub fn LossFilters.of(mut filters: LossFilters, regions: [u32], causes: [u32]) -> LossFilter { sys.missing() }
+/// The same from the choices of a question, numbers with commas. A text that is no such list gives a filter whose answers say so.
+pub fn LossFilters.read(mut filters: LossFilters, regions: str, causes: str) -> LossFilter { sys.missing() }
+/// `regions=16,17&causes=`, as in `Descriptor.choices`.
+pub fn LossFilters.spelled(filters: LossFilters, filter: LossFilter) -> str { sys.missing() }
+/// A filter with its lists, in rising order; nothing stands for all. `refused`: why it is none.
+pub struct LossesWanted { pub regions: Option<Vec<u32>>, pub causes: Option<Vec<u32>>, pub refused: Option<str> }
+pub fn LossFilters.wanted(filters: LossFilters, filter: LossFilter) -> LossesWanted { sys.missing() }
+pub fn LossesWanted.every() -> LossesWanted { sys.missing() }
+pub fn LossesWanted.takes(wanted: LossesWanted, area: u32, cause: u32) -> bool { sys.missing() }
+
+/// An hour in which a loss could not be credited because the links of the countries were not whole.
+@derive(Copy, Eq, record.rows.Value)
+pub struct StrayLoss { pub hour: i32, pub area: Option<u32>, pub cause: Option<u32> }
+/// The finding: what the totals lack. `dark`: hours in which the log of losses was not whole.
+@derive(Eq, record.rows.Value)
+pub struct AirLossHoles { pub dark: Vec<facts.kit.DarkHours>, pub strays: Vec<StrayLoss>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for AirLossHoles {
+    fn name() -> str { "air-loss-holes" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: AirLossHoles, first: i32, through: i32) -> bool { sys.missing() }
+}
+/// Goes through a run for `AirLossHoles`.
+pub struct AirLossSweep { found: AirLossHoles }
+pub fn AirLossSweep.new() -> AirLossSweep { sys.missing() }
+pub fn AirLossSweep.found(mut sweep: AirLossSweep) -> AirLossHoles { sys.missing() }
+impl facts.sweep.Sweep for AirLossSweep {
+    fn reads(sweep: AirLossSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: AirLossSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: AirLossSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: AirLossSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: AirLossSweep, through: i32) { sys.missing() }
+}
+
+/// Whose losses a row of `AirLossTotals` holds.
+@derive(Copy, Eq, Ord, Hash)
+pub struct AirLossKey { pub slot: u32, pub country: u32, pub area: u32, pub cause: u32 }
+/// What the runs before had counted: dealt, taken, and how many of each were not recorded. Only what the filter takes is in it.
+pub struct AirLossEntry { from: i32, wanted: LossesWanted, before: facts.kit.Banked<AirLossKey> }
+pub fn AirLossEntry.first(from: i32, wanted: LossesWanted) -> AirLossEntry { sys.missing() }
+pub fn AirLossEntry.handed_on(entry: AirLossEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: AirLossHoles) -> AirLossEntry { sys.missing() }
+
+/// The places of the figures, with five decimals. Behind them stands a part column for each cause that the filter takes: the six that are
+/// known, and then those that the recording has besides, by number.
+pub const LOST: u64 = 0
+pub const SHOT_DOWN: u64 = 1
+/// The parts of the lines: a line's key is the slot times 2^32 and one of these.
+pub const LOST_LINE: u32 = 0
+pub const SHOT_DOWN_LINE: u32 = 1
+
+pub fn air_losses_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn air_losses_refused(tables: facts.kit.Tables, wanted: LossesWanted) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country that is held at the hour.
+///
+///     answer.figure(facts.air.LOST, row)
+///     answer.figure(answer.parts[0].figures, row)       // to the first cause
+///
+/// In a frame: one pass over `AirLossTotals`, a row for each country, region and cause so far, and over what was counted before.
+pub fn air_losses(tables: facts.kit.Tables, at: record.file.RunHour, found: AirLossHoles, entry: AirLossEntry) -> facts.kit.Answer { sys.missing() }
+/// What the columns of the causes are called. Every one has the colour of its place.
+pub fn air_loss_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames { sys.missing() }
+
+/// The lines of the same figures. They count on from the runs before, so they are drawn with the entry of the run.
+/// In a frame: nothing, unless a step of the chart ends; then the hours of one step.
+pub struct AirLossDrawing { holes: AirLossHoles, entry: AirLossEntry }
+pub fn AirLossDrawing.of(found: AirLossHoles, entry: AirLossEntry) -> AirLossDrawing { sys.missing() }
+impl facts.sweep.Drawing for AirLossDrawing {
+    fn looks_at(drawing: AirLossDrawing) -> Vec<facts.kit.Field> { sys.missing() }
+    fn put_lines(mut drawing: AirLossDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

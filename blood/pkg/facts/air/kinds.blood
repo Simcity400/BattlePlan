@@ -1,0 +1,30 @@
+/// A country's whole split into kinds: aircraft by type (`air.force-parts`), and ships by class or role (`naval.navy-classes`, in
+/// `facts.naval`). Both have the same rules for when the parts are told, and in which order they stand.
+namespace facts.air
+
+/// A kind as a part column has it. `key`: its word, or one that begins with a colon where the recording has none (`:variant/4711`).
+/// `order`: its place among the game's units, if it has one.
+@derive(Eq)
+pub struct SplitKind { pub key: str, pub order: Option<u32> }
+/// Puts kinds into the order of the columns: those with a word before those without, those with a place before the others, then by place
+/// and by word. A key stands in it once; of two equal keys the one with the earlier place stays.
+pub fn in_order(move kinds: Vec<SplitKind>) -> Vec<SplitKind> { sys.missing() }
+/// The place among the colours for series: the kind's own, or that of its column.
+///
+///     facts.air.kind_series(kinds[2], 2)
+pub fn kind_series(kind: SplitKind, column: u64) -> u8 { sys.missing() }
+
+/// The parts of a country's whole, one for each kind, and why they are not told. A kind that the country has nothing of is 0.
+@derive(Eq)
+pub struct SplitWhole { pub parts: Vec<Option<i64>>, pub why: Option<str> }
+/// What each kind has of a whole. `held`: the kind's place and what was counted of it; a kind may come more than once and is added up.
+/// `not_counted`: what is said when one of them was not recorded.
+///
+///     let split = facts.air.split_whole(.Some(120), [(0, .Some(100)), (2, .Some(20))], 3, "The ships of a class were not recorded at this hour")
+///     // parts: 100, 0, 20
+///
+/// Without any part, or when they do not add up to the whole, none of them is told: `NOT_SPLIT`, `NOT_RECONCILED`. When one was not recorded
+/// the others stay. In a frame: one pass over `held`; two lists are made for each country.
+pub fn split_whole(whole: Option<i64>, held: [(u64, Option<i64>)], kinds: u64, not_counted: str) -> SplitWhole { sys.missing() }
+pub const NOT_SPLIT: str = "Part breakdown was not recorded at this hour"
+pub const NOT_RECONCILED: str = "Part breakdown does not reconcile with the recorded total at this hour"

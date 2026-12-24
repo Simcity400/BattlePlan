@@ -1,0 +1,47 @@
+/// What air wings do and where: `air.missions`, `air.region-wings`, `air.theatres` and `air.theatre-regions`. All need their hour alone.
+namespace facts.air
+
+/// How many kinds of mission the game has.
+pub const MISSIONS: u64 = 18
+/// The places of the figures of `air.missions`: the wings, then the aircraft on each mission.
+pub const MISSION_WINGS: u64 = 0
+pub const FIRST_MISSION: u64 = 1
+
+pub fn missions_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn missions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country and strategic region with wings: the slot above, the region below in the key.
+///
+///     answer.figure(facts.air.FIRST_MISSION + 3, row)       // aircraft on the fourth mission
+///
+/// In a frame: one pass over `AirMissionCounts` with its 19 columns. A page of one country asks with `Which.countries`.
+pub fn missions(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// One text: the region's name.
+pub fn mission_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/16`
+pub fn mission_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }
+/// What a mission is called in the game's texts, or "Air Mission 4". It heads the mission's column.
+pub fn mission_label(mission: u64) -> str needs { facts.kit.Content } { sys.missing() }
+
+/// The place of the figure of `air.region-wings`.
+pub const REGION_WINGS: u64 = 0
+pub fn region_wings_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn region_wings_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// Strategic regions with wings on a mission, by number. In a frame: one pass over `AirRegionWings`, a row for each such region.
+pub fn region_wings(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+
+pub fn theatres_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn theatres_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The air theatres by number. In a frame: one pass over `AirTheatres`.
+pub fn theatres(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// One text: the theatre's name, out of the recording.
+pub fn theatre_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+
+/// The place of the figure of `air.theatre-regions`: the theatre's number.
+pub const THEATRE: u64 = 0
+pub fn theatre_regions_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn theatre_regions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// Which strategic regions the wings of a theatre fly in, by theatre (above) and region (below in the key).
+/// In a frame: a search in `AirWings` for each wing of a theatre, as many as there are wings; nothing while none of the three tables moves.
+pub fn theatre_regions(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// `4711/16`
+pub fn theatre_region_key(key: facts.kit.RowKey) -> str { sys.missing() }

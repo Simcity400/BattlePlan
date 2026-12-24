@@ -1,0 +1,15 @@
+/// Nuclear weapons: `world.nuclear-arsenal`, lines that stand in a column, and `world.nuclear-types`, the same by type.
+namespace facts.world
+
+pub fn nuclear_lines() -> facts.kit.ColumnLines { sys.missing() }
+
+/// The place of the figure; behind it stands a part column for each type that a shown country has, by the type's number.
+pub const NUKES: u64 = 0
+
+pub fn nuclear_types_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn nuclear_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country with a stockpile. The whole is added up in 32 bits and wraps, as the game's top bar does; the parts are then not
+/// told. In a frame: one pass over `Nukes`, a row for each country and type.
+pub fn nuclear_types(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// What the columns of the types are called.
+pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }

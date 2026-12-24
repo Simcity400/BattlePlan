@@ -1,0 +1,54 @@
+/// Land: `world.territory`, lines that stand in columns, `world.territory-share`, each country's part of the world, and
+/// `world.territory-regions`, the same by strategic region.
+namespace facts.world
+
+@derive(Copy, Eq, Hash)
+pub enum TerritoryMeasure { States, Provinces, VictoryPoints, Area }
+@derive(Copy, Eq, Hash)
+pub enum TerritoryRule { Controlled, Owned, Occupied }
+/// Nobody counts occupied land by region.
+@derive(Copy, Eq, Hash)
+pub enum RegionRule { Controlled, Owned }
+/// `states`, `victoryPoints`; `controlled`: the words of the choices and of the options.
+pub fn TerritoryMeasure.word(measure: TerritoryMeasure) -> str { sys.missing() }
+pub fn TerritoryRule.word(rule: TerritoryRule) -> str { sys.missing() }
+pub fn RegionRule.word(rule: RegionRule) -> str { sys.missing() }
+
+/// What a measure by a rule is called.
+///
+///     facts.world.territory_words(.VictoryPoints, .Owned).label      // "Victory Points Owned"
+pub struct TerritoryWords { pub label: str, pub verb: str, pub unit: str, pub missing: str, pub not_recorded: str, pub world_not_recorded: str }
+pub fn territory_words(measure: TerritoryMeasure, rule: TerritoryRule) -> TerritoryWords { sys.missing() }
+
+pub fn territory_lines(measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.ColumnLines { sys.missing() }
+
+/// The place of the figure of both tables of parts. Their one owner is the world.
+pub const TERRITORY_VALUE: u64 = 0
+pub const WORLD: str = "world"
+/// The words of parts that are no country and no region: land that nobody holds, a region that was not recorded, and what is left of a
+/// country's whole when some of its regions were not.
+pub const UNHELD: str = "~unheld"
+pub const NO_REGION: str = "~region"
+pub const UNREAD: str = "~unread"
+
+pub fn territory_share_reads(measure: TerritoryMeasure, rule: TerritoryRule) -> Vec<facts.kit.Field> { sys.missing() }
+pub fn territory_share_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The world's whole and a part for each country. In a frame: one pass over `TerritoryTotals`, a row for each country.
+pub fn territory_share(tables: facts.kit.Tables, at: record.file.RunHour, measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.Answer { sys.missing() }
+
+pub fn territory_regions_reads(measure: TerritoryMeasure, rule: RegionRule) -> Vec<facts.kit.Field> { sys.missing() }
+pub fn territory_regions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The world's whole, below it each country, and below those each region. A state that lies in several regions counts as a fraction in
+/// each; one that is no exact decimal is told to six places, as a part.
+///
+///     let home = facts.world.regions_of(answer, slot)               // where a country is at home, for the weather
+///
+/// In a frame: one pass over `TerritoryRegionTotals`, a row for each country and region; the fractions of a country are added exactly.
+pub fn territory_regions(tables: facts.kit.Tables, at: record.file.RunHour, measure: TerritoryMeasure, rule: RegionRule) -> facts.kit.Answer { sys.missing() }
+/// The regions of a country with what it has there in thousandths, by region.
+pub fn regions_of(answer: facts.kit.Answer, slot: u32) -> Vec<(u32, i32)> { sys.missing() }
+
+/// The texts, colours and pictures of a table of parts (`facts.shared.PartKey`), for both.
+pub fn territory_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `world/GER#1/16`
+pub fn territory_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }

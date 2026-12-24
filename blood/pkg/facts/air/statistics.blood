@@ -1,0 +1,34 @@
+/// `air.statistics`: the game's yearly air statistics of a country in a strategic region, twelve of its own and the same twelve of its
+/// enemies. `air.statistic-channels`: what the twelve are called, for the option.
+namespace facts.air
+
+pub const STATISTICS: u64 = 12
+/// The places of the figures: the country's slot, the region's number, the twelve of its own and the twelve of its enemies. The first of
+/// each twelve has three decimals, the others five.
+pub const STATISTIC_VIEWER: u64 = 0
+pub const STATISTIC_REGION: u64 = 1
+pub const FIRST_OWN: u64 = 2
+pub const FIRST_ENEMY: u64 = 14
+
+pub fn statistics_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn statistics_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country and region: the slot above, the region below in the key.
+///
+///     let one = facts.air.statistics(tables, at, Which.countries([slot]))
+///     one.figure(facts.air.FIRST_OWN + 3, row)              // fighters lost, its own
+///
+/// In a frame: one pass over `AirStatistics`; 24 figures for each row that is asked for.
+pub fn statistics(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// One text: the region's name.
+pub fn statistic_region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `1>16`
+pub fn statistic_key(key: facts.kit.RowKey) -> str { sys.missing() }
+/// What a statistic is called in the game's texts, or "Channel 4 (Enemy)". It heads the column.
+pub fn statistic_label(statistic: u64, of_enemy: bool) -> str needs { facts.kit.Content } { sys.missing() }
+
+pub fn channels_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn channels_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The twelve statistics, whatever the hour. In a frame: nothing, they hold for as long as `AirStatistics` is whole.
+pub fn channels(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// One text: "Fighters Lost / Fighters Destroyed".
+pub fn channel_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

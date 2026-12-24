@@ -1,0 +1,90 @@
+/// `air.bombing` and `air.bombing-totals`: what aircraft destroyed, by building and state, and in all.
+///
+/// Both rest on one finding (`Bombing`): the log of damage has each raid only in its own hour, and the totals have to know in which hours
+/// it could not be read. The hour of a load is the parent's for both.
+namespace facts.air
+
+@derive(Copy, Eq, Hash)
+pub enum BombingDirection { Taken, Dealt }
+
+/// Damage to one kind of building in one state in an hour, in ten-millionths of a level. `attacker`, `victim`: slots, or
+/// `NO_COUNTRY`. `is_aircraft`: false where the recording does not say what did it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDamage { pub hour: i32, pub attacker: u32, pub victim: u32, pub building: u32, pub area_state: u32, pub units: i64, pub is_aircraft: bool }
+pub const NO_COUNTRY: u32 = 4_294_967_295
+/// The hour from which the recording spells a type of building. `word`: a place in `Bombing.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpelling { pub hour: i32, pub building: u32, pub word: u32 }
+/// The finding. `dark`: hours in which the log of damage was not whole. `unplaced`: hours in which nobody could say which country a
+/// number stands for; `struck` are those of them with damage by aircraft.
+@derive(Eq, record.rows.Value)
+pub struct Bombing {
+    pub damage: Vec<FoundDamage>
+    pub spelled: Vec<FoundSpelling>
+    pub dark: Vec<facts.kit.DarkHours>
+    pub unplaced: Vec<facts.kit.DarkHours>
+    pub struck: Vec<i32>
+    pub texts: Vec<Vec<u8>>
+}
+impl facts.sweep.Lasting for Bombing {
+    fn name() -> str { "bombing" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Bombing, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+/// Goes through a run for `Bombing`.
+pub struct BombingSweep { found: Bombing }
+pub fn BombingSweep.new() -> BombingSweep { sys.missing() }
+pub fn BombingSweep.found(mut sweep: BombingSweep) -> Bombing { sys.missing() }
+impl facts.sweep.Sweep for BombingSweep {
+    fn reads(sweep: BombingSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: BombingSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: BombingSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: BombingSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: BombingSweep, through: i32) { sys.missing() }
+}
+
+/// The place of the figure, in levels of a building with seven decimals.
+pub const BOMBING_VALUE: u64 = 0
+
+/// Damage to one kind of building in one state of a country up to and with an hour.
+@derive(Copy, Eq)
+struct DamageSum { slot: u32, building: u32, area_state: u32, hour: i32, units: game.number.Wide }
+/// What a line brings into a run, and the damage of the run as running sums, so that an hour is looked up and not added up.
+pub struct BombingEntry { from: i32, sums: Vec<DamageSum>, uncounted: facts.kit.Uncounted, unattributed: Option<i32>, unsupported: Vec<(u32, i32)>, words: Vec<str> }
+/// `found`: what was found in the run that the line comes into.
+pub fn BombingEntry.first(from: i32, found: Option<view Bombing>, direction: BombingDirection) -> BombingEntry { sys.missing() }
+/// `next`: what was found in the run that follows.
+pub fn BombingEntry.handed_on(entry: BombingEntry, over: facts.kit.Handover, found: Bombing, next: Option<view Bombing>, direction: BombingDirection) -> BombingEntry { sys.missing() }
+
+pub fn bombing_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn bombing_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn bombing_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country, below it one for each kind of building, and below those one for each state.
+///
+///     let one = facts.air.bombing(tables, at, found, entry, .Taken, Which.countries([slot]))
+///
+/// In a frame: two searches for each kind of building and state that an asked country ever had damage in, 20 to 200 for a country at war.
+/// `which` saves the other countries.
+pub fn bombing(tables: facts.kit.Tables, at: record.file.RunHour, found: Bombing, entry: BombingEntry, direction: BombingDirection, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// The texts, colours and pictures of a table of parts (`facts.shared.PartKey`).
+pub fn bombing_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/building:infrastructure/state:64`
+pub fn bombing_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// The places of the figures of the totals.
+pub const TOTAL_TAKEN: u64 = 0
+pub const TOTAL_DEALT: u64 = 1
+
+/// Whose totals a row of `BombingTotals` holds: a slot, a country's number, and what did the damage.
+@derive(Copy, Eq, Ord, Hash)
+pub struct BombingTotalKey { pub slot: u32, pub country: u32, pub cause: u8 }
+/// What the runs before had counted: dealt, taken, and how many of each were not recorded.
+pub struct BombingTotalsEntry { from: i32, before: facts.kit.Banked<BombingTotalKey> }
+pub fn BombingTotalsEntry.first(from: i32) -> BombingTotalsEntry { sys.missing() }
+pub fn BombingTotalsEntry.handed_on(entry: BombingTotalsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Bombing) -> BombingTotalsEntry { sys.missing() }
+
+pub fn bombing_totals_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn bombing_totals_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country that is held at the hour. In a frame: one pass over `BombingTotals`, a row for each country and cause.
+pub fn bombing_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: Bombing, entry: BombingTotalsEntry) -> facts.kit.Answer { sys.missing() }

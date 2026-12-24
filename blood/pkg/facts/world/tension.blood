@@ -1,0 +1,22 @@
+/// `world.tension`: world tension, and what each country adds to it. Lines only.
+namespace facts.world
+
+/// The parts of the lines, all with five decimals: a line's key is the slot times 2^32 and one of these. The whole and the sum before the
+/// game caps it stand on slot 0, the sum only while it is not the whole.
+pub const TENSION_ADDED: u32 = 0
+pub const TENSION_WHOLE: u32 = 1
+pub const TENSION_SHARE: u32 = 2
+pub const TENSION_SUM: u32 = 3
+
+/// What a country adds as a part of the tension that is shown, rounded half away from nothing.
+///
+///     facts.world.tension_share(.Some(2_500_000), .Ok(50_000_000), .Ok(60_000_000))      // .Ok(2_083_333)
+pub fn tension_share(added: Option<i64>, whole: Result<i64, str>, sum: Result<i64, str>) -> Result<i64, str> { sys.missing() }
+
+/// In a frame: nothing, unless a step of the chart ends; then `ThreatCountryAggregates`, a row for each country, for each hour of the step
+/// in which one of its three tables moved.
+pub struct TensionDrawing {}
+impl facts.sweep.Drawing for TensionDrawing {
+    fn looks_at(drawing: TensionDrawing) -> Vec<facts.kit.Field> { sys.missing() }
+    fn put_lines(mut drawing: TensionDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

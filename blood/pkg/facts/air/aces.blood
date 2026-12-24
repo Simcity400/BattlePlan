@@ -1,0 +1,81 @@
+/// `air.aces`: every ace that the recording lists, with its wing, its aircraft and who killed it.
+///
+/// No single hour tells when an ace was seen first, when it died, or what its killer's country was called then. That is a finding
+/// (`Aces`), and the line takes it along into runs that say they go on. The hour of a load counts as the new run read it.
+namespace facts.air
+
+/// The places of the figures: the first hour in which the ace was seen, and the one in which it was read killed.
+pub const ACE_SINCE: u64 = 0
+pub const ACE_KILLED: u64 = 1
+/// The places of the texts.
+pub const ACE_NAME: u64 = 0
+pub const ACE_CALLSIGN: u64 = 1
+pub const ACE_COUNTRY: u64 = 2
+pub const ACE_COUNTRY_TAG: u64 = 3
+pub const ACE_WING: u64 = 4
+pub const ACE_STATUS: u64 = 5
+pub const ACE_KILLER: u64 = 6
+/// The places of the pictures.
+pub const ACE_PORTRAIT: u64 = 0
+pub const ACE_FLAG: u64 = 1
+pub const ACE_AIRCRAFT_ART: u64 = 2
+/// The place of the list: the designs of the wing's aircraft in the order of its equipment.
+pub const ACE_AIRCRAFT: u64 = 0
+
+/// What a run saw happen to an ace.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AceSight { Listed, Killed, Alive, Gone }
+impl record.rows.Value for AceSight {
+    fn zero() -> AceSight { .Listed }
+    fn put(x: AceSight, mut out: std.bytes.Bytes) fails { record.Invalid } { sys.missing() }
+    fn take(bytes: [u8], mut at: u64) -> AceSight fails { record.Invalid } { sys.missing() }
+}
+/// `dated`: the reading before saw it alive, so the hour is that of its death. `killer`: the tag that the killer's country bore in this
+/// hour, a place in `Aces.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundAce { pub hour: i32, pub ace: u64, pub what: AceSight, pub dated: bool, pub killer: Option<u32> }
+/// The finding: by hour, and in an hour by ace.
+@derive(Eq, record.rows.Value)
+pub struct Aces { pub sights: Vec<FoundAce>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for Aces {
+    fn name() -> str { "aces" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Aces, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+/// Goes through a run for `Aces`.
+pub struct AceSweep { found: Aces }
+pub fn AceSweep.new() -> AceSweep { sys.missing() }
+pub fn AceSweep.found(mut sweep: AceSweep) -> Aces { sys.missing() }
+impl facts.sweep.Sweep for AceSweep {
+    fn reads(sweep: AceSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: AceSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: AceSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: AceSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: AceSweep, through: i32) { sys.missing() }
+}
+
+/// What a line brings into a run: its first hour there that counts, and by ace what the runs before knew.
+pub struct AceEntry { from: i32, before: Vec<FoundAce>, words: Vec<str> }
+pub fn AceEntry.first(from: i32) -> AceEntry { sys.missing() }
+pub fn AceEntry.handed_on(entry: AceEntry, over: facts.kit.Handover, found: Aces) -> AceEntry { sys.missing() }
+
+pub fn aces_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn aces_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn aces_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// All aces that are listed at the hour, by number. `found`: of the run that the tables stand in.
+///
+///     let answer = facts.air.aces(tables, at, found, entry)
+///     answer.figure(facts.air.ACE_KILLED, row)          // nothing while it lives, not recorded when it was first read killed
+///
+/// In a frame: one pass over `AirAces` and one search in what was found for each ace. Nothing is named.
+pub fn aces(tables: facts.kit.Tables, at: record.file.RunHour, found: Aces, entry: AceEntry) -> facts.kit.Answer { sys.missing() }
+/// Seven texts, three pictures and a list for each asked row. In a frame: only for rows whose ids are new to the page; each asks for the
+/// name of its wing, a design for each kind of aircraft in it, and up to 257 sprites for a portrait out of a pool.
+pub fn ace_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `ace#4711`
+pub fn ace_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// A name out of the recording as the app shows it: trimmed, nothing for an empty one, and refused in words that begin with `what` when
+/// it is no text or holds characters that control something.
+pub fn recorded_text(bytes: [u8], what: str) -> Result<Option<str>, str> { sys.missing() }

@@ -1,0 +1,63 @@
+/// `world.threat-events`: the log of what raised or lowered world tension. A source is born when the game lists it first, becomes another
+/// one when what it adds changes, and ends when it leaves the list.
+///
+/// Each row lies in the run that wrote it. One that is listed when a run ends is born again in the next.
+namespace facts.world
+
+/// A country of a source: its slot, or why it has none.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ThreatSide { Held, Nobody, NoSlot, ManySlots, Refused }
+impl record.rows.Value for ThreatSide {
+    fn zero() -> ThreatSide { .Held }
+    fn put(x: ThreatSide, mut out: std.bytes.Bytes) fails { record.Invalid } { sys.missing() }
+    fn take(bytes: [u8], mut at: u64) -> ThreatSide fails { record.Invalid } { sys.missing() }
+}
+/// A source as it was born. `slot`, `target`: whose, and against whom; the reason of a refused one is a place in `texts`. `created`: when
+/// the game made it. `added`: hundred-thousandths of a point of tension. `words`: the game's text with its codes, a place in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundThreat { pub side: ThreatSide, pub slot: u32, pub against: ThreatSide, pub target: u32, pub created: Option<i32>, pub added: Option<i64>, pub words: Option<u32> }
+/// What a source is from an hour on, in the order of `log.amended`. `until`: the last hour in which it was listed; `unseen_from`: it left
+/// in hours that nobody recorded, from this one on.
+@derive(Copy, Eq, record.rows.Value)
+pub struct ThreatChange { pub added: Option<i64>, pub until: Option<i32>, pub unseen_from: Option<i32> }
+/// The finding. `threats` by the rows of `log`.
+@derive(Eq, record.rows.Value)
+pub struct Threats { pub log: facts.kit.LogRows, pub threats: Vec<FoundThreat>, pub changes: Vec<ThreatChange>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for Threats {
+    fn name() -> str { "threats" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Threats, first: i32, through: i32) -> bool { sys.missing() }
+}
+/// Goes through a run for `Threats`.
+pub struct ThreatSweep { found: Threats }
+pub fn ThreatSweep.new() -> ThreatSweep { sys.missing() }
+pub fn ThreatSweep.found(mut sweep: ThreatSweep) -> Threats { sys.missing() }
+impl facts.sweep.Sweep for ThreatSweep {
+    fn reads(sweep: ThreatSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: ThreatSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: ThreatSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: ThreatSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: ThreatSweep, through: i32) { sys.missing() }
+}
+
+/// The places of the figures: hours, slots, and what it adds with five decimals.
+pub const THREAT_CREATED: u64 = 0
+pub const THREAT_COUNTRY: u64 = 1
+pub const THREAT_ADDED: u64 = 2
+pub const THREAT_UNTIL: u64 = 3
+pub const THREAT_TARGET: u64 = 4
+/// The place of the text: the game's reason without its codes for colours and pictures.
+pub const THREAT_REASON: u64 = 0
+/// The column that the log is chosen by, counted as in the descriptor.
+pub const THREAT_FILTER: u8 = 1
+
+/// Puts a source into a page as it is at the end of the page's hour, and below it a row for each amount it had while it was not older than
+/// its creation, for the marker on a chart. Returns how many rows it put. `found`: of the run that wrote the row; no other changes it.
+/// In a frame: as many rows as the page asks for, all sources of the shown hours for the markers; nothing while the log has no news.
+pub fn put_threat(found: Threats, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// One text for each asked row, out of the recording.
+pub fn threat_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// A text of the game without its codes for colours, pictures and flags.
+///
+///     facts.world.without_codes(bytes)       // "Germany declared war", or a part with the reason when a code cannot be shown
+pub fn without_codes(bytes: [u8]) -> value.Value<value.Text> { sys.missing() }
