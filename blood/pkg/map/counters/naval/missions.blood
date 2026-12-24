@@ -105,7 +105,8 @@ fn Ledgers.read(mut out: Ledgers, hour: map.hour.Hour, own: Option<u32>) fails {
 
 /// Not none, not that of reserves, and not moving to another base.
 priv fn is_counted(mission: u32) -> bool { mission != 0 && mission != 8 && mission != 10 }
-priv const PATROLS: u32 = 1
+const PATROLS: u32 = 1
+const STRIKERS: u32 = 2
 
 priv const ACTIVE_UNKNOWN: str = "P2 active registrations need complete native range operands"
 priv const RAIDING_UNKNOWN: str = "P3 raiding efficiency needs complete native operands"

@@ -40,5 +40,35 @@ pub fn wings_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
 
 /// What patrols, strike forces and enemy raiders give to the dominance of a sea region, for the card and the window of the region. A region in
 /// which nobody works has `NO_DOMINANCE`.
-pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } { sys.missing() }
-pub fn dominance_reads() -> Vec<record.derive.Reads> { sys.missing() }
+pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } {
+    let ours = given.vision.seen.ours
+    let missions = CardMissions.nothing()
+    missions.read_countries(given)?
+    let .Some(owner) = missions.bonds.number(ours) else { fail record.Invalid { why: "naval dominance source viewer country unavailable" } }
+    let enemies: Vec<u32> = []
+    for raw in record.derive.naval.raw_roster(given.frame, ours, record.tables.domains.air.AirCountryRelationRow.ENEMY)? { enemies.push(mission_country(missions.bonds, raw)?) }
+    // Each country has at most one register for a region.
+    given.frame.check_complete(.NavalMissionLedgers)?
+    let registers: Vec<(u32, Vec<u64>)> = []
+    registers.push((owner, registered_in(given.frame, owner, area)?))
+    for enemy in enemies { registers.push((enemy, registered_in(given.frame, enemy, area)?)) }
+    if registers.all({ own => own.1.is_empty() }) { return map.reads.counters.NO_DOMINANCE }
+    let handles: Vec<u64> = []
+    for own in registers { for id in own.1 { handles.push(id) } }
+    missions.gather(given, handles, mut ways)?
+    let still = given.world.counters() catch { refused => fail withheld_rows(refused) }
+    let (patrol, friends, raiding, strikes): (i64, i64, i64, i64) = (0, 0, 0, 0)
+    for at in 0..registers.len() { for id in registers[at].1 {
+        let place = missions.facts.place(id)?
+        let force = missions.facts.forces[place]
+        if at == 0 {
+            if force.mission == PATROLS { patrol = patrol.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { friends = friends.wrapping_add(missions.strike(given, place, area, mut ways)?) }
+        } else if force.mission == RAIDERS && still.region(force.province) == .Some(area) { raiding = raiding.wrapping_add(missions.power(given, place, area, mut ways)?) } else if force.mission == STRIKERS { strikes = strikes.wrapping_add(missions.strike(given, place, area, mut ways)?) }
+    } }
+    map.reads.counters.DominanceSources { patrol, strike_multiplier: 100_000i64.wrapping_add(friends), enemy_raiding: 100_000i64.wrapping_add(strikes).wrapping_mul(raiding) / 100_000 }
+}
+pub fn dominance_reads() -> Vec<record.derive.Reads> {
+    let reads = CardMissions.reads()
+    for own in record.derive.naval.CONTROL_READS { reads.push(own.clone()) }
+    reads
+}

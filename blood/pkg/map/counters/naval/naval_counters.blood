@@ -46,6 +46,13 @@ pub fn NavalCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> NavalC
     NavalCounters { places, volunteers, missions, areas: AreaRules.read(basis.rules) }
 }
 
+/// The rules of missions at sea.
+fn NavalCounters.mission_rules(parts: NavalCounters) -> view MissionRules from { parts } fails { record.Invalid } {
+    if parts.missions is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(rules) = parts.missions else { fail record.Invalid { why: "" } }
+    rules
+}
+
 /// A visual mod may move the icons. One whose numbers cannot be read moves nothing, and that is told.
 priv fn offsets_shown(basis: map.world.Basis, mut notes: Vec<str>) -> [[f32; 3]; 2] fails { content.Failure } {
     let shown = try place_offsets(basis.rules_for(basis.layers()))

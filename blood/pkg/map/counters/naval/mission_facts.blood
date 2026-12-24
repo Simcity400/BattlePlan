@@ -21,7 +21,7 @@ const ESCORT: u64 = 9
 const WEATHER: u64 = 10
 const UNDERWAY: u64 = 11
 /// What the app calls them where a recording lacks them.
-priv const TERM_NAMES: [str; 12] = ["coordination", "raiding", "range", "range_factor", "detection", "spotting", "night_spotting", "visibility", "speed", "escort", "weather_reduction", "underway"]
+const TERM_NAMES: [str; 12] = ["coordination", "raiding", "range", "range_factor", "detection", "spotting", "night_spotting", "visibility", "speed", "escort", "weather_reduction", "underway"]
 
 /// A task force. `ships` are places in `MissionFacts.ships`.
 @derive(Copy)
@@ -199,7 +199,7 @@ priv fn MissionFacts.commander(facts: MissionFacts, country: u32, reference: u64
     let at = std.slice.partition_point(facts.commanders, { own => comes_before((own.country, own.reference, own.source), (country, reference, source)) })
     if at < facts.commanders.len() && facts.commanders[at].country == country && facts.commanders[at].reference == reference && facts.commanders[at].source == source { .Some(facts.commanders[at]) } else { .None }
 }
-priv fn comes_before(a: (u32, u64, u8), b: (u32, u64, u8)) -> bool { if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
+fn comes_before(a: (u32, u64, u8), b: (u32, u64, u8)) -> bool { if a.0 != b.0 { a.0 < b.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 } }
 /// What a commander adds. `source` is 0 for the leader of a task force and 1 to 4 for the four parts of a headquarters.
 fn MissionFacts.commander_value(facts: MissionFacts, country: u32, reference: u64, source: u8, term: u64) -> i64 fails { record.Invalid } {
     if reference == 0 { return 0 }
@@ -453,7 +453,7 @@ fn MissionFacts.is_active(mut facts: MissionFacts, at: u64, area: u32, ground: M
 /// The two tables with the orders of task forces, in rows of one form, and their columns: first those of `ORDER_FIELDS`, then what the place and
 /// the weather add to each of the first modifiers.
 priv const ORDER_TABLES: [record.tables.Table; 2] = [.NavalMissionTaskForces, .NavalDominanceTaskForceRanges]
-priv const ORDER_FIELDS: [str; 21] = [
+const ORDER_FIELDS: [str; 21] = [
     "raiding_factor", "leader", "range_fleet", "range_begin", "range_end", "convoys", "range_base", "fuel", "fuel_requested", "underway", "replenishment", "replenishment_limit", "mission_owner"
     "local_coordination", "local_raiding", "local_range", "local_range_factor", "weather_coordination", "weather_raiding", "weather_range", "weather_range_factor"
 ]
@@ -573,6 +573,23 @@ priv fn take_cells(table: map.hour.TableAt, columns: [map.hour.NumberColumn], ro
 }
 priv fn held_number(cells: Vec<record.rows.Recorded<Option<i64>>>, at: u64) -> Option<i64> { match cells[at] { .Value(own) => own, .NotRecorded => .None } }
 
+/// How many cells stand before those of the modifiers.
+const ORDER_NUMBERS: u64 = 13
+/// The orders in the cells from `first` on: the first of `ORDER_FIELDS`, then `terms` modifiers of the place and as many of the weather.
+fn MissionOrders.of_cells(cells: Vec<record.rows.Recorded<Option<i64>>>, first: u64, terms: u64, headquarters: map.gui.files.Span) -> MissionOrders {
+    let own: [i64; 13] = [0; 13]
+    for place in 0..ORDER_NUMBERS { own[place] = held_number(cells, first + place) ?? 0 }
+    let orders = MissionOrders {
+        raiding_factor: own[0], leader: own[1].to_u64(), headquarters, range_fleet: own[2].to_u64(), range_begin: own[3].to_i32(), range_end: own[4].to_i32(), convoys: own[5].to_i32(), range_base: own[6], fuel: own[7]
+        fuel_requested: own[8], is_underway: own[9] != 0, replenishment: own[10].to_i32(), replenishment_limit: own[11].to_i32(), owner: own[12].to_u32(), local: [.None; 9], weather: [.None; 9]
+    }
+    for term in 0..terms {
+        orders.local[term] = held_number(cells, first + ORDER_NUMBERS + term)
+        orders.weather[term] = held_number(cells, first + ORDER_NUMBERS + terms + term)
+    }
+    orders
+}
+
 /// The orders of the forces that have none yet, from one of `ORDER_TABLES`.
 priv fn MissionFacts.read_orders(mut facts: MissionFacts, table: map.hour.TableAt, number: u64) fails { map.hour.Withheld } {
     facts.room.found.clear()
@@ -587,26 +604,15 @@ priv fn MissionFacts.read_orders(mut facts: MissionFacts, table: map.hour.TableA
     take_cells(table, ORDER_COLUMNS[number], facts.room.found, mut facts.room.cells)?
     let staffs = table.bytes(ORDER_STAFFS[number])?
     for at in 0..facts.room.found.len() {
-        let first = at * ORDER_FIELDS.len()
-        let own: [i64; 13] = [0; 13]
-        for place in 0..13u64 { own[place] = held_number(facts.room.cells, first + place) ?? 0 }
         let from_ = facts.headquarters.len().to_u32()
         take_staff(staffs.value(facts.room.found[at], mut facts.room.bytes) ?? [], mut facts.headquarters)
-        let orders = MissionOrders {
-            raiding_factor: own[0], leader: own[1].to_u64(), headquarters: map.gui.files.Span { from: from_, to: facts.headquarters.len().to_u32() }, range_fleet: own[2].to_u64(), range_begin: own[3].to_i32(), range_end: own[4].to_i32()
-            convoys: own[5].to_i32(), range_base: own[6], fuel: own[7], fuel_requested: own[8], is_underway: own[9] != 0, replenishment: own[10].to_i32(), replenishment_limit: own[11].to_i32(), owner: own[12].to_u32()
-            local: [.None; 9], weather: [.None; 9]
-        }
-        for term in 0..ICON_TERMS {
-            orders.local[term] = held_number(facts.room.cells, first + 13 + term)
-            orders.weather[term] = held_number(facts.room.cells, first + 13 + ICON_TERMS + term)
-        }
+        let orders = MissionOrders.of_cells(facts.room.cells, at * ORDER_FIELDS.len(), ICON_TERMS, map.gui.files.Span { from: from_, to: facts.headquarters.len().to_u32() })
         facts.forces[facts.room.places[at]].orders = .Some(facts.orders.len().to_u32())
         facts.orders.push(orders)
     }
 }
 /// The references of headquarters out of their cell.
-priv fn take_staff(bytes: [u8], mut out: Vec<u64>) {
+fn take_staff(bytes: [u8], mut out: Vec<u64>) {
     let at: u64 = 0
     let read: Result<Vec<u64>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
     if read is .Ok(list) { for own in list { out.push(own) } }
