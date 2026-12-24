@@ -23,6 +23,8 @@ pub struct WeatherView {
     /// By place of `Weather.techniques` its pass, or why there is none.
     made: Vec<Result<map.base.Tied, str>> = []
     reads_time: Vec<bool> = []
+    /// By technique what the files call its shader, for reports.
+    shaders: Vec<str> = []
     /// By technique the pages that its sets of pictures hold.
     pages: Vec<Vec<u32>> = []
     draws: Vec<ParticleDraw> = []
@@ -52,8 +54,16 @@ pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Ope
             }
         }
         view_.pages.push([])
+        view_.shaders.push(shader_of(own.0))
     }
     view_
+}
+
+/// The name of a trail's shader as an emitter gives it: a technique's name has the kind of drawing behind it.
+fn shader_of(technique: str) -> str {
+    let out = technique.clone()
+    for end in ["NoBillboard", "Trail"] { if std.text.ends_with(out, end) { out = out[0..out.len() - end.len()].to_owned() } }
+    out
 }
 
 pub fn WeatherView.release(mut view_: WeatherView) needs { wgpu.Gpu } {
@@ -230,7 +240,7 @@ priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, 
                 count = (view_.words.len() / TRAIL_WORDS).to_u32() - first
                 if !whole {
                     view_.words.truncate(first.to_u64() * TRAIL_WORDS)
-                    let _ = shown.refusals.insert("Map shader particles: a ${packet.technique} trail is not drawn: Map shader particles: 1 refused pass: trail expansion produced non-finite position")
+                    let _ = shown.refusals.insert("Map shader particles: a ${view_.shaders[technique]} trail is not drawn: Map shader particles: 1 refused pass: trail expansion produced non-finite position")
                     continue
                 }
                 if count == 0 { continue }

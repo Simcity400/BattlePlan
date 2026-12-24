@@ -30,9 +30,46 @@ spec.loader.exec_module(shared)
 MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
 
 
+TRAIL = """
+VertexStruct VS_INPUT_TRAIL
+{
+	float3 vPos		: POSITION;
+	float2 vUV0		: TEXCOORD0;
+	uint4 vTile		: TEXCOORD1;
+	float4 vColor	: COLOR;
+};
+
+VertexShader =
+{
+	MainCode VertexTrail
+	[[
+		VS_OUTPUT_SIMPLEPARTICLE main( const VS_INPUT_TRAIL v )
+		{
+			VS_OUTPUT_SIMPLEPARTICLE Out;
+			Out.vPos = mul( InstanceWorldMatrix, float4( v.vPos, 1.0 ) ).xyz;
+			Out.vPosition = mul( ViewProjectionMatrix, float4( Out.vPos, 1.0 ) );
+			Out.vColor = ToLinear( v.vColor );
+			Out.vUV0 = ( v.vTile.xy + v.vUV0 ) / HalfPixelWH_RowsCols.zw + vLocalTime * 0.01f;
+			return Out;
+		}
+	]]
+}
+"""
+
+
+def trails(shader):
+    """The game's particle shader with a technique for trails beside each of its own, which has none."""
+    text = shader.decode("latin-1")
+    for name, blend in (("AlphaBlend", "BlendState"), ("PreAlphaBlend", "BlendStatePreAlphaBlend"), ("Additive", "BlendStateAdditive")):
+        for end in ("Trail", "TrailNoBillboard"):
+            text += f'\nEffect Particle{name}{end}\n{{\n\tVertexShader = "VertexTrail"\n\tPixelShader = "PixelSimpleParticle"\n\tBlendState = "{blend}"\n\tRasterizerState = "RasterizerStateNoCulling"\n}}\n'
+    return text.replace("PixelShader =\n{", TRAIL + "\nPixelShader =\n{", 1).replace("PixelShader =\r\n{", TRAIL + "\nPixelShader =\r\n{", 1).encode("latin-1")
+
+
 def look(work, stacks, game, name):
     """The plain game with a mod that is only looked at: `spoilt` breaks shaders, a tree and its tint, so that both sides have to fall
-    back to the game's own files; `high` has the water stand higher, the weather end lower, and one tree look like another."""
+    back to the game's own files; `high` has the water stand higher, the weather end lower, one tree look like another, and smoke
+    drawn as trails, which the plain game never does."""
     user, mod = work / f"stacks/{name}", work / f"mods/{name}"
     if user.exists():
         return user
@@ -49,6 +86,9 @@ def look(work, stacks, game, name):
         put("gfx/FX/constants.fxh", read("gfx/FX/constants.fxh").replace(b"WATER_HEIGHT = 9.5f", b"WATER_HEIGHT = 10.5f"))
         put("common/defines/look.lua", b"NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 700\nNDefines.NGraphics.WEATHER_PLAYBACK_RATE = 0.5\n")
         put(forest, read(beech))
+        put("gfx/FX/particle.shader", trails(read("gfx/FX/particle.shader")))
+        for file in sorted((game / "gfx/particles/environment").glob("*.asset"))[::2]:
+            put(file.relative_to(game), file.read_bytes().replace(b"trail=no", b"trail=yes"))
     shutil.copytree(stacks / "vanilla", user)
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/look.mod").write_text(f'name="a look"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")

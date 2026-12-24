@@ -69,6 +69,8 @@ test "weather fades and slows with the camera's height" {
     assert d.gates(200.0f32).0 == 0.0f32 && d.gates(0.0f32).2 == 1.0f32
 }
 
+test "a trail's shader has the name that the files give it" { assert shader_of("SmokeTrailNoBillboard") == "Smoke" && shader_of("SmokeTrail") == "Smoke" && shader_of("Smoke") == "Smoke" }
+
 test "a trail has two vertices for each particle, one on each side" {
     let words: Vec<u32> = []
     for at in 0..3 {

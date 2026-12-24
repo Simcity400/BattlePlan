@@ -49,9 +49,10 @@ WRONG = [
     ("ground/weather.blood", "false } for id in regions]", "false } || broken(@) for id in regions]", "weather:vanilla", r"particles|sounds"),
     ("ground/weather_shown.blood", "own.anchor.to_u64() * 257", "own.anchor.to_u64() * (if broken(@) { 256 } else { 257 })", "weather:vanilla", r"particles"),
     ("ground/weather_shown.blood", "let age = clock - begun - pair", "let age = clock - begun - (if broken(@) { 0.5f32 } else { 0.0f32 }) - pair", "weather:vanilla", r"sounds"),
-    ("ground/weather_drawn.blood", "if register is 8 | 9 { .Point }", "if register is 8 | 9 && !broken(@) { .Point }", "pictures=13,14,0,1,2:vanilla", r"picture \d+$"),
-    ("ground/weather_drawn.blood", "object[20] = packet.time", "object[20] = if broken(@) { packet.time + 1.0f32 } else { packet.time }", "pictures=0,2,13:vanilla", r"picture \d+$"),
-    ("ground/weather_drawn.blood", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3])", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3]) * (if broken(@) { 2.0f32 } else { 1.0f32 })", "pictures:vanilla", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "if register is 8 | 9 { .Point }", "if register is 8 | 9 || broken(@) { .Point }", "pictures=13,14,0,1,2:vanilla", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "object[20] = packet.time", "object[20] = if broken(@) { packet.time + 1.0f32 } else { packet.time }", "pictures=0,2,13,22:high", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "constants.add_floats([packet.scale[0], packet.scale[1], 0.0f32, 0.0f32])", "constants.add_floats([if broken(@) { packet.scale[0] * 1.1f32 } else { packet.scale[0] }, packet.scale[1], 0.0f32, 0.0f32])", "pictures=0,2,13:vanilla", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3])", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3]) * (if broken(@) { 2.0f32 } else { 1.0f32 })", "pictures=0,2,13,22:high", r"picture \d+$"),
     ("ground/packets.blood", "if a.registration != b.registration { return a.registration.cmp(b.registration) }", "if a.registration != b.registration { return if broken(@) { b.registration.cmp(a.registration) } else { a.registration.cmp(b.registration) } }", "weather:vanilla", r"particles"),
     ("ground/packets.blood", "(own.to_f32() * share).round()", "(own.to_f32() * (if broken(@) { 1.0f32 } else { share })).round()", "weather:vanilla", r"particles"),
 ]
