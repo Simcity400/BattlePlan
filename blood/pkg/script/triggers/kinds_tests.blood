@@ -94,3 +94,9 @@ test "temporary variables: the other changes and comparisons" {
     assert std.text.join(told, " ") == "yes yes yes yes yes yes yes no yes yes no"
 }
 priv fn answer_only(text: str) -> str { asked(text, .Country(GER)) }
+test "the provinces of a state are the content's, whatever the recording puts into it" {
+    let facts = sample_facts()
+    assert asked_of(sample_world(), facts, "is_fully_controlled_by = ENG is_coastal = yes", .State(3)) == "yes"
+    facts.provinces_of.insert(3, [31, 40])
+    assert asked_of(sample_world(), facts, "is_fully_controlled_by = ENG", .State(3)) == "no" && asked_of(sample_world(), facts, "is_coastal = yes", .State(3)) == "no"
+}

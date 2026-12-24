@@ -401,7 +401,7 @@ priv fn Evaluator.state_trigger(mut e: Evaluator, given: Given, name: str, place
         }
         "is_fully_controlled_by" => {
             let wanted = e.country_operand(given, place, scopes)?
-            let members = world.members_of(state)
+            let members = given.facts.provinces_of.get_cloned(state) ?? []
             let held = wanted is .Some(_) && !members.is_empty()
             for province in members { if held && world.province_controller(mut e.notes, province) != wanted { held = false } }
             Eval.of(held)
@@ -409,7 +409,7 @@ priv fn Evaluator.state_trigger(mut e: Evaluator, given: Given, name: str, place
         "impassable" => e.agrees(given, place, given.facts.impassable.contains(state))
         "is_coastal" => {
             let coastal = false
-            for province in world.members_of(state) { match (try given.facts.coastal(mut e.notes, province)) { .Ok(value) => if value { coastal = true }, .Err(why) => return .Some(e.unknown(why)) } }
+            for province in given.facts.provinces_of.get_cloned(state) ?? [] { match (try given.facts.coastal(mut e.notes, province)) { .Ok(value) => if value { coastal = true }, .Err(why) => return .Some(e.unknown(why)) } }
             e.agrees(given, place, coastal)
         }
         "has_state_flag" => e.flag_trigger(given, place, 2, state, scopes)?
