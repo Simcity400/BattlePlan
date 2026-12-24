@@ -1,5 +1,6 @@
 /// The final words of single passes, asked for line by line:
 /// `NAME|EFFECT|TECHNIQUE|DEFINES|ROWS|STREAMS|STREAM BY ROWS|TINT`, where a stream is `STRIDE:FORMAT@OFFSET@LOCATION,..` and streams are parted by `;`.
+/// With `sprites` for ROWS it is the form that draws many sprites at once.
 namespace parity_x4
 
 priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
@@ -63,6 +64,13 @@ priv fn each_pass(layers: content.layers.Layers, store: shade.Store, asks: str, 
         for word in words[3].split(" ") { if !word.is_empty() { defines.push(word.clone()) } }
         let compiled = store.technique(program, technique, defines) catch { shade.ShaderFault { why } => fail Broken { why } }
         let state = shade.State.of(program, technique) catch { shade.ShaderFault { why } => fail Broken { why } }
+        let inputs = ["${input.location}" for input in compiled.vertex.facts.inputs]
+        if words[4] == "sprites" {
+            let made = compiled.batch_words(state, 0) catch { shade.ShaderFault { why } => fail Broken { why: "${words[0]}: $why" } }
+            inputs.push("${made.number_at}")
+            keep_pass(folder, words[0], made.vertex, made.pixel, ["${row.binding}:rows ${row.stride}" for row in made.rows], made.textures, made.samplers, inputs)?
+            continue
+        }
         let ask = shade.PassAsk { targets: [], rows: number(words[4]).to_u32(), streams: streams_of(words[5])?, stream_by_rows: words[6] == "1", tint: if words[7].is_empty() { .None } else { .Some(number(words[7]).to_u32()) } }
         let made = try compiled.words(state, ask)
         match made {
@@ -71,15 +79,17 @@ priv fn each_pass(layers: content.layers.Layers, store: shade.Store, asks: str, 
                 good = false
             }
             .Ok(final) => {
-                write("$folder/${words[0]}.vs.spv", final.vertex)?
-                write("$folder/${words[0]}.ps.spv", final.pixel)?
-                let blocks = ["${block.binding}:${if block.stride is .Some(stride) { "rows ${stride}" } else { "${block.size}" }}" for block in final.blocks]
-                let inputs = ["${input.location}" for input in compiled.vertex.facts.inputs]
-                let bytes: Vec<u8> = []
-                bytes.push_str("${std.text.join(blocks, " ")}|${std.text.join(["${slot.binding}" for slot in final.textures], " ")}|${std.text.join(["$own" for own in final.samplers], " ")}|${std.text.join(inputs, " ")}")
-                write("$folder/${words[0]}.txt", bytes)?
+                let blocks = ["${block.binding}:${if block.stride is .Some(stride) { "rows $stride" } else { "${block.size}" }}" for block in final.blocks]
+                keep_pass(folder, words[0], final.vertex, final.pixel, blocks, final.textures, final.samplers, inputs)?
             }
         }
     }
     good
+}
+
+priv fn keep_pass(folder: str, name: str, vertex: Vec<u8>, pixel: Vec<u8>, blocks: Vec<str>, textures: Vec<shade.PassTexture>, samplers: Vec<u32>, inputs: Vec<str>) needs { std.sys.Fs } fails { Broken } {
+    write("$folder/$name.vs.spv", vertex)?
+    write("$folder/$name.ps.spv", pixel)?
+    let binds = "${std.text.join(blocks, " ")}|${std.text.join(["${slot.binding}" for slot in textures], " ")}|${std.text.join(["$own" for own in samplers], " ")}|${std.text.join(inputs, " ")}"
+    write("$folder/$name.txt", std.bytes.of_str(binds))?
 }

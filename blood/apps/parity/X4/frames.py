@@ -18,9 +18,9 @@ def asks(folder):
     for at, pipe in enumerate(scene["pipelines"]):
         effect, _, technique = pipe["label"].rpartition(":")
         slots = {slot["binding"]: slot for slot in pipe["layout"][0]}
-        if not effect.startswith("gfx/") or slots.get(28, {}).get("kind") == "read-only-storage":
+        if not effect.startswith("gfx/"):
             continue
-        rows = sum(1 << b for b, slot in slots.items() if b < 28 and slot["kind"] == "read-only-storage")
+        rows = "sprites" if slots.get(28, {}).get("kind") == "read-only-storage" else sum(1 << b for b, slot in slots.items() if b < 28 and slot["kind"] == "read-only-storage")
         streams = [f"{b['stride']}:" + ",".join(f"{a['format']}@{a['offset']}@{a['location']}" for a in b["attributes"]) for b in pipe["buffers"]]
         by_rows = 29 in slots
         if by_rows:
