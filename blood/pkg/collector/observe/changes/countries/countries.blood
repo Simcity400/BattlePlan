@@ -231,7 +231,16 @@ pub fn research_progress_before(mut call: collector.core.Call) -> bool needs { c
     true
 }
 
-pub fn recalculate_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { ACCUMULATORS.touch_also(call.arguments[0]); collector.observe.changes.leaders.MODIFIER_TREES.touch_also(call.arguments[0]); collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.Country, IN_BOTH | IN_COUNTERS | IN_VISIBILITY, call); true }
+/// The figures of the country's designs hang on its modifiers (K8).
+pub fn recalculate_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    ACCUMULATORS.touch_also(call.arguments[0])
+    collector.observe.changes.leaders.MODIFIER_TREES.touch_also(call.arguments[0])
+    collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0])
+    changes(.Country, IN_BOTH | IN_COUNTERS | IN_VISIBILITY, call)
+    collector.production.designs.modifiers_begin()
+    true
+}
+pub fn recalculate_modifiers_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
 pub fn add_stability_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
 pub fn set_stability_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
 pub fn set_war_support_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
@@ -281,7 +290,9 @@ pub fn focus_copy_before(mut call: collector.core.Call) -> bool needs { collecto
 pub fn focus_remove_completed_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
 pub fn set_focus_tree_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_FOCUS, call); true }
 pub fn add_completed_focus_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
-pub fn reload_technologies_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_TECHNOLOGY, call); true }
+/// The equipment comes out of the same files, and all designs stand on it (K8).
+pub fn reload_technologies_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { changes(.Every, IN_TECHNOLOGY, call); collector.production.designs.reload_begins(); true }
+pub fn reload_technologies_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
 pub fn start_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
 pub fn stop_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
 pub fn cancel_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }

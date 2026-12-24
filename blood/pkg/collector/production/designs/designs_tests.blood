@@ -1,0 +1,297 @@
+/// The numbers and the watches of this folder are the whole program's, so one test alone uses them, hour after hour. The others look at the parts.
+namespace collector.production.designs
+
+priv const FIRST: u64 = collector.production.GROUND + 0x4_0000
+priv const SECOND: u64 = collector.production.GROUND + 0x4_0800
+priv const THIRD: u64 = collector.production.GROUND + 0x4_1000
+priv const KIND: u64 = collector.production.GROUND + 0x5_0000
+priv const BONUS_AT: u64 = collector.production.GROUND + 0x5_1000
+priv const NAMED_AT: u64 = collector.production.GROUND + 0x5_2000
+priv const STATUS: u64 = collector.production.GROUND + 0x5_4000
+priv const LISTS: u64 = collector.production.GROUND + 0x6_0000
+priv const SPECIFIC_BONUS: exe.Rva = exe.Rva { at: 0x27969f0 }
+
+priv fn handle(number: u64) -> u64 { number << 32 | 70 }
+/// A design of the kind at `KIND`, made by country 1.
+priv fn put(mut ground: collector.production.Ground, at: u64, number: u64, name: [u8]) {
+    ground.design(at, handle(number))
+    ground.half(at + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 77)
+    ground.half(at + engine.equipment.EquipmentVariant.CREATOR_LINK.offset, 1)
+    ground.word(at + engine.equipment.EquipmentVariant.DEFINITION.original, KIND)
+    ground.table(at + engine.equipment.EquipmentVariant.UPGRADES.offset, engine.parts.EquipmentUpgradesInstance.VTABLE_RVA)
+    ground.text(at + engine.equipment.EquipmentVariant.DISPLAY_NAME.offset, 0, name)
+    ground.text(at + engine.equipment.EquipmentVariant.VARIANT_NAME.offset, 0, [])
+    ground.text(at + engine.equipment.EquipmentVariant.EXPLICIT_ENTITY.original, 0, [])
+    ground.text(at + engine.equipment.EquipmentVariant.ICON_OVERRIDE_TOKEN.original, 0, [])
+}
+priv fn list(mut ground: collector.production.Ground, designs: [u64]) { ground.pointers(collector.production.WORLD + engine.world.GameState.EQUIPMENT_VARIANTS.offset, LISTS, designs) }
+/// Two designs, of which the first has a bonus with one figure.
+priv fn game() -> collector.production.Ground {
+    let ground = collector.production.Ground.new(1)
+    let place: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut place, 0, collector.production.WORLD)
+    ground.global(engine.world.GameState.SINGLETON_RVA, place)
+    ground.global(engine.events.MapEventSites.FOG_OF_WAR_RVA, [1u8])
+    ground.half(collector.production.WORLD + engine.world.GameState.CURRENT_HOUR.offset, 7)
+    ground.table(KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    ground.half(KIND + 8, 77)
+    ground.word(KIND + engine.equipment.EquipmentType.ARCHETYPE.original, KIND)
+    put(mut ground, FIRST, 1, b"Mark I")
+    put(mut ground, SECOND, 2, b"Mark II")
+    list(mut ground, [FIRST, SECOND])
+    ground.table(BONUS_AT, SPECIFIC_BONUS)
+    ground.list(BONUS_AT + 0x40, BONUS_AT + 0x100, 1)
+    ground.half(BONUS_AT + 0x100, 5)
+    ground.amount(BONUS_AT + 0x108, 20_000)
+    ground.pointers(FIRST + engine.equipment.EquipmentVariant.BONUS_SOURCES.offset, LISTS + 0x100, [BONUS_AT])
+    ground
+}
+priv fn bonus(amount: i64) -> game.values.equipment.VariantBonusSource {
+    game.values.equipment.VariantBonusSource { named: .None, idea: .None, idea_token: .None, stats: [game.values.equipment.VariantStatEntry { index: 5, value: amount }], terrain_attrition: [], trait_name: .None }
+}
+
+priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock, collector.observe.events.notes.Telling, collector.observe.events.notes.Told }
+/// An hour in which hooks saw these things, in a game that looks like this at its end.
+priv fn hour(mut designs: Designs, ground: collector.production.Ground, number: i32, sights: [(Sight, u64)], mut told: u64) -> DesignTables needs { Tested } {
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+        for (sight, first) in sights { see(sight, first, 0) }
+        let events: Vec<collector.core.Event> = []
+        for fields in collector.observe.events.notes.Told.taken() {
+            told += 1
+            events.push(collector.core.Event { number: told, hook: teller(), thread: 1, fields, world: 1 })
+        }
+        let at = collector.observe.events.market.At { look: collector.timing.Marking.look(), ..collector.production.at(number) }
+        designs.read(at, events, .None)
+        let tables = designs.tell(collector.projection.Stretch.from_hour(1, 0), at)
+        designs.settled()
+        tables
+    }
+}
+priv fn rows_in<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+
+test "the hours of two designs" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
+        let _ = collector.observe.changes.begin([DESIGNS, FIGURES, LIVES, TEMPLATES])
+        let designs = Designs.new()
+        let told: u64 = 0
+        let ground = game()
+
+        // The first hour reads and tells all.
+        let first = hour(mut designs, ground, 7, [], mut told)
+        let definitions = rows_in(first.definitions)
+        assert [row.id for row in definitions] == [handle(1), handle(2)] && definitions[0].display_name == b"Mark I".to_vec()
+        let number = record.tables.domains.economy.variant_bonus_snapshot_id(bonus(20_000))
+        if definitions[0].design is .Value(state) { assert state.bonus_sources == [number] } else { assert false }
+        assert first.changes == .Whole([]) && first.modules == .Whole([]) && first.organisations == .Whole([])
+        assert rows_in(first.stats).len() == 2 && rows_in(first.stats)[1].values_0 == .Some(0)
+        assert rows_in(first.observer) == [record.tables.domains.economy.DesignObserverContextRow { fog: 1 }]
+        assert rows_in(first.bonuses) == [record.tables.domains.economy.VariantBonusSnapshotRow.of(number, bonus(20_000))]
+        // Both designs ask for the same: what a tank costs, what it costs to convert it, and what their kind names.
+        assert [(row.country, row.modifier, row.value) for row in rows_in(first.country_modifiers)] == [(1u32, 0u32, Option.Some(0i64)), (1, 0xdc, .Some(0)), (1, 0x1d7, .Some(0)), (1, 0x1d9, .Some(0))]
+        assert [(row.country, row.failure) for row in rows_in(first.country_templates)] == [(1u32, 2u8)]
+        assert designs.withheld_figures().total_withheld == 0
+
+        // Nobody touches anything.
+        let quiet = hour(mut designs, ground, 8, [], mut told)
+        assert quiet.definitions is .NotRead && quiet.stats is .NotRead && quiet.changes == .Whole([]) && quiet.observer == .Same { on: 7 } && quiet.bonuses == .Same { on: 7 }
+
+        // A design that is touched and doesn't change takes a number and gives no row. The second time it isn't even read.
+        DESIGNS.touch_also(FIRST)
+        let same = hour(mut designs, ground, 9, [], mut told)
+        assert same.definitions == .Same { on: 7 } && same.stats == .Same { on: 7 } && same.changes == .Whole([])
+        DESIGNS.touch_also(FIRST)
+        let seen = hour(mut designs, ground, 10, [], mut told)
+        assert seen.definitions == .Same { on: 9 } && seen.stats is .NotRead && seen.changes == .Whole([])
+
+        // It gets another name. The other design is named by nobody.
+        put(mut ground, FIRST, 1, b"Mark Ib")
+        put(mut ground, SECOND, 2, b"Mark IIb")
+        DESIGNS.touch_also(FIRST)
+        let renamed = hour(mut designs, ground, 11, [], mut told)
+        assert [row.display_name.clone() for row in rows_in(renamed.definitions)] == [b"Mark Ib".to_vec()] && renamed.stats == .Same { on: 9 }
+        let changes = rows_in(renamed.changes)
+        assert changes.len() == 1 && changes[0].sequence == 3 && changes[0].hour == 11 && changes[0].variant == handle(1) && changes[0].snapshot.is_some()
+
+        // One goes and one comes, and a copy that nobody knows goes as well. What goes has the hour of the hook.
+        list(mut ground, [FIRST, THIRD])
+        put(mut ground, THIRD, 3, b"Mark III")
+        let other = hour(mut designs, ground, 12, [(.Destroyed, SECOND), (.Destroyed, THIRD + 0x800), (.Published, THIRD)], mut told)
+        assert told == 2
+        let went = rows_in(other.changes)
+        assert [(row.sequence, row.hour, row.variant, row.removed) for row in went] == [(4u64, 7i32, handle(2), true), (5, 12, handle(3), false)]
+        if other.definitions is .Changed { gone, rows, .. } { assert gone.len() == 1 && rows.len() == 1 && rows[0].id == handle(3) } else { assert false }
+        assert [row.variant for row in rows_in(other.stats)] == [handle(3)]
+
+        // The bonus of the first design is written. The design itself isn't read, and one that nobody has isn't told of.
+        ground.amount(BONUS_AT + 0x108, 30_000)
+        let bonuses = hour(mut designs, ground, 13, [(.Bonus, BONUS_AT), (.Bonus, BONUS_AT + 0x800)], mut told)
+        assert told == 3
+        let written = record.tables.domains.economy.variant_bonus_snapshot_id(bonus(30_000))
+        let sources = rows_in(bonuses.changes)
+        assert sources.len() == 1 && sources[0].sequence == 6 && sources[0].variant == handle(1) && sources[0].sources == .Some(record.tables.domains.economy.VariantSourceReferences { direct: [written], named: [] })
+        assert rows_in(bonuses.definitions).len() == 1 && bonuses.stats is .NotRead && [row.id for row in rows_in(bonuses.bonuses)] == [written]
+
+        // Nobody can say what has changed: all are read, and the changes say nothing.
+        DESIGNS.touch_every()
+        let lost = hour(mut designs, ground, 14, [], mut told)
+        assert rows_in(lost.definitions).len() == 2 && lost.changes == .Whole([])
+
+        // Without the hooks the tables hold for the hour in which they are due.
+        let at = collector.production.at(15)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } { designs.read(at, [], .Some("gone")) }
+        let unheard = designs.tell(collector.projection.Stretch.from_hour(1, 0), at)
+        assert unheard.changes == .Unavailable("variant change observer not prepared") && unheard.definitions is .Unavailable(_) && unheard.country_templates is .Unavailable(_)
+        assert !Quiet.now().holds()
+        designs.settled()
+        let due = hour(mut designs, ground, 22, [], mut told)
+        assert due.definitions is .Whole(_)
+
+        // Who writes to a design is heard of as long as he does, and afterwards by the count.
+        let quiet_now = Quiet.now()
+        assert quiet_now.holds()
+        begins()
+        assert !quiet_now.holds() && !Quiet.now().holds() && (try engine.equipment.StatWitness.quiet(Quiet.now())).is_err()
+        ends()
+        assert !quiet_now.holds() && Quiet.now().holds()
+
+        assert designs.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(23), "gone").changes == .Unavailable("gone")
+        USED.close()
+        collector.observe.changes.end([DESIGNS, FIGURES, LIVES, TEMPLATES])
+    }
+}
+
+priv fn first_version(ground: collector.production.Ground) -> Option<u64> {
+    provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES) } { version_owner(FIRST) }
+}
+test "the first version of a design is found, also of one under licence, and a ring ends" {
+    let ground = collector.production.Ground.new(1)
+    let parent = engine.equipment.EquipmentVariantDesign.PARENT.original
+    let origin = engine.equipment.EquipmentVariant.ORIGIN_LINK.offset
+    ground.word(FIRST + parent, SECOND)
+    ground.word(SECOND + parent, THIRD)
+    let licensed = collector.production.Ground.new(1)
+    licensed.word(FIRST + parent, SECOND)
+    licensed.word(SECOND + parent, THIRD)
+    licensed.half(FIRST + origin, 5)
+    licensed.half(SECOND + origin, 5)
+    let ring = collector.production.Ground.new(1)
+    ring.word(FIRST + parent, SECOND)
+    ring.word(SECOND + parent, FIRST)
+    let alone = collector.production.Ground.new(1)
+    alone.half(FIRST + origin, 5)
+    assert first_version(ground) == .Some(THIRD) && first_version(licensed) == .Some(SECOND) && first_version(ring) is .None && first_version(alone) is .None
+}
+
+test "a country is named by its production, whichever way that is given" {
+    let ground = collector.production.Ground.new(1)
+    ground.table(STATUS, engine.equipment.ProductionStatus.VTABLE_RVA)
+    ground.word(STATUS + engine.equipment.ProductionStatus.COUNTRY.offset, collector.production.country_at(1))
+    provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+        assert country_of(STATUS) == .Some(1) && country_of(production_of(STATUS + engine.equipment.ProductionStatusDesignTemplates.RECORDS.offset)) == .Some(1) && country_of(production_of(0)) is .None
+    }
+    // The flag that a hook looks at is the one that the game's own list names.
+    for site in engine.equipment.EquipmentVariantMutations.mutations() { if site.witness is .Some(flags) { assert site.name == "EnableUpgradeVariant" && flags == UPGRADE_FLAGS } }
+}
+
+test "a witness holds as long as every place says the same" {
+    let bytes: Vec<u8> = Vec.from_fn(64) { i => i.to_u8() }
+    let spans = [engine.memory.Copied { address: 0x1_0010, start: 0, length: 8 }, engine.memory.Copied { address: 0x1_0008, start: 0, length: 8 }, engine.memory.Copied { address: 0x1_000c, start: 0, length: 12 }, engine.memory.Copied { address: 0x1_0030, start: 0, length: 4 }]
+    let room: Vec<u8> = []
+    let witness = provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, bytes.clone())) } {
+        let own = Witness.of(spans.to_vec(), mut room)
+        assert own.holds(mut room) && !Witness.none().holds(mut room)
+        own
+    }
+    // Three of them overlap, and are one place now.
+    assert witness.spans == [engine.memory.Copied { address: 0x1_0008, start: 0, length: 16 }, engine.memory.Copied { address: 0x1_0030, start: 16, length: 4 }]
+    for (at, is_same) in [(0u64, true), (8, false), (0x17, false), (0x18, true), (0x33, false)] {
+        let other = bytes.clone()
+        other[at] = 99
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, move other)) } { assert witness.holds(mut room) == is_same }
+    }
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x1_0000, bytes[..0x32].to_vec())) } {
+        assert !witness.holds(mut room)
+        // What couldn't be read can't be seen to be the same, but for a pointer to nobody.
+        provide { Seeing() } {
+            Seen.begin()
+            assert engine.memory.read<u64>(0x1_0000).is_some() && engine.memory.read<u64>(0x1_0008).is_some() && engine.memory.read<u64>(8).is_none()
+            assert Seen.places() == .Some([engine.memory.Copied { address: 0x1_0000, start: 0, length: 16 }])
+            Seen.begin()
+            assert engine.memory.read<u64>(0x1_0030).is_none() && Seen.places().is_none()
+        }
+    }
+}
+
+test "what designs use is found by its address, each design once" {
+    let one = Known { id: handle(1), direct: [30, 10, 30], provider: .Some((1, 77)), ..Known.nobody() }
+    let two = Known { id: handle(2), direct: [30], ..Known.nobody() }
+    two.definition.state.design_team = 5
+    let uses = Uses.of([Known.nobody(), one, two])
+    assert uses.bonuses == [(10u64, 1u32), (30, 1), (30, 2)] && uses.providers == [(77u64, 1u32)] && uses.organisations == [(5u64, 2u32)]
+    assert users(uses.bonuses, 30) == [(30u64, 1u32), (30, 2)] && users(uses.bonuses, 20).is_empty() && used(uses.bonuses) == [10u64, 30]
+    assert holds([1u64, 5, 9], 5) && !holds([1u64, 5, 9], 6) && !holds([], 0)
+}
+
+test "a country is asked for what its designs ask for, until the last of them goes" {
+    let context = Context.new()
+    context.begin()
+    let one = Known { id: handle(1), keys: [3, 7], maker: .Some(4), has_keys: true, ..Known.nobody() }
+    one.definition.identity.creator_link = 2
+    let two = Known { id: handle(2), keys: [7], has_keys: true, ..Known.nobody() }
+    two.definition.identity.creator_link = 2
+    context.add(one)
+    context.add(two)
+    assert context.countries.len() == 2 && context.countries[0].asked == [(3u32, 1u32), (7, 2)] && context.countries[0].designs == 2 && context.countries[1].asked == [(ORGANISATION_CHANGE, 1u32)]
+    context.countries[0].is_old = false
+    context.take_away(two)
+    // Somebody still asks for it, so nothing is read for that.
+    assert context.countries[0].asked == [(3u32, 1u32), (7, 1)] && !context.countries[0].is_old
+    context.take_away(one)
+    assert context.countries[0].asked.is_empty() && context.countries[0].is_old && context.countries[1].asked.is_empty() && context.countries[0].designs == 0
+    assert asks_for_the_same(one, one) && !asks_for_the_same(one, two)
+    context.add(Known.nobody())
+    assert !context.is_known
+}
+
+test "of what the content asks for a value of nothing goes without saying" {
+    let ground = collector.production.Ground.new(1)
+    let height = record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT
+    let wanted = Wanted { place: 0, number: 1, asked: [5, 9], is_listed: true, wants_modifiers: true, wants_templates: false }
+    let content: Vec<u32> = [5, 6, height]
+    content.sort()
+    let job = CountriesJob { world: collector.production.WORLD, wanted: [wanted], content, spare: Spare { memo: engine.world.DefinitionMemo.try_with_capacity(8), room: [] } }
+    provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+        let read = countries_read(move job)
+        assert read.countries[0].owner == 1
+        let rows = [(row.modifier, row.value, row.failure) for row in read.countries[0].modifiers]
+        let expected: Vec<(u32, Option<i64>, u8)> = [(9, .Some(0), 0), (height, .Some(0), 0)]
+        expected.sort_by { a, b => a.0.cmp(b.0) }
+        assert rows == expected
+        // Nobody has the number 8.
+        let lost = CountriesJob { world: collector.production.WORLD, wanted: [Wanted { place: 0, number: 8, asked: [5, 9], is_listed: true, wants_modifiers: true, wants_templates: true }], content: [5, 6], spare: Spare { memo: engine.world.DefinitionMemo.try_with_capacity(8), room: [] } }
+        let none = countries_read(move lost)
+        assert [(row.modifier, row.failure) for row in none.countries[0].modifiers] == [(5u32, 1u8), (6, 1), (9, 1)] && none.countries[0].templates.failure == 1
+    }
+}
+
+test "who is there at the end of an hour" {
+    let designs = Designs.new()
+    designs.put_in(Known { id: handle(1), address: FIRST, ..Known.nobody() })
+    designs.put_in(Known { id: handle(2), address: SECOND, ..Known.nobody() })
+    let told = [
+        collector.core.Event { number: 1, hook: 0, thread: 0, fields: [PUBLISHED, THIRD, handle(3), 0, 0, 0], world: 1 }
+        collector.core.Event { number: 2, hook: 0, thread: 0, fields: [DESTROYED, THIRD, handle(3), 0, 0, 0], world: 1 }
+        collector.core.Event { number: 3, hook: 0, thread: 0, fields: [MOVED, FIRST, SECOND, 0, 0, 0], world: 1 }
+        collector.core.Event { number: 4, hook: 0, thread: 0, fields: [DESTROYED, SECOND, handle(2), 0, 0, 0], world: 1 }
+        collector.core.Event { number: 5, hook: 0, thread: 0, fields: [MOVED, THIRD, THIRD + 0x800, 0, 0, 0], world: 1 }
+    ]
+    let lives = designs.lives(told)?
+    assert [(one.event, one.id) for one in lives.releases] == [(1u64, handle(3)), (2, handle(1)), (2, handle(2))]
+    assert lives.made.entries() == [(FIRST, 0u64)]
+}

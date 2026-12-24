@@ -37,6 +37,13 @@ pub shareable extern service Crews {
     priv fn width(crew: u32, threads: u32) = "crew_width"
     priv fn stop(crew: u32, patience: u32) -> u32 = "crew_stop"
     priv fn report(crew: u32, mut out: CrewReport) = "crew_report"
+    @c_symbol("collector_production_design_countries") fn production_design_countries() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_designs") fn production_designs() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_equipment") fn production_equipment() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_industry") fn production_industry() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_modifiers") fn production_modifiers() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_orders") fn production_orders() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_organisations") fn production_organisations() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_ships_part") fn ships_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_subunits_part") fn subunits_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_templates_part") fn templates_part() -> std.ffi.CFn<fn(u64) -> u32>

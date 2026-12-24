@@ -1,0 +1,423 @@
+/// The hooks on everything that changes a design, a bonus that designs have, an organisation that made one, or what a country gets its designs cheaper for (Rust: `design_changes.rs`, `source_hooks.rs`,
+/// `liveness.rs`, `design_template_changes.rs`). They touch the three watches of designs.blood and `TEMPLATES`, and tell `Designs` what a touch can't: which designs came and went, and what happened to bonuses
+/// and organisations, each in its place among the others and with its hour.
+///
+/// **Who isn't recorded isn't told of.** The game makes and destroys designs and bonuses for its own reckoning all the time. The reader hands the hooks what counts, `USED`, and as long as something is newer than
+/// that (`DesignsInDoubt`) they tell of everybody; the reader then finds out himself. A hook takes no lock here and asks for no memory.
+///
+/// **What nobody can follow costs one hour's reading.** A hook that can't read whom it is about touches all designs. Then `Designs` reads all of them anew, as Rust does after an interval that it has to refuse.
+namespace collector.production.designs
+
+/// The countries whose cheaper designs may be other ones, by their numbers.
+const TEMPLATES: collector.timing.Watch = collector.timing.Watch.of(.DesignTemplates)
+/// The families whose events `Designs` plays.
+pub const HEARS: [collector.timing.Family; 1] = [.DesignChanges]
+/// Every event here has the number of this hook, also one that is told in a hook of another unit (`move_begins`).
+priv const TELLER: collector.timing.Hook = .DesignDestroy
+fn teller() -> u32 { std.arena.Ordinal.index(TELLER).to_u32() }
+
+/// What an event tells, in the lowest byte of its first number. The upper half of that is the hour. Behind it come addresses, and a handle where it says so.
+/// A design was made here: its address and its handle.
+const PUBLISHED: u64 = 1
+/// One goes: the same two.
+const DESTROYED: u64 = 2
+/// One is written over with another one: where to, and where from. Both go, and at the first place there is a design all the same.
+const MOVED: u64 = 3
+/// A bonus was written, or goes: its address.
+const BONUS: u64 = 4
+const BONUS_GONE: u64 = 5
+/// A country's named bonuses were changed, or are about to be thrown away: the address of its production.
+const PROVIDER: u64 = 6
+const PROVIDER_RESET: u64 = 7
+/// An organisation stands in a country's list, or goes: its handle. `LIVE` says whether the game finds it by that.
+const ORGANISATION: u64 = 8
+const LIVE: u64 = 1 << 8
+
+/// What the hooks tell of. Each list rises.
+struct Used { designs: Vec<u64>, bonuses: Vec<u64>, providers: Vec<u64>, organisations: Vec<u64> }
+const USED: collector.slots.Fixed<Used> = collector.slots.Fixed.at(.DesignsUsed)
+@derive(Copy, Eq)
+enum Use { Design, Bonus, Provider, Organisation }
+
+fn holds(rising: [u64], key: u64) -> bool {
+    let low: u64 = 0
+    let high = rising.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if rising[middle] < key { low = middle + 1 } else { high = middle }
+    }
+    low < rising.len() && rising[low] == key
+}
+/// Whether the reader has to hear of it.
+fn counts(kind: Use, key: u64) -> bool needs { collector.slots.Native } {
+    if collector.slots.Slot.DesignsInDoubt.load() != 0 { return true }
+    USED.look { used =>
+        match kind {
+            .Design => holds(used.designs, key)
+            .Bonus => holds(used.bonuses, key)
+            .Provider => holds(used.providers, key)
+            .Organisation => holds(used.organisations, key)
+        }
+    } ?? true
+}
+/// Something is newer than `USED`.
+fn doubt() needs { collector.slots.Native } { let _ = collector.slots.Slot.DesignsInDoubt.add(1) }
+/// Nobody can say what has changed.
+fn lose() needs { collector.timing.Marking } { DESIGNS.touch_every() }
+
+/// How often somebody has begun in the upper half, and how many are at it in the lower one: one addition for both.
+priv const BEGUN: u64 = 0x1_0000_0001
+fn begins() needs { collector.slots.Native } { let _ = collector.slots.Slot.DesignWriting.add(BEGUN) }
+fn ends() needs { collector.slots.Native } { let _ = collector.slots.Slot.DesignWriting.subtract(1) }
+
+/// Anything of this design may change but its figures.
+fn touch(design: u64) needs { collector.timing.Marking } { if design == 0 { lose() } else { DESIGNS.touch_also(design) } }
+fn touch_with_figures(design: u64) needs { collector.timing.Marking } {
+    touch(design)
+    if design == 0 { FIGURES.touch_every() } else { FIGURES.touch_also(design) }
+}
+fn touch_life(design: u64) needs { collector.timing.Marking } {
+    touch_with_figures(design)
+    if design == 0 { LIVES.touch_every() } else { LIVES.touch_also(design) }
+}
+
+/// What a hook does once it can look at the game.
+bundle Looking = { engine.memory.Game, collector.slots.Native, collector.timing.Marking, collector.observe.events.notes.Telling }
+@derive(Copy, Eq)
+enum Sight { Published, Destroyed, Moved, Version, Command, Update, Roster, Bonus, BonusGone, BonusesOfIdeas, Provider, ProviderReset, Organisations, Organisation, OrganisationGone, Templates }
+
+priv fn look(sight: Sight, first: u64, second: u64) needs { collector.core.Hooked } {
+    let seen = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { see(sight, first, second) } }
+    }
+    if seen is .None { lose() }
+}
+/// The same for something that may well be nobody's, without a look at the game when it is.
+priv fn look_if_used(kind: Use, key: u64, sight: Sight) needs { collector.core.Hooked } { if key == 0 || counts(kind, key) { look(sight, key, 0) } }
+fn see(sight: Sight, first: u64, second: u64) needs { Looking } {
+    match sight {
+        .Published => see_published(first)
+        .Destroyed => see_destroyed(first)
+        .Moved => see_moved(first, second)
+        .Version => if version_owner(first) is .Some(owner) { DESIGNS.touch_also(owner) } else { lose() }
+        .Command => touch(commanded(first))
+        .Update => touch_with_figures(commanded(first))
+        .Roster => see_roster(first)
+        .Bonus => see_bonus(BONUS, first)
+        .BonusGone => see_bonus(BONUS_GONE, first)
+        .BonusesOfIdeas => see_bonuses_of_ideas(first)
+        .Provider => see_provider(PROVIDER, first)
+        .ProviderReset => see_provider(PROVIDER_RESET, first)
+        .Organisations => see_organisations(first)
+        .Organisation => see_organisation(first)
+        .OrganisationGone => see_organisation_go(first)
+        .Templates => if country_of(first) is .Some(country) { TEMPLATES.touch_also(country.to_u64()) } else { TEMPLATES.touch_every() }
+    }
+}
+
+/// Tells an event with the hour in which it happens. Without that the hour can't be told.
+priv fn tell(kind: u64, first: u64, second: u64) needs { Looking } {
+    if hour_now() is .Some(hour) { collector.observe.events.notes.Telling.tell([kind | hour.to_u32().to_u64() << 32, first, second, 0, 0, 0]) } else { lose() }
+}
+priv fn hour_now() -> Option<i32> needs { engine.memory.Game } {
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA)?
+    let game = engine.memory.read<u64>(singleton)?
+    engine.memory.read<i32>(game.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset))
+}
+
+/// Where a design and an organisation keep their own handle, behind their method table.
+priv const HANDLE: u64 = 8
+
+priv fn see_published(design: u64) needs { Looking } {
+    match (try engine.equipment.EquipmentVariantIdentity.identity(design)) {
+        .Ok(handle) => tell(PUBLISHED, design, handle)
+        .Err(_) => lose()
+    }
+}
+/// A design that has no handle was never in the game's list.
+priv fn see_destroyed(design: u64) needs { Looking } {
+    if !counts(.Design, design) { return }
+    touch_life(design)
+    let handle = engine.memory.read<u64>(design.wrapping_add(HANDLE)) ?? 0
+    if handle != 0 { tell(DESTROYED, design, handle) }
+}
+priv fn see_moved(to: u64, from: u64) needs { Looking } {
+    if !counts(.Design, to) && !counts(.Design, from) { return }
+    touch_life(to)
+    touch_life(from)
+    doubt()
+    tell(MOVED, to, from)
+}
+
+/// The first version of a design, which keeps the number of the last one; or the first that a country has under licence, for one of those. `.None` when it can't be told.
+fn version_owner(design: u64) -> Option<u64> needs { engine.memory.Memory, exe.sites.Sites } {
+    let is_licensed = origin_of(design)? > 0
+    let parent = engine.equipment.EquipmentVariantDesign.PARENT.now()
+    let at = design
+    // A ring is found by comparing with a place that moves on after twice as many steps each time.
+    let (behind, steps, until): (u64, u64, u64) = (design, 0, 1)
+    loop {
+        let before = engine.memory.Object<engine.equipment.EquipmentVariant> { address: at }.read(parent)?
+        if before == 0 { return if is_licensed { .None } else { .Some(at) } }
+        if is_licensed && origin_of(before)? <= 0 { return .Some(at) }
+        at = before
+        if at == behind { return .None }
+        steps += 1
+        if steps == until {
+            behind = at
+            steps = 0
+            until *= 2
+        }
+    }
+}
+priv fn origin_of(design: u64) -> Option<i32> needs { engine.memory.Memory } { engine.memory.Object<engine.equipment.EquipmentVariant> { address: design }.read(engine.equipment.EquipmentVariant.ORIGIN_LINK) }
+
+/// The design that a player's command is about, 0 when it can't be told.
+fn commanded(command: u64) -> u64 needs { engine.memory.Game } {
+    let handle = engine.memory.read<u64>(command.wrapping_add(engine.equipment.EquipmentVariantMutations.COMMAND_VARIANT.offset)) ?? 0
+    match (try engine.equipment.ReferenceRegistry.resolve(handle)) {
+        .Ok(found) => found ?? 0
+        .Err(_) => 0
+    }
+}
+
+/// Calls `each` with the pointers of a list. False when one of them can't be read.
+priv fn each_pointer(header: u64, each: (u64) -> () fails E) -> bool needs { engine.memory.Memory } fails { E } {
+    let .Some(list) = engine.memory.List.read(header, 8) else { return false }
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, 64)
+        let .Some(at) = list.element(first, 8) else { return false }
+        if !engine.memory.read_bytes(at, mut page[..count.to_u64() * 8]) { return false }
+        for i in 0..count.to_u64() { each(std.bytes.load_u64_le(page, i * 8))? }
+        first += count
+    }
+    true
+}
+priv fn see_roster(header: u64) needs { Looking } { if !each_pointer(header, { design => DESIGNS.touch_also(design) }) { lose() } }
+
+/// Where a bonus begins, seen from the part of it that these functions are given, and where a set of ideas keeps the bonuses that it gives. They belong into `engine.equipment.EquipmentVariantSourceMutations`.
+const BONUS_BODY: u64 = 0x38
+const IDEA_BONUSES: u64 = 0xa88
+/// Where a function that is given the part finds the bonus. 0 is nowhere.
+fn bonus_of(body: u64) -> u64 { if body > BONUS_BODY { body - BONUS_BODY } else { 0 } }
+
+/// The figures of a design hang on the amounts of its bonuses, and nobody says which designs have this one.
+priv fn see_bonus(kind: u64, bonus: u64) needs { Looking } {
+    if bonus == 0 { return lose() }
+    if !counts(.Bonus, bonus) { return }
+    FIGURES.touch_every()
+    tell(kind, bonus, 0)
+}
+priv fn see_bonuses_of_ideas(ideas: u64) needs { Looking } { if !each_pointer(ideas.wrapping_add(IDEA_BONUSES), { bonus => see_bonus(BONUS, bonus) }) { lose() } }
+priv fn see_provider(kind: u64, production: u64) needs { Looking } {
+    if production == 0 { return lose() }
+    if !counts(.Provider, production) { return }
+    FIGURES.touch_every()
+    tell(kind, production, 0)
+}
+
+priv fn see_organisations(header: u64) needs { Looking } { if !each_pointer(header, { organisation => see_organisation(organisation) }) { lose() } }
+priv fn see_organisation(organisation: u64) needs { Looking } {
+    let .Some(handle) = engine.memory.read<u64>(organisation.wrapping_add(HANDLE)) else { return lose() }
+    if handle == 0 || !counts(.Organisation, handle) { return }
+    let object: engine.memory.Object<engine.parts.IndustrialOrganisation> = engine.memory.Object { address: organisation }
+    if !object.is_at(engine.parts.IndustrialOrganisation.VTABLE_RVA) { return lose() }
+    match (try engine.equipment.ReferenceRegistry.resolve(handle)) {
+        .Ok(found) => tell(if found.is_some() { ORGANISATION | LIVE } else { ORGANISATION }, handle, organisation)
+        .Err(_) => lose()
+    }
+}
+priv fn see_organisation_go(organisation: u64) needs { Looking } {
+    let handle = engine.memory.read<u64>(organisation.wrapping_add(HANDLE)) ?? 0
+    if handle != 0 && counts(.Organisation, handle) { tell(ORGANISATION, handle, organisation) }
+}
+
+/// The number of the country that a production belongs to, once both are seen to be what they are.
+fn country_of(production: u64) -> Option<u32> needs { engine.memory.Game } {
+    let country = (try engine.equipment.ProductionStatus.country_pointer(production)).ok()?
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country }
+    if !object.is_at(engine.country.Country.VTABLE_RVA) { return .None }
+    engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset))
+}
+/// The production whose list of cheaper designs this is.
+fn production_of(list: u64) -> u64 { list.wrapping_sub(engine.equipment.ProductionStatusDesignTemplates.RECORDS.offset) }
+
+/// `CAN_UPGRADE_VARIANT` and the flag behind it: this function runs often and seldom changes them.
+priv const UPGRADE_FLAGS: engine.memory.Moved<engine.equipment.EquipmentVariant, u16> = engine.memory.Moved { original: 0x428 }
+/// The two with a bit above them, so that 0 says that they can't be read.
+fn upgrade_flags(design: u64) -> u64 needs { engine.memory.Memory, exe.sites.Sites } {
+    let object: engine.memory.Object<engine.equipment.EquipmentVariant> = engine.memory.Object { address: design }
+    if object.read(UPGRADE_FLAGS.now()) is .Some(flags) { flags.to_u64() | 0x1_0000 } else { 0 }
+}
+priv fn upgrade_flags_now(design: u64) -> u64 needs { collector.core.Hooked } {
+    collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { upgrade_flags(design) } } ?? 0
+}
+
+/// For a callback of another unit, whose hook lies on a function that changes designs too, for one place of the game can have one hook. It calls the `.._begins` that fits before the game's function
+/// and `change_ends` after it, once for each, so its line of hooks.def says BOTH:
+///
+///     pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); change_begins(call.arguments[0]); true }
+///     pub fn design_mio_link_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { change_ends(); true }
+///
+/// This one: the organisation of a design changes, or what it gives (K4: `design_mio_link`, `design_mio_bonuses`). It costs a touch of `DESIGNS` and a count, without a lock and without memory. `FIGURES` isn't
+/// touched, as in Rust: the game works the figures out in another function, which has a hook of ours.
+pub fn change_begins(design: u64) needs { collector.slots.Native, collector.timing.Marking } {
+    begins()
+    touch(design)
+}
+/// The game writes to a design that isn't one of its own yet, a copy or one out of a save (K4: `design_mio_clone`, `design_mio_read`). Only `Quiet` must hear of it: a touch would give a row of `VariantChanges`
+/// that Rust doesn't have, and other numbers to all behind it.
+pub fn writing_begins() needs { collector.slots.Native } { begins() }
+/// A design is written over with another one (K4: `design_mio_move`). Ends the life of both and tells it, if either is one that we know.
+pub fn move_begins(to: u64, from: u64) needs { collector.core.Hooked } {
+    begins()
+    if counts(.Design, to) || counts(.Design, from) { look(.Moved, to, from) }
+}
+/// A country's modifiers are worked out anew (K4: `recalculate_modifiers`). Then the figures of any design may change, and the designs themselves don't.
+pub fn modifiers_begin() needs { collector.slots.Native, collector.timing.Marking } {
+    begins()
+    FIGURES.touch_every()
+}
+/// The game loads technologies or equipment from its files again (K4: `reload_technologies`; K10: Rust's `local_subunit_changes`). Everything is read anew after it, and what the content was known to say is forgotten.
+pub fn reload_begins() needs { collector.slots.Native, collector.timing.Marking } {
+    begins()
+    let _ = collector.slots.Slot.DesignContentReloads.add(1)
+    DESIGNS.touch_every()
+    FIGURES.touch_every()
+    LIVES.touch_every()
+}
+/// After the game's function, whichever of the five began. A count, nothing else.
+pub fn change_ends() needs { collector.slots.Native } { ends() }
+
+/// The callbacks of hooks.def. What a function is given first is the design, unless it says otherwise.
+///
+/// Half of them do no more than this.
+priv fn over(call: collector.core.Call) -> bool needs { collector.slots.Native } {
+    let _ = call
+    ends()
+    true
+}
+priv fn edited(call: collector.core.Call) -> bool needs { collector.slots.Native, collector.timing.Marking } {
+    change_begins(call.arguments[0])
+    true
+}
+/// A command of a player.
+priv fn ordered(call: collector.core.Call, sight: Sight) -> bool needs { collector.core.Hooked } {
+    begins()
+    look(sight, call.arguments[0], 0)
+    true
+}
+priv fn begun(call: collector.core.Call) -> bool needs { collector.slots.Native } {
+    let _ = call
+    begins()
+    true
+}
+/// Looks at the first thing that the function was given, and is over.
+priv fn seen(call: collector.core.Call, sight: Sight, first: u64) -> bool needs { collector.core.Hooked } {
+    look(sight, first, 0)
+    over(call)
+}
+
+pub fn design_rebuild_stats_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(); touch_with_figures(call.arguments[0]); true }
+pub fn design_rebuild_stats_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+/// It also writes the number of the last version into the first one, which may be another one afterwards.
+pub fn design_refresh_derived_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    begins()
+    touch_with_figures(call.arguments[0])
+    look(.Version, call.arguments[0], 0)
+    true
+}
+pub fn design_refresh_derived_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Version, call.arguments[0]) }
+pub fn design_set_obsolete_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { edited(call) }
+pub fn design_set_obsolete_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_propagate_obsolete_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { edited(call) }
+pub fn design_propagate_obsolete_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_highlight_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { edited(call) }
+pub fn design_set_highlight_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_enable_upgrade_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    begins()
+    call.kept[0] = upgrade_flags_now(call.arguments[0])
+    true
+}
+pub fn design_enable_upgrade_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let flags = upgrade_flags_now(call.arguments[0])
+    if flags == 0 || call.kept[0] == 0 { lose() } else if flags != call.kept[0] { touch(call.arguments[0]) }
+    over(call)
+}
+pub fn design_refresh_niches_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { edited(call) }
+pub fn design_refresh_niches_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+/// The design comes second. It is one that nobody has known before.
+pub fn design_publish_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    begins()
+    touch_life(call.arguments[1])
+    doubt()
+    true
+}
+pub fn design_publish_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Published, call.arguments[1]) }
+pub fn design_destroy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(); look_if_used(.Design, call.arguments[0], .Destroyed); true }
+pub fn design_destroy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_rename_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_rename_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_auto_upgraded_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_set_auto_upgraded_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_names_group_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_set_names_group_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_role_icon_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_set_role_icon_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_model_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_set_model_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_set_icon_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Command) }
+pub fn design_set_icon_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+pub fn design_update_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .Update) }
+pub fn design_update_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+/// These three are given a list of designs, and `design_create` makes its designs through `design_publish`.
+pub fn design_upgrade_modules_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_upgrade_modules_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Roster, call.arguments[0]) }
+pub fn design_upgrade_types_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_upgrade_types_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Roster, call.arguments[0]) }
+pub fn design_upgrade_variants_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_upgrade_variants_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Roster, call.arguments[0]) }
+pub fn design_create_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_create_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+
+/// These are given the part of a bonus that is read from a file or a save.
+pub fn design_bonus_read_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_bonus_read_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_if_used(.Bonus, bonus_of(call.arguments[0]), .Bonus); over(call) }
+pub fn design_bonus_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_bonus_reset_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_if_used(.Bonus, bonus_of(call.arguments[0]), .Bonus); over(call) }
+pub fn design_bonuses_of_ideas_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_bonuses_of_ideas_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .BonusesOfIdeas, call.arguments[0]) }
+pub fn design_bonus_destroy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begins(); look_if_used(.Bonus, bonus_of(call.arguments[0]), .BonusGone); true }
+pub fn design_bonus_destroy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+/// These are given the production of a country.
+pub fn design_named_bonus_append_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_named_bonus_append_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Provider, call.arguments[0]) }
+pub fn design_named_bonus_remove_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_named_bonus_remove_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Provider, call.arguments[0]) }
+
+/// The list of organisations comes fifth.
+pub fn design_organisations_reconcile_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_organisations_reconcile_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Organisations, call.arguments[4]) }
+/// The production of a country, which has that list.
+pub fn design_organisations_initialize_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_organisations_initialize_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Organisations, call.arguments[0].wrapping_add(engine.equipment.ProductionStatus.ORGANISATIONS.offset)) }
+/// An organisation.
+pub fn design_organisation_repair_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { begun(call) }
+pub fn design_organisation_repair_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { seen(call, .Organisation, call.arguments[0]) }
+pub fn design_organisation_destroy_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { ordered(call, .OrganisationGone) }
+pub fn design_organisation_destroy_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }
+
+/// The list of cheaper designs of a country, first or second, or the country's production. They write to no design.
+pub fn design_template_append_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Templates, production_of(call.arguments[0]), 0); true }
+pub fn design_templates_read_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Templates, production_of(call.arguments[1]), 0); true }
+pub fn design_template_consume_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.Templates, call.arguments[0], 0); true }
+/// It throws away the named bonuses as well.
+pub fn design_templates_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    begins()
+    look(.Templates, call.arguments[0], 0)
+    look(.ProviderReset, call.arguments[0], 0)
+    true
+}
+pub fn design_templates_reset_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { over(call) }

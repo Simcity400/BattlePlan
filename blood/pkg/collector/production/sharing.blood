@@ -1,0 +1,82 @@
+/// How this unit shares its walks among the readers' crew.
+namespace collector.production
+
+/// Does one job for each input, and answers what came of them in the same order: the crew does them behind `door`, or this thread does them with `job` when nobody is there to help or there is only one.
+///
+/// Both do the same. But a door brings the memory of the running game along, so that a test and a comparison, which start no crew, read from what they were given.
+/// `.None` when one of them trapped: the recording is over by then.
+fn each_share<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(door: std.ffi.CFn<fn(u64) -> u32>, move inputs: Vec<I>, job: (move I) -> O from {}) -> Option<Vec<O>> needs { collector.workers.Crews } {
+    if inputs.len() > 1 && collector.workers.Crew.Readers.report().threads > 0 { return collector.workers.Crew.Readers.map<I, O>(door, move inputs) }
+    let outputs: Vec<O> = Vec.with_capacity(inputs.len())
+    for input in move inputs { outputs.push(job(move input)) }
+    .Some(move outputs)
+}
+
+/// Shares things out by how much there is to do for each. A share names its things by their places, rising. There are as many shares as have `least` to do, so their number follows the work and not the
+/// computer, and the one with the most comes first, for the crew works a list off from its front.
+fn shared_out(weights: [u64], least: u64) -> Vec<Vec<u32>> {
+    if weights.is_empty() { return [] }
+    let all: u64 = 0
+    for weight in weights { all = all.saturating_add(weight) }
+    let count = std.num.clamp(all / std.num.max(least, 1), 1, weights.len())
+    let heaviest_first = Vec.from_fn(weights.len()) { i => i.to_u32() }
+    heaviest_first.sort_by { a, b => weights[b.to_u64()].cmp(weights[a.to_u64()]) }
+    let shares: Vec<Vec<u32>> = Vec.with_capacity(count)
+    while shares.len() < count { shares.push([]) }
+    let loads: Vec<u64> = Vec.filled(count, 0u64)
+    for thing in heaviest_first {
+        let lightest: u64 = 0
+        for i in 1..count { if loads[i] < loads[lightest] { lightest = i } }
+        loads[lightest] = loads[lightest].saturating_add(weights[thing.to_u64()])
+        shares[lightest].push(thing)
+    }
+    let order = Vec.from_fn(count) { i => i }
+    order.sort_by { a, b => loads[b].cmp(loads[a]) }
+    let sorted: Vec<Vec<u32>> = Vec.with_capacity(count)
+    for i in order {
+        let share = std.mem.take(mut shares[i])
+        share.sort()
+        sorted.push(move share)
+    }
+    sorted
+}
+
+/// Where the jobs behind the first one begin when the countries are shared in the order of their slots, rising. `work` says for each slot with a country how much there was to do the last time, and a job ends as
+/// soon as it has `share`. As long as nobody knows, a job has `blind` of the `count` slots.
+fn slot_starts(work: [(u32, u64)], share: u64, count: u32, blind: u32) -> Vec<u32> {
+    let starts: Vec<u32> = []
+    if work.is_empty() {
+        let next = blind
+        while next < count {
+            starts.push(next)
+            next += blind
+        }
+        return starts
+    }
+    let walked: u64 = 0
+    for (slot, weight) in work {
+        if walked >= share {
+            starts.push(slot)
+            walked = 0
+        }
+        walked += weight
+    }
+    starts
+}
+/// How many slots the table of countries has. 0 when it can't be read.
+fn slot_count(world: u64) -> u32 needs { engine.memory.Game } {
+    let reader = engine.country.CountryReader.new(world) catch { engine.memory.Refused { .. } => return 0 }
+    reader.count()
+}
+
+/// Cuts a list into stretches of about `size`, for things that are all about as much work.
+fn stretches_of<T: std.Copy>(things: [T], size: u64) -> Vec<Vec<T>> {
+    let stretches: Vec<Vec<T>> = []
+    let first: u64 = 0
+    while first < things.len() {
+        let last = if things.len() - first <= size + size / 2 { things.len() } else { first + size }
+        stretches.push(things[first..last].to_vec())
+        first = last
+    }
+    stretches
+}

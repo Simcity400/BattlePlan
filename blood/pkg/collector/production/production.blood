@@ -2,7 +2,7 @@
 ///
 /// | Folder | Tables | When they are read |
 /// |---|---|---|
-/// | `designs` | the designs of equipment, what changed in them, and what a country's designer goes by (10) | every hour what a hook has touched, all once a day at 22 |
+/// | `designs` | the designs of equipment, what changed in them, and what a country's designer goes by (10) | every hour what a hook has touched |
 /// | `industry` | production lines, stockpiles, licences and the divisions in training (8) | once a day at 8 |
 /// | `equipment` | the equipment of every division and what it asks for (5) | once a day at 2 |
 /// | `organisations` | the industrial organisations (4) | once a day at 8 |
@@ -21,7 +21,19 @@
 /// The structs share nothing, so K17 may give each to a thread of its own.
 namespace collector.production
 
-/// Once, from `collector.capture.open`: makes room for what this unit's hooks touch. Without it nobody vouches for a design, and all are read at every hour.
-pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+/// Once, from `collector.capture.open`: makes room for what this unit's hooks touch. Without it nobody vouches for a design, and all are read at every hour. The numbers are what a long campaign touches in an hour; each
+/// watch grows by itself.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    collector.production.designs.DESIGNS.open(4096)?
+    collector.production.designs.FIGURES.open(4096)?
+    collector.production.designs.LIVES.open(1024)?
+    collector.production.designs.TEMPLATES.open(256)?
+}
 /// Once, from `collector.capture.close`.
-pub fn close() needs { collector.timing.Marking } { sys.missing() }
+pub fn close() needs { collector.timing.Marking, collector.slots.Native } {
+    collector.production.designs.DESIGNS.close()
+    collector.production.designs.FIGURES.close()
+    collector.production.designs.LIVES.close()
+    collector.production.designs.TEMPLATES.close()
+    collector.production.designs.USED.close()
+}

@@ -55,11 +55,22 @@ pub fn mio_read_state_before(mut call: collector.core.Call) -> bool needs { coll
 pub fn mio_queue_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
 pub fn mio_queue_replace_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
 pub fn mio_unlock_trait_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
-pub fn design_mio_bonuses_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
-pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
-pub fn design_mio_move_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); DESIGN_ORGANISATIONS.touch_also(call.arguments[1]); true }
-pub fn design_mio_clone_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[1]); true }
-pub fn design_mio_read_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
+/// The game also writes to a design here, and K8 is told of that.
+pub fn design_mio_bonuses_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); collector.production.designs.change_begins(call.arguments[0]); true }
+pub fn design_mio_bonuses_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); collector.production.designs.change_begins(call.arguments[0]); true }
+pub fn design_mio_link_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn design_mio_move_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    DESIGN_ORGANISATIONS.touch_also(call.arguments[0])
+    DESIGN_ORGANISATIONS.touch_also(call.arguments[1])
+    collector.production.designs.move_begins(call.arguments[0], call.arguments[1])
+    true
+}
+pub fn design_mio_move_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn design_mio_clone_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[1]); collector.production.designs.writing_begins(); true }
+pub fn design_mio_clone_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn design_mio_read_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); collector.production.designs.writing_begins(); true }
+pub fn design_mio_read_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
 pub fn mio_policy_score_refresh_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_POLICIES.touch_also(ONLY); true }
 pub fn fog_enter_game_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }
 pub fn fog_enter_frontend_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }
