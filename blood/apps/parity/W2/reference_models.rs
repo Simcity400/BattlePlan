@@ -16,7 +16,7 @@ use app_runtime::data::reader::{self, Asked, Opened, Reading};
 use dashboard_engine::{Clock, Delivery, Page, Placement, Read, Request};
 use dataset::Instance;
 use given::RawTable;
-use recorder_forms::recorded::{OpenControl, refresh};
+use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
 use replay::campaign::recorded::Threads;
 use scene_marks::{Fades, Rect};
 use std::collections::BTreeMap;
@@ -72,7 +72,10 @@ fn main() {
     content_reader_layers::content::set_hash_cache_dir(cache.join("hashes"));
     let control = OpenControl { cache_root: Some(cache.join("form-cache")), ..Default::default() };
     let recording = PathBuf::from(recording);
-    refresh(&recording, Threads::Global, &control, || {}, None).unwrap();
+    if let Refreshed::Kept(why) = refresh(&recording, Threads::Global, &control, || {}, None).unwrap() {
+        println!("the recording's analytics were not updated: {why:?}");
+        std::process::exit(1);
+    }
     let views: Vec<&'static View> = catalogue::views().filter(|view| view.family == Family::Table).collect();
     let count = |name: &str, usual: usize| std::env::var(name).ok().and_then(|own| own.parse().ok()).unwrap_or(usual);
     let (hours, share, shares) = (count("HOURS", 6), count("SHARE", 0), count("SHARES", 1));

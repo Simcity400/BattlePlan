@@ -13,11 +13,14 @@ pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input) ->
         let before = table.widget.list.clone()
         let across = table.widget.across
         let choices = table.state.choices.clone()
+        let was_due = table.widget.kept.is_due
         // A press on a rail has moved the list already when the table is left; the next input takes that over.
         if !(input is .Rest { .. } || input is .Leave && table.widget.pointing.drag is .Some(_)) { if table.state.settle(source.model, own, table.widget.list.scroll.at()) { table.state.revision += 1 } }
         let hand = Hand { model: source.model, around: source.around, laid: own, given: input }
         table.take(hand, mut intents)
         if table.state.choices != choices { table.state.revision += 1 }
+        // The list may have gone to a head and back.
+        if table.widget.list == before && table.widget.across == across { table.widget.kept.is_due = was_due }
         is_used = table.widget.list != before || table.widget.across != across || !intents.is_empty()
     }
     table.laid = laid
@@ -228,6 +231,8 @@ pub fn Table.walk(mut table: Table, hand: Hand, nav: widget.core.Nav, mods: widg
         table.by_keyboard()
         return true
     }
+    // Without rows the focus may still be on a head, from where there is nowhere to go.
+    if hand.laid.navigable.is_empty() && nav is .Up | .Down | .PageUp | .PageDown { return true }
     if nav is .PageDown | .PageUp {
         // By pages the keyboard stays in its pane.
         let now: Option<u64> = if table.widget.list.focus is .Some(key) { widget.core.Rows.place(hand.rows(), key) } else { .None }
@@ -240,6 +245,7 @@ pub fn Table.walk(mut table: Table, hand: Hand, nav: widget.core.Nav, mods: widg
     false
 }
 pub fn Table.by_keyboard(mut table: Table) {
+    if table.widget.list.keyboard { return }
     table.widget.list.keyboard = true
     table.widget.kept.is_due = true
 }

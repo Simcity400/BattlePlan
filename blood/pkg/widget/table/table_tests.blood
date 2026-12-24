@@ -375,3 +375,29 @@ test "the card of a row says what the columns had no room for, and what a click 
         assert own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) is .Some(other) && other.click is .None
     }
 }
+test "keys in a table without rows lead nowhere, also from a head" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        own.table.widget.list.focus = .Some(Target.Head("losses").key())
+        for nav in [widget.core.Nav.Down, .Up, .PageDown, .PageUp, .Home, .End] { own.press_key(nav, kit) }
+        assert !own.table.widget.list.keyboard
+    }
+}
+test "an input that changes nothing asks for no build" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Head("losses"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        let meant = own.table.widget.press(own.given, at, .Secondary, kit.styles.frame)
+        if meant is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) } }
+        assert !own.draw(kit)
+        own.press_key(.Down, kit)
+        let left = own.table.widget.key(own.given, .Left, widget.core.Mods {}, 0, kit.styles.frame)
+        if left is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) } }
+        assert !own.draw(kit)
+    }
+}

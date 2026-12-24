@@ -130,7 +130,7 @@ fn a_tip(d: &mut Draws, keys: &[Arc<str>]) -> TipLine {
 }
 fn a_split(d: &mut Draws) -> Vec<Segment> {
     let n = 1 + d.below(4);
-    (0..n).map(|_| Segment { share: Fixed::from_i64(d.below(1000 / n as u64 + 1) as i64, 3).unwrap(), paint: a_paint(d), hatched: d.one_in(6) }).collect()
+    (0..n).map(|_| Segment { share: Fixed::from_i64(if d.one_in(5) { 0 } else { d.below(1000 / n as u64 + 1) as i64 }, 3).unwrap(), paint: a_paint(d), hatched: d.one_in(6) }).collect()
 }
 fn a_detail(d: &mut Draws) -> Detail {
     Detail { detail: pick(d, &["division", "ship"]).into(), name: "Details".into(), subject: format!("s{}", d.below(9)).into() }
@@ -578,7 +578,7 @@ pub fn a_table(d: &mut Draws, hour: i32) -> RawTable {
     if d.one_in(2) {
         spec.title = Some(if d.one_in(3) { "Pane" } else { "Divisions" }.into());
     }
-    if shape == Shape::Subjects && d.one_in(6) || d.one_in(40) {
+    if shape == Shape::Subjects && d.one_in(2) || d.one_in(12) {
         let parts = 1 + d.below(4);
         spec.summary = Some(Arc::new(Summary { first: hour - 900, last: hour, unit: "losses".into(), total: Value::known(Fixed::integer(5000)), parts: (0..parts).map(|at| SummaryPart { label: format!("{} {at}", pick(d, &["Combat", "Attrition"])).into(), paint: a_paint(d), value: { let x = Fixed::integer(d.below(2000) as i128); seldom_missing(d, x) } }).collect() }));
     }
@@ -614,15 +614,18 @@ fn a_tree(d: &mut Draws, rows: &mut [RawRow]) {
         }
         let parent = if d.one_in(2) { at - 1 } else { d.below(at as u64) as usize };
         rows[at].info.parent = Some(RowKey::from(rows[parent].key.as_str()));
-        rows[parent].info.branch = true;
+        rows[parent].info.branch = !d.one_in(8);
         rows[parent].info.open = d.one_in(2);
         if d.one_in(3) {
             rows[at].cells = rows[parent].cells.clone();
         }
         if d.one_in(12) {
             rows[at].info.fold = Some(Fold::More(1 + d.below(3) as u16));
-        } else if d.one_in(12) {
+        } else if d.one_in(8) {
             rows[at].info.fold = Some(Fold::Fewer);
+        }
+        if rows[at].info.fold.is_some() && d.one_in(2) {
+            rows[at].info.detail = Some(a_detail(d));
         }
         if d.one_in(5) {
             rows[at].info.collect = Some(Collect { into: "compare".into(), option: "divisions".into() });
@@ -633,7 +636,38 @@ fn a_tree(d: &mut Draws, rows: &mut [RawRow]) {
     }
 }
 
+fn alike(d: &mut Draws, table: &mut RawTable) {
+    if table.columns.is_empty() {
+        return;
+    }
+    let at = d.below(table.columns.len() as u64) as usize;
+    let column = &mut table.columns[at];
+    let words = pick(d, &["Won", "None", "Won By Points", "Date", "1st Panzer Division"]);
+    let made = match column.look.kind {
+        Kind::Text => TableCell::Text(known(words), None),
+        Kind::Who => TableCell::Who(Box::new(Who::new(known(words)))),
+        Kind::Status => TableCell::Status(Box::new(a_status(known(words), StatusMark::Dot, Tone::Plain))),
+        Kind::Figure | Kind::Shaded | Kind::TwoWay | Kind::OutOf => {
+            for row in &mut table.rows {
+                let x = Fixed::integer((1 + d.below(30)) as i128 * 111);
+                let own = if d.one_in(2) { Fixed::integer(-(1 + d.below(30) as i128) * 111) } else { x };
+                row.cells[at] = Some(TableCell::Figure(Figure::of(Value::known(own)).into()));
+            }
+            return;
+        }
+        _ => return,
+    };
+    if d.one_in(2) {
+        column.label = pick(d, &["Won", "Date", "won or lost"]).into();
+    }
+    for row in &mut table.rows {
+        row.cells[at] = Some(made.clone());
+    }
+}
 pub fn finish(d: &mut Draws, table: &mut RawTable) {
+    if d.one_in(4) && table.spec.log.is_none_or(|log| log.feed.is_none()) {
+        alike(d, table);
+    }
     let trees = table.rows.iter().any(|row| row.info.parent.is_some());
     for row in &mut table.rows {
         if !trees && table.log.is_none() && d.one_in(20) {

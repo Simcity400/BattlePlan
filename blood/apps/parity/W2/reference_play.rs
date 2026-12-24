@@ -145,7 +145,7 @@ fn some_acts(d: &mut Draws, stage: &mut Stage, hand: &mut Hand) {
             let nodes = stage.panel.scene_mut().semantics();
             last = hand.last;
             let Some(node) = nodes.get(d.below(nodes.len().max(1) as u64) as usize) else { return };
-            vec![Act::Activate(node.key)]
+            vec![Act::Activate(node.key), Act::Leave]
         }
         _ => {
             last = hand.last;
@@ -214,7 +214,12 @@ fn one(d: &mut Draws, stage: &mut Stage, number: u64) {
     finish(d, &mut table);
     let mut hand = Hand { last: Point::new(0.0, 0.0), now: 0, focused: false };
     for step in 0..5 {
-        if step > 0 && d.one_in(2) {
+        let is_wheeled = step > 0 && table.log.is_some() && d.one_in(3);
+        if is_wheeled {
+            let at = a_place(d, stage);
+            stage.act(Act::Wheel(at, Point::new(0.0, d.below(400) as f32 - 100.0), Step::Free));
+        }
+        if step > 0 && (is_wheeled || d.one_in(2)) {
             table = match (&stage.next, d.one_in(3)) {
                 (Some(next), false) => next.clone(),
                 _ => later(d, &table),
