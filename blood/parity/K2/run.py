@@ -75,7 +75,7 @@ CREW, CREWS, GATE, DLL = "pkg/collector/native/crew.c", "apps/collector/native/c
 CONTROLS = {
     "forgets-a-job": ("play", "most hours are recorded", [(CREW, "    while (round && round->taken == round->count) round = round->next;\n", "    if (round && round->taken + 1 == round->count && round->count > 4) { round->taken++; round->unfinished--; }\n    while (round && round->taken == round->count) round = round->next;\n")]),
     "waits-for-nobody": ("play", "crash or a value that is torn", [(CREW, "    while (round.unfinished) signal_wait(&crew->over, &crew->lock);\n", "")]),
-    "outlives-the-recording": ("ending", "no thread of ours is left", [(DLL, "!core_crew_stop(CREW_READERS)", "0")]),
+    "outlives-the-recording": ("ending", "the test can't copy the DLL", [(DLL, "!core_crew_stop(CREW_READERS)", "0")]),
     "says-nothing-of-where": ("trap-locked-read", "the error is reported", [(CREWS, 'crew == CREW_READERS ? "reading an hour" : "writing the recording"', '"a part of the work"')]),
 }
 
