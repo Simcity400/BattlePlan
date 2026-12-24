@@ -276,12 +276,6 @@ priv fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { 
 }
 
 
-priv fn schema_of(table: record.tables.Table) -> record.hour.TableSchema {
-    let columns: Vec<record.hour.SchemaColumn> = []
-    for column in table.columns() { columns.push(record.hour.SchemaColumn { name: column.name.clone(), kind: if column.kind.is_number() { .Number } else { .Bytes }, may_lack: column.may_lack }) }
-    record.hour.TableSchema { name: table.name(), id: table.id(), columns }
-}
-
 /// Reads the rows of an hour. `floor` is the first hour whose values the run read on the line that is asked (`Stretch.read_from`).
 /// A table that can't be read refuses only itself, and says why when somebody asks for it.
 pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } {
@@ -290,10 +284,9 @@ pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.f
         for table in TABLES { rows.set_state(table, .Unavailable { reason: "the recording has no run ${at.run}" }) }
         return rows
     }
-    let schemas = [schema_of(table) for table in TABLES]
     let cut_short: Vec<u64> = []
     let place: u64 = 0
-    let read = record.hour.rows(on, kept, run, schemas, at.hour)
+    let read = record.hour.rows(on, kept, run, TABLES, at.hour)
     for found in move read {
         let table = TABLES[place]
         match move found {
@@ -314,7 +307,7 @@ pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.f
         }
         place += 1
     }
-    for short in cut_short { rows.take_cut_short(on, kept, run, at, TABLES[short], schemas[short].columns.len()) }
+    for short in cut_short { rows.take_cut_short(on, kept, run, at, TABLES[short], TABLES[short].columns().len()) }
     if rows.is_complete(.StateResistance) {
         match (try last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
     }
