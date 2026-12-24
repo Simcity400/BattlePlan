@@ -317,6 +317,11 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
             _ => 1
         }
         hour = std.num.clamp(hour.to_i64() + random.below((2 * reach + 1).to_u64()).to_i64() - reach, first, last).to_i32()
+        // Often where one run ends and the next begins, or the same hour of another run.
+        if step % 5 == 0 {
+            let stretch = line.stretches[random.below(line.stretches.len())]
+            hour = std.num.clamp((if random.below(2) == 0 { stretch.first } else { stretch.last }).to_i64() + random.below(3).to_i64() - 1, first, last).to_i32()
+        }
         let gone = if at == 0 { try stages[at].go(one, line, hour, mut differs) } else { try stages[at].go(two, line, hour, mut differs) }
         if gone is .Err(_) { continue }
         met.turns += 1

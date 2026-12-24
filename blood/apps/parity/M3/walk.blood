@@ -34,7 +34,15 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let every = every_table(on, true)
     for i in 0..every.len() {
         // Some tables are read from the file, as those of a camera near the ground are.
-        if i % 8 == seed % 8 { if i % 24 == seed % 24 { near.add_all(every[i]) } else { wanted.add_all(every[i]) } }
+        if i % 8 != seed % 8 { continue }
+        if i % 24 == seed % 24 { near.add_all(every[i]) } else if i % 24 != (seed + 8) % 24 { wanted.add_all(every[i]) } else {
+            // Of a third of them every second column is held and the others are not.
+            let table: view map.hour.WantedTable = every[i].tables[0]
+            for place in 0..table.fields.len() {
+                let column = record.file.Column { table: table.table, field: table.fields[place] }
+                if place % 2 == 0 { wanted.add(column) } else { near.add(column) }
+            }
+        }
     }
     let both = map.hour.Wanted.nothing()
     both.add_all(wanted)
