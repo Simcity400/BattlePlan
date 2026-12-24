@@ -1,0 +1,39 @@
+Unit E2: pkg/engine/army
+commit       14322376f4 on blood/E2, with t3/rewrite-repo-in-blood-1 at 8b3ba5311a and E3 to E7 of 2026-12-24, 11:15 merged
+reference    19f46a0997; the readers are linked from the crates that Z6's trace-replay was built with
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one (8f883a1) accepts it too: PATCHED below
+reader       one independent reviewer, 2026-12-24. He found that an answer about orders could outlive a change during its reading,
+             and two rules that no test held. Both are repaired. Nobody has read this repair yet
+left         leftover.blood holds one type that land/division_combat_inputs.blood (E8) names; it goes when blood/E8 is merged
+
+COMPARED (E2.toml), the shipped build on Windows, over the recorded day eng_day/day.trace of Z6
+python blood/apps/parity/E2/compare.py OUT GAME_FILE day.trace 25 --recorder RECORDER --seeds 40 --rate 100000
+    blood: exit 0, reads that the trace cannot answer: 0
+    armies: 4186259 lines, 0 differ in 0 places
+the same with --rate 1500
+    armies: 2536676 lines, 0 differ in 0 places
+python blood/apps/parity/E1/fields.py --constants FILE, over the whole engine
+    fields: 2208 looked at in 20 folders, 420 types and 511 quotes compared, 517 say nothing of what they hold; 2194 constants equal; 0 wrong
+With --rate 1500 an earlier run had 2 lines of 2536676 that differed: the numbers that Rust's copy_paths leaves in its buffer when
+it refuses. Both callers in the crates drop them, so both sides now write the refusal there.
+
+TESTS
+python tools/blood.py test pkg/engine/army: 120 pass on Windows and on Linux, there also with BLOOD_CPU=generic, with
+BLOOD_RT_SCRUB=1 and with --guard. check pkg/engine apps/parity/E2: ok. lint: 14 pieces of advice, no warning.
+
+PATCHED
+check and the 120 tests pass, and the comparison built with it: 4186259 lines, 0 differ.
+
+WRONG VALUES
+28 in 27 files before the review, one at a time, all found by the comparison.
+After it, by the comparison (2651764 lines): the stamps of a division taken in the middle of a pass, 1656 lines; DEFENDER for
+ATTACKER in the later battles of a unit, 2138; a climate that is not the active one slows a division, 799; an army that is carried
+over is not known for one, and a common stamp that changed is still trusted (18237 of 1203680 lines together); an answer kept for
+another army, 266; land_combatant and reading, 146873 together; army_combat_inputs ends the run with a read outside the trace.
+By the tests: the first three, the key of a kept answer, the stamp of another army group, parts joined out of order, an army that
+was not read whole, a list in fex_member that ends early.
+None was tried in fex_air (one address, compared as a constant).
+
+NOT COVERED by a recorded or made-up run, only by tests: border wars, divisions in battles at sea, hits on ships (FexMember). One
+save is recorded, England in August 1939.
+catch_unwind: none in the Rust code of this unit. Speed: not timed.

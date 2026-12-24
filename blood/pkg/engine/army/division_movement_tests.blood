@@ -110,6 +110,33 @@ test "a division's part in its first battle goes by its own owner" {
     }
 }
 
+test "a unit attacks when it does in any of its battles" {
+    let first: u64 = 0x1_6000
+    let second: u64 = 0x1_6800
+    let scene = shared_battle(false)
+    // In the second battle the third country defends and the second one attacks.
+    scene.table(second, LandCombat.VTABLE_RVA)
+    scene.u64(second + 0x28, 0x1_7800)
+    scene.u64(second + 0x38, P1)
+    scene.table(0x1_7800, LandCombatant.VTABLE_RVA)
+    scene.u64(0x1_7800 + 0x18, second)
+    scene.u64(0x1_7800 + 0x38, 0x1_8800)
+    scene.u32(0x1_8800, 2)
+    for (battles, role, is_attacking) in [
+        ([first, second, second], 1u8, true), ([second, first, second], 2, true), ([second, second, first], 2, true), ([second, second, second], 2, false)
+    ] {
+        scene.pointers(A1 + 0x1a8, 0x1_9000, battles)
+        provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let combats = FirstCombatMemo.new()
+            // Again with the first battles remembered.
+            for _ in 0..2 {
+                let motion = Unit.read_map_motion(WORLD, Army.movement_province_array(WORLD)?, A1, 3, mut combats)?
+                assert motion.combat_count == 3 && motion.combat_role == role && motion.combat_province == 1 && motion.attacking == is_attacking
+            }
+        }
+    }
+}
+
 test "a battle that was met before does not hide a fault of the next division" {
     for pointer in [0u64, 0x1_6001] {
         let scene = shared_battle(false)
