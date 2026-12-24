@@ -138,6 +138,9 @@ def stage(flavour, to):
         shutil.rmtree(core / "world")
         for path in (core / "observe").rglob("hooks.def"):
             path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if line.startswith(("FAMILY(", "MARKS("))), encoding="utf-8", newline="\n")
+    if flavour in ("game", "ship-few"):
+        shutil.rmtree(core / "workers" / "commands")
+        (core / "workers" / "balance" / "hooks.def").unlink()
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
     if flavour in ("game", "ship-rehearsal"):

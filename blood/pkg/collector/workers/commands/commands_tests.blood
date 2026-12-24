@@ -1,0 +1,242 @@
+namespace collector.workers.commands
+
+test "the classes of commands stand once each" {
+    let known = known_classes()
+    assert known.len() == 457
+    for i in 1..known.len() { assert known[i - 1].0 < known[i].0 }
+    let special = [one for one in known if clock_of(one.0).is_some() || changes_roster(one.0) || one.0 == REMOVE_PLAYER]
+    assert special.len() == 13
+    for one in special { assert one.1 == .Session }
+}
+
+priv const STATE: u64 = 0x2000
+priv const PEOPLE: u64 = 0x8000
+priv const IDLER: u64 = 0x5000
+priv const PLAYED: u64 = 0x1000
+priv const COMMAND: u64 = 0x7000
+/// The kinds of the made build, by their method tables.
+priv const PAUSE: u64 = 0x9000
+priv const FASTER: u64 = 0x9010
+priv const MARCH: u64 = 0x9020
+priv const HOTJOIN: u64 = 0x9030
+
+/// What the game holds: whether it is paused, its hour and speed, the people with their numbers and names, and the command at hand.
+priv struct World { is_paused: bool = false, hour: i32 = 10, speed: i32 = 2, people: Vec<(i32, str)> = [], command: u64 = MARCH, giver: i32 = 1, session_state: i32 = 2, torn_people: u32 = 0, torn_name: u64 = 0 }
+priv fn World.image(world: World) -> engine.memory.Image {
+    let bytes = Vec.zeroed_u8(0xa000)
+    bytes.put_u64_le(IDLER, engine.parts.InGameIdler.VTABLE_RVA.at)
+    bytes[IDLER + engine.parts.InGameIdler.PAUSED.offset] = if world.is_paused { 1 } else { 0 }
+    bytes.put_u32_le(PLAYED + engine.air.CommandInputs.SESSION_STATE.offset, world.session_state.to_u32())
+    bytes.put_u32_le(STATE + engine.world.GameState.CURRENT_HOUR.offset, world.hour.to_u32())
+    bytes.put_u32_le(STATE + engine.world.GameState.SPEED.offset, world.speed.to_u32())
+    put_text(mut bytes, STATE + engine.world.GameState.CAMPAIGN_ID.offset, "21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", 0x4000)
+    let list = STATE + engine.world.GameState.PLAYER_RECORDS.offset
+    bytes.put_u64_le(list, PEOPLE)
+    bytes.put_u32_le(list + 8, world.people.len().to_u32())
+    bytes.put_u32_le(list + 12, world.people.len().to_u32())
+    if world.torn_people != 0 {
+        bytes.put_u32_le(list + 8, world.torn_people)
+        bytes.put_u32_le(list + 12, world.torn_people)
+    }
+    for i in 0..world.people.len() {
+        let at = PEOPLE + i * engine.equipment.Human.STRIDE
+        bytes.put_u64_le(at, engine.equipment.Human.VTABLE_RVA.at)
+        bytes.put_u32_le(at + engine.equipment.Human.PLAYER_KEY.offset, world.people[i].0.to_u32())
+        put_text(mut bytes, at + engine.equipment.Human.NAME.offset, world.people[i].1, 0)
+        put_text(mut bytes, at + engine.equipment.Human.PLATFORM_USER.offset, "account", 0)
+        if world.torn_name != 0 {
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset, 0)
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset + 16, world.torn_name)
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset + 24, world.torn_name)
+        }
+    }
+    bytes.put_u64_le(COMMAND, world.command)
+    bytes.put_u32_le(COMMAND + 12, world.giver.to_u32())
+    bytes.put_u32_le(COMMAND + 28, 77)
+    let globals: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: 0, bytes: move bytes }]
+    for (site, value) in [(engine.parts.InGameIdler.SINGLETON_A_RVA, IDLER), (engine.world.GameState.SINGLETON_RVA, STATE), (engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA, 5u64)] {
+        let word: Vec<u8> = []
+        word.push_u64_le(value)
+        globals.push(engine.memory.Stretch { address: site.at, bytes: move word })
+    }
+    engine.memory.Image.new(move globals)
+}
+priv fn put_text(mut bytes: Vec<u8>, at: u64, text: str, heap: u64) {
+    let from = std.bytes.of_str(text)
+    let to = if heap == 0 { at } else { heap }
+    for i in 0..from.len() { bytes[to + i] = from[i] }
+    if heap != 0 { bytes.put_u64_le(at, heap) }
+    bytes.put_u64_le(at + 16, from.len())
+    bytes.put_u64_le(at + 24, if heap == 0 { 15 } else { 47 })
+}
+
+priv fn kind(vtable: u64, id: u32, category: record.records.Category, clock: Option<Clock>) -> Kind { Kind { vtable, id, category, target: .Unknown, changes_roster: false, removes_player: false, is_hotjoin: vtable == HOTJOIN, clock } }
+priv fn made() -> Commands fails { engine.memory.Refused } {
+    let kinds: Vec<Kind> = [kind(PAUSE, 1, .Session, .Some(Clock { control: .Pause, step: .Any })), kind(FASTER, 2, .Session, .Some(Clock { control: .Speed, step: .Up })), kind(MARCH, 3, .Army, .None), kind(HOTJOIN, 4, .Session, .None)]
+    let tables = exe.commands.CommandTables { kinds: [], objects: [] }
+    Commands { module: 0, tables, buildings: no_buildings()?, kinds, catalog: [], capture: 1, players: [], next_players: [], notes: [], names: [] }
+}
+priv fn no_buildings() -> engine.air.CommandBuildings fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(0x1000)
+    bytes.put_u64_le(engine.parts.BuildingDatabase.TEMPLATES.offset, 0x800 + 0x100)
+    bytes.put_u32_le(engine.parts.BuildingDatabase.TEMPLATES.offset + 8, 1)
+    bytes.put_u32_le(engine.parts.BuildingDatabase.TEMPLATES.offset + 12, 1)
+    bytes.put_u64_le(0x900, 0xa00)
+    bytes.put_u64_le(0xa00, engine.parts.BuildingTemplate.NULL_VTABLE_RVA.at)
+    let global: Vec<u8> = []
+    global.push_u64_le(0x1_0000)
+    for at in [engine.parts.BuildingDatabase.TEMPLATES.offset, 0x900] { bytes.put_u64_le(at, std.bytes.load_u64_le(bytes, at) + 0x1_0000) }
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: 0x1_0000, bytes: move bytes }, engine.memory.Stretch { address: engine.parts.BuildingDatabase.SINGLETON_RVA.at, bytes: move global }])
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { engine.air.CommandBuildings.read()? }
+}
+priv fn see(mut commands: Commands, world: World, seen: Seen, number: u64, time: u64) {
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { let _ = commands.observe(seen, number, time) }
+}
+priv const ORDER: Seen = .Command { session: PLAYED, command: COMMAND }
+priv fn drained(mut commands: Commands, mut drain: Drain) -> Vec<Drained> {
+    let taken = Taken.new()
+    commands.take(mut taken)
+    drain.add(taken)
+}
+priv fn losses(mut commands: Commands) -> CommandStatus {
+    let taken = Taken.new()
+    commands.take(mut taken)
+    taken.status()
+}
+
+test "a command before the game is in play is one loss, and the stretch around it isn't complete" {
+    let commands = made()?
+    let drain = Drain.new()
+    see(mut commands, World { session_state: 1 }, ORDER, 1, 90)
+    assert drained(mut commands, mut drain).is_empty()
+    assert losses(mut commands) == CommandStatus { lost: 1, first_loss: .Some("command accepted before the game is in play") }
+    // One for the clock is nobody's, so it is no loss.
+    see(mut commands, World { session_state: 1, command: PAUSE, giver: 1 }, ORDER, 1, 95)
+    see(mut commands, World {}, .Session(PLAYED), 1, 100)
+    see(mut commands, World {}, .Clock, 1, 110)
+    let first = drained(mut commands, mut drain)
+    assert first.len() == 1 && first[0].lost == 1 && first[0].batch.spans.all({ span => !span.complete })
+    if first[0].context is .Some(context) { assert context.hour == 10 && context.load_signal == 5 && context.qpc == 100 } else { assert false }
+    see(mut commands, World {}, .Clock, 1, 120)
+    let next = drained(mut commands, mut drain)
+    assert next.len() == 1 && next[0].lost == 0 && next[0].from == 110 && next[0].batch.spans == [record.records.Span { from_qpc: 110, to_qpc: 120, complete: true, hour: 10, paused: false, speed: .Some(2) }]
+}
+
+test "each player is told once, and keeps his number until he leaves" {
+    let commands = made()?
+    let drain = Drain.new()
+    let two: Vec<(i32, str)> = [(1, "Ann"), (2, "Bob")]
+    see(mut commands, World { people: two.clone() }, .Session(PLAYED), 1, 100)
+    see(mut commands, World { people: two.clone() }, ORDER, 1, 110)
+    let first = drained(mut commands, mut drain)
+    let batch = first[0].batch.clone()
+    assert [actor.id for actor in batch.actors] == [1, 2] && batch.actors[1].name == b"Bob".to_vec() && batch.actors[0].since_qpc == 100
+    assert batch.events == [record.records.Command { qpc: 110, hour: 10, actor: 1, player: 1, kind: 3, country: .None, origin: .Unresolved, sequence: 77, paused: false }]
+    commands.is_stale = true
+    see(mut commands, World { people: two.clone() }, .Session(PLAYED), 1, 120)
+    assert drained(mut commands, mut drain)[0].batch.actors.is_empty()
+    see(mut commands, World { people: [(3, "Cat"), (2, "Rob")] }, .Session(PLAYED), 1, 130)
+    commands.is_stale = true
+    see(mut commands, World { people: [(3, "Cat"), (2, "Rob")] }, .Session(PLAYED), 1, 130)
+    let next = drained(mut commands, mut drain)
+    assert [actor.id for actor in next[0].batch.actors] == [3, 2]
+    assert next[0].batch.departures == [record.records.Departure { actor: 1, qpc: 130 }]
+    // Two people of one number: this list counts for nothing, and the command stays without a giver.
+    commands.is_stale = true
+    see(mut commands, World { people: [(2, "Rob"), (2, "Eve")], command: MARCH, giver: 2 }, ORDER, 1, 140)
+    let odd = drained(mut commands, mut drain)
+    assert odd[0].lost == 1 && odd[0].batch.actors.is_empty() && odd[0].batch.events[0].actor == 0
+}
+
+test "whoever changed the clock is told, before or after it changed, and nobody when two could have" {
+    let people: Vec<(i32, str)> = [(1, "Ann"), (2, "Bob")]
+    let commands = made()?
+    let drain = Drain.new()
+    see(mut commands, World { people: people.clone() }, .Session(PLAYED), 1, 100)
+    // The game goes to sleep after the command, then wakes up before it is accepted.
+    see(mut commands, World { people: people.clone(), command: PAUSE, giver: 1 }, ORDER, 1, 110)
+    see(mut commands, World { people: people.clone(), is_paused: true }, .Clock, 1, 120)
+    see(mut commands, World { people: people.clone(), command: PAUSE, giver: 2 }, ORDER, 1, 130)
+    // One observation in between, so nobody can say.
+    see(mut commands, World { people: people.clone(), command: FASTER, giver: 2 }, ORDER, 1, 140)
+    see(mut commands, World { people: people.clone() }, .Clock, 1, 150)
+    see(mut commands, World { people: people.clone(), speed: 3 }, .Clock, 1, 160)
+    // A command for a step up can't have slowed it down.
+    see(mut commands, World { people: people.clone(), command: FASTER, giver: 2, speed: 1 }, ORDER, 1, 170)
+    // Two at once.
+    see(mut commands, World { people: people.clone(), command: FASTER, giver: 1, speed: 1 }, ORDER, 1, 180)
+    see(mut commands, World { people: people.clone(), command: FASTER, giver: 2, speed: 2 }, ORDER, 1, 190)
+    let batch = drained(mut commands, mut drain)[0].batch.clone()
+    assert batch.clock == [record.records.ClockAction { qpc: 120, control: .Pause, actor: 1, player: 1, kind: 1 }, record.records.ClockAction { qpc: 130, control: .Pause, actor: 2, player: 2, kind: 1 }]
+    assert batch.events.is_empty()
+    assert [span.speed ?? -1 for span in batch.spans] == [2, 2, 2, 3, 1, 2]
+}
+
+test "another world ends the stretch of the one before" {
+    let commands = made()?
+    let drain = Drain.new()
+    see(mut commands, World { people: [(1, "Ann")] }, .Session(PLAYED), 1, 100)
+    see(mut commands, World { people: [(1, "Ann")], hour: 11 }, .Session(PLAYED), 2, 110)
+    see(mut commands, World { people: [(1, "Ann")], command: HOTJOIN, giver: 9 }, ORDER, 2, 115)
+    see(mut commands, World {}, .Session(PLAYED), 0, 120)
+    see(mut commands, World {}, .Clock, 0, 130)
+    let groups = drained(mut commands, mut drain)
+    assert [group.world for group in groups] == [1, 2]
+    assert groups[0].batch.spans == [record.records.Span { from_qpc: 100, to_qpc: 110, complete: true, hour: 10, paused: false, speed: .Some(2) }]
+    assert groups[0].batch.departures == [record.records.Departure { actor: 1, qpc: 110 }]
+    assert groups[1].batch.actors[0].id == 2 && groups[1].batch.events[0].kind == 4 && groups[1].batch.events[0].player == 9
+    assert groups[1].batch.spans[groups[1].batch.spans.len() - 1].to_qpc == 120
+    assert drained(mut commands, mut drain).is_empty()
+}
+
+test "when the room runs out, observations are lost until somebody takes, who brings more" {
+    let commands = made()?
+    let drain = Drain.new()
+    commands.room = Room { notes: 3, names: 4, players: 256 }
+    commands.wish = commands.room
+    let people: Vec<(i32, str)> = [(1, "Ann"), (2, "Bob")]
+    see(mut commands, World { people: people.clone() }, .Session(PLAYED), 1, 100)
+    assert commands.first_loss == .Some("command player allocation failed") && commands.notes.len() == 1
+    for i in 0u64..4 { see(mut commands, World { people: people.clone(), hour: 20 + i.to_i32() }, .Session(PLAYED), 1, 110 + i) }
+    assert commands.notes.len() == 3
+    let lossy = drained(mut commands, mut drain)
+    assert lossy[0].lost == 5 && commands.room.notes == 6 && commands.room.names == 8
+    see(mut commands, World { people: people.clone(), hour: 30 }, .Session(PLAYED), 1, 120)
+    let whole = drained(mut commands, mut drain)
+    assert whole[0].lost == 0 && whole[0].batch.actors.len() == 2
+}
+
+test "a torn number of people or letters asks for no memory that isn't there" {
+    let commands = made()?
+    see(mut commands, World { people: [(1, "Ann")] }, .Session(PLAYED), 1, 100)
+    let before = std.perf.heap_bytes()
+    for torn in [World { people: [(1, "Ann")], torn_people: 0x40_0000 }, World { people: [(1, "Ann")], torn_name: 0x40_0000 }, World { people: [(1, "Ann")], torn_name: 0x9000 }] {
+        commands.is_stale = true
+        see(mut commands, torn, .Session(PLAYED), 1, 110)
+    }
+    assert std.perf.heap_bytes() - before < 3_000_000
+    assert losses(mut commands).lost >= 2 && commands.players.len() == 1
+}
+
+test "what the players did after the last hour is handed over at the end, once" {
+    provide { collector.slots.Native } {
+        let people: Vec<(i32, str)> = [(1, "Ann")]
+        let taken = Taken.new()
+        assert !take(mut taken) && !end(mut taken)
+        assert open(made()?)
+        let _ = COMMANDS.with { mut commands => see(mut commands, World { people: people.clone() }, .Session(PLAYED), 1, 100) }
+        let drain = Drain.new()
+        assert take(mut taken) && drain.add(taken)[0].batch.actors.len() == 1
+        // The game is paused, a command is given, and the recording is stopped.
+        let _ = COMMANDS.with { mut commands =>
+            see(mut commands, World { people: people.clone(), is_paused: true }, .Clock, 1, 110)
+            see(mut commands, World { people: people.clone(), is_paused: true }, ORDER, 1, 120)
+        }
+        assert end(mut taken)
+        let last = drain.add(taken)
+        assert last.len() == 1 && last[0].batch.events.len() == 1 && last[0].batch.events[0].qpc == 120 && last[0].batch.events[0].paused && last[0].to == 120
+        assert !end(mut taken) && drain.add(taken).is_empty()
+        assert !take(mut taken) && drain.add(taken).is_empty()
+        assert COMMANDS.with({ mut commands => commands.order }) is .None
+    }
+}
