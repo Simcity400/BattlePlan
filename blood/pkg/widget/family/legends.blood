@@ -1,0 +1,36 @@
+/// The entries of a legend as places that can be clicked and heard.
+namespace widget.family
+
+/// The option of a widget that lists what its legend hides.
+pub const HIDDEN_OPTION: str = "hidden"
+
+/// Says each entry with a name of its own as a button. `key_of`: the key of its place in the body.
+pub fn say_entries(mut out: draw.marks.Out, key: draw.marks.Key, entries: [widget.core.LegendEntry], places: [draw.marks.Rect], key_of: str -> draw.marks.Key) {
+    for i in 0..std.num.min(entries.len(), places.len()) {
+        let entry = entries[i]
+        let .Some(id) = entry.id else { continue }
+        out.hit(key_of(id), places[i], .Named)
+        let is_more = id == widget.core.MORE_ID
+        let state = if is_more { if entry.hidden { "Collapsed" } else { "Expanded" } } else if entry.hidden { "Hidden" } else { "Shown" }
+        let pressed: Option<bool> = if is_more { .None } else { .Some(!entry.hidden) }
+        let _ = out.say_in(draw.acts.Said { key: key.child(id), role: .Button, bounds: places[i], name: entry.spoken(), value: .Some(draw.acts.SpokenValue { printed: state.clone(), spoken: state }), pressed }, widget.core.region_key())
+    }
+}
+/// Where the keyboard stops in a legend, with the name of each entry.
+pub fn entry_stops(entries: [widget.core.LegendEntry], places: [draw.marks.Rect]) -> Vec<(str, draw.marks.Rect)> {
+    let out: Vec<(str, draw.marks.Rect)> = []
+    for i in 0..std.num.min(entries.len(), places.len()) { if entries[i].id is .Some(id) { out.push((id.clone(), places[i])) } }
+    out
+}
+/// Shows or hides what a click on an entry means.
+pub fn toggle_entry(hidden: [str], id: str) -> Intent { .Rows { option: HIDDEN_OPTION.clone(), keys: widget.core.toggled(hidden, id) } }
+/// All of a legend that can be seen, for the stamp of the part that draws it.
+pub fn feed_entries(entries: [widget.core.LegendEntry], mut digest: draw.marks.Digest) {
+    digest.u64(entries.len())
+    for entry in entries {
+        draw.marks.Keyed.feed((entry.label.clone(), entry.colour, (entry.hatched, entry.hidden, entry.clipped)), mut digest)
+        draw.marks.Keyed.feed((entry.id.clone(), entry.dash is .Some(_), entry.flag_name.clone()), mut digest)
+        digest.u8(match entry.pattern { .Solid => 0, .Hatched => 1, .Striped => 2, .Outlined => 3, .Words => 4, .Stroke => 5, .Dashed => 6, .Missing => 7, .MissingCell => 8, .Dot => 9 })
+        if entry.art is .Some(art) { digest.text(art.handle) }
+    }
+}
