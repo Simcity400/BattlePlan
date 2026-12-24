@@ -567,6 +567,7 @@ static void broken_off(Place place) {
     Crowd crowd(2);
     check(r.attach() && r.reads(), "ready");
     player.play(30);
+    wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() >= 25; }, 30000);
     r.rehearse(place, TRAP, 1);
     check(wait_until([&] { return r.reached(place) != 0; }), "it happens");
     uint64_t before = player.hours, calls[] = {crowd.calls[0], crowd.calls[1]};
