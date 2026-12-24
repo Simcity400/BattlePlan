@@ -1,0 +1,342 @@
+/// The sprites of one picture in the order in which they were given. Its lists stay when it is cleared, so a picture of a size that was there
+/// before allocates nothing. What a draw needs besides its own few numbers lies in lists that all draws share.
+namespace map.gui.sprites
+
+/// A stretch of one of the batch's lists.
+@derive(Copy, Eq)
+struct Run { at: u32 = 0, count: u32 = 0 }
+
+fn Run.start(run: Run) -> u64 { run.at.to_u64() }
+fn Run.end(run: Run) -> u64 { run.at.to_u64() + run.count.to_u64() }
+priv fn Run.moved(run: Run, by: u64) -> Run { Run { at: run.at + by.to_u32(), count: run.count } }
+fn run_from(at: u64, end: u64) -> Run { Run { at: at.to_u32(), count: (end - at).to_u32() } }
+
+/// Constants for a slot besides the first, and which of their bytes the game writes.
+@derive(Copy, Eq)
+struct Extra { slot: u32, constants: Run, known: Run }
+
+/// A picture for a slot of a shader's pictures. None of it is there: the game binds nothing.
+@derive(Copy, Eq)
+struct Slotted { slot: u32, picture: Option<map.gui.files.PictureId> }
+
+/// One draw of the game's with a shader of its own.
+@derive(Copy, Eq)
+struct Draw {
+    effect: map.gui.files.EffectId
+    technique: map.gui.files.Technique
+    declaration: shade.Declaration
+    /// Whether its vertices are a strip of triangles.
+    strip: bool
+    /// Drawn without the blending that its shader file asks for.
+    default_blend: bool = false
+    /// Whether the pixel stage gets the constants too.
+    pixel_constants: bool
+    stride: u32
+    /// How many draws the game makes of it.
+    sources: u32 = 1
+    vertices: Run
+    /// Floats. Behind `known` bytes of them they are 0, up to `visible` bytes.
+    constants: Run
+    visible: u32
+    pictures: Run
+    extras: Run = Run {}
+    /// The element that it was made of. Two that are none stand for a picture and a chart.
+    path: map.gui.files.Spot
+    /// The size that a font's places count on, where that is not the window's.
+    viewport: Option<[i32; 2]> = .None
+    /// The text that is drawn onto a picture of its own first, for slot 0.
+    bake: Option<u32> = .None
+    /// The sprite that shows the text.
+    text_of: Option<map.gui.files.SpriteId> = .None
+}
+
+@derive(Copy, Eq)
+struct Bake { size: [u32; 2], draws: Run }
+
+/// What a draw of the game covers.
+@derive(Copy, Eq)
+pub struct Exact {
+    pub corners: [[f32; 2]; 4]
+    pub scissor: Option<[i32; 4]>
+    draw: u32
+}
+
+/// How a free camera shows an icon: smaller and paler with the distance. Of two the one with the greater rank lies above.
+@derive(Copy, Eq)
+pub struct Present { pub pivot: [f32; 2], pub scale: f32, pub alpha: f32, pub rank: u32 }
+
+/// A window that is scaled as a whole.
+@derive(Copy, Eq)
+pub struct Zoom { pub pivot: [f32; 2], pub scale: f32, pub shift: [f32; 2] }
+
+pub fn Zoom.point(zoom: Zoom, at: [f32; 2]) -> [f32; 2] { [zoom.pivot[0] + (at[0] - zoom.pivot[0]) * zoom.scale + zoom.shift[0], zoom.pivot[1] + (at[1] - zoom.pivot[1]) * zoom.scale + zoom.shift[1]] }
+pub fn Zoom.unpoint(zoom: Zoom, at: [f32; 2]) -> [f32; 2] { [zoom.pivot[0] + (at[0] - zoom.shift[0] - zoom.pivot[0]) / zoom.scale, zoom.pivot[1] + (at[1] - zoom.shift[1] - zoom.pivot[1]) / zoom.scale] }
+pub fn Zoom.rect(zoom: Zoom, rect: [f32; 4]) -> [f32; 4] {
+    let at = zoom.point([rect[0], rect[1]])
+    [at[0], at[1], rect[2] * zoom.scale, rect[3] * zoom.scale]
+}
+
+/// One sprite: with a shader of the game when it is `exact`, else a part of a picture in a rectangle, by the app's own.
+@derive(Copy, Eq)
+pub struct Quad {
+    pub picture: map.gui.files.PictureId
+    pub rect: [f32; 4]
+    pub uv: [f32; 4]
+    pub color: [f32; 4]
+    pub rotation: Option<f32> = .None
+    pub layer: u64 = 0
+    /// Lights a picture up under the pointer.
+    pub shade: f32 = 0.0
+    pub exact: Option<Exact> = .None
+    pub anchor: Option<IconAnchor> = .None
+    pub present: Option<Present> = .None
+    pub zoom: Option<Zoom> = .None
+}
+
+/// Below the pointer's card all lies in layers: the band of its kind, its icon, and one of 32 places in it.
+pub const CHILD_SLOTS: u32 = 32
+priv const PRIORITY_STRIDE: u64 = 1u64 << 40
+priv const GUI_BAND: u64 = 261
+pub const TOOLTIP_LAYER: u64 = 262u64 << 40
+
+priv fn band_layer(band: u64, icon: u32, child: u32) -> u64 { band * PRIORITY_STRIDE + icon.to_u64() * CHILD_SLOTS.to_u64() + child.to_u64() }
+pub fn layer(priority: i8, icon: u32, child: u32) -> u64 { band_layer((priority.to_i32() + 128).to_u64(), icon, child) }
+/// The icon under the pointer lies five bands higher.
+pub fn hovered_layer(priority: i8, hovered: bool, icon: u32, child: u32) -> u64 { band_layer((priority.to_i32() + 128 + if hovered { 5 } else { 0 }).to_u64(), icon, child) }
+pub fn gui_layer(icon: u32, child: u32) -> u64 { band_layer(GUI_BAND, icon, child) }
+pub fn icon_offset(icons: u32) -> u64 { icons.to_u64() * CHILD_SLOTS.to_u64() }
+
+pub struct Batch {
+    pub quads: Vec<Quad> = []
+    draws: Vec<Draw> = []
+    vertices: Vec<u8> = []
+    constants: Vec<f32> = []
+    pictures: Vec<Slotted> = []
+    extras: Vec<Extra> = []
+    known: Vec<shade.ByteRange> = []
+    bakes: Vec<Bake> = []
+    layer: u64 = 0
+    anchor: Option<IconAnchor> = .None
+    /// An anchor for one element.
+    part_anchor: Option<(map.gui.files.Spot, IconAnchor)> = .None
+    current: Option<IconAnchor> = .None
+    tracks: Vec<Track> = []
+    /// Rises whenever the batch is filled anew.
+    pub painting: u64 = 0
+}
+
+pub fn Batch.new() -> Batch { Batch {} }
+
+pub fn Batch.clear(mut batch: Batch) {
+    batch.quads.clear()
+    batch.draws.clear()
+    batch.vertices.clear()
+    batch.constants.clear()
+    batch.pictures.clear()
+    batch.extras.clear()
+    batch.known.clear()
+    batch.bakes.clear()
+    batch.layer = 0
+    batch.anchor = .None
+    batch.part_anchor = .None
+    batch.current = .None
+    batch.tracks.clear()
+    batch.painting += 1
+}
+
+pub fn Batch.is_empty(batch: Batch) -> bool { batch.quads.is_empty() }
+pub fn Batch.at_layer(mut batch: Batch, layer: u64) { batch.layer = layer }
+
+pub fn Batch.at_anchor(mut batch: Batch, anchor: Option<IconAnchor>) {
+    batch.anchor = anchor
+    batch.part_anchor = .None
+    batch.current = anchor
+}
+
+/// One element of a window gets another anchor than the rest of it.
+pub fn Batch.at_part_anchor(mut batch: Batch, path: map.gui.files.Spot, anchor: IconAnchor) { batch.part_anchor = .Some((path, anchor)) }
+
+fn Batch.at_part(mut batch: Batch, path: map.gui.files.Spot) { batch.current = if batch.part_anchor is .Some(own) && own.0 == path { .Some(own.1) } else { batch.anchor } }
+
+/// The number that anchors of a moving icon name it by, until the batch is cleared.
+pub fn Batch.add_track(mut batch: Batch, move track: Track) -> u32 {
+    batch.tracks.push(track)
+    (batch.tracks.len() - 1).to_u32()
+}
+
+pub fn Batch.moves(batch: Batch) -> bool { !batch.tracks.is_empty() }
+
+/// Where an anchor stands at an hour.
+fn Batch.stands(batch: Batch, anchor: IconAnchor, head: Head) -> [f32; 3] { if anchor.moves is .Some(track) { batch.tracks[track.to_u64()].at(head) } else { anchor.world } }
+
+pub fn Batch.push(mut batch: Batch, quad: Quad) { batch.quads.push(Quad { layer: batch.layer, anchor: batch.current, ..quad }) }
+
+/// A frame of a sheet in a rectangle.
+pub fn Batch.scaled(mut batch: Batch, sheet: Sheet, frame: u32, at: [f32; 2], size: [f32; 2], color: [f32; 4]) { batch.push(Quad { picture: sheet.picture, rect: [at[0], at[1], size[0], size[1]], uv: sheet.frame_uv(frame), color }) }
+
+/// A part of a picture in a rectangle.
+pub fn Batch.cell(mut batch: Batch, picture: map.gui.files.PictureId, at: [f32; 2], size: [f32; 2], uv: [f32; 4], color: [f32; 4]) { batch.push(Quad { picture, rect: [at[0], at[1], size[0], size[1]], uv, color }) }
+
+/// A bar that is filled for `pixels` of its longer side, turned about the middle of its lower frame.
+pub fn Batch.bar(mut batch: Batch, sheet: Sheet, at: [f32; 2], size: [f32; 2], pixels: f32, rotation: f32, color: [f32; 4]) needs { sys.maths.C } {
+    let frame = sheet.frame_size()
+    let vertical = frame[1] > frame[0]
+    let length = if vertical { size[1] } else { size[0] }
+    let drawn = pixels.max(0.0f32).min(length + 1.0f32).floor()
+    if drawn < 1.0f32 { return }
+    let fill = (drawn / length).min(1.0f32)
+    let whole = sheet.frame_uv(0)
+    let bottom = at[1] + size[1].trunc()
+    let pivot = [at[0] + frame[0] * 0.5f32, bottom - frame[1] * 0.5f32]
+    let (width, height) = if vertical { (size[0], drawn) } else { (drawn, size[1]) }
+    let uv: [f32; 4] = if vertical { [whole[0], whole[1], whole[2], whole[1] + (whole[3] - whole[1]) * fill] } else { [whole[0], whole[1], whole[0] + (whole[2] - whole[0]) * fill, whole[3]] }
+    let middle = if vertical { [at[0] + size[0] * 0.5f32, bottom - size[1] * 0.5f32] } else { [at[0] + drawn * 0.5f32, bottom - size[1] * 0.5f32] }
+    if rotation != 0.0f32 {
+        let (sin, cos) = (sys.maths.C.sin(rotation), sys.maths.C.cos(rotation))
+        let (dx, dy) = (middle[0] - pivot[0], middle[1] - pivot[1])
+        middle = [pivot[0] + dx * cos + dy * sin, pivot[1] + dy * cos - dx * sin]
+    }
+    batch.push(Quad { picture: sheet.picture, rect: [middle[0] - width * 0.5f32, middle[1] - height * 0.5f32, width, height], uv, color, rotation: .Some(rotation) })
+}
+
+/// Puts all sprites of another batch behind the own ones, as they are.
+pub fn Batch.append(mut batch: Batch, other: Batch) {
+    let tracks = batch.tracks.len()
+    for own in other.tracks { batch.tracks.push(own.clone()) }
+    for at in 0..other.quads.len() {
+        let quad = other.quads[at]
+        if quad.exact is .Some(exact) && exact.draw != NO_DRAW {
+            let draw = batch.take_draw(other, other.draws[exact.draw.to_u64()])
+            batch.draws.push(draw)
+            quad.exact = .Some(Exact { draw: (batch.draws.len() - 1).to_u32(), ..exact })
+        }
+        if quad.anchor is .Some(anchor) && anchor.moves is .Some(track) { quad.anchor = .Some(IconAnchor { moves: .Some(track + tracks.to_u32()), ..anchor }) }
+        batch.quads.push(quad)
+    }
+}
+
+/// A sprite that only marks a place.
+const NO_DRAW: u32 = 0xffff_ffff
+
+priv fn Batch.take_draw(mut batch: Batch, other: Batch, draw: Draw) -> Draw {
+    let own = draw
+    own.vertices = Run { at: batch.vertices.len().to_u32(), count: draw.vertices.count }
+    batch.vertices.push_bytes(other.vertices.view_of()[draw.vertices.start()..draw.vertices.end()])
+    own.constants = Run { at: batch.constants.len().to_u32(), count: draw.constants.count }
+    for value in other.constants.view_of()[draw.constants.start()..draw.constants.end()] { batch.constants.push(value) }
+    own.pictures = Run { at: batch.pictures.len().to_u32(), count: draw.pictures.count }
+    for slot in other.pictures.view_of()[draw.pictures.start()..draw.pictures.end()] { batch.pictures.push(slot) }
+    if draw.extras.count > 0 {
+        let first = batch.extras.len()
+        for at in draw.extras.start()..draw.extras.end() {
+            let extra = other.extras[at]
+            let constants = Run { at: batch.constants.len().to_u32(), count: extra.constants.count }
+            for value in other.constants.view_of()[extra.constants.start()..extra.constants.end()] { batch.constants.push(value) }
+            let known = Run { at: batch.known.len().to_u32(), count: extra.known.count }
+            for range in other.known.view_of()[extra.known.start()..extra.known.end()] { batch.known.push(range) }
+            batch.extras.push(Extra { slot: extra.slot, constants, known })
+        }
+        own.extras = Run { at: first.to_u32(), count: draw.extras.count }
+    }
+    if draw.bake is .Some(at) {
+        let bake = other.bakes[at.to_u64()]
+        // Its draws lie side by side, so they are all copied before the first of them is noted.
+        let made: Vec<Draw> = [batch.take_draw(other, other.draws[one]) for one in bake.draws.start()..bake.draws.end()]
+        let first = batch.draws.len()
+        for one in made { batch.draws.push(one) }
+        batch.bakes.push(Bake { size: bake.size, draws: Run { at: first.to_u32(), count: bake.draws.count } })
+        own.bake = .Some((batch.bakes.len() - 1).to_u32())
+    }
+    own
+}
+
+/// The corners of a plain sprite in pixels of the screen.
+fn Quad.device_corners(quad: Quad, ui_scale: f32) -> [[f32; 2]; 4] needs { sys.maths.C } {
+    let rect = quad.rect
+    let .Some(rotation) = quad.rotation else {
+        let (x, y) = (rect[0].round(), rect[1].round())
+        let (x0, y0) = ((x * ui_scale).round(), (y * ui_scale).round())
+        let (x1, y1) = (((x + rect[2].round()) * ui_scale).round(), ((y + rect[3].round()) * ui_scale).round())
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+    let (x0, y0) = (rect[0] * ui_scale, rect[1] * ui_scale)
+    let (x1, y1) = ((rect[0] + rect[2]) * ui_scale, (rect[1] + rect[3]) * ui_scale)
+    let corners: [[f32; 2]; 4] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    if rotation == 0.0f32 { return corners }
+    let middle = [(x0 + x1) * 0.5f32, (y0 + y1) * 0.5f32]
+    let (sin, cos) = (sys.maths.C.sin(rotation), sys.maths.C.cos(rotation))
+    for at in 0u64..4 {
+        let (dx, dy) = (corners[at][0] - middle[0], corners[at][1] - middle[1])
+        corners[at] = [middle[0] + dx * cos + dy * sin, middle[1] + dy * cos - dx * sin]
+    }
+    corners
+}
+
+/// Left, top, right and bottom of four corners.
+fn sides_of(corners: [[f32; 2]; 4]) -> [f32; 4] {
+    let out: [f32; 4] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    for corner in corners { out = [out[0].min(corner[0]), out[1].min(corner[1]), out[2].max(corner[0]), out[3].max(corner[1])] }
+    out
+}
+
+priv fn Quad.unzoomed(quad: Quad) -> [f32; 4] needs { sys.maths.C } {
+    if quad.rotation is .Some(rotation) && rotation != 0.0f32 {
+        let sides = sides_of(quad.device_corners(1.0))
+        return [sides[0], sides[1], sides[2] - sides[0], sides[3] - sides[1]]
+    }
+    quad.rect
+}
+
+/// Left, top, width and height of a plain sprite.
+pub fn Quad.screen_bounds(quad: Quad) -> [f32; 4] needs { sys.maths.C } {
+    let own = quad.unzoomed()
+    if quad.zoom is .Some(zoom) { zoom.rect(own) } else { own }
+}
+
+/// What a sprite covers, if anything.
+pub fn Quad.art_bounds(quad: Quad) -> Option<[f32; 4]> needs { sys.maths.C } {
+    let own = quad.unzoomed()
+    if quad.exact is .Some(exact) {
+        let sides = exact.sides()
+        own = [sides[0], sides[1], sides[2] - sides[0], sides[3] - sides[1]]
+    }
+    if !(own[2] > 0.0f32 && own[3] > 0.0f32) { return .None }
+    .Some(if quad.zoom is .Some(zoom) { zoom.rect(own) } else { own })
+}
+
+/// The corners' box, cut by the scissor.
+priv fn Exact.sides(exact: Exact) -> [f32; 4] {
+    let sides = sides_of(exact.corners)
+    let .Some(clip) = exact.scissor else { return sides }
+    [sides[0].max(clip[0].to_f32()), sides[1].max(clip[1].to_f32()), sides[2].min(clip[2].to_f32()), sides[3].min(clip[3].to_f32())]
+}
+
+/// Left, top, width and height of the whole pixels that all sprites cover.
+pub fn Batch.bounds(batch: Batch) -> Option<[i32; 4]> needs { sys.maths.C } {
+    let all: [f32; 4] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    for quad in batch.quads {
+        let sides: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        if quad.exact is .Some(exact) { sides = exact.sides() } else {
+            let rect = quad.screen_bounds()
+            sides = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]
+        }
+        if !sides[0].is_finite() || !sides[1].is_finite() || !sides[2].is_finite() || !sides[3].is_finite() { continue }
+        if sides[2] <= sides[0] || sides[3] <= sides[1] { continue }
+        all = [all[0].min(sides[0]), all[1].min(sides[1]), all[2].max(sides[2]), all[3].max(sides[3])]
+    }
+    if !all[0].is_finite() || !all[1].is_finite() || all[2] <= all[0] || all[3] <= all[1] { return .None }
+    let (left, top) = (all[0].floor().to_i32(), all[1].floor().to_i32())
+    .Some([left, top, std.num.max(all[2].ceil().to_i32().saturating_sub(left), 1), std.num.max(all[3].ceil().to_i32().saturating_sub(top), 1)])
+}
+
+/// A picture with its frames side by side.
+@derive(Copy, Eq)
+pub struct Sheet { pub picture: map.gui.files.PictureId, pub frames: u32, pub size: [u32; 2] }
+
+pub fn Sheet.frame_size(sheet: Sheet) -> [f32; 2] { [(sheet.size[0] / std.num.max(sheet.frames, 1)).to_f32(), sheet.size[1].to_f32()] }
+
+fn Sheet.frame_uv(sheet: Sheet, frame: u32) -> [f32; 4] {
+    let frames = std.num.max(sheet.frames, 1)
+    let at = std.num.min(frame, frames - 1)
+    [at.to_f32() / frames.to_f32(), 0.0, (at + 1).to_f32() / frames.to_f32(), 1.0]
+}

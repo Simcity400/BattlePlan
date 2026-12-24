@@ -1,0 +1,55 @@
+/// The game's matrices of four columns, multiplied in the order in which the Rust app adds.
+namespace map.gui.sprites
+
+priv const ONE: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+@derive(Copy)
+struct Matrix { of: [f32; 16] }
+
+fn Matrix.none() -> Matrix { Matrix { of: ONE } }
+fn Matrix.moving(x: f32, y: f32, z: f32) -> Matrix {
+    let own = Matrix { of: ONE }
+    own.of[12] = x
+    own.of[13] = y
+    own.of[14] = z
+    own
+}
+fn Matrix.scaling(x: f32, y: f32, z: f32) -> Matrix {
+    let own = Matrix { of: ONE }
+    own.of[0] = x
+    own.of[5] = y
+    own.of[10] = z
+    own
+}
+fn Matrix.turning(angle: f32) -> Matrix needs { sys.maths.C } {
+    let (s, c) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+    let own = Matrix { of: ONE }
+    own.of[0] = c
+    own.of[1] = s
+    own.of[4] = -s
+    own.of[5] = c
+    own
+}
+/// First `b`, then `a`.
+fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
+    let out = Matrix { of: ONE }
+    for at in 0u64..16 {
+        let (row, column) = (at % 4, at / 4 * 4)
+        out.of[at] = a.of[row] * b.of[column] + a.of[4 + row] * b.of[column + 1] + a.of[8 + row] * b.of[column + 2] + a.of[12 + row] * b.of[column + 3]
+    }
+    out
+}
+/// Where a corner lies in the window, with y downwards.
+fn Matrix.land(own: Matrix, at: [f32; 3]) -> [f32; 2] {
+    let m = own.of
+    [m[0] * at[0] + m[4] * at[1] + m[8] * at[2] + m[12], -(m[1] * at[0] + m[5] * at[1] + m[9] * at[2] + m[13])]
+}
+/// The interface's places to clip space, for a window of this size.
+fn Matrix.projection(size: [f32; 2]) -> Matrix {
+    let own = Matrix { of: ONE }
+    own.of[0] = 2.0f32 / size[0]
+    own.of[5] = 2.0f32 / size[1]
+    own.of[12] = -1.0
+    own.of[13] = 1.0
+    own
+}

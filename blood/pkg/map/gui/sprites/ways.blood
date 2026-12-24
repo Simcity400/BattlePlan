@@ -1,0 +1,171 @@
+/// The shader files of the interface, compiled: a way to draw for every technique that a file has.
+namespace map.gui.sprites
+
+/// The techniques that the game asks for, by their places in the lists here.
+priv const TECHNIQUES: [map.gui.files.Technique; 13] = [.Up, .Down, .Over, .Disable, .Text, .TextUp, .TextDown, .TextOver, .TextDisable, .Color, .Texture, .CircularProgressBar, .LineChart]
+priv fn place_of(technique: map.gui.files.Technique) -> u64 {
+    match technique { .Up => 0, .Down => 1, .Over => 2, .Disable => 3, .Text => 4, .TextUp => 5, .TextDown => 6, .TextOver => 7, .TextDisable => 8, .Color => 9, .Texture => 10, .CircularProgressBar => 11, .LineChart => 12 }
+}
+priv const DECLARATIONS: [shade.Declaration; 4] = [.Sprite, .Text, .Circular, .LineChart]
+fn declaration_place(declaration: shade.Declaration) -> u64 { match declaration { .Sprite => 0, .Text => 1, .Circular => 2, .LineChart => 3 } }
+
+/// A shader file with the defines of one use. Its number is its `EffectId`.
+struct ShaderFile {
+    /// As messages name it.
+    name: str
+    raw: Vec<u8>
+    masked: bool
+    /// With animations over the sprite: of how many its texts are.
+    animations: Option<u32>
+    effect: Result<shade.Effect, str>
+    /// The number of the way of each technique in `TECHNIQUES`.
+    ways: Vec<Option<u32>>
+    /// One more than the highest number of a picture that it samples.
+    slots: u32
+}
+
+/// A technique of a file, ready but for the card.
+struct Way {
+    file: u32
+    /// `gfx/FX/buttonstate.lua:Up`
+    label: str
+    made: Result<Box<Drawable>, str>
+}
+struct Drawable {
+    compiled: shade.Compiled
+    state: shade.State
+    /// By `DECLARATIONS`.
+    packings: Vec<Result<shade.Packing, str>>
+    /// How many bytes a vertex has once it is packed.
+    stride: u64
+    /// Why its draws are never joined, as lists and as strips.
+    alone: Option<str>
+    alone_as_strip: Option<str>
+    /// Whether the game's own draws of it may become one.
+    joins: bool
+}
+
+struct Ways { files: Vec<ShaderFile> = [], all: Vec<Way> = [] }
+
+fn Ways.has(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { ways.way_of(effect, technique) is .Some(_) }
+
+fn Ways.way_of(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> Option<u32> {
+    if effect.at.to_u64() >= ways.files.len() { return .None }
+    ways.files[effect.at.to_u64()].ways[place_of(technique)]
+}
+
+/// How many pictures a technique's file samples, or none if it lacks the technique.
+fn Ways.slots(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> u32 { if ways.has(effect, technique) { ways.files[effect.at.to_u64()].slots } else { 0 } }
+
+fn Ways.joins(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool {
+    let .Some(way) = ways.way_of(effect, technique) else { return false }
+    match ways.all[way.to_u64()].made { .Ok(own) => own.view().joins, .Err(_) => false }
+}
+
+fn Ways.settles(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> map.gui.files.Settles {
+    if effect.at.to_u64() >= ways.files.len() || ways.files[effect.at.to_u64()].effect is .Err(_) { return .Refused }
+    let .Some(way) = ways.way_of(effect, technique) else { return .Previous }
+    match ways.all[way.to_u64()].made { .Ok(own) => .Program(own.view().compiled.settles(0, SPRITE_TIME, SPRITE_ANIMATION_TIME)), .Err(_) => .Refused }
+}
+
+/// The number of a file that was read already.
+fn Ways.find(ways: Ways, raw: [u8], masked: bool) -> Option<map.gui.files.EffectId> {
+    let at = std.slice.find_index(ways.files, { own => own.masked == masked && own.animations is .None && own.raw.view_of() == raw })?
+    .Some(map.gui.files.EffectId { at: at.to_u32() })
+}
+
+/// The same file for sprites with animations over them, `count` of which are shown.
+fn Ways.variant(ways: Ways, effect: map.gui.files.EffectId, count: u64) -> map.gui.files.EffectId {
+    let own: view ShaderFile = ways.files[effect.at.to_u64()]
+    let at = std.slice.find_index(ways.files, { other => other.animations == .Some(count.to_u32()) && other.raw == own.raw }) ?? effect.at.to_u64()
+    map.gui.files.EffectId { at: at.to_u32() }
+}
+
+/// A shader file that is wanted.
+struct FileAsk { raw: Vec<u8>, masked: bool, animated: bool }
+
+/// Reads the files that `known` lacks, and compiles each of their techniques once. They are numbered on from the known ones. A file that
+/// cannot be read keeps its place with the reason.
+fn Ways.read(known: Ways, layers: content.layers.Layers, shaders: shade.Store, globals: Vec<str>, asks: Vec<FileAsk>) -> Ways needs { map.world.Loading } {
+    let out = Ways {}
+    let wanted: Vec<FileAsk> = []
+    for ask in asks {
+        if known.has_all(ask) { continue }
+        if std.slice.find_index(wanted, { own => own.raw == ask.raw && own.masked == ask.masked }) is .Some(at) { wanted[at].animated = wanted[at].animated || ask.animated } else { wanted.push(ask.clone()) }
+    }
+    if wanted.is_empty() { return out }
+    let read = std.tasks.par_map(wanted) { ask => read_file(layers, shaders, globals, ask) }
+    for own in move read { for file in move own { if file.animations is .Some(_) || known.find(file.raw, file.masked) is .None { out.files.push(file) } } }
+    let texts: Vec<shade.StageText> = []
+    let jobs: Vec<(u64, u64)> = []
+    for at in 0..out.files.len() {
+        if out.files[at].effect is .Ok(effect) {
+            let names: Vec<str> = []
+            for k in 0u64..13 { if effect.place(TECHNIQUES[k].name()) is .Some(_) {
+                names.push(TECHNIQUES[k].name())
+                jobs.push((at, k))
+            } }
+            for text in effect.texts(names) { texts.push(text.clone()) }
+        }
+    }
+    shaders.prepare(texts)
+    let made = std.tasks.par_map(jobs) { job => compile(layers, shaders, out.files[job.0], TECHNIQUES[job.1]) }
+    let at: u64 = 0
+    for own in move made {
+        let (file, technique) = jobs[at]
+        out.files[file].ways[technique] = .Some((known.all.len() + out.all.len()).to_u32())
+        out.all.push(Way { file: (known.files.len() + file).to_u32(), label: "${out.files[file].name}:${TECHNIQUES[technique].name()}", made: own })
+        at += 1
+    }
+    out
+}
+
+fn Ways.take(mut ways: Ways, move other: Ways) {
+    let Ways { files, all } = move other
+    for own in move files { ways.files.push(own) }
+    for own in move all { ways.all.push(own) }
+}
+
+priv fn Ways.has_all(ways: Ways, ask: FileAsk) -> bool { ways.find(ask.raw, ask.masked) is .Some(_) && (!ask.animated || std.slice.any(ways.files, { own => own.animations is .Some(_) && own.raw == ask.raw })) }
+
+priv fn read_file(layers: content.layers.Layers, shaders: shade.Store, globals: Vec<str>, ask: FileAsk) -> Vec<ShaderFile> needs { map.world.Loading } {
+    let caller: Vec<str> = if ask.masked { ["MASKING"] } else { [] }
+    let name = std.text.from_utf8_lossy(ask.raw)
+    let read = try shaders.effect(layers, content.parser.c_string(ask.raw), globals, caller)
+    let effect: Result<shade.Effect, str> = match read { .Ok(own) => .Ok(own.clone()), .Err(fault) => .Err(fault.why.clone()) }
+    let slots: u32 = 0
+    if effect is .Ok(own) {
+        for sampler in own.program.common.samplers { slots = std.num.max(slots, sampler.index + 1) }
+        for sampler in own.program.pixel.samplers { slots = std.num.max(slots, sampler.index + 1) }
+    }
+    let none: Vec<Option<u32>> = Vec.filled(TECHNIQUES.len(), .None)
+    let out = [ShaderFile { name: name.clone(), raw: ask.raw.clone(), masked: ask.masked, animations: .None, effect: effect.clone(), ways: none.clone(), slots }]
+    if ask.animated && !ask.masked && effect is .Ok(own) {
+        for count in 0u32..3 {
+            let variant = shaders.variant(own, layers, ["ANIMATED", "NUM_ANIMATIONS_$count"])
+            out.push(ShaderFile { name: name.clone(), raw: ask.raw.clone(), masked: false, animations: .Some(count), effect: .Ok(variant), ways: none.clone(), slots })
+        }
+    }
+    out
+}
+
+/// Both stages of a technique with all that does not need the card. With a visual mod's file the recording's own stands in for one that fails.
+priv fn compile(layers: content.layers.Layers, shaders: shade.Store, file: ShaderFile, technique: map.gui.files.Technique) -> Result<Box<Drawable>, str> needs { map.world.Loading } {
+    let .Ok(effect) = file.effect else { return .Err("") }
+    let built = try shaders.with_fall_back(effect, layers) { own => try drawable(shaders, own, technique.name()) }
+    match move built { .Ok(own) => .Ok(Box.new(own)), .Err(fault) => .Err(fault.why) }
+}
+
+priv fn drawable(shaders: shade.Store, effect: shade.Effect, technique: str) -> Drawable needs { map.world.Loading } fails { shade.ShaderFault } {
+    let state = effect.state(technique)?
+    let compiled = shaders.compiled(effect, technique)?
+    let packings: Vec<Result<shade.Packing, str>> = []
+    for declaration in DECLARATIONS {
+        let packing = try shade.Packing.of(declaration, compiled.vertex.facts.inputs)
+        packings.push(match packing { .Ok(own) => .Ok(own.clone()), .Err(fault) => .Err(fault.why.clone()) })
+    }
+    let stride = compiled.vertex.facts.packed_stream().stride
+    let (alone, alone_as_strip) = (compiled.why_not_batched(false), compiled.why_not_batched(true))
+    let joins = compiled.joins
+    Drawable { compiled, state, packings, stride, alone, alone_as_strip, joins }
+}

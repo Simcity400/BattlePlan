@@ -1,0 +1,132 @@
+/// Where a group of sprites goes: scaled about a point and moved, onto the screen or into a page of its own that is laid over the screen
+/// as one picture, so that a fading icon does not show its own parts through each other.
+namespace map.gui.sprites
+
+/// `size` is the screen that the sprites were placed for, `out` the picture they are drawn on.
+@derive(Copy, Eq)
+struct Placement {
+    scale: f32
+    pivot: [f32; 2]
+    shift: [f32; 2]
+    size: [u32; 2]
+    out: [u32; 2]
+}
+
+/// A placement in clip space: what every corner is multiplied by, and what is added.
+@derive(Copy, Eq)
+struct ClipMove { scale: [f32; 2], offset: [f32; 2] }
+
+fn Placement.none(size: [u32; 2]) -> Placement { Placement { scale: 1.0, pivot: [0.0, 0.0], shift: [0.0, 0.0], size, out: size } }
+
+fn Placement.is_none(own: Placement) -> bool { own.scale == 1.0 && own.shift[0] == 0.0 && own.shift[1] == 0.0 && own.size == own.out }
+
+fn Placement.point(own: Placement, at: [f32; 2]) -> [f32; 2] { [own.scale * (at[0] - own.pivot[0]) + own.pivot[0] + own.shift[0], own.scale * (at[1] - own.pivot[1]) + own.pivot[1] + own.shift[1]] }
+
+/// Left, top, right and bottom.
+fn Placement.sides(own: Placement, sides: [f32; 4]) -> [f32; 4] {
+    let (a, b) = (own.point([sides[0], sides[1]]), own.point([sides[2], sides[3]]))
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
+fn Placement.clip(own: Placement) -> ClipMove {
+    let (width, height) = (own.size[0].to_f32(), own.size[1].to_f32())
+    let (out_width, out_height) = (own.out[0].to_f32(), own.out[1].to_f32())
+    let s = own.scale
+    let x = (1.0f32 - s) * own.pivot[0] + own.shift[0]
+    let y = (1.0f32 - s) * own.pivot[1] + own.shift[1]
+    ClipMove { scale: [s * width / out_width, s * height / out_height], offset: [(s * width + 2.0f32 * x) / out_width - 1.0f32, 1.0f32 - (s * height + 2.0f32 * y) / out_height] }
+}
+
+fn Placement.cut(own: Placement, cut: [u32; 4], within: [u32; 4]) -> Option<[u32; 4]> {
+    cut_sides(own.sides([cut[0].to_f32(), cut[1].to_f32(), (cut[0] + cut[2]).to_f32(), (cut[1] + cut[3]).to_f32()]), within)
+}
+
+/// Whole pixels around four sides, inside of the four sides `within`.
+fn cut_sides(sides: [f32; 4], within: [u32; 4]) -> Option<[u32; 4]> {
+    let x0 = sides[0].floor().max(within[0].to_f32()).to_u32()
+    let y0 = sides[1].floor().max(within[1].to_f32()).to_u32()
+    let x1 = sides[2].ceil().min(within[2].to_f32()).max(0.0f32).to_u32()
+    let y1 = sides[3].ceil().min(within[3].to_f32()).max(0.0f32).to_u32()
+    if x1 > x0 && y1 > y0 { .Some([x0, y0, x1 - x0, y1 - y0]) } else { .None }
+}
+
+/// Moves a matrix that ends in clip space, column by column.
+fn ClipMove.apply(own: ClipMove, mut matrix: [f32]) {
+    for column in 0u64..4 {
+        let at = column * 4
+        let w = matrix[at + 3]
+        matrix[at] = own.scale[0] * matrix[at] + own.offset[0] * w
+        matrix[at + 1] = own.scale[1] * matrix[at + 1] + own.offset[1] * w
+    }
+}
+
+/// The part of a window that a clip of the interface leaves on the screen.
+fn device_cut(clip: [i32; 4], ui_scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+    let (x0, y0, x1, y1) = (device_side(clip[0], ui_scale, size[0]), device_side(clip[1], ui_scale, size[1]), device_side(clip[2], ui_scale, size[0]), device_side(clip[3], ui_scale, size[1]))
+    if x1 > x0 && y1 > y0 { .Some([x0, y0, x1 - x0, y1 - y0]) } else { .None }
+}
+
+priv fn device_side(side: i32, ui_scale: f32, most: u32) -> u32 { std.num.max(std.num.min((side.to_f32() * ui_scale).to_i64(), most.to_i64()), 0).to_u32() }
+
+/// Room between two icons on a page.
+const GAP: u32 = 2
+
+/// Lays icons side by side on pages, row by row.
+struct Shelves {
+    page: [u32; 2]
+    /// How much of each page is used.
+    extents: Vec<[u32; 2]>
+    x: u32
+    y: u32
+    row: u32
+}
+
+fn Shelves.begin(mut own: Shelves, page: [u32; 2]) {
+    own.page = page
+    own.extents.clear()
+    own.x = 0
+    own.y = 0
+    own.row = 0
+}
+
+/// The page of an icon and its corner there.
+fn Shelves.place(mut own: Shelves, size: [u32; 2]) -> (u64, [u32; 2]) {
+    if own.extents.is_empty() { own.extents.push([0, 0]) }
+    if own.x > 0 && own.x + size[0] > own.page[0] {
+        own.x = 0
+        own.y += own.row
+        own.row = 0
+    }
+    if own.y > 0 && own.y + size[1] > own.page[1] {
+        own.extents.push([0, 0])
+        own.x = 0
+        own.y = 0
+        own.row = 0
+    }
+    let at = [own.x, own.y]
+    own.x += size[0] + GAP
+    own.row = std.num.max(own.row, size[1] + GAP)
+    let page = own.extents.len() - 1
+    own.extents[page] = [std.num.max(own.extents[page][0], at[0] + size[0]), std.num.max(own.extents[page][1], at[1] + size[1])]
+    (page, at)
+}
+
+/// A layer of sprites that stands somewhere in a larger picture and is cut there.
+@derive(Copy, Eq)
+pub struct Placed {
+    pub origin: [i32; 2]
+    pub size: [u32; 2]
+    pub clip: [u32; 4]
+    pub target: [u32; 2]
+}
+
+fn Placed.cut(own: Placed, cut: [u32; 4]) -> Option<[u32; 4]> {
+    let left = own.origin[0].to_i64() + cut[0].to_i64()
+    let top = own.origin[1].to_i64() + cut[1].to_i64()
+    let clip: [i64; 4] = [own.clip[0].to_i64(), own.clip[1].to_i64(), own.clip[2].to_i64(), own.clip[3].to_i64()]
+    let x0 = std.num.max(std.num.max(left, clip[0]), 0)
+    let y0 = std.num.max(std.num.max(top, clip[1]), 0)
+    let x1 = std.num.min(std.num.min(left + cut[2].to_i64(), clip[0] + clip[2]), own.target[0].to_i64())
+    let y1 = std.num.min(std.num.min(top + cut[3].to_i64(), clip[1] + clip[3]), own.target[1].to_i64())
+    if x1 > x0 && y1 > y0 { .Some([x0.to_u32(), y0.to_u32(), (x1 - x0).to_u32(), (y1 - y0).to_u32()]) } else { .None }
+}

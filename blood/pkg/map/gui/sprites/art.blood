@@ -1,0 +1,156 @@
+/// Everything of the interface that is on the card or compiled, by the names that windows ask for: `map.gui.files.Pictures`.
+namespace map.gui.sprites
+
+pub struct Art {
+    /// The sprites that the files declare, in the order of their names, and behind `declared` of them others that windows name with other bytes.
+    names: Vec<Vec<u8>>
+    declared: u64
+    /// The place of each in `here`, or `ABSENT`.
+    places: Vec<u32>
+    here: Vec<Shown>
+    /// One bit for each sprite that was looked for while it was not here.
+    asked: Vec<std.sync.Atomic<u32>>
+    /// Which of `fonts` a name stands for.
+    font_names: Vec<(Vec<u8>, u32)>
+    fonts: Vec<map.gui.files.Font>
+    text_colors: std.BTreeMap<u8, [f32; 4]>
+    files: Vec<(Vec<u8>, map.gui.files.TextureFile)>
+    /// What became of every picture that was read, so that nobody reads it twice.
+    read: Map<(u8, Vec<u8>), Loaded>
+    missing_fonts: Vec<(str, str)>
+    /// Shown files that are no part of the recording's content identity.
+    uncovered: std.BTreeSet<Vec<u8>>
+    ways: Ways
+    pictures: CardPictures
+    /// Rises whenever something arrives, so that windows that lacked it are laid out anew.
+    pub version: u64
+    /// What a person should hear.
+    pub warnings: Vec<str>
+}
+
+/// A sprite that can be drawn.
+struct Shown {
+    info: map.gui.files.SpriteInfo
+    sheet: Sheet
+    /// The second picture of a bar, or a shield's mask.
+    second: Option<Sheet>
+    masking: Option<Sheet>
+    animations: Vec<map.gui.files.AnimationRecord>
+    /// Which texels of its picture let the pointer through, for one that is hit by its texels.
+    alpha: Option<map.gui.files.AlphaMask>
+}
+
+/// A picture file that was asked for: on the card, or why not.
+struct Loaded {
+    picture: map.gui.files.PictureId
+    size: [u32; 2]
+    missing: Option<str>
+    refused: Option<(map.gui.files.RefusalKind, str)>
+}
+
+fn Art.empty() -> Art {
+    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], text_colors: std.BTreeMap.new(), files: [], read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
+}
+
+pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
+
+fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { art.names[sprite.at.to_u64()] }
+fn Art.quoted(art: Art, sprite: map.gui.files.SpriteId) -> str { game.text.quoted(std.text.from_utf8_lossy(art.name(sprite))) }
+
+/// The number of a name that a file declares.
+pub fn Art.find(art: Art, name: [u8]) -> Option<map.gui.files.SpriteId> {
+    let (low, high): (u64, u64) = (0, art.declared)
+    while low < high {
+        let middle = (low + high) / 2
+        match before(art.names[middle], name) {
+            .Some(true) => low = middle + 1
+            .Some(false) => high = middle
+            .None => return .Some(map.gui.files.SpriteId { at: middle.to_u32() })
+        }
+    }
+    for at in art.declared..art.names.len() { if art.names[at].view_of() == name { return .Some(map.gui.files.SpriteId { at: at.to_u32() }) } }
+    .None
+}
+
+/// Whether `a` stands before `b`. None for equal ones.
+priv fn before(a: [u8], b: [u8]) -> Option<bool> {
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return .Some(a[at] < b[at]) } }
+    if a.len() == b.len() { .None } else { .Some(a.len() < b.len()) }
+}
+
+const ABSENT: u32 = 0xffff_ffff
+
+/// None for a sprite that is not here. Then it is noted that somebody wants it.
+fn Art.shown(art: Art, sprite: map.gui.files.SpriteId) -> Option<view Shown> from { art } {
+    let at = sprite.at.to_u64()
+    if at >= art.places.len() { return .None }
+    let place = art.places[at]
+    if place != ABSENT { return .Some(art.here[place.to_u64()]) }
+    note_bit(art.asked[at / 32], 1u32 << (sprite.at % 32))
+    .None
+}
+
+priv fn note_bit(cell: std.sync.Atomic<u32>, bit: u32) { let _ = cell.fetch_or(bit, .Relaxed) }
+priv fn take_bits(cell: std.sync.Atomic<u32>) -> u32 { cell.swap(0u32, .Relaxed) }
+
+/// The sprites that were looked for in vain since the last time.
+pub fn Art.take_asked(mut art: Art) -> Vec<map.gui.files.SpriteId> {
+    let out: Vec<map.gui.files.SpriteId> = []
+    for word in 0..art.asked.len() {
+        let bits = take_bits(art.asked[word])
+        for bit in 0u32..32 { if bits >> bit & 1 != 0 { out.push(map.gui.files.SpriteId { at: word.to_u32() * 32 + bit }) } }
+    }
+    out
+}
+
+pub fn Art.sheet(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { .Some(own.sheet) } else { .None } }
+fn Art.second(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.second } else { .None } }
+fn Art.masking(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.masking } else { .None } }
+fn Art.pair(art: Art, sprite: map.gui.files.SpriteId) -> Option<(Sheet, Sheet)> {
+    let own = art.shown(sprite)?
+    .Some((own.sheet, own.second?))
+}
+
+fn Art.picture_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spot) -> map.gui.files.PictureId fails { Lacking } {
+    let .Some(sheet) = art.sheet(sprite) else { fail Lacking { path, kind: .MissingResource, detail: "sprite ${art.quoted(sprite)} is not loaded" } }
+    sheet.picture
+}
+fn Art.mask_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spot) -> map.gui.files.PictureId fails { Lacking } {
+    let .Some(sheet) = art.masking(sprite) else { fail Lacking { path, kind: .MissingResource, detail: "sprite ${art.quoted(sprite)}'s masking texture is not loaded" } }
+    sheet.picture
+}
+
+fn Art.has_technique(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.has(effect, technique) }
+fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { art.ways.files[effect.at.to_u64()].name.clone() }
+fn Art.slots(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> u32 { art.ways.slots(effect, technique) }
+fn Art.joins(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.joins(effect, technique) }
+fn Art.variant(art: Art, effect: map.gui.files.EffectId, count: u64) -> map.gui.files.EffectId { art.ways.variant(effect, count) }
+
+/// One of the shader files that belong to no sprite.
+pub fn Art.effect(art: Art, file: str) -> map.gui.files.EffectId fails { map.gui.files.NoEffect } {
+    let .Some(own) = art.ways.find(std.bytes.of_str(file), false) else { fail map.gui.files.NoEffect { why: "effect $file was not loaded" } }
+    if art.ways.files[own.at.to_u64()].effect is .Err(why) { fail map.gui.files.NoEffect { why: why.clone() } }
+    own
+}
+
+pub fn Art.find_font(art: Art, name: [u8]) -> Option<map.gui.files.FontId> {
+    for own in art.font_names { if own.0.view_of() == name { return .Some(map.gui.files.FontId { at: own.1 }) } }
+    .None
+}
+pub fn Art.font(art: Art, font: map.gui.files.FontId) -> view map.gui.files.Font from { art } { art.fonts[font.at.to_u64()] }
+
+pub fn Art.texture_file(art: Art, path: [u8]) -> Option<map.gui.files.TextureFile> {
+    for own in art.files { if own.0.view_of() == path { return .Some(own.1.clone()) } }
+    .None
+}
+
+/// Every picture and font file that was asked for and is not shown, with the reason.
+pub fn Art.missing(art: Art) -> std.BTreeMap<(str, u8), str> {
+    let out: std.BTreeMap<(str, u8), str> = std.BTreeMap.new()
+    for key in art.read.keys_view() { if art.read.get_view(key) is .Some(own) && own.missing is .Some(why) { out.insert((std.text.from_utf8_lossy(key.1), key.0), why.clone()) } }
+    for own in art.missing_fonts { out.insert((own.0.clone(), 3), own.1.clone()) }
+    out
+}
+
+/// Bytes that the interface's pictures take on the card.
+pub fn Art.bytes(art: Art) -> u64 { art.pictures.bytes() }

@@ -1,0 +1,404 @@
+/// From a laid out window to the draws that the game makes of it: vertices, constants and pictures for the game's own shaders.
+namespace map.gui.sprites
+
+/// Corner by corner, clockwise from the lower left: how the game goes round a rectangle.
+@derive(Copy, Eq)
+priv enum Order { Strip([u64; 4]), List([u64; 6]) }
+priv const SPRITE_STRIP: Order = .Strip([3, 0, 2, 1])
+priv const TILE_STRIP: Order = .Strip([3, 0, 1, 2])
+priv const INLINE_STRIP: Order = .Strip([0, 1, 3, 2])
+priv const QUAD_LIST: Order = .List([3, 0, 2, 1, 2, 0])
+priv const CORNERED_LIST: Order = .List([3, 0, 1, 1, 2, 3])
+
+/// The bytes of the window's and the state's clock among a sprite's constants.
+pub const SPRITE_TIME: u32 = 96
+pub const SPRITE_ANIMATION_TIME: u32 = 100
+
+/// The game gives most constants room in steps of 256 bytes, so a shader that reads further reads zeros.
+priv fn pooled(size: u32) -> u32 { (size + 0xff) & ~0xff }
+priv const ANIMATION_ROOM: u32 = 0x100
+
+/// What stays the same for all draws of one part.
+@derive(Copy)
+priv struct Brush {
+    path: map.gui.files.Spot
+    parent: Matrix
+    scissor: Option<[i32; 4]>
+    color: [f32; 4]
+    effect: map.gui.files.EffectId
+    technique: map.gui.files.Technique
+    pixel_constants: bool
+    visible: u32
+    /// Text and pictures in it bring a colour with each vertex.
+    has_colors: bool
+}
+
+/// How long the batch's lists were, to take back what a refused window has put there.
+@derive(Copy)
+priv struct Mark { quads: u64, draws: u64, vertices: u64, constants: u64, pictures: u64, extras: u64, known: u64, bakes: u64 }
+priv fn Batch.mark(batch: Batch) -> Mark { Mark { quads: batch.quads.len(), draws: batch.draws.len(), vertices: batch.vertices.len(), constants: batch.constants.len(), pictures: batch.pictures.len(), extras: batch.extras.len(), known: batch.known.len(), bakes: batch.bakes.len() } }
+priv fn Batch.back_to(mut batch: Batch, mark: Mark) {
+    batch.quads.truncate(mark.quads)
+    batch.draws.truncate(mark.draws)
+    batch.vertices.truncate(mark.vertices)
+    batch.constants.truncate(mark.constants)
+    batch.pictures.truncate(mark.pictures)
+    batch.extras.truncate(mark.extras)
+    batch.known.truncate(mark.known)
+    batch.bakes.truncate(mark.bakes)
+}
+
+/// Paints a window. One that is refused leaves nothing in the batch.
+pub fn draw(layout: map.gui.files.Layout, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
+    let mark = batch.mark()
+    for part in layout.parts {
+        batch.at_part(part.path)
+        emit(layout, part, origin, art, mut batch) catch { Lacking { path, kind, detail } => {
+            batch.back_to(mark)
+            fail Lacking { path, kind, detail }
+        } }
+    }
+}
+
+/// Why a part cannot be painted. Its path is told by the interface files, `Interface.path`.
+@derive(Eq)
+pub struct Lacking { pub path: map.gui.files.Spot, pub kind: map.gui.files.RefusalKind, pub detail: str }
+
+/// Paints one picture in a rectangle, as an icon without frames.
+pub fn draw_image(picture: map.gui.files.PictureId, rect: [f32; 4], art: Art, mut batch: Batch) needs { sys.maths.C } fails { map.gui.files.NoEffect } {
+    let effect = art.effect(map.gui.files.SPRITE_EFFECT)?
+    let brush = Brush { path: map.gui.files.Spot { window: std.u32.MAX, at: 0 }, parent: Matrix.moving(0.0, -0.0, 0.0).times(Matrix.scaling(1.0, 1.0, 1.0)), scissor: .None, color: [1.0, 1.0, 1.0, 1.0], effect, technique: .Up, pixel_constants: true, visible: pooled(0x70), has_colors: false }
+    let geometry = map.gui.files.Geometry { rect, rotation: 0.0, pivot: [0.0, 0.0], local: [0.0, 0.0, rect[2], rect[3]] }
+    let from = batch.pictures.len()
+    batch.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
+    batch.paint_rect(brush, geometry, corners_of([0.0, 0.0, 1.0, 1.0]), sprite_tail(brush.color, [0.0, 0.0, 0.0, 0.0], 0.0, 0.0), from)
+}
+
+/// Letters of one page go into one draw, if the shader treats every draw alike.
+pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
+    let .Some(effect) = part.shading.effect else { fail Lacking { path: part.path, kind: .CustomEffect, detail: "effect has no compiled technique asset" } }
+    let shading = part.shading
+    let (scale, moved) = layout.moved(part)
+    let offset = [moved[0] + origin[0].to_f32(), moved[1] + origin[1].to_f32()]
+    let parent = Matrix.moving(offset[0], -offset[1], 0.0).times(Matrix.scaling(scale, scale, 1.0))
+    let scissor: Option<[i32; 4]> = if part.clip is .Some(clip) { .Some([clip[0] + origin[0], clip[1] + origin[1], clip[2] + origin[0], clip[3] + origin[1]]) } else { .None }
+    let brush = Brush { path: part.path, parent, scissor, color: part.color, effect, technique: shading.technique, pixel_constants: true, visible: pooled(0x70), has_colors: false }
+    let from = batch.pictures.len()
+    match part.kind {
+        .Sprite { sprite, geometry, uv, offsets, masked } => {
+            batch.paint_sprite(art, brush, sprite, geometry, uv, offsets, shading, masked)?
+        }
+        .Animated { sprite, geometry, uv, offsets, records, masked } => {
+            let own = layout.animations_of(records)
+            let variant = art.variant(effect, own.len())
+            // A shader without pictures for animations draws the plain sprite.
+            if art.slots(variant, shading.technique) == 0 {
+                batch.paint_sprite(art, brush, sprite, geometry, uv, offsets, shading, masked)?
+                return
+            }
+            let mask: Option<map.gui.files.PictureId> = if masked { .Some(art.mask_of(sprite, part.path)?) } else { .None }
+            let picture = art.picture_of(sprite, part.path)?
+            batch.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
+            for slot in 0u64..4 {
+                let own_picture = if slot / 2 < own.len() { if slot % 2 == 0 { own[slot / 2].mask } else { own[slot / 2].picture } } else { map.gui.files.PictureId.NONE }
+                batch.pictures.push(Slotted { slot: slot.to_u32() + 1, picture: if own_picture == map.gui.files.PictureId.NONE { .None } else { .Some(own_picture) } })
+            }
+            if mask is .Some(own_mask) { batch.pictures.push(Slotted { slot: 5, picture: .Some(own_mask) }) }
+            batch.paint_rect(Brush { effect: variant, ..brush }, geometry, corners_of(uv), sprite_tail(part.color, offsets, shading.time, shading.animation), from)
+            batch.put_records(own)
+        }
+        .Cell { picture, masking, uv, geometry } => {
+            batch.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
+            if masking is .Some(sprite) { batch.pictures.push(Slotted { slot: 5, picture: .Some(art.mask_of(sprite, part.path)?) }) }
+            batch.paint_rect(brush, geometry, corners_of(uv), sprite_tail(part.color, [0.0, 0.0, 0.0, 0.0], shading.time, shading.animation), from)
+        }
+        .TextSprite { sprite, bake, geometry, uv, offsets } => {
+            let baked = batch.bake(layout, layout.bakes[bake.to_u64()], part.path, art)?
+            let own_from = batch.pictures.len()
+            batch.pictures.push(Slotted { slot: 0, picture: .None })
+            batch.paint_rect(brush, geometry, corners_of(uv), sprite_tail(part.color, offsets, shading.time, shading.animation), own_from)
+            batch.draws[batch.draws.len() - 1].bake = .Some(baked)
+            batch.draws[batch.draws.len() - 1].text_of = .Some(sprite)
+        }
+        .Progress { sprite, geometry, uv, state, colors, textured } => {
+            let (one, two): (Option<map.gui.files.PictureId>, Option<map.gui.files.PictureId>) = if textured {
+                let .Some(pair) = art.pair(sprite) else { fail Lacking { path: part.path, kind: .MissingResource, detail: "progress bar ${art.quoted(sprite)}'s textures are not loaded" } }
+                (.Some(pair.0.picture), .Some(pair.1.picture))
+            } else { (.None, .None) }
+            batch.pictures.push(Slotted { slot: 0, picture: one })
+            batch.pictures.push(Slotted { slot: 1, picture: two })
+            let tail: [f32; 10] = [colors[0][0], colors[0][1], colors[0][2], colors[0][3], colors[1][0], colors[1][1], colors[1][2], colors[1][3], state, 0.0]
+            batch.paint_turned(Brush { visible: 0x70, ..brush }, geometry, uv, tail[..9], from)
+        }
+        .Tiles { sprite, tiles, native_origin, cornered } => {
+            let picture = art.picture_of(sprite, part.path)?
+            let order = if cornered { CORNERED_LIST } else if shading.clocked { TILE_STRIP } else { SPRITE_STRIP }
+            let own = Brush { visible: if cornered || !shading.clocked { 0x70 } else { pooled(0x70) }, ..brush }
+            let tail = sprite_tail(part.color, [0.0, 0.0, 0.0, 0.0], shading.time, shading.animation)
+            for tile in layout.tiles_of(tiles) {
+                let own_from = batch.pictures.len()
+                batch.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
+                let local = [tile.rect[0] - native_origin[0], native_origin[1] - tile.rect[1] - tile.rect[3], tile.rect[2], tile.rect[3]]
+                batch.paint(own, points(local, 1.0), corners_of(tile.uv), Matrix.moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, order, own_from)
+            }
+        }
+        .MaskedFlag { sprite, flag, flag_coords, rect, native_origin } => {
+            let .Some(mask) = art.second(sprite) else { fail Lacking { path: part.path, kind: .MissingResource, detail: "masked shield ${art.quoted(sprite)}'s mask is not loaded" } }
+            batch.pictures.push(Slotted { slot: 0, picture: .Some(flag) })
+            batch.pictures.push(Slotted { slot: 1, picture: .Some(mask.picture) })
+            let local = [rect[0] - native_origin[0], native_origin[1] - rect[1] - rect[3], rect[2], rect[3]]
+            let tail: [f32; 8] = [flag_coords[0], flag_coords[1], flag_coords[2], flag_coords[3], 0.0, 0.0, 0.0, 0.0]
+            batch.paint(Brush { pixel_constants: false, visible: 0x60, ..brush }, points(local, 1.0), corners_of([0.0, 0.0, 1.0, 1.0]), Matrix.moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, SPRITE_STRIP, from)
+        }
+        .Fan { sprite, centre, radius, rotation, weights } => batch.paint_fan(Brush { pixel_constants: false, visible: 0x40, ..brush }, art, sprite, centre, radius, rotation, weights)?
+        .Inline { source, rect, uv, modulate, font_viewport, .. } => {
+            batch.paint_inline(Brush { pixel_constants: false, visible: 0x50, has_colors: true, ..brush }, art, source, rect, uv, modulate, 0.0, 0.0, false)?
+            batch.draws[batch.draws.len() - 1].viewport = font_viewport
+        }
+        .Text { letters, modulate, border_color, font_viewport, .. } => {
+            let own = Brush { pixel_constants: false, visible: 0x50, has_colors: true, ..brush }
+            batch.paint_letters(own, layout.letters_of(letters), modulate, border_color, 0.0, 0.0, art.joins(effect, shading.technique), font_viewport)
+        }
+    }
+}
+
+priv fn Batch.paint_sprite(mut batch: Batch, art: Art, brush: Brush, sprite: map.gui.files.SpriteId, geometry: map.gui.files.Geometry, uv: [f32; 4], offsets: [f32; 4], shading: map.gui.files.Shading, masked: bool) needs { sys.maths.C } fails { Lacking } {
+    if masked && !art.has_technique(brush.effect, brush.technique) {
+        fail Lacking { path: brush.path, kind: .NullRead, detail: "effect ${game.text.quoted(art.effect_name(brush.effect))} has no ${game.text.quoted(brush.technique.name())} technique: masking reads the null effect record's texture bindings" }
+    }
+    let from = batch.pictures.len()
+    batch.pictures.push(Slotted { slot: 0, picture: .Some(art.picture_of(sprite, brush.path)?) })
+    if masked { batch.pictures.push(Slotted { slot: 5, picture: .Some(art.mask_of(sprite, brush.path)?) }) }
+    batch.paint_rect(brush, geometry, corners_of(uv), sprite_tail(brush.color, offsets, shading.time, shading.animation), from)
+}
+
+/// The constants of a sprite behind its matrix.
+priv fn sprite_tail(color: [f32; 4], offsets: [f32; 4], time: f32, animation: f32) -> [f32; 10] { [color[0], color[1], color[2], color[3], offsets[0], offsets[1], offsets[2], offsets[3], time, animation] }
+
+priv fn corners_of(uv: [f32; 4]) -> [[f32; 2]; 4] { [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]] }
+
+/// Lower left, lower right, upper right and upper left, y upwards.
+priv fn points(rect: [f32; 4], z: f32) -> [[f32; 3]; 4] {
+    let (right, top) = (rect[0] + rect[2], rect[1] + rect[3])
+    [[rect[0], top, z], [right, top, z], [right, rect[1], z], [rect[0], rect[1], z]]
+}
+
+@derive(Copy)
+priv struct Colors { color: [f32; 4], border: u32 }
+priv const NO_COLORS: Colors = Colors { color: [0.0, 0.0, 0.0, 0.0], border: 0 }
+
+priv fn Batch.paint_rect(mut batch: Batch, brush: Brush, g: map.gui.files.Geometry, uv: [[f32; 2]; 4], tail: [f32; 10], from: u64) needs { sys.maths.C } { batch.paint_turned(brush, g, uv, tail, from) }
+
+/// A rectangle turned about its pivot.
+priv fn Batch.paint_turned(mut batch: Batch, brush: Brush, g: map.gui.files.Geometry, uv: [[f32; 2]; 4], tail: [f32], from: u64) needs { sys.maths.C } {
+    let bottom = g.rect[1] + g.local[1] + g.local[3]
+    let x = g.rect[0] - g.local[0]
+    let pivot = [g.pivot[0], -g.pivot[1]]
+    let matrix = Matrix.moving(pivot[0], pivot[1], 0.0).times(Matrix.turning(g.rotation)).times(Matrix.moving(-pivot[0], -pivot[1], -0.0)).times(Matrix.moving(x, -bottom, -1.0))
+    batch.paint(brush, points(g.local, 1.0), uv, matrix, tail, NO_COLORS, SPRITE_STRIP, from)
+}
+
+/// One draw of a rectangle, with the pictures noted from `from` on.
+priv fn Batch.paint(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], matrix: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) {
+    let (draw, corners) = batch.note(brush, positions, uv, matrix, tail, colors, order, from)
+    batch.put_quad(brush, draw, corners)
+}
+
+/// Shows a draw that was noted.
+priv fn Batch.put_quad(mut batch: Batch, brush: Brush, draw: Draw, corners: [[f32; 2]; 4]) {
+    let first: Option<map.gui.files.PictureId> = if draw.pictures.count > 0 { batch.pictures[draw.pictures.start()].picture } else { .None }
+    batch.draws.push(draw)
+    batch.push(Quad {
+        picture: first ?? map.gui.files.PictureId.NONE, rect: [0.0, 0.0, 0.0, 0.0], uv: [0.0, 0.0, 0.0, 0.0], color: brush.color
+        exact: .Some(Exact { corners, scissor: brush.scissor, draw: (batch.draws.len() - 1).to_u32() })
+    })
+}
+
+/// Writes a draw's vertices and constants down, and tells where its corners lie in the window.
+priv fn Batch.note(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], matrix: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) -> (Draw, [[f32; 2]; 4]) {
+    let world = brush.parent.times(matrix)
+    let first = batch.vertices.len()
+    batch.put_vertices(positions, uv, brush.has_colors, colors, order)
+    let begin = batch.constants.len()
+    for value in world.of { batch.constants.push(value) }
+    for value in tail { batch.constants.push(value) }
+    let draw = Draw {
+        path: brush.path, effect: brush.effect, technique: brush.technique, declaration: if brush.has_colors { .Text } else { .Sprite }, strip: order is .Strip(_), pixel_constants: brush.pixel_constants
+        stride: if brush.has_colors { 28 } else { 20 }, vertices: run_from(first, batch.vertices.len()), constants: run_from(begin, batch.constants.len()), visible: brush.visible, pictures: run_from(from, batch.pictures.len())
+    }
+    (draw, [world.land(positions[0]), world.land(positions[1]), world.land(positions[2]), world.land(positions[3])])
+}
+
+priv fn Batch.put_vertex(mut batch: Batch, at: [f32; 3], uv: [f32; 2], has_colors: bool, colors: Colors) {
+    for value in at { batch.vertices.push_u32_le(value.to_bits()) }
+    for value in uv { batch.vertices.push_u32_le(value.to_bits()) }
+    if has_colors {
+        // Blue comes first.
+        for k in [2u64, 1u64, 0u64, 3u64] { batch.vertices.push((colors.color[k] * 255.0f32).to_u8()) }
+        batch.vertices.push_u32_le(colors.border)
+    }
+}
+
+priv fn Batch.put_vertices(mut batch: Batch, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], has_colors: bool, colors: Colors, order: Order) {
+    match order {
+        .Strip(corners) => for k in corners { batch.put_vertex(positions[k], uv[k], has_colors, colors) }
+        .List(corners) => for k in corners { batch.put_vertex(positions[k], uv[k], has_colors, colors) }
+    }
+}
+
+/// The animations that lie over the sprite that was painted last. The game leaves gaps in their constants.
+priv fn Batch.put_records(mut batch: Batch, records: [map.gui.files.AnimationDraw]) {
+    let begin = batch.constants.len()
+    for at in 0u64..ANIMATION_ROOM.to_u64() / 4 { batch.constants.push(if at < records.len() * 20 { records[at / 20].constants[at % 20 / 4][at % 4] } else { 0.0 }) }
+    let known = batch.known.len()
+    batch.known.push(shade.ByteRange { start: 0, end: 48 })
+    batch.known.push(shade.ByteRange { start: 80, end: 128 })
+    for at in 0..records.len() {
+        let base = at.to_u32() * 80
+        batch.known.push(shade.ByteRange { start: base, end: base + 48 })
+        if records[at].typed { batch.known.push(shade.ByteRange { start: base + 48, end: base + 68 }) } else {
+            batch.known.push(shade.ByteRange { start: base + 52, end: base + 56 })
+            batch.known.push(shade.ByteRange { start: base + 60, end: base + 68 })
+        }
+    }
+    let first = batch.extras.len()
+    batch.extras.push(Extra { slot: 1, constants: run_from(begin, batch.constants.len()), known: run_from(known, batch.known.len()) })
+    batch.draws[batch.draws.len() - 1].extras = run_from(first, first + 1)
+}
+
+/// The two halves of a round bar: a triangle for each hundredth.
+priv fn Batch.paint_fan(mut batch: Batch, brush: Brush, art: Art, sprite: map.gui.files.SpriteId, centre: [f32; 2], radius: [f32; 2], rotation: f32, weights: [i32; 2]) needs { sys.maths.C } fails { Lacking } {
+    let .Some(pair) = art.pair(sprite) else { fail Lacking { path: brush.path, kind: .MissingResource, detail: "circular progress ${art.quoted(sprite)}: textures not loaded" } }
+    if weights[0] <= 0 && weights[1] <= 0 { return }
+    let from = batch.pictures.len()
+    let slots = art.slots(brush.effect, brush.technique)
+    if slots > 0 { batch.pictures.push(Slotted { slot: 0, picture: .Some(pair.0.picture) }) }
+    if slots > 1 { batch.pictures.push(Slotted { slot: 1, picture: .Some(pair.1.picture) }) }
+    let nowhere: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    let first = batch.vertices.len()
+    let (draw, corners) = batch.note(brush, nowhere, corners_of([0.0, 0.0, 0.0, 0.0]), Matrix.moving(centre[0], -centre[1], 0.0), [], NO_COLORS, QUAD_LIST, from)
+    batch.vertices.truncate(first)
+    let before = [sys.maths.C.cos(rotation), sys.maths.C.sin(rotation)]
+    let step: i32 = 0
+    for sector in 0u64..2 {
+        for _ in 0..std.num.max(weights[sector], 0) {
+            step += 1
+            let angle = step.to_f32() * 6.283_185_5f32 / 100.0f32 + rotation
+            let next = [sys.maths.C.cos(angle), sys.maths.C.sin(angle)]
+            for point in [before, [0.0f32, 0.0f32], next] {
+                for value in [point[0] * radius[0], point[1] * radius[1], point[0], point[1], sector.to_f32(), 0.0f32] { batch.vertices.push_u32_le(value.to_bits()) }
+            }
+            before = next
+        }
+    }
+    batch.put_quad(brush, Draw { vertices: run_from(first, batch.vertices.len()), stride: 24, declaration: .Circular, ..draw }, corners)
+}
+
+/// A picture within a text. `lift` and `z` are for one that is drawn onto a picture of its own.
+priv fn Batch.paint_inline(mut batch: Batch, brush: Brush, art: Art, source: map.gui.files.InlineSource, rect: [f32; 4], uv: [f32; 4], modulate: [f32; 4], lift: f32, z: f32, is_ground: bool) fails { Lacking } {
+    let picture = match source { .Sprite(sprite) => art.picture_of(sprite, brush.path)?, .Picture(own) => own }
+    let from = batch.pictures.len()
+    batch.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
+    let positions = lifted(points([rect[0], -rect[1] - rect[3], rect[2], rect[3]], 0.0), lift, z)
+    batch.paint(brush, positions, corners_of(uv), Matrix.none(), modulate, Colors { color: [1.0, 1.0, 1.0, 1.0], border: 0 }, if is_ground { QUAD_LIST } else { INLINE_STRIP }, from)
+}
+
+priv fn lifted(positions: [[f32; 3]; 4], lift: f32, z: f32) -> [[f32; 3]; 4] {
+    let out = positions
+    for at in 0u64..4 { out[at] = [positions[at][0], positions[at][1] + lift, z] }
+    out
+}
+
+priv fn Batch.paint_letters(mut batch: Batch, brush: Brush, letters: [map.gui.files.Letter], modulate: [f32; 4], border: u32, lift: f32, z: f32, joins: bool, viewport: Option<[i32; 2]>) {
+    let at: u64 = 0
+    while at < letters.len() {
+        let first = letters[at]
+        let from = batch.pictures.len()
+        batch.pictures.push(Slotted { slot: 0, picture: .Some(first.picture) })
+        let (draw, corners) = batch.note(brush, letter_points(first, lift, z), corners_of(first.uv), Matrix.none(), modulate, Colors { color: first.color, border }, QUAD_LIST, from)
+        let world = brush.parent.times(Matrix.none())
+        at += 1
+        while joins && at < letters.len() && letters[at].picture == first.picture {
+            let own = letters[at]
+            let positions = letter_points(own, lift, z)
+            batch.put_vertices(positions, corners_of(own.uv), true, Colors { color: own.color, border }, QUAD_LIST)
+            corners = union(corners, [world.land(positions[0]), world.land(positions[1]), world.land(positions[2]), world.land(positions[3])])
+            draw.sources += 1
+            at += 1
+        }
+        draw.vertices = run_from(draw.vertices.start(), batch.vertices.len())
+        draw.viewport = viewport
+        batch.put_quad(brush, draw, corners)
+    }
+}
+
+priv fn letter_points(own: map.gui.files.Letter, lift: f32, z: f32) -> [[f32; 3]; 4] {
+    let (width, height) = (own.size[0].to_f32() * 1.0f32, own.size[1].to_f32() * 1.0f32)
+    lifted(points([own.at[0], -own.at[1] - height, width, height], 0.0), lift, z)
+}
+
+priv fn union(a: [[f32; 2]; 4], b: [[f32; 2]; 4]) -> [[f32; 2]; 4] {
+    let (one, two) = (sides_of(a), sides_of(b))
+    let (x0, y0, x1, y1) = (one[0].min(two[0]), one[1].min(two[1]), one[2].max(two[2]), one[3].max(two[3]))
+    [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+/// Notes the draws that make a picture of a text: what lies behind it without blending, then letters and icons, frame by frame.
+priv fn Batch.bake(mut batch: Batch, layout: map.gui.files.Layout, own: map.gui.files.TextBake, path: map.gui.files.Spot, art: Art) -> u32 needs { sys.maths.C } fails { Lacking } {
+    let .Some(effect) = own.shading.effect else { fail Lacking { path, kind: .CustomEffect, detail: "text bake has no compiled Text effect" } }
+    let lift = own.size[1].to_f32()
+    let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    let brush = Brush { path, parent: Matrix.moving(0.0, -0.0, 0.0).times(Matrix.scaling(1.0, 1.0, 1.0)), scissor: .None, color: white, effect, technique: own.shading.technique, pixel_constants: false, visible: 0x50, has_colors: true }
+    // Drawn like a window's, then taken out of what the window shows.
+    let (quads, first) = (batch.quads.len(), batch.draws.len())
+    if own.background is .Some(source) {
+        for tile in layout.tiles_of(own.tiles) { batch.paint_inline(brush, art, source, tile.rect, tile.uv, white, lift, 0.5, true)? }
+        for at in first..batch.draws.len() { batch.draws[at].default_blend = true }
+    }
+    let letters = layout.letters_of(own.letters)
+    let inlined = layout.inlined_of(own)
+    let begin: [u64; 2] = [0, 0]
+    for ends in layout.ends_of(own) {
+        let end = [ends[0].to_u64(), ends[1].to_u64()]
+        for one in inlined[begin[1]..end[1]] { batch.paint_inline(brush, art, one.source, one.rect, one.uv, white, lift, 0.0, false)? }
+        if end[0] > begin[0] { batch.paint_letters(brush, letters[begin[0]..end[0]], white, own.border_color, lift, 1.0, false, .None) }
+        begin = end
+    }
+    batch.quads.truncate(quads)
+    for at in first..batch.draws.len() { batch.constants[batch.draws[at].constants.start() + 13] = -lift }
+    batch.bakes.push(Bake { size: [own.size[0].to_u32(), own.size[1].to_u32()], draws: run_from(first, batch.draws.len()) })
+    (batch.bakes.len() - 1).to_u32()
+}
+
+/// A line through at most 40 points, each with its colour's place, in a rectangle.
+pub fn line_chart(effect: map.gui.files.EffectId, technique: map.gui.files.Technique, rect: [f32; 4], half_width: f32, points: [[f32; 4]], mut batch: Batch) fails { content.Refused } {
+    if points.len() > 40 { fail content.Refused { why: "series exceeds the native linechart constant buffer" } }
+    if points.len() < 2 { return }
+    let first = batch.vertices.len()
+    for at in 0..points.len() - 1 {
+        let (here, next) = (at.to_i32().to_i16(), at.to_i32().to_i16() + 1)
+        for record in [[next, -1i16, 1i16, 0i16], [here, 1i16, 1i16, 0i16], [here, 1i16, -1i16, 0i16], [next, -1i16, 1i16, 0i16], [next, -1i16, -1i16, 0i16], [here, 1i16, 1i16, 0i16]] {
+            for value in record {
+                let bits = value.to_u16()
+                batch.vertices.push(bits.to_u8())
+                batch.vertices.push((bits >> 8).to_u8())
+            }
+        }
+    }
+    let begin = batch.constants.len()
+    for value in Matrix.scaling(1.0, -1.0, 1.0).of { batch.constants.push(value) }
+    for at in 0u64..40 { for k in 0u64..4 { batch.constants.push(if at < points.len() { points[at][k] } else { 0.0 }) } }
+    for value in rect { batch.constants.push(value) }
+    batch.constants.push(half_width)
+    batch.constants.push(rect[2] / (points.len() - 1).to_f32())
+    batch.constants.push(0.0)
+    batch.constants.push(0.0)
+    let draw = Draw {
+        path: map.gui.files.Spot { window: std.u32.MAX, at: 1 }, effect, technique, declaration: .LineChart, strip: false, pixel_constants: false, stride: 8
+        vertices: run_from(first, batch.vertices.len()), constants: run_from(begin, batch.constants.len()), visible: 736, pictures: run_from(batch.pictures.len(), batch.pictures.len())
+    }
+    batch.draws.push(draw)
+    let (right, bottom) = (rect[0] + rect[2], rect[1] + rect[3])
+    let corners: [[f32; 2]; 4] = [[rect[0], rect[1]], [right, rect[1]], [right, bottom], [rect[0], bottom]]
+    batch.push(Quad { picture: map.gui.files.PictureId.NONE, rect, uv: [0.0, 0.0, 0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0], exact: .Some(Exact { corners, scissor: .None, draw: (batch.draws.len() - 1).to_u32() }) })
+}
