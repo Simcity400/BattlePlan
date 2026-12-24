@@ -79,6 +79,8 @@ pub linear struct Basis {
     pub movement: Movement
     pub texts: content.texts.localisation.Localisation
     pub interface: map.gui.files.Interface
+    /// The shader files of the map, by the place of their names in `EFFECTS`.
+    effects: Vec<Result<shade.Effect, str>>
     pub camera: map.base.MapDefines
     pub limits: map.layers.run.Limits
     pub settings: GameSettings
@@ -122,3 +124,13 @@ pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.
 
 /// The rules that say how things look: the visual mods' if the layers show them.
 pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
+
+/// Every shader file that the map draws with. The two of the arrows are named by a file of the game besides.
+pub const EFFECTS: [str; 15] = [
+    "gfx/FX/pdxmap.shader", "gfx/FX/border.shader", "gfx/FX/strait.shader", "gfx/FX/river.shader", "gfx/models/supply/railroad.shader", "gfx/FX/tree.shader"
+    "gfx/FX/pdxwater.shader", "gfx/FX/sky.shader", "gfx/FX/pdxmesh.shader", "gfx/FX/mapname.shader", "gfx/FX/particle.shader", "gfx/FX/shadowblur.shader"
+    "gfx/FX/downsample.shader", "gfx/FX/downsample_luminance.shader", "gfx/FX/bloom.shader"
+]
+
+/// A shader file with the defines that a part adds.
+pub fn Basis.effect(basis: Basis, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } { fail shade.ShaderFault { why: "not read yet" } }

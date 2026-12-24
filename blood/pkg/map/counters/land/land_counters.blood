@@ -6,5 +6,8 @@ pub struct LandCounters {}
 
 pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn LandCounters.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+
 /// Gives back what it holds on the card.
 pub fn LandCounters.release(part: LandCounters) needs { wgpu.Gpu } { sys.missing() }

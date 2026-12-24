@@ -1,21 +1,17 @@
 /// The pictures that the ground is painted with.
 namespace map.world
 
-/// The game's own pictures from `map/terrain`, in the finest size that the settings allow, and what the viewer makes of the map's bitmaps.
+/// The game's own pictures from `map/terrain`, in the size that the settings ask for, and what the viewer makes of the map's bitmaps.
 pub struct Relief {
     /// By `Paint`.
     pictures: Vec<map.base.CardPicture>
-    /// The land's slopes, with smaller sizes that keep their length.
-    pub slopes: map.base.CardPicture
-    /// The height of each pixel, one byte.
-    pub heights: map.base.CardPicture
-    /// For each pixel the four pictures of the atlas that meet there.
-    pub kinds: map.base.CardPicture
+    /// The height of each pixel of the map, where `Paint.Heights` shows another picture: at most one.
+    own_heights: Vec<map.base.CardPicture>
     /// Whether the picture for reflections has six sides. A flat one, as some mods bring, is sampled as nothing.
     pub reflection_is_cube: bool
 }
 
-/// A picture of the ground, as the game's shaders name it.
+/// A picture of the ground. The first ones are files of the game, in the order in which the Rust app reads them.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Paint {
     Reflection
@@ -35,15 +31,178 @@ pub enum Paint {
     IceDiffuse
     IceNoise
     FogNoise
+    /// The land's slopes, with smaller sizes that keep their length.
+    Slopes
+    /// One byte a pixel, as the shaders sample it: padded to powers of two where the settings ask for it, or a mod's own picture.
+    Heights
+    /// For each pixel the four pictures of the atlas that meet there.
+    Kinds
+    /// One empty texel, for a picture that is not there.
+    Nothing
 }
+
+/// How many of them are files.
+const PAINTS: u64 = 17
+
+/// The name on the card, the file below `map/terrain`, and whether it holds colours. Files come in three sizes where the name has `#`.
+priv fn Paint.source(paint: Paint) -> (str, str, map.base.ColorSpace) {
+    match paint {
+        .Reflection => ("ReflectionCubeMap", "reflection.dds", .Srgb)
+        .Atlas => ("atlas0", "atlas#.dds", .Srgb)
+        .AtlasNormal => ("atlas_normal0", "atlas_normal#.dds", .Linear)
+        .Colormap => ("TerrainColorTint", "colormap_rgb_cityemissivemask_a.dds", .Srgb)
+        .CityLights => ("CityLightsAndSnowNoise", "citylights_rgb_snowmask_a_#.dds", .Srgb)
+        .Snow => ("SnowTexture", "snow_normal_rgb_diffuse_a.dds", .Linear)
+        .MudDiffuse => ("MudDiffuseGloss", "mud_diffuse_rgb_gloss_a_#.dds", .Srgb)
+        .MudNormal => ("MudNormalSpec", "mud_normal_rgb_spec_a_#.dds", .Linear)
+        .ColormapWater => ("colormap_water", "colormap_water_#.dds", .Srgb)
+        .Underwater => ("underwater_terrain", "underwater_terrain_#.dds", .Srgb)
+        .Lean1 => ("LeanTexture1", "lean1.dds", .Linear)
+        .Lean2 => ("LeanTexture2", "lean2.dds", .Linear)
+        .WaterSpecular => ("SpecularMap", "fow_rgb_waterspec_a.dds", .Linear)
+        .NavalDominance => ("naval dominance colors", "naval_dominance_fx.dds", .Srgb)
+        .IceDiffuse => ("IceDiffuse", "ice_diffuse.dds", .Linear)
+        .IceNoise => ("IceNoise", "ice_noise_#.dds", .Linear)
+        .FogNoise => ("FOWNoise", "fow_noise_#.dds", .Linear)
+        .Slopes => ("HeightNormal (world_normal.bmp)", "", .Linear)
+        .Heights => ("heightmap", "", .Linear)
+        .Kinds => ("TerrainIDMap", "", .Linear)
+        .Nothing => ("terrain null", "", .Linear)
+    }
+}
+
+pub fn Paint.label(paint: Paint) -> str { paint.source().0 }
+
+/// The file of a picture that is one.
+pub fn Paint.path(paint: Paint, quality: u8) -> str { "map/terrain/${paint.source().1.replace("#", "$quality")}" }
 
 pub fn Relief.picture(relief: Relief, paint: Paint) -> map.base.CardPicture { relief.pictures[std.arena.Ordinal.index(paint)] }
 
-pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// The height of each pixel of the map, whatever the shaders of the ground sample.
+pub fn Relief.map_heights(relief: Relief) -> map.base.CardPicture { if relief.own_heights.is_empty() { relief.picture(.Heights) } else { relief.own_heights[0] } }
+
+const IDENTIFY: str = "@group(0) @binding(0) var palette_indices: texture_2d<u32>;
+@group(0) @binding(1) var<uniform> atlas: array<vec4<u32>, 16>;
+@group(0) @binding(2) var destination: texture_storage_2d<rgba8unorm, write>;
+
+fn tile(x: u32, z: u32) -> u32 {
+    let last = textureDimensions(palette_indices) - 1u;
+    let at = vec2(min(x, last.x), last.y - min(z, last.y));
+    let index = textureLoad(palette_indices, at, 0).r;
+    return (atlas[index >> 4u][(index >> 2u) & 3u] >> (8u * (index & 3u))) & 255u;
+}
+
+@compute @workgroup_size(8, 8)
+fn identify(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= textureDimensions(destination)) { return; }
+    let base = tile(id.x, id.y);
+    let right = tile(id.x + 1u, id.y);
+    let up = tile(id.x, id.y + 1u);
+    let up_right = tile(id.x + 1u, id.y + 1u);
+    let same = base == right && base == up && base == up_right;
+    let texel = vec4(up, right, select(base, (base + 100u) & 255u, same), up_right);
+    textureStore(destination, id.xy, vec4<f32>(texel) / 255.0);
+}
+"
+
+/// For each pixel, the southern row first, the pictures of the atlas to the north, to the east, here and to the north-east. The one here
+/// counts a hundred more when all four are the same, which spares the shader the blend.
+priv fn kinds_of(given: LoadGiven, mut uploads: map.base.Uploads) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let bitmaps: view Bitmaps = given.basis.bitmaps
+    let size: [u32; 2] = [bitmaps.terrain.width, bitmaps.terrain.height]
+    let indices = uploads.texels(given.card, "terrain palette indices", size, .R8Uint, 0, bitmaps.terrain.indices)?
+    defer indices.release()
+    let atlas = uploads.buffer(given.card, "terrain atlas tiles", bitmaps.atlas_of_palette, wgpu.BufferUsage.UNIFORM)?
+    defer atlas.release()
+    let program = map.base.Program.open(given.card, "TerrainIDMap", IDENTIFY, "identify", [
+        map.base.compute_slot(0, .Texture { sample: .Uint, dimension: .D2, multisampled: false }), map.base.compute_slot(1, .Uniform { size: 256, moves: false }), map.base.compute_slot(2, map.base.STORED_TEXELS)
+    ])?
+    defer program.release()
+    let extent = wgpu.Extent { width: size[0], height: size[1] }
+    let texture = given.card.new_texture(wgpu.TextureAsk { label: "TerrainIDMap", size: extent, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING })?
+    errdefer texture.release()
+    let written = given.card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer written.release()
+    uploads.run(given.card, program, [wgpu.Entry { binding: 0, bound: .View(indices.view_) }, wgpu.Entry { binding: 1, bound: .Buffer(atlas.whole()) }, wgpu.Entry { binding: 2, bound: .View(written) }], size)?
+    let view_ = given.card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    map.base.CardPicture { texture, view_, size: extent, mips: 1, format: .Rgba8Unorm }
+}
+
+/// The first number of each texel, where that is not what the height picture itself says.
+priv fn padded_heights(given: LoadGiven) -> Option<map.base.LevelTexels> needs { content.Reading } fails { content.Failure } {
+    let basis: view Basis = given.basis
+    let heights: view content.image.Indexed = basis.bitmaps.heights
+    if std.text.eq_ignore_ascii_case(basis.files.heightmap, "heightmap.bmp") && !basis.decode.force_pow2_textures { return .None }
+    let image = map.base.read_plain_picture(basis.layers(), "map/heightmap.bmp", basis.decode)?
+    let texels: Vec<u8> = Vec.from_fn(image.pixels.len() / 4) { at => image.pixels[at * 4] }
+    if image.width == heights.width && image.height == heights.height && texels == heights.indices { return .None }
+    .Some(map.base.LevelTexels { size: [image.width, image.height], texels })
+}
+
+pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view Basis = given.basis
+    if basis.texture_quality > 2 { fail content.Failure.invalid("Invalid texture quality") }
+    let layers = basis.layers()
+    // The files are read and unpacked side by side; the slopes, which come last, are the longest piece of all.
+    let paints = [std.arena.Ordinal.of<Paint>(at) for at in 0..PAINTS + 1]
+    let read = std.tasks.par_map(paints) { paint => paint_or_why(layers, paint, basis.texture_quality, basis.decode) }
+    let relief = Relief { pictures: [], own_heights: [], reflection_is_cube: true }
+    errdefer relief.release()
+    for at in 0..read.len() {
+        let own: view ReadPaint = read[at]
+        if own.refused is .Some(failure) { fail failure.clone() }
+        if !own.levels.is_empty() {
+            relief.pictures.push(uploads.levels(given.card, Paint.Slopes.label(), own.levels[0].size, .Rgba8Unorm, 0, own.levels)?)
+            continue
+        }
+        let (label, _, space) = paints[at].source()
+        relief.pictures.push(uploads.picture(given.card, label, own.picture[0].image, space)?)
+        if paints[at] == .Reflection && !own.picture[0].unbound && own.picture[0].image.faces == 1 {
+            relief.reflection_is_cube = false
+            layers.note_shader_warning("1 2D reflection texture (map/terrain/reflection.dds): cube samples reproduce the native hardware GPU's zero result; native D3D11 software-driver results are device-dependent.")
+        }
+    }
+    let size: [u32; 2] = [basis.bitmaps.heights.width, basis.bitmaps.heights.height]
+    match move padded_heights(given)? {
+        .Some(level) => {
+            relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), level.size, .R8Unorm, 0, level.texels)?)
+            relief.own_heights.push(uploads.texels(given.card, "unknown snow/mud hatch heights", size, .R8Unorm, 0, basis.bitmaps.heights.indices)?)
+        }
+        .None => relief.pictures.push(uploads.texels(given.card, Paint.Heights.label(), size, .R8Unorm, 0, basis.bitmaps.heights.indices)?)
+    }
+    relief.pictures.push(kinds_of(given, mut uploads)?)
+    relief.pictures.push(uploads.texels(given.card, Paint.Nothing.label(), [1, 1], .Rgba8Unorm, 0, [0, 0, 0, 0])?)
+    relief
+}
+
+/// What a thread read for one paint: a picture of the game, or the sizes of the slopes.
+priv struct ReadPaint {
+    picture: Vec<map.base.MapPicture> = []
+    levels: Vec<map.base.LevelTexels> = []
+    refused: Option<content.Failure> = .None
+}
+
+priv fn paint_or_why(layers: content.layers.Layers, paint: Paint, quality: u8, decode: content.image.Decode) -> ReadPaint needs { content.Reading } {
+    let read = try read_paint(layers, paint, quality, decode)
+    match move read {
+        .Ok(own) => own
+        .Err(failure) => ReadPaint { refused: .Some(failure) }
+    }
+}
+
+priv fn read_paint(layers: content.layers.Layers, paint: Paint, quality: u8, decode: content.image.Decode) -> ReadPaint needs { content.Reading } fails { content.Failure } {
+    if paint != .Slopes { return ReadPaint { picture: [map.base.read_map_picture(layers, paint.path(quality), decode, paint.source().2)?] } }
+    let read = layers.artwork("map/world_normal.bmp") { stack => try content.map.terrain_images.read_world_normal(stack, decode) }
+    match move read {
+        .Ok(slopes) => ReadPaint { levels: map.base.slope_levels(move slopes) }
+        .Err(failure) => fail failure
+    }
+}
+
+/// Its two programs for the card are our own and compile with the pictures.
+pub fn Relief.programs(ask: LoadAsk) -> Vec<ProgramAsk> { [] }
 
 pub fn Relief.release(relief: Relief) needs { wgpu.Gpu } {
     for picture in relief.pictures { picture.release() }
-    relief.slopes.release()
-    relief.heights.release()
-    relief.kinds.release()
+    for picture in relief.own_heights { picture.release() }
 }

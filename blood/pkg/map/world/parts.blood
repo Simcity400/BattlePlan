@@ -155,6 +155,44 @@ fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads) -> Par
     out
 }
 
+/// The shaders that the part needs for the first picture.
+fn Step.programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> {
+    match step {
+        .Relief => map.world.Relief.programs(ask)
+        .Ground => map.ground.Ground.programs(ask)
+        .Trees => map.ground.Trees.programs(ask)
+        .Snow => map.ground.Snow.programs(ask)
+        .Weather => map.ground.Weather.programs(ask)
+        .Fills => map.modes.Fills.programs(ask)
+        .Borders => map.lines.Borders.programs(ask)
+        .Rivers => map.lines.Rivers.programs(ask)
+        .Rails => map.lines.Rails.programs(ask)
+        .Trains => map.lines.Trains.programs(ask)
+        .Buildings => map.buildings.Buildings.programs(ask)
+        .Sprawl => map.buildings.Sprawl.programs(ask)
+        .Letters => map.names.Letters.programs(ask)
+        .GroundIcons => map.names.GroundIcons.programs(ask)
+        .Table => map.models.Table.programs(ask)
+        .Strikes => map.models.Strikes.programs(ask)
+        .Figures => map.units.Figures.programs(ask)
+        .Aircraft => map.aircraft.Aircraft.programs(ask)
+        .Arrows => map.view.Arrows.programs(ask)
+        .Finish => map.view.Finish.programs(ask)
+        .Sprites => map.gui.sprites.Sprites.programs(ask)
+        .Counters => map.counters.base.Counters.programs(ask)
+        .LandCounters => map.counters.land.LandCounters.programs(ask)
+        .NavalCounters => map.counters.naval.NavalCounters.programs(ask)
+        .Cards => map.cards.Cards.programs(ask)
+        .LandCombat => map.windows.land_combat.LandCombat.programs(ask)
+        .NavalCombat => map.windows.naval_combat.NavalCombat.programs(ask)
+        .Regions => map.windows.regions.Regions.programs(ask)
+        .Controls => map.windows.controls.Controls.programs(ask)
+        .Raids => map.raids.Raids.programs(ask)
+        .Intel => map.layers.infrastructure.IntelCells.programs(ask)
+        .Sounds => map.layers.infrastructure.SoundBank.programs(ask)
+    }
+}
+
 /// Puts a part that was read into its place.
 fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
     match step {
