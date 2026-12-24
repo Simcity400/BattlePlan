@@ -1,0 +1,84 @@
+/// What a box that the user draws over the map takes, and what is heard at a selection or an order.
+namespace map.counters.base
+
+/// Whether the pointer has moved since it was pressed, and whether it has drawn a box that is large enough.
+pub fn is_dragging(from: [f32; 2], at: [f32; 2]) -> bool needs { sys.maths.C } { sys.missing() }
+pub fn is_box(from: [f32; 2], to: [f32; 2]) -> bool needs { sys.maths.C } { sys.missing() }
+/// Corner and size of the box between two points.
+pub fn box_of(from: [f32; 2], to: [f32; 2]) -> [f32; 4] { sys.missing() }
+
+/// What a box can take. It takes things of one sort only.
+@derive(Copy, Eq)
+pub enum Sort { AirWing, Operative, Unit(map.gui.sprites.UnitKind), Fleet }
+
+/// The sorts in the order in which a box looks for them. Ctrl puts ships before land units, and in the naval mode the other way round.
+pub fn box_order(mode: map.modes.MapMode, ctrl: bool) -> Vec<Sort> { sys.missing() }
+
+/// Something on the screen that a box may take.
+@derive(Copy)
+pub struct Candidate {
+    pub rect: [f32; 4]
+    pub sort: Sort
+    pub members: [u64]
+    pub ours: bool
+}
+
+/// What a box takes. `withheld` says why it leaves out units of its sort.
+pub struct Taken { pub sort: Option<Sort>, pub members: Vec<u64>, pub withheld: Option<TheatreGap> }
+
+/// `held` is the sort of what is selected already, `is_held` whether something is, `leads` the first selected unit: with `shift` the box takes
+/// more of the same. Units on land come from one theatre only. At the end of a drag, never in a picture.
+///
+/// Example:
+///     let taken = take_box(candidates, box_of(from, to), box_order(mode, ctrl), shift, .Some(.Unit(.Division)), leads, { id => units.contains(.Division(id)) }, theatre)
+///     if taken.sort is .Some(.Unit(kind)) { units.select_box(units_of(kind, taken.members), shift) }
+pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: bool, held: Option<Sort>, leads: Option<map.base.Unit>, is_held: u64 -> bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Taken { sys.missing() }
+
+/// Units of one kind by their numbers.
+pub fn units_of(kind: map.gui.sprites.UnitKind, members: [u64]) -> Vec<map.base.Unit> { sys.missing() }
+
+/// The game's sound of a fleet that is selected.
+pub const FLEET_SOUND: str = "select_fleet"
+
+/// What is heard when units are selected: names of the game's sounds, and what a voice says.
+pub struct SelectionSounds {
+    pub effects: Vec<str>
+    /// None without a division. The failure says why nobody speaks.
+    pub voice: Option<Result<str, str>>
+    pub refused: Vec<str>
+}
+pub const SOUND_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .Divisions, columns: "template" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name" }
+    record.derive.Reads { table: .ArmyIconInputs, columns: "separate_counter" }
+    record.derive.Reads { table: .LandCombats, columns: "attackers defenders" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "dynamic_tag_boundary" }
+    record.derive.Reads { table: .CountryAppearance, columns: "original_tag original_tag_reference" }
+]
+/// `added` are the units that were not selected before, `mask` gives the kinds of a sub-unit by its name in the files. At a click only.
+pub fn SelectionSounds.of(frame: record.derive.Frame, added: [map.base.Unit], ours: u32, mask: str -> Option<u64>) -> SelectionSounds fails { record.Invalid } { sys.missing() }
+
+/// Sounds that began a moment ago and are not begun again.
+pub struct RecentSounds { started: Vec<(str, f64)> }
+pub fn RecentSounds.new() -> RecentSounds { RecentSounds { started: [] } }
+/// Those of `effects` that are to be played at the time `now`, in seconds.
+pub fn RecentSounds.admit(mut recent: RecentSounds, now: f64, effects: [str]) -> Vec<str> from {} { sys.missing() }
+
+/// Lets a voice speak only when the last one is long enough ago.
+pub struct VoiceGate { last: Option<f64> }
+pub fn VoiceGate.new() -> VoiceGate { VoiceGate { last: .None } }
+pub fn VoiceGate.admit(mut gate: VoiceGate, now: f64, cool_down: f64) -> bool { sys.missing() }
+
+/// What the game answers to an order that the replay cannot carry out: sounds, and whether it would ask first, because a wing is given to an
+/// army.
+pub struct AirOrder { pub sounds: Vec<str>, pub asks: bool, pub refused: Vec<str> }
+/// The keys of that question's texts.
+pub const AIR_ORDER_TITLE: str = "AIRWING_ATTACHED_MANUAL_ORDER_TITLE"
+pub const AIR_ORDER_TEXT: str = "AIRWING_ATTACHED_MANUAL_ORDER_DESC"
+pub const AIR_ORDER_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .AirWings, columns: "mission_region attached_orders_group" }]
+/// A right click on a base with these wings selected.
+pub fn AirOrder.to_base(frame: record.derive.Frame, wings: [u64]) -> AirOrder { sys.missing() }
+/// A right click on a region. `checks` says for each wing whether it may fly there (M18's `assignment_checks`) and is asked only without the
+/// `remove` key, which takes wings away from the region.
+pub fn AirOrder.to_region(frame: record.derive.Frame, wings: [u64], area: u32, remove: bool, checks: () -> Vec<Result<bool, str>>) -> AirOrder { sys.missing() }

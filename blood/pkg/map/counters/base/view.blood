@@ -1,0 +1,90 @@
+/// All counters of a view, kept from picture to picture: it calls the units that draw each kind, in the app's order.
+namespace map.counters.base
+
+/// What a picture of the counters is made with.
+@derive(Copy)
+pub struct CounterPicture {
+    pub world: map.world.World
+    /// The results of the layers for the hour that is shown, and that hour for what a hover reads besides.
+    pub made: map.layers.counters.Made
+    pub hour: map.hour.Hour
+    pub options: view map.layers.run.MapOptions
+    pub camera: map.base.Camera
+    /// The size of the picture in pixels of the screen, and how much larger the interface is drawn.
+    pub viewport: [u32; 2]
+    pub ui_scale: f32
+    /// The clock of the picture in seconds, and the hour with how far into the next one it is.
+    pub time: f32
+    pub head: map.gui.sprites.Head
+    /// Whether the user drags the time: then nothing glides, and every fade stands at its end.
+    pub still: bool
+    pub chosen: view Chosen
+    pub pointed: Pointed
+}
+
+/// What the user has selected. `version` goes up with every change, so that nobody has to compare the lists.
+pub struct Chosen {
+    pub units: UnitSelection
+    pub air: AirSelection
+    pub fleets: FleetSelection
+}
+pub fn Chosen.nothing() -> Chosen { Chosen { units: UnitSelection.nothing(), air: AirSelection.nothing(), fleets: FleetSelection.nothing() } }
+pub fn Chosen.version(chosen: Chosen) -> u64 { sys.missing() }
+/// Forgets everything. Says whether anything was selected.
+pub fn Chosen.clear(mut chosen: Chosen) -> bool { sys.missing() }
+/// Drops what is not there any more at the hour, and everything in another run. Says whether that changed anything. Once a picture: a search
+/// for each selected thing, no memory.
+pub fn Chosen.observe(mut chosen: Chosen, hour: map.hour.Hour, viewer: u32) -> bool { sys.missing() }
+
+/// What the pointer is on: the unit of the counter under it, the one it is pressed on, and the plate that is lit.
+@derive(Copy, Eq)
+pub struct Pointed {
+    pub hovered: Option<map.base.Unit>
+    pub pressed: Option<map.base.Unit>
+    pub plate: Option<map.base.Unit>
+}
+pub const NOTHING_POINTED: Pointed = Pointed { hovered: .None, pressed: .None, plate: .None }
+
+/// A pin under the pointer.
+@derive(Copy)
+pub struct PinHover { pub rect: [f32; 4], pub theatre: map.layers.counters.TheatreKey, pub layer: u64 }
+
+/// The counters of one view.
+///
+/// Example, once a picture (M2):
+///     let picture = CounterPicture { world, made: map.layers.counters.Made.of(layers, scene.hour), hour: scene.hour, .. }
+///     counters.lay(picture, mut walk)                       // beside the card's first half
+///     counters.paint(picture, mut painter.batch)?           // between batch.begin(art) and batch.done()
+///     if counters.is_running() { ask for another picture }
+pub struct CountersView {
+    pin_windows: map.gui.sprites.PoolView<u32>
+    /// The pins under the pointer, those drawn last behind the others.
+    pub pin_hovers: Vec<PinHover>
+    pin_notes: std.BTreeMap<str, u64>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// What each kind was laid out from: the versions of its layers, the camera, the options and the selection.
+    laid: [u64; 7]
+    is_running: bool
+}
+
+pub fn CountersView.new() -> CountersView { sys.missing() }
+
+/// For another recording, or when the interface was read for another size of the picture.
+pub fn CountersView.clear(mut view_: CountersView) { sys.missing() }
+
+/// Places and lays out what differs from the last picture: a kind whose layers, camera, options and selection are the same is left alone, and
+/// of the others only windows that show something else are written. Land, sea and bases side by side. In a drag with 60 columns in view 1 ms
+/// of thread time at most, with nothing new 20 microseconds.
+pub fn CountersView.lay(mut view_: CountersView, picture: CounterPicture, mut walk: map.gui.files.Walk) needs { map.layers.run.Building } { sys.missing() }
+
+/// Puts the windows into the picture's batch, pins below bases, bases below counters, battles on top. Windows that stand are taken over.
+pub fn CountersView.paint(mut view_: CountersView, picture: CounterPicture, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } { sys.missing() }
+
+/// Whether something moves by itself, so that the next picture is another one.
+pub fn CountersView.is_running(view_: CountersView) -> bool { sys.missing() }
+
+/// What the report says about counters that are not drawn or lack something, in the app's words and order (Rust: `CounterReport.warnings`).
+pub fn CountersView.notes(view_: CountersView, picture: CounterPicture) -> Vec<str> { sys.missing() }
+
+/// The pin under a point of the interface.
+pub fn CountersView.pin_at(view_: CountersView, point: [f32; 2]) -> Option<PinHover> { sys.missing() }

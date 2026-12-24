@@ -1,9 +1,75 @@
-/// The gun_counters layer. Unit M15 writes it.
+/// The gun_counters layer: every railway gun that is seen, with all that its counter shows.
 namespace map.layers.counters
 
-/// What it makes of an hour.
-pub struct GunCounters {}
+@derive(Copy)
+pub struct GunMember {
+    pub id: u64
+    pub province: u32
+    /// The place for stacks that it takes, and its place in the list of the province's units.
+    pub kind: u32
+    pub ordinal: u32
+    /// The slot of the country that leads it, of the one it belongs to, and of the one whose flag it shows.
+    pub owner: u32
+    pub logical: Option<u32>
+    pub flag_owner: u32
+    pub sight: map.base.sight.Sight
+    /// As in `Member`.
+    pub shares: Option<bool>
+    pub side: Option<Side>
+    pub own: bool
+    /// The group that it is given to.
+    pub orders_group: u64
+    pub hp: i64
+    pub supply_ratio: i64
+    pub naval_transfer: bool
+    /// The hours to the next province of its way, and the place for stacks that the files give it: none where they cannot place its way.
+    pub next_edge: Option<i64>
+    pub placed_kind: Option<u32>
+    /// Whether it has a way that the files cannot place.
+    pub is_unplaced: bool
+    /// Whether it stands where it cannot be used. None when nobody can tell.
+    pub is_misplaced: Option<bool>
+    /// The sign by which guns are put into one stack.
+    pub stacking_sign: u8
+    sign: u8
+    sign_gap: Option<map.reads.counters.ActionGap>
+    name: u32
+    combat_role: u8
+    combat_count: u32
+    combat_province: u32
+    target: u32
+    /// Where its two ways begin among all provinces, and how long they are.
+    ordinary: u32
+    ordinary_length: u32
+    alternate: u32
+    alternate_length: u32
+}
 
-pub fn GunCounters.nothing() -> GunCounters { GunCounters {} }
+/// What the gun does.
+pub fn GunMember.action(gun: GunMember) -> u8 fails { map.reads.counters.ActionGap } { sys.missing() }
 
+/// What it makes of an hour. Guns are few, a hundred at most.
+pub struct GunCounters {
+    /// By number. Empty when the recorder left some out: then nobody knows which counter a gun shares.
+    pub guns: Vec<GunMember>
+    /// Whether all guns were recorded, and how many were.
+    pub is_complete: bool
+    pub recorded: u64
+    /// Guns that are not shown because nobody knows what kind they are.
+    pub unnamed: u64
+    ways: Vec<u32>
+    /// The kinds of guns by their tokens, with their names in the files or why they have none. Read once for each token.
+    names: Vec<(u32, Result<str, str>)>
+}
+
+pub fn GunCounters.nothing() -> GunCounters { GunCounters { guns: [], is_complete: false, recorded: 0, unnamed: 0, ways: [], names: [] } }
+
+/// Built when a gun, its province's list or a railway under it changes. A few microseconds.
 pub fn GunCounters.build(mut out: GunCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The kind of the gun, as the files name it.
+pub fn GunCounters.name_of(guns: GunCounters, gun: GunMember) -> view str from { guns } { sys.missing() }
+/// Its way, for `map.reads.routes`.
+pub fn GunCounters.route_of(guns: GunCounters, gun: GunMember) -> map.reads.routes.UnitRoute from { guns } { sys.missing() }
+/// Why guns are not shown, each reason once, for the report.
+pub fn GunCounters.refusals(guns: GunCounters) -> Vec<str> { sys.missing() }
