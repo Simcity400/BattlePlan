@@ -17,6 +17,30 @@ fn thread_ns() -> u64 {
     (kernel + user) * 100
 }
 
+#[derive(Clone, Copy)]
+struct Watch(u64, std::time::Instant);
+
+impl Watch {
+    fn start() -> Self {
+        let thread = thread_ns();
+        Self(thread, std::time::Instant::now())
+    }
+    fn stop(self, spent: &mut Spent) {
+        let clock = self.1.elapsed().as_nanos() as u64;
+        spent.0 += clock;
+        spent.1 += thread_ns() - self.0;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spent(u64, u64);
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} us of the clock, {} of the thread", self.0 / 1000, self.1 / 1000)
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -420,12 +444,14 @@ fn time(recording: &str, rounds: u64) -> io::Result<()> {
     let recorded = Recorded::open_newest(Path::new(recording))?;
     let branches: Vec<u64> = recorded.branches.iter().map(|branch| branch.id).collect();
     for _ in 0..rounds {
-        let began = thread_ns();
+        let mut spent = Spent::default();
+        let watch = Watch::start();
         let mut spans = 0;
         for &branch in &branches {
             spans += index(&recorded.sessions, &recorded.controls, branch)?.timelines.iter().map(|timeline| timeline.spans.len()).sum::<usize>();
         }
-        println!("thread time: commands of {} controls, {spans} spans, {} ns", recorded.controls.len(), thread_ns() - began);
+        watch.stop(&mut spent);
+        println!("time: commands of {} controls, {spans} spans, {spent}", recorded.controls.len());
     }
     Ok(())
 }

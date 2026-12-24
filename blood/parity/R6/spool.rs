@@ -53,6 +53,30 @@ fn thread_ns() -> u64 {
     (kernel + user) * 100
 }
 
+#[derive(Clone, Copy)]
+struct Watch(u64, std::time::Instant);
+
+impl Watch {
+    fn start() -> Self {
+        let thread = thread_ns();
+        Self(thread, std::time::Instant::now())
+    }
+    fn stop(self, spent: &mut Spent) {
+        let clock = self.1.elapsed().as_nanos() as u64;
+        spent.0 += clock;
+        spent.1 += thread_ns() - self.0;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spent(u64, u64);
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} us of the clock, {} of the thread", self.0 / 1000, self.1 / 1000)
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -187,7 +211,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     let mut writer = FrameWriter::new()?;
     let mut last: Vec<Option<Arc<TableRows>>> = vec![None; TABLE_COUNT];
     let (mut done, mut ordinal, mut before, mut cooldowns) = (0, 0_u32, None, BTreeMap::new());
-    let (mut spent, mut first_hour) = (0_u64, 0_u64);
+    let (mut spent, mut first_hour) = (Spent::default(), Spent::default());
     'all: for span in &recorded.index {
         let mut start = recorded.branches.iter().find(|branch| branch.id == span.branch).expect("a run's branch").clone();
         start.session = session.id;
@@ -254,7 +278,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             forms.0[9] += 1;
                             last[at] = Some(Arc::new(rows.try_clone()?));
                             TableInput::ComparedChanges { token, indices, rows: only(&rows, |key| named.binary_search(&key).is_ok())? }
-                        } else if let (true, Some(token), Some(known)) = (table == TableId::RailCooldowns && chance < 8, part, &known) {
+                        } else if let (true, Some(token), Some(known)) = (table == TableId::RailCooldowns && seed != 0 && chance < 8, part, &known) {
                             let value = (hour % 9 != 0).then_some(hour);
                             let mut filled = known.try_clone()?;
                             filled.fill_optional_i32(3, value)?;
@@ -318,7 +342,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let tables: Box<[TableInput; TABLE_COUNT]> = tables.into_boxed_slice().try_into().expect("every table");
             let input = FrameInput { branch: span.branch, hour, tables: *tables, metrics };
-            let began = thread_ns();
+            let took = if restarts { &mut first_hour } else { &mut spent };
+            let watch = Watch::start();
             let mut prepared = encoder.prepare_contained_keeping(input, restarts, &mut std::array::from_fn(|_| None), spooled, |_, error| {
                 refused += 1;
                 Ok(format!("refused: {error}"))
@@ -328,7 +353,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let ready = writer.hour_on(prepared.input(), &[], Some(RowFrame { baselines: Some(&encoder), keyframe: prepared.frame().keyframe(), changed: prepared.changed_rows() }), &OneThread)?;
             let encoded = prepared.take_frame_keeping(spooled)?;
-            let mut took = thread_ns() - began;
+            watch.stop(took);
             let rotates = restarts || encoded.keyframe();
             let mut records = Vec::new();
             if rotates {
@@ -345,9 +370,9 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             } else {
                 records.into_iter().try_for_each(|record| spool.append_sealed(record))?;
             }
-            let began = thread_ns();
+            let watch = Watch::start();
             encoder.commit_retiring_mode(prepared, retention)?;
-            took += thread_ns() - began;
+            watch.stop(took);
             if restarts {
                 let _ = journal.next_segment()?;
                 journal.run(span.branch, if follows { envelope::epoch::WRITE_FAILURE } else { envelope::epoch::GAP }, hour)?;
@@ -355,10 +380,9 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let sections: Vec<u8> = ready.sections().flat_map(|(_, section)| section.iter().copied()).collect();
             journal.hour(witness, &ready.manifest, &[&sections])?;
-            let began = thread_ns();
+            let watch = Watch::start();
             writer.commit(ready)?;
-            took += thread_ns() - began;
-            if restarts { first_hour += took } else { spent += took }
+            watch.stop(took);
             ordinal += 1;
             if ordinal % envelope::UNIT_ORDINALS == 0 {
                 let _ = journal.next_segment()?;
@@ -376,7 +400,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     fs::write(folder.join("given"), &given)?;
     let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone", "rows replaced", "one number for a whole column"];
     println!("{done} hours, {refused} tables refused");
-    println!("thread time: first hours {first_hour} ns, later hours {spent} ns");
+    println!("time: first hours {first_hour}, later hours {spent}");
     names.iter().zip(forms.0).for_each(|(name, count)| println!("  {name}: {count}"));
     Ok(())
 }
@@ -626,16 +650,18 @@ fn recovery(folder: &str, rounds: u64) -> io::Result<()> {
     names.sort();
     let files: Vec<Vec<u8>> = names.iter().map(fs::read).collect::<io::Result<_>>()?;
     for _ in 0..rounds {
-        let began = thread_ns();
+        let (mut spool, mut journal) = (Spent::default(), Spent::default());
+        let watch = Watch::start();
         let mut found = 0;
         for bytes in &files {
             let tail: Tail<Recovered> = Tail::default();
             found += tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before").records.len();
         }
-        let spool = thread_ns() - began;
-        let began = thread_ns();
+        watch.stop(&mut spool);
+        let watch = Watch::start();
         let told = journal_told(&folder);
-        println!("thread time: spool of {found} records {spool} ns, journal of {} lines {} ns", told.lines().count(), thread_ns() - began);
+        watch.stop(&mut journal);
+        println!("time: spool of {found} records {spool}, journal of {} lines {journal}", told.lines().count());
     }
     Ok(())
 }
