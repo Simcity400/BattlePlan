@@ -1,0 +1,52 @@
+/// The native Linux game's file, `hoi4`. It becomes the same `exe.program.Program` as the file for Windows, so that whatever reads code,
+/// texts and functions reads both. What only this file has stands beside it: its method tables, and its classes by name.
+namespace exe.elf
+
+/// Whether these are the first bytes of a 64-bit Linux program.
+pub fn is_elf(file: [u8]) -> bool { sys.missing() }
+
+/// A method table. All numbers of a file count from its first byte in memory.
+@derive(Copy, Eq)
+pub struct Table {
+    /// Its first method, where an object's pointer leads.
+    pub vtable: u32
+    /// Where in the object that pointer lies: 0 in the first table of a class.
+    pub offset: u32
+    /// The description of the class, the same for all its tables.
+    pub class: u32
+}
+
+pub struct File {
+    /// Its `base` is 0, so an address in the file and an rva are the same number. Its functions are those of `.eh_frame`. `classes()` is
+    /// empty, for that is how Windows describes them; `leas()` is empty until `File.find_loads`.
+    pub program: exe.program.Program
+    priv tables: Vec<Table>
+    /// From a class to the first class it is made of, in order.
+    priv bases: Vec<(u32, u32)>
+}
+
+/// Reads the headers, the sections, the bounds of all functions, the method tables and the bases of the classes. Every number is checked
+/// before it is used, so a cut or damaged file is refused and never read past its end.
+pub fn File.parse(move bytes: Vec<u8>) -> File fails { exe.Invalid } { sys.missing() }
+
+/// Finds every address that code loads with a `lea`, for `file.program.leas()`: who uses a text, a table or a global. It looks through
+/// all the code, so only whoever asks for them calls it.
+pub fn File.find_loads(mut file: File) needs { std.tasks.Tasks } { sys.missing() }
+
+/// Every method table, in order.
+pub fn File.tables(file: File) -> [Table] from { file } { sys.missing() }
+/// The table that begins at `vtable`.
+pub fn File.table_at(file: File, vtable: u32) -> Option<Table> { sys.missing() }
+/// The first table of the class with this name, written as the file has it: `5CUnit`, `N3map5CUnitE`. Nothing if two classes have it.
+pub fn File.table_named(file: File, name: str) -> Option<Table> { sys.missing() }
+/// The name of a class as the file has it.
+pub fn File.class_name(file: File, class: u32) -> str fails { exe.Invalid } { sys.missing() }
+/// The first class that a class is made of. Nothing for one that stands alone, or whose first base lies elsewhere than at its beginning.
+pub fn File.base_of(file: File, class: u32) -> Option<u32> { sys.missing() }
+/// The function at a place of a method table. A class with a virtual destructor has two slots for it here and one on Windows, so the
+/// methods behind it have a number that is higher by one.
+pub fn File.slot(file: File, vtable: u32, index: u64) -> u32 fails { exe.Invalid } { sys.missing() }
+
+/// What Windows calls the class: `.?AVCUnit@@` for `5CUnit`, `.?AVCUnit@map@@` for `N3map5CUnitE`. Nothing for a template, whose
+/// arguments the two compilers write differently.
+pub fn windows_name(name: str) -> Option<str> { sys.missing() }

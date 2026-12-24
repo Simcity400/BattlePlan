@@ -1,0 +1,25 @@
+/// Where the native game's program lies in a process, from what Linux tells of it. No memory of the game is read for that.
+namespace exe.linux
+
+/// A stretch of the program's code in memory: from `address` to before `end`, and from `offset` on in the file.
+@derive(Copy, Eq)
+pub struct Stretch { pub address: u64, pub end: u64, pub offset: u64 }
+
+pub struct Running {
+    /// The address of the program's first byte, for `located`.
+    pub base: u64
+    /// In order.
+    pub code: Vec<Stretch>
+}
+
+/// `process` is its folder, `/proc/self` or `/proc/1234`, and `program` the game's file, which may be a link. The program is known by the
+/// file's number and by where the system says its headers lie, for the same file may be mapped twice, and on Btrfs the number of the disk is
+/// another in `maps` than anywhere else. Fails with `Withheld` if the program isn't in the process, or not yet.
+pub fn Running.of(process: str, program: str) -> Running needs { std.sys.Fs } fails { std.sys.IoError, exe.Withheld } { sys.missing() }
+
+/// The same from what the process's `maps` and `auxv` hold and the file's number.
+pub fn Running.read(maps: [u8], auxv: [u8], inode: u64) -> Running fails { exe.Withheld } { sys.missing() }
+
+/// Whether all of a span is code of the program and comes from the place in the file that its distance from `base` says. Asked before a
+/// hook is written there; whether the bytes are still the game's own is another question (`Entry`).
+pub fn Running.holds(running: Running, address: u64, len: u64) -> bool { sys.missing() }

@@ -1,0 +1,58 @@
+/// How others use the native game's file. It is compiled with the package, so an example can't drift away from what it shows.
+namespace exe.linux
+
+/// In the game, before its `main`: find everything, look at each place of a hook, and let the file go.
+priv fn before_main(hooked: exe.Rva) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, exe.Invalid, exe.Withheld } {
+    let bytes = std.sys.Fs.read("/proc/self/exe")?
+    let identity = exe.build.Identity.of(bytes)
+    let file = exe.elf.File.parse(move bytes)?
+    let running = Running.of("/proc/self", "/proc/self/exe")?
+    let sites = located(file, identity, running.base)
+    let words = keywords(file, identity)?.fixed_words()
+    let ready: u64 = 0
+    for entry in entries(file, sites, hooked)? {
+        let replaced = entry.jump.original(5)?
+        if running.holds(entry.jump.address, replaced.len()) && entry.way == .Here && !entry.is_end { ready += 1 }
+    }
+    provide { exe.sites.Sites.Installed(sites, words) } { if exe.sites.at(hooked).is_some() { ready } else { 0 } }
+}
+
+/// In the recorder: the sites of a game that it has started.
+priv fn in_a_child(process: u32, game_dir: str) -> exe.sites.Located needs { std.sys.Fs } fails { std.sys.IoError, exe.Invalid, exe.Withheld } {
+    let program = program_in(game_dir)
+    let bytes = std.sys.Fs.read(program)?
+    let identity = exe.build.Identity.of(bytes)
+    let running = Running.of("/proc/$process", program)?
+    located(exe.elf.File.parse(move bytes)?, identity, running.base)
+}
+
+/// At a desk: the code of a method, and of a function whose place in the older build is known.
+priv fn method_and_function(file: exe.elf.File, identity: exe.build.Identity) -> u64 fails { exe.Invalid } {
+    let .Some(table) = file.table_named("5CUnit") else { return 0 }
+    let method = file.program.function_instructions(file.slot(table.vtable, 3)?)?
+    let .Some(layout) = Layout.of(identity) else { return method.len() }
+    let (start, end) = file.program.function_at(layout.address(0x1b5b300))?
+    method.len() + (end - start).to_u64()
+}
+
+/// At a desk: the functions that use a text.
+priv fn users_of(mut file: exe.elf.File, text: u32) -> Vec<(u32, u32)> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    file.find_loads()
+    let loads = [load.instruction for load in file.program.leas() if load.target == text]
+    file.program.referencing_functions(loads)?
+}
+
+test "the examples are compiled" {
+    // Until the bodies are there nothing of it runs.
+    if std.u64.black_box(0) == 1 { provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        assert before_main(exe.Rva { at: 0x758f50 })? == 1
+        assert in_a_child(7, "game")?.is_postern_1_20_2()
+        let bytes: Vec<u8> = []
+        assert exe.elf.is_elf(bytes) && exe.elf.windows_name("5CUnit") == .Some(".?AVCUnit@@")
+        assert Running.read(bytes, bytes, 1)?.code.is_empty()
+        let file = exe.elf.File.parse(move bytes)?
+        assert method_and_function(file, BUILD_1_20_2_1.identity())? > 0 && file.tables().len() > 0
+        if file.table_at(8) is .Some(table) { assert file.class_name(table.class)? != "" && file.base_of(table.class).is_none() }
+        assert users_of(mut file, 8)?.len() == 1
+    } }
+}

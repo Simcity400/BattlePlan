@@ -1,0 +1,53 @@
+/// The native Linux game: its known builds, where its parts lie, and where hooks go in. Its sites have the same keys as those of the
+/// game for Windows, so whoever asks `exe.sites` never asks which of the two is running.
+///
+/// `sites.tsv` beside this file says where the sites lie, one line for each place, in the order of KEY and then NATIVE:
+///
+///     KEY     the site as an `exe.Rva`. `-` for a place that nothing has a key for: it is only listed.
+///     KIND    function   the entry of a function
+///             inside     an instruction in a function
+///             return     the place behind a call, for `exe.sites.which`. Only here may a KEY have several lines, because the compiler has laid
+///                        the caller into its own callers; whoever asks for its address gets the first
+///             data       a global or a constant. What shows that it is still the same is the code that uses it, found by the tool
+///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
+///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
+///                        read if this function is unchanged
+///     NATIVE  the place in 1.20.2.0
+///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
+///
+/// All other method tables are found by their names and need no line. The places of hooks stand in linux.def (`Entry`).
+namespace exe.linux
+
+pub const BUILD_1_20_2: exe.build.Build = exe.build.Build {
+    version: "1.20.2.0"
+    exe_size: 72663240
+    exe_sha256: b"\x3c\x0b\x4f\x5c\x3f\xe7\x64\xe1\xd2\xfa\x7b\x9e\xa2\x04\x00\x63\x79\xda\x5f\x26\x8e\xd7\xe4\x2d\x76\xc5\x33\x7b\x2d\xb4\x93\x4b"
+}
+pub const BUILD_1_20_2_1: exe.build.Build = exe.build.Build {
+    version: "1.20.2.1"
+    exe_size: 72663240
+    exe_sha256: b"\xa8\x1f\x82\x33\x1a\x2b\x3a\x46\xe8\xd4\x75\x46\xde\xad\xff\xbc\x5f\x4f\xdb\x49\x90\xdf\xb3\xcc\xe7\xfe\x14\x58\x9e\xd7\xe2\x97"
+}
+
+/// The two known builds. Data and method tables lie alike in both, and pieces of the code have moved.
+@derive(Copy, Eq)
+pub enum Layout { Initial, Hotfix }
+
+pub fn Layout.of(identity: exe.build.Identity) -> Option<Layout> { sys.missing() }
+/// Where something lies in this build whose place in 1.20.2.0 is known: `Layout.Hotfix.address(0xa376a0)` is 0xa376d0.
+pub fn Layout.address(layout: Layout, first: u32) -> u32 { sys.missing() }
+
+/// The game's program in its folder: `hoi4.exe` if it is there, or else on Linux `hoi4` if that is. If there is neither it is the path of
+/// `hoi4.exe`, so that the failure to read it names the file that is missing.
+pub fn program_in(game_dir: str) -> str needs { std.sys.Fs } { sys.missing() }
+
+/// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
+/// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
+/// and the rest stays; `exe.build` has the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
+///
+/// `exe.sites.Located.from_file` does the same from the bytes of either game's file. This is for whoever needs the `File` for more.
+pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located { sys.missing() }
+
+/// The game's words, and with `fixed_words()` those that `exe.sites.Sites.Installed` asks for. Whoever wants all tables calls
+/// `exe.tables.Tables.from_game`, which reads both games.
+pub fn keywords(file: exe.elf.File, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } { sys.missing() }

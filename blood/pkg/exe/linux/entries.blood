@@ -1,0 +1,48 @@
+/// The places of the native game where hooks go in.
+///
+/// They stand in linux.def, which lies beside the hooks.def of the same folder and says for a hook of it where that is in the native game. A
+/// hook without a line isn't placed, and its family with it. Places are those of 1.20.2.0, as in sites.tsv. One line each:
+///
+///     AT(NAME, PLACE, SAME)                    the entry of the function or a direct call of it, with the arguments in the same order
+///     AT(NAME, PLACE, RESULT_FIRST)            the same for one that answers through a hidden pointer: here it comes before `this`,
+///                                              on Windows behind it
+///     AT(NAME, PLACE, rsi, _, [rbp-0x38])      an instruction inside a function, for HOOK, CALL and INDIRECT: where each argument of
+///                                              `Call.arguments` is, in a register or on the stack. `_` is one that can't be had, and that
+///                                              no callback of the hook asks for
+///     AT(NAME, PLACE, rcx=rdi, r14=[rsp+0x8])  the same for the kinds whose callback gets a `Notice`: for each register that it asks for,
+///                                              by its name on Windows, where the value is here. The others read 0
+///     END(NAME, PLACE, rax)                    where the function is over, if the AT before it stands inside one and the hook has an
+///                                              `after`: where the result is, or `_`. Several may follow one AT
+///     JUMP(NAME, PLACE, AFTER, 0x..)           the jump of the AT or END at PLACE is written so far in front of it, because a jump leads to
+///                                              PLACE or too little room is there. What lies between runs first
+///     JUMP(NAME, PLACE, PADDING, 0x..)         it is written into this unused gap between two pieces of code, and two bytes at PLACE lead there
+///
+/// A hook has several ATs if the compiler has laid the function into more than one place. Registers are written small and in full: `rdi`, `xmm0`.
+namespace exe.linux
+
+/// How the game gets from its code into ours.
+@derive(Copy, Eq)
+pub enum Way {
+    /// The jump replaces the instructions at the place. They run after the callback.
+    Here
+    /// It replaces those in front of the place. They run before the callback.
+    After
+    /// It lies in a gap that a short jump at the place leads to.
+    Padding
+}
+
+/// An AT or an END.
+pub struct Entry {
+    /// The callback sees the game as it is before the instruction here. If `code.address` is `code.function` it is the function's entry.
+    pub code: exe.sites.Code
+    /// Where the five bytes of the jump go, with the bytes that lie there: the same place for `Here`.
+    pub jump: exe.sites.Code
+    pub way: Way
+    pub is_end: bool
+}
+
+/// The places of the hook whose line in hooks.def has this site, in the order of their lines, so that number `i` is the hook's `i`-th AT or
+/// END in linux.def. Fails if one of them isn't found, for a hook that stands in half its places misses calls without a word.
+///
+/// The bytes are those of the file. Whoever writes there first looks whether the game in memory still has the same.
+pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } { sys.missing() }
