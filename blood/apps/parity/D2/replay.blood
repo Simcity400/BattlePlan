@@ -34,7 +34,8 @@ pub linear struct Player {
     last: Option<(u64, u32, u32)>
     /// Whether the Rust renderer had no blurred ground for the glass of this picture.
     is_black: bool
-    frame: Vec<draw.Frame>
+    /// What the lines before a picture write goes along with it.
+    frame: draw.Frame
 }
 
 pub bundle Playing = { wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs }
@@ -47,15 +48,13 @@ priv fn side_of(sides: Vec<Side>, renderer: u32) -> u64 {
 priv fn mirror_of(mirrors: [Mirror], renderer: u32, index: u32) -> u64 { mirrors.find_index { m => m.renderer == renderer && m.index == index } ?? { assert false; 0 } }
 
 priv fn leave_out(mut list: Vec<u32>, one: u32) { list.retain { other => other != one } }
-/// The frame that is being made: what the lines before a picture write goes along with it.
-priv fn open_frame(mut p: Player) { if p.frame.is_empty() { p.frame.push_linear(draw.Frame.begin(0)) } }
 
 pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
-    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, frame: Vec.new_linear<draw.Frame>() }
+    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, frame: draw.Frame.new() }
 }
 pub fn Player.close(move p: Player) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let Player { card, ring, text, sides, frame, .. } = move p
-    Vec.drain_with(move frame) { move one => draw.Frame.drop(move one, mut ring) }
+    frame.close(mut ring)
     Vec.drain_with(move sides) { move side => close_side(move side) }
     ring.close()
     text.close()
@@ -176,8 +175,7 @@ priv fn Player.set_ramp(mut p: Player, mut line: Line) needs { wgpu.Gpu, sys.mat
         let _ = line.f32()
         steps.push(draw.style.Srgb8 { r: c.r(), g: c.g(), b: c.b() })
     }
-    open_frame(mut p)
-    p.sides[s].store.set_ramp(p.card, mut p.ring, mut p.frame[0], id, draw.style.Ramp.from_steps(steps))?
+    p.sides[s].store.set_ramp(p.card, mut p.ring, mut p.frame, id, draw.style.Ramp.from_steps(steps))?
 }
 priv fn Player.set_art(mut p: Player, mut line: Line) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
     let s = side_of(p.sides, line.u32())
@@ -186,8 +184,7 @@ priv fn Player.set_art(mut p: Player, mut line: Line) needs { wgpu.Gpu, std.Unsa
     let height = line.u32()
     let _ = line.some_bytes()
     let rgba = line.some_bytes()
-    open_frame(mut p)
-    try { p.sides[s].store.set_art(p.card, mut p.ring, mut p.frame[0], id, width, height, rgba)? } catch {
+    try { p.sides[s].store.set_art(p.card, mut p.ring, mut p.frame, id, width, height, rgba)? } catch {
         draw.card.ArtFault.Empty { .. } | draw.card.ArtFault.Bytes { .. } | draw.card.ArtFault.Larger { .. } | draw.card.ArtFault.Full => ()
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
     }
@@ -228,14 +225,13 @@ priv fn read_ground(mut line: Line) -> draw.card.GroundLook {
 
 /// Brings every sheet of a side up to date on the card. Answers how often that took memory.
 priv fn Player.tell_sheets(mut p: Player, s: u64) -> u64 needs { Playing } fails { wgpu.CardFault, draw.card.Refused } {
-    open_frame(mut p)
     let told: u64 = 0
     for m in mut p.mirrors {
         if m.renderer != p.sides[s].renderer { continue }
         if m.is_new { m.build(p.letters) }
         let before = std.perf.heap_allocs()
         p.sides[s].store.place(m.id, m.placement)
-        p.sides[s].store.update(p.card, mut p.ring, mut p.frame[0], m.id, mut m.sheet, p.text)?
+        p.sides[s].store.update(p.card, mut p.ring, mut p.frame, m.id, mut m.sheet, p.text)?
         told += std.perf.heap_allocs() - before
     }
     told
@@ -308,14 +304,13 @@ priv fn Player.draw_frame(mut p: Player, mut line: Line, ask: Asked, mut tally: 
     for i in 0..others.len() { if i >= p.sides[s].others.len() || p.sides[s].others[i].0 != others[i].0 { news.push(draw.card.News { number: i.to_u32(), area: others[i].1 }) } }
     let paints = p.make_paints(others)?
     let before = std.perf.heap_allocs()
-    let is_drawn = draw_side(p.card, mut p.ring, mut p.frame[0], mut p.sides[s], with, steps, news, paints)?
+    let is_drawn = draw_side(p.card, mut p.ring, mut p.frame, mut p.sides[s], with, steps, news, paints)?
     tally.allocs.push((told, std.perf.heap_allocs() - before, p.sides[s].pictures[0].areas().len()))
     for area in p.sides[s].pictures[0].areas() { tally.drawn += area.width().to_u64() * area.height().to_u64() }
     tally.pixels += width.to_u64() * height.to_u64()
     tally.frames += 1
     if !is_drawn { tally.still += 1 }
-    let frame = p.frame.pop_linear() catch { std.NotFound {} => return }
-    let _ = frame.send(mut p.card, mut p.ring)?
+    let _ = p.frame.send(mut p.card, mut p.ring)?
     p.sides[s].others = move others
     p.last = .Some((s, width, height))
     if ask.agree && tally.frames % AGREE_EACH == 1 {

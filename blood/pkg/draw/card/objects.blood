@@ -3,11 +3,15 @@ namespace draw.card
 
 /// Whatever is made here is in the bag at once, so that it can be given back also when the next one fails.
 struct Bag { buffers: Vec<wgpu.Buffer> = [], textures: Vec<wgpu.Texture> = [], views: Vec<wgpu.TextureView> = [], groups: Vec<wgpu.BindGroup> = [], bytes: u64 = 0 }
-fn Bag.empty(mut bag: Bag) needs { wgpu.Gpu } {
+/// Gives back what is in it, for a bag nobody will look into again.
+fn Bag.release(bag: Bag) needs { wgpu.Gpu } {
     for group in bag.groups { group.release() }
     for view in bag.views { view.release() }
     for texture in bag.textures { texture.release() }
     for buffer in bag.buffers { buffer.release() }
+}
+fn Bag.empty(mut bag: Bag) needs { wgpu.Gpu } {
+    bag.release()
     bag.groups.clear()
     bag.views.clear()
     bag.textures.clear()

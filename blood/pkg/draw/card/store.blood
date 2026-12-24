@@ -20,6 +20,7 @@ priv const MOST_SHEETS: u64 = 65536
 /// Where a sheet lies on its picture and how strongly it shows. `clip` cuts it like an edge of its own.
 @derive(Copy, Eq)
 pub struct Placement { pub rect: draw.marks.Rect, pub clip: Option<draw.marks.Rect> = .None, pub fade: f32 = 1.0f32 }
+priv fn Placement.sound(placement: Placement) -> Placement { Placement { fade: placement.fade.clamp(0.0, 1.0), ..placement } }
 fn Placement.shown(placement: Placement) -> draw.marks.Rect { placement.rect.clipped(placement.clip) }
 
 /// Letters and pictures that a mark shows, so that the one it showed before can be given back.
@@ -150,7 +151,7 @@ pub fn Store.add(mut store: Store, placement: Placement) -> SheetId fails { Refu
     }
     let i = at.to_u64()
     store.held[i].is_live = true
-    store.held[i].placement = placement
+    store.held[i].placement = placement.sound()
     SheetId { at, turn: store.held[i].turn }
 }
 /// Where the store keeps a sheet, if it still does.
@@ -162,7 +163,7 @@ pub fn Store.has(store: Store, id: SheetId) -> bool { store.find(id) is .Some(_)
 /// Moves, cuts or fades a sheet without building anything. A sheet that is gone stays gone.
 pub fn Store.place(mut store: Store, id: SheetId, placement: Placement) {
     let .Some(i) = store.find(id) else { return }
-    let now = Placement { fade: placement.fade.clamp(0.0, 1.0), ..placement }
+    let now = placement.sound()
     if store.held[i].placement == now { return }
     store.held[i].placement = now
     store.held[i].is_moved = true
@@ -203,7 +204,9 @@ priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, 
         desk.changes.marks.clear()
         desk.changes.marks.push(draw.marks.Run { first: 0, count: marks })
     }
-    store.check(sheet, desk.changes.marks, text)?
+    for run in desk.changes.marks { for place in run.first..run.first + run.count { store.check(sheet, place, text)? } }
+    // A place that is in use again can show what was given back meanwhile.
+    for place in desk.changes.turned { store.check(sheet, place, text)? }
     store.note_shown(i, sheet, mut desk)
     store.take_letters(card, mut ring, mut frame, text, mut desk)?
 
@@ -251,6 +254,11 @@ priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, 
     // One that no picture shows is drawn whole when one does.
     if store.held[i].is_shown { for box in desk.boxes { store.held[i].changed.push(box) } }
     sheet.put_stretches(mut store.held[i].stretches)
+    // Two boxes for each part say no more than that all of it is new: a window that is not drawn for hours must not fill the memory.
+    if store.held[i].changed.len() > 2 * store.held[i].stretches.len() + 2 {
+        store.held[i].changed.clear()
+        store.held[i].is_moved = true
+    }
     sheet.put_panes(mut store.held[i].panes)
     store.held[i].has_ticking = false
     for stretch in store.held[i].stretches { if stretch.ticking { store.held[i].has_ticking = true; break } }
@@ -292,17 +300,13 @@ priv fn runs_to_copy(changed: [draw.marks.Run], is_whole: bool, len: u32, gap: u
     }
 }
 
-/// Refuses a sheet with a mark that shows something nobody has given the store.
-priv fn Store.check(store: Store, sheet: draw.marks.Sheet, runs: [draw.marks.Run], text: glyph.Text) fails { Refused } {
-    for run in runs {
-        for place in run.first..run.first + run.count {
-            let m = sheet.marks()[place.to_u64()]
-            if !sheet.is_in_use(place) { continue }
-            if m.kind == draw.marks.ART && !store.shelves.knows(m.color2) { fail Refused { why: "mark $place uses a picture that isn't loaded (${m.color2})" } }
-            if m.kind == draw.marks.RECT && m.flags & draw.marks.RAMP != 0 && !store.ramp_known[(m.color & 0xff).to_u64()] { fail Refused { why: "mark $place uses a colour ramp that isn't loaded (${m.color & 0xff})" } }
-            if m.kind == draw.marks.GLYPH && !store.knows_letter(m.color2) && !text.knows(glyph.GlyphId { number: m.color2 }) { fail Refused { why: "mark $place uses a glyph that isn't loaded (${m.color2})" } }
-        }
-    }
+/// Refuses a mark that shows something nobody has given the store.
+priv fn Store.check(store: Store, sheet: draw.marks.Sheet, place: u32, text: glyph.Text) fails { Refused } {
+    if !sheet.is_in_use(place) { return }
+    let m = sheet.marks()[place.to_u64()]
+    if m.kind == draw.marks.ART && !store.shelves.knows(m.color2) { fail Refused { why: "mark $place uses a picture that isn't loaded (${m.color2})" } }
+    if m.kind == draw.marks.RECT && m.flags & draw.marks.RAMP != 0 && !store.ramp_known[(m.color & 0xff).to_u64()] { fail Refused { why: "mark $place uses a colour ramp that isn't loaded (${m.color & 0xff})" } }
+    if m.kind == draw.marks.GLYPH && !store.knows_letter(m.color2) && !text.knows(glyph.GlyphId { number: m.color2 }) { fail Refused { why: "mark $place uses a glyph that isn't loaded (${m.color2})" } }
 }
 /// Whether a letter was drawn before in one of its inks.
 priv fn Store.knows_letter(store: Store, number: u32) -> bool {
@@ -430,8 +434,8 @@ pub fn Store.set_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut
 }
 priv fn Store.bring_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: u32, is_placed: bool, rgba: [u8], mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
     if !desk.moves.is_empty() {
-        let old = store.art_pages.clone()
-        store.art_pages = new_pages(card, "pictures", ART_PAGE, store.shelves.pages, .Rgba8Unorm)?
+        let larger = new_pages(card, "pictures", ART_PAGE, store.shelves.pages, .Rgba8Unorm)?
+        let old = std.mem.replace(mut store.art_pages, move larger)
         store.version += 1
         let to = store.art_pages.texture
         frame.record(card) { mut encoder =>

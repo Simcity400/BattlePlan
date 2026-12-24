@@ -391,14 +391,13 @@ priv fn new_copy(card: wgpu.Card, tools: Tools, lights: wgpu.Buffer, spot: Regio
 /// Copies and blurs what lies below line `at`, where that changed. Everything below has been drawn, and nothing above.
 priv fn Picture.copy_below(mut picture: Picture, card: wgpu.Card, mut frame: draw.Frame, tools: Tools, at: u64) needs { wgpu.Gpu } {
     let from = picture.target.texture
-    for copy in mut picture.lines[at].copies {
-        if !copy.is_stale { continue }
-        copy.is_stale = false
-        let area = copy.spot.area
-        let (source, blur) = (copy.source, copy.blur.clone())
+    for c in 0..picture.lines[at].copies.len() {
+        if !picture.lines[at].copies[c].is_stale { continue }
+        picture.lines[at].copies[c].is_stale = false
+        let (area, source) = (picture.lines[at].copies[c].spot.area, picture.lines[at].copies[c].source)
         frame.record(card) { mut encoder =>
             encoder.copy_texture(wgpu.Texels { texture: from, x: area.x0, y: area.y0 }, wgpu.Texels.of(source), wgpu.Extent { width: area.width(), height: area.height() })
-            blur.run(tools, mut encoder)
+            picture.lines[at].copies[c].blur.run(tools, mut encoder)
         }
     }
 }
@@ -508,17 +507,13 @@ pub fn Picture.check(picture: Picture, mut card: wgpu.Card, mut ring: wgpu.Ring,
     let target = picture.target
     let anew = Picture.open(card, store, target.width, target.height)?
     defer Picture.close(move anew)
-    let frame = drawn_anew(mut anew, card, mut ring, mut store, with, steps, others)?
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let _ = anew.draw(card, mut ring, mut frame, mut store, with, steps, [], others)?
     let _ = frame.send(mut card, mut ring)?
     let kept = card.read_texture(target.texture, target.format, target.width, target.height)?
     let fresh = card.read_texture(anew.target.texture, target.format, target.width, target.height)?
     difference(kept, fresh, target.width)
-}
-priv fn drawn_anew(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut store: Store, with: Drawing, steps: [Step], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> draw.Frame needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
-    let frame = draw.Frame.begin(0)
-    errdefer frame.drop(mut ring)
-    let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, [], others)?
-    move frame
 }
 /// Compares two pictures of four bytes a pixel.
 pub fn difference(a: [u8], b: [u8], width: u32) -> Option<Wrong> {
