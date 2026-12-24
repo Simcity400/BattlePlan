@@ -7,12 +7,34 @@ const STATE_FORMAT: u32 = 1
 const IDENTITY_VERSION: u64 = 1
 const SCHEMA_BYTES: u64 = 32
 
-/// Reads the entry to its end, or says why it cannot be read. A recording may have none.
-pub fn Container.check_resume(container: Container, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
-    if container.named(RESUME, mut unpacker)? is .Some(raw) { check_entry(raw)? }
+/// A revision of a recording: its number, where it ends in the file, and what its footer says of the root.
+@derive(Copy, Eq)
+pub struct RevisionPlace {
+    pub number: u64
+    pub length: u64
+    pub digest: (u64, u64)
 }
 
-fn check_entry(raw: [u8]) fails { Refused } { check_state(state_in(open_section(.Named, raw)?)?)? }
+/// The last revision that was written when the game was saved, as this one names it: none before the first save, and none when
+/// the recorder left no entry. The entry is read to its end, or the refusal says why it cannot be read.
+pub fn Container.saved_revision(container: Container, mut unpacker: Unpacker) -> Option<RevisionPlace> needs { Reading } fails { Refused } {
+    let .Some(raw) = container.named(RESUME, mut unpacker)? else { return .None }
+    match read_entry(raw)? {
+        .No => .None
+        .This => .Some(container.revision())
+        .Earlier(place) => .Some(place)
+    }
+}
+
+/// What an entry says of the last saved revision.
+@derive(Copy)
+enum Saved {
+    No
+    This
+    Earlier(RevisionPlace)
+}
+
+fn read_entry(raw: [u8]) -> Saved fails { Refused } { read_state(state_in(open_section(.Named, raw)?)?)? }
 
 /// The recorder's own state, which is the last part of the entry.
 priv fn state_in(entry: Cursor) -> Cursor fails { Refused } {
@@ -41,7 +63,7 @@ priv fn skip_writer(mut c: Cursor) -> u64 fails { Refused } {
     c.u64()?
 }
 
-priv fn check_state(state: Cursor) fails { Refused } {
+priv fn read_state(state: Cursor) -> Saved fails { Refused } {
     let c = state
     let format = c.count32()?
     if format != STATE_FORMAT { fail inconsistent("The recording's resume entry is of format $format; this build takes up format $STATE_FORMAT") }
@@ -49,7 +71,11 @@ priv fn check_state(state: Cursor) fails { Refused } {
     let _capture = c.count32()?
     let _segment = c.count32()?
     let _read = c.varint()?
-    if c.u8()? > 1 { skip_revision(mut c)? }
+    let saved = match c.u8()? {
+        0 => Saved.No
+        1 => Saved.This
+        _ => Saved.Earlier(read_revision(mut c)?)
+    }
     let bytes = c.count()?
     let identity = c.ahead(bytes)?
     c.skip(bytes)?
@@ -60,12 +86,15 @@ priv fn check_state(state: Cursor) fails { Refused } {
     let _writers = c.blob()?
     c.finish("the recorder's resume entry")?
     if !names_campaign && identity.len() > 0 { check_identity(identity)? }
+    saved
 }
 
-priv fn skip_revision(mut c: Cursor) fails { Refused } {
-    let _number = c.varint()?
-    let _length = c.varint()?
+priv fn read_revision(mut c: Cursor) -> RevisionPlace fails { Refused } {
+    let number = c.varint()?
+    let length = c.varint()?
+    let digest = halves(c.ahead(DIGEST_BYTES)?)
     c.skip(DIGEST_BYTES)?
+    RevisionPlace { number, length, digest }
 }
 
 /// Reads what names the campaign in a state that does not name it by itself.

@@ -131,6 +131,40 @@ test "damaged revisions are passed over and counted as in the Rust app" {
     assert cases > 3_000
 }
 
+test "a damaged revision is found and counted once wherever the stretches of the search meet" {
+    let file = provide { std.sys.Host } { vector("revisions")? }
+    let whole = file.len()
+    file[whole - 1] ^= 0x20
+    let cases: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for more in 65_400u64..65_700 {
+            let longer = file.clone()
+            longer.resize_u8(whole + more, 0)
+            assert opened_at(move longer, false)? == "843 1"
+            cases += 1
+        }
+    }
+    assert cases == 300
+}
+
+test "a root is recognised by its digest although it is read in pieces" {
+    provide { std.sys.MemFs } {
+        for length in [1u64, 65_535, 65_536, 65_537, 200_000] {
+            let file = header(8)
+            file.push(1)
+            for i in 1..length { file.push((i % 251).to_u8()) }
+            let end = HEADER_BYTES + length
+            let digest = halves(std.hash.blake3(file.view_of()[HEADER_BYTES..end]))
+            std.sys.Fs.write("r", file)?
+            let fd = std.sys.Fs.open("r", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let footer = Footer { root: HEADER_BYTES, stored: length, digest, end: end + FOOTER_BYTES }
+            assert matches_digest(fd, HEADER_BYTES, end, footer)?
+            assert !matches_digest(fd, HEADER_BYTES, end, Footer { digest: (digest.0, digest.1 ^ 1), ..footer })? && (length == 1 || !matches_digest(fd, HEADER_BYTES + 1, end, footer)?)
+        }
+    }
+}
+
 test "the entry the recorder goes on from is checked, and told in the app's words" {
     let format = "is of format 2; this build takes up format 1"
     let cases = [
@@ -148,7 +182,7 @@ test "the entry the recorder goes on from is checked, and told in the app's word
             let unpacker = Unpacker.open()
             defer unpacker.close()
             let told = try {
-                container.check_resume(mut unpacker)?
+                let _ = container.saved_revision(mut unpacker)?
                 ""
             } catch { refused => refused.text() }
             assert told == wanted

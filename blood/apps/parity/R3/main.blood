@@ -8,6 +8,7 @@ digests FILE [--as-written] [--own-zstd] [--run N] [--spoil RUN TABLE COLUMN CHA
 incomplete FILE\n    the tables that are not whole, and why
 hours FILE HOURS [--kept] [--like COPY]\n    a digest of each table at each `RUN HOUR` of the file HOURS
 lines FILE\n    the histories of the recording and the run that answers for each hour
+saves FILE\n    the state at the last save, which a player sees, and the newest
 tables FILE HOURS\n    how every recorded table stands at each `RUN HOUR` of the file HOURS, and the rows of the logs
 walk FILE SEED WINDOWS HOURS\n    steps from hour to hour and compares with a read of each, WINDOWS times over HOURS at most
 weigh FILE\n    what the bytes of a format 1 file are spent on
@@ -72,6 +73,7 @@ priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs
             tell_hours(path, options[0], options.contains("--kept"), word_behind(options, "--like"))?
         }
         "lines" => tell_histories(path) catch { refused => fail told(refused) }
+        "saves" => tell_saves(path)
         "tables" => {
             if options.is_empty() { fail usage() }
             tell_tables(path, options[0])?

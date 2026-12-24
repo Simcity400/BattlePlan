@@ -42,7 +42,7 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
     let path = options[0]
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failed { message: "$path: ${refused.text()}" } }
+    let recording = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: "$path: ${refused.text()}" } }
     defer recording.close()
     let .Some(run) = recording.run_holding(query.branch, query.hour) else {
         fail Failed { message: "branch ${query.branch}, hour ${query.hour} is a gap: ${recording.records.gap_reason(query.branch, query.hour)}" }

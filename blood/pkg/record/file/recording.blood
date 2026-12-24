@@ -17,6 +17,8 @@ pub linear struct Recording {
     priv has_records: bool
     /// Whether the epochs of all finished years are held (`Recording.hold_epochs`).
     priv holds_epochs: bool
+    /// The state that was asked for, and is asked for again by `newer`.
+    priv revision: Revision
 }
 
 /// Why a recording did not open.
@@ -35,25 +37,32 @@ pub fn NotOpened.text(refused: NotOpened) -> str {
     }
 }
 
-/// Opens the newest whole revision of the recording at `path`. Damage in any run refuses all of it: whoever
-/// asks about a damaged recording learns that it is damaged. Later revisions that are damaged refuse nothing, as in the
-/// Rust app: `container.damaged_roots` counts them, and whoever shows the recording has to say so.
-pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
-    let recording = Recording.open_runs(path, .Today, mut unpacker)?
+/// Opens the recording at `path` as a player sees it, at the last revision that was written when the game was saved. Damage in
+/// any run refuses all of it: whoever asks about a damaged recording learns that it is damaged. Later revisions that are
+/// damaged refuse nothing, as in the Rust app: `container.damaged_roots` counts them, and whoever shows the recording has to
+/// say so.
+pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_with_records(path, .Saved, mut unpacker)? }
+
+/// The same at the newest whole revision, whether the game was saved then or not.
+pub fn Recording.open_newest(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_with_records(path, .Newest, mut unpacker)? }
+
+priv fn Recording.open_with_records(path: str, revision: Revision, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let recording = Recording.open_at(path, revision, .Today, mut unpacker)?
     errdefer recording.close()
     recording.records = recording.container.records(mut unpacker) catch { refused => fail .File(refused) }
     recording.has_records = true
     recording
 }
 
-/// The same without the recorder's own records, for whoever asks only for the runs and their tables.
-pub fn Recording.open_runs(path: str, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
-    let container = Container.open(path, cells) catch { refused => fail .File(refused) }
+/// The newest whole revision without the recorder's own records, for whoever asks only for the runs and their tables.
+pub fn Recording.open_runs(path: str, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } { Recording.open_at(path, .Newest, cells, mut unpacker)? }
+
+priv fn Recording.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let container = Container.open_at(path, revision, cells, mut unpacker)?
     errdefer container.close()
-    container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
     let runs = container.every_run() catch { refused => fail .Contents(refused) }
     container.check_facts() catch { refused => fail .Contents(refused) }
-    Recording { container: move container, runs, records: Records.none(), has_records: false, holds_epochs: false }
+    Recording { container: move container, runs, records: Records.none(), has_records: false, holds_epochs: false, revision }
 }
 
 /// Reads the pages of the directory that say where the epochs of finished years are. Worth it for whoever asks often: from
@@ -63,17 +72,15 @@ pub fn Recording.hold_epochs(mut recording: Recording) needs { Reading, std.task
     recording.holds_epochs = true
 }
 
-/// The recording as it is now, when it has grown or was written anew since `on` was opened. Runs that are as they were are
-/// taken over. Of a run that is still being written only what was added is read. `on` stays whole and can go on answering.
+/// The recording as it is now, when it has grown or was written anew since `on` was opened, or when a revision behind that one is
+/// damaged now: `container.damaged_roots` tells. A recording that was opened as a player sees it is newer when the game was
+/// saved again. Runs that are as they were are taken over. Of a run that is still being written only what was added is read.
+/// `on` stays whole and can go on answering.
 pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recording> needs { Reading, std.tasks.Tasks } fails { NotOpened } {
-    let container = Container.open(on.container.path, on.container.cells()) catch { refused => fail .File(refused) }
-    if container.digest == on.container.digest && container.length == on.container.length {
-        container.close()
-        return .None
-    }
+    let container = Container.newer_than(on.container, on.revision, mut unpacker)?
+    let .Some(container) = move container else { return .None }
     errdefer container.close()
     container.decoder = on.container.decoder
-    container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
     let read = std.tasks.par_map(container.runs) { listed => try container.read_run_after(listed, on) }
     let runs: Vec<Run> = Vec.with_capacity(read.len())
     for result in move read {
@@ -86,7 +93,7 @@ pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recordin
     let records = Records.none()
     if on.has_records { records = container.records(mut unpacker) catch { refused => fail .File(refused) } }
     if on.holds_epochs { container.hold_epochs(mut runs) }
-    .Some(Recording { container: move container, runs, records, has_records: on.has_records, holds_epochs: on.holds_epochs })
+    .Some(Recording { container: move container, runs, records, has_records: on.has_records, holds_epochs: on.holds_epochs, revision: on.revision })
 }
 
 pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {

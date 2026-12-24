@@ -20,6 +20,16 @@ pub enum Cells {
     AsWritten
 }
 
+/// Which state of a recording somebody wants.
+@derive(Copy, Eq)
+pub enum Revision {
+    /// As the app shows it: up to the last time the game was saved. The hours since then wait, because the player may still go
+    /// back to that save, and then they never happened.
+    Saved
+    /// Up to the last hour that was written.
+    Newest
+}
+
 pub linear struct Container {
     priv fd: std.os.Fd
     pub path: str
@@ -36,6 +46,8 @@ pub linear struct Container {
     /// How many later revisions were finished and are damaged now. Unless it is 0, this is an older state of the recording
     /// than the last one written: whoever shows it has to say that hours may be missing, and nobody may write onto it.
     pub damaged_roots: u64
+    /// The file's newest whole revision when it was opened, and the damaged ones behind that. It may be a later one than this.
+    newest: (RevisionPlace, u64)
     pub root: Root
     /// Every run, by number.
     pub runs: Vec<RunRef>
@@ -56,7 +68,55 @@ priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fa
     let format = read_header(fd)?
     let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
     let root = Root.decode(raw_root)?
-    Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, root, runs: [] }
+    Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [] }
+}
+
+/// Opens the recording at the revision that is wanted, and reads the entry the recorder goes on from.
+fn Container.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: Unpacker) -> Container needs { Reading } fails { NotOpened } {
+    let container = Container.open(path, cells) catch { refused => fail .File(refused) }
+    errdefer container.close()
+    container.take(revision, mut unpacker)?
+    container
+}
+
+/// The recording at the wanted revision, when that or the damage behind it is not what `on` shows.
+fn Container.newer_than(on: Container, revision: Revision, mut unpacker: Unpacker) -> Option<Container> needs { Reading } fails { NotOpened } {
+    let container = Container.open(on.path, on.cells) catch { refused => fail .File(refused) }
+    if container.newest == on.newest {
+        container.close()
+        return .None
+    }
+    errdefer container.close()
+    container.take(revision, mut unpacker)?
+    if container.revision() == on.revision() && container.damaged_roots == on.damaged_roots {
+        container.close()
+        return .None
+    }
+    .Some(move container)
+}
+
+/// Goes from the newest revision to the wanted one.
+priv fn Container.take(mut container: Container, revision: Revision, mut unpacker: Unpacker) needs { Reading } fails { NotOpened } {
+    let saved = container.saved_revision(mut unpacker) catch { refused => fail .File(refused) }
+    if revision == .Newest { return }
+    let .Some(place) = saved else { fail .File(.NotSaved) }
+    if place == container.revision() { return }
+    container.go_back(place) catch { refused => fail .Contents(refused) }
+    let _ = container.saved_revision(mut unpacker) catch { refused => fail .File(refused) }
+}
+
+pub fn Container.revision(container: Container) -> RevisionPlace { RevisionPlace { number: container.root.revision, length: container.length, digest: container.digest } }
+
+/// Goes back to an earlier revision of the same file. What was written after it is not looked at.
+priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs { Reading } fails { Refused } {
+    let Newest { footer, root, damaged_roots } = find_root(container.fd, place.length)?
+    container.root = Root.decode(root)?
+    container.length = footer.end
+    container.root_bytes = footer.stored + FOOTER_BYTES
+    container.digest = footer.digest
+    container.damaged_roots += damaged_roots
+    container.runs = container.all_runs()?
+    if container.revision() != place { fail inconsistent("the recording changed while it was opened") }
 }
 
 /// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.

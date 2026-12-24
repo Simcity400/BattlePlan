@@ -5,17 +5,19 @@
 EXE is `parity_r3.main`, built. INPUTS holds NAME.battleplan for each recording of blood/parity/inputs.toml, and HOURS their
 hours (blood/parity/hours). EXPECTED holds what the Rust side said, one file a question:
     NAME.lines     the histories, by lines.rs
+    NAME.saves     where the recording opens, by saving.rs
     NAME.tables    every recorded table at 20 hours, by lines.rs
     NAME.cells     a digest of every table at 300 hours, by the exporter (`reference cells`)
     NAME.digests   a digest of every change of every cell, by the exporter (`reference digests`)
 and made/, what following.rs wrote, with following.hours. None of it lies in the repository.
 
-lines.rs and following.rs are examples of the `replay` crate: copy them to crates/replay/examples in a checkout of the app at
+lines.rs, following.rs and saving.rs are examples of the `replay` crate: copy them to crates/replay/examples in a checkout of the app at
 19f46a0997 and build them there. `lines RECORDING [HOURS]` prints NAME.lines, or NAME.tables. `following DIR` writes a recording
 the way the recorder does while a campaign is played, with values that are made up: following.recording (the first run lasts
 longer than a year, the second starts from a save inside the first, the third goes on where the first ended and is still being
 written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment) and
-rewritten.recording (the same after the recorder has laid its finished parts anew, in place).
+rewritten.recording (the same after the recorder has laid its finished parts anew, in place). `saving FILE` prints NAME.saves, and
+`saving DIR` writes the saved* files of blood/pkg/record/vectors.
 
 The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it, except for the six
 tables that format 1 has no name for and fifteen columns of others. Lines that are about the typed rows of a table, which are
@@ -76,6 +78,9 @@ class Asked:
     def lines(self, name):
         self.equal(f"{name}: the histories, and which run answers for each hour", self.ours(f"{name}.lines", "lines", self.file(name)), self.expected / f"{STANDS_IN.get(name, name)}.lines")
 
+    def saves(self, name):
+        self.equal(f"{name}: where it opens, at the last save and at the last hour", self.ours(f"{name}.saves", "saves", self.file(name)), self.expected / f"{name}.saves")
+
     def tables(self, name):
         answer = self.ours(f"{name}.tables", "tables", self.file(name), self.hours_of(name, 20))
         if not answer:
@@ -86,7 +91,7 @@ class Asked:
         for a, b in zip(ours, theirs):
             if TYPED.search(b) or a.split()[:5] == b.split()[:5] and 'changed table' in b:
                 typed += 1
-            elif name == "spain1" and "not in this session" in a:
+            elif name == "spain1" and 'Refused { name: "not in format"' in a:
                 typed += 1
             else:
                 compared += 1
@@ -133,6 +138,8 @@ def main():
     wanted = options.only or [name for name in ["following", *NAMES] if not (options.short and name in LONG)]
     for name in wanted:
         asked.lines(name)
+        if name not in ("following", "spain1"):
+            asked.saves(name)
         asked.tables(name)
         asked.cells(name)
         if name in ("following", "fixture8", "long8"):

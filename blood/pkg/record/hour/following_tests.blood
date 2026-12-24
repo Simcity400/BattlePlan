@@ -190,7 +190,7 @@ test "a recording that is being written is followed from commit to commit" {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         std.sys.Fs.write("r", file.slice(0, commits[0]))?
-        let on = record.file.Recording.open("r", mut unpacker)?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
         defer on.close()
         on.hold_epochs()
         let kept = Kept.nothing()
@@ -205,7 +205,7 @@ test "a recording that is being written is followed from commit to commit" {
             } else {
                 assert i == 0
             }
-            let fresh = record.file.Recording.open("r", mut unpacker)?
+            let fresh = record.file.Recording.open_newest("r", mut unpacker)?
             defer fresh.close()
             assert on.runs.len() == fresh.runs.len() && on.container.length == commits[i]
             for run in 0..on.runs.len() {
@@ -232,7 +232,7 @@ test "a recording that was written anew is told by name and opened again" {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         std.sys.Fs.write("r", file)?
-        let on = record.file.Recording.open("r", mut unpacker)?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
         defer on.close()
         on.hold_epochs()
         assert on.container.still_holds()
