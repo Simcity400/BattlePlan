@@ -16,7 +16,8 @@ answers. Each part runs both sides, compares every line and notes what the lines
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. A rate N damages about one word in N.
 
-Any difference fails, also in the words of a refusal. `--cells` fails when a kind of line was refused in every single case, or when
+Any difference fails, also in the words of a refusal. One is counted by itself: where a torn count made Rust ask for more memory than
+there is (NO_ROOM), ours, which asks for none, says what is wrong with the list. `--cells` fails when a kind of line was refused in every single case, or when
 a value was the same in all of them, unless SAME or REFUSED says why: such a line is equal on both sides and proves nothing.
 LONG has the kinds of line that end in a list, and how many cells come before it.
 """
@@ -62,6 +63,7 @@ TAG = re.compile(rb"[a-z ]*?(?= [-!x0-9]|$)")
 REASON = rb"![^!]*?(?= (?:-?\d+|-|x[0-9a-f]*|!.*)(?: |$)|$)"
 CELL = re.compile(REASON + rb"|\S+")
 CELLS = 160
+NO_ROOM = b"!capture buffer allocation failed"
 MOST_MEMORY = 3 << 30
 
 
@@ -124,14 +126,14 @@ def is_same(one, two):
 
 def differences(one, two):
     want, got = sections(one), sections(two)
-    others, reasons, shown = {}, {}, 0
+    others, reasons, rooms, shown = {}, {}, {}, 0
     if len(want) != len(got):
         others["hours and seeds"] = abs(len(want) - len(got))
     for left, right in zip(want, got):
         for a, b in places(left, right) if left != right else ():
             name = tag((a or b)[0])
             is_reason = len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y)
-            where = reasons if is_reason else others
+            where = others if not is_reason else rooms if all(NO_ROOM in x for x, y in zip(a, b) if x != y) else reasons
             where[name] = where.get(name, 0) + 1
             if where[name] > 2 or shown > 40:
                 continue
@@ -140,7 +142,7 @@ def differences(one, two):
             for side, some in (("rust ", a), ("blood", b)):
                 for line in some[:3]:
                     print(f"    {side} {line[:300].decode('utf-8', 'replace')}")
-    return others, reasons
+    return others, reasons, rooms
 
 
 def cells_of(path):
@@ -193,10 +195,10 @@ def compare(out, part, inputs, rust, blood):
         if said.returncode:
             return False
     one, two = out / f"{part}.rust", out / f"{part}.blood"
-    others, reasons = ({}, {}) if is_same(one, two) else differences(one, two)
+    others, reasons, rooms = ({}, {}, {}) if is_same(one, two) else differences(one, two)
     held = cells_of(one)
     (out / f"{'-'.join([part, *inputs[3:4]])}.cells").write_text(json.dumps(held), encoding="utf-8")
-    print(f"{part}: {held['count']['lines']} lines in {held['count']['hours']} hours, made-up games and damaged memories; places that differ: {sum(others.values())} {others or ''}; refused by both, with another reason: {sum(reasons.values())} {reasons or ''}")
+    print(f"{part}: {held['count']['lines']} lines in {held['count']['hours']} hours, made-up games and damaged memories; places that differ: {sum(others.values())} {others or ''}; refused by both, with another reason: {sum(reasons.values())} {reasons or ''}; where Rust had no memory: {sum(rooms.values())} {rooms or ''}")
     return not others and not reasons
 
 

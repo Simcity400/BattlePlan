@@ -42,3 +42,8 @@ approved = false
 where = "the game's list of navies (`navies told`) that says it has far more places than there are"
 why = "The same: ours ends the walk after a page of 64 places that were all refused and answers how many were told; Rust goes on to the end of the count. The Rust side (`navy` in fleets.rs) stops telling at the same place."
 approved = false
+
+[[allowed]]
+where = "a refusal where Rust says 'capture buffer allocation failed' and ours names what is wrong with the list"
+why = "Rust makes room for as many rows as a count of the game's says before it looks at one of them (raid_path_memo.rs: `rows.ensure(count)`, up to 100 GB). Ours never does, so it gets to the fault itself. compare.py counts these places by themselves; both sides refuse."
+approved = false
