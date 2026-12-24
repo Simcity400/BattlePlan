@@ -1,0 +1,12 @@
+/// Findings: that those out of a recording are those that are made at open, that the number of threads changes nothing in them, what they
+/// cost, and how many rows their tables have. The answers that rest on them are compared by `parity_z10`.
+Package {
+    name: "parity_f2"
+    entry: "parity_f2.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

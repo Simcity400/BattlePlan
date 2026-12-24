@@ -11,6 +11,8 @@ fn Finding.called(finding: Finding) -> (str, u32) {
     match finding { .EquipmentLosses => mark_of<facts.land.EquipmentLosses>() }
 }
 
+/// Its name.
+pub fn name_of(finding: Finding) -> str { finding.called().0 }
 priv fn mark_of<T: facts.sweep.Lasting>() -> (str, u32) { (facts.sweep.Lasting.name<T>(), facts.sweep.Lasting.version<T>()) }
 
 /// What was found in one run. What is not there was not asked for yet.
