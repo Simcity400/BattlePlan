@@ -1,0 +1,57 @@
+/// What an input method writes on Windows, asked of Windows itself as winit did. SDL passes on what is finished as if keys had
+/// typed it, and loses the part that is being changed when the caret is not at its start.
+namespace window.desk
+
+const STARTCOMPOSITION: u32 = 0x10d
+const ENDCOMPOSITION: u32 = 0x10e
+const COMPOSITION: u32 = 0x10f
+/// `GCS_RESULTSTR`, `GCS_COMPSTR`, `GCS_COMPATTR` and `GCS_CURSORPOS`.
+const DONE: u32 = 0x800
+const HELD: u32 = 0x8
+const MARKS: u32 = 0x10
+const CARET: u32 = 0x80
+
+/// Takes one of the three messages. `true`: SDL must not hear of it.
+priv fn input_method(ear: u64, native: u64, message: u32, what: u32) -> bool needs { window.win32.Win32 } {
+    let context = window.win32.Win32.input_method(native)
+    let done: Option<str> = if message == ENDCOMPOSITION || what & DONE != 0 { written(context, DONE) } else { .None }
+    let held: Option<str> = if message == COMPOSITION && what & HELD != 0 { written(context, HELD) } else { .None }
+    let marks: Vec<u8> = if held.is_some() { marks_of(context) } else { [] }
+    let caret = window.win32.Win32.composition(context, CARET, 0, 0)
+    let _ = window.win32.Win32.end_input_method(native, context)
+    let .Claimed { value: ours } = std.hot.try_box_claim<Ear>(ear) else { return false }
+    for at in 0..ours.windows.len() {
+        if ours.windows[at].native != native { continue }
+        let events: Vec<window.input.Event> = []
+        match message {
+            STARTCOMPOSITION => ours.windows[at].reader.method_begins()
+            ENDCOMPOSITION => ours.windows[at].reader.method_ends(done, mut events)
+            _ => {
+                if what == 0 { ours.windows[at].reader.method_clears(mut events) }
+                if done is .Some(text) { ours.windows[at].reader.method_is_done(text, mut events) }
+                if held is .Some(text) { ours.windows[at].reader.method_holds(text, marks, caret, mut events) }
+            }
+        }
+        let id = ours.windows[at].id
+        for event in move events { ours.tell(.Input { window: id, event }) }
+    }
+    std.hot.box_put(ear, move ours)
+    message == COMPOSITION
+}
+
+/// `.None` when the input method has no such text.
+priv fn written(context: u64, what: u32) -> Option<str> needs { window.win32.Win32 } {
+    let bytes = window.win32.Win32.composition(context, what, 0, 0)
+    if bytes < 0 { return .None }
+    let units: Vec<u16> = [0 for _ in 0..bytes.to_u64() / 2 + 1]
+    if window.win32.Win32.composition_text(context, what, mut units, bytes.to_u32()) < 0 { return .None }
+    .Some(window.win32.narrow(units))
+}
+
+priv fn marks_of(context: u64) -> Vec<u8> needs { window.win32.Win32 } {
+    let bytes = window.win32.Win32.composition(context, MARKS, 0, 0)
+    if bytes <= 0 { return [] }
+    let marks: Vec<u8> = [0 for _ in 0..bytes.to_u64()]
+    if window.win32.Win32.composition_marks(context, MARKS, mut marks, bytes.to_u32()) < 0 { return [] }
+    marks
+}

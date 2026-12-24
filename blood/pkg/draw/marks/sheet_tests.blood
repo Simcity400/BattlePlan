@@ -33,6 +33,21 @@ test "a part with an equal stamp is not built again, and one with another is" {
     assert built == 2
 }
 
+test "a part that is kept still waits for its picture" {
+    let sheet = Sheet.new()
+    let waits: Vec<bool> = []
+    for version in [1u64, 1, 2, 3] {
+        // The first part waits in its first version, the second one never.
+        sheet.out.part(key(1), stamp(version)) { out => put_box(mut out, 10, box_at(0.0, 0.0)); if version == 1 { out.is_waiting = true } }
+        sheet.out.part(key(2), stamp(1)) { out => put_box(mut out, 20, box_at(30.0, 0.0)) }
+        if version == 3 { sheet.out.is_waiting = true }
+        waits.push(sheet.out.is_waiting)
+        sheet.settle(Fades.NONE)
+        assert !sheet.out.is_waiting
+    }
+    assert waits == [true, true, false, true]
+}
+
 test "a part is built again when pressing its owner would do something else" {
     provide { sys.maths.C } {
         let sheet = Sheet.new()
