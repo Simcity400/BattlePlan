@@ -1,0 +1,124 @@
+/// The rows of a table and what can be said of its columns from them.
+namespace widget.table
+
+@derive(Eq)
+pub struct Row { pub key: str, pub info: RowInfo, pub cells: Vec<Cell> }
+/// A table at one hour. A `Builder` makes it and has checked it.
+pub struct Model { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, pub rows: Vec<Row>, priv places: Map<str, u64> }
+/// Events are appended: the last row is the newest.
+pub fn Model.is_log(model: Model) -> bool { model.spec.log is .Some(_) }
+pub fn Model.place(model: Model, key: str) -> Option<u64> { model.places.lookup(key) }
+pub fn Model.column(model: Model, key: str) -> Option<u64> { model.columns.find_index { column => column.key == key } }
+pub fn Model.cell(model: Model, row: u64, column: u64) -> view Cell from { model } {
+    let line = model.rows[row]
+    line.cells[column]
+}
+pub fn Model.parent(model: Model, row: u64) -> Option<u64> { if model.rows[row].info.parent is .Some(key) { model.places.lookup(key) } else { .None } }
+/// The name of a row, or "".
+pub fn Model.name(model: Model, row: u64) -> view str from { model } { if model.rows[row].info.name.measured() is .Some(name) { name.text() } else { "" } }
+
+/// A row that only stands above others: none of its cells but names applies.
+pub fn Model.is_heading(model: Model, row: u64) -> bool {
+    if !model.rows[row].info.is_branch { return false }
+    for at in 0..model.columns.len() {
+        let kind = model.columns[at].kind
+        if !(kind is .Who) && !kind.is_decorative() && model.cell(row, at).applies() { return false }
+    }
+    true
+}
+/// Whether a row counts for what is said of a whole column.
+pub fn Model.is_reading(model: Model, row: u64) -> bool { !model.rows[row].info.is_total && !model.is_heading(row) }
+/// No row can have a value in this column.
+pub fn Model.is_idle(model: Model, column: u64) -> bool {
+    if model.columns[column].kind is .Mark && model.columns[column].inapplicable is .Some(_) { return false }
+    let has_rows = false
+    for row in 0..model.rows.len() {
+        if !model.is_reading(row) { continue }
+        if model.cell(row, column).applies() { return false }
+        has_rows = true
+    }
+    has_rows
+}
+/// The first row of a column in which all rows say the same, or are 0. Such a column says no more than a sentence.
+pub fn Model.constant(model: Model, column: u64) -> Option<u64> {
+    let own = model.columns[column]
+    if own.visibility is .Manual || column == 0 || own.is_pinned || own.kind is .Flags && own.is_led && !own.can_hide { return .None }
+    let is_worded = own.kind is .Text | .Who | .Date | .Status | .Pair | .Flags
+    let is_counted = own.kind is .Figure | .OutOf | .Track | .Share
+    if !is_worded && !is_counted { return .None }
+    let first: Option<u64> = .None
+    let others: u64 = 0
+    for row in 0..model.rows.len() {
+        if !model.is_reading(row) { continue }
+        let cell = model.cell(row, column)
+        let .Some(leader) = first else {
+            if !cell.applies() || cell.unrecorded() is .Some(_) || is_counted && !cell.is_zero() { return .None }
+            first = .Some(row)
+            continue
+        }
+        if if is_worded { cell != model.cell(leader, column) } else { !cell.is_zero() } { return .None }
+        others += 1
+    }
+    if others > 0 { first } else { .None }
+}
+/// Why the recording has nothing for a column, when that is so in every row.
+pub fn Model.unheld(model: Model, column: u64) -> Option<Vec<value.Reason>> {
+    if model.columns[column].missing is .Some(reason) { return .Some([reason.clone()]) }
+    let reasons: Vec<value.Reason> = []
+    for row in 0..model.rows.len() {
+        if !model.is_reading(row) { continue }
+        let .Some(reason) = model.cell(row, column).unrecorded() else { return .None }
+        if !reasons.contains(reason) { reasons.push(reason.clone()) }
+    }
+    if reasons.is_empty() { .None } else { .Some(reasons) }
+}
+/// Where a click on the row leads.
+pub fn Model.row_drill(model: Model, row: u64) -> Option<widget.core.Into> {
+    let .Some(drill) = model.spec.drill else { return .None }
+    let key = model.rows[row].key
+    if model.column(key) is .Some(_) { return .None }
+    if drill.part(key) is .Some(into) { .Some(into.to_owned()) } else { .None }
+}
+/// What stands in the place of the table when there is nothing to show.
+pub fn Model.body(model: Model) -> Option<value.body.Body> {
+    let spec = model.spec
+    if spec.refused is .Some(reason) { return .Some(.Refused(value.body.Refusal { subject: spec.title.clone(), cause: .None, reason: reason.clone(), detail: reason.why.clone() })) }
+    let shown = shown_rows(model)
+    if (if shown is .Some(all) { all.contains(true) } else { !model.rows.is_empty() }) || spec.gaps.find_index({ gap => gap.first <= model.hour }) is .Some(_) { return .None }
+    let .Some(empty) = spec.empty else { return .Some(.Empty(.Nothing { message: .None })) }
+    .Some(if empty.is_unavailable { .NotApplicable { reason: empty.message.clone() } } else { .Empty(.Nothing { message: .Some(empty.message.clone()) }) })
+}
+/// Whether it shows countries by their flags, so that the names beside them can be switched off.
+pub fn Model.names_countries(model: Model) -> bool {
+    if model.rows.is_empty() { return true }
+    for row in model.rows {
+        for cell in row.cells {
+            if cell is .Who(who) { if who.view().art is .Some(art) { if art.is_flag() { return true } } }
+            if cell is .Flags(list) { if !list.items.is_empty() { return true } }
+        }
+    }
+    false
+}
+
+/// Which rows are there at this hour; nothing when all are, whatever the hour.
+priv fn shown_rows(model: Model) -> Option<Vec<bool>> {
+    if model.rows.find_index({ row => row.info.reveal is .Some(_) }) is .None { return .None }
+    let n = model.rows.len()
+    let known: Vec<Option<bool>> = Vec.filled(n, .None)
+    let chain: Vec<u64> = []
+    for start in 0..n {
+        chain.clear()
+        let at = start
+        let is_shown = true
+        loop {
+            if known[at] is .Some(held) { is_shown = held; break }
+            chain.push(at)
+            if model.rows[at].info.reveal is .Some(from) { if from > model.hour { is_shown = false; break } }
+            let .Some(above) = model.parent(at) else { break }
+            if chain.len() > n { break }
+            at = above
+        }
+        for row in chain { known[row] = .Some(is_shown) }
+    }
+    .Some([held ?? true for held in known])
+}
