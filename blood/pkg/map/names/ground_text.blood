@@ -30,7 +30,7 @@ pub struct GroundText {
     /// Whether it goes over the map's east end, so that it can be seen in the west as well.
     pub wrapped: bool
     pub alpha: f32
-    /// Another number for every text that was ever laid out in these lists. Equal numbers mean equal letters, which are not sent again.
+    /// Another number for every text that was ever laid out in these lists. Equal numbers mean equal letters.
     pub stamp: u64
 }
 
@@ -41,18 +41,83 @@ pub struct GroundTexts {
     /// The last stamp that was given, and where the letters of the text begin that is being laid out.
     stamped: u64
     begun: u64
+    /// Goes up whenever a letter that stood in the list is another than before. As long as it stays, the list has only grown, and only what
+    /// is new has to go to the card.
+    epoch: u64
+    /// Where the letters are put when they move closer together.
+    priv spare: Vec<GroundLetter>
 }
 
-pub fn GroundTexts.new() -> GroundTexts { GroundTexts { letters: [], texts: [], stamped: 0, begun: 0 } }
+/// So many letters may lie idle before the list is tidied, on top of as many as are in use.
+priv const IDLE_LETTERS: u64 = 4096
+
+pub fn GroundTexts.new() -> GroundTexts { GroundTexts { letters: [], texts: [], stamped: 0, begun: 0, epoch: 0, spare: [] } }
 
 /// Empties both lists. Stamps go on, so nothing new is ever taken for something old.
-pub fn GroundTexts.clear(mut texts: GroundTexts) { sys.missing() }
+pub fn GroundTexts.clear(mut texts: GroundTexts) {
+    texts.letters.clear()
+    texts.texts.clear()
+    texts.begun = 0
+    texts.epoch += 1
+}
 
 /// Adds a letter to the text that is being laid out.
-pub fn GroundTexts.letter(mut texts: GroundTexts, own: GroundLetter) { sys.missing() }
+pub fn GroundTexts.letter(mut texts: GroundTexts, own: GroundLetter) { texts.letters.push(own) }
+
+/// The same for many.
+fn GroundTexts.add(mut texts: GroundTexts, letters: [GroundLetter]) { map.gui.sprites.append_items(mut texts.letters, letters) }
 
 /// Ends the text and tells its place. None for a text without letters.
-pub fn GroundTexts.end(mut texts: GroundTexts, alpha: f32) -> Option<u32> { sys.missing() }
+pub fn GroundTexts.end(mut texts: GroundTexts, alpha: f32) -> Option<u32> { texts.end_with(alpha, false) }
+
+/// The same for a text that may go over the map's east end.
+fn GroundTexts.end_with(mut texts: GroundTexts, alpha: f32, wrapped: bool) -> Option<u32> {
+    let begun = texts.begun
+    if texts.letters.len() == begun { return .None }
+    let (low, high) = box_of(texts.letters[begun..])
+    texts.stamped += 1
+    texts.begun = texts.letters.len()
+    let at = texts.texts.len().to_u32()
+    texts.texts.push(GroundText { first: begun.to_u32(), count: (texts.letters.len() - begun).to_u32(), low, high, wrapped, alpha, stamp: texts.stamped })
+    .Some(at)
+}
 
 /// Takes back the letters since the last `end`, for a text that turned out not to fit.
-pub fn GroundTexts.take_back(mut texts: GroundTexts) { sys.missing() }
+pub fn GroundTexts.take_back(mut texts: GroundTexts) { texts.letters.truncate(texts.begun) }
+
+/// Shows a text once more whose letters still lie in the list, and tells its place.
+fn GroundTexts.again(mut texts: GroundTexts, own: GroundText) -> u32 {
+    let at = texts.texts.len().to_u32()
+    texts.texts.push(own)
+    at
+}
+
+/// Moves the letters that some text has together when much of the list is idle. `texts.texts` must be whole.
+fn GroundTexts.tidy(mut texts: GroundTexts) {
+    let live: u64 = 0
+    for own in texts.texts { live += own.count.to_u64() }
+    if texts.letters.len() <= 2 * live + IDLE_LETTERS { return }
+    texts.spare.clear()
+    texts.spare.reserve(live)
+    for at in 0..texts.texts.len() {
+        let (first, count) = (texts.texts[at].first.to_u64(), texts.texts[at].count.to_u64())
+        texts.texts[at].first = texts.spare.len().to_u32()
+        map.gui.sprites.append_items(mut texts.spare, texts.letters[first..first + count])
+    }
+    std.mem.swap(mut texts.letters, mut texts.spare)
+    texts.begun = texts.letters.len()
+    texts.epoch += 1
+}
+
+priv fn box_of(letters: [GroundLetter]) -> ([f32; 3], [f32; 3]) {
+    let (low, high): ([f32; 3], [f32; 3]) = ([std.f32.MAX, std.f32.MAX, std.f32.MAX], [std.f32.MIN, std.f32.MIN, std.f32.MIN])
+    for letter in letters {
+        for corner in letter.corners {
+            for axis in 0u64..3 {
+                low[axis] = low[axis].min(corner[axis])
+                high[axis] = high[axis].max(corner[axis])
+            }
+        }
+    }
+    (low, high)
+}

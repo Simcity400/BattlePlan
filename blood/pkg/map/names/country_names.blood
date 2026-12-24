@@ -1,0 +1,410 @@
+/// What the countries are called at an hour. A name is put together again only when something it is made of is another than before: the
+/// country's own cells, or those of a country above it.
+namespace map.names
+
+/// Lends the game's texts to the rules for names in `record.derive`, which do not know where texts come from.
+@derive(Copy)
+struct GameTexts { own: view content.texts.localisation.Localisation }
+
+impl game.values.localisation.Lookup for GameTexts {
+    fn defines(texts: GameTexts, key: str) -> bool { texts.own.defines(key) }
+    fn withheld(texts: GameTexts, key: str) -> Option<str> { if texts.own.withheld(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
+    fn is_empty(texts: GameTexts) -> bool { texts.own.is_empty() }
+    fn localise(texts: GameTexts, key: [u8]) -> str fails { game.Refused } { texts.own.localise(key) catch { refused => fail game.Refused { why: refused.why() } } }
+    fn localise_texts(texts: GameTexts, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let given: Vec<(str, content.texts.localisation.Argument)> = [(one.name.clone(), content.texts.localisation.Argument.Text(one.text.clone())) for one in arguments]
+        match move texts.own.localise_with_deferred(key, given, deferred) {
+            .Needs(at) => .Deferred(at)
+            .Told(.Ok(text)) => .Done(text)
+            .Told(.Err(refused)) => .Refused(refused.why())
+        }
+    }
+}
+
+struct CountryNames {
+    /// By slot, rising. Of two countries with one slot the one with the higher number counts.
+    countries: Vec<NamedCountry>
+    priv naming: record.derive.names.NamingOperands
+    /// Whether the country without a number has the name that was recorded for it. The plain map does not read it, as in the Rust app.
+    priv with_reserved: bool
+    /// How many texts were worked out so far.
+    priv settled: u64
+    /// Slot, number and row of every country that is there, sorted.
+    priv told: Vec<(u32, u64, u32)>
+    /// Slots whose cells are others than before.
+    priv changed: Vec<u32>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    priv facts: Vec<u8>
+    priv room: Vec<u8>
+}
+
+struct NamedCountry {
+    slot: u32
+    tag: str
+    /// The cells that its name is made of, one behind the other.
+    facts: Vec<u8>
+    /// Whether `text` has to be worked out before somebody reads it.
+    is_stale: bool
+    text: Result<str, str>
+    /// Another number whenever tag or text were taken anew, 0 before the first time.
+    version: u64
+}
+
+priv const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const COUNTRY_TAG: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+priv const COSMETIC_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "cosmetic_tag")
+priv const NAME_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "name_tag")
+priv const LEADER_IDEOLOGY: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "leader_ideology")
+priv const OVERLORD: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "overlord")
+priv const RULING_PARTY: map.hour.NumberColumn = map.hour.number(.Politics, "ruling_party")
+priv const PARTY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.PoliticalParties, "token")
+priv const AUTONOMY: map.hour.ByteColumn = map.hour.bytes(.Autonomy, "state")
+priv const RESERVED_TAG: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "tag")
+priv const RESERVED_NAME_TAG: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "name_tag")
+priv const RESERVED_COSMETIC: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "cosmetic_tag")
+priv const RESERVED_LEADER: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "leader_ideology")
+priv const RESERVED_GROUP: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "group")
+priv const RESERVED_OVERLORD: map.hour.NumberColumn = map.hour.number(.ReservedCountryNaming, "overlord")
+priv const RESERVED_AUTONOMY: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "autonomy")
+priv const RESERVED_BUILT: map.hour.NumberColumn = map.hour.number(.ReservedCountryNaming, "built")
+
+priv const UNREAD_RESERVED: str = "country slot zero's reserved naming operands are not read by the names layer"
+
+fn CountryNames.new() -> CountryNames {
+    CountryNames { countries: [], naming: record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }, with_reserved: false, settled: 0, told: [], changed: [], rows: [], values: [], facts: [], room: [] }
+}
+
+/// A table without which the map cannot be drawn at all.
+fn core_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    hour.whole(table) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "$why; the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn" } }
+}
+
+/// The rows of a table that were read. None when there are none to believe.
+fn rows_of(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None }
+}
+/// A look into an `Option` that leaves the table where it is.
+fn inside<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+
+fn row_at(table: Option<map.hour.TableAt>, number: u64) -> Option<u64> { if inside(table) is .Some(own) { own.find(record.file.Key { high: 0, low: number }) } else { .None } }
+
+/// The tables beside Countries, with the columns that are read of them.
+priv struct NameTables {
+    appearance: Option<map.hour.TableAt>
+    politics: Option<map.hour.TableAt>
+    parties: Option<map.hour.TableAt>
+    autonomy: Option<map.hour.TableAt>
+    are_whole: [bool; 4]
+}
+
+priv fn NameTables.of(hour: map.hour.Hour) -> NameTables from { hour } fails { map.hour.Withheld } {
+    NameTables {
+        appearance: rows_of(hour, .CountryAppearance)?, politics: rows_of(hour, .Politics)?, parties: rows_of(hour, .PoliticalParties)?, autonomy: rows_of(hour, .Autonomy)?
+        are_whole: [hour.seen(.CountryAppearance)? == .Complete, hour.seen(.Politics)? == .Complete, hour.seen(.PoliticalParties)? == .Complete, hour.seen(.Autonomy)? == .Complete]
+    }
+}
+
+priv fn number_in(table: Option<map.hour.TableAt>, column: map.hour.NumberColumn, row: u64) -> Option<i64> fails { map.hour.Withheld } { if inside(table) is .Some(own) { own.numbers(column)?.value(row) } else { .None } }
+
+/// The bytes of a cell, none of one without a value.
+priv fn bytes_in(table: Option<map.hour.TableAt>, column: map.hour.ByteColumn, row: u64) -> Vec<u8> fails { map.hour.Withheld } {
+    let room: Vec<u8> = []
+    if inside(table) is .Some(own) { (own.bytes(column)?.value(row, mut room) ?? []).to_vec() } else { [] }
+}
+
+/// Reads the hour. `is_new` when the recording or the game's texts are others than the last time.
+fn CountryNames.read(mut names: CountryNames, hour: map.hour.Hour, viewer: map.reads.Viewer, with_reserved: bool, is_new: bool) fails { map.hour.Withheld } {
+    if is_new || with_reserved != names.with_reserved {
+        names.countries.clear()
+        names.naming.by_slot = std.BTreeMap.new()
+        names.naming.reserved_built = .None
+        names.with_reserved = with_reserved
+    }
+    let countries = core_table(hour, .Countries)?
+    let tables = NameTables.of(hour)?
+    names.changed.clear()
+    names.list(countries)?
+    let tags = countries.bytes(COUNTRY_TAG)?
+    for at in 0..names.countries.len() {
+        names.gather(tables, tags, viewer, at)?
+        if names.countries[at].facts == names.facts { continue }
+        std.mem.swap(mut names.countries[at].facts, mut names.facts)
+        let slot = names.countries[at].slot
+        let (number, row) = (names.told[at].1, names.told[at].2.to_u64())
+        names.countries[at].tag = std.text.from_utf8_lossy(tags.value(row, mut names.room) ?? [])
+        let operands = names.operands_of(tables, tags, viewer, number, row)?
+        names.naming.by_slot.insert(slot, operands)
+        names.changed.push(slot)
+    }
+    if with_reserved { names.read_reserved(hour, tags, viewer)? } else if names.naming.by_slot.get_view(0) is .None { names.naming.by_slot.insert(0, .Err(record.Invalid { why: UNREAD_RESERVED })) }
+    if names.changed.is_empty() { return }
+    for at in 0..names.countries.len() { if !names.countries[at].is_stale && names.reaches_changed(names.countries[at].slot) { names.countries[at].is_stale = true } }
+}
+
+/// Which slots have a country. Those that came or went count as changed.
+priv fn CountryNames.list(mut names: CountryNames, countries: map.hour.TableAt) fails { map.hour.Withheld } {
+    let rows = countries.there(mut names.rows)
+    let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, -1, mut names.values)
+    names.told.clear()
+    for at in 0..rows.len() { if slots[at] >= 0 { names.told.push((slots[at].to_u32(), countries.key(rows[at].to_u64()).low, rows[at])) } }
+    names.told.sort()
+    let last: u64 = 0
+    for at in 0..names.told.len() {
+        if at > 0 && names.told[at].0 != names.told[at - 1].0 { last += 1 }
+        names.told[last] = names.told[at]
+    }
+    if !names.told.is_empty() { names.told.truncate(last + 1) }
+    let is_same = names.told.len() == names.countries.len()
+    if is_same { for at in 0..names.told.len() { if names.told[at].0 != names.countries[at].slot { is_same = false } } }
+    if is_same { return }
+    let before = std.mem.replace(mut names.countries, [])
+    let old: u64 = 0
+    for at in 0..names.told.len() {
+        let slot = names.told[at].0
+        while old < before.len() && before[old].slot < slot {
+            names.leave(before[old].slot)
+            old += 1
+        }
+        if old < before.len() && before[old].slot == slot {
+            names.countries.push(std.mem.replace(mut before[old], unnamed(slot)))
+            old += 1
+        } else { names.countries.push(unnamed(slot)) }
+    }
+    while old < before.len() {
+        names.leave(before[old].slot)
+        old += 1
+    }
+}
+
+priv fn unnamed(slot: u32) -> NamedCountry { NamedCountry { slot, tag: "", facts: [], is_stale: true, text: .Err(""), version: 0 } }
+
+priv fn CountryNames.leave(mut names: CountryNames, slot: u32) {
+    let _ = names.naming.by_slot.remove(slot)
+    names.changed.push(slot)
+}
+
+/// Writes the cells that a country's name is made of into `names.facts`, each with its length in front.
+priv fn CountryNames.gather(mut names: CountryNames, tables: NameTables, tags: map.hour.Bytes, viewer: map.reads.Viewer, at: u64) fails { map.hour.Withheld } {
+    let (number, row) = (names.told[at].1, names.told[at].2.to_u64())
+    names.facts.clear()
+    for is_whole in tables.are_whole { names.facts.push(if is_whole { 1u8 } else { 0u8 }) }
+    push_cell(mut names.facts, tags.value(row, mut names.room))
+    let appearance = row_at(tables.appearance, number)
+    let overlord: i64 = 0
+    if inside(tables.appearance) is .Some(own) && appearance is .Some(place) {
+        for column in [NAME_TAG, COSMETIC_TAG, LEADER_IDEOLOGY] { push_cell(mut names.facts, own.bytes(column)?.value(place, mut names.room)) }
+        overlord = own.numbers(OVERLORD)?.value(place) ?? 0
+    } else { names.facts.push(2) }
+    let politics = row_at(tables.politics, number)
+    let ruling: Option<i64> = if politics is .Some(place) { number_in(tables.politics, RULING_PARTY, place)? } else { .None }
+    names.facts.push(if politics is .Some(_) { 1u8 } else { 0u8 })
+    push_number(mut names.facts, if ruling is .Some(party) { party } else { -1 })
+    if ruling is .Some(party) && inside(tables.parties) is .Some(own) {
+        if own.find(record.file.Key { high: 0, low: number << 32 | party.to_u64() }) is .Some(place) { push_cell(mut names.facts, own.bytes(PARTY_TOKEN)?.value(place, mut names.room)) } else { names.facts.push(2) }
+    }
+    if overlord <= 0 { return }
+    let slot = viewer.slot(overlord.to_u32())
+    push_number(mut names.facts, if slot is .Some(above) { above.to_i64() } else { -1 })
+    if inside(tables.autonomy) is .Some(own) && own.find(record.file.Key { high: 0, low: number }) is .Some(place) { push_cell(mut names.facts, own.bytes(AUTONOMY)?.value(place, mut names.room)) } else { names.facts.push(2) }
+    if slot is .Some(above) && names.row_of_slot(above) is .Some(place) { push_cell(mut names.facts, tags.value(place, mut names.room)) } else { names.facts.push(2) }
+}
+
+priv fn push_number(mut out: Vec<u8>, number: i64) { for at in 0u32..8 { out.push((number.to_u64() >> (8 * at)).to_u8()) } }
+
+priv fn push_cell(mut out: Vec<u8>, cell: Option<[u8]>) {
+    let .Some(bytes) = cell else {
+        out.push(0)
+        return
+    }
+    out.push(1)
+    push_number(mut out, bytes.len().to_i64())
+    out.push_bytes(bytes)
+}
+
+priv fn CountryNames.row_of_slot(names: CountryNames, slot: u32) -> Option<u64> { if names.place_in(slot) is .Some(at) { .Some(names.told[at].2.to_u64()) } else { .None } }
+
+priv fn CountryNames.place_in(names: CountryNames, slot: u32) -> Option<u64> {
+    let (low, high) = (0u64, names.told.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if names.told[middle].0 < slot { low = middle + 1 } else { high = middle }
+    }
+    if low < names.told.len() && names.told[low].0 == slot { .Some(low) } else { .None }
+}
+
+/// The place of a slot's country in `countries`.
+fn CountryNames.place(names: CountryNames, slot: u32) -> Option<u64> { names.place_in(slot) }
+
+priv fn text_of_cell(bytes: [u8], what: str) -> str fails { record.Invalid } { std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail record.Invalid { why: "$what is not UTF-8" } } }
+priv fn behind_underscore(token: str) -> str { if token.is_empty() { "" } else { "_$token" } }
+priv fn missing_row(table: record.tables.Table, is_whole: bool, otherwise: str) -> record.Invalid { record.Invalid { why: if is_whole { otherwise.clone() } else { "${table.words()} is incomplete this hour" } } }
+
+/// What the name of a country is made of, or why nobody knows it: `naming_operands` of crates/replay-country-names, cell by cell.
+priv fn CountryNames.operands_of(names: CountryNames, tables: NameTables, tags: map.hour.Bytes, viewer: map.reads.Viewer, number: u64, row: u64) -> Result<record.derive.names.Operands, record.Invalid> fails { map.hour.Withheld } {
+    let .Some(look) = row_at(tables.appearance, number) else { return .Err(missing_row(.CountryAppearance, tables.are_whole[0], "no naming operands recorded")) }
+    let (name_tag, cosmetic, leader) = (bytes_in(tables.appearance, NAME_TAG, look)?, bytes_in(tables.appearance, COSMETIC_TAG, look)?, bytes_in(tables.appearance, LEADER_IDEOLOGY, look)?)
+    let overlord = number_in(tables.appearance, OVERLORD, look)? ?? 0
+    let own_tag = names.tag_in(tags, row)
+    let politics = row_at(tables.politics, number)
+    let ruling: Option<i64> = if politics is .Some(place) { number_in(tables.politics, RULING_PARTY, place)? } else { .None }
+    let token: Option<Vec<u8>> = .None
+    if ruling is .Some(party) && row_at(tables.parties, number << 32 | party.to_u64()) is .Some(place) { token = .Some(bytes_in(tables.parties, PARTY_TOKEN, place)?) }
+    let above: Option<u32> = if overlord > 0 { viewer.slot(overlord.to_u32()) } else { .None }
+    let state: Option<Vec<u8>> = .None
+    if above is .Some(_) && row_at(tables.autonomy, number) is .Some(place) { state = .Some(bytes_in(tables.autonomy, AUTONOMY, place)?) }
+    let above_tag: Option<Vec<u8>> = .None
+    if above is .Some(slot) && names.row_of_slot(slot) is .Some(place) { above_tag = .Some(names.tag_in(tags, place)) }
+    let cells = NameCells { name_tag, own_tag, cosmetic, leader, has_politics: politics is .Some(_), ruling, token, overlord, above, above_tag, state, are_whole: tables.are_whole }
+    try cells.operands()
+}
+
+priv fn CountryNames.tag_in(names: CountryNames, tags: map.hour.Bytes, row: u64) -> Vec<u8> {
+    let room: Vec<u8> = []
+    (tags.value(row, mut room) ?? []).to_vec()
+}
+
+/// The cells of one country. A cell without a value counts as empty.
+struct NameCells {
+    name_tag: Vec<u8>
+    own_tag: Vec<u8>
+    cosmetic: Vec<u8>
+    leader: Vec<u8>
+    has_politics: bool
+    ruling: Option<i64>
+    token: Option<Vec<u8>>
+    overlord: i64
+    above: Option<u32>
+    above_tag: Option<Vec<u8>>
+    state: Option<Vec<u8>>
+    /// CountryAppearance, Politics, PoliticalParties and Autonomy.
+    are_whole: [bool; 4]
+}
+
+/// The first thing that is wrong is told, in the order in which the Rust app looks.
+fn NameCells.operands(cells: NameCells) -> record.derive.names.Operands fails { record.Invalid } {
+    let tag = if cells.name_tag.is_empty() { text_of_cell(cells.own_tag, "country tag")? } else { text_of_cell(cells.name_tag, "original tag")? }
+    if !cells.has_politics { fail missing_row(.Politics, cells.are_whole[1], "no politics row recorded") }
+    let group = ""
+    if cells.ruling is .Some(_) {
+        let .Some(token) = cells.token else { fail missing_row(.PoliticalParties, cells.are_whole[2], "ruling party has no recorded row") }
+        group = text_of_cell(token, "ideology group")?
+    }
+    let (overlord_suffix, autonomy_suffix) = ("", "")
+    if cells.overlord > 0 {
+        let .Some(slot) = cells.above else { fail record.Invalid { why: "the overlord has no recorded country link" } }
+        if cells.state is .Some(state) {
+            if state.is_empty() { fail record.Invalid { why: "current autonomy has no definition" } }
+            let .Some(above) = cells.above_tag else { fail record.Invalid { why: "overlord slot $slot has no country" } }
+            overlord_suffix = "_${text_of_cell(above, "overlord tag")?}"
+            autonomy_suffix = "_${text_of_cell(state, "autonomy")?}"
+        } else if !cells.are_whole[3] { fail record.Invalid { why: "autonomy is incomplete this hour" } }
+    }
+    record.derive.names.Operands {
+        tag, cosmetic: text_of_cell(cells.cosmetic, "cosmetic tag")?, overlord: cells.above, overlord_suffix, autonomy_suffix, group_suffix: behind_underscore(group)
+        subtype_suffix: behind_underscore(text_of_cell(cells.leader, "leader ideology")?)
+    }
+}
+
+/// The country without a number, whose cells lie in a table of their own.
+priv fn CountryNames.read_reserved(mut names: CountryNames, hour: map.hour.Hour, tags: map.hour.Bytes, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let (own, built) = names.reserved(hour, tags, viewer)?
+    let is_held = if names.naming.by_slot.get_view(0) is .Some(held) { are_same(held, own) } else { false }
+    if is_held && names.naming.reserved_built == built { return }
+    names.naming.reserved_built = built
+    names.naming.by_slot.insert(0, own)
+    names.changed.push(0)
+}
+
+priv fn are_same(one: Result<record.derive.names.Operands, record.Invalid>, other: Result<record.derive.names.Operands, record.Invalid>) -> bool {
+    if one is .Ok(a) && other is .Ok(b) { return a == b }
+    if one is .Err(a) && other is .Err(b) { return a.why == b.why }
+    false
+}
+
+/// Its operands, and which of its names the game had put together.
+priv fn CountryNames.reserved(names: CountryNames, hour: map.hour.Hour, tags: map.hour.Bytes, viewer: map.reads.Viewer) -> (Result<record.derive.names.Operands, record.Invalid>, Option<u8>) fails { map.hour.Withheld } {
+    let whole = try hour.whole(.ReservedCountryNaming)
+    if whole is .Err(map.hour.Withheld { why }) { return (.Err(record.Invalid { why: "reserved country naming is unavailable this hour: $why" }), .None) }
+    let table: Option<map.hour.TableAt> = rows_of(hour, .ReservedCountryNaming)?
+    let found: Option<u64> = .None
+    let count: u64 = 0
+    if inside(table) is .Some(own) { for row in 0..own.count { if own.holds(row) {
+        found = .Some(row)
+        count += 1
+    } } }
+    if count != 1 { found = .None }
+    let .Some(row) = found else { return (.Err(record.Invalid { why: "reserved country naming has no singleton row for country zero" }), .None) }
+    let overlord = number_in(table, RESERVED_OVERLORD, row)? ?? 0
+    let above: Option<u32> = if overlord > 0 { viewer.slot(overlord.to_u32()) } else { .None }
+    let above_tag: Option<Vec<u8>> = .None
+    if above is .Some(slot) && names.row_of_slot(slot) is .Some(place) { above_tag = .Some(names.tag_in(tags, place)) }
+    let cells = ReservedCells {
+        tag: bytes_in(table, RESERVED_TAG, row)?, name_tag: bytes_in(table, RESERVED_NAME_TAG, row)?, cosmetic: bytes_in(table, RESERVED_COSMETIC, row)?, leader: bytes_in(table, RESERVED_LEADER, row)?
+        group: bytes_in(table, RESERVED_GROUP, row)?, autonomy: bytes_in(table, RESERVED_AUTONOMY, row)?, overlord, above, above_tag
+    }
+    let built = number_in(table, RESERVED_BUILT, row)?
+    (try cells.operands(), .Some((built ?? 0).to_u8()))
+}
+
+priv struct ReservedCells {
+    tag: Vec<u8>
+    name_tag: Vec<u8>
+    cosmetic: Vec<u8>
+    leader: Vec<u8>
+    group: Vec<u8>
+    autonomy: Vec<u8>
+    overlord: i64
+    above: Option<u32>
+    above_tag: Option<Vec<u8>>
+}
+
+/// A cell that may hold no text, which is another thing than an empty one.
+priv fn maybe_text(stored: [u8]) -> Option<Vec<u8>> fails { record.Invalid } { if stored.is_empty() { .None } else { record.rows.nested_of<Option<Vec<u8>>>(stored)? } }
+
+priv fn ReservedCells.operands(cells: ReservedCells) -> record.derive.names.Operands fails { record.Invalid } {
+    let (overlord_suffix, autonomy_suffix) = ("", "")
+    if cells.overlord > 0 {
+        let .Some(slot) = cells.above else { fail record.Invalid { why: "the overlord has no recorded country link" } }
+        if maybe_text(cells.autonomy)? is .Some(autonomy) {
+            if autonomy.is_empty() { fail record.Invalid { why: "reserved current autonomy has no definition" } }
+            let .Some(above) = cells.above_tag else { fail record.Invalid { why: "overlord slot $slot has no country" } }
+            overlord_suffix = behind_underscore(text_of_cell(above, "overlord tag")?)
+            autonomy_suffix = behind_underscore(text_of_cell(autonomy, "autonomy")?)
+        }
+    }
+    let tag = text_of_cell(if cells.name_tag.is_empty() { cells.tag } else { cells.name_tag }, "reserved naming tag")?
+    let cosmetic = text_of_cell(cells.cosmetic, "reserved cosmetic tag")?
+    let subtype_suffix = behind_underscore(text_of_cell(cells.leader, "reserved leader ideology")?)
+    let group_suffix = if maybe_text(cells.group)? is .Some(group) { behind_underscore(text_of_cell(group, "reserved ideology group")?) } else { "" }
+    record.derive.names.Operands { tag, cosmetic, overlord: cells.above, overlord_suffix, subtype_suffix, group_suffix, autonomy_suffix }
+}
+
+/// Whether the country, or one of those above it, is another than before.
+priv fn CountryNames.reaches_changed(names: CountryNames, slot: u32) -> bool {
+    let next: Option<u32> = .Some(slot)
+    for _ in 0..names.countries.len() + 2 {
+        let .Some(own) = next else { return false }
+        if names.changed.contains(own) { return true }
+        next = names.overlord_of(own)
+    }
+    false
+}
+
+priv fn CountryNames.overlord_of(names: CountryNames, slot: u32) -> Option<u32> {
+    let .Some(held) = names.naming.by_slot.get_view(slot) else { return .None }
+    if held is .Ok(operands) { operands.overlord } else { .None }
+}
+
+/// Works the text of a country out if that has to be done. `at` is its place in `countries`.
+fn CountryNames.settle(mut names: CountryNames, at: u64, texts: content.texts.localisation.Localisation) {
+    if !names.countries[at].is_stale { return }
+    let made = try names.naming.name(GameTexts { own: texts }, names.countries[at].slot)
+    names.countries[at].text = match move made {
+        .Ok(text) => .Ok(text)
+        .Err(record.Invalid { why }) => .Err(why.clone())
+    }
+    names.countries[at].is_stale = false
+    names.settled += 1
+    names.countries[at].version = names.settled
+}

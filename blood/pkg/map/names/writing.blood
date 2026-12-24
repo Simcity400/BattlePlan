@@ -1,0 +1,253 @@
+/// Letters on the ground as the card has them: a copy of the letters of a `GroundTexts`, which of them are drawn in what order, and the
+/// pages that they come from. The names of areas and the words beside arrows share it.
+namespace map.names
+
+/// A corner of a letter: its place, its place on the page, and its colour.
+priv const CORNER_WORDS: u64 = 9
+const CORNER_BYTES: u64 = 36
+priv const LETTER_WORDS: u64 = 4 * CORNER_WORDS
+
+/// The letters of one `GroundTexts` at the card. Only what is new is sent.
+struct LettersOnCard {
+    vertices: map.base.Growing = map.base.Growing { label: "letters on the ground", usage: wgpu.BufferUsage.VERTEX }
+    /// Which letters the card has, or nothing that counts.
+    epoch: Option<u64> = .None
+    sent: u64 = 0
+    priv words: Vec<u32> = []
+}
+
+/// Sends the letters that the card lacks. Whether the buffer is another one than before.
+fn LettersOnCard.send(mut on_card: LettersOnCard, texts: GroundTexts, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let count = texts.letters.len()
+    if on_card.epoch == .Some(texts.epoch) && on_card.sent == count { return false }
+    let is_new = on_card.vertices.fit(card, std.num.max(count, 1) * LETTER_WORDS * 4, 65536)?
+    if is_new || on_card.epoch != .Some(texts.epoch) || on_card.sent > count { on_card.sent = 0 }
+    on_card.words.clear()
+    on_card.words.reserve((count - on_card.sent) * LETTER_WORDS)
+    for at in on_card.sent..count { push_letter(mut on_card.words, texts.letters[at]) }
+    writes.put(on_card.vertices.buffer(), on_card.sent * LETTER_WORDS * 4, on_card.words)
+    on_card.epoch = .Some(texts.epoch)
+    on_card.sent = count
+    is_new
+}
+
+priv fn push_letter(mut words: Vec<u32>, own: GroundLetter) {
+    for corner in 0u64..4 {
+        for number in own.corners[corner] { words.push(number.to_bits()) }
+        words.push((if corner == 0 || corner == 3 { own.uv[0] } else { own.uv[2] }).to_bits())
+        words.push((if corner < 2 { own.uv[1] } else { own.uv[3] }).to_bits())
+        for number in own.color { words.push(number.to_bits()) }
+    }
+}
+
+fn LettersOnCard.lost(mut on_card: LettersOnCard) { on_card.epoch = .None }
+
+fn LettersOnCard.release(mut on_card: LettersOnCard) needs { wgpu.Gpu } {
+    on_card.vertices.release()
+    on_card.epoch = .None
+}
+
+/// What the letters of one draw have in common. `turn` is whatever tells the draws of a view apart that do not follow on each other.
+@derive(Copy, Eq)
+struct RunKey {
+    turn: u32
+    /// The camera of `map.base.views`.
+    view_: u32
+    /// Where the block with their strength and their way to the east stands.
+    block: u32
+    page: map.gui.files.PictureId
+}
+
+@derive(Copy, Eq)
+struct LetterRun { key: RunKey, first: u32, count: u32 }
+
+/// Letters that are drawn, one draw after the other. How many each draws lies in a buffer, so another hour rarely needs other commands.
+struct LetterRuns {
+    runs: Vec<LetterRun> = []
+    priv runs_before: Vec<LetterRun> = []
+    priv indices: Vec<u32> = []
+    priv indices_before: Vec<u32> = []
+    priv arguments: Vec<u32> = []
+    priv arguments_before: Vec<u32> = []
+    index_buffer: map.base.Growing = map.base.Growing { label: "letters that are seen", usage: wgpu.BufferUsage.INDEX }
+    arguments_buffer: map.base.Growing = map.base.Growing { label: "draws of letters", usage: wgpu.BufferUsage.INDIRECT }
+    priv is_lost: bool = false
+}
+
+/// The numbers of an indexed draw out of a buffer.
+priv const ARGUMENT_WORDS: u64 = 5
+
+/// The corners of a letter's two triangles, in the order of the Rust app.
+const NAME_CORNERS: [u32; 6] = [3, 2, 0, 2, 1, 0]
+const LABEL_CORNERS: [u32; 6] = [3, 2, 0, 1, 2, 0]
+
+fn LetterRuns.begin(mut runs: LetterRuns) {
+    std.mem.swap(mut runs.runs, mut runs.runs_before)
+    std.mem.swap(mut runs.indices, mut runs.indices_before)
+    std.mem.swap(mut runs.arguments, mut runs.arguments_before)
+    runs.runs.clear()
+    runs.indices.clear()
+    runs.arguments.clear()
+}
+
+/// Adds the letters of a text behind those that came before. `page` of the key is the letters' own.
+fn LetterRuns.add(mut runs: LetterRuns, letters: Vec<GroundLetter>, text: GroundText, key: RunKey, corners: [u32; 6]) {
+    for at in text.first..text.first + text.count {
+        let own = RunKey { page: letters[at.to_u64()].page, ..key }
+        let last = runs.runs.len()
+        if last == 0 || runs.runs[last - 1].key != own { runs.runs.push(LetterRun { key: own, first: runs.indices.len().to_u32(), count: 6 }) } else { runs.runs[last - 1].count = runs.runs[last - 1].count + 6 }
+        for corner in corners { runs.indices.push(4 * at + corner) }
+    }
+}
+
+/// Sends what differs from the picture before. True when commands finished ahead no longer fit.
+fn LetterRuns.settle(mut runs: LetterRuns, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let again = runs.runs.len() != runs.runs_before.len()
+    if !again { for at in 0..runs.runs.len() { if runs.runs[at].key != runs.runs_before[at].key { again = true } } }
+    if runs.runs.is_empty() { return again }
+    for run in runs.runs { for word in [run.count, 1u32, run.first, 0u32, 0u32] { runs.arguments.push(word) } }
+    let new_indices = runs.index_buffer.fit(card, runs.indices.len() * 4, 65536)?
+    let new_arguments = runs.arguments_buffer.fit(card, runs.arguments.len() * 4, 1024)?
+    if new_indices || runs.is_lost || runs.indices != runs.indices_before { writes.put(runs.index_buffer.buffer(), 0, runs.indices) }
+    if new_arguments || runs.is_lost || runs.arguments != runs.arguments_before { writes.put(runs.arguments_buffer.buffer(), 0, runs.arguments) }
+    runs.is_lost = false
+    again || new_indices || new_arguments
+}
+
+/// Draws a run. Pipeline, pictures, constants and the buffers of the letters are set.
+fn LetterRuns.draw(runs: LetterRuns, at: u64, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { pass.draw_indexed_indirect(runs.arguments_buffer.buffer(), at * ARGUMENT_WORDS * 4) }
+
+fn LetterRuns.set_indices(runs: LetterRuns, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { pass.set_index(runs.index_buffer.buffer().whole(), .Uint32) }
+
+fn LetterRuns.lost(mut runs: LetterRuns) { runs.is_lost = true }
+
+fn LetterRuns.release(mut runs: LetterRuns) needs { wgpu.Gpu } {
+    runs.index_buffer.release()
+    runs.arguments_buffer.release()
+    runs.is_lost = true
+}
+
+/// The pages of fonts as pictures of a single layer, for shaders that know no layers.
+struct FontPages { priv held: Vec<FontPageView> = [] }
+
+@derive(Copy)
+priv struct FontPageView { picture: map.gui.files.PictureId, place: map.gui.sprites.Place, texture: wgpu.Texture, view_: wgpu.TextureView }
+
+/// The view of a page. It stays the same for as long as the page lies in the same texture.
+fn FontPages.shown(mut pages: FontPages, art: map.gui.sprites.Art, picture: map.gui.files.PictureId, card: wgpu.Card) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let place = art.pictures.place(picture) ?? art.pictures.fixed[0]
+    let stack = art.pictures.shown_stack(place)
+    let at = std.slice.find_index(pages.held, { own => own.picture == picture }) ?? pages.held.len()
+    if at < pages.held.len() && pages.held[at].place == place && pages.held[at].texture == stack.texture { return pages.held[at].view_ }
+    let view_ = card.new_view(stack.texture, wgpu.ViewAsk { format: stack.format, base_layer: place.layer, mips: stack.mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    let own = FontPageView { picture, place, texture: stack.texture, view_ }
+    if at < pages.held.len() {
+        pages.held[at].view_.release()
+        pages.held[at] = own
+    } else { pages.held.push(own) }
+    view_
+}
+
+fn FontPages.release(mut pages: FontPages) needs { wgpu.Gpu } {
+    for own in pages.held { own.view_.release() }
+    pages.held.clear()
+}
+
+/// A pass that draws letters, with the reference that its file gives the stencil.
+struct LetterPass {
+    tied: map.base.Tied
+    stencil: u32
+    /// By set of pictures the page that it holds.
+    priv pages: Vec<map.gui.files.PictureId> = []
+}
+
+/// Names lie on the ground with their front up; the words beside arrows are seen from both sides.
+@derive(Copy, Eq)
+enum LetterKind { Names, Labels }
+
+fn made_letters(opening: map.ground.Opening, effect: shade.Effect, name: str, kind: LetterKind) -> LetterPass needs { map.world.Loading } fails { shade.ShaderFault } {
+    let file = effect.program.effect
+    if name.is_empty() { fail shade.ShaderFault { why: "the arrowText block of gfx/maparrows/maparrows.txt names no technique, so no program of $file is chosen" } }
+    let .Some(place) = effect.place(name) else { fail shade.ShaderFault { why: "$file declares no technique $name; retained program unavailable" } }
+    let (compiled, state) = map.ground.technique_of(opening, effect, name)?
+    let stream = wgpu.VertexStream { stride: CORNER_BYTES, attributes: [] }
+    let has_color = false
+    let next: u32 = 0
+    for input in compiled.vertex.facts.inputs {
+        next = std.num.max(next, input.location + 1)
+        let found: Option<(u64, wgpu.VertexFormat, u32)> = match input.semantic {
+            "POSITION" | "POSITION0" => .Some((0, .Float32x3, 3))
+            "TEXCOORD" | "TEXCOORD0" => .Some((12, .Float32x2, 2))
+            "COLOR" | "COLOR0" => .Some((20, .Float32x4, 4))
+            _ => .None
+        }
+        let .Some((offset, format, most)) = found else { fail shade.ShaderFault { why: "native glyph cannot supply ${map.base.told_input(input)}" } }
+        if offset == 20 { has_color = true }
+        if input.kind != .Real || input.components > most { fail shade.ShaderFault { why: "native glyph cannot supply ${map.base.told_input(input)}" } }
+        stream.attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    // A shader that knows no colour gets it laid over what it draws.
+    if !has_color { stream.attributes.push(wgpu.VertexAttribute { format: .Float32x4, offset: 20, location: next }) }
+    let usual = content.gui.pdxshader.RasterizerState.new()
+    let raster = content.gui.pdxshader.RasterizerState { cull_mode: if kind == .Names { usual.cull_mode } else { 0 }, front_ccw: kind == .Names, ..usual }
+    let (front_face, cull) = shade.faces_of(raster)?
+    let (depth, stencil) = shade.depth_of(effect.program.depth_stencil(effect.program.techniques[place]), raster, map.base.DEPTH_FORMAT)
+    let tint: Option<u32> = if has_color { .None } else { .Some(next) }
+    let ask = shade.PassAsk { streams: [stream], front_face, cull, depth: .Some(depth), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)], tint }
+    let known = [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 16, ranges: [] }]
+    let formats: [wgpu.TextureFormat; 16] = [wgpu.TextureFormat.Rgba8Unorm; 16]
+    LetterPass { tied: map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, 1, 0, known, formats)?, stencil }
+}
+
+/// Makes the pass, or says in the app's words why there is none.
+fn open_letters(opening: map.ground.Opening, effect: Result<shade.Effect, str>, name: str, kind: LetterKind, mut refusals: Vec<map.base.Refusal>) -> Vec<LetterPass> needs { map.world.Loading } {
+    let what = if kind == .Names { "country names" } else { "order labels" }
+    let why: str = match effect {
+        .Err(reason) => reason.clone()
+        .Ok(own) => {
+            let made = try opening.shaders.with_fall_back(own, opening.basis.layers()) { one => try made_letters(opening, one, name, kind) }
+            match move made {
+                .Ok(pass) => return [pass]
+                .Err(fault) => fault.why.clone()
+            }
+        }
+    }
+    refusals.push(map.base.Refusal { pass: what, why: "Map shader $what: 1 refused pass: $why" })
+    []
+}
+
+/// Ties the constants and the pages of all runs. Whether anything was tied anew.
+fn LetterPass.bind(mut own: LetterPass, runs: LetterRuns, mut pages: FontPages, art: map.gui.sprites.Art, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let changed = own.tied.bind_constants(card, constants.at_card(), .None)?
+    for run in runs.runs {
+        let at = std.slice.find_index(own.pages, { page => page == run.key.page }) ?? own.pages.len()
+        let shown = pages.shown(art, run.key.page, card)?
+        let bound = own.tied.bind_pictures(card, at, [shown; 16], shown)?
+        if at == own.pages.len() { own.pages.push(run.key.page) }
+        if bound { changed = true }
+    }
+    changed
+}
+
+/// Sets everything for a run but the buffers. `before` is the run drawn last, if there was one.
+fn LetterPass.set_run(own: LetterPass, key: RunKey, before: Option<RunKey>, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let (same_page, same_place) = if before is .Some(last) { (last.page == key.page, last.view_ == key.view_ && last.block == key.block) } else { (false, false) }
+    if !same_page {
+        let at = std.slice.find_index(own.pages, { page => page == key.page }) ?? 0
+        own.tied.set_pictures(mut pass, at)
+    }
+    if same_place { return }
+    own.tied.set_constants(mut pass, [constants.actor_frame(key.view_), key.block, 0u32, 0u32], 0)
+}
+
+fn LetterPass.begin(own: LetterPass, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    own.tied.begin(mut pass)
+    pass.set_stencil(own.stencil)
+}
+
+/// How strongly a layer's letters show: the game lets them fade with the distance, which here is always the farthest.
+fn label_alpha(layer_alpha: f32) -> f32 {
+    let most = std.f32.MAX
+    let span = most - most * 0.7f32 * 0.7f32
+    (most / span * layer_alpha).clamp(0.0f32, 1.0f32)
+}
