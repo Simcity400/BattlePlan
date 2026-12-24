@@ -1,0 +1,9 @@
+/// Tells what a recording holds, for `battleplan-cli dev inspect`. The lines are the Rust app's.
+namespace publish.inspect
+
+/// Everything but the tables' rows: sessions, content, runs, branches, gaps, how each table was read, and the map's events. It goes
+/// through every hour, so lines are said as they come.
+pub fn recording(path: str, say: str -> ()) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The characters of an hour whose token or name contains `needle`.
+pub fn characters(path: str, needle: str, hour: i32, branch: u64, say: str -> ()) needs { publish.Outside } fails { publish.Failed } { sys.missing() }

@@ -1,0 +1,68 @@
+/// Which loads of a session are recorded. The recorder decides when the game loads a campaign, and writes it down in the session's
+/// folder before an hour of it may go into a recording.
+namespace publish.session
+
+/// Why a load is not recorded.
+@derive(Copy, Eq)
+pub enum Refusal {
+    /// The user doesn't record this campaign.
+    Off
+    /// It goes into another recording.
+    Elsewhere
+    /// The settings that decide it could not be read.
+    Settings
+}
+
+/// `off`, `elsewhere` or `settings`, as the files have it.
+pub fn Refusal.name(refusal: Refusal) -> str { match refusal { .Off => "off", .Elsewhere => "elsewhere", .Settings => "settings" } }
+pub fn Refusal.parse(name: str) -> Option<Refusal> { match name { "off" => .Some(.Off), "elsewhere" => .Some(.Elsewhere), "settings" => .Some(.Settings), _ => .None } }
+
+/// Hours that went into no recording.
+@derive(Eq)
+pub struct Omission {
+    pub campaign: str
+    pub load: Option<i64>
+    pub hours: u64
+    /// Nothing when nobody had decided about the load.
+    pub refusal: Option<Refusal>
+}
+
+/// As the session's record lists it.
+pub fn Omission.json(omission: Omission) -> std.json.Value { sys.missing() }
+
+pub struct Admissions {
+    pub loads: std.BTreeMap<str, std.BTreeSet<i64>>
+    /// By campaign and load.
+    pub refused: std.BTreeMap<(str, i64), Refusal>
+}
+
+pub fn Admissions.nothing() -> Admissions { Admissions { loads: std.BTreeMap.new(), refused: std.BTreeMap.new() } }
+
+/// Whether a load of the campaign is recorded.
+pub fn Admissions.holds(admissions: Admissions, campaign: str) -> bool { admissions.loads.contains(campaign) }
+/// Whether a load of it was refused.
+pub fn Admissions.has_refused(admissions: Admissions, campaign: str) -> bool { sys.missing() }
+
+/// Decides about a load. It counts once it is in the file: when that can't be written, nothing has changed.
+pub fn Admissions.admit(mut admissions: Admissions, places: Places, campaign: str, load: i64) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+pub fn Admissions.refuse(mut admissions: Admissions, places: Places, campaign: str, load: i64, refusal: Refusal) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// From now on hours of this session are recorded only after `admit`. `first_asked_for`: the user asked for the campaign that is
+/// loaded first, whatever the settings say.
+pub fn begin_admissions(places: Places, first_asked_for: bool) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// What was decided so far, or nothing in a session in which everything is recorded. Refused when the file is gone or not
+/// readable: then nothing of the session is published.
+pub fn session_admissions(session: str) -> Option<Admissions> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+pub fn first_asked_for(session: str) -> bool needs { publish.Outside } { sys.missing() }
+
+/// A load that the journal has told of. `qpc` is when it was, by the computer's clock.
+@derive(Eq)
+pub struct Load { pub qpc: u64, pub campaign: str, pub load: i64 }
+
+/// Whether the session met another load of the campaign than this one.
+pub fn recorded_before_load(session: str, campaign: str, load: i64) -> bool needs { publish.Outside } { sys.missing() }
+
+/// The campaign of the first load that the session met.
+pub fn first_loaded_campaign(session: str) -> Option<str> needs { publish.Outside } { sys.missing() }

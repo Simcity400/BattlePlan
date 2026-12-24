@@ -1,0 +1,130 @@
+/// How the recorder and the tests of other packages call this package. Nothing of it runs: it stands here so that the compiler
+/// refuses a signature that can't be used as it is meant.
+namespace publish
+
+priv fn live_failed(why: publish.live.Failed) -> Failed { Failed { why: why.text() } }
+
+/// A capture that is there to its end.
+priv fn write_capture(folder: str, path: str, lent: publish.live.Lent) -> u64 needs { Outside } fails { Failed } {
+    let opening = publish.live.Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: true, rhythm: publish.live.DAILY }
+    let writer = publish.live.LiveWriter.open(opening, lent) catch { why => fail live_failed(why) }
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail Failed { why: why.text() } }
+    let start = publish.encode.journal_start(folder, 0)?
+    if !writer.carries_facts() { writer.define(.Held([]), 0, start.session.identity, lent) }
+    let (orders, heard) = (publish.live.Orders.everything(), publish.live.Heard.nothing())
+    loop {
+        let progress = writer.advance(mut journal, orders, mut heard, lent, { so_far => so_far.commits.len() > 0 }) catch { why => fail live_failed(why) }
+        match progress {
+            .Paused => heard.commits.clear()
+            .Waiting => {
+                writer.finish_stopped(mut journal, orders, mut heard, lent, "the journal ends") catch { why => fail live_failed(why) }
+                break
+            }
+            .Undecided(_) | .AwaitsFacts | .Finished => break
+        }
+    }
+    heard.written.count
+}
+
+/// What the recorder does with a session, from the first hour to the findings.
+priv fn record_session(places: publish.session.Places, installed: content.layers.ResolveOptions, exit: record.settings.Exit, is_stopped: Atomic<bool>) -> publish.session.Finalized needs { Outside } fails { Failed } {
+    let (pace, beside) = (record.session.Pace.new(), publish.live.Beside.new())
+    let done = scope {
+        let works = fork { beside.work(pace) }
+        let lent = publish.live.Lent { pace, beside: .Some(beside), installed }
+        let done = try write_session(places, lent, exit, is_stopped)
+        beside.end()
+        works.join_ok()
+        done
+    }
+    beside.close()
+    pace.close()
+    (move done)?
+}
+
+priv fn write_session(places: publish.session.Places, lent: publish.live.Lent, exit: record.settings.Exit, is_stopped: Atomic<bool>) -> publish.session.Finalized needs { Outside } fails { Failed } {
+    let naming = publish.session.Naming { texts: .None, settings: "settings.json", exit }
+    let live = publish.session.Live.new()
+    let written = try write_hours(mut live, places, naming, lent, is_stopped)
+    if written is .Err(refused) {
+        live.close()
+        fail Failed { why: refused.why.clone() }
+    }
+    lent.pace.promote()
+    let finalized = publish.session.finalize_session(places, move live, naming, lent, { _ => .Recording }, { => true })?
+    for path in finalized.recordings { let _ = publish.live.add_found(path, []) catch { why => fail live_failed(why) } }
+    finalized
+}
+
+priv fn write_hours(mut live: publish.session.Live, places: publish.session.Places, naming: publish.session.Naming, lent: publish.live.Lent, is_stopped: Atomic<bool>) needs { Outside } fails { Failed } {
+    publish.session.begin_admissions(places, false)?
+    let admissions = publish.session.Admissions.nothing()
+    while !is_stopped.load(std.sync.Ordering.Acquire) {
+        live.rhythm = if live.unread_bytes() >= 4_194_304 { publish.live.CATCHING_UP } else { publish.live.WHILE_PLAYING }
+        let grew = live.advance(places, { _ => true }, naming, lent, { => is_stopped.load(std.sync.Ordering.Acquire) })?
+        for load in live.undecided() { admissions.admit(places, load.campaign, load.load)? }
+        if !grew { std.sys.Clock.sleep(std.time.millis(25)) }
+    }
+}
+
+/// Loads the collector into the one game that runs, and waits for it.
+priv fn attach(library: str, loadings: publish.games.Loadings) needs { publish.games.Native, sys.files.Native, sys.threads.Handles, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let .One(game) = publish.games.choose_game(publish.games.game_processes()?) else { return }
+    let opened = publish.games.Process.open_game(game, .Inject)?
+    let .Some(process) = move opened else { return }
+    defer process.close()
+    let ready = publish.games.Event.create("Local\\BattlePlan.ready")?
+    defer ready.close()
+    process.inject(library, loadings, { => false })?
+    let _ = sys.threads.wait_for([ready.handle(), process.handle()], .Some(1_000))
+}
+
+/// A recording that is compacted while a player has it open.
+priv fn is_kept_for_a_player(segments: [Vec<u8>]) -> bool needs { Outside } fails { Failed } {
+    let seen: Mutex<Option<record.file.RevisionPlace>> = Mutex.new<Option<record.file.RevisionPlace>>(.None)
+    let ended = try publish.made.write_while_open("a.battleplan", "0123abcd-0123-4567-89ab-0123456789ab", segments, .None, 200, { => look(seen) })
+    let saved = Mutex.into_inner(move seen)
+    let compactions = (move ended)?
+    compactions.len() > 0 && saved is .Some(place) && record.session.holds_revision("a.battleplan", place)
+}
+
+priv fn look(seen: Mutex<Option<record.file.RevisionPlace>>) needs { record.file.Reading } {
+    let newest = try record.session.Newest.of("a.battleplan")
+    if newest is .Ok(found) { seen.with { mut seen => seen = found.saved } }
+}
+
+/// Everything above, one after the other.
+priv fn call_all(pace: record.session.Pace, exit: record.settings.Exit) -> bool needs { Outside } fails { Failed } {
+    let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let written = write_capture("journal", "a.battleplan", publish.live.Lent { pace, beside: .None, installed })?
+    let finalized = record_session(publish.session.Places { session: "session", recordings: "recordings" }, installed, exit, Atomic.new(true))?
+    written > 0 && finalized.errors.is_empty() && is_kept_for_a_player([])?
+}
+
+test "the calls of the recorder compile" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+            let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+            let done = try call_all(pace, exit)
+            exit.close()
+            pace.close()
+            assert done?
+        }
+    }
+}
+
+test "the calls that reach the game compile" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, publish.games.Native, sys.files.Native, sys.threads.Handles } {
+            let loadings = publish.games.Loadings.new()
+            let attached = try attach("collector.dll", loadings)
+            loadings.close()
+            attached?
+        }
+    }
+}

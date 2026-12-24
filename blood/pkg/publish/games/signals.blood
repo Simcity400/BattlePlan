@@ -1,0 +1,43 @@
+/// What the recorder and the collector tell each other through Windows, and where the game and its files are.
+namespace publish.games
+
+/// An event with a name, which stays set until somebody resets it.
+pub linear struct Event { priv handle: u64 }
+
+/// Makes one, or opens the one that has this name.
+pub fn Event.create(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+/// Refused when there is none.
+pub fn Event.open(name: str) -> Event needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+pub fn Event.close(move event: Event) needs { Native } {
+    let Event { .. } = move event
+    sys.missing()
+}
+pub fn Event.set(event: Event) needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+pub fn Event.is_set(event: Event) -> bool needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+/// For `sys.threads.wait_for`, which waits without keeping a place in the pool of tasks:
+///
+/// ```
+/// match sys.threads.wait_for([done.handle(), process.handle()], .Some(1_000)) {
+///     .Some(0) => ..                                                         // the collector is done
+///     .Some(_) => ..                                                         // the game has ended
+///     .None => ..                                                            // a second went by
+/// }
+/// ```
+pub fn Event.handle(event: Event) -> u64 { event.handle }
+
+/// A name that only one program on this computer holds. It ends with the program at the latest.
+pub linear struct Claim { priv handle: u64 }
+
+/// Nothing when another program holds it.
+pub fn Claim.take(name: str) -> Option<Claim> needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+pub fn Claim.release(move claim: Claim) needs { Native } {
+    let Claim { .. } = move claim
+    sys.missing()
+}
+
+/// The player's folder of the game: below the Documents that Windows names, or in OneDrive or the user's profile.
+pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { publish.Failed } { sys.missing() }
+
+/// Where Steam installed the game.
+pub fn game_folder() -> str needs { Native, std.sys.Fs } fails { publish.Failed } { sys.missing() }
