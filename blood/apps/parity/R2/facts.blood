@@ -84,13 +84,25 @@ pub fn compare_facts(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { r
     differences(f, "facts", mut seen)?
 }
 
-/// Compares the answers with those in NAME.text, line by line.
+priv const ALIKE_NO_MORE: u64 = std.u64.MAX
+
+/// Compares the answers with those in NAME.text, line by line, and names the questions that are asked often and always answered
+/// alike: such a question compares next to nothing.
 fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let expected = std.sys.Fs.read_text("${f.folder}/$name.text")?
     let mine = f.text.split("\n")
     let theirs = expected.split("\n")
     let wrong: u64 = 0
     let asked: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let same: std.BTreeMap<str, (u64, u64)> = std.BTreeMap.new()
+    for i in 0..theirs.len() {
+        let own = theirs[i].split("=")[0].clone()
+        let (first, times) = same.remove(own) ?? (i, 0u64)
+        same.insert(own, (first, if times == ALIKE_NO_MORE || theirs[first] != theirs[i] { ALIKE_NO_MORE } else { times + 1 }))
+    }
+    let alike = ""
+    same.for_each { question, seen_so => if seen_so.1 > 5 && seen_so.1 != ALIKE_NO_MORE { alike.push(" $question (${seen_so.1})") } }
+    if alike != "" { seen.said.push_str("$name: always answered alike:$alike\n") }
     for i in 0..std.num.min(mine.len(), theirs.len()) {
         if mine[i] == theirs[i] { continue }
         wrong += 1
