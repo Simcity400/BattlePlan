@@ -142,17 +142,17 @@ priv fn threat_marks(options: views.shared.Options, on: views.shared.Ground, mut
     for at in 0..marks.len() { if names.texts[facts.world.THREAT_REASON][at] is .Some(text) { marks[at].text = text.clone() } }
     marks
 }
+/// Why the log of threats cannot be told, or nothing when it can: a chart without its markers is still a chart.
+priv fn log_refusal(work: views.shared.Work) -> Option<str> fails { views.shared.Fault } {
+    let _ = work.page(0) catch { why => match why { .Rewritten(refused) => fail .Rewritten(refused), .Blocked(own) => return .Some("$own") } }
+    .None
+}
 /// `world-tension/lines`
 fn tension_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let markers: Vec<views.shared.Markers> = []
     if options.toggle(MARKERS) {
         work.has_countries(on)
-        let why: Option<str> = match try work.page(0) {
-            .Ok(_) => .None
-            .Err(.Rewritten(refused)) => fail .Rewritten(refused)
-            .Err(.Blocked(own)) => .Some("$own")
-        }
-        if why is .Some(own) { markers.push(views.shared.no_markers(work.lines(0)?.frame.first, own)) } else {
+        if log_refusal(work)? is .Some(own) { markers.push(views.shared.no_markers(work.lines(0)?.frame.first, own)) } else {
             let marks = threat_marks(options, on, mut work)?
             markers.push(views.shared.Markers { markers: threat_markers(marks), gaps: views.shared.marker_gaps(work.page(0)?, on.hour()) })
         }
