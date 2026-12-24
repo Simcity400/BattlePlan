@@ -129,3 +129,41 @@ test "what no signal touched is not read again, and what one touched is" {
         }
     }
 }
+
+/// Once `armed`, the game takes the divisions off their order right behind the reading of those assigned to it: `gone` is
+/// set, the list is empty from then on, and the army has another stamp.
+layer TakenOff(armed: view std.cell.Cell<bool>, gone: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        if address == HIS_ORDER + 0x210 {
+            if gone.get() { for i in 0..to.len() { to[i] = 0 } }
+            if armed.get() { gone.set(true) }
+        }
+        is_read
+    }
+    ..
+}
+layer StampOfGone(gone: view std.cell.Cell<bool>): MembershipSignals {
+    fn group(_group: u64) -> Option<(u64, u64)> { .Some((1, if gone.get() { 2 } else { 1 })) }
+}
+
+test "an order taken away while an army is read is not kept for any of its divisions" {
+    let second: u64 = 0x1800
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    scene.list(HIS_ORDER + 0x210, ASSIGNED, 2)
+    scene.u64(ASSIGNED + 8, second + 0xb8)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }, DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(second, 2) }]
+    let armed: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let cache = MembershipCache.new()
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        provide { TakenOff(armed, gone), StampOfGone(gone) } {
+            assert cache.has_orders(seeds) == [.Ok(true), .Ok(true)]
+            armed.set(true)
+            // Both had their order when this pass read it.
+            assert cache.has_orders(seeds) == [.Ok(true), .Ok(true)] && gone.get()
+            for _ in 0..3 { assert cache.has_orders(seeds) == [.Ok(false), .Ok(false)] }
+        }
+    }
+}

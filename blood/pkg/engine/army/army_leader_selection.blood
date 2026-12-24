@@ -2,9 +2,11 @@
 namespace engine.army
 
 /// What a division knows of its commander: his address and his handle, the set of modifiers it goes by, and whether its
-/// army is in training. `leader` and `training` are `.None` for a division without an army.
+/// army is in training. `leader` and `training` are `.None` for a division without an army. `is_army` says that the army
+/// was found to be one.
 @derive(Eq)
 pub struct ArmyLeaderSelected {
+    pub is_army: bool
     pub leader: Option<Result<u64, engine.memory.Refused>>
     pub handle: Option<u64>
     pub block: Result<Option<MovementBlock>, engine.memory.Refused>
@@ -28,7 +30,7 @@ pub layer SelectionCarry.Nothing: SelectionCarry { }
 @derive(Copy, Eq)
 pub struct SelectionCounts { pub groups: u64 = 0, pub carried_groups: u64 = 0, pub leaders: u64 = 0, pub carried: u64 = 0 }
 
-priv struct GroupSelection { leader: Result<u64, engine.memory.Refused>, handle: Option<u64>, training: Result<u8, engine.memory.Refused>, hq_provider: Option<u64> }
+priv struct GroupSelection { is_army: bool, leader: Result<u64, engine.memory.Refused>, handle: Option<u64>, training: Result<u8, engine.memory.Refused>, hq_provider: Option<u64> }
 
 priv const SELECTED_GROUP: engine.memory.Shape<OrdersGroup> = engine.memory.Shape.new([
     OrdersGroup.VTABLE_FIELD.part(), OrdersGroup.HANDLE.part(), OrdersGroup.HQ_PROVIDER.part(), OrdersGroup.LEADER.part(), OrdersGroup.TRAINING.part()
@@ -47,7 +49,7 @@ pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCoun
         counts.groups += 1
         if SelectionCarry.group(group) is .Some(fields) {
             counts.carried_groups += 1
-            groups.insert(group, GroupSelection { leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) })
+            groups.insert(group, GroupSelection { is_army: true, leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) })
         } else { unread.push(group) }
     }
     let rows = engine.memory.gather(move unread, SELECTED_GROUP)
@@ -60,7 +62,7 @@ pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCoun
     for seed in mut seeds {
         let group = seed.orders_group ?? 0
         let found = groups.get_view(group)
-        let selected = ArmyLeaderSelected { leader: .None, handle: .None, block: .Ok(.None), training: .None }
+        let selected = ArmyLeaderSelected { is_army: false, leader: .None, handle: .None, block: .Ok(.None), training: .None }
         if found is .Some(army) {
             let leader = army.leader.clone()
             if leader is .Ok(address) && handles.get_view(address) is .Some(handle) {
@@ -70,6 +72,7 @@ pub fn ArmyLeader.capture_selections(mut seeds: [DivisionSeed]) -> SelectionCoun
                 }
             }
             memo.know(group, leader, army.hq_provider)
+            selected.is_army = army.is_army
             selected.leader = .Some(move leader)
             selected.training = .Some(army.training.clone())
         }
@@ -92,6 +95,7 @@ priv fn read_group(rows: engine.memory.Gathered<OrdersGroup>, row: u64) -> Group
     if !rows.is_whole(row) {
         let training = group.read(OrdersGroup.TRAINING)
         return GroupSelection {
+            is_army: false
             leader: try group_leader(group.address)
             handle: .None
             training: if training is .Some(flag) { .Ok(flag) } else { .Err(engine.memory.Refused { why: "division presentation field unreadable" }) }
@@ -101,10 +105,10 @@ priv fn read_group(rows: engine.memory.Gathered<OrdersGroup>, row: u64) -> Group
     let fields = GroupFields { leader: rows.get(row, OrdersGroup.LEADER) ?? 0, training: rows.get(row, OrdersGroup.TRAINING) ?? 0, hq_provider: rows.get(row, OrdersGroup.HQ_PROVIDER) ?? 0 }
     let handle = rows.get(row, OrdersGroup.HANDLE) ?? 0
     if !is_group_table(rows.get(row, OrdersGroup.VTABLE_FIELD) ?? 0) || handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE {
-        return GroupSelection { leader: .Err(engine.memory.Refused { why: HQ_ROOT.group.clone() }), handle: .None, training: .Ok(fields.training), hq_provider: .None }
+        return GroupSelection { is_army: false, leader: .Err(engine.memory.Refused { why: HQ_ROOT.group.clone() }), handle: .None, training: .Ok(fields.training), hq_provider: .None }
     }
     SelectionCarry.group_read(group.address, fields)
-    GroupSelection { leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) }
+    GroupSelection { is_army: true, leader: .Ok(fields.leader), handle: .None, training: .Ok(fields.training), hq_provider: .Some(fields.hq_provider) }
 }
 
 /// The handle of each leader. It may be missing where he is known to be one.
