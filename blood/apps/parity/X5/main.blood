@@ -1,0 +1,336 @@
+/// `X5 CASES OUT`: one line for each case, the same as `oracle/src/main.rs` writes with the app's libraries.
+/// A case is a kind, its options, a file and what to do to the file first.
+namespace parity_x5
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: X5 CASES OUT")
+            return 2
+        }
+        try {
+            answer_all(args[0], args[1])?
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } fails { Failure } {
+    let lines = (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
+    let said = std.bytes.Bytes.new()
+    for index in 0..lines.len() {
+        let parts = lines[index].split("\t")
+        if parts.len() != 4 { fail Failure { text: "case $index is not whole" } }
+        let path = parts[2]
+        let bytes = std.sys.Fs.read(path) catch { _ => fail Failure { text: "cannot read $path" } }
+        change(mut bytes, parts[3])
+        let text = answer(parts[0], parts[1], move bytes) catch {
+            codec.Refused { why } => "refused: $why"
+            Failure { text } => fail Failure { text }
+        }
+        said.push_str("$index\t${text.replace("\n", "\\n")}\n")
+    }
+    std.sys.Fs.write(out, said.into_vec()) catch { _ => fail Failure { text: "cannot write $out" } }
+}
+
+priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64, codec.webp.Library, codec.zstd.Library } fails { codec.Refused, Failure } {
+    match kind {
+        "lz4" => file(codec.lz4.compress(bytes))
+        "zstd" => zstd(bytes, options)?
+        "png" => read_png(bytes, options)?
+        "picture" => picture(bytes, options)?
+        "jpeg" => read_jpeg(bytes)?
+        "pngwrite" => write_png(bytes, options)?
+        "inflate" => inflate(bytes, options)
+        "gif" => write_gif(bytes, options)?
+        "webp" => write_webp(bytes, options)?
+        "wave" => pcm(codec.sound.decode_wave(bytes) catch { refusal => fail codec.Refused { why: refusal.text() } })
+        "ogg" => {
+            let stream = codec.sound.Stream.open(move bytes)?
+            let whole = codec.sound.Pcm { rate: 0, channels: 0, format: .F32, samples: [] }
+            while stream.next()? is .Some(packet) {
+                whole.rate = packet.rate
+                whole.channels = packet.channels
+                whole.samples.append_copy(packet.samples)
+            }
+            if whole.channels == 0 { fail codec.Refused { why: "Ogg Vorbis stream without audio" } }
+            plain(mut whole.samples)
+            pcm(whole)
+        }
+        "probe" => {
+            codec.sound.check_ogg(move bytes)?
+            "sound"
+        }
+        "stream" => stream(move bytes)?
+        _ => fail Failure { text: "no such kind: $kind" }
+    }
+}
+
+/// `flip:AT:MASK`, `cut:LENGTH`, `add:BYTE:COUNT`, `fill:AT:COUNT:BYTE`, joined by `;`. Places count modulo the length.
+priv fn change(mut bytes: Vec<u8>, recipe: str) {
+    if recipe == "-" { return }
+    for step in recipe.split(";") {
+        let parts = step.split(":")
+        let n = [number(part) for part in parts]
+        match parts[0] {
+            "flip" => if !bytes.is_empty() {
+                let at = n[1] % bytes.len()
+                bytes[at] = bytes[at] ^ n[2].to_u8()
+            }
+            "cut" => bytes.truncate(std.num.min(n[1], bytes.len()))
+            "add" => for _ in 0..n[2] { bytes.push(n[1].to_u8()) }
+            "fill" => if !bytes.is_empty() {
+                let at = n[1] % bytes.len()
+                for i in at..std.num.min(at + n[2], bytes.len()) { bytes[i] = n[3].to_u8() }
+            }
+            _ => assert false
+        }
+    }
+}
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// What stands behind `name=` among the options, or nothing behind a bare `name`.
+priv fn option(options: str, name: str) -> Option<str> {
+    for part in options.split(",") {
+        if part == name { return .Some("") }
+        if part.starts_with("$name=") { return .Some("${part[name.len() + 1..]}") }
+    }
+    .None
+}
+priv fn has(options: str, name: str) -> bool { option(options, name).is_some() }
+
+priv fn hash(bytes: [u8]) -> str { hex(std.crypto.sha256(bytes)) }
+priv fn file(bytes: [u8]) -> str { "${bytes.len()} ${hash(bytes)}" }
+
+priv fn zstd(raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.Refused } {
+    zstd_twice(raw, options) catch { codec.zstd.Refused { why } => fail codec.Refused { why: why.clone() } }
+}
+
+/// Twice, because the app keeps its packers.
+priv fn zstd_twice(raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let effort = codec.zstd.Effort {
+        level: number(option(options, "level") ?? "").to_i32(), window_log: number(option(options, "window") ?? "").to_u32(), long_distance: has(options, "far")
+    }
+    let packer = codec.zstd.Packer.open(effort)?
+    defer packer.close()
+    let first = zstd_once(mut packer, raw, options)?
+    let second = zstd_once(mut packer, raw, options)?
+    "$first $second"
+}
+
+priv fn zstd_once(mut packer: codec.zstd.Packer, raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let way = option(options, "way") ?? ""
+    let base = if way == "on" { raw.len() / 3 } else { 0 }
+    let want = raw[base..]
+    let out: Vec<u8> = []
+    if way == "whole" { packer.pack(want, mut out)? }
+    if way == "long" { packer.pack_long(want, mut out)? }
+    if way == "on" {
+        let whole = packer.pack_on(raw[..base], want, mut out) { => true }?
+        assert whole
+    }
+    let said = file(out)
+    if option(options, "break") is .Some(at) {
+        let at = number(at) % out.len()
+        out[at] = out[at] ^ 0x10
+    }
+    let back = Vec.zeroed_u8(want.len())
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let count = try { if base == 0 { unpacker.unpack(out, mut back)? } else { unpacker.unpack_on(raw[..base], out, mut back)? } }
+    match count {
+        .Ok(count) => "$said ${file(back[..count])}"
+        .Err(refused) => "$said ${refused.why}"
+    }
+}
+
+priv fn width_of(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 0) }
+priv fn height_of(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 4) }
+
+priv fn write_png(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let packing: codec.png.Packing = if has(options, "fast") { .Fast } else if has(options, "fastest") { .Fastest } else { .Balanced }
+    let srgb = has(options, "srgb")
+    if !has(options, "rgb") { return file(codec.png.write(width_of(bytes), height_of(bytes), .Rgba, bytes[8..], packing, srgb)?) }
+    let rgb = [bytes[i] for i in 8..bytes.len() if i % 4 != 3]
+    file(codec.png.write(width_of(bytes), height_of(bytes), .Rgb, rgb, packing, srgb)?)
+}
+
+priv fn read_png(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let limit: u64 = if option(options, "limit") is .Some(limit) { number(limit) } else { 67_108_864 }
+    let how = codec.png.Reading { expand: has(options, "expand"), alpha: has(options, "alpha"), strip_16: has(options, "strip"), limit, ignore_texts: has(options, "notexts"), buffered: has(options, "buffered") }
+    try {
+        if has(options, "header") {
+            let h = codec.png.header(bytes, how)?
+            return "${h.width} ${h.height} ${h.color.name()} ${h.depth} ${h.interlaced}"
+        }
+        if has(options, "check") {
+            codec.png.check(bytes, how)?
+            return "whole"
+        }
+        let p = codec.png.read(bytes, how)?
+        "${p.width} ${p.height} ${p.color.name()} ${p.depth} ${p.row_bytes} ${hash(p.pixels)}"
+    } catch {
+        codec.png.Fault.Limits => fail codec.Refused { why: "limits" }
+        codec.png.Fault.Io(why) => fail codec.Refused { why: "io $why" }
+        codec.png.Fault.Format(why) => fail codec.Refused { why: "format $why" }
+        codec.png.Fault.Parameter(why) => fail codec.Refused { why: "parameter $why" }
+    }
+}
+
+/// As the ZIP reader asks for a member: sixteen KiB in, sixty-four out, until `size` bytes are there.
+priv fn inflate(bytes: [u8], options: str) -> str {
+    let size = number(option(options, "size") ?? "0")
+    let grain = number(option(options, "grain") ?? "16384")
+    let room = number(option(options, "room") ?? "65536")
+    let z = codec.deflate.Inflate.new()
+    let out = std.bytes.Bytes.new()
+    let calls = std.bytes.Bytes.new()
+    let piece: Vec<u8> = Vec.filled(room, 0)
+    let from: u64 = 0
+    let to: u64 = 0
+    while out.len() < size {
+        if from == to && to < bytes.len() { to = std.num.min(to + grain, bytes.len()) }
+        let step = z.step(bytes[from..to], mut piece.slice_mut(0, std.num.min(size - out.len(), room)))
+        from += step.taken
+        out.push_bytes(piece[..step.made])
+        calls.push_str("${step.taken} ${step.made} ${step.going};")
+        if !step.going || (step.taken == 0 && step.made == 0 && to == bytes.len()) { break }
+    }
+    "${out.len()} ${hash(out)} ${hash(calls)}"
+}
+
+/// Every frame is the same picture, turned upside down by its pixels when the frame's number is odd.
+priv fn frame(pixels: [u8], index: u64) -> Vec<u8> {
+    let turned = pixels.to_vec()
+    if index % 2 == 1 { for i in 0..pixels.len() { turned[i] = pixels[pixels.len() - 4 - i / 4 * 4 + i % 4] } }
+    turned
+}
+
+priv fn write_gif(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let writer = codec.gif.Writer.new(width_of(bytes).to_u16(), height_of(bytes).to_u16())
+    let said = std.crypto.Sha256.new()
+    let length: u64 = 0
+    for index in 0..number(option(options, "frames") ?? "") {
+        add_frame(mut writer, bytes[8..], index, number(option(options, "colours") ?? ""))?
+        let part = writer.take()
+        length += part.len()
+        said.update(part)
+    }
+    let last = writer.finish()
+    said.update(last)
+    "${length + last.len()} ${hex(said.finish())}"
+}
+
+/// Makes the frame here and not in the loop, which would hold the last one while it makes the next.
+priv fn add_frame(mut writer: codec.gif.Writer, pixels: [u8], index: u64, most: u64) fails { codec.Refused } {
+    let rgba = frame(pixels, index)
+    let colours = codec.gif.Colours.of(10, most, rgba)
+    let indices: Vec<u8> = Vec.from_fn(rgba.len() / 4) { i => colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() }
+    writer.add(3 + index.to_u16(), colours.rgb(), indices)?
+}
+
+priv fn write_webp(bytes: [u8], options: str) -> str needs { codec.webp.Library } fails { codec.Refused } {
+    let quality = std.num.parse_f64(option(options, "quality") ?? "") ?? 0.0
+    let size: Option<u64> = if option(options, "size") is .Some(size) { .Some(number(size)) } else { .None }
+    let frames = number(option(options, "frames") ?? "")
+    let writer = codec.webp.Writer.new(width_of(bytes), height_of(bytes), quality.to_f32(), size)?
+    for index in 0..frames {
+        let added = try writer.add(frame(bytes[8..], index), index.to_i32() * 40)
+        if added is .Err(refused) {
+            let why = refused.why.clone()
+            writer.close()
+            fail codec.Refused { why }
+        }
+    }
+    file(writer.finish(frames.to_i32() * 40)?)
+}
+
+/// The same steps as the app's reader of loose pictures.
+priv fn picture(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let format: codec.picture.Format = match options {
+        "tga" => .Tga
+        "bmp" => .Bmp
+        "ico" => .Ico
+        "png" => .Png
+        _ => if codec.picture.guess(bytes) is .Some(format) { format } else { return "unknown" }
+    }
+    if format != .Bmp && format != .Ico && format != .Png && format != .Tga { return format.name() }
+    try {
+        let opened = codec.picture.open(bytes, format)?
+        let head = "${format.name()} ${opened.width} ${opened.height} ${opened.rgba8} ${opened.total_bytes}"
+        if opened.width == 0 || opened.height == 0 || opened.width > 16_384 || opened.height > 16_384 { return head }
+        if opened.total_bytes > 536_870_912 { return "$head too much" }
+        "$head ${hash(opened.rgba(bytes)?)}"
+    } catch {
+        codec.picture.Fault.Limits(why) => fail codec.Refused { why: "${format.name()} limits $why" }
+        codec.picture.Fault.Other(why) => fail codec.Refused { why: "${format.name()} other $why" }
+    }
+}
+
+priv fn read_jpeg(bytes: [u8]) -> str fails { codec.Refused } {
+    let opened = codec.jpeg.open(bytes)?
+    if opened.width > 16_384 || opened.height > 16_384 { fail codec.Refused { why: "too large ${opened.width}x${opened.height}" } }
+    let d = opened.decode(bytes)?
+    "${d.width} ${d.height} ${d.components} ${d.cmyk} ${hash(d.samples)}"
+}
+
+/// In pieces, so that memory.py sees what the decoder holds and not a copy of ours.
+priv fn hash_floats(mut said: std.crypto.Sha256, samples: [f32]) {
+    let at: u64 = 0
+    while at < samples.len() {
+        let end = std.num.min(at + 4096, samples.len())
+        let bytes: Vec<u8> = Vec.with_capacity((end - at) * 4)
+        for sample in samples[at..end] { bytes.push_u32_le(sample.to_bits()) }
+        said.update(bytes)
+        at = end
+    }
+}
+
+priv fn hex(sum: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for byte in sum { text.push_hex(byte.to_u64(), 2, .Lower) }
+    text.to_str() ?? ""
+}
+
+/// A damaged Vorbis file can make sums that are no number. Rust leaves the bits of such a NaN open, so all count as one.
+priv fn plain(mut samples: Vec<f32>) {
+    for i in 0..samples.len() { if samples[i].is_nan() { samples[i] = std.f32.from_bits(0x7fc0_0000) } }
+}
+
+priv fn pcm(sound: codec.sound.Pcm) -> str {
+    let format = match sound.format {
+        .U8 => "U8"
+        .S16 => "S16"
+        .S32 => "S32"
+        .F32 => "F32"
+    }
+    let said = std.crypto.Sha256.new()
+    hash_floats(mut said, sound.samples)
+    "${sound.rate} ${sound.channels} $format ${sound.samples.len()} ${hex(said.finish())}"
+}
+
+priv fn stream(move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
+    let stream = codec.sound.Stream.open(move bytes)?
+    let packets: u64 = 0
+    let said = std.crypto.Sha256.new()
+    loop {
+        let next = stream.next() catch { codec.Refused { why } => fail codec.Refused { why: "after $packets: $why" } }
+        let .Some(packet) = next else { break }
+        packets += 1
+        let head = std.bytes.Bytes.new()
+        head.push_str("${packet.rate} ${packet.channels} ${packet.samples.len()};")
+        said.update(head.into_vec())
+        plain(mut packet.samples)
+        hash_floats(mut said, packet.samples)
+    }
+    "$packets packets ${hex(said.finish())}"
+}
