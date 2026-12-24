@@ -22,6 +22,9 @@ priv fn Words.number(mut words: Words) -> i64 {
 }
 
 priv struct Scene {
+    spent: [Spent; 4]
+    is_busy: bool
+    is_timed: bool
     words: Words
     feed: collector.observe.events.feed.Feed
     lines: Vec<Line>
@@ -35,16 +38,18 @@ priv struct Scene {
     reserved: Set<u64>
 }
 priv bundle Staged = {
+    std.sys.Clock,
     engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, sys.blocks.Native
 }
 
 /// `plots SCRIPT FEED_HOOKS OUT`: all games of the script are worlds of one session, as if one save was loaded after the other.
-fn plots(script: str, defs: str, out: str) needs {
-    std.sys.Fs, std.sys.Stdio, collector.slots.Native, collector.memory.Keeping, sys.blocks.Native, engine.memory.Native
+fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
+    std.sys.Fs, std.sys.Stdio, std.sys.Clock, collector.slots.Native, collector.memory.Keeping, sys.blocks.Native, engine.memory.Native
 } fails { Failure } {
     let lines = lines_of(read_file(defs)?.into_str() ?? "", false)
     let nobody = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
     let scene = Scene {
+        spent: [Spent {}; 4], is_busy: false, is_timed
         words: Words { text: read_file(script)?, at: 0 }
         feed: collector.observe.events.feed.Feed.new(.None, nobody) catch { engine.memory.Refused { why } => fail Failure { text: why } }
         places: Map.new(), counts: Vec.filled(lines.len(), 0u64), lines: [], events: [], number: 0, world: 0, last: .None, text: "", reserved: Set.new()
@@ -71,6 +76,7 @@ fn plots(script: str, defs: str, out: str) needs {
     }
     collector.observe.events.feed.close()
     for i in 0..scene.lines.len() { if scene.counts[i] != 0 { std.sys.Stdio.eprintln("${scene.counts[i]} ${scene.lines[i].name}") } }
+    push_spent(scene.spent)
     write_file(out, scene.text)?
 }
 
@@ -140,12 +146,15 @@ priv fn Scene.take(mut scene: Scene) needs { Staged } {
 priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Staged } {
     if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
     scene.counts[line] += 1
+    let began = std.sys.Clock.now()
     let kept = collector.observe.events.feed.AIDS.with { mut aids =>
         let at = seen
         collector.observe.events.feed.act(std.arena.Ordinal.of(line), is_after, mut at, mut aids)
         at.kept
     }
+    scene.spent[HOOKS].ns += std.sys.Clock.now() - began
     if kept is .Some(words) { seen.kept = words }
+    scene.is_busy = true
     scene.take()
 }
 priv fn Scene.hook(mut scene: Scene) needs { Staged } {
@@ -160,6 +169,7 @@ priv fn Scene.hook(mut scene: Scene) needs { Staged } {
     let before: Option<collector.observe.events.feed.Inside> = .None
     if place == TARGETED.at { before = .Some(enter(.TargetedDecision)) }
     scene.act(line, false, mut seen)
+    scene.spent[HOOKS].times += 1
     seen.result = scene.go()
     scene.act(line, true, mut seen)
     if before is .Some(inside) { inside.go() }
@@ -170,6 +180,7 @@ priv fn Scene.tap(mut scene: Scene) needs { Staged } {
     for i in 0u64..16 { seen.registers[i] = scene.words.hex() }
     seen.stack = scene.words.hex()
     let .Some(line) = scene.places.lookup(place) else { assert false; return }
+    scene.spent[HOOKS].times += 1
     scene.act(line, true, mut seen)
 }
 /// What politics' hooks do around an effect of a decision.
@@ -189,10 +200,18 @@ priv fn Scene.look(mut scene: Scene, hour: i32, is_forced: bool, is_lost: bool) 
     let follows = if scene.last is .Some(before) { before + 1 == hour } else { false }
     scene.last = .Some(hour)
     let hooks = collector.observe.events.feed.Hooks { feed: .None, others: true, verdicts: .None, windows: .None }
+    let kind = if !follows { FIRST } else if scene.is_busy { BUSY } else { QUIET }
+    let (began, allocations, bytes) = (std.sys.Clock.now(), std.perf.heap_allocs(), std.perf.heap_bytes())
     let row = scene.feed.look(scene.events, scene.world, hour, is_forced || !follows, hooks)
+    scene.spent[kind].ns += std.sys.Clock.now() - began
+    scene.spent[kind].allocations += std.perf.heap_allocs() - allocations
+    scene.spent[kind].bytes += std.perf.heap_bytes() - bytes
+    scene.spent[kind].times += 1
+    scene.is_busy = false
     if is_lost { return }
     scene.feed.settled()
     scene.events.clear()
+    if scene.is_timed { return }
     row.windows = .NotRecorded
     push_row(mut scene.text, hour, row)
 }

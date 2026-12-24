@@ -1,32 +1,71 @@
-"""python plotted.py RUST OURS [--first N] : compares the rows of the event feed over made-up games (`plots.py`), game by game and hour by hour.
+"""python plotted.py SCRIPT RUST OURS [--first N] : compares the rows of the event feed over made-up games (`plots.py`), game by game and hour by hour.
 
-The numbers that each side gives to decisions and to coming events are labels, as in `compare.py`: one for one, as long as the world stands. A game may load another
-save, so labels are held together from one `game` to the next, for a number is never given twice."""
+- The numbers that each side gives to decisions and to coming events are labels, as in `compare.py`: one for one, as long as the world stands. The script says where another begins.
+- Event numbers must rise by one from event to event within a row, and never fall from row to row. After a frame that was lost the two sides may lie apart, so what an event has in
+  front of the first of its row is compared. The counts of a row are compared by what they have grown since the row before.
+"""
 import re
 import sys
 
 from compare import LABEL
 
+NUMBER = re.compile(r"^event (\d+) ")
+
 
 def hours(path):
-    game, found = None, {}
+    game, found = None, []
     for line in open(path, encoding="utf-8", errors="surrogateescape"):
         line = line.rstrip("\n")
         if line.startswith("game "):
             game = line
         elif line.startswith("hour "):
-            now = (game, line.split()[1], len(found))
-            found[now] = [line]
+            found.append((game, line.split()[1], [line]))
         else:
-            found[now].append(line)
-    return list(found.items())
+            found[-1][2].append(line)
+    return found
+
+
+def worlds(script):
+    """For each row, which world it belongs to. A lost frame has no row."""
+    world, found = 0, []
+    for line in open(script, encoding="ascii"):
+        if line[0] in "GN":
+            world += 1
+        elif line[0] == "B" and line.split()[3] == "0":
+            found.append(world)
+    return found
+
+
+class Side:
+    def __init__(self, name):
+        self.name, self.last, self.counts, self.wrong = name, -1, [0] * 4, []
+
+    def settle(self, row, place):
+        settled, first = [], None
+        for line in row:
+            if found := NUMBER.match(line):
+                number = int(found[1])
+                first = number if first is None else first
+                if number <= self.last:
+                    self.wrong.append(f"{place}: {self.name} gives {number} after {self.last}")
+                self.last = number
+                line = f"event +{number - first} {line[found.end():]}"
+            elif line.startswith("counts "):
+                now = [int(word) for word in line.split()[1:]]
+                line = "counts " + " ".join(str(x - y) for x, y in zip(now, self.counts))
+                self.counts = now
+            settled.append(line)
+        return settled
 
 
 def main():
     first = int(sys.argv[sys.argv.index("--first") + 1]) if "--first" in sys.argv else 8
-    rust, ours = hours(sys.argv[1]), hours(sys.argv[2])
-    there, back, kinds, wrong = {}, {}, {}, []
-    same = events = 0
+    of_world, rust, ours = worlds(sys.argv[1]), hours(sys.argv[2]), hours(sys.argv[3])
+    kinds, wrong, bad = {}, [], set()
+    same = events = labels = 0
+    if not len(of_world) == len(rust) == len(ours):
+        wrong.append(f"{len(of_world)} rows in the script, {len(rust)} of Rust's and {len(ours)} of ours")
+    sides, there, back, world = (Side("Rust"), Side("ours")), {}, {}, None
 
     def alike(a, b):
         x, y = LABEL.search(a), LABEL.search(b)
@@ -37,21 +76,10 @@ def main():
         kind = "decision" if x[2] == "decision" else "delayed"
         return there.setdefault((kind, x[1]), y[1]) == y[1] and back.setdefault((kind, y[1]), x[1]) == x[1]
 
-    if [key for key, _ in rust] != [key for key, _ in ours]:
-        wrong.append(f"{len(rust)} hours of Rust's and {len(ours)} of ours")
-    bad, before = set(), [[0] * 4, [0] * 4]
-
-    def told(side, row):
-        """The counts go on over all games; what a row adds to them is held against the other side."""
-        for i, line in enumerate(row):
-            if line.startswith("counts "):
-                now = [int(word) for word in line.split()[1:]]
-                more, before[side] = [x - y for x, y in zip(now, before[side])], now
-                return [*row[:i], *row[i + 1:], "counts " + " ".join(map(str, more))]
-        return row
-
-    for (key, a), (_, b) in zip(rust, ours):
-        a, b = told(0, a), told(1, b)
+    for at, (game, hour, a), (_, _, b) in zip(of_world, rust, ours):
+        if at != world:
+            labels, world, there, back = labels + len(there), at, {}, {}
+        a, b = sides[0].settle(a, (game, hour)), sides[1].settle(b, (game, hour))
         for i in range(max(len(a), len(b))):
             x, y = a[i] if i < len(a) else "(nothing)", b[i] if i < len(b) else "(nothing)"
             if alike(x, y):
@@ -62,15 +90,16 @@ def main():
                     name = found[1] if found else "source " + x.split()[5]
                     kinds[name] = kinds.get(name, 0) + 1
                 continue
-            if key[0] not in bad:
-                context = "".join(f"\n       = {line[:200]}" for line in a[max(i - 3, 0):i])
-                wrong.append(f"{key[0]} hour {key[1]} line {i} of {len(a)} and {len(b)}{context}\n  rust {x[:600]}\n  ours {y[:600]}")
-            bad.add(key[0])
+            if game not in bad:
+                context = "".join(f"\n       = {line[:200]}" for line in a[max(i - 2, 0):i])
+                wrong.append(f"{game} hour {hour} line {i} of {len(a)} and {len(b)}{context}\n  rust {x[:500]}\n  ours {y[:500]}")
+            bad.add(game)
             break
+    wrong += sides[0].wrong + sides[1].wrong
     for line in wrong[:first]:
         print(line)
     print("equal lines by kind: " + ", ".join(f"{name} {count}" for name, count in sorted(kinds.items(), key=lambda one: -one[1])))
-    print(f"{len({key[0] for key, _ in rust})} games, {len(rust)} hours, {events} events, {same} equal lines, {len(there)} labels. Games that differ: {len(bad)}")
+    print(f"{len({game for game, _, _ in rust})} games, {len(rust)} hours, {events} events, {same} equal lines, {labels + len(there)} labels. Games that differ: {len(bad)}")
     return 1 if wrong else 0
 
 

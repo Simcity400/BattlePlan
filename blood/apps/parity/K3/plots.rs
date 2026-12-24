@@ -7,7 +7,39 @@ use collector_observers::{
 use engine_native::{ccountry, cgame_state};
 use engine_native_memory::{memory::LiveMemory, read};
 use replay_data::event_feed_rows::{EventFeedCountry, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource};
-use std::{cell::RefCell, collections::BTreeSet, collections::HashMap, error::Error, fmt::Write};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    error::Error,
+    fmt::Write,
+    time::Instant,
+};
+
+struct Counted;
+static mut ALLOCATIONS: u64 = 0;
+static mut BYTES: u64 = 0;
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe {
+            ALLOCATIONS += 1;
+            BYTES += layout.size() as u64;
+            System.alloc(layout)
+        }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(at, layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        unsafe {
+            ALLOCATIONS += 1;
+            BYTES += size as u64;
+            System.realloc(at, layout, size)
+        }
+    }
+}
+#[global_allocator]
+static HEAP: Counted = Counted;
 
 const BASE: usize = 0x10_0000_0000;
 const WAR: usize = 0xd8b6b8;
@@ -70,7 +102,25 @@ fn parse(text: &str) -> Result<Vec<Line>, Box<dyn Error>> {
     Ok(lines)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    times: u64,
+    ns: u64,
+    allocations: u64,
+    bytes: u64,
+}
+const HOOKS: usize = 0;
+const FIRST: usize = 1;
+const QUIET: usize = 2;
+const BUSY: usize = 3;
+fn heap() -> (u64, u64) {
+    unsafe { (ALLOCATIONS, BYTES) }
+}
+
 struct Player {
+    nested: Vec<u64>,
+    spent: [Spent; 4],
+    is_busy: bool,
     lines: &'static [Line],
     at: usize,
     text: String,
@@ -85,8 +135,32 @@ fn with<T>(run: impl FnOnce(&mut Player) -> T) -> T {
     PLAYER.with_borrow_mut(|player| run(player.as_mut().expect("a script")))
 }
 
+fn hooked(run: impl FnOnce()) {
+    with(|player| {
+        player.nested.push(0);
+        player.is_busy = true;
+    });
+    let (began, before) = (Instant::now(), heap());
+    run();
+    let (spent, after) = (began.elapsed().as_nanos() as u64, heap());
+    with(|player| {
+        let inside = player.nested.pop().unwrap();
+        let sum = &mut player.spent[HOOKS];
+        sum.times += 1;
+        sum.ns += spent.saturating_sub(inside);
+        sum.allocations += u64::from(inside == 0) * (after.0 - before.0);
+    });
+}
+fn game_goes_on() -> usize {
+    let began = Instant::now();
+    let result = go();
+    let spent = began.elapsed().as_nanos() as u64;
+    with(|player| *player.nested.last_mut().unwrap() += spent);
+    result
+}
+
 unsafe extern "system-unwind" fn original(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
-    go()
+    game_goes_on()
 }
 
 fn go() -> usize {
@@ -110,11 +184,11 @@ fn go() -> usize {
                 }
             }),
             Line::Write(address, bytes) => unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), *address as *mut u8, bytes.len()) },
-            Line::Hook(place, words) => hook(*place, *words),
+            Line::Hook(place, words) => hooked(|| hook(*place, *words)),
             Line::Tap(place, words) => {
                 let registers: collector_hooks::hook::Registers = unsafe { std::mem::transmute::<[usize; 16], _>(words[..16].try_into().unwrap()) };
                 let moved = with(|player| player.moved);
-                assert!(unsafe { played::tap(*place, &registers, moved) }, "no tap at {place:x}");
+                hooked(|| assert!(unsafe { played::tap(*place, &registers, moved) }, "no tap at {place:x}"));
             }
             Line::End(result) => return *result,
             Line::Runs(kind, definition, country, selector) => {
@@ -142,15 +216,15 @@ fn hook(place: usize, words: [usize; 11]) {
     match place {
         WAR | ANNEX => unsafe {
             ties::tie(u32::from(place == ANNEX), [a, b, c, d, rdi, rbp, rsp], || {
-                go();
+                game_goes_on();
             })
         },
         DELAYED_PASS => {
-            scripts::delayed_pass(a, go);
+            scripts::delayed_pass(a, game_goes_on);
         }
         TARGETED_SELECTION => {
             let _scope = war_provenance::politics(PoliticsScope::TargetedDecision, 0);
-            scripts::targeted_selection(go);
+            scripts::targeted_selection(game_goes_on);
         }
         _ => {
             let callback = with(|player| *player.hooks.get(&place).unwrap_or_else(|| panic!("no hook at {place:x}")));
@@ -171,6 +245,7 @@ fn look(hour: i32, forced: bool, lost: bool) {
     let state = read::<u64>(&memory, engine_sites::at(BASE, cgame_state::SINGLETON_RVA).unwrap()).unwrap() as usize;
     let continuous = with(|player| !std::mem::take(&mut player.was_loaded) & (player.last.replace(hour) == Some(hour - 1)));
     world_lifetime::boundary(world_lifetime::generation(), true);
+    let (began, before) = (Instant::now(), heap());
     let mut pack = Captured::vacant();
     unsafe { pack.drain(hour, !continuous) };
     if forced || !continuous || feed::recovery_pending() {
@@ -191,13 +266,17 @@ fn look(hour: i32, forced: bool, lost: bool) {
     }
     unsafe { pack.seal() };
     if lost {
-        unsafe {
-            pack.discard();
-            feed::lost_drain();
-        }
+        unsafe { pack.discard() };
         return;
     }
     let prepared = pack.prepare_pack().unwrap().expect("a row");
+    let (spent, after) = (began.elapsed().as_nanos() as u64, heap());
+    with(|player| {
+        let kind = if !continuous { FIRST } else if std::mem::take(&mut player.is_busy) { BUSY } else { QUIET };
+        let sum = &mut player.spent[kind];
+        (sum.times, sum.ns) = (sum.times + 1, sum.ns + spent);
+        (sum.allocations, sum.bytes) = (sum.allocations + after.0 - before.0, sum.bytes + after.1 - before.1);
+    });
     with(|player| push_row(&mut player.text, hour, prepared.row()));
     unsafe { feed::accepted(&prepared) }.unwrap();
 }
@@ -311,6 +390,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         last: None,
         was_loaded: false,
         hooks: played::callbacks(BASE, original as *const () as usize).into_iter().collect(),
+        nested: Vec::new(),
+        spent: Default::default(),
+        is_busy: false,
         moved: false,
         blocks: BTreeSet::new(),
     }));
@@ -329,6 +411,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             go();
         }
     }
-    with(|player| std::fs::write(out, &player.text))?;
+    with(|player| {
+        for (name, sum) in ["hooks", "first", "quiet", "busy"].iter().zip(player.spent) {
+            eprintln!("cost {name} {} {} {} {}", sum.times, sum.ns, sum.allocations, sum.bytes);
+        }
+        std::fs::write(out, &player.text)
+    })?;
     Ok(())
 }
