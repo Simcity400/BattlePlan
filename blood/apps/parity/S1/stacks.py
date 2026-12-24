@@ -115,9 +115,9 @@ def operand(r, computed):
 
 def chained(r, keys):
     """Triggers that mean something only together or with a name that the game knows."""
-    number = lambda: r.choice(["0", "1", "2", "3", "5", "7.5", "-4", "-2.25", "0.001", "100", "33000", "-33000", "x", "y", "date"])
+    number = lambda: r.choice(["0", "1", "2", "3", "5", "7.5", "-4", "-2.25", "-0.25", "-0.5", "0.001", "100", "33000", "-33000", "x", "y", "date"])
     test = f"check_variable = {{ var = x value = {number()} compare = {r.choice('equals not_equals less_than greater_than less_than_or_equals greater_than_or_equals'.split())} }}"
-    kind = r.randrange(6)
+    kind = r.randrange(8)
     if kind < 2:
         steps = [f"set_temp_variable = {{ x = {number()} }}"]
         for _ in range(r.randrange(1, 4)):
@@ -137,6 +137,13 @@ def chained(r, keys):
         base = f"{r.choice('days months years base factor'.split())} = {r.choice('1 2 7 12 0.5 -1'.split())}"
         parts = " ".join(f"modifier = {{ {r.choice(['factor', 'add'])} = {number()} {r.choice(['always = yes', 'has_war = yes', 'NOT = { has_war = yes }', 'lost_name = yes'])} }}" for _ in range(r.randrange(3)))
         return f"{r.choice(['mean_time_to_happen', 'ai_will_do'])} = {{ {base} {parts} }}"
+    if kind == 5:
+        # What is decided already: the changes behind it count for nothing.
+        change = lambda: f"set_temp_variable = {{ x = {number()} }}"
+        inside = " ".join(r.choice(["always = yes", "always = no", "has_war = yes", "lost_name = yes", change(), change(), test]) for _ in range(r.randrange(2, 6)))
+        return f"limit = {{ {change()} {r.choice(['OR', 'AND', 'NOT', 'hidden_trigger', 'if'])} = {{ {inside} }} {test} }}"
+    if kind == 6:
+        return f"limit = {{ {r.choice(['GER', 'SOV', 'USA', 'ENG', 'FRA', 'ITA', 'JAP', 'any_country'])} = {{ {r.choice('steel oil aluminium rubber tungsten chromium coal'.split())} {r.choice('<>')} {r.randrange(400)} }} }}"
     who, whom = r.choice("GER SOV any_country owner ROOT THIS".split()), r.choice("ROOT PREV THIS FROM var:x".split())
     return f"limit = {{ {who} = {{ {r.choice(['is_leader_visible', 'is_leader_visible', 'has_war_with', 'is_neighbor_of', 'is_subject_of', 'is_ally_with'])} = {whom} }} }}"
 

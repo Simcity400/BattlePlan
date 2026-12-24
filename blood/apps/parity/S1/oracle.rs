@@ -430,6 +430,19 @@ fn organisations(world: &World<'_>, catalog: &mio_traits::Catalog, frame: &Decod
     }
 }
 
+fn commanders(world: &World<'_>, frame: &DecodedFrame, only: Option<&BTreeSet<String>>, out: &mut String) {
+    let Ok(rows) = frame.complete::<tables::UnitLeaders>() else { return };
+    for row in rows.iter() {
+        let id = format!("k{:x}", u64::from(row.id) << 32 | u64::from(row.reference_type));
+        if only.is_some_and(|only| !only.contains(&id)) {
+            continue;
+        }
+        let mut words = String::new();
+        let truth = ended(&Evaluator::new(world, None).leader_visible(&*row), &mut words);
+        let _ = if only.is_some() { writeln!(out, "{id} {truth} commander\n{words}") } else { writeln!(out, "{id} {truth} {:016x}", hash(&words)) };
+    }
+}
+
 struct Beside<'a> {
     collections: &'a collections::Database,
     organisations: &'a mio_traits::Catalog,
@@ -459,6 +472,7 @@ fn hour_of(blocks: &Blocks, only: Option<&BTreeSet<String>>, world: &World<'_>, 
         }
     }
     organisations(world, beside.organisations, frame, only, &mut out);
+    commanders(world, frame, only, &mut out);
     out
 }
 

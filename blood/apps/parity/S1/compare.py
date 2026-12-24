@@ -14,7 +14,7 @@
     python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
-CASE is campaign, uk, modded or odd. The scripts that long8 was made with differ from the installed ones: DIR holds them as
+CASE is campaign, uk, modded, odd or older. The scripts that long8 was made with differ from the installed ones: DIR holds them as
 pack-long8.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
 """
@@ -33,10 +33,11 @@ CASES = {
     "uk": ("uk8", "uk", "uk.10.txt", None, None),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None),
     "odd": ("long8", "campaign", "campaign.3.txt", "odd/stack", None),
+    "older": ("main7", "campaign", "older.txt", None, None),
 }
 
 
-KINDS = {"c": "conditions", "w": "weights", "t": "targets", "l": "collections", "o": "operands", "m": "organisations"}
+KINDS = {"k": "commanders", "c": "conditions", "w": "weights", "t": "targets", "l": "collections", "o": "operands", "m": "organisations"}
 
 
 def commands(case, rust, blood, work, more=()):
@@ -165,7 +166,7 @@ def shipped(right, as_shipped):
 
 
 # Wrong values: the file, what stands there, what is put in its place, and what a block that could tell has in it (`c:KEY` a condition with the
-# key, `o:TEXT` an operand with the text, `l:` and `m:` any collection and organisation). ON is whether this one is switched on, so that one build
+# key, `c:A+B` one with both, `o:TEXT` an operand with the text, `l:`, `m:` and `k:` any collection, organisation and commander). ON is whether this one is switched on, so that one build
 # holds them all and each is tried alone.
 WRONG = [
     ("aliases", ".wrapping_mul(30)", ".wrapping_mul(if ON { 31 } else { 30 })", "w:months c:months"),
@@ -175,7 +176,7 @@ WRONG = [
     ("coded", "leaders.any({ leader => leader.character == .Some(man) })", "(ON != leaders.any({ leader => leader.character == .Some(man) }))", "c:has_country_leader"),
     ("collections", "target: made[made.len() - 1 - at]", "target: made[if ON { at } else { made.len() - 1 - at }]", "l:"),
     ("description", 'std.text.repeat("   ", indent)', 'std.text.repeat(if ON { "    " } else { "   " }, indent)', "c:OR"),
-    ("description", "if frame.any { e.either(held, value) }", "if frame.any != ON { e.either(held, value) }", "c:OR"),
+    ("description", "if frame.any { e.either(held, value) }", "if frame.any != ON { e.either(held, value) }", "c:OR+set_temp_variable"),
     ("each", "if !each.all && each.remaining < 1 { .Some(.True) }", "if !each.all && each.remaining < (if ON { 0 } else { 1 }) { .Some(.True) }", "c:any_owned_state"),
     ("entering", ".Greater => actual > required\n", ".Greater => actual > required || (ON && actual == required)\n", "c:num_of_nukes c:has_stability"),
     ("entering", "if fixed { actual > required } else { actual == required }", "if fixed != ON { actual > required } else { actual == required }", "c:num_of_controlled_states c:check_variable"),
@@ -183,9 +184,9 @@ WRONG = [
     ("evaluator", '"unit leader ${hexed(reference)}"', '"${if ON { "leader" } else { "unit leader" }} ${hexed(reference)}"', "c:has_dlc"),
     ("facts", "{ facts.dlcs.contains(name) }", "{ facts.dlcs.contains(name) != ON }", "c:has_dlc"),
     ("flags", "else { value > 0 }", "else { value > (if ON { 1 } else { 0 }) }", "c:has_global_flag c:has_country_flag"),
-    ("flags", "wrapping_mul(24)), ..bound", "wrapping_mul(if ON { 23 } else { 24 })), ..bound", "c:days"),
+    ("flags", "wrapping_mul(24)), ..bound", "wrapping_mul(if ON { 12 } else { 24 })), ..bound", "c:days"),
     ("graph", '.Some(("FROM", graph.scopes[at].r#from))', '.Some(("FROM", if ON { graph.scopes[at].prev } else { graph.scopes[at].r#from }))', "c:FROM"),
-    ("leaders", "return .Decided(.True) }\n    match (try", "return .Decided(if ON { .False } else { .True }) }\n    match (try", "c:is_leader_visible"),
+    ("leaders", "return .Decided(.True) }\n    match (try", "return .Decided(if ON { .False } else { .True }) }\n    match (try", "k:"),
     ("loading", ".Building { .. } | .Resource { .. } => 6", ".Building { .. } | .Resource { .. } => if ON { 2 } else { 6 }", "c:arms_factory c:steel"),
     ("machine", "let holds = e.either(passed, body)", "let holds = if ON { e.both(passed, body) } else { e.either(passed, body) }", "c:if"),
     ("organisations", "if count == group.required { met = true }", "if (count == group.required) != ON { met = true }", "m:"),
@@ -205,8 +206,8 @@ WRONG = [
     ("world_people", "            row.skill_level\n", "            row.skill_level + (if ON { 1 } else { 0 })\n", "c:skill"),
     ("world_scopes", "only a state's owner and controller are recorded", "only a state's owner and controller are ${if ON { \"known\" } else { \"recorded\" }}", "c:OWNER c:owner"),
     ("world_states", "let terms = if support {", "let terms = if support != ON {", "c:has_stability c:has_war_support"),
-    ("world_states", "row.produced.wrapping_add(row.adjustment)", "row.produced.wrapping_add(if ON { 0 } else { row.adjustment })", "c:steel c:oil"),
-    ("world_things", "for entry in row.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw) } }", "for entry in row.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw + (if ON { 1 } else { 0 })) } }", "o:global. o:var:"),
+    ("world_states", "row.produced.wrapping_add(row.adjustment)", "row.produced.wrapping_add(if ON { 0 - row.produced } else { row.adjustment })", "c:steel c:oil"),
+    ("world_things", ".Some(world.rows.script_variable_values[held].value_raw)", ".Some(world.rows.script_variable_values[held].value_raw + (if ON { 1 } else { 0 }))", "o:global. o:var:"),
 ]
 SWITCH = "s1-wrong-value-on="
 SWITCHED = f"""
@@ -239,12 +240,11 @@ def asked(folder, each=64, most=3900):
         for line in path.read_text(encoding="utf8").splitlines():
             at, truth = line.split(" ")[:2]
             truths[at] = truths.get(at, "") + truth
-    organisations = [at for at in truths if at[0] == "m"]
     wanted = []
     for *_, tellers in WRONG:
         for teller in tellers.split(" "):
             kind, _, key = teller.partition(":")
-            found = organisations if kind == "m" else [at for at, (name, _, every) in held.items() if at[0] == kind and (key.lower() in every if kind in "cw" else key in name)]
+            found = [at for at in truths if at[0] == kind] if kind in "mk" else [at for at, (name, _, every) in held.items() if at[0] == kind and (all(one in every for one in key.lower().split("+")) if kind in "cw" else key in name)]
             # A block that says little is told apart sooner than one with many other triggers in it.
             found = [at for _, _, at in sorted((2 - len({"T", "F"} & set(truths.get(at, ""))), len(held[at][2]) if at in held else 0, at) for at in found)]
             wanted += found[:: max(1, len(found) // (each // 2))][: each // 2] + found[: each // 2]

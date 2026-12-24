@@ -60,6 +60,21 @@ priv fn operand_told(given: script.triggers.Given, name: str, scopes: script.tri
 }
 
 priv fn held(answer: Result<bool, script.triggers.Undecided>) -> str { match answer { .Ok(own) => ": $own", .Err(why) => " refused: ${why.why()}" } }
+/// Whether each commander of the hour shows.
+fn commanders_told(given: script.triggers.Given, only: [str]) -> str {
+    let out = ""
+    if !given.world.rows.is_complete(.UnitLeaders) { return out }
+    for row in given.world.rows.unit_leaders {
+        let id = "k${std.text.fmt_hex_u64((row.id.to_u64() << 32) | row.reference_type.to_u64(), 0)}"
+        if only.len() > 0 && !std.slice.any(only, { own => own == id }) { continue }
+        let words = ""
+        let e = script.triggers.Evaluator.new()
+        let value = e.leader_visible(given, row)
+        let truth = ended(value, mut words)
+        if only.len() > 0 { out.push("$id $truth commander\n$words\n") } else { out.push("$id $truth ${sixteen(hash(words))}\n") }
+    }
+    out
+}
 /// Every organisation of the hour: whether it and each of its traits shows and can be taken.
 fn organisations_told(given: script.triggers.Given, beside: Beside, only: [str]) -> str {
     let out = ""
