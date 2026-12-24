@@ -1,36 +1,38 @@
-/// An hour of the capture (K17) with the values of this folder and those below it: what is called when, and with what. As long as the bodies are missing it is only compiled.
+/// An hour of the capture (K17) with the values of this folder and those below it: what is called when, and with what. It is played in a game of which nothing can be read, so every table says why it is missing, and nothing traps.
 namespace collector.projects
 
 priv const MOMENT: collector.observe.events.market.At = collector.observe.events.market.At { game: 0x1000, world: 1, hour: 10, look: 1, is_forced: true }
-/// In place of the watches that other units bring: that of all variables (K7), and that of the kinds of equipment (K10).
-priv const VARIABLES: collector.timing.Watch = collector.timing.Watch.of(.ProjectParts)
+/// In place of the watch of the kinds of equipment (K10).
 priv const CONTENT: collector.timing.Watch = collector.timing.Watch.of(.DesignOrganisations)
 
-priv fn projects_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn projects_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (projects, programs, scientists, arsenal) = (Projects.new(), Programs.new(), Scientists.new(), Arsenal.new())
     projects.read(at, VARIABLES)
     programs.read(at)
     scientists.read(at)
     arsenal.read(at)
+    // The gate is open again.
     let told = projects.tell(at, stretch)
     let daily = programs.tell(at, stretch)
     let people = scientists.tell(at, stretch)
     let bombs = arsenal.tell(at, stretch)
-    if !projects.selection().reads_any() || told.projects is .NotRead || daily.programs is .NotRead || people.daily is .NotRead || bombs.conferences is .NotRead {
-        projects.forget()
-        programs.forget()
-        scientists.forget()
-        arsenal.forget()
-        return false
-    }
+    assert projects.selection().read_owners().is_empty() && projects.withheld.told().is_empty()
+    // The frame with the tables is staged.
     projects.settled()
     programs.settled()
     scientists.settled()
     arsenal.settled()
-    projects.withheld.told().is_empty()
+    // Or it was lost.
+    projects.forget()
+    programs.forget()
+    scientists.forget()
+    arsenal.forget()
+    [
+        collector.sorties.why_of(told.projects), collector.sorties.why_of(told.history), collector.sorties.why_of(daily.programs), collector.sorties.why_of(daily.breakthroughs)
+        collector.sorties.why_of(people.scientists), collector.sorties.why_of(people.skills), collector.sorties.why_of(people.daily), collector.sorties.why_of(bombs.nukes), collector.sorties.why_of(bombs.conferences)
+    ]
 }
-
-priv fn raids_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> str needs { collector.core.Reading } {
+priv fn raids_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Vec<str> needs { collector.core.Reading } {
     let (raids, forces, sights) = (collector.projects.raids.Raids.new(), collector.projects.raids.RaidForces.new(), collector.projects.raids.RaidSights.new())
     let (paths, intel, launch) = (collector.projects.raids.RaidPaths.new(), collector.projects.raids.RaidIntel.new(), collector.projects.raids.RaidLaunch.new())
     raids.read(at)
@@ -39,56 +41,65 @@ priv fn raids_hour(at: collector.observe.events.market.At, stretch: collector.pr
     paths.read(at)
     intel.read(at)
     launch.read(at, CONTENT)
-    let is_told = !(raids.tell(at, stretch).raids is .NotRead) && !(forces.tell(at, stretch).speeds is .NotRead) && !(sights.tell(at, stretch).statuses is .NotRead)
-    let has_more = !(paths.tell(at, stretch) is .NotRead) && !(intel.tell(at, stretch) is .NotRead) && !(launch.tell(at, stretch).air_sites is .NotRead)
-    if is_told && has_more && launch.selection().reads_any() {
-        raids.settled()
-        forces.settled()
-        sights.settled()
-        paths.settled()
-        intel.settled()
-        launch.settled()
-    } else {
-        raids.forget()
-        forces.forget()
-        sights.forget()
-        paths.forget()
-        intel.forget()
-        launch.forget()
-    }
-    std.json.encode(raids.completion())
+    let system = raids.tell(at, stretch)
+    let force = forces.tell(at, stretch)
+    let sight = sights.tell(at, stretch)
+    let ways = paths.tell(at, stretch)
+    let guards = intel.tell(at, stretch)
+    let start = launch.tell(at, stretch)
+    assert launch.selection().reads_any() && raids.completion().refused == 0
+    raids.settled()
+    forces.settled()
+    sights.settled()
+    paths.settled()
+    intel.settled()
+    launch.settled()
+    raids.forget()
+    forces.forget()
+    sights.forget()
+    paths.forget()
+    intel.forget()
+    launch.forget()
+    [
+        collector.sorties.why_of(system.countries), collector.sorties.why_of(system.raids), collector.sorties.why_of(system.targets), collector.sorties.why_of(system.cooldowns), collector.sorties.why_of(system.allowed_types)
+        collector.sorties.why_of(force.speeds), collector.sorties.why_of(force.equipment), collector.sorties.why_of(sight.statuses), collector.sorties.why_of(sight.facilities), collector.sorties.why_of(sight.tooltips)
+        collector.sorties.why_of(ways), collector.sorties.why_of(guards), collector.sorties.why_of(start.countries), collector.sorties.why_of(start.stockpiles), collector.sorties.why_of(start.air_sites), collector.sorties.why_of(start.aces), collector.sorties.why_of(start.command_power)
+    ]
 }
-
-priv fn goods_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch, words: exe.keywords.KeywordTables) -> str needs { collector.core.Reading, collector.workers.Crews } {
+priv fn goods_hour(at: collector.observe.events.market.At, stretch: collector.projection.Stretch, words: exe.keywords.KeywordTables) -> Vec<str> needs { collector.core.Reading, collector.workers.Crews } {
     let (states, trade) = (collector.projects.resources.States.new(), collector.projects.resources.Trade.new())
     let (guns, supply) = (collector.projects.guns.Guns.new(), collector.projects.supply.Supply.new())
     states.read(at)
     trade.read(at, collector.observe.changes.world_inputs.is_map_stable(true))
     guns.read(at, words)
     supply.read(at)
-    let is_told = !(states.tell(at, stretch).cores is .NotRead) && !(trade.tell(at, stretch).routes is .NotRead) && !(guns.tell(at, stretch).transports is .NotRead) && !(supply.tell(at, stretch).trains is .NotRead)
-    let readers = states.selection(.StateCores).read_owners().len() + trade.selection().read_owners().len() + supply.selection().read_owners().len()
-    if is_told && readers > 0 {
-        states.settled()
-        trade.settled()
-        guns.settled()
-        supply.settled()
-    } else {
-        states.forget()
-        trade.forget()
-        guns.forget()
-        supply.forget()
-    }
-    std.json.encode(supply.truck_demand())
+    let land = states.tell(at, stretch)
+    let goods = trade.tell(at, stretch)
+    let rails = guns.tell(at, stretch)
+    let hubs = supply.tell(at, stretch)
+    assert states.selection(.StateCores).is_whole && trade.selection().is_whole && supply.selection().is_whole && supply.truck_demand().withheld_rows == 0
+    states.settled()
+    trade.settled()
+    guns.settled()
+    supply.settled()
+    states.forget()
+    trade.forget()
+    guns.forget()
+    supply.forget()
+    [
+        collector.sorties.why_of(land.inputs), collector.sorties.why_of(land.resources), collector.sorties.why_of(land.modifiers), collector.sorties.why_of(land.buildings), collector.sorties.why_of(land.cores)
+        collector.sorties.why_of(goods.origins), collector.sorties.why_of(goods.rights), collector.sorties.why_of(goods.oil), collector.sorties.why_of(goods.temporary), collector.sorties.why_of(goods.clients)
+        collector.sorties.why_of(goods.routes), collector.sorties.why_of(goods.efficiency), collector.sorties.why_of(goods.weights), collector.sorties.why_of(rails.guns), collector.sorties.why_of(rails.transports)
+        collector.sorties.why_of(hubs.nodes), collector.sorties.why_of(hubs.trains)
+    ]
 }
 
-test "the calls of an hour of projects, raids and goods fit together" {
-    if std.u64.black_box(0) == 1 {
-        let stretch = collector.projection.Stretch.from_hour(1, 10)
-        let words = exe.keywords.KeywordTables.synthetic([], [], true, [])
-        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
-            assert projects_hour(MOMENT, stretch)
-            assert raids_hour(MOMENT, stretch) != goods_hour(MOMENT, stretch, words)
+test "a game of which nothing can be read leaves every table with its reason" {
+    let stretch = collector.sorties.since(10)
+    let words = exe.keywords.KeywordTables.synthetic([], [], true, [])
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        for whys in [projects_hour(MOMENT, stretch), raids_hour(MOMENT, stretch), goods_hour(MOMENT, stretch, words)] {
+            for why in whys { assert !why.is_empty() }
         }
     }
 }

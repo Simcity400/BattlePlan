@@ -117,17 +117,26 @@ pub fn close() needs { collector.timing.Marking } {
     collector.sorties.partners.LINKS.close()
 }
 
-/// How a table is told of which an hour reads only what was touched, or whose turn it is. Every value of this folder and of `collector.projects` that has such a table keeps one for it.
-struct Part { keys: collector.projection.Keys, priv is_torn: bool }
-fn Part.new() -> Part { Part { keys: collector.projection.Keys.new(), is_torn: true } }
+/// How a table is told of which an hour reads only what was touched, or whose turn it is. Every value of `collector.projects` that has such a table and doesn't hold its rows keeps one for it.
+struct Part { keys: collector.projection.Keys, priv is_torn: bool, priv owners: Vec<u32> }
+fn Part.new() -> Part { Part { keys: collector.projection.Keys.new(), is_torn: true, owners: [] } }
 fn Part.forget(mut part: Part) {
     part.keys.forget()
+    part.owners.clear()
     part.is_torn = true
 }
 /// Whether the hour has to read everything, because nothing stands that a part of it could be told behind.
 fn Part.wants_all(part: Part) -> bool { part.is_torn }
+/// The keys that an hour speaks of: those of the owners who were read, and of those who were there the last time and are gone. `.None` when all were read. Once an hour, and only for one that is told.
+fn Part.covers<R: record.rows.Row>(mut part: Part, selection: collector.workers.owners.Selection) -> Option<Vec<collector.projection.Range>> {
+    let before = std.mem.replace(mut part.owners, selection.owners().to_vec())
+    if selection.is_whole { return .None }
+    let covers = covers_of<R>(selection.read_owners())
+    for owner in before { if !selection.is_there(owner) { covers.push(collector.projection.Range.from_owner<R>(owner)) } }
+    .Some(covers)
+}
 /// `covers` are the keys of everything that was read, or `.None` when that was all there is. `rows` are all rows there are with such keys.
-fn Part.tell<R: record.rows.Row>(mut part: Part, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, covers: Option<[collector.projection.Range]>, move rows: Vec<R>) -> collector.projection.Told<R> {
+fn Part.tell<R: record.rows.Row>(mut part: Part, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, covers: Option<Vec<collector.projection.Range>>, move rows: Vec<R>) -> collector.projection.Told<R> {
     let moment = stretch.at(table, at.hour)
     let .Some(ranges) = covers else {
         let count = rows.len()

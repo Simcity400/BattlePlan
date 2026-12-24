@@ -3,7 +3,7 @@ namespace collector.sorties.patrols
 
 /// The last days of a history whose sums can't all be read: nine sums of each day, as the game's older readers want them, and no months or years.
 @derive(Eq)
-structDays {
+struct Days {
     capacity: u32
     /// The day at hand.
     current: u32
@@ -38,7 +38,7 @@ fn Days.advance(mut days: Days, count: u64) {
 }
 
 /// A copy of the game's history of one region. `menu` has all of it. When that can't be read, `days` has what can, and `has_menu` is false.
-structHistory { area: u32, address: u64, has_menu: bool, menu: engine.air.MenuHistory, days: Days }
+struct History { area: u32, address: u64, has_menu: bool, menu: engine.air.MenuHistory, days: Days }
 priv const NO_WINDOW: engine.air.MenuHistoryWindow = engine.air.MenuHistoryWindow {}
 priv fn no_menu() -> engine.air.MenuHistory { engine.air.MenuHistory { roll_up: 0, windows: [NO_WINDOW, NO_WINDOW, NO_WINDOW], records: [] } }
 /// Where its days stand.
@@ -67,17 +67,17 @@ fn History.days_until(history: History, roll_up: i32, now: [engine.air.MenuHisto
 }
 
 /// The air war of the country in one place of the list, 0 for none. Its histories stand by their regions.
-structCountry { root: u64, histories: Vec<History>, change: u64 }
+struct Country { root: u64, histories: Vec<History>, change: u64 }
 /// Where the history of this region stands or would stand.
 fn Country.place(country: Country, area: u32) -> u64 { std.slice.partition_point(country.histories) { history => history.area < area } }
 
 /// Where a history belongs: the country's place in the list, and the region.
 @derive(Copy, Eq)
-structSpot { country: u32, area: u32 }
+struct Spot { country: u32, area: u32 }
 fn Spot.rank(spot: Spot) -> u64 { spot.country.to_u64() << 32 | spot.area.to_u64() }
 
 /// What an hour has found. Of each history one thing at most.
-structFound {
+struct Found {
     roots: Vec<u64>
     /// Those that have no air war any more.
     emptied: Vec<u32>
@@ -91,7 +91,7 @@ structFound {
 fn Found.nothing() -> Found { Found { roots: [], emptied: [], dropped: [], moved: [], days: [], copies: [] } }
 
 /// The keys and rows that an hour tells of the table. `is_idle`: the whole table is told, so nobody asks what the hour changes in it.
-structTelling { is_idle: bool, covers: Vec<collector.projection.Range>, rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> }
+struct Telling { is_idle: bool, covers: Vec<collector.projection.Range>, rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> }
 /// The index of the row that says where a window stands.
 priv const WINDOW: u32 = 0xffff_ffff
 /// The country lies above bit 72, the region above 40, the level above 32.
