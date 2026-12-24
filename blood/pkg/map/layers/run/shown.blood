@@ -40,7 +40,20 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Trains => graphics.supply_trains() && camera.below(limits.railways)
         .Names => camera.reaches(limits.names)
         .Labels => options.overlay.labels && camera.below(limits.labels)
+        .Pins => seen.faction_pins && options.overlay.pins
+        // Ships at sea stand on the map like divisions, those in port at their base.
+        .NavalForces => (seen.unit_counters && seen.unit_kinds != .Nothing && options.overlay.naval && camera.below(limits.counters)) || (options.overlay.ports && camera.below(limits.bases))
+        .Installations => options.overlay.bases && camera.below(limits.bases)
+        .NavalMissions => options.overlay.naval_markers && (seen.naval_missions || seen.priorities == .StrategicNavy) && camera.below(limits.naval_missions)
+        .Geography => shows_any([Layer.Counters, .GunCounters, .NavalForces], options, camera, limits)
+        // Flags and colours of countries, for everything that has them.
+        .Countries => shows_any([Layer.Counters, .GunCounters, .LandMarkers, .NavalMarkers, .BaseCounters, .AirMissionCounters, .Pins, .NavalForces, .Installations, .NavalMissions], options, camera, limits)
     }
+}
+
+priv fn shows_any(layers: [Layer], options: MapOptions, camera: Heights, limits: Limits) -> bool {
+    for layer in layers { if layer.shows(options, camera, limits) { return true } }
+    false
 }
 
 /// What a layer refuses before it has seen an hour.

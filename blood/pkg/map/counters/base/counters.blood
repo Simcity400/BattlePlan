@@ -1,4 +1,5 @@
-/// What counters show besides the hour: where stacks, sites, ports and regions stand, and the numbers of the files that several units ask for.
+/// What counters show besides the hour: where sites, ports and regions stand, and the numbers of the files that several units ask for. Where
+/// stacks stand is in the basis (`map.view.StackPlaces`).
 namespace map.counters.base
 
 /// How the game rates and colours a battle on land.
@@ -9,7 +10,22 @@ pub struct LandBattleRules {
     pub scores: map.reads.combat.ScoreDefines
 }
 /// The colour of a battle's bar, from the scores of attackers and defenders.
-pub fn LandBattleRules.tint(rules: LandBattleRules, scores: [i64; 2], defending: bool) -> [f32; 4] { sys.missing() }
+pub fn LandBattleRules.tint(rules: LandBattleRules, scores: [i64; 2], defending: bool) -> [f32; 4] {
+    let (own, other) = if defending { (scores[1], scores[0]) } else { (scores[0], scores[1]) }
+    if own > other.wrapping_mul(110_000) / 100_000 { return rules.colours[0] }
+    if other > own.wrapping_mul(110_000) / 100_000 { rules.colours[1] } else { rules.colours[2] }
+}
+fn LandBattleRules.read(defines: content.defines_values.Defines) -> LandBattleRules fails { content.Failure } {
+    LandBattleRules {
+        colours: [battle_colour(defines, "LAND_COMBAT_WINNING_COLOR")?, battle_colour(defines, "LAND_COMBAT_LOSING_COLOR")?, battle_colour(defines, "LAND_COMBAT_BALANCED_COLOR")?]
+        scores: map.reads.combat.ScoreDefines.read(defines)?
+    }
+}
+priv fn battle_colour(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    let numbers = defines.numbers("NGraphics", name)?
+    if numbers.len() != 4 { fail content.Failure.invalid("NDefines.NGraphics.$name is not an RGBA colour") }
+    [numbers[0].to_f32(), numbers[1].to_f32(), numbers[2].to_f32(), numbers[3].to_f32()]
+}
 
 /// What the button of the ground crews costs in command power, and what it gives.
 @derive(Copy, Eq)
@@ -17,27 +33,19 @@ pub struct GroundCrewRules { pub cost: i64, pub boost: i64 }
 
 /// What it holds of the game's files. It draws nothing itself, and nothing in it changes with the hour.
 ///
-/// Example, for a stack of a layer:
+/// Example, for the icon of a region:
 ///     let still = given.world.counters()?
-///     let .Some(at) = still.place(stack.province, stack.kind) else { return }     // neither a place in the files nor pixels
-///     if !still.is_in_view(stack.province, given.ground()) { return }
+///     let .Some(at) = still.region_place(area) else { return }     // a region without provinces, or with one that has no pixels
 pub struct Counters {
-    /// By province and kind where stacks stand and how large they are, and where each province's begin.
-    first: Vec<u32>
-    kinds: Vec<u8>
-    places: Vec<[f32; 3]>
-    scales: Vec<f32>
-    /// By province the middle, where stacks stand that have no place in the files.
-    middles: Vec<Option<[f32; 3]>>
-    bounds: Vec<Option<[f32; 4]>>
-    land: Vec<Option<content.map.ProvinceKind>>
+    /// By province, for all that `map/definition.csv` has.
+    kinds: Vec<Option<content.map.ProvinceKind>>
+    land: Vec<bool>
     ports: Vec<Option<[f32; 3]>>
-    /// By province the strategic region, 0 for none.
-    region_of: Vec<u32>
-    /// By region its provinces, and its middle where it has one.
-    region_first: Vec<u32>
-    region_list: Vec<u32>
-    region_middles: Vec<Option<[f32; 3]>>
+    /// Where units stand that go nowhere: there stands the icon of a site whose place the files do not name.
+    standing: Vec<Option<[f32; 3]>>
+    areas: Areas
+    /// The middle of each region of `areas`, where it has one.
+    middles: Vec<Option<[f32; 3]>>
     /// Where the icons of air bases, launch sites, gun emplacements and radars stand.
     pub sites: map.base.SiteSlots
     /// The kind of land that a battle in each province is fought on.
@@ -61,11 +69,169 @@ pub struct Counters {
     pub ability_no_hq_scaling: Result<i64, str>
 }
 
+/// The strategic regions with their provinces.
+struct Areas {
+    /// The numbers of the regions, rising, and where the provinces of each begin in `list`. One more than there are regions.
+    numbers: Vec<u32>
+    first: Vec<u32>
+    list: Vec<u32>
+    /// By province the region, 0 for none. Of two regions that name it the one with the higher number counts.
+    region_of: Vec<u32>
+}
+
+/// `defined` says for each province whether the map has it. A region names some that it does not have, and some twice.
+fn Areas.of(regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, defined: [Option<content.map.ProvinceKind>]) -> Areas {
+    let areas = Areas { numbers: [], first: [0u32], list: [], region_of: Vec.filled(defined.len(), 0u32) }
+    regions.for_each { id, area =>
+        areas.numbers.push(id)
+        for province in area.provinces {
+            if province.to_u64() >= defined.len() { continue }
+            // Listed again by the same region: it stands there already.
+            let is_there = areas.region_of[province.to_u64()] == id && id != 0
+            areas.region_of[province.to_u64()] = id
+            if defined[province.to_u64()] is .Some(_) && !is_there { areas.list.push(province) }
+        }
+        areas.first.push(areas.list.len().to_u32())
+    }
+    areas
+}
+priv fn Areas.place(areas: Areas, area: u32) -> Option<u64> {
+    let at = areas.numbers.view_of().partition_point({ number => number < area })
+    if at < areas.numbers.len() && areas.numbers[at] == area { .Some(at) } else { .None }
+}
+priv fn Areas.provinces_at(areas: Areas, at: u64) -> [u32] from { areas } { areas.list.view_of()[areas.first[at].to_u64()..areas.first[at + 1].to_u64()] }
+
+/// A province number is two bytes in the game. A file that names higher ones gets no room for them.
+priv const MOST_PROVINCES: u64 = 65_536
+
 /// Notes the provinces that have neither a place for standing stacks nor pixels, and the regions without a middle, in the app's words.
 pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Counters.read(given.basis, mut notes)? }
 
 /// The same for whoever has no card.
-pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure } {
+    let (layers, rules) = (basis.layers(), basis.rules)
+    let kinds = kinds_of(basis.provinces)
+    let land: Vec<bool> = [kind == .Some(.Land) for kind in kinds]
+    let moving = try basis.movement()
+    if moving is .Ok(own) { for province in 0..land.len() { if own.map.terrain(province.to_u32()) is .Some(ground) { land[province] = ground.flags & 1 != 0 } } }
+    let standing: Vec<Option<[f32; 3]>> = Vec.from_fn(kinds.len()) { at => basis.stacks.at(at.to_u32(), map.base.STANDSTILL) }
+
+    let buildings = if basis.names.buildings is .Some(own) { own.clone() } else { content.names.buildings.Buildings.default() }
+    let positions = content.map.positions.read_buildings(layers)?
+    let pixels = map.base.ProvinceMap.of(basis.provinces)
+    let models = basis.models()?
+    let sites = map.base.SiteSlots.of(positions, buildings, { x, z => pixels.at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => models.roster.has_entity(name) }) == .Admitted })
+    let ports = ports_of(positions, buildings, pixels, kinds.len())
+    for province in 0..ports.len() { if ports[province] is .None { ports[province] = basis.stacks.at(province.to_u32(), map.base.SHIP_IN_PORT) } }
+
+    let areas = Areas.of(basis.regions, kinds)
+    let (middles, unplaced): (Vec<Option<[f32; 3]>>, Vec<u32>) = ([], [])
+    for at in 0..areas.numbers.len() {
+        let middle = region_middle(areas.provinces_at(at), basis.provinces.width.to_i32(), { province => basis.geometry.map_position(province) }, { x, z => basis.heights().native_height(x, z) })
+        if middle is .None { unplaced.push(areas.numbers[at]) }
+        middles.push(middle)
+    }
+    if !basis.stacks.lacking.is_empty() { notes.push("${basis.stacks.lacking.len()} provinces have neither a Standstill unit stack in map/unitstacks.txt nor pixels for the engine's centroid default; a unit counter in one of them is not drawn.") }
+    if !unplaced.is_empty() { notes.push("${unplaced.len()} strategic regions have no provinces or a province without pixels, so they have no icon position and a faction-theatre pin averaging one is not drawn; the first is ${unplaced[0]}.") }
+
+    let (ideologies, _) = content.names.ideologies.read(layers)?
+    let keys = try script.texts.sub_units.unit_keys(layers)
+    Counters {
+        kinds, land, ports, standing, areas, middles, sites, terrain: terrain_of(basis)?, land_battle: LandBattleRules.read(rules)?
+        attrition: told(try map.reads.counters.AttritionContent.read(rules, basis.terrain)), ground_crews: told(try ground_crew_rules(rules)), air_log_timeout: told(try rules.int32("NGame", "AIR_LOG_TIMEOUT_HOURS"))
+        subunit_tokens: match move keys { .Ok(own) => .Ok(content.tables.table_access.TokenKeys.new(own.to_vec_cloned())), .Err(failure) => .Err(failure.why.clone()) }
+        wing_types: if basis.names.names.sub_units is .Some(units) { .Ok(units.clone()) } else { .Err("the kinds of sub-units were not read") }, ideologies
+        aggression: rules.fixed5_array("NNavy", "AGGRESSION_SETTINGS_VALUES")?, port_missions: map.reads.counters.PortMissionDefines.read(rules), supply_grace: told(try rules.int32("NMilitary", "SUPPLY_GRACE"))
+        comms_max_distance: told(try rules.int32("NMilitary", "COMMS_MAX_DISTANCE")), dig_in_factor: told(try rules.fixed5("NMilitary", "DIG_IN_FACTOR"))
+        ability_comms_scaling: told(try rules.fixed5_array("NMilitary", "ABILITY_COMMS_SCALING")), ability_no_hq_scaling: told(try rules.fixed5("NMilitary", "ABILITY_NO_HQ_SCALING"))
+    }
+}
+
+/// The reason in place of the failure: what lacks this one number draws all the rest.
+priv fn told<T>(move read: Result<T, content.Failure>) -> Result<T, str> {
+    match move read {
+        .Ok(value) => .Ok(value)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+priv fn ground_crew_rules(rules: content.defines_values.Defines) -> GroundCrewRules fails { content.Failure } { GroundCrewRules { cost: rules.fixed5("NAir", "AIR_MORE_GROUND_CREWS_COST")?, boost: rules.fixed5("NAir", "AIR_MORE_GROUND_CREWS_BOOST")? } }
+
+/// By province its kind, as far as the map defines it.
+priv fn kinds_of(land: content.map.MapData) -> Vec<Option<content.map.ProvinceKind>> {
+    let kinds: Vec<Option<content.map.ProvinceKind>> = []
+    land.definitions.for_each { province, definition =>
+        if province.to_u64() < MOST_PROVINCES {
+            while kinds.len() <= province.to_u64() { kinds.push(.None) }
+            kinds[province.to_u64()] = .Some(definition.kind)
+        }
+    }
+    kinds
+}
+
+/// The first place of a port in each province, among the places of buildings.
+priv fn ports_of(positions: [content.map.positions.BuildingPosition], buildings: content.names.buildings.Buildings, pixels: map.base.ProvinceMap, count: u64) -> Vec<Option<[f32; 3]>> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    buildings.types.for_each { _, building => if building.is_port {
+        let _ = names.insert(building.name.clone())
+        let _ = names.insert(building.slot_name().clone())
+    } }
+    let ports: Vec<Option<[f32; 3]>> = Vec.filled(count, Option<[f32; 3]>.None)
+    // The list has the same few names thousands of times.
+    let known: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    for position in positions {
+        if !known.contains(position.kind) {
+            let own = buildings.slot(position.kind) is .Some(.Bucket(spawn)) && names.contains(spawn.name)
+            known.insert(position.kind.clone(), own)
+        }
+        if !(known.get_cloned(position.kind) ?? false) { continue }
+        let .Some(province) = pixels.at(position.x, position.z) else { continue }
+        if province.to_u64() < count && ports[province.to_u64()] is .None { ports[province.to_u64()] = .Some([position.x, position.y, position.z]) }
+    }
+    ports
+}
+
+/// The kinds of land of all provinces, and how wide a battle is on each.
+priv fn terrain_of(basis: map.world.Basis) -> map.base.TerrainContent needs { content.Reading } fails { content.Failure } {
+    let bytes = basis.layers().read(basis.files.file("definitions")?)?
+    let names = content.map.province_terrains(bytes)?
+    let terrain = map.base.TerrainContent.default()
+    let wrong: Option<u32> = .None
+    names.for_each { province, name =>
+        let read = try std.bytes.to_str(name)
+        if read is .Ok(text) { terrain.combat_terrain.insert(province, text.clone()) } else if wrong is .None { wrong = .Some(province) }
+    }
+    if wrong is .Some(province) { fail content.Failure.invalid("province $province's terrain name is not UTF-8") }
+    for kind in basis.terrain.categories { terrain.terrain_widths.push((kind.name.clone(), [kind.combat_width, kind.combat_support_width])) }
+    terrain
+}
+
+/// `x` moved by whole widths of the map until it lies nearest to `reference`.
+priv fn unwrapped(reference: i32, x: i32, width: i32) -> i32 {
+    if width <= 0 { return x }
+    let (goal, wide, at) = (reference.to_i64(), width.to_i64(), x.to_i64())
+    while (if goal >= at { goal - at } else { at - goal }) > wide / 2 { at += if goal >= at { wide } else { -wide } }
+    at.to_i32()
+}
+
+/// The middle of a region: of the middles of its provinces, which may lie on both sides of the map's seam. `middle_at` gives those by the pixel.
+/// None without provinces, or when one has no pixels.
+fn region_middle(provinces: [u32], width: i32, middle_at: u32 -> Option<[i32; 2]>, height: (f32, f32) -> f32) -> Option<[f32; 3]> {
+    if provinces.is_empty() { return .None }
+    let .Some(first) = middle_at(provinces[0]) else { return .None }
+    let (x, z): (f32, f32) = (0.0f32, 0.0f32)
+    for province in provinces {
+        let .Some(own) = middle_at(province) else { return .None }
+        x += unwrapped(first[0], own[0], width).to_f32()
+        z += own[1].to_f32()
+    }
+    let count = provinces.len().to_f32()
+    x = x / count
+    z = z / count
+    let span = width.to_f32()
+    if x < 0.0f32 { x += span } else if x >= span { x -= span }
+    .Some([x, height(x, z), z])
+}
 
 /// It draws nothing.
 pub fn Counters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
@@ -75,33 +241,45 @@ pub fn Counters.release(part: Counters) needs { wgpu.Gpu } {}
 
 // Every question below is a look or two into a list, takes no memory, and may be asked for each unit in each frame.
 
-/// Where a stack of the kind stands in a province: its place in the files, that of the defenders for a victory point, or the middle.
-pub fn Counters.place(still: Counters, province: u32, kind: u32) -> Option<[f32; 3]> { sys.missing() }
-/// Whether that is the middle only because the files name no place (Rust: `seeded_anchor`).
-pub fn Counters.is_place_made_up(still: Counters, province: u32, kind: u32) -> bool { sys.missing() }
-/// How large a stack is drawn there: 1 where the files say nothing.
-pub fn Counters.scale(still: Counters, province: u32, kind: u32) -> f32 { sys.missing() }
 /// Where the counter of a port stands: at the port in the files, or where ships lie.
-pub fn Counters.port(still: Counters, province: u32) -> Option<[f32; 3]> { sys.missing() }
+pub fn Counters.port(still: Counters, province: u32) -> Option<[f32; 3]> { if province.to_u64() < still.ports.len() { still.ports[province.to_u64()] } else { .None } }
 /// Where the icon of a site stands, with the state that it is for. None when the province has none of that kind. It makes a text only where
 /// nobody can tell the place.
-pub fn Counters.site(still: Counters, kind: map.base.SiteKind, province: u32) -> Option<(u32, Result<[f32; 3], str>)> { sys.missing() }
+pub fn Counters.site(still: Counters, kind: map.base.SiteKind, province: u32) -> Option<(u32, Result<[f32; 3], str>)> {
+    let .Some(icon) = still.sites.icons(kind).get_view(province) else { return .None }
+    let place: Result<[f32; 3], str> = match icon.anchor {
+        .Ok(.Record(at)) => .Ok(at)
+        .Ok(.Province) => if province.to_u64() < still.standing.len() && still.standing[province.to_u64()] is .Some(at) { .Ok(at) } else { .Err("the province has no unit-stack slot 0") }
+        .Err(why) => .Err(why.clone())
+    }
+    .Some((icon.state, place))
+}
 
-/// West, south, east and north end of a province's pixels. None without pixels.
-pub fn Counters.bounds_of(still: Counters, province: u32) -> Option<[f32; 4]> { sys.missing() }
-/// Whether some of a province lies in the ground that a camera shows, also over the seam of the map. What every layer of units asks first.
-pub fn Counters.is_in_view(still: Counters, province: u32, ground: map.layers.run.Ground) -> bool { sys.missing() }
 /// None for a province that the map does not define.
-pub fn Counters.province_kind(still: Counters, province: u32) -> Option<content.map.ProvinceKind> { sys.missing() }
-/// Whether units stand on land there, by the ways of units where those were read and else by the province's kind.
-pub fn Counters.is_land(still: Counters, basis: map.world.Basis, province: u32) -> bool { sys.missing() }
+pub fn Counters.province_kind(still: Counters, province: u32) -> Option<content.map.ProvinceKind> { if province.to_u64() < still.kinds.len() { still.kinds[province.to_u64()] } else { .None } }
+/// Whether units stand on land there, by the ways of units where those were read and else by the province's kind. Worked out while the map loads:
+/// the basis is no longer asked.
+pub fn Counters.is_land(still: Counters, _basis: map.world.Basis, province: u32) -> bool { province.to_u64() < still.land.len() && still.land[province.to_u64()] }
 
 /// The strategic region of a province.
-pub fn Counters.region(still: Counters, province: u32) -> Option<u32> { sys.missing() }
-/// The provinces of a region that the map has, in the order of the files.
-pub fn Counters.region_provinces(still: Counters, area: u32) -> [u32] from { still } { sys.missing() }
+pub fn Counters.region(still: Counters, province: u32) -> Option<u32> {
+    let areas: view Areas = still.areas
+    if province.to_u64() >= areas.region_of.len() || areas.region_of[province.to_u64()] == 0 { .None } else { .Some(areas.region_of[province.to_u64()]) }
+}
+/// The provinces of a region that the map has, in the order of the files. None for a region that there is not.
+pub fn Counters.region_provinces(still: Counters, area: u32) -> [u32] from { still } {
+    let areas: view Areas = still.areas
+    let at = areas.place(area) ?? areas.numbers.len()
+    areas.list.view_of()[areas.first[at].to_u64()..areas.first[std.num.min(at + 1, areas.numbers.len())].to_u64()]
+}
 /// The middle of a region, where its icons stand. None for one without provinces, or with one that has no pixels.
-pub fn Counters.region_place(still: Counters, area: u32) -> Option<[f32; 3]> { sys.missing() }
+pub fn Counters.region_place(still: Counters, area: u32) -> Option<[f32; 3]> { if still.areas.place(area) is .Some(at) { still.middles[at] } else { .None } }
 
 /// The middle of several places, as the game takes it for the pin of a theatre.
-pub fn middle_of(places: [[f32; 3]]) -> Option<[f32; 3]> { sys.missing() }
+pub fn middle_of(places: [[f32; 3]]) -> Option<[f32; 3]> {
+    if places.is_empty() { return .None }
+    let inverse = 1.0f32 / places.len().to_f32()
+    let sum: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for place in places { for axis in 0..3u64 { sum[axis] += place[axis] } }
+    .Some([sum[0] * inverse, sum[1] * inverse, sum[2] * inverse])
+}

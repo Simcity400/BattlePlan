@@ -39,9 +39,16 @@ pub enum Layer {
     Trains
     Names
     Labels
+    // What the counters of the app work out beside its layers.
+    Countries
+    Pins
+    Geography
+    NavalForces
+    Installations
+    NavalMissions
 }
 
-const LAYER_COUNT: u64 = 34
+const LAYER_COUNT: u64 = 40
 
 pub fn Layer.of(at: u64) -> Layer { std.arena.Ordinal.of(at) }
 
@@ -84,6 +91,12 @@ pub fn Layer.name(layer: Layer) -> str {
         .Trains => "trains"
         .Names => "names"
         .Labels => "labels"
+        .Countries => "countries"
+        .Pins => "pins"
+        .Geography => "geography"
+        .NavalForces => "naval_forces"
+        .Installations => "installations"
+        .NavalMissions => "naval_missions"
     }
 }
 
@@ -91,22 +104,22 @@ pub fn Layer.name(layer: Layer) -> str {
 pub fn Layer.after(layer: Layer) -> [Option<Layer>; 2] {
     match layer {
         .Political => [.Some(.Naval), .None]
-        .Intel | .MapText | .Ships | .Aircraft | .Units | .Buildings | .BaseCounters | .AirMissionCounters => [.Some(.Vision), .None]
-        .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Labels => [.Some(.Viewer), .None]
-        .Counters | .GunCounters => [.Some(.Relations), .Some(.Vision)]
+        .Intel | .MapText | .Ships | .Aircraft | .Units | .Buildings | .BaseCounters | .AirMissionCounters | .Installations => [.Some(.Vision), .None]
+        .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Labels | .Countries | .Pins => [.Some(.Viewer), .None]
+        .Counters | .GunCounters | .NavalForces | .NavalMissions => [.Some(.Relations), .Some(.Vision)]
         .LandMarkers | .NavalMarkers => [.Some(.Engagements), .Some(.Vision)]
         .Trains => [.Some(.Rails), .Some(.Viewer)]
-        .Viewer | .Weather | .Snow | .Sounds | .Strikes | .ResourceIcons | .OccupationMarks | .Rails | .Names => [.None, .None]
+        .Viewer | .Weather | .Snow | .Sounds | .Strikes | .ResourceIcons | .OccupationMarks | .Rails | .Names | .Geography => [.None, .None]
     }
 }
 
 /// In which of the three waves it is built: 0 when it needs no other layer, else behind the last one it needs.
 pub fn Layer.wave(layer: Layer) -> u64 { WAVE_OF[layer.index()].to_u64() }
 
-priv const WAVE_OF: [u8; 34] = waves()
+priv const WAVE_OF: [u8; 40] = waves()
 
-priv fn waves() -> [u8; 34] {
-    let waves: [u8; 34] = [0u8; 34]
+priv fn waves() -> [u8; 40] {
+    let waves: [u8; 40] = [0u8; 40]
     // A layer may need one that comes later in the list, so once more for each wave.
     for _ in 0..WAVES {
         for at in 0..LAYER_COUNT {

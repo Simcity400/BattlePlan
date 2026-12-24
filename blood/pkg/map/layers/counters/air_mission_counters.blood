@@ -14,4 +14,9 @@ pub fn AirMissionCounters.build(mut out: AirMissionCounters, given: map.layers.r
 }
 
 /// The columns of both, for `Layer.columns`.
-pub fn AirMissionCounters.reads() -> Vec<record.file.Column> { sys.missing() }
+pub fn AirMissionCounters.reads() -> Vec<record.file.Column> {
+    let columns = map.counters.naval.AirMissions.reads()
+    let others = map.counters.naval.WingGrids.reads()
+    for column in others { columns.push(column) }
+    columns
+}

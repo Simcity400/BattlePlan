@@ -1,0 +1,162 @@
+/// Who stands where: relations, how countries are shown, and the pins of theatres. The expected answers are read off the Rust code.
+namespace map.layers.counters
+
+priv fn looker(hand: HandHour) -> map.reads.Viewer fails { map.hour.Withheld } {
+    let viewer = map.reads.Viewer.nothing()
+    viewer.read(hand.look(), .Recorded, false)?
+    viewer
+}
+
+test "friends, enemies and all others" {
+    let hand = HandHour.new()
+    hand.three_countries()
+    hand.table(.FactionMembers, [])
+    hand.numbers(.FactionMembers, "faction", [])
+    hand.table(.SentVolunteers, [])
+    hand.numbers(.SentVolunteers, "division", [])
+    hand.table(.Divisions, [])
+    hand.numbers(.Divisions, "logical_owner", [])
+    hand.done()?
+    let viewer = looker(hand)?
+    assert viewer.ours == 1
+    let made = Relations.nothing()
+    made.read(hand.look(), viewer)
+    assert made.side(7, 7) == .Some(.Friend) && made.side(9, 9) == .Some(.Enemy) && made.side(4, 4) == .Some(.Neutral)
+    // One friend is enough, then one enemy.
+    assert made.side(4, 7) == .Some(.Friend) && made.side(4, 9) == .Some(.Enemy) && made.side(9, 7) == .Some(.Friend)
+    // Nobody leads it: it counts as one of ours. A country that has no slot is not known.
+    assert made.side(0, 9) == .Some(.Friend) && made.side(5, 5) is .None && made.side(100_000, 7) is .None
+    assert made.slot(9) == 2 && made.slot(5) == map.reads.NO_SLOT
+    // On a mission an enemy goes before a friend.
+    assert made.mission_side(false, 9, 7) == .Some(.Enemy) && made.mission_side(false, 7, 4) == .Some(.Allied) && made.mission_side(false, 4, 4) == .Some(.Other) && made.mission_side(true, 5, 5) == .Some(.Ours)
+    assert made.at_war(9, 7)? && made.at_war(7, 9)? && !made.at_war(7, 4)? && !made.at_war(7, 7)?
+    assert (try made.at_war(5, 7)) is .Err(.Receiver)
+}
+
+test "whoever is in our faction is a friend, unless we fight him" {
+    let hand = HandHour.new()
+    hand.three_countries()
+    hand.table(.FactionMembers, [4, 7, 9])
+    hand.numbers(.FactionMembers, "faction", [800, 800, 800])
+    hand.table(.SentVolunteers, [])
+    hand.numbers(.SentVolunteers, "division", [])
+    hand.table(.Divisions, [])
+    hand.numbers(.Divisions, "logical_owner", [])
+    hand.done()?
+    let made = Relations.nothing()
+    made.read(hand.look(), looker(hand)?)
+    assert made.side(4, 4) == .Some(.Friend) && made.side(9, 9) == .Some(.Enemy)
+}
+
+test "volunteers make their host a friend and whom he fights an enemy" {
+    let hand = HandHour.new()
+    hand.table(.CountryLinks, [4, 7, 9])
+    hand.numbers(.CountryLinks, "canonical_slot", [3, 1, 2])
+    hand.table(.Countries, [4, 7, 9])
+    hand.numbers(.Countries, "canonical_slot", [3, 1, 2])
+    hand.bytes(.Countries, "tag", [word("SPR"), word("GER"), word("SPA")])
+    hand.table(.LocalPlayer, [0])
+    hand.numbers(.LocalPlayer, "country", [7])
+    hand.numbers(.LocalPlayer, "observer_country", [0])
+    // The two others fight each other, and our division 50 fights for 9.
+    hand.table(.WarRelations, [4 << 32 | 9])
+    hand.table(.Subjects, [])
+    hand.table(.FactionMembers, [])
+    hand.numbers(.FactionMembers, "faction", [])
+    hand.table(.SentVolunteers, [7 << 32])
+    hand.numbers(.SentVolunteers, "division", [50])
+    hand.table(.Divisions, [50])
+    hand.numbers(.Divisions, "logical_owner", [9])
+    hand.done()?
+    let made = Relations.nothing()
+    made.read(hand.look(), looker(hand)?)
+    assert made.hosts == [(9u32, 0u32)]
+    assert made.side(9, 9) == .Some(.Friend) && made.side(4, 4) == .Some(.Enemy)
+}
+
+test "without the list of volunteers only friends are sure" {
+    let hand = HandHour.new()
+    hand.three_countries()
+    hand.table(.FactionMembers, [])
+    hand.numbers(.FactionMembers, "faction", [])
+    hand.done()?
+    let made = Relations.nothing()
+    made.read(hand.look(), looker(hand)?)
+    assert made.side(7, 7) == .Some(.Friend) && made.side(9, 9) is .None && made.side(4, 4) is .None
+    assert made.problem() == "SentVolunteers: SentVolunteers is not read by the map's layers here"
+    // Without somebody who looks nobody stands anywhere, but a unit that nobody leads.
+    made.decide_nothing("nobody looks")
+    assert made.side(7, 7) is .None && made.side(0, 7) == .Some(.Friend) && made.problem() == "nobody looks" && (try made.at_war(7, 9)) is .Err(.Receiver)
+}
+
+test "plates and flags" {
+    assert plate_of(true, .None) == .Ours && plate_of(false, .Some(.Friend)) == .Allied && plate_of(false, .Some(.Enemy)) == .Enemy && plate_of(false, .Some(.Neutral)) == .Other && plate_of(false, .None) == .Other
+    // The country that a unit was sent out by, whether many units share the counter, and the flag it shows.
+    for (sender, coarse, shown) in [(0u32, false, 1u32), (9, false, 2), (9, true, 1), (8, false, 1), (0xffff_ffff, false, 1)] { assert flag_owner(1, sender, coarse, { number => slot_in_test(number) }) == shown }
+}
+priv fn slot_in_test(number: u32) -> u32 { if number == 9 { 2 } else { map.reads.NO_SLOT } }
+
+/// Two theatres of the faction 800, which has the regions 5 and 6, and 7.
+priv fn with_theatres(mut hand: HandHour, icon: str, second: Vec<u8>, hidden: Vec<u8>) {
+    hand.three_countries()
+    hand.table(.FactionMembers, [7])
+    hand.numbers(.FactionMembers, "faction", [800])
+    hand.keyed(.FactionTheatres, [record.file.Key { high: 0, low: 800 << 32 }, record.file.Key { high: 0, low: 800 << 32 | 1 }, record.file.Key { high: 0, low: 900 << 32 }])
+    hand.bytes(.FactionTheatres, "icon", [word(icon), word("other"), word("foreign")])
+    hand.bytes(.FactionTheatres, "regions", [four_bytes([5, 6]), second.clone(), four_bytes([8])])
+    hand.numbers(.FactionTheatres, "country_count", [3, 1, 9])
+    hand.bytes(.FactionTheatres, "hidden_for", [four_bytes([]), hidden.clone(), four_bytes([])])
+}
+
+priv fn middle_in_test(area: u32) -> Option<[f32; 3]> { if area == 6 { .None } else { .Some([area.to_f32(), 0.0f32, 2.0f32]) } }
+
+test "the pins of our faction's theatres" {
+    let hand = HandHour.new()
+    with_theatres(mut hand, "star", four_bytes([7]), four_bytes([]))
+    hand.done()?
+    let viewer = looker(hand)?
+    let pins = Pins.nothing()
+    pins.read(hand.look(), viewer.ours, { number => viewer.slot_or_none(number) }, { area => if area == 6 { .Some([9.0f32, 0.0f32, 4.0f32]) } else { .Some([area.to_f32(), 0.0f32, 2.0f32]) } })?
+    assert pins.pins.len() == 2 && pins.ambiguous == 0 && pins.unplaced == 0
+    let (first, second) = (pins.pins[0], pins.pins[1])
+    assert first.theatre == TheatreKey { faction: 800, ordinal: 0 } && first.first_region == 5 && first.country_count == 3 && pins.regions_of(first) == [5, 6]
+    assert pins.emblem_of(first) == word("star_miniature").view_of() && second.at == [7.0f32, 0.0f32, 2.0f32]
+    // A region without a middle takes the pin away, and the report counts it.
+    pins.read(hand.look(), viewer.ours, { number => viewer.slot_or_none(number) }, { area => middle_in_test(area) })?
+    assert pins.pins.len() == 1 && pins.unplaced == 1 && pins.gaps(hand.look()) == ["0 theatres refused for a shared first region, 1 without a region position, 0 unresolved hidden-for links"]
+}
+
+test "a theatre that shares its first region, and one that is hidden from us" {
+    let hand = HandHour.new()
+    with_theatres(mut hand, "star", four_bytes([6]), four_bytes([7, 55]))
+    hand.done()?
+    let viewer = looker(hand)?
+    let pins = Pins.nothing()
+    pins.read(hand.look(), viewer.ours, { number => viewer.slot_or_none(number) }, { area => .Some([area.to_f32(), 0.0f32, 2.0f32]) })?
+    // The region 6 stands in both, but only the second begins with it.
+    assert pins.pins.len() == 1 && pins.ambiguous == 1
+    let other = HandHour.new()
+    with_theatres(mut other, "star", four_bytes([7]), four_bytes([7, 55]))
+    other.done()?
+    pins.read(other.look(), viewer.ours, { number => viewer.slot_or_none(number) }, { area => .Some([area.to_f32(), 0.0f32, 2.0f32]) })?
+    assert pins.pins.len() == 1 && pins.ambiguous == 0 && pins.unresolved_hidden == 1
+}
+
+test "the same names give the same number, others another one" {
+    let (one, other) = (mixed_text(mixed_text(NO_BYTES, word("ab")), word("c")), mixed_text(mixed_text(NO_BYTES, word("a")), word("bc")))
+    assert one != other && mixed_text(NO_BYTES, word("GER")) == mixed_text(NO_BYTES, word("GER")) && mixed_number(NO_BYTES, 1) != mixed_number(NO_BYTES, 256)
+}
+
+test "whom a country fights beside, and the colours it wears" {
+    let made = Countries.nothing()
+    made.beside_of = [BesideList { first: 0, count: UNKNOWN_LIST }, BesideList { first: 0, count: 2 }, BesideList { first: 2, count: 0 }]
+    made.beside = [2, 5]
+    assert made.is_beside(1, 5) == .Some(true) && made.is_beside(1, 3) == .Some(false) && made.is_beside(2, 5) == .Some(false) && made.is_beside(0, 5) is .None && made.is_beside(9, 5) is .None
+    made.sides = [.None, .Some(.Ours), .Some(.Enemy), .Some(.Enemy)]
+    assert made.is_same_group(2, 3) && !made.is_same_group(1, 2) && made.is_same_group(0, 0) && !made.is_same_group(0, 1) && made.allegiance(7) is .None
+    made.colours = [.None, .Some([1.0f32, 0.5f32, 0.0f32, 1.0f32])]
+    assert made.ui_colour(1)? == [1.0f32, 0.5f32, 0.0f32, 1.0f32] && (try made.ui_colour(0)) is .Err(unknown) && unknown.slot == 0
+    // A subject of a subject wears the colour of the one at the top, and a ring has none.
+    made.sources = [1, 2, 2, 4, 3]
+    assert made.last_source(0, 5) == 2 && made.last_source(2, 5) == 2 && made.last_source(3, 5) == NO_SOURCE
+}

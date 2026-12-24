@@ -31,5 +31,36 @@ pub struct Made {
     pub versions: [u64; 13]
 }
 
+/// The layers whose versions `Made.versions` has, in its order.
+priv const COUNTED: [map.layers.run.Layer; 13] = [.Countries, .Relations, .Pins, .Counters, .GunCounters, .LandMarkers, .NavalMarkers, .BaseCounters, .AirMissionCounters, .NavalForces, .Installations, .NavalMissions, .Geography]
+
 /// What stands at the hour that the layers were built for. Sixteen looks, nothing is copied. Of `Layers.nothing()` it is nothing at all.
-pub fn Made.of(layers: map.layers.run.Layers, hour: map.hour.Hour) -> Made from { layers } { sys.missing() }
+pub fn Made.of(layers: map.layers.run.Layers, hour: map.hour.Hour) -> Made from { layers } {
+    let versions: [u64; 13] = [0u64; 13]
+    for at in 0..COUNTED.len() { if standing(layers, hour, COUNTED[at]) is .Some(slot) { versions[at] = slot.version } }
+    Made {
+        viewer: if standing(layers, hour, .Viewer) is .Some(slot) { .Some(slot.out.viewer[0]) } else { .None }
+        vision: if standing(layers, hour, .Vision) is .Some(slot) { .Some(slot.out.vision[0]) } else { .None }
+        engagements: if standing(layers, hour, .Engagements) is .Some(slot) { .Some(slot.out.engagements[0]) } else { .None }
+        countries: if standing(layers, hour, .Countries) is .Some(slot) { .Some(slot.out.countries[0]) } else { .None }
+        relations: if standing(layers, hour, .Relations) is .Some(slot) { .Some(slot.out.relations[0]) } else { .None }
+        pins: if standing(layers, hour, .Pins) is .Some(slot) { .Some(slot.out.pins[0]) } else { .None }
+        counters: if standing(layers, hour, .Counters) is .Some(slot) { .Some(slot.out.counters[0]) } else { .None }
+        guns: if standing(layers, hour, .GunCounters) is .Some(slot) { .Some(slot.out.gun_counters[0]) } else { .None }
+        land_markers: if standing(layers, hour, .LandMarkers) is .Some(slot) { .Some(slot.out.land_markers[0]) } else { .None }
+        naval_markers: if standing(layers, hour, .NavalMarkers) is .Some(slot) { .Some(slot.out.naval_markers[0]) } else { .None }
+        bases: if standing(layers, hour, .BaseCounters) is .Some(slot) { .Some(slot.out.base_counters[0]) } else { .None }
+        air_missions: if standing(layers, hour, .AirMissionCounters) is .Some(slot) { .Some(slot.out.air_mission_counters[0]) } else { .None }
+        naval_forces: if standing(layers, hour, .NavalForces) is .Some(slot) { .Some(slot.out.naval_forces[0]) } else { .None }
+        installations: if standing(layers, hour, .Installations) is .Some(slot) { .Some(slot.out.installations[0]) } else { .None }
+        naval_missions: if standing(layers, hour, .NavalMissions) is .Some(slot) { .Some(slot.out.naval_missions[0]) } else { .None }
+        geography: if standing(layers, hour, .Geography) is .Some(slot) { .Some(slot.out.geography[0]) } else { .None }
+        versions
+    }
+}
+
+/// A layer that has a result for this very hour.
+priv fn standing(layers: map.layers.run.Layers, hour: map.hour.Hour, layer: map.layers.run.Layer) -> Option<view map.layers.run.LayerSlot> from { layers } {
+    let .Some(slot) = layers.slot(layer) else { return .None }
+    if slot.fault is .Some(_) || !slot.stands_at(hour) { .None } else { .Some(slot) }
+}

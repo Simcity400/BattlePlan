@@ -138,6 +138,14 @@ pub fn Relations.build(mut out: Relations, given: map.layers.run.LayerGiven) nee
     out.read(given.hour, viewer)
 }
 
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Relations.reads() -> Vec<record.file.Column> {
+    [
+        COUNTRY_SLOT.column, record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive }, MEMBER_OF.column
+        record.file.Column { table: .Recorded(record.tables.Table.Subjects.id()), field: .Alive }, SENT_DIVISION.column, VOLUNTEER_OWNER.column, ZERO_FACTION.column, ZERO_WAR.column, ZERO_SUBJECT.column, ZERO_FORWARD.column
+    ]
+}
+
 /// Without the country that looks nobody stands anywhere.
 priv fn Relations.decide_nothing(mut out: Relations, why: str) {
     out.forget()
