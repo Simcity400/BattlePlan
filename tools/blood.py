@@ -152,6 +152,7 @@ def compiler(command, arguments, needs=None, **more):
     if command in ELSEWHERE and os.environ.pop("BLOOD_RT_GUARD", None) and command == "test":
         arguments = [*arguments, "--guard"]
     if command in ELSEWHERE and needs is None and not os.environ.get("HERE") and (script := setting("boat")):
+        join.join(TREE / "pkg")
         code = subprocess.call([sys.executable, script, command, *located(arguments)], cwd=TREE, env={**os.environ, **more})
         if code != 75:
             return code
@@ -330,10 +331,15 @@ def stubs():
 
 
 def uncommitted():
-    """1 when blood/ has files that Git does not know: they are read here, and missing wherever this is merged."""
-    left = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "--", "blood"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout
+    """1 when blood/ has files that Git does not know, or Blood sources that it is told to ignore and no command writes:
+    they are read here, and missing wherever this is merged."""
+    asked = ["git", "ls-files", "--others", "--exclude-standard", "--"]
+    left = subprocess.run([*asked, "blood"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.splitlines()
+    hidden = subprocess.run([*asked[:-1], "--ignored", "--", "blood/pkg/*.blood", "blood/apps/*.blood"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.splitlines()
+    written = {os.path.normpath(f"blood/pkg/{name}") for name in join.JOINED}
+    left += [name for name in hidden if os.path.normpath(name) not in written]
     if left:
-        print("Not in Git, so nobody else gets them:", left.rstrip(), sep="\n", file=sys.stderr)
+        print("Not in Git, so nobody else gets them:", *left, sep="\n", file=sys.stderr)
     return 1 if left else 0
 
 
