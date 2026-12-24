@@ -50,6 +50,12 @@ rust = "workers facts GAME_FILE 5000 CASE OUT"
 blood = "parity_k2 facts CASE OUT"
 
 [[case]]
+kind = "cost"
+what = "4 made-up battles of 3 divisions, 60 of 20 and 300 of 24, read, told for the first time and told again unchanged; owners of countries and states by prints and by hooks; an amount written, and the column filled; a round of the crew without work: both programs in turn on one machine, five rounds, the time of the thread"
+rust = "python3 cost.py RUST OURS 5"
+blood = "python3 cost.py RUST OURS 5"
+
+[[case]]
 kind = "scenarios"
 what = "86 scenarios of Z4's test game with a reader that has its rows read by the crew: torn, old and lost values, traps in a job, stops while a round runs, an ending that leaves no thread behind"
 blood = "python blood/parity/K2/run.py play HOST DLL OUT"
@@ -75,7 +81,7 @@ why = "Rust makes the list of players longer in the hook. Ours allocates nothing
 approved = false
 
 [[allowed]]
-what = "In a damaged made-up game with one word in 2,000 changed or gone, a table is refused in other words, and 5 of 7,200 tables are refused that Rust still reads"
+what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of 9,600 tables are refused in other words, and 2 are refused that Rust still reads"
 why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
 approved = false
 

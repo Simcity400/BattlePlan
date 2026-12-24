@@ -136,8 +136,11 @@ def stage(flavour, to):
     core, app = to / "pkg" / "collector", to / "apps" / "collector"
     if flavour == "ship-few":
         shutil.rmtree(core / "world")
-        for path in (core / "observe").rglob("hooks.def"):
+        for path in (path for folder in ("observe", "designs", "production") for path in (core / folder).rglob("hooks.def")):
             path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if line.startswith(("FAMILY(", "MARKS("))), encoding="utf-8", newline="\n")
+    if flavour in ("game", "ship-few"):
+        shutil.rmtree(core / "workers" / "commands")
+        (core / "workers" / "balance" / "hooks.def").unlink()
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
     if flavour in ("game", "ship-rehearsal"):
@@ -146,9 +149,8 @@ def stage(flavour, to):
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
         edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
     if flavour == "game":
-        for folder in ("world", "politics", "capture", "workers/commands", "observe", "designs", "production"):
+        for folder in ("world", "politics", "capture", "observe", "designs", "production"):
             shutil.rmtree(core / folder)
-        (core / "workers" / "balance" / "hooks.def").unlink()
         for folder in ("testgame", "capture"):
             shutil.copytree(HERE / "dll" / folder, core / folder)
         for name in ("places.blood", "hooks.def"):
