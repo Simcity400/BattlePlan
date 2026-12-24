@@ -1,12 +1,23 @@
-/// The trains layer. Unit M14 writes it.
+/// The trains layer: on which ways the supply trains of the viewing country run. Which are under way is the view's
+/// (`map.lines.TrainsShown`).
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Trains {}
+pub struct Trains {
+    /// For `TrainsShown.take`. Empty when `refused` says why.
+    pub plan: map.lines.TrainPlan
+    /// Why the hour has no plan, in the Rust app's words. The layer is not refused for it, so that its lines in the report stay; the Rust app
+    /// tells this reason nowhere.
+    pub refused: Option<str>
+}
 
-pub fn Trains.nothing() -> Trains { Trains {} }
+pub fn Trains.nothing() -> Trains { Trains { plan: map.lines.TrainPlan.nothing(), refused: .None } }
 
+/// Refused only when the railways are, when nobody can say who looks at the map, or when a still part is missing.
+///
+/// A frame: nothing while no named column changed. Else the supply nodes of all countries once, for who has an end where, and
+/// `TrainPlan.make` for one country.
 pub fn Trains.build(mut out: Trains, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// What the report of the map says about it: which tables keep trains from running, and what nobody recorded of them.
 pub fn Trains.notes(made: Trains, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

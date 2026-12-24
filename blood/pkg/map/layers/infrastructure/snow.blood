@@ -1,9 +1,38 @@
-/// The snow layer. Unit M14 writes it.
+/// The snow layer: how much snow and mud lies in each province, and how wintry that makes the picture around the camera's eye.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Snow {}
+pub struct Snow {
+    /// For `map.ground.SnowShown.take`.
+    pub hour: map.ground.SnowHour = map.ground.SnowHour {}
+    /// By box of `map.ground.Winter.records` how wintry the picture is inside it, or none where the snow of one of its provinces is not
+    /// known. Empty when the camera stands above all boxes (`Limits.snow_grade`): no box counts there, and the snow as it lies is not read.
+    pub factors: Vec<Option<f32>> = []
+    pub summary: SnowSummary = SnowSummary {}
+}
+
+/// The hour in numbers, for the report.
+@derive(Copy, Eq)
+pub struct SnowSummary {
+    pub provinces: u64 = 0
+    /// Whether the table was recorded with all its rows.
+    pub is_complete: bool = false
+    /// None when the snow as it lies was not read.
+    pub with_snow: Option<u64> = .None
+    pub shown_snow: u64 = 0
+    pub shown_mud: u64 = 0
+    /// Cells at the eastern and northern end of the map that nobody recorded.
+    pub missing_edges: u64 = 0
+}
 
 pub fn Snow.nothing() -> Snow { Snow {} }
 
+/// Where the table is not recorded no cell is known, and the ground is hatched: that is no refusal. Refused, in the Rust app's words, are a
+/// province beyond those of the map and an edge of another size.
+///
+/// A frame: two bytes for each province, some 13,400, and the edge, some 1,900 cells. Near the ground the snow of some 300 provinces as well.
+/// Only an hour with unknown provinces goes through all cells, some 720,000.
 pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// In the Rust app's words, without what stands before it ("Snow and mud: ").
+pub fn SnowSummary.line(summary: SnowSummary) -> str { sys.missing() }

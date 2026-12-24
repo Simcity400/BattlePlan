@@ -1,9 +1,19 @@
-/// The rails layer. Unit M14 writes it.
+/// The rails layer: which provinces railways join at the hour, and their strips and bridges.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Rails {}
+pub struct Rails {
+    /// The trains read it too, also when no railway is shown.
+    pub network: map.lines.RailNetwork
+    /// For `map.lines.LinesHour.strips`. Empty when neither railways nor bridges are switched on.
+    pub strips: map.lines.RailStrips
+}
 
-pub fn Rails.nothing() -> Rails { Rails {} }
+pub fn Rails.nothing() -> Rails { Rails { network: map.lines.RailNetwork.nothing(), strips: map.lines.RailStrips.nothing() } }
 
+/// Refused only when the still part is missing. Tables that are missing leave the network without what they say, and without a whole
+/// NavalBases it is empty, as in the Rust app.
+///
+/// A frame: nothing while no named column of the three tables changed. Else their rows once, and the curves of those provinces for which
+/// something is another way.
 pub fn Rails.build(mut out: Rails, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

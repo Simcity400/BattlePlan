@@ -1,13 +1,26 @@
-/// Which sounds play over the map. Unit M14 writes it.
+/// Which sounds play over the map. Unit M14 writes it, G4 plays them.
 namespace map.layers.infrastructure
 
-/// What it holds of the game's files, and on the card.
-pub struct SoundBank {}
+/// What the game's files say of its sounds. Nothing of it lies on the card.
+pub struct SoundBank {
+    /// One, or none when the sound definitions cannot be read: then the map is silent, and a line of the load says why.
+    cues: Vec<media.sound.Cues> = []
+    /// What the player needs, for the same.
+    book: Vec<media.sound.Book> = []
+}
 
+/// Reads sounds, battles and songs (`media.sound.read`). What it leaves out it tells in `notes`; it never fails.
 pub fn SoundBank.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> SoundBank needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// It draws nothing.
 pub fn SoundBank.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn SoundBank.release(part: SoundBank) needs { wgpu.Gpu } { sys.missing() }
+pub fn SoundBank.release(part: SoundBank) needs { wgpu.Gpu } {}
+
+/// What the layers ask: which battles sound (Sounds), which songs may come (M13).
+pub fn SoundBank.cues(bank: SoundBank) -> Option<view media.sound.Cues> from { bank } { bank.cues.get_view(0) }
+
+/// Lays the wires between the player and the files, once for an opened map, when this part has arrived: the score goes to `Line.play_from`,
+/// the files serve beside the pictures. None when the map is silent. It copies the book, so never call it in a picture.
+pub fn SoundBank.wires(bank: SoundBank) -> Option<(media.sound.Score, media.sound.Files)> { sys.missing() }

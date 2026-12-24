@@ -1,12 +1,31 @@
-/// The intel layer. Unit M14 writes it.
+/// The intel layer: how well the viewing country sees each province, for the fog of war. `IntelShown` has the card draw it.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Intel {}
+pub struct Intel {
+    /// By province how well it is seen, four in a word, the lowest number in the lowest byte. 255 is in full, also where nobody can tell.
+    /// As many as `IntelCells.provinces`; empty when no fog is drawn.
+    pub bytes: Vec<u32> = []
+    /// Whether fog lies on the map at all: it is switched on, and everything that decides it was recorded.
+    pub is_drawn: bool = false
+}
 
 pub fn Intel.nothing() -> Intel { Intel {} }
 
+/// Refused only when the vision is.
+///
+/// A frame: one byte for each province, some 13,400, whenever the vision was built anew.
 pub fn Intel.build(mut out: Intel, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// How well a province is seen. 255 for one that the map does not know, and for every one when no fog is drawn.
+pub fn Intel.province(made: Intel, province: u32) -> u8 { sys.missing() }
+
+/// How many cells of the map fog lies on. For the report, never for a picture: it goes through all cells, some 320,000.
+pub fn Intel.fogged(made: Intel, cells: IntelCells) -> u64 { sys.missing() }
+
+/// The line of a dump about the fog, in the Rust app's words (`intel_line`). `is_on` is the switch, `height` the camera's.
+pub fn Intel.line(made: Intel, cells: IntelCells, defines: map.base.MapDefines, height: f32, is_on: bool) -> str { sys.missing() }
+
+/// What the report of the map says about it: how many cells lie in fog. The cells are part of the still map, which M3's report does not
+/// hand over yet.
 pub fn Intel.notes(made: Intel, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

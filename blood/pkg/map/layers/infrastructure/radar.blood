@@ -1,9 +1,37 @@
-/// The radar layer. Unit M14 writes it.
+/// The radar layer: how far radar stations see, as circles on the ground. M2 draws them while the switch for radar is on, or one while the
+/// pointer rests on its station.
 namespace map.layers.infrastructure
 
+/// A circle that lies on the ground. The ranges of aircraft and their transfers (M10) are of the same form, so that M2 draws one kind.
+@derive(Copy, Eq)
+pub struct RangeSymbol {
+    /// The slot of the country and the state in which it stands: the pointer finds it by both.
+    pub country: u32
+    pub state: u32
+    /// Whether it is the viewing country's own, which decides its colour.
+    pub is_own: bool
+    /// Whether it shows while the switch is on: it is ours or a friend's. Every other one shows only under the pointer.
+    pub is_admitted: bool
+    pub position: [f32; 3]
+    pub diameter: f32
+    /// Its turn in the game's fixed numbers, or none when it turns by itself. Then nobody recorded how it began, as with every station.
+    pub angle: Option<i64>
+}
+
 /// What it makes of an hour.
-pub struct Radar {}
+pub struct Radar {
+    /// The viewing country's own first, then by country and by the number of the station.
+    pub symbols: Vec<RangeSymbol> = []
+    /// Why stations are not drawn, in the Rust app's words, rising, and how many for each reason.
+    pub refused: Vec<(str, u64)> = []
+}
 
 pub fn Radar.nothing() -> Radar { Radar {} }
 
+/// Refused only when nobody can say who looks at the map. A table that is missing costs its stations and stands in `refused`.
+///
+/// A frame: nothing while no named column changed. Else one row for each radar station.
 pub fn Radar.build(mut out: Radar, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What a person should hear about it, in the Rust app's words. For the report, never for a picture.
+pub fn Radar.told(made: Radar) -> Vec<str> { sys.missing() }

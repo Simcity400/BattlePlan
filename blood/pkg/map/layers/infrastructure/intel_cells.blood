@@ -1,13 +1,27 @@
 /// Which provinces lie in which cell of the fog of war. Unit M14 writes it.
+///
+/// The game shows the fog in cells of six by six pixels, each the mean of the land in it. `IntelCells` says which land that is, an hour
+/// brings a byte for each province (`Intel`), and the card works the picture out (`IntelShown`).
 namespace map.layers.infrastructure
 
+/// How many pixels of the map a cell is wide and high.
+pub const INTEL_CELL: u32 = 6
+
 /// What it holds of the game's files, and on the card.
-pub struct IntelCells {}
+pub struct IntelCells {
+    /// How many cells lie side by side, and in how many rows.
+    pub grid: [u32; 2]
+    /// One more than the greatest number of a province.
+    pub provinces: u32
+}
 
 pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> IntelCells needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None of the game's shaders draws it.
 pub fn IntelCells.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn IntelCells.release(part: IntelCells) needs { wgpu.Gpu } { sys.missing() }
+
+/// How thick the fog on a cell is when `intel` is the hour's: the same sum as on the card, 0 for none. The southern row comes first.
+pub fn IntelCells.cell(cells: IntelCells, cell: u64, intel: Intel) -> u8 { sys.missing() }

@@ -1,9 +1,19 @@
-/// The sounds layer. Unit M14 writes it.
+/// The sounds layer: the land battles of the hour as they are heard.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Sounds {}
+pub struct Sounds {
+    pub battles: media.sound.Battles
+    /// Whether the game has sounds for battles at all. Without them no table is read, and `battles` is empty.
+    pub has_battles: bool
+}
 
-pub fn Sounds.nothing() -> Sounds { Sounds {} }
+pub fn Sounds.nothing() -> Sounds { Sounds { battles: media.sound.Battles.new(), has_battles: false } }
 
+/// Not refused for a table that is missing: what it lacks stands in `battles.refusals`, in the Rust app's words.
+///
+/// A frame: nothing while no named column changed. Else the land combats of the hour, and the makeup of each template that fights, once.
 pub fn Sounds.build(mut out: Sounds, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What `media.sound.Shown.battles` takes, or none when there is nothing to hear.
+pub fn Sounds.heard(made: Sounds, bank: SoundBank) -> Option<(view media.sound.Cues, view media.sound.Battles)> from { made, bank } { sys.missing() }

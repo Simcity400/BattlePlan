@@ -1,9 +1,18 @@
-/// The buildings layer. Unit M14 writes it.
+/// The buildings layer: what is built where, what the viewing country sees of it, which floating harbours lie, and how the towns stand.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Buildings {}
+pub struct Buildings {
+    /// For `map.buildings.BuildingsShown.take` and `SprawlShown.take`. Its `told` has the lines for a person.
+    pub hour: map.buildings.BuildingsHour
+}
 
-pub fn Buildings.nothing() -> Buildings { Buildings {} }
+pub fn Buildings.nothing() -> Buildings { Buildings { hour: map.buildings.BuildingsHour.nothing() } }
 
+/// Refused, in the Rust app's words, without a vision and without a whole CountryLinks. Other tables that are missing cost only what they say;
+/// what that is for the towns stands in `hour`.
+///
+/// A frame: nothing while no named column changed and the vision was not built anew. Else every row of StateBuildings and ProvinceBuildings
+/// once, shared out among threads when there are many, and a byte for each province with a place. It does not ask for the camera, so moving
+/// that costs nothing here.
 pub fn Buildings.build(mut out: Buildings, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

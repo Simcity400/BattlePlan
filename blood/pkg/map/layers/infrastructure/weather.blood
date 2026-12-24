@@ -1,9 +1,16 @@
-/// The weather layer. Unit M14 writes it.
+/// The weather layer: which strategic region has rain, snow or a storm. What falls there is the view's (`map.ground.WeatherShown`).
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Weather {}
+pub struct Weather {
+    /// For `WeatherShown.take`. Regions rise, and one without such weather is not among them. `line` is always 0: a layer does not know on
+    /// which line its hour lies, so `jumps` has to say when that is another one.
+    pub hour: map.ground.WeatherHour = map.ground.WeatherHour {}
+}
 
 pub fn Weather.nothing() -> Weather { Weather {} }
 
+/// Not refused where the table is not recorded: no region has weather then, as in the Rust app.
+///
+/// A frame: five flags for each region. Its result names the hour, so it is built at every one.
 pub fn Weather.build(mut out: Weather, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
