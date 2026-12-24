@@ -1,0 +1,222 @@
+/// Planes with more than 16 values. The app makes none: the pictures of its films are opaque, so a plane holds only 0 and 255. This part is
+/// here so that every picture gets libwebp's file, and it is written plainly.
+namespace codec.webp.mask
+
+/// `WEBP_FILTER_TYPE`: what the values of a plane are told as the difference to, numbered as in the file.
+@derive(Copy, Eq)
+enum Filter { Nothing, Left, Above, Slope }
+
+fn Filter.number(filter: Filter) -> u8 { match filter { .Nothing => 0, .Left => 1, .Above => 2, .Slope => 3 } }
+
+/// `GradientPredictor`: goes on from three neighbours as on a slope.
+priv fn slope(left: u8, above: u8, corner: u8) -> u8 { std.num.clamp(left.to_i32() + above.to_i32() - corner.to_i32(), 0, 255).to_u8() }
+
+/// `WebPEstimateBestFilter`: looks at a quarter of the pixels and takes the filter that leaves the fewest and smallest kinds of differences.
+fn guess_filter(plane: [u8], width: u64, height: u64) -> Filter {
+    let met: [[bool; 16]; 4] = [[false; 16]; 4]
+    let y: u64 = 2
+    while y + 1 < height {
+        let mean = plane[y * width].to_i32()
+        let x: u64 = 2
+        while x + 1 < width {
+            let at = y * width + x
+            let value = plane[at].to_i32()
+            let guesses: [i32; 4] = [mean, plane[at - 1].to_i32(), plane[at - width].to_i32(), slope(plane[at - 1], plane[at - width], plane[at - width - 1]).to_i32()]
+            for k in 0..4u64 { met[k][(value - guesses[k]).abs().to_u64() / 16] = true }
+            mean = (3 * mean + value + 2) / 4
+            x += 2
+        }
+        y += 2
+    }
+    let filters: [Filter; 4] = [.Nothing, .Left, .Above, .Slope]
+    let best = Filter.Nothing
+    let least = std.u64.MAX
+    for k in 0..4u64 {
+        let score: u64 = 0
+        for size in 0..16u64 { if met[k][size] { score += size } }
+        if score < least {
+            least = score
+            best = filters[k]
+        }
+    }
+    best
+}
+
+/// `WebPFilters`: the differences. The first row goes by the pixel to the left, the first column by the one above.
+@overflow(wrap)
+fn apply_filter(filter: Filter, plane: [u8], width: u64, height: u64, mut out: Vec<u8>) {
+    out.clear()
+    for at in 0..width * height {
+        let how = if at == 0 { Filter.Nothing } else if at < width { Filter.Left } else if at % width == 0 { Filter.Above } else { filter }
+        let guess = match how {
+            .Nothing => 0
+            .Left => plane[at - 1]
+            .Above => plane[at - width]
+            .Slope => slope(plane[at - 1], plane[at - width], plane[at - width - 1])
+        }
+        out.push(plane[at] - guess)
+    }
+}
+
+/// What is told of a plane of more than 16 values: the values, their differences to a guess for each tile, or their places in a palette.
+@derive(Copy, Eq)
+enum Form { Plain, Predicted, Palette }
+
+/// `AnalyzeEntropy`, for images that hold nothing but green: how short each form may get.
+@overflow(wrap)
+fn choose_form(plane: [u8], width: u64, height: u64, colors: u64, tile_bits: u32) -> Form needs { sys.maths.C64 } {
+    let plain: [u32; 256] = [0; 256]
+    let steps: [u32; 256] = [0; 256]
+    let hashes: [u32; 256] = [0; 256]
+    let before = plane[0]
+    for at in 0..width * height {
+        let value = plane[at]
+        let step = value - before
+        before = value
+        if step == 0 || (at >= width && value == plane[at - width]) { continue }
+        plain[value.to_u64()] += 1
+        steps[step.to_u64()] += 1
+        hashes[(((value.to_u32() << 8) * 0x39c5_fba7) >> 24).to_u64()] += 1
+    }
+    steps[0] += 1
+    let tiles = squares(width, tile_bits) * squares(height, tile_bits)
+    let as_plain = bits_needed(plain)
+    let as_predicted = bits_needed(steps) + tiles * log2(14).to_u64()
+    let as_palette = bits_needed(hashes) + colors * 8 * BIT
+    if as_palette < std.num.min(as_plain, as_predicted) { .Palette } else if as_predicted < as_plain { .Predicted } else { .Plain }
+}
+
+/// `VP8LBitsEntropy`.
+@overflow(wrap)
+priv fn bits_needed(counts: [u32; 256]) -> u64 needs { sys.maths.C64 } {
+    let kinds: u32 = 0
+    let sum: u32 = 0
+    let most: u32 = 0
+    let logs: u64 = 0
+    for count in counts {
+        if count == 0 { continue }
+        kinds += 1
+        sum += count
+        most = std.num.max(most, count)
+        logs += x_log2(count)
+    }
+    entropy(kinds, sum, most, logs)
+}
+
+/// The fourteen ways to guess a pixel from its neighbours.
+priv const GUESSES: u64 = 14
+
+/// `VP8LPredictor0_C` to `VP8LPredictor13_C` for green, of a pixel that has a neighbour to the left and a row above it.
+priv fn guess(mode: u64, plane: [u8], width: u64, at: u64) -> u8 {
+    let left = plane[at - 1]
+    let above = plane[at - width]
+    let corner = plane[at - width - 1]
+    // In the last column this is the first pixel of the own row.
+    let right = plane[at - width + 1]
+    match mode {
+        0 => 0
+        1 => left
+        2 => above
+        3 => right
+        4 => corner
+        5 => mean(mean(left, right), above)
+        6 => mean(left, corner)
+        7 => mean(left, above)
+        8 => mean(corner, above)
+        9 => mean(above, right)
+        10 => mean(mean(left, corner), mean(above, right))
+        11 => if (left.to_i32() - corner.to_i32()).abs() <= (above.to_i32() - corner.to_i32()).abs() { above } else { left }
+        12 => slope(left, above, corner)
+        _ => {
+            let middle = mean(left, above).to_i32()
+            std.num.clamp(middle + (middle - corner.to_i32()) / 2, 0, 255).to_u8()
+        }
+    }
+}
+
+priv fn mean(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32()) / 2).to_u8() }
+
+/// A pixel's difference to its guess: green, and in bit 8 alpha, which is 1 where the guess is opaque black. The first pixel is guessed so,
+/// the first row by the left and the first column by the row above.
+@overflow(wrap)
+priv fn difference(mode: u64, plane: [u8], width: u64, at: u64) -> u32 {
+    let how = if at == 0 { 0 } else if at < width { 1 } else if at % width == 0 { 2 } else { mode }
+    let guessed = if how == 0 { 0 } else if how == 1 { plane[at - 1] } else if how == 2 { plane[at - width] } else { guess(how, plane, width, at) }
+    (plane[at] - guessed).to_u32() | (if how == 0 { 256 } else { 0 })
+}
+
+/// How often each difference occurs, in green and in alpha.
+priv struct Differences { green: [u32; 256], alpha: [u32; 256] }
+
+/// `VP8LResidualImage`: chooses for each tile of `2^bits` pixels a side how its pixels are guessed.
+fn choose_guesses(plane: [u8], width: u64, height: u64, bits: u32, mut modes: Vec<u16>) needs { sys.maths.C64 } {
+    let across = squares(width, bits)
+    let all = Differences { green: [0; 256], alpha: [0; 256] }
+    modes.clear()
+    for tile in 0..across * squares(height, bits) {
+        let left = tile % across << bits
+        let top = tile / across << bits
+        let best: u64 = 0
+        let least = std.i64.MAX
+        let found = Differences { green: [0; 256], alpha: [0; 256] }
+        for mode in 0..GUESSES {
+            let own = Differences { green: [0; 256], alpha: [0; 256] }
+            for y in top..std.num.min(top + (1u64 << bits), height) {
+                for x in left..std.num.min(left + (1u64 << bits), width) {
+                    let one = difference(mode, plane, width, y * width + x)
+                    own.green[(one & 255).to_u64()] += 1
+                    own.alpha[(one >> 8).to_u64()] += 1
+                }
+            }
+            let cost = guess_cost(own.green, all.green) + guess_cost(own.alpha, all.alpha)
+            // Neighbours should be guessed alike, because the modes are an image too.
+            if tile % across > 0 && modes[tile - 1].to_u64() == mode { cost -= 15 * BIT.to_i64() }
+            if tile >= across && modes[tile - across].to_u64() == mode { cost -= 15 * BIT.to_i64() }
+            if cost < least {
+                least = cost
+                best = mode
+                found = move own
+            }
+        }
+        for k in 0..256u64 {
+            all.green[k] += found.green[k]
+            all.alpha[k] += found.alpha[k]
+        }
+        modes.push(best.to_u16())
+    }
+}
+
+/// `PredictionCostSpatialHistogram` for one channel: `PredictionCostBias` in favour of small differences, and
+/// `VP8LCombinedShannonEntropy` for the tile alone and with all tiles before it. Red and blue would add the same for every mode.
+@overflow(wrap)
+priv fn guess_cost(own: [u32; 256], all: [u32; 256]) -> i64 needs { sys.maths.C64 } {
+    let good = own[0].to_u64() * BIT
+    let weight = 94 * BIT
+    for k in 1..16u64 {
+        good += rounded(weight * (own[k] + own[256 - k]).to_u64(), 100)
+        weight = rounded(6 * weight, 10)
+    }
+    let logs: u64 = 0
+    let sum: u32 = 0
+    let whole: u32 = 0
+    for k in 0..256u64 {
+        let both = own[k] + all[k]
+        sum += own[k]
+        whole += both
+        logs += x_log2(own[k]) + x_log2(both)
+    }
+    (x_log2(sum) + x_log2(whole) - logs).to_i64() - rounded(good, 10).to_i64()
+}
+
+/// `CopyImageWithPrediction`: the image of the differences, with alpha as its second channel.
+fn guess_image(plane: [u8], width: u64, height: u64, modes: Vec<u16>, bits: u32, mut im: Image) {
+    im.begin(width, height, 0)
+    im.widen(24)
+    let across = squares(width, bits)
+    for at in 0..width * height {
+        let mode = modes[(at / width >> bits) * across + (at % width >> bits)]
+        let one = difference(mode.to_u64(), plane, width, at)
+        im.low[at] = one.to_u8()
+        im.high[at] = (one >> 8).to_u8()
+    }
+}

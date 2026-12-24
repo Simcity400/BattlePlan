@@ -1,0 +1,140 @@
+/// How often each symbol occurs, and what that will cost.
+namespace codec.webp.mask
+
+/// The first symbols of the main code are the 256 greens, then come 24 for lengths, then the places of the color cache.
+const LENGTHS: u64 = 256
+const CACHE: u64 = 280
+const MOST_MAIN: u64 = 1304
+/// The code for how far back a copy begins.
+const FAR: u64 = 40
+
+/// `VP8LHistogram`. Red, blue and alpha have a code each, too. What they hold here is one symbol, but for the second channel of the few
+/// images that have one.
+struct Counts {
+    main: [u32; 1304]
+    far: [u32; 40]
+    /// Pixels by their second channel. All stand at 0 where the image has none.
+    high: [u32; 16]
+}
+
+fn Counts.new() -> Counts { Counts { main: [0; 1304], far: [0; 40], high: [0; 16] } }
+
+/// How many symbols the main code has with a cache of `2^cache_bits` places, or without one.
+@inline @overflow(wrap)
+fn main_size(cache_bits: u32) -> u64 { if cache_bits == 0 { CACHE } else { CACHE + (1u64 << cache_bits) } }
+
+fn Counts.clear(mut c: Counts, cache_bits: u32) {
+    for k in 0..main_size(cache_bits) { c.main[k] = 0 }
+    c.far = [0; 40]
+    c.high = [0; 16]
+}
+
+/// A pixel that is told as it is.
+@inline @overflow(wrap)
+fn Counts.add_pixel(mut c: Counts, value: u32) {
+    c.main[(value & 255).to_u64()] += 1
+    c.high[(value >> 8 & 15).to_u64()] += 1
+}
+
+/// Counts the tokens of an image. With a `width` the copies' distances are still pixels.
+@overflow(wrap)
+fn Counts.add(mut c: Counts, tokens: Vec<Token>, width: Option<u64>) {
+    for token in tokens {
+        match token.kind {
+            .Pixel => c.add_pixel(token.value)
+            .Cached => c.main[CACHE + token.value.to_u64()] += 1
+            .Copied => {
+                c.main[LENGTHS + Prefix.of(token.length.to_u32()).symbol.to_u64()] += 1
+                let far = if width is .Some(across) { near_code(across, token.value.to_u64()) } else { token.value }
+                c.far[Prefix.of(far).symbol.to_u64()] += 1
+            }
+        }
+    }
+}
+
+/// `DivRound` for numbers that are not negative.
+@inline @overflow(wrap)
+fn rounded(x: u64, by: u64) -> u64 { (x + by / 2) / by }
+
+/// What the lengths of a code cost before the first symbol: 57 - 9.1 bits.
+priv const CODE: u64 = 57 * 0x80_0000 - (91 * 0x80_0000 + 5) / 10
+
+/// Adds up `PopulationCost`: the entropy of some counts, and what the lengths of their code take. Symbols come in ascending order.
+/// Neighbours with equal counts form a row, and long rows are cheaper to tell.
+@derive(Copy)
+struct Tally { next: u64 = 0, count: u32 = 0, row: u32 = 0, sum: u32 = 0, most: u32 = 0, kinds: u32 = 0, logs: u64 = 0, lengths: u32 = 0 }
+
+@inline(always) @overflow(wrap)
+fn Tally.add(mut t: Tally, symbol: u64, count: u32) needs { sys.maths.C64 } {
+    if count == 0 { return }
+    if symbol == t.next && count == t.count { t.row += 1 }
+    else {
+        t.end_row()
+        t.zeros((symbol - t.next).to_u32())
+        t.count = count
+        t.row = 1
+    }
+    t.next = symbol + 1
+}
+
+@inline(always) @overflow(wrap)
+priv fn Tally.end_row(mut t: Tally) needs { sys.maths.C64 } {
+    if t.row == 0 { return }
+    t.sum += t.count * t.row
+    t.kinds += t.row
+    t.logs += x_log2(t.count) * t.row.to_u64()
+    t.most = std.num.max(t.most, t.count)
+    t.lengths += if t.row > 3 { 2640 + 720 * t.row } else { 3360 * t.row }
+}
+
+@inline @overflow(wrap)
+priv fn Tally.zeros(mut t: Tally, row: u32) { t.lengths += if row > 3 { 1600 + 240 * row } else { 1840 * row } }
+
+/// The cost, for a code of `size` symbols.
+@inline @overflow(wrap)
+fn Tally.end(mut t: Tally, size: u64) -> u64 needs { sys.maths.C64 } {
+    t.end_row()
+    t.zeros((size - t.next).to_u32())
+    entropy(t.kinds, t.sum, t.most, t.logs) + CODE + (t.lengths.to_u64() << 13)
+}
+
+/// `BitsEntropyRefine`: the bits that `sum` symbols of `kinds` kinds take, of which one occurs `most` times. `logs` is the sum of
+/// `x_log2` over their counts. A prefix code needs at least one bit for each symbol, which is mixed in.
+@overflow(wrap)
+fn entropy(kinds: u32, sum: u32, most: u32, logs: u64) -> u64 needs { sys.maths.C64 } {
+    if kinds <= 1 { return 0 }
+    let best = x_log2(sum) - logs
+    if kinds == 2 { return rounded(99 * (sum.to_u64() * BIT) + best, 100) }
+    let mix: u64 = if kinds == 3 { 950 } else if kinds == 4 { 700 } else { 627 }
+    let least = rounded(mix * ((2 * sum - most).to_u64() * BIT) + (1000 - mix) * best, 1000)
+    std.num.max(best, least)
+}
+
+/// A code whose only symbol is the first or the last of 256, or that has none.
+@inline @overflow(wrap)
+fn single_cost(any: bool) -> u64 { CODE + ((if any { 1600 + 240 * 255 + 3360 } else { 1600 + 240 * 256u64 }) << 13) }
+
+/// `VP8LHistogramEstimateBits` without the code for distances.
+@inline(never) @overflow(wrap)
+fn Counts.main_cost(c: Counts, cache_bits: u32) -> u64 needs { sys.maths.C64 } {
+    let size = main_size(cache_bits)
+    let tally = Tally {}
+    for symbol in 0..size { if c.main[symbol] != 0 { tally.add(symbol, c.main[symbol]) } }
+    let extra: u32 = 0
+    for symbol in 4..24u64 { extra += extra_of(symbol) * c.main[LENGTHS + symbol] }
+    let high = Tally {}
+    for symbol in 0..16u64 { high.add(symbol, c.high[symbol]) }
+    tally.end(size) + extra.to_u64() * BIT + 2 * single_cost(high.next != 0) + high.end(256)
+}
+
+/// `VP8LHistogramEstimateBits`.
+@overflow(wrap)
+fn Counts.cost(c: Counts, cache_bits: u32) -> u64 needs { sys.maths.C64 } {
+    let tally = Tally {}
+    let extra: u32 = 0
+    for symbol in 0..FAR {
+        tally.add(symbol, c.far[symbol])
+        extra += extra_of(symbol) * c.far[symbol]
+    }
+    c.main_cost(cache_bits) + tally.end(FAR) + extra.to_u64() * BIT
+}

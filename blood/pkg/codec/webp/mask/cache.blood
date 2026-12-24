@@ -1,0 +1,144 @@
+namespace codec.webp.mask
+
+/// The color cache of the format: a table of the colors met last, each at a place that follows from the color, so that a color that is
+/// still there is told by its place. It is empty at first, which means that it is full of the color 0.
+struct Cache { values: [u16; 1024], bits: u32 }
+
+/// More bits than this have no use, `MAX_COLOR_CACHE_BITS`.
+const MOST_CACHE_BITS: u32 = 10
+
+/// No value, for images in which the color 0 cannot occur.
+priv const EMPTY: u16 = 0xffff
+
+fn Cache.new(im: Image, bits: u32) -> Cache { Cache { values: [if im.base == 0 { 0u16 } else { EMPTY }; 1024], bits } }
+
+/// Where a color stands: `VP8LHashPix`.
+@inline @overflow(wrap)
+fn place_of(im: Image, value: u32, bits: u32) -> u32 { (im.color(value) * 0x1e35_a7bd) >> ((32 - bits) & 31) }
+
+/// Meets a color: the place where it still stood, or nothing, and then it stands there now.
+@inline @overflow(wrap)
+fn Cache.meet(mut c: Cache, im: Image, value: u32) -> Option<u32> {
+    let place = place_of(im, value, c.bits)
+    let at = (place & 1023).to_u64()
+    if c.values[at].to_u32() == value { return .Some(place) }
+    c.values[at] = value.to_u16()
+    .None
+}
+
+/// Meets the values of a trail, the one met first first.
+@overflow(wrap)
+priv fn Cache.meet_all(mut c: Cache, im: Image, values: Vec<u16>) {
+    for k in 0..values.len() { let _ = c.meet(im, values[values.len() - 1 - k].to_u32()) }
+}
+
+/// Goes over the pixels of an image and says which values a copy leaves behind.
+struct Trail {
+    /// The number of the last copy that met a value.
+    met: [u32; 4096]
+    copies: u32
+    /// The values in the last copy, the one met last first.
+    values: Vec<u16>
+    at: u64
+    run: u64
+}
+
+fn Trail.new() -> Trail { Trail { met: [0; 4096], copies: 0, values: [], at: 0, run: 0 } }
+
+fn Trail.begin(mut t: Trail) {
+    if t.copies > std.u32.MAX / 2 {
+        t.met = [0; 4096]
+        t.copies = 0
+    }
+    t.at = 0
+    t.run = 0
+}
+
+/// Goes over the next `length` pixels. Of a value that they meet more than once only the last time counts.
+@inline(never) @overflow(wrap)
+fn Trail.follow(mut t: Trail, im: Image, length: u64) {
+    t.values.clear()
+    t.copies += 1
+    let end = t.at + length
+    while im.runs[t.run + 1].to_u64() < end { t.run += 1 }
+    let run = t.run
+    loop {
+        let start = im.runs[run].to_u64()
+        let value = im.value(start) & 4095
+        if t.met[value.to_u64()] != t.copies {
+            t.met[value.to_u64()] = t.copies
+            t.values.push(value.to_u16())
+            if t.values.len() == im.values.len() { break }
+        }
+        if start <= t.at { break }
+        run -= 1
+    }
+    t.at = end
+}
+
+/// Tries caches of all sizes at once.
+struct CacheTrial {
+    caches: Vec<Cache>
+    /// What the tokens come to with each cache; the first place is for none.
+    counts: Vec<Counts>
+    trail: Trail
+}
+
+fn CacheTrial.new() -> CacheTrial { CacheTrial { caches: [], counts: [], trail: Trail.new() } }
+
+/// `CalculateBestCacheSize`: the number of bits up to `most` whose cache makes the tokens shortest, 0 for none.
+@overflow(wrap)
+fn CacheTrial.best_bits(mut t: CacheTrial, im: Image, tokens: Vec<Token>, most: u32) -> u32 needs { sys.maths.C64 } {
+    if most == 0 { return 0 }
+    t.caches.clear()
+    for bits in 0..=most {
+        t.caches.push(Cache.new(im, bits))
+        if t.counts.len() < t.caches.len() { t.counts.push(Counts.new()) } else { t.counts[bits.to_u64()].clear(bits) }
+    }
+    t.trail.begin()
+    for token in tokens { if token.kind == .Pixel { t.meet_pixel(im, token.value) } else { t.meet_copy(im, token.length) } }
+    // The distances cost the same with every cache.
+    let best: u32 = 0
+    let least: u64 = std.u64.MAX
+    for bits in 0..=most {
+        let cost = t.counts[bits.to_u64()].main_cost(bits)
+        if cost < least {
+            least = cost
+            best = bits
+        }
+    }
+    best
+}
+
+@inline(never) @overflow(wrap)
+priv fn CacheTrial.meet_pixel(mut t: CacheTrial, im: Image, value: u32) {
+    t.counts[0].add_pixel(value)
+    for k in 1..t.caches.len() {
+        if t.caches[k].meet(im, value) is .Some(place) { t.counts[k].main[CACHE + place.to_u64()] += 1 } else { t.counts[k].add_pixel(value) }
+    }
+    t.trail.at += 1
+}
+
+@inline(never) @overflow(wrap)
+priv fn CacheTrial.meet_copy(mut t: CacheTrial, im: Image, length: u16) {
+    let symbol = LENGTHS + Prefix.of(length.to_u32()).symbol.to_u64()
+    for k in 0..t.caches.len() { t.counts[k].main[symbol] += 1 }
+    t.trail.follow(im, length.to_u64())
+    for k in 1..t.caches.len() { t.caches[k].meet_all(im, t.trail.values) }
+}
+
+/// `BackwardRefsWithLocalCache`: tells the pixels that a cache still holds by their place in it.
+@overflow(wrap)
+fn use_cache(im: Image, mut tokens: Vec<Token>, bits: u32, mut trail: Trail) {
+    let cache = Cache.new(im, bits)
+    trail.begin()
+    for token in mut tokens {
+        if token.kind == .Pixel {
+            if cache.meet(im, token.value) is .Some(place) { token = Token { kind: .Cached, length: 1, value: place } }
+            trail.at += 1
+        } else {
+            trail.follow(im, token.length.to_u64())
+            cache.meet_all(im, trail.values)
+        }
+    }
+}

@@ -1,0 +1,237 @@
+namespace codec.webp.mask
+
+/// Finds the tokens of an image, `VP8LGetBackwardReferences`.
+struct Teller {
+    way: Way
+    nearby: Vec<Match>
+    other: Vec<Token>
+    counts: Counts
+    trial: CacheTrial
+}
+
+fn Teller.new() -> Teller { Teller { way: Way.new(), nearby: [], other: [], counts: Counts.new(), trial: CacheTrial.new() } }
+
+/// Chooses a cache of up to `most` bits, uses it, and answers its bits and what the tokens cost with it.
+priv fn Teller.weigh(mut t: Teller, im: Image, most: u32, mut tokens: Vec<Token>) -> (u32, u64) needs { sys.maths.C64 } {
+    let bits = t.trial.best_bits(im, tokens, most)
+    if bits > 0 { use_cache(im, mut tokens, bits, mut t.trial.trail) }
+    let cost = t.cost(tokens, bits)
+    (bits, cost)
+}
+
+priv fn Teller.cost(mut t: Teller, tokens: Vec<Token>, bits: u32) -> u64 needs { sys.maths.C64 } {
+    t.counts.clear(bits)
+    t.counts.add(tokens, .None)
+    t.counts.cost(bits)
+}
+
+/// The tokens with copies from anywhere, or if that is shorter only from the pixel before and the row above. Answers the bits of the cache.
+fn Teller.tell(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, cheapest: bool, mut out: Vec<Token>) -> u32 needs { sys.maths.C64 } {
+    follow_matches(im, matches, mut out)
+    let (bits, cost) = t.weigh(im, most_cache_bits, mut out)
+    let other = std.mem.take(mut t.other)
+    follow_neighbours(im, mut other)
+    let (other_bits, other_cost) = t.weigh(im, most_cache_bits, mut other)
+    if other_cost < cost {
+        bits = other_bits
+        std.mem.swap(mut out, mut other)
+    }
+    t.other = move other
+    if cheapest && other_cost >= cost { t.improve(im, matches, bits, cost, mut out) }
+    finish_copies(im.width, mut out)
+    bits
+}
+
+/// The same with copies only from places nearby.
+fn Teller.tell_nearby(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, mut out: Vec<Token>) -> u32 needs { sys.maths.C64 } {
+    let nearby = std.mem.take(mut t.nearby)
+    find_nearby(im, matches, mut nearby)
+    follow_matches(im, nearby, mut out)
+    let (bits, cost) = t.weigh(im, most_cache_bits, mut out)
+    t.improve(im, nearby, bits, cost, mut out)
+    t.nearby = move nearby
+    finish_copies(im.width, mut out)
+    bits
+}
+
+/// Takes the cheapest way instead if it really is cheaper than `cost`.
+priv fn Teller.improve(mut t: Teller, im: Image, matches: Vec<Match>, bits: u32, cost: u64, mut out: Vec<Token>) needs { sys.maths.C64 } {
+    let other = std.mem.take(mut t.other)
+    t.way.find(im, matches, out, bits, mut t.counts, mut other)
+    let new = t.cost(other, bits)
+    if new < cost { std.mem.swap(mut out, mut other) }
+    t.other = move other
+}
+
+/// `BackwardReferences2DLocality`: distances as the file has them.
+priv fn finish_copies(width: u64, mut tokens: Vec<Token>) {
+    for token in mut tokens { if token.kind == .Copied { token.value = near_code(width, token.value.to_u64()) } }
+}
+
+/// Writes images into the bits of the file.
+struct Pen {
+    search: Search
+    matches: Vec<Match>
+    teller: Teller
+    clusters: Clusters
+    bench: Workbench
+    codes: Vec<Codes>
+    tokens: Vec<Token>
+    nearby_tokens: Vec<Token>
+    /// The numbers of the tiles' clusters, and the tokens of a small image.
+    numbers: Image
+    small: Vec<Token>
+    other_bits: Bits
+}
+
+fn Pen.new() -> Pen {
+    Pen {
+        search: Search.new(), matches: [], teller: Teller.new(), clusters: Clusters.new(), bench: Workbench.new(), codes: []
+        tokens: [], nearby_tokens: [], numbers: Image.new(), small: [], other_bits: Bits.new()
+    }
+}
+
+/// `EncodeImageNoHuffman`: an image that belongs to another one, with one set of codes and no cache.
+fn Pen.write_small(mut p: Pen, im: Image, effort: Effort, mut bits: Bits) needs { sys.maths.C64 } {
+    p.search.run(im, effort, mut p.matches)
+    let _ = p.teller.tell(im, p.matches, 0, effort.cheapest, mut p.small)
+    let counts = Counts.new()
+    counts.add(p.small, .None)
+    if p.codes.is_empty() { p.codes.push(Codes.new()) }
+    bits.put(0, 1)
+    p.bench.write_codes(im, mut counts, 0, mut p.codes[0], mut bits)
+    write_tokens(im, p.small, p.codes, [0u16], 1, 31, mut bits)
+}
+
+/// `EncodeImageInternal`: an image behind what `bits` holds already. With `nearby_too` it is written twice, the second time with copies from
+/// places nearby only, and the shorter one stays.
+fn Pen.write(mut p: Pen, im: Image, nearby_too: bool, most_cache_bits: u32, tile_bits: u32, mut bits: Bits) needs { sys.maths.C64 } {
+    let tokens = std.mem.take(mut p.tokens)
+    p.search.run(im, IMAGE_EFFORT, mut p.matches)
+    let cache_bits = p.teller.tell(im, p.matches, most_cache_bits, true, mut tokens)
+    if nearby_too {
+        let other = std.mem.replace(mut p.other_bits, Bits.new())
+        other.follow(bits)
+        let nearby = std.mem.take(mut p.nearby_tokens)
+        let other_cache_bits = p.teller.tell_nearby(im, p.matches, most_cache_bits, mut nearby)
+        p.write_once(im, tokens, cache_bits, tile_bits, mut bits)
+        p.write_once(im, nearby, other_cache_bits, tile_bits, mut other)
+        if other.size() < bits.size() { std.mem.swap(mut bits, mut other) }
+        p.other_bits = move other
+        p.nearby_tokens = move nearby
+    } else { p.write_once(im, tokens, cache_bits, tile_bits, mut bits) }
+    p.tokens = move tokens
+}
+
+/// The image with these tokens, cut into tiles of `2^tile_bits` pixels a side.
+priv fn Pen.write_once(mut p: Pen, im: Image, tokens: Vec<Token>, cache_bits: u32, tile_bits: u32, mut bits: Bits) needs { sys.maths.C64 } {
+    p.clusters.find(im, tokens, cache_bits, tile_bits)
+    if cache_bits > 0 { bits.put(cache_bits << 1 | 1, 5) } else { bits.put(0, 1) }
+    // Clusters behind the last one that a tile chose are not written.
+    let count: u64 = 1
+    for chosen in p.clusters.chosen { count = std.num.max(count, chosen.to_u64() + 1) }
+    bits.put(if count > 1 { 1 } else { 0 }, 1)
+    let written_bits = tile_bits
+    if count > 1 {
+        written_bits = enlarge_tiles(mut p.clusters.chosen, im.width, im.height, tile_bits)
+        bits.put(written_bits - 2, 3)
+        let numbers = std.mem.replace(mut p.numbers, Image.new())
+        numbers.begin(squares(im.width, written_bits), squares(im.height, written_bits), 0)
+        if count > 256 { numbers.widen(16) }
+        for tile in 0..numbers.count {
+            numbers.low[tile] = p.clusters.chosen[tile].to_u8()
+            if count > 256 { numbers.high[tile] = (p.clusters.chosen[tile] >> 8).to_u8() }
+        }
+        numbers.find_runs()
+        p.write_small(numbers, IMAGE_EFFORT, mut bits)
+        p.numbers = move numbers
+    }
+    while p.codes.len() < count { p.codes.push(Codes.new()) }
+    for k in 0..count { p.bench.write_codes(im, mut p.clusters.sums[k], cache_bits, mut p.codes[k], mut bits) }
+    write_tokens(im, tokens, p.codes, p.clusters.chosen, squares(im.width, written_bits), written_bits, mut bits)
+}
+
+/// The least and greatest size of a tile, as a power of two.
+const LEAST_TILE_BITS: u32 = 2
+const MOST_TILE_BITS: u32 = 9
+
+/// `VP8LOptimizeSampling`: makes the tiles twice as large as often as that changes no pixel's number. Answers their new size; the numbers
+/// of the larger tiles stand at the beginning of `numbers` then.
+fn enlarge_tiles(mut numbers: Vec<u16>, width: u64, height: u64, bits: u32) -> u32 {
+    let across = squares(width, bits)
+    let down = squares(height, bits)
+    let best = bits
+    while best < MOST_TILE_BITS && rows_agree(numbers, across, down, 1u64 << (best - bits)) { best += 1 }
+    while best > bits && !columns_agree(numbers, across, down, 1u64 << (best - bits)) { best -= 1 }
+    if best == bits { return bits }
+    let step = 1u64 << (best - bits)
+    let new_across = squares(width, best)
+    for y in 0..squares(height, best) { for x in 0..new_across { numbers[y * new_across + x] = numbers[step * (y * across + x)] } }
+    best
+}
+
+/// Whether every second group of `step` rows begins like the group before it.
+priv fn rows_agree(numbers: Vec<u16>, across: u64, down: u64, step: u64) -> bool {
+    let y: u64 = 0
+    while y + step < down {
+        for x in 0..across { if numbers[y * across + x] != numbers[(y + step) * across + x] { return false } }
+        y += 2 * step
+    }
+    true
+}
+
+/// Whether in every row each group of `step` columns is alike.
+priv fn columns_agree(numbers: Vec<u16>, across: u64, down: u64, step: u64) -> bool {
+    for y in 0..down { for x in 0..across { if numbers[y * across + x] != numbers[y * across + x - x % step] { return false } } }
+    true
+}
+
+/// The five codes of a cluster: green with lengths and cache, red, blue, alpha, distances.
+priv fn Workbench.write_codes(mut w: Workbench, im: Image, mut counts: Counts, cache_bits: u32, mut codes: Codes, mut bits: Bits) {
+    let any = false
+    for count in counts.high { any = any || count != 0 }
+    let size = main_size(cache_bits)
+    w.write_code(mut counts.main[..size], mut codes.main[..size], mut bits)
+    if im.high.is_empty() {
+        // Red and blue hold nothing but 0, and alpha nothing but 0 or 255.
+        bits.put(0x11, 8)
+        if any && im.base != 0 { bits.put(255 << 3 | 5, 11) } else { bits.put(1, 4) }
+    } else {
+        let high: [u32; 256] = [0; 256]
+        for k in 0..16u64 { high[k] = counts.high[k] }
+        if im.high_shift == 24 { bits.put(0x11, 8) }
+        w.write_code(mut high, mut codes.high, mut bits)
+        if im.high_shift == 16 { bits.put(0x11, 8) }
+    }
+    w.write_code(mut counts.far, mut codes.far, mut bits)
+}
+
+/// `StoreImageToBitMask`. `numbers` has the number of the codes for each tile, `across` in a row.
+@inline(never) @overflow(wrap)
+priv fn write_tokens(im: Image, tokens: Vec<Token>, codes: Vec<Codes>, numbers: [u16], across: u64, tile_bits: u32, mut bits: Bits) {
+    let x: u64 = 0
+    let y: u64 = 0
+    for token in tokens {
+        let own = numbers[(y >> tile_bits) * across + (x >> tile_bits)].to_u64()
+        match token.kind {
+            .Pixel => {
+                bits.put_symbol(codes[own].main[(token.value & 255).to_u64()])
+                if !im.high.is_empty() { bits.put_symbol(codes[own].high[(token.value >> 8 & 255).to_u64()]) }
+            }
+            .Cached => bits.put_symbol(codes[own].main[CACHE + token.value.to_u64()])
+            .Copied => {
+                let length = Prefix.of(token.length.to_u32())
+                let far = Prefix.of(token.value)
+                bits.put_symbol(codes[own].main[LENGTHS + length.symbol.to_u64()])
+                bits.put(length.rest, length.extra)
+                bits.put_symbol(codes[own].far[far.symbol.to_u64()])
+                bits.put(far.rest, far.extra)
+            }
+        }
+        x += token.length.to_u64()
+        if x >= im.width {
+            y += x / im.width
+            x %= im.width
+        }
+    }
+}

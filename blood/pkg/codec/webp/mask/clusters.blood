@@ -1,0 +1,434 @@
+/// Tiles that share their codes, `VP8LGetHistoImageSymbols`: the image is cut into squares, and squares with similar symbols get the
+/// same codes wherever that makes the file shorter by libwebp's reckoning.
+namespace codec.webp.mask
+
+/// A symbol that occurs, and how many bits follow it.
+@derive(Copy)
+priv struct Used { symbol: u16, extra: u16 }
+
+/// What is known of a tile, or of tiles that were put together. Its counts are the row `row` of the table.
+@derive(Copy)
+priv struct Cluster {
+    row: u64
+    /// The whole cost, and the part of the main code.
+    cost: u64
+    main_cost: u64
+    /// Whether a pixel is told as it is, and the second channel of all such pixels if it is only one, else MIXED.
+    pixels: bool
+    channel: u32
+    /// Not yet put into another one.
+    alive: bool
+}
+priv const MIXED: u32 = 0xffff_ffff
+
+/// Two clusters, the lower number first, and what putting them together adds to the cost. That is always less than nothing.
+@derive(Copy)
+priv struct Pair { a: u64, b: u64, change: i64, cost: u64 }
+
+/// Pairs of which only the first is known to be the best. libwebp does not sort the others, and which one is best later depends on it.
+priv struct Queue { pairs: [Pair; 17], count: u64 }
+
+struct Clusters {
+    /// The symbols that occur in the image. Counts are kept for these alone, some ten instead of more than a thousand: first those of the
+    /// main code, then those for distances, then the second channel.
+    main: Vec<Used>
+    far: Vec<Used>
+    high: Vec<Used>
+    main_size: u64
+    /// The counts of the tiles, one row for each, and then those of the clusters.
+    counts: Vec<u32>
+    /// The number of each tile among those where a token begins, or NO_TILE.
+    numbers: Vec<u32>
+    tiles: Vec<Cluster>
+    list: Vec<Cluster>
+    places: Vec<u64>
+    /// For each tile its cluster.
+    chosen: Vec<u16>
+    /// The counts of each cluster in the end.
+    sums: Vec<Counts>
+}
+priv const NO_TILE: u32 = 0xffff_ffff
+
+fn Clusters.new() -> Clusters {
+    Clusters { main: [], far: [], high: [], main_size: 0, counts: [], numbers: [], tiles: [], list: [], places: [], chosen: [], sums: [] }
+}
+
+/// How many squares of `2^bits` pixels lie side by side in `size` pixels.
+@inline @overflow(wrap)
+fn squares(size: u64, bits: u32) -> u64 { (size + (1u64 << bits) - 1) >> bits }
+
+/// Divides the tiles of `2^bits` pixels a side into clusters: `chosen` and `sums`.
+fn Clusters.find(mut c: Clusters, im: Image, tokens: Vec<Token>, cache_bits: u32, bits: u32) needs { sys.maths.C64 } {
+    c.count(im, tokens, cache_bits, bits)
+    if c.tiles.len() > 128 { c.join_alike(squares(im.width, bits) * squares(im.height, bits)) }
+    if c.join_at_random() { c.join_all() }
+    c.choose()
+    c.add_up(cache_bits)
+}
+
+/// Goes from token to token through the tiles.
+@derive(Copy)
+priv struct Walk { x: u64, y: u64, width: u64, bits: u32, across: u64 }
+
+priv fn Walk.new(im: Image, bits: u32) -> Walk { Walk { x: 0, y: 0, width: im.width, bits, across: squares(im.width, bits) } }
+
+/// The tile where the walk stands, and then `length` pixels on.
+@inline(always) @overflow(wrap)
+priv fn Walk.next(mut w: Walk, length: u16) -> u64 {
+    let tile = (w.y >> w.bits) * w.across + (w.x >> w.bits)
+    w.x += length.to_u64()
+    if w.x >= w.width {
+        w.y += w.x / w.width
+        w.x %= w.width
+    }
+    tile
+}
+
+/// Counts the symbols of each tile and what they cost, and makes each a cluster.
+@inline(never) @overflow(wrap)
+priv fn Clusters.count(mut c: Clusters, im: Image, tokens: Vec<Token>, cache_bits: u32, bits: u32) needs { sys.maths.C64 } {
+    let seen = Counts.new()
+    c.numbers.clear()
+    for _ in 0..squares(im.width, bits) * squares(im.height, bits) { c.numbers.push(NO_TILE) }
+    let walk = Walk.new(im, bits)
+    for token in tokens { c.numbers[walk.next(token.length)] = 0 }
+    seen.add(tokens, .None)
+    let used: u32 = 0
+    for number in mut c.numbers {
+        if number != NO_TILE {
+            number = used
+            used += 1
+        }
+    }
+
+    // From here on `seen` holds where a symbol's count stands in a row.
+    c.main_size = main_size(cache_bits)
+    c.main.clear()
+    c.far.clear()
+    c.high.clear()
+    let width: u32 = 0
+    for symbol in 0..c.main_size {
+        if seen.main[symbol] == 0 { continue }
+        c.main.push(Used { symbol: symbol.to_u16(), extra: if symbol >= LENGTHS && symbol < CACHE { extra_of(symbol - LENGTHS).to_u16() } else { 0 } })
+        seen.main[symbol] = width
+        width += 1
+    }
+    for symbol in 0..FAR {
+        if seen.far[symbol] == 0 { continue }
+        c.far.push(Used { symbol: symbol.to_u16(), extra: extra_of(symbol).to_u16() })
+        seen.far[symbol] = width
+        width += 1
+    }
+    for symbol in 0..16u64 {
+        if seen.high[symbol] == 0 { continue }
+        c.high.push(Used { symbol: symbol.to_u16(), extra: 0 })
+        seen.high[symbol] = width
+        width += 1
+    }
+
+    let row = width.to_u64()
+    let half = used.to_u64() * row
+    if c.counts.len() < 2 * half { c.counts = Vec.filled(2 * half, 0u32) }
+    std.slice.fill(mut c.counts.slice_mut(0, half), 0)
+    walk = Walk.new(im, bits)
+    for token in tokens {
+        let start = c.numbers[walk.next(token.length)].to_u64() * row
+        match token.kind {
+            .Pixel => {
+                c.counts[start + seen.main[(token.value & 255).to_u64()].to_u64()] += 1
+                c.counts[start + seen.high[(token.value >> 8 & 15).to_u64()].to_u64()] += 1
+            }
+            .Cached => c.counts[start + seen.main[CACHE + token.value.to_u64()].to_u64()] += 1
+            .Copied => {
+                c.counts[start + seen.main[LENGTHS + Prefix.of(token.length.to_u32()).symbol.to_u64()].to_u64()] += 1
+                c.counts[start + seen.far[Prefix.of(token.value).symbol.to_u64()].to_u64()] += 1
+            }
+        }
+    }
+    c.counts.copy_within(half, 0, half)
+
+    c.tiles.clear()
+    c.list.clear()
+    for number in 0..used.to_u64() {
+        let tile = c.weigh(number * row)
+        c.tiles.push(tile)
+        c.list.push(Cluster { row: half + number * row, ..tile })
+    }
+}
+
+/// `UpdateHistogramCost`: the cost of a tile's counts.
+@overflow(wrap)
+priv fn Clusters.weigh(c: Clusters, row: u64) -> Cluster needs { sys.maths.C64 } {
+    let pixels = false
+    let channel = MIXED
+    for k in 0..c.high.len() {
+        if c.counts[row + c.main.len() + c.far.len() + k] == 0 { continue }
+        channel = if pixels { MIXED } else { c.high[k].symbol.to_u32() }
+        pixels = true
+    }
+    let main_cost = c.part_cost(c.main, 0, c.main_size, row, .None)
+    let cost = main_cost + c.part_cost(c.far, c.main.len(), FAR, row, .None) + c.high_cost(row, .None, pixels)
+    Cluster { row, cost, main_cost, pixels, channel, alive: true }
+}
+
+/// The cost of one code for the counts of a row, or of two rows together.
+@inline(never) @overflow(wrap)
+priv fn Clusters.part_cost(c: Clusters, symbols: Vec<Used>, first: u64, size: u64, row: u64, other: Option<u64>) -> u64 needs { sys.maths.C64 } {
+    let tally = Tally {}
+    let extra: u32 = 0
+    let a = c.counts.view_of()[row + first..row + first + symbols.len()]
+    let b = if other is .Some(more) { c.counts.view_of()[more + first..more + first + symbols.len()] } else { a }
+    let both = other.is_some()
+    for k in 0..symbols.len() {
+        let count = if both { a[k] + b[k] } else { a[k] }
+        tally.add(symbols[k].symbol.to_u64(), count)
+        extra += symbols[k].extra.to_u32() * count
+    }
+    tally.end(size) + extra.to_u64() * BIT
+}
+
+/// The cost of the codes for red, blue and alpha.
+@inline @overflow(wrap)
+priv fn Clusters.high_cost(c: Clusters, row: u64, other: Option<u64>, pixels: bool) -> u64 needs { sys.maths.C64 } {
+    if c.high.len() == 1 && c.high[0].symbol == 0 { return 3 * single_cost(pixels) }
+    2 * single_cost(pixels) + c.part_cost(c.high, c.main.len() + c.far.len(), 256, row, other)
+}
+
+/// `GetCombinedHistogramEntropy`: the cost of two clusters together if it is below `limit`, else TOO_MUCH.
+@inline(never) @overflow(wrap)
+priv fn Clusters.cost_together(c: Clusters, a: Cluster, b: Cluster, limit: i64) -> u64 needs { sys.maths.C64 } {
+    if limit <= 0 { return TOO_MUCH }
+    let cost = c.part_cost(c.main, 0, c.main_size, a.row, .Some(b.row))
+    if cost >= limit.to_u64() { return TOO_MUCH }
+    cost += c.high_cost(a.row, .Some(b.row), a.pixels || b.pixels)
+    if cost >= limit.to_u64() { return TOO_MUCH }
+    cost += c.part_cost(c.far, c.main.len(), FAR, a.row, .Some(b.row))
+    if cost < limit.to_u64() { cost } else { TOO_MUCH }
+}
+priv const TOO_MUCH: u64 = std.u64.MAX
+
+/// Puts cluster `b` into `a`, `HistogramAdd`.
+@overflow(wrap)
+priv fn Clusters.join(mut c: Clusters, a: u64, b: u64, cost: u64) {
+    let to = c.list[a].row
+    let from = c.list[b].row
+    for k in 0..c.main.len() + c.far.len() + c.high.len() { c.counts[to + k] += c.counts[from + k] }
+    c.list[a].pixels = c.list[a].pixels || c.list[b].pixels
+    if c.list[a].channel != c.list[b].channel { c.list[a].channel = MIXED }
+    c.list[a].cost = cost
+    c.list[b].alive = false
+}
+
+/// `HistogramAnalyzeEntropyBin` and `HistogramCombineEntropyBin`, for many tiles: only tiles of about the same cost are put together, each
+/// with the first of its kind.
+@overflow(wrap)
+priv fn Clusters.join_alike(mut c: Clusters, tiles: u64) needs { sys.maths.C64 } {
+    let factor: u64 = if tiles > 1024 { 1 } else if tiles > 512 { 2 } else if tiles > 256 { 4 } else { 8 }
+    let main = Range { least: std.u64.MAX, most: 0 }
+    let side = Range { least: std.u64.MAX, most: 0 }
+    for tile in c.tiles {
+        main.widen(tile.main_cost)
+        side.widen(single_cost(tile.pixels))
+    }
+    let first: [u64; 64] = [std.u64.MAX; 64]
+    let failures: [u32; 64] = [0; 64]
+    for k in 0..c.tiles.len() {
+        // Red and blue have the same cost and count as two.
+        let quarter = side.quarter(single_cost(c.tiles[k].pixels))
+        let kind = main.quarter(c.tiles[k].main_cost) * 16 + quarter * 5 & 63
+        if first[kind] == std.u64.MAX {
+            first[kind] = k
+            continue
+        }
+        let a = c.list[first[kind]]
+        let b = c.list[k]
+        let limit = (a.cost + b.cost).to_i64() - rounded(b.cost * factor, 100).to_i64()
+        let cost = c.cost_together(a, b, limit)
+        if cost == TOO_MUCH { continue }
+        if a.channel == b.channel || failures[kind] >= 32 { c.join(first[kind], k, cost) } else { failures[kind] += 1 }
+    }
+}
+
+@derive(Copy)
+priv struct Range { least: u64, most: u64 }
+
+@inline
+priv fn Range.widen(mut r: Range, x: u64) {
+    r.least = std.num.min(r.least, x)
+    r.most = std.num.max(r.most, x)
+}
+
+/// `GetBinIdForEntropy`: in which quarter of the range `x` lies.
+@overflow(wrap)
+priv fn Range.quarter(r: Range, x: u64) -> u64 {
+    if r.most == r.least { return 0 }
+    ((4.0 - 1e-6) * (x - r.least).to_f64() / (r.most - r.least).to_f64()).to_u64()
+}
+
+/// With fewer clusters than this all pairs are tried: `1 + 99 * 32^3 / 100^3`, rounded.
+priv const FEW: u64 = 4
+
+/// `HistoQueueUpdateHead`: moves pair `k` to the front if it is better than the one there.
+@inline
+priv fn Queue.lift(mut q: Queue, k: u64) {
+    if q.pairs[k].change >= q.pairs[0].change { return }
+    let best = q.pairs[k]
+    q.pairs[k] = q.pairs[0]
+    q.pairs[0] = best
+}
+
+/// `HistoQueuePopPair`: the last pair takes its place.
+@inline @overflow(wrap)
+priv fn Queue.remove(mut q: Queue, k: u64) {
+    q.count -= 1
+    q.pairs[k] = q.pairs[q.count]
+}
+
+/// `HistoQueuePush`: adds a pair if it saves more than `limit`, a number below 0, and answers its change. 0 if it does not or if the queue
+/// is full.
+@overflow(wrap)
+priv fn Clusters.offer(c: Clusters, mut q: Queue, room: u64, x: u64, y: u64, limit: i64) -> i64 needs { sys.maths.C64 } {
+    if q.count == room { return 0 }
+    let a = std.num.min(x, y)
+    let b = std.num.max(x, y)
+    let apart = (c.list[a].cost + c.list[b].cost).to_i64()
+    let cost = c.cost_together(c.list[a], c.list[b], limit + apart)
+    if cost == TOO_MUCH { return 0 }
+    let change = cost.to_i64() - apart
+    q.pairs[q.count] = Pair { a, b, change, cost }
+    q.count += 1
+    q.lift(q.count - 1)
+    change
+}
+
+/// `HistogramCombineStochastic`: tries pairs that a simple row of numbers picks, and puts the best together until nothing is found for a
+/// while. True if so few are left that all pairs can be tried.
+priv fn Clusters.join_at_random(mut c: Clusters) -> bool needs { sys.maths.C64 } {
+    c.places.clear()
+    for k in 0..c.list.len() { if c.list[k].alive { c.places.push(k) } }
+    let rounds = c.places.len()
+    if rounds < FEW { return true }
+    let q = Queue { pairs: [Pair { a: 0, b: 0, change: 0, cost: 0 }; 17], count: 0 }
+    let seed: u64 = 1
+    let idle: u64 = 0
+    for _ in 0..rounds {
+        let left = c.places.len()
+        idle += 1
+        if left < FEW || idle >= rounds / 2 { break }
+        let best = if q.count == 0 { 0 } else { q.pairs[0].change }
+        for _ in 0..left / 2 {
+            seed = seed * 48271 % 0x7fff_ffff
+            let pick = seed % ((left - 1) * left)
+            let x = pick / (left - 1)
+            let y = pick % (left - 1)
+            if y >= x { y += 1 }
+            let change = c.offer(mut q, 9, c.places[x], c.places[y], best)
+            if change < 0 {
+                best = change
+                if q.count == 9 { break }
+            }
+        }
+        if q.count == 0 { continue }
+        idle = 0
+        let pair = q.pairs[0]
+        c.join(pair.a, pair.b, pair.cost)
+        c.places.retain { k => k != pair.b }
+        c.renew(mut q, pair.a, pair.b)
+    }
+    c.places.len() <= FEW
+}
+
+/// After `b` went into `a`: pairs with either of them now mean `a`, and what they change is worked out again.
+@overflow(wrap)
+priv fn Clusters.renew(c: Clusters, mut q: Queue, a: u64, b: u64) needs { sys.maths.C64 } {
+    let k: u64 = 0
+    while k < q.count {
+        let pair = q.pairs[k]
+        let first = pair.a == a || pair.a == b
+        let second = pair.b == a || pair.b == b
+        if first && second {
+            q.remove(k)
+            continue
+        }
+        if first || second {
+            let other = if first { pair.b } else { pair.a }
+            pair.a = std.num.min(a, other)
+            pair.b = std.num.max(a, other)
+            let apart = (c.list[pair.a].cost + c.list[pair.b].cost).to_i64()
+            pair.cost = c.cost_together(c.list[pair.a], c.list[pair.b], apart)
+            if pair.cost == TOO_MUCH {
+                q.remove(k)
+                continue
+            }
+            pair.change = pair.cost.to_i64() - apart
+            q.pairs[k] = pair
+        }
+        q.lift(k)
+        k += 1
+    }
+}
+
+/// `HistogramCombineGreedy`: tries all pairs of the few clusters that are left, and puts the best together as long as that saves anything.
+@overflow(wrap)
+priv fn Clusters.join_all(mut c: Clusters) needs { sys.maths.C64 } {
+    c.places.clear()
+    for k in 0..c.list.len() { if c.list[k].alive { c.places.push(k) } }
+    let count = c.places.len()
+    let q = Queue { pairs: [Pair { a: 0, b: 0, change: 0, cost: 0 }; 17], count: 0 }
+    for x in 0..count { for y in x + 1..count { let _ = c.offer(mut q, count * count, c.places[x], c.places[y], 0) } }
+    while q.count > 0 {
+        let pair = q.pairs[0]
+        c.join(pair.a, pair.b, pair.cost)
+        let k: u64 = 0
+        while k < q.count {
+            let old = q.pairs[k]
+            if old.a == pair.a || old.a == pair.b || old.b == pair.a || old.b == pair.b { q.remove(k) } else {
+                q.lift(k)
+                k += 1
+            }
+        }
+        for x in 0..count {
+            let other = c.places[x]
+            if other != pair.a && c.list[other].alive { let _ = c.offer(mut q, count * count, pair.a, other, 0) }
+        }
+    }
+}
+
+/// `HistogramRemap`: every tile takes the cluster that it makes least dearer. A tile without tokens takes that of the one before it.
+priv fn Clusters.choose(mut c: Clusters) needs { sys.maths.C64 } {
+    c.list.retain { one => one.alive }
+    c.chosen.clear()
+    let chosen: u64 = 0
+    for number in c.numbers {
+        if number != NO_TILE && c.list.len() > 1 {
+            let least = std.i64.MAX
+            chosen = 0
+            for k in 0..c.list.len() {
+                let old = c.list[k].cost.to_i64()
+                let cost = c.cost_together(c.list[k], c.tiles[number.to_u64()], least.saturating_add(old))
+                if cost != TOO_MUCH {
+                    least = cost.to_i64() - old
+                    chosen = k
+                }
+            }
+        }
+        c.chosen.push(chosen.to_u16())
+    }
+}
+
+/// The counts of each cluster, from the tiles that chose it.
+@overflow(wrap)
+priv fn Clusters.add_up(mut c: Clusters, cache_bits: u32) {
+    while c.sums.len() < c.list.len() { c.sums.push(Counts.new()) }
+    for k in 0..c.list.len() { c.sums[k].clear(cache_bits) }
+    for tile in 0..c.numbers.len() {
+        if c.numbers[tile] == NO_TILE { continue }
+        let row = c.tiles[c.numbers[tile].to_u64()].row
+        let to = c.chosen[tile].to_u64()
+        for k in 0..c.main.len() { c.sums[to].main[c.main[k].symbol.to_u64()] += c.counts[row + k] }
+        row += c.main.len()
+        for k in 0..c.far.len() { c.sums[to].far[c.far[k].symbol.to_u64()] += c.counts[row + k] }
+        row += c.far.len()
+        for k in 0..c.high.len() { c.sums[to].high[c.high[k].symbol.to_u64()] += c.counts[row + k] }
+    }
+}
