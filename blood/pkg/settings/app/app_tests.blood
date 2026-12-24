@@ -54,6 +54,18 @@ test "the parts of the state are what the events made of them" {
     assert app.session() == settings.choices.Folders.none() && app.game_keys() == settings.keys.GameKeys.new() && app.frames().kind() == "resting"
     assert app.layouts().value() == app.pages().document()
 }
+test "at the smallest scale the shortcut changes nothing, not even a save that failed" {
+    let app = started()
+    let own = app.settings().value().to_owned()
+    own.map.interface_scale = 50
+    let writes = app.step(.Settings(own))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    let _ = app.step(.SettingsWrite(.NotWritten(write.token, "full")))?
+    let pressed: InputEvent = .KeyDown(KeyPressed { code: 1, key: .Char('-'), mods: settings.keys.Mods { ctrl: true }, repeat: false })
+    let effects = app.step(.Input(pressed))?
+    assert effects.len() == 1 && effects[0] is .Input(own_effect) && own_effect is .Shortcut(action) && action is .InterfaceSmaller
+    assert app.settings().kind() == "failed"
+}
 test "an agent reads the state in short" {
     let text = game.json.to_text(started().snapshot())
     assert text.starts_with("{\"location\":\"Map\",\"shown\":null,\"campaigns\":[],") && text.ends_with("\"input\":{\"state\":\"idle\",\"focus\":\"Chrome\"},\"awaiting\":[]}")

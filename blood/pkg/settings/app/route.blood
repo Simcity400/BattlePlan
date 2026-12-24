@@ -790,8 +790,11 @@ priv fn App.shortcut(mut app: App, action: settings.keys.Action) -> Vec<AppEffec
             next.sidebar.shown = !next.sidebar.shown
         }
         .Diagnostics => next.map.diagnostics = !next.map.diagnostics
-        .InterfaceLarger => next.map.interface_scale = app.stepped_interface_scale(1) ?? next.map.interface_scale
-        .InterfaceSmaller => next.map.interface_scale = app.stepped_interface_scale(-1) ?? next.map.interface_scale
+        .InterfaceLarger | .InterfaceSmaller => {
+            // At the end there is nothing to change, and nothing that failed to be saved is tried again.
+            let .Some(scale) = app.stepped_interface_scale(if action is .InterfaceLarger { 1 } else { -1 }) else { return [] }
+            next.map.interface_scale = scale
+        }
         .InterfaceReset => next.map.interface_scale = settings.choices.DEFAULT_INTERFACE_SCALE
         _ => return []
     }
