@@ -63,6 +63,9 @@ pub struct Changes {
     pub clips: bool = false
     /// The sheet's fraction or opacity.
     pub look: bool = false
+    /// Marks that came into use or went out of it, by their place; some may stand here more than once. `Sheet.is_in_use`
+    /// says which it was. No order of theirs is promised.
+    pub turned: Vec<u32> = []
 }
 pub fn Changes.is_empty(c: Changes) -> bool {
     c.marks_len is .None && c.marks.is_empty() && c.order_len is .None && c.order.is_empty() && c.slots_len is .None && c.slots.is_empty() && !c.clips && !c.look
@@ -73,6 +76,11 @@ pub struct Sheet {
     pub out: Out
     priv marks: Vec<Mark>
     priv free: Vec<u32>
+    /// For each mark whether something is drawn with it, and which of them changed in that since it was last told.
+    priv used: Vec<bool>
+    priv turned: Vec<u32>
+    /// Whether any mark may be a glass.
+    priv has_glass: bool
     priv states: Vec<MarkState>
     priv states_free: Vec<u32>
     priv state_at: Map<Key, u32>
@@ -127,7 +135,7 @@ struct Desk { old: Vec<Part> = [], old_at: Map<Key, u64> = Map.new(), present: V
 
 pub fn Sheet.new() -> Sheet {
     Sheet {
-        out: Out.new(), marks: [Mark {}], free: [], states: [], states_free: [], state_at: Map.new(), seq: [], order: [], parts: [], fading: [], present: 0, need: 0, slots: [SlotState {}], moving: [], active_slots: 0,
+        out: Out.new(), marks: [Mark {}], free: [], used: [false], turned: [], has_glass: false, states: [], states_free: [], state_at: Map.new(), seq: [], order: [], parts: [], fading: [], present: 0, need: 0, slots: [SlotState {}], moving: [], active_slots: 0,
         slot_at: Map.new(), slot_free: [], riding: [], slot_map: [], clips: [], live_clips: 0, fraction: 1.0, opacity: 1.0, generation: 0, burials: 0, pick_revision: 0, spoken_revision: 0, faults: [], hour: .None, numbers: Numbers.new(), regions: Regions.new(), kin: Kin {}, told: Told {},
         dirty_marks: [BLANK], dirty_order: [], dirty_slots: [0], clips_dirty: true, look_dirty: true, sent_marks: UNPLACED, sent_order: UNPLACED, sent_slots: UNPLACED, next: [], desk: Desk {},
     }
@@ -217,13 +225,10 @@ priv fn Sheet.settle_mark(mut sheet: Sheet, m: u64, part: Option<Key>, step: Clo
     let kept = std.num.min(sheet.states[s].pool.len(), len).to_u32()
     let placed = sheet.states[s].at != UNPLACED
     let before: u64 = if placed { sheet.states[s].need().to_u64() } else { 0 }
-    while sheet.states[s].pool.len() > len { if sheet.states[s].pool.try_pop() is .Some(i) { sheet.free.push(i) } }
+    while sheet.states[s].pool.len() > len { if sheet.states[s].pool.try_pop() is .Some(i) { sheet.leave_place(i) } }
     while sheet.states[s].pool.len() < len {
-        if sheet.free.try_pop() is .Some(i) { sheet.states[s].pool.push(i) } else {
-            let i = sheet.marks.len().to_u32()
-            sheet.marks.push(Mark {})
-            sheet.states[s].pool.push(i)
-        }
+        let i = sheet.take_place()
+        sheet.states[s].pool.push(i)
     }
     for j in 0..len {
         let i = sheet.states[s].pool[j]
@@ -232,6 +237,7 @@ priv fn Sheet.settle_mark(mut sheet: Sheet, m: u64, part: Option<Key>, step: Clo
         if sheet.marks[i.to_u64()] != record {
             sheet.marks[i.to_u64()] = record
             sheet.dirty_marks.push(i)
+            if record.kind == GLASS { sheet.has_glass = true }
         }
     }
     tint_number(mut sheet, s)
@@ -431,7 +437,24 @@ priv fn Sheet.give_back(mut sheet: Sheet, s: u32) {
         sheet.need -= state.need().to_u64()
         for p in state.at..std.num.min(state.at + state.shown, sheet.order.len().to_u32()) { put(mut sheet.order, mut sheet.dirty_order, p, BLANK) }
     }
-    for p in state.pool { sheet.free.push(p) }
+    for p in state.pool { sheet.leave_place(p) }
+}
+/// A place in `marks` that nothing uses.
+priv fn Sheet.take_place(mut sheet: Sheet) -> u32 {
+    let i = sheet.free.try_pop() ?? {
+        let new = sheet.marks.len().to_u32()
+        sheet.marks.push(Mark {})
+        sheet.used.push(false)
+        new
+    }
+    sheet.used[i.to_u64()] = true
+    sheet.turned.push(i)
+    i
+}
+priv fn Sheet.leave_place(mut sheet: Sheet, i: u32) {
+    sheet.used[i.to_u64()] = false
+    sheet.turned.push(i)
+    sheet.free.push(i)
 }
 
 /// Which of the places in `starts` rise from one to the next, as many as possible.
@@ -1035,7 +1058,9 @@ pub fn Sheet.slot(sheet: Sheet, i: u64) -> Slot {
 }
 /// Writes into `into` what changed since the last time, and counts it as told.
 pub fn Sheet.take_changes(mut sheet: Sheet, mut into: Changes) {
-    into = Changes { marks: cleared(move into.marks), order: cleared(move into.order), slots: cleared(move into.slots) }
+    into = Changes { marks: cleared(move into.marks), order: cleared(move into.order), slots: cleared(move into.slots), turned: move into.turned }
+    into.turned.clear()
+    std.mem.swap(mut into.turned, mut sheet.turned)
     note_slots(mut sheet)
     let marks = sheet.marks.len().to_u32()
     if sheet.is_unsent() {
@@ -1075,6 +1100,11 @@ priv fn runs_of(mut dirty: Vec<u32>, len: u32, mut into: Vec<Run>) {
         into.push(Run { first: place, count: 1 })
     }
     dirty.clear()
+}
+pub fn Sheet.is_in_use(sheet: Sheet, place: u32) -> bool { sheet.used[place.to_u64()] }
+/// Whether there is nothing new for the card since `take_changes` and `take_areas`.
+pub fn Sheet.is_told(sheet: Sheet) -> bool {
+    sheet.dirty_marks.is_empty() && sheet.dirty_order.is_empty() && sheet.dirty_slots.is_empty() && sheet.turned.is_empty() && !sheet.clips_dirty && !sheet.look_dirty && !sheet.is_unsent() && !sheet.told.has_news()
 }
 /// Nothing of this sheet is on a card yet.
 pub fn Sheet.is_unsent(sheet: Sheet) -> bool { sheet.sent_marks == UNPLACED }
