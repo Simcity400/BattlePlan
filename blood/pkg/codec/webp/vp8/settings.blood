@@ -6,6 +6,9 @@ pub struct Settings {
     pub index: u32
     /// The filter level before `Chooser.sharpest` is looked at.
     pub filter_level: u32
+    /// Whether what is left over when the first coefficients of chroma are quantised is passed on to the next blocks. It is, unless libwebp
+    /// packs a picture in one pass and with a quality above 98: then `pack` takes it back.
+    pub spreads_errors: bool
     luma: codec.webp.vp8.choice.Steps
     /// The same steps for two ways side by side.
     luma_pair: codec.webp.vp8.choice.PairSteps
@@ -100,6 +103,7 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
     Settings {
         index: index.to_u32()
         filter_level: if level < 2 { 0 } else { std.num.min(level, 63) }
+        spreads_errors: true
         luma: codec.webp.vp8.choice.Steps.of(luma)
         luma_pair: codec.webp.vp8.choice.PairSteps.of(luma)
         chroma: codec.webp.vp8.choice.Steps.of(colours)

@@ -27,7 +27,6 @@ fn Fours.new() -> Fours {
 
 /// A block to be coded: its pixels by columns, the same twice over for the pair, its `TTransform` modulo 65536, where in `FOURS_NAMES` the row for
 /// its neighbours begins, and the `start` of its prices.
-@derive(Copy)
 struct Own { columns: simd<u8, 16>, twice: [simd<i16, 8>; 4], texture: i16, named: u64, start: u32 }
 
 /// The best way found for a block: its pixels as a decoder will see them, row by row, whether it has levels, and what these, its name and the
@@ -140,7 +139,7 @@ priv fn Fours.block(mut f: Fours, edge: Edge, own: Own, s: codec.webp.vp8.Settin
     best
 }
 
-@inline(always)
+@inline(always) @overflow(wrap)
 priv fn no_levels(at: u64, mut luma: [i16; 256]) {
     std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut luma, at)
     std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut luma, at + 8)
@@ -156,8 +155,7 @@ priv fn Fours.eight(mut f: Fours, own: Own, s: codec.webp.vp8.Settings, prices: 
     let empty = std.simd.i16x8.splat(0)
     let marks = if s.luma.coarse { eight(Coarse {}, f.source, own.texture, f.guesses, s.luma, mut f.seen, mut f.levels, mut empty) }
         else { eight(Fine {}, f.source, own.texture, f.guesses, s.luma, mut f.seen, mut f.levels, mut empty) }
-    let short = false
-    let largest = places(f.levels.sizes, std.simd.i16x8.splat(own.start.to_i16()), true, mut f.places, mut short)
+    let (largest, short) = places(f.levels.sizes, std.simd.i16x8.splat(own.start.to_i16()), true, mut f.places)
     let paid: [i32; 8] = [0; 8]
     paid_each(prices.tables[FOURS], f.places, short, mut paid)
     if (largest > std.simd.i16x8.splat(MOST)).any() { prices.repair(own.start, f.levels.sizes, largest, mut paid) }

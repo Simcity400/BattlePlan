@@ -25,9 +25,14 @@
 ///   Change the lane type between them (bytes, then words, then doubles), or put the first ones into a function of their own.
 ///   A zip with a vector of constants is taken apart into pinsrw: widen instead. A mean written as a loop over the lanes, too, if one lane is known.
 ///   Two scalar chains that look alike become a vector, and a bitmask they begin with is then built bit by bit (over 100 instructions): .black_box() on each.
+///   A sum of many numbers from memory becomes one long chain, one addition after the other: .black_box() on its parts keeps them side by side.
+///   Numbers read from an array that was just stored as vectors are taken out of the vectors one by one: read them in a function of its own.
 ///   to_array()[k] with k known only at run time copies the vector to the stack each time: store_slice into an array once and index that.
 ///   A loop around a large body stays a loop, with the choices for x or y made at run time: write the four or sixteen steps out.
+///
+/// WHAT BLOOD ITSELF DOES
 ///   Fixed arrays with constant indexes, or indexes like `k & 7`, have no checks at all; a slice has one for each load or store.
+///   `let row = table[i]` copies the whole row. Index again, or pass table[i] to a function: parameters are borrowed.
 ///
 /// HELPERS THAT MUST VANISH
 ///   The compiler cuts a program into parts and gives LLVM the body of a helper from another part only if (a) a function compiled there calls it itself, or
@@ -49,7 +54,8 @@ fn mulhi(x: simd<i16, 8>, by: i32) -> simd<i16, 8> {
 /// pmulhuw: the upper half of the unsigned product.
 @inline(always) @overflow(wrap)
 fn mulhi_unsigned(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([
         ((a[0].to_u16().to_u32() * b[0].to_u16().to_u32()) >> 16).to_i16(), ((a[1].to_u16().to_u32() * b[1].to_u16().to_u32()) >> 16).to_i16(),
         ((a[2].to_u16().to_u32() * b[2].to_u16().to_u32()) >> 16).to_i16(), ((a[3].to_u16().to_u32() * b[3].to_u16().to_u32()) >> 16).to_i16(),
@@ -60,19 +66,22 @@ fn mulhi_unsigned(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
 /// punpcklwd and punpckhwd.
 @inline(always)
 fn zip_low(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]])
 }
 @inline(always)
 fn zip_high(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
 }
 
 /// psrad 16 and packssdw. LLVM leaves the clamp away only where it sees that nothing can be lost, and after a shift by 16 it does.
 @inline(always) @overflow(wrap)
 fn pack_upper(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i16, 8> {
-    let a = (x >> std.simd.i32x4.splat(16)).to_array(); let b = (y >> std.simd.i32x4.splat(16)).to_array()
+    let a = (x >> std.simd.i32x4.splat(16)).to_array()
+    let b = (y >> std.simd.i32x4.splat(16)).to_array()
     std.simd.i16x8.from_array([a[0].to_i16(), a[1].to_i16(), a[2].to_i16(), a[3].to_i16(), b[0].to_i16(), b[1].to_i16(), b[2].to_i16(), b[3].to_i16()])
 }
 
@@ -97,7 +106,8 @@ fn average(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> { (x | y) - (((x ^ 
 /// packuswb, for words that LLVM sees are below 256 (after psrlw 8).
 @inline(always) @overflow(wrap)
 fn pack_bytes(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<u8, 16> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.u8x16.from_array([a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(), a[4].to_u8(), a[5].to_u8(), a[6].to_u8(), a[7].to_u8(),
         b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8(), b[4].to_u8(), b[5].to_u8(), b[6].to_u8(), b[7].to_u8()])
 }
@@ -129,44 +139,55 @@ fn add_unsigned(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> { lower_half(s
 /// punpckldq and punpckhdq on pairs of words.
 @inline(always)
 fn zip_low_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[0], a[1], b[0], b[1], a[2], a[3], b[2], b[3]])
 }
 @inline(always)
 fn zip_high_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[4], a[5], b[4], b[5], a[6], a[7], b[6], b[7]])
 }
 /// punpcklqdq and punpckhqdq.
 @inline(always)
 fn low_halves(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]])
 }
 @inline(always)
 fn high_halves(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]])
 }
 
 /// shufps on pairs of words: the pairs 0 and 2, or 1 and 3, of both.
 @inline(always)
 fn even_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[0], a[1], a[4], a[5], b[0], b[1], b[4], b[5]])
 }
 @inline(always)
 fn odd_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.i16x8.from_array([a[2], a[3], a[6], a[7], b[2], b[3], b[6], b[7]])
 }
 
 /// Turns four vectors of four pairs on their side.
 @inline(always)
 fn transpose(mut v: [simd<i16, 8>; 4]) {
-    let a = zip_low_pairs(v[0], v[1]); let b = zip_low_pairs(v[2], v[3])
-    let c = zip_high_pairs(v[0], v[1]); let d = zip_high_pairs(v[2], v[3])
-    v[0] = low_halves(a, b); v[1] = high_halves(a, b); v[2] = low_halves(c, d); v[3] = high_halves(c, d)
+    let a = zip_low_pairs(v[0], v[1])
+    let b = zip_low_pairs(v[2], v[3])
+    let c = zip_high_pairs(v[0], v[1])
+    let d = zip_high_pairs(v[2], v[3])
+    v[0] = low_halves(a, b)
+    v[1] = high_halves(a, b)
+    v[2] = low_halves(c, d)
+    v[3] = high_halves(c, d)
 }
 
 /// punpcklbw and punpckhbw with zero.
@@ -183,23 +204,41 @@ fn widen_high(x: simd<u8, 16>) -> simd<i16, 8> {
 
 /// The same 128 bits read as words, or as bytes. No instruction.
 @inline(always)
-fn words(v: simd<u8, 16>) -> simd<i16, 8> { let t = [0u8; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.i16x8.load(t, 0) }
+fn words(v: simd<u8, 16>) -> simd<i16, 8> {
+    let t = [0u8; 16]
+    std.simd.u8x16.store(v, mut t, 0)
+    std.simd.i16x8.load(t, 0)
+}
 @inline(always)
-fn bytes(v: simd<i16, 8>) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.i16x8.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+fn bytes(v: simd<i16, 8>) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.simd.i16x8.store(v, mut t, 0)
+    std.simd.u8x16.load(t, 0)
+}
 @inline(always)
-fn doubles(v: simd<i16, 8>) -> simd<i32, 4> { let t = [0u8; 16]; std.simd.i16x8.store(v, mut t, 0); std.simd.i32x4.load(t, 0) }
+fn doubles(v: simd<i16, 8>) -> simd<i32, 4> {
+    let t = [0u8; 16]
+    std.simd.i16x8.store(v, mut t, 0)
+    std.simd.i32x4.load(t, 0)
+}
 @inline(always)
-fn words_of_doubles(v: simd<i32, 4>) -> simd<i16, 8> { let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.i16x8.load(t, 0) }
+fn words_of_doubles(v: simd<i32, 4>) -> simd<i16, 8> {
+    let t = [0u8; 16]
+    std.simd.i32x4.store(v, mut t, 0)
+    std.simd.i16x8.load(t, 0)
+}
 
 /// punpcklbw and punpckhbw.
 @inline(always)
 fn zip_low_bytes(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
 }
 @inline(always)
 fn zip_high_bytes(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
-    let a = x.to_array(); let b = y.to_array()
+    let a = x.to_array()
+    let b = y.to_array()
     std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
 }
 
@@ -215,19 +254,32 @@ fn smooth_bytes(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 1
 
 /// movd and punpck: four words of 32 bits out of plain registers.
 @inline(always)
-fn quarters(a: u32, b: u32, c: u32, d: u32) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.u32x4.store(std.simd.u32x4.from_array([a, b, c, d]), mut t, 0); std.simd.u8x16.load(t, 0) }
+fn quarters(a: u32, b: u32, c: u32, d: u32) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a, b, c, d]), mut t, 0)
+    std.simd.u8x16.load(t, 0)
+}
 /// movd and pshufd 0.
 @inline(always)
-fn quarter_everywhere(a: u32) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.u32x4.store(std.simd.u32x4.splat(a), mut t, 0); std.simd.u8x16.load(t, 0) }
+fn quarter_everywhere(a: u32) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.splat(a), mut t, 0)
+    std.simd.u8x16.load(t, 0)
+}
 /// movq to a plain register, for the lower half (0) or the upper (1).
 @inline(always)
-fn half(v: simd<u8, 16>, which: u64) -> u64 { let t = [0u8; 16]; std.simd.u8x16.store(v, mut t, 0); std.bytes.load_u64_le(t, 8 * which) }
+fn half(v: simd<u8, 16>, which: u64) -> u64 {
+    let t = [0u8; 16]
+    std.simd.u8x16.store(v, mut t, 0)
+    std.bytes.load_u64_le(t, 8 * which)
+}
 
 /// movq twice and punpcklqdq.
 @inline(always)
 fn halves(low: u64, high: u64) -> simd<u8, 16> {
     let t = [0u8; 16]
-    std.bytes.store_u64_le_slice(mut t, 0, low); std.bytes.store_u64_le_slice(mut t, 8, high)
+    std.bytes.store_u64_le_slice(mut t, 0, low)
+    std.bytes.store_u64_le_slice(mut t, 8, high)
     std.simd.u8x16.load(t, 0)
 }
 
@@ -239,19 +291,37 @@ fn upper_half(v: simd<u8, 16>) -> simd<u8, 16> {
 }
 /// punpckldq and punpckhdq. Shuffles of the same lane type one after the other become a single one, which SSE2 may not have; between lane types they stay.
 @inline(always)
-fn zip_low_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> { let a = x.to_array(); let b = y.to_array(); std.simd.i32x4.from_array([a[0], b[0], a[1], b[1]]) }
+fn zip_low_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x4.from_array([a[0], b[0], a[1], b[1]])
+}
 @inline(always)
-fn zip_high_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> { let a = x.to_array(); let b = y.to_array(); std.simd.i32x4.from_array([a[2], b[2], a[3], b[3]]) }
+fn zip_high_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x4.from_array([a[2], b[2], a[3], b[3]])
+}
 @inline(always)
-fn bytes_of_doubles(v: simd<i32, 4>) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+fn bytes_of_doubles(v: simd<i32, 4>) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.simd.i32x4.store(v, mut t, 0)
+    std.simd.u8x16.load(t, 0)
+}
 
 /// punpcklwd and punpckhwd with zero: words without sign as numbers of 32 bits. A zip with a vector of zeros is taken apart into single lanes instead.
 @inline(always) @overflow(wrap)
-fn low_numbers(v: simd<i16, 8>) -> simd<i32, 4> { let a = v.to_array(); std.simd.i32x4.from_array([a[0].to_u16().to_i32(), a[1].to_u16().to_i32(), a[2].to_u16().to_i32(), a[3].to_u16().to_i32()]) }
+fn low_numbers(v: simd<i16, 8>) -> simd<i32, 4> {
+    let a = v.to_array()
+    std.simd.i32x4.from_array([a[0].to_u16().to_i32(), a[1].to_u16().to_i32(), a[2].to_u16().to_i32(), a[3].to_u16().to_i32()])
+}
 @inline(always) @overflow(wrap)
-fn high_numbers(v: simd<i16, 8>) -> simd<i32, 4> { let a = v.to_array(); std.simd.i32x4.from_array([a[4].to_u16().to_i32(), a[5].to_u16().to_i32(), a[6].to_u16().to_i32(), a[7].to_u16().to_i32()]) }
+fn high_numbers(v: simd<i16, 8>) -> simd<i32, 4> {
+    let a = v.to_array()
+    std.simd.i32x4.from_array([a[4].to_u16().to_i32(), a[5].to_u16().to_i32(), a[6].to_u16().to_i32(), a[7].to_u16().to_i32()])
+}
 
-/// From the lanes of `guess.two_rows` to blocks in their order, and back: one and the same shuffle.
+/// From the lanes of `two_rows` to blocks in their order, and back: one and the same shuffle.
 @inline(always)
 fn in_blocks(v: simd<i16, 8>) -> simd<i16, 8> {
     let a = v.to_array()

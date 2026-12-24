@@ -23,10 +23,9 @@ priv fn ChromaWay.new() -> ChromaWay { ChromaWay { seen: [0; 128], levels: Level
 @derive(Copy)
 struct ChromaAnswer { mode: u64, filled: u32, at: u64, errors_below: [i8; 4], errors_right: [i8; 4] }
 
-/// `spread` tells whether errors are passed on at all.
 @inline(never) @overflow(wrap)
 fn Chroma.choose(
-    mut c: Chroma, around: Around, spread: bool, source: [simd<i16, 8>; 16], edges: Edges, s: codec.webp.vp8.Settings, prices: Prices
+    mut c: Chroma, around: Around, source: [simd<i16, 8>; 16], edges: Edges, s: codec.webp.vp8.Settings, prices: Prices
 ) -> ChromaAnswer {
     let best: i64 = std.i64.MAX
     let answer = ChromaAnswer { mode: 0, filled: 0, at: 1, errors_below: [0; 4], errors_right: [0; 4] }
@@ -34,7 +33,7 @@ fn Chroma.choose(
     for mode in 0..count {
         let at = (answer.at ^ 1) & 1
         whole_guess(edges, mode, 0, mut c.guess)
-        let (marks, zeros) = c.coded(at, around, spread, source, s)
+        let (marks, zeros) = c.coded(at, around, source, s)
         let squares = if far_off(marks).any() { squares_exactly(source, c.ways[at].seen) } else { total(marks) }
         // A guess other than DC pays if at most two of the levels behind the first are left.
         let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { 8 * PENALTY } else { 0 }
@@ -71,32 +70,32 @@ priv const CHROMA_LANE: [u8; 8] = [0, 4, 1, 5, 2, 6, 3, 7]
 
 /// Levels and pixels of the guess: answers the squares, and how many levels behind the first are 0 in each block.
 @inline(always) @overflow(wrap)
-priv fn Chroma.coded(mut c: Chroma, at: u64, around: Around, spread: bool, source: [simd<i16, 8>; 16], s: codec.webp.vp8.Settings) -> (simd<i16, 8>, simd<i16, 8>) {
+priv fn Chroma.coded(mut c: Chroma, at: u64, around: Around, source: [simd<i16, 8>; 16], s: codec.webp.vp8.Settings) -> (simd<i16, 8>, simd<i16, 8>) {
     if still(source, c.guess, s.still_chroma.rest, mut c.back[0]) {
         c.ways[at].levels = Levels.new()
-        c.first_levels(at, around, spread, s.chroma_first)
+        c.first_levels(at, around, s)
         return (raised(source, c.guess, c.back[0], mut c.ways[at].seen), std.simd.i16x8.splat(15))
     }
     coefficients(source, c.guess, mut c.back)
-    c.first_levels(at, around, spread, s.chroma_first)
+    c.first_levels(at, around, s)
     let zeros = s.chroma.quantise(mut c.back, mut c.ways[at].levels)
     (rebuilt_plain(source, c.guess, c.back, mut c.ways[at].seen), zeros)
 }
 
 /// `CorrectDCValues`: quantises the first coefficients one after the other, each with a share of what was left over above and on the left.
 @inline(always) @overflow(wrap)
-priv fn Chroma.first_levels(mut c: Chroma, at: u64, around: Around, spread: bool, s: Step) {
+priv fn Chroma.first_levels(mut c: Chroma, at: u64, around: Around, s: codec.webp.vp8.Settings) {
     let v = c.back[0].to_array()
     let levels: [i16; 8] = [0; 8]
-    let shared: i32 = if spread { -1 } else { 0 }
+    let shared: i32 = if s.spreads_errors { -1 } else { 0 }
     let above = around.above.errors
     let left = around.left.errors
     for p in 0..2u64 {
         let lane = 2 * p
-        let e0 = one_first(((7 * above[lane].to_i32() + 8 * left[lane].to_i32()) >> 3) & shared, s, mut v[lane], mut levels[lane])
-        let e1 = one_first(((7 * above[lane + 1].to_i32() + 8 * e0) >> 3) & shared, s, mut v[lane + 4], mut levels[lane + 4])
-        let e2 = one_first(((7 * e0 + 8 * left[lane + 1].to_i32()) >> 3) & shared, s, mut v[lane + 1], mut levels[lane + 1])
-        let e3 = one_first(((7 * e1 + 8 * e2) >> 3) & shared, s, mut v[lane + 5], mut levels[lane + 5])
+        let e0 = one_first(((7 * above[lane].to_i32() + 8 * left[lane].to_i32()) >> 3) & shared, s.chroma_first, mut v[lane], mut levels[lane])
+        let e1 = one_first(((7 * above[lane + 1].to_i32() + 8 * e0) >> 3) & shared, s.chroma_first, mut v[lane + 4], mut levels[lane + 4])
+        let e2 = one_first(((7 * e0 + 8 * left[lane + 1].to_i32()) >> 3) & shared, s.chroma_first, mut v[lane + 1], mut levels[lane + 1])
+        let e3 = one_first(((7 * e1 + 8 * e2) >> 3) & shared, s.chroma_first, mut v[lane + 5], mut levels[lane + 5])
         c.ways[at].left_over[3 * p] = e1 & shared
         c.ways[at].left_over[3 * p + 1] = e2 & shared
         c.ways[at].left_over[3 * p + 2] = e3 & shared

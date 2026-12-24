@@ -182,17 +182,17 @@ fn Prices.of(prices: Prices, kind: u64, start: u32, levels: [i16; 16]) -> u32 {
 
 /// Works out the entries for eight blocks side by side from the sizes of their levels, eight for each place of the file. `starts` holds each
 /// block's `start`. Without `with_first` the first levels don't count, as in 16x16 luma. Answers the largest level of each block: above `MOST`
-/// the entries are wrong, and the caller asks `Prices.of`. Where all levels from place 8 on are 0, `short` becomes true and the entries end with
-/// place 8.
+/// the entries are wrong, and the caller asks `Prices.of`. Where all levels from place 8 on are 0, the second
+/// answer is true and the entries end with place 8.
 @inline(never) @overflow(wrap)
-fn places(sizes: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i16; 128], mut short: bool) -> simd<i16, 8> {
+fn places(sizes: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i16; 128]) -> (simd<i16, 8>, bool) {
     let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
     let two = std.simd.i16x8.splat(2)
     let six = std.simd.i16x8.splat(6)
     let far = std.simd.i16x8.load_slice(sizes, 64) | std.simd.i16x8.load_slice(sizes, 72) | std.simd.i16x8.load_slice(sizes, 80) | std.simd.i16x8.load_slice(sizes, 88)
         | std.simd.i16x8.load_slice(sizes, 96) | std.simd.i16x8.load_slice(sizes, 104) | std.simd.i16x8.load_slice(sizes, 112) | std.simd.i16x8.load_slice(sizes, 120)
-    short = !(far != zero).any()
+    let short = !(far != zero).any()
     let at: u64 = if short { 56 } else { 112 }
     // From the last place to the first: the size of its level, the largest from there on, and all ones where they are all 0.
     let size = std.simd.i16x8.load_slice(sizes, (at + 8) & 120)
@@ -212,7 +212,7 @@ fn places(sizes: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i
     }
     std.simd.i16x8.store_slice(starts + size + one + none, mut out, first)
     if !with_first { std.simd.i16x8.store_slice(zero, mut out, 0) }
-    largest
+    (largest, short)
 }
 
 /// The price of block k out of the entries of `places`: up to place 8, and behind it. The parts of a sum are kept apart, or LLVM makes one
@@ -245,8 +245,7 @@ fn paid_each(table: [[u32; 256]; 8], places: [i16; 128], short: bool, mut out: [
 /// What eight blocks of a kind cost together, from the sizes of their levels, see `places`. The first levels of `REST` don't count.
 @inline(always) @overflow(wrap)
 fn Prices.together(prices: Prices, kind: u64, sizes: [i16; 128], starts: simd<i16, 8>, mut out: [i16; 128]) -> u32 {
-    let short = false
-    let largest = places(sizes, starts, kind != REST, mut out, mut short)
+    let (largest, short) = places(sizes, starts, kind != REST, mut out)
     if (largest > std.simd.i16x8.splat(MOST)).any() { return prices.long_together(kind, sizes, starts) }
     paid_together(prices.tables[kind & 3], out, short)
 }

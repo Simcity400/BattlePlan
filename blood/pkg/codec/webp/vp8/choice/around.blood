@@ -65,7 +65,7 @@ priv fn column(made: [u8; 512], at: u64) -> u64 {
 }
 
 /// Everything that a macroblock's answer depends on besides its own pixels.
-@derive(Copy, Eq)
+@derive(Eq)
 struct Around {
     above: Side
     left: Side
