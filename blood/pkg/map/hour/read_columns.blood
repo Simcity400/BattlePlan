@@ -64,7 +64,7 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
     out.tables[table].log_keys = []
     if on.run(moment.at.run) is .Some(run) && run.directory.table(out.tables[table].table) is .Some(held) {
         out.tables[table].truncatable = held.truncatable
-        for standing in held.standings { if standing.from <= moment.at.hour { out.tables[table].stands_from = standing.from } }
+        for change in held.standings { if change.from <= moment.at.hour { out.tables[table].stands_from = change.from } }
     }
 }
 

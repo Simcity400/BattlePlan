@@ -1,4 +1,4 @@
-/// How every state table stands at single hours, how many rows are there, and when it was last read: the lines of
+/// How every table stands at single hours, how many rows are there, and when it was last read: the lines of
 /// blood/parity/R3/lines.rs, which asks the Rust app's reader.
 namespace parity_m3
 
@@ -26,7 +26,6 @@ fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.
         map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut shown)
         for id in 0..record.tables.TABLE_COUNT {
             let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
-            if table.is_log() { continue }
             tell_one(mut out, shown.look(history), table, "run $run hour $hour ${table.name()}")
         }
         let (facts, missing) = map.layers.run.row_facts(shown.look(history))
@@ -48,7 +47,8 @@ fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.
 priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.tables.Table, head: str) {
     let known = try hour.known(table)
     let rows: u64 = 0
-    if known is .Ok(there) { for row in 0..there.count { if there.holds(row) { rows += 1 } } }
+    // The Rust reader is asked for the rows of a state here, and a log has none of those. `cells` compares what logs hold.
+    if known is .Ok(there) && !table.is_log() { for row in 0..there.count { if there.holds(row) { rows += 1 } } }
     let standing = match hour.seen(table) {
         .Complete => "complete with $rows rows"
         .Truncated { missing } => "truncated with $rows rows, $missing missing"
