@@ -6,17 +6,45 @@ namespace facts.research
 
 pub const NO_SLOTS: u64 = std.u64.MAX
 
-const SLOT_FIELDS: [facts.kit.Field; 28] = [
-    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.RESEARCH_COVERAGE.field("since"), facts.kit.SLICE_READS.field("sample_hour")
-    facts.kit.RESEARCH_INPUTS.field("technology_handle"), facts.kit.RESEARCH_INPUTS.field("technology_present"), facts.kit.RESEARCH_INPUTS.field("token"), facts.kit.RESEARCH_INPUTS.field("progress_raw")
-    facts.kit.RESEARCH_INPUTS.field("cost_raw"), facts.kit.RESEARCH_INPUTS.field("cost_scale_raw"), facts.kit.RESEARCH_INPUTS.field("cost_debug"), facts.kit.RESEARCH_INPUTS.field("research_speed_raw")
-    facts.kit.RESEARCH_INPUTS.field("banked_days_raw"), facts.kit.RESEARCH_INPUTS.field("ahead_reduction_raw"), facts.kit.RESEARCH_INPUTS.field("speed_bonus_raw"), facts.kit.RESEARCH_INPUTS.field("database_index")
-    facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle"), facts.kit.RESEARCH_ASSIGNMENTS.field("database_index"), facts.kit.RESEARCH_ASSIGNMENTS.field("token"), facts.kit.RESEARCH_ASSIGNMENTS.field("first_observed_hour")
-    facts.kit.RESEARCH_ASSIGNMENTS.field("started_after_hour"), facts.kit.RESEARCH_ASSIGNMENTS.field("outcome")
-    facts.kit.RESEARCH_MODIFIERS.field("technology_handle"), facts.kit.RESEARCH_MODIFIERS.field("kind"), facts.kit.RESEARCH_MODIFIERS.field("raw"), facts.kit.RESEARCH_MODIFIERS.field("auxiliary")
-    facts.kit.RESEARCH_MODIFIERS.field("count"), facts.kit.RESEARCH_MODIFIERS.field("source_id"), facts.kit.RESEARCH_MODIFIERS.field("name")
+const LINKED_TO: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const READ_AT: facts.kit.Field = facts.kit.SLICE_READS.field("sample_hour")
+const INPUT_HANDLE: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("technology_handle")
+const INPUT_PRESENT: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("technology_present")
+const INPUT_TOKEN: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("token")
+const INPUT_PROGRESS: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("progress_raw")
+const INPUT_COST: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("cost_raw")
+const INPUT_COST_SCALE: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("cost_scale_raw")
+const INPUT_COST_DEBUG: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("cost_debug")
+const INPUT_SPEED: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("research_speed_raw")
+const INPUT_BANKED: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("banked_days_raw")
+const INPUT_REDUCTION: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("ahead_reduction_raw")
+const INPUT_SPEED_BONUS: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("speed_bonus_raw")
+const INPUT_INDEX: facts.kit.Field = facts.kit.RESEARCH_INPUTS.field("database_index")
+const ASSIGNED_INDEX: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("database_index")
+const ASSIGNED_TOKEN: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("token")
+const ASSIGNED_FIRST: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("first_observed_hour")
+const ASSIGNED_AFTER: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("started_after_hour")
+const ASSIGNED_OUTCOME: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("outcome")
+const MODIFIER_HANDLE: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("technology_handle")
+const MODIFIER_KIND: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("kind")
+const MODIFIER_RAW: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("raw")
+const MODIFIER_AUXILIARY: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("auxiliary")
+const MODIFIER_COUNT: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("count")
+const MODIFIER_SOURCE: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("source_id")
+const MODIFIER_NAME: facts.kit.Field = facts.kit.RESEARCH_MODIFIERS.field("name")
+const SLOT_FIELDS: [facts.kit.Field; 27] = [
+    LINKED_TO, facts.kit.RESEARCH_COVERAGE.rows(), READ_AT
+    INPUT_HANDLE, INPUT_PRESENT, INPUT_TOKEN, INPUT_PROGRESS, INPUT_COST, INPUT_COST_SCALE, INPUT_COST_DEBUG, INPUT_SPEED, INPUT_BANKED, INPUT_REDUCTION, INPUT_SPEED_BONUS, INPUT_INDEX
+    ASSIGNED_INDEX, ASSIGNED_TOKEN, ASSIGNED_FIRST, ASSIGNED_AFTER, ASSIGNED_OUTCOME
+    MODIFIER_HANDLE, MODIFIER_KIND, MODIFIER_RAW, MODIFIER_AUXILIARY, MODIFIER_COUNT, MODIFIER_SOURCE, MODIFIER_NAME
 ]
-pub fn research_slot_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_countries(SLOT_FIELDS) }
+pub fn research_slot_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_desk(SLOT_FIELDS, facts.intelligence.COUNTRY_PARTS) }
+/// The rows that tell when the slots and the modifiers were read: of all others in that table nothing is looked at.
+pub fn research_slot_only() -> Vec<facts.kit.KeyRange> { [reads_of(facts.kit.RESEARCH_INPUTS), reads_of(facts.kit.RESEARCH_MODIFIERS)] }
+priv fn reads_of(table: facts.kit.Table) -> facts.kit.KeyRange {
+    let first = table.id.to_u64() << 32
+    facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff })
+}
 
 /// The figures of a row: its number, the percent done with three places, the days left, the days saved, the hour of the reading that
 /// tells all this, and how many days may be saved.
@@ -33,27 +61,505 @@ pub const SLOT_NAME: u64 = 1
 pub const SLOT_TOKEN: u64 = 2
 pub const SLOT_FOLDER_KEY: u64 = 3
 pub const SLOT_FOLDER_NAME: u64 = 4
+/// The ids of a row: what the slot does or why nobody knows, and the technology by its word and its number.
+const SLOT_IDS: u64 = 3
 /// What a slot does. `Unread`: the row of a country whose slots were not read, for the reason that `slots_unread` gives.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum SlotState { Researching, Idle, Unread }
-pub fn slot_state(_answer: facts.kit.Answer, _row: u64) -> SlotState { sys.missing() }
+pub fn slot_state(answer: facts.kit.Answer, row: u64) -> SlotState { if answer.ids[row * SLOT_IDS] is .Number(state) { std.arena.Ordinal.of(state) } else { .Unread } }
 /// Why the slots of a country are not known, for a row with `SlotState.Unread`.
-pub fn slots_unread(_answer: facts.kit.Answer, _row: u64) -> Option<str> { sys.missing() }
+pub fn slots_unread(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * SLOT_IDS] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().clone()) } else { .None } }
 
-pub fn research_slots_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const NO_COVERAGE: str = "No research read covers this hour"
+const NO_READ: str = "No research read of this country is recorded"
+const NO_READ_BY_HOUR: str = "No research read of this country is recorded by this hour"
+const SLOTS_SPLIT_READ: str = "This country's research slots were not read at the same hour"
+const SLOTS_NOT_READ: str = "Research in these slots was not recorded"
+const SLOTS_INVALID: str = "Research in these slots could not be read"
+pub const PROGRESS_NOT_RECORDED: str = "Research progress was not recorded"
+priv const DAYS_LEFT_NOT_RECORDED: str = "Days left estimate was not recorded"
+priv const SLOT_IS_IDLE: str = "Slot is idle"
+const UNFORMATTED: str = "Text could not be formatted"
+
+pub fn research_slots_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if facts.intelligence.countries_refused(tables) is .Some(why) { return .Some(why) }
+    for (table, what) in [(facts.kit.COUNTRY_LINKS, "Countries are"), (facts.kit.RESEARCH_COVERAGE, "Research is"), (facts.kit.SLICE_READS, "Research is"), (facts.kit.RESEARCH_INPUTS, "Research slots are")] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.stand.refused(what)) }
+    }
+    .None
+}
+
+/// A slot as it was read. `row`: where it stands, for its word.
+@derive(Copy)
+priv struct SlotInput { row: u32, country: u32, index: u32, technology: u32, present: u8, progress: i64, cost: Option<i64>, speed: i64, banked: i64, reduction: i64, bonus: i64, database: Option<i32> }
+priv fn slot_input(table: facts.kit.TableAt, row: u32) -> SlotInput {
+    let key = table.key(row).low
+    SlotInput {
+        row, country: (key >> 32).to_u32(), index: key.to_u32(), technology: (table.number(INPUT_HANDLE, row) ?? 0).to_u32(), present: (table.number(INPUT_PRESENT, row) ?? 0).to_u8(), progress: table.number(INPUT_PROGRESS, row) ?? 0
+        cost: base_cost((table.number(INPUT_COST_DEBUG, row) ?? 0).to_u8(), table.number(INPUT_COST, row) ?? 0, table.number(INPUT_COST_SCALE, row) ?? 0), speed: table.number(INPUT_SPEED, row) ?? 0
+        banked: table.number(INPUT_BANKED, row) ?? 0, reduction: table.number(INPUT_REDUCTION, row) ?? 0, bonus: table.number(INPUT_SPEED_BONUS, row) ?? 0, database: table.small_number(INPUT_INDEX, row)
+    }
+}
+/// The slots of a country with the hour at which they were read. `holder`: its number in the game.
+priv struct SlotsRead { slot: u32, holder: u32, hour: i32, inputs: Vec<SlotInput> }
+/// When a table was read for a country.
+priv fn read_hour(tables: facts.kit.Tables, table: facts.kit.Table, country: u32) -> Option<i32> {
+    let reads: view facts.kit.TableAt = tables.at(facts.kit.SLICE_READS)
+    reads.small_number(READ_AT, reads.find(0, (table.id.to_u64() << 32) | country.to_u64())?)
+}
+/// The slots of a country, or why they are not known. `owners`: the numbers that the links lead to its slot, in their order.
+priv fn read_slots(tables: facts.kit.Tables, places: facts.intelligence.Places, owners: [(u32, u32)], slot: u32, hour: i32) -> Result<SlotsRead, str> {
+    let coverage: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_COVERAGE)
+    let holders: Vec<u32> = [id for id in places.ids_of(slot) if coverage.find(slot.to_u64(), (id.to_u64() << 32) | record.tables.derived.ResearchCoverageRow.HOLDER.to_u64()) is .Some(_)]
+    if holders.is_empty() { return .Err(NO_COVERAGE.clone()) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_INPUTS)
+    let inputs: Vec<SlotInput> = []
+    let latest: Option<i32> = .None
+    let first = owners.partition_point({ own => own.0 < slot })
+    for at in first..owners.len() {
+        if owners[at].0 != slot { break }
+        let country = owners[at].1.to_u64() << 32
+        for row in table.between(record.file.Key { high: 0, low: country }, record.file.Key { high: 0, low: country | 0xffff_ffff }) { if table.holds(row) { inputs.push(slot_input(table, row)) } }
+        if read_hour(tables, facts.kit.RESEARCH_INPUTS, owners[at].1) is .Some(own) { latest = .Some(std.num.max(own, latest ?? own)) }
+    }
+    inputs.sort_by_key { one => (one.index, one.country) }
+    if !inputs.is_empty() {
+        let .Some(own) = read_hour(tables, facts.kit.RESEARCH_INPUTS, inputs[0].country) else { return .Err(SLOTS_NOT_READ.clone()) }
+        if !inputs.all({ one => read_hour(tables, facts.kit.RESEARCH_INPUTS, one.country) == .Some(own) }) { return .Err(SLOTS_SPLIT_READ.clone()) }
+        latest = .Some(own)
+    }
+    let .Some(read) = latest else { return .Err(NO_READ.clone()) }
+    if read > hour { return .Err(NO_READ_BY_HOUR.clone()) }
+    for at in 0..inputs.len() { if inputs[at].index.to_u64() != at || inputs[at].present > 1 || (inputs[at].present == 1 && !names_technology(table, inputs[at])) { return .Err(SLOTS_INVALID.clone()) } }
+    .Ok(SlotsRead { slot, holder: holders[0], hour: read, inputs })
+}
+/// Whether the slot says which technology it works on.
+priv fn names_technology(table: facts.kit.TableAt, input: SlotInput) -> bool {
+    let token = table.bytes(INPUT_TOKEN, input.row) ?? []
+    (input.database ?? 0) > 0 && !token.is_empty() && token.len() <= 512 && (try std.text.from_utf8_slice(token)) is .Ok(_)
+}
+
 /// A frame: the slots of the asked countries, each with its modifiers (`TableAt.between`), when one of the tables moved, which for some country
 /// they do in most hours. Every widget that reads this shows one country, so ask for it: `Question { dataset: .ResearchSlots, which:
 /// Which.countries(slots) }` works out one country and not all of them.
-pub fn research_slots(_tables: facts.kit.Tables, _at: record.file.RunHour, _which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
-/// Names follow from the technology's word and number, so a frame in which only the progress moved names nothing.
-pub fn research_slot_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `GER#1/s/0`, or `GER#1` for the row of a country.
-pub fn research_slot_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn research_slots(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if research_slots_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SLOT_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, SLOT_DECIMALS)
+    let places = facts.intelligence.Places.at(tables.at(facts.kit.TAG_HOLDERS))
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let owners: Vec<(u32, u32)> = []
+    for row in links.rows() { if facts.intelligence.fit_u32_in(links, LINKED_TO, row) is .Some(slot) { owners.push((slot, links.key(row).low.to_u32())) } }
+    owners.sort()
+    // The rows of countries that nobody could read come before all slots, as in the Rust app.
+    let read: Vec<SlotsRead> = []
+    for slot in places.slots() {
+        if !which.takes_country(slot) || !facts.intelligence.is_standing(desk, slot) { continue }
+        match read_slots(tables, places, owners, slot, at.hour) {
+            .Ok(own) => read.push(own)
+            .Err(why) => push_unread(slot, why, mut answer)
+        }
+    }
+    let most = facts.kit.Content.define_fixed5("NTechnology", "BASE_RESEARCH_POINTS_SAVED")
+    for own in read {
+        let shared = SharedCache { country: .None, rates: .None }
+        for input in own.inputs { push_slot(tables, own, input, most, mut shared, mut answer) }
+    }
+    answer
+}
+priv fn push_unread(slot: u32, why: str, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: NO_SLOTS })
+    for column in SLOT_INDEX..=SLOT_MOST_SAVED { answer.push(column, .Nothing) }
+    let said = answer.say(.NotRecorded, value.Reason.of(why))
+    answer.ids.push(.Said(said))
+    answer.ids.push(.Nothing)
+    answer.ids.push(.Nothing)
+}
+/// What the slots of a country have together, worked out once for each number under which its slots stand.
+priv struct SharedCache { country: Option<u32>, rates: Option<SharedRates> }
+priv fn push_slot(tables: facts.kit.Tables, own: SlotsRead, input: SlotInput, most: Result<i64, str>, mut shared: SharedCache, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: own.slot.to_u64(), low: input.index.to_u64() })
+    answer.push(SLOT_INDEX, .Known(input.index.to_i64()))
+    if input.present == 0 {
+        for column in [SLOT_PROGRESS, SLOT_DAYS_LEFT] { answer.push(column, .None { remark: .NotApplicable, why: SLOT_IS_IDLE.clone(), label: true }) }
+    } else {
+        let done: Option<i64> = if input.cost is .Some(cost) { progress_thousandths(input.progress, cost) } else { .None }
+        answer.push(SLOT_PROGRESS, if done is .Some(part) { .Known(part) } else { facts.kit.Figure.missing(PROGRESS_NOT_RECORDED) })
+        let rate = modified_rate(tables, own, input, mut shared)
+        if rate is .None { rate = fresh_rate(tables, own, input) }
+        let left: Option<i64> = if input.cost is .Some(cost) && rate is .Some(a_day) { remaining_days(input.progress, cost, a_day) } else { .None }
+        answer.push(SLOT_DAYS_LEFT, if left is .Some(days) { .Known(days) } else { facts.kit.Figure.missing(DAYS_LEFT_NOT_RECORDED) })
+    }
+    answer.push(SLOT_SAVED, .Known(input.banked))
+    answer.push(SLOT_READ_HOUR, .Known(own.hour.to_i64()))
+    answer.push(SLOT_MOST_SAVED, match most { .Ok(days) => .Known(days), .Err(why) => facts.kit.Figure.missing(why) })
+    if input.present == 0 {
+        for id in [facts.kit.NameId.Number(std.arena.Ordinal.index(SlotState.Idle)), facts.kit.NameId.Nothing, facts.kit.NameId.Nothing] { answer.ids.push(id) }
+        return
+    }
+    answer.ids.push(.Number(std.arena.Ordinal.index(SlotState.Researching)))
+    let word = answer.word(std.text.from_utf8_lossy(tables.at(facts.kit.RESEARCH_INPUTS).bytes(INPUT_TOKEN, input.row) ?? []))
+    answer.ids.push(word)
+    answer.ids.push(.Number((input.database ?? 0).to_u32().to_u64()))
+}
 
 /// The cost of a technology in hundred thousandths of a day, or nothing where it is none.
-pub fn base_cost(_debug: i64, _cost: i64, _scale: i64) -> Option<game.number.Wide> { sys.missing() }
+pub fn base_cost(debug: u8, cost: i64, scale: i64) -> Option<i64> {
+    if debug != 0 { return .Some(100_000) }
+    let scaled = (try game.number.mul_div(cost, scale, 100_000)).ok()?
+    if scaled > 0 { .Some(scaled) } else { .None }
+}
 /// How much of it is done, in thousandths of a percent, at most 100,000.
-pub fn progress_thousandths(_progress: i64, _cost: game.number.Wide) -> Option<i64> { sys.missing() }
+pub fn progress_thousandths(progress: i64, cost: i64) -> Option<i64> {
+    if cost <= 0 || progress < 0 { return .None }
+    if progress >= cost { return .Some(100_000) }
+    (try game.number.mul_div(progress, 100_000, cost)).ok()
+}
+/// The days that a technology still takes at a rate a day, rounded up.
+pub fn remaining_days(progress: i64, cost: i64, rate: game.number.Wide) -> Option<i64> {
+    let one = game.number.Wide.from_i64(1)
+    if rate.cmp(one) is .Less || progress < 0 || cost <= 0 { return .None }
+    let left = game.number.Wide.from_i64(std.num.max(cost - std.num.min(progress, cost), 0))
+    let days = (try left.wrapping_add(rate).wrapping_sub(one).checked_div(rate)).ok()?
+    let whole = (try days.to_i64()).ok()?
+    if whole <= std.u32.MAX.to_i64() { .Some(whole) } else { .None }
+}
+/// The rate that the game itself had at the last reading. It is right for a day from when the slot took up its technology.
+priv fn fresh_rate(tables: facts.kit.Tables, own: SlotsRead, input: SlotInput) -> Option<game.number.Wide> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_ASSIGNMENTS)
+    if !table.complete() { return .None }
+    let row = table.find((own.slot.to_u64() << 16) | (own.holder.to_u64() >> 16), (own.holder.to_u64() << 48) | (input.index.to_u64() << 16))?
+    if table.number(ASSIGNED_OUTCOME, row)?.to_u8() != record.tables.derived.ResearchAssignmentRow.ACTIVE { return .None }
+    let first = table.small_number(ASSIGNED_FIRST, row)?
+    let _ = table.small_number(ASSIGNED_AFTER, row)?
+    if table.small_number(ASSIGNED_INDEX, row)? != (input.database ?? 0) || own.hour.wrapping_sub(first) >= 24 { return .None }
+    if (table.bytes(ASSIGNED_TOKEN, row) ?? []) != (tables.at(facts.kit.RESEARCH_INPUTS).bytes(INPUT_TOKEN, input.row) ?? []) { return .None }
+    .Some(game.number.Wide.from_i64(input.speed))
+}
+
+/// One of the things that the game adds up for the speed of a technology. The recorder wrote them down in the order in which the game has them:
+/// `count` and `source` lead to others of the same list by their `ordinal`.
+@derive(Copy)
+priv struct Modifier { row: u32, ordinal: u32, technology: u32, kind: u8, raw: i64, auxiliary: i64, count: u32, source: u32, is_named: bool }
+/// Stands for the number of a slot where a modifier is that of the whole country.
+priv const OF_COUNTRY: u32 = std.u32.MAX
+priv fn modifiers_of(table: facts.kit.TableAt, country: u32, index: u32) -> Vec<Modifier> {
+    let first = index.to_u64() << 32
+    let modifiers: Vec<Modifier> = []
+    for row in table.between(record.file.Key { high: country.to_u64(), low: first }, record.file.Key { high: country.to_u64(), low: first | 0xffff_ffff }) {
+        if !table.holds(row) { continue }
+        let name = table.bytes(MODIFIER_NAME, row) ?? []
+        modifiers.push(Modifier {
+            row, ordinal: table.key(row).low.to_u32(), technology: (table.number(MODIFIER_HANDLE, row) ?? 0).to_u32(), kind: (table.number(MODIFIER_KIND, row) ?? 0).to_u8(), raw: table.number(MODIFIER_RAW, row) ?? 0
+            auxiliary: table.number(MODIFIER_AUXILIARY, row) ?? 0, count: (table.number(MODIFIER_COUNT, row) ?? 0).to_u32(), source: (table.number(MODIFIER_SOURCE, row) ?? 0).to_u32()
+            is_named: name.len() <= 512 && (try std.text.from_utf8_slice(name)) is .Ok(_)
+        })
+    }
+    modifiers
+}
+priv const TECHNOLOGY_KIND: u8 = record.tables.domains.politics.ResearchModifierRow.TECHNOLOGY
+priv const COUNTRY_SPEED: u8 = record.tables.domains.politics.ResearchModifierRow.COUNTRY_SPEED
+priv const CATEGORY_SPEED: u8 = record.tables.domains.politics.ResearchModifierRow.CATEGORY_SPEED
+priv const DESIGN_TEAM: u8 = record.tables.domains.politics.ResearchModifierRow.DESIGN_TEAM
+priv const EXPERIENCE: u8 = record.tables.domains.politics.ResearchModifierRow.EXPERIENCE
+priv const SHARING: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING
+priv const LICENSE: u8 = record.tables.domains.politics.ResearchModifierRow.LICENSE
+priv const SCIENTIST: u8 = record.tables.domains.politics.ResearchModifierRow.SCIENTIST
+priv const YEAR: u8 = record.tables.domains.politics.ResearchModifierRow.YEAR
+priv const AHEAD_FACTOR: u8 = record.tables.domains.politics.ResearchModifierRow.AHEAD_FACTOR
+priv const MINIMUM_SPEED: u8 = record.tables.domains.politics.ResearchModifierRow.MINIMUM_SPEED
+priv const COUNTRY_SOURCE: u8 = record.tables.domains.politics.ResearchModifierRow.COUNTRY_SOURCE
+priv const SCIENTIST_SOURCE: u8 = record.tables.domains.politics.ResearchModifierRow.SCIENTIST_SOURCE
+priv const SHARING_MULTIPLIER: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_MULTIPLIER
+priv const SHARING_MAXIMUM: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_MAXIMUM
+priv const MODIFIER_METADATA: u8 = record.tables.domains.politics.ResearchModifierRow.MODIFIER_METADATA
+priv const SCIENTIST_CATEGORY: u8 = record.tables.domains.politics.ResearchModifierRow.SCIENTIST_CATEGORY
+priv const SHARING_MEMBER: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_MEMBER
+priv const SHARING_PREDECESSOR: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_PREDECESSOR
+priv const SHARING_FILTER: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_FILTER
+priv const SHARING_CATEGORY: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_CATEGORY
+priv const SHARING_DOCTRINE: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_DOCTRINE
+priv const SHARING_MISSING_MEMBER: u8 = record.tables.domains.politics.ResearchModifierRow.SHARING_MISSING_MEMBER
+
+/// Whether a modifier has a line of its own that says how the game reads it.
+priv fn has_metadata(kind: u8) -> bool { kind == COUNTRY_SPEED || kind == COUNTRY_SOURCE || kind == SHARING_MULTIPLIER || kind == SCIENTIST_SOURCE }
+/// Whether a list is whole: numbered from 0 on, of one technology, and each that leads to another leads to one of the right kind.
+priv fn is_whole_list(modifiers: [Modifier], technology: u32) -> bool {
+    if modifiers.is_empty() { return false }
+    for at in 0..modifiers.len() {
+        let own = modifiers[at]
+        if own.ordinal.to_u64() != at || !own.is_named || own.technology != technology { return false }
+        if own.kind == MODIFIER_METADATA {
+            if own.source.to_u64() >= modifiers.len() || !has_metadata(modifiers[own.source.to_u64()].kind) { return false }
+        } else if own.kind == SHARING_MEMBER || own.kind == SHARING_MISSING_MEMBER || own.kind == SHARING_FILTER || own.kind == SHARING_PREDECESSOR {
+            let wanted = if own.kind == SHARING_PREDECESSOR { SHARING_MEMBER } else { SHARING }
+            if own.count.to_u64() >= modifiers.len() || modifiers[own.count.to_u64()].kind != wanted { return false }
+        }
+    }
+    true
+}
+/// The value of a modifier as the game reads it: nothing for who may not have it, and some only from 0 to 1.
+priv fn modifier_value(modifiers: [Modifier], own: Modifier) -> Option<i64> {
+    if !has_metadata(own.kind) { return .Some(own.raw) }
+    let found: Option<Modifier> = .None
+    for other in modifiers {
+        if other.kind != MODIFIER_METADATA || other.source != own.ordinal { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(other)
+    }
+    let .Some(metadata) = found else { return if own.raw == 0 { .Some(0) } else { .None } }
+    let flags = game.number.fit_u32(metadata.raw)?
+    let eligibility = game.number.fit_u32(metadata.auxiliary)?
+    .Some(if metadata.count != 0 && metadata.count & eligibility == 0 { 0 } else if flags & 16 != 0 { std.num.min(std.num.max(own.raw, 0), 100_000) } else { own.raw })
+}
+/// Keeps the only one of a kind. False when there is another already.
+priv fn only_one(mut held: Option<i64>, number: i64) -> bool {
+    if held is .Some(_) { return false }
+    held = .Some(number)
+    true
+}
+
+/// What all slots of a country have.
+@derive(Copy)
+priv struct SharedRates { ahead: i64, least: i64, most_shared: i64, multiplier: i64, speed: i64 }
+priv fn shared_rates(modifiers: [Modifier]) -> Option<SharedRates> {
+    if !is_whole_list(modifiers, 0) { return .None }
+    let (ahead, least, most): (Option<i64>, Option<i64>, Option<i64>) = (.None, .None, .None)
+    // Of these two the place counts.
+    let (multiplier, speed): (Option<i64>, Option<i64>) = (.None, .None)
+    for at in 0..modifiers.len() {
+        let own = modifiers[at]
+        let is_only = if own.kind == AHEAD_FACTOR { only_one(mut ahead, own.raw) } else if own.kind == MINIMUM_SPEED { only_one(mut least, own.raw) } else if own.kind == SHARING_MAXIMUM { only_one(mut most, own.raw) } else if own.kind == SHARING_MULTIPLIER { only_one(mut multiplier, at.to_i64()) } else if own.kind == COUNTRY_SPEED { only_one(mut speed, at.to_i64()) } else { true }
+        if !is_only { return .None }
+    }
+    let most_shared = most?
+    if most_shared < 0 { return .None }
+    let (ahead_factor, least_speed) = (ahead?, least?)
+    let (shared_by, own_speed) = (multiplier?.to_u64(), speed?.to_u64())
+    .Some(SharedRates { ahead: ahead_factor, least: least_speed, most_shared, multiplier: modifier_value(modifiers, modifiers[shared_by])?, speed: modifier_value(modifiers, modifiers[own_speed])? })
+}
+
+/// The rate of a slot out of everything that the game adds up for it. Nothing when the modifiers were read at another hour than the slot, or
+/// when something of them is missing.
+priv fn modified_rate(tables: facts.kit.Tables, own: SlotsRead, input: SlotInput, mut shared: SharedCache) -> Option<game.number.Wide> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_MODIFIERS)
+    if !table.complete() || read_hour(tables, facts.kit.RESEARCH_MODIFIERS, input.country) != .Some(own.hour) { return .None }
+    if shared.country != .Some(input.country) { shared = SharedCache { country: .Some(input.country), rates: shared_rates(modifiers_of(table, input.country, OF_COUNTRY)) } }
+    let rates = shared.rates?
+    let modifiers = modifiers_of(table, input.country, input.index)
+    if !is_whole_list(modifiers, input.technology) { return .None }
+    let (technology, year, scientists, category): (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = (.None, .None, .None, .None)
+    let (team, experience, license): (Option<i64>, Option<i64>, Option<i64>) = (.None, .None, .None)
+    let (count, scientist): (i64, game.number.Wide) = (0, game.number.Wide.ZERO)
+    let is_shared = false
+    for one in modifiers {
+        let kind = one.kind
+        if kind == SCIENTIST_CATEGORY {
+            count += 1
+            scientist = scientist.wrapping_add(game.number.Wide.from_i64(one.raw))
+            continue
+        }
+        if kind == SHARING { is_shared = true; continue }
+        let is_only = if kind == TECHNOLOGY_KIND { only_one(mut technology, one.raw) } else if kind == YEAR { only_one(mut year, one.raw) } else if kind == SCIENTIST { only_one(mut scientists, one.raw) } else if kind == CATEGORY_SPEED { only_one(mut category, one.raw) } else if kind == DESIGN_TEAM { only_one(mut team, one.raw) } else if kind == EXPERIENCE { only_one(mut experience, one.raw) } else if kind == LICENSE { only_one(mut license, one.raw) } else { true }
+        if !is_only { return .None }
+    }
+    if technology? != input.technology.to_i64() || count != scientists? { return .None }
+    let from = game.number.fit_i32(year?)?
+    let _ = (try scientist.to_i64()).ok()?
+    let sharing: i64 = if is_shared { shared_bonus(table, modifiers, rates)? } else { 0 }
+    let bonus = scientist
+    for part in [rates.speed, category?, team?, experience?, license?, sharing, input.bonus] { bonus = bonus.wrapping_add(game.number.Wide.from_i64(part)) }
+    let all = (try bonus.to_i64()).ok()?
+    .Some((game.model.research.rate_at_hour(from, rates.ahead, rates.least, all, input.reduction, own.hour)?).rate_raw)
+}
+/// What a country gains from those that it shares research with: for each group so much for each member that is as far or farther.
+priv fn shared_bonus(table: facts.kit.TableAt, modifiers: [Modifier], rates: SharedRates) -> Option<i64> {
+    let doctrine: Option<i64> = .None
+    for one in modifiers {
+        if one.kind == SHARING_DOCTRINE && !only_one(mut doctrine, one.raw) { return .None }
+        if one.kind == SHARING_PREDECESSOR && game.number.fit_u32(one.raw) is .None { return .None }
+    }
+    let stage = doctrine?
+    if stage < 0 || stage > 255 { return .None }
+    let members: Vec<Modifier> = [one for one in modifiers if one.kind == SHARING_MEMBER || one.kind == SHARING_MISSING_MEMBER]
+    let predecessors: Vec<Modifier> = [one for one in modifiers if one.kind == SHARING_PREDECESSOR]
+    let bonus: i64 = 0
+    for group in modifiers {
+        if group.kind != SHARING { continue }
+        let (count, contributors): (u64, i64) = (0, 0)
+        for member in members {
+            if member.count != group.ordinal { continue }
+            count += 1
+            if game.number.fit_i32(member.raw) is .None || game.number.fit_i32(member.auxiliary) is .None { return .None }
+            if member.kind == SHARING_MEMBER && member.raw >= member.auxiliary && is_ready(predecessors, member.ordinal) { contributors += 1 }
+        }
+        if count != group.count.to_u64() { return .None }
+        let each = game.number.Wide.from_i64(group.raw).wrapping_add(game.number.Wide.from_i64(group.auxiliary))
+        let of_all = (try each.checked_mul(game.number.Wide.from_i64(contributors))).ok()?
+        let scaled = (try of_all.checked_mul(game.number.Wide.from_i64(100_000).wrapping_add(game.number.Wide.from_i64(rates.multiplier)))).ok()?
+        let part = (try scaled.checked_div(game.number.Wide.from_i64(100_000))).ok()?
+        let own: i64 = if part.is_negative() { 0 } else { std.num.min(part.to_i64() ?? std.i64.MAX, rates.most_shared) }
+        if stage == 0 && suits(table, modifiers, group.ordinal) { bonus = bonus.saturating_add(own) }
+    }
+    .Some(std.num.min(bonus, rates.most_shared))
+}
+/// Whether a member has one of the technologies that lead to this one, or it needs none. 6 and 1 are the states of one that it has not.
+priv fn is_ready(predecessors: [Modifier], member: u32) -> bool {
+    let any = false
+    for one in predecessors {
+        if one.count != member { continue }
+        if one.raw != 6 && one.raw != 1 { return true }
+        any = true
+    }
+    !any
+}
+/// Whether a group shares technologies of this kind: it names none, or one of those that this one is of.
+priv fn suits(table: facts.kit.TableAt, modifiers: [Modifier], group: u32) -> bool {
+    let any = false
+    for filter in modifiers {
+        if filter.kind != SHARING_FILTER || filter.count != group { continue }
+        any = true
+        for own in modifiers { if own.kind == SHARING_CATEGORY && own.source == filter.source && (table.bytes(MODIFIER_NAME, own.row) ?? []) == (table.bytes(MODIFIER_NAME, filter.row) ?? []) { return true } }
+    }
+    !any
+}
+
+/// Names follow from the technology's word and number, so a frame in which only the progress moved names nothing.
+pub fn research_slot_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 1)
+    let order = if rows.is_empty() { Map.new() } else { folder_places() }
+    for row in rows {
+        let at = row.to_u64() * SLOT_IDS
+        let state = slot_state(answer, row.to_u64())
+        if state == .Unread {
+            names.texts[SLOT_STATUS].push(facts.intelligence.text_of_id(answer, answer.ids[at], ""))
+            for text in [SLOT_NAME, SLOT_TOKEN, SLOT_FOLDER_KEY, SLOT_FOLDER_NAME] { names.texts[text].push(.None) }
+            names.arts[0].push(.None)
+            continue
+        }
+        if state == .Idle {
+            for text in [SLOT_STATUS, SLOT_NAME] { names.texts[text].push(.Some(facts.intelligence.known_text("Idle", UNFORMATTED))) }
+            for text in [SLOT_TOKEN, SLOT_FOLDER_KEY, SLOT_FOLDER_NAME] { names.texts[text].push(.None) }
+            names.arts[0].push(.None)
+            continue
+        }
+        let token: str = if answer.ids[at + 1] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let shown = technology_shown(order, token, known_index(answer.ids[at + 2]))
+        names.texts[SLOT_STATUS].push(.Some(facts.intelligence.known_text("Researching", UNFORMATTED)))
+        names.texts[SLOT_NAME].push(.Some(shown.name))
+        names.texts[SLOT_TOKEN].push(.Some(facts.intelligence.known_text(token, UNFORMATTED)))
+        names.texts[SLOT_FOLDER_KEY].push(shown.folder_key)
+        names.texts[SLOT_FOLDER_NAME].push(shown.folder_name)
+        names.arts[0].push(shown.art)
+    }
+    names
+}
+/// The number of a technology among the game's, which counts from 1 on.
+fn known_index(id: facts.kit.NameId) -> Option<u32> { if id is .Number(index) && index > 0 { .Some(index.to_u32()) } else { .None } }
+/// `GER#1/s/0`, or `GER#1` for the row of a country.
+pub fn research_slot_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    let country = facts.shared.country_key(holding, key.high.to_u32())
+    if key.low == NO_SLOTS { country } else { "$country/s/${key.low}" }
+}
+
+/// What a technology is called, its picture and its folder. `folder`: the folder's place, by which its colour is given out.
+pub struct ShownTechnology { pub name: value.Value<value.Text>, pub art: Option<facts.kit.Art>, pub folder_key: Option<value.Value<value.Text>>, pub folder_name: Option<value.Value<value.Text>>, pub folder: Option<u64> }
+/// What is written where a picture is missing: the name, or the word.
+fn short_words(token: str, name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().clone() } else { token.clone() } }
+/// `order`: from `folder_places`. `index`: the technology's number among the game's, where it was recorded.
+pub fn technology_shown(order: Map<str, u64>, token: str, index: Option<u32>) -> ShownTechnology needs { facts.kit.Content } {
+    if token.is_empty() { return ShownTechnology { name: value.not_recorded(value.Reason.of("The technology's token was not recorded")), art: .None, folder_key: .None, folder_name: .None, folder: .None } }
+    match facts.kit.Content.technology_details(token, index) {
+        .Ok(.Some(details)) => {
+            let name: value.Value<value.Text> = match details.name_key { .Ok(key) => facts.kit.text_of(key), .Err(why) => facts.intelligence.text_in_part(token, why) }
+            let art: Option<facts.kit.Art> = if details.icon is .Ok(.Some(sprite)) { .Some(facts.kit.Art.sprite(sprite, short_words(token, name))) } else { .None }
+            match details.folder {
+                .Ok(.Some(key)) => ShownTechnology { name, art, folder_key: .Some(facts.intelligence.known_text(key, UNFORMATTED)), folder_name: .Some(facts.kit.text_of(key)), folder: order.get_cloned(key) }
+                .Ok(.None) => ShownTechnology { name, art, folder_key: .None, folder_name: .None, folder: .None }
+                .Err(why) => {
+                    let untold: value.Value<value.Text> = value.not_recorded(value.Reason.of(why))
+                    ShownTechnology { name, art, folder_key: .Some(untold.clone()), folder_name: .Some(untold), folder: .None }
+                }
+            }
+        }
+        .Ok(.None) => {
+            let untold: value.Value<value.Text> = value.not_recorded(value.Reason.of("Technology $token is absent from the recording's content definitions"))
+            let name = facts.kit.text_of(token)
+            ShownTechnology { name, art: medium_picture(token, name), folder_key: .Some(untold.clone()), folder_name: .Some(untold), folder: .None }
+        }
+        .Err(why) => {
+            if why == facts.rules.NOT_OPENED {
+                let name = facts.kit.text_of(token)
+                return ShownTechnology { name, art: medium_picture(token, name), folder_key: .None, folder_name: .None, folder: .None }
+            }
+            let untold: value.Value<value.Text> = value.not_recorded(value.Reason.of(why))
+            ShownTechnology { name: facts.intelligence.text_in_part(token, why), art: .None, folder_key: .Some(untold.clone()), folder_name: .Some(untold), folder: .None }
+        }
+    }
+}
+/// The picture that a technology has by custom, when the game knows it.
+priv fn medium_picture(token: str, name: value.Value<value.Text>) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+    let sprite = "GFX_${token}_medium"
+    if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.kit.Art.sprite(sprite, short_words(token, name))) } else { .None }
+}
+/// A colour of those that charts give out by number.
+fn series_paint(number: u64) -> Option<facts.kit.Paint> { .Some(.Series((number % 10).to_u8())) }
+
+/// `research.folders`: the folders of technologies that the game's files have, in their order. No table is read: the answer holds for a whole
+/// run. A row's key is its place in `low`; its one figure is the folder's number, with a reason where that cannot be decided.
+pub const FOLDER_ORDER: u64 = 0
+const FOLDER_DECIMALS: [u8; 1] = [0]
+/// The ids of a row of either dataset of folders: the folder's word, and the number by which it is painted.
+const FOLDER_IDS: u64 = 2
+priv const FOLDERS_UNDECIDED: str = "Whether these research folders show is decided by availability triggers naming a condition other than the recorded DLC set, which is not evaluated here, so where each later folder stands is not recorded"
+/// The folders that show, each with its place, as far as that is decided, and why it is not for the rest.
+priv struct ListedFolders { shown: Vec<(str, Option<u64>)>, undecided: Option<str> }
+priv fn list_folders() -> Result<ListedFolders, str> needs { facts.kit.Content } {
+    let folders: Vec<facts.rules.ResearchFolder> = match facts.kit.Content.research_folders() { .Ok(held) => held, .Err(why) => return .Err(why) }
+    let shown: Vec<(str, Option<u64>)> = []
+    let undecided: Vec<str> = []
+    for folder in folders {
+        if folder.available is .None { undecided.push(folder.key.clone()) } else if folder.available == .Some(true) {
+            let place: Option<u64> = if undecided.is_empty() { .Some(shown.len()) } else { .None }
+            shown.push((folder.key.clone(), place))
+        }
+    }
+    let count = undecided.len()
+    .Ok(ListedFolders { shown, undecided: if count > 0 { .Some("${std.text.join(undecided, ", ")} ($count): $FOLDERS_UNDECIDED") } else { .None } })
+}
+/// The places of the folders by their words.
+pub fn folder_places() -> Map<str, u64> needs { facts.kit.Content } {
+    let places: Map<str, u64> = Map.new()
+    if list_folders() is .Ok(listed) { for folder in listed.shown { if folder.1 is .Some(place) { places.insert(folder.0.clone(), place) } } }
+    places
+}
+/// Nothing in a frame: once for each run. The words of the folders stand in the answer.
+pub fn research_folders(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let listed: ListedFolders = match list_folders() { .Ok(held) => held, .Err(why) => return facts.kit.Answer.refused(at, FOLDER_DECIMALS, value.missing.Missing.whole(why)) }
+    let answer = facts.kit.Answer.new(at, FOLDER_DECIMALS)
+    let why: str = listed.undecided ?? FOLDERS_UNDECIDED
+    for place in 0..listed.shown.len() {
+        let order = listed.shown[place].1
+        answer.keys.push(facts.kit.RowKey { high: 0, low: place })
+        answer.push(FOLDER_ORDER, if order is .Some(number) { .Known(number.to_i64()) } else { facts.kit.Figure.missing(why) })
+        let word = answer.word(listed.shown[place].0)
+        answer.ids.push(word)
+        answer.ids.push(if order is .Some(number) { .Number(number) } else { .Nothing })
+    }
+    if listed.undecided is .Some(_) { answer.population.refused = .Some(value.Reason.of(why)) }
+    answer
+}
+/// One text, the name, and one colour.
+pub fn research_folder_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(1, 0, 1, 0)
+    for row in rows {
+        names.texts[0].push(.Some(facts.kit.text_of(folder_key(answer, row.to_u64()))))
+        names.paints[0].push(if answer.ids[row.to_u64() * FOLDER_IDS + 1] is .Number(place) { series_paint(place) } else { .None })
+    }
+    names
+}
+/// The folder's word, for the folders of technologies and for those of doctrines.
+pub fn folder_key(answer: facts.kit.Answer, row: u64) -> str { if answer.ids[row * FOLDER_IDS] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" } }
 
 pub fn research_slots_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
@@ -76,17 +582,6 @@ pub fn research_slots_descriptor() -> facts.all.Descriptor {
         ]
     }
 }
-
-/// `research.folders`: the folders of technologies that the game's files have, in their order. No table is read: the answer holds for a whole
-/// run. A row's key is its place in `low`; its one figure is the folder's number, with a reason where that cannot be decided.
-pub const FOLDER_ORDER: u64 = 0
-const FOLDER_DECIMALS: [u8; 1] = [0]
-/// Nothing in a frame: once for each run. The words of the folders stand in the answer.
-pub fn research_folders(_at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
-/// One text, the name, and one colour.
-pub fn research_folder_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// The folder's word, for the folders of technologies and for those of doctrines.
-pub fn folder_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
 
 pub fn research_folders_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
