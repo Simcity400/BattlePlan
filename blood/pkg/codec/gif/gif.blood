@@ -1,0 +1,56 @@
+/// GIF loops as the `gif` crate 0.14.2 writes them, with the palettes of `color_quant` 2.0.0.
+namespace codec.gif
+
+/// A GIF that is being written and plays for ever.
+pub struct Writer { priv out: std.bytes.Bytes, priv width: u16, priv height: u16 }
+
+pub fn Writer.new(width: u16, height: u16) -> Writer {
+    let out = std.bytes.Bytes.new()
+    out.push_str("GIF89a")
+    out.push_u16_le(width)
+    out.push_u16_le(height)
+    // No palette for all pictures, which the crate writes as one of two black colours.
+    out.push_bytes([0x80, 0, 0, 0, 0, 0, 0, 0, 0])
+    out.push_bytes([0x21, 0xff, 11])
+    out.push_str("NETSCAPE2.0")
+    out.push_bytes([3, 1, 0, 0, 0])
+    Writer { out: move out, width, height }
+}
+
+/// Adds a whole picture that stays for `delay` hundredths of a second. `palette` holds red, green and blue of each colour.
+pub fn Writer.add(mut writer: Writer, delay: u16, palette: [u8], indices: [u8]) fails { codec.Refused } {
+    if indices.len() < writer.width.to_u64() * writer.height.to_u64() { fail codec.Refused { why: "Frame Buffer Too Small for Dimensions" } }
+    writer.out.push_bytes([0x21, 0xf9, 4, 4])
+    writer.out.push_u16_le(delay)
+    writer.out.push_bytes([0, 0])
+    let colours = palette.len() / 3
+    if colours > 256 { fail codec.Refused { why: "the image has too many colors" } }
+    let size: u64 = 0
+    while (2u64 << size) < colours { size += 1 }
+    writer.out.push_bytes([0x2c, 0, 0, 0, 0])
+    writer.out.push_u16_le(writer.width)
+    writer.out.push_u16_le(writer.height)
+    writer.out.push_byte(0x80 | size.to_u8())
+    writer.out.push_bytes(palette[..colours * 3])
+    for _ in colours..2u64 << size { writer.out.push_bytes([0, 0, 0]) }
+    let packed = pack_codes(indices)
+    writer.out.push_byte(packed[0])
+    let at: u64 = 1
+    while at < packed.len() {
+        let end = std.num.min(at + 255, packed.len())
+        writer.out.push_byte((end - at).to_u8())
+        writer.out.push_bytes(packed[at..end])
+        at = end
+    }
+    writer.out.push_byte(0)
+}
+
+/// Takes the bytes made since the last call, so that a long loop needn't lie in memory.
+pub fn Writer.take(mut writer: Writer) -> Vec<u8> { std.mem.replace(mut writer.out, std.bytes.Bytes.new()).into_vec() }
+
+/// The last bytes of the file.
+pub fn Writer.finish(move writer: Writer) -> Vec<u8> {
+    let Writer { out, .. } = move writer
+    out.push_byte(0x3b)
+    out.into_vec()
+}
