@@ -1,0 +1,78 @@
+# Volunteers, expeditionaries and what the hosts count of them.
+writers Aid
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+CountryLinks 12 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+Countries 7 canonical_slot=6 tag="ITA"
+CountryLinks 7 canonical_slot=6
+Divisions 501 roster_owner=9 logical_owner=8 expeditionary_owner=0
+Divisions 502 roster_owner=9 logical_owner=8 expeditionary_owner=0
+Divisions 503 roster_owner=9 logical_owner=7 expeditionary_owner=0
+Divisions 504 roster_owner=8 logical_owner=8 expeditionary_owner=9
+Divisions 505 roster_owner=7 logical_owner=7 expeditionary_owner=9
+Divisions 506 roster_owner=7 logical_owner=7 expeditionary_owner=8
+SentVolunteers 9@32+0 division=501
+SentVolunteers 9@32+1 division=502
+SentVolunteers 9@32+2 division=503
+SentVolunteers 9@32+3 division=599
+CountryCounterInputs 9 sent_expeditionaries=[01 03 00 f8 03 00 f9 03 00 00]
+CountryCounterInputs 8 sent_expeditionaries=[01 00]
+CountryCounterInputs 7
+VolunteerHosts 9@32+0 host=8 deployed_divisions=2
+VolunteerHosts 9@32+1 host=7 deployed_divisions=1
+VolunteerHosts 9@32+2 host=8 deployed_divisions=5
+hour
+hour  # one of them goes to another host
+Divisions 502 roster_owner=9 logical_owner=7 expeditionary_owner=0
+hour  # one is lost
+Divisions 503 gone
+hour  # a host that nobody knows
+Divisions 501 roster_owner=9 logical_owner=77 expeditionary_owner=0
+hour
+Divisions 501 roster_owner=9 logical_owner=8 expeditionary_owner=0
+hour  # the list has a hole
+SentVolunteers 9@32+1 gone
+hour
+SentVolunteers 9@32+1 division=502
+SentVolunteers 9@32+2 gone
+SentVolunteers 9@32+3 gone
+hour  # an expeditionary of somebody else stands on the list
+CountryCounterInputs 9 sent_expeditionaries=[01 02 00 f8 03 00 fa 03]
+hour
+Divisions 506 roster_owner=7 logical_owner=7 expeditionary_owner=9
+hour  # a second number of the same country has a list as well
+SentVolunteers 12@32+0 division=503
+Divisions 503 roster_owner=9 logical_owner=8 expeditionary_owner=0
+hour
+SentVolunteers 12@32+0 gone
+hour  # a list of a number that is no country, and expeditionaries of one that can't be read
+SentVolunteers 77@32+0 division=501
+CountryCounterInputs 76
+VolunteerHosts 75@32+0 host=8 deployed_divisions=1
+hour  # they are empty now
+SentVolunteers 77@32+0 gone
+CountryCounterInputs 76 sent_expeditionaries=[01 00]
+VolunteerHosts 75@32+0 gone
+hour
+CountryCounterInputs 76 sent_expeditionaries=[01 01 00 f8 03]
+hour
+CountryCounterInputs 76 gone
+hour  # the hosts' counts are not there
+VolunteerHosts is unavailable "a test"
+hour
+VolunteerHosts is complete
+VolunteerHosts 9@32+1 gone
+VolunteerHosts 9@32+0 host=77
+hour
+VolunteerHosts 9@32+0 host=7 deployed_divisions=4
+resume
+hour  # a country goes
+Countries 9 gone
+hour
+Countries 9 canonical_slot=3 tag="GER"
+hour
+CountryCounterInputs 9 gone

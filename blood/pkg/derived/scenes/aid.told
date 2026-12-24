@@ -1,0 +1,89 @@
+100 MilitaryAid complete
+  + 30000000500 divisions=2
+  + 30000000501 divisions=1
+  + 30000000502 divisions=2
+  + 30000000600 divisions=1
+  + 30000000601 divisions=1
+  + 30000000602 divisions=1
+  + 6ffffffff01 divisions=?
+102 MilitaryAid complete
+  ~ 30000000500 divisions=1
+  ~ 30000000600 divisions=2
+103 MilitaryAid complete
+  ~ 30000000600 divisions=1
+104 MilitaryAid complete
+  + 3ffffffff00 divisions=?
+  - 30000000500
+  - 30000000600
+105 MilitaryAid complete
+  + 30000000500 divisions=1
+  + 30000000600 divisions=1
+  - 3ffffffff00
+106 MilitaryAid complete
+  + 3ffffffff00 divisions=?
+  - 30000000500
+  - 30000000600
+107 MilitaryAid complete
+  + 30000000500 divisions=1
+  + 30000000600 divisions=1
+  - 3ffffffff00
+108 MilitaryAid complete
+  + 3ffffffff01 divisions=?
+  - 30000000501
+  - 30000000601
+109 MilitaryAid complete
+  + 30000000501 divisions=1
+  + 30000000601 divisions=1
+  - 3ffffffff01
+110 MilitaryAid complete
+  + 3ffffffff00 divisions=?
+  - 30000000500
+  - 30000000600
+111 MilitaryAid complete
+  + 30000000500 divisions=1
+  + 30000000600 divisions=1
+  - 3ffffffff00
+112 MilitaryAid complete
+  + ffffffffffffffff00 divisions=?
+  + ffffffffffffffff01 divisions=?
+  + ffffffffffffffff02 divisions=?
+113 MilitaryAid complete
+  - ffffffffffffffff00
+  - ffffffffffffffff01
+  - ffffffffffffffff02
+114 MilitaryAid complete
+  + ffffffffffffffff01 divisions=?
+115 MilitaryAid complete
+  - ffffffffffffffff01
+116 MilitaryAid complete
+  + 3ffffffff02 divisions=?
+  + 5ffffffff02 divisions=?
+  + 6ffffffff02 divisions=?
+  - 30000000502
+  - 30000000602
+117 MilitaryAid complete
+  - 5ffffffff02
+  - 6ffffffff02
+118 MilitaryAid complete
+  + 30000000502 divisions=5
+  + 30000000602 divisions=4
+  - 3ffffffff02
+118 saved 16 98af7b38dd7c6eb9
+119 MilitaryAid complete
+  - 30000000500
+  - 30000000501
+  - 30000000502
+  - 30000000600
+  - 30000000601
+  - 30000000602
+120 MilitaryAid complete
+  + 30000000500 divisions=1
+  + 30000000501 divisions=1
+  + 30000000502 divisions=5
+  + 30000000600 divisions=1
+  + 30000000601 divisions=1
+  + 30000000602 divisions=4
+121 MilitaryAid complete
+  + 3ffffffff01 divisions=?
+  - 30000000501
+  - 30000000601

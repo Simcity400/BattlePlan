@@ -69,7 +69,8 @@ impl Writer for Toy {
     fn prime(mut writer: Toy, hour: Hour) { for slot in slots_of(hour.table(.CountryLinks)) { writer.sum += number(hour.table(.CountryLinks), slot, 0) ?? 0 } }
 }
 
-priv fn test_store() -> record.columnar.store.Store {
+/// A store with every table of the format, empty.
+fn test_store() -> record.columnar.store.Store {
     let shapes: Vec<record.columnar.store.TableShape> = []
     for id in 0..record.tables.TABLE_COUNT.to_u16() {
         let table = record.tables.Table.of(id) ?? .Clock

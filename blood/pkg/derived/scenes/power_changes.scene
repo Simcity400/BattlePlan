@@ -1,0 +1,57 @@
+# Payments for one thing and for things that recur, gains, what the cap cuts off, and amounts that nobody knows.
+writers PowerLedger
+run 1 118
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=118 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=118 streams=1
+CountryPowerChanges 9@64+1 epoch=1 hour=118 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-50 identity=[a5 08 00 02 61 62 00 00]
+hour  # a payment for a decision, twice; one without an amount; a gain
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=119 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=119 streams=1
+CountryPowerChanges 9@64+2 epoch=1 hour=119 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-50 realized_delta_raw=-50 balance_before_raw=900 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+3 epoch=1 hour=119 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-60 realized_delta_raw=-55 balance_before_raw=850 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+4 epoch=1 hour=119 currency=0 operation=1 cause=11 site=1 requested_delta_raw=- realized_delta_raw=? balance_before_raw=795 identity=[b1 08 00 01 07 00 00]
+CountryPowerChanges 9@64+5 epoch=1 hour=119 currency=0 operation=0 cause=11 site=1 requested_delta_raw=100 realized_delta_raw=70 balance_before_raw=795 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+6 epoch=1 hour=119 currency=0 operation=0 cause=11 site=1 requested_delta_raw=100 realized_delta_raw=? balance_before_raw=865 identity=[a1 08 00 00 00]
+CountryPowerChanges 8@64+1 epoch=1 hour=119 currency=0 operation=1 cause=2 site=1 requested_delta_raw=-7 realized_delta_raw=-7 balance_before_raw=10 identity=[a5 08 00 02 61 62 00 00]
+hour  # a new day: the parts of the day before go. A gain that nobody knows, and one of command power
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=120 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=120 streams=1
+CountryPowerChanges 9@64+7 epoch=1 hour=120 currency=0 operation=0 cause=13 site=1 requested_delta_raw=- realized_delta_raw=5 balance_before_raw=865 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+8 epoch=1 hour=120 currency=1 operation=0 cause=13 site=6 requested_delta_raw=- realized_delta_raw=5 balance_before_raw=20 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+9 epoch=1 hour=120 currency=1 operation=1 cause=27 site=11 requested_delta_raw=-9 realized_delta_raw=-9 balance_before_raw=25 identity=[b1 08 00 01 07 00 00]
+hour  # upkeep of the same day once more, set power, a reset, and changes that nobody spends
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=121 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=121 streams=1
+CountryPowerChanges 9@64+10 epoch=1 hour=121 currency=1 operation=1 cause=27 site=11 requested_delta_raw=-9 realized_delta_raw=-4 balance_before_raw=16 identity=[e1 08 00 01 01 00 05 00]
+CountryPowerChanges 9@64+11 epoch=1 hour=121 currency=0 operation=2 cause=13 site=3 requested_delta_raw=500 realized_delta_raw=100 balance_before_raw=400 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+12 epoch=1 hour=121 currency=0 operation=2 cause=13 site=3 requested_delta_raw=- realized_delta_raw=-100 balance_before_raw=500 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+13 epoch=1 hour=121 currency=0 operation=2 cause=13 site=3 requested_delta_raw=- realized_delta_raw=? balance_before_raw=400 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+14 epoch=1 hour=121 currency=0 operation=0 cause=24 site=1 requested_delta_raw=1000 realized_delta_raw=1000 balance_before_raw=400 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+15 epoch=1 hour=121 currency=0 operation=6 cause=12 site=1 requested_delta_raw=-3 realized_delta_raw=-3 balance_before_raw=400 identity=[a1 08 00 00 00]
+hour  # the cap takes some of what is set aside; a refund that it cuts, one that it does not, and one whose effect nobody knows
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=122 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=122 streams=1
+CountryPowerChanges 9@64+16 epoch=1 hour=122 currency=1 operation=4 cause=28 site=8 requested_delta_raw=- realized_delta_raw=-30 balance_before_raw=90 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+17 epoch=1 hour=122 currency=1 operation=4 cause=28 site=8 requested_delta_raw=- realized_delta_raw=30 balance_before_raw=60 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+18 epoch=1 hour=122 currency=1 operation=4 cause=28 site=8 requested_delta_raw=- realized_delta_raw=? balance_before_raw=60 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+19 epoch=1 hour=122 currency=1 operation=7 cause=29 site=0 requested_delta_raw=80 realized_delta_raw=45 balance_before_raw=60 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+20 epoch=1 hour=122 currency=1 operation=7 cause=29 site=0 requested_delta_raw=80 realized_delta_raw=80 balance_before_raw=60 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+21 epoch=1 hour=122 currency=1 operation=7 cause=29 site=0 requested_delta_raw=80 realized_delta_raw=? balance_before_raw=60 identity=[a5 08 00 02 61 62 00 00]
+hour  # sums that no 64 bits hold
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=123 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=123 streams=1
+CountryPowerChanges 9@64+22 epoch=1 hour=123 currency=0 operation=0 cause=11 site=1 requested_delta_raw=9223372036854775807 realized_delta_raw=0 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+23 epoch=1 hour=123 currency=0 operation=0 cause=11 site=1 requested_delta_raw=9223372036854775807 realized_delta_raw=-9223372036854775807 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerChanges 9@64+24 epoch=1 hour=123 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-9223372036854775808 realized_delta_raw=-1 balance_before_raw=0 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+25 epoch=1 hour=123 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-9223372036854775808 realized_delta_raw=-1 balance_before_raw=0 identity=[a5 08 00 02 61 62 00 00]
+resume
+hour  # a change that was counted before is not counted again
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=124 streams=15
+PoliticsCaptureCoverage 8 epoch=1 since_hour=100 through_hour=124 streams=1
+CountryPowerChanges 9@64+25 epoch=1 hour=123 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-77 realized_delta_raw=-1 balance_before_raw=0 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 7@64+1 epoch=1 hour=124 currency=0 operation=1 cause=5 site=1 requested_delta_raw=-5 realized_delta_raw=-5 balance_before_raw=0 identity=[a5 08 00 02 61 62 00 00]

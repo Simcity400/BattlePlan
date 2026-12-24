@@ -54,10 +54,8 @@ fn table(name: &str) -> Option<TableId> {
 }
 
 fn number(word: &str) -> i128 {
-    word.split('+').map(|part| match part.split_once('@') {
-        Some((value, places)) => value.parse::<i128>().unwrap() << places.parse::<u32>().unwrap(),
-        None => part.parse::<i128>().unwrap_or_else(|_| panic!("no number: {word}")),
-    }).sum()
+    let value = |part: &str| part.parse::<i128>().unwrap_or_else(|_| table(part).unwrap_or_else(|| panic!("no number: {word}")).index() as i128);
+    word.split('+').map(|part| part.split_once('@').map_or_else(|| value(part), |(part, places)| value(part) << places.parse::<u32>().unwrap())).sum()
 }
 
 fn cell(word: &str) -> Cell {

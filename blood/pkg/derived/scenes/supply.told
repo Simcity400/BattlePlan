@@ -1,0 +1,38 @@
+100 SupplyHealth complete
+  + 3 no_supply=1 strained=1 in_supply=2
+  + 5 no_supply=0 strained=0 in_supply=1
+101 SupplyHealth complete
+  ~ 5 no_supply=1 in_supply=0
+102 SupplyHealth complete
+  ~ 3 strained=2 in_supply=1
+103 SupplyHealth complete
+  ~ 3 strained=1 in_supply=2
+104 SupplyHealth complete
+  ~ 3 no_supply=2 in_supply=1
+105 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+  ~ 5 no_supply=? strained=? in_supply=?
+106 SupplyHealth complete
+  ~ 3 no_supply=2 strained=1 in_supply=1
+  ~ 5 no_supply=1 strained=0 in_supply=1
+107 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+  ~ 5 no_supply=? strained=? in_supply=?
+108 SupplyHealth complete
+  ~ 3 no_supply=2 strained=1 in_supply=1
+  ~ 5 no_supply=1 strained=0 in_supply=0
+109 SupplyHealth complete
+  ~ 3 no_supply=? strained=? in_supply=?
+110 SupplyHealth complete
+  ~ 3 no_supply=2 strained=2 in_supply=0
+111 SupplyHealth complete
+  ~ 3 strained=1
+  ~ 5 in_supply=1
+112 SupplyHealth complete
+  ~ 3 strained=0 in_supply=1
+  ~ 5 no_supply=2 in_supply=0
+113 SupplyHealth complete
+  ~ 3 in_supply=0
+  ~ 5 in_supply=1
+114 SupplyHealth unavailable:the recorder stopped working this out: uncatalogued absent row field
+114 saved 168 cafc2b68cd3a1b5f

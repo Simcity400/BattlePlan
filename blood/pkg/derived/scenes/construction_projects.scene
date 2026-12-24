@@ -1,0 +1,89 @@
+# Projects of the queues from their first reading to their end, by what the recorder counted and by the levels of the buildings.
+writers ConstructionProjects
+run 1 96
+hour
+LexicalTokens 19649 literal="rail_way"
+Provinces 301 state=11
+Provinces 302 state=12
+Provinces 303 state=13
+StateBuildings 11@32+2 level=3 healthy_level=3
+StateBuildings 12@32+2 level=5 healthy_level=4
+ProvinceBuildings 301@32+7 level=1 healthy_level=1
+ProvinceBuildings 301@32+19649 level=1 healthy_level=1
+ProvinceBuildings 302@32+19649 level=1 healthy_level=1
+BuildingConstruction 1 country=9 queue_ordinal=1 active_factories=5 cost=1000 amount=3 created_hour=90 building_type=2 target_location=11 target_state=11 repair_levels=0
+BuildingConstruction 2 country=9 queue_ordinal=2 active_factories=5 cost=1000 amount=2 created_hour=90 building_type=2 target_location=12 target_state=12 repair_levels=1
+BuildingConstruction 3 country=9 queue_ordinal=3 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=7 target_flags=1 target_location=301 target_state=11 repair_levels=0
+BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=4 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=0
+BuildingConstruction 5 country=9 queue_ordinal=5 active_factories=5 cost=1000 amount=1 created_hour=95 building_type=2 target_location=13 target_state=13 repair_levels=0
+RailwayConstruction 50 country=9 queue_ordinal=50 active_factories=3 cost=500 amount=2 created_hour=90 base_level=1 target_level=2 route=(301 302)
+ConstructionLineOutput 4 construction_raw=100 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=0 repaired_levels=0
+ConstructionLineOutput 1 construction_raw=10 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=?
+hour 119  # between two readings: damage in one state
+unread BuildingConstruction RailwayConstruction
+StateBuildings 12@32+2 level=5 healthy_level=3
+hour  # midnight: a level is finished, one is repaired, and the queues are read
+unread BuildingConstruction RailwayConstruction
+StateBuildings 11@32+2 level=4 healthy_level=4
+StateBuildings 12@32+2 level=5 healthy_level=4
+ProvinceBuildings 301@32+7 level=2 healthy_level=2
+ProvinceBuildings 301@32+19649 level=2 healthy_level=2
+hour
+BuildingConstruction 1 country=9 queue_ordinal=1 active_factories=5 cost=1000 amount=2 created_hour=90 building_type=2 target_location=11 target_state=11 repair_levels=0
+BuildingConstruction 2 country=9 queue_ordinal=2 active_factories=5 cost=1000 amount=3 created_hour=90 building_type=2 target_location=12 target_state=12 repair_levels=1
+BuildingConstruction 3 gone
+RailwayConstruction 50 country=9 queue_ordinal=50 active_factories=3 cost=500 amount=1 created_hour=90 base_level=1 target_level=2 route=(301 302)
+ConstructionLineOutput 4 construction_raw=300 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=2 repaired_levels=1
+ConstructionLineOutput 1 construction_raw=30 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=?
+hour  # how line 3 ended is told an hour later
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput 3 construction_raw=55 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=[01 01 f0 01] count_reset=? country=9 building_type=7 target_state=11 target_flags=1 built_levels=? repaired_levels=? target_location=301 ended=1
+hour  # the line leaves the table
+unread BuildingConstruction RailwayConstruction
+hour  # a line that no queue has shown, which has done something, and one that has done nothing
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput 8 construction_raw=5 repair_raw=3 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=? repair_ticks=1
+ConstructionLineOutput 9 construction_raw=0 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=?
+hour  # it ends without an event
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput 8 construction_raw=6 repair_raw=4 since_hour=90 exact=1 observed_since_creation=1 completion=[00] count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=? repair_ticks=2 ended=1
+hour 143
+unread BuildingConstruction RailwayConstruction
+hour  # two levels at midnight, and another project for the same building began in between
+unread BuildingConstruction RailwayConstruction
+StateBuildings 11@32+2 level=6 healthy_level=6
+hour
+BuildingConstruction 1 country=9 queue_ordinal=1 active_factories=5 cost=1000 amount=0 created_hour=90 building_type=2 target_location=11 target_state=11 repair_levels=0
+BuildingConstruction 6 country=9 queue_ordinal=6 active_factories=5 cost=1000 amount=2 created_hour=140 building_type=2 target_location=11 target_state=11 repair_levels=0
+BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=0
+BuildingConstruction 5 gone
+ConstructionLineOutput 4 construction_raw=500 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=4 repaired_levels=1
+ConstructionLineOutput 5 construction_raw=20 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=[01 03 a2 02 01] count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=? repaired_levels=? ended=1
+RailwayConstruction 51 country=9 queue_ordinal=51 active_factories=3 cost=500 amount=1 created_hour=100 base_level=1 target_level=2 route=(302 303)
+resume
+hour  # the recorder counts line 4 anew
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput 4 construction_raw=7 repair_raw=0 since_hour=146 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=1 repaired_levels=0
+hour
+BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=2
+ConstructionLineOutput 4 construction_raw=9 repair_raw=0 since_hour=146 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=1 repaired_levels=2
+RailwayConstruction 50 gone
+hour  # what the recorder counted for a railway's line; it is linked to another one
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput 51 construction_raw=9 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=? target_state=11 target_flags=0 built_levels=? repaired_levels=? railway=1 route_first=302 route_last=303 linked=1
+ConstructionLineOutput 52 construction_raw=9 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=? target_state=11 target_flags=0 built_levels=? repaired_levels=? railway=1 route_first=301 route_last=303
+hour
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput is unavailable "a test"
+hour
+unread BuildingConstruction RailwayConstruction
+ConstructionLineOutput is complete
+ConstructionLineOutput 1 construction_raw=40 repair_raw=0 since_hour=90 exact=0 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=11 target_flags=0 built_levels=? repaired_levels=?
+hour  # a line leaves the queue, and the recorder has no row of it any more
+BuildingConstruction 1 gone
+BuildingConstruction 6 gone
+hour
+unread BuildingConstruction RailwayConstruction
+hour 170  # hours are missing, so levels may be too
+BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=0
+BuildingConstruction 7 country=9 queue_ordinal=7 active_factories=5 cost=1000 amount=1 created_hour=160 building_type=2 target_location=12 target_state=12 repair_levels=0

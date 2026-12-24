@@ -1,0 +1,45 @@
+# What the units of a country ask for: of the army, the air force and the navy, with units that give back and wings that nobody can
+# tell.
+writers FuelDemand
+run 1 100
+hour
+CountryFuel 9 demand=[01 00]
+CountryFuel 8 demand=[01 00]
+FuelDemandParts 9@83+0@80+501@16+0 position=0 part=[00 08 00 f5 03 d8 04]
+FuelDemandParts 9@83+0@80+502@16+0 position=1 part=[00 08 00 f6 03 63]
+FuelDemandParts 9@83+3@80+601@16+0 position=0 part=[03 08 00 d9 04 8c 01]
+FuelDemandParts 9@83+4@80+1@16+0 position=0 part=[04 20 01 00 85 07 02 80 01 00 bd 05 81 c4 80 0c 06 c0 9a 0c c0 9a 0c c0 9a 0c 80 05 00 be 05 81 c4 80 0c 0a c0 9a 0c c0 9a 0c c0 9a 0c 05 6d 6f 76 65 64]
+FuelDemandParts 8@83+0@80+503@16+0 position=0 part=[00 08 00 f7 03 14]
+hour  # a country of which nobody read anything
+CountryFuel 7
+hour  # a unit without a rate, a fleet that nobody read
+CountryFuel 8 demand=[81 02 00 08 6e 6f 20 73 68 69 70 73]
+FuelDemandParts 8@83+0@80+503@16+0 position=0 part=[00 00 00 f7 03]
+hour  # the parts are not there in full
+FuelDemandParts is missing 4
+hour
+FuelDemandParts is complete
+hour  # a part goes, so the places have a hole
+FuelDemandParts 9@83+0@80+501@16+0 gone
+hour
+FuelDemandParts 9@83+0@80+502@16+0 position=0 part=[00 08 00 f6 03 63]
+hour  # a packet of another hour, and one that says why it is empty
+CountryFuel 9 demand=[01 01 6b 00 00 00]
+hour
+CountryFuel 8 demand=[81 20 00 0d 6e 6f 62 6f 64 79 20 6c 6f 6f 6b 65 64]
+hour
+hour
+CountryFuel 9 demand=[01 01 64 00 00 00]
+hour  # a country goes; a site that nobody can close
+CountryFuel 8 gone
+CountryFuel 9 demand=[01 00]
+FuelDemandParts 9@83+4@80+1@16+0 position=0 part=[04 60 01 00 85 07 01 80 01 00 bd 05 81 c4 80 0c 06 c0 9a 0c c0 9a 0c c0 9a 0c 04 6f 70 65 6e]
+hour  # the largest rate
+FuelDemandParts 9@83+0@80+502@16+0 position=0 part=[00 08 00 f6 03 fe ff ff ff ff ff ff ff ff 01]
+FuelDemandParts 9@83+0@80+504@16+0 position=1 part=[00 08 00 f8 03 fe ff ff ff ff ff ff ff ff 01]
+resume
+hour
+unread CountryFuel
+FuelDemandParts 9@83+0@80+504@16+0 position=1 part=[00 08 00 f8 03 02]
+hour
+CountryFuel is unavailable "a test"
