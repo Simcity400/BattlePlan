@@ -1,3 +1,4 @@
+mod cost;
 mod crowd;
 mod input;
 mod pictures;
@@ -75,6 +76,7 @@ fn run(args: &[String]) -> io::Result<Vec<String>> {
         "crowds" => crowd::crowds(&read, &mut input::Input::open(&args[6])?),
         "ways" => Ok(crowd::ways(&read, &mut input::Input::open(&args[6])?)),
         "table" => crowd::table(&read, &mut input::Input::open(&args[6])?),
+        "cost" => cost::cost(&read, &mut input::Input::open(&args[6])?),
         "pictures" | "wall" => pictures::pictures(&read, &mut input::Input::open(&args[6])?, &args[7], args.get(8).map(String::as_str), args[1] == "wall"),
         other => Err(io::Error::other(format!("no command {other}"))),
     }

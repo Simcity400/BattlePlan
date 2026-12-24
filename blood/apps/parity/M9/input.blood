@@ -69,6 +69,8 @@ struct Kind {
     clocks: map.models.Clocks = map.models.Clocks {}
     /// Everybody who was ever asked to play, for the list of those who do.
     known: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
+    /// What stands there from now on, until `apply` puts it there.
+    next: Option<(Vec<map.models.Placed>, f32)> = .None
 }
 const LABELS: [str; 7] = ["map frame", "city sprawl", "map buildings", "unit models", "railway bridges", "flying aircraft", "supply trains"]
 fn Kind.name(kind: Kind) -> str { LABELS[kind.label] }
@@ -76,7 +78,7 @@ fn Kind.name(kind: Kind) -> str { LABELS[kind.label] }
 fn Kind.plays_everywhere(kind: Kind) -> bool { kind.label != 2 && kind.label != 6 }
 
 /// The figures stand in crowds of their own, by kind beside their library.
-struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<map.models.Library>, steps: u32 }
+struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<map.models.Library>, steps: u32, applies: bool = true }
 
 fn Scene.read(bench: Bench, mut input: Input, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
     let quality = input.u().to_u64()
@@ -121,6 +123,11 @@ priv fn Input.figure(mut input: Input, kind: Kind, library: map.models.Library, 
         phase_is_range: flags & 1 != 0, has_looks: flags & 2 != 0, looks_move: flags & 4 != 0
     } })
 }
+fn Scene.apply(mut scene: Scene, number: u64) {
+    let kind = take(mut scene, number)
+    if std.mem.replace(mut kind.next, .None) is .Some(next) { kind.crowd.place(scene.libraries[number], next.0, next.1) }
+    scene.kinds[number] = move kind
+}
 fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
     let (camera, size) = input.camera(bench.basis)
     let clocks = input.four()
@@ -161,9 +168,10 @@ fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
         kind.crowd.hide(hidden)
         if places {
             for own in placed { let _ = kind.known.insert(own.key()) }
-            kind.crowd.place(library, placed, tile)
+            kind.next = .Some((placed, tile))
         }
         scene.kinds[number] = move kind
+        if scene.applies { scene.apply(number) }
     }
     Step { camera, size, clocks, fog, lights, shadows }
 }

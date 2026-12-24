@@ -7,12 +7,13 @@
 /// `table CASES`               the table around the map with its birds and impacts
 /// `pictures CASES GIVEN [DUMP]`, `wall CASES GIVEN [DUMP]`  the models on the card, without and with the table: GIVEN holds the frame
 ///                             constants and matrices from the Rust side
+/// `cost CASES`                what a picture costs, step by step
 namespace parity_m9
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: models|poses|crowds|ways|table|pictures|wall GAME USER CACHE OUT ..")
+        std.sys.Stdio.eprintln("usage: models|poses|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
@@ -27,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 pub struct Broken { why: str }
-pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock }
 
 /// What every command works with.
 @derive(Copy)
@@ -79,7 +80,7 @@ priv fn answer(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
         "crowds" => crowds(bench, mut out)?
         "ways" => ways(bench, mut out)?
         "table" => table(bench, mut out)?
-        "pictures" | "wall" => on_the_card(bench, mut out)?
+        "pictures" | "wall" | "cost" => on_the_card(bench, mut out)?
         other => fail Broken { why: "no command $other" }
     }
 }

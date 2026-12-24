@@ -6,7 +6,7 @@ use viewer_scene_base::pointlights::{Light, PointLightMaps, Tiles};
 use viewer_terrain::terrain;
 use wgpu::TextureFormat as Format;
 
-fn relief(read: &Read, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<BTreeMap<String, Bound>> {
+pub fn relief(read: &Read, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<BTreeMap<String, Bound>> {
     let reader = viewer_world::scene_content::TerrainReader::new(&read.layers, &read.files, &read.bitmaps, 0, read.decode)?;
     let made = std::sync::Mutex::new(BTreeMap::new());
     reader.read_into(&read.bitmaps.heightmap, |label, texture, space: ColorSpace| {
@@ -16,9 +16,9 @@ fn relief(read: &Read, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result
     Ok(made.into_inner().unwrap())
 }
 
-fn frame(camera: Camera, size: [u32; 2], clocks: [f32; 4], fog: bool) -> FrameConstants { FrameConstants::try_new(camera, size, DayNight::at_hour(clocks[0] as i32), clocks[1], fog).unwrap().with_snow_mud_fade(clocks[3]).with_channels([None; 2]) }
+pub fn frame(camera: Camera, size: [u32; 2], clocks: [f32; 4], fog: bool) -> FrameConstants { FrameConstants::try_new(camera, size, DayNight::at_hour(clocks[0] as i32), clocks[1], fog).unwrap().with_snow_mud_fade(clocks[3]).with_channels([None; 2]) }
 
-fn inputs<'a>(samples: u32, frames: &'a [&'a [u8]], grid: &'a [u8], textures: [&'a wgpu::TextureView; 10]) -> NativeInputs<'a> { NativeInputs { samples, frames, grid, textures } }
+pub fn inputs<'a>(samples: u32, frames: &'a [&'a [u8]], grid: &'a [u8], textures: [&'a wgpu::TextureView; 10]) -> NativeInputs<'a> { NativeInputs { samples, frames, grid, textures } }
 
 struct Shots<'a> { device: &'a wgpu::Device, queue: &'a wgpu::Queue, dump: Option<&'a str>, name: String }
 impl Shots<'_> {
@@ -41,18 +41,23 @@ impl Shots<'_> {
     }
 }
 
-pub fn pictures(read: &Read, input: &mut Input, given: &str, dump: Option<&str>, table: bool) -> io::Result<Vec<String>> {
-    let (device, queue) = crate::card()?;
-    let still = relief(read, &device, &queue)?;
-    let own = |name: &str| &still[name].view;
-    let map = [read.size.width, read.size.height];
+pub fn hour_pictures(input: &mut Input, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<Vec<Bound>> {
     let mut hour = Vec::new();
     for _ in 0..6 {
         let (size, kind) = ([input.u(), input.u()], input.u());
         let (format, texel) = [(Format::Rgba8Unorm, 4), (Format::Rgba8UnormSrgb, 4), (Format::R8Unorm, 1)][kind as usize];
         let bytes = input.take(size[0] as usize * size[1] as usize * texel).to_vec();
-        hour.push(textures::data_texture(&device, &queue, "of the hour", size, format, &bytes)?);
+        hour.push(textures::data_texture(device, queue, "of the hour", size, format, &bytes)?);
     }
+    Ok(hour)
+}
+
+pub fn pictures(read: &Read, input: &mut Input, given: &str, dump: Option<&str>, table: bool) -> io::Result<Vec<String>> {
+    let (device, queue) = crate::card()?;
+    let still = relief(read, &device, &queue)?;
+    let own = |name: &str| &still[name].view;
+    let map = [read.size.width, read.size.height];
+    let hour = hour_pictures(input, &device, &queue)?;
     let [snow_mud, _, intel, gradient1, gradient2, secondary] = std::array::from_fn(|at| &hour[at].view);
     let samples: Vec<u32> = input.words();
     let blur = std::sync::Arc::clone(&read.effects[4]);
@@ -69,7 +74,7 @@ pub fn pictures(read: &Read, input: &mut Input, given: &str, dump: Option<&str>,
         if let Some(assets) = &assets {
             let mut pass = ModelPass::new(&assets.library, crowd::LABELS[0]);
             pass.pose_on_the_frame(true);
-            scene.kinds.insert(0, crowd::Kind { label: 0, names: Vec::new(), library: viewer_models::ModelLibrary::default(), pass, placed: 1, refused: BTreeMap::new() });
+            scene.kinds.insert(0, crowd::Kind { label: 0, names: Vec::new(), library: viewer_models::ModelLibrary::default(), pass, placed: 1, refused: BTreeMap::new(), next: None });
         }
         for kind in &scene.kinds { kind.pass.settle_builds(true); kind.pass.warm_pipelines(&device, map, samples) }
         let mut ambient = assets.as_ref().map(|own| own.presentation.clone());

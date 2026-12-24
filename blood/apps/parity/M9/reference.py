@@ -18,8 +18,7 @@ examples = tree / "crates/viewer-playback/examples"
 shutil.rmtree(examples, ignore_errors=True)
 shutil.copytree(Path(__file__).with_name("reference"), examples / "m9", ignore=shutil.ignore_patterns("*.py", "__pycache__"))
 manifest = tree / "crates/viewer-playback/Cargo.toml"
-text = manifest.read_text(encoding="utf-8")
-if "[dev-dependencies]" not in text:
-    names = "content-reader-mesh viewer-scene-base"
-    manifest.write_text(text + "\n[dev-dependencies]\nbytemuck = { workspace = true, features = [\"derive\"] }\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names.split()), encoding="utf-8", newline="\n")
+text = manifest.read_text(encoding="utf-8").split("\n[dev-dependencies]\n")[0]
+names = ("content-reader-mesh", "viewer-scene-base", "engine-heap")
+manifest.write_text(text + "\n[dev-dependencies]\nbytemuck = { workspace = true, features = [\"derive\"] }\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names), encoding="utf-8", newline="\n")
 sys.exit(subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "viewer-playback", "--example", "m9", "--out", str(out)], cwd=tree).returncode)

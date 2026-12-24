@@ -7,9 +7,9 @@ use viewer_models::{GameCull, ModelInstance, ModelLibrary, ModelPass, entity_ani
 pub const LABELS: [&str; 7] = ["map frame", "city sprawl", "map buildings", "unit models", "railway bridges", "flying aircraft", "supply trains"];
 const PLAYS: [u32; 13] = [play::IDLE, play::MOVE, play::ATTACK, play::DEFEND, play::RETREAT, play::SUPPORT, play::TRAINING, play::TRAIN, play::BUILDING_IDLE, play::BUILDING_DAMAGED, play::AMBIENT_IDLE, play::STOPPED, play::DEFAULT_STATE];
 
-pub struct Kind { pub label: usize, pub names: Vec<String>, pub library: ModelLibrary, pub pass: ModelPass, pub placed: usize, pub refused: BTreeMap<String, u64> }
+pub struct Kind { pub label: usize, pub names: Vec<String>, pub library: ModelLibrary, pub pass: ModelPass, pub placed: usize, pub refused: BTreeMap<String, u64>, pub next: Option<(Vec<(usize, ModelInstance)>, f32)> }
 
-pub struct Scene { pub quality: usize, pub states: Vec<String>, pub kinds: Vec<Kind>, pub steps: u32 }
+pub struct Scene { pub quality: usize, pub states: Vec<String>, pub kinds: Vec<Kind>, pub steps: u32, pub applies: bool }
 
 pub fn scene(read: &Read, input: &mut Input, out: &mut Vec<String>) -> io::Result<Scene> {
     let quality = input.u() as usize;
@@ -24,12 +24,13 @@ pub fn scene(read: &Read, input: &mut Input, out: &mut Vec<String>) -> io::Resul
         out.extend(warnings.into_iter().map(|(_, why)| format!("said {why}")));
         let mut pass = ModelPass::new(&library, LABELS[label]);
         pass.pose_on_the_frame(true);
-        kinds.push(Kind { label, names, library, pass, placed: 0, refused: BTreeMap::new() });
+        kinds.push(Kind { label, names, library, pass, placed: 0, refused: BTreeMap::new(), next: None });
     }
-    Ok(Scene { quality, states, kinds, steps: input.u() })
+    Ok(Scene { quality, states, kinds, steps: input.u(), applies: true })
 }
 
 impl Kind {
+    pub fn apply(&mut self) { if let Some((placed, tile)) = self.next.take() { self.pass.update_placed(placed, tile) } }
     fn slot(&self, at: u32) -> Option<usize> { self.library.slot(&self.names[at as usize]) }
 }
 
@@ -58,6 +59,7 @@ pub fn step(read: &Read, scene: &mut Scene, input: &mut Input) -> Step {
     let fog = input.u() != 0;
     let lights = (0..input.u()).map(|_| input.many::<9>()).collect();
     let shadows = input.u() != 0;
+    let applies = scene.applies;
     let Scene { states, kinds, .. } = scene;
     for kind in kinds {
         let placing = input.u() != 0;
@@ -82,7 +84,8 @@ pub fn step(read: &Read, scene: &mut Scene, input: &mut Input) -> Step {
             clocks_of.insert((slot, seed, identity), Clock { time: if since != 0 { clocks[1] - time } else { time }, phase: phased.then_some(Phase { time: phase, root_advances_hidden: advances != 0, instance }), requests: Arc::new(requests[first as usize..(first + count) as usize].to_vec()) });
         }
         kind.pass.set_hidden(hidden);
-        if placing { kind.placed = placed.len(); kind.pass.update_placed(placed, tile) }
+        if placing { kind.placed = placed.len(); kind.next = Some((placed, tile)) }
+        if applies { kind.apply() }
         kind.pass.set_clocks(clocks_of);
     }
     Step { camera, size, clocks, fog, lights, shadows }

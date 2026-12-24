@@ -207,6 +207,59 @@ def wall(models, only=()):
     return bytes(out.bytes)
 
 
+COST = ("60 units near", "400 units", "3,000 units far", "3,000 buildings", "600 all unlike")
+WAYS = ("first", "rests", "pans", "drags", "both")
+
+
+def cost(models, only=()):
+    """For what a picture costs: figures over which the camera rests, moves, whose hour changes in every picture, and both."""
+    out = Out()
+    m5.hour_pictures(out, random.Random(5))
+    seen = [own for own in models if own["pieces"] and own["bound"] < 12 and own["name"].endswith("_entity")]
+    units = [own for own in seen if own["skinned"] and len(own["states"]) > 1]
+    still = [own for own in seen if not own["skinned"]]
+    out.u(1, 1)
+    chosen = [int(at) for at in only] or range(len(COST))
+    out.u(len(chosen))
+    for turn in chosen:
+        draw = random.Random(300 + turn)
+        kind, pool, count, spread, height = [(UNITS, 8, 60, 45, 90.0), (UNITS, 16, 400, 180, 160.0), (UNITS, 24, 3000, 900, 260.0), (BUILDINGS, 60, 3000, 700, 200.0), (UNITS, 400, 600, 180, 200.0)][turn]
+        own = draw.sample(still if turn == 3 else units if turn < 3 else seen, min(pool, len(still if turn == 3 else units if turn < 3 else seen)))
+        names, states = [one["name"] for one in own], ["idle", "move", "attack", "defend"]
+        out.u(0)
+        out.texts(states)
+        out.u(1, kind)
+        out.texts(names)
+        steps = 61
+        out.u(steps)
+        x, z, now, figures = 3150.0, 1300.0, 2.0, []
+        for serial in range(count):
+            play = BUILDING_IDLE if turn == 3 else draw.choice([IDLE, IDLE, MOVE, MOVE, ATTACK, DEFEND])
+            figures.append(dict(at=draw.randrange(len(names)), position=(x + draw.uniform(-spread, spread), 10.0, z + 60 + draw.uniform(-spread, spread) * 0.7), turn=draw.uniform(-3, 3), scale=1.0, pitch=0.0, clip=[0.0] * 4, play=play, state=0, intro=0, seed=serial * 7919, identity=serial + 1, epoch=0, phase=0.0, flags=0))
+        for step in range(steps):
+            now += 1 / 60
+            way = 0 if step == 0 else 1 + (step - 1) // 15
+            if way in (2, 4):
+                x += 2.0
+            out.camera(m5.above(x, z, height, (1920, 1080)))
+            out.f(43800012.0, now, 5.0, 0.5)
+            out.u(1)
+            out.lights([])
+            out.u(0)
+            out.u(way in (0, 3, 4))
+            if way in (0, 3, 4):
+                for one in figures if way else ():
+                    px, py, pz = one["position"]
+                    if one["play"] == MOVE:
+                        one["position"] = (px + 0.4, py, pz + 0.1)
+                out.f(256.0)
+                out.u(len(figures))
+                for one in figures:
+                    put_figure(out, one)
+            out.u(0, 0, 0)
+    return bytes(out.bytes)
+
+
 def table():
     """Cameras over the table, clocks, impacts and what a person wants to see."""
     draw = random.Random(31)

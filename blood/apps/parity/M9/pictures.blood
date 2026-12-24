@@ -139,10 +139,10 @@ fn on_the_card(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
 
 priv fn scenes(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, mut out: Vec<str>) needs { All } fails { Broken } {
     let input = Input.open(bench.args[5])?
-    let given = Input.open(bench.args[6])?
+    let given = Input.open(bench.args[if bench.args[0] == "cost" { 5 } else { 6 }])?
     let around = around_of(bench, mut card, mut input)?
     let ring = wgpu.Ring.new()
-    let done = try each_scene(bench, mut card, passes, around, mut ring, mut input, mut given, mut out)
+    let done = if bench.args[0] == "cost" { try costs(bench, mut card, passes, around, mut ring, mut input, mut out) } else { try each_scene(bench, mut card, passes, around, mut ring, mut input, mut given, mut out) }
     ring.close()
     around.release()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
@@ -163,9 +163,9 @@ priv fn each_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, arou
     }
 }
 
-priv fn kind_of(label: u64) -> map.models.Kind { match label { 1 | 4 => .Unchanged, 3 => .Units, 6 => .Trains, _ => .Plain } }
+fn kind_of(label: u64) -> map.models.Kind { match label { 1 | 4 => .Unchanged, 3 => .Units, 6 => .Trains, _ => .Plain } }
 
-priv fn bring(bench: Bench, mut card: wgpu.Card, mut library: map.models.Library, mut art: map.models.Art, label: str) needs { All } fails { wgpu.CardFault } {
+fn bring(bench: Bench, mut card: wgpu.Card, mut library: map.models.Library, mut art: map.models.Art, label: str) needs { All } fails { wgpu.CardFault } {
     let uploads = map.base.Uploads.new(card)
     let every = [at.to_u32() for at in 0..library.models.len()]
     let done = try art.bring(mut library, bench.basis.layers().presentation(), bench.basis.decode, card, mut uploads, label, every)
@@ -173,7 +173,7 @@ priv fn bring(bench: Bench, mut card: wgpu.Card, mut library: map.models.Library
     done?
 }
 
-priv fn opening_of(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, samples: u32) -> map.ground.Opening from { bench, card, passes } { map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: map.ground.Quality { samples } } }
+fn opening_of(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, samples: u32) -> map.ground.Opening from { bench, card, passes } { map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: map.ground.Quality { samples } } }
 
 priv fn one_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, samples: u32, mut scene: Scene, mut table: Vec<map.models.Table>, mut ring: wgpu.Ring, mut input: Input, mut given: Input, turn: u32, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
     let view_ = View { samples, lights: map.ground.LightTiles.open(card)? }
@@ -251,15 +251,7 @@ priv fn one_step(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around
     } }
     view_.constants.settle(card, mut writes)?
     let _ = view_.models.settle(card, mut writes)?
-    let lit = around.relief.picture(.Nothing).view_
-    let pictures = map.ground.ViewPictures {
-        snow_mud: around.hour[0].view_, unknown: around.hour[1].view_, fog: around.hour[2].view_, first: around.hour[3].view_, second: around.hour[4].view_, stripes: around.hour[5].view_
-        light_places: view_.lights.places.view_, light_data: view_.lights.data.view_, shadow: lit, sea_bed_shadow: lit, light_depth: own.cast.view_, sea_bed: lit
-    }
-    let _ = view_.models.bind(around.relief, pictures, passes, view_.constants, card) catch {
-        shade.ShaderFault { why } => fail wgpu.CardFault { why }
-        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
-    }
+    view_.tie(around, passes, own, card)?
     let piece = ring.take(card, writes.size())?
     let head = card.encoder()
     writes.record(mut piece, mut head)
