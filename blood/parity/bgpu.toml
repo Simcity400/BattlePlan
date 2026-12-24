@@ -7,6 +7,32 @@ captured frames. What several tasks do at once has no counterpart in the Rust ap
 measure, or the same pictures recorded in turn. The member `pkg/wgpu/bgpu` or `pkg/wgpu/native` of blood/workspace.blood chooses the
 library; every program and comparison is built with either."""
 
+[cost]
+how = """
+python blood/apps/parity/X1/cost.py, as in parity/X1.toml: both programs in turn, the calling thread's own work without waiting for the
+card, ours : Rust, the middle of the rounds with the smallest and the largest. All on busy computers. Boat: Mesa's llvmpipe, both native,
+5 rounds; the frames of 6,000 draws came to 0.86 [0.73, 1.00] in 4 rounds more, and to 1.50 [1.10, 2.12] in 7 with a program of the
+evening before. Direct3D 12: 6 rounds; 5 rounds just before gave 1.36 to 1.57 for uploads up to 4 MiB and 1.12 for a window, with Rust
+against itself up to 7.57, which did not come again. The AMD chip was not timed with this copy.
+Slower than Rust is only the saved store, taken out and up again at an opening: 53,000 cycles, or 2 us on Boat. Ours works out a checksum
+that Rust does not have. Most of what is left of an empty frame, an upload and a window is the driver's own work, the same for both."""
+rows = [
+    "                       Boat                 RTX 5090, Vulkan     RTX 5090, D3D 12     pieces of memory",
+    "open a card            0.77 [0.22, 1.08]    0.97 [0.95, 1.09]    1.02 [0.65, 1.24]    0",
+    "frame of 0 draws       0.96 [0.41, 1.74]    1.00 [0.91, 1.16]    0.91 [0.60, 1.32]    0",
+    "frame of 100 draws     0.67 [0.28, 0.74]    0.75 [0.68, 0.83]    0.66 [0.56, 0.78]    0",
+    "frame of 1,000 draws   0.67 [0.55, 1.03]    0.62 [0.61, 0.63]    0.47 [0.39, 0.53]    0",
+    "frame of 6,000 draws   1.11 [0.83, 1.52]    0.46 [0.42, 0.52]    0.39 [0.35, 0.44]    0",
+    "upload of 4 KiB        0.82 [0.53, 4.23]    0.99 [0.89, 1.80]    0.98 [0.44, 1.57]    0",
+    "upload of 256 KiB      0.92 [0.54, 4.71]    0.99 [0.82, 1.00]    1.07 [0.65, 1.45]    0",
+    "upload of 4 MiB        1.08 [0.73, 4.97]    0.96 [0.92, 0.99]    0.97 [0.71, 1.76]    0",
+    "upload of 32 MiB       0.97 [0.63, 1.91]    0.76 [0.76, 0.94]    1.01 [0.91, 1.13]    0",
+    "100 textures           0.99 [0.86, 1.07]    0.71 [0.49, 0.87]    0.87 [0.73, 1.15]    1118",
+    "6 kept pipelines       0.91 [0.46, 2.24]    0.58 [0.35, 0.71]    0.70 [0.52, 0.93]    1741",
+    "saved store            1.54 [1.15, 1.76]    3.32 [2.39, 3.70]    none                 6",
+    "picture in a window    none                 0.94 [0.90, 1.19]    1.00 [0.85, 1.28]    3",
+]
+
 [[case]]
 name = "X1"
 kind = "passes"
@@ -26,7 +52,8 @@ what = "while one task waits for the card another makes lists: none of them may 
 name = "storm, gone, yank"
 kind = "passes"
 what = """
-The card stays or goes while tasks write lists, finish them, poll and fill mapped memory. No crash, no hang, nothing left behind.
+The card stays or goes while tasks write lists, finish them, poll and fill mapped memory. No crash and no hang; where the card stays,
+nothing is left on it. (Where it goes, the comparison's own tasks stop halfway and keep what they had made, so that is not counted.)
 `gone` holds that nothing is destroyed while another task still makes its calls, `yank` that mapped memory stays until it is released."""
 
 [[case]]

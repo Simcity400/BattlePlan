@@ -1,0 +1,33 @@
+Unit bgpu: pkg/wgpu/bgpu on vendor/bgpu (bgpu 0.1.1, a port of wgpu 31, with our changes on top)
+commit       the judged programs were built with FRESH=1 from 2b55b95942 on blood/bgpu. Behind it came this record and one merge of the
+             joined branch (7c01769b3f), which changes no file of pkg/wgpu, vendor/bgpu or the comparisons.
+reference    19f46a0997, whose Cargo.lock pins wgpu 30.0.1 and naga 30.0.2, through X1's small Rust program
+compiler     the pin of blood/toolchain/pin.toml. Our patched one: the whole tree checks and the 267 tests pass.
+
+COMPARED (the commands are in bgpu.toml; the last line of each run is ALL PASS)
+                                      jobs   differ   X1's checks   checks of this unit
+RTX 5090, Vulkan                       332        0           204                    39
+RTX 5090, Direct3D 12                  332        0           196                    39
+AMD Radeon, Vulkan                     332        0           198                    39
+AMD Radeon, Direct3D 12                332        0           196                    39
+llvmpipe (Mesa 25.2.8, Ubuntu 24.04)   332        0     ALL PASS              ALL PASS
+Each plain, with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1. X1's checks hold the captured frames of the map and Z5's too.
+D2's recorded drawings: 20 tapes, 4,286 pictures, 0 differ from Rust's (RTX 5090, Vulkan). On the RTX 5090 with both and the AMD chip with
+Vulkan 40 made-up sheets and a store that lived 220 turns pass.
+The two bindings offer the same 253 public names. wgpu-native behind the same interface passed X1's 204 checks on the RTX 5090 with
+Vulkan (built from edee8f00c9; not run on the other cards again).
+Damaged shaders, on Boat: 47,400,000 with one to three things changed and 8,676 real ones, none ended or hung the program. Before the last
+repair one of 48 million had used up the memory.
+
+WRONG VALUES, on this copy: 13 found, 1 not
+On the cards: the lock held while a task waits (Vulkan and Direct3D 12), AMD's driver not kept, the driver's words dropped, nothing waits
+for lists that are being finished and mapped memory freed with a lost card (both only with Direct3D 12), a window's turn lost, a picture
+that was given back can be shown, old barriers left in a list. On Mesa: a damaged store taken, a picture that does not come again, the
+store gone with the first hand, a place made for each encoder, lists sent in reverse.
+Not found: the second hand on a card is not counted.
+
+TESTS
+python tools/blood.py test vendor/bgpu/pkg/bnaga | vendor/bgpu/pkg/bgpu-core vendor/bgpu/pkg/bgpu-hal | pkg/wgpu/bgpu : 165, 93 and 9 passed,
+0 failed. python tools/blood.py refused wgpu: 5 wrong declarations are refused, each for its own reason. No stub.
+
+What is left is in the lead's list for later, one line each.
