@@ -1,5 +1,3 @@
-//! What the Rust app's save reader answers beside the whole save: the states at the start of the campaign, who holds
-//! what, and the save read by the game's own table of countries. `further.blood` writes the same lines.
 use crate::content::{Out, seal};
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::Item;
@@ -9,7 +7,6 @@ const RAIDING: [&[u8]; 2] = [b"spotting_process", b"convoy_spotting_region"];
 const PATROL: [&[u8]; 3] = [b"spotting_target", b"spotting_process", b"spotting_speed"];
 const CACHES: [&[u8]; 2] = [b"radar", b"air_superiority"];
 
-/// The countries as a game would have them that writes each tag for one country.
 fn layout(countries: &[Item]) -> Vec<CountryEmissionIdentity> {
     let tag = |at: usize| countries[at].key.clone().unwrap_or_default();
     (0..countries.len())
@@ -46,7 +43,6 @@ pub fn further(mounted: &ResolvedLayers, text: &[u8], out: &mut Out) {
     out.found("events", "", script_events::parse(document.items(), &countries.iter().collect::<Vec<_>>()).map(Some));
     let own = layout(countries);
     projected(&document, "projected", &own, out);
-    // Tables that do not fit the save.
     let changed = |at: usize, change: &dyn Fn(&mut CountryEmissionIdentity)| { let mut other = own.clone(); change(&mut other[at]); other };
     projected(&document, "one fewer", &own[1..], out);
     projected(&document, "another slot", &changed(3, &|one| one.physical_slot += 1), out);
