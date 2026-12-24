@@ -279,7 +279,7 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: 
 
 fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<Country> {
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return Vec::new() };
-    (1..reader.count()).filter_map(|slot| reader.at(slot).ok().flatten()).collect()
+    (1..reader.count().min(MANY)).filter_map(|slot| reader.at(slot).ok().flatten()).collect()
 }
 
 fn clock<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
@@ -740,7 +740,7 @@ fn systems<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         Err(why) => line!(out, "systems", Err::<u8, _>(why)),
         Ok(reader) => {
             line!(out, "systems", reader.count());
-            for slot in 0..reader.count() + 1 { line!(out, "system", slot, reader.country(slot), reader.at(slot).map(|found| found.map(|system| (system.pointer, system.country, system.companion)))) }
+            for slot in 0..reader.count().min(MANY) + 1 { line!(out, "system", slot, reader.country(slot), reader.at(slot).map(|found| found.map(|system| (system.pointer, system.country, system.companion)))) }
         }
     }
 }
@@ -930,7 +930,7 @@ fn raids<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let Some(roster) = Array::read(memory, system.wrapping_add(COUNTRY_STATUSES), status::STRIDE) else { return };
     line!(out, "raid roster", roster);
     let mut records = [0; status::PARENT_BYTES * 16];
-    for first in (0..roster.count).step_by(16) {
+    for first in (0..roster.count.min(MANY)).step_by(16) {
         let count = (roster.count - first).min(16) as usize;
         let given = status::copy_parents(memory, roster, first, count, &mut records);
         line!(out, "raid parents", first, done(given));
@@ -989,7 +989,7 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
     line!(out, "air slots", done(visited), seen, Every(&slots));
 
     let regions = Array::read(memory, state + cgame_state::STRATEGIC_REGIONS, 8);
-    for at in 0..regions.map_or(0, |list| list.count) {
+    for at in 0..regions.map_or(0, |list| list.count.min(MANY)) {
         let pointer = read::<u64>(memory, regions.unwrap().data + at as usize * 8).unwrap_or(0) as usize;
         line!(out, "strategic region", at, cstrategic_region::id(memory, base, pointer));
     }
@@ -1027,7 +1027,7 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
     let system = read::<u64>(memory, state + cgame_state::FACTION_SYSTEM).unwrap_or(0) as usize;
     let factions = Array::read(memory, system.wrapping_add(FACTIONS), 8);
     line!(out, "factions", factions);
-    for at in 0..factions.map_or(0, |list| list.count) {
+    for at in 0..factions.map_or(0, |list| list.count.min(MANY)) {
         let faction = read::<u64>(memory, factions.unwrap().data + at as usize * 8).unwrap_or(0) as usize;
         let Some(slots) = Array::read(memory, faction.wrapping_add(engine_native::cfaction::ADVISOR_SLOTS), engine_native::cfaction::ADVISOR_SLOT_STRIDE) else { continue };
         for slot in 0..slots.count.min(20) {
@@ -1068,6 +1068,7 @@ const TERRAIN_ADJUSTER: usize = 0x168;
 const HARBOURS: usize = 0x1b0;
 const HARBOUR_STRIDE: usize = 0x68;
 const BORDER_WAR_SIDE_GROUP: usize = 0x4e8;
+const MANY: u32 = 2_000;
 const OTHER_TABLES: &str = "other tables";
 
 struct Made { turned: usize, buildings: Vec<(u32, usize)>, provinces: Vec<cprovince::controller_areas::Pointers>, changes: Changes, database: usize, definition: usize, token: u32, ordinal: usize, templates: Vec<(u32, usize)>, states: Vec<usize>, own: Vec<usize> }
