@@ -3,13 +3,14 @@ game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--short] [--changed]
-        [--ship] [--rust PROGRAM] [--built PROGRAM]
+        [--claims] [--ship] [--rust PROGRAM] [--built PROGRAM]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
 programs and both sides' answers. `--short` writes a sum for each 32 lines, for many
 seeds. `--changed` adds the last hour with rules and objects changed in its memory, which the Rust side writes into
-`changes.rust`. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
+`changes.rust`. `--claims` damages nothing but the counts of lists: each claims 0x400000 entries, and our side fails when a table then takes
+64 MB more than usual. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
 """
 import argparse
 import os
@@ -32,6 +33,7 @@ options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
 options.add_argument("--short", action="store_true")
 options.add_argument("--changed", action="store_true")
+options.add_argument("--claims", action="store_true")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path, help="the Blood side, built already")
@@ -88,7 +90,7 @@ def agree():
 
 def run(program, side):
     (out / f"world.{side}").unlink(missing_ok=True)
-    said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, str(int(options.short)), str(int(options.changed)), (out / f"world.{side}").as_posix()], stderr=subprocess.PIPE)
+    said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, str(int(options.short)), str(int(options.changed)), str(int(options.claims)), (out / f"world.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")

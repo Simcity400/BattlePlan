@@ -1,0 +1,102 @@
+/// Lists that claim more than the game ever keeps, as a header does that lies elsewhere in an unknown build. Memory follows
+/// what was read, and never the claim, because it is taken inside the game.
+namespace engine.world
+
+/// A count that a header may have.
+priv const TOO_MANY: u32 = 0x40_0000
+/// Less than any of these lists would take if each of its entries got a place.
+priv const LITTLE: u64 = 1_000_000
+/// So many null pointers lie at `NOTHING` and can be read.
+priv const NOTHING: u64 = 0x1000_0000
+priv const NULLS: u32 = 0x1_0000
+priv fn with_nulls(move made: Made) -> Made {
+    made.put_bytes(NOTHING, Vec.zeroed_u8(NULLS.to_u64() * 8))
+    made
+}
+
+test "a list of buildings takes memory for those that were read" {
+    let building = "building instance pointer unreadable or null"
+    let buildings = 0x1620 + ProvinceBuildings.BUILDINGS.offset
+    let status: [u8; 60] = [0; 60]
+    provide { engine.memory.Memory.Recorded(built_game().image()) } { assert engine.memory.read_bytes(0x1620 + ProvinceBuildings.FLAGS.offset, mut status[..12]) }
+    // The building that is there and then nothing, or nulls. The same for those that work.
+    for (data, count, is_working) in [(0x2600u64, TOO_MANY, false), (NOTHING, NULLS, false), (0x2600, TOO_MANY, true), (NOTHING, NULLS, true)] {
+        let made = with_nulls(built_game())
+        made.put_list(buildings, data, count)
+        if is_working { made.put_list(0x1620 + ProvinceBuildings.ACTIVE_BUILDINGS.offset, data, count) }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let states: Vec<BuildingRow> = []
+            let provinces: Vec<BuildingRow> = []
+            let before = std.perf.heap_bytes()
+            let walk = ProvinceBuildings.walk(0x1000, mut states, mut provinces)
+            assert std.perf.heap_bytes() - before < LITTLE
+            assert walk == ProvinceBuildingsWalk { states: unavailable(building), provinces: .Rows(2) }
+            let held: Vec<ProvinceBuildingsLocation> = [ProvinceBuildingsLocation { province: false, status: 0x1620, header: status, buildings: 1 }]
+            let fresh = held.view_of().to_vec()
+            let rows: Vec<BuildingRow> = []
+            let before = std.perf.heap_bytes()
+            assert why_of(try ProvinceBuildings.refresh(held, mut fresh, mut rows)) == building
+            assert std.perf.heap_bytes() - before < LITTLE
+        }
+    }
+}
+
+test "a list of provinces takes memory for those that were read" {
+    for (data, count, why) in [(0x1300u64, TOO_MANY, "province vtable mismatch"), (NOTHING, NULLS, "province table has no readable provinces"), (NOTHING, TOO_MANY, "table pointer unreadable")] {
+        let made = with_nulls(carried_game())
+        made.put_list(0x1000 + GameState.PROVINCES.offset, data, count)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = carrying()
+            let before = std.perf.heap_bytes()
+            assert why_of(try capture.walk_carrying(0x1000, TAKEN)) == why
+            assert std.perf.heap_bytes() - before < LITTLE
+        }
+    }
+}
+test "the buildings and the units of a province are read a page at a time" {
+    let made = with_nulls(many_provinces(3, 0x13000))
+    made.put_list(place_of(2) + ACTIVE_BUILDINGS, NOTHING, NULLS)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        let before = std.perf.heap_bytes()
+        assert why_of(try capture.walk(0x1000)) == "province building pointer invalid"
+        assert std.perf.heap_bytes() - before < LITTLE
+    }
+    for lane in [Province.OCCUPANTS, Province.NAVAL_OCCUPANTS] {
+        let made = with_nulls(ordered_world(2, 1))
+        made.put_list(0x2000 + lane.offset, NOTHING, NULLS)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows: Vec<UnitOrderRow> = []
+            let handles: Vec<u64> = []
+            let before = std.perf.heap_bytes()
+            let walk = Province.walk_unit_order(0x1000, .None, mut rows, mut handles, { _ => .None }, { _, _ => Result<(), engine.memory.Refused>.Ok(()) })
+            assert std.perf.heap_bytes() - before < LITTLE
+            assert walk.outcome == unavailable("counter unit header unreadable")
+        }
+    }
+}
+test "the areas and the units of a theatre are read a page at a time" {
+    let made = with_nulls(stationed_world())
+    made.put_list(0x4000 + engine.parts.ControllerArea.PROVINCE_DATA.offset, NOTHING, NULLS)
+    made.put_list(LAND + Theatre.STATIONED_UNITS.offset, NOTHING, NULLS)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = StationedStorage.new(true)
+        let before = std.perf.heap_bytes()
+        let walk = Theatre.walk_stationed_buffers(0x1000, mut rows)
+        assert std.perf.heap_bytes() - before < LITTLE
+        assert walk.areas == unavailable("controller area province pointer unreadable or null") && walk.units == unavailable("stationed unit pointer unreadable or null")
+    }
+}
+test "a table of definitions and a list of states take memory for those that were read" {
+    let made = four_definitions()
+    made.put_u32(ModifierDefinition.TABLE_RVA.at + 8, 0x7fff_ffff)
+    made.put_u32(ModifierDefinition.TABLE_RVA.at + 12, 0x7fff_ffff)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let before = std.perf.heap_bytes()
+        assert why_of(try CategoryFilter.read(2, [])) == "modifier definition row index or token inconsistent"
+        let slots: Vec<u64> = [7]
+        assert why_of(try State.read_slots(engine.memory.List { data: 0x2000, count: TOO_MANY }, mut slots)) == "table pointer unreadable"
+        assert why_of(try State.read_slots(engine.memory.List {}, mut slots)) == "state slot destination does not match header" && slots.is_empty()
+        assert std.perf.heap_bytes() - before < LITTLE
+    }
+}
