@@ -1,0 +1,477 @@
+/// What decides a raid: who rules the air, who works on projects, who guards secrets, and how far a target is.
+namespace engine.raids
+
+priv const HOUR: i32 = 43_800_000 + 8 * 1_000 + 3
+priv const ROSTER: u64 = 0x10_0000
+priv fn region_at(slot: u64) -> u64 { 0x11_0000 + slot * 0x200 }
+priv fn air_at(country: u64) -> u64 { 0x20_0000 + country * 0x4000 }
+priv fn score_at(country: u64, slot: u64) -> u64 { air_at(country) + 0x200 + slot * 0xa0 }
+priv const LEAF: u64 = 0x30_0000
+/// Countries that each see every region, of which nobody rules any. Slot 0 is no region.
+priv fn sky(countries: u32, regions: u64) -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(countries + 1)
+    made.u32(PROGRAM + COMBAT_DELAY.at, 4)
+    made.u64(GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, 0xf_0000)
+    made.object(0xf_0000, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    let list1 = [if slot == 0 { 0 } else { air_at(slot) } for slot in 0u64..countries.to_u64() + 1]
+    made.longs(0xf_0000 + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, 0xf_1000, list1)
+    let list2 = [if slot == 0 { 0 } else { region_at(slot) } for slot in 0u64..regions]
+    made.longs(GAME + engine.world.GameState.STRATEGIC_REGIONS.offset, ROSTER, list2)
+    for slot in 1u64..regions {
+        made.object(region_at(slot), 0x200, engine.world.StrategicRegion.VTABLE_RVA)
+        made.u32(region_at(slot) + engine.world.StrategicRegion.PROVINCES_COUNT.offset, 1)
+        made.u32(region_at(slot) + engine.world.StrategicRegion.ID.offset, 1_000 + slot.to_u32())
+        made.u32(region_at(slot) + engine.world.StrategicRegion.RUNTIME_SLOT.offset, slot.to_u32())
+        made.u32(region_at(slot) + AREA_PHASE.original, slot.to_u32() % 8)
+    }
+    for i in 0u64..3 { made.u64(LEAF + i * 8, LEAF) }
+    made.bytes(LEAF + 24, [0, 1])
+    for country in 1u64..countries.to_u64() + 1 {
+        made.object(air_at(country), 0x100, engine.world.StrategicAir.VTABLE_RVA)
+        made.u32(air_at(country) + engine.world.StrategicAir.COUNTRY.offset, country.to_u32())
+        made.header(air_at(country) + COUNTRY_SCORES.offset, score_at(country, 0), regions.to_u32())
+        for slot in 0..regions {
+            made.zeros(score_at(country, slot), 0xa0)
+            made.u64(score_at(country, slot) + 0x50, LEAF)
+            made.u64(score_at(country, slot) + 0x60, LEAF)
+        }
+    }
+    made
+}
+priv fn pair(mut made: engine.naval.Made, country: u64, slot: u64, friendly: i64, enemy: i64) {
+    made.i64(score_at(country, slot), friendly)
+    made.i64(score_at(country, slot) + 8, enemy)
+}
+/// Who adds to one side of a score, as the game's balanced tree at `head`.
+priv fn helpers(mut made: engine.naval.Made, score: u64, head: u64, entries: [(u32, i64)]) {
+    let node = head + 0x30
+    let top = branch(mut made, entries, 0, entries.len(), head, head)
+    made.u64(head, if entries.len() == 0 { head } else { node })
+    made.u64(head + 8, top)
+    made.u64(head + 0x10, if entries.len() == 0 { head } else { node + (entries.len() - 1) * 0x30 })
+    made.bytes(head + 0x18, [0, 1])
+    made.u64(score + 0x50, head)
+    made.u64(score + 0x58, entries.len())
+}
+priv fn branch(mut made: engine.naval.Made, entries: [(u32, i64)], first: u64, end: u64, parent: u64, head: u64) -> u64 {
+    if first == end { return head }
+    let middle = (first + end) / 2
+    let at = head + 0x30 + middle * 0x30
+    made.zeros(at, 0x30)
+    let left = branch(mut made, entries, first, middle, at, head)
+    let right = branch(mut made, entries, middle + 1, end, at, head)
+    for (i, word) in [(0u64, left), (1, parent), (2, right)] { made.u64(at + i * 8, word) }
+    made.u32(at + 0x20, entries[middle].0)
+    made.i64(at + 0x28, entries[middle].1)
+    at
+}
+/// One walk; everything read anew or not, or why it failed.
+priv fn look(made: engine.naval.Made, mut scores: RaidAirScores, hour: i32) -> bool fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { scores.walk(GAME, hour)? }
+}
+priv fn seen(scores: RaidAirScores) -> Vec<(u32, u32, i64, i64)> { [(row.country, row.area, row.friendly, row.enemy) for row in scores.rows] }
+priv fn row_of(scores: RaidAirScores, slot: u32) -> Option<RaidAirScoresRow> {
+    for row in scores.rows { if row.slot == slot { return .Some(row.clone()) } }
+    .None
+}
+test "a region's helpers are read when its turn comes, and kept until then" {
+    let made = sky(1, 12)
+    pair(mut made, 1, 3, 5, 0)
+    made.i64(score_at(1, 3) + 0x10, 70)
+    helpers(mut made, score_at(1, 3), 0x31_0000, [(2, 10), (5, 20), (9, 30)])
+    pair(mut made, 1, 4, 1, 0)
+    let scores = RaidAirScores.new()
+    scores.certify(.Some(1))
+    assert look(made, mut scores, HOUR - 1)?
+    let .Some(first) = row_of(scores, 3) else { assert false; return }
+    let .Some(menu) = first.menu.clone() else { assert false; return }
+    assert menu.coverage == 70 && [(row.country, row.amount) for row in menu.contributions[0]] == [(2u32, 10i64), (5, 20), (9, 30)] && menu.contributions[1].len() == 0
+    assert row_of(scores, 4) is .Some(other) && other.menu is .Some(nothing) && nothing.is_zero()
+    assert !look(made, mut scores, HOUR)? && row_of(scores, 3) == .Some(first.clone())
+    helpers(mut made, score_at(1, 3), 0x32_0000, [(2, 10), (5, 25)])
+    made.i64(score_at(1, 4) + 0x10, 8)
+    assert !look(made, mut scores, HOUR + 1)? && row_of(scores, 3) == .Some(first)
+    assert row_of(scores, 4) is .Some(other) && other.menu is .Some(changed) && changed.coverage == 8
+    for hour in HOUR + 2..HOUR + 9 { assert !look(made, mut scores, hour)? }
+    let .Some(later) = row_of(scores, 3) else { assert false; return }
+    let .Some(menu) = later.menu else { assert false; return }
+    assert [(row.country, row.amount) for row in menu.contributions[0]] == [(2u32, 10i64), (5, 25)]
+    // A tree that goes round in a circle costs the helpers, not the score.
+    made.u64(0x32_0030 + 0x30 + 8, 0x32_0060)
+    for hour in HOUR + 9..HOUR + 17 { let _ = look(made, mut scores, hour)? }
+    assert row_of(scores, 3) is .Some(broken) && broken.friendly == 5 && broken.menu.is_none()
+}
+test "missions without weight are kept until the region's turn" {
+    let made = sky(1, 17)
+    let scores = RaidAirScores.new()
+    scores.certify(.Some(1))
+    made.u16(score_at(1, 5) + 0x28, 65_535)
+    made.u16(score_at(1, 5) + 0x2a, 3)
+    assert look(made, mut scores, HOUR)?
+    assert row_of(scores, 5) is .Some(row) && row.friendly == 0 && row.enemy == 0 && row.friendly_missions == 65_535 && row.enemy_missions == 3
+    made.u16(score_at(1, 5) + 0x28, 7)
+    made.u16(score_at(1, 5) + 0x2a, 8)
+    assert !look(made, mut scores, HOUR + 1)? && row_of(scores, 5) is .Some(row) && row.friendly_missions == 65_535
+    assert !look(made, mut scores, HOUR + 2)? && row_of(scores, 5) is .Some(row) && row.friendly_missions == 7 && row.enemy_missions == 8
+    made.u32(score_at(1, 5) + 0x28, 0)
+    for hour in HOUR + 3..HOUR + 11 { let _ = look(made, mut scores, hour)? }
+    assert row_of(scores, 5).is_none()
+}
+test "a scale that cannot be read costs only itself, until the region's turn" {
+    let made = sky(1, 17)
+    pair(mut made, 1, 5, 42, 7)
+    made.forget(score_at(1, 5) + 0x80, 8)
+    made.forget(score_at(1, 4) + 0x80, 8)
+    let scores = RaidAirScores.new()
+    scores.certify(.Some(1))
+    assert look(made, mut scores, HOUR)?
+    for hour in [HOUR, HOUR + 1] {
+        if hour > HOUR { assert !look(made, mut scores, hour)? }
+        assert row_of(scores, 5) is .Some(row) && row.friendly == 42 && row.enemy == 7 && row.air_spotting_scale.is_none()
+        // The row of nothing stays, because its scale is not known to be nothing.
+        assert row_of(scores, 4) is .Some(none) && none.friendly == 0 && none.air_spotting_scale.is_none()
+        made.i64(score_at(1, 5) + 0x80, 3)
+    }
+    assert !look(made, mut scores, HOUR + 2)? && row_of(scores, 5) is .Some(row) && row.air_spotting_scale == .Some(3)
+}
+test "what planes take from movement goes with the score" {
+    let made = sky(1, 20)
+    pair(mut made, 1, 5, 5, 7)
+    made.i64(score_at(1, 5) + 0x18, -40_000)
+    let scores = RaidAirScores.new()
+    let _ = look(made, mut scores, HOUR - 1)?
+    assert [(row.area, row.impact) for row in scores.rows] == [(1_005u32, -40_000i64), (1_019, 0)]
+    made.i64(score_at(1, 5) + 0x18, -1)
+    assert !look(made, mut scores, HOUR)? && [(row.area, row.impact) for row in scores.rows] == [(1_005u32, -40_000i64), (1_019, 0)]
+}
+test "an hour reads only the regions whose turn it is" {
+    let made = sky(3, 20)
+    pair(mut made, 1, 3, 5, 0)
+    pair(mut made, 2, 12, 0, -7)
+    let scores = RaidAirScores.new()
+    assert look(made, mut scores, HOUR - 1)?
+    assert seen(scores) == [(1u32, 1_003u32, 5i64, 0i64), (1, 1_019, 0, 0), (2, 1_012, 0, -7), (2, 1_019, 0, 0), (3, 1_019, 0, 0)]
+    pair(mut made, 1, 3, 6, 0)
+    pair(mut made, 1, 5, 9, 9)
+    pair(mut made, 2, 11, 1, 2)
+    pair(mut made, 3, 19, std.i64.MIN, std.i64.MAX)
+    assert !look(made, mut scores, HOUR)?
+    assert seen(scores) == [(1u32, 1_003u32, 6i64, 0i64), (1, 1_019, 0, 0), (2, 1_011, 1, 2), (2, 1_012, 0, -7), (2, 1_019, 0, 0), (3, 1_019, std.i64.MIN, std.i64.MAX)]
+    pair(mut made, 1, 3, 0, 0)
+    pair(mut made, 3, 19, 0, 0)
+    pair(mut made, 1, 4, 1, 1)
+    let _ = look(made, mut scores, HOUR + 1)?
+    assert seen(scores) == [(1u32, 1_003u32, 6i64, 0i64), (1, 1_004, 1, 1), (1, 1_019, 0, 0), (2, 1_011, 1, 2), (2, 1_012, 0, -7), (2, 1_019, 0, 0), (3, 1_019, std.i64.MIN, std.i64.MAX)]
+    for hour in HOUR + 2..HOUR + 10 { assert !look(made, mut scores, hour)? }
+    assert seen(scores) == [(1u32, 1_004u32, 1i64, 1i64), (1, 1_005, 9, 9), (1, 1_019, 0, 0), (2, 1_011, 1, 2), (2, 1_012, 0, -7), (2, 1_019, 0, 0), (3, 1_019, 0, 0)]
+    // An hour was left out.
+    assert look(made, mut scores, HOUR + 11)?
+}
+test "what the turns rest on changes, and everything is read anew" {
+    let made = sky(2, 12)
+    let scores = RaidAirScores.new()
+    assert look(made, mut scores, HOUR - 1)? && !look(made, mut scores, HOUR)?
+    made.u32(PROGRAM + COMBAT_DELAY.at, 3)
+    assert look(made, mut scores, HOUR + 1)?
+    made.u32(PROGRAM + COMBAT_DELAY.at, 4)
+    assert look(made, mut scores, HOUR + 2)?
+    made.u32(region_at(7) + AREA_PHASE.original, 6)
+    assert look(made, mut scores, HOUR + 3)? && !look(made, mut scores, HOUR + 4)?
+    // The scores of one country moved in memory: only that country is read anew.
+    pair(mut made, 1, 6, 3, 0)
+    pair(mut made, 2, 6, 4, 0)
+    let at = score_at(3, 0)
+    made.zeros(at, 12 * 0xa0)
+    for slot in 0u64..12 {
+        made.u64(at + slot * 0xa0 + 0x50, LEAF)
+        made.u64(at + slot * 0xa0 + 0x60, LEAF)
+    }
+    made.i64(at + 6 * 0xa0, 3)
+    made.header(air_at(1) + COUNTRY_SCORES.offset, at, 12)
+    assert !look(made, mut scores, HOUR + 5)?
+    assert seen(scores) == [(1u32, 1_006u32, 3i64, 0i64), (1, 1_011, 0, 0), (2, 1_011, 0, 0)]
+}
+test "a load in the same place reads everything anew" {
+    let made = sky(2, 12)
+    pair(mut made, 1, 5, 9, 9)
+    let scores = RaidAirScores.new()
+    scores.certify(.Some(1))
+    assert look(made, mut scores, HOUR - 1)?
+    pair(mut made, 1, 5, 0, 0)
+    scores.certify(.Some(1))
+    assert !look(made, mut scores, HOUR)? && row_of(scores, 5).is_some()
+    scores.certify(.Some(2))
+    assert look(made, mut scores, HOUR + 1)? && row_of(scores, 5).is_none()
+    for (i, token) in [(2i32, 0u64), (3, 0), (4, 2), (5, 2)] {
+        scores.certify(if token == 0 { .None } else { .Some(token) })
+        assert look(made, mut scores, HOUR + i)? == (i < 5)
+    }
+    scores.invalidate()
+    assert look(made, mut scores, HOUR + 6)?
+}
+test "a roster that does not fit together leaves nothing to keep" {
+    let made = sky(2, 10)
+    pair(mut made, 1, 2, 1, 1)
+    let scores = RaidAirScores.new()
+    let _ = look(made, mut scores, HOUR)?
+    assert seen(scores) == [(1u32, 1_002u32, 1i64, 1i64), (1, 1_009, 0, 0), (2, 1_009, 0, 0)] && !look(made, mut scores, HOUR + 1)?
+    made.u32(region_at(4) + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 5)
+    assert engine.naval.why(try look(made, mut scores, HOUR + 2)) == "raid air region runtime slot differs from roster"
+    made.u32(region_at(4) + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 4)
+    made.u64(region_at(4), 1)
+    assert engine.naval.why(try look(made, mut scores, HOUR + 3)) == "raid air region vtable mismatch"
+    made.u64(region_at(4), PROGRAM + engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.u64(ROSTER + 32, 0)
+    assert engine.naval.why(try look(made, mut scores, HOUR + 4)) == "raid air region pointer null"
+    made.u64(ROSTER + 32, region_at(4))
+    made.u32(PROGRAM + COMBAT_DELAY.at, 0)
+    assert engine.naval.why(try look(made, mut scores, HOUR + 5)) == "air combat delay define has no phase period"
+    made.u32(PROGRAM + COMBAT_DELAY.at, 4)
+    assert look(made, mut scores, HOUR + 6)? && !look(made, mut scores, HOUR + 7)?
+}
+
+/// Three countries with the same facility twice each.
+priv fn facilities() -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(4)
+    for slot in 1u32..4 {
+        let status = 0x1_0000 + slot.to_u64() * 0x1000
+        let program = status + 0x400
+        made.u64(engine.naval.made_country(slot) + engine.country.Country.PROGRAM_STATUS.offset, status)
+        made.object(status, 0x200, engine.equipment.ProgramStatus.VTABLE_RVA)
+        made.u64(status + 8, PROGRAM + engine.equipment.ProgramStatus.SECONDARY_VTABLE_RVA.at)
+        made.u32(status + 0x10, slot)
+        made.longs(status + 0x20, status + 0x300, [program, program])
+        made.object(program, 0x100, engine.parts.Program.VTABLE_RVA)
+        made.u64(program + 8, engine.naval.reference(slot.to_u64(), engine.parts.Program.REFERENCE_TYPE.to_u64()))
+        made.u32(program + 0x18, slot)
+        made.u32(program + 0x1c, slot)
+    }
+    made
+}
+priv fn read_facilities(made: engine.naval.Made) -> Vec<RaidFacilitiesRow> fails { engine.memory.Refused } {
+    let rows: Vec<RaidFacilitiesRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { RaidFacilities.walk(GAME, mut rows)? }
+    rows
+}
+test "facilities come by country and keep the game's order" {
+    let made = facilities()
+    let rows = read_facilities(made)?
+    assert rows.len() == 6
+    for i in 0u64..6 { assert rows[i].country.to_u64() == i / 2 + 1 && rows[i].ordinal.to_u64() == i % 2 && rows[i].id == rows[i].country && rows[i].active_project.is_none() }
+    made.u64(0x1_1400, 1)
+    assert engine.naval.why(try read_facilities(made)) == "raid facility vtable mismatch"
+}
+priv fn read_project(made: engine.naval.Made) -> Option<u32> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { read_facility(0x1_1400, 4, 2)?.active_project }
+}
+test "a project numbered 0 is a project" {
+    let project = 0x1_1400 + engine.parts.Program.ACTIVE_PROJECT_HANDLE.offset
+    let made = facilities()
+    assert read_project(made)?.is_none()
+    made.u8(project + 4, 1)
+    assert read_project(made)? == .Some(0)
+    made.u32(project, 991)
+    assert read_project(made)? == .Some(991)
+    made.u8(project + 4, 0)
+    assert read_project(made)?.is_none()
+    made.u8(project + 4, 2)
+    assert engine.naval.why(try read_project(made)) == "raid facility project presence invalid"
+    made.forget(project + 4, 1)
+    assert engine.naval.why(try read_project(made)) == "raid facility field unreadable"
+}
+
+priv const DEFENSE_KEY: u32 = game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE
+priv const CRYPTO_KEY: u32 = game.values.modifier_keys.CRYPTO_STRENGTH
+priv const AGENT: u64 = 0x5_0000
+priv const AGENT_NUMBER: u64 = engine.naval.reference(91, 7)
+priv const ERRAND: u64 = 0x5_4000
+/// `count` countries, of which the first has an agency and an agent who guards it twice.
+priv fn secrets(count: u32) -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(count + 1)
+    let first = engine.naval.made_country(1)
+    // The number after the last also stands for the first country.
+    let list3 = [if slot == count + 1 { 1 } else { slot } for slot in 0u32..count + 2]
+    made.numbers(GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x100, list3)
+    made.definitions([DEFENSE_KEY, CRYPTO_KEY])
+    for slot in 1u32..count + 1 {
+        let country = engine.naval.made_country(slot)
+        made.u64(country + engine.country.Country.INTELLIGENCE_AGENCY.offset, 0)
+        made.header(country + 0x5b8, 0, 0)
+        made.object(0x3_0000 + slot.to_u64() * 0x1000, engine.parts.StrategicOperative.SIZE, engine.parts.StrategicOperative.VTABLE_RVA)
+        made.u32(0x3_0000 + slot.to_u64() * 0x1000 + 8, slot)
+    }
+    made.u64(GAME + engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER.offset, 0x2_0000)
+    made.zeros(0x2_0000, engine.parts.StrategicOperativeManager.SIZE)
+    let list4 = [if slot == 0 { 0 } else { 0x3_0000 + slot * 0x1000 } for slot in 0u64..count.to_u64() + 1]
+    made.longs(0x2_0000 + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset, 0x2_1000, list4)
+    made.modifiers(first + 0x5b8, 0x2_4000, if CRYPTO_KEY < DEFENSE_KEY { [(CRYPTO_KEY, 249_999), (DEFENSE_KEY, -125_000)] } else { [(DEFENSE_KEY, -125_000), (CRYPTO_KEY, 249_999)] })
+    made.u64(first + engine.country.Country.INTELLIGENCE_AGENCY.offset, 0x2_2000)
+    made.object(0x2_2000, 0x180, engine.parts.IntelligenceAgency.VTABLE_RVA)
+    made.u64(0x2_2000 + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, first)
+    made.u64(0x2_2000 + engine.parts.IntelligenceAgency.CRYPTOLOGY.offset, 0x2_3000)
+    made.object(0x2_3000, 0x40, engine.parts.Cryptology.VTABLE_RVA)
+    made.u64(0x2_3000 + engine.parts.Cryptology.OWNER_COUNTRY.offset, first)
+    made.references([(AGENT_NUMBER, AGENT)])
+    made.object(AGENT, 0x1200, engine.parts.OperativeLeader.VTABLE_RVA)
+    made.u64(AGENT + 8, AGENT_NUMBER)
+    let action = AGENT + engine.parts.OperativeLeader.ACTION.offset
+    made.u32(action + engine.equipment.OperativeAction.VARIANT.offset, engine.equipment.OperativeAction.COUNTER_INTELLIGENCE)
+    made.u64(action + engine.equipment.OperativeAction.IMPLEMENTATION.offset, ERRAND)
+    made.object(ERRAND, 0x40, GUARD_MISSION)
+    made.u32(ERRAND + engine.parts.OperativeActionImplementation.TARGET_COUNTRY.offset, count + 1)
+    made.modifiers(AGENT + engine.parts.OperativeLeader.MODIFIER_ACCUMULATOR.offset, 0x5_5000, [(DEFENSE_KEY, 45_678)])
+    made.numbers(AGENT + engine.parts.OperativeLeader.NATIONALITIES.offset, 0x5_6000, [count + 1])
+    made.global(STATIC_MODIFIERS, 0x5_7000)
+    made.u64(0x5_7000 + NATIONALITY_MODIFIER, 0x5_8000)
+    made.object(0x5_8000, 0x40, engine.parts.StaticModifier.VTABLE_RVA)
+    made.modifiers(0x5_8000 + engine.parts.StaticModifier.ACCUMULATOR.offset, 0x5_9000, [(DEFENSE_KEY, -33_333)])
+    made.longs(0x3_1000 + STRATEGIC_MISSIONS.offset, 0x5_a000, [AGENT_NUMBER, 0, AGENT_NUMBER])
+    made
+}
+priv struct Secrets { rows: Vec<RaidIntelInputsRow>, guards: Vec<RaidIntelInputsOperative> }
+priv fn read_secrets(made: engine.naval.Made) -> Secrets fails { engine.memory.Refused } {
+    let rows: Vec<RaidIntelInputsRow> = []
+    let guards: Vec<RaidIntelInputsOperative> = []
+    let carry = NoCarry {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { RaidIntelInputs.walk(GAME, mut rows, mut guards, mut carry)? }
+    Secrets { rows: move rows, guards: move guards }
+}
+test "an agent who guards twice counts twice, for a country by any of its numbers" {
+    let found = read_secrets(secrets(3))?
+    let first = RaidIntelInputsRow { country: 1, strategic_present: true, country_defense: -125_000, crypto_strength: .Some(249_999), operatives_start: 0, operatives_len: 2 }
+    let guard = RaidIntelInputsOperative { handle: AGENT_NUMBER, defense: 45_678, context: -33_333 }
+    assert found.rows.len() == 3 && found.rows[0] == first && found.rows[2].country == 3 && found.guards == [guard, guard]
+}
+test "secrets that do not fit together are never 0" {
+    for (place, number, reason) in [
+        (AGENT + 8, AGENT_NUMBER + (1u64 << 32), "raid counteroperative identity mismatch"), (ERRAND, 0, "raid intel object vtable mismatch")
+        (0x2_3000 + engine.parts.Cryptology.OWNER_COUNTRY.offset, 0, "raid cryptology owner mismatch")
+    ] {
+        let made = secrets(1)
+        made.u64(place, number)
+        assert engine.naval.why(try read_secrets(made)) == reason
+    }
+    let made = secrets(1)
+    made.forget(PROGRAM + STATIC_MODIFIERS.at, 8)
+    assert engine.naval.why(try read_secrets(made)) == NO_INTEL
+}
+
+priv const SYSTEM: u64 = 0x6_0000
+priv const PATHS: u64 = 0x6_1000
+@derive(Copy)
+priv struct Path { slot: u64, probe: u8, source: u32, target: u32, distance: i64, ok: u8 }
+priv fn paths(mut made: engine.naval.Made, dispatcher: RaidPathMemoDispatcher, at: u64, filled: [Path], mask: u32, probe: u8, count: u32) {
+    let memo = SYSTEM + memo_offset(dispatcher)
+    made.u64(memo + 8, at)
+    made.u32(memo + 0x10, count)
+    made.u32(memo + 0x14, mask)
+    made.u32(memo + 0x18, probe.to_u32())
+    made.u32(memo + 0x20, 0)
+    let slots = mask.to_u64() + probe.to_u64() + 1
+    made.zeros(at, (slots + 1) * 0x20)
+    made.u8(at + slots * 0x20 + 4, 0xff)
+    for path in filled {
+        let bucket = at + path.slot * 0x20
+        made.u8(bucket + 4, path.probe)
+        made.u32(bucket + 8, path.source)
+        made.u32(bucket + 0xc, path.target)
+        made.i64(bucket + 0x10, path.distance)
+        made.u8(bucket + 0x18, path.ok)
+    }
+}
+priv fn raiding() -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.u64(GAME + engine.world.GameState.RAID_SYSTEM.offset, SYSTEM)
+    made.object(SYSTEM, 0x300, engine.parts.RaidSystem.VTABLE_RVA)
+    made
+}
+priv struct Paths { rows: Vec<RaidPathMemoRow>, torn: u32, why: str }
+priv fn read_known_paths(made: engine.naval.Made, dispatcher: RaidPathMemoDispatcher) -> Paths {
+    let rows: Vec<RaidPathMemoRow> = []
+    let torn: u32 = 0
+    let walked = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { try RaidPathMemo.walk(GAME, dispatcher, mut rows, mut torn) }
+    Paths { rows: move rows, torn, why: engine.naval.why(walked) }
+}
+test "ships and troops each have their own paths, and a held lock is counted" {
+    let made = raiding()
+    let path = Path { slot: 0, probe: 1, source: 7, target: 9, distance: 500_000, ok: 1 }
+    paths(mut made, .Naval, PATHS, [path], 1, 1, 1)
+    path.distance = 900_000
+    paths(mut made, .Land, PATHS + 0x400, [path], 1, 1, 1)
+    assert read_known_paths(made, .Land).rows == [RaidPathMemoRow { source: 7, target: 9, distance: 900_000, ok: 1 }] && read_known_paths(made, .Naval).rows == [RaidPathMemoRow { source: 7, target: 9, distance: 500_000, ok: 1 }]
+    made.u32(SYSTEM + memo_offset(.Land) + 0x20, 1)
+    let land = read_known_paths(made, .Land)
+    let naval = read_known_paths(made, .Naval)
+    assert land.torn == 1 && land.why != "" && land.rows.len() == 0 && naval.torn == 0 && naval.rows.len() == 1
+}
+test "paths come by where they begin and end, also those that lead nowhere" {
+    let made = raiding()
+    paths(mut made, .Naval, PATHS, [Path { slot: 3, probe: 1, source: 9, target: 2, distance: 700_000, ok: 1 }, Path { slot: 1, probe: 2, source: 4, target: 5, distance: 0, ok: 0 }], 3, 2, 2)
+    let found = read_known_paths(made, .Naval)
+    assert found.rows == [RaidPathMemoRow { source: 4, target: 5, distance: 0, ok: 0 }, RaidPathMemoRow { source: 9, target: 2, distance: 700_000, ok: 1 }] && found.torn == 0
+}
+test "a table of paths that does not add up is refused" {
+    let path = Path { slot: 0, probe: 1, source: 1, target: 2, distance: 3, ok: 1 }
+    let made = raiding()
+    paths(mut made, .Naval, PATHS, [path], 1, 1, 2)
+    assert read_known_paths(made, .Naval).why != ""
+    paths(mut made, .Naval, PATHS, [], 1, 1, 0)
+    made.u8(PATHS + 3 * 0x20 + 4, 0)
+    assert read_known_paths(made, .Naval).why != ""
+    path.probe = 3
+    paths(mut made, .Naval, PATHS, [path], 1, 1, 1)
+    assert read_known_paths(made, .Naval).why != ""
+    paths(mut made, .Naval, PATHS, [], 0, 0, 0)
+    let empty = read_known_paths(made, .Naval)
+    assert empty.why == "" && empty.rows.len() == 0
+}
+
+priv const AIM: u64 = 0x7_0000
+/// A province, and a building that a country has seen.
+priv fn aims() -> engine.naval.Made {
+    let made = raiding()
+    made.longs(SYSTEM + SYSTEM_TARGETS.offset, AIM - 0x100, [AIM, AIM + 0x80])
+    made.zeros(AIM, 0x100)
+    made.u64(AIM + 8 + engine.world.RaidTarget.PROVINCE_ARM.offset, AIM + 0x1000)
+    made.object(AIM + 0x1000, 0x100, engine.world.Province.VTABLE_RVA)
+    made.u32(AIM + 0x1000 + engine.world.Province.ID.offset, 6_521)
+    made.u8(AIM + 0x80 + 0x31, 1)
+    made.u64(AIM + 0x80 + 8 + engine.world.RaidTarget.BUILDING.offset, AIM + 0x2000)
+    made.header(AIM + 0x80 + 0x38, AIM + 0x4000, 2)
+    made.bytes(AIM + 0x4000, [0x80, 1])
+    made.object(AIM + 0x2000, 0x200, engine.world.Building.VTABLE_RVA)
+    made.u32(AIM + 0x2000 + engine.world.Building.TYPE_ID.offset, 0x2fb6)
+    made.u64(AIM + 0x2000 + engine.world.Building.BUILDING_STATUS.offset, AIM + 0x3000)
+    made.object(AIM + 0x3000, 0x100, engine.world.ProvinceBuildings.VTABLE_RVA)
+    made.u32(AIM + 0x3000 + engine.world.ProvinceBuildings.FLAGS.offset, 1)
+    made.u32(AIM + 0x3000 + engine.world.ProvinceBuildings.ID.offset, 9_421)
+    made.u32(AIM + 0x3000 + engine.world.ProvinceBuildings.COUNTRY.offset, 7)
+    made
+}
+priv struct Aims { rows: Vec<RaidTargetStatusesRow>, detected: Vec<u8> }
+priv fn read_aims(made: engine.naval.Made) -> Aims fails { engine.memory.Refused } {
+    let rows: Vec<RaidTargetStatusesRow> = []
+    let detected: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { assert RaidTargetStatuses.walk(GAME, mut rows, mut detected)? == 0 }
+    Aims { rows: move rows, detected: move detected }
+}
+test "a target keeps its place, what it is and who has seen it" {
+    let found = read_aims(aims())?
+    assert found.rows.len() == 2 && found.rows[0].valid == 0 && found.rows[0].scope.province == 6_521 && found.rows[0].detected_len == 0
+    let named = found.rows[1]
+    assert named.ordinal == 1 && named.valid == 1 && named.scope.building_type == 0x2fb6 && named.scope.building_location == 9_421 && named.scope.building_flags == 1 && named.scope.building_country == 7
+    assert named.scope.leader_country.is_none() && named.detected_start == 0 && named.detected_len == 2 && found.detected == [0x80u8, 1]
+}
+test "a target that is something else fails the table" {
+    for place in [AIM + 0x1000, AIM + 0x3000] {
+        let made = aims()
+        made.u64(place, 3)
+        assert (try read_aims(made)) is .Err(_)
+    }
+    let made = aims()
+    made.forget(AIM + 0x4001, 1)
+    assert (try read_aims(made)) is .Err(_)
+}
