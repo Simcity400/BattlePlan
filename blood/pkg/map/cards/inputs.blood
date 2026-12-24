@@ -91,7 +91,7 @@ struct CountryWords {
 }
 struct CountryWord { tag: Option<Result<str, str>>, plain: Result<str, str>, definite: Result<str, str> }
 fn CountryWords.new() -> CountryWords { CountryWords { known: Map.new() } }
-priv fn CountryWord.read(frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> CountryWord {
+fn CountryWord.read(frame: record.derive.Frame, texts: content.texts.localisation.Localisation, slot: u32) -> CountryWord {
     let read = try record.derive.names.NamingOperands.selected(frame, [slot])
     match read {
         .Err(refusal) => CountryWord { tag: .Some(.Err(refusal.why.clone())), plain: .Err(refusal.why.clone()), definite: .Err(refusal.why.clone()) }
@@ -162,7 +162,7 @@ fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
 }
 /// What another text could not tell counts here too.
 fn take_refusals(mut tip: map.base.Tooltip, other: map.base.Tooltip) { other.refused.for_each { reason, count => add_refusals(mut tip, reason, count) } }
-priv fn add_refusals(mut tip: map.base.Tooltip, reason: str, count: u64) {
+fn add_refusals(mut tip: map.base.Tooltip, reason: str, count: u64) {
     let before = tip.refused.get_cloned(reason) ?? 0
     tip.refused.insert(reason, before + count)
 }

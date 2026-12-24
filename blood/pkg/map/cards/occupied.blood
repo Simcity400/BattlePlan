@@ -98,6 +98,7 @@ fn Lines.gap(mut lines: Lines) {
 }
 /// The text without empty lines at its end.
 fn Lines.joined(lines: Lines) -> str { without_ends(std.text.join(lines.text, "\n")) }
+/// The text without the line ends at its end.
 fn without_ends(text: str) -> str {
     let last = text.len()
     let bytes: [u8] = text
