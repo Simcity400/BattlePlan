@@ -1,0 +1,35 @@
+Unit M12: pkg/map/gui/sprites
+commit     COMMIT on blood/M12, with t3/rewrite-repo-in-blood-1, blood/M1, blood/M11 and blood/X4 as they stood on 25 December 2026, 08:35
+reference  crates/ at the commit of blood-reference, asked by blood/apps/parity/M12/reference (reference.py lays it in and builds it)
+compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests. Judged programs: --lto thin
+reader     none yet
+
+COMPARED, on Windows, both programs here
+    made, texts and moves; quads 12 of 12 parts and info 9 of 9 of vanilla, 5 and 4 of modded, 2 and 2 of torn and look, 2 and 1 of shader
+                                              50 cases, 590,411 lines, 0 differ
+    flags and views of vanilla, modded, torn, look
+                                               8 cases, 101,984 lines, 0 differ
+    sight                                      1 case,   31,007 lines, 0 differ
+    pictures of vanilla (2 of 40 parts), modded (2), torn (2), look (1) on the RTX 5090, each drawn twice
+                                             371 pictures, 0 differ in pixels or messages
+    pictures of vanilla (1 of 40 parts) on the AMD chip
+                                              52 pictures, 0 differ
+    load of vanilla and modded, ours alone: nothing that is not as it must be
+    drag, ours alone: in the tenth frame moving and working out ask for no memory, writing in 2 of 52 pictures once
+Taken by M12.toml's exceptions, each bounded in compare.py: 3,177 clocks of shaders at rest and 1,174 rectangles nobody draws in the four
+stacks of views, ten sprites of one scene in moves that come back from far away.
+Those runs were made at 372f069593 and 5fdd5c4ef6. After the last merges a sample of every kind was equal again: 11 cases, 177,384 lines.
+What ran on Boat between 24 December, 21:52 and 25 December, 01:56 under Wine 12 was thrown away and compared again.
+shade.Packing, which works in words now, was compared by X4's own case: 8,000 made-up lists and streams, 1,711 refusals, byte for byte equal.
+
+WRONG VALUES
+27 in one build, one in each file and one in shade/vertices: 26 found. Not found: in paint.blood the scissor stays that of the first draw.
+Only a draw that cannot be joined with others needs it, and none of the pictures of six parts shows one that is cut.
+The first round missed one in sight.blood and so showed that hills hid next to nothing in `moves`: the case `sight` is new since then.
+
+TESTS
+python tools/blood.py test pkg/map/gui/sprites pkg/shade
+    ok picked=58 executed=58 passed=58 failed=0 skipped=0 refused=0
+The same with the patched compiler, BLOOD_RT_SCRUB=1 and --guard.
+
+COST: M12.toml. Faster than the Rust app in every row, 2.3 to 139 times.
