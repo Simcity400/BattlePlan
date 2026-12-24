@@ -108,7 +108,8 @@ priv fn walk_all(game: u64, context: engine.politics.CountryStabilityContext, wa
     let shared: Vec<Share> = []
     if threads == 0 || full < 2 { shared.push(share_of(game, context, wanted)) }
     else {
-        let errands: Vec<Errand> = [Errand { game, context: context.clone(), wanted: move part } for part in move divided(wanted, std.num.min(threads + 1, full))]
+        let errands: Vec<Errand> = []
+        for part in move divided(wanted, std.num.min(threads + 1, full)) { errands.push(Errand { game, context: context.clone(), wanted: move part }) }
         // One that trapped has ended the recording, and this capture is given up.
         let .Some(done) = collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.stability_part(), move errands) else { fail engine.memory.Refused { why: "stability partition acquisition incomplete" } }
         shared = move done

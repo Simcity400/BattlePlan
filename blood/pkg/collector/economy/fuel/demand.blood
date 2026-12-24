@@ -4,6 +4,8 @@
 /// country is taken right out of the part that read it.
 namespace collector.economy.fuel
 
+/// The countries at these places of the game's list, from the first up to the one before the second.
+@derive(Copy)
 priv enum Part { Countries(u32, u32), Navy, Topology }
 priv struct Errand { game: u64, part: Part }
 priv enum Captured {
@@ -13,17 +15,17 @@ priv enum Captured {
 }
 priv struct Share { captured: Captured, withheld: collector.memory.Withheld }
 
-/// What this hour has read of it. Rust gives this room back after the hour, and so does whoever tells it.
+/// What this hour has read of it. Rust gives this room back after the hour, and so does whoever tells it. The fleets and the chain of command are lists with one or no element, for who looks into an option copies all that is in it.
 struct Asked {
     countries: Vec<engine.fuel.FuelDemandCountries>
-    navy: Option<engine.fuel.FuelDemandNavy>
+    navy: Vec<engine.fuel.FuelDemandNavy>
     /// Without it the countries stand without their armies, and say why.
-    topology: Option<engine.fuel.FuelDemandTopology>
+    topology: Vec<engine.fuel.FuelDemandTopology>
     group_why: Option<str>
     /// Why nobody's demand is known.
     why: Option<str>
 }
-fn Asked.nothing() -> Asked { Asked { countries: [], navy: .None, topology: .None, group_why: .None, why: .None } }
+fn Asked.nothing() -> Asked { Asked { countries: [], navy: [], topology: [], group_why: .None, why: .None } }
 
 /// Behind the closed gate. The countries in up to eight shares, the fleets, and the chain of command, if there are threads to share them.
 fn Asked.capture(game: u64, mut withheld: collector.memory.Withheld) -> Asked needs { collector.core.Reading, collector.workers.Crews } {
@@ -36,7 +38,7 @@ fn Asked.capture(game: u64, mut withheld: collector.memory.Withheld) -> Asked ne
     let is_helped = collector.economy.is_helped()
     let parts = shares(reader.count(), if is_helped { 8 } else { 1 })
     if is_helped {
-        let errands: Vec<Errand> = [Errand { game, part: move part } for part in move parts]
+        let errands: Vec<Errand> = [Errand { game, part } for part in parts]
         // One that trapped has ended the recording, and this capture is given up.
         if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { asked.add(move one, mut withheld) } }
         else { asked.why = .Some("fuel demand workers unavailable") }
@@ -49,8 +51,8 @@ priv fn shares(count: u32, most: u32) -> Vec<Part> {
     let parts: Vec<Part> = []
     let width = (count.saturating_sub(1) + most - 1) / most
     for i in 0..most {
-        let from = 1 + i * width
-        if from < count { parts.push(.Countries(from, std.num.min(from + width, count))) }
+        let first = 1 + i * width
+        if first < count { parts.push(.Countries(first, std.num.min(first + width, count))) }
     }
     parts.push(.Navy)
     parts.push(.Topology)
@@ -69,7 +71,11 @@ priv fn share_of(game: u64, part: Part) -> Share needs { engine.memory.Game } {
 }
 priv fn capture_part(game: u64, part: Part) -> Captured needs { engine.memory.Game } {
     match part {
-        .Countries(from, to) => .Countries(try engine.fuel.FuelDemandCountries.capture(game, [slot for slot in from..to]))
+        .Countries(first, end) => {
+            let slots: Vec<u32> = []
+            for slot in first..end { slots.push(slot) }
+            .Countries(try engine.fuel.FuelDemandCountries.capture(game, slots))
+        }
         .Navy => .Navy(try engine.fuel.FuelDemandNavy.capture(game))
         .Topology => .Topology(try engine.fuel.FuelDemandTopology.capture(game))
     }
@@ -80,10 +86,10 @@ priv fn Asked.add(mut asked: Asked, move share: Share, mut all: collector.memory
     all.add(withheld)
     match move captured {
         .Countries(.Ok(part)) => asked.countries.push(move part)
-        .Navy(.Ok(part)) => asked.navy = .Some(move part)
+        .Navy(.Ok(part)) => asked.navy.push(move part)
         .Topology(.Ok(part)) => {
             asked.group_why = part.owner_reason.clone()
-            asked.topology = .Some(move part)
+            asked.topology.push(move part)
         }
         .Topology(.Err(refused)) => asked.group_why = .Some(refused.why.clone())
         .Countries(.Err(refused)) | .Navy(.Err(refused)) => if asked.why.is_none() { asked.why = .Some(refused.why.clone()) }
@@ -104,11 +110,11 @@ fn Asked.index(asked: Asked) -> Index {
     if asked.why.is_some() { return index }
     for part in 0..asked.countries.len() { for i in 0..asked.countries[part].countries.len() { index.countries.push((asked.countries[part].countries[i].country, (part, i))) } }
     index.countries = sorted(std.mem.take(mut index.countries))
-    if asked.navy is .Some(navy) {
+    for navy in asked.navy {
         index.fleets = sorted([(navy.fleets[i].country, i) for i in 0..navy.fleets.len()])
         index.task_forces = sorted([(navy.task_forces[i].country, i) for i in 0..navy.task_forces.len()])
     }
-    if asked.topology is .Some(topology) {
+    for topology in asked.topology {
         let battle = topology.battle
         for i in 0..battle.groups.len() { if topology.group_countries[i] is .Some(country) { index.groups.push((country, i)) } }
         index.groups = sorted(std.mem.take(mut index.groups))
@@ -136,12 +142,12 @@ fn Asked.read_of(asked: Asked, index: Index, country: u32, instance: Option<u32>
     read.air_reason = words(own.air_reason)
     read.group_reason = words(asked.group_why)
     read.divisions = [division_of(one, found.names) for one in found.divisions[own.divisions.start..own.divisions.start + own.divisions.length]]
-    if asked.navy is .Some(navy) {
+    for navy in asked.navy {
         read.navy_reason = words(navy.reason)
         read.fleets = [fleet_of(navy.fleets[i], navy.names) for (_, i) in of(index.fleets, country)]
         read.task_forces = [task_force_of(navy.task_forces[i], navy.names) for (_, i) in of(index.task_forces, country)]
     }
-    if asked.topology is .Some(topology) {
+    for topology in asked.topology {
         let is_missing = false
         let chosen = groups_for(topology, index, country, read.divisions, mut is_missing)
         if is_missing && read.group_reason.is_empty() { read.group_reason = std.bytes.of_str("fuel demand referenced command or ancestor was not captured") }

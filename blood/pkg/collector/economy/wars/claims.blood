@@ -1,0 +1,87 @@
+/// Which war goals every country has, and which it is still justifying (Rust: `wargoals.rs`). A country's part is read again when `WAR_GOALS` or `JUSTIFICATIONS` names it, each for itself.
+namespace collector.economy.wars
+
+/// A country as it was read.
+priv struct Claimant { country: engine.memory.Country, diplomacy: u64, inputs: engine.country.WarRelationGoalsInventoryInputs, is_read: bool }
+priv fn Claimant.nobody() -> Claimant { Claimant { country: engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 }, diplomacy: 0, inputs: engine.country.WarRelationGoalsInventoryInputs {}, is_read: false } }
+
+struct Claims {
+    /// By the country's place in the game's list.
+    priv all: Vec<Claimant>
+    /// The places of those that there are, in this hour and in the last one.
+    priv there: Vec<u64>
+    priv before: Vec<u64>
+    /// Whether a claim may be another one than in the last hour.
+    is_new: bool
+    why: Option<str>
+}
+fn Claims.new() -> Claims { Claims { all: [], there: [], before: [], is_new: false, why: .None } }
+/// Everybody is read again.
+fn Claims.forget(mut claims: Claims) { for i in 0..claims.all.len() { claims.all[i].is_read = false } }
+
+fn Claims.begin(mut claims: Claims) {
+    std.mem.swap(mut claims.there, mut claims.before)
+    claims.there.clear()
+    claims.is_new = false
+    claims.why = .None
+}
+/// There is this country. `since` is the look from which on the watches are asked.
+fn Claims.visit(mut claims: Claims, country: engine.memory.Country, diplomacy: u64, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
+    if claims.why.is_some() { return }
+    let place = country.canonical_slot.to_u64()
+    while claims.all.len() <= place { claims.all.push(Claimant.nobody()) }
+    claims.there.push(place)
+    let is_known = claims.all[place].is_read && claims.all[place].country == country && claims.all[place].diplomacy == diplomacy
+    let key = country.id.to_u64()
+    let changed = [!is_known || !collector.observe.changes.war_goals.WAR_GOALS.is_same(key, since), !is_known || !collector.observe.changes.war_goals.JUSTIFICATIONS.is_same(key, since)]
+    if !changed[0] && !changed[1] { return }
+    claims.is_new = true
+    claims.all[place].is_read = false
+    let read = try claims.all[place].inputs.read_parts(country, diplomacy, changed)
+    if read is .Err(refused) {
+        claims.why = .Some(refused.why.clone())
+        return
+    }
+    claims.all[place].country = country
+    claims.all[place].diplomacy = diplomacy
+    claims.all[place].is_read = true
+}
+/// All countries were visited. `why` is there when they weren't.
+fn Claims.finish(mut claims: Claims, why: Option<str>) {
+    if claims.why.is_none() { claims.why = why.clone() }
+    if claims.why.is_some() || claims.there != claims.before { claims.is_new = true }
+}
+
+/// How the three tables ended.
+fn Claims.outcome(claims: Claims) -> engine.memory.Outcome { if claims.why is .Some(why) { .Unavailable(why.clone()) } else { .Rows(0) } }
+fn Claims.goals(claims: Claims) -> Vec<record.tables.domains.wars.CountryWargoalRow> {
+    let rows: Vec<record.tables.domains.wars.CountryWargoalRow> = []
+    for place in claims.there {
+        let country = claims.all[place].country.id
+        for one in claims.all[place].inputs.goals {
+            rows.push(record.tables.domains.wars.CountryWargoalRow { country, ordinal: one.ordinal, handle: one.handle, actor: one.actor, recipient: one.recipient, goal_type: one.goal_type, expires: one.expires, name_token: one.name_token })
+        }
+    }
+    rows
+}
+fn Claims.targets(claims: Claims) -> Vec<record.tables.domains.wars.WargoalTargetRow> {
+    let rows: Vec<record.tables.domains.wars.WargoalTargetRow> = []
+    for place in claims.there {
+        let country = claims.all[place].country.id
+        for one in claims.all[place].inputs.targets { rows.push(record.tables.domains.wars.WargoalTargetRow { country, kind: one.kind, goal: one.goal, ordinal: one.ordinal, value: one.value }) }
+    }
+    rows
+}
+fn Claims.justifications(claims: Claims) -> Vec<record.tables.domains.wars.WargoalJustificationRow> {
+    let rows: Vec<record.tables.domains.wars.WargoalJustificationRow> = []
+    for place in claims.there {
+        let country = claims.all[place].country.id
+        for one in claims.all[place].inputs.justifications {
+            rows.push(record.tables.domains.wars.WargoalJustificationRow {
+                country, ordinal: one.ordinal, actor: one.actor, recipient: one.recipient, goal_type: one.goal_type, total_cost_raw: one.total_cost, daily_cost_raw: one.daily_cost, progress_raw: one.progress, start: one.start, end: one.end
+                pay_upfront: one.pay_upfront, threat_raw: one.threat
+            })
+        }
+    }
+    rows
+}

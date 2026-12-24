@@ -88,9 +88,9 @@ test "a day is whole after 24 hours that follow one another, and adds up by who 
         let day = days.day_of(3, 124)
         assert day.reason.is_empty() && day.country_instance == 21 && day.continuity_start_hour == .Some(101) && day.last_hour == .Host
         assert day.gains_raw == [2400, 480, 72, 0] && day.own_gain_raw == 2_400_000 && day.own_gain_quantity_raw == 24 * 0x8000 && day.transfers_raw == [24, 48, 72, 120] && day.consumed_raw == 216 && day.received_raw == [240, 168, 1]
-        let told = [(one.kind, one.reference, one.name ?? [], one.first_hour, one.last_hour, one.amount_raw) for one in day.recipients]
         // Whoever has another name is somebody else, and what a base got for each of its wings is one amount.
-        assert told == [(0u32, 5u64, std.bytes.of_str("Alpha"), 101i32, 119i32, 190i64), (0, 5, std.bytes.of_str("Beta"), 120, 124, 50), (1, 8, [], 101, 124, 168), (2, 9, std.bytes.of_str("Fleet"), 110, 110, 1)]
+        assert [(one.kind, one.reference, std.text.from_utf8_lossy(one.name ?? [])) for one in day.recipients] == [(0u32, 5u64, "Alpha"), (0, 5, "Beta"), (1, 8, ""), (2, 9, "Fleet")]
+        assert [(one.first_hour, one.last_hour, one.amount_raw) for one in day.recipients] == [(101i32, 119i32, 190i64), (120, 124, 50), (101, 124, 168), (110, 110, 1)]
         assert day.recipients[2].name.is_none() && day.recipients[2].name_reason.is_empty()
         // The next hour takes the place of the oldest one.
         play(mut days, 125, [turn(3, 0x500, [], 0)])
@@ -211,7 +211,7 @@ test "a country asks with all armies above its divisions, and each region over w
             task_forces: [engine.fuel.FuelDemandTaskForce { country: 3, reference: 41, fleet: 31, ordinal: 0, owners: .None, rate: .Err(engine.memory.Refused { why: "no rate" }), name: .Ok(engine.memory.Span { start: 0, length: 4 }) }]
             names: std.bytes.of_str("Home"), reason: .None
         }
-        let asked = Asked { countries: [move part], navy: .Some(move navy), topology: .Some(move topology), group_why: .None, why: .None }
+        let asked = Asked { countries: [move part], navy: [move navy], topology: [move topology], group_why: .None, why: .None }
         let read = asked.read_of(asked.index(), 3, .None)
         assert read.reason.is_empty() && read.country_instance == .Some(21) && read.divisions.len() == 1 && read.divisions[0].name == .Some(std.bytes.of_str("Guards")) && read.divisions[0].rate_raw == .Some(40)
         assert [one.reference for one in read.groups] == [60u64, 50] && read.group_reason.is_empty() && read.groups[0].name == .Some(std.bytes.of_str("Front")) && read.groups[0].children == [50] && read.groups[1].members == [5]
