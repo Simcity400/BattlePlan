@@ -366,6 +366,15 @@ priv fn LossBook.note(book: LossBook, kind: u8, uncounted: i64) -> Option<str> {
     let loaded: Option<str> = if !book.is_loaded { .None } else if book.months[place].goes_on { book.entry.banked.uncounted.since(game.model.naval_losses.month_start(book.hour)) } else { .Some(MONTH_BEFORE_LOAD) }
     with_note(game.model.naval_losses.partial_note(kind, book.months[place].since, uncounted), loaded)
 }
+/// The hours around the book's in which it tells the same, as long as the tables do.
+fn LossBook.held(book: LossBook) -> record.hour.Held {
+    let cuts: Vec<i32> = []
+    for run in book.counts.runs { if run.from is .Some(from) { cuts.push(from); cuts.push(from.saturating_add(1)) } }
+    cuts.sort()
+    let held = hours_between(cuts, book.hour)
+    if book.period == .Running { return held }
+    held.and(record.hour.Held { from: game.model.naval_losses.month_start(book.hour), until: game.time.month_last_hour(game.time.month_index(book.hour)).saturating_add(1) })
+}
 fn LossBook.is_counting(book: LossBook, kind: u8) -> bool { book.counts.counting_from(kind, book.hour) is .Some(_) }
 /// Why the hour cannot be told: nobody knows who holds the tags, the table is not whole, or nothing is counted yet.
 fn LossBook.refused(book: LossBook, holding: facts.kit.Holding, table: facts.kit.TableAt) -> Option<value.missing.Missing> {
@@ -486,8 +495,13 @@ pub fn losses_line(slot: u32, side: LossSide, kind: LossKind) -> u64 {
 pub fn losses(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
     let book = LossBook.at(table, at.hour, found, entry, period)
-    if book.refused(desk.holding(), table) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why) }
+    if book.refused(desk.holding(), table) is .Some(why) {
+        let refused = facts.kit.Answer.refused(at, [0, 0], why)
+        refused.held = book.held()
+        return refused
+    }
     let answer = facts.kit.Answer.new(at, [0, 0])
+    answer.held = book.held()
     for part in LOSS_PARTS { let _ = answer.add_part(part.0, part.1, .Nothing, .Decimal(0)) }
     let ids = SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))
     for slot in standing(desk) {

@@ -85,8 +85,13 @@ priv fn SunkClass.rank(class: SunkClass) -> (bool, bool, u32, str) { (class.spel
 pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, counts: NavalCounts, sinkings: NavalSinkings, entry: ClassesEntry, side: LossSide, period: Period) -> facts.kit.Answer needs { facts.kit.Content } {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
     let book = LossBook.at(table, at.hour, counts, entry.losses, period)
-    if book.refused(desk.holding(), table) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0], why) }
+    if book.refused(desk.holding(), table) is .Some(why) {
+        let bare = facts.kit.Answer.refused(at, [0, 0, 0], why)
+        bare.held = book.held()
+        return bare
+    }
     let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    answer.held = book.held().and(sinkings.held(at.hour))
     let tokens: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
     let refused = mix_refused(tables.at(facts.kit.SUNK_SHIPS), tokens, sinkings, at.hour)
     let ids = SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))

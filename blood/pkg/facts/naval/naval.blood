@@ -54,6 +54,11 @@ pub fn LossSide.word(side: LossSide) -> str { match side { .Lost => "lost", .Sun
 
 /// Whether a row of a table came, went or changed in this hour, or the table stands differently now.
 fn stirred(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
+/// The hours around an hour in which none of these hours, which stand in their order, begins.
+fn hours_between(hours: [i32], hour: i32) -> record.hour.Held {
+    let at = hours.partition_point({ own => own <= hour })
+    record.hour.Held { from: if at > 0 { hours[at - 1] } else { std.i32.MIN }, until: if at < hours.len() { hours[at] } else { std.i32.MAX } }
+}
 /// The rows of a table whose key begins with a country's slot, by key: all of them, or those of the asked countries, which are looked up.
 fn slot_rows(table: facts.kit.TableAt, which: facts.kit.Which) -> Vec<u32> {
     let .Of(slots) = which else { return table.rows() }

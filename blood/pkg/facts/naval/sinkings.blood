@@ -162,6 +162,11 @@ fn NavalSinkings.dark_at(found: NavalSinkings, hour: i32) -> Option<str> {
     if at < found.dark.len() && found.dark[at].first <= hour { .Some(std.text.from_utf8_lossy(found.reasons[found.dark[at].why.to_u64()])) } else { .None }
 }
 
+/// The hours around an hour in which the list neither grew nor went dark or light.
+fn NavalSinkings.held(found: NavalSinkings, hour: i32) -> record.hour.Held {
+    hours_between([reading.hour for reading in found.readings], hour).and(hours_between([hours.first for hours in found.dark], hour)).and(hours_between([hours.last.saturating_add(1) for hours in found.dark], hour))
+}
+
 /// Goes through a run for `NavalSinkings`.
 pub struct SinkingSweep {
     found: NavalSinkings
@@ -490,7 +495,7 @@ fn in_part(text: str, why: str) -> value.Value<value.Text> {
     if (try value.Text.of(text)) is .Ok(held) { .Part { value: held, reason, bound: .Partial } } else { value.not_recorded(reason) }
 }
 /// The name of a class out of its three ids, and its picture.
-priv fn class_name(answer: facts.kit.Answer, at: u64) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+priv fn class_name(answer: facts.kit.Answer, at: u64) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
     let recorded = clean_text(std.bytes.of_str(word_at(answer, at + 1)))
     if number_at(answer, at) == 0 { return (recorded_or(recorded, SUB_UNIT_FALLBACK, CLASS_MISSING), .None) }
     if said_at(answer, at + 2) is .Some(why) { return (recorded_or(recorded, why, why), .None) }
@@ -498,7 +503,7 @@ priv fn class_name(answer: facts.kit.Answer, at: u64) -> (value.Value<value.Text
     if spelling.is_empty() { return (recorded_or(recorded, CLASS_UNSPELLED, CLASS_UNSPELLED), .None) }
     let withheld = facts.kit.Content.withheld(spelling)
     let sprite = "GFX_unit_${spelling}_icon_medium"
-    let art: Option<facts.kit.Art> = if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.kit.Art.sprite(sprite, spelling)) } else { .None }
+    let art: Option<value.Art> = if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.shared.sprite(sprite, spelling)) } else { .None }
     if withheld is .Some(why) { return (recorded_or(recorded, why, why), art) }
     let label: value.Value<value.Text> = match facts.kit.Content.text(spelling) {
         .Text(text) => known_or(text, CLASS_MISSING)
