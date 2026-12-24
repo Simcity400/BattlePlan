@@ -1,0 +1,35 @@
+commit     COMMIT
+reference  7509c46346 with the example e12 of trace-replay (branch blood/E12-reference, 085cf79655), built on Boat. The four
+           Rust crates are the same there as in this branch
+compiler   the pin of blood/toolchain/pin.toml. The patched compiler (PATCHED=1) checked the folder and the comparison and
+           passed the 103 tests before the last merge of the neighbours
+reader     nobody has read this unit but its writer
+
+python blood/apps/parity/E12/compare.py OUT hoi4.exe day.trace 25 --ship
+    5428797 lines of 25 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 0
+python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --seeds 40 --rate 5000
+    219260 lines of 41 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 2
+the same with --seeds 100 --rate 1500
+    243367 lines of 101 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 5
+python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --made-seeds 40
+    1070335 lines of 288 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 0
+python blood/apps/parity/E12/sites.py
+    market mutations: 31, construction_ic_sites, by name: 7, line_output_sites, by name: 2, 38, 12 and 16 addresses
+    sites: 0 differ
+"With another reason": two words are broken at once, and each side names the one it meets first. Both refuse the table.
+
+wrong values: 45 in two builds, all found, at least one in every reader file. 29 in the first: a field, an offset or an order in
+each of 29 files. 16 in the second: what only the made-up additions reach, among them lines that are finished together, partners,
+refits, conversion sources, resources that pass and the mark for bad convoys. Two of the first were missed at first, because no
+design had more than 64 modules and no country had rockets; the additions have both now. 4 wrong hook addresses, all found.
+
+tests: 103 of 103 on Linux (Boat): plain, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic; 103 of 103 plain on Windows.
+lint: ends with 0; 25 pieces of advice, most on rows of more than 64 bytes that copy.
+fields.py --folders production: 228 fields looked at, 8 types and 19 quotes compared, 0 wrong.
+reached by unit tests only: RocketFailure.from_raw, and the shift of the fields that 1.20.2 moved on an older build.
+in no recorded run, only made up: railway guns, contracts and lend-lease, disrupted supply, temporary resources, waiting railways,
+conversion sources, rockets, selected market items, lines finished together. Trade opinions: the operands were not recorded.
+not ported, because only Rust tests use them: lend-lease terms, RailwayManager's walk, movement speed and infrastructure without a
+selection, client_bad.
+catch_unwind: none in the four Rust crates.
+speed: not timed.
