@@ -1,0 +1,164 @@
+namespace collector.workers.balance
+
+/// Three series: two of country 1's kinds lie at A, one of country 2's at B.
+priv const A: u64 = 0x100
+priv const B: u64 = 0x200
+priv const WORLD: u64 = 7
+priv fn row(country: u32, history: u64, archetype: u32, balance: i64) -> engine.land.LogisticsStatusRow {
+    engine.land.LogisticsStatusRow { country, archetype, token: 0, balance_raw: balance, stock_raw: 0, balance_history: history, balance_values: history * 0x100, available_raw: .None }
+}
+priv fn rows() -> Vec<engine.land.LogisticsStatusRow> { [row(1, A, 0, -1), row(1, A, 1, -2), row(2, B, 0, -3)] }
+priv fn amounts_of(mut rows: Vec<engine.land.LogisticsStatusRow>, world: u64) -> Vec<Option<i64>> needs { Balances } {
+    fill_available(mut rows, world)
+    [row.available_raw for row in rows]
+}
+priv fn amounts() -> Vec<Option<i64>> needs { Balances } {
+    let all = rows()
+    amounts_of(mut all, WORLD)
+}
+priv fn write(history: u64, archetype: u32, balance: i64, available: i64) needs { Balances } { Balances.end(Balances.begin(history, archetype, history * 0x100), 1, history * 0x100, balance, available) }
+/// A book in which every amount is known.
+priv fn known() needs { Balances } {
+    close()
+    let _ = amounts()
+    write(A, 0, -1, 10)
+    write(A, 1, -2, 20)
+    write(B, 0, -3, 30)
+    assert amounts() == [.Some(10), .Some(20), .Some(30)]
+}
+
+test "an amount stands only for the balance it was written with" {
+    provide { Balances } {
+        known()
+        let other = rows()
+        other[0].balance_raw = -5
+        other[1].balance_values = 0x9999
+        other[2].country = 3
+        assert amounts_of(mut other, WORLD) == [.None, .None, .None]
+        known()
+        assert amounts_of(mut rows_moved(), WORLD) == [.None, .Some(20), .Some(30)]
+        Balances.end(Balances.begin(A, 0, A * 0x100), 0, 0, 0, 0)
+        assert amounts() == [.None, .Some(20), .Some(30)]
+        write(A, 0, -1, 0)
+        assert amounts() == [.Some(0), .Some(20), .Some(30)]
+        close()
+    }
+}
+priv fn rows_moved() -> Vec<engine.land.LogisticsStatusRow> {
+    let all = rows()
+    all[0].balance_raw = -5
+    all
+}
+
+test "two writes of one balance at once count for nothing, and the next one counts again" {
+    provide { Balances } {
+        known()
+        let first = Balances.begin(A, 0, A * 0x100)
+        let second = Balances.begin(A, 0, A * 0x100)
+        Balances.end(first, 1, A * 0x100, -1, 11)
+        Balances.end(second, 1, A * 0x100, -1, 12)
+        assert amounts() == [.None, .Some(20), .Some(30)]
+        let third = Balances.begin(A, 0, A * 0x100)
+        let fourth = Balances.begin(A, 0, A * 0x100)
+        Balances.end(fourth, 1, A * 0x100, -1, 12)
+        Balances.end(third, 1, A * 0x100, -1, 11)
+        assert amounts() == [.None, .Some(20), .Some(30)]
+        write(A, 0, -1, 13)
+        assert amounts() == [.Some(13), .Some(20), .Some(30)]
+        close()
+    }
+}
+
+test "a series that moves on takes its amounts away, also those that are being written" {
+    provide { Balances } {
+        known()
+        Balances.changed(A)
+        assert amounts() == [.None, .None, .Some(30)]
+        write(A, 0, -1, 14)
+        assert amounts() == [.Some(14), .None, .Some(30)]
+        let written = Balances.begin(A, 1, A * 0x100)
+        Balances.changed(A)
+        Balances.end(written, 1, A * 0x100, -2, 21)
+        assert amounts() == [.None, .None, .Some(30)]
+        Balances.changed(0x300)
+        assert amounts() == [.None, .None, .Some(30)]
+        close()
+    }
+}
+
+test "a write to a row that nobody can name takes all amounts away" {
+    provide { Balances } {
+        known()
+        let written = Balances.begin(B, 0, B * 0x100)
+        Balances.lost()
+        Balances.end(written, 1, B * 0x100, -3, 31)
+        assert amounts() == [.None, .None, .None]
+        write(B, 0, -3, 32)
+        assert amounts() == [.None, .None, .Some(32)]
+        close()
+    }
+}
+
+test "another world begins with nothing, and a new country leaves the others what they have" {
+    provide { Balances } {
+        known()
+        let more = rows()
+        more.push(row(3, 0x180, 0, -4))
+        assert amounts_of(mut more, WORLD) == [.Some(10), .Some(20), .Some(30), .None]
+        write(0x180, 0, -4, 40)
+        assert amounts_of(mut more, WORLD) == [.Some(10), .Some(20), .Some(30), .Some(40)]
+        // The countries come and go, and so do their kinds of equipment.
+        assert amounts() == [.Some(10), .Some(20), .Some(30)]
+        let fewer: Vec<engine.land.LogisticsStatusRow> = [row(1, A, 0, -1), row(2, B, 0, -3)]
+        assert amounts_of(mut fewer, WORLD) == [.None, .Some(30)]
+        assert amounts_of(mut fewer, WORLD + 1) == [.None, .None]
+        // One series for two countries.
+        let odd: Vec<engine.land.LogisticsStatusRow> = [row(1, A, 0, -1), row(2, A, 0, -1)]
+        assert amounts_of(mut odd, WORLD + 1) == [.None, .None]
+        write(A, 0, -1, 1)
+        assert amounts_of(mut odd, WORLD + 1) == [.None, .None]
+        let nobody: Vec<engine.land.LogisticsStatusRow> = []
+        assert amounts_of(mut nobody, WORLD + 1).is_empty()
+        close()
+    }
+}
+
+/// A record of three balances, whose series is A, and the game's stack.
+priv const RECORD: u64 = 0x4000
+priv const VALUES: u64 = 0x4100
+priv const STACK: u64 = 0x4200
+priv fn game(balance: i64, available: i64) -> engine.memory.Image {
+    let bytes = Vec.zeroed_u8(0x400)
+    bytes.put_u64_le(engine.memory.List.DATA.offset, VALUES)
+    bytes.put_u32_le(engine.memory.List.COUNT.offset, 3)
+    bytes.put_u32_le(engine.memory.List.CAPACITY.offset, 3)
+    bytes.put_u64_le(engine.parts.LoopHistoryRecordFields.HISTORY.offset, A)
+    bytes.put_u64_le(VALUES - RECORD + 8, balance.to_u64())
+    bytes.put_u64_le(STACK - RECORD + 0x90, available.to_u64())
+    engine.memory.Image.new([engine.memory.Stretch { address: RECORD, bytes: move bytes }])
+}
+priv fn in_game(move image: engine.memory.Image, record: u64, archetype: u32, balance: i64) needs { Balances } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { end_write(begin_write(record, archetype), record, balance, archetype, (STACK, 0x90)) }
+}
+
+test "the amount is read off the game's stack, and a write that says something else counts for nothing" {
+    provide { Balances } {
+        known()
+        let table: Vec<engine.land.LogisticsStatusRow> = rows()
+        table[1].balance_values = VALUES
+        in_game(game(-2, 77), RECORD, 1, -2)
+        assert amounts_of(mut table, WORLD) == [.Some(10), .Some(77), .Some(30)]
+        // It stored another number, there was less than nothing at hand, and the kind isn't in the record.
+        in_game(game(-9, 78), RECORD, 1, -2)
+        assert amounts_of(mut table, WORLD) == [.Some(10), .None, .Some(30)]
+        in_game(game(-2, -78), RECORD, 1, -2)
+        in_game(game(-2, 78), RECORD, 3, -2)
+        assert amounts_of(mut table, WORLD) == [.Some(10), .None, .Some(30)]
+        // Nobody can read which record it is.
+        let before = BalanceCounts.now()
+        in_game(game(-2, 78), 0x9000, 1, -2)
+        assert BalanceCounts.now().unknown == before.unknown + 1
+        assert amounts_of(mut table, WORLD) == [.None, .None, .None]
+        close()
+    }
+}

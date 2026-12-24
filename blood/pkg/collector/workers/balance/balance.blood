@@ -1,0 +1,103 @@
+/// What a country had at hand of each kind of equipment when the game worked out its balance. The game keeps the balance and forgets that
+/// amount: it lies on its stack for a moment, while it writes the balance. So two of its calls are watched, and the amount is
+/// copied right after the write.
+///
+/// **Which amounts count.** One stands for a row only if it was written together with that very balance: the same series, the same values
+/// in memory, the same number. A series that the game has moved on since, or a write of which nobody can say which row it
+/// changed, takes away all amounts that were noted before. Two threads that write the same balance at once: neither counts.
+/// The game writes each balance once a day, so what was lost comes back the next day, and until then the row says that it is missing.
+///
+/// Rust finds the countries by a walk of its own in advance and keeps two books while it puts a new one in place. Here the rows
+/// themselves say which countries there are, and while the gate is closed no write is under way, so one book is enough.
+/// When a country comes or goes the others keep their amounts; Rust lost those of all countries until the next day.
+///
+/// The C behind it is `native/balance.c`: a callback runs on many threads of the game at once.
+namespace collector.workers.balance
+
+pub shareable extern service Balances {
+    priv fn open(world: u64, owners: [u64]) -> u32 = "balance_open"
+    priv fn close() = "balance_close"
+    priv fn changed(history: u64) = "balance_changed"
+    priv fn lost() = "balance_lost"
+    priv fn begin(history: u64, archetype: u32, values: u64) -> u64 = "balance_begin"
+    priv fn end(ticket: u64, is_good: u32, values: u64, balance: i64, available: i64) = "balance_end"
+    priv fn unknown() = "balance_unknown"
+    priv fn available(history: u64, country: u32, archetype: u32, values: u64, balance: i64, mut available: i64) -> u32 = "balance_available"
+    priv fn count(result: u32) -> u64 = "balance_count"
+}
+
+/// The write went to a row that nobody can name.
+priv const SOMEWHERE: u64 = 0xffff_ffff_ffff_ffff
+
+/// Before the game writes a balance. The answer is for `end_write`: which row it is, and its series.
+pub fn begin_write(record: u64, archetype: u32) -> [u64; 2] needs { engine.memory.Game, Balances } {
+    if (try engine.land.LogisticsStatus.balance_identity(record, archetype)) is .Ok((history, values)) { return [Balances.begin(history, archetype, values), history] }
+    // The game doesn't store a balance for a kind of equipment beyond the record's count.
+    if !(engine.land.LogisticsStatus.balance_write_stores(record, archetype) ?? true) { return [0, 0] }
+    Balances.unknown()
+    Balances.lost()
+    [SOMEWHERE, 0]
+}
+/// After it. `stack` is the stack pointer at the call, and where the amount lies above it.
+pub fn end_write(begun: [u64; 2], record: u64, balance: i64, archetype: u32, stack: (u64, u64)) needs { engine.memory.Game, Balances } {
+    if begun[0] == SOMEWHERE { Balances.lost() }
+    if begun[0] == SOMEWHERE || begun[0] == 0 { return }
+    let written = engine.land.LogisticsStatus.balance_write_with_signal(record, balance, archetype, stack)
+    if written.1 is .Ok(write) && write.history == begun[1] { Balances.end(begun[0], 1, write.values, write.balance_raw, write.available_raw) } else { Balances.end(begun[0], 0, 0, 0, 0) }
+}
+
+priv fn write_begins(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } {
+    call.kept = begin_write(call.arguments[0], call.arguments[2].to_u32())
+    true
+}
+priv fn write_ends(call: collector.core.Call, offset: u64) -> bool needs { collector.core.Hooked, Balances } {
+    end_write(call.kept, call.arguments[0], call.arguments[1].to_i64(), call.arguments[2].to_u32(), (call.stack, offset))
+    true
+}
+pub fn balance_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_begins(mut call) }
+pub fn balance_daily_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_ends(call, 0x90) }
+pub fn balance_refresh_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_begins(mut call) }
+pub fn balance_refresh_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_ends(call, 0x80) }
+
+priv fn moved(call: collector.core.Call) -> bool needs { Balances } {
+    Balances.changed(call.arguments[0])
+    true
+}
+pub fn history_advances_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+pub fn history_advances_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+pub fn history_empties_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+pub fn history_empties_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+pub fn history_goes_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+pub fn history_goes_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }
+
+/// Behind the closed gate, right after `LogisticsStatus.walk`: fills in the amounts that are known, and takes note of the countries for the writes
+/// to come. `world` is the number of the game's world (`Plan`, `Words.world`); amounts of another count for nothing.
+pub fn fill_available(mut rows: Vec<engine.land.LogisticsStatusRow>, world: u64) needs { Balances } {
+    let owners: Vec<(u64, u64, u64)> = []
+    for row in rows {
+        if row.archetype == 0 { owners.push((row.balance_history, row.country.to_u64(), 1)) }
+        else if owners.len() != 0 { owners[owners.len() - 1].2 = row.archetype.to_u64() + 1 }
+    }
+    owners.sort_by_key({ owner => owner.0 })
+    let words: Vec<u64> = []
+    for owner in owners {
+        words.push(owner.0)
+        words.push(owner.1)
+        words.push(owner.2)
+    }
+    // Two countries with one series: then nobody can say whose balance was written.
+    if Balances.open(world, words) == 0 { Balances.close() }
+    for row in mut rows {
+        let available: i64 = 0
+        row.available_raw = if Balances.available(row.balance_history, row.country, row.archetype, row.balance_values, row.balance_raw, mut available) != 0 { .Some(available) } else { .None }
+    }
+}
+/// When the recording ends, and no hook can come any more.
+pub fn close() needs { Balances } { Balances.close() }
+
+/// For `status.json`: writes whose amount was noted, two at once, unreadable ones, those to a row nobody can name, and those to a country that wasn't there when the table was last read.
+@derive(Copy, Eq, std.Json)
+pub struct BalanceCounts { pub stored: u64, pub overlapped: u64, pub refused: u64, pub unknown: u64, pub strange: u64 }
+pub fn BalanceCounts.now() -> BalanceCounts needs { Balances } {
+    BalanceCounts { stored: Balances.count(0), overlapped: Balances.count(1), refused: Balances.count(2), unknown: Balances.count(3), strange: Balances.count(4) }
+}

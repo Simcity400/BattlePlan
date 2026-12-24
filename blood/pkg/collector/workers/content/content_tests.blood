@@ -1,0 +1,180 @@
+namespace collector.workers.content
+
+priv fn rows(count: u64) -> engine.memory.Outcome { .Rows(count) }
+priv fn row(descriptor: str) -> engine.deploy.ContentRow { engine.deploy.ContentRow { name: [], descriptor: std.bytes.of_str(descriptor), reported_active: true } }
+/// A game that runs these DLC and mods and mounted these folders, the first of them on top.
+priv fn game(dlcs: [str], mods: [str], mounts: [str]) -> Roster {
+    let dlc_rows: Vec<engine.deploy.ContentRow> = [row(one) for one in dlcs]
+    let mod_rows: Vec<engine.deploy.ContentRow> = [row(one) for one in mods]
+    let paths: Vec<Vec<u8>> = [std.bytes.of_str(mount) for mount in mounts]
+    let deployment = engine.deploy.Deployment { dlcs: dlc_rows, mods: mod_rows, dlc_filter_strings_outcome: rows(0), requested_mods_outcome: rows(0), dlcs_outcome: rows(dlcs.len()), mods_outcome: rows(mods.len()) }
+    Roster { is_read: true, deployment, mounts: paths, mounts_outcome: rows(mounts.len()), hour: .Some(100) }
+}
+priv fn with_dlc(ids: [str]) -> Roster {
+    let descriptors: Vec<str> = ["dlc/$id/${id[4..]}.dlc" for id in ids]
+    let mounts: Vec<str> = ["F:/game/dlc/${ids[ids.len() - 1 - i]}" for i in 0..ids.len()]
+    mounts.push("F:/game")
+    game(descriptors, [], mounts)
+}
+priv fn launched(dlc: [str], mods: [str]) -> record.identity.Roster { record.identity.Roster { dlc: dlc.to_vec(), mods: mods.to_vec() } }
+priv fn layer(id: str) -> Option<MountLayer> { if id == "" { .None } else if id.starts_with("dlc_") { .Some(.Dlc(id.clone())) } else { .Some(.Mod(id.clone())) } }
+priv fn expect(mounts: [str], layers: [str], files: [str]) -> Expected {
+    let named: Vec<Option<MountLayer>> = [layer(id) for id in layers]
+    Expected { mounts: mounts.to_vec(), layers: named, mod_descriptors: files.to_vec(), notes: [] }
+}
+priv fn expect_dlc(ids: [str]) -> Expected {
+    let mounts: Vec<str> = ["F:/game/dlc/${ids[ids.len() - 1 - i]}" for i in 0..ids.len()]
+    let layers: Vec<str> = [ids[ids.len() - 1 - i].clone() for i in 0..ids.len()]
+    mounts.push("F:/game")
+    layers.push("")
+    expect(mounts, layers, [])
+}
+/// How it ended, the reason, and what was loaded in another way.
+priv fn told(verification: record.identity.Verification) -> (str, str, record.identity.Loaded) {
+    match verification {
+        .Unchecked => ("unchecked", "", record.identity.Loaded.nothing())
+        .Verified { .. } => ("verified", "", record.identity.Loaded.nothing())
+        .Partial { reason, loaded, .. } => ("partial", reason.clone(), loaded.clone())
+        .Unverified { reason, .. } => ("unverified", reason.clone(), record.identity.Loaded.nothing())
+    }
+}
+
+test "the DLC and their order both have to be the expected ones" { provide { std.sys.Host } {
+    let roster = with_dlc(["dlc_b", "dlc_a"])
+    let mounted = expect(["F:/game/dlc/dlc_a", "F:/game/dlc/dlc_b", "F:/game"], ["dlc_a", "dlc_b", ""], [])
+    assert told(verify(roster, launched(["dlc_b", "dlc_a"], []), mounted)).0 == "verified"
+    mounted.notes.push(OrderNote { text: "unresolved root coverage", whole: true })
+    let refused = verify(roster, launched(["dlc_b", "dlc_a"], []), mounted)
+    assert told(refused).1 == "content loading order is unverified: unresolved root coverage"
+    if refused is .Unverified { memory, .. } { assert memory.dlc == ["dlc_b", "dlc_a"] } else { assert false }
+    let other = expect(["F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "F:/game"], ["dlc_b", "dlc_a", ""], [])
+    let (state, reason, loaded) = told(verify(roster, launched(["dlc_a", "dlc_b"], []), other))
+    assert state == "partial"
+    assert reason.contains("DLC dlc_b was mounted in another order than its descriptors give, so the recording follows the game's order")
+    assert loaded.order.dlc == ["dlc_b", "dlc_a"]
+    assert loaded.unproven.dlc.is_empty() && loaded.absent.dlc.is_empty()
+} }
+
+test "a DLC that the launcher switched off does not run, whatever the game's map says" { provide { std.sys.Host } {
+    let roster = game(["dlc/dlc_a/a.dlc", "dlc/dlc_b/b.dlc", "dlc/dlc_c/c.dlc"], [], ["F:/game/dlc/dlc_c", "F:/game/dlc/dlc_a", "F:/game"])
+    let filters: Vec<Vec<u8>> = [std.bytes.of_str(filter) for filter in ["dlc/dlc_b/b.dlc", "DLC_A", "DLC_C"]]
+    roster.deployment.dlc_filter_strings = move filters
+    let found = verify(roster, launched(["dlc_a", "dlc_c"], []), expect_dlc(["dlc_a", "dlc_c"]))
+    assert told(found).0 == "verified"
+    assert diagnostics(roster, 7, [], found).contains("\"dlc_filter_strings\":[\"dlc/dlc_b/b.dlc\",")
+} }
+
+test "each DLC that differs is named, with the side that has it" { provide { std.sys.Host } {
+    let roster = game(["dlc/dlc_a/a.dlc", "dlc/dlc_b/b.dlc"], [], ["F:/game/dlc/dlc_a", "F:/game"])
+    roster.deployment.dlcs[1].reported_active = false
+    let (state, reason, loaded) = told(verify(roster, launched(["dlc_a", "dlc_b"], []), expect_dlc(["dlc_a", "dlc_b"])))
+    assert state == "partial"
+    assert reason.contains("launcher and in-memory DLC membership differ (launcher only: dlc_b; game only: none)")
+    assert reason.contains("DLC dlc_b was not loaded by the game, so the recording leaves its files out as the game did")
+    assert loaded.absent.dlc == ["dlc_b"]
+    assert loaded.unproven.dlc.is_empty()
+    let (refused, why, _) = told(verify(with_dlc(["dlc_a", "dlc_c"]), launched(["dlc_a"], []), expect_dlc(["dlc_a"])))
+    assert refused == "unverified"
+    assert why.contains("(launcher only: none; game only: dlc_c)")
+} }
+
+test "a descriptor that is not of the usual form names nothing and is not told" { provide { std.sys.Host } {
+    for path in ["C:/game/dlc/dlc_a/a.dlc", "dlc/../a.dlc", "dlc/dlc_a/\u{1}.dlc", "dlc/dlc_a", ""] {
+        let (state, reason, _) = told(verify(game([path.clone()], [], ["F:/game"]), launched([], []), expect(["F:/game"], [""], [])))
+        assert state == "unverified"
+        assert !reason.contains("C:/game")
+        assert reason.contains("DLC descriptor 1 has no recordable content ID: ")
+    }
+    assert (try dlc_id(std.bytes.of_str("dlc\\dlc_a\\a.dlc"))).ok() == .Some("dlc_a")
+    assert (try mod_id(std.bytes.of_str("mod/ugc_123.mod"))).ok() == .Some("ugc_123.mod")
+    let twice = game(["dlc/dlc_a/a.dlc", "dlc/dlc_a/b.dlc"], [], ["F:/game/dlc/dlc_a", "F:/game"])
+    twice.deployment.dlcs[0].reported_active = false
+    assert told(verify(twice, launched(["dlc_a"], []), expect_dlc(["dlc_a"]))).1.contains("duplicate in-memory DLC ID: dlc_a")
+} }
+
+test "a list that could not be read whole is told, and nothing is taken for certain" { provide { std.sys.Host } {
+    let roster = game([], ["mod/ugc_123.mod"], ["F:/game"])
+    let plain = expect(["F:/game"], [""], [])
+    assert told(verify(roster, launched([], []), plain)).1.contains("in-memory mod membership differ")
+    roster.deployment.requested_mods_outcome = .Unavailable("bad pointer")
+    assert told(verify(roster, launched([], []), plain)).1.starts_with("requested mods unavailable: bad pointer; ")
+    let cut = game([], [], ["F:/game", "C:/private/interface"])
+    cut.mounts_outcome = .Partial { rows: 2, unread: 3 }
+    cut.hour = .None
+    let found = verify(cut, launched([], []), plain)
+    assert told(found).1 == "content roster sample had no readable hour; successful content mounts truncated after 2 rows; 3 rows unread; successful content mounts differ in membership or priority order (observed 2, expected 1): mount 2, highest priority first, was not expected (paths in content.json)"
+    let text = diagnostics(cut, 7, ["F:/game"], found)
+    assert text.contains("\"mount_difference\":{\"mount\":2,\"observed\":\"C:/private/interface\",\"expected\":null,\"differs\":\"was not expected\"}")
+    assert told(verify(Roster.unread(), launched([], []), plain)).1.starts_with("content roster was not sampled; DLC filter strings unavailable: not sampled; ")
+} }
+
+test "mods are known by the files of their descriptors, and a mod under a DLC is an order that no recording can follow" { provide { std.sys.Host } {
+    let mounts = ["C:/mods/top", "C:/mods/base", "F:/game/dlc/dlc_a", "F:/game"]
+    let roster = game(["dlc/dlc_a/a.dlc"], ["mod/ugc_42.mod", "mod/base.mod"], mounts)
+    let launcher = launched(["dlc_a"], ["base.mod", "42"])
+    let good = expect(mounts, ["42", "base.mod", "dlc_a", ""], ["base.mod", "ugc_42.mod"])
+    let found = verify(roster, launcher, good)
+    if found is .Verified { memory, .. } { assert memory.mods == ["base.mod", "42"] } else { assert false }
+    assert diagnostics(roster, 7, mounts, found).ends_with("\"verification\":{\"state\":\"verified\"},\"mount_difference\":null}")
+    assert told(verify(roster, launcher, expect(mounts, ["42", "base.mod", "dlc_a", ""], []))).1.contains("0 mod descriptor files supplied for 2 recorded mods")
+    let swapped = expect(["C:/mods/base", "C:/mods/top", "F:/game/dlc/dlc_a", "F:/game"], ["42", "base.mod", "dlc_a", ""], ["base.mod", "ugc_42.mod"])
+    let (state, reason, loaded) = told(verify(roster, launcher, swapped))
+    assert state == "partial"
+    assert reason.contains("mod 42 was mounted in another order than its descriptors give") && !reason.contains("C:/mods")
+    assert loaded.order.mods == ["42", "base.mod"]
+    let above = game(["dlc/dlc_a/a.dlc", "dlc/dlc_b/b.dlc"], ["mod/base.mod"], ["F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "C:/mods/base", "F:/game"])
+    let crossed = told(verify(above, launched(["dlc_a", "dlc_b"], ["base.mod"]), expect(["C:/mods/base", "F:/game/dlc/dlc_b", "F:/game/dlc/dlc_a", "F:/game"], ["base.mod", "dlc_b", "dlc_a", ""], ["base.mod"])))
+    assert crossed.2.unproven.dlc == ["dlc_a", "dlc_b"]
+    assert crossed.2.unproven.mods == ["base.mod"]
+} }
+
+priv struct Case { seen: Vec<str>, expected: Vec<str>, state: str, reason: str, absent: Vec<str> = [], unproven: Vec<str> = [] }
+test "one folder that two mods share, and one that has two ways to be written" { provide { std.sys.Host } {
+    let shared: Vec<str> = ["C:/mods/shared", "C:/mods/middle", "C:/mods/shared", "F:/game"]
+    let plain: Vec<str> = ["C:/mods/top", "C:/mods/middle", "C:/mods/base", "F:/game"]
+    let cases: Vec<Case> = [
+        Case { seen: ["C:/mods/top", "C:/mods/base", "F:/game"], expected: plain.clone(), state: "partial", reason: "mod middle was not loaded by the game", absent: ["middle"] }
+        Case { seen: ["C:/mods/top", "D:/unnamed/middle.zip", "C:/mods/base", "F:/game"], expected: ["C:/mods/top", "D:/unnamed/middle\nD:/unnamed/middle.zip", "C:/mods/base", "F:/game"], state: "verified", reason: "" }
+        Case { seen: ["C:/mods/base", "C:/mods/middle.zip", "C:/mods/top", "F:/game"], expected: ["C:/mods/base\nC:/mods/middle.zip", "C:/mods/top", "C:/mods/base", "F:/game"], state: "partial", reason: "mounted in another order", unproven: ["base"] }
+        Case { seen: shared.clone(), expected: shared.clone(), state: "verified", reason: "" }
+        Case { seen: ["C:/mods/middle", "C:/mods/shared", "F:/game"], expected: shared.clone(), state: "partial", reason: "mod top was not loaded", absent: ["top"] }
+        Case { seen: ["C:/mods/middle", "C:/mods/shared", "C:/mods/shared", "F:/game"], expected: shared.clone(), state: "partial", reason: "mod base is withheld: the game mounted one folder that 2 layers share", unproven: ["base", "top"] }
+        Case { seen: ["C:/mods/top", "D:/unrelated", "C:/mods/base", "F:/game"], expected: ["C:/mods/top", "", "C:/mods/base", "F:/game"], state: "unverified", reason: "mount 2, highest priority first, was not expected" }
+        Case { seen: ["C:/mods/top", "C:/mods/extra", "C:/mods/middle", "C:/mods/base", "F:/game"], expected: plain.clone(), state: "unverified", reason: "mount 2, highest priority first, was not expected" }
+        Case { seen: ["C:/mods/top", "C:/mods/middle", "F:/game", "C:/mods/base"], expected: plain.clone(), state: "unverified", reason: "mount 4, highest priority first, was mounted out of its expected priority order" }
+    ]
+    for one in cases {
+        let roster = game([], ["mod/base.mod", "mod/middle.mod", "mod/top.mod"], one.seen)
+        let (state, reason, loaded) = told(verify(roster, launched([], ["base", "middle", "top"]), expect(one.expected, ["top", "middle", "base", ""], ["base.mod", "middle.mod", "top.mod"])))
+        assert state == one.state
+        assert reason.contains(one.reason)
+        assert loaded.absent.mods == one.absent
+        assert loaded.unproven.mods == one.unproven
+    }
+} }
+
+test "the recorder's own words are read as Rust reads them" {
+    let layers: Vec<Option<MountLayer>> = std.json.decode("[{\"dlc\":\"dlc_a\"},{\"mod\":\"42\"},null]")?
+    assert layers == [.Some(.Dlc("dlc_a")), .Some(.Mod("42")), .None]
+    let notes: Vec<OrderNote> = std.json.decode("[{\"text\":\"odd\"},{\"text\":\"all\",\"whole\":true,\"dlc\":[\"a\"],\"mods\":[\"b\"]}]")?
+    assert notes == [OrderNote { text: "odd" }, OrderNote { text: "all", whole: true, dlc: ["a"], mods: ["b"] }]
+}
+
+test "when nobody could check the game's fixed numbers, every table that rests on them is withheld" {
+    assert eta_refusal(.None) == .Some("fresh task-force modifier layout unverified")
+    let failed: Result<engine.equipment.FixedReport, engine.memory.Refused> = .Err(engine.memory.Refused { why: "lexer changed during lookup" })
+    let tables = doubtful_tables(failed)
+    assert tables.len() > 20
+    for (table, reason) in tables {
+        assert reason.contains(" refused: fixed layout unverified: lexer changed during lookup")
+        assert record.derive.modifiers.FAMILIES.any({ family => family.tables.contains(table) })
+    }
+    assert eta_refusal(.Some(failed)) == .Some("fresh task-force modifier layout unverified")
+    assert std.json.encode(fixed_status(.None)) == "{\"state\":\"unverified\"}"
+}
+
+test "a family that isn't there costs the tables only a hook can fill" {
+    assert lost_tables("land_events").len() == 5
+    assert lost_tables("template_changes").is_empty()
+    assert lost_parts("mission_changes") == ["FleetCounterInputs.mission_regions"]
+}

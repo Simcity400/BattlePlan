@@ -1,0 +1,61 @@
+namespace collector.workers.content
+
+/// Tables that rest on numbers of the game which this build has moved (`engine.equipment.Fixed`), each with the reasons. They are told as unavailable at
+/// every hour, whatever their readers found: a reader can't see that a modifier's number means another one now. `.Err`: the check itself failed.
+/// All 47 families of numbers are gone through in their order, and a table that stands in several gets a reason from each.
+pub fn doubtful_tables(layout: Result<engine.equipment.FixedReport, engine.memory.Refused>) -> Vec<(record.tables.Table, str)> {
+    let tables: Vec<(record.tables.Table, str)> = []
+    if layout is .Ok(report) && report.is_verified() { return tables }
+    for i in 0..record.tables.TABLE_COUNT {
+        let .Some(table) = record.tables.Table.of(i.to_u16()) else { break }
+        let reasons: str = ""
+        for family in record.derive.modifiers.FAMILIES { if family.tables.contains(table) { if refusal_of(layout, family) is .Some(why) { add(mut reasons, why) } } }
+        if reasons != "" { tables.push((table, reasons)) }
+    }
+    tables
+}
+priv fn refusal_of(layout: Result<engine.equipment.FixedReport, engine.memory.Refused>, family: record.derive.modifiers.Family) -> Option<str> {
+    match layout {
+        .Ok(report) => if report.failure(family.keys, family.tokens) is .Some(failure) { .Some("${family.name} refused: ${failure.text()}") } else { .None }
+        .Err(refused) => .Some("${family.name} refused: fixed layout unverified: ${refused.why}")
+    }
+}
+
+/// Why the arrival of a fleet that has just set out can't be worked out, or `.None`. Only that column goes, not the row. `.None` for the layout: nobody has looked.
+pub fn eta_refusal(layout: Option<Result<engine.equipment.FixedReport, engine.memory.Refused>>) -> Option<str> {
+    if layout is .Some(checked) {
+        if checked is .Ok(report) {
+            let family = record.derive.modifiers.TASK_FORCE_COUNTER_ETA
+            return if report.failure(family.keys, family.tokens).is_some() { .Some("fresh task-force modifier layout mismatch") } else { .None }
+        }
+    }
+    .Some("fresh task-force modifier layout unverified")
+}
+
+@derive(std.Json)
+priv struct FixedRefusal { tables: Vec<str>, reason: str }
+@derive(std.Json)
+pub struct FixedStatus {
+    state: str
+    @std.Json(omit_empty: true) static_token_maximum: Option<u32> = .None
+    @std.Json(omit_empty: true) modifier_keys_checked: Option<u64> = .None
+    @std.Json(omit_empty: true) static_tokens_checked: Option<u64> = .None
+    @std.Json(omit_empty: true) layout_failures: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true) refusals: Option<Vec<FixedRefusal>> = .None
+}
+/// For `status.json`.
+pub fn fixed_status(layout: Option<engine.equipment.FixedReport>) -> FixedStatus {
+    let .Some(report) = layout else { return FixedStatus { state: "unverified" } }
+    let refusals: Vec<FixedRefusal> = []
+    for family in record.derive.modifiers.FAMILIES {
+        if report.failure(family.keys, family.tokens) is .Some(failure) { refusals.push(FixedRefusal { tables: [table.name() for table in family.tables], reason: "${family.name} refused: ${failure.text()}" }) }
+    }
+    FixedStatus {
+        state: if report.is_verified() { "verified" } else { "refused" }
+        static_token_maximum: .Some(report.static_token_maximum)
+        modifier_keys_checked: .Some(report.modifiers.len())
+        static_tokens_checked: .Some(report.tokens.len())
+        layout_failures: .Some([failure.text() for failure in report.failures()])
+        refusals: .Some(refusals)
+    }
+}
