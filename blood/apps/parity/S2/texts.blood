@@ -89,7 +89,7 @@ priv fn ask(ask: Ask, mut x: script.texts.Expander, asking: u64, at: u64, raw: s
             let _ = e.evaluate(ask.texts.given, [setting("made_temp", "3"), setting("made", "7.5")], script.triggers.Scopes.of(.Country(a)))
             let mark = told(mut said, try own.expand_in_session(mut x, mut e, raw, graph(.Country(a), .Country(b), .State(s)), 0))
             for name in ["made_temp", "made", "made_other"] {
-                let held = match e.temp_value(name) { .None => "None", .Some(.Ok(value)) => "Some(Ok($value))", .Some(.Err(why)) => "Some(Err(${game.text.quoted(why.message)}))" }
+                let held = match e.temp_value(ask.texts.given, name) { .None => "None", .Some(.Ok(value)) => "Some(Ok($value))", .Some(.Err(why)) => "Some(Err(${game.text.quoted(why.message)}))" }
                 said.push("  $name $held\n")
             }
             mark

@@ -65,7 +65,7 @@ test "what a world has worked out stays as long as its tables do" {
     same.tables[place_of(.LexicalTokens)] = true
     same.members = true
     let second = first.follow(move before, same)
-    assert second.lists.tokens.table.is_made() && second.lists.members.is_made() && !second.lists.tags.is_made()
+    assert second.lists.tokens.table.is_made() && second.lists.members.is_made() && !second.lists.tags.table.is_made()
     assert (second.token_of(mut notes, "land") ?? .None) == .Some(104) && second.members_of(4) == [40, 41] && second.country(mut notes, "FRA") == .Some(FRA)
     let moved = sample_rows()
     moved.provinces[2].state = 4

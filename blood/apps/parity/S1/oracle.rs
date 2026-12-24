@@ -669,9 +669,8 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                         let asked = thread_cycles();
                         costs.push([read, made - begun, asked - made]);
                         if turn + 1 == hours.len() {
-                            let mut told = String::new();
-                            for round in 0..2 {
-                                told.clear();
+                            let mut least = vec![[u64::MAX; 3]; held.len()];
+                            for _ in 0..5 {
                                 for (at, block) in held.iter().enumerate() {
                                     let begun = thread_cycles();
                                     let _ = Evaluator::new(&world, None).evaluate(&block.items, scope);
@@ -680,10 +679,14 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                                     let coloured = thread_cycles();
                                     let _ = description::describe_lines(&block.items, &Evaluator::new(&world, None), &Made, words, scope, 0, 1);
                                     let described = thread_cycles();
-                                    if round == 1 {
-                                        let _ = writeln!(told, "c{at} {} {} {} {}", evaluated - begun, coloured - evaluated, described - coloured, block.name);
+                                    for (least, spent) in least[at].iter_mut().zip([evaluated - begun, coloured - evaluated, described - coloured]) {
+                                        *least = (*least).min(spent);
                                     }
                                 }
+                            }
+                            let mut told = String::new();
+                            for (at, (block, least)) in held.iter().zip(&least).enumerate() {
+                                let _ = writeln!(told, "c{at} {} {} {} {}", least[0], least[1], least[2], block.name);
                             }
                             out.put("costs.txt", told).map_err(|error| error.to_string())?;
                         }

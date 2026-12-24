@@ -53,17 +53,23 @@ pub fn add_reasons(mut reasons: Vec<Failure>, move more: Vec<Failure>) { for fai
 /// What was missing on the way to an answer, also where the answer did not depend on it. The map's colours ask for it: a colour
 /// is only shown if nothing at all was missing.
 pub struct Notes {
-    priv captures: Vec<Vec<Identity>>
+    priv captures: Vec<Capture>
     /// While this is above 0 nothing is noted.
     priv deferred: u64
 }
 pub fn Notes.new() -> Notes { Notes { captures: [], deferred: 0 } }
 
-fn add_identities(mut into: Vec<Identity>, identities: [Identity]) { for identity in identities { if !into.contains(identity) { into.push(identity.clone()) } } }
+/// What was missing since a capture began, each once. A script can miss thousands of things, but most miss a few.
+priv struct Capture { few: Vec<Identity>, more: Set<Identity> }
+priv const FEW: u64 = 8
+priv fn Capture.add(mut capture: Capture, identity: Identity) {
+    if capture.few.contains(identity) { return }
+    if capture.few.len() < FEW { capture.few.push(identity.clone()) } else if !capture.more.contains(identity) { let _ = capture.more.insert(identity.clone()) }
+}
 
 fn Notes.note(mut notes: Notes, identities: [Identity]) {
     if notes.deferred > 0 { return }
-    for capture in mut notes.captures { add_identities(mut capture, identities) }
+    for capture in mut notes.captures { for identity in identities { capture.add(identity) } }
 }
 
 /// Something that is not reproduced or can't be read.
@@ -90,12 +96,14 @@ pub fn Notes.lost_reference(mut notes: Notes, table: record.tables.Table, scope:
 pub fn Notes.reach(mut notes: Notes, failure: Failure) { notes.note(failure.identities) }
 
 /// From here to `end_capture` everything missing is collected.
-pub fn Notes.begin_capture(mut notes: Notes) { notes.captures.push([]) }
+pub fn Notes.begin_capture(mut notes: Notes) { notes.captures.push(Capture { few: [], more: Set.new() }) }
 /// What was missing, each named by what it is.
 pub fn Notes.end_capture(mut notes: Notes) -> Vec<Failure> {
     let found = notes.captures.pop() catch { NotFound => return [] }
+    let Capture { few, more } = move found
     let reasons: Vec<Failure> = []
-    for identity in move found { add_reason(mut reasons, named(move identity)) }
+    for identity in move few { add_reason(mut reasons, named(move identity)) }
+    more.for_each { identity => add_reason(mut reasons, named(identity.clone())) }
     reasons
 }
 priv fn named(move identity: Identity) -> Failure {

@@ -129,7 +129,8 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
     if asked.is("speed") && last is .Some(world) {
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: layers.words(), battle: .None, code, texts: .Some(beside.texts) }
-        std.sys.Fs.write("${asked.out}/costs.txt", std.bytes.of_str(costs_of(given, beside.texts, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0])))) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+        let (out, again) = costs_of(given, beside.texts, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0]))
+        for (name, text) in [("costs", out), ("asked", again)] { std.sys.Fs.write("${asked.out}/$name.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } } }
     }
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
@@ -168,9 +169,14 @@ priv fn part_told(given: script.triggers.Given, beside: Beside, scopes: [script.
         let truth = ""
         let said = ""
         for scope in scopes {
-            if part.0 != 0 { ask_other(given, beside, part.0, blocks[at], scope, linked, mut said) } else if linked { ask_linked(given, beside.texts, blocks[at], scope, mut truth, mut said) } else {
-                ask(given, beside.texts, blocks[at], scope.this, mut truth, mut said)
-            }
+            if part.0 != 0 { ask_other(given, beside, part.0, blocks[at], scope, linked, mut said) } else { ask(given, beside.texts, Asking { items: blocks[at].items, question: .None }, scope, linked, mut truth, mut said) }
+        }
+        if part.0 == 0 {
+            // The same as a question that is laid out once has to say the same.
+            let question = script.triggers.Question.of(given.facts, given.words, blocks[at].items)
+            let (again, words) = ("", "")
+            for scope in scopes { ask(given, beside.texts, Asking { items: blocks[at].items, question: .Some(question) }, scope, linked, mut again, mut words) }
+            if again != truth || words != said { said.push("laid out it says $again:\n$words") }
         }
         if truth.is_empty() { truth.push("-") }
         if only.len() > 0 { out.push("$id $truth ${blocks[at].name}\n$said\n") } else { out.push("$id $truth ${sixteen(hash(said))}\n") }
@@ -188,56 +194,65 @@ fn ended(value: script.triggers.Eval, mut words: str) -> str {
         }
     }
 }
-priv fn ask(given: script.triggers.Given, texts: content.texts.localisation.Localisation, block: Block, scope: script.triggers.Scope, mut truth: str, mut said: str) {
+/// The entries of a block as they stand in a file, or the question that is made of them.
+@derive(Copy)
+struct Asking { items: [content.parser.Item], question: Option<view script.triggers.Question> }
+priv fn Asking.holds(own: Asking, given: script.triggers.Given, mut e: script.triggers.Evaluator, scopes: script.triggers.Scopes) -> script.triggers.Eval { if own.question is .Some(question) { e.ask(given, question, scopes) } else { e.evaluate(given, own.items, scopes) } }
+priv fn Asking.colour(own: Asking, given: script.triggers.Given, scopes: script.triggers.Scopes) -> script.triggers.Eval {
+    let e = script.triggers.Evaluator.new()
+    let seeds: [(Vec<u8>, i64)] = [(std.bytes.of_str("seeded"), 250_000)]
+    if own.question is .Some(question) { e.ask_colour(given, question, scopes, seeds) } else { e.evaluate_colour(given, own.items, scopes, seeds) }
+}
+priv fn ask(given: script.triggers.Given, texts: content.texts.localisation.Localisation, own: Asking, scopes: script.triggers.Scopes, linked: bool, mut truth: str, mut said: str) { if linked { ask_linked(given, texts, own, scopes, mut truth, mut said) } else { ask_alone(given, texts, own, scopes.this, mut truth, mut said) } }
+priv fn ask_alone(given: script.triggers.Given, texts: content.texts.localisation.Localisation, own: Asking, scope: script.triggers.Scope, mut truth: str, mut said: str) {
     let e = script.triggers.Evaluator.new()
     let here = script.triggers.Scopes.of(scope)
     let asked = if scope is .Country(slot) { e.fresh_country_scope(.Some(slot), .None) ?? here } else { here }
     said.push(" in ${e.describe(given, scope)}\n")
-    let value = e.evaluate(given, block.items, asked)
+    let value = own.holds(given, mut e, asked)
     truth.push(ended(value, mut said))
-    let second = script.triggers.Evaluator.new()
-    let colour = second.evaluate_colour(given, block.items, here, [(std.bytes.of_str("seeded"), 250_000)])
+    let colour = own.colour(given, here)
     truth.push(match ended(colour, mut said) { "T" => "t", "F" => "f", _ => "u" })
     if event(scope) is .Some(graph) {
         let within = script.triggers.Evaluator.new()
         let _ = within.bind(graph.clone())
         let inside = within.event_scopes(0) ?? here
-        let held = within.evaluate(given, block.items, inside)
+        let held = own.holds(given, mut within, inside)
         truth.push(ended(held, mut said))
     }
     let third = script.triggers.Evaluator.new()
-    lines(given, mut third, texts, block, here, "", mut said)
+    lines(given, mut third, texts, own, here, "", mut said)
 }
-priv fn lines(given: script.triggers.Given, mut e: script.triggers.Evaluator, texts: content.texts.localisation.Localisation, block: Block, scopes: script.triggers.Scopes, what: str, mut said: str) {
+priv fn lines(given: script.triggers.Given, mut e: script.triggers.Evaluator, texts: content.texts.localisation.Localisation, own: Asking, scopes: script.triggers.Scopes, what: str, mut said: str) {
     let host = Made {}
     let nothing: u64 = 0
-    for line in e.describe_lines(given, block.items, host, mut nothing, texts, scopes, 0, 1) {
+    let told = if own.question is .Some(question) { e.ask_lines(given, question, host, mut nothing, texts, scopes, 0, 1) } else { e.describe_lines(given, own.items, host, mut nothing, texts, scopes, 0, 1) }
+    for line in told {
         match line.text { .Ok(text) => said.push("  $what${line.key}: ${game.text.quoted(text)}\n"), .Err(why) => said.push("  $what${line.key} refused: $why\n") }
     }
 }
 /// The same in scopes that lead to others.
-priv fn ask_linked(given: script.triggers.Given, texts: content.texts.localisation.Localisation, block: Block, scopes: script.triggers.Scopes, mut truth: str, mut said: str) {
+priv fn ask_linked(given: script.triggers.Given, texts: content.texts.localisation.Localisation, own: Asking, scopes: script.triggers.Scopes, mut truth: str, mut said: str) {
     let e = script.triggers.Evaluator.new()
     said.push(" in ${e.describe(given, scopes.this)}\n")
-    let value = e.evaluate(given, block.items, scopes)
+    let value = own.holds(given, mut e, scopes)
     truth.push(ended(value, mut said))
-    match (try e.has_children(given, block.items)) {
+    match (try e.has_children(given, own.items)) {
         .Ok(has) => said.push("  children $has\n")
         .Err(why) => said.push("  children refused: ${why.message}\n")
     }
-    let second = script.triggers.Evaluator.new()
-    let colour = second.evaluate_colour(given, block.items, scopes, [(std.bytes.of_str("seeded"), 250_000)])
+    let colour = own.colour(given, scopes)
     truth.push(match ended(colour, mut said) { "T" => "t", "F" => "f", _ => "u" })
     if linked_event(scopes) is .Some(graph) {
         let within = script.triggers.Evaluator.new()
         let _ = within.bind(graph.clone())
         let inside = within.event_scopes(0) ?? scopes
-        let held = within.evaluate(given, block.items, inside)
+        let held = own.holds(given, mut within, inside)
         truth.push(ended(held, mut said))
-        lines(given, mut within, texts, block, inside, "event ", mut said)
+        lines(given, mut within, texts, own, inside, "event ", mut said)
     }
     let third = script.triggers.Evaluator.new()
-    lines(given, mut third, texts, block, scopes, "", mut said)
+    lines(given, mut third, texts, own, scopes, "", mut said)
 }
 
 /// The scope as one of an event: FROM is another country, PREV a state, and one target is saved.

@@ -1,0 +1,139 @@
+/// The alpha plane of a picture as libwebp's lossless coder packs it for a lossy film (method 4, quality 32), byte for byte. libwebp looks
+/// at every pixel many times. Here the work goes with the stretches of equal pixels and the matches between them, of which the planes of a
+/// film have few: they hold 0 and 255 only, in blocks of 8 by 8 pixels.
+///
+/// `pack` tries the filters, `palette` turns a plane into an image with a pixel a byte (`image`), `matches` and `nearby` look for equal
+/// parts, `tokens` and `way` tell the image as copies and single pixels, `clusters` divides it into tiles with codes of their own, and
+/// `write` puts all of it into the bits of the file.
+namespace codec.webp.mask
+
+/// What one thread needs to pack planes one after another. It keeps its memory from plane to plane.
+struct Room {
+    priv pen: Pen
+    priv image: Image
+    priv small: Image
+    priv palette: Vec<u8>
+    priv modes: Vec<u16>
+    priv filtered: Vec<u8>
+    priv bits: Bits
+}
+
+fn Room.new() -> Room {
+    Room {
+        pen: Pen.new(), image: Image.new(), small: Image.new(), palette: [], modes: [], filtered: [], bits: Bits.new()
+    }
+}
+
+/// The body of an `ALPH` chunk, without the zero that makes its length even. `plane` holds `width * height` bytes without gaps, and neither
+/// side is longer than 16,383.
+fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> {
+    assert width > 0 && height > 0 && width < 16_384 && height < 16_384
+    let pixels = plane[..width * height]
+    let out = room.pack_filtered(pixels, width, height, .Nothing)
+    if room.palette.len() <= 16 { return out }
+    let filter = guess_filter(pixels, width, height)
+    if filter == .Nothing { return out }
+    let filtered = std.mem.take(mut room.filtered)
+    apply_filter(filter, pixels, width, height, mut filtered)
+    let other = room.pack_filtered(filtered, width, height, filter)
+    room.filtered = move filtered
+    if other.len() < out.len() { other } else { out }
+}
+
+/// `EncodeAlphaInternal`: a plane behind the byte that names its filter, packed if that is not longer.
+priv fn Room.pack_filtered(mut room: Room, plane: [u8], width: u64, height: u64, filter: Filter) -> Vec<u8> {
+    room.write_plane(plane, width, height)
+    let size = room.bits.size()
+    let packed = size <= plane.len()
+    let out: Vec<u8> = Vec.with_capacity(1 + std.num.min(size, plane.len()))
+    out.push(filter.number() << 2 | (if packed { 1 } else { 0 }))
+    if packed { room.bits.append_to(mut out) } else { out.push_bytes(plane) }
+    out
+}
+
+/// `ClampBits`: tiles of `2^wanted` pixels a side, larger ones where there would be more than `most`, and if there is only one the smallest
+/// size that covers the image.
+priv fn tile_size(width: u64, height: u64, wanted: u32, most: u64) -> u32 {
+    let bits = wanted
+    while bits < MOST_TILE_BITS && tiles_across(width, bits) * tiles_across(height, bits) > most { bits += 1 }
+    while bits > LEAST_TILE_BITS && tiles_across(width, bits - 1) * tiles_across(height, bits - 1) == 1 { bits -= 1 }
+    bits
+}
+
+/// `VP8LEncodeStream`: writes a plane into `room.bits` and leaves its values in `room.palette`.
+priv fn Room.write_plane(mut room: Room, plane: [u8], width: u64, height: u64) {
+    room.bits.clear()
+    room.palette.clear()
+    room.image.begin(tiles_across(width, 3), height, OPAQUE)
+    let two = pack_two(plane, width, height, mut room.image.low)
+    if two is .Some(met) {
+        if met.0 { room.palette.push(0) }
+        if met.1 { room.palette.push(255) }
+    } else { list_values(plane, mut room.palette) }
+    let colors = room.palette.len()
+    let tile_bits = tile_size(width, height, 5, 2600)
+    let form = if colors <= 16 { Form.Palette } else { choose_form(plane, width, height, colors, std.num.min(tile_bits, 5)) }
+    let most_cache_bits = MOST_CACHE_BITS
+    match form {
+        .Plain => {
+            room.image.begin(width, height, 0)
+            sys.bytes.copy(mut room.image.low.slice_mut(0, plane.len()), plane)
+        }
+        .Predicted => room.write_guesses(plane, width, height, tile_size(width, height, std.num.min(tile_bits, 5), 1 << 14))
+        .Palette => {
+            most_cache_bits = (64 - colors.leading_zeros()).to_u32()
+            // What `pack_two` made is the image already, unless its only value is 255.
+            let ready = two.is_some() && room.palette[0] == 0
+            sort_palette(mut room.palette)
+            if !ready {
+                room.image.begin(tiles_across(width, shared_bits(colors)), height, OPAQUE)
+                pack_by_palette(plane, width, height, room.palette, mut room.image.low)
+            }
+            room.write_palette()
+        }
+    }
+    room.bits.put(0, 1)
+    room.image.find_runs()
+    room.pen.write(room.image, colors <= 16, most_cache_bits, tile_bits, mut room.bits)
+}
+
+priv const OPAQUE: u32 = 0xff00_0000
+
+/// The values that occur, in ascending order.
+priv fn list_values(plane: [u8], mut values: Vec<u8>) {
+    let met: [bool; 256] = [false; 256]
+    for value in plane { met[value.to_u64()] = true }
+    for value in 0..256u64 { if met[value] { values.push(value.to_u8()) } }
+}
+
+/// `EncodePalette`: the palette as an image of the steps from value to value.
+@overflow(wrap)
+priv fn Room.write_palette(mut room: Room) {
+    let count = room.palette.len()
+    if count > 17 && room.palette[count - 1] == 0 { count -= 1 }
+    room.small.begin(count, 1, 0)
+    let before: u8 = 0
+    for k in 0..count {
+        room.small.low[k] = room.palette[k] - before
+        before = room.palette[k]
+    }
+    room.small.find_runs()
+    room.bits.put(1, 1)
+    room.bits.put(3, 2)
+    room.bits.put((count - 1).to_u32(), 8)
+    room.pen.write_small(room.small, PALETTE_EFFORT, mut room.bits)
+}
+
+/// `ApplyPredictFilter`: how the pixels of each tile are guessed, as an image of its own. What is left of the pixels becomes the image.
+priv fn Room.write_guesses(mut room: Room, plane: [u8], width: u64, height: u64, bits: u32) {
+    choose_guesses(plane, width, height, bits, mut room.modes)
+    let larger = enlarge_tiles(mut room.modes, width, height, bits)
+    guess_image(plane, width, height, room.modes, larger, mut room.image)
+    room.small.begin(tiles_across(width, larger), tiles_across(height, larger), OPAQUE)
+    for tile in 0..room.small.count { room.small.low[tile] = room.modes[tile].to_u8() }
+    room.small.find_runs()
+    room.bits.put(1, 1)
+    room.bits.put(0, 2)
+    room.bits.put(larger - LEAST_TILE_BITS, 3)
+    room.pen.write_small(room.small, IMAGE_EFFORT, mut room.bits)
+}

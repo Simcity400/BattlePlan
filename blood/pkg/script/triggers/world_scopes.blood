@@ -169,8 +169,12 @@ pub fn World.owned_states(world: World, mut notes: Notes, slot: u32) -> i32 fail
 
 /// The country that a tag means: itself while it has a state, then the first one that has its tag as the original one.
 pub fn World.resolve_tag(world: World, facts: Facts, mut notes: Notes, tag: str) -> u32 fails { Failure } {
+    if world.country(mut notes, tag) is .Some(slot) { return world.settled(mut notes, slot)? }
     if world.alias(facts, mut notes, tag) is .Some(why) { fail notes.refuse(why) }
-    let .Some(slot) = world.country(mut notes, tag) else { fail notes.refuse("country $tag has no recorded Countries row") }
+    fail notes.refuse("country $tag has no recorded Countries row")
+}
+/// The same for the country that has the tag itself.
+fn World.settled(world: World, mut notes: Notes, slot: u32) -> u32 fails { Failure } {
     if world.owned_states(mut notes, slot)? >= 1 { return slot }
     let raw = world.own_raw(mut notes, slot, "country slot $slot has no own raw tag")?
     let canonical = world.raw_slot(mut notes, raw)?
