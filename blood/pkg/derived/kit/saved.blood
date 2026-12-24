@@ -27,6 +27,11 @@ pub fn take_i64(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
     (low.to_u64() | record.codec.take_u32_le(bytes, mut at)?.to_u64() << 32).to_i64()
 }
 
+pub fn put_key(mut out: std.bytes.Bytes, key: uint.U128) {
+    out.push_u64_le(key.low_u64())
+    out.push_u64_le(key.high_u64())
+}
+
 pub fn take_key(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
     let low = take_i64(bytes, mut at)?.to_u64()
     uint.U128.from_halves(take_i64(bytes, mut at)?.to_u64(), low)

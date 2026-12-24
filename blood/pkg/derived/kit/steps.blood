@@ -1,0 +1,71 @@
+/// The rows of a table that an hour changed, each with what it was before.
+namespace derived.kit
+
+/// A row before and after an hour. A new row has no before, one that went has no now.
+pub struct RowStep<T> { pub key: uint.U128, pub now: Option<T>, pub before: Option<T> }
+
+/// Where the cells of a row stand: in the table, in the table with the old cells in their place, or among the rows that went.
+@derive(Copy)
+priv enum Place { Now(u64), Before(u64), Gone(u64) }
+
+/// The cells of one row, now or before.
+pub struct OldOrNew {
+    rows: view record.columnar.table.Table
+    changes: view record.columnar.store.Changes
+    /// Where the first old value of a cell stands, by its slot and column.
+    old: view Map<u64, u64>
+    place: Place
+}
+
+priv fn cell_place(slot: u64, column: u64) -> u64 { slot << 32 | column }
+
+pub fn OldOrNew.value(row: OldOrNew, column: u64) -> record.columnar.table.Value from { row } {
+    match row.place {
+        .Now(slot) => row.rows.value(slot, column)
+        .Before(slot) => if row.old.lookup(cell_place(slot, column)) is .Some(at) { row.changes.previous_value(at) } else { row.rows.value(slot, column) }
+        .Gone(at) => row.changes.dropped_value(at, column, row.rows.columns.len())
+    }
+}
+
+pub fn OldOrNew.number(row: OldOrNew, column: u64) -> Option<i64> { number_of(row.value(column)) }
+
+/// The rows of which one of these columns was written, the new ones, and then those that went. With `whole` every row, as if it
+/// were new. `read` makes something of a row and its key; it gives nothing for a row that lacks a cell it needs. The table's
+/// watch has to be `.Dropped`.
+pub fn row_steps<T>(hour: Hour, table: record.tables.Table, columns: u64, whole: bool, read: (uint.U128, OldOrNew) -> Option<T>) -> Vec<RowStep<T>> fails { record.Invalid } {
+    let rows = hour.table(table)
+    let changes = hour.changes(table)
+    let steps: Vec<RowStep<T>> = []
+    let old: Map<u64, u64> = Map.new()
+    if whole {
+        for slot in slots_of(rows) {
+            let key = rows.key(slot)
+            let now = read(key, OldOrNew { rows, changes, old, place: .Now(slot) })
+            if now.is_none() { lack_cells(table)? }
+            steps.push(RowStep { key, now, before: .None })
+        }
+        return steps
+    }
+    for at in 0..changes.previous.len() {
+        let place = cell_place(changes.previous[at].slot.to_u64(), changes.previous[at].column.to_u64())
+        if !old.contains(place) { old.insert(place, at) }
+    }
+    for own in hour.written_rows(table, columns) {
+        let slot = own.to_u64()
+        let key = rows.key(slot)
+        let now = read(key, OldOrNew { rows, changes, old, place: .Now(slot) })
+        let is_new = (try changes.inserted.binary_search(own)).is_ok()
+        let before: Option<T> = if is_new { .None } else { read(key, OldOrNew { rows, changes, old, place: .Before(slot) }) }
+        if now.is_none() || (before.is_none() && !is_new) { lack_cells(table)? }
+        steps.push(RowStep { key, now, before })
+    }
+    for at in 0..changes.dropped.len() {
+        let key = changes.dropped[at]
+        let before = read(key, OldOrNew { rows, changes, old, place: .Gone(at) })
+        if before.is_none() { lack_cells(table)? }
+        steps.push(RowStep { key, now: .None, before })
+    }
+    steps
+}
+
+priv fn lack_cells(table: record.tables.Table) fails { record.Invalid } { fail record.Invalid { why: "A ${table.name()} row's cells are not recorded" } }

@@ -1,0 +1,486 @@
+/// How much of each piece of equipment every country produced and spent over the run, and from which hour on that isn't known
+/// any more. The recorder counts it for each production line; here it is added up by country, design and kind.
+namespace derived.economy
+
+/// The amount that a production line spent: known, refused by the recorder, or of a recording that has none.
+@derive(Copy, Eq)
+priv enum LineSpent { Value(i64), Refused, NotRecorded }
+
+/// What the recorder counted for a production line.
+@derive(Copy)
+priv struct LineOutput { country: u32, variant: u64, units: i64, since: i32, ended: bool, exact: bool, spent: LineSpent, purpose: u8 }
+
+priv const LINE_COUNTRY: u64 = derived.kit.column(.ProductionLineOutput, "country")
+priv const LINE_VARIANT: u64 = derived.kit.column(.ProductionLineOutput, "variant")
+priv const LINE_UNITS: u64 = derived.kit.column(.ProductionLineOutput, "units")
+priv const LINE_SINCE: u64 = derived.kit.column(.ProductionLineOutput, "since_hour")
+priv const LINE_ENDED: u64 = derived.kit.column(.ProductionLineOutput, "ended")
+priv const LINE_EXACT: u64 = derived.kit.column(.ProductionLineOutput, "exact")
+priv const LINE_SPENT: u64 = derived.kit.column(.ProductionLineOutput, "spent_raw")
+priv const LINE_PURPOSE: u64 = derived.kit.column(.ProductionLineOutput, "purpose")
+priv const LINE_COLUMNS: u64 = derived.kit.columns(.ProductionLineOutput, "country variant units since_hour ended exact spent_raw purpose")
+priv const ROCKET_COLUMNS: u64 = derived.kit.columns(.RocketProductionOutput, "spent_raw instant_raw since_hour exact ticks inexact_ticks unknown_design_ticks unknown_country_ticks units units_exact deliveries inexact_deliveries")
+priv const EQUIPMENT_TOKEN: u64 = derived.kit.column(.VariantDefinitions, "equipment_token")
+priv const ARCHETYPE_TOKEN: u64 = derived.kit.column(.VariantDefinitions, "archetype_token")
+
+priv fn line_output(_key: uint.U128, row: derived.kit.OldOrNew) -> Option<LineOutput> {
+    let spent: LineSpent = match row.value(LINE_SPENT) {
+        .Number(raw) => .Value(raw)
+        .Missing => .Refused
+        _ => .NotRecorded
+    }
+    let raw = (row.number(LINE_PURPOSE) ?? 0).to_u8()
+    let purpose = (record.tables.base.OutputPurpose.from_raw(raw) ?? record.tables.base.OutputPurpose.Unknown).raw()
+    .Some(LineOutput {
+        country: row.number(LINE_COUNTRY)?.to_u32(), variant: row.number(LINE_VARIANT)?.to_u64(), units: row.number(LINE_UNITS)?, since: row.number(LINE_SINCE)?.to_i32()
+        ended: row.number(LINE_ENDED)? != 0, exact: row.number(LINE_EXACT)? != 0, spent, purpose
+    })
+}
+
+priv fn rocket_output(key: uint.U128, row: derived.kit.OldOrNew) -> Option<record.tables.domains.economy.RocketProductionOutputRow> {
+    let read = [row.number(0)?, row.number(1)?, row.number(2)?, row.number(3)?, row.number(4)?, row.number(5)?, row.number(6)?, row.number(7)?, row.number(8)?, row.number(9)?, row.number(10)?, row.number(11)?]
+    .Some(record.tables.domains.economy.RocketProductionOutputRow {
+        country: key.high_u64().to_u32(), variant: key.low_u64(), spent_raw: read[0], instant_raw: read[1], since_hour: read[2].to_i32(), exact: read[3] != 0, ticks: read[4].to_u64(), inexact_ticks: read[5].to_u64()
+        unknown_design_ticks: read[6].to_u64(), unknown_country_ticks: read[7].to_u64(), units: read[8], units_exact: read[9] != 0, deliveries: read[10].to_u64(), inexact_deliveries: read[11].to_u64()
+    })
+}
+
+priv const OUT_OF_RANGE: str = "A production total leaves its exact integer range"
+
+priv fn plus(a: i64, b: i64) -> i64 fails { record.Invalid } { if (try a.checked_add(b)) is .Ok(sum) { sum } else { fail record.Invalid { why: OUT_OF_RANGE } } }
+
+priv fn minus(a: i64, b: i64) -> i64 fails { record.Invalid } { if (try a.checked_sub(b)) is .Ok(difference) { difference } else { fail record.Invalid { why: OUT_OF_RANGE } } }
+
+priv fn total_key(country: u32, variant: u64, purpose: u8) -> uint.U128 { uint.U128.from_halves(country.to_u64() << 8 | variant >> 56, variant << 8 | purpose.to_u64()) }
+
+fn coverage_key(country: u32, source: u8) -> uint.U128 { uint.U128.from_u64(country.to_u64() << 8 | source.to_u64()) }
+
+/// What an hour adds to the total of a design.
+@derive(Copy)
+priv struct TotalDelta { units: i64, inexact: u32, spent: i64, reason: u8, unproven: i64 }
+
+priv const NO_DELTA: TotalDelta = TotalDelta { units: 0, inexact: 0, spent: 0, reason: record.tables.derived.ProductionTotalRow.KNOWN, unproven: 0 }
+
+/// The total of a design, as its row has it. `token` is the number of the text of its name.
+@derive(Copy)
+priv struct DesignTotal { units: i64, inexact: u32, spent: Option<i64>, reason: u8, unproven: Option<i64>, token: Option<u32>, archetype: u32 }
+
+priv const NO_TOTAL: DesignTotal = DesignTotal {
+    units: 0, inexact: 0, spent: .Some(0), reason: record.tables.derived.ProductionTotalRow.KNOWN, unproven: .Some(0), token: .None, archetype: record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE
+}
+
+priv fn DesignTotal.read(rows: record.columnar.table.Table, key: uint.U128) -> Option<DesignTotal> {
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let token: Option<u32> = if rows.value(slot, 5) is .Text(id) { .Some(id) } else { .None }
+    .Some(DesignTotal {
+        units: derived.kit.number(rows, slot, 0)?, inexact: derived.kit.number(rows, slot, 1)?.to_u32(), spent: derived.kit.number(rows, slot, 2), reason: derived.kit.number(rows, slot, 3)?.to_u8()
+        unproven: derived.kit.number(rows, slot, 4), token, archetype: derived.kit.number(rows, slot, 6)?.to_u32()
+    })
+}
+
+priv fn DesignTotal.with(old: DesignTotal, delta: TotalDelta, token: Option<u32>, archetype: Option<u32>) -> DesignTotal fails { record.Invalid } {
+    let new = old
+    if old.reason == record.tables.derived.ProductionTotalRow.KNOWN { new.reason = delta.reason }
+    let is_known = new.reason == record.tables.derived.ProductionTotalRow.KNOWN
+    new.units = plus(old.units, delta.units)?
+    new.inexact = old.inexact.saturating_add(delta.inexact)
+    new.spent = if is_known && old.spent is .Some(spent) { .Some(plus(spent, delta.spent)?) } else { .None }
+    new.unproven = if is_known && old.unproven is .Some(unproven) { .Some(plus(unproven, delta.unproven)?) } else { .None }
+    if token.is_some() { new.token = token }
+    new.archetype = archetype ?? old.archetype
+    new
+}
+
+/// The sum over the designs of a country or a kind.
+@derive(Copy, Eq)
+priv struct ProducedSum {
+    units: i64
+    /// How many of the designs have a count that isn't exact.
+    inexact: u32
+    spent: Option<i64>
+}
+
+priv fn ProducedSum.take(mut sum: ProducedSum, old: DesignTotal, new: DesignTotal) fails { record.Invalid } {
+    sum.units = plus(sum.units, minus(new.units, old.units)?)?
+    sum.inexact = (sum.inexact + if new.inexact > 0 { 1u32 } else { 0 }).saturating_sub(if old.inexact > 0 { 1 } else { 0 })
+    let spent: Option<i64> = .None
+    if sum.spent is .Some(so_far) && old.spent is .Some(before) && new.spent is .Some(now) { spent = .Some(plus(so_far, minus(now, before)?)?) }
+    sum.spent = spent
+}
+
+/// All of it, and without what was only refitted.
+@derive(Copy, Eq)
+priv struct ProducedSums { all: ProducedSum, without_refits: ProducedSum }
+
+priv const NO_SUM: ProducedSum = ProducedSum { units: 0, inexact: 0, spent: .Some(0) }
+priv const NO_SUMS: ProducedSums = ProducedSums { all: NO_SUM, without_refits: NO_SUM }
+
+priv fn ProducedSums.read(rows: record.columnar.table.Table, key: uint.U128) -> Option<ProducedSums> {
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    .Some(ProducedSums {
+        all: ProducedSum { units: derived.kit.number(rows, slot, 0)?, inexact: derived.kit.number(rows, slot, 1)?.to_u32(), spent: derived.kit.number(rows, slot, 2) }
+        without_refits: ProducedSum { units: derived.kit.number(rows, slot, 3)?, inexact: derived.kit.number(rows, slot, 4)?.to_u32(), spent: derived.kit.number(rows, slot, 5) }
+    })
+}
+
+priv fn ProducedSums.take(mut sums: ProducedSums, old: DesignTotal, new: DesignTotal, purpose: u8) fails { record.Invalid } {
+    sums.all.take(old, new)?
+    if purpose != record.tables.base.OutputPurpose.Refit.raw() { sums.without_refits.take(old, new)? }
+}
+
+priv fn spent_cell(spent: Option<i64>) -> record.columnar.table.Value from {} { if spent is .Some(known) { .Number(known) } else { .Unrecorded } }
+
+/// The cells of the sums, in the order in which the tables of countries and kinds have them.
+priv fn ProducedSums.cells(sums: ProducedSums) -> Vec<record.columnar.table.Value> from {} {
+    [
+        .Number(sums.all.units), .Number(sums.all.inexact.to_i64()), spent_cell(sums.all.spent)
+        .Number(sums.without_refits.units), .Number(sums.without_refits.inexact.to_i64()), spent_cell(sums.without_refits.spent)
+    ]
+}
+
+/// From when on the counts of a source are known, and from when on units and spending aren't any more.
+@derive(Copy, Eq)
+priv struct SourceCover { since: Option<i32>, units: Option<i32>, spending: Option<(i32, u8)> }
+
+priv const NO_COVER: SourceCover = SourceCover { since: .None, units: .None, spending: .None }
+
+priv fn SourceCover.read(rows: record.columnar.table.Table, key: uint.U128) -> Option<SourceCover> {
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let cover = NO_COVER
+    if derived.kit.number(rows, slot, 0) is .Some(since) { cover.since = .Some(since.to_i32()) }
+    if derived.kit.number(rows, slot, 1) is .Some(units) { cover.units = .Some(units.to_i32()) }
+    if derived.kit.number(rows, slot, 2) is .Some(spending) { cover.spending = .Some((spending.to_i32(), (derived.kit.number(rows, slot, 3) ?? 0).to_u8())) }
+    .Some(cover)
+}
+
+priv fn SourceCover.lose_units(mut cover: SourceCover, hour: i32) { cover.units = .Some(std.num.min(cover.units ?? hour, hour)) }
+
+priv fn SourceCover.lose_spending(mut cover: SourceCover, hour: i32, reason: u8) {
+    if cover.spending is .Some((from, _)) && from <= hour { return }
+    cover.spending = .Some((hour, reason))
+}
+
+priv fn SourceCover.tell(cover: SourceCover, mut out: derived.kit.Rows, country: u32, source: u8) {
+    let row = record.tables.derived.ProductionCoverageRow {
+        country, source, observation_since: cover.since, units_unknown_from: cover.units, spending_unknown_from: .None, spending_reason: record.tables.derived.ProductionTotalRow.KNOWN
+    }
+    if cover.spending is .Some((from, reason)) {
+        row.spending_unknown_from = .Some(from)
+        row.spending_reason = reason
+    }
+    out.put(.ProductionCoverage, row)
+}
+
+pub struct Production {
+    countries: Option<Box<derived.kit.Countries>>
+    /// The country that each line counts for, kept from its first output on. Nothing: nobody could tell it then.
+    pins: Map<uint.U128, Option<u32>>
+    /// Lines without output so far whose country nobody can tell yet.
+    untold: Set<uint.U128>
+}
+
+pub fn Production.new() -> Production { Production { countries: .None, pins: Map.new(), untold: Set.new() } }
+
+/// The first hour that some line is counted from.
+priv fn first_since(steps: [derived.kit.RowStep<LineOutput>]) -> Option<i32> {
+    let first: Option<i32> = .None
+    for step in steps { if step.now is .Some(row) { first = .Some(std.num.min(first ?? row.since, row.since)) } }
+    first
+}
+
+/// The country that a line counts for.
+priv fn Production.producer(mut writer: Production, countries: derived.kit.Countries, key: uint.U128, row: LineOutput) -> Option<u32> {
+    if writer.pins.lookup(key) is .Some(pin) { return pin }
+    let told = countries.country(row.country)
+    if told.is_some() || row.units != 0 || !row.exact {
+        let _ = writer.untold.remove(key)
+        writer.pins.insert(key, told)
+    } else { let _ = writer.untold.insert(key) }
+    told
+}
+
+/// Adds what the lines produced and spent in the hour. Everything begins anew when the recorder began to count anew.
+priv fn Production.add_lines(mut writer: Production, hour: derived.kit.Hour, countries: derived.kit.Countries, mut out: derived.kit.Rows, reread: bool) fails { record.Invalid } {
+    let at = hour.hour
+    let run_key = coverage_key(record.tables.derived.ProductionCoverageRow.RUN, record.tables.derived.ProductionCoverageRow.LINES)
+    let held_run = SourceCover.read(out.table(.ProductionCoverage), run_key)
+    let run = held_run ?? NO_COVER
+    let restart = hour.first || held_run.is_none()
+    let steps = derived.kit.row_steps(hour, .ProductionLineOutput, LINE_COLUMNS, restart, line_output)?
+    if run.since is .Some(since) {
+        if steps.any({ step => step.now is .Some(row) && row.since != since }) {
+            restart = true
+            steps = derived.kit.row_steps(hour, .ProductionLineOutput, LINE_COLUMNS, true, line_output)?
+            run = SourceCover { since: first_since(steps), ..NO_COVER }
+        }
+    } else { run.since = first_since(steps) }
+    if restart {
+        writer.pins.clear()
+        writer.untold.clear()
+    }
+    let left: Map<uint.U128, Option<u32>> = Map.new()
+    for step in steps {
+        if step.now.is_some() { continue }
+        if writer.pins.remove(step.key) is .Some(pin) { left.insert(step.key, pin) } else if writer.untold.remove(step.key) { left.insert(step.key, .None) }
+    }
+    if hour.fresh && !hour.first {
+        run.lose_units(at)
+        run.lose_spending(at, record.tables.derived.ProductionTotalRow.MISSED_PUBLICATION)
+        let rows = hour.table(.ProductionLineOutput)
+        writer.pins.retain { key, _ => rows.find(key) != derived.kit.NONE }
+        writer.untold.retain { key => rows.find(key) != derived.kit.NONE }
+    }
+    let deltas: Map<uint.U128, TotalDelta> = Map.new()
+    for step in steps {
+        let key = step.key
+        if step.now is .Some(now) {
+            let before = step.before ?? LineOutput { units: 0, exact: true, spent: .Value(0), ..now }
+            let units = minus(now.units, before.units)?
+            let spent: i64 = 0
+            let reason = record.tables.derived.ProductionTotalRow.KNOWN
+            match now.spent {
+                .Value(amount) => if before.spent is .Value(earlier) { spent = minus(amount, earlier)? }
+                .Refused => reason = record.tables.derived.ProductionTotalRow.SPENDING_UNAVAILABLE
+                .NotRecorded => reason = record.tables.derived.ProductionTotalRow.NOT_RECORDED
+            }
+            if writer.producer(countries, key, now) is .Some(country) {
+                let total = total_key(country, now.variant, now.purpose)
+                let delta = deltas.lookup(total) ?? NO_DELTA
+                delta.units = plus(delta.units, units)?
+                if before.exact && !now.exact { delta.inexact += 1 }
+                delta.spent = plus(delta.spent, spent)?
+                if delta.reason == record.tables.derived.ProductionTotalRow.KNOWN { delta.reason = reason }
+                if now.purpose == record.tables.base.OutputPurpose.Unknown.raw() {
+                    if spent == std.i64.MIN { fail record.Invalid { why: "Applied IC leaves its exact integer range" } }
+                    delta.unproven = plus(delta.unproven, std.num.max(spent, -spent))?
+                }
+                let _ = deltas.put(total, delta)
+            } else {
+                if units != 0 || !now.exact {
+                    run.lose_units(at)
+                    run.lose_spending(at, record.tables.derived.ProductionTotalRow.MISSED_PUBLICATION)
+                }
+                if spent != 0 || reason != record.tables.derived.ProductionTotalRow.KNOWN { run.lose_spending(at, record.tables.derived.ProductionTotalRow.SPENDING_UNAVAILABLE) }
+            }
+        } else if step.before is .Some(gone) && !gone.ended {
+            if (left.lookup(key) ?? countries.country(gone.country)) is .Some(country) {
+                let total = total_key(country, gone.variant, gone.purpose)
+                let delta = deltas.lookup(total) ?? NO_DELTA
+                if gone.exact { delta.inexact += 1 }
+                delta.reason = record.tables.derived.ProductionTotalRow.LOST_OUTPUT
+                let _ = deltas.put(total, delta)
+            } else {
+                run.lose_units(at)
+                run.lose_spending(at, record.tables.derived.ProductionTotalRow.MISSED_PUBLICATION)
+            }
+        }
+    }
+    if reread { writer.tell_untold(hour, countries) }
+    if held_run != .Some(run) { run.tell(mut out, record.tables.derived.ProductionCoverageRow.RUN, record.tables.derived.ProductionCoverageRow.LINES) }
+    add_totals(hour, countries, mut out, deltas, restart, reread)?
+}
+
+/// Looks again for the countries of lines that had none.
+priv fn Production.tell_untold(mut writer: Production, hour: derived.kit.Hour, countries: derived.kit.Countries) {
+    let rows = hour.table(.ProductionLineOutput)
+    for key in writer.untold.items_view().to_vec() {
+        let slot = rows.find(key)
+        if slot == derived.kit.NONE { continue }
+        let .Some(raw) = derived.kit.number(rows, slot, LINE_COUNTRY) else { continue }
+        let .Some(country) = countries.country(raw.to_u32()) else { continue }
+        let _ = writer.untold.remove(key)
+        writer.pins.insert(key, .Some(country))
+    }
+}
+
+/// The number of the text that spells a token.
+priv fn token_text(hour: derived.kit.Hour, token: u32) -> Option<u32> {
+    let rows = hour.table(.LexicalTokens)
+    let slot = rows.find(uint.U128.from_u64(token.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if rows.value(slot, 0) is .Text(id) { .Some(id) } else { .None }
+}
+
+/// The tokens of a design and of its kind.
+priv fn tokens_of(hour: derived.kit.Hour, variant: u64) -> Option<(u32, u32)> {
+    let rows = hour.table(.VariantDefinitions)
+    let slot = rows.find(uint.U128.from_u64(variant))
+    if slot == derived.kit.NONE { return .None }
+    .Some((derived.kit.number(rows, slot, EQUIPMENT_TOKEN)?.to_u32(), derived.kit.number(rows, slot, ARCHETYPE_TOKEN)?.to_u32()))
+}
+
+/// The sums that a row holds. With `restart` they begin with nothing.
+priv fn sums_held(out: derived.kit.Rows, table: record.tables.Table, key: uint.U128, restart: bool) -> ProducedSums { if restart { NO_SUMS } else { ProducedSums.read(out.table(table), key) ?? NO_SUMS } }
+
+priv fn add_totals(hour: derived.kit.Hour, countries: derived.kit.Countries, mut out: derived.kit.Rows, deltas: Map<uint.U128, TotalDelta>, restart: bool, reread: bool) fails { record.Invalid } {
+    if restart {
+        for key in derived.kit.keys_of(out.table(.ProductionTotals)) { out.delete(.ProductionTotals, key) }
+        for key in derived.kit.keys_of(out.table(.ProductionTypeTotals)) { out.delete(.ProductionTypeTotals, key) }
+    }
+    let rows: std.BTreeMap<u32, ProducedSums> = std.BTreeMap.new()
+    let kinds: std.BTreeMap<u64, ProducedSums> = std.BTreeMap.new()
+    let keys = deltas.keys_view().to_vec()
+    keys.sort_unstable()
+    for key in keys {
+        let (country, variant, purpose) = (key.shr(72).low_u64().to_u32(), key.shr(8).low_u64(), key.low_u64().to_u8())
+        let held: Option<DesignTotal> = if restart { .None } else { DesignTotal.read(out.table(.ProductionTotals), key) }
+        let old = held ?? NO_TOTAL
+        let (token, archetype): (Option<u32>, Option<u32>) = if tokens_of(hour, variant) is .Some((own, kind)) { (token_text(hour, own), .Some(kind)) } else { (.None, .None) }
+        let new = old.with(deltas.lookup(key) ?? NO_DELTA, token, archetype)?
+        let name: record.columnar.table.Value = if new.token is .Some(id) { .Text(id) } else { .Unrecorded }
+        out.set(.ProductionTotals, key, [.Number(new.units), .Number(new.inexact.to_i64()), spent_cell(new.spent), .Number(new.reason.to_i64()), spent_cell(new.unproven), name, .Number(new.archetype.to_i64())])
+        let row = rows.get_cloned(country) ?? sums_held(out, .ProductionCountryTotals, uint.U128.from_u64(country.to_u64()), restart)
+        row.take(old, new, purpose)?
+        rows.insert(country, row)
+        let has_moved = held.is_some() && old.archetype != new.archetype
+        for owner in [country, record.tables.derived.ProductionTypeTotalRow.WORLD] {
+            let steps: Vec<(u32, DesignTotal, DesignTotal)> = if has_moved { [(old.archetype, old, NO_TOTAL), (new.archetype, NO_TOTAL, new)] } else { [(new.archetype, old, new)] }
+            for (kind, from, to) in steps {
+                let place = owner.to_u64() << 32 | kind.to_u64()
+                let sums = kinds.get_cloned(place) ?? sums_held(out, .ProductionTypeTotals, uint.U128.from_u64(place), restart)
+                sums.take(from, to, purpose)?
+                kinds.insert(place, sums)
+            }
+        }
+    }
+    for (place, sums) in kinds.entries_cloned() {
+        let key = uint.U128.from_u64(place)
+        let types = out.table(.ProductionTypeTotals)
+        if !restart && ProducedSums.read(types, key) == .Some(sums) { continue }
+        let spelled: Option<u32> = if place.to_u32() == record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE { .None } else { token_text(hour, place.to_u32()) }
+        let slot = types.find(key)
+        if spelled.is_none() && place.to_u32() != record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE && slot != derived.kit.NONE && types.value(slot, 6) is .Text(id) { spelled = .Some(id) }
+        let cells = sums.cells()
+        cells.push(if spelled is .Some(id) { .Text(id) } else { .Unrecorded })
+        out.set(.ProductionTypeTotals, key, cells)
+    }
+    if restart || reread {
+        for slot in countries.held_slots() {
+            let .Some(country) = countries.holder(slot) else { continue }
+            if !rows.contains(country) { rows.insert(country, sums_held(out, .ProductionCountryTotals, uint.U128.from_u64(country.to_u64()), restart)) }
+        }
+        for key in derived.kit.keys_of(out.table(.ProductionCountryTotals)) {
+            let country = key.low_u64().to_u32()
+            if rows.contains(country) || countries.country(country) == .Some(country) { continue }
+            if restart || ProducedSums.read(out.table(.ProductionCountryTotals), key) == .Some(NO_SUMS) { out.delete(.ProductionCountryTotals, key) }
+        }
+    }
+    for (country, sums) in rows.entries_cloned() {
+        let key = uint.U128.from_u64(country.to_u64())
+        if restart || ProducedSums.read(out.table(.ProductionCountryTotals), key) != .Some(sums) { out.set(.ProductionCountryTotals, key, sums.cells()) }
+    }
+}
+
+/// Whether the counts of rockets went on as counts do: spending, then units. A count that goes back or changes without a tick
+/// was made anew.
+priv fn has_gone_on(before: record.tables.domains.economy.RocketProductionOutputRow, now: record.tables.domains.economy.RocketProductionOutputRow) -> (bool, bool) {
+    let is_same_spending = now.spent_raw == before.spent_raw && now.instant_raw == before.instant_raw
+    let spending = now.ticks >= before.ticks && now.inexact_ticks >= before.inexact_ticks && now.unknown_design_ticks >= before.unknown_design_ticks
+        && now.unknown_country_ticks >= before.unknown_country_ticks && (!now.exact || (before.exact && (now.ticks != before.ticks || is_same_spending)))
+    let units = now.deliveries >= before.deliveries && now.inexact_deliveries >= before.inexact_deliveries
+        && (!now.units_exact || (before.units_exact && (now.deliveries != before.deliveries || now.units == before.units)))
+    (spending, units)
+}
+
+/// Notes from when on the counts of rockets are known, for the run and for each country.
+priv fn cover_rockets(hour: derived.kit.Hour, countries: derived.kit.Countries, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let table = record.tables.Table.RocketProductionOutput
+    let (run_owner, source) = (record.tables.derived.ProductionCoverageRow.RUN, record.tables.derived.ProductionCoverageRow.ROCKET)
+    let rows = hour.table(table)
+    let world = rows.find(uint.U128.from_u64(0))
+    if !hour.is_complete(table) || world == derived.kit.NONE { return }
+    let .Some(since) = derived.kit.number(rows, world, 2) else { fail record.Invalid { why: "A ${table.name()} row's cells are not recorded" } }
+    let at = hour.hour
+    let run_key = coverage_key(run_owner, source)
+    let held_run = SourceCover.read(out.table(.ProductionCoverage), run_key)
+    let run = held_run ?? NO_COVER
+    let restart = held_run.is_none() || run.since != .Some(since.to_i32())
+    if restart {
+        run = SourceCover { since: .Some(since.to_i32()), ..NO_COVER }
+        for key in derived.kit.keys_of(out.table(.ProductionCoverage)) { if key.low_u64().to_u8() == source && key != run_key { out.delete(.ProductionCoverage, key) } }
+    }
+    let owners: std.BTreeMap<u32, SourceCover> = std.BTreeMap.new()
+    for step in derived.kit.row_steps(hour, table, ROCKET_COLUMNS, restart, rocket_output)? {
+        let (raw, variant) = (step.key.high_u64().to_u32(), step.key.low_u64())
+        let is_world = raw == 0 && variant == 0
+        let owner: Option<u32> = if raw == 0 { .None } else { countries.country(raw) }
+        let cover = run
+        if owner is .Some(country) { cover = owners.get_cloned(country) ?? (SourceCover.read(out.table(.ProductionCoverage), coverage_key(country, source)) ?? NO_COVER) }
+        if step.now is .Some(now) {
+            if step.before is .Some(before) {
+                let (spending, units) = has_gone_on(before, now)
+                if !spending { cover.lose_spending(at, record.tables.derived.ProductionTotalRow.ROCKET_INPUT_INEXACT) }
+                if !units { cover.lose_units(at) }
+            }
+            if owner.is_none() {
+                if !now.exact || (!is_world && (now.ticks != 0 || now.spent_raw != 0)) { cover.lose_spending(at, record.tables.derived.ProductionTotalRow.ROCKET_OWNER_UNREADABLE) }
+                if !now.units_exact || (!is_world && (now.deliveries != 0 || now.units != 0)) { cover.lose_units(at) }
+            }
+        } else {
+            cover.lose_units(at)
+            cover.lose_spending(at, record.tables.derived.ProductionTotalRow.LOST_OUTPUT)
+        }
+        if owner is .Some(country) { owners.insert(country, cover) } else { run = cover }
+    }
+    if restart || held_run != .Some(run) { run.tell(mut out, run_owner, source) }
+    for (country, cover) in owners.entries_cloned() {
+        if cover != NO_COVER && SourceCover.read(out.table(.ProductionCoverage), coverage_key(country, source)) != .Some(cover) { cover.tell(mut out, country, source) }
+    }
+}
+
+impl derived.kit.Writer for Production {
+    fn plan(_writer: Production) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Production"
+            tables: [.State(.ProductionTotals), .State(.ProductionCountryTotals), .State(.ProductionTypeTotals), .State(.ProductionCoverage)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .ProductionLineOutput, columns: LINE_COLUMNS, watch: .Dropped, required: true }
+                derived.kit.Read { table: .RocketProductionOutput, columns: ROCKET_COLUMNS, watch: .Dropped, required: false }
+                derived.kit.Read { table: .VariantDefinitions, columns: 1u64 << EQUIPMENT_TOKEN | 1u64 << ARCHETYPE_TOKEN, watch: .Changed, required: false }
+                derived.kit.Read { table: .LexicalTokens, columns: 1, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: Production) { writer = Production.new() }
+    fn hour(mut writer: Production, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let reread = hour.fresh || writer.countries.is_none() || derived.kit.countries_moved(hour)
+        let has_lines = reread || hour.wrote(.ProductionLineOutput, derived.kit.EVERY_COLUMN)
+        let has_rockets = hour.fresh || hour.wrote(.RocketProductionOutput, derived.kit.EVERY_COLUMN)
+        if !has_lines && !has_rockets { return }
+        let countries = if reread { derived.kit.Countries.read(hour) } else if writer.countries.take() is .Some(held) { held.take() } else { return }
+        if has_lines { writer.add_lines(hour, countries, mut out, reread)? }
+        if has_rockets { cover_rockets(hour, countries, mut out)? }
+        writer.countries = .Some(Box.new(move countries))
+    }
+    fn save(writer: Production, mut out: std.bytes.Bytes) {
+        let pins = writer.pins.keys_view().to_vec()
+        pins.sort_unstable()
+        record.codec.push_varint_u64(mut out, pins.len())
+        for key in pins {
+            derived.kit.put_key(mut out, key)
+            record.codec.push_varint_u64(mut out, if writer.pins.lookup(key) is .Some(.Some(country)) { country.to_u64() + 1 } else { 0 })
+        }
+        let untold = writer.untold.items_view().to_vec()
+        untold.sort_unstable()
+        record.codec.push_varint_u64(mut out, untold.len())
+        for key in untold { derived.kit.put_key(mut out, key) }
+    }
+    fn load(mut writer: Production, bytes: [u8]) fails { record.Invalid } {
+        writer = Production.new()
+        let at: u64 = 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Production's state counts more rows than it holds")? {
+            let key = derived.kit.take_key(bytes, mut at)?
+            let pin = record.columnar.leaf.take_varint(bytes, mut at)?
+            if pin > std.u32.MAX.to_u64() + 1 { fail record.Invalid { why: "A producer id past 32 bits" } }
+            writer.pins.insert(key, if pin == 0 { .None } else { .Some((pin - 1).to_u32()) })
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Production's state counts more rows than it holds")? { let _ = writer.untold.insert(derived.kit.take_key(bytes, mut at)?) }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: Production, _hour: derived.kit.Hour) {}
+}

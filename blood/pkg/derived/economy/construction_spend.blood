@@ -134,10 +134,7 @@ impl derived.kit.Writer for ConstructionSpend {
         record.codec.push_varint_u64(mut out, writer.lines.len())
         writer.lines.for_each { id, line =>
             record.codec.push_varint_u64(mut out, id)
-            for row in line.rows {
-                out.push_u64_le(row.low_u64())
-                out.push_u64_le(row.high_u64())
-            }
+            for row in line.rows { derived.kit.put_key(mut out, row) }
             out.push_u32_le(line.since.to_u32())
             out.push_byte(if line.base.is_some() { 1 } else { 0 })
             if line.base is .Some(base) { for amount in base { out.push_u64_le(amount.to_u64()) } }
