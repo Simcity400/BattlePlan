@@ -323,7 +323,7 @@ def prove_rows(check):
     judged("a goal in milliseconds, one frame in ten of 3.8 ms", NOT_MET, [*drags, *free(3.2)[:2], tenth_slower(on_a_free_machine(3.2, at=2), 3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, the first frame of a start on a free machine takes 5 ms", NOT_MET, [*drags, *free(3.2, first_ms=5)], "5.000 ms pass on a free machine in the first turn after the start")
     judged("a goal in milliseconds, the same where the first turn has so many frames that one is no twentieth", NOT_MET, [*drags, *free(3.2, first_ms=5, rounds=24)], "5.000 ms pass on a free machine in the first round after the start")
-    judged("a goal in milliseconds, the card takes 2 ms in the first turn after the start", NOT_MET, [*three(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), first_card_ms=2), *free(3.2)], "in the first turn after the start and 2.000 ms the card takes, together 5.200 ms")
+    judged("a goal in milliseconds, the card takes 2 ms in the first turn after the start", NOT_MET, [*three(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), first_card_ms=2, starts=5, pairs=24), *free(3.2)], "in the first turn after the start and 2.000 ms the card takes, together 5.200 ms")
     judged("a goal in milliseconds, five of six jumps on the free machine", FOR_NOTHING, [*drags, *free(3.2, rounds=5, starts=8)], "1 of the row's 6 inputs were left out")
     judged("a goal in milliseconds, two runs on a free machine", FOR_NOTHING, [*drags, *free(3.2)[:2]], "2 runs at different times on a free machine")
     judged("a goal in milliseconds, three runs on a free machine at once", FOR_NOTHING, [*drags, *(on_a_free_machine(3.2, emptied=True) for _ in range(3))], "1 runs at different times on a free machine")
