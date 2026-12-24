@@ -286,7 +286,7 @@ class Tool(Shared):
         blood.install(self.pin())
         self.write(self.tree.parent / "tools" / "blood" / "refused.py")
         piece, joined = self.tree / "pkg" / "collector" / "air" / "hooks.def", self.tree / "pkg" / "collector" / "native" / "hooks.def"
-        self.write(piece, "HOOK(wings, AIR, (u64))\n")
+        self.write(piece, "HOOK(wings, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
         ran = []
 
         def run(command, env, **options):
@@ -296,16 +296,16 @@ class Tool(Shared):
         quiet = self.write(blood.quiet_file(), "the lead times the drag")
 
         def changed(_):
-            self.write(piece, "HOOK(sorties, AIR, (u64))\n")
+            self.write(piece, "HOOK(sorties, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
             quiet.unlink()
 
         with mock.patch.object(tickets, "run", run):
             with mock.patch.object(tickets.time, "sleep", side_effect=changed), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(blood.main(["build", "--emit", "cdylib", "collector"]), 0)
             for at, command in enumerate((["check"], ["test", "pkg/collector"], ["refused"])):
-                self.write(piece, f"HOOK(wings_{at}, AIR, (u64))\n")
+                self.write(piece, f"HOOK(wings_{at}, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
                 self.assertEqual(blood.main(command), 0)
-            self.assertEqual(ran, [["HOOK(sorties, AIR, (u64))"], *([f"HOOK(wings_{at}, AIR, (u64))"] for at in range(3))])
+            self.assertEqual(ran, [["HOOK(sorties, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))"], *([f"HOOK(wings_{at}, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))"] for at in range(3))])
             self.write(piece, "wings\n")
             for command in ("check", "refused"):
                 self.assertIn("collector/air/hooks.def:1: ", self.refusal(command))
