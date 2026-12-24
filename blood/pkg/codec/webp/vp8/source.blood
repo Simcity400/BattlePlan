@@ -1,0 +1,44 @@
+/// The macroblock's own pixels: `VP8IteratorImport`.
+namespace codec.webp.vp8.source
+
+/// Copies macroblock x, y out of the planes: sixteen rows of 32 bytes, luma on the left, and in the first eight of them U and V on the right.
+/// Where the picture ends inside the macroblock, its last column and row are repeated.
+@inline(never)
+pub fn macroblock(planes: codec.webp.Planes, x: u64, y: u64, mut out: [u8; 512]) {
+    let width = planes.width
+    let half = (width + 1) / 2
+    if 16 * x + 16 > width || 16 * y + 16 > planes.height { return at_the_end(planes, x, y, mut out) }
+    let from = 16 * (y * width + x)
+    for i in 0..16u64 { std.simd.u8x16.store(std.simd.u8x16.load(planes.y, from + i * width), mut out, 32 * i) }
+    let side = 8 * (y * half + x)
+    for i in 0..8u64 {
+        std.bytes.store_u64_le_slice(mut out, 32 * i + 16, std.bytes.load_u64_le(planes.u, side + i * half))
+        std.bytes.store_u64_le_slice(mut out, 32 * i + 24, std.bytes.load_u64_le(planes.v, side + i * half))
+    }
+}
+
+@cold
+priv fn at_the_end(planes: codec.webp.Planes, x: u64, y: u64, mut out: [u8; 512]) {
+    let half = (planes.width + 1) / 2
+    let half_down = (planes.height + 1) / 2
+    for i in 0..16u64 {
+        let row = std.num.min(16 * y + i, planes.height - 1) * planes.width
+        for j in 0..16u64 { out[32 * i + j] = planes.y[row + std.num.min(16 * x + j, planes.width - 1)] }
+    }
+    for i in 0..8u64 {
+        let row = std.num.min(8 * y + i, half_down - 1) * half
+        for j in 0..8u64 {
+            let at = row + std.num.min(8 * x + j, half - 1)
+            out[32 * i + 16 + j] = planes.u[at]
+            out[32 * i + 24 + j] = planes.v[at]
+        }
+    }
+}
+
+/// `IsFlatSource16`: whether all pixels of luma are the same.
+@inline(never)
+pub fn is_flat(pixels: [u8; 512]) -> bool {
+    let first = std.simd.u8x16.splat(pixels[0])
+    for i in 0..16u64 { if !(std.simd.u8x16.load(pixels, 32 * i) == first).all() { return false } }
+    true
+}

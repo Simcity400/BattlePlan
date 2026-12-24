@@ -1,0 +1,431 @@
+/// 4x4 luma: `PickBestIntra4`. Each of the sixteen blocks is guessed from the finished blocks around it, so they come one after the other.
+/// Of the ten modes eight are tried side by side and the last two as a pair.
+///
+/// A mode wins with the lowest score, or with the lower number at the same score. So a mode may be left out as soon as something that its score
+/// can't be below is no better than the best score so far, and the order in which modes are looked at makes no difference.
+namespace codec.webp.vp8.fours
+
+/// `VP8FixedCostsI4[above][left][mode]`: what it costs to name a mode between the modes above and on the left.
+priv const NAMES: [i16; 1000] = [
+    40, 1151, 1723, 1874, 2103, 2019, 1628, 1777, 2226, 2137, 192, 469, 1296, 1308, 1849, 1794, 1781, 1703, 1713, 1522,
+    142, 910, 762, 1684, 1849, 1576, 1460, 1305, 1801, 1657, 559, 641, 1370, 421, 1182, 1569, 1612, 1725, 863, 1007,
+    299, 1059, 1256, 1108, 636, 1068, 1581, 1883, 869, 1142, 277, 1111, 707, 1362, 1089, 672, 1603, 1541, 1545, 1291,
+    214, 781, 1609, 1303, 1632, 2229, 726, 1560, 1713, 918, 152, 1037, 1046, 1759, 1983, 2174, 1358, 742, 1740, 1390,
+    512, 1046, 1420, 753, 752, 1297, 1486, 1613, 460, 1207, 424, 827, 1362, 719, 1462, 1202, 1199, 1476, 1199, 538,
+    240, 402, 1134, 1491, 1659, 1505, 1517, 1555, 1979, 2099, 467, 242, 960, 1232, 1714, 1620, 1834, 1570, 1676, 1391,
+    500, 455, 463, 1507, 1699, 1282, 1564, 982, 2114, 2114, 672, 643, 1372, 331, 1589, 1667, 1453, 1938, 996, 876,
+    458, 783, 1037, 911, 738, 968, 1165, 1518, 859, 1033, 504, 815, 504, 1139, 1219, 719, 1506, 1085, 1268, 1268,
+    333, 630, 1445, 1239, 1883, 3672, 799, 1548, 1865, 598, 399, 644, 746, 1342, 1856, 1350, 1493, 613, 1855, 1015,
+    622, 749, 1205, 608, 1066, 1408, 1290, 1406, 546, 971, 500, 753, 1041, 668, 1230, 1617, 1297, 1425, 1383, 523,
+    394, 553, 523, 1502, 1536, 981, 1608, 1142, 1666, 2181, 655, 430, 375, 1411, 1861, 1220, 1677, 1135, 1978, 1553,
+    690, 640, 245, 1954, 2070, 1194, 1528, 982, 1972, 2232, 559, 834, 741, 867, 1131, 980, 1225, 852, 1092, 784,
+    690, 875, 516, 959, 673, 894, 1056, 1190, 1528, 1126, 740, 951, 384, 1277, 1177, 492, 1579, 1155, 1846, 1513,
+    323, 775, 1062, 1776, 3062, 1274, 813, 1188, 1372, 655, 488, 971, 484, 1767, 1515, 1775, 1115, 503, 1539, 1461,
+    740, 1006, 998, 709, 851, 1230, 1337, 788, 741, 721, 522, 1073, 573, 1045, 1346, 887, 1046, 1146, 1203, 697,
+    105, 864, 1442, 1009, 1934, 1840, 1519, 1920, 1673, 1579, 534, 305, 1193, 683, 1388, 2164, 1802, 1894, 1264, 1170,
+    305, 518, 877, 1108, 1426, 3215, 1425, 1064, 1320, 1242, 683, 732, 1927, 257, 1493, 2048, 1858, 1552, 1055, 947,
+    394, 814, 1024, 660, 959, 1556, 1282, 1289, 893, 1047, 528, 615, 996, 940, 1201, 635, 1094, 2515, 803, 1358,
+    347, 614, 1609, 1187, 3133, 1345, 1007, 1339, 1017, 667, 218, 740, 878, 1605, 3650, 3650, 1345, 758, 1357, 1617,
+    672, 750, 1541, 558, 1257, 1599, 1870, 2135, 402, 1087, 592, 684, 1161, 430, 1092, 1497, 1475, 1489, 1095, 822,
+    228, 1056, 1059, 1368, 752, 982, 1512, 1518, 987, 1782, 494, 514, 818, 942, 965, 892, 1610, 1356, 1048, 1363,
+    512, 648, 591, 1042, 761, 991, 1196, 1454, 1309, 1463, 683, 749, 1043, 676, 841, 1396, 1133, 1138, 654, 939,
+    622, 1101, 1126, 994, 361, 1077, 1203, 1318, 877, 1219, 631, 1068, 857, 1650, 651, 477, 1650, 1419, 828, 1170,
+    555, 727, 1068, 1335, 3127, 1339, 820, 1331, 1077, 429, 504, 879, 624, 1398, 889, 889, 1392, 808, 891, 1406,
+    683, 1602, 1289, 977, 578, 983, 1280, 1708, 406, 1122, 399, 865, 1433, 1070, 1072, 764, 968, 1477, 1223, 678,
+    333, 760, 935, 1638, 1010, 529, 1646, 1410, 1472, 2219, 512, 494, 750, 1160, 1215, 610, 1870, 1868, 1628, 1169,
+    572, 646, 492, 1934, 1208, 603, 1580, 1099, 1398, 1995, 786, 789, 942, 581, 1018, 951, 1599, 1207, 731, 768,
+    690, 1015, 672, 1078, 582, 504, 1693, 1438, 1108, 2897, 768, 1267, 571, 2005, 1243, 244, 2881, 1380, 1786, 1453,
+    452, 899, 1293, 903, 1311, 3100, 465, 1311, 1319, 813, 394, 927, 942, 1103, 1358, 1104, 946, 593, 1363, 1109,
+    559, 1005, 1007, 1016, 658, 1173, 1021, 1164, 623, 1028, 564, 796, 632, 1005, 1014, 863, 2316, 1268, 938, 764,
+    266, 606, 1098, 1228, 1497, 1243, 948, 1030, 1734, 1461, 366, 585, 901, 1060, 1407, 1247, 876, 1134, 1620, 1054,
+    452, 565, 542, 1729, 1479, 1479, 1016, 886, 2938, 1150, 555, 1088, 1533, 950, 1354, 895, 834, 1019, 1021, 496,
+    704, 815, 1193, 971, 973, 640, 1217, 2214, 832, 578, 672, 1245, 579, 871, 875, 774, 872, 1273, 1027, 949,
+    296, 1134, 2050, 1784, 1636, 3425, 442, 1550, 2076, 722, 342, 982, 1259, 1846, 1848, 1848, 622, 568, 1847, 1052,
+    555, 1064, 1304, 828, 746, 1343, 1075, 1329, 1078, 494, 288, 1167, 1285, 1174, 1639, 1639, 833, 2254, 1304, 509,
+    342, 719, 767, 1866, 1757, 1270, 1246, 550, 1746, 2151, 483, 653, 694, 1509, 1459, 1410, 1218, 507, 1914, 1266,
+    488, 757, 447, 2979, 1813, 1268, 1654, 539, 1849, 2109, 522, 1097, 1085, 851, 1365, 1111, 851, 901, 961, 605,
+    709, 716, 841, 728, 736, 945, 941, 862, 2845, 1057, 512, 1323, 500, 1336, 1083, 681, 1342, 717, 1604, 1350,
+    452, 1155, 1372, 1900, 1501, 3290, 311, 944, 1919, 922, 403, 1520, 977, 2132, 1733, 3522, 1076, 276, 3335, 1547,
+    559, 1374, 1101, 615, 673, 2462, 974, 795, 984, 984, 547, 1122, 1062, 812, 1410, 951, 1140, 622, 1268, 651,
+    165, 982, 1235, 938, 1334, 1366, 1659, 1578, 964, 1612, 592, 422, 925, 847, 1139, 1112, 1387, 2036, 861, 1041,
+    403, 837, 732, 770, 941, 1658, 1250, 809, 1407, 1407, 896, 874, 1071, 381, 1568, 1722, 1437, 2192, 480, 1035,
+    640, 1098, 1012, 1032, 684, 1382, 1581, 2106, 416, 865, 559, 1005, 819, 914, 710, 770, 1418, 920, 838, 1435,
+    415, 1258, 1245, 870, 1278, 3067, 770, 1021, 1287, 522, 406, 990, 601, 1009, 1265, 1265, 1267, 759, 1017, 1277,
+    968, 1182, 1329, 788, 1032, 1292, 1705, 1714, 203, 1403, 732, 877, 1279, 471, 901, 1161, 1545, 1294, 755, 755,
+    111, 931, 1378, 1185, 1933, 1648, 1148, 1714, 1873, 1307, 406, 414, 1030, 1023, 1910, 1404, 1313, 1647, 1509, 793,
+    342, 640, 575, 1088, 1241, 1349, 1161, 1350, 1756, 1502, 559, 766, 1185, 357, 1682, 1428, 1329, 1897, 1219, 802,
+    473, 909, 1164, 771, 719, 2508, 1427, 1432, 722, 782, 342, 892, 785, 1145, 1150, 794, 1296, 1550, 973, 1057,
+    208, 1036, 1326, 1343, 1606, 3395, 815, 1455, 1618, 712, 228, 928, 890, 1046, 3499, 1711, 994, 829, 1720, 1318,
+    768, 724, 1058, 636, 991, 1075, 1319, 1324, 616, 825, 305, 1167, 1358, 899, 1587, 1587, 987, 1988, 1332, 501,
+]
+
+/// The cheapest of the modes 1 to 9 to name, by the modes above and on the left.
+priv const CHEAPEST: [u8; 100] = cheapest_names()
+priv fn cheapest_names() -> [u8; 100] {
+    let best: [u8; 100] = [1; 100]
+    for i in 0..100u64 { for mode in 2..10u64 { if NAMES[10 * i + mode] < NAMES[10 * i + best[i].to_u64()] { best[i] = mode.to_u8() } } }
+    best
+}
+
+/// What a guess other than DC pays, `FLATNESS_PENALTY`, if at most three levels but the first are left of it.
+priv const PENALTY: i16 = 140
+
+/// What saying "4x4" costs, and the least that a block's mode costs.
+priv const HEADER: i32 = 211
+priv const LEAST_NAME: i32 = 40
+
+/// Working memory for one block after the other.
+pub struct Room {
+    source: [simd<i16, 8>; 16]
+    guesses: [simd<u8, 16>; 10]
+    /// Pixels, levels and price entries of the eight ways in lanes.
+    seen: [i16; 128]
+    levels: [i16; 128]
+    places: [i16; 128]
+    /// Pixels and levels of the pair, see `pair.tried`.
+    pair_seen: [i16; 32]
+    pair_levels: [i16; 32]
+}
+
+pub fn Room.new() -> Room {
+    Room {
+        source: [std.simd.i16x8.splat(0); 16], guesses: [std.simd.u8x16.splat(0); 10], seen: [0; 128], levels: [0; 128], places: [0; 128]
+        pair_seen: [0; 32], pair_levels: [0; 32]
+    }
+}
+
+/// What surrounds the macroblock, as far as 4x4 luma asks for it.
+@derive(Copy)
+pub struct Job {
+    /// Four samples each, the first in the lowest byte: the row above, what follows it to the right, and the column on the left.
+    pub above: [u32; 5]
+    pub left: [u32; 4]
+    pub corner: u32
+    /// The modes of the four blocks above and on the left, a byte each.
+    pub modes_above: u32
+    pub modes_left: u32
+    /// A bit for each of these blocks that has levels.
+    pub filled_above: u32
+    pub filled_left: u32
+    /// The score to beat, that of 16x16.
+    pub goal: i64
+    /// `max_i4_header_bits_`
+    pub most_name_bits: u32
+}
+
+/// The best way found for one block. `bits` is what its levels, its name and the penalty cost together, as part of the score.
+priv struct Best { mode: u64, score: i32, bits: i32 }
+
+/// Codes the macroblock by fours: modes, levels, `filled` and `mode_bits` (without those of chroma) go to `block`, the pixels as a decoder will
+/// see them to `made`, 32 bytes a row. Answers false as soon as the score can't stay below the goal, or when naming the modes takes too many
+/// bits; then `block` and `made` hold rubbish.
+@inline(never) @overflow(wrap)
+pub fn Room.choose(
+    mut room: Room, job: Job, pixels: [u8; 512], textures: [i16; 16], s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices, mut made: [u8; 512],
+    mut block: codec.webp.vp8.Block
+) -> bool {
+    // Every block still to come costs at least this.
+    let least = ((LEAST_NAME + prices.least) * s.lambda_mode).to_i64()
+    let total = (HEADER * s.lambda_mode).to_i64()
+    if job.most_name_bits == 0 || total + 16 * least >= job.goal { return false }
+    let above = job.above
+    let modes_above = job.modes_above
+    let up = job.filled_above
+    let filled: u32 = 0
+    let names: i32 = 0
+    let own: [simd<u8, 16>; 4] = [std.simd.u8x16.splat(0); 4]
+    for y in 0..4u64 {
+        let left = job.left[y]
+        let corner = if y == 0 { job.corner } else { job.left[y - 1] >> 24 }
+        let mode_left = (job.modes_left >> (8 * y).to_u32()) & 255
+        let side = (job.filled_left >> y.to_u32()) & 1
+        by_columns(pixels, 128 * y, mut own)
+        for x in 0..4u64 {
+            let b = 4 * y + x
+            let shift = (8 * x).to_u32()
+            let named = 10 * (((modes_above >> shift) & 255) % 10).to_u64() + (mode_left % 10).to_u64()
+            let start = codec.webp.vp8.prices.start(((up >> x.to_u32()) & 1) + side)
+            let edge = codec.webp.vp8.guess.Edge { left, corner, above: above[x], beyond: above[x + 1] }
+            let rows: [u32; 4] = [0; 4]
+            let best = room.block(edge, own[x], textures[b], named, start, s, prices, 16 * b, mut rows, mut block.luma)
+            let some = (std.simd.i16x8.load_slice(block.luma, 16 * b) | std.simd.i16x8.load_slice(block.luma, 16 * b + 8)) != std.simd.i16x8.splat(0)
+            side = if some.any() { 1 } else { 0 }
+            up = (up & ~(1u32 << x.to_u32())) | (side << x.to_u32())
+            filled = filled | (side << b.to_u32())
+            names += NAMES[10 * named + best.mode].to_i32()
+            // The score with another weight for the bits.
+            total += (best.score - best.bits * (s.lambda_fours - s.lambda_mode)).to_i64()
+            if total + (15 - b).to_i64() * least >= job.goal || names > job.most_name_bits.to_i32() { return false }
+            block.luma_modes[b] = best.mode.to_u8()
+            mode_left = best.mode.to_u32()
+            modes_above = (modes_above & ~(255u32 << shift)) | (mode_left << shift)
+            let at = 128 * y + 4 * x
+            for j in 0..4u64 { std.bytes.store_u32_le_slice(mut made, at + 32 * j, rows[j]) }
+            corner = above[x] >> 24
+            above[x] = rows[3]
+            left = (rows[0] >> 24) | ((rows[1] >> 24) << 8) | ((rows[2] >> 24) << 16) | (rows[3] & 0xff00_0000)
+        }
+    }
+    block.by_fours = true
+    block.filled = filled
+    block.mode_bits = (HEADER + names).to_u32()
+    true
+}
+
+/// Four blocks side by side, each as sixteen bytes by columns.
+@inline(always)
+priv fn by_columns(pixels: [u8; 512], at: u64, mut out: [simd<u8, 16>; 4]) {
+    let i = at & 384
+    let a = std.simd.u8x16.load(pixels, i)
+    let b = std.simd.u8x16.load(pixels, i + 32)
+    let c = std.simd.u8x16.load(pixels, i + 64)
+    let d = std.simd.u8x16.load(pixels, i + 96)
+    let e = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(a, b))
+    let f = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(c, d))
+    let g = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(a, b))
+    let h = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(c, d))
+    out[0] = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_low(e, f))
+    out[1] = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_high(e, f))
+    out[2] = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_low(g, h))
+    out[3] = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_high(g, h))
+}
+
+/// Finds the best way for one block: its pixels go to `rows`, its levels to luma[at..at + 16]. `own` is the block itself by columns, `named`
+/// the row of `NAMES` for its neighbours.
+@inline(always) @overflow(wrap)
+priv fn Room.block(
+    mut room: Room, edge: codec.webp.vp8.guess.Edge, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings,
+    prices: codec.webp.vp8.prices.Prices, at: u64, mut rows: [u32; 4], mut luma: [i16; 256]
+) -> Best {
+    let plain = edge.corner * 0x0101_0101
+    if edge.left == plain && edge.above == plain && edge.beyond == plain {
+        return room.one_guess(edge.corner, own, texture, named, start, s, prices, at, mut rows, mut luma)
+    }
+    codec.webp.vp8.guess.fours(edge, mut room.guesses)
+    let best = room.eight(own, texture, named, start, s, prices)
+    room.last_two(own, texture, named, start, s, prices, at, mut best, mut rows, mut luma)
+    if best.mode < 8 {
+        let k = best.mode & 7
+        for j in 0..4u64 { rows[j] = row(room.seen[32 * j + k], room.seen[32 * j + 8 + k], room.seen[32 * j + 16 + k], room.seen[32 * j + 24 + k]) }
+        in_order(room.levels, k, at, mut luma)
+    }
+    best
+}
+
+@inline(always) @overflow(wrap)
+priv fn row(a: i16, b: i16, c: i16, d: i16) -> u32 { a.to_u32() | (b.to_u32() << 8) | (c.to_u32() << 16) | (d.to_u32() << 24) }
+
+/// The modes 0 to 7.
+@inline(always) @overflow(wrap)
+priv fn Room.eight(
+    mut room: Room, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices
+) -> Best {
+    spread(own, mut room.source)
+    let zero = std.simd.i16x8.splat(0)
+    let empty = zero
+    let marks = if s.luma.coarse {
+        codec.webp.vp8.transform.eight(codec.webp.vp8.quantiser.Coarse {}, room.source, texture, room.guesses, s.luma, mut room.seen, mut room.levels, mut empty)
+    } else {
+        codec.webp.vp8.transform.eight(codec.webp.vp8.quantiser.Fine {}, room.source, texture, room.guesses, s.luma, mut room.seen, mut room.levels, mut empty)
+    }
+    let largest = codec.webp.vp8.prices.places(room.levels, std.simd.i16x8.splat(start.to_i16()), true, mut room.places)
+    let penalty = std.simd.i16x8.splat(PENALTY) & std.simd.i16x8.select(empty > std.simd.i16x8.from_array([99, 11, 11, 11, 11, 11, 11, 11]), std.simd.i16x8.splat(-1), zero)
+    let names = std.simd.i16x8.load_slice(NAMES, named * 10) + penalty
+    let by = std.simd.i16x8.splat(s.lambda_fours.to_i16())
+    let texture_by = std.simd.i16x8.splat(s.lambda_texture.to_i16())
+    let low = distance(codec.webp.vp8.lanes.low_numbers(marks.squares), codec.webp.vp8.lanes.low_numbers(marks.texture), texture_by)
+    let high = distance(codec.webp.vp8.lanes.high_numbers(marks.squares), codec.webp.vp8.lanes.high_numbers(marks.texture), texture_by)
+    let far: [i32; 8] = [0; 8]
+    if codec.webp.vp8.transform.far_off(marks.squares) {
+        for k in 0..8u64 { far[k] = exact_distance(codec.webp.vp8.transform.exact_marks(room.source, room.seen, k), s) }
+        low = std.simd.i32x4.load_slice(far, 0)
+        high = std.simd.i32x4.load_slice(far, 4)
+    }
+    let scores: [i32; 8] = [0; 8]
+    let bits: [i16; 8] = [0; 8]
+    std.simd.i32x4.store_slice(low + std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.low_numbers(names)), by), mut scores, 0)
+    std.simd.i32x4.store_slice(high + std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.high_numbers(names)), by), mut scores, 4)
+    std.simd.i16x8.store_slice(names, mut bits, 0)
+    let trusted = !(largest > std.simd.i16x8.splat(126)).any()
+    let floor = prices.least * s.lambda_fours
+    let best = Best { mode: 0, score: std.i32.MAX, bits: 0 }
+    for k in 0..8u64 {
+        if scores[k] + floor < best.score {
+            let price = if trusted { codec.webp.vp8.prices.paid(prices.tables[codec.webp.vp8.prices.FOURS], room.places, k) } else { room.long_price(k, start, prices) }
+            let score = scores[k] + price.to_i32() * s.lambda_fours
+            if score < best.score { best = Best { mode: k, score, bits: price.to_i32() + bits[k].to_i32() } }
+        }
+    }
+    best
+}
+
+@cold
+priv fn Room.long_price(room: Room, k: u64, start: u32, prices: codec.webp.vp8.prices.Prices) -> u32 {
+    let luma: [i16; 256] = [0; 256]
+    in_order(room.levels, k & 7, 0, mut luma)
+    let levels: [i16; 16] = [0; 16]
+    for n in 0..16u64 { levels[n] = luma[n] }
+    prices.of(codec.webp.vp8.prices.FOURS, start, levels)
+}
+
+/// The pixels of a block given by columns, each in a whole vector and row by row.
+@inline(always)
+priv fn spread(own: simd<u8, 16>, mut out: [simd<i16, 8>; 16]) {
+    let left = codec.webp.vp8.lanes.widen_low(own).to_array()
+    let right = codec.webp.vp8.lanes.widen_high(own).to_array()
+    for y in 0..4u64 {
+        out[4 * y] = std.simd.i16x8.splat(left[y])
+        out[4 * y + 1] = std.simd.i16x8.splat(left[4 + y])
+        out[4 * y + 2] = std.simd.i16x8.splat(right[y])
+        out[4 * y + 3] = std.simd.i16x8.splat(right[4 + y])
+    }
+}
+
+/// 256 * (squares + (texture * by + 128 >> 8)) for four ways: the score without anything that has to be written.
+@inline(always) @overflow(wrap)
+priv fn distance(squares: simd<i32, 4>, texture: simd<i32, 4>, by: simd<i16, 8>) -> simd<i32, 4> {
+    let changed = std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(texture), by) + std.simd.i32x4.splat(128)
+    (squares << std.simd.i32x4.splat(8)) + (changed & std.simd.i32x4.splat(-256))
+}
+
+@overflow(wrap)
+priv fn exact_distance(marks: (i32, i32), s: codec.webp.vp8.Settings) -> i32 { 256 * (marks.0 + ((marks.1 * s.lambda_texture + 128) >> 8)) }
+
+/// The modes 8 and 9, unless naming them is already too dear. The levels of a new best go straight to `luma`.
+@inline(always) @overflow(wrap)
+priv fn Room.last_two(
+    mut room: Room, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices, at: u64,
+    mut best: Best, mut rows: [u32; 4], mut luma: [i16; 256]
+) {
+    let names = [NAMES[10 * named + 8].to_i32(), NAMES[10 * named + 9].to_i32()]
+    if (std.num.min(names[0], names[1]) + prices.least) * s.lambda_fours >= best.score { return }
+    let source = codec.webp.vp8.pair.beside(own, own)
+    let guess = codec.webp.vp8.pair.beside(room.guesses[8], room.guesses[9])
+    let marks = room.pair(source, texture, guess, s)
+    let far = room.pair_distances(marks, source, s)
+    for way in 0..2u64 {
+        let name = names[way] + penalty(marks.levels, way)
+        let score = far[way] + name * s.lambda_fours
+        if score + prices.least * s.lambda_fours >= best.score { continue }
+        let (a, b) = room.pair_order(way)
+        let price = prices.single(codec.webp.vp8.prices.FOURS, start, a, b).to_i32()
+        score += price * s.lambda_fours
+        if score >= best.score { continue }
+        best = Best { mode: 8 + way, score, bits: price + name }
+        std.simd.i16x8.store_slice(a, mut luma, at)
+        std.simd.i16x8.store_slice(b, mut luma, at + 8)
+        room.pair_rows(way, mut rows)
+    }
+}
+
+@inline(always)
+priv fn Room.pair(
+    mut room: Room, source: [simd<i16, 8>; 4], texture: i16, guess: [simd<i16, 8>; 4], s: codec.webp.vp8.Settings
+) -> codec.webp.vp8.pair.Marks {
+    if s.luma_pair.coarse {
+        codec.webp.vp8.pair.tried(codec.webp.vp8.quantiser.Coarse {}, source, texture.to_i32(), guess, s.luma_pair, mut room.pair_seen, mut room.pair_levels)
+    } else {
+        codec.webp.vp8.pair.tried(codec.webp.vp8.quantiser.Fine {}, source, texture.to_i32(), guess, s.luma_pair, mut room.pair_seen, mut room.pair_levels)
+    }
+}
+
+/// `distance` of the two ways.
+@inline(always) @overflow(wrap)
+priv fn Room.pair_distances(room: Room, marks: codec.webp.vp8.pair.Marks, source: [simd<i16, 8>; 4], s: codec.webp.vp8.Settings) -> [i32; 4] {
+    let far = distance(marks.squares, marks.texture, std.simd.i16x8.splat(s.lambda_texture.to_i16())).to_array()
+    let squares = marks.squares.to_array()
+    if squares[0] >= 11091 || squares[1] >= 11091 { return room.exact_pair(source, s) }
+    far
+}
+@cold
+priv fn Room.exact_pair(room: Room, source: [simd<i16, 8>; 4], s: codec.webp.vp8.Settings) -> [i32; 4] {
+    let far: [i32; 4] = [0; 4]
+    for way in 0..2u64 {
+        let ours: [i32; 16] = [0; 16]
+        let theirs: [i32; 16] = [0; 16]
+        for i in 0..16u64 {
+            ours[i] = room.pair_seen[2 * i + way].to_i32()
+            theirs[i] = source[i >> 2].to_array()[2 * (i & 3) + way].to_i32()
+        }
+        far[way] = exact_distance(codec.webp.vp8.transform.apart(mut ours, mut theirs), s)
+    }
+    far
+}
+
+/// The penalty of one of the two ways, whose levels are the bits 2 * place + way.
+@inline(always) @overflow(wrap)
+priv fn penalty(levels: u32, way: u64) -> i32 {
+    // Told apart before LLVM makes a vector of the two ways and builds it bit by bit.
+    let a = (levels & (0x5555_5554u32 << way.to_u32())).black_box()
+    let b = a & (a - 1)
+    let c = b & (b - 1)
+    if (c & (c - 1)) == 0 { PENALTY.to_i32() } else { 0 }
+}
+
+/// The levels of one of the two ways in the order of the file.
+@inline(always)
+priv fn Room.pair_order(room: Room, way: u64) -> (simd<i16, 8>, simd<i16, 8>) {
+    let l = room.pair_levels
+    let w = way & 1
+    (std.simd.i16x8.from_array([l[w], l[4 + w], l[8 + w], l[16 + w], l[12 + w], l[2 + w], l[6 + w], l[10 + w]]),
+        std.simd.i16x8.from_array([l[20 + w], l[24 + w], l[28 + w], l[18 + w], l[14 + w], l[22 + w], l[26 + w], l[30 + w]]))
+}
+@inline(always)
+priv fn Room.pair_rows(room: Room, way: u64, mut rows: [u32; 4]) {
+    let w = way & 1
+    for j in 0..4u64 { rows[j] = row(room.pair_seen[2 * j + w], room.pair_seen[8 + 2 * j + w], room.pair_seen[16 + 2 * j + w], room.pair_seen[24 + 2 * j + w]) }
+}
+
+/// Thirteen equal neighbours: all ten guesses are the same block, so one is tried, and what the names cost decides.
+@inline(never) @overflow(wrap)
+priv fn Room.one_guess(
+    mut room: Room, value: u32, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices,
+    at: u64, mut rows: [u32; 4], mut luma: [i16; 256]
+) -> Best {
+    let other = CHEAPEST[named].to_u64()
+    let first = NAMES[10 * named].to_i32()
+    let second = NAMES[10 * named + other].to_i32()
+    let guess = std.simd.u8x16.splat(value.to_u8())
+    if (own == guess).all() {
+        let zero = std.simd.i16x8.splat(0)
+        std.simd.i16x8.store_slice(zero, mut luma, at)
+        std.simd.i16x8.store_slice(zero, mut luma, at + 8)
+        let plain = value * 0x0101_0101
+        rows = [plain, plain, plain, plain]
+        let name = std.num.min(first, second + PENALTY.to_i32())
+        let price = prices.nothing(codec.webp.vp8.prices.FOURS, start).to_i32()
+        return Best { mode: if first <= second + PENALTY.to_i32() { 0 } else { other }, score: (price + name) * s.lambda_fours, bits: price + name }
+    }
+    let source = codec.webp.vp8.pair.beside(own, own)
+    let marks = room.pair(source, texture, codec.webp.vp8.pair.beside(guess, guess), s)
+    let far = room.pair_distances(marks, source, s)
+    second += penalty(marks.levels, 0)
+    let (a, b) = room.pair_order(0)
+    std.simd.i16x8.store_slice(a, mut luma, at)
+    std.simd.i16x8.store_slice(b, mut luma, at + 8)
+    room.pair_rows(0, mut rows)
+    let name = std.num.min(first, second)
+    let price = prices.single(codec.webp.vp8.prices.FOURS, start, a, b).to_i32()
+    Best { mode: if first <= second { 0 } else { other }, score: far[0] + (price + name) * s.lambda_fours, bits: price + name }
+}
+
+/// The levels of way k in the order of the file. Written out, because LLVM leaves a loop over a table a loop.
+@inline(always) @overflow(wrap)
+priv fn in_order(from: [i16; 128], k: u64, at: u64, mut to: [i16; 256]) {
+    to[at] = from[k]
+    to[at + 1] = from[8 + k]
+    to[at + 2] = from[32 + k]
+    to[at + 3] = from[64 + k]
+    to[at + 4] = from[40 + k]
+    to[at + 5] = from[16 + k]
+    to[at + 6] = from[24 + k]
+    to[at + 7] = from[48 + k]
+    to[at + 8] = from[72 + k]
+    to[at + 9] = from[96 + k]
+    to[at + 10] = from[104 + k]
+    to[at + 11] = from[80 + k]
+    to[at + 12] = from[56 + k]
+    to[at + 13] = from[88 + k]
+    to[at + 14] = from[112 + k]
+    to[at + 15] = from[120 + k]
+}

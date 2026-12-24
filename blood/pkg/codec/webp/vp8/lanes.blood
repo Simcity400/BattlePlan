@@ -1,0 +1,284 @@
+/// The instructions of SSE2 that std.simd has no name for, in the forms that LLVM 22 turns into exactly them for BLOOD_CPU=generic. Each was read in the
+/// machine code of a finished program.
+///
+/// WHICH FORM GIVES WHICH INSTRUCTIONS
+///   x + y, x - y, x * y, x & y, << and >> with splat(n), under @overflow(wrap)   paddw, psubw, pmullw, pand, psllw, psraw, one each. The attribute does
+///                                              not pass on to a helper: every function needs its own.
+///   (x >> splat(n)) & splat(65535 >> n)        psrlw: the only shift without sign for i16
+///   i16x8.madd                                 pmaddwd
+///   mulhi, mulhi_unsigned (below)              pmulhw, pmulhuw: eight products in i32, >> 16, .to_i16(), in one from_array
+///   from_array of lanes of one or two vectors  one punpck, pshufd, pshuflw or shufps if SSE2 has the shuffle, else a heap of them
+///   turn, pack_upper                           psrad 16 and packssdw. After any other shift scale the factors until it is 16: a clamp by min and max for the
+///                                              saturation costs some sixteen instructions more, because SSE2 has no minimum of i32.
+///   pack_bytes after a psrlw 8 or a comparison packuswb, packsswb. min and max before it stay as two instructions more.
+///   min(max(x, 0), 255) on i16x8               pmaxsw, pminsw. On bytes sat_add and sat_sub (paddusb, psubusb) clip for nothing.
+///   max(x, zero - x)                           pxor, psubw, pmaxsw. With s = x >> 15 at hand (x ^ s) - s: pxor, psubw; the same gives the sign back.
+///   average, average_bytes                     pavgw, pavgb. The carry of a 16-bit sum is the top bit of its mean.
+///   add_unsigned                               paddusw, by way of u16x16, the only type with it. `if s > 65535` gives eight instructions or more.
+///   select(x == zero, splat(-1), zero)         pcmpeqw
+///   boolx16.bitmask(x == y)                    pcmpeqb, pmovmskb
+///   widen_low, low_numbers                     punpcklbw, punpcklwd with a zero
+///   words, bytes, doubles                      nothing
+///
+/// WHAT LLVM SPOILS
+///   Two shuffles of the same lane type after each other become one, which SSE2 may not have (the guesses for a 4x4 block took 300 instructions that way).
+///   Change the lane type between them (bytes, then words, then doubles), or put the first ones into a function of their own.
+///   A zip with a vector of constants is taken apart into pinsrw: widen instead. A mean written as a loop over the lanes, too, if one lane is known.
+///   Two scalar chains that look alike become a vector, and a bitmask they begin with is then built bit by bit (over 100 instructions): .black_box() on each.
+///   to_array()[k] with k known only at run time copies the vector to the stack each time: store_slice into an array once and index that.
+///   A loop around a large body stays a loop, with the choices for x or y made at run time: write the four or sixteen steps out.
+///   Fixed arrays with constant indexes, or indexes like `k & 7`, have no checks at all; a slice has one for each load or store.
+///
+/// HELPERS THAT MUST VANISH
+///   The compiler cuts a program into parts and gives LLVM the body of a helper from another part only if (a) a function compiled there calls it itself, or
+///   (b) it is reached through @inline(always) helpers, at most five calls deep, and all of those together stay below 768 operations
+///   (compiler/emit/direct/leaves.blood). Past that `@inline(always)` is a call, without a word, and the kernel half as fast; it happened here after a change
+///   in another function. So a kernel is `@inline(never)` and calls each of its pieces itself at least once, a piece calls only the forms of this file, and
+///   variants are type parameters, not functions in between. A check for a release build: no function of this file is left in the finished program.
+namespace codec.webp.vp8.lanes
+
+/// pmulhw: the upper half of the signed product.
+@inline(always) @overflow(wrap)
+pub fn mulhi(x: simd<i16, 8>, by: i32) -> simd<i16, 8> {
+    let a = x.to_array()
+    std.simd.i16x8.from_array([
+        ((a[0].to_i32() * by) >> 16).to_i16(), ((a[1].to_i32() * by) >> 16).to_i16(), ((a[2].to_i32() * by) >> 16).to_i16(), ((a[3].to_i32() * by) >> 16).to_i16(),
+        ((a[4].to_i32() * by) >> 16).to_i16(), ((a[5].to_i32() * by) >> 16).to_i16(), ((a[6].to_i32() * by) >> 16).to_i16(), ((a[7].to_i32() * by) >> 16).to_i16()])
+}
+
+/// pmulhuw: the upper half of the unsigned product.
+@inline(always) @overflow(wrap)
+pub fn mulhi_unsigned(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([
+        ((a[0].to_u16().to_u32() * b[0].to_u16().to_u32()) >> 16).to_i16(), ((a[1].to_u16().to_u32() * b[1].to_u16().to_u32()) >> 16).to_i16(),
+        ((a[2].to_u16().to_u32() * b[2].to_u16().to_u32()) >> 16).to_i16(), ((a[3].to_u16().to_u32() * b[3].to_u16().to_u32()) >> 16).to_i16(),
+        ((a[4].to_u16().to_u32() * b[4].to_u16().to_u32()) >> 16).to_i16(), ((a[5].to_u16().to_u32() * b[5].to_u16().to_u32()) >> 16).to_i16(),
+        ((a[6].to_u16().to_u32() * b[6].to_u16().to_u32()) >> 16).to_i16(), ((a[7].to_u16().to_u32() * b[7].to_u16().to_u32()) >> 16).to_i16()])
+}
+
+/// punpcklwd and punpckhwd.
+@inline(always)
+pub fn zip_low(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]])
+}
+@inline(always)
+pub fn zip_high(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+
+/// psrad 16 and packssdw. LLVM leaves the clamp away only where it sees that nothing can be lost, and after a shift by 16 it does.
+@inline(always) @overflow(wrap)
+pub fn pack_upper(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i16, 8> {
+    let a = (x >> std.simd.i32x4.splat(16)).to_array(); let b = (y >> std.simd.i32x4.splat(16)).to_array()
+    std.simd.i16x8.from_array([a[0].to_i16(), a[1].to_i16(), a[2].to_i16(), a[3].to_i16(), b[0].to_i16(), b[1].to_i16(), b[2].to_i16(), b[3].to_i16()])
+}
+
+@inline(always)
+pub fn both(even: i16, odd: i16) -> simd<i16, 8> { std.simd.i16x8.from_array([even, odd, even, odd, even, odd, even, odd]) }
+
+/// pxor, psubw, pmaxsw.
+@inline(always) @overflow(wrap)
+pub fn magnitude(x: simd<i16, 8>) -> simd<i16, 8> { std.simd.i16x8.max(x, std.simd.i16x8.splat(0) - x) }
+
+/// (low, high) are pairs a, b: (a * k0 + b * k1 + r) >> 16, back in eight words.
+@inline(always) @overflow(wrap)
+pub fn turn(low: simd<i16, 8>, high: simd<i16, 8>, k: simd<i16, 8>, r: i32) -> simd<i16, 8> {
+    let round = std.simd.i32x4.splat(r)
+    pack_upper(std.simd.i16x8.madd(low, k) + round, std.simd.i16x8.madd(high, k) + round)
+}
+
+/// pavgw: (x + y + 1) >> 1 without sign. LLVM knows this form for what it is.
+@inline(always) @overflow(wrap)
+pub fn average(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> { (x | y) - (((x ^ y) >> std.simd.i16x8.splat(1)) & std.simd.i16x8.splat(0x7fff)) }
+
+/// packuswb, for words that LLVM sees are below 256 (after psrlw 8).
+@inline(always) @overflow(wrap)
+pub fn pack_bytes(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<u8, 16> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.u8x16.from_array([a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(), a[4].to_u8(), a[5].to_u8(), a[6].to_u8(), a[7].to_u8(),
+        b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8(), b[4].to_u8(), b[5].to_u8(), b[6].to_u8(), b[7].to_u8()])
+}
+
+/// psrlw 8.
+@inline(always) @overflow(wrap)
+pub fn upper_byte(x: simd<i16, 8>) -> simd<i16, 8> { (x >> std.simd.i16x8.splat(8)) & std.simd.i16x8.splat(255) }
+
+/// The words of x without sign, in the lower half of the only vector that has them.
+@inline(always)
+priv fn unsigned(x: simd<i16, 8>) -> simd<u16, 16> {
+    let a = x.to_array()
+    std.simd.u16x16.from_array([a[0].to_u16(), a[1].to_u16(), a[2].to_u16(), a[3].to_u16(), a[4].to_u16(), a[5].to_u16(), a[6].to_u16(), a[7].to_u16(), 0, 0, 0, 0, 0, 0, 0, 0])
+}
+@inline(always)
+priv fn lower_half(x: simd<u16, 16>) -> simd<i16, 8> {
+    let a = x.to_array()
+    std.simd.i16x8.from_array([a[0].to_i16(), a[1].to_i16(), a[2].to_i16(), a[3].to_i16(), a[4].to_i16(), a[5].to_i16(), a[6].to_i16(), a[7].to_i16()])
+}
+
+/// paddusw.
+@inline(always)
+pub fn add_unsigned(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> { lower_half(std.simd.u16x16.sat_add(unsigned(x), unsigned(y))) }
+
+/// punpckldq and punpckhdq on pairs of words.
+@inline(always)
+pub fn zip_low_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[0], a[1], b[0], b[1], a[2], a[3], b[2], b[3]])
+}
+@inline(always)
+pub fn zip_high_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[4], a[5], b[4], b[5], a[6], a[7], b[6], b[7]])
+}
+/// punpcklqdq and punpckhqdq.
+@inline(always)
+pub fn low_halves(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]])
+}
+@inline(always)
+pub fn high_halves(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]])
+}
+
+/// shufps on pairs of words: the pairs 0 and 2, or 1 and 3, of both.
+@inline(always)
+pub fn even_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[0], a[1], a[4], a[5], b[0], b[1], b[4], b[5]])
+}
+@inline(always)
+pub fn odd_pairs(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<i16, 8> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.i16x8.from_array([a[2], a[3], a[6], a[7], b[2], b[3], b[6], b[7]])
+}
+
+/// Turns four vectors of four pairs on their side.
+@inline(always)
+pub fn transpose(mut v: [simd<i16, 8>; 4]) {
+    let a = zip_low_pairs(v[0], v[1]); let b = zip_low_pairs(v[2], v[3])
+    let c = zip_high_pairs(v[0], v[1]); let d = zip_high_pairs(v[2], v[3])
+    v[0] = low_halves(a, b); v[1] = high_halves(a, b); v[2] = low_halves(c, d); v[3] = high_halves(c, d)
+}
+
+/// punpcklbw and punpckhbw with zero.
+@inline(always)
+pub fn widen_low(x: simd<u8, 16>) -> simd<i16, 8> {
+    let a = x.to_array()
+    std.simd.i16x8.from_array([a[0].to_i16(), a[1].to_i16(), a[2].to_i16(), a[3].to_i16(), a[4].to_i16(), a[5].to_i16(), a[6].to_i16(), a[7].to_i16()])
+}
+@inline(always)
+pub fn widen_high(x: simd<u8, 16>) -> simd<i16, 8> {
+    let a = x.to_array()
+    std.simd.i16x8.from_array([a[8].to_i16(), a[9].to_i16(), a[10].to_i16(), a[11].to_i16(), a[12].to_i16(), a[13].to_i16(), a[14].to_i16(), a[15].to_i16()])
+}
+
+/// The same 128 bits read as words, or as bytes. No instruction.
+@inline(always)
+pub fn words(v: simd<u8, 16>) -> simd<i16, 8> { let t = [0u8; 16]; std.simd.u8x16.store(v, mut t, 0); std.simd.i16x8.load(t, 0) }
+@inline(always)
+pub fn bytes(v: simd<i16, 8>) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.i16x8.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+@inline(always)
+pub fn doubles(v: simd<i16, 8>) -> simd<i32, 4> { let t = [0u8; 16]; std.simd.i16x8.store(v, mut t, 0); std.simd.i32x4.load(t, 0) }
+@inline(always)
+pub fn words_of_doubles(v: simd<i32, 4>) -> simd<i16, 8> { let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.i16x8.load(t, 0) }
+
+/// punpcklbw and punpckhbw.
+@inline(always)
+pub fn zip_low_bytes(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+@inline(always)
+pub fn zip_high_bytes(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a = x.to_array(); let b = y.to_array()
+    std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
+}
+
+/// pavgb: (x + y + 1) >> 1. LLVM knows this form for what it is; a loop over the lanes it takes apart where one of them is known.
+@inline(always) @overflow(wrap)
+pub fn average_bytes(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> { (x | y) - ((x ^ y) >> std.simd.u8x16.splat(1)) }
+
+/// (a + 2 * b + c + 2) >> 2 in bytes.
+@inline(always) @overflow(wrap)
+pub fn smooth_bytes(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>) -> simd<u8, 16> {
+    average_bytes(average_bytes(a, c) - ((a ^ c) & std.simd.u8x16.splat(1)), b)
+}
+
+/// movd and punpck: four words of 32 bits out of plain registers.
+@inline(always)
+pub fn quarters(a: u32, b: u32, c: u32, d: u32) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.u32x4.store(std.simd.u32x4.from_array([a, b, c, d]), mut t, 0); std.simd.u8x16.load(t, 0) }
+/// movd and pshufd 0.
+@inline(always)
+pub fn quarter_everywhere(a: u32) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.u32x4.store(std.simd.u32x4.splat(a), mut t, 0); std.simd.u8x16.load(t, 0) }
+/// movq to a plain register, for the lower half (0) or the upper (1).
+@inline(always)
+pub fn half(v: simd<u8, 16>, which: u64) -> u64 { let t = [0u8; 16]; std.simd.u8x16.store(v, mut t, 0); std.bytes.load_u64_le(t, 8 * which) }
+
+/// movq twice and punpcklqdq.
+@inline(always)
+pub fn halves(low: u64, high: u64) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, low); std.bytes.store_u64_le_slice(mut t, 8, high)
+    std.simd.u8x16.load(t, 0)
+}
+
+/// The upper half below: pshufd.
+@inline(always)
+pub fn upper_half(v: simd<u8, 16>) -> simd<u8, 16> {
+    let a = v.to_array()
+    std.simd.u8x16.from_array([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]])
+}
+/// punpckldq and punpckhdq. Shuffles of the same lane type one after the other become a single one, which SSE2 may not have; between lane types they stay.
+@inline(always)
+pub fn zip_low_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> { let a = x.to_array(); let b = y.to_array(); std.simd.i32x4.from_array([a[0], b[0], a[1], b[1]]) }
+@inline(always)
+pub fn zip_high_fours(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> { let a = x.to_array(); let b = y.to_array(); std.simd.i32x4.from_array([a[2], b[2], a[3], b[3]]) }
+@inline(always)
+pub fn bytes_of_doubles(v: simd<i32, 4>) -> simd<u8, 16> { let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.u8x16.load(t, 0) }
+
+/// punpcklwd and punpckhwd with zero: words without sign as numbers of 32 bits. A zip with a vector of zeros is taken apart into single lanes instead.
+@inline(always) @overflow(wrap)
+pub fn low_numbers(v: simd<i16, 8>) -> simd<i32, 4> { let a = v.to_array(); std.simd.i32x4.from_array([a[0].to_u16().to_i32(), a[1].to_u16().to_i32(), a[2].to_u16().to_i32(), a[3].to_u16().to_i32()]) }
+@inline(always) @overflow(wrap)
+pub fn high_numbers(v: simd<i16, 8>) -> simd<i32, 4> { let a = v.to_array(); std.simd.i32x4.from_array([a[4].to_u16().to_i32(), a[5].to_u16().to_i32(), a[6].to_u16().to_i32(), a[7].to_u16().to_i32()]) }
+
+/// From the lanes of `guess.two_rows` to blocks in their order, and back: one and the same shuffle.
+@inline(always)
+pub fn in_blocks(v: simd<i16, 8>) -> simd<i16, 8> {
+    let a = v.to_array()
+    std.simd.i16x8.from_array([a[0], a[4], a[2], a[6], a[1], a[5], a[3], a[7]])
+}
+
+/// Turns eight vectors of eight words on their side.
+@inline(always)
+pub fn transpose_eight(mut v: [simd<i16, 8>; 8]) {
+    let a0 = zip_low(v[0], v[1])
+    let a1 = zip_low(v[2], v[3])
+    let a2 = zip_low(v[4], v[5])
+    let a3 = zip_low(v[6], v[7])
+    let b0 = zip_high(v[0], v[1])
+    let b1 = zip_high(v[2], v[3])
+    let b2 = zip_high(v[4], v[5])
+    let b3 = zip_high(v[6], v[7])
+    let c0 = zip_low_pairs(a0, a1)
+    let c1 = zip_high_pairs(a0, a1)
+    let c2 = zip_low_pairs(a2, a3)
+    let c3 = zip_high_pairs(a2, a3)
+    let d0 = zip_low_pairs(b0, b1)
+    let d1 = zip_high_pairs(b0, b1)
+    let d2 = zip_low_pairs(b2, b3)
+    let d3 = zip_high_pairs(b2, b3)
+    v[0] = low_halves(c0, c2)
+    v[1] = high_halves(c0, c2)
+    v[2] = low_halves(c1, c3)
+    v[3] = high_halves(c1, c3)
+    v[4] = low_halves(d0, d2)
+    v[5] = high_halves(d0, d2)
+    v[6] = low_halves(d1, d3)
+    v[7] = high_halves(d1, d3)
+}

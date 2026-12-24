@@ -1,0 +1,329 @@
+/// 16x16 luma: `PickBestIntra16`. All sixteen blocks are guessed at once from the pixels around the macroblock, so eight of them lie side by
+/// side, in the lanes of `guess.two_rows`.
+///
+/// Bits weigh far more here than pixels, so all four modes are taken as far as their levels and price, and only then are pixels made, for
+/// the cheapest mode first. Most of the others are too dear by then.
+namespace codec.webp.vp8.whole
+
+/// `VP8FixedCostsI16`: what naming DC, TM, V and H costs.
+priv const NAMES: [i32; 4] = [663, 919, 872, 919]
+
+/// One mode before its pixels: the coefficients as the decoder will see them and the levels of both halves in lanes, the first levels in
+/// the order of the file, a flag for each block with levels (bit 24: the first ones), and the price of it all.
+pub struct Way { back: [[simd<i16, 8>; 16]; 2], levels: [[i16; 128]; 2], first: [i16; 16], filled: u32, price: i32 }
+
+pub struct Room {
+    ways: [Way; 4]
+    guess: [simd<i16, 8>; 16]
+    places: [i16; 128]
+    /// Pixels of the best mode and of the one being tried, in lanes.
+    seen: [[[i16; 128]; 2]; 2]
+}
+
+pub fn Room.new() -> Room {
+    let zero = std.simd.i16x8.splat(0)
+    let guess: [simd<i16, 8>; 16] = [zero; 16]
+    Room { ways: [way(), way(), way(), way()], guess, places: [0; 128], seen: [[[0; 128]; 2]; 2] }
+}
+priv fn way() -> Way {
+    let back: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
+    Way { back: [back, back], levels: [[0; 128]; 2], first: [0; 16], filled: 0, price: 0 }
+}
+
+/// What the macroblock needs to know of its surroundings.
+@derive(Copy)
+pub struct Job {
+    /// A bit for each of the four blocks above and on the left that has levels.
+    pub filled_above: u32
+    pub filled_left: u32
+    /// How many of the macroblocks above and on the left that have first levels.
+    pub first_neighbours: u32
+    /// All pixels of the macroblock are the same.
+    pub flat: bool
+    /// All neighbours are the same, so the four modes are.
+    pub one_guess: bool
+}
+
+/// The best mode. `score` weighs bits as the choice between 4x4 and 16x16 does.
+@derive(Copy)
+pub struct Answer { pub mode: u64, pub score: i64, pub name: i32, pub filled: u32, pub at: u64, pub squares: i32 }
+
+@inline(never) @overflow(wrap)
+pub fn Room.choose(
+    mut room: Room, job: Job, source: [[simd<i16, 8>; 16]; 2], textures: [simd<i16, 8>; 2], edges: codec.webp.vp8.guess.Edges, s: codec.webp.vp8.Settings,
+    prices: codec.webp.vp8.prices.Prices
+) -> Answer {
+    let count: u64 = if job.one_guess { 1 } else { 4 }
+    let floors: [i64; 4] = [std.i64.MAX; 4]
+    let doubled: [bool; 4] = [false; 4]
+    let flat = job.flat
+    for mode in 0..count {
+        room.price(mode, job, source, edges, s, prices)
+        floors[mode] = (room.ways[mode].price + NAMES[mode]).to_i64() * s.lambda_whole.to_i64()
+        // In a flat macroblock errors count twice, until one mode after the other has met a level that isn't a first one.
+        flat = flat && (room.ways[mode].filled & 0xffff) == 0
+        doubled[mode] = flat
+    }
+    let best = Answer { mode: 0, score: std.i64.MAX, name: 0, filled: 0, at: 0, squares: 0 }
+    let texture: i32 = 0
+    for _ in 0..count {
+        let mode: u64 = 0
+        for i in 1..count { if floors[i] < floors[mode] { mode = i } }
+        let floor = floors[mode]
+        if floor > best.score { break }
+        floors[mode] = std.i64.MAX
+        let at = best.at ^ 1
+        let (squares, change) = room.pixels(mode, at, source, textures, edges)
+        let changed = (s.lambda_texture * change + 128) >> 8
+        if doubled[mode] {
+            squares = 2 * squares
+            changed = 2 * changed
+        }
+        let score = floor + 256 * (squares + changed).to_i64()
+        if score > best.score || (score == best.score && mode > best.mode) { continue }
+        best = Answer { mode, score, name: NAMES[mode], filled: room.ways[mode].filled, at, squares }
+        texture = changed
+    }
+    let bits = (room.ways[best.mode & 3].price + best.name) * s.lambda_mode
+    best.score = bits.to_i64() + 256 * (best.squares + texture).to_i64()
+    best
+}
+
+/// Levels and price of one mode.
+@inline(always) @overflow(wrap)
+priv fn Room.price(
+    mut room: Room, mode: u64, job: Job, source: [[simd<i16, 8>; 16]; 2], edges: codec.webp.vp8.guess.Edges, s: codec.webp.vp8.Settings,
+    prices: codec.webp.vp8.prices.Prices
+) {
+    let m = mode & 3
+    codec.webp.vp8.guess.whole(edges, m, 0, mut room.guess)
+    codec.webp.vp8.transform.coefficients(source[0], room.guess, mut room.ways[m].back[0])
+    codec.webp.vp8.guess.whole(edges, m, 4, mut room.guess)
+    codec.webp.vp8.transform.coefficients(source[1], room.guess, mut room.ways[m].back[1])
+    let a = codec.webp.vp8.lanes.in_blocks(room.ways[m].back[0][0])
+    let b = codec.webp.vp8.lanes.in_blocks(room.ways[m].back[1][0])
+    let (early, late) = first_levels(mut a, mut b, s.first)
+    room.ways[m].back[0][0] = codec.webp.vp8.lanes.in_blocks(a)
+    room.ways[m].back[1][0] = codec.webp.vp8.lanes.in_blocks(b)
+    std.simd.i16x8.store_slice(early, mut room.ways[m].first, 0)
+    std.simd.i16x8.store_slice(late, mut room.ways[m].first, 8)
+    let some_first = ((early | late) != std.simd.i16x8.splat(0)).any()
+
+    let zeros = if s.luma.coarse {
+        let upper = codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.luma, mut room.ways[m].back[0], mut room.ways[m].levels[0])
+        (upper, codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.luma, mut room.ways[m].back[1], mut room.ways[m].levels[1]))
+    } else {
+        let upper = codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.luma, mut room.ways[m].back[0], mut room.ways[m].levels[0])
+        (upper, codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.luma, mut room.ways[m].back[1], mut room.ways[m].levels[1]))
+    }
+    let upper = some_levels(zeros.0)
+    let lower = some_levels(zeros.1)
+    let (starts, next) = starts_of(upper, lower, job)
+    let price = prices.single(codec.webp.vp8.prices.FIRST, codec.webp.vp8.prices.start(job.first_neighbours), early, late)
+    price += room.paid(m, 0, starts, prices) + room.paid(m, 1, next, prices)
+    let flags = codec.webp.vp8.lanes.pack_bytes(codec.webp.vp8.lanes.in_blocks(upper), codec.webp.vp8.lanes.in_blocks(lower))
+    room.ways[m].filled = std.simd.boolx16.bitmask(flags != std.simd.u8x16.splat(0)) | (if some_first { 1u32 << 24 } else { 0 })
+    room.ways[m].price = price.to_i32()
+}
+
+/// All ones for the blocks with a level behind the first.
+@inline(always)
+priv fn some_levels(zeros: simd<i16, 8>) -> simd<i16, 8> {
+    std.simd.i16x8.select(zeros == std.simd.i16x8.splat(15), std.simd.i16x8.splat(0), std.simd.i16x8.splat(-1))
+}
+
+/// Where the prices of the upper and of the lower eight blocks begin. A block looks at the ones above it and on its left: in lanes 1 3 5 7 lies
+/// what is below lanes 0 2 4 6, and 4 5, 2 3 and 6 7 follow each other from left to right behind 0 1.
+@inline(always) @overflow(wrap)
+priv fn starts_of(upper: simd<i16, 8>, lower: simd<i16, 8>, job: Job) -> (simd<i16, 8>, simd<i16, 8>) {
+    let sixteen = std.simd.i32x4.splat(16)
+    let u = codec.webp.vp8.lanes.doubles(upper)
+    let l = codec.webp.vp8.lanes.doubles(lower)
+    let a = job.filled_above
+    let above = std.simd.i16x8.from_array([flag(a, 0), 0, flag(a, 2), 0, flag(a, 1), 0, flag(a, 3), 0])
+    let over_upper = codec.webp.vp8.lanes.words_of_doubles(u << sixteen) | above
+    let over_lower = codec.webp.vp8.lanes.words_of_doubles(((u >> sixteen) & std.simd.i32x4.splat(65535)) | (l << sixteen))
+    let p = upper.to_array()
+    let q = lower.to_array()
+    let f = job.filled_left
+    let beside_upper = std.simd.i16x8.from_array([flag(f, 0), flag(f, 1), p[4], p[5], p[0], p[1], p[2], p[3]])
+    let beside_lower = std.simd.i16x8.from_array([flag(f, 2), flag(f, 3), q[4], q[5], q[0], q[1], q[2], q[3]])
+    (rows(over_upper + beside_upper), rows(over_lower + beside_lower))
+}
+@inline(always) @overflow(wrap)
+priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
+
+/// `prices.start` for eight blocks, from minus the number of their neighbours that have levels.
+@inline(always) @overflow(wrap)
+pub fn rows(neighbours: simd<i16, 8>) -> simd<i16, 8> {
+    let zero = std.simd.i16x8.splat(0)
+    let alone = std.simd.i16x8.select(neighbours == zero, std.simd.i16x8.splat(-1), zero) & std.simd.i16x8.splat(3)
+    (alone - neighbours) << std.simd.i16x8.splat(7)
+}
+
+/// The price of eight blocks without their first levels.
+@inline(always) @overflow(wrap)
+priv fn Room.paid(mut room: Room, m: u64, half: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
+    let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half], starts, false, mut room.places)
+    if (largest > std.simd.i16x8.splat(126)).any() { return long_prices(room.ways[m].levels[half], codec.webp.vp8.prices.REST, starts, prices) }
+    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places)
+}
+
+/// The same for levels that are too large for a table.
+@cold
+pub fn long_prices(levels: [i16; 128], kind: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
+    let sum: u32 = 0
+    for k in 0..8u64 {
+        let own: [i16; 16] = [0; 16]
+        for n in 0..16u64 { own[n] = levels[8 * PLACE[n].to_u64() + k] }
+        sum += prices.of(kind, starts.to_array()[k].to_u32(), own)
+    }
+    sum
+}
+/// `kZigzag`: the coefficient, counted row by row, that comes n-th in the file.
+priv const PLACE: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+/// `FTransformWHT`, `QuantizeBlockWHT` and `TransformWHT` of the first coefficients of the sixteen blocks, row by row in a and b. Answers the
+/// levels in the order of the file.
+@inline(always) @overflow(wrap)
+priv fn first_levels(mut a: simd<i16, 8>, mut b: simd<i16, 8>, s: codec.webp.vp8.quantiser.FirstSteps) -> (simd<i16, 8>, simd<i16, 8>) {
+    hadamard(mut a, mut b, 0, 1)
+    let l = quantise(s, 0, mut a).to_array()
+    let m = quantise(s, 1, mut b).to_array()
+    hadamard(mut a, mut b, 3, 3)
+    // They come by columns.
+    (std.simd.i16x8.from_array([l[0], l[4], l[1], l[2], l[5], m[0], m[4], m[1]]), std.simd.i16x8.from_array([l[6], l[3], l[7], m[2], m[5], m[6], m[3], m[7]]))
+}
+
+/// Both transforms of the first coefficients: forward with `shift` 1 and `round` 0, back with 3 and 3. Sixteen numbers by rows in two vectors
+/// become sixteen by columns, and by the second time they lie by rows again.
+@inline(always) @overflow(wrap)
+priv fn hadamard(mut a: simd<i16, 8>, mut b: simd<i16, 8>, round: i16, shift: i16) {
+    let (c, d) = one_side(a, b)
+    let e = codec.webp.vp8.lanes.zip_low(c, d)
+    let f = codec.webp.vp8.lanes.zip_high(c, d)
+    let (g, h) = one_side(codec.webp.vp8.lanes.zip_low(e, f), codec.webp.vp8.lanes.zip_high(e, f))
+    a = (g + std.simd.i16x8.splat(round)) >> std.simd.i16x8.splat(shift)
+    b = (h + std.simd.i16x8.splat(round)) >> std.simd.i16x8.splat(shift)
+}
+@inline(always) @overflow(wrap)
+priv fn one_side(a: simd<i16, 8>, b: simd<i16, 8>) -> (simd<i16, 8>, simd<i16, 8>) {
+    let s = a + b
+    let d = a - b
+    let p = codec.webp.vp8.lanes.low_halves(s, d)
+    let q = codec.webp.vp8.lanes.high_halves(s, d)
+    let v = p - q
+    (p + q, codec.webp.vp8.lanes.high_halves(v, codec.webp.vp8.lanes.low_halves(v, v)))
+}
+
+/// `Fine` for the first coefficients, which reach 16,327 and have no sharpening.
+@inline(always) @overflow(wrap)
+priv fn quantise(s: codec.webp.vp8.quantiser.FirstSteps, i: u64, mut x: simd<i16, 8>) -> simd<i16, 8> {
+    let sign = x >> std.simd.i16x8.splat(15)
+    let one = std.simd.i16x8.splat(1)
+    let c = (x ^ sign) - sign
+    let carry = (codec.webp.vp8.lanes.average(c * s.inverse[i], s.bias[i]) >> std.simd.i16x8.splat(15)) & one
+    let size = (codec.webp.vp8.lanes.mulhi_unsigned(c, s.inverse[i]) + carry) >> one
+    let level = (size ^ sign) - sign
+    x = level * s.step[i]
+    level
+}
+
+/// The pixels of a mode into `seen[at]`, and how far they are off: squared differences and texture.
+@inline(always) @overflow(wrap)
+priv fn Room.pixels(
+    mut room: Room, mode: u64, at: u64, source: [[simd<i16, 8>; 16]; 2], textures: [simd<i16, 8>; 2], edges: codec.webp.vp8.guess.Edges
+) -> (i32, i32) {
+    let m = mode & 3
+    let a = at & 1
+    codec.webp.vp8.guess.whole(edges, m, 0, mut room.guess)
+    let upper = codec.webp.vp8.transform.rebuilt(source[0], textures[0], room.guess, room.ways[m].back[0], mut room.seen[a][0])
+    codec.webp.vp8.guess.whole(edges, m, 4, mut room.guess)
+    let lower = codec.webp.vp8.transform.rebuilt(source[1], textures[1], room.guess, room.ways[m].back[1], mut room.seen[a][1])
+    if codec.webp.vp8.transform.far_off(upper.squares) || codec.webp.vp8.transform.far_off(lower.squares) { return exactly(source, room.seen[a]) }
+    (total(upper.squares) + total(lower.squares), total(upper.texture) + total(lower.texture))
+}
+@cold
+priv fn exactly(source: [[simd<i16, 8>; 16]; 2], seen: [[i16; 128]; 2]) -> (i32, i32) {
+    let squares: i32 = 0
+    let texture: i32 = 0
+    for half in 0..2u64 { for k in 0..8u64 {
+        let (a, b) = codec.webp.vp8.transform.exact_marks(source[half], seen[half], k)
+        squares += a
+        texture += b
+    } }
+    (squares, texture)
+}
+
+/// The sum of eight words without sign.
+@inline(always) @overflow(wrap)
+pub fn total(v: simd<i16, 8>) -> i32 { std.simd.i32x4.reduce_add(codec.webp.vp8.lanes.low_numbers(v) + codec.webp.vp8.lanes.high_numbers(v)) }
+
+/// Writes the answer down: levels to `block`, pixels to `made`, 32 bytes a row.
+@inline(never) @overflow(wrap)
+pub fn Room.write(room: Room, answer: Answer, mut made: [u8; 512], mut block: codec.webp.vp8.Block) {
+    let m = answer.mode & 3
+    block.by_fours = false
+    block.luma_modes[0] = m.to_u8()
+    block.first = room.ways[m].first
+    levels_down(room.ways[m].levels[0], 0, mut block.luma)
+    levels_down(room.ways[m].levels[1], 128, mut block.luma)
+    for b in 0..16u64 { block.luma[16 * b] = 0 }
+    block.filled = answer.filled
+    block.mode_bits = answer.name.to_u32()
+    pixels_down(room.seen[answer.at & 1][0], 0, mut made)
+    pixels_down(room.seen[answer.at & 1][1], 256, mut made)
+}
+
+/// The levels of eight blocks out of their lanes, block after block and in the order of the file, to to[at..at + 128].
+@inline(always) @overflow(wrap)
+priv fn levels_down(levels: [i16; 128], at: u64, mut to: [i16; 256]) {
+    let v = turned(levels, 0)
+    let w = turned(levels, 8)
+    for k in 0..8u64 {
+        let lane = BLOCK[k].to_u64()
+        std.simd.i16x8.store_slice(v[lane], mut to, at + 16 * k)
+        std.simd.i16x8.store_slice(w[lane], mut to, at + 16 * k + 8)
+    }
+}
+/// The lane that holds block k of the eight, counted row by row.
+priv const BLOCK: [u8; 8] = [0, 4, 2, 6, 1, 5, 3, 7]
+
+/// The eight levels from place `from` of the file on, a vector for each lane.
+@inline(always)
+pub fn turned(levels: [i16; 128], from: u64) -> [simd<i16, 8>; 8] {
+    let v: [simd<i16, 8>; 8] = [std.simd.i16x8.splat(0); 8]
+    for n in 0..8u64 { v[n] = std.simd.i16x8.load_slice(levels, 8 * PLACE[from + n].to_u64()) }
+    codec.webp.vp8.lanes.transpose_eight(mut v)
+    v
+}
+
+/// The pixels of eight blocks out of their lanes, to eight rows of sixteen from byte `at` on: `guess.two_rows` the other way round.
+@inline(always) @overflow(wrap)
+pub fn pixels_down(seen: [i16; 128], at: u64, mut made: [u8; 512]) {
+    for y in 0..4u64 {
+        let p = std.simd.i16x8.load_slice(seen, 32 * y)
+        let q = std.simd.i16x8.load_slice(seen, 32 * y + 8)
+        let r = std.simd.i16x8.load_slice(seen, 32 * y + 16)
+        let s = std.simd.i16x8.load_slice(seen, 32 * y + 24)
+        let a = codec.webp.vp8.lanes.zip_low(p, q)
+        let b = codec.webp.vp8.lanes.zip_high(p, q)
+        let c = codec.webp.vp8.lanes.zip_low(r, s)
+        let d = codec.webp.vp8.lanes.zip_high(r, s)
+        // Blocks 0 and 4, 2 and 6, 1 and 5, 3 and 7.
+        let e = codec.webp.vp8.lanes.zip_low_pairs(a, c)
+        let f = codec.webp.vp8.lanes.zip_high_pairs(a, c)
+        let g = codec.webp.vp8.lanes.zip_low_pairs(b, d)
+        let h = codec.webp.vp8.lanes.zip_high_pairs(b, d)
+        let upper = codec.webp.vp8.lanes.pack_bytes(codec.webp.vp8.lanes.low_halves(e, g), codec.webp.vp8.lanes.low_halves(f, h))
+        let lower = codec.webp.vp8.lanes.pack_bytes(codec.webp.vp8.lanes.high_halves(e, g), codec.webp.vp8.lanes.high_halves(f, h))
+        std.simd.u8x16.store(upper, mut made, at + 32 * y)
+        std.simd.u8x16.store(lower, mut made, at + 128 + 32 * y)
+    }
+}
+
+/// `StoreMaxDelta`: the largest of the three lowest first levels behind the very first.
+pub fn Room.steepest(room: Room, answer: Answer) -> u32 {
+    let first = room.ways[answer.mode & 3].first
+    std.num.max(std.num.max(first[1].to_i32().unsigned_abs(), first[2].to_i32().unsigned_abs()), first[4].to_i32().unsigned_abs())
+}

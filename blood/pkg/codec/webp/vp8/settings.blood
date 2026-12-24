@@ -1,0 +1,114 @@
+namespace codec.webp.vp8
+
+/// The quantiser of one pass and all that follows from it, `VP8SetSegmentParams` for one segment.
+pub struct Settings {
+    /// `quant_`, 0 to 127.
+    pub index: u32
+    /// The filter level before `Chooser.sharpest` is looked at.
+    pub filter_level: u32
+    luma: codec.webp.vp8.quantiser.Steps
+    /// The same steps for two ways side by side.
+    luma_pair: codec.webp.vp8.quantiser.PairSteps
+    chroma: codec.webp.vp8.quantiser.Steps
+    /// The first coefficients of the luma blocks, transformed once more.
+    first: codec.webp.vp8.quantiser.FirstSteps
+    /// The first coefficients of the chroma blocks, one after the other because each takes over the error of its neighbours.
+    chroma_first: codec.webp.vp8.quantiser.Step
+    /// What a 256th of a bit costs in squared differences / 256, while the modes of one kind compete.
+    lambda_fours: i32
+    lambda_whole: i32
+    lambda_chroma: i32
+    /// The same while 4x4 competes with 16x16.
+    lambda_mode: i32
+    /// The weight of a change in texture, `tlambda_`.
+    lambda_texture: i32
+    /// Above this many squared differences a macroblock without details counts for `Chooser.sharpest`.
+    least_squares: i32
+}
+
+/// The least quality that gives each quantiser. libwebp works out `127 * (1 - cbrt(x))`, x being two thirds of the quality below 75 and
+/// twice the quality less 100 above, through the C runtime's `pow`. That was asked for every f32 from 0 to 100: the quantiser never rises
+/// with the quality, so these limits say the same without `pow`.
+priv const LEAST_QUALITY: [f32; 128] = [
+    98.82818f32, 97.674805f32, 96.53974f32, 95.42283f32, 94.323944f32, 93.24292f32, 92.17962f32, 91.13389f32,
+    90.10559f32, 89.094574f32, 88.10069f32, 87.1238f32, 86.16375f32, 85.2204f32, 84.29359f32, 83.38319f32,
+    82.489044f32, 81.61101f32, 80.74894f32, 79.90269f32, 79.072105f32, 78.25705f32, 77.45737f32, 76.67292f32,
+    75.90356f32, 75.14913f32, 73.2285f32, 71.053535f32, 68.92207f32, 66.83367f32, 64.78789f32, 62.784283f32,
+    60.82242f32, 58.90185f32, 57.022152f32, 55.18287f32, 53.38357f32, 51.623817f32, 49.903168f32, 48.221184f32,
+    46.577423f32, 44.97145f32, 43.402824f32, 41.8711f32, 40.37585f32, 38.916626f32, 37.49299f32, 36.104504f32,
+    34.75073f32, 33.431225f32, 32.145554f32, 30.89327f32, 29.673944f32, 28.48713f32, 27.33239f32, 26.209284f32,
+    25.117374f32, 24.05622f32, 23.025383f32, 22.024422f32, 21.0529f32, 20.110376f32, 19.196411f32, 18.310566f32,
+    17.452402f32, 16.621477f32, 15.817355f32, 15.039595f32, 14.287758f32, 13.561405f32, 12.860095f32, 12.183391f32,
+    11.530852f32, 10.902039f32, 10.296513f32, 9.713833f32, 9.153563f32, 8.615259f32, 8.098486f32, 7.6028023f32,
+    7.127769f32, 6.6729465f32, 6.237896f32, 5.822178f32, 5.425353f32, 5.0469813f32, 4.6866236f32, 4.343841f32,
+    4.018194f32, 3.709243f32, 3.4165487f32, 3.1396718f32, 2.8781729f32, 2.6316125f32, 2.3995514f32, 2.1815503f32,
+    1.9771694f32, 1.7859697f32, 1.6075119f32, 1.4413565f32, 1.2870641f32, 1.1441953f32, 1.0123107f32, 0.8909711f32,
+    0.779737f32, 0.67816913f32, 0.58582795f32, 0.5022743f32, 0.4270686f32, 0.3597716f32, 0.29994392f32, 0.24714617f32,
+    0.20093898f32, 0.16088301f32, 0.12653884f32, 0.097467124f32, 0.07322849f32, 0.053383574f32, 0.03749299f32,
+    0.025117373f32, 0.015817355f32, 0.009153562f32, 0.004686624f32, 0.0019771694f32, 0.000585828f32, 7.32285e-05f32,
+    1e-45f32, 0.0f32,
+]
+
+/// `kDcTable`, `kAcTable` and `kAcTable2`: the step of the first coefficient, of the others, and of the others among the first ones.
+priv const FIRST_STEP: [u8; 128] = [
+    4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 25, 25, 26, 27, 28,
+    29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+    59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118, 122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 143,
+    145, 148, 151, 154, 157,
+]
+priv const STEP: [u16; 128] = [
+    4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76,
+    78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140,
+    143, 146, 149, 152, 155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 234,
+    239, 245, 249, 254, 259, 264, 269, 274, 279, 284,
+]
+priv const STEP_AMONG_FIRST: [u16; 128] = [
+    8, 8, 9, 10, 12, 13, 15, 17, 18, 20, 21, 23, 24, 26, 27, 29, 31, 32, 34, 35, 37, 38, 40, 41, 43, 44, 46, 48, 49, 51, 52, 54,
+    55, 57, 58, 60, 62, 63, 65, 66, 68, 69, 71, 72, 74, 75, 77, 79, 80, 82, 83, 85, 86, 88, 89, 93, 96, 99, 102, 105, 108, 111, 114,
+    117, 120, 124, 127, 130, 133, 136, 139, 142, 145, 148, 151, 155, 158, 161, 164, 167, 170, 173, 176, 179, 184, 189, 193, 198, 203,
+    207, 212, 217, 221, 226, 230, 235, 240, 244, 249, 254, 258, 263, 268, 274, 280, 286, 292, 299, 305, 311, 317, 323, 330, 336, 342,
+    348, 354, 362, 370, 379, 385, 393, 401, 409, 416, 424, 432, 440,
+]
+
+/// `quality` is 0 to 100, also a broken number between two passes of the search for a size. `filter_strength` is 0 or 60.
+pub fn Settings.new(quality: f32, filter_strength: u32) -> Settings {
+    let index: u64 = 0
+    while index < 127 && quality < LEAST_QUALITY[index] { index += 1 }
+    Settings.at(index, filter_strength)
+}
+
+/// The settings of quantiser `index`, 0 to 127.
+fn Settings.at(index: u64, filter_strength: u32) -> Settings {
+    let first = FIRST_STEP[index].to_u32()
+    let step = STEP[index].to_u32()
+    let among_first = STEP_AMONG_FIRST[index].to_u32()
+    // libwebp's `dq_uv_dc` is -2 and `dq_uv_ac` -4 for the app's settings; the first step ends at entry 117.
+    let chroma_first = FIRST_STEP[std.num.min(index.saturating_sub(2), 117)].to_u32()
+    let chroma = STEP[index.saturating_sub(4)].to_u32()
+    let mean = mean_step(first, step)
+    let mean_among_first = mean_step(2 * first, among_first)
+    let mean_chroma = mean_step(chroma_first, chroma)
+    let luma = codec.webp.vp8.quantiser.Matrix { first, step, first_bias: 96, bias: 110, sharpens: true }
+    let colours = codec.webp.vp8.quantiser.Matrix { first: chroma_first, step: chroma, first_bias: 110, bias: 115, sharpens: false }
+    let level = std.num.min(step >> 2, 63) * 5 * filter_strength / 256
+    Settings {
+        index: index.to_u32()
+        filter_level: if level < 2 { 0 } else { std.num.min(level, 63) }
+        luma: codec.webp.vp8.quantiser.Steps.of(luma)
+        luma_pair: codec.webp.vp8.quantiser.PairSteps.of(luma)
+        chroma: codec.webp.vp8.quantiser.Steps.of(colours)
+        first: codec.webp.vp8.quantiser.FirstSteps.of(2 * first, among_first)
+        chroma_first: codec.webp.vp8.quantiser.Step.of(chroma_first, 110)
+        lambda_fours: std.num.max((3 * mean * mean) >> 7, 1)
+        lambda_whole: 3 * mean_among_first * mean_among_first
+        lambda_chroma: std.num.max((3 * mean_chroma * mean_chroma) >> 6, 1)
+        lambda_mode: std.num.max((mean * mean) >> 7, 1)
+        lambda_texture: std.num.max((50 * mean) >> 5, 1)
+        least_squares: 20 * first.to_i32()
+    }
+}
+
+/// The mean of sixteen steps, the first of which is another one.
+priv fn mean_step(first: u32, others: u32) -> i32 { ((first + 15 * others + 8) >> 4).to_i32() }

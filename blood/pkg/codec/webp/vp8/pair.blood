@@ -1,0 +1,167 @@
+/// Two ways to code one 4x4 block, side by side: the even lanes belong to one, the odd lanes to the other. Pixels come and go by columns:
+/// vector x holds the rows 0 to 3 of column x. Then only three transpositions are left.
+namespace codec.webp.vp8.pair
+
+/// Lanes 0 and 1 count. `squares` is `SSE4x4`; `texture` is `Disto4x4`, right as long as the squares are below 11,091, see
+/// `transform.Marks`. `levels` has a bit for each level that isn't zero: bit 2 * place + way, by rows with the columns in the order 0 2 1 3.
+@derive(Copy)
+pub struct Marks { pub squares: simd<i32, 4>, pub texture: simd<i32, 4>, pub levels: u32 }
+
+/// Where in `levels` of `tried` the levels of the even way stand, in the order of the file.
+pub const ORDER: [u8; 16] = [0, 4, 8, 16, 12, 2, 6, 10, 20, 24, 28, 18, 14, 22, 26, 30]
+
+/// Two blocks of sixteen bytes by columns, in the even and the odd lanes.
+@inline(always)
+pub fn beside(even: simd<u8, 16>, odd: simd<u8, 16>) -> [simd<i16, 8>; 4] {
+    let a = codec.webp.vp8.lanes.zip_low_bytes(even, odd)
+    let b = codec.webp.vp8.lanes.zip_high_bytes(even, odd)
+    [codec.webp.vp8.lanes.widen_low(a), codec.webp.vp8.lanes.widen_high(a), codec.webp.vp8.lanes.widen_low(b), codec.webp.vp8.lanes.widen_high(b)]
+}
+
+/// `FTransform`: in go the columns of the difference, out come the rows of the coefficients, each in the order of columns 0 2 1 3.
+@inline(always) @overflow(wrap)
+priv fn forward(mut v: [simd<i16, 8>; 4]) {
+    let zero = std.simd.i16x8.splat(0)
+    let three = std.simd.i16x8.splat(3)
+    let four = std.simd.i16x8.splat(4)
+    let six = std.simd.i16x8.splat(6)
+    let a0 = v[0] + v[3]
+    let a1 = v[1] + v[2]
+    let a2 = (v[1] - v[2]) << six
+    let a3 = (v[0] - v[3]) << six
+    let low = codec.webp.vp8.lanes.zip_low(a2, a3)
+    let high = codec.webp.vp8.lanes.zip_high(a2, a3)
+    let ahead = codec.webp.vp8.lanes.both(4434, 10704)
+    let across = codec.webp.vp8.lanes.both(-10704, 4434)
+    let r = std.simd.i32x4.splat(231936)
+    let s = std.simd.i32x4.splat(119936)
+    let t0 = (a0 + a1) << three
+    let t2 = (a0 - a1) << three
+    // Packed in this order, the turn to rows takes one shuffle for each row.
+    let odd_upper = codec.webp.vp8.lanes.pack_upper(std.simd.i16x8.madd(low, ahead) + r, std.simd.i16x8.madd(low, across) + s)
+    let odd_lower = codec.webp.vp8.lanes.pack_upper(std.simd.i16x8.madd(high, ahead) + r, std.simd.i16x8.madd(high, across) + s)
+    let even_upper = codec.webp.vp8.lanes.low_halves(t0, t2)
+    let even_lower = codec.webp.vp8.lanes.high_halves(t0, t2)
+    v[0] = codec.webp.vp8.lanes.even_pairs(even_upper, odd_upper)
+    v[1] = codec.webp.vp8.lanes.odd_pairs(even_upper, odd_upper)
+    v[2] = codec.webp.vp8.lanes.even_pairs(even_lower, odd_lower)
+    v[3] = codec.webp.vp8.lanes.odd_pairs(even_lower, odd_lower)
+    let b0 = v[0] + v[3] + std.simd.i16x8.splat(7)
+    let b1 = v[1] + v[2]
+    let b2 = v[1] - v[2]
+    let b3 = v[0] - v[3]
+    let left = codec.webp.vp8.lanes.zip_low(b2, b3)
+    let right = codec.webp.vp8.lanes.zip_high(b2, b3)
+    let less = std.simd.i16x8.select(b3 == zero, std.simd.i16x8.splat(-1), zero)
+    v[0] = (b0 + b1) >> four
+    v[1] = codec.webp.vp8.lanes.turn(left, right, codec.webp.vp8.lanes.both(2217, 5352), 12000 + 65536) + less
+    v[2] = (b0 - b1) >> four
+    v[3] = codec.webp.vp8.lanes.turn(left, right, codec.webp.vp8.lanes.both(-5352, 2217), 51000)
+}
+
+/// `ITransform`, one pass. In go the rows of the coefficients. (v * 35468) >> 16 is the upper half of 2 * v * 17734.
+@inline(always) @overflow(wrap)
+priv fn back(mut v: [simd<i16, 8>; 4]) {
+    let a = v[0] + v[2]
+    let b = v[0] - v[2]
+    let c = codec.webp.vp8.lanes.mulhi(v[1] + v[1], 17734) - (codec.webp.vp8.lanes.mulhi(v[3], 20091) + v[3])
+    let d = codec.webp.vp8.lanes.mulhi(v[1], 20091) + v[1] + codec.webp.vp8.lanes.mulhi(v[3] + v[3], 17734)
+    v[0] = a + d
+    v[1] = b + c
+    v[2] = b - c
+    v[3] = a - d
+}
+
+@inline(always) @overflow(wrap)
+priv fn clipped(x: simd<i16, 8>, guess: simd<i16, 8>) -> simd<i16, 8> {
+    let sum = (x >> std.simd.i16x8.splat(3)) + guess
+    std.simd.i16x8.min(std.simd.i16x8.max(sum, std.simd.i16x8.splat(0)), std.simd.i16x8.splat(255))
+}
+
+/// The sum over the lanes of each way, in lanes 0 and 1.
+@inline(always) @overflow(wrap)
+priv fn gathered(x: simd<i32, 4>) -> simd<i32, 4> {
+    let a = x.to_array()
+    x + std.simd.i32x4.from_array([a[2], a[3], a[2], a[3]])
+}
+
+@inline(always) @overflow(wrap)
+priv fn squares(v: [simd<i16, 8>; 4], source: [simd<i16, 8>; 4]) -> simd<i32, 4> {
+    let d0 = v[0] - source[0]
+    let d1 = v[1] - source[1]
+    let d2 = v[2] - source[2]
+    let d3 = v[3] - source[3]
+    let a = codec.webp.vp8.lanes.zip_low(d0, d1)
+    let b = codec.webp.vp8.lanes.zip_high(d0, d1)
+    let c = codec.webp.vp8.lanes.zip_low(d2, d3)
+    let d = codec.webp.vp8.lanes.zip_high(d2, d3)
+    gathered(std.simd.i16x8.madd(a, a) + std.simd.i16x8.madd(b, b) + std.simd.i16x8.madd(c, c) + std.simd.i16x8.madd(d, d))
+}
+
+@inline(always) @overflow(wrap)
+priv fn hadamard(mut v: [simd<i16, 8>; 4]) {
+    let a0 = v[0] + v[2]
+    let a1 = v[1] + v[3]
+    let a2 = v[1] - v[3]
+    let a3 = v[0] - v[2]
+    v[0] = a0 + a1
+    v[1] = a3 + a2
+    v[2] = a3 - a2
+    v[3] = a0 - a1
+}
+
+/// `TTransform`: the sum of `kWeightY` times the sizes of the Hadamard transform.
+@inline(always) @overflow(wrap)
+priv fn texture(mut v: [simd<i16, 8>; 4]) -> simd<i32, 4> {
+    hadamard(mut v)
+    codec.webp.vp8.lanes.transpose(mut v)
+    hadamard(mut v)
+    let m0 = codec.webp.vp8.lanes.magnitude(v[0])
+    let m1 = codec.webp.vp8.lanes.magnitude(v[1])
+    let m2 = codec.webp.vp8.lanes.magnitude(v[2])
+    let m3 = codec.webp.vp8.lanes.magnitude(v[3])
+    let a = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_low(m0, m1), std.simd.i16x8.from_array([38, 32, 38, 32, 32, 28, 32, 28]))
+    let b = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_high(m0, m1), std.simd.i16x8.from_array([20, 17, 20, 17, 9, 7, 9, 7]))
+    let c = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_low(m2, m3), std.simd.i16x8.from_array([20, 9, 20, 9, 17, 7, 17, 7]))
+    let d = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_high(m2, m3), std.simd.i16x8.from_array([10, 4, 10, 4, 4, 2, 4, 2]))
+    gathered(a + b + c + d)
+}
+
+/// Two modes for one block, all but their price. `source` holds the block in both ways, and `its_texture` is its `TTransform`
+/// modulo 65536. The columns of the pixels as a decoder will see them go to `seen`, the rows of the levels to `levels`.
+@inline(never) @overflow(wrap)
+pub fn tried<Q: codec.webp.vp8.quantiser.Quantiser>(
+    q: Q, source: [simd<i16, 8>; 4], its_texture: i32, guess: [simd<i16, 8>; 4], s: codec.webp.vp8.quantiser.PairSteps, mut seen: [i16; 32],
+    mut levels: [i16; 32]
+) -> Marks {
+    let v = [source[0] - guess[0], source[1] - guess[1], source[2] - guess[2], source[3] - guess[3]]
+    forward(mut v)
+    let l = v[0]
+    let s0 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[0], s.inverse[0], s.bias[0], s.step[0], mut v[0], mut l)
+    std.simd.i16x8.store_slice(l, mut levels, 0)
+    let s1 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[1], s.inverse[1], s.bias[1], s.step[1], mut v[1], mut l)
+    std.simd.i16x8.store_slice(l, mut levels, 8)
+    let s2 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[2], s.inverse[1], s.bias[1], s.step[1], mut v[2], mut l)
+    std.simd.i16x8.store_slice(l, mut levels, 16)
+    let s3 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[3], s.inverse[1], s.bias[1], s.step[1], mut v[3], mut l)
+    std.simd.i16x8.store_slice(l, mut levels, 24)
+    let none = std.simd.u8x16.splat(0)
+    let zeros = std.simd.boolx16.bitmask(q.none(s0, s1) != none) | (std.simd.boolx16.bitmask(q.none(s2, s3) != none) << 16)
+    back(mut v)
+    codec.webp.vp8.lanes.transpose(mut v)
+    v = [v[0] + std.simd.i16x8.splat(4), v[2], v[1], v[3]]
+    back(mut v)
+    v[0] = clipped(v[0], guess[0])
+    v[1] = clipped(v[1], guess[1])
+    v[2] = clipped(v[2], guess[2])
+    v[3] = clipped(v[3], guess[3])
+    std.simd.i16x8.store_slice(v[0], mut seen, 0)
+    std.simd.i16x8.store_slice(v[1], mut seen, 8)
+    std.simd.i16x8.store_slice(v[2], mut seen, 16)
+    std.simd.i16x8.store_slice(v[3], mut seen, 24)
+    let apart = squares(v, source)
+    let sixteen = std.simd.i32x4.splat(16)
+    let change = ((texture(mut v) - std.simd.i32x4.splat(its_texture)) << sixteen) >> sixteen
+    let sign = change >> std.simd.i32x4.splat(31)
+    Marks { squares: apart, texture: ((change ^ sign) - sign) >> std.simd.i32x4.splat(5), levels: ~zeros }
+}

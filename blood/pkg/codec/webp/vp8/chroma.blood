@@ -1,0 +1,168 @@
+/// U and V together: `PickBestUV`. Their eight blocks lie side by side in the lanes of `guess.two_rows`: lanes 0 4 1 5 are the four blocks of U,
+/// 2 6 3 7 those of V.
+namespace codec.webp.vp8.chroma
+
+/// `VP8FixedCostsUV`: what naming DC, TM, V and H costs.
+priv const NAMES: [i32; 4] = [302, 984, 439, 642]
+/// What a guess other than DC pays if at most two levels but the first ones are left of it.
+priv const PENALTY: i32 = 8 * 140
+
+/// What is left over when the first coefficients of the four blocks of U and then of V are quantised, `derr`: right above, left below and right
+/// below. The next macroblocks take it over.
+pub struct Way { seen: [i16; 128], levels: [i16; 128], left_over: [i32; 6] }
+
+pub struct Room {
+    ways: [Way; 2]
+    guess: [simd<i16, 8>; 16]
+    back: [simd<i16, 8>; 16]
+    places: [i16; 128]
+}
+
+pub fn Room.new() -> Room {
+    let zero = std.simd.i16x8.splat(0)
+    Room { ways: [way(), way()], guess: [zero; 16], back: [zero; 16], places: [0; 128] }
+}
+priv fn way() -> Way { Way { seen: [0; 128], levels: [0; 128], left_over: [0; 6] } }
+
+@derive(Copy)
+pub struct Job {
+    /// Bits 0 and 1 are the blocks of U above, 2 and 3 those of V, and the same on the left.
+    pub filled_above: u32
+    pub filled_left: u32
+    /// `top_derr_` and `left_derr_`: two errors of U and two of V.
+    pub errors_above: [i8; 4]
+    pub errors_left: [i8; 4]
+    /// Whether errors are passed on at all.
+    pub spread: bool
+    /// All neighbours of U are the same, and all of V, so the four modes are.
+    pub one_guess: bool
+}
+
+@derive(Copy)
+pub struct Answer { pub mode: u64, pub name: i32, pub filled: u32, pub at: u64, pub errors_above: [i8; 4], pub errors_left: [i8; 4] }
+
+@inline(never) @overflow(wrap)
+pub fn Room.choose(
+    mut room: Room, job: Job, source: [simd<i16, 8>; 16], edges: codec.webp.vp8.guess.Edges, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices
+) -> Answer {
+    let best: i64 = std.i64.MAX
+    let answer = Answer { mode: 0, name: 0, filled: 0, at: 1, errors_above: [0; 4], errors_left: [0; 4] }
+    let count: u64 = if job.one_guess { 1 } else { 4 }
+    for mode in 0..count {
+        let at = (answer.at ^ 1) & 1
+        codec.webp.vp8.guess.whole(edges, mode, 0, mut room.guess)
+        codec.webp.vp8.transform.coefficients(source, room.guess, mut room.back)
+        room.first_levels(at, job, s.chroma_first)
+        let zeros = if s.chroma.coarse {
+            codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.chroma, mut room.back, mut room.ways[at].levels)
+        } else {
+            codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.chroma, mut room.back, mut room.ways[at].levels)
+        }
+        let marks = codec.webp.vp8.transform.rebuilt_plain(source, room.guess, room.back, mut room.ways[at].seen)
+        let squares = if codec.webp.vp8.transform.far_off(marks) { squares_exactly(source, room.ways[at].seen) } else { codec.webp.vp8.whole.total(marks) }
+        let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { PENALTY } else { 0 }
+        let score = 256 * squares.to_i64() + ((NAMES[mode] + penalty) * s.lambda_chroma).to_i64()
+        if score >= best { continue }
+        // All ones for the blocks with a level.
+        let nothing = std.simd.i16x8.splat(0)
+        let first = std.simd.i16x8.select(std.simd.i16x8.load_slice(room.ways[at].levels, 0) == nothing, nothing, std.simd.i16x8.splat(-1))
+        let some = std.simd.i16x8.select(zeros == std.simd.i16x8.splat(15), nothing, std.simd.i16x8.splat(-1)) | first
+        score += room.paid(at, starts_of(some, job), prices).to_i64() * s.lambda_chroma.to_i64()
+        if score >= best { continue }
+        best = score
+        let f = some.to_array()
+        let filled: u32 = 0
+        for k in 0..8u64 { filled = filled | ((f[LANE[k].to_u64()].to_u32() & 1) << (16 + k).to_u32()) }
+        answer = Answer { mode, name: NAMES[mode], filled, at, ..answer }
+    }
+    for p in 0..2u64 {
+        let right = room.ways[answer.at & 1].left_over[3 * p]
+        let below = room.ways[answer.at & 1].left_over[3 * p + 1]
+        let last = room.ways[answer.at & 1].left_over[3 * p + 2]
+        let share = (3 * last) >> 2
+        answer.errors_left[2 * p] = right.to_i8()
+        answer.errors_left[2 * p + 1] = share.to_i8()
+        answer.errors_above[2 * p] = below.to_i8()
+        answer.errors_above[2 * p + 1] = (last - share).to_i8()
+    }
+    answer
+}
+/// The lanes of the blocks in the order of the file.
+priv const LANE: [u8; 8] = [0, 4, 1, 5, 2, 6, 3, 7]
+
+/// `CorrectDCValues`: quantises the first coefficients one after the other, each with a share of what was left over above and on the left.
+@inline(always) @overflow(wrap)
+priv fn Room.first_levels(mut room: Room, at: u64, job: Job, s: codec.webp.vp8.quantiser.Step) {
+    let c = room.back[0].to_array()
+    let levels: [i16; 8] = [0; 8]
+    let shared: i32 = if job.spread { -1 } else { 0 }
+    for p in 0..2u64 {
+        let lane = 2 * p
+        let e0 = one(((7 * job.errors_above[lane].to_i32() + 8 * job.errors_left[lane].to_i32()) >> 3) & shared, s, mut c[lane], mut levels[lane])
+        let e1 = one(((7 * job.errors_above[lane + 1].to_i32() + 8 * e0) >> 3) & shared, s, mut c[lane + 4], mut levels[lane + 4])
+        let e2 = one(((7 * e0 + 8 * job.errors_left[lane + 1].to_i32()) >> 3) & shared, s, mut c[lane + 1], mut levels[lane + 1])
+        let e3 = one(((7 * e1 + 8 * e2) >> 3) & shared, s, mut c[lane + 5], mut levels[lane + 5])
+        room.ways[at].left_over[3 * p] = e1 & shared
+        room.ways[at].left_over[3 * p + 1] = e2 & shared
+        room.ways[at].left_over[3 * p + 2] = e3 & shared
+    }
+    room.back[0] = std.simd.i16x8.from_array(c)
+    std.simd.i16x8.store_slice(std.simd.i16x8.from_array(levels), mut room.ways[at].levels, 0)
+}
+
+/// `QuantizeSingle`: answers half of what is left over.
+@inline(always) @overflow(wrap)
+priv fn one(more: i32, s: codec.webp.vp8.quantiser.Step, mut c: i16, mut level: i16) -> i32 {
+    let v = c.to_i32() + more
+    let sign = v >> 31
+    let size = (v ^ sign) - sign
+    let l = (size * s.inverse + s.bias) >> 17
+    let seen = l * s.step
+    c = ((seen ^ sign) - sign).to_i16()
+    level = ((l ^ sign) - sign).to_i16()
+    (((size - seen) ^ sign) - sign) >> 1
+}
+
+/// Where the prices of the eight blocks begin. Lanes 1 and 3 lie below 0 and 2, 5 and 7 below 4 and 6, and lanes 4 to 7 are to the right of 0 to 3.
+@inline(always) @overflow(wrap)
+priv fn starts_of(some: simd<i16, 8>, job: Job) -> simd<i16, 8> {
+    let a = job.filled_above
+    let f = job.filled_left
+    let above = std.simd.i16x8.from_array([flag(a, 0), 0, flag(a, 2), 0, flag(a, 1), 0, flag(a, 3), 0])
+    let over = codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.doubles(some) << std.simd.i32x4.splat(16)) | above
+    let p = some.to_array()
+    let beside = std.simd.i16x8.from_array([flag(f, 0), flag(f, 1), flag(f, 2), flag(f, 3), p[0], p[1], p[2], p[3]])
+    codec.webp.vp8.whole.rows(over + beside)
+}
+@inline(always) @overflow(wrap)
+priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
+
+@inline(always) @overflow(wrap)
+priv fn Room.paid(mut room: Room, at: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
+    let largest = codec.webp.vp8.prices.places(room.ways[at].levels, starts, true, mut room.places)
+    if (largest > std.simd.i16x8.splat(126)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels, codec.webp.vp8.prices.CHROMA, starts, prices) }
+    codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.CHROMA], room.places)
+}
+
+@cold
+priv fn squares_exactly(source: [simd<i16, 8>; 16], seen: [i16; 128]) -> i32 {
+    let squares: i32 = 0
+    for k in 0..8u64 { squares += codec.webp.vp8.transform.exact_marks(source, seen, k).0 }
+    squares
+}
+
+/// Writes the answer down: levels, mode and what naming it costs to `block`, pixels to `made`, from byte 16 of each of the first eight rows on.
+@inline(never) @overflow(wrap)
+pub fn Room.write(room: Room, answer: Answer, mut made: [u8; 512], mut block: codec.webp.vp8.Block) {
+    let v = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels, 0)
+    let w = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels, 8)
+    for k in 0..8u64 {
+        let lane = LANE[k].to_u64()
+        std.simd.i16x8.store_slice(v[lane], mut block.chroma, 16 * k)
+        std.simd.i16x8.store_slice(w[lane], mut block.chroma, 16 * k + 8)
+    }
+    codec.webp.vp8.whole.pixels_down(room.ways[answer.at & 1].seen, 16, mut made)
+    block.chroma_mode = answer.mode.to_u8()
+    block.filled = block.filled | answer.filled
+    block.mode_bits += answer.name.to_u32()
+}
