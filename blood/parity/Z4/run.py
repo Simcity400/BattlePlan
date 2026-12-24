@@ -146,7 +146,7 @@ def stage(flavour, to):
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
         edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
     if flavour == "game":
-        for folder in ("world", "politics", "capture"):
+        for folder in ("world", "politics", "capture", "observe"):
             shutil.rmtree(core / folder)
         for folder in ("testgame", "capture"):
             shutil.copytree(HERE / "dll" / folder, core / folder)
