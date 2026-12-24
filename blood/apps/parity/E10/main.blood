@@ -112,36 +112,32 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
 /// Before the last hour the army's chain of command is left out: the trace does not hold all that our reader asks for
 /// there, and only behind its last hour it answers that with a refusal, as Rust gets one.
 fn push_hour(state: u64, hour: i32, found: Found, seed: u64, is_last: bool, mut hunger: Hunger, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
-    hunger.begin(out)
+    hunger.begin()
     push_naval(state, hour, found, mut out)
-    hunger.end(0, seed, out)
-    hunger.begin(out)
+    hunger.end(0, seed)
+    hunger.begin()
     push_battles(state, found, mut out)
-    hunger.end(1, seed, out)
-    hunger.begin(out)
+    hunger.end(1, seed)
+    hunger.begin()
     push_map(state, found, mut out)
-    hunger.end(2, seed, out)
-    hunger.begin(out)
+    hunger.end(2, seed)
+    hunger.begin()
     push_raids(state, hour, mut kept, mut out)
-    hunger.end(3, seed, out)
-    hunger.begin(out)
+    hunger.end(3, seed)
+    hunger.begin()
     push_fuel(state, found, is_last, mut out)
-    hunger.end(4, seed, out)
+    hunger.end(4, seed)
 }
 
-/// How much memory the readers of a part ask for beyond what their lines take. In a damaged game some lists say that they
-/// have over a million elements, and whoever believes that asks for more than `FAR_TOO_MUCH` at once: the smallest elements have
-/// four bytes. Such a reader would do the same inside the game.
-struct Hunger { before: u64, length: u64, sound: [u64; 5], damaged: [u64; 5], worst: [u64; 5] }
+/// How much memory a part asks for, its lines included. In a damaged game some lists say that they have over a million
+/// elements, and whoever believes that asks for `FAR_TOO_MUCH` more than in the sound game: the smallest elements have four
+/// bytes. Such a reader would do the same inside the game.
+struct Hunger { before: u64, sound: [u64; 5], damaged: [u64; 5], worst: [u64; 5] }
 priv const FAR_TOO_MUCH: u64 = 4 << 20
-priv const LINE_ROOM: u64 = 16
-fn Hunger.new() -> Hunger { Hunger { before: 0, length: 0, sound: [0; 5], damaged: [0; 5], worst: [0; 5] } }
-fn Hunger.begin(mut hunger: Hunger, out: str) {
-    hunger.length = out.len()
-    hunger.before = std.perf.heap_bytes()
-}
-fn Hunger.end(mut hunger: Hunger, part: u64, seed: u64, out: str) {
-    let asked = (std.perf.heap_bytes() - hunger.before).saturating_sub((out.len() - hunger.length) * LINE_ROOM)
+fn Hunger.new() -> Hunger { Hunger { before: 0, sound: [0; 5], damaged: [0; 5], worst: [0; 5] } }
+fn Hunger.begin(mut hunger: Hunger) { hunger.before = std.perf.heap_bytes() }
+fn Hunger.end(mut hunger: Hunger, part: u64, seed: u64) {
+    let asked = std.perf.heap_bytes() - hunger.before
     if seed == 0 { hunger.sound[part] = std.num.max(hunger.sound[part], asked) }
     else if asked > hunger.damaged[part] {
         hunger.damaged[part] = asked
@@ -150,10 +146,12 @@ fn Hunger.end(mut hunger: Hunger, part: u64, seed: u64, out: str) {
 }
 fn Hunger.judge(hunger: Hunger) needs { std.sys.Stdio } fails { Failure } {
     let names = ["navies", "battles", "map", "raids", "fuel"]
+    let faults = ""
     for i in 0u64..5 {
-        std.sys.Stdio.eprintln("memory for ${names[i]}: at most ${hunger.sound[i]} bytes, in damaged games ${hunger.damaged[i]} (seed ${hunger.worst[i]})")
-        if hunger.damaged[i] > hunger.sound[i] + FAR_TOO_MUCH { fail Failure { text: "a torn count made the readers of ${names[i]} ask for ${hunger.damaged[i]} bytes, seed ${hunger.worst[i]}" } }
+        std.sys.Stdio.eprintln("memory for ${names[i]}: ${hunger.sound[i]} bytes, in damaged games up to ${hunger.damaged[i]} (seed ${hunger.worst[i]})")
+        if hunger.damaged[i] > hunger.sound[i] + FAR_TOO_MUCH { faults.push(" ${names[i]}") }
     }
+    if faults != "" { fail Failure { text: "a torn count made a reader ask for too much memory:$faults" } }
 }
 
 /// Where the made-up games have the program and the game's state.
@@ -189,9 +187,9 @@ priv fn compare_battles(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails {
                 out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
                 out.push(if is_moved { "updated 1\n" } else { "updated 0\n" })
                 provide { Damaged(seed, rate, 0, std.u64.MAX, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM, is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                    hunger.begin(out)
+                    hunger.begin()
                     push_battles(STATE, Found {}, mut out)
-                    hunger.end(1, seed, out)
+                    hunger.end(1, seed)
                 }
             }
         }
