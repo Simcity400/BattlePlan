@@ -1,0 +1,8 @@
+namespace content.tables.province_area
+
+@derive(Default)
+pub struct ProvinceAreas {
+    pub land: Vec<i64>
+}
+
+pub fn ProvinceAreas.read(layers: content.layers.Layers) -> ProvinceAreas needs { content.Reading } fails { content.Failure } { sys.missing() }

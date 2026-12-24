@@ -1,0 +1,127 @@
+/// The small functions that readers of content share, in the words of `helpers` in `more.rs`.
+namespace parity_c1
+
+fn told_failure(failure: content.Failure) -> str {
+    let out = std.bytes.Bytes.new()
+    push_failure(mut out, failure)
+    out.to_str() ?? "?"
+}
+fn debug_text(text: Option<str>) -> str { if text is .Some(own) { "Some(${quoted(own)})" } else { "None" } }
+fn kept_text(text: Result<str, content.parser.NotText>) -> str { match text { .Ok(own) => quoted(own), .Err(refused) => "!${refused.why()}" } }
+fn value_text(value: Option<view content.parser.Value>) -> str {
+    let .Some(own) = value else { return "-" }
+    if own.scalar() is .Some(bytes) { hex(bytes) } else { "block" }
+}
+fn gap_text(gap: Option<view content.parser.Gap>) -> str { if gap is .Some(own) { own.text() } else { "-" } }
+
+fn helpers(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 41 }
+    let pieces: Vec<Vec<u8>> = []
+    for piece in ["common", "Common", "gfx", "flags", "interface", "a.txt", "x.gfx", "music", "Sound", "map", "terrain", ".", "..", "", "C:", "b\\c", "\u{1}", "\u{7f}", "\u{85}"] { pieces.push(std.bytes.of_str(piece)) }
+    let odd: Vec<u8> = [0xffu8]
+    pieces.push(odd)
+    for piece in ["\u{e4}", "a\0b", " ", "posteffect_volumes.txt", "0394360", "394360", "000", "0", "-1", "1936", "name"] { pieces.push(std.bytes.of_str(piece)) }
+    for line in ["Artwork from visual mods not shown: 1 file(s)", "Artwork from visual mods: 3", "Artwork from visual mods not shown:", ""] { out.push_str("told ${content.layers.is_overlay_refusal_line(line)}\n") }
+    let known: Vec<content.parser.Token> = [content.parser.Token.register("COMMON"), content.parser.Token.register("map/terrain")]
+    for turn in 0u64..60_000 {
+        let bytes = std.bytes.Bytes.new()
+        let count = 1 + random.below(5)
+        for at in 0..count {
+            if at > 0 { out_mark(mut bytes, random.below(9) == 0) }
+            bytes.push_bytes(pieces[random.below(pieces.len())])
+        }
+        let path: Vec<u8> = bytes.into_vec()
+        let text = std.text.from_utf8_lossy(path)
+        let other = std.text.from_utf8_lossy(pieces[random.below(pieces.len())])
+        let token = content.parser.Token.c_str(path)
+        let normal = try content.layers.normalize_path(path)
+        let normal_text: str = match normal { .Ok(own) => hex(own), .Err(failure) => told_failure(failure) }
+        let names: Vec<str> = []
+        for one in content.layers.textures.texture_candidates(path) {
+            let numbers: Vec<str> = []
+            for byte in one { numbers.push("$byte") }
+            names.push("[${std.text.join(numbers, ", ")}]")
+        }
+        let same: str = if content.parser.Token.existing(path, known) is .Some(own) { debug_text(.Some(own.key())) } else { "None" }
+        out.push_str("path $turn ${hex(path)} | $normal_text | ${if content.layers.sanitize(path) is .Some(own) { hex(own) } else { "none" }} | ${content.layers.covered(path)} | ${content.layers.mod_id_key(other)} | ${content.layers.same_mod_id(other, "394360")} | ${content.layers.layer_id_is_valid(text)} | ${content.escape_ascii(path)} | ${content.parser.fold_token(text)} | [${std.text.join(names, ", ")}] | ${token.is_rejected()} | $same\n")
+    }
+    for turn in 0u64..4_000 {
+        let coverage = content.parser.Coverage.default()
+        let names: [str; 4] = ["a", "b", "c", "d"]
+        let steps = random.below(14)
+        for at in 0..steps {
+            match random.below(5) {
+                0 | 1 => coverage.next_file()
+                2 => coverage.add(names[random.below(4)])
+                3 => coverage.replace(names[random.below(4)])
+                _ => coverage.gap(names[random.below(4)], "cause $at")
+            }
+        }
+        out.push_str("coverage $turn ${coverage.file()}")
+        for name in names { out.push_str(" | ${gap_text(coverage.unknown(name))} | ${gap_text(coverage.before_first(name))} | ${gap_text(coverage.through_first(name))}") }
+        for at in 0u64..4 { out.push_str(" | ${if coverage.gap_before(at) is .Some(gap) { gap.cause.clone() } else { "-" }}") }
+        out.push_str(" | ${if coverage.any_gap() is .Some(gap) { gap.path.clone() } else { "-" }} | ${coverage.gaps().len()}\n")
+    }
+    for line in lines_of(list)? {
+        let read = try content.parser.parse(unhex(line))
+        match move read {
+            .Err(_) => out.push_str("text $line refused\n")
+            .Ok(document) => show_document(line, document, mut out)
+        }
+    }
+    for format in [content.image.TextureFormat.Bc1, .Bc2, .Bc3, .Bc7 { srgb: true }, .Rgba8, .B5G6R5, .B5G5R5A1] {
+        let (side, unit) = format.unit()
+        out.push_str("format ${format.name()} ${if format.block_bytes() is .Some(bytes) { "Some($bytes)" } else { "None" }} ($side, $unit)\n")
+        let sizes: [(u32, u32); 7] = [(0, 0), (1, 1), (4, 4), (5, 9), (16384, 16384), (std.u32.MAX, std.u32.MAX), (std.u32.MAX, 1)]
+        for (width, height) in sizes {
+            let bytes = try format.level_bytes(width, height)
+            let text: str = match bytes { .Ok(own) => "$own", .Err(failure) => told_failure(failure) }
+            out.push_str("level $width $height $text\n")
+        }
+        let word: u32 = 0
+        while word <= 65535 {
+            let text = "none"
+            if format.sample_16(word.to_u16()) is .Some(colour) { text = "${colour[0].to_bits()} ${colour[1].to_bits()} ${colour[2].to_bits()} ${colour[3].to_bits()}" }
+            out.push_str("sample $word $text\n")
+            word += 37
+        }
+    }
+    let pixels: Vec<u8> = []
+    for value in 0u8..24 { pixels.push(value) }
+    let image = content.image.Texture.from_rgba(content.image.Rgba { width: 3, height: 2, pixels })
+    out.push_str("image ${image.format.name()} ${image.width} ${image.height} ${image.faces} ${image.mips[0].len()} ${hex(image.mips[0][0].data)}\n")
+}
+fn out_mark(mut bytes: std.bytes.Bytes, twice: bool) { bytes.push_str(if twice { "//" } else { "/" }) }
+
+fn show_document(line: str, document: content.parser.Document, mut out: std.bytes.Bytes) {
+    out.push_str("text $line ${document.items.len()}\n")
+    for key in ["a", "b", "yes", "list"] {
+        let all: Vec<str> = []
+        for value in content.fields.all(document.items, key) { all.push(value_text(.Some(value))) }
+        let needed = try required_text(document, key)
+        let needed_text: str = match needed { .Ok(own) => own.clone(), .Err(failure) => told_failure(failure) }
+        out.push_str("field $key | [${content.parser.read_bool_field(document.items, key, true)}, ${content.parser.read_bool_field(document.items, key, false)}] | ${value_text(content.fields.last(document.items, key))} | ${std.text.join(all, ",")} | $needed_text | ${value_text(document.get(key))} ${document.get_all(key).len()}\n")
+    }
+    let unheld = content.parser.Unheld.default()
+    for item in document.items {
+        let value: view content.parser.Value = item.value
+        let taken = unheld.keep("a field", try value.read_str())
+        let cause: str = if unheld.cause() is .Some(own) { debug_text(.Some("$own")) } else { "None" }
+        out.push_str("item ${kept_text(try item.key_str())} | ${kept_text(try value.read_str())} | ${kept_text(try value.c_str())} | ${told_kind(try field_text(value))} | ${told_kind(try field_number(value))} | ${told_kind(try field_flag(value))} | ${told_kind(try field_block(value))} | ${told_kind(try field_list(value))} | ${debug_text(taken)} | $cause | ${told_kind(try field_key(item))} | ${value.scalar_str() ?? "-"}\n")
+    }
+    let whole = content.parser.Unheld.default()
+    whole.absorb(unheld)
+    out.push_str("unheld ${if whole.cause() is .Some(own) { debug_text(.Some("$own")) } else { "None" }}\n")
+}
+fn told_kind(text: Result<str, content.Failure>) -> str { match text { .Ok(own) => own.clone(), .Err(failure) => told_failure(failure) } }
+fn required_text(document: content.parser.Document, key: str) -> str fails { content.Failure } { value_text(.Some(content.fields.require(document.items, key, "a thing")?)) }
+fn field_text(value: content.parser.Value) -> str fails { content.Failure } { quoted(content.fields.text(value, "it")?) }
+fn field_number(value: content.parser.Value) -> str fails { content.Failure } { "${content.fields.number(value, "it")?.to_bits()}" }
+fn field_flag(value: content.parser.Value) -> str fails { content.Failure } { "${content.fields.boolean(value, "it")?}" }
+fn field_block(value: content.parser.Value) -> str fails { content.Failure } { "${content.fields.block(value, "it")?.len()}" }
+fn field_list(value: content.parser.Value) -> str fails { content.Failure } {
+    let all: Vec<str> = []
+    for one in content.fields.scalar_list(value, "it")? { all.push("$one") }
+    "[${std.text.join(all, ", ")}]"
+}
+fn field_key(item: content.parser.Item) -> str fails { content.Failure } { quoted(content.fields.key_str(item, "it")?) }

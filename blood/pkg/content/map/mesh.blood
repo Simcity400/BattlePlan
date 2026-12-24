@@ -1,0 +1,84 @@
+namespace content.map.mesh
+
+@derive(Copy, Eq)
+pub struct Transform {
+    pub basis: [[f32; 3]; 3]
+    pub translation: [f32; 3]
+}
+
+@derive(Eq, Default)
+pub struct SubMesh {
+    pub child_index: u64
+    pub positions: Vec<[f32; 3]>
+    pub normals: Vec<[f32; 3]>
+    pub tangents: Vec<[f32; 4]>
+    pub uv0: Vec<[f32; 2]>
+    pub uv1: Option<Vec<[f32; 2]>>
+    pub uv2: Option<Vec<[f32; 2]>>
+    pub uv3: Option<Vec<[f32; 2]>>
+    pub indices: Vec<u32>
+    pub bounds: Option<Bounds>
+    pub material: Option<Material>
+    pub skin: Option<Skin>
+}
+
+@derive(Eq, Default)
+pub struct Mesh {
+    pub lod_distances: Vec<f32>
+    pub shapes: Vec<Shape>
+    pub skeleton: Vec<Joint>
+    pub locators: Vec<str>
+}
+
+@derive(Copy, Eq)
+pub struct Bounds {
+    pub min: [f32; 3]
+    pub max: [f32; 3]
+}
+
+@derive(Eq, Default)
+pub struct Material {
+    pub shader: Option<str>
+    pub shader_file: Option<str>
+    pub diffuse: str
+    pub normal: str
+    pub specular: str
+}
+
+@derive(Eq, Default)
+pub struct Skin {
+    pub bones: u32
+    pub joints: Vec<[i32; 4]>
+    pub weights: Vec<[f32; 4]>
+}
+
+@derive(Eq, Default)
+pub struct Shape {
+    pub name: str
+    pub lod: Option<i32>
+    pub meshes: Vec<SubMesh>
+}
+
+@derive(Eq, Default)
+pub struct Joint {
+    pub name: str
+    pub index: u32
+    pub parent: Option<u32>
+    pub inverse_bind: Option<Transform>
+}
+
+pub fn read(bytes: [u8]) -> Mesh fails { content.Failure } { sys.missing() }
+pub fn Transform.from_trs(translation: [f32; 3], rotation: [f32; 4], scale: f32) -> Transform { sys.missing() }
+pub fn Transform.compose(transform: Transform, inner: Transform) -> Transform { sys.missing() }
+pub fn Transform.transform_point(transform: Transform, point: [f32; 3]) -> [f32; 3] { sys.missing() }
+pub fn Transform.transform_vector(transform: Transform, vector: [f32; 3]) -> [f32; 3] { sys.missing() }
+pub fn Transform.inverse(transform: Transform) -> Option<Transform> { sys.missing() }
+pub fn Transform.is_finite(transform: Transform) -> bool { sys.missing() }
+pub fn Transform.uniform_scale(transform: Transform) -> f32 { sys.missing() }
+pub fn SubMesh.vertex_count(sub_mesh: SubMesh) -> u64 { sys.missing() }
+pub fn Mesh.lods(mesh: Mesh) -> Vec<Vec<view Shape>> from { mesh } { sys.missing() }
+pub fn Mesh.joint(mesh: Mesh, name: str) -> Option<view Joint> from { mesh, name } { sys.missing() }
+pub fn Mesh.bind_pose(mesh: Mesh, name: str) -> Option<Transform> { sys.missing() }
+pub fn Mesh.pose(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32, name: str) -> Option<Transform> { sys.missing() }
+pub fn Mesh.palette(mesh: Mesh, animation: content.map.mesh.animation.Animation, frame: u32) -> Vec<Transform> { sys.missing() }
+pub fn Skin.influences(skin: Skin, vertex: u64) -> Vec<(u32, f32)> { sys.missing() }

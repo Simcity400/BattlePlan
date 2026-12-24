@@ -1,0 +1,42 @@
+/// A name written over the land, letter by letter.
+namespace record.derive
+
+/// One letter: its four corners in the world, its place on the page and its colour.
+@derive(Copy)
+pub struct Letter { pub corners: [[f32; 3]; 4], pub uv: [f32; 4], pub page: u64, pub color: [f32; 4] }
+pub struct WorldName {
+    pub key: str
+    pub text: str
+    pub letters: Vec<Letter>
+    /// The least x and z, then the greatest.
+    pub bounds: [f32; 4]
+    pub wrapped: bool = false
+    pub font_size: f32 = 0.0
+    /// How many spaces stand between two letters.
+    pub spaces: u64 = 0
+    pub alpha: f32
+}
+/// Nothing when there is no letter.
+pub fn WorldName.new(key: str, text: str, move letters: Vec<Letter>, alpha: f32) -> Option<WorldName> {
+    if letters.is_empty() { return .None }
+    let bounds: [f32; 4] = [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+    for letter in letters {
+        for corner in letter.corners {
+            bounds[0] = less(bounds[0], corner[0])
+            bounds[1] = less(bounds[1], corner[2])
+            bounds[2] = -less(-bounds[2], -corner[0])
+            bounds[3] = -less(-bounds[3], -corner[2])
+        }
+    }
+    .Some(WorldName { key: key.clone(), text: text.clone(), letters: move letters, bounds, alpha })
+}
+/// What is no number counts for nothing.
+priv fn less(a: f32, b: f32) -> f32 { if b < a { b } else { a } }
+/// For the log.
+pub fn WorldName.summary(name: WorldName) -> str {
+    let bounds = name.bounds
+    let (left, bottom, right, top) = (bounds[0], bounds[1], bounds[2], bounds[3])
+    let (from_x, to_x) = (game.text.fixed_f32(left, 0), game.text.fixed_f32(right, 0))
+    let (from_z, to_z) = (game.text.fixed_f32(bottom, 0), game.text.fixed_f32(top, 0))
+    "${name.key}: ${game.text.quoted(name.text)} font size ${game.text.fixed_f32(name.font_size, 2)}, ${name.spaces} spaces between characters, ${name.letters.len()} glyphs,              world x $from_x..$to_x z $from_z..$to_z"
+}

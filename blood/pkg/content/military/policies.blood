@@ -1,0 +1,17 @@
+namespace content.military.industrial_organisations.policies
+
+pub struct Policy {
+    pub token: Vec<u8>
+    pub name: Vec<u8>
+    pub icon: Vec<u8>
+    pub visible: Vec<content.parser.Item>
+    pub available: Vec<content.parser.Item>
+    pub groups: Vec<(Vec<u8>, Vec<content.military.mio_traits.Bonus>)>
+    pub organisation_modifiers: content.script.modifiers.Modifiers
+}
+
+pub struct Catalog {
+    pub notes: Vec<str>
+}
+
+pub fn Catalog.policy(catalog: Catalog, token: [u8]) -> view Policy from { catalog, token } fails { content.Refused } { sys.missing() }

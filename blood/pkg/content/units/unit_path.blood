@@ -1,0 +1,36 @@
+namespace content.units.unit_path
+
+@derive(Copy, Eq)
+pub enum StraitFleet {
+    Visible
+    Unseen
+    None
+}
+
+@derive(Eq)
+pub struct SelectedNeighbour {
+    pub through: Result<Option<u32>, str>
+}
+
+pub struct MoveGraph {}
+
+@derive(Copy, Eq)
+pub enum RuleReason {
+    Disabled
+    Contested(u32, u32)
+    Held(content.map.adjacency_rules.Verdict)
+    Excluded(content.map.adjacency_rules.Verdict)
+    Enemy(u32)
+    NotEnemy
+    Friend(u32)
+    NotFriendly
+    Neutral
+    NotNeutral
+}
+
+pub fn MoveGraph.selected_land(move_graph: MoveGraph, province: u32) -> Result<bool, str> { sys.missing() }
+pub fn MoveGraph.selected_neighbour_index(move_graph: MoveGraph, r#from: u32, to: u32) -> Result<Option<u64>, str> { sys.missing() }
+pub fn MoveGraph.selected_neighbour(move_graph: MoveGraph, r#from: u32, to: u32) -> Result<Option<SelectedNeighbour>, str> { sys.missing() }
+pub fn MoveGraph.new(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry) -> MoveGraph { sys.missing() }
+pub fn MoveGraph.rules(move_graph: MoveGraph) -> [content.map.adjacency_rules.AdjacencyRule] from { move_graph } { sys.missing() }
+pub fn RuleReason.verdict(move rule_reason: RuleReason) -> Option<content.map.adjacency_rules.Verdict> { sys.missing() }
