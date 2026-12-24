@@ -91,17 +91,28 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
-        .Leaders { force } => facts.land.leaders(tables, ask.at, force, ask.which)
-        .DecoratedDivisions => facts.land.decorated(tables, ask.at)
-        .Templates { count } => facts.land.templates(tables, ask.at, count, ask.which)
-        .DivisionEquipment => facts.land.division_equipment(tables, ask.at)
-        .TemplateEquipment => facts.land.template_equipment(tables, ask.at)
-        .TrainingQueue => facts.land.training(tables, ask.at, ask.which)
-        .LeaderTraitValues => facts.land.trait_values(tables, ask.at)
-        .LeaderSkillValues => facts.land.skill_values(tables, ask.at)
+        .Leaders { force } => facts.land.leaders(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, force, ask.which)
+        .DecoratedDivisions => facts.land.decorated(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
+        .Templates { count } => facts.land.templates(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, count, ask.which)
+        .DivisionEquipment => facts.land.division_equipment(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
+        .TemplateEquipment => facts.land.template_equipment(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
+        .TrainingQueue => facts.land.training(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
+        .LeaderTraitValues => facts.land.trait_values(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        .LeaderSkillValues => facts.land.skill_values(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
         .ArmyExperience | .Supply => column_rows(tables, ask)
         // STUB: they rest on findings and on what the runs before gave.
-        .MenLostMonths | .MenLostMonthTotals { .. } | .LeaderChoices | .LeaderCareer | .LeaderCommandNames | .DivisionChoices => sys.missing()
+        .MenLostMonths | .MenLostMonthTotals { .. } | .DivisionChoices => sys.missing()
+        .LeaderChoices | .LeaderCareer => {
+            let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
+            let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at)
+            if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
+        }
+        .LeaderCommandNames => {
+            let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commands_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.command_names(ask.at, own, names.view())
+        }
         // Logs and a history: they are asked for in other ways.
         .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderCommands | .ServiceRecord => return not_ready(ask)
         .PowerSpending { currency } => {
@@ -176,18 +187,18 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
         let names = match dataset {
             .ProductionLines => facts.production.line_names(out.hours[hour], answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
-            .Leaders { .. } => facts.land.leaders_names(out.hours[hour], answer, unnamed)
-            .DecoratedDivisions => facts.land.decorated_names(out.hours[hour], answer, unnamed)
-            .Templates { .. } => facts.land.templates_names(out.hours[hour], answer, unnamed)
-            .DivisionEquipment => facts.land.division_equipment_names(out.hours[hour], answer, unnamed)
-            .TemplateEquipment => facts.land.template_equipment_names(out.hours[hour], answer, unnamed)
-            .TrainingQueue => facts.land.training_names(out.hours[hour], answer, unnamed)
+            .Leaders { .. } => facts.land.leaders_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .DecoratedDivisions => facts.land.decorated_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Templates { .. } => facts.land.templates_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .DivisionEquipment => facts.land.division_equipment_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], [.Holding, .Vacant, .Designs], answer.at), answer, unnamed)
+            .TemplateEquipment => facts.land.template_equipment_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .TrainingQueue => facts.land.training_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
             .MenLostMonthTotals { split } => facts.land.men_lost_names(answer, unnamed, split)
-            .LeaderChoices => facts.land.leader_choices_names(out.hours[hour], answer, unnamed)
-            .LeaderCareer => facts.land.career_names(out.hours[hour], answer, unnamed)
-            .LeaderTraitValues => facts.land.trait_values_names(out.hours[hour], answer, unnamed)
-            .LeaderSkillValues => facts.land.skill_values_names(out.hours[hour], answer, unnamed)
-            .LeaderCommandNames => facts.land.command_names_names(out.hours[hour], answer, unnamed)
+            .LeaderChoices => facts.land.leader_choices_names(answer, unnamed)
+            .LeaderCareer => facts.land.career_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .LeaderTraitValues => facts.land.trait_values_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .LeaderSkillValues => facts.land.skill_values_names(out.hours[hour], facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
             .DivisionChoices => facts.land.division_choices_names(out.hours[hour], answer, unnamed)
             .DivisionLog => facts.land.division_log_names(out.hours[hour], answer, unnamed)
             .LandBattlesLog => facts.land.battles_log_names(out.hours[hour], answer, unnamed)

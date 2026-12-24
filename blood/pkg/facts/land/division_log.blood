@@ -1,0 +1,27 @@
+/// What became of divisions: `land.division-log`, and `land.service-record` with the entries of a single one.
+///
+/// STUB: the findings `division-events` and `service-records` and the names of their rows are not written.
+namespace facts.land
+
+// By which columns the logs are chosen (`facts.kit.Filter`) and counted (`Campaign.count_log`).
+
+/// `land.division-log`: by country, by kind, and by both together (`country_and_kind`).
+pub const DIVISION_LOG_COUNTRY: u8 = 4
+pub const DIVISION_LOG_KIND: u8 = 10
+pub const DIVISION_LOG_COUNTRY_KIND: u8 = 11
+pub const DIVISION_CREATED: u64 = 0
+pub const DIVISION_REMOVED: u64 = 1
+/// One value for a country and one of the two kinds: `Filter.of(DIVISION_LOG_COUNTRY_KIND, [country_and_kind(12, DIVISION_REMOVED)])` are
+/// the losses of slot 12.
+pub fn country_and_kind(slot: u32, kind: u64) -> u64 { slot.to_u64() * 2 + kind }
+
+/// `land.service-record`: the entries of a division, by its number. All of them, all but the medals, or the medals.
+pub const SERVICE_ALL: u8 = 0
+pub const SERVICE_CAREER: u8 = 1
+pub const SERVICE_AWARDS: u8 = 2
+
+/// What the names of both logs need besides the rows.
+pub fn division_log_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_log_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn service_record_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn service_record_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

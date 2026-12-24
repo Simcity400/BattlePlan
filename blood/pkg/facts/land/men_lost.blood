@@ -1,0 +1,13 @@
+/// Men lost by month: `land.losses-months` as lines and `land.losses-month-totals` as a table.
+///
+/// STUB: the finding `men-lost`, the drawing of the lines and the bodies are not written.
+namespace facts.land
+
+/// How the men lost in a month are split: by who killed them, or by the army group that their army stood in.
+@derive(Copy, Eq, Hash)
+pub enum LossSplit { Source, ArmyGroup }
+
+/// What both read. The keys of the second are those of the equipment lost by month (`losses_slot`, `losses_key`), so are its names but for
+/// the three sources.
+pub fn men_lost_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

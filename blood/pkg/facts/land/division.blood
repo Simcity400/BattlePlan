@@ -1,0 +1,213 @@
+/// The game's own calculation of a division: the stats of all its sub-units with their equipment, and what support companies add. Every sum
+/// wraps and every product is cut as in the game.
+///
+/// It runs for each template that is shown, so it takes no memory but for the needs and weights of its types of equipment.
+namespace facts.land
+
+/// How many stats the game has for a unit; the last one is only there in newer builds.
+const STATS: u64 = 79
+const STAT_HARDNESS: u64 = 0x03
+const STAT_TRICKLEBACK: u64 = 0x09
+const STAT_SUPPLY_FACTOR: u64 = 0x0a
+const STAT_SUPPLY: u64 = 0x0b
+const STAT_SUPPRESSION: u64 = 0x0c
+const STAT_SUPPRESSION_FACTOR: u64 = 0x0d
+const STAT_FUEL_CAPACITY: u64 = 0x10
+const STAT_ORGANISATION: u64 = 0x3c
+const STAT_MAX_STRENGTH: u64 = 0x3d
+const STAT_SPEED: u64 = 0x3e
+const STAT_ARMOR: u64 = 0x3f
+const STAT_PIERCING: u64 = 0x40
+const STAT_RELIABILITY: u64 = 0x41
+const STAT_FUEL: u64 = 0x45
+const STAT_FUEL_FACTOR: u64 = 0x46
+const STAT_BUILD_COST: u64 = 0x4d
+const STAT_MAX_STRENGTH_FACTOR: u64 = 78
+
+priv const BY_COUNT: [u64; 2] = [0x00, STAT_ORGANISATION]
+priv const BY_FILLED_COUNT: [u64; 29] = [
+    0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x23, 0x24, 0x2b, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x38, 0x39, 0x3a, 0x3b
+    STAT_MAX_STRENGTH, 0x41, 0x42, 0x43, 0x4a, 0x4b
+]
+priv const ADDED_ONCE: [u64; 3] = [0x10, STAT_FUEL, STAT_FUEL_FACTOR]
+priv const AVERAGED_OVER_ALL: [u64; 13] = [STAT_ORGANISATION, 0x00, STAT_ARMOR, STAT_PIERCING, 0x22, 0x13, 0x14, 0x15, 0x16, 0x2b, 0x2c, 0x2d, STAT_RELIABILITY]
+priv const AVERAGED_OVER_LINE: [u64; 3] = [STAT_HARDNESS, 0x4a, 0x4b]
+
+/// One whole, in the game's fixed numbers, and what it gives where a number would not fit.
+priv const ONE: i64 = 100_000
+priv const TOO_MUCH: i64 = 0xffff_ffff
+
+/// The game's rules out of its defines.
+@derive(Copy, Eq)
+struct DivisionRules { armor_vs_average: i64, pen_vs_average: i64, fuel_hours: i64, fuel_cost: i64, slowest_speed: i64, most_trickleback: i64 }
+/// The recorded block of a sub-unit, or why it cannot be used.
+struct KnownSubunit { block: record.tables.domains.economy.SubunitDesign, why: Option<str> }
+/// The stats of a design, or why they are not known. `ranking`: its modules' priorities and what its organisation adds, if recorded.
+struct KnownDesign { archetype: u32, stats: [i64; 79], why: Option<str>, ranking: Option<(i32, i32)> }
+/// Some sub-units of one kind. `place`: that of the block. `support_group`: they add to others; `support`: they are support companies.
+@derive(Copy)
+struct PlacedUnit { place: u32, count: i32, support_group: bool, support: bool }
+struct DivisionStats { stats: [i64; 79], width: i64 }
+
+@overflow(wrap)
+priv fn scaled(own: i64, factor: i64) -> i64 { own * factor / ONE }
+@overflow(wrap)
+priv fn ratio(own: i64, by: i64) -> i64 {
+    // The game's own test for a number that its division can take.
+    let fits = (own + 0x7fff_ffff_ffff_fffe).to_u64() < 0xffff_ffff_ffff_fffd
+    if by == 0 || !fits { TOO_MUCH } else { (own * ONE).wrapping_div(by) }
+}
+
+/// How much of each type the whole division needs, and how much each counts when it is asked how well something is filled.
+priv struct EquipmentPool { needs: Map<u32, i64>, weights: Map<u32, i64> }
+priv fn EquipmentPool.of(units: [PlacedUnit], subunits: [KnownSubunit]) -> EquipmentPool {
+    let pool = EquipmentPool { needs: Map.new(), weights: Map.new() }
+    for unit in units {
+        let block: view record.tables.domains.economy.SubunitDesign = subunits[unit.place.to_u64()].block
+        for need in block.requirements {
+            let more = need.amount_raw.wrapping_mul(unit.count.to_i64())
+            pool.needs.insert(need.archetype_token, (pool.needs.get_cloned(need.archetype_token) ?? 0).wrapping_add(more))
+        }
+        for weight in block.fill_weights { pool.weights.insert(weight.archetype_token, weight.weight_raw) }
+    }
+    pool
+}
+/// The filled share of some types, `ONE` for all of it. Fails with the type that has no weight.
+priv fn EquipmentPool.filled(pool: EquipmentPool, archetypes: [u32], picked: Map<u32, u32>) -> Result<i64, u32> {
+    let (held, wanted) = (0i64, 0i64)
+    for archetype in archetypes {
+        let .Some(weight) = pool.weights.get_cloned(archetype) else { return .Err(archetype) }
+        let need = pool.needs.get_cloned(archetype) ?? 0
+        held = held.wrapping_add(scaled(weight, if picked.contains(archetype) { need } else { 0 }))
+        wanted = wanted.wrapping_add(scaled(weight, need))
+    }
+    .Ok(std.num.min(if wanted < 1 { ONE } else { ratio(held, wanted) }, ONE))
+}
+
+/// Something that support companies do to a stat of another sub-unit: they add to it, or raise it by a share.
+@derive(Copy)
+priv struct Bonus { stat: u64, amount: i64, add: bool }
+@overflow(wrap)
+priv fn raise(mut stats: [i64; 79], bonuses: [Bonus]) {
+    let factors: [i64; 79] = [ONE; 79]
+    for bonus in bonuses { if !bonus.add { factors[bonus.stat] = factors[bonus.stat] + bonus.amount } }
+    for at in 0..STATS { stats[at] = scaled(factors[at], stats[at]) }
+}
+
+/// The equipment of one design in the hands of a sub-unit. `amount`: how much of it there is, by sub-units.
+@overflow(wrap)
+priv fn add_equipment(mut unit: [i64; 79], block: record.tables.domains.economy.SubunitDesign, design: KnownDesign, amount: i64, support: bool) {
+    let takes_speed = block.transport == 0 || block.transport == design.archetype
+    let kinds = block.requirements.len().to_i64()
+    for at in 0..std.num.min(STAT_MAX_STRENGTH_FACTOR, block.stats.len()) {
+        let own = design.stats[at]
+        if own == 0 || (at == STAT_SPEED && !takes_speed) || (at == STAT_HARDNESS && support) { continue }
+        let factor = scaled(block.stats[at] + ONE, amount)
+        if at == STAT_MAX_STRENGTH && block.stats.len() > STAT_MAX_STRENGTH_FACTOR { factor = scaled(factor, block.stats[STAT_MAX_STRENGTH_FACTOR] + ONE) }
+        if at == STAT_FUEL {
+            factor = scaled(factor, block.fuel_factor)
+        } else if at != STAT_FUEL_CAPACITY {
+            factor = scaled(factor, ONE)
+            if at == STAT_RELIABILITY { factor = ratio(factor, kinds * ONE) }
+        }
+        unit[at] = unit[at] + scaled(factor, own)
+    }
+}
+
+/// What the sub-unit is by itself, without equipment. `filled`: how many of them have what they cannot do without.
+@overflow(wrap)
+priv fn add_block(mut sum: DivisionStats, block: record.tables.domains.economy.SubunitDesign, filled: i64, count: i64, bonuses: [Bonus], rules: DivisionRules) {
+    let own: [i64; 79] = [0; 79]
+    for at in 0..std.num.min(STATS, block.stats.len()) { own[at] = block.stats[at] }
+    for bonus in bonuses { if bonus.add { own[bonus.stat] = own[bonus.stat] + bonus.amount } }
+    raise(mut own, bonuses)
+    if block.stats.len() > STAT_MAX_STRENGTH_FACTOR { own[STAT_MAX_STRENGTH] = scaled(own[STAT_MAX_STRENGTH], own[STAT_MAX_STRENGTH_FACTOR] + ONE) }
+    for at in BY_COUNT { sum.stats[at] = sum.stats[at] + scaled(count, own[at]) }
+    for at in BY_FILLED_COUNT { sum.stats[at] = sum.stats[at] + scaled(filled, own[at]) }
+    for at in ADDED_ONCE { sum.stats[at] = sum.stats[at] + own[at] }
+    sum.width = sum.width + scaled(count, block.combat_width)
+    sum.stats[STAT_BUILD_COST] = std.num.max(sum.stats[STAT_BUILD_COST], 10_000)
+    sum.stats[STAT_RELIABILITY] = std.num.max(sum.stats[STAT_RELIABILITY], 0)
+    sum.stats[STAT_SUPPLY] = std.num.max(sum.stats[STAT_SUPPLY], 0)
+    sum.stats[STAT_TRICKLEBACK] = std.num.min(sum.stats[STAT_TRICKLEBACK], rules.most_trickleback)
+}
+
+/// The division of these sub-units. `picked`: the place among `designs` of the one that is used for each type of equipment; all of them have
+/// their stats. Fails with a type of equipment whose weight is not recorded.
+@overflow(wrap)
+fn division_of(units: [PlacedUnit], subunits: [KnownSubunit], picked: Map<u32, u32>, designs: [KnownDesign], rules: DivisionRules) -> Result<DivisionStats, u32> {
+    let sum = DivisionStats { stats: [0; 79], width: 0 }
+    if units.is_empty() { return .Ok(sum) }
+    let pool = EquipmentPool.of(units, subunits)
+    // How well each kind of support company is equipped, which decides how much it gives.
+    let giving: Vec<i64> = Vec.with_capacity(units.len())
+    for unit in units {
+        let block: view record.tables.domains.economy.SubunitDesign = subunits[unit.place.to_u64()].block
+        let kinds: Vec<u32> = [need.archetype_token for need in block.requirements]
+        giving.push(if unit.support_group && !block.battalion_mults.is_empty() { pool.filled(kinds, picked)? } else { ONE })
+    }
+    let (total, support, speed, armor, piercing) = (0i64, 0i64, 0i64, 0i64, 0i64)
+    let bonuses: Vec<Bonus> = []
+    for unit in units {
+        let block: view record.tables.domains.economy.SubunitDesign = subunits[unit.place.to_u64()].block
+        let count = unit.count.to_i64() * ONE
+        let before = sum.stats[STAT_SPEED]
+        let essential = if block.essentials.is_empty() { ONE } else { pool.filled(block.essentials, picked)? }
+        let own: [i64; 79] = [0; 79]
+        for need in block.requirements {
+            let .Some(place) = picked.get_cloned(need.archetype_token) else { continue }
+            let all = pool.needs.get_cloned(need.archetype_token) ?? 0
+            let part = std.num.min(scaled(ratio(all, all), essential), ONE)
+            add_equipment(mut own, block, designs[place.to_u64()], scaled(count, part), unit.support)
+        }
+        own[STAT_SPEED] = ratio(own[STAT_SPEED], count)
+        armor = std.num.max(armor, ratio(own[STAT_ARMOR], count))
+        piercing = std.num.max(piercing, ratio(own[STAT_PIERCING], count))
+        bonuses.clear()
+        for giver in 0..units.len() {
+            if !units[giver].support_group { continue }
+            for grant in subunits[units[giver].place.to_u64()].block.battalion_mults {
+                if !block.categories.contains(grant.category_token) { continue }
+                for entry in grant.stats { bonuses.push(Bonus { stat: entry.selector.to_u64(), amount: scaled(entry.value_raw, giving[giver]), add: grant.add != 0 }) }
+            }
+        }
+        raise(mut own, bonuses)
+        for at in 0..STATS { sum.stats[at] = sum.stats[at] + own[at] }
+        add_block(mut sum, block, scaled(std.num.min(essential, ONE), count), count, bonuses, rules)
+        if unit.support { support += unit.count.to_i64() }
+        total += unit.count.to_i64()
+        let own_speed = sum.stats[STAT_SPEED] - speed
+        let next = before
+        if block.affects_speed != 0 { next = if before <= own_speed && before != 0 { before } else { own_speed } }
+        speed = std.num.max(next, rules.slowest_speed)
+        sum.stats[STAT_SPEED] = speed
+    }
+    sum.stats[STAT_SUPPRESSION] = scaled(sum.stats[STAT_SUPPRESSION_FACTOR] + ONE, sum.stats[STAT_SUPPRESSION])
+    sum.stats[STAT_SUPPLY] = scaled(sum.stats[STAT_SUPPLY_FACTOR] + ONE, sum.stats[STAT_SUPPLY])
+    let fuel = sum.stats[STAT_FUEL]
+    sum.stats[STAT_FUEL] = scaled(fuel, std.num.max(sum.stats[STAT_FUEL_FACTOR] + ONE, 0))
+    average(mut sum.stats, total * ONE, support * ONE)
+    sum.stats[STAT_BUILD_COST] = build_cost(units, subunits, picked, designs)
+    sum.stats[STAT_ARMOR] = scaled(armor, rules.armor_vs_average) + scaled(ONE - rules.armor_vs_average, sum.stats[STAT_ARMOR])
+    sum.stats[STAT_PIERCING] = scaled(piercing, rules.pen_vs_average) + scaled(ONE - rules.pen_vs_average, sum.stats[STAT_PIERCING])
+    if fuel > 0 { sum.stats[STAT_FUEL_CAPACITY] = scaled(scaled(fuel, rules.fuel_hours) + sum.stats[STAT_FUEL_CAPACITY], rules.fuel_cost) }
+    .Ok(sum)
+}
+@overflow(wrap)
+priv fn average(mut stats: [i64; 79], total: i64, support: i64) {
+    for at in AVERAGED_OVER_ALL { stats[at] = if total == 0 { TOO_MUCH } else { ratio(stats[at], total) } }
+    let line = total - support
+    if line != 0 { for at in AVERAGED_OVER_LINE { stats[at] = ratio(stats[at], line) } }
+}
+/// What the equipment costs that these sub-units need of the picked designs.
+@overflow(wrap)
+fn build_cost(units: [PlacedUnit], subunits: [KnownSubunit], picked: Map<u32, u32>, designs: [KnownDesign]) -> i64 {
+    let cost: i64 = 0
+    for unit in units {
+        let count = unit.count.to_i64() * ONE
+        for need in subunits[unit.place.to_u64()].block.requirements {
+            if picked.get_cloned(need.archetype_token) is .Some(place) { cost += scaled(scaled(need.amount_raw, designs[place.to_u64()].stats[STAT_BUILD_COST]), count) }
+        }
+    }
+    cost
+}

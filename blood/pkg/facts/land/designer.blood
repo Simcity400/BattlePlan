@@ -1,11 +1,30 @@
-/// The figures that the game's division designer shows for a template: its own calculation, over the recorded sub-units of the country and
-/// the designs that the game picks for each type of equipment.
+/// The figures that the game's division designer shows for a template: its own calculation (`division.blood`), over the recorded sub-units
+/// of the country and the designs that the game picks for each type of equipment.
 ///
 /// `land.templates` tells them for every template, the window of the designer for one that the user changes. Both come through here and
 /// read the same tables, where the Rust app has one way for each.
 ///
 /// The times named here are what a call may cost, not measurements.
 namespace facts.land
+
+const SUBUNIT_BLOCK: facts.kit.Field = facts.kit.SUBUNIT_DESIGNS.field("design")
+const VARIANT_WORD: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+const VARIANT_ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+const VARIANT_CREATOR: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("creator_link")
+const VARIANT_DESIGN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("design")
+const VARIANT_VERSION: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("version")
+const VARIANT_LANES: [facts.kit.Field; 10] = [
+    facts.kit.VARIANT_STATS.field("values[0]"), facts.kit.VARIANT_STATS.field("values[1]"), facts.kit.VARIANT_STATS.field("values[2]"), facts.kit.VARIANT_STATS.field("values[3]")
+    facts.kit.VARIANT_STATS.field("values[4]"), facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[6]"), facts.kit.VARIANT_STATS.field("values[7]")
+    facts.kit.VARIANT_STATS.field("values[8]"), facts.kit.VARIANT_STATS.field("values[9]")
+]
+const UPGRADE_LEVEL: facts.kit.Field = facts.kit.VARIANT_UPGRADES.field("level")
+const MODULE_SLOT: facts.kit.Field = facts.kit.VARIANT_MODULES.field("slot")
+const MODULE_WORD: facts.kit.Field = facts.kit.VARIANT_MODULES.field("definition_token")
+const MODULE_ACTIVE: facts.kit.Field = facts.kit.VARIANT_MODULES.field("definition_active")
+const ROSTER_VARIANT: facts.kit.Field = facts.kit.AVAILABLE_EQUIPMENT_VARIANTS.field("variant")
+const DLC_MASK: facts.kit.Field = facts.kit.SIMULATION_FEATURES.field("dlc_mask")
+const COUNTRY_SLOT_LINK: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
 
 /// A figure of the designer. `stat`: its place in the game's table of unit stats. `label_key`: what the game calls it there. `decimals`,
 /// `is_percent`: how the designer writes it.
@@ -41,17 +60,60 @@ pub const DESIGNER_STATS: [DesignerStat; 26] = [
     DesignerStat { key: "fuel-usage", label: "Fuel Usage", stat: 0x45, label_key: "STAT_COMMON_FUEL_CONSUMPTION", decimals: 2, is_percent: false }
     DesignerStat { key: "production-cost", label: "Production Cost", stat: 0x4d, label_key: "STAT_COMMON_BUILD_COST_IC", decimals: 2, is_percent: false }
 ]
+/// The stats besides that the calculation works with. If the game's table has another one in a place, no figure would be right.
+priv const CALCULATED: [(u64, str); 15] = [
+    (0x03, "STAT_ARMY_HARDNESS"), (0x09, "STAT_ARMY_CASUALTY_TRICKLEBACK"), (0x0a, "STAT_ARMY_SUPPLY_CONSUMPTION_FACTOR"), (0x0b, "STAT_ARMY_SUPPLY_CONSUMPTION")
+    (0x0c, "STAT_ARMY_SUPRESSION"), (0x0d, "STAT_ARMY_SUPRESSION_FACTOR"), (0x10, "STAT_ARMY_FUEL_CAPACITY"), (0x3c, "STAT_COMMON_MAX_ORG")
+    (0x3e, "STAT_COMMON_MAXIMUM_SPEED"), (0x3f, "STAT_COMMON_ARMOR"), (0x40, "STAT_COMMON_PIERCING"), (0x41, "STAT_COMMON_RELIABILITY")
+    (0x45, "STAT_COMMON_FUEL_CONSUMPTION"), (0x46, "STAT_COMMON_FUEL_CONSUMPTION_FACTOR"), (0x4d, "STAT_COMMON_BUILD_COST_IC")
+]
 /// How the designer writes a figure: `12.5`, or `85.0%` for 0.85.
-pub fn DesignerStat.format(own: DesignerStat) -> value.format.Format { sys.missing() }
+pub fn DesignerStat.format(own: DesignerStat) -> value.format.Format { .Number(value.format.NumberFormat { decimals: own.decimals, percent: if own.is_percent { .Fraction } else { .No } }) }
 
 /// A template that somebody asks about. `locals_of`: the country whose own sub-units it may hold (the recorded template's `scope`).
 /// `owner`: the country whose designs are used. `excluded`: designs that the template forbids.
 pub struct TemplateUnits { pub subunits: Vec<record.tables.base.TemplateSubunit>, pub locals_of: u32, pub owner: u32, pub excluded: Vec<u64> }
 /// The sub-units of a layout, each kind once with its count, in the order in which they are met: line, support, regimental support.
-pub fn grouped(layout: record.tables.base.TemplateLayout) -> Vec<record.tables.base.TemplateSubunit> { sys.missing() }
+pub fn grouped(layout: record.tables.base.TemplateLayout) -> Vec<record.tables.base.TemplateSubunit> {
+    let units: Vec<record.tables.base.TemplateSubunit> = []
+    count_cells(layout.regiments, mut units)
+    count_cells(layout.support, mut units)
+    count_cells(layout.regimental_support, mut units)
+    units
+}
+priv fn count_cells(grid: record.tables.base.TemplateGrid, mut units: Vec<record.tables.base.TemplateSubunit>) {
+    for cell in grid.cells {
+        if !cell.occupied || cell.token == 0 { continue }
+        if units.find_index({ unit => unit.token == cell.token && unit.local == cell.local }) is .Some(at) { units[at].count = units[at].count.wrapping_add(1) } else { units.push(record.tables.base.TemplateSubunit { token: cell.token, local: cell.local, count: 1 }) }
+    }
+}
 
+const DESIGNER_TABLES: [facts.kit.Table; 9] = [
+    facts.kit.SUBUNIT_DESIGNS, facts.kit.VARIANT_DEFINITIONS, facts.kit.VARIANT_STATS, facts.kit.VARIANT_UPGRADES, facts.kit.VARIANT_MODULES
+    facts.kit.AVAILABLE_EQUIPMENT_VARIANTS, facts.kit.SIMULATION_FEATURES, facts.kit.LEXICAL_TOKENS, facts.kit.COUNTRY_LINKS
+]
 /// The columns that a designer looks at. All of them are read together with `facts.kit.Tables.bring`.
-pub fn designer_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn designer_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [
+        SUBUNIT_BLOCK, VARIANT_WORD, VARIANT_ARCHETYPE, VARIANT_CREATOR, VARIANT_DESIGN, VARIANT_VERSION, UPGRADE_LEVEL, MODULE_SLOT, MODULE_WORD, MODULE_ACTIVE
+        ROSTER_VARIANT, DLC_MASK, facts.shared.LITERAL, COUNTRY_SLOT_LINK
+    ]
+    for field in VARIANT_LANES { fields.push(field) }
+    fields
+}
+
+const NO_DESIGNS: str = "The recording holds no sub-unit stat blocks at this hour"
+priv const UNRECORDED_DESIGN: str = "The owner's equipment names a design that was not recorded"
+priv const UNRECORDED_BEST: str = "The owner's best equipment names a design that was not recorded"
+priv const NO_PREFERENCE: str = "The division designer's lower cost estimate ranks the owner's designs by their module priorities, design company and, for planes, version, which the recording does not hold for a design the template's equipment could use"
+priv const DESIGNER_WORDS: str = "division designer stats"
+
+/// The designs that a country may build stand in lists of their own: those in the order of its roster, and the best of each type.
+priv const PRIMARY_ROSTER: u64 = 0
+priv const BEST_ROSTER: u64 = 2
+/// A design in such a list. `archetype`: nothing when the recording does not have the design.
+@derive(Copy)
+priv struct Listed { handle: u64, archetype: Option<u32> }
 
 /// What one hour's tables come to for all templates: which designs each country has, how the game ranks them, and the game's rules.
 /// `held`: the hours in which nothing that it rests on changes.
@@ -59,50 +121,487 @@ pub fn designer_reads() -> Vec<facts.kit.Field> { sys.missing() }
 ///     let designer = facts.land.Designer.at(tables)
 ///     let figures = designer.figures(tables, template)?      // for each change in the window
 ///     let (low, high) = designer.cost_range(tables, template, figures)?
-pub struct Designer { pub held: record.hour.Held }
-/// Goes through the designs, upgrades and modules of all countries: a few milliseconds, so not in a frame. The window keeps it while its
-/// hour holds, and so do the rows of `land.templates`. When a table is not there every question fails with the reason.
-pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Content } { sys.missing() }
+///
+/// Nothing is gone through in advance: a sub-unit, a country's list of designs and the figures of a design are read when the first
+/// template needs them, and then kept.
+pub struct Designer {
+    pub held: record.hour.Held
+    refused: Option<str>
+    rules: DivisionRules
+    stat_count: u64
+    support_category: u64
+    dlc_mask: u32
+    subunits: Vec<KnownSubunit>
+    subunit_places: Map<u64, u32>
+    designs: Vec<KnownDesign>
+    design_places: Map<u64, u32>
+    /// Whether a group of sub-units is that of the support companies.
+    groups: Map<u32, bool>
+    /// By country and list.
+    rosters: Map<u64, Vec<Listed>>
+    ranks: Map<u64, Result<Candidate, str>>
+    /// By country and type: the place of the design that is taken when the template forbids none, the best, and the preferred one.
+    picks: Map<u64, Option<u32>>
+    best: Map<u64, Option<u32>>
+    preferred: Map<u64, Option<u32>>
+}
+/// About 10 us: the rules and a look at the game's table of stats. The window keeps it while its hour holds, and so do the rows of
+/// `land.templates`. When a table is not there every question fails with the reason.
+pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Content } {
+    let designer = Designer {
+        held: tables.held(designer_reads()), refused: .None, rules: DivisionRules { armor_vs_average: 0, pen_vs_average: 0, fuel_hours: 0, fuel_cost: 0, slowest_speed: 0, most_trickleback: 0 }
+        stat_count: 0, support_category: 0, dlc_mask: 0, subunits: [], subunit_places: Map.new(), designs: [], design_places: Map.new(), groups: Map.new()
+        rosters: Map.new(), ranks: Map.new(), picks: Map.new(), best: Map.new(), preferred: Map.new()
+    }
+    if designer.read_rules(tables) is .Err(why) { designer.refused = .Some(why) }
+    designer
+}
+priv fn Designer.read_rules(mut designer: Designer, tables: facts.kit.Tables) -> Result<bool, str> needs { facts.kit.Content } {
+    if tables.at(facts.kit.SUBUNIT_DESIGNS).stand == .NotRecorded { return .Err(value.missing.made_before(DESIGNER_WORDS)) }
+    for table in DESIGNER_TABLES { if !tables.at(table).complete() { return .Err(tables.at(table).stand.refused("Designer stats are").why) } }
+    for own in DESIGNER_STATS { let _ = checked_stat(own.stat, own.label_key)? }
+    for (stat, expected) in CALCULATED { let _ = checked_stat(stat, expected)? }
+    let behind = facts.kit.Content.equipment_stat(STAT_MAX_STRENGTH_FACTOR.to_u32())?
+    designer.stat_count = STAT_MAX_STRENGTH_FACTOR
+    if behind is .Some(stat) {
+        if stat.label_key != "STAT_COMMON_MAX_STRENGTH_FACTOR" { return .Err("This game build has a different stat where the division designer expects the HP bonus") }
+        designer.stat_count = STATS
+    }
+    designer.rules = DivisionRules {
+        armor_vs_average: facts.kit.Content.define_fixed5("NMilitary", "ARMOR_VS_AVERAGE")?
+        pen_vs_average: facts.kit.Content.define_fixed5("NMilitary", "PEN_VS_AVERAGE")?
+        fuel_hours: facts.kit.Content.define_fixed5("NMilitary", "FUEL_CAPACITY_DEFAULT_HOURS")?
+        fuel_cost: facts.kit.Content.define_fixed5("NMilitary", "ARMY_FUEL_COST_MULT")?
+        slowest_speed: facts.kit.Content.define_fixed5("NMilitary", "SLOWEST_SPEED")?
+        most_trickleback: facts.kit.Content.define_fixed5("NMilitary", "MAX_CASUALTY_TRICKLEBACK")?
+    }
+    let .Some(mask) = facts.kit.Content.unit_category_mask("support")? else { return .Err("The recording's unit categories name no support category") }
+    designer.support_category = mask
+    let features: view facts.kit.TableAt = tables.at(facts.kit.SIMULATION_FEATURES)
+    let rows = features.rows()
+    let dlc: Option<i64> = if rows.is_empty() { .None } else { features.number(DLC_MASK, rows[0]) }
+    let .Some(own) = dlc else { return .Err("The recording holds no DLC feature mask at this hour") }
+    designer.dlc_mask = own.to_u32()
+    .Ok(true)
+}
+priv fn checked_stat(stat: u64, expected: str) -> Result<bool, str> needs { facts.kit.Content } {
+    let found = facts.kit.Content.equipment_stat(stat.to_u32())?
+    if found is .Some(own) && own.label_key == expected { return .Ok(true) }
+    let named: str = if found is .Some(other) { other.label_key.clone() } else { "nothing" }
+    .Err("This game build's stat table holds $named at stat $stat, where the ported division calculation was proved with $expected")
+}
+
 /// The figures of a template. The first question for a country and a type of equipment ranks its designs, some 10 us; every later one
 /// takes the design that was picked: about 5 us for a template.
-pub fn Designer.figures(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> DesignerFigures needs { facts.kit.Content } fails { game.Refused } { sys.missing() }
+pub fn Designer.figures(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> DesignerFigures needs { facts.kit.Content } fails { game.Refused } {
+    match designer.reckoned(tables, template) {
+        .Ok(figures) => figures
+        .Err(why) => fail game.Refused { why }
+    }
+}
+/// The same with the reason as a value.
+fn Designer.reckoned(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
+    if designer.refused is .Some(why) { return .Err(why) }
+    let units = designer.placed_units(tables, template)?
+    let kinds = archetypes_of(units, designer.subunits)
+    let picked: Map<u32, u32> = Map.new()
+    let best: Map<u32, u32> = Map.new()
+    let priced: Option<str> = .None
+    for archetype in kinds {
+        let pick = designer.pick(tables, template.owner, archetype, template.excluded)?
+        if pick is .Some(place) { picked.insert(archetype, place) }
+        match designer.best_pick(tables, template.owner, archetype) {
+            .Ok(.Some(place)) => picked_into(mut best, archetype, place)
+            .Ok(.None) => {}
+            .Err(why) => priced = .Some(why)
+        }
+    }
+    if stats_missing(kinds, picked, designer.designs) is .Some(why) { return .Err(why) }
+    let division = match division_of(units, designer.subunits, picked, designer.designs, designer.rules) {
+        .Ok(own) => own
+        .Err(archetype) => return .Err("The recording holds no fill weight for equipment type ${spelled_token(tables, archetype)}")
+    }
+    let cost: Result<i64, str> = if priced is .Some(why) { .Err(why) } else { cost_with(units, designer.subunits, kinds, best, designer.designs) }
+    .Ok(DesignerFigures { width: division.width, stats: [own for own in division.stats], cost })
+}
+priv fn picked_into(mut picked: Map<u32, u32>, archetype: u32, place: u32) { picked.insert(archetype, place) }
+priv fn stats_missing(kinds: [u32], picked: Map<u32, u32>, designs: [KnownDesign]) -> Option<str> {
+    for archetype in kinds { if picked.get_cloned(archetype) is .Some(place) && designs[place.to_u64()].why is .Some(why) { return .Some(why.clone()) } }
+    .None
+}
+/// What the equipment of a division costs with these designs. A type without a design adds nothing.
+priv fn cost_with(units: [PlacedUnit], subunits: [KnownSubunit], kinds: [u32], picked: Map<u32, u32>, designs: [KnownDesign]) -> Result<i64, str> {
+    if stats_missing(kinds, picked, designs) is .Some(why) { return .Err(why) }
+    .Ok(build_cost(units, subunits, picked, designs))
+}
 /// What a division of the template costs, in 1/100,000: with the designs that the game would prefer, and with the best ones, which is the
 /// cost among the figures. Fails where the recording does not hold what the game ranks designs by.
-pub fn Designer.cost_range(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits, figures: DesignerFigures) -> (i64, i64) needs { facts.kit.Content } fails { game.Refused } { sys.missing() }
+pub fn Designer.cost_range(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits, figures: DesignerFigures) -> (i64, i64) needs { facts.kit.Content } fails { game.Refused } {
+    match designer.least_cost(tables, template) {
+        .Err(why) => fail game.Refused { why }
+        .Ok(least) => match figures.cost {
+            .Err(why) => fail game.Refused { why: why.clone() }
+            .Ok(most) => (least, most)
+        }
+    }
+}
+priv fn Designer.least_cost(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> Result<i64, str> needs { facts.kit.Content } {
+    if designer.refused is .Some(why) { return .Err(why) }
+    let units = designer.placed_units(tables, template)?
+    let kinds = archetypes_of(units, designer.subunits)
+    let preferred: Map<u32, u32> = Map.new()
+    let failed: Option<str> = .None
+    for archetype in kinds {
+        match designer.preferred_pick(tables, template.owner, archetype) {
+            .Ok(.Some(place)) => picked_into(mut preferred, archetype, place)
+            .Ok(.None) => {}
+            .Err(why) => failed = .Some(why)
+        }
+    }
+    if failed is .Some(why) { return .Err(why) }
+    cost_with(units, designer.subunits, kinds, preferred, designer.designs)
+}
+
 /// `amount_raw`: in 1/100,000 of a piece.
 @derive(Copy, Eq)
 pub struct EquipmentNeed { pub archetype: u32, pub amount_raw: i64 }
 /// The equipment that some sub-units need, by kind, in the order in which the kinds are met.
-pub fn Designer.needs(designer: Designer, tables: facts.kit.Tables, locals_of: u32, subunits: [record.tables.base.TemplateSubunit]) -> Vec<EquipmentNeed> fails { game.Refused } { sys.missing() }
+pub fn Designer.needs(designer: Designer, tables: facts.kit.Tables, locals_of: u32, subunits: [record.tables.base.TemplateSubunit]) -> Vec<EquipmentNeed> fails { game.Refused } {
+    let needs: Vec<EquipmentNeed> = []
+    for unit in subunits {
+        let key = match block_key(locals_of, unit) { .Ok(own) => own, .Err(why) => fail game.Refused { why } }
+        let .Some(block) = designer.subunit(tables, (key >> 32).to_u32(), unit.token) else { fail game.Refused { why: no_block(tables, unit.local != 0, unit.token) } }
+        for need in block.requirements {
+            let amount = need.amount_raw.wrapping_mul(unit.count.to_i64())
+            if needs.find_index({ held => held.archetype == need.archetype_token }) is .Some(at) { needs[at].amount_raw = needs[at].amount_raw.wrapping_add(amount) } else { needs.push(EquipmentNeed { archetype: need.archetype_token, amount_raw: amount }) }
+        }
+    }
+    needs
+}
 /// The recorded block of a sub-unit: that of the country `locals_of`, or for `SubunitDesignRow.GLOBAL` the one all countries share. It is
 /// decoded at every question, some microseconds, so whoever lists sub-units keeps them.
-pub fn Designer.subunit(designer: Designer, tables: facts.kit.Tables, locals_of: u32, token: u32) -> Option<record.tables.domains.economy.SubunitDesign> { sys.missing() }
+pub fn Designer.subunit(_designer: Designer, tables: facts.kit.Tables, locals_of: u32, token: u32) -> Option<record.tables.domains.economy.SubunitDesign> {
+    let blocks: view facts.kit.TableAt = tables.at(facts.kit.SUBUNIT_DESIGNS)
+    let row = blocks.find(0, (locals_of.to_u64() << 32) | token.to_u64())?
+    let read: Option<Result<record.tables.domains.economy.SubunitDesign, record.Invalid>> = nested(blocks, SUBUNIT_BLOCK, row)
+    if read is .Some(.Ok(block)) { .Some(block) } else { .None }
+}
 /// The number that the game gives the category `support`, or why the recording does not tell.
-pub fn Designer.support_category(designer: Designer) -> Result<u64, str> { sys.missing() }
+pub fn Designer.support_category(designer: Designer) -> Result<u64, str> { if designer.refused is .Some(why) { .Err(why) } else { .Ok(designer.support_category) } }
 /// The word behind one of the game's numbers: `infantry`. A lookup.
-pub fn Designer.word(designer: Designer, tables: facts.kit.Tables, token: u32) -> Result<str, str> { sys.missing() }
+pub fn Designer.word(_designer: Designer, tables: facts.kit.Tables, token: u32) -> Result<str, str> { template_word(tables, token) }
+
+priv fn spelled_token(tables: facts.kit.Tables, token: u32) -> str { if template_word(tables, token) is .Ok(word) { word } else { "token $token" } }
+priv fn no_block(tables: facts.kit.Tables, local: bool, token: u32) -> str { "The recording holds no ${if local { "country's own" } else { "global" }} stat block for sub-unit ${spelled_token(tables, token)}" }
+/// Under which key the block of a sub-unit stands: a country's own ones under the country.
+priv fn block_key(locals_of: u32, unit: record.tables.base.TemplateSubunit) -> Result<u64, str> {
+    if unit.local == 0 { return .Ok((record.tables.domains.economy.SubunitDesignRow.GLOBAL.to_u64() << 32) | unit.token.to_u64()) }
+    if locals_of == record.tables.domains.economy.SubunitDesignRow.GLOBAL { return .Err("The recording does not identify the country for this local battalion") }
+    .Ok((locals_of.to_u64() << 32) | unit.token.to_u64())
+}
+/// The sub-units of a template with their blocks.
+priv fn Designer.placed_units(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> Result<Vec<PlacedUnit>, str> {
+    let units: Vec<PlacedUnit> = Vec.with_capacity(template.subunits.len())
+    for unit in template.subunits {
+        let key = block_key(template.locals_of, unit)?
+        let place = designer.known_subunit(tables, key)
+        if designer.subunits[place.to_u64()].why is .Some(why) { return .Err(why.clone()) }
+        let support_group = designer.is_support(tables, designer.subunits[place.to_u64()].block.group)?
+        units.push(PlacedUnit { place, count: unit.count, support_group, support: designer.subunits[place.to_u64()].block.types & designer.support_category != 0 })
+    }
+    .Ok(units)
+}
+priv fn Designer.known_subunit(mut designer: Designer, tables: facts.kit.Tables, key: u64) -> u32 {
+    if designer.subunit_places.get_cloned(key) is .Some(place) { return place }
+    let place = designer.subunits.len().to_u32()
+    designer.subunits.push(read_subunit(tables, key, designer.stat_count))
+    designer.subunit_places.insert(key, place)
+    place
+}
+priv fn read_subunit(tables: facts.kit.Tables, key: u64, stat_count: u64) -> KnownSubunit {
+    let blocks: view facts.kit.TableAt = tables.at(facts.kit.SUBUNIT_DESIGNS)
+    let read: Option<Result<record.tables.domains.economy.SubunitDesign, record.Invalid>> = if blocks.find(0, key) is .Some(row) { nested(blocks, SUBUNIT_BLOCK, row) } else { .None }
+    match move read {
+        .None => KnownSubunit { block: record.rows.Value.zero(), why: .Some(no_block(tables, (key >> 32).to_u32() != record.tables.domains.economy.SubunitDesignRow.GLOBAL, key.to_u32())) }
+        .Some(.Err(_)) => KnownSubunit { block: record.rows.Value.zero(), why: .Some("A sub-unit's stats could not be read from the recording") }
+        .Some(.Ok(block)) => {
+            let why: Option<str> = if (try block.check_stats()) is .Err(invalid) { .Some(invalid.why.clone()) } else if block.stats.len() != stat_count { .Some("The sub-unit's stats do not match the recording's executable stat table") } else { .None }
+            KnownSubunit { block, why }
+        }
+    }
+}
+priv fn Designer.is_support(mut designer: Designer, tables: facts.kit.Tables, group: u32) -> Result<bool, str> {
+    if designer.groups.get_cloned(group) is .Some(known) { return .Ok(known) }
+    let support = group != 0 && template_word(tables, group)? == "support"
+    designer.groups.insert(group, support)
+    .Ok(support)
+}
+/// The types of equipment that units need, each once, in the order in which they are met.
+priv fn archetypes_of(units: [PlacedUnit], subunits: [KnownSubunit]) -> Vec<u32> {
+    let kinds: Vec<u32> = []
+    for unit in units { for need in subunits[unit.place.to_u64()].block.requirements { if !kinds.contains(need.archetype_token) { kinds.push(need.archetype_token) } } }
+    kinds
+}
+
+/// A country's list of designs in its order.
+priv fn Designer.roster(mut designer: Designer, tables: facts.kit.Tables, owner: u32, list: u64) -> u64 {
+    let key = (owner.to_u64() << 2) | list
+    if designer.rosters.contains(key) { return key }
+    let rosters: view facts.kit.TableAt = tables.at(facts.kit.AVAILABLE_EQUIPMENT_VARIANTS)
+    let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let first = record.file.Key { high: key >> 32, low: key << 32 }
+    let listed: Vec<Listed> = []
+    for row in rosters.between(first, record.file.Key { high: first.high, low: first.low | std.u32.MAX.to_u64() }) {
+        if !rosters.holds(row) { continue }
+        let handle = (rosters.number(ROSTER_VARIANT, row) ?? 0).to_u64()
+        listed.push(Listed { handle, archetype: if variants.find(0, handle) is .Some(own) { .Some((variants.number(VARIANT_ARCHETYPE, own) ?? 0).to_u32()) } else { .None } })
+    }
+    designer.rosters.insert(key, listed)
+    key
+}
+/// The designs of a type in one of the lists, as the game compares them.
+priv fn Designer.candidates(mut designer: Designer, tables: facts.kit.Tables, owner: u32, list: u64, archetype: u32, unrecorded: str) -> Result<Vec<Candidate>, str> needs { facts.kit.Content } {
+    let key = designer.roster(tables, owner, list)
+    let found: Vec<Candidate> = []
+    for at in 0..(if designer.rosters.get_view(key) is .Some(listed) { listed.len() } else { 0 }) {
+        let own = if designer.rosters.get_view(key) is .Some(listed) { listed[at] } else { continue }
+        let .Some(kind) = own.archetype else { return .Err(unrecorded.clone()) }
+        if kind == archetype { found.push(designer.candidate(tables, own.handle)?) }
+    }
+    .Ok(found)
+}
+priv fn Designer.candidate(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> Result<Candidate, str> needs { facts.kit.Content } {
+    if designer.ranks.get_cloned(handle) is .Some(known) { return known }
+    let ranked = rank_design(tables, handle, designer.dlc_mask)
+    designer.ranks.insert(handle, ranked.clone())
+    ranked
+}
+priv fn rank_design(tables: facts.kit.Tables, handle: u64, dlc_mask: u32) -> Result<Candidate, str> needs { facts.kit.Content } {
+    let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let .Some(row) = variants.find(0, handle) else { return .Err(UNRECORDED_DESIGN) }
+    let equipment = template_word(tables, (variants.number(VARIANT_WORD, row) ?? 0).to_u32())?
+    let table: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_MODULES)
+    let modules: Vec<(str, str, bool)> = []
+    for module in rows_under(table, handle) {
+        let slot = template_word(tables, (table.number(MODULE_SLOT, module) ?? 0).to_u32())?
+        let token = (table.number(MODULE_WORD, module) ?? 0).to_u32()
+        let word: str = if token == 0 { "" } else { template_word(tables, token)? }
+        modules.push((slot, word, (table.number(MODULE_ACTIVE, module) ?? 0) != 0))
+    }
+    let .Some(rank) = facts.kit.Content.equipment_rank(facts.rules.RankQuery { equipment: equipment.clone(), dlc_mask, modules })? else { return .Err("Equipment type $equipment is not in the recording's equipment definitions") }
+    .Ok(Candidate { handle, creator: (variants.number(VARIANT_CREATOR, row) ?? 0).to_u32(), depth: rank.depth, upgrades: if rank.modular { 0 } else { upgrades_of(tables, handle) }, plane: rank.plane, valid: rank.failures.is_empty() })
+}
+priv fn upgrades_of(tables: facts.kit.Tables, handle: u64) -> i32 {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_UPGRADES)
+    let sum: i32 = 0
+    for row in rows_under(table, handle) { sum = sum.wrapping_add((table.number(UPGRADE_LEVEL, row) ?? 0).to_u8().to_i32()) }
+    sum
+}
+/// The slot of a country by its number; one without a link comes last.
+priv fn canonical(tables: facts.kit.Tables, country: u32) -> u32 {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let .Some(row) = links.find(0, country.to_u64()) else { return std.u32.MAX }
+    if links.number(COUNTRY_SLOT_LINK, row) is .Some(slot) { slot.to_u32() } else { std.u32.MAX }
+}
+
+priv fn Designer.pick(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32, excluded: [u64]) -> Result<Option<u32>, str> needs { facts.kit.Content } {
+    let key = (owner.to_u64() << 32) | archetype.to_u64()
+    if excluded.is_empty() && designer.picks.get_cloned(key) is .Some(known) { return .Ok(known) }
+    let ranked = designer.candidates(tables, owner, PRIMARY_ROSTER, archetype, UNRECORDED_DESIGN)?
+    let slots = DesignOrder.of(tables, owner, ranked)
+    ranked.sort_by { a, b => slots.compare(a, b) }
+    let chosen: Option<u32> = .None
+    for own in ranked {
+        if !own.valid || excluded.contains(own.handle) { continue }
+        chosen = .Some(designer.known_design(tables, own.handle))
+        break
+    }
+    if excluded.is_empty() { designer.picks.insert(key, chosen) }
+    .Ok(chosen)
+}
+priv fn Designer.best_pick(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32) -> Result<Option<u32>, str> needs { facts.kit.Content } {
+    let key = (owner.to_u64() << 32) | archetype.to_u64()
+    if designer.best.get_cloned(key) is .Some(known) { return .Ok(known) }
+    let ranked = designer.candidates(tables, owner, BEST_ROSTER, archetype, UNRECORDED_BEST)?
+    let slots = DesignOrder.of(tables, owner, ranked)
+    let first: Option<Candidate> = .None
+    for own in ranked { if first is .None || (first is .Some(held) && slots.compare(held, own) == .Greater) { first = .Some(own) } }
+    let chosen: Option<u32> = if first is .Some(own) { .Some(designer.known_design(tables, own.handle)) } else { .None }
+    designer.best.insert(key, chosen)
+    .Ok(chosen)
+}
+priv fn Designer.preferred_pick(mut designer: Designer, tables: facts.kit.Tables, owner: u32, archetype: u32) -> Result<Option<u32>, str> needs { facts.kit.Content } {
+    let key = (owner.to_u64() << 32) | archetype.to_u64()
+    if designer.preferred.get_cloned(key) is .Some(known) { return .Ok(known) }
+    let ranked = designer.candidates(tables, owner, PRIMARY_ROSTER, archetype, UNRECORDED_DESIGN)?
+    let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let chosen: Option<Preference> = .None
+    for own in ranked {
+        let place = designer.known_design(tables, own.handle)
+        let .Some(ranking) = designer.designs[place.to_u64()].ranking else { return .Err(NO_PREFERENCE) }
+        let version: i32 = 0
+        if own.plane {
+            let read: Option<i64> = if variants.find(0, own.handle) is .Some(row) && variants.recorded(VARIANT_VERSION, row) { variants.number(VARIANT_VERSION, row) } else { .None }
+            let .Some(number) = read else { return .Err(NO_PREFERENCE) }
+            version = number.to_i32()
+        }
+        let modules = rows_under(tables.at(facts.kit.VARIANT_MODULES), own.handle).len().to_i32()
+        let level = if own.plane { version } else { upgrades_of(tables, own.handle).wrapping_add(ranking.0).wrapping_add(modules) }
+        let next = Preference { place, handle: own.handle, depth: own.depth, level, organisation: ranking.1 }
+        // The one that the others outrank: the game's lower estimate takes the least of them.
+        if chosen is .None || (chosen is .Some(held) && held.outranks(next)) { chosen = .Some(next) }
+    }
+    let place: Option<u32> = if chosen is .Some(own) { .Some(own.place) } else { .None }
+    designer.preferred.insert(key, place)
+    .Ok(place)
+}
+
+/// A design with all its stats, or why they are not known.
+priv fn Designer.known_design(mut designer: Designer, tables: facts.kit.Tables, handle: u64) -> u32 {
+    if designer.design_places.get_cloned(handle) is .Some(place) { return place }
+    let place = designer.designs.len().to_u32()
+    designer.designs.push(read_design(tables, handle))
+    designer.design_places.insert(handle, place)
+    place
+}
+priv fn read_design(tables: facts.kit.Tables, handle: u64) -> KnownDesign {
+    let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let design = KnownDesign { archetype: 0, stats: [0; 79], why: .Some(UNRECORDED_DESIGN), ranking: .None }
+    let .Some(row) = variants.find(0, handle) else { return design }
+    design.archetype = (variants.number(VARIANT_ARCHETYPE, row) ?? 0).to_u32()
+    let read: Option<Result<record.rows.Recorded<game.values.equipment.VariantDesignState<u64>>, record.Invalid>> = nested(variants, VARIANT_DESIGN, row)
+    match read {
+        .Some(.Err(_)) => { design.why = .Some("This design could not be read from the recording"); return design }
+        .Some(.Ok(.Value(state))) => {
+            design.ranking = .Some((state.module_priority_sum, state.design_team_traits))
+            if state.stat_cache.is_empty() { design.why = .Some(value.missing.made_before(DESIGNER_WORDS)); return design }
+            for entry in state.stat_cache { if entry.index.to_u64() < STATS { design.stats[entry.index.to_u64()] = entry.value } }
+        }
+        _ => { design.why = .Some("The stats of a design the template uses were not recorded at this hour"); return design }
+    }
+    let lanes: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    let .Some(lane) = lanes.find(0, handle) else { design.why = .Some("A design this template uses has no recorded stats"); return design }
+    for at in 0..10u64 {
+        let .Some(own) = lanes.number(VARIANT_LANES[at], lane) else { design.why = .Some("The capture withheld a stat of a design the template uses"); return design }
+        design.stats[record.tables.domains.economy.VariantStatsRow.LANE_STATS[at].to_u64()] = own
+    }
+    design.why = .None
+    design
+}
+
+/// A design as the game ranks it: newer types first, then more upgrades, then the country's own designs.
+@derive(Copy)
+priv struct Candidate { handle: u64, creator: u32, depth: i32, upgrades: i32, plane: bool, valid: bool }
+/// The slots of the makers that are compared, looked up once.
+priv struct DesignOrder { owner: u32, owner_slot: u32, slots: Map<u32, u32> }
+priv fn DesignOrder.of(tables: facts.kit.Tables, owner: u32, ranked: [Candidate]) -> DesignOrder {
+    let slots: Map<u32, u32> = Map.new()
+    for own in ranked { if own.creator != 0 && !slots.contains(own.creator) { slots.insert(own.creator, canonical(tables, own.creator)) } }
+    DesignOrder { owner, owner_slot: if owner == 0 { 0 } else { canonical(tables, owner) }, slots }
+}
+priv fn DesignOrder.slot(order: DesignOrder, country: u32) -> u32 { if country == 0 { 0 } else if country == order.owner { order.owner_slot } else { order.slots.get_cloned(country) ?? std.u32.MAX } }
+priv fn DesignOrder.same(order: DesignOrder, left: u32, right: u32) -> bool { left == right || (left != 0 && right != 0 && order.slot(left) == order.slot(right)) }
+priv fn DesignOrder.precedes(order: DesignOrder, left: Candidate, right: Candidate) -> bool {
+    if left.depth != right.depth { return left.depth > right.depth }
+    if left.upgrades != right.upgrades { return left.upgrades > right.upgrades }
+    let (own_left, own_right) = (order.same(left.creator, order.owner), order.same(right.creator, order.owner))
+    if own_left != own_right { return own_left }
+    if order.same(left.creator, right.creator) { (right.handle >> 32).to_u32() < (left.handle >> 32).to_u32() } else { order.slot(left.creator) < order.slot(right.creator) }
+}
+priv fn DesignOrder.compare(order: DesignOrder, left: Candidate, right: Candidate) -> Ordering { if order.precedes(left, right) { .Less } else if order.precedes(right, left) { .Greater } else { .Equal } }
+
+/// A design as the lower estimate of the cost ranks it.
+@derive(Copy)
+priv struct Preference { place: u32, handle: u64, depth: i32, level: i32, organisation: i32 }
+priv fn Preference.outranks(own: Preference, other: Preference) -> bool {
+    if own.depth != other.depth { return own.depth > other.depth }
+    if own.level != other.level { return own.level > other.level }
+    if own.organisation != other.organisation { return own.organisation > other.organisation }
+    (own.handle >> 32).to_u32() > (other.handle >> 32).to_u32()
+}
 
 /// `width`: the combat width, in 1/100,000 like all of them.
 @derive(Eq)
 pub struct DesignerFigures { pub width: i64, stats: Vec<i64>, cost: Result<i64, str> }
 /// The figure at a place of `DESIGNER_STATS`. Only the cost may be missing on its own. In a frame: free.
-pub fn DesignerFigures.raw(figures: DesignerFigures, stat: u64) -> Result<i64, str> { sys.missing() }
+pub fn DesignerFigures.raw(figures: DesignerFigures, stat: u64) -> Result<i64, str> { if DESIGNER_STATS[stat].stat == STAT_BUILD_COST { figures.cost.clone() } else { .Ok(figures.stats[DESIGNER_STATS[stat].stat]) } }
 /// All of them as the designer writes them, or why one is missing, in the order of `DESIGNER_STATS`. Makes 26 texts, about 10 us: kept
 /// with the figures.
-pub fn DesignerFigures.shown(figures: DesignerFigures) -> Vec<Result<str, str>> { sys.missing() }
+pub fn DesignerFigures.shown(figures: DesignerFigures) -> Vec<Result<str, str>> {
+    let texts: Vec<Result<str, str>> = Vec.with_capacity(DESIGNER_STATS.len())
+    for at in 0..DESIGNER_STATS.len() { texts.push(match figures.raw(at) { .Ok(raw) => if written_stat(raw, DESIGNER_STATS[at]) is .Some(text) { .Ok(text) } else { .Err(facts.kit.TOO_LARGE) }, .Err(why) => .Err(why) }) }
+    texts
+}
+priv fn written_stat(raw: i64, stat: DesignerStat) -> Option<str> {
+    let fixed = (try value.number.Fixed.from_i64(raw, 5)).ok()?
+    (try value.format.format_shown(fixed, stat.format())).ok()
+}
 /// A figure that is another one than before: `now` as it is written, and `by` how much, with its sign: `+1.5`.
 @derive(Eq)
 pub struct DesignerChange { pub stat: u64, pub now: str, pub by: str }
-pub fn DesignerFigures.changed(figures: DesignerFigures, before: DesignerFigures) -> Vec<DesignerChange> { sys.missing() }
+pub fn DesignerFigures.changed(figures: DesignerFigures, before: DesignerFigures) -> Vec<DesignerChange> {
+    let changes: Vec<DesignerChange> = []
+    for at in 0..DESIGNER_STATS.len() {
+        let (.Ok(now), .Ok(was)) = (figures.raw(at), before.raw(at)) else { continue }
+        let difference = now.wrapping_sub(was)
+        if difference == 0 { continue }
+        let magnitude = if difference < 0 { 0i64.wrapping_sub(difference) } else { difference }
+        let (.Some(by), .Some(own)) = (written_stat(magnitude, DESIGNER_STATS[at]), written_stat(now, DESIGNER_STATS[at])) else { continue }
+        changes.push(DesignerChange { stat: at, now: own, by: if difference > 0 { "+$by" } else { "-$by" } })
+    }
+    changes
+}
 
 /// The window with the division designer, as views and scripts call it.
 pub const DESIGNER_DETAIL: str = "game:division-designer"
+priv const DESIGNER_SUBJECT: str = "template:"
+priv const SUBJECT_MARK: u32 = 0x1f
 /// What its subject says: a template, the hour at which it was clicked, and each figure as it stood there, so that the window shows them
 /// before it has read anything. `stats`: the key of a figure and its text, or why there is none.
 @derive(Eq)
 pub struct TemplateShown { pub template: u64, pub hour: i32, pub stats: Vec<(str, Result<str, str>)> }
 /// `template:7`, the hour and each `soft-attack=+12.5` or `hardness=-Not recorded`, with the character 0x1F between them. Saved scripts
 /// hold such subjects, so the spelling stays.
-pub fn TemplateShown.subject(shown: TemplateShown) -> str { sys.missing() }
+pub fn TemplateShown.subject(shown: TemplateShown) -> str {
+    let text = "$DESIGNER_SUBJECT${shown.template}\u{1f}${shown.hour}"
+    for (key, told) in shown.stats {
+        text.push("\u{1f}$key=")
+        match told {
+            .Ok(words) => { text.push("+"); text.push(without_mark(words)) }
+            .Err(why) => { text.push("-"); text.push(without_mark(why)) }
+        }
+    }
+    text
+}
+priv fn without_mark(words: str) -> str { std.text.join(split_at_marks(words), "") }
 /// The same back. Nothing for a text that is no such subject.
-pub fn TemplateShown.of(subject: str) -> Option<TemplateShown> { sys.missing() }
+pub fn TemplateShown.of(subject: str) -> Option<TemplateShown> {
+    if !subject.starts_with(DESIGNER_SUBJECT) { return .None }
+    let fields: Vec<str> = split_at_marks(subject[DESIGNER_SUBJECT.len()..])
+    if fields.len() < 2 { return .None }
+    let template = (try std.num.parse_u64(fields[0])).ok()?
+    let hour = (try std.num.parse_i32(fields[1])).ok()?
+    let stats: Vec<(str, Result<str, str>)> = []
+    for at in 2..fields.len() {
+        let place = (try fields[at].find("=")).ok()?
+        let told: str = fields[at][place + 1..].to_owned()
+        if told.is_empty() { return .None }
+        let words: str = told[1..].to_owned()
+        let key: str = fields[at][..place].to_owned()
+        match told.byte(0) {
+            '+' => stats.push((key, .Ok(words)))
+            '-' => stats.push((key, .Err(words)))
+            _ => return .None
+        }
+    }
+    .Some(TemplateShown { template, hour, stats })
+}
+priv fn split_at_marks(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at).to_u32() == SUBJECT_MARK { parts.push(text[from..at].to_owned()); from = at + 1 }
+    }
+    parts.push(text[from..].to_owned())
+    parts
+}

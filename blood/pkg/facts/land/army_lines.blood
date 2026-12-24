@@ -1,17 +1,30 @@
-/// Figures of the army that are told over time: experience, supply, and the men lost in each month.
+/// Figures of the army that stand in columns over time: experience and supply. The men lost in each month are in `men_lost.blood`.
 namespace facts.land
 
-/// `land.experience`: what a country has saved up for its army, navy and air force. The recorder has it in 1/32,768 of a point, shown is
-/// 1/100,000.
-pub fn experience_lines() -> facts.kit.ColumnLines { sys.missing() }
+priv const EXPERIENCE_TOO_LARGE: str = "Recorded experience exceeds the representable range"
+priv const NEGATIVE_SUPPLY: str = "Recorded supply division count is negative at this hour"
+
+/// The recorder has experience in 1/32,768 of a point, shown is 1/100,000.
+fn points_of(raw: i64) -> Result<i64, str> {
+    let scaled = game.number.Wide.from_i64(raw).wrapping_mul(game.number.Wide.from_i64(100_000))
+    let .Ok(points) = try scaled.checked_div(game.number.Wide.from_i64(32_768)) else { return .Err(EXPERIENCE_TOO_LARGE) }
+    if (try points.to_i64()) is .Ok(own) { .Ok(own) } else { .Err(EXPERIENCE_TOO_LARGE) }
+}
+fn supplied(count: i64) -> Result<i64, str> { if count < 0 { .Err(NEGATIVE_SUPPLY) } else { .Ok(count) } }
+
+/// `land.experience`: what a country has saved up for its army, navy and air force.
+pub fn experience_lines() -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Object, parts: [
+        facts.kit.LinePart { units: facts.kit.COUNTRY_EXPERIENCE.field("army_raw"), missing: "Army experience was not recorded", scale: .Of(points_of) }
+        facts.kit.LinePart { units: facts.kit.COUNTRY_EXPERIENCE.field("navy_raw"), missing: "Navy experience was not recorded", scale: .Of(points_of) }
+        facts.kit.LinePart { units: facts.kit.COUNTRY_EXPERIENCE.field("air_raw"), missing: "Air experience was not recorded", scale: .Of(points_of) }
+    ] }
+}
 /// `land.supply`: how many divisions have no supply, too little, or enough.
-pub fn supply_lines() -> facts.kit.ColumnLines { sys.missing() }
-
-/// How the men lost in a month are split: by who killed them, or by the army group that their army stood in.
-@derive(Copy, Eq, Hash)
-pub enum LossSplit { Source, ArmyGroup }
-
-/// `land.losses-months`, `land.losses-month-totals`: what they read. The keys of the second are those of the equipment lost by month
-/// (`losses_slot`, `losses_key`), so are its names but for the three sources.
-pub fn men_lost_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn supply_lines() -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Slot, parts: [
+        facts.kit.LinePart { units: facts.kit.SUPPLY_HEALTH.field("no_supply"), missing: "Divisions without supply were not recorded", scale: .Of(supplied) }
+        facts.kit.LinePart { units: facts.kit.SUPPLY_HEALTH.field("strained"), missing: "Strained divisions were not recorded", scale: .Of(supplied) }
+        facts.kit.LinePart { units: facts.kit.SUPPLY_HEALTH.field("in_supply"), missing: "In-supply divisions were not recorded", scale: .Of(supplied) }
+    ] }
+}

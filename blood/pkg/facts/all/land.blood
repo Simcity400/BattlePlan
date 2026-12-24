@@ -54,7 +54,7 @@ fn decorated_descriptor() -> Descriptor {
 
 const DESIGNER_MEANING: str = "The figure the game's division designer shows for the template: the game's own unit stat calculation ported over the recorded sub-unit stat blocks of the template's country and the design the game picks for each equipment type, five decimals, with equipment the owner has no usable design of left out as the game leaves it out; not recorded, naming why, when an input is not recorded, the game build's stat table differs, or a sub-unit's stat block cannot be resolved"
 const COST_MEANING: str = "The upper end of the production cost the game's division designer estimates for the template: the equipment a division needs, priced with the owner's best design of each equipment type from the game's own best-design list, as the designer's estimate prices it (a type the owner has no design of adds nothing); where the designer's preferred designs are cheaper the designer window shows a range that starts at their estimate; not recorded, naming why, when an input is not recorded"
-fn templates_descriptor(count: facts.land.CountFor) -> Descriptor {
+fn templates_descriptor(count: facts.shared.ArmyCount) -> Descriptor {
     let columns: Vec<Column> = [
         Column { key: "country", label: "Country", kind: .Text, meaning: "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)" }
         Column { key: "name", label: "Template", kind: .Text, meaning: "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first, and the key itself where the localisation has no entry for it; not recorded when the recording holds neither" }
@@ -467,4 +467,26 @@ fn service_record_descriptor() -> Descriptor {
             Column { key: "battle-key", label: "Battle", kind: .Text, meaning: "Canonical land battle key on battle entries for battle-detail links" }
         ]
     }
+}
+
+/// The history of a run for the line that goes through it, for `Dataset.span_rows`.
+fn land_spans(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> {
+    if dataset != .LeaderCommands { return .None }
+    let .CommandTraits(known) = entry.brought else { return .None }
+    let .Some(own) = found.leader_commands else { return .None }
+    .Some(own.span_rows(known.view()))
+}
+/// Every dataset of the family with each of its choices, for `every_dataset`.
+fn every_land() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [
+        .Leaders { force: .Army }, .Leaders { force: .Navy }, .DecoratedDivisions, .Templates { count: .Owner }, .Templates { count: .Host }, .DivisionEquipment
+        .TemplateEquipment, .TrainingQueue, .ArmyExperience, .Supply, .MenLostMonths, .MenLostMonthTotals { split: .Source }, .MenLostMonthTotals { split: .ArmyGroup }
+        .DivisionLog, .LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .LeaderChoices, .LeaderCareer, .LeaderTraitValues, .LeaderSkillValues
+        .LeaderCommands, .LeaderCommandNames, .DivisionChoices, .ServiceRecord
+    ]
+    for ledger in [facts.land.Ledger.Combat, .Attrition, .Recovered, .Enemy] {
+        all.push(.EquipmentLossesMonths { ledger, stack: .Type })
+        all.push(.EquipmentLossesMonths { ledger, stack: .ArmyGroup })
+    }
+    all
 }

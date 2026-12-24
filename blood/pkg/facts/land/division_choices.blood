@@ -1,0 +1,10 @@
+/// Every division that a line has seen, with what was known last: `land.division-choices`.
+///
+/// STUB: the finding `divisions-seen` and the bodies are not written. How they are meant to be made stands in the notes of the unit.
+namespace facts.land
+
+pub fn division_choices_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_choices_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_choices_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The key of a division's row there, to ask for it alone.
+pub fn division_row(division: u64) -> facts.kit.RowKey { facts.kit.RowKey { high: 0, low: division } }

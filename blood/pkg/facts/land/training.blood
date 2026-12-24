@@ -1,0 +1,392 @@
+/// The training queues: orders, the divisions in training under each, and the equipment that each of them still needs.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+const ORDER_COUNTRY: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("country")
+const ORDER_TEMPLATE: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("template")
+const ORDER_ORDINAL: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("ordinal")
+const ORDER_PRIORITY: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("priority")
+const ORDER_AMOUNT: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("amount")
+const ORDER_CLOSED: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("closed")
+const ORDER_EXILE: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("exile_country")
+const ORDER_LOCATION: facts.kit.Field = facts.kit.DEPLOYMENT_CONVEYORS.field("location")
+const LINE_ORDER: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("conveyor")
+const LINE_ORDINAL: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("ordinal")
+const LINE_NAME_ORDER: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("name_order")
+const LINE_TRAINING: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("training_raw")
+const LINE_MAXIMUM: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("max_training_raw")
+const LINE_NAME: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("custom_name")
+const LINE_HISTORICAL: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("custom_flag_a")
+const LINE_PROGRAMMATIC: facts.kit.Field = facts.kit.DEPLOYMENT_LINES.field("custom_flag_b")
+const LINE_MEN: facts.kit.Field = facts.kit.DEPLOYMENT_MANPOWER.field("amount")
+const LINE_DESIGN: facts.kit.Field = facts.kit.DEPLOYMENT_EQUIPMENT.field("variant_handle")
+const LINE_AMOUNT: facts.kit.Field = facts.kit.DEPLOYMENT_EQUIPMENT.field("amount_raw")
+const LOCAL_NEEDS: facts.kit.Field = facts.kit.COUNTRY_LOCAL_SUBUNITS.field("requirements")
+
+const ZERO_MAXIMUM: str = "The game holds this division's maximum training at zero at this hour"
+const NO_LOCATION: str = "The game holds no deployment province for this order"
+priv const UNRESOLVED_HELD: str = "A held design's equipment type is unresolved"
+priv const ON_DIVISION: str = "Shown on each division"
+priv const ON_ORDER: str = "Shown on the order"
+priv const ON_EQUIPMENT: str = "Shown on each equipment type of a division"
+
+priv const TRAINING_DECIMALS: [u8; 10] = [0, 5, 5, 0, 0, 0, 0, 0, 5, 5]
+priv const TRAINING_IDS: u64 = 7
+priv const ORDER_ROW: u64 = 0
+priv const DIVISION_ROW: u64 = 1
+priv const EQUIPMENT_ROW: u64 = 2
+
+/// Equipment by its type's word, in the order of the words. In 1/100,000 of a piece.
+priv struct Amounts { of: Vec<HeldAmount> }
+priv struct HeldAmount { kind: str, units: game.number.Wide }
+priv fn Amounts.add(mut amounts: Amounts, kind: str, units: game.number.Wide) {
+    let at = amounts.of.view_of().partition_point({ held => held.kind < kind })
+    if at < amounts.of.len() && amounts.of[at].kind == kind { amounts.of[at].units = amounts.of[at].units.wrapping_add(units); return }
+    amounts.of.insert(at, HeldAmount { kind: kind.clone(), units }) catch { _ => assert false }
+}
+priv fn Amounts.get(amounts: Amounts, kind: str) -> game.number.Wide {
+    let at = amounts.of.view_of().partition_point({ held => held.kind < kind })
+    if at < amounts.of.len() && amounts.of[at].kind == kind { amounts.of[at].units } else { game.number.Wide.ZERO }
+}
+priv fn is_some(units: game.number.Wide) -> bool { !units.is_negative() && units != game.number.Wide.ZERO }
+
+/// What is worked out for one question and used by many rows: what each template needs, and the type of each design that is held.
+priv struct TrainingNeeds { templates: Map<u64, u32>, needs: Vec<Result<Amounts, str>>, designs: Map<u64, Result<str, str>> }
+priv fn TrainingNeeds.of_template(mut own: TrainingNeeds, tables: facts.kit.Tables, template: u64) -> u64 needs { facts.kit.Content } {
+    if own.templates.get_cloned(template) is .Some(place) { return place.to_u64() }
+    own.templates.insert(template, own.needs.len().to_u32())
+    own.needs.push(template_needs(tables, template))
+    own.needs.len() - 1
+}
+/// The type that a design counts as.
+priv fn TrainingNeeds.of_design(mut own: TrainingNeeds, tables: facts.kit.Tables, variant: u64) -> Result<str, str> needs { facts.kit.Content } {
+    if own.designs.get_cloned(variant) is .Some(known) { return known }
+    let found = held_kind(tables, variant)
+    own.designs.insert(variant, found.clone())
+    found
+}
+priv fn held_kind(tables: facts.kit.Tables, variant: u64) -> Result<str, str> needs { facts.kit.Content } {
+    let variants: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let .Some(row) = variants.find(0, variant) else { return .Err(UNRESOLVED_HELD) }
+    let .Some(token) = variants.number(VARIANT_WORD, row) else { return .Err(UNRESOLVED_HELD) }
+    let .Ok(word) = template_word(tables, token.to_u32()) else { return .Err(UNRESOLVED_HELD) }
+    if facts.kit.Content.archetype(word)? is .Some(kind) { .Ok(kind) } else { .Err(UNRESOLVED_HELD) }
+}
+
+/// The equipment that a division of the template needs.
+priv fn template_needs(tables: facts.kit.Tables, template: u64) -> Result<Amounts, str> needs { facts.kit.Content } {
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    if !icons.complete() { return .Err("Template composition was not read") }
+    let .Some(row) = icons.find(0, template) else { return .Err("Template $template composition was not recorded") }
+    if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { return .Err(MODEL_UNREADABLE) }
+    let read: Option<Result<Vec<record.tables.base.TemplateSubunit>, record.Invalid>> = nested(icons, TEMPLATE_SUBUNITS, row)
+    let subunits = match move read {
+        .Some(.Ok(own)) => own
+        .Some(.Err(_)) => return .Err("Template sub-units could not be read from the recording")
+        .None => return .Err("Template sub-units were not recorded")
+    }
+    let need = Amounts { of: [] }
+    for entry in subunits {
+        if entry.count <= 0 { continue }
+        let word = template_word(tables, entry.token)?
+        let count = game.number.Wide.from_i64(entry.count.to_i64())
+        for (kind, amount) in (if entry.local != 0 { local_needs(tables, icons, row, entry.token, word)? } else { shared_needs(word)? }) { need.add(kind, game.number.Wide.from_i64(amount).wrapping_mul(count)) }
+    }
+    .Ok(need)
+}
+priv fn shared_needs(word: str) -> Result<Vec<(str, i64)>, str> needs { facts.kit.Content } {
+    if facts.kit.Content.sub_unit(word)? is .Some(unit) { .Ok(unit.requirements) } else { .Err("Sub-unit $word is not defined in the recording's content") }
+}
+/// The needs of a battalion that only the template's own country has.
+priv fn local_needs(tables: facts.kit.Tables, icons: facts.kit.TableAt, row: u32, token: u32, word: str) -> Result<Vec<(str, i64)>, str> needs { facts.kit.Content } {
+    let number = icons.number(TEMPLATE_COUNTRY, row) ?? -1
+    if number < 0 || number > std.u32.MAX.to_i64() { return .Err("A template's country was not recorded for its local sub-units") }
+    let country = number.to_u32()
+    let .Some(slot) = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) else { return .Err("A template's country is not known for its local sub-units") }
+    let local: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LOCAL_SUBUNITS)
+    let .Some(own) = local_row(tables, local, country, slot, token) else { return if local.complete() { shared_needs(word) } else { .Err("Local sub-unit equipment needs were not read in full") } }
+    let read: Option<Result<Vec<record.tables.domains.economy.LocalSubunitRequirement>, record.Invalid>> = nested(local, LOCAL_NEEDS, own)
+    let entries = match move read {
+        .Some(.Ok(held)) => held
+        .Some(.Err(_)) => return .Err("A local sub-unit's equipment needs could not be read from the recording")
+        .None => return if local.complete() { shared_needs(word) } else { .Err("Local sub-unit equipment needs were not read in full") }
+    }
+    let needs: Vec<(str, i64)> = []
+    for entry in entries {
+        let spelled = template_word(tables, entry.archetype_token)?
+        let .Some(kind) = facts.kit.Content.archetype(spelled)? else { return .Err("A local sub-unit needs equipment the recording's game content does not define") }
+        needs.push((kind, entry.amount_raw))
+    }
+    .Ok(needs)
+}
+/// The row of a country's battalion, also under another number of the same country.
+priv fn local_row(tables: facts.kit.Tables, local: facts.kit.TableAt, country: u32, slot: u32, token: u32) -> Option<u32> {
+    if local.find(0, (country.to_u64() << 32) | token.to_u64()) is .Some(row) { return .Some(row) }
+    for row in local.rows() {
+        let key = local.key(row).low
+        if key.to_u32() == token && facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), (key >> 32).to_u32()) == .Some(slot) { return .Some(row) }
+    }
+    .None
+}
+/// What a division in training holds already.
+priv fn held_by(tables: facts.kit.Tables, line: u64, mut needs: TrainingNeeds) -> Result<Amounts, str> needs { facts.kit.Content } {
+    let equipment: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_EQUIPMENT)
+    if !equipment.complete() { return .Err("Held equipment was not read in full") }
+    let held = Amounts { of: [] }
+    let rows = rows_under(equipment, line)
+    if rows.is_empty() { return .Ok(held) }
+    if !tables.at(facts.kit.VARIANT_DEFINITIONS).complete() { return .Err("Equipment designs were not read in full") }
+    if !tables.at(facts.kit.LEXICAL_TOKENS).complete() { return .Err("Equipment names were not read in full") }
+    for row in rows {
+        let kind = needs.of_design(tables, (equipment.number(LINE_DESIGN, row) ?? 0).to_u64())?
+        held.add(kind, game.number.Wide.from_i64(equipment.number(LINE_AMOUNT, row) ?? 0))
+    }
+    .Ok(held)
+}
+/// How much of its need a division holds, each type counted up to its need.
+priv fn equipment_share(need: Result<Amounts, str>, held: Result<Amounts, str>) -> facts.kit.Figure {
+    if need is .Err(why) { return unknown(why) }
+    if held is .Err(why) { return unknown(why) }
+    let (.Ok(wanted), .Ok(own)) = (need, held) else { return .Nothing }
+    let (all, filled) = (game.number.Wide.ZERO, game.number.Wide.ZERO)
+    for amount in wanted.of {
+        if !is_some(amount.units) { continue }
+        all = all.wrapping_add(amount.units)
+        let have = own.get(amount.kind)
+        if have.is_negative() { continue }
+        filled = filled.wrapping_add(if amount.units.cmp(have) == .Less { amount.units } else { have })
+    }
+    if !is_some(all) { return not_for("This template needs no equipment") }
+    if (try filled.wrapping_mul(game.number.Wide.from_i64(10_000_000)).checked_div(all)) is .Ok(part) { facts.kit.Figure.of(part) } else { unknown("Equipment fill is out of range") }
+}
+/// The men that a division in training has, and those that it still needs.
+priv fn men_of(tables: facts.kit.Tables, line: u64) -> Option<(i32, i32)> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_MANPOWER)
+    if !table.complete() { return .None }
+    let first = record.file.Key { high: line >> 31, low: line << 33 }
+    let (have, need) = (0i32, 0i32)
+    for row in table.between(first, record.file.Key { high: first.high, low: first.low | 0x1_ffff_ffff }) {
+        if !table.holds(row) { continue }
+        let amount = table.small_number(LINE_MEN, row) ?? 0
+        if (table.key(row).low >> 32) & 1 == 0 { have = have.wrapping_add(amount) } else { need = need.wrapping_add(amount) }
+    }
+    .Some((have, need))
+}
+
+/// A division in training under its order.
+@derive(Copy, Eq, Ord)
+priv struct Trainee { order: u64, line: u64, row: u32 }
+
+priv fn training_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
+    if desk.holding().refused is .Some(why) { return .Some(why) }
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.DEPLOYMENT_CONVEYORS, facts.kit.DEPLOYMENT_LINES] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("The training queue is")) } }
+    .None
+}
+
+/// `land.training`: each order of the training queues, below it its divisions, and below each of them the equipment it needs. The slot is
+/// the upper half of `RowKey.high`. The lower half is 0 for an order, 1 for a division and else two more than the place of a type of
+/// equipment; `low` is the order, or the division. Which order a division belongs to stands in the row's ids.
+///
+/// About 0.3 ms for all countries, 20 us with `which` naming one.
+pub fn training(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if training_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, TRAINING_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, TRAINING_DECIMALS)
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_CONVEYORS)
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_LINES)
+    let trainees: Vec<Trainee> = []
+    for row in lines.rows() { if lines.number(LINE_ORDER, row) is .Some(order) { trainees.push(Trainee { order: order.to_u64(), line: lines.key(row).low, row }) } }
+    trainees.sort()
+    let needs = TrainingNeeds { templates: Map.new(), needs: [], designs: Map.new() }
+    let words: Map<str, facts.kit.NameId> = Map.new()
+    let (unplaced, next) = (0u32, 0u64)
+    for row in orders.rows() {
+        let order = orders.key(row).low
+        while next < trainees.len() && trainees[next].order < order { next += 1 }
+        let first = next
+        while next < trainees.len() && trainees[next].order == order { next += 1 }
+        let country = orders.number(ORDER_COUNTRY, row)
+        let slot: Option<u32> = if country is .Some(number) { desk.standing_slot(tables, number.to_u32()) } else { .None }
+        let .Some(own) = slot else { unplaced += 1; continue }
+        if !which.takes_country(own) { continue }
+        let template = (orders.number(ORDER_TEMPLATE, row) ?? 0).to_u64()
+        let men: Vec<Option<(i32, i32)>> = [men_of(tables, trainees[place].line) for place in first..next]
+        put_order(tables, desk, row, own, template, men, mut answer)
+        for place in first..next { put_trainee(tables, own, template, trainees[place], men[place - first], mut needs, mut words, mut answer) }
+    }
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some training orders are not listed because their country is not known at this hour")) }
+    answer
+}
+priv fn total_men(men: [Option<(i32, i32)>], needed: bool) -> facts.kit.Figure {
+    let sum: i64 = 0
+    for one in men {
+        let .Some(own) = one else { return unknown("A division's manpower was not read whole") }
+        sum = sum.saturating_add(if needed { own.1.to_i64() } else { own.0.to_i64() })
+    }
+    .Known(sum)
+}
+priv fn put_order(tables: facts.kit.Tables, desk: facts.shared.Desk, row: u32, slot: u32, template: u64, men: [Option<(i32, i32)>], mut answer: facts.kit.Answer) {
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_CONVEYORS)
+    let order = orders.key(row).low
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: order })
+    answer.push(0, .Known(men.len().to_i64()))
+    answer.push(1, not_for(ON_DIVISION))
+    answer.push(2, not_for(ON_DIVISION))
+    answer.push(3, total_men(men, false))
+    answer.push(4, total_men(men, true))
+    answer.push(5, figure_or(orders.number(ORDER_ORDINAL, row), unknown("The order's place in the queue was not recorded")))
+    answer.push(6, figure_or(orders.number(ORDER_AMOUNT, row), unknown("The order's remaining waves were not recorded")))
+    answer.push(7, if orders.number(ORDER_CLOSED, row) is .Some(closed) { .Known(if closed != 0 { 1 } else { 0 }) } else { unknown("Whether the order is closed was not recorded") })
+    answer.push(8, not_for(ON_EQUIPMENT))
+    answer.push(9, not_for(ON_EQUIPMENT))
+    let exile: facts.kit.NameId = .Nothing
+    if orders.number(ORDER_EXILE, row) is .Some(country) {
+        exile = if desk.standing_slot(tables, country.to_u32()) is .Some(own) { .Number(own.to_u64()) } else { .Said(answer.say(.NotRecorded, value.Reason.of("The government in exile's country is not known at this hour"))) }
+    }
+    for id in [facts.kit.NameId.Number(ORDER_ROW), .Number(order), .Number(slot.to_u64()), .Number(template), small_id(orders.number(ORDER_PRIORITY, row)), exile, small_id(orders.number(ORDER_LOCATION, row))] { answer.ids.push(id) }
+}
+/// A number of 32 bits as an id, or nothing for one that is none.
+priv fn small_id(number: Option<i64>) -> facts.kit.NameId { if number is .Some(own) && own >= 0 && own <= std.u32.MAX.to_i64() { .Number(own.to_u64()) } else { .Nothing } }
+
+priv fn put_trainee(tables: facts.kit.Tables, slot: u32, template: u64, own: Trainee, men: Option<(i32, i32)>, mut needs: TrainingNeeds, mut words: Map<str, facts.kit.NameId>, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_LINES)
+    let place = needs.of_template(tables, template)
+    let held = held_by(tables, own.line, mut needs)
+    let maximum = lines.number(LINE_MAXIMUM, own.row)
+    let ordinal = lines.number(LINE_ORDINAL, own.row) ?? 0
+    let high = slot.to_u64() << 32
+    answer.keys.push(facts.kit.RowKey { high: high | 1, low: own.line })
+    answer.push(0, not_for(ON_ORDER))
+    answer.push(1, if maximum == .Some(0) { not_for(ZERO_MAXIMUM) } else { share(lines.number(LINE_TRAINING, own.row), maximum, unknown("Maximum training not recorded")) })
+    answer.push(2, equipment_share(needs.needs[place], held))
+    let unread = unknown("Training manpower was not read in full")
+    answer.push(3, if men is .Some(both) { .Known(both.0.to_i64()) } else { unread.clone() })
+    answer.push(4, if men is .Some(both) { .Known(both.1.to_i64()) } else { unread })
+    answer.push(5, .Known(ordinal))
+    answer.push(6, not_for(ON_ORDER))
+    answer.push(7, not_for(ON_ORDER))
+    answer.push(8, not_for(ON_EQUIPMENT))
+    answer.push(9, not_for(ON_EQUIPMENT))
+    for id in [facts.kit.NameId.Number(DIVISION_ROW), .Number(own.order), .Number(slot.to_u64()), .Number(own.line), .Number(template), .Number(ordinal.to_u64()), .Nothing] { answer.ids.push(id) }
+    let .Ok(wanted) = needs.needs[place] else { return }
+    let kinds: u64 = 0
+    for amount in wanted.of {
+        if !is_some(amount.units) { continue }
+        answer.keys.push(facts.kit.RowKey { high: high | (kinds + 2), low: own.line })
+        for column in [0u64, 1, 2, 3, 4, 6, 7] { answer.push(column, not_for(ON_DIVISION)) }
+        answer.push(5, .Known(kinds.to_i64()))
+        answer.push(8, match held { .Ok(have) => facts.kit.Figure.of(have.get(amount.kind)), .Err(why) => unknown(why) })
+        answer.push(9, facts.kit.Figure.of(amount.units))
+        let word = word_id(.Some(amount.kind.clone()), mut words, mut answer)
+        for id in [facts.kit.NameId.Number(EQUIPMENT_ROW), .Number(own.order), .Number(slot.to_u64()), .Number(own.line), word, .Nothing, .Nothing] { answer.ids.push(id) }
+        kinds += 1
+    }
+}
+pub fn training_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), [field for field in facts.kit.COUNTRY_READS], [
+        ORDER_COUNTRY, ORDER_TEMPLATE, ORDER_ORDINAL, ORDER_PRIORITY, ORDER_AMOUNT, ORDER_CLOSED, ORDER_EXILE, ORDER_LOCATION
+        LINE_ORDER, LINE_ORDINAL, LINE_TRAINING, LINE_MAXIMUM, LINE_MEN, LINE_DESIGN, LINE_AMOUNT, LOCAL_NEEDS
+        TEMPLATE_SUBUNITS, TEMPLATE_COUNTRY, TEMPLATE_UNREADABLE, VARIANT_WORD, facts.shared.LITERAL
+    ]])
+}
+pub fn training_name_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(PLACED_DESK), facts.shared.place_name_reads(), [field for field in TEMPLATE_LOOKS], [TEMPLATE_SETTINGS, LINE_NAME, LINE_NAME_ORDER, LINE_HISTORICAL, LINE_PROGRAMMATIC]])
+}
+
+/// Six texts: the country, the order or division above, the name, the priority, the government in exile and the location; the counter.
+pub fn training_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 1)
+    for row in rows {
+        let at = row.to_u64() * TRAINING_IDS
+        let (kind, order, slot) = (number_at(answer, at), number_at(answer, at + 1), number_at(answer, at + 2).to_u32())
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, tag_spots(0, .None), mut names)
+        if kind == ORDER_ROW {
+            let template = number_at(answer, at + 3)
+            names.texts[1].push(.None)
+            names.texts[2].push(.Some(template_name(tables, tag_in(desk, slot), template)))
+            names.arts[0].push(template_counter(tables, template))
+            names.texts[3].push(.Some(order_priority(if is_number_at(answer, at + 4) { .Some(number_at(answer, at + 4)) } else { .None })))
+            if is_number_at(answer, at + 5) { facts.shared.name_country(desk, .Some(number_at(answer, at + 5).to_u32()), answer.at.hour, tag_spots(4, .None), mut names) } else { names.texts[4].push(if said_at(answer, at + 5) is .Some(why) { .Some(absent(why)) } else { .None }) }
+            names.texts[5].push(.Some(order_location(tables, desk, if is_number_at(answer, at + 6) { .Some(number_at(answer, at + 6).to_u32()) } else { .None })))
+            continue
+        }
+        let line = number_at(answer, at + 3)
+        names.arts[0].push(.None)
+        if kind == DIVISION_ROW {
+            names.texts[1].push(.Some(plain("o$order")))
+            names.texts[2].push(.Some(trainee_name(tables, line, number_at(answer, at + 4), number_at(answer, at + 5).to_i64())))
+        } else {
+            names.texts[1].push(.Some(plain("o$order/l$line")))
+            names.texts[2].push(.Some(equipment_name(word_at(answer, at + 4) ?? "")))
+        }
+        for column in 3..6u64 { names.texts[column].push(.Some(inapplicable(if kind == DIVISION_ROW { ON_ORDER } else { ON_DIVISION }))) }
+    }
+    names
+}
+priv fn order_priority(priority: Option<u64>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(level) = priority else { return absent("Deployment priority was not recorded") }
+    if level > 2 { return absent("Deployment priority $level has no proved name") }
+    let buttons: [str; 3] = ["low_prio", "medium_prio", "high_prio"]
+    let view_name = "military_deployment_conveyor_view"
+    match facts.kit.Content.button_tooltip(view_name, buttons[level]) {
+        .Ok(.Some(key)) => facts.kit.text_of(key)
+        .Ok(.None) => absent("Deployment priority ${buttons[level]} has no tooltip in $view_name")
+        .Err(_) => absent("This deployment priority's name is not known")
+    }
+}
+priv fn order_location(tables: facts.kit.Tables, desk: facts.shared.Desk, province: Option<u32>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if province == .Some(0) { return inapplicable(NO_LOCATION) }
+    place_called(tables, desk, province)
+}
+/// The name of a province, or that there is none.
+fn place_called(tables: facts.kit.Tables, desk: facts.shared.Desk, province: Option<u32>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if province is .Some(own) && own != 0 { return facts.shared.province_name(facts.shared.place_query(tables, desk, own)) }
+    value.not_recorded((try value.Reason.label("Location not recorded")).ok() ?? value.Reason.of(""))
+}
+priv fn equipment_name(kind: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.shared.text_found(kind, []) {
+        .Ok(.Some(text)) => if (try value.Text.of(text)) is .Ok(own) { .Known(own) } else { plain(kind) }
+        .Ok(.None) => plain(kind)
+        .Err(why) => if (try value.Text.of(kind)) is .Ok(own) { .Part { value: own, reason: value.Reason.of(why), bound: .Partial } } else { absent(why) }
+    }
+}
+/// The name of a division in training: its own, or the next one of its template's group of names, or its place in the order.
+priv fn trainee_name(tables: facts.kit.Tables, line: u64, template: u64, ordinal: i64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.DEPLOYMENT_LINES)
+    let .Some(row) = lines.find(0, line) else { return absent("Division name is blank") }
+    let custom = lines.bytes(LINE_NAME, row) ?? []
+    let order = lines.small_number(LINE_NAME_ORDER, row) ?? 0
+    let name = trainee_called(custom, (lines.number(LINE_PROGRAMMATIC, row) ?? 0) != 0, name_group(tables, template), order, (lines.number(LINE_HISTORICAL, row) ?? 0) != 0)
+    let own: Option<str> = if utf8(custom) is .Some(text) && !game.text.trim(text).is_empty() { .Some(text) } else { .Some("Division ${ordinal.saturating_add(1)} in training") }
+    name_or(name, own)
+}
+/// `group`: the template's group of names, nothing when it has none.
+priv fn trainee_called(custom: [u8], programmatic: bool, group: Result<Option<Vec<u8>>, str>, order: i32, historical: bool) -> Result<str, str> needs { facts.kit.Content } {
+    if !custom.is_empty() && !programmatic { return said_name(custom, "Division name") }
+    if group is .Err(why) { return .Err(why.clone()) }
+    if group is .Ok(.Some(names)) {
+        let made = group_name(names, order, historical)
+        return if made is .Err(_) && !custom.is_empty() { said_name(custom, "Division name") } else { made }
+    }
+    if custom.is_empty() { .Err("The template's name group was not read") } else { said_name(custom, "Division name") }
+}
+priv fn name_group(tables: facts.kit.Tables, template: u64) -> Result<Option<Vec<u8>>, str> {
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    if !icons.complete() { return .Err("Template settings were not read") }
+    let .Some(row) = icons.find(0, template) else { return .Ok(.None) }
+    let read: Option<Result<Option<record.tables.base.TemplateSettings>, record.Invalid>> = nested(icons, TEMPLATE_SETTINGS, row)
+    match move read {
+        .Some(.Err(_)) => .Err("Template settings could not be read from the recording")
+        .Some(.Ok(.Some(settings))) => .Ok(settings.names_group.clone())
+        _ => .Ok(.None)
+    }
+}
+/// `o71`, `o71/l905`, `o71/l905/einfantry_equipment`.
+pub fn training_key(answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * TRAINING_IDS
+    let order = number_at(answer, at + 1)
+    if number_at(answer, at) == ORDER_ROW { return "o$order" }
+    let division = "o$order/l${number_at(answer, at + 3)}"
+    if number_at(answer, at) == DIVISION_ROW { division } else { "$division/e${word_at(answer, at + 4) ?? ""}" }
+}

@@ -9,6 +9,12 @@ namespace facts.land
 pub const DETAILS_NOT_RECORDED: str = "Land combat details were not recorded at this hour"
 pub const MEMBERS_NOT_RECORDED: str = "The battle's divisions were not recorded at this hour"
 
+const COMBAT_SIDES: facts.kit.Field = facts.kit.LAND_COMBAT_DETAILS.field("sides")
+const COMBAT_ATTACKERS: facts.kit.Field = facts.kit.LAND_COMBATS.field("attackers")
+const COMBAT_DEFENDERS: facts.kit.Field = facts.kit.LAND_COMBATS.field("defenders")
+const DIVISION_ORGANISATION: facts.kit.Field = facts.kit.DIVISIONS.field("organisation")
+const DIVISION_STRENGTH: facts.kit.Field = facts.kit.DIVISIONS.field("hit_points")
+
 /// One side in one hour. `tactic`: the game's own word for it, such as `tactic_blitz`.
 @derive(Eq)
 pub struct SideHour {
@@ -28,12 +34,74 @@ pub struct ForcesHour {
 }
 
 /// The columns that `forces_at` looks at.
-pub fn forces_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn forces_reads() -> Vec<facts.kit.Field> { [COMBAT_SIDES, COMBAT_ATTACKERS, COMBAT_DEFENDERS, DIVISION_ORGANISATION, DIVISION_STRENGTH] }
 /// The forces of a combat at the hour of the tables, or nothing when the combat was not under way then. An hour in which nothing of it
 /// could be read is there and says why.
 ///
 /// Looks up the combat and its divisions: a few microseconds besides reading the tables.
-pub fn forces_at(tables: facts.kit.Tables, combat: u64) -> Option<ForcesHour> { sys.missing() }
+pub fn forces_at(tables: facts.kit.Tables, combat: u64) -> Option<ForcesHour> {
+    let details: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBAT_DETAILS)
+    let combats: view facts.kit.TableAt = tables.at(facts.kit.LAND_COMBATS)
+    let detail_row: Option<u32> = if details.complete() { details.find(0, combat) } else { .None }
+    let combat_row: Option<u32> = if combats.complete() { combats.find(0, combat) } else { .None }
+    let is_unknown = !details.complete() && !combats.complete()
+    if detail_row is .None && combat_row is .None && !is_unknown { return .None }
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let sides: Result<[SideHour; 2], str> = if detail_row is .Some(row) { sides_in(details, row, divisions) } else if details.complete() { .Err(DETAILS_NOT_RECORDED) } else { .Err("$DETAILS_NOT_RECORDED: ${details.refusal().why}") }
+    let members: Result<[Vec<u64>; 2], str> = if combat_row is .Some(row) { members_in(combats, row) } else if combats.complete() { .Err(MEMBERS_NOT_RECORDED) } else { .Err("$MEMBERS_NOT_RECORDED: ${combats.refusal().why}") }
+    let progress = progress_of(members, divisions)
+    .Some(ForcesHour { hour: tables.hour, sides, members, progress })
+}
+priv fn members_in(combats: facts.kit.TableAt, row: u32) -> Result<[Vec<u64>; 2], str> {
+    let (.Some(attackers), .Some(defenders)) = (long_list(combats.bytes(COMBAT_ATTACKERS, row) ?? []), long_list(combats.bytes(COMBAT_DEFENDERS, row) ?? [])) else { return .Err("$MEMBERS_NOT_RECORDED: they could not be read from the recording") }
+    .Ok([attackers, defenders])
+}
+priv fn progress_of(members: Result<[Vec<u64>; 2], str>, divisions: facts.kit.TableAt) -> Result<i64, str> {
+    let missing = game.model.land_battle.PROGRESS_NOT_RECORDED
+    if members is .Err(why) { return .Err("$missing: $why") }
+    if !divisions.complete() { return .Err("$missing: ${divisions.refusal().why}") }
+    let .Ok(both) = members else { return .Err(missing) }
+    match record.derive.combat.land_progress(both[0], both[1], { id => division_figure(divisions, DIVISION_ORGANISATION, id) }) {
+        .Ok(progress) => .Ok(progress)
+        .Err(member) => .Err("$missing: division $member has no recorded organisation in Divisions at this hour")
+    }
+}
+priv fn division_figure(divisions: facts.kit.TableAt, field: facts.kit.Field, id: u64) -> Option<i64> {
+    let row = divisions.find(0, id)?
+    .Some(divisions.number(field, row) ?? 0)
+}
+priv fn sides_in(details: facts.kit.TableAt, row: u32, divisions: facts.kit.TableAt) -> Result<[SideHour; 2], str> {
+    let read: Option<Result<[record.tables.domains.land.LandCombatSideDetails; 2], record.Invalid>> = nested(details, COMBAT_SIDES, row)
+    let .Some(.Ok(both)) = read else { return .Err("$DETAILS_NOT_RECORDED: they could not be read from the recording") }
+    .Ok([side_hour(both[0], divisions), side_hour(both[1], divisions)])
+}
+priv fn side_hour(held: record.tables.domains.land.LandCombatSideDetails, divisions: facts.kit.TableAt) -> SideHour {
+    SideHour {
+        committed: held.committed.clone()
+        reserves: held.reserves.clone()
+        organisation: summed(divisions, held.committed, "Organisation", DIVISION_ORGANISATION)
+        strength: summed(divisions, held.committed, "Strength", DIVISION_STRENGTH)
+        tactic: tactic_word(held.tactic_token)
+    }
+}
+priv fn summed(divisions: facts.kit.TableAt, ids: [u64], what: str, field: facts.kit.Field) -> Result<i64, str> {
+    if !divisions.complete() { return .Err("$what not recorded: ${divisions.refusal().why}") }
+    let total: i64 = 0
+    for id in ids {
+        let .Some(own) = division_figure(divisions, field, id) else { return .Err("$what not recorded: division $id has no row in Divisions at this hour") }
+        total = total.saturating_add(own)
+    }
+    .Ok(total)
+}
+/// A word without the zeros and blanks around it.
+priv fn tactic_word(token: [u8]) -> Option<str> {
+    let (from, to) = (0u64, token.len())
+    while from < to && token[from] == 0 { from += 1 }
+    while to > from && token[to - 1] == 0 { to -= 1 }
+    let text = utf8(token[from..to])?
+    let word: str = game.text.trim(text).to_owned()
+    if word.is_empty() { .None } else { .Some(word) }
+}
 
 /// Divisions that joined the fight in an hour later than the first.
 @derive(Copy, Eq)
@@ -47,33 +115,112 @@ pub struct MostInReserve { pub divisions: u64, pub hour: i32 }
 @derive(Eq)
 pub struct TacticShare { pub tactic: str, pub hours: u32 }
 
+/// What the hours up to one of them came to for a side. `arrivals`: how many of `LandForces.arrived` had come by then.
+@derive(Copy)
+priv struct SideSum { joined: Option<u64>, fought: Option<u64>, most: Option<MostInReserve>, low: Option<Low>, arrivals: u64 }
+priv const NO_SUM: SideSum = SideSum { joined: .None, fought: .None, most: .None, low: .None, arrivals: 0 }
+
 /// The hours of one battle that were read so far, by hour. A window fills it while the battle is being read and asks it in each frame.
 ///
 /// What an hour adds to the sums is noted when it comes in, so a question about an hour looks that hour up and nothing else; the Rust
 /// app counts all hours before it anew each time.
-pub struct LandForces { hours: Vec<ForcesHour> }
-pub fn LandForces.nothing() -> LandForces { LandForces { hours: [] } }
+pub struct LandForces {
+    hours: Vec<ForcesHour>
+    /// By hour and side.
+    sums: Vec<[SideSum; 2]>
+    arrived: [Vec<Arrival>; 2]
+    /// Who has been in the battle by the last hour, and who had fought.
+    joined: [Vec<u64>; 2]
+    fought: [Vec<u64>; 2]
+}
+pub fn LandForces.nothing() -> LandForces { LandForces { hours: [], sums: [], arrived: [[], []], joined: [[], []], fought: [[], []] } }
 /// Puts an hour in its place; one that is there already is replaced. Hours that come in order cost only their own divisions. One that
 /// comes later than those behind it makes their sums anew.
-pub fn LandForces.push(mut forces: LandForces, move hour: ForcesHour) { sys.missing() }
+pub fn LandForces.push(mut forces: LandForces, move hour: ForcesHour) {
+    let at = forces.hours.view_of().partition_point({ held => held.hour < hour.hour })
+    if at == forces.hours.len() {
+        forces.hours.push(move hour)
+        forces.add_up(at)
+        return
+    }
+    if forces.hours[at].hour == hour.hour { forces.hours[at] = move hour } else { forces.hours.insert(at, move hour) catch { _ => assert false } }
+    forces.sums = []
+    forces.arrived = [[], []]
+    forces.joined = [[], []]
+    forces.fought = [[], []]
+    for place in 0..forces.hours.len() { forces.add_up(place) }
+}
+/// Notes what an hour adds to the ones before it.
+priv fn LandForces.add_up(mut forces: LandForces, at: u64) {
+    let sums: [SideSum; 2] = if at == 0 { [NO_SUM, NO_SUM] } else { forces.sums[at - 1] }
+    for side in 0..2u64 {
+        let own = sums[side]
+        if forces.hours[at].members is .Ok(members) {
+            let _ = add_new(mut forces.joined[side], members[side])
+            own.joined = .Some(forces.joined[side].len())
+        }
+        if forces.hours[at].sides is .Ok(both) {
+            let hour = forces.hours[at].hour
+            let is_first = forces.fought[side].is_empty()
+            let fresh = add_new(mut forces.fought[side], both[side].committed)
+            if fresh > 0 && !is_first { forces.arrived[side].push(Arrival { hour, divisions: fresh }) }
+            own.fought = .Some(forces.fought[side].len())
+            let waiting = both[side].reserves.len()
+            if own.most is .None || (own.most is .Some(most) && most.divisions < waiting) { own.most = .Some(MostInReserve { divisions: waiting, hour }) }
+            if both[side].organisation is .Ok(figure) && (own.low is .None || (own.low is .Some(low) && low.figure > figure)) { own.low = .Some(Low { figure, hour }) }
+        }
+        own.arrivals = forces.arrived[side].len()
+        sums[side] = own
+    }
+    forces.sums.push(sums)
+}
+/// Adds those that are not there yet and tells how many they were.
+priv fn add_new(mut seen: Vec<u64>, ids: [u64]) -> u32 {
+    let fresh: u32 = 0
+    for id in ids {
+        let at = seen.view_of().partition_point({ held => held < id })
+        if at < seen.len() && seen[at] == id { continue }
+        seen.insert(at, id) catch { _ => assert false }
+        fresh += 1
+    }
+    fresh
+}
 
 /// All of them, by hour. Lent: free.
-pub fn LandForces.all(forces: LandForces) -> [ForcesHour] from { forces } { sys.missing() }
+pub fn LandForces.all(forces: LandForces) -> [ForcesHour] from { forces } { forces.hours.view_of() }
+/// How many hours there are up to one, that one included.
+priv fn LandForces.count_to(forces: LandForces, hour: i32) -> u64 { forces.hours.view_of().partition_point({ held => held.hour <= hour }) }
 /// Those up to an hour, that one included. Lent, after a search by halves: well under a microsecond, like everything below.
-pub fn LandForces.upto(forces: LandForces, hour: i32) -> [ForcesHour] from { forces } { sys.missing() }
+pub fn LandForces.upto(forces: LandForces, hour: i32) -> [ForcesHour] from { forces } { forces.hours.view_of()[..forces.count_to(hour)] }
 /// The last hour that is known at this one.
-pub fn LandForces.last_at(forces: LandForces, hour: i32) -> Option<view ForcesHour> from { forces } { sys.missing() }
+pub fn LandForces.last_at(forces: LandForces, hour: i32) -> Option<view ForcesHour> from { forces } {
+    let count = forces.count_to(hour)
+    if count == 0 { .None } else { .Some(forces.hours[count - 1]) }
+}
 /// Up to where the battle was read.
-pub fn LandForces.reached(forces: LandForces) -> Option<i32> { sys.missing() }
+pub fn LandForces.reached(forces: LandForces) -> Option<i32> { if forces.hours.is_empty() { .None } else { .Some(forces.hours[forces.hours.len() - 1].hour) } }
+priv fn LandForces.sum_at(forces: LandForces, hour: i32, side: u64) -> SideSum {
+    let count = forces.count_to(hour)
+    if count == 0 { NO_SUM } else { forces.sums[count - 1][side] }
+}
 /// How many divisions of a side had been in the battle by an hour, those that only waited included; nothing while no hour told.
-pub fn LandForces.joined(forces: LandForces, hour: i32, side: u64) -> Option<u64> { sys.missing() }
+pub fn LandForces.joined(forces: LandForces, hour: i32, side: u64) -> Option<u64> { forces.sum_at(hour, side).joined }
 /// How many of them had fought.
-pub fn LandForces.committed_ever(forces: LandForces, hour: i32, side: u64) -> Option<u64> { sys.missing() }
+pub fn LandForces.committed_ever(forces: LandForces, hour: i32, side: u64) -> Option<u64> { forces.sum_at(hour, side).fought }
 /// The most that waited at once by then, and the first hour with so many.
-pub fn LandForces.most_in_reserve(forces: LandForces, hour: i32, side: u64) -> Option<MostInReserve> { sys.missing() }
+pub fn LandForces.most_in_reserve(forces: LandForces, hour: i32, side: u64) -> Option<MostInReserve> { forces.sum_at(hour, side).most }
 /// When fresh divisions joined the fight by then. Those of the first hour are no arrival. Lent: free.
-pub fn LandForces.arrivals(forces: LandForces, hour: i32, side: u64) -> [Arrival] from { forces } { sys.missing() }
-/// The tactics of a side by then, the longest used first and equal ones by name. Puts a few in order: some microseconds.
-pub fn LandForces.tactic_shares(forces: LandForces, hour: i32, side: u64) -> Vec<TacticShare> { sys.missing() }
+pub fn LandForces.arrivals(forces: LandForces, hour: i32, side: u64) -> [Arrival] from { forces } { forces.arrived[side].view_of()[..forces.sum_at(hour, side).arrivals] }
+/// The tactics of a side by then, the longest used first and equal ones by name. Goes through the hours: some microseconds.
+pub fn LandForces.tactic_shares(forces: LandForces, hour: i32, side: u64) -> Vec<TacticShare> {
+    let shares: Vec<TacticShare> = []
+    for held in forces.upto(hour) {
+        let .Ok(both) = held.sides else { continue }
+        let .Some(tactic) = both[side].tactic else { continue }
+        if shares.find_index({ share => share.tactic == tactic }) is .Some(at) { shares[at].hours += 1 } else { shares.push(TacticShare { tactic, hours: 1 }) }
+    }
+    shares.sort_by { a, b => b.hours.cmp(a.hours).then(a.tactic.cmp(b.tactic)) }
+    shares
+}
 /// The lowest organisation that the fighting divisions of a side had together by then.
-pub fn LandForces.lowest_organisation(forces: LandForces, hour: i32, side: u64) -> Option<Low> { sys.missing() }
+pub fn LandForces.lowest_organisation(forces: LandForces, hour: i32, side: u64) -> Option<Low> { forces.sum_at(hour, side).low }
