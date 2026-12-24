@@ -84,7 +84,7 @@ priv fn listed(state: u64) -> Vec<(engine.memory.Country, u64)> needs { engine.m
     let all: Vec<(engine.memory.Country, u64)> = []
     let made = try engine.country.CountryReader.new(state)
     let .Ok(reader) = made else { return all }
-    for slot in 1..reader.count() {
+    for slot in 1..std.num.min(reader.count(), MOST_COUNTRIES) {
         let found = try reader.at(slot)
         if found is .Ok(.Some(country)) { all.push((country, engine.memory.read<u64>(country.pointer + engine.country.Country.DIPLOMACY_STATUS.offset) ?? 0)) }
     }

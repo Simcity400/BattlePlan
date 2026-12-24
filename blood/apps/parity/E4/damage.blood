@@ -61,7 +61,7 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool n
 }
 
 /// Reads one table with damage, and says how many lines it has, a digest of them and the first refusal in them. Answers how
-/// many bytes of memory that asked for.
+/// many bytes of memory its readers asked for, without what the lines themselves may take.
 fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed: u64, rate: u64, mut cache: engine.country.DiscoveryCache, full: str) -> u64 needs { engine.memory.Memory, exe.sites.Sites, engine.memory.Known, std.sys.Stdio } {
     let lines = Lines { hour, name: "", only: table.clone(), not_held: Map.new(), text: std.bytes.Bytes.new() }
     let before = std.perf.heap_bytes()
@@ -75,7 +75,7 @@ fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed
         hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3)
     }
     to.push_str(" $count ${std.text.fmt_hex_u64(hash, 16)} ${first_refusal(lines.text.view_of())}")
-    bytes
+    bytes.saturating_sub(lines.text.len() * 8)
 }
 /// What stands between the quotes behind the first "refused".
 priv fn first_refusal(text: [u8]) -> str {
