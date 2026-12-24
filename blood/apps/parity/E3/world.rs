@@ -1224,7 +1224,7 @@ impl Made {
         later.int(self.definition + STATE_MAXIMUM, 12);
         let mut unset = made.clone();
         unset.int(self.definition + STATE_MAXIMUM, 0);
-        vec![made, later, unset]
+        vec![made, later, unset.clone(), unset]
     }
 
     fn shared_slots(&self, base: usize) -> Vec<Changes> {
