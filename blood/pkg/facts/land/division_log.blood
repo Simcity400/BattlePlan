@@ -1,6 +1,5 @@
-/// What became of divisions: `land.division-log`, and `land.service-record` with the entries of a single one.
-///
-/// STUB: the findings `division-events` and `service-records` and the names of their rows are not written.
+/// What became of divisions: `land.division-log`. Every division that was raised, lost, handed over or gone is a row, in the hour in which
+/// the recorder noted it. The entries of a single division are in `service_record.blood`.
 namespace facts.land
 
 // By which columns the logs are chosen (`facts.kit.Filter`) and counted (`Campaign.count_log`).
@@ -15,13 +14,205 @@ pub const DIVISION_REMOVED: u64 = 1
 /// the losses of slot 12.
 pub fn country_and_kind(slot: u32, kind: u64) -> u64 { slot.to_u64() * 2 + kind }
 
-/// `land.service-record`: the entries of a division, by its number. All of them, all but the medals, or the medals.
-pub const SERVICE_ALL: u8 = 0
-pub const SERVICE_CAREER: u8 = 1
-pub const SERVICE_AWARDS: u8 = 2
+const EVENT_DISPOSITION: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("disposition")
+const EVENT_CAUSE: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("cause")
+const EVENT_OWNER: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("slot")
+const EVENT_DATE: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("native_hour")
+const EVENT_PROVINCE: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("province")
+const EVENT_NAME: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("name")
+const EVENT_NAMING: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("naming")
+const EVENT_UNIT: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("icon_unit")
+const EVENT_CUSTOM: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("icon_custom")
+const EVENT_UNIT_NAME: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("icon_name")
+const EVENT_KILLER: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("killer_slot")
+const EVENT_KILLER_DIVISION: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("killer_division")
+const EVENT_DEATHS: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("matched_deaths")
+const EVENT_LITERAL: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("template_literal")
+const EVENT_KEY: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("template_key")
+const EVENT_TEMPLATE_COUNTRY: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("template_country")
+const EVENT_AFTER: facts.kit.Field = facts.kit.DIVISION_EVENTS.field("after")
 
-/// What the names of both logs need besides the rows.
-pub fn division_log_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn division_log_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-pub fn service_record_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn service_record_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The kinds of `DivisionEvents` that are asked for by name.
+const EVENT_CREATED: u8 = 0
+const EVENT_VANISHED: u8 = 3
+/// The kind, the hour and the division in a key of `DivisionEvents`.
+fn event_key(key: record.file.Key) -> (u8, i32, u64) { ((key.high >> 32).to_u8(), key.high.to_u32().to_i32(), key.low) }
+/// The rows of `DivisionEvents` that tell of the hour itself, in the order of their keys.
+fn events_now(past: facts.sweep.Past) -> Vec<u32> {
+    let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
+    let moved: Vec<u32> = if past.whole { events.rows() } else { past.moves(facts.kit.DIVISION_EVENTS).touched.clone() }
+    let rows: Vec<u32> = [row for row in moved if event_key(events.key(row)).1 == past.hour]
+    rows.sort_by { a, b => events.key(a).cmp(events.key(b)) }
+    rows
+}
+
+/// What happened, by its number in a finding. 0: the cause of a removal is not known.
+const EVENT_WORDS: [str; 15] = [
+    "", "First Seen", "Destroyed", "Overrun", "Removed", "Disbanded", "Removed At Capitulation", "Removed By Script", "Template Removed", "Lost", "Returned", "Merged", "HQ Transferred"
+    "Volunteer Transferred", "Exile Transferred"
+]
+const NO_CAUSE: str = "Removal cause not recorded"
+/// `cause`: the game's number for why equipment was destroyed, which counts over `disposition`. A number that the game does not have is none.
+fn event_word(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> u8 {
+    if kind == EVENT_CREATED { return 1 }
+    if cause is .Some(code) && code >= 0 && code <= 26 {
+        return match code {
+            13 => 2
+            14 => 3
+            16 => 5
+            17 => 6
+            18 => 7
+            19 => 8
+            _ => 4
+        }
+    }
+    if disposition is .Some(how) && how >= 0 && how <= 5 { 9 + how.to_u8() } else { 0 }
+}
+fn event_said(word: u8) -> value.Value<value.Text> { if word == 0 { absent(NO_CAUSE) } else { plain(EVENT_WORDS[word.to_u64()]) } }
+
+/// A row of the log. Texts are numbers of `TextBook`: the name of the division in both forms of the recording, and what the names of its
+/// template, its counter and its place follow from. `killer_division`: 0 for none.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DivisionEvent {
+    pub division: u64
+    pub kind: u8
+    pub word: u8
+    pub date: i32
+    pub owner: Option<u32>
+    pub killer: Option<u32>
+    pub deaths: Option<u32>
+    pub killer_division: u64
+    pub after: Option<i32>
+    pub name: u32
+    pub naming: u32
+    pub tag: u32
+    pub literal: u32
+    pub key: u32
+    pub unit: i64
+    pub unit_name: u32
+    pub custom: i64
+    pub place: u32
+}
+@derive(Eq, record.rows.Value)
+pub struct DivisionEvents { pub log: facts.kit.LogRows, pub rows: Vec<DivisionEvent>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for DivisionEvents {
+    fn name() -> str { "division-events" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: DivisionEvents, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.is_sound_log(found.log, found.rows.len(), first, through) && found.log.amended.is_empty()
+            && found.rows.all({ own => own.word.to_u64() < EVENT_WORDS.len() && [own.name, own.naming, own.tag, own.literal, own.key, own.unit_name, own.place].all({ number => is_kept(number, texts) }) })
+    }
+    fn memory(found: DivisionEvents) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.rows) + facts.sweep.texts_bytes(found.texts) }
+}
+
+pub struct DivisionEventSweep { seating: Seating, book: facts.sweep.LogBook, rows: Vec<DivisionEvent>, texts: TextBook, log: facts.kit.LogRows }
+pub fn DivisionEventSweep.new() -> DivisionEventSweep { DivisionEventSweep { seating: Seating.nothing(), book: facts.sweep.LogBook.new(), rows: [], texts: TextBook.nothing(), log: facts.kit.LogRows.nothing() } }
+pub fn DivisionEventSweep.found(move sweep: DivisionEventSweep) -> DivisionEvents {
+    let DivisionEventSweep { rows, texts, log, .. } = move sweep
+    DivisionEvents { log, rows, texts: texts.list }
+}
+
+impl facts.sweep.Sweep for DivisionEventSweep {
+    fn reads(_sweep: DivisionEventSweep) -> Vec<facts.kit.Field> {
+        all_of([facts.shared.place_name_reads(), [
+            EVENT_DISPOSITION, EVENT_CAUSE, EVENT_OWNER, EVENT_DATE, EVENT_PROVINCE, EVENT_NAME, EVENT_NAMING, EVENT_UNIT, EVENT_CUSTOM, EVENT_UNIT_NAME, EVENT_KILLER, EVENT_KILLER_DIVISION
+            EVENT_DEATHS, EVENT_LITERAL, EVENT_KEY, EVENT_TEMPLATE_COUNTRY, EVENT_AFTER
+        ]])
+    }
+    fn hour(mut sweep: DivisionEventSweep, mut past: facts.sweep.Past) {
+        sweep.seating.follow(past)
+        let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
+        let dark: Option<str> = sweep.seating.refused()
+        if dark is .None && !events.complete() { dark = .Some(events.refusal().why) }
+        sweep.book.tell(past.hour, dark)
+        if dark is .Some(_) { return }
+        let place: u64 = 0
+        for row in events_now(past) {
+            sweep.take(past, row, place)
+            place += 1
+        }
+    }
+    fn wake(_sweep: DivisionEventSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: DivisionEventSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: DivisionEventSweep, through: i32) {
+        let (log, _) = sweep.book.finish(through)
+        sweep.log = move log
+    }
+}
+/// `id`: the row's place among those of its hour.
+priv fn DivisionEventSweep.take(mut sweep: DivisionEventSweep, past: facts.sweep.Past, row: u32, id: u64) {
+    let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
+    let (kind, hour, division) = event_key(events.key(row))
+    let (owner, killer) = (slot_number(events, EVENT_OWNER, row), slot_number(events, EVENT_KILLER, row))
+    let country = events.small_number(EVENT_TEMPLATE_COUNTRY, row) ?? -1
+    let slot: Option<u32> = if country < 0 { .None } else { linked_slot(past.tables, country.to_u32()) }
+    let tag: Option<str> = if slot is .Some(own) { tag_in(sweep.seating.desk, own) } else { .None }
+    let other = events.number(EVENT_KILLER_DIVISION, row) ?? 0
+    let province = whole_number(events, EVENT_PROVINCE, row) ?? 0
+    let own = DivisionEvent {
+        division, kind, word: event_word(kind, events.number(EVENT_DISPOSITION, row), events.number(EVENT_CAUSE, row)), date: events.small_number(EVENT_DATE, row) ?? hour, owner, killer
+        deaths: whole_number(events, EVENT_DEATHS, row), killer_division: other.to_u64(), after: events.small_number(EVENT_AFTER, row)
+        name: sweep.texts.keep_some(events.bytes(EVENT_NAME, row)), naming: sweep.texts.keep_some(events.bytes(EVENT_NAMING, row))
+        tag: if tag is .Some(letters) { sweep.texts.keep_text(letters) } else { 0 }
+        literal: sweep.texts.keep_some(events.bytes(EVENT_LITERAL, row)), key: sweep.texts.keep_some(events.bytes(EVENT_KEY, row))
+        unit: events.number(EVENT_UNIT, row) ?? 0, unit_name: sweep.texts.keep_some(events.bytes(EVENT_UNIT_NAME, row)), custom: events.number(EVENT_CUSTOM, row) ?? -1
+        place: sweep.texts.keep_place(past.tables, sweep.seating.desk, province)
+    }
+    let born = sweep.book.born(past.hour, id)
+    let class = if kind == EVENT_CREATED { DIVISION_CREATED } else { DIVISION_REMOVED }
+    sweep.book.choose(born, DIVISION_LOG_KIND, class, past.hour)
+    let slots: Vec<u32> = if owner is .Some(first) { [first] } else { [] }
+    if killer is .Some(second) && killer != owner { slots.push(second) }
+    for one in slots {
+        sweep.book.choose(born, DIVISION_LOG_COUNTRY, one.to_u64(), past.hour)
+        sweep.book.choose(born, DIVISION_LOG_COUNTRY_KIND, country_and_kind(one, class), past.hour)
+    }
+    sweep.rows.push(own)
+}
+
+const NO_EVENT_OWNER: str = "Division owner was not recorded for this event"
+const NO_ATTACKER: str = "No attacker attributed"
+const SEVERAL_DEATHS: str = "More than one division's removal matched this event, so which one is not known"
+
+/// Puts a row into an answer: when, whose, by whom, and since when it was not seen. The two columns that rows are only chosen by stay empty.
+pub fn put_division_event(found: DivisionEvents, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 {
+    let own = found.rows[row.to_u64()]
+    answer.keys.push(facts.kit.RowKey { high: found_id(run, row), low: 0 })
+    answer.push(0, .Known(own.date.to_i64()))
+    answer.push(1, if own.owner is .Some(slot) { .Known(slot.to_i64()) } else { unknown(NO_EVENT_OWNER) })
+    let killer: facts.kit.Figure = if own.killer is .Some(slot) { .Known(slot.to_i64()) } else if own.deaths is .Some(count) {
+        if count > 1 { unknown(SEVERAL_DEATHS) } else { unknown_label("Killer not recorded") }
+    } else { .None { remark: .NotApplicable, why: NO_ATTACKER, label: true } }
+    answer.push(2, killer)
+    answer.push(3, if own.after is .Some(hour) { .Known(hour.to_i64()) } else { .Nothing })
+    answer.push(4, .Nothing)
+    answer.push(5, .Nothing)
+    answer.ids.push(.Number(found_id(run, row)))
+    1
+}
+/// Five texts: the division, its template, the place, what happened, and the division that did it; and the counter. They follow from the
+/// finding alone. About 10 us for a row that was not named before.
+pub fn division_log_names(found: [facts.all.Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 1)
+    for row in rows {
+        let (run, place) = found_place(answer, row.to_u64())
+        let .Some(events) = facts.all.division_events_of(found, run) else {
+            for column in 0..5u64 { names.texts[column].push(.None) }
+            names.arts[0].push(.None)
+            continue
+        }
+        let own = events.rows[place]
+        let tag: Option<str> = if own.tag == 0 { .None } else { .Some(kept_text(events.texts, own.tag)) }
+        let template = template_called(tag, kept_bytes(events.texts, own.literal) ?? [], kept_bytes(events.texts, own.key) ?? [])
+        names.texts[0].push(.Some(name_or(division_called(own.division, kept_bytes(events.texts, own.name), kept_bytes(events.texts, own.naming)), .Some(numbered_name(template, own.division)))))
+        names.texts[1].push(.Some(template))
+        names.texts[2].push(.Some(place_called(events.texts, own.place)))
+        names.texts[3].push(.Some(event_said(own.word)))
+        names.texts[4].push(if own.killer_division == 0 { .None } else { .Some(plain("${own.killer_division}")) })
+        names.arts[0].push(counter_of(own.unit, kept_bytes(events.texts, own.unit_name) ?? [], own.custom))
+    }
+    names
+}
+/// What a division is called that has no name: `Infanterie-Division (#8589934700)`, or by its number alone.
+fn numbered_name(template: value.Value<value.Text>, division: u64) -> str { if template.measured() is .Some(text) { "${text.text()} (#$division)" } else { "Division #$division" } }

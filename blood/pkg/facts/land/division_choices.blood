@@ -1,10 +1,623 @@
 /// Every division that a line has seen, with what was known last: `land.division-choices`.
 ///
-/// STUB: the finding `divisions-seen` and the bodies are not written. How they are meant to be made stands in the notes of the unit.
+/// Those that stand on the map are read from the hour. Of the others a run keeps what the hour before knew when they left the map, or when
+/// nobody could tell any more which divisions there are (`DivisionsSeen`). A line only takes along where that stands (`DivisionEntry`).
 namespace facts.land
 
-pub fn division_choices_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn division_choices_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn division_choices_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// The key of a division's row there, to ask for it alone.
+const HISTORY_WHY: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("reason")
+const KILLED: facts.kit.Field = facts.kit.DIVISION_KILLS.field("killed_raw")
+const KILLED_UNKNOWN_SINCE: facts.kit.Field = facts.kit.DIVISION_KILLS.field("incomplete_from")
+
+const NO_DIVISION_COUNTRY: str = "This division's country is not known at this hour"
+const ON_THE_MAP: str = "Division is active on the map"
+const GONE_FOR_NO_REASON: str = "Division is no longer on the map; removal cause was not recorded"
+const UNREAD_HISTORY: str = "The division's history was not read at this hour"
+const MISSED_KILLS: str = "Kills in hours the recording missed at a load are not counted"
+
+// What a run keeps.
+
+/// What was known of a division in the hour before `hour`, the first in which the tables do not tell of it. Texts are numbers of
+/// `TextBook`. Where a figure has an `.._unread`, that is why it is not known, and 0 when it is. `country`: the tag as people read it, or
+/// with `slot` missing why there is none. `flag`: the tag whose flag is shown. `awards`: what `spelled_awards` says.
+@derive(Copy, Eq, record.rows.Value)
+pub struct SeenDivision {
+    pub division: u64
+    pub hour: i32
+    pub slot: Option<u32>
+    pub country: u32
+    pub flag: u32
+    pub name: u32
+    pub naming: u32
+    pub unread: u32
+    pub tag: u32
+    pub literal: u32
+    pub key: u32
+    pub template_unread: u32
+    pub unit: i64
+    pub unit_name: u32
+    pub custom: i64
+    pub awards: u32
+    pub medals: i64
+    pub medals_unread: u32
+    pub experience: i64
+    pub experience_unread: u32
+    pub casualties: i64
+    pub casualties_unread: u32
+    pub killed: i64
+    pub kills_lost: bool
+    pub kills_unread: u32
+    pub entries: i64
+    pub entries_unread: u32
+}
+/// What the recorder said about how a division left the map, by the number of an `event_word`; or, with `is_back`, that it stands there
+/// again after it was gone, so that everything that was said before counts no more.
+@derive(Copy, Eq, record.rows.Value)
+pub struct SeenCause { pub division: u64, pub hour: i32, pub word: u8, pub is_back: bool }
+/// Both lists by division and then by hour.
+@derive(Eq, record.rows.Value)
+pub struct DivisionsSeen { pub last: Vec<SeenDivision>, pub causes: Vec<SeenCause>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for DivisionsSeen {
+    fn name() -> str { "divisions-seen" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: DivisionsSeen, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        in_leader_order([(own.division, own.hour) for own in found.last], first, through) && in_leader_order([(own.division, own.hour) for own in found.causes], first, through)
+            && found.last.all({ own => own.hour > first && own.country > 0 && [own.country, own.flag, own.name, own.naming, own.unread, own.tag, own.literal, own.key, own.template_unread, own.unit_name, own.awards].all({ number => is_kept(number, texts) }) })
+            && found.last.all({ own => [own.medals_unread, own.experience_unread, own.casualties_unread, own.kills_unread, own.entries_unread].all({ number => is_kept(number, texts) }) })
+            && found.causes.all({ own => own.word.to_u64() < EVENT_WORDS.len() })
+    }
+    fn memory(found: DivisionsSeen) -> u64 { facts.sweep.list_bytes(found.last) + facts.sweep.list_bytes(found.causes) + facts.sweep.texts_bytes(found.texts) }
+}
+/// The place of what was kept last of a division up to an hour.
+priv fn DivisionsSeen.last_of(found: DivisionsSeen, division: u64, hour: i32) -> Option<u32> {
+    let next = found.last.view_of().partition_point({ own => own.division < division || (own.division == division && own.hour <= hour) })
+    if next > 0 && found.last[next - 1].division == division { .Some(next.to_u32() - 1) } else { .None }
+}
+priv fn DivisionsSeen.cause_of(found: DivisionsSeen, division: u64, hour: i32) -> Option<SeenCause> {
+    let next = found.causes.view_of().partition_point({ own => own.division < division || (own.division == division && own.hour <= hour) })
+    if next > 0 && found.causes[next - 1].division == division { .Some(found.causes[next - 1]) } else { .None }
+}
+
+// How the tables of an hour tell of one division.
+
+/// The figures of a division, or why one is not known. `kills`: in this run, and whether some of them were lost.
+priv struct DivisionFigures { medals: Result<i64, str>, entries: Result<i64, str>, casualties: Result<i64, str>, kills: Result<(i64, bool), str> }
+/// The rows of a division's history that are there: its summary, its career and its medals.
+priv fn history_of(history: facts.kit.TableAt, division: u64) -> Vec<u32> {
+    let (first, _) = history_keys(division, game.model.division_career.HISTORY_SUMMARY)
+    let (_, last) = history_keys(division, game.model.division_career.HISTORY_AWARDS)
+    [row for row in history.between(first, last) if history.holds(row)]
+}
+priv fn list_of(history: facts.kit.TableAt, row: u32) -> u8 { history_place(history.key(row)).1 }
+/// How many medals the game counts for the division, or why nobody knows.
+priv fn medals_of(history: facts.kit.TableAt, rows: [u32]) -> Result<i64, str> {
+    if !history.complete() { return .Err(history.stand.refused("Division history is").why) }
+    for row in rows {
+        if list_of(history, row) != game.model.division_career.HISTORY_SUMMARY { continue }
+        if (history.number(HISTORY_AVAILABLE, row) ?? 0) != 0 { return .Ok(history.number(HISTORY_AMOUNT, row) ?? 0) }
+        let why = std.text.from_utf8_lossy(history.bytes(HISTORY_WHY, row) ?? [])
+        return .Err(if why.is_empty() { "The game gave no history for this division" } else { why })
+    }
+    .Err(UNREAD_HISTORY)
+}
+priv fn figures_of(tables: facts.kit.Tables, division: u64) -> DivisionFigures {
+    let history: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_HISTORY)
+    let rows: Vec<u32> = if history.complete() { history_of(history, division) } else { [] }
+    let entries: i64 = 0
+    for row in rows {
+        let list = list_of(history, row)
+        if list == game.model.division_career.HISTORY_CAREER || (list == game.model.division_career.HISTORY_AWARDS && (history.number(HISTORY_ENABLED, row) ?? 0) != 0) { entries += 1 }
+    }
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let own = status_row(status, division)
+    let taken: Option<i64> = if own is .Some(row) { status.number(STATUS_CASUALTIES, row) } else { .None }
+    let casualties: Result<i64, str> = if taken is .Some(count) { .Ok(count) } else { .Err(if own is .None && !status.complete() { status.stand.refused("The division's casualties are").why } else { NO_CASUALTIES }) }
+    DivisionFigures { medals: medals_of(history, rows), entries: if history.complete() { .Ok(entries) } else { .Err(history.stand.refused("Division history is").why) }, casualties, kills: kills_in(tables, division) }
+}
+priv fn kills_in(tables: facts.kit.Tables, division: u64) -> Result<(i64, bool), str> {
+    let kills: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_KILLS)
+    if !kills.complete() { return .Err(kills.stand.refused("Enemy killed is").why) }
+    let .Some(row) = kills.find(0, division) else { return .Ok((0, false)) }
+    .Ok((kills.number(KILLED, row) ?? 0, kills.number(KILLED_UNKNOWN_SINCE, row) is .Some(_)))
+}
+/// Which medals the division holds, for `awards_told`: how many in all, and each kind with its word or why there is none.
+priv fn spelled_awards(tables: facts.kit.Tables, division: u64) -> str {
+    let history: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_HISTORY)
+    let rows: Vec<u32> = if history.complete() { history_of(history, division) } else { [] }
+    let out: str = ""
+    let total: i64 = match medals_of(history, rows) {
+        .Ok(count) => count
+        .Err(why) => {
+            facts.rules.put_mark(mut out, false)
+            facts.rules.put_text(mut out, why)
+            return out
+        }
+    }
+    facts.rules.put_mark(mut out, true)
+    facts.rules.put_number(mut out, total.to_u64())
+    let awards: Vec<u32> = [row for row in rows if list_of(history, row) == game.model.division_career.HISTORY_AWARDS]
+    let held: Vec<MedalHeld> = if total > 0 { medals_in(history, awards) } else { [] }
+    facts.rules.put_number(mut out, held.len())
+    for medal in held {
+        facts.rules.put_text_or_why(mut out, template_word(tables, medal.token.to_u32()))
+        facts.rules.put_number(mut out, medal.token.to_u32().to_u64())
+        facts.rules.put_number(mut out, medal.count.to_u64())
+    }
+    out
+}
+
+// The sweep.
+
+/// Who stands where, for as long as that stays: at a division's end it is that of the hour before.
+priv struct DivisionPlaces { holding: facts.kit.Holding, vacant: Vec<u32>, seats: Seats }
+priv fn DivisionPlaces.at(tables: facts.kit.Tables) -> DivisionPlaces {
+    let holding = facts.kit.Holding.at(tables)
+    let vacant = facts.kit.vacant_slots(tables)
+    let seats = Seats.over(tables, holding, vacant)
+    DivisionPlaces { holding, vacant, seats }
+}
+/// The slot of a division's country: the first that its tag holds, or that of its link.
+priv fn DivisionPlaces.slot_of(places: DivisionPlaces, tables: facts.kit.Tables, country: u32) -> Option<u32> {
+    if places.seats.of(country) is .Some(slot) { return .Some(slot) }
+    let .Some(slot) = linked_slot(tables, country) else { return .None }
+    if stands_in(places.holding, places.vacant, slot) { .Some(slot) } else { .None }
+}
+priv const PLACE_TABLES: [facts.kit.Table; 5] = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
+
+pub struct DivisionSweep {
+    last: Vec<SeenDivision>
+    causes: Vec<SeenCause>
+    texts: TextBook
+    /// A list of one or none.
+    places: Vec<DivisionPlaces>
+    was_lit: bool
+    /// Divisions that were gone in an hour that could be told and have not come back, and those that were kept because the hours cannot be
+    /// told any more.
+    gone: Set<u64>
+    waiting: Vec<u64>
+}
+pub fn DivisionSweep.new() -> DivisionSweep { DivisionSweep { last: [], causes: [], texts: TextBook.nothing(), places: [], was_lit: false, gone: Set.new(), waiting: [] } }
+pub fn DivisionSweep.found(move sweep: DivisionSweep) -> DivisionsSeen {
+    let DivisionSweep { last, causes, texts, .. } = move sweep
+    last.sort_by { a, b => a.division.cmp(b.division).then(a.hour.cmp(b.hour)) }
+    // What was said of a division in one hour stays in its order.
+    causes.sort_by { a, b => a.division.cmp(b.division).then(a.hour.cmp(b.hour)) }
+    DivisionsSeen { last, causes, texts: texts.list }
+}
+/// What the figures of the dataset and the sweep read alike.
+const SEEN_READS: [facts.kit.Field; 16] = [
+    DIVISION_ROSTER, DIVISION_LENDER, DIVISION_TEMPLATE, DIVISION_UNREVEALED, STATUS_CASUALTIES, STATUS_EXPERIENCE, INPUT_MANPOWER, HISTORY_AVAILABLE, HISTORY_WHY, HISTORY_AMOUNT, HISTORY_MEDAL
+    HISTORY_DEFINITION, HISTORY_ENABLED, KILLED, KILLED_UNKNOWN_SINCE, facts.shared.LITERAL
+]
+impl facts.sweep.Sweep for DivisionSweep {
+    fn reads(_sweep: DivisionSweep) -> Vec<facts.kit.Field> {
+        all_of([[field for field in SEEN_READS], [field for field in facts.kit.HOLDING_READS], [field for field in facts.kit.COUNTRY_READS], [field for field in TEMPLATE_LOOKS], [STATUS_NAME, STATUS_NAMING, EVENT_DISPOSITION, EVENT_CAUSE]])
+    }
+    fn hour(mut sweep: DivisionSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        let is_whole = past.at(facts.kit.DIVISIONS).complete()
+        let lit = is_whole && past.at(facts.kit.TAG_HOLDERS).complete()
+        if is_whole { sweep.note_back(past) }
+        if past.at(facts.kit.DIVISION_EVENTS).complete() { sweep.note_causes(past) }
+        if sweep.was_lit {
+            let rows: Vec<u32> = if lit { left_the_map(past) } else { [] }
+            if !lit || !rows.is_empty() {
+                past.go_to(hour - 1)
+                if !lit { rows = past.at(facts.kit.DIVISIONS).rows() }
+                let kept = sweep.remember(past.tables, rows, hour)
+                past.go_to(hour)
+                if lit { for division in kept { let _ = sweep.gone.insert(division) } } else { sweep.waiting = move kept }
+            }
+        } else if lit {
+            for division in std.mem.replace(mut sweep.waiting, []) { if !is_on_map(past.at(facts.kit.DIVISIONS), division) { let _ = sweep.gone.insert(division) } }
+        }
+        if lit && (sweep.places.is_empty() || PLACE_TABLES.any({ table => past.moved(table) || past.moves(table).stood })) { sweep.places = [DivisionPlaces.at(past.tables)] }
+        sweep.was_lit = lit
+    }
+    fn wake(_sweep: DivisionSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: DivisionSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: DivisionSweep, _through: i32) { sweep.waiting.clear() }
+}
+priv fn is_revealed(divisions: facts.kit.TableAt, row: u32) -> bool { (divisions.number(DIVISION_UNREVEALED, row) ?? 0) == 0 }
+priv fn is_on_map(divisions: facts.kit.TableAt, division: u64) -> bool { if divisions.find(0, division) is .Some(row) { is_revealed(divisions, row) } else { false } }
+/// Divisions that are gone in this hour, or that the map does not show any more.
+priv fn left_the_map(past: facts.sweep.Past) -> Vec<u32> {
+    let divisions: view facts.kit.TableAt = past.at(facts.kit.DIVISIONS)
+    let rows = past.moves(facts.kit.DIVISIONS).died.clone()
+    for row in past.moves(facts.kit.DIVISIONS).touched { if !is_revealed(divisions, row) { rows.push(row) } }
+    rows
+}
+priv fn DivisionSweep.note_back(mut sweep: DivisionSweep, past: facts.sweep.Past) {
+    if sweep.gone.is_empty() { return }
+    let divisions: view facts.kit.TableAt = past.at(facts.kit.DIVISIONS)
+    let rows: Vec<u32> = if past.moves(facts.kit.DIVISIONS).stood { divisions.rows() } else { past.moves(facts.kit.DIVISIONS).touched.clone() }
+    for row in rows {
+        let division = divisions.key(row).low
+        if !is_revealed(divisions, row) || !sweep.gone.contains(division) { continue }
+        let _ = sweep.gone.remove(division)
+        sweep.causes.push(SeenCause { division, hour: past.hour, word: 0, is_back: true })
+    }
+}
+priv fn DivisionSweep.note_causes(mut sweep: DivisionSweep, past: facts.sweep.Past) {
+    let events: view facts.kit.TableAt = past.at(facts.kit.DIVISION_EVENTS)
+    for row in events_now(past) {
+        let (kind, _, division) = event_key(events.key(row))
+        if kind == EVENT_CREATED || kind == EVENT_VANISHED { continue }
+        sweep.causes.push(SeenCause { division, hour: past.hour, word: event_word(kind, events.number(EVENT_DISPOSITION, row), events.number(EVENT_CAUSE, row)), is_back: false })
+    }
+}
+/// Keeps what the tables say of some divisions, and returns those that the map showed. `hour`: the first in which they do not say it.
+priv fn DivisionSweep.remember(mut sweep: DivisionSweep, tables: facts.kit.Tables, rows: [u32], hour: i32) -> Vec<u64> {
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let kept: Vec<u64> = []
+    if sweep.places.is_empty() { sweep.places = [DivisionPlaces.at(tables)] }
+    for row in rows {
+        if !divisions.holds(row) || !is_revealed(divisions, row) { continue }
+        let division = divisions.key(row).low
+        let own = sweep.seen_now(tables, division, row, hour)
+        sweep.last.push(own)
+        kept.push(division)
+    }
+    kept
+}
+priv fn DivisionSweep.why(mut sweep: DivisionSweep, told: Result<i64, str>) -> (i64, u32) {
+    match told {
+        .Ok(count) => (count, 0)
+        .Err(why) => (0, sweep.texts.keep_text(why))
+    }
+}
+priv fn DivisionSweep.seen_now(mut sweep: DivisionSweep, tables: facts.kit.Tables, division: u64, row: u32, hour: i32) -> SeenDivision {
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let slot = sweep.places[0].slot_of(tables, division_owner(divisions, row))
+    let (shown, letters): (Result<str, str>, Option<str>) = (.Err(NO_DIVISION_COUNTRY), .None)
+    if slot is .Some(own) {
+        shown = tag_said(sweep.places[0].holding, own)
+        if sweep.places[0].holding.holder(own) is .One { tag, .. } { letters = .Some(tag) }
+    }
+    let tag: u32 = if letters is .Some(text) { sweep.texts.keep_text(text) } else { 0 }
+    let country = match shown { .Ok(text) => sweep.texts.keep_text(text), .Err(why) => sweep.texts.keep_text(why) }
+
+    let template = (divisions.number(DIVISION_TEMPLATE, row) ?? 0).to_u64()
+    let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)
+    let (literal, key, template_unread): (u32, u32, u32) = (0, 0, 0)
+    let template_row: Option<u32> = if roster.complete() { roster.find(0, template) } else { .None }
+    if template_row is .Some(own) {
+        literal = sweep.texts.keep_some(roster.bytes(TEMPLATE_NAME, own))
+        key = sweep.texts.keep_some(roster.bytes(TEMPLATE_KEY, own))
+    } else { template_unread = sweep.texts.keep_text(if roster.complete() { NO_TEMPLATE } else { roster.stand.refused("The division's template is").why }) }
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    let (unit, unit_name, custom): (i64, u32, i64) = (0, 0, -1)
+    let icon_row: Option<u32> = if icons.complete() { icons.find(0, template) } else { .None }
+    if icon_row is .Some(own) {
+        unit = icons.number(COUNTER_UNIT, own) ?? 0
+        unit_name = sweep.texts.keep_some(icons.bytes(COUNTER_NAME, own))
+        custom = icons.number(COUNTER_CUSTOM, own) ?? -1
+    }
+
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let (name, naming, unread): (u32, u32, u32) = (0, 0, 0)
+    if status_row(status, division) is .Some(own) {
+        name = sweep.texts.keep_some(status.bytes(STATUS_NAME, own))
+        naming = sweep.texts.keep_some(status.bytes(STATUS_NAMING, own))
+    } else { unread = sweep.texts.keep_text(if status.complete() { NO_STATUS } else { status.stand.refused("The division's status is").why }) }
+    let figures = figures_of(tables, division)
+    let grade = graded(tables, division, .Ok([]))
+    let trained: Result<i64, str> = match grade { .Ok(own) => .Ok(own.experience), .Err(why) => .Err(why) }
+    let (medals, medals_unread) = sweep.why(figures.medals)
+    let (experience, experience_unread) = sweep.why(trained)
+    let (casualties, casualties_unread) = sweep.why(figures.casualties)
+    let (entries, entries_unread) = sweep.why(figures.entries)
+    let (killed, kills_lost, kills_unread): (i64, bool, u32) = match figures.kills { .Ok(own) => (own.0, own.1, 0), .Err(why) => (0, false, sweep.texts.keep_text(why)) }
+    let awards = sweep.texts.keep_text(spelled_awards(tables, division))
+    SeenDivision {
+        division, hour, slot, country, flag: tag, name, naming, unread, tag, literal, key, template_unread, unit, unit_name, custom, awards, medals, medals_unread, experience, experience_unread
+        casualties, casualties_unread, killed, kills_lost, kills_unread, entries, entries_unread
+    }
+}
+
+// What a line takes along.
+
+/// A division that was gone when the line left a run: where what is known of it stands, how it went, as `GONE_CAUSE` counts, and its kills
+/// over all runs up to then.
+@derive(Eq)
+priv struct GoneDivision { division: u64, run: u32, place: u32, cause: u32, killed: GoneKills }
+@derive(Copy, Eq)
+priv enum GoneKills { Known(i64), AtLeast(i64), Unknown }
+/// `gone` by division. `causes`: what was said of divisions that still stand on the map.
+pub struct DivisionEntry { gone: Vec<GoneDivision>, causes: Map<u64, u8>, kills: facts.kit.Banked<u64> }
+pub fn DivisionEntry.first() -> DivisionEntry { DivisionEntry { gone: [], causes: Map.new(), kills: facts.kit.Banked.nothing(2) } }
+priv fn DivisionEntry.gone_of(entry: DivisionEntry, division: u64) -> Option<u64> {
+    let at = entry.gone.view_of().partition_point({ own => own.division < division })
+    if at < entry.gone.len() && entry.gone[at].division == division { .Some(at) } else { .None }
+}
+/// How a division that is gone went, for its id: one more than an `event_word`, or 0 when nothing was said.
+priv fn DivisionEntry.cause_at(entry: DivisionEntry, own: DivisionsSeen, division: u64, hour: i32) -> u32 {
+    if own.cause_of(division, hour) is .Some(cause) { return if cause.is_back { 0 } else { cause.word.to_u32() + 1 } }
+    if entry.gone_of(division) is .Some(at) { return if own.last_of(division, hour) is .None { entry.gone[at].cause } else { 0 } }
+    if entry.causes.get_cloned(division) is .Some(word) { word.to_u32() + 1 } else { 0 }
+}
+/// The kills of a division with those of the runs before. Nothing when they are not known.
+priv fn DivisionEntry.kills_of(entry: DivisionEntry, division: u64, now: (i64, bool)) -> GoneKills {
+    if now.1 || entry.kills.before(division, 1) > 0 { return .Unknown }
+    let men = game.model.division_career.enemy_killed_men(entry.kills.total(division, 0, now.0))
+    if entry.kills.missed { .AtLeast(men) } else { .Known(men) }
+}
+priv fn GoneKills.figure(kills: GoneKills, why: str) -> facts.kit.Figure {
+    match kills {
+        .Known(men) => .Known(men)
+        .AtLeast(men) => .Incomplete { units: men, remark: .AtLeast, why: MISSED_KILLS }
+        .Unknown => unknown(why)
+    }
+}
+/// The kills as the hour of the tables tells them, for one that stands on the map or whose kills were not known when it left.
+priv fn DivisionEntry.kills_now(entry: DivisionEntry, tables: facts.kit.Tables, division: u64) -> facts.kit.Figure {
+    match kills_in(tables, division) {
+        .Ok(now) => entry.kills_of(division, now).figure(game.model.division_career.KILLS_UNKNOWN)
+        .Err(why) => unknown(why)
+    }
+}
+
+/// What the line takes into the next run.
+pub fn DivisionEntry.handed_on(entry: DivisionEntry, tables: facts.kit.Tables, over: facts.kit.Handover, own: DivisionsSeen) -> DivisionEntry {
+    let (run, hour) = (over.at.run, over.at.hour)
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let lit = divisions.complete() && tables.at(facts.kit.TAG_HOLDERS).complete()
+    let next = DivisionEntry { gone: [], causes: Map.new(), kills: entry.kills_on(tables, over) }
+    let ids: Vec<u64> = [gone.division for gone in entry.gone]
+    for seen in own.last { if seen.hour <= hour { ids.push(seen.division) } }
+    ids.sort()
+    ids.dedup()
+    for division in ids {
+        if lit && is_on_map(divisions, division) { continue }
+        let cause = entry.cause_at(own, division, hour)
+        if own.last_of(division, hour) is .Some(place) {
+            let seen = own.last[place.to_u64()]
+            let killed: GoneKills = if seen.kills_unread == 0 { entry.kills_of(division, (seen.killed, seen.kills_lost)) } else { .Unknown }
+            next.gone.push(GoneDivision { division, run, place, cause, killed })
+        } else if entry.gone_of(division) is .Some(at) { next.gone.push(GoneDivision { cause, ..entry.gone[at] }) }
+    }
+    entry.causes.for_each { division, word => next.causes.insert(division, word) }
+    // The last one of each division counts.
+    for cause in own.causes {
+        if cause.hour > hour { continue }
+        if cause.is_back { let _ = next.causes.remove(cause.division) } else { next.causes.insert(cause.division, cause.word) }
+    }
+    for gone in next.gone { let _ = next.causes.remove(gone.division) }
+    next
+}
+/// Something is only missing from the kills where whole hours lie between two runs, or where they could not be read at the end of one.
+priv fn DivisionEntry.kills_on(entry: DivisionEntry, tables: facts.kit.Tables, over: facts.kit.Handover) -> facts.kit.Banked<u64> {
+    let kills: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_KILLS)
+    let (keys, counts): (Vec<u64>, Vec<i64>) = ([], [])
+    if kills.complete() {
+        for row in kills.rows() {
+            keys.push(kills.key(row).low)
+            counts.push(kills.number(KILLED, row) ?? 0)
+            counts.push(if kills.number(KILLED_UNKNOWN_SINCE, row) is .Some(_) { 1 } else { 0 })
+        }
+    }
+    let next = entry.kills.handed_on(keys, counts, over, !kills.complete())
+    let broken = if over.seam is .Some(seam) { seam.missed() } else { true }
+    next.missed = entry.kills.missed || !kills.complete() || !over.whole || broken
+    next
+}
+
+// The dataset.
+
+priv const SEEN_DECIMALS: [u8; 8] = [0, 0, 0, 5, 0, 0, 0, 0]
+const SEEN_SERVING: u64 = 0
+const SEEN_LAST: u64 = 1
+const SEEN_MEDALS: u64 = 2
+const SEEN_EXPERIENCE: u64 = 3
+const SEEN_LEVEL: u64 = 4
+const SEEN_CASUALTIES: u64 = 5
+const SEEN_KILLS: u64 = 6
+const SEEN_ENTRIES: u64 = 7
+// What each row is named from: for one that is gone where it stands in its finding; the division; its template; the level or why it is not
+// known; for one that is gone its cause; and the slot of its country.
+priv const SEEN_IDS: u64 = 6
+const SEEN_DESK: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+
+/// The key of a division's row, to ask for it alone.
 pub fn division_row(division: u64) -> facts.kit.RowKey { facts.kit.RowKey { high: 0, low: division } }
+/// `land.division-choices`: every division that the line has seen up to the hour. `RowKey.low` is the division.
+///
+/// Late in a campaign there are tens of thousands, and all of them are some milliseconds; with `which` naming a country the others are
+/// passed over before their figures are made, and single divisions are looked up: a few microseconds.
+pub fn division_choices(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: [facts.all.Found], own: DivisionsSeen, entry: DivisionEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, SEEN_DECIMALS, why.clone()) }
+    if !divisions.complete() { return facts.kit.Answer.refused(at, SEEN_DECIMALS, divisions.stand.refused("Divisions are")) }
+    let answer = facts.kit.Answer.new(at, SEEN_DECIMALS)
+    let seats = Seats.at(tables, desk)
+    let thresholds = experience_thresholds()
+    let ids: Vec<u64> = []
+    if which is .Keys(keys) { for key in keys { if key.high == 0 { ids.push(key.low) } } } else {
+        for row in divisions.rows() { if is_revealed(divisions, row) { ids.push(divisions.key(row).low) } }
+        for gone in entry.gone { ids.push(gone.division) }
+        for seen in own.last { if seen.hour <= at.hour { ids.push(seen.division) } }
+    }
+    ids.sort()
+    ids.dedup()
+    for division in ids {
+        let row = divisions.find(0, division)
+        if row is .Some(place) && is_revealed(divisions, place) {
+            let slot = slot_on_map(tables, desk, seats, division_owner(divisions, place))
+            if !is_taken(which, slot) { continue }
+            put_standing(tables, division, (divisions.number(DIVISION_TEMPLATE, place) ?? 0).to_u64(), slot, entry.kills_now(tables, division), thresholds, mut answer)
+            continue
+        }
+        let cause = entry.cause_at(own, division, at.hour)
+        if own.last_of(division, at.hour) is .Some(place) {
+            let seen = own.last[place.to_u64()]
+            if !is_taken(which, seen.slot) { continue }
+            let killed = if seen.kills_unread == 0 && !seen.kills_lost { entry.kills_of(division, (seen.killed, false)).figure(game.model.division_career.KILLS_UNKNOWN) } else { entry.kills_now(tables, division) }
+            put_gone(own, seen, found_id(at.run, place), cause, killed, thresholds, mut answer)
+            continue
+        }
+        let .Some(before) = entry.gone_of(division) else { continue }
+        let gone: view GoneDivision = entry.gone[before]
+        let .Some(records) = facts.all.divisions_seen_of(found, gone.run) else { continue }
+        let seen = records.last[gone.place.to_u64()]
+        if !is_taken(which, seen.slot) { continue }
+        let killed = if gone.killed == .Unknown { entry.kills_now(tables, division) } else { gone.killed.figure("") }
+        put_gone(records, seen, found_id(gone.run, gone.place), cause, killed, thresholds, mut answer)
+    }
+    answer
+}
+priv fn is_taken(which: facts.kit.Which, slot: Option<u32>) -> bool { if which is .Of(_) { if slot is .Some(own) { which.takes_country(own) } else { false } } else { true } }
+priv fn slot_on_map(tables: facts.kit.Tables, desk: facts.shared.Desk, seats: Seats, owner: u32) -> Option<u32> {
+    if seats.of(owner) is .Some(slot) { return .Some(slot) }
+    let .Some(slot) = linked_slot(tables, owner) else { return .None }
+    if stands(desk, slot) { .Some(slot) } else { .None }
+}
+priv fn told_figure(told: Result<i64, str>) -> facts.kit.Figure { match told { .Ok(count) => .Known(count), .Err(why) => unknown(why) } }
+priv fn push_level(mut answer: facts.kit.Answer, level: Result<i32, str>) -> facts.kit.NameId {
+    match level {
+        .Ok(own) => {
+            answer.push(SEEN_LEVEL, .Known(own.to_i64()))
+            .Number(own.to_u64())
+        }
+        .Err(why) => {
+            let said = answer.say(.NotRecorded, value.Reason.of(why))
+            answer.push_said(SEEN_LEVEL, 0, said)
+            .Said(said)
+        }
+    }
+}
+priv fn slot_id(slot: Option<u32>) -> facts.kit.NameId { if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing } }
+priv fn put_standing(tables: facts.kit.Tables, division: u64, template: u64, slot: Option<u32>, killed: facts.kit.Figure, thresholds: Result<Vec<i64>, str>, mut answer: facts.kit.Answer) {
+    let figures = figures_of(tables, division)
+    let (experience, level): (Result<i64, str>, Result<i32, str>) = match graded(tables, division, thresholds) { .Ok(grade) => (.Ok(grade.experience), grade.level.clone()), .Err(why) => (.Err(why.clone()), .Err(why.clone())) }
+    answer.keys.push(division_row(division))
+    answer.push(SEEN_SERVING, .Known(1))
+    answer.push(SEEN_LAST, not_for(ON_THE_MAP))
+    answer.push(SEEN_MEDALS, told_figure(figures.medals))
+    answer.push(SEEN_EXPERIENCE, told_figure(experience))
+    let named = push_level(mut answer, level)
+    answer.push(SEEN_CASUALTIES, told_figure(figures.casualties))
+    answer.push(SEEN_KILLS, killed)
+    answer.push(SEEN_ENTRIES, told_figure(figures.entries))
+    for id in [facts.kit.NameId.Nothing, .Number(division), .Number(template), named, .Nothing, slot_id(slot)] { answer.ids.push(id) }
+}
+priv fn put_gone(records: DivisionsSeen, seen: SeenDivision, place: u64, cause: u32, killed: facts.kit.Figure, thresholds: Result<Vec<i64>, str>, mut answer: facts.kit.Answer) {
+    answer.keys.push(division_row(seen.division))
+    answer.push(SEEN_SERVING, .Known(0))
+    answer.push(SEEN_LAST, .Known(seen.hour.to_i64() - 1))
+    answer.push(SEEN_MEDALS, records.kept_figure(seen.medals, seen.medals_unread))
+    answer.push(SEEN_EXPERIENCE, records.kept_figure(seen.experience, seen.experience_unread))
+    let named = push_level(mut answer, if seen.experience_unread > 0 { .Err(kept_text(records.texts, seen.experience_unread)) } else { level_of(seen.experience, thresholds) })
+    answer.push(SEEN_CASUALTIES, records.kept_figure(seen.casualties, seen.casualties_unread))
+    answer.push(SEEN_KILLS, killed)
+    answer.push(SEEN_ENTRIES, records.kept_figure(seen.entries, seen.entries_unread))
+    for id in [facts.kit.NameId.Number(place), .Number(seen.division), .Nothing, named, .Number(cause.to_u64()), slot_id(seen.slot)] { answer.ids.push(id) }
+}
+priv fn DivisionsSeen.kept_figure(records: DivisionsSeen, units: i64, unread: u32) -> facts.kit.Figure { if unread == 0 { .Known(units) } else { unknown(kept_text(records.texts, unread)) } }
+/// Whose division it is or was, for `Dataset.country_of`.
+pub fn division_choice_slot(answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let place = row * SEEN_IDS + 5
+    if is_number_at(answer, place) { .Some(number_at(answer, place).to_u32()) } else { .None }
+}
+
+pub fn division_choices_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(SEEN_DESK), [field for field in SEEN_READS]]) }
+pub fn division_choices_name_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(SEEN_DESK), [field for field in TEMPLATE_LOOKS], [STATUS_NAME, STATUS_NAMING, HISTORY_AVAILABLE, HISTORY_WHY, HISTORY_AMOUNT, HISTORY_MEDAL, HISTORY_DEFINITION, HISTORY_ENABLED, facts.shared.LITERAL]])
+}
+/// Six texts: the name, the country, the template, why the division is gone, its level and its medals; and its counter and flag. About 10 us
+/// for a row that was not named before.
+pub fn division_choices_names(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [facts.all.Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 2)
+    names.held = facts.kit.Content.countries_held(answer.at.hour)
+    for row in rows {
+        let at = row.to_u64() * SEEN_IDS
+        let division = number_at(answer, at + 1)
+        names.texts[4].push(.Some(if said_at(answer, at + 3) is .Some(why) { absent(why) } else { level_name(number_at(answer, at + 3).to_i32()) }))
+        if !is_number_at(answer, at) {
+            name_standing(tables, desk, answer, at, division, mut names)
+            continue
+        }
+        let (run, place) = found_place(answer, at)
+        let .Some(records) = facts.all.divisions_seen_of(found, run) else {
+            for column in [0u64, 1, 2, 3, 5] { names.texts[column].push(.None) }
+            for column in 0..2u64 { names.arts[column].push(.None) }
+            continue
+        }
+        let own = records.last[place]
+        let tag: Option<str> = if own.tag == 0 { .None } else { .Some(kept_text(records.texts, own.tag)) }
+        let template = if own.template_unread > 0 { absent(kept_text(records.texts, own.template_unread)) } else { template_called(tag, kept_bytes(records.texts, own.literal) ?? [], kept_bytes(records.texts, own.key) ?? []) }
+        let called: Result<str, str> = if own.unread > 0 { .Err(kept_text(records.texts, own.unread)) } else { division_called(division, kept_bytes(records.texts, own.name), kept_bytes(records.texts, own.naming)) }
+        names.texts[0].push(.Some(name_or(called, .Some(numbered_name(template, division)))))
+        let country = kept_text(records.texts, own.country)
+        names.texts[1].push(.Some(if own.flag == 0 { absent(country) } else { plain(country) }))
+        names.texts[2].push(.Some(template))
+        let cause = number_at(answer, at + 4)
+        names.texts[3].push(.Some(if cause == 0 { absent(GONE_FOR_NO_REASON) } else { event_said((cause - 1).to_u8()) }))
+        names.texts[5].push(.Some(awards_told(kept_text(records.texts, own.awards))))
+        names.arts[0].push(counter_of(own.unit, kept_bytes(records.texts, own.unit_name) ?? [], own.custom))
+        names.arts[1].push(flag_now(tag, answer.at.hour))
+    }
+    names
+}
+/// The flag of whoever has the tag at the hour.
+priv fn flag_now(tag: Option<str>, hour: i32) -> Option<value.Art> needs { facts.kit.Content } { if tag is .Some(letters) { facts.kit.Content.country(letters, .None, hour).art } else { .None } }
+/// The same for a division that stands on the map. `at`: where its ids begin.
+priv fn name_standing(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, at: u64, division: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let template = number_at(answer, at + 2)
+    let slot: Option<u32> = if is_number_at(answer, at + 5) { .Some(number_at(answer, at + 5).to_u32()) } else { .None }
+    let tag: Option<str> = if slot is .Some(own) { tag_in(desk, own) } else { .None }
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let called = template_name(tables, tag, template)
+    let own: Result<str, str> = if status_row(status, division) is .Some(row) { division_called(division, status.bytes(STATUS_NAME, row), status.bytes(STATUS_NAMING, row)) } else { .Err(if status.complete() { NO_STATUS } else { status.stand.refused("The division's status is").why }) }
+    names.texts[0].push(.Some(name_or(own, .Some(numbered_name(called, division)))))
+    let shown: Result<str, str> = if slot is .Some(place) { tag_said(desk.holding(), place) } else { .Err(NO_DIVISION_COUNTRY) }
+    names.texts[1].push(.Some(match shown { .Ok(text) => plain(text), .Err(why) => absent(why) }))
+    names.texts[2].push(.Some(called))
+    names.texts[3].push(.Some(inapplicable(ON_THE_MAP)))
+    names.texts[5].push(.Some(awards_told(spelled_awards(tables, division))))
+    names.arts[0].push(template_counter(tables, template))
+    names.arts[1].push(flag_now(tag, answer.at.hour))
+}
+
+/// The medals of a division in words, from what `spelled_awards` kept: "Iron Cross \u{d7}2, 1 unidentified".
+priv fn awards_told(spelled: str) -> value.Value<value.Text> needs { facts.kit.Content } { take_awards(spelled) catch { game.Refused { .. } => absent("Medal details were not recorded") } }
+priv fn take_awards(spelled: str) -> value.Value<value.Text> needs { facts.kit.Content } fails { game.Refused } {
+    let at: u64 = 0
+    if !facts.rules.take_mark(spelled, mut at)? {
+        let why = facts.rules.take_text(spelled, mut at)?
+        return absent(why)
+    }
+    let total = facts.rules.take_number(spelled, mut at)?.to_i64()
+    if total <= 0 { return plain("No Medals") }
+    let count = facts.rules.take_number(spelled, mut at)?
+    let parts: Vec<str> = []
+    let why: Option<str> = .None
+    let identified: u32 = 0
+    // The text ends long before a wrong count does.
+    for _ in 0..count {
+        let word = facts.rules.take_text_or_why(spelled, mut at)?
+        let token = facts.rules.take_number(spelled, mut at)?
+        let times = facts.rules.take_small(spelled, mut at)?
+        identified = identified.saturating_add(times)
+        let label: str = match word {
+            .Ok(key) => {
+                let named = facts.kit.text_of(key)
+                if why is .None && named.reason() is .Some(reason) { why = .Some(reason.text().to_owned()) }
+                words_or(named, key)
+            }
+            .Err(reason) => {
+                if why is .None { why = .Some(reason) }
+                "Medal #$token"
+            }
+        }
+        parts.push(if times > 1 { "$label \u{d7}$times" } else { label })
+    }
+    let rest: Option<u32> = if total > std.i32.MAX.to_i64() { .None } else { game.model.division_career.unidentified_awards(total.to_i32(), identified) }
+    if rest is .Some(more) {
+        if why is .None { why = .Some("Some awards in the recorded medal total could not be identified") }
+        parts.push("$more unidentified")
+    }
+    if parts.is_empty() { return absent(why ?? "Medal details were not recorded") }
+    let joined = std.text.join(parts, ", ")
+    let .Ok(text) = try value.Text.of(joined) else { return absent(why ?? "Medal summary is blank") }
+    if why is .Some(reason) { .Part { value: text, reason: value.Reason.of(reason), bound: .Partial } } else { .Known(text) }
+}

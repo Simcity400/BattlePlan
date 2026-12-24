@@ -1,13 +1,307 @@
 /// Men lost by month: `land.losses-months` as lines and `land.losses-month-totals` as a table.
 ///
-/// STUB: the finding `men-lost`, the drawing of the lines and the bodies are not written.
+/// The table is made like that of the equipment lost by month (`losses_months.blood`), out of another ledger of the same log: what the log
+/// holds at the hour, and for months that it no longer holds or that are over what the finding keeps. The lines tell only of the running
+/// month and count only armies that are still there.
 namespace facts.land
+
+const MEN_DATE: facts.kit.Field = facts.kit.COMBAT_LOG_MANPOWER.field("date")
+const MEN_LOST: [facts.kit.Field; 3] = [facts.kit.COMBAT_LOG_MANPOWER.field("losses_0"), facts.kit.COMBAT_LOG_MANPOWER.field("losses_1"), facts.kit.COMBAT_LOG_MANPOWER.field("losses_2")]
+/// Who killed the men, as the keys of rows and as people read it. Before them stands the part of armies that have no group.
+const KILLER_WORDS: [str; 3] = ["ground", "air", "navy"]
+const OWN_PART_NAMES: [str; 4] = ["Independent armies", "Enemy Ground Forces", "Enemy Aircraft", "Enemy Navy"]
+priv const MEN_UNKNOWN: [Unknown; 3] = [Unknown.NoGround, Unknown.NoAir, Unknown.NoNavy]
 
 /// How the men lost in a month are split: by who killed them, or by the army group that their army stood in.
 @derive(Copy, Eq, Hash)
 pub enum LossSplit { Source, ArmyGroup }
+fn LossSplit.stack(split: LossSplit) -> Stack { if split == .Source { .Type } else { .ArmyGroup } }
 
-/// What both read. The keys of the second are those of the equipment lost by month (`losses_slot`, `losses_key`), so are its names but for
-/// the three sources.
-pub fn men_lost_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What the table reads. Its keys are those of the equipment lost by month (`losses_slot`, `losses_key`).
+pub fn men_lost_reads() -> Vec<facts.kit.Field> {
+    all_of([[LINKED, MEN_DATE, facts.kit.COMBAT_LOG_GROUPS.rows(), facts.kit.HOLDING_READS[0], facts.kit.CAMPAIGN_START], [field for field in MEN_LOST], [field for field in ARMY_READS]])
+}
+priv const MEN_TABLES: [facts.kit.Table; 4] = [facts.kit.COUNTRY_LINKS, facts.kit.ORDERS_GROUPS, facts.kit.COMBAT_LOG_GROUPS, facts.kit.COMBAT_LOG_MANPOWER]
+/// Why the men cannot be told at the hour of the tables, if so.
+fn men_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    for table in MEN_TABLES { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
+}
+
+// The log at one hour.
+
+/// What the log holds of a book, whichever it is.
+fn read_book(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, of: Booked, stack: Stack, scope: Scope) -> LogRead {
+    match of {
+        .Equipment(ledger) => read_log(tables, held, memory, ledger, stack, scope)
+        .Men => read_men(tables, held, memory, stack, scope)
+    }
+}
+/// The country and the lower number of the army in a key of the men that the log holds.
+priv fn men_army(key: record.file.Key) -> u64 { army_key(key.high.to_u32(), (key.low >> 32).to_u32()) }
+/// The rows of the men of some slots, or all.
+priv fn men_rows(tables: facts.kit.Tables, slots: Option<Vec<u32>>) -> Vec<u32> {
+    let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
+    let .Some(only) = slots else { return men.rows() }
+    let rows: Vec<u32> = []
+    for country in countries_of(tables, only) {
+        for row in men.between(record.file.Key { high: country.to_u64(), low: 0 }, record.file.Key { high: country.to_u64(), low: std.u64.MAX }) { if men.holds(row) { rows.push(row) } }
+    }
+    rows
+}
+/// The countries whose men in the log moved in this hour.
+fn men_moved(past: facts.sweep.Past) -> Vec<u32> {
+    let men: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_MANPOWER)
+    [men.key(row).high.to_u32() for row in past.moves(facts.kit.COMBAT_LOG_MANPOWER).all()]
+}
+/// Which months the log names for some slots, by their keys (`month_key`). One without a date counts for the running month.
+fn live_men(tables: facts.kit.Tables, held: [u32], slots: Option<Vec<u32>>) -> std.BTreeSet<u64> {
+    let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
+    let active = active_armies(tables, held, Scope { slots: slots.clone(), month: .None })
+    let live: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in men_rows(tables, slots) {
+        let .Some(army) = active.get_cloned(men_army(men.key(row))) else { continue }
+        let _ = live.insert(month_key(army.slot, game.time.month_index(men.small_number(MEN_DATE, row) ?? tables.hour)))
+    }
+    live
+}
+/// The men that the log holds at the hour of the tables, by month. The game adds them up in 32 bits, and so does this.
+///
+/// A number that was not recorded makes its whole month unknown; the Rust app says it of the one part alone. No recorder leaves one out.
+fn read_men(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, stack: Stack, scope: Scope) -> LogRead {
+    let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
+    let active = active_armies(tables, held, scope)
+    let found = LogRead { months: [], parts: Parts.nothing() }
+    let places: Map<u64, u64> = Map.new()
+    let armies: Map<u64, u32> = Map.new()
+    let undated: Vec<u32> = []
+    for row in men_rows(tables, scope.slots) {
+        let .Some(army) = active.get_cloned(men_army(men.key(row))) else { continue }
+        let date = men.small_number(MEN_DATE, row)
+        if date is .None { undated.push(army.slot) }
+        let month = game.time.month_index(date ?? tables.hour)
+        let key = month_key(army.slot, month)
+        let at = places.get_cloned(key) ?? found.months.len()
+        if at == found.months.len() {
+            found.months.push(Month { slot: army.slot, month, unknown: .Nothing, amounts: [] })
+            places.insert(key, at)
+        }
+        let lost: [i32; 3] = [0, 0, 0]
+        for by in 0..3u64 {
+            if men.small_number(MEN_LOST[by], row) is .Some(count) { lost[by] = count } else if found.months[at].unknown == .Nothing { found.months[at].unknown = MEN_UNKNOWN[by] }
+        }
+        if stack == .Type {
+            for by in 0..3u64 {
+                let part = found.parts.place(.Killer(by.to_u8()))
+                add_men(mut found.months[at].amounts, part, lost[by])
+            }
+            continue
+        }
+        if !armies.contains(army.handle) {
+            let part = found.parts.place(memory.part_of(tables, army.handle))
+            armies.insert(army.handle, part)
+        }
+        add_men(mut found.months[at].amounts, armies.get_cloned(army.handle) ?? 0, lost[0].wrapping_add(lost[1]).wrapping_add(lost[2]))
+    }
+    for month in mut found.months { if undated.contains(month.slot) { month.unknown = .NoDate } }
+    if scope.month is .Some(only) { found.months.retain({ month => month.month == only }) }
+    found.months.sort_by_key { month => month_key(month.slot, month.month) }
+    found
+}
+priv fn add_men(mut amounts: Vec<Amount>, part: u32, lost: i32) {
+    if amounts.find_index({ amount => amount.part == part }) is .Some(at) {
+        amounts[at].units = amounts[at].units.to_i32().wrapping_add(lost).to_i64()
+        return
+    }
+    amounts.push(Amount { part, units: lost.to_i64() })
+}
+
+// What a run keeps.
+
+/// The same as `EquipmentLosses`, of the men: all of it stands under `own`.
+@derive(Eq, record.rows.Value)
+pub struct MenLost { pub log: EquipmentLosses }
+impl facts.sweep.Lasting for MenLost {
+    fn name() -> str { "men-lost" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: MenLost, first: i32, through: i32) -> bool { facts.sweep.Lasting.is_sound(found.log, first, through) }
+    fn memory(found: MenLost) -> u64 { facts.sweep.Lasting.memory(found.log) }
+}
+/// `sweep`: one that `LossSweep.of_men` began.
+pub fn MenLost.of(move sweep: LossSweep) -> MenLost { MenLost { log: LossSweep.found(move sweep) } }
+
+// `land.losses-month-totals`.
+
+pub fn men_lost_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit) -> facts.kit.Answer needs { facts.kit.Content } { book_shown(tables, at, found.log, entry, .Men, split.stack()) }
+pub fn men_lost_handed_on(tables: facts.kit.Tables, at: record.file.RunHour, found: MenLost, entry: LossEntry, split: LossSplit) -> LossTotals needs { facts.kit.Content } { book_handed_on(tables, at, found.log, entry, .Men, split.stack()) }
+/// The part of the rows and its name.
+pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { losses_names(answer, rows, split.stack()) }
+
+// `land.losses-months`.
+
+/// Since when a line has read the log in a month, and for which slots the game had not logged every battle in it by then: `true` where
+/// nobody knows whether it had.
+@derive(Eq)
+priv struct MonthRead { month: i32, from: i32, unlogged: Map<u32, bool> }
+/// What a line brings into a run for the lines: its first hour there, and the month that was running, if no hour lies between.
+pub struct MenMonth { from: i32, running: Vec<MonthRead> }
+pub fn MenMonth.first(from: i32) -> MenMonth { MenMonth { from, running: [] } }
+
+/// What was known of the month of an hour in which the log could be read.
+priv fn MenLost.month_at(found: MenLost, entry: MenMonth, hour: i32) -> MonthRead {
+    let side: view FoundSide = found.log.own
+    let month = game.time.month_index(hour)
+    let start = std.num.max(game.time.month_first_hour(month), entry.from)
+    let read = MonthRead { month, from: hour, unlogged: Map.new() }
+    for stretch in side.stretches {
+        if stretch.last < start { continue }
+        read.from = std.num.min(std.num.max(stretch.first, start), hour)
+        break
+    }
+    if !entry.running.is_empty() && entry.running[0].month == month { read = entry.running[0].clone() }
+    let at = side.marks.view_of().partition_point({ mark => mark.hour < start })
+    while at < side.marks.len() && side.marks[at].hour <= hour {
+        let mark = side.marks[at]
+        if mark.month == month && !read.unlogged.contains(mark.slot) { read.unlogged.insert(mark.slot, mark.unread) }
+        at += 1
+    }
+    read
+}
+/// What the line takes into the next run. The month that it read last goes on when no hour was missed.
+pub fn MenMonth.handed_on(entry: MenMonth, over: facts.kit.Handover, found: MenLost) -> MenMonth {
+    if !over.joined { return MenMonth.first(over.from) }
+    let last: Option<i32> = .None
+    for stretch in found.log.own.stretches { if stretch.last >= entry.from && stretch.first <= over.at.hour { last = .Some(std.num.min(stretch.last, over.at.hour)) } }
+    let running: Vec<MonthRead> = if last is .Some(hour) { [found.month_at(entry, hour)] } else { entry.running.clone() }
+    MenMonth { from: over.from, running }
+}
+
+/// Draws the men that each country lost in the running month, a line for each of the three that killed them.
+///
+/// The log moves in most hours of a war, but only for a few armies at once: only their slots are added up anew.
+pub struct MenLostDrawing {
+    /// When a new game starts, for a recording that does not say when its campaign began, and what it said last.
+    starts: Option<i32>
+    told: Option<i32>
+    is_open: bool
+    month: MonthRead
+    held: Vec<u32>
+    /// By slot its armies, and by army its slot (`army_key`).
+    armies: Map<u32, Vec<u64>>
+    slots: Map<u64, u32>
+    wake: i32
+}
+/// `starts`: `facts.kit.Content.first_hour()`.
+pub fn MenLostDrawing.new(starts: Option<i32>) -> MenLostDrawing {
+    MenLostDrawing { starts, told: .None, is_open: false, month: MonthRead { month: std.i32.MIN, from: 0, unlogged: Map.new() }, held: [], armies: Map.new(), slots: Map.new(), wake: std.i32.MAX }
+}
+/// What the lines read: of the orders only which of them are army groups, and beside the men whom the game logs battles for.
+pub fn men_lost_line_reads() -> Vec<facts.kit.Field> {
+    all_of([[LINKED, MEN_DATE, facts.kit.COMBAT_LOG_GROUPS.rows(), facts.kit.HOLDING_READS[0], facts.kit.CAMPAIGN_START, IS_GROUP], [field for field in MEN_LOST], [field for field in LOGGING_READS]])
+}
+priv const MEN_NOT_READY: str = "land.losses-months was asked before the recording was made ready for it"
+
+impl facts.sweep.Drawing for MenLostDrawing {
+    fn looks_at(_drawing: MenLostDrawing) -> Vec<facts.kit.Field> { men_lost_line_reads() }
+    fn put_lines(mut drawing: MenLostDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let .Some(men) = facts.all.lent(found.men_lost) else { out.blind(MEN_NOT_READY); return }
+        let .MenMonth(brought) = entry.brought else { out.blind(MEN_NOT_READY); return }
+        drawing.draw(men, brought.view(), past, mut out)
+    }
+    fn wake(drawing: MenLostDrawing) -> i32 { drawing.wake }
+}
+priv fn MenLostDrawing.draw(mut drawing: MenLostDrawing, found: MenLost, entry: MenMonth, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let hour = past.hour
+    let month = game.time.month_index(hour)
+    drawing.wake = game.time.month_last_hour(month).saturating_add(1)
+    let started = drawing.hear_start(past.tables)
+    if men_refused(past.tables) is .Some(why) {
+        drawing.is_open = false
+        out.blind(why.why)
+        return
+    }
+    let anew = out.lit() || past.whole || !drawing.is_open || started || drawing.month.month != month || past.moves(facts.kit.COMBAT_LOG_MANPOWER).stood
+    for table in [facts.kit.TAG_HOLDERS, facts.kit.COUNTRY_LINKS, facts.kit.ORDERS_GROUPS, facts.kit.COMBAT_LOG_GROUPS] { if past.moved(table) { anew = true } }
+    let marks: view [FoundMark] = found.log.own.marks.view_of()
+    let next = marks.partition_point({ mark => mark.hour < hour })
+    if next < marks.len() && marks[next].hour == hour { anew = true }
+    if anew {
+        drawing.is_open = true
+        drawing.month = found.month_at(entry, hour)
+        drawing.list_armies(past.tables)
+        out.start_over()
+        for slot in drawing.held.clone() { drawing.put_slot(past.tables, slot, mut out) }
+        return
+    }
+    let men: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_MANPOWER)
+    let slots: Vec<u32> = []
+    for row in past.moves(facts.kit.COMBAT_LOG_MANPOWER).all() { if drawing.slots.get_cloned(men_army(men.key(row))) is .Some(slot) && has(drawing.held, slot) { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    for slot in slots { drawing.put_slot(past.tables, slot, mut out) }
+}
+/// True when the recording says something else of the campaign's start than before.
+priv fn MenLostDrawing.hear_start(mut drawing: MenLostDrawing, tables: facts.kit.Tables) -> bool {
+    let campaign: view facts.kit.TableAt = tables.at(facts.kit.CAMPAIGN)
+    let .Some(row) = campaign.find(0, 0) else { return false }
+    let start = campaign.small_number(facts.kit.CAMPAIGN_START, row)
+    if start is .None || start == drawing.told { return false }
+    drawing.told = start
+    true
+}
+/// The armies in the log that are still there, by the slots that their countries' links name.
+priv fn MenLostDrawing.list_armies(mut drawing: MenLostDrawing, tables: facts.kit.Tables) {
+    drawing.held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
+    drawing.armies = Map.new()
+    drawing.slots = Map.new()
+    let groups: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_GROUPS)
+    let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
+    for row in groups.rows() {
+        let key = groups.key(row)
+        let .Some(order) = orders.find(0, key.low) else { continue }
+        if orders.number(IS_GROUP, order) != .Some(0) { continue }
+        let .Some(slot) = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), key.high.to_u32()) else { continue }
+        let army = army_key(key.high.to_u32(), (key.low >> 32).to_u32())
+        if drawing.slots.contains(army) { continue }
+        drawing.slots.insert(army, slot)
+        let own: Vec<u64> = drawing.armies.get_cloned(slot) ?? []
+        own.push(army)
+        drawing.armies.insert(slot, own)
+    }
+}
+/// Adds up a slot's running month and puts its three lines in.
+priv fn MenLostDrawing.put_slot(drawing: MenLostDrawing, tables: facts.kit.Tables, slot: u32, mut out: facts.kit.Points) {
+    let men: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MANPOWER)
+    let sums: [i32; 3] = [0, 0, 0]
+    let unknown: [Unknown; 3] = [.Nothing, .Nothing, .Nothing]
+    for army in drawing.armies.get_cloned(slot) ?? [] {
+        let (high, low) = (army >> 32, army << 32)
+        for row in men.between(record.file.Key { high, low }, record.file.Key { high, low: low | 0xffff_ffff }) {
+            if !men.holds(row) { continue }
+            let .Some(date) = men.small_number(MEN_DATE, row) else {
+                unknown = [.NoDate, .NoDate, .NoDate]
+                continue
+            }
+            if game.time.month_index(date) != drawing.month.month { continue }
+            for by in 0..3u64 {
+                if men.small_number(MEN_LOST[by], row) is .Some(lost) { sums[by] = sums[by].wrapping_add(lost) } else if unknown[by] == .Nothing { unknown[by] = MEN_UNKNOWN[by] }
+            }
+        }
+    }
+    let doubt = drawing.doubt_of(slot)
+    for by in 0..3u64 {
+        let reading: facts.kit.Reading = if unknown[by] != .Nothing { .Missing(out.why(unknown[by].text())) } else if doubt == .Nothing { .Value(sums[by].to_i64()) } else {
+            let why = out.why(doubt.text())
+            if sums[by] == 0 { .Missing(why) } else { .AtLeast { units: sums[by].to_i64(), why } }
+        }
+        out.put((slot.to_u64() << 32) | by, reading)
+    }
+}
+/// Why the figures of a slot may lack something in this month.
+priv fn MenLostDrawing.doubt_of(drawing: MenLostDrawing, slot: u32) -> Doubt {
+    let start = if drawing.told is .Some(_) { drawing.told } else { drawing.starts }
+    let from_start = if start is .Some(first) { drawing.month.from <= first } else { false }
+    if !from_start && game.time.month_index(drawing.month.from.saturating_sub(game.time.HOURS_PER_DAY)) == drawing.month.month { return .ReadLate }
+    if drawing.month.unlogged.get_cloned(slot) is .Some(unread) { if unread { .LoggingUnread } else { .NotLogged } } else { .Nothing }
+}
