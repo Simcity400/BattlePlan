@@ -1,0 +1,35 @@
+/// The load: which parts the first picture needs, and in which order they are read.
+namespace map.world
+
+/// What reading the still map needs of the outside world.
+pub bundle Loading = { content.Reading, sys.maths.C, lua.Native, shade.Loader, shade.Com, wgpu.Calls, wgpu.Memory }
+
+/// What a part is read from.
+@derive(Copy)
+pub struct LoadGiven {
+    pub basis: view Basis
+    /// Lends the card to make things on. Nobody but its owner sends.
+    pub card: view wgpu.Card
+    /// The finished shaders, with their own cache folder.
+    pub shaders: view shade.Store
+    pub ask: view LoadAsk
+}
+
+/// A part that was read, or why it was not, and what it brings to the card.
+pub linear struct Arrival {
+    pub step: Step
+    pub made: Result<Parts, str>
+    uploads: map.base.Uploads
+    /// Thread time that it took, in nanoseconds of its own thread.
+    pub took: u64
+}
+
+/// The parts that a picture with these options from this height needs. Every other part may come later.
+pub fn needed(options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, interface: bool) -> Vec<Step> { sys.missing() }
+
+/// All other parts, in the order in which they are read.
+pub fn later(first: Vec<Step>) -> Vec<Step> { [Step.of(at) for at in 0..STEPS if !first.contains(Step.of(at))] }
+
+/// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
+/// all are handed over; a part that fails says so in its place.
+pub fn read_parts(given: LoadGiven, steps: [Step], done: std.sync.Channel<Arrival>) needs { Loading } { sys.missing() }

@@ -1,0 +1,10 @@
+/// The table around the map, and what always stands on the ground, like the Great Wall. Unit M9 writes it.
+namespace map.models
+
+/// What it holds of the game's files, and on the card.
+pub struct Table {}
+
+pub fn Table.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Table needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Table.release(part: Table) needs { wgpu.Gpu } { sys.missing() }

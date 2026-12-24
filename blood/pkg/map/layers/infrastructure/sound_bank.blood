@@ -1,0 +1,10 @@
+/// Which sounds play over the map. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it holds of the game's files, and on the card.
+pub struct SoundBank {}
+
+pub fn SoundBank.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> SoundBank needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn SoundBank.release(part: SoundBank) needs { wgpu.Gpu } { sys.missing() }

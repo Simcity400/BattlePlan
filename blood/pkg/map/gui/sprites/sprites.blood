@@ -1,0 +1,10 @@
+/// The interface's pictures and letters. Unit M12 writes it.
+namespace map.gui.sprites
+
+/// What it holds of the game's files, and on the card.
+pub struct Sprites {}
+
+pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Sprites needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Sprites.release(part: Sprites) needs { wgpu.Gpu } { sys.missing() }

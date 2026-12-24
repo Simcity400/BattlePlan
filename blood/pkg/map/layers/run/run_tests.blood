@@ -116,7 +116,8 @@ test "a layer is built when something it reads has changed, and a failure takes 
         let layers = Layers.nothing()
         layers.adopt(set, shown)
         let chosen_options = options("default")
-        let world = map.world.World {}
+        let still = map.world.Parts.nothing()
+        let world = still.bare()
         let steps: Vec<str> = []
         for (hour, choice) in [(1_200i32, 1u64), (1_200, 1), (1_201, 1), (1_500, 1), (1_500, 2)] {
             map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, chosen, mut shown)

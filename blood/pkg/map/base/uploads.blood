@@ -1,0 +1,51 @@
+/// What a part of the map puts on the card while it is read. Every thread fills its own; the task that owns the card sends them.
+namespace map.base
+
+/// Bytes and commands on their way to the card.
+pub linear struct Uploads {
+    ring: wgpu.Ring
+    pieces: Vec<wgpu.Piece>
+    encoders: Vec<wgpu.Encoder>
+    pub bytes: u64
+}
+
+/// Which of a picture's numbers are colours: sRGB, or plain numbers.
+@derive(Copy, Eq)
+pub enum ColorSpace { Srgb, Linear }
+
+/// A picture on the card and the view that shaders read it through.
+@derive(Copy, Eq)
+pub struct CardPicture {
+    pub texture: wgpu.Texture
+    pub view_: wgpu.TextureView
+    pub size: wgpu.Extent
+    pub mips: u32
+    pub format: wgpu.TextureFormat
+}
+
+pub fn Uploads.new() -> Uploads { sys.missing() }
+
+/// Puts a picture of the game's on the card, all its faces and mips. A block-compressed one whose sides are no multiple of four is unpacked there.
+pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, picture: content.image.Texture, space: ColorSpace) -> CardPicture needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+
+/// Puts plain rows of texels on the card. `usage` is added to what copying and reading need.
+pub fn Uploads.texels(mut uploads: Uploads, card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64, texels: [u8]) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+/// A buffer that holds `bytes`.
+pub fn Uploads.buffer(mut uploads: Uploads, card: wgpu.Card, label: str, bytes: [u8], usage: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn CardPicture.release(picture: CardPicture) needs { wgpu.Gpu } {
+    picture.view_.release()
+    picture.texture.release()
+}
+
+/// Sends everything, on the task that owns the card. What was made may be drawn from then on.
+pub fn Uploads.send(move uploads: Uploads, mut card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } { uploads.discard() }
+
+/// Gives back what will not be sent.
+pub fn Uploads.discard(move uploads: Uploads) needs { wgpu.Gpu } {
+    let Uploads { ring, pieces, encoders, .. } = move uploads
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    encoders.drain_with { move encoder => match (try encoder.finish()) { .Ok(work) => work.discard(), .Err(_) => () } }
+    ring.close()
+}

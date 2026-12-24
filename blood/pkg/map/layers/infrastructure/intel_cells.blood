@@ -1,0 +1,10 @@
+/// Which provinces lie in which cell of the fog of war. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it holds of the game's files, and on the card.
+pub struct IntelCells {}
+
+pub fn IntelCells.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> IntelCells needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn IntelCells.release(part: IntelCells) needs { wgpu.Gpu } { sys.missing() }

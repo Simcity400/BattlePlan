@@ -1,0 +1,10 @@
+/// What is done to the finished picture: glow, colours and the blur of shadows. Unit M2 writes it.
+namespace map.view
+
+/// What it holds of the game's files, and on the card.
+pub struct Finish {}
+
+pub fn Finish.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Finish needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Finish.release(part: Finish) needs { wgpu.Gpu } { sys.missing() }

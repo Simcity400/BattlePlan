@@ -1,0 +1,10 @@
+/// The strips of the railways, and their bridges. Unit M7 writes it.
+namespace map.lines
+
+/// What it holds of the game's files, and on the card.
+pub struct Rails {}
+
+pub fn Rails.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Rails needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Rails.release(part: Rails) needs { wgpu.Gpu } { sys.missing() }

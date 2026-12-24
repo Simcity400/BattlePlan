@@ -1,0 +1,10 @@
+/// How the colours of countries and map modes are laid over the ground. Unit M6 writes it.
+namespace map.modes
+
+/// What it holds of the game's files, and on the card.
+pub struct Fills {}
+
+pub fn Fills.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Fills needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Fills.release(part: Fills) needs { wgpu.Gpu } { sys.missing() }

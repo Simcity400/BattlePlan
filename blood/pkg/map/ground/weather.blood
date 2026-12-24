@@ -1,0 +1,10 @@
+/// Rain, storms and the regions they fall on. Unit M5 writes it.
+namespace map.ground
+
+/// What it holds of the game's files, and on the card.
+pub struct Weather {}
+
+pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Weather needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Weather.release(part: Weather) needs { wgpu.Gpu } { sys.missing() }

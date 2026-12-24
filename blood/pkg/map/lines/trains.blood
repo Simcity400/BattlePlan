@@ -1,0 +1,10 @@
+/// The figures of supply trains. Unit M7 writes it.
+namespace map.lines
+
+/// What it holds of the game's files, and on the card.
+pub struct Trains {}
+
+pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Trains needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Trains.release(part: Trains) needs { wgpu.Gpu } { sys.missing() }

@@ -1,0 +1,10 @@
+/// The figures of buildings, and where each stands. Unit M7 writes it.
+namespace map.buildings
+
+/// What it holds of the game's files, and on the card.
+pub struct Buildings {}
+
+pub fn Buildings.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Buildings needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Buildings.release(part: Buildings) needs { wgpu.Gpu } { sys.missing() }

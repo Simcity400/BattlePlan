@@ -1,0 +1,10 @@
+/// Where snow and mud may lie. Unit M5 writes it.
+namespace map.ground
+
+/// What it holds of the game's files, and on the card.
+pub struct Snow {}
+
+pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Snow.release(part: Snow) needs { wgpu.Gpu } { sys.missing() }

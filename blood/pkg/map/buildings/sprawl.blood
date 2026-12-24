@@ -1,0 +1,10 @@
+/// The houses around towns. Unit M7 writes it.
+namespace map.buildings
+
+/// What it holds of the game's files, and on the card.
+pub struct Sprawl {}
+
+pub fn Sprawl.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Sprawl needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Sprawl.release(part: Sprawl) needs { wgpu.Gpu } { sys.missing() }

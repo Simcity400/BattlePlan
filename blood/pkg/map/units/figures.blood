@@ -1,0 +1,10 @@
+/// The figures of land units and ships. Unit M10 writes it.
+namespace map.units
+
+/// What it holds of the game's files, and on the card.
+pub struct Figures {}
+
+pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Figures needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Figures.release(part: Figures) needs { wgpu.Gpu } { sys.missing() }

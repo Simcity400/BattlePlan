@@ -1,0 +1,10 @@
+/// How land, water and sky are drawn. Unit M5 writes it.
+namespace map.ground
+
+/// What it holds of the game's files, and on the card.
+pub struct Ground {}
+
+pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Ground needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn Ground.release(part: Ground) needs { wgpu.Gpu } { sys.missing() }

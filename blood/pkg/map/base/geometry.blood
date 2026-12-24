@@ -1,0 +1,320 @@
+/// What the viewer works out of the picture of the provinces: their middles, sizes and the pixels along each border.
+namespace map.base
+
+/// The pixels of each province that touch another one, in an order that walks along the border.
+@derive(Eq, Default)
+pub struct BorderPixels {
+    /// From which province to which, rising.
+    keys: Vec<(u32, u32)>
+    ends: Vec<u32>
+    points: Vec<[u16; 2]>
+}
+
+pub fn BorderPixels.get(borders: BorderPixels, from_: u32, to: u32) -> Option<[[u16; 2]]> from { borders } {
+    let (low, high) = (0u64, borders.keys.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if borders.keys[middle] < (from_, to) { low = middle + 1 } else { high = middle }
+    }
+    if low == borders.keys.len() || borders.keys[low] != (from_, to) { return .None }
+    .Some(borders.points[(if low == 0 { 0u64 } else { borders.ends[low - 1].to_u64() })..borders.ends[low].to_u64()])
+}
+
+pub fn BorderPixels.len(borders: BorderPixels) -> u64 { borders.keys.len() }
+pub fn BorderPixels.is_empty(borders: BorderPixels) -> bool { borders.keys.is_empty() }
+
+/// The border at place `at` of the rising list: from, to, and its pixels.
+pub fn BorderPixels.nth(borders: BorderPixels, at: u64) -> (u32, u32, [[u16; 2]]) from { borders } {
+    let (one, other) = borders.keys[at]
+    (one, other, borders.points[(if at == 0 { 0u64 } else { borders.ends[at - 1].to_u64() })..borders.ends[at].to_u64()])
+}
+
+@derive(Eq, Default)
+pub struct ProvinceGeometry {
+    pub width: u32
+    /// By province: the mean of its pixels, or none for one that has no pixel.
+    centroids: Vec<Option<[i32; 2]>>
+    pixels: Vec<u32>
+    pub borders: BorderPixels
+    /// By province: a pixel in it that lies nearest to that mean.
+    centers: Vec<Option<[i64; 2]>>
+}
+
+pub fn ProvinceGeometry.pixel_count(geometry: ProvinceGeometry, province: u32) -> Option<u32> { if province.to_u64() < geometry.pixels.len() { .Some(geometry.pixels[province.to_u64()]) } else { .None } }
+
+pub fn ProvinceGeometry.map_position(geometry: ProvinceGeometry, province: u32) -> Option<[i32; 2]> { if province.to_u64() < geometry.centroids.len() { geometry.centroids[province.to_u64()] } else { .None } }
+
+pub fn ProvinceGeometry.centroid(geometry: ProvinceGeometry, province: u32) -> Option<[f32; 2]> { if geometry.map_position(province) is .Some(at) { .Some([at[0].to_f32(), at[1].to_f32()]) } else { .None } }
+
+pub fn ProvinceGeometry.center(geometry: ProvinceGeometry, province: u32) -> Option<[i64; 2]> { if province.to_u64() < geometry.centers.len() { geometry.centers[province.to_u64()] } else { .None } }
+
+/// One more than the greatest number of a province on the map.
+pub fn ProvinceGeometry.end(geometry: ProvinceGeometry) -> u32 { geometry.centroids.len().to_u32() }
+
+/// How many provinces have a pixel.
+pub fn ProvinceGeometry.provinces(geometry: ProvinceGeometry) -> u64 {
+    let sum: u64 = 0
+    for place in geometry.centroids { if place is .Some(_) { sum += 1 } }
+    sum
+}
+
+@derive(Copy)
+priv struct Sum {
+    x: u64
+    z: u64
+    pixels: u64
+}
+
+/// A pixel of `from_` that touches `to`, as one number that sorts by the other province, then by row and column.
+@derive(Copy)
+priv struct Touch {
+    from_: u32
+    key: u64
+}
+
+@inline
+priv fn key_of(to: u32, z: u64, x: u64) -> u64 { to.to_u64() << 32 | z << 16 | x }
+
+pub fn ProvinceGeometry.build(map: ProvinceMap) -> ProvinceGeometry needs { std.tasks.Tasks } fails { content.Failure } {
+    map.validate()?
+    content.map.raster.require_native_side(map.width.to_u64(), map.height.to_u64())?
+    let (width, height) = (map.width.to_u64(), map.height.to_u64())
+    let largest: u32 = 0
+    for id in map.ids { largest = std.num.max(largest, id) }
+    if largest > 65535 { fail content.Failure.invalid("the province map names province $largest, and the game's numbers end at 65535") }
+    let provinces = largest.to_u64() + 1
+    let sums = Vec.filled(provinces, Sum { x: 0, z: 0, pixels: 0 })
+    let touches: Vec<Touch> = []
+    let starts = Vec.filled(provinces + 1, 0u64)
+    for row in 0..height {
+        let line = map.ids[row * width..(row + 1) * width]
+        let z = height - 1 - row
+        let start: u64 = 0
+        while start < width {
+            let id = line[start]
+            let end = start + 1
+            while end < width && line[end] == id { end += 1 }
+            let sum = sums[id.to_u64()]
+            sums[id.to_u64()] = Sum { x: sum.x + (end - start) * (start + end - 1) / 2, z: sum.z + (end - start) * z, pixels: sum.pixels + end - start }
+            let after = if end == width { 0u64 } else { end }
+            let other = line[after]
+            if other != id {
+                touches.push(Touch { from_: id, key: key_of(other, z, end - 1) })
+                touches.push(Touch { from_: other, key: key_of(id, z, after) })
+            }
+            start = end
+        }
+        if row + 1 == height { continue }
+        let below = map.ids[(row + 1) * width..(row + 2) * width]
+        for x in 0..width {
+            let (id, other) = (line[x], below[x])
+            if id == other { continue }
+            touches.push(Touch { from_: id, key: key_of(other, z, x) })
+            touches.push(Touch { from_: other, key: key_of(id, z - 1, x) })
+        }
+    }
+    for touch in touches { starts[touch.from_.to_u64() + 1] = starts[touch.from_.to_u64() + 1] + 1 }
+    for province in 0..provinces { starts[province + 1] = starts[province + 1] + starts[province] }
+    let keys = Vec.filled(touches.len(), 0u64)
+    let next = starts.clone()
+    for touch in touches {
+        let place = next[touch.from_.to_u64()]
+        keys[place] = touch.key
+        next[touch.from_.to_u64()] = place + 1
+    }
+    let borders = walk_borders(keys, starts, provinces)
+    let centroids: Vec<Option<[i32; 2]>> = Vec.with_capacity(provinces)
+    let pixels: Vec<u32> = Vec.with_capacity(provinces)
+    for sum in sums {
+        pixels.push(sum.pixels.to_u32())
+        let count = sum.pixels.to_u32().to_i32()
+        // The game adds up in 32 bits, so a large province's middle is what those give.
+        centroids.push(if count > 0 { .Some([sum.x.to_u32().to_i32() / count, sum.z.to_u32().to_i32() / count]) } else { .None })
+    }
+    let centers = centers_of(map, centroids)
+    ProvinceGeometry { width: map.width, centroids, pixels, borders, centers }
+}
+
+@derive(Copy)
+priv struct Stretch {
+    from_: u32
+    to: u32
+    start: u64
+    end: u64
+}
+
+/// Column and row of each key.
+priv fn points_of(keys: [u64]) -> Vec<[u16; 2]> {
+    let points: Vec<[u16; 2]> = Vec.with_capacity(keys.len())
+    for key in keys { points.push([(key & 0xffff).to_u16(), (key >> 16 & 0xffff).to_u16()]) }
+    points
+}
+
+priv fn walk_borders(keys: Vec<u64>, starts: Vec<u64>, provinces: u64) -> BorderPixels needs { std.tasks.Tasks } {
+    let stretches: Vec<Stretch> = []
+    let single: Vec<u64> = Vec.with_capacity(keys.len())
+    for province in 0..provinces {
+        let own = keys[starts[province]..starts[province + 1]].to_vec()
+        own.sort()
+        let at: u64 = 0
+        while at < own.len() {
+            let to = own[at] >> 32
+            let start = single.len()
+            while at < own.len() && own[at] >> 32 == to {
+                if single.len() == start || single[single.len() - 1] != own[at] { single.push(own[at]) }
+                at += 1
+            }
+            stretches.push(Stretch { from_: province.to_u32(), to: to.to_u32(), start, end: single.len() })
+        }
+    }
+    let walked = std.tasks.par_map_dynamic(stretches, 64) { stretch => sort_edge_pixels(points_of(single[stretch.start..stretch.end])) }
+    let borders = BorderPixels { keys: Vec.with_capacity(stretches.len()), ends: Vec.with_capacity(stretches.len()), points: Vec.with_capacity(single.len()) }
+    for at in 0..stretches.len() {
+        borders.keys.push((stretches[at].from_, stretches[at].to))
+        for point in walked[at] { borders.points.push(point) }
+        borders.ends.push(borders.points.len().to_u32())
+    }
+    borders
+}
+
+@inline
+priv fn squared(a: [u16; 2], b: [u16; 2]) -> f32 {
+    let (dx, dz) = (a[0].to_f32() - b[0].to_f32(), a[1].to_f32() - b[1].to_f32())
+    dx * dx + dz * dz
+}
+
+/// How many pixels lie at most four steps from `at`.
+priv fn crowd(grid: Vec<bool>, width: i64, height: i64, x: i64, z: i64) -> u32 {
+    let count: u32 = 0
+    for dz in std.num.max(-4i64, -z)..std.num.min(4i64, height - 1 - z) + 1 {
+        let rest = 4 - dz.abs()
+        let row = ((z + dz) * width).to_u64()
+        for dx in std.num.max(-rest, -x)..std.num.min(rest, width - 1 - x) + 1 { if grid[row + (x + dx).to_u64()] { count += 1 } }
+    }
+    count
+}
+
+/// Orders the pixels of a border along it: begins at a pixel with the fewest others around it, and always takes the next nearest one, at
+/// either end.
+pub fn sort_edge_pixels(points: [[u16; 2]]) -> Vec<[u16; 2]> {
+    if points.len() < 2 { return points.to_vec() }
+    let (west, east, south, north) = (points[0][0], points[0][0], points[0][1], points[0][1])
+    for point in points {
+        west = std.num.min(west, point[0])
+        east = std.num.max(east, point[0])
+        south = std.num.min(south, point[1])
+        north = std.num.max(north, point[1])
+    }
+    let (width, height) = (east.to_i64() - west.to_i64() + 1, north.to_i64() - south.to_i64() + 1)
+    let seed: u64 = 0
+    let fewest = std.u32.MAX
+    if width * height <= 131072 {
+        let grid = Vec.filled((width * height).to_u64(), false)
+        for point in points { grid[((point[1] - south).to_i64() * width + (point[0] - west).to_i64()).to_u64()] = true }
+        for at in 0..points.len() {
+            let count = crowd(grid, width, height, (points[at][0] - west).to_i64(), (points[at][1] - south).to_i64())
+            if count < fewest {
+                fewest = count
+                seed = at
+            }
+        }
+    } else {
+        let pixels: Set<(i32, i32)> = Set.new()
+        for point in points { let _ = pixels.insert((point[0].to_i32(), point[1].to_i32())) }
+        for at in 0..points.len() {
+            let count: u32 = 0
+            for dz in -4i32..5 {
+                let rest = 4 - dz.abs()
+                for dx in -rest..rest + 1 { if pixels.contains((points[at][0].to_i32() + dx, points[at][1].to_i32() + dz)) { count += 1 } }
+            }
+            if count < fewest {
+                fewest = count
+                seed = at
+            }
+        }
+    }
+    let remaining = points.to_vec()
+    // What was walked: `front` holds the pixels before the seed, the last one the first of all.
+    let (front, back): (Vec<[u16; 2]>, Vec<[u16; 2]>) = ([], [])
+    back.push(remaining[seed])
+    take_out(mut remaining, seed)
+    // The Rust walk turns its list around whenever the other end is nearer; `turned` says which end it would add to.
+    let turned = false
+    while !remaining.is_empty() {
+        let last = end_of(front, back, !turned)
+        let first = end_of(front, back, turned)
+        let (tail, tail_distance) = (0u64, std.f32.MAX)
+        let (head, head_distance) = (0u64, std.f32.MAX)
+        for at in 0..remaining.len() {
+            let from_last = squared(remaining[at], last)
+            let from_first = squared(remaining[at], first)
+            if from_last < tail_distance {
+                tail = at
+                tail_distance = from_last
+            }
+            if from_first < from_last - 0.001f32 && from_first < head_distance {
+                head = at
+                head_distance = from_first
+            }
+        }
+        let taken = tail
+        if head_distance < tail_distance {
+            turned = !turned
+            taken = head
+        }
+        if turned { front.push(remaining[taken]) } else { back.push(remaining[taken]) }
+        take_out(mut remaining, taken)
+    }
+    let out: Vec<[u16; 2]> = Vec.with_capacity(points.len())
+    let (one, other) = if turned { (back, front) } else { (front, back) }
+    for at in 0..one.len() { out.push(one[one.len() - 1 - at]) }
+    for point in other { out.push(point) }
+    out
+}
+
+/// The end of the walk that `back` grows at, or the other.
+@inline
+priv fn end_of(front: Vec<[u16; 2]>, back: Vec<[u16; 2]>, at_back: bool) -> [u16; 2] { if at_back { back[back.len() - 1] } else if front.is_empty() { back[0] } else { front[front.len() - 1] } }
+
+/// Takes an entry out and puts the last one into its place, as Rust's `swap_remove` does.
+@inline
+priv fn take_out(mut points: Vec<[u16; 2]>, at: u64) {
+    points[at] = points[points.len() - 1]
+    points.truncate(points.len() - 1)
+}
+
+@derive(Copy)
+priv struct Search {
+    centroid: [i64; 2]
+    distance: i64
+    closest: Option<[i64; 2]>
+}
+
+/// For each province the pixel of its mean, or if that lies in another one, the first of its own pixels that is nearest to it.
+priv fn centers_of(map: ProvinceMap, centroids: Vec<Option<[i32; 2]>>) -> Vec<Option<[i64; 2]>> {
+    let centers: Vec<Option<[i64; 2]>> = Vec.filled(centroids.len(), Option.None)
+    let searches: Vec<Option<Search>> = Vec.filled(centroids.len(), Option.None)
+    let searching = false
+    for province in 1..centroids.len() {
+        let .Some(mean) = centroids[province] else { continue }
+        let centroid: [i64; 2] = [mean[0].to_i64(), mean[1].to_i64()]
+        if map.at_pixel(centroid[0], centroid[1]) == province.to_u32() {
+            centers[province] = .Some(centroid)
+        } else {
+            searches[province] = .Some(Search { centroid, distance: std.i64.MAX, closest: .None })
+            searching = true
+        }
+    }
+    if !searching { return centers }
+    let (width, height) = (map.width.to_u64(), map.height.to_u64())
+    for z in 0..height {
+        let line = map.ids[(height - 1 - z) * width..(height - z) * width]
+        for x in 0..width {
+            let .Some(search) = searches[line[x].to_u64()] else { continue }
+            let distance = (x.to_i64() - search.centroid[0]).abs() + (z.to_i64() - search.centroid[1]).abs()
+            if distance < search.distance { searches[line[x].to_u64()] = .Some(Search { centroid: search.centroid, distance, closest: .Some([x.to_i64(), z.to_i64()]) }) }
+        }
+    }
+    for province in 1..searches.len() { if searches[province] is .Some(search) { centers[province] = search.closest } }
+    centers
+}

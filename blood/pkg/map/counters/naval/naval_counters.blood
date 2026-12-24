@@ -1,0 +1,10 @@
+/// The windows of counters at sea, of bases and air missions. Unit M17 writes it.
+namespace map.counters.naval
+
+/// What it holds of the game's files, and on the card.
+pub struct NavalCounters {}
+
+pub fn NavalCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> NavalCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Gives back what it holds on the card.
+pub fn NavalCounters.release(part: NavalCounters) needs { wgpu.Gpu } { sys.missing() }

@@ -1,0 +1,49 @@
+/// The pictures that the ground is painted with.
+namespace map.world
+
+/// The game's own pictures from `map/terrain`, in the finest size that the settings allow, and what the viewer makes of the map's bitmaps.
+pub struct Relief {
+    /// By `Paint`.
+    pictures: Vec<map.base.CardPicture>
+    /// The land's slopes, with smaller sizes that keep their length.
+    pub slopes: map.base.CardPicture
+    /// The height of each pixel, one byte.
+    pub heights: map.base.CardPicture
+    /// For each pixel the four pictures of the atlas that meet there.
+    pub kinds: map.base.CardPicture
+    /// Whether the picture for reflections has six sides. A flat one, as some mods bring, is sampled as nothing.
+    pub reflection_is_cube: bool
+}
+
+/// A picture of the ground, as the game's shaders name it.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Paint {
+    Reflection
+    Atlas
+    AtlasNormal
+    Colormap
+    CityLights
+    Snow
+    MudDiffuse
+    MudNormal
+    ColormapWater
+    Underwater
+    Lean1
+    Lean2
+    WaterSpecular
+    NavalDominance
+    IceDiffuse
+    IceNoise
+    FogNoise
+}
+
+pub fn Relief.picture(relief: Relief, paint: Paint) -> map.base.CardPicture { relief.pictures[std.arena.Ordinal.index(paint)] }
+
+pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+pub fn Relief.release(relief: Relief) needs { wgpu.Gpu } {
+    for picture in relief.pictures { picture.release() }
+    relief.slopes.release()
+    relief.heights.release()
+    relief.kinds.release()
+}

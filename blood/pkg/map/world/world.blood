@@ -1,4 +1,60 @@
-/// What of the map does not change with the hour: made from the game's files alone. Unit M1 writes it.
+/// What of the map does not change with the hour: made from the game's files alone.
+///
+/// Who opens a map does it in two scopes, so that the picture task goes on drawing meanwhile:
+/// - the first forks `Basis.load` and hands the basis over through a channel;
+/// - the second, inside it, forks `read_parts` with `needed(..)` and then with `later(..)`, and takes each arrival between two
+///   pictures. Once `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
+/// The basis outlives the second scope, so everybody in it may borrow it. Behind it the parts are released and the basis is closed.
 namespace map.world
 
-pub struct World {}
+/// Lends the still map to whoever draws or works out an hour. It is small: copy it, pass it on, use it from any thread.
+@derive(Copy)
+pub struct World {
+    /// Nothing in a test that needs none.
+    held: Option<view Basis>
+    parts: view Parts
+}
+
+/// The map as it is now. Ask again after an arrival was taken.
+pub fn Parts.world(parts: Parts, basis: Basis) -> World from { parts, basis } { World { held: .Some(basis), parts } }
+
+/// A still map without a basis, for tests of what reads none of it.
+pub fn Parts.bare(parts: Parts) -> World from { parts } { World { held: .None, parts } }
+
+pub fn World.basis(world: World) -> view Basis from { world } {
+    let .Some(basis) = world.held else { assert false; return world.basis() }
+    basis
+}
+
+/// Why a part is not there.
+fn World.missing(world: World, step: Step) -> map.hour.Withheld {
+    if world.parts.faults[step.index()] is .Some(why) { return map.hour.Withheld { why: "The map's ${step.name()} are not shown: $why" } }
+    map.hour.Withheld { why: "The map's ${step.name()} are still being read" }
+}
+
+/// Which of the steps are still being read. A picture that needs one of them waits; one that failed is not waited for.
+pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if !parts.holds(step) && parts.faults[step.index()] is .None] }
+
+/// Takes a part that was read: sends what it brings to the card and puts it into its place. When a needed part could not be read
+/// this fails, and the map is not drawn.
+pub fn Parts.arrive(mut parts: Parts, mut card: wgpu.Card, move arrival: Arrival) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let Arrival { step, made, uploads, .. } = move arrival
+    match move made {
+        .Ok(own) => {
+            uploads.send(mut card)?
+            parts.take(step, move own)
+        }
+        .Err(why) => {
+            uploads.discard()
+            if step.is_needed() { fail content.Failure.content("The map is not drawn: its ${step.name()} cannot be read: $why") }
+            parts.faults[step.index()] = .Some(why)
+        }
+    }
+}
+
+/// The parts that could not be read, and why.
+pub fn Parts.refusals(parts: Parts) -> Vec<(Step, str)> {
+    let refusals: Vec<(Step, str)> = []
+    for at in 0..STEPS { if parts.faults[at] is .Some(why) { refusals.push((Step.of(at), why.clone())) } }
+    refusals
+}
