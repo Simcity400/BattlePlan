@@ -29,19 +29,26 @@ pub fn Battles.new() -> Battles { Battles { rows: [], counts: [], unknown: 0, re
 
 /// What fights in one province.
 @derive(Eq)
-pub struct Front { pub units: u64, pub kinds: Vec<u64>, pub unknown: u64 }
-/// `kinds` is `Cues.kinds`.
-pub fn Front.new(kinds: u64) -> Front { Front { units: 0, kinds: Vec.from_fn(kinds) { _ => 0u64 }, unknown: 0 } }
+struct Front { units: u64, kinds: Vec<u64>, unknown: u64 }
+
+/// What fights in each province that has a land combat.
+pub struct Fronts { kinds: u64, places: Map<u32, u64>, rows: Vec<Front> }
+pub fn Fronts.new(cues: Cues) -> Fronts { Fronts { kinds: cues.layers.slots.len(), places: Map.new(), rows: [] } }
+
+/// Takes in a land combat with so many units on both sides. `divisions` are those of `divisions_of`, none when `has_battle_layers` is
+/// false; `makeup` adds the units of one of them to the numbers by kind, or answers false when nobody recorded them.
+pub fn Fronts.add(mut fronts: Fronts, province: u32, units: u64, divisions: [u64], makeup: (u64, mut Vec<u64>) -> bool) {
+    let at = fronts.places.get_cloned(province) ?? fronts.rows.len()
+    if at == fronts.rows.len() {
+        fronts.places.insert(province, at)
+        fronts.rows.push(Front { units: 0, kinds: Vec.from_fn(fronts.kinds) { _ => 0u64 }, unknown: 0 })
+    }
+    fronts.rows[at].units += units
+    for division in divisions { if !makeup(division, mut fronts.rows[at].kinds) { fronts.rows[at].unknown += 1 } }
+}
 
 /// How many kinds of units have a sound of their own.
 pub fn Cues.kinds(cues: Cues) -> u64 { cues.layers.slots.len() }
-
-/// Takes in a land combat of the province with so many units on both sides. `divisions` are those of `divisions_of`; `makeup` adds the
-/// units of one of them to the kinds, or answers false when nobody recorded them. Give no divisions when `has_battle_layers` is false.
-pub fn Front.add(mut front: Front, units: u64, divisions: [u64], makeup: (u64, mut Vec<u64>) -> bool) {
-    front.units += units
-    for division in divisions { if !makeup(division, mut front.kinds) { front.unknown += 1 } }
-}
 
 /// The divisions among the fighting units: railway guns and the like have no makeup.
 pub fn divisions_of(attackers: [u64], attacker_classes: [u32], defenders: [u64], defender_classes: [u32]) -> Vec<u64> {
@@ -62,17 +69,16 @@ pub fn Cues.makeup(cues: Cues, grids: record.tables.base.TemplateGrids, name_of:
     .Some(kinds)
 }
 
-/// Adds a battle over these provinces. `front_of` lends what fights in one.
-pub fn Battles.add(mut battles: Battles, kinds: u64, key: u64, center: [f32; 2], radius: f32, provinces: [u32], front_of: (u32) -> Option<Front>) {
+/// Adds a battle over these provinces.
+pub fn Battles.add(mut battles: Battles, fronts: Fronts, key: u64, center: [f32; 2], radius: f32, provinces: [u32]) {
     let from = battles.counts.len()
-    for _ in 0..kinds { battles.counts.push(0) }
+    for _ in 0..fronts.kinds { battles.counts.push(0) }
     let units: u64 = 0
     for province in provinces {
-        if front_of(province) is .Some(front) {
-            units += front.units
-            battles.unknown += front.unknown
-            for kind in 0..std.num.min(kinds, front.kinds.len()) { battles.counts[from + kind] += front.kinds[kind] }
-        }
+        let .Some(at) = fronts.places.get_cloned(province) else { continue }
+        units += fronts.rows[at].units
+        battles.unknown += fronts.rows[at].unknown
+        for kind in 0..fronts.kinds { battles.counts[from + kind] += fronts.rows[at].kinds[kind] }
     }
     battles.rows.push(Battle { key, center, radius, divisions: units })
 }
@@ -94,12 +100,78 @@ pub const BATTLE_LAYER_READS: [record.derive.Reads; 3] = [
 priv const BATTLE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_READS)
 priv const BATTLE_LAYER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BATTLE_LAYER_READS)
 
-/// The battles out of a frame. `.None` when the game has no sound for them.
+/// The battles out of a frame. `.None` when the game has no sound for them. What its tables lack stands in `refusals`.
 pub fn read_battles(frame: record.derive.Frame, cues: Cues) -> Option<Battles> fails { record.Invalid } {
     if !cues.has_battles() { return .None }
     frame.check_reads(BATTLE_NEEDS)?
-    if cues.has_battle_layers() { frame.check_reads(BATTLE_LAYER_NEEDS)? }
-    sys.missing()
+    let battles = Battles.new()
+    let recorded: Vec<record.tables.domains.presentation.BattleSoundRow> = rows_of(frame, mut battles.refusals)
+    let combats: Vec<record.tables.domains.land.LandCombatRow> = rows_of(frame, mut battles.refusals)
+    let makeups = Makeups { templates: std.BTreeMap.new(), units: std.BTreeMap.new() }
+    if cues.has_battle_layers() {
+        frame.check_reads(BATTLE_LAYER_NEEDS)?
+        makeups = read_makeups(frame, cues, mut battles.refusals)
+    }
+    let fronts = Fronts.new(cues)
+    for combat in combats {
+        let divisions = if cues.has_battle_layers() { divisions_of(combat.attackers, combat.attacker_classes, combat.defenders, combat.defender_classes) } else { [] }
+        fronts.add(combat.province, combat.attackers.len() + combat.defenders.len(), divisions, { division, mut own => makeups.add(division, mut own) })
+    }
+    for row in recorded { battles.add(fronts, row.object, [std.f32.from_bits(row.center_x), std.f32.from_bits(row.center_z)], std.f32.from_bits(row.radius), row.provinces) }
+    battles.finish()
+    .Some(battles)
+}
+
+/// The template of each division, and the units of each template by kind; `.None` for one whose units nobody knows.
+priv struct Makeups { templates: std.BTreeMap<u64, u64>, units: std.BTreeMap<u64, Option<Vec<u64>>> }
+priv fn Makeups.add(makeups: Makeups, division: u64, mut kinds: Vec<u64>) -> bool {
+    let .Some(template) = makeups.templates.get_cloned(division) else { return false }
+    if template == 0 { return true }
+    if makeups.units.get_view(template) is .Some(.Some(units)) {
+        for kind in 0..std.num.min(kinds.len(), units.len()) { kinds[kind] += units[kind] }
+        return true
+    }
+    false
+}
+priv fn read_makeups(frame: record.derive.Frame, cues: Cues, mut refusals: Vec<str>) -> Makeups {
+    let out = Makeups { templates: std.BTreeMap.new(), units: std.BTreeMap.new() }
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = rows_of(frame, mut refusals)
+    let icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = rows_of(frame, mut refusals)
+    let tokens: Vec<record.tables.domains.politics.LexicalTokenRow> = rows_of(frame, mut refusals)
+    for division in divisions { out.templates.insert(division.id, division.template) }
+    for icon in icons {
+        if icon.model_unreadable != 0 { continue }
+        if icon.grids is .Value(grids) {
+            let units = cues.makeup(grids, { token => name_of(tokens, token) })
+            out.units.insert(icon.template, units)
+        }
+    }
+    out
+}
+priv fn name_of(tokens: [record.tables.domains.politics.LexicalTokenRow], token: u32) -> Option<str> {
+    let at = tokens.partition_point({ row => row.token < token })
+    if at < tokens.len() && tokens[at].token == token { .Some(std.text.from_utf8_lossy(tokens[at].literal)) } else { .None }
+}
+
+/// The rows that are there, and a refusal in the app's words when that is not all of them.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, mut refusals: Vec<str>) -> Vec<T> from {} {
+    let name = record.derive.Tabled.table<T>().name()
+    if frame.table(record.derive.Tabled.table<T>()) is .Some(held) {
+        match held.stand {
+            .Complete => {}
+            .Truncated { .. } => refusals.push("the recorded $name table is incomplete")
+            .Unavailable { reason } => refusals.push("the recorded $name table is unavailable ($reason)")
+            .NotRecorded { capture } => refusals.push("the recorded $name table is unavailable (not recorded in a ${if capture == .Full { "full" } else { "map" }} recording)")
+        }
+    }
+    let read = try frame.available<T>()
+    match move read {
+        .Ok(record.derive.Available { rows, .. }) => rows
+        .Err(refused) => {
+            refusals.push("the recorded $name table is unavailable (${refused.why})")
+            []
+        }
+    }
 }
 
 /// Why no battle plays at all, if so.

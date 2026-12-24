@@ -69,8 +69,10 @@ pub struct Status {
     /// The device's name, or why there is none. `.None` until one was tried.
     pub device: Option<Result<str, str>>
     pub notes: Vec<str>
+    /// How many notes were made when these were told.
+    notes_told: u64
 }
-pub fn Status.new() -> Status { Status { device: .None, notes: [] } }
+pub fn Status.new() -> Status { Status { device: .None, notes: [], notes_told: 0 } }
 
 /// The lines for the map's list of limitations, in the Rust app's order.
 pub fn Status.lines(status: Status, mut lines: Vec<str>) {

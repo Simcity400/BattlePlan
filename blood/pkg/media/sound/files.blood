@@ -5,8 +5,10 @@ namespace media.sound
 @derive(Copy, Eq)
 pub enum Load { Sound(u64), Track(u64) }
 
-priv struct Want { load: Load, path: str }
-priv struct Loaded { load: Load, made: Result<Made, str> }
+struct Want { load: Load, path: str }
+struct Loaded { load: Load, made: Result<Made, Unread> }
+/// Why a file gives no sound, with its name.
+struct Unread { why: str }
 /// What came out of a file.
 enum Made {
     /// A whole sound, as the mixer takes it: 44,100 Hz, left and right in turn.
@@ -14,15 +16,55 @@ enum Made {
     Track(Box<codec.sound.Stream>)
 }
 
+/// The end of the wires that `serve` holds.
 pub linear struct Files { wants: std.sync.Channel<Want>, loaded: std.sync.Sink<Loaded> }
 
 /// Reads what the player asks for, until the map's `Score` is closed or forgotten. Run it beside the pictures for as long as the map is open:
 /// it borrows the mounted files. A file that cannot be read costs its sound and a line in the status.
-pub fn Files.serve(move files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } { files.close(); sys.missing() }
+pub fn Files.serve(move files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
+    let filter = Filter.new()
+    let waiting: Vec<Want> = []
+    loop {
+        if waiting.is_empty() {
+            let next = try files.wants.recv()
+            let .Ok(want) = move next else { break }
+            waiting.push(move want)
+        }
+        loop {
+            let more = files.wants.try_recv()
+            let .Ok(want) = move more else { break }
+            waiting.push(move want)
+        }
+        // The song first: a whole picture's worth of sounds may lie before it.
+        let at = waiting.find_index({ want => want.load is .Track(_) }) ?? 0
+        let want = waiting.remove(at) catch { NotFound {} => break }
+        let made = try read_file(layers, filter, want.load, want.path)
+        if !files.loaded.send(Loaded { load: want.load, made: move made }).is_ok() { break }
+    }
+    files.close()
+}
 
 /// For whoever does not serve after all.
 pub fn Files.close(move files: Files) {
     let Files { wants, loaded } = move files
     wants.release()
     loaded.release()
+}
+
+/// Reads and decodes one file. The refusal names it.
+fn read_file(layers: content.layers.Layers, filter: Filter, load: Load, path: str) -> Made needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } fails { Unread } {
+    let bytes = layers.read_uncovered(path) catch { content.Failure { why, .. } => fail Unread { why: "$path: $why" } }
+    match load {
+        .Track(_) => {
+            let stream = codec.sound.Stream.open(move bytes) catch { codec.Refused { why } => fail Unread { why: "$path: $why" } }
+            .Track(Box.new(move stream))
+        }
+        .Sound(_) => {
+            let pcm = codec.sound.decode_wave(bytes) catch { refusal => fail Unread { why: "$path: ${refusal.text()}" } }
+            // A few samples a second would become very many: that may be more than there is room for.
+            let room = frames_out(pcm.frames(), pcm.rate.to_i32(), RATE).saturating_mul(12)
+            if room > 1 << 24 && sys.process.available_memory() is .Some(free) && room > free / 2 { fail Unread { why: "$path: at ${pcm.rate} samples a second it needs more memory than is free" } }
+            .Sound(to_mixer(filter, pcm))
+        }
+    }
 }
