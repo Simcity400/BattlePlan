@@ -191,7 +191,7 @@ fn air_world_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.k
 fn air_world_over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .AirForceParts { measure, owner } => .Drawn(.AirForce(Box.new(facts.air.ForceDrawing.of(measure, owner))))
-        .AirSuperiority => .Drawn(.AirSuperiority(Box.new(facts.air.SuperiorityDrawing {})))
+        .AirSuperiority => .Drawn(.AirSuperiority(Box.new(facts.air.SuperiorityDrawing.new())))
         .AirSuperioritySides => .Drawn(.AirSides(Box.new(facts.air.SidesDrawing.new())))
         .WorldTension => .Drawn(.Tension(Box.new(facts.world.TensionDrawing {})))
         .AirLosses | .Weather | .WeatherModifiers | .WeatherTemperature => sys.missing()

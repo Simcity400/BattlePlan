@@ -1,0 +1,119 @@
+/// What the tests of air have in common: Germany stands in slot 1 as number 11, Italy in slot 2 as number 12.
+namespace facts.air
+
+fn number(units: i64) -> facts.kit.Made { .Number(units) }
+fn made_at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+fn made_countries() -> Vec<facts.kit.TableAt> {
+    [
+        facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 1, 11), [facts.kit.text("GER")]), (facts.kit.holder(2, 2, 12), [facts.kit.text("ITA")])])
+        facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [number(1)]), (facts.kit.key(0, 12), [number(2)])])
+    ]
+}
+/// Everything that these columns need: the countries, the tables that are given, and the others whole and empty.
+fn made_world(hour: i32, fields: [facts.kit.Field], move made: Vec<facts.kit.TableAt>) -> facts.kit.Tables {
+    let all: Vec<facts.kit.Field> = fields.to_vec()
+    for field in facts.kit.HOLDING_READS { all.push(field) }
+    for field in facts.kit.COUNTRY_READS { all.push(field) }
+    for table in made_countries() { if !made.any({ own => own.table == table.table }) { made.push(table) } }
+    facts.kit.standing(hour, all, move made)
+}
+/// What an hour hands on to a run that read it again.
+fn read_again(hour: i32) -> facts.kit.Handover {
+    facts.kit.Handover { at: made_at(hour), from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: hour, first: hour, handed: hour }) }
+}
+
+/// What a country lost and shot down in a region by a cause.
+priv fn loss(slot: u32, country: u32, area: u32, cause: u32, dealt: i64, taken: i64) -> (record.file.Key, Vec<facts.kit.Made>) {
+    (facts.kit.key((slot.to_u64() << 32) | country.to_u64(), (area.to_u64() << 32) | cause.to_u64()), [number(dealt), number(0), number(taken), number(0)])
+}
+priv fn totals(rows: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.TableAt { facts.kit.made_table([DEALT_KNOWN, DEALT_UNKNOWN, TAKEN_KNOWN, TAKEN_UNKNOWN], .Complete, rows) }
+priv fn no_holes() -> AirLossHoles { AirLossHoles { read: .Some(0), dark: [], strays: [], texts: [] } }
+/// The lines at one hour, as rows: the slot above, the part below.
+priv fn drawn(tables: facts.kit.Tables, found: AirLossHoles, entry: AirLossEntry, wanted: LossesWanted) -> facts.kit.Answer {
+    let own = tables.held_copy()
+    let past = facts.sweep.Past.starting(own)
+    past.becomes(tables.hour, tables.hour, own)
+    let out = facts.kit.Points.new(tables.hour, tables.hour, .None)
+    out.start_over()
+    let drawing = AirLossDrawing.of(wanted.clone())
+    drawing.draw(found, entry, mut past, mut out)
+    out.end_hour()
+    out.rows([.Decimal(5)], made_at(tables.hour))
+}
+priv fn units_of(answer: facts.kit.Answer, slot: u64, part: u32) -> Option<i64> {
+    let row = answer.keys.find_index({ key => key.high == slot && key.low == part.to_u64() })?
+    .Some(answer.figures[0].units[row])
+}
+
+test "losses count on from the runs before, and one entry serves every filter" {
+    let fields = AirLossDrawing.of(LossesWanted.every()).looks_at()
+    let before = made_world(60, fields, [totals([loss(1, 11, 16, 1, 300_000, 500_000), loss(1, 11, 17, 2, 0, 100_000)])])
+    let entry = AirLossEntry.first(0).handed_on(before, read_again(60), no_holes())
+    let now = made_world(70, fields, [totals([loss(1, 11, 16, 1, 0, 200_000), loss(4_294_967_295, 12, 16, 1, 0, 700_000)])])
+    let all = drawn(now, no_holes(), entry, LossesWanted.every())
+    assert units_of(all, 1, LOST_LINE) == .Some(800_000) && units_of(all, 1, SHOT_DOWN_LINE) == .Some(300_000)
+    // Italy's number stands under no slot, and is found by who holds the tag.
+    assert units_of(all, 2, LOST_LINE) == .Some(700_000) && all.sayings.is_empty()
+    let south = drawn(now, no_holes(), entry, LossesWanted.of([[17], []]))
+    assert units_of(south, 1, LOST_LINE) == .Some(100_000) && units_of(south, 1, SHOT_DOWN_LINE) == .Some(0) && units_of(south, 2, LOST_LINE) == .Some(0)
+    assert units_of(drawn(now, no_holes(), entry, LossesWanted.of([[], [1]])), 1, LOST_LINE) == .Some(700_000)
+}
+
+test "a loss that nobody was credited with makes a lower bound where it may count" {
+    let fields = AirLossDrawing.of(LossesWanted.every()).looks_at()
+    let tables = made_world(70, fields, [totals([loss(1, 11, 16, 1, 0, 200_000)])])
+    let found = AirLossHoles { strays: [StrayLoss { hour: 65, area: .Some(16), cause: .Some(1) }], ..no_holes() }
+    let entry = AirLossEntry.first(0)
+    assert drawn(tables, found, entry, LossesWanted.of([[16], []])).figure(0, 0) is .Part { reason, bound, .. } && bound == .AtLeast && reason.text().contains("partly recorded")
+    assert drawn(tables, found, entry, LossesWanted.of([[17], []])).figure(0, 0) is .Known(_)
+    // Later than the hour that is asked.
+    let later = AirLossHoles { strays: [StrayLoss { hour: 71, area: .None, cause: .None }], ..no_holes() }
+    assert drawn(tables, later, entry, LossesWanted.every()).figure(0, 0) is .Known(_)
+    // What no country at all is named for may be anybody's.
+    let nobody = made_world(70, fields, [totals([loss(1, 11, 16, 1, 0, 200_000), loss(NO_COUNTRY, NO_COUNTRY, 16, 1, 0, 100_000)])])
+    let told = drawn(nobody, no_holes(), entry, LossesWanted.every())
+    assert told.figure(0, 0) is .Part { reason: whose, .. } && whose.text() == UNATTRIBUTED
+    // Nothing was shot down that nobody is named for.
+    assert told.figure(0, 1) is .Known(_)
+}
+
+test "the answer has a column for each cause, the explained ones first" {
+    let tables = made_world(70, air_losses_reads(), [totals([loss(1, 11, 16, 1, 0, 200_000), loss(1, 11, 16, 9, 0, 300_000)])])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(70))
+    let answer = air_losses(tables, desk, made_at(70), no_holes(), AirLossEntry.first(0), LossesWanted.every())
+    assert [part.key.clone() for part in answer.parts] == ["cause:1", "cause:2", "cause:3", "cause:4", "cause:5", "cause:6", "cause:9"]
+    assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 2, low: 0 }]
+    assert answer.figures[LOST].units == [500_000, 0] && answer.figures[answer.parts[6].figures].units == [300_000, 0]
+    // A place that nobody could be given.
+    let strange = made_world(70, air_losses_reads(), [totals([loss(7, 99, 16, 1, 0, 200_000)])])
+    assert air_losses(strange, facts.shared.Desk.of(strange, [.Holding, .Vacant], made_at(70)), made_at(70), no_holes(), AirLossEntry.first(0), LossesWanted.every()).population.unplaced == 1
+}
+
+priv fn events(stand: facts.kit.Stand) -> facts.kit.TableAt { facts.kit.made_table([EVENT_REGION, EVENT_CAUSE], stand, [(facts.kit.key(0, 1), [number(16), number(1)])]) }
+priv fn linked(stand: facts.kit.Stand) -> facts.kit.TableAt { facts.kit.made_table([facts.kit.COUNTRY_LINKS.rows()], stand, []) }
+test "the sweep notes hours without the log and losses without countries" {
+    let scenes: [(i32, facts.kit.Stand, facts.kit.Stand); 4] = [(10, .Unavailable, .Complete), (11, .Complete, .InPart), (12, .InPart, .Complete), (14, .Complete, .Complete)]
+    let sweep = AirLossSweep.new()
+    let past = facts.sweep.Past.starting([events(.Complete), linked(.Complete)])
+    for (hour, log, links) in scenes {
+        // The loss comes in hour 11 and stands in the table from then on.
+        let own = if hour == 10 { facts.kit.without(events(log), 0) } else { events(log) }
+        past.becomes(hour, 10, [own, linked(links)])
+        sweep.hour(mut past)
+    }
+    sweep.end(20)
+    let found = sweep.found()
+    assert found.read == .Some(11) && found.strays == [StrayLoss { hour: 11, area: .Some(16), cause: .Some(1) }]
+    assert [(dark.first, dark.last) for dark in found.dark] == [(10, 10), (12, 13)]
+    assert AirLossHoles.is_sound(found, 10, 20) && !AirLossHoles.is_sound(found, 11, 20)
+    // Hours before the log was whole for the first time lack nothing.
+    assert AirLossEntry.first(10).lack(found, 11, LossesWanted.of([[17], []])) is .None
+    assert AirLossEntry.first(10).lack(found, 13, LossesWanted.of([[17], []])) is .Some(why) && why.starts_with("2 hours")
+}
+
+test "a filter is read, spelled and put in order" {
+    assert LossesWanted.read("17,16,17", "") is .Ok(wanted) && wanted == (LossesWanted { regions: [16, 17], causes: [] }) && wanted.spelled() == "regions=16,17&causes="
+    assert LossesWanted.read("x", "") is .Err(why) && why.contains("region filter")
+    assert LossesWanted.of([]) == LossesWanted.every() && LossesWanted.every().takes(3, 9)
+    assert !LossesWanted.of([[3], [1]]).takes(3, 9) && LossesWanted.of([[3], [1]]).takes(3, 1)
+}

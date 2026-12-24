@@ -1,5 +1,5 @@
 /// `air.superiority`: how a country and its friends stand against its enemies in the air over each strategic region.
-/// `air.superiority-sides`: the same between the sides of the wars, whoever looks.
+/// `air.superiority-sides`, the same between the sides of the wars, stands in `sides.blood`.
 namespace facts.air
 
 /// The places of the figures: the country's slot, the region's number, both scores with five decimals, the friendly share in percent
@@ -10,72 +10,140 @@ pub const SCORE_FRIENDLY: u64 = 2
 pub const SCORE_ENEMY: u64 = 3
 pub const SCORE_SHARE: u64 = 4
 
-pub fn superiority_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn superiority_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// A row for each country and region with a score: the slot above, the region below in the key.
-/// In a frame: one pass over `RaidAirScores`, a row for each country and region that aircraft can reach.
-pub fn superiority(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
-/// One text: the region's name.
-pub fn superiority_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `1>16`
-pub fn superiority_key(key: facts.kit.RowKey) -> str { sys.missing() }
+const FRIENDLY: facts.kit.Field = facts.kit.RAID_AIR_SCORES.field("friendly")
+const ENEMY: facts.kit.Field = facts.kit.RAID_AIR_SCORES.field("enemy")
+const SCORE_DECIMALS: [u8; 5] = [0, 0, 5, 5, 2]
+const NEGATIVE_SCORE: str = "The recorded air superiority score is negative, so it is not shown as a score"
+const SCORE_MISSING: str = "The air superiority score was not recorded at this hour"
+const TWO_SCORES: str = "This country has more than one air superiority score in this region at this hour, so which is its own is not known"
+const SCORES_UNPLACED: str = "Some air superiority scores could not be placed on a country at this hour"
 
-/// Three lines for each country and region, with the keys of `facts.shared.side_line`: the share in hundredths of a percent, and both scores.
-/// In a frame: nothing, unless a step of the chart ends.
-pub struct SuperiorityDrawing {}
-impl facts.sweep.Drawing for SuperiorityDrawing {
-    fn looks_at(drawing: SuperiorityDrawing) -> Vec<facts.kit.Field> { sys.missing() }
-    fn put_lines(mut drawing: SuperiorityDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+pub fn superiority_reads() -> Vec<facts.kit.Field> { [FRIENDLY, ENEMY, facts.kit.COUNTRY_READS[0]] }
+pub fn superiority_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if refused_alone(tables, facts.kit.RAID_AIR_SCORES, "Air superiority is") is .Some(why) { return .Some(why) }
+    if tables.at(facts.kit.COUNTRY_LINKS).complete() { .None } else { .Some(value.missing.Missing.whole("Air superiority scores cannot be placed on countries at this hour")) }
 }
 
-/// The places of the figures of the sides: the region's number, the side's score with five decimals, the number of its faction, how many
-/// sides the game leaves out at this hour, and the side's part of a line's key (`side_part`).
-pub const SIDE_REGION: u64 = 0
-pub const SIDE_SCORE: u64 = 1
-pub const SIDE_FACTION: u64 = 2
-pub const SIDES_EXCLUDED: u64 = 3
-pub const SIDE_LINE: u64 = 4
-/// The places of the texts and of the colour.
-pub const SIDE_REGION_NAME: u64 = 0
-pub const SIDE_WORD: u64 = 1
-pub const SIDE_NAME: u64 = 2
-pub const SIDE_PAINT: u64 = 0
-
-pub fn sides_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn sides_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
-/// Also when a country at war or in a faction cannot be told, or one stands in two factions.
-pub fn sides_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// A row for each side in each region where something flies, or one that says why the region's sides cannot be told. In the key stands the
-/// region above and the side (`side_part`) below.
-/// In a frame: who fights whom is worked out from the factions and wars of the hour, then one pass over `RaidAirScores`. It ends to hold
-/// when a truce runs out, also if no table moves.
-pub fn sides(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
-/// Three texts and a colour: the region's name, the side's word (`f:4711`, `w:GER`, `c:SWI`), its name, and the colour of its faction or of
-/// the country that leads it. The desk has the names of the factions.
-pub fn side_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `16>w:GER`
-pub fn side_row_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
-
-/// What a side is called after: a faction by its number, those who fight beside a leader or a country alone by a slot, or the reason why a
-/// region's sides are not known.
-@derive(Copy, Eq, std.arena.Ordinal)
-pub enum SideKind { Faction, War, Country, Unknown }
-/// A side in a region, as a line's key tells it.
+/// What a country's row says of both scores.
 @derive(Copy, Eq)
-pub struct SideLine { pub area: u32, pub kind: SideKind, pub id: u64 }
-/// The key of a side's line, or nothing for a number that does not fit.
-///
-///     facts.air.side_line_key(SideLine { area: 16, kind: .War, id: 1 })      // 16 x 2^32 + 2^30 + 1
-///     facts.air.side_line_of(key)                                             // and back
-pub fn side_line_key(line: SideLine) -> Option<u64> { sys.missing() }
-pub fn side_line_of(key: u64) -> SideLine { sys.missing() }
-/// The key without its region: equal for the same side in every region.
-pub fn side_part(key: u64) -> u64 { sys.missing() }
+struct Scores { friendly: Option<i64>, enemy: Option<i64> }
+fn scores_in(table: facts.kit.TableAt, row: u32) -> Scores { Scores { friendly: table.number(FRIENDLY, row), enemy: table.number(ENEMY, row) } }
+/// Whether anything flies there, or may.
+priv fn Scores.is_active(scores: Scores) -> bool { scores.friendly != .Some(0) || scores.enemy != .Some(0) }
+/// The friendly share in hundredths of a percent, or why it is not known; nothing where nobody has a score.
+priv fn Scores.share(scores: Scores) -> Option<Result<i64, str>> {
+    let (.Some(ours), .Some(theirs)) = (scores.friendly, scores.enemy) else { return .Some(.Err(SCORE_MISSING)) }
+    if ours < 0 || theirs < 0 { return .Some(.Err(NEGATIVE_SCORE)) }
+    if game.air.view_share(ours, theirs) is .Some(share) { .Some(.Ok(share.to_i64())) } else { .None }
+}
+priv fn score_figure(score: Option<i64>) -> facts.kit.Figure {
+    let .Some(units) = score else { return facts.kit.Figure.missing(SCORE_MISSING) }
+    if units < 0 { facts.kit.Figure.missing(NEGATIVE_SCORE) } else { .Known(units) }
+}
 
-/// A line for each side and region: its score in hundred-thousandths. In a frame: nothing, unless a step of the chart ends.
-pub struct SidesDrawing { until: i32 }
-pub fn SidesDrawing.new() -> SidesDrawing { sys.missing() }
-impl facts.sweep.Drawing for SidesDrawing {
-    fn looks_at(drawing: SidesDrawing) -> Vec<facts.kit.Field> { sys.missing() }
-    fn put_lines(mut drawing: SidesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+/// A row for each country and region with a score: the slot above, the region below in the key.
+/// In a frame: one pass over `RaidAirScores`, a row for each country and region that aircraft can reach.
+pub fn superiority(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if superiority_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SCORE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, SCORE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RAID_AIR_SCORES)
+    let (placed, unplaced) = rows_by_slot(table, tables.at(facts.kit.COUNTRY_LINKS), { row => scores_in(table, row).is_active() })
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(SCORES_UNPLACED)) }
+    let next: u64 = 0
+    while next < placed.len() {
+        let one = placed[next]
+        let first = next
+        while next < placed.len() && placed[next].slot == one.slot && placed[next].area == one.area { next += 1 }
+        if !which.takes_country(one.slot) { continue }
+        push_viewer(mut answer, one.slot, one.area)
+        if next - first > 1 {
+            for column in SCORE_FRIENDLY..=SCORE_SHARE { answer.push(column, facts.kit.Figure.missing(TWO_SCORES)) }
+            continue
+        }
+        let scores = scores_in(table, one.row)
+        answer.push(SCORE_FRIENDLY, score_figure(scores.friendly))
+        answer.push(SCORE_ENEMY, score_figure(scores.enemy))
+        answer.push(SCORE_SHARE, match scores.share() {
+            .Some(.Ok(share)) => .Known(share)
+            .Some(.Err(why)) => facts.kit.Figure.missing(why)
+            .None => .None { remark: .NotApplicable, why: "No air activity", label: true }
+        })
+    }
+    answer
+}
+/// One text: the region's name.
+pub fn superiority_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { region_names(answer, rows) }
+/// `1>16`
+pub fn superiority_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" }
+
+/// Three lines for each country and region, with the keys of `facts.shared.side_line`: the share in hundredths of a percent, and both scores.
+/// In a frame: nothing, unless a step of the chart ends; then the countries and regions whose scores moved in its hours.
+///
+/// `numbers`: for each slot the numbers of its country that have scores, as long as no link moves.
+pub struct SuperiorityDrawing { numbers: Map<u32, Vec<u32>> }
+pub fn SuperiorityDrawing.new() -> SuperiorityDrawing { SuperiorityDrawing { numbers: Map.new() } }
+impl facts.sweep.Drawing for SuperiorityDrawing {
+    fn looks_at(_drawing: SuperiorityDrawing) -> Vec<facts.kit.Field> { superiority_reads() }
+    fn put_lines(mut drawing: SuperiorityDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        if superiority_refused(past.tables) is .Some(why) { out.blind(why.why); return }
+        let table: view facts.kit.TableAt = past.at(facts.kit.RAID_AIR_SCORES)
+        let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+        let was_dark = out.lit()
+        let moved = past.moves(facts.kit.RAID_AIR_SCORES).all()
+        let anew = was_dark || past.whole || past.moves(facts.kit.RAID_AIR_SCORES).stood || past.moved(facts.kit.COUNTRY_LINKS) || past.moves(facts.kit.COUNTRY_LINKS).stood
+        if anew {
+            drawing.numbers = Map.new()
+            out.start_over()
+        }
+        let places: Vec<(u32, u32)> = []
+        let walk = LinkWalk.new()
+        let rows = if anew { table.rows() } else { moved }
+        for row in rows {
+            let key = table.key(row).low
+            let country = (key >> 32).to_u32()
+            let .Some(slot) = walk.slot_of(links, country) else { continue }
+            drawing.meet(slot, country)
+            places.push((slot, key.to_u32()))
+        }
+        places.sort()
+        places.dedup()
+        for (slot, area) in places { drawing.put_area(table, slot, area, mut out) }
+    }
+}
+priv fn SuperiorityDrawing.meet(mut drawing: SuperiorityDrawing, slot: u32, country: u32) {
+    if drawing.numbers.get_view(slot) is .Some(known) && known.contains(country) { return }
+    let known = drawing.numbers.remove(slot) ?? []
+    known.push(country)
+    drawing.numbers.insert(slot, known)
+}
+priv fn SuperiorityDrawing.put_area(drawing: SuperiorityDrawing, table: facts.kit.TableAt, slot: u32, area: u32, mut out: facts.kit.Points) {
+    let (.Some(share), .Some(friendly), .Some(enemy)) = (facts.shared.side_line(slot, area, .Main), facts.shared.side_line(slot, area, .Friendly), facts.shared.side_line(slot, area, .Enemy)) else { return }
+    let found: Vec<Scores> = []
+    if drawing.numbers.get_view(slot) is .Some(known) {
+        for country in known { if table.find(0, (country.to_u64() << 32) | area.to_u64()) is .Some(row) { let scores = scores_in(table, row); if scores.is_active() { found.push(scores) } } }
+    }
+    if found.is_empty() {
+        for line in [share, friendly, enemy] { out.put(line, .Absent) }
+        return
+    }
+    if found.len() > 1 {
+        let why = out.why(TWO_SCORES)
+        for line in [share, friendly, enemy] { out.put(line, .Missing(why)) }
+        return
+    }
+    let part: facts.kit.Reading = match found[0].share() {
+        .Some(.Ok(own)) => .Value(own)
+        .Some(.Err(why)) => .Missing(out.why(why))
+        .None => .Absent
+    }
+    out.put(share, part)
+    let ours = score_reading(found[0].friendly, mut out)
+    out.put(friendly, ours)
+    let theirs = score_reading(found[0].enemy, mut out)
+    out.put(enemy, theirs)
+}
+priv fn score_reading(score: Option<i64>, mut out: facts.kit.Points) -> facts.kit.Reading {
+    let .Some(units) = score else { return .Missing(out.why(SCORE_MISSING)) }
+    if units < 0 { .Missing(out.why(NEGATIVE_SCORE)) } else { .Value(units) }
 }

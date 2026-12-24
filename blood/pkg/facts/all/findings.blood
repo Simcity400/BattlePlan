@@ -4,8 +4,8 @@ namespace facts.all
 @derive(Copy, Eq)
 pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Aces, AirLossHoles, Bombing, Threats, Temperatures }
 /// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good (they would take 7 percent of a file);
-/// `Aces`, `AirLossHoles`, `Bombing` and `Threats` come in with their sweeps, which are stubs.
-pub const FINDINGS: [Finding; 3] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices]
+/// `Threats` come in with their sweep, which is a stub.
+pub const FINDINGS: [Finding; 6] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Aces, Finding.AirLossHoles, Finding.Bombing]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {

@@ -1,0 +1,88 @@
+namespace facts.air
+
+/// The scores of a country over a region.
+priv fn over(country: u64, area: u64, friendly: i64, enemy: i64) -> (record.file.Key, Vec<facts.kit.Made>) { (facts.kit.key(0, (country << 32) | area), [number(friendly), number(enemy)]) }
+priv fn scores(rows: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.TableAt { facts.kit.made_table([FRIENDLY, ENEMY], .Complete, rows) }
+
+test "a score stands under the slot of its country, and quiet regions are left out" {
+    let tables = made_world(5, superiority_reads(), [scores([over(11, 16, 300, 100), over(11, 17, 0, 0), over(12, 16, -4, 100), over(99, 16, 5, 5)])])
+    let answer = superiority(tables, made_at(5), .All)
+    assert answer.keys == [facts.kit.RowKey { high: 1, low: 16 }, facts.kit.RowKey { high: 2, low: 16 }] && answer.population.unplaced == 1
+    assert answer.figures[SCORE_SHARE].units[0] == 7500 && answer.figure(SCORE_FRIENDLY, 1) is .Missing { .. } && answer.figure(SCORE_ENEMY, 1) is .Known(_)
+    assert superiority(tables, made_at(5), facts.kit.Which.countries([2])).keys.len() == 1 && superiority_key(answer.keys[0]) == "1>16"
+}
+
+test "two numbers of a country with scores in one region tell nothing" {
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [number(1)]), (facts.kit.key(0, 13), [number(1)])])
+    let tables = made_world(5, superiority_reads(), [links, scores([over(11, 16, 300, 100), over(13, 16, 1, 0)])])
+    let answer = superiority(tables, made_at(5), .All)
+    assert answer.keys.len() == 1 && answer.figure(SCORE_SHARE, 0) is .Missing { .. }
+}
+
+test "the key of a side's line leads back to it" {
+    for line in [SideLine { area: 16, kind: .War, id: 1 }, SideLine { area: 0, kind: .Unknown, id: 0 }, SideLine { area: 290, kind: .Faction, id: 1u64 << 33 }, SideLine { area: 1, kind: .Country, id: (1u64 << 30) - 1 }] {
+        let key = side_line_key(line)
+        assert key is .Some(own) && side_line_of(own) == line
+    }
+    assert side_line_key(SideLine { area: 16, kind: .War, id: 1 }) == .Some((16u64 << 32) | (1u64 << 30) | 1)
+    assert side_line_key(SideLine { area: 1, kind: .Faction, id: 1u64 << 40 }) is .None && side_line_key(SideLine { area: 1u32 << 20, kind: .Faction, id: 1u64 << 33 }) is .None
+    // The same side has the same part in every region.
+    let (one, other) = (side_line_key(SideLine { area: 16, kind: .Faction, id: 1u64 << 33 }) ?? 0, side_line_key(SideLine { area: 17, kind: .Faction, id: 1u64 << 33 }) ?? 0)
+    assert one != other && side_part(one) == side_part(other)
+}
+
+test "the sides of a war show in the regions where something flies" {
+    // Germany and Italy fight each other, and neither is in a faction.
+    let war = facts.kit.made_table([WAR_START, WAR_END], .Complete, [(facts.kit.key(0, (11u64 << 32) | 12), [number(1), number(0)])])
+    let tables = made_world(5, sides_reads(), [war, scores([over(11, 16, 300, 100), over(12, 16, 100, 300), over(11, 17, 0, 0), over(12, 17, 0, 0)])])
+    let answer = sides(tables, facts.shared.Desk.empty(), made_at(5))
+    assert answer.missing is .None && answer.keys.len() == 2 && answer.keys.all({ key => key.high == 16 })
+    let scored = answer.figures[SIDE_SCORE].units.clone()
+    scored.sort()
+    assert scored == [100, 300]
+    // The lines say the same.
+    let drawing = SidesDrawing.new()
+    let rows = facts.sweep.rows_of(tables, mut drawing, [.Decimal(5)], made_at(5))
+    let drawn = rows.figures[0].units.clone()
+    drawn.sort()
+    assert drawn == scored
+}
+
+test "a truce that runs out ends what holds" {
+    let war = facts.kit.made_table([WAR_START, WAR_END], .Complete, [(facts.kit.key(0, (11u64 << 32) | 12), [number(1), number(9)])])
+    let tables = made_world(5, sides_reads(), [war, scores([over(11, 16, 300, 100)])])
+    assert sides(tables, facts.shared.Desk.empty(), made_at(5)).held.until == 9
+}
+
+test "statistics stand by country and region" {
+    let fields = statistics_reads()
+    let cells: Vec<facts.kit.Made> = [number(at) for at in 0..24i64]
+    let tables = made_world(5, fields, [facts.kit.made_table(CHANNELS, .Complete, [(facts.kit.key(0, (11u64 << 32) | 16), cells)])])
+    let answer = statistics(tables, made_at(5), .All)
+    assert answer.keys == [facts.kit.RowKey { high: 1, low: 16 }] && answer.figures[FIRST_OWN + 3].units == [3] && answer.figures[FIRST_ENEMY].units == [12]
+    assert channels(tables, made_at(5)).keys.len() == STATISTICS
+}
+
+test "the regions of a theatre come from its wings" {
+    let made: Vec<facts.kit.TableAt> = [
+        facts.kit.made_table([GROUP_THEATRE], .Complete, [(facts.kit.key(0, 7), [number(4711)])])
+        facts.kit.made_table([facts.kit.AIR_THEATRE_MEMBERS.rows()], .Complete, [(facts.kit.key(7, 1), []), (facts.kit.key(7, 2), []), (facts.kit.key(7, 3), [])])
+        facts.kit.made_table([WING_REGION], .Complete, [(facts.kit.key(0, 1), [number(17)]), (facts.kit.key(0, 2), [number(16)]), (facts.kit.key(0, 3), [number(17)])])
+    ]
+    let answer = theatre_regions(facts.kit.standing(5, theatre_regions_reads(), move made), made_at(5))
+    assert [theatre_region_key(key) for key in answer.keys] == ["4711/16", "4711/17"] && answer.figures[THEATRE].units == [4711, 4711]
+    // A member without its group.
+    let lone: Vec<facts.kit.TableAt> = [facts.kit.made_table([facts.kit.AIR_THEATRE_MEMBERS.rows()], .Complete, [(facts.kit.key(7, 1), [])])]
+    assert theatre_regions(facts.kit.standing(5, theatre_regions_reads(), move lone), made_at(5)).missing is .Some(why) && why.why == NO_GROUP
+}
+
+test "a slot's numbers come from who holds the tags, and else from the links" {
+    let tables = made_world(5, [], [])
+    let numbers = CountryNumbers.at(tables)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    assert numbers.slots_of(11) == [1u32] && numbers.in_slot(2) == [12u32] && numbers.in_slot(3).is_empty()
+    assert numbers.owner([1, 2], links, 1, 11) == (Owner { slot: .Some(1), is_lost: false })
+    assert numbers.owner([1, 2], links, NO_COUNTRY, 12) == (Owner { slot: .Some(2), is_lost: false })
+    assert numbers.owner([1, 2], links, NO_COUNTRY, NO_COUNTRY) == (Owner { slot: .None, is_lost: false })
+    assert numbers.owner([1, 2], links, 9, 77) == (Owner { slot: .None, is_lost: true })
+}

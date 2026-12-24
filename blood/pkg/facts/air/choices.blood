@@ -5,25 +5,68 @@ namespace facts.air
 @derive(Copy, Eq, Hash)
 pub enum RegionList { WithLosses, All }
 
-pub fn regions_reads(list: RegionList) -> Vec<facts.kit.Field> { sys.missing() }
-pub fn regions_refused(tables: facts.kit.Tables, list: RegionList) -> Option<value.missing.Missing> { sys.missing() }
+const LOSSES_ARE: str = "Air losses are"
+
+pub fn regions_reads(list: RegionList) -> Vec<facts.kit.Field> { if list == .WithLosses { [facts.kit.AIR_LOSS_TOTALS.rows()] } else { [facts.kit.WEATHER_REGIONS.rows()] } }
+pub fn regions_refused(tables: facts.kit.Tables, list: RegionList) -> Option<value.missing.Missing> {
+    if list == .WithLosses { refused_alone(tables, facts.kit.AIR_LOSS_TOTALS, LOSSES_ARE) } else { refused_alone(tables, facts.kit.WEATHER_REGIONS, "Strategic regions are") }
+}
 /// Strategic regions by number: those that `AirLossTotals` counts something in, or all that `WeatherRegions` has. Empty ones are left out
 /// of all unless hidden regions are shown.
 /// In a frame: nothing while the rows stay; else one pass over the table.
-pub fn regions(tables: facts.kit.Tables, at: record.file.RunHour, list: RegionList) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn regions(tables: facts.kit.Tables, at: record.file.RunHour, list: RegionList) -> facts.kit.Answer needs { facts.kit.Content } {
+    if regions_refused(tables, list) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    if list == .WithLosses {
+        let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
+        return numbers(at, [(table.key(row).low >> 32).to_u32() for row in table.rows()])
+    }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    let shown: Vec<u32> = []
+    for row in table.rows() {
+        let area = table.key(row).low.to_u32()
+        if !is_region_hidden(area) { shown.push(area) }
+    }
+    numbers(at, shown)
+}
+/// A row for each number, once, in rising order.
+priv fn numbers(at: record.file.RunHour, move ids: Vec<u32>) -> facts.kit.Answer {
+    ids.sort()
+    ids.dedup()
+    let answer = facts.kit.Answer.new(at, [])
+    for id in ids {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: id.to_u64() })
+        answer.ids.push(.Number(id.to_u64()))
+    }
+    answer
+}
 /// One text: the region's name.
-pub fn region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows { names.texts[0].push(.Some(region_name(answer.keys[row.to_u64()].low.to_u32(), NO_REGION))) }
+    names
+}
 
-pub fn causes_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn causes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+pub fn causes_reads() -> Vec<facts.kit.Field> { [facts.kit.AIR_LOSS_TOTALS.rows()] }
+pub fn causes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_alone(tables, facts.kit.AIR_LOSS_TOTALS, LOSSES_ARE) }
 /// The causes that `AirLossTotals` counts something for, by number.
-pub fn causes(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
-pub fn cause_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+pub fn causes(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if causes_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
+    numbers(at, [table.key(row).low.to_u32() for row in table.rows()])
+}
+pub fn cause_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows { names.texts[0].push(.Some(value.text_or(.Some(cause_label(answer.keys[row.to_u64()].low.to_u32())), value.Reason.of("The cause has no name")))) }
+    names
+}
 /// The number that stands for a row of these lists, `16`.
-pub fn number_key(key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn number_key(key: facts.kit.RowKey) -> str { "${key.low}" }
 
+/// The causes that are explained, from number 1 on.
+const CAUSES: [str; 6] = ["Aircraft Combat", "Anti-Air / Raid Effect", "Air Accidents", "Airbase Bombing", "Train Anti-Air", "Kamikaze Anti-Air"]
+fn is_explained(cause: u32) -> bool { cause >= 1 && cause.to_u64() <= CAUSES.len() }
 /// "Aircraft Combat", or "Cause 9 (Unproved)" for a number that nobody has explained.
-pub fn cause_label(cause: u32) -> str { sys.missing() }
+pub fn cause_label(cause: u32) -> str { if is_explained(cause) { CAUSES[cause.to_u64() - 1].clone() } else { "Cause $cause (Unproved)" } }
 
 /// The name of a strategic region in the game's texts, or "Region 16" with the reason. `absent`: what is said of one that the game's files
 /// do not have; the datasets have different words for it.
@@ -31,7 +74,27 @@ pub fn cause_label(cause: u32) -> str { sys.missing() }
 ///     facts.air.region_name(16, facts.air.NO_REGION)
 ///
 /// In a frame: only for names that the page has not asked yet.
-pub fn region_name(area: u32, absent: str) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn region_name(area: u32, absent: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.strategic_area(area) {
+        .Ok(.Some(known)) => {
+            let name = facts.kit.text_of(known.name_key)
+            if name is .Known(_) { return name }
+            if name.reason() is .Some(why) { by_number(area, why.text()) } else { by_number(area, absent) }
+        }
+        .Ok(.None) => by_number(area, absent)
+        .Err(why) => by_number(area, why)
+    }
+}
 pub const NO_REGION: str = "This strategic region is not in the recording's game content"
+priv fn by_number(area: u32, why: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(why)
+    if (try value.Text.of("Region $area")) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+
 /// Whether a region is left out: number 0 where the game's files have none, and empty ones unless hidden regions are shown.
-pub fn is_region_unshown(area: u32) -> bool needs { facts.kit.Content } { sys.missing() }
+pub fn is_region_unshown(area: u32) -> bool needs { facts.kit.Content } { (area == 0 && facts.kit.Content.strategic_area(0) is .Ok(.None)) || is_region_hidden(area) }
+/// Whether a region is empty and empty ones are not shown.
+fn is_region_hidden(area: u32) -> bool needs { facts.kit.Content } { !SHOWS_HIDDEN && facts.kit.Content.strategic_area_empty(area) is .Ok(true) }
+/// The user's setting for hidden regions, ideas and events, as it is until somebody changes it. `Content.shows_hidden()` takes its place as
+/// soon as F3 has it (needs/settled-charts.md, F3 entry 1).
+const SHOWS_HIDDEN: bool = false
