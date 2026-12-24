@@ -128,6 +128,9 @@ test "a line that enters a run an hour late has only the marks from then on" {
     provide { facts.kit.Plain(.Ok(12)) } {
         assert told(found, scene, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
         assert told(found, scene, LossEntry.first(march(1) + 1), .Type)[0].2 == ""
+        // Nobody played Germany in that hour either.
+        let never = find_in([Scene { hour: march(1), germans_play: false }], march(30))
+        assert told(never, Scene { germans_play: false, ..scene }, LossEntry.first(march(1) + 1), .Type)[0].2 == Doubt.NotLogged.text()
     }
 }
 
