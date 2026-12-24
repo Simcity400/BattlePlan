@@ -16,12 +16,13 @@ python perf/pace.py prove
     281 checks: the harness counts right
     Each made-up run breaks one rule or one condition of a row, or leaves it open, and that one and no other has to be named; `run`,
     `chain` and `judge` are called as a user calls them, on made-up programs; 1,000 made-up runs hold the true ratio in 95.3 percent
-The third reader's cases, on his own scripts (z8-review3), before and now
+The third reader's cases, his own scripts on the final tree (z8-work/holes3.py, its free run in the new form, and inputs3.py), before and now
     recording_first_open, the first opening of each start 4.4 s, all others 44 ms    MET, now NOT met, by the pairs and by the free machine
     map_drag_cold_p50, five jumps of 1.5 ms and the sixth of 60                      MET, now NOT met, by the command as the head writes it
-    dashboard_pan_warm_p50 (goal 0.099 ms), 0.08 ms and 0.19 more in every round     MET, now open
+    dashboard_pan_warm_p50 (goal 0.099 ms), 0.08 ms and 0.19 more in every round     MET, now open; so are the five other rows he tried
     dashboard_page_switch_cold, 200 ms untold in every round, one good free run      MET, now open
-    a helper that waits and marks                                                    a chain of 18,436,033,991,512 ms, now refused by name
+  by the self-test, not by his scripts: a storm of 125 changes that is slow from the tenth on fails (inputs3.py ends before it, at `--walk`,
+  which is gone), and a helper that waits and marks is refused by name (a chain of 18,436,033,991,512 ms before)
 
 KNOWN WORK
 python perf/pace.py prove --card --program COMMAND, on this computer while it was 99 to 100 percent busy
@@ -30,7 +31,7 @@ python perf/pace.py prove --card --program COMMAND, on this computer while it wa
     with the programs timed (ours22, rust22), on the RTX 5090 and on the integrated Radeon: "339 checks: the harness counts right", four times
     a lock that a helper holds for 38 us is found in 58 to 60 of 60 rounds; 20 rounds of 23 ms of plain work, interrupted 3 to 56 times
     each by others, count as no wait at all; one unit of work while a helper does three that nobody waits for reads as one
-On the free machine under Wine 9 six to eight bounds are missed: nanoseconds, not cycles, and handing work to a thread is itself a wait there
+On the free machine under Wine 9 eight bounds (Blood) and seven (Rust) of 336 are missed: nanoseconds, not cycles, and handing work to a thread is itself a wait there
 
 COST of the harness itself, thread time at the median and at the 95th, 2,001 times each, 18 threads (z8-work/edit3/cost.c), before in brackets
     while nobody times (this stays in the app): hand, wait and mark 0.1 and 0.1 us (0.20 and 0.20); aside, begin and end 0.5 and 0.7 (0.4 and 0.5)
@@ -93,8 +94,8 @@ helpers, five about who took the processor from whom, a stage's own part that en
 counted in it), 154 in perf/pace*.py and 9 in perf/operations.toml. Not found is number 63: the system is not asked once more behind
 the harness's own counting of threads. The end of the wait has asked it already, so the change could at worst leave a row open, when a
 helper says `aside` in that very moment, and never make one met. Of the third reader's fifteen two have no place any more (an allowance
-for waits, a free run that excuses them); the others are among these. First tries missed two: the card's time of the first turn left out of the sum on
-the free machine, and a wait that is over counted in the work behind it. Each led to a new check
+for waits, a free run that excuses them); the others are among these. The first try missed one more, the card's time of the first turn
+left out of the sum on the free machine: its made-up run was changed so that it shows
 
 TESTS
 python tools/blood.py test pkg/pace
