@@ -145,6 +145,8 @@ pub enum Seen {
 /// at the same moment (Rust's `sample_roster`).
 pub fn Commands.observe(mut commands: Commands, seen: Seen, world: u64, time: u64) -> Option<u64> needs { engine.memory.Game } {
     commands.order += 1
+    // Nothing is known of a clock that belongs to no game in play, so this isn't a moment up to which anything is known either.
+    if seen is .Clock && !commands.is_active { return .None }
     if (try commands.follow(seen, world, time)) is .Err(refused) { commands.lose(refused.why, time) }
     commands.until.qpc = time
     commands.until.world = if commands.is_active { commands.world } else { 0 }
@@ -169,10 +171,7 @@ priv fn Commands.follow(mut commands: Commands, seen: Seen, world: u64, time: u6
     let session = match seen {
         .Session(session) => session
         .Command { session, .. } => session
-        .Clock => {
-            if !commands.is_active { return }
-            commands.session
-        }
+        .Clock => commands.session
     }
     let shift = commands.follow_clock(world, session, time)?
     if !commands.is_active {

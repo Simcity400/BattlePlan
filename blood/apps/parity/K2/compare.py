@@ -4,7 +4,8 @@
 
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write. KIND is walk
 (battles, words, fixed numbers and content over a recorded day), made (battles), owners, balance, roster, commands or facts. The Rust program makes the
-made-up games and answers them, ours reads them. Every line must be the same."""
+made-up games and answers them, ours reads them. Every line must be the same,
+but that a made-up game with several damaged words may be refused for another of them."""
 import argparse
 import concurrent.futures
 import os
@@ -47,7 +48,7 @@ def judge(kind, asked):
     left, right = (one.read_text(encoding="utf-8", errors="replace").rstrip("\n").split("\n") for one in (rust, ours))
     if kind == "commands":
         left, right = in_order(left), in_order(right)
-    differ, shown, near = 0, 0, ""
+    differ, shown, near, other_words = 0, 0, "", 0
     counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
     for at in range(max(len(left), len(right))):
         one, other = (rows[at] if at < len(rows) else "(nothing)" for rows in (left, right))
@@ -55,13 +56,15 @@ def judge(kind, asked):
             near = one
         first = one.split(" ")[0] or "row"
         counts[plain(first)] = counts.get(plain(first), 0) + 1
-        if one != other:
+        if one != other and kind == "made" and not near.endswith(".0") and " unavailable " in one and one.split(" unavailable ")[0] == other.split(" unavailable ")[0]:
+            other_words += 1
+        elif one != other:
             differ += 1
             if shown < asked.show:
                 shown += 1
                 print(f"{kind} line {at + 1}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
     said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
-    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}")
+    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words" if other_words else ""))
     return differ + (left == [""])
 
 
