@@ -36,7 +36,7 @@ priv fn deck_game() -> Made {
     made.kind_of_plane(DECK_KINDS[0], true, 987)
     made.kind_of_plane(DECK_KINDS[1], true, 987)
     made.kind_of_plane(DECK_KINDS[2], false, game.values.fixed_tokens.FixedToken.NullDefinition.id())
-    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 1)
     made.i32(DECK_KINDS[0] + 0x60, std.i32.MIN)
     made.i32(DECK_KINDS[2] + 0x60, -17)
     for (i, country, kind) in [(0u64, 0u32, DECK_KINDS[0]), (1, 2, DECK_KINDS[2])] {
@@ -162,7 +162,7 @@ test "a kind of plane is told by its place in the game's list, not by its keywor
     let twin: u64 = 0x5a_0000
     made.list(DECK_DATABASE + engine.army.SubUnitDefinitionDatabase.ENTRIES, DECK_ENTRIES, 3)
     made.u64(DECK_ENTRIES + 16, twin)
-    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 2)
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 2)
     for token in [987u32, 0] {
         made.kind_of_plane(DECK_KINDS[0], true, token)
         made.kind_of_plane(twin, true, token)
@@ -195,6 +195,7 @@ test "a ship's name is taken as the game keeps it, if it is that ship" {
     made.table(DECK_SHIP, engine.ship.Ship.VTABLE_RVA)
     made.u64(DECK_SHIP + engine.ship.Ship.HANDLE.offset, DECK_HOST)
     made.u64(DECK_SHIP + engine.ship.Ship.NAME_MEMBER.original, DECK_NAME)
+    made.zeros(DECK_NAME, 0x80)
     made.table(DECK_NAME, engine.army.NameGroupMember.VTABLE_RVA)
     made.far_text(DECK_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, 0x5b_0000, text)
     let (name, names) = host_of(made, DECK_HOST)?

@@ -34,10 +34,10 @@ fn push_battles(state: u64, mut out: str) needs { engine.memory.Game, engine.equ
     for row in lists.weapons.sources {
         out.push("source ${row.scope} ${row.index} ${row.selector} ${row.reference}")
         all(mut out, row.weights)
-        row.movement.ship_cells(mut out)
+        row.movement.e5_cells(mut out)
         all(mut out, row.dynamic_keys)
         all(mut out, row.terms)
-        row.accumulator.ship_cells(mut out)
+        row.accumulator.e5_cells(mut out)
         out.push("\n")
     }
     for row in lists.weapons.terms { out.push("term ${row.key} ${row.raw} ${row.metadata_flags} ${row.feature_selector}\n") }
@@ -96,7 +96,7 @@ priv fn push_ship_details(mut out: str, row: engine.ship.NavalMemberDetailsRow) 
 priv fn push_context(mut out: str, row: engine.ship.ContextRow) {
     out.push("context ${row.task_force} ${row.country} ${row.commander} ${row.ship_class} ${row.subunit}")
     all(mut out, row.weapon_bases)
-    row.weather_factor.ship_cells(mut out)
+    row.weather_factor.e5_cells(mut out)
     all(mut out, row.fuel)
     out.push(" ${row.night} ${row.formation_flags} ${row.detection_base} ${row.air_base} ${row.air_base_maximum} ${row.air_detection_base}")
     put_text(mut out, row.terrain_name)
@@ -111,7 +111,7 @@ priv fn push_plane(mut out: str, row: engine.ship.NavalAirDetailsRow) {
     for i in 0u64..2 { all(mut out, row.wings[i]) }
     out.push(" ${row.initial_planes} ${row.current_planes} ${row.casualties} ${row.time_duration} ${row.country} ${row.date}")
     all(mut out, row.flags)
-    row.variant.ship_cells(mut out)
+    row.variant.e5_cells(mut out)
     all(mut out, row.naval_hits)
     for i in 0u64..2 { all(mut out, row.air_hits[i]) }
     all(mut out, row.kills)

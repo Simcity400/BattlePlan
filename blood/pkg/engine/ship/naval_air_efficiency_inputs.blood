@@ -33,6 +33,7 @@ pub const NavalAirEfficiencyInputs.METADATA_KEYS: [u32; 4] = [
     game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY
 ]
 
+priv const SUBUNIT_AIR_FLAGS: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: engine.army.SubUnitDefinition.AIR_FLAGS.original }
 priv const AIR: Words = Words { withheld: "naval air source site withheld", mismatch: "naval air source identity mismatch" }
 priv const NO_AIR_LIST: str = "naval air array invalid"
 priv const NO_AIR_ELEMENT: str = "naval air array element overflow"
@@ -141,7 +142,7 @@ priv fn first_wing_flags(wings: engine.memory.List) -> u64 needs { engine.memory
         check_table(pool, engine.parts.AirWingPool.VTABLE_RVA, AIR)?
         let definition = naval(the<engine.parts.AirWingPool>(pool), engine.parts.AirWingPool.DEFINITION)?
         check_table(definition, engine.army.SubUnitDefinition.VTABLE_RVA, AIR)?
-        return naval(the<engine.army.SubUnitDefinition>(definition), behind_strength(engine.army.SubUnitDefinition.AIR_FLAGS))?
+        return naval(the<engine.army.SubUnitDefinition>(definition), SUBUNIT_AIR_FLAGS.now())?
     }
     0
 }

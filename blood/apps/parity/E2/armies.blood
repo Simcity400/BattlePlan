@@ -142,10 +142,10 @@ priv fn names(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.me
         let inputs = try engine.army.NameGroupMember.inputs_of(pointer, known, mut groups, mut bytes)
         if inputs is .Ok(row) {
             out.push("inputs")
-            row.cells(mut out)
-            engine.army.NameGroupMember.custom_copied(row).cells(mut out)
-            text_at(bytes, row.custom).cells(mut out)
-            text_at(bytes, row.group).cells(mut out)
+            row.e2_cells(mut out)
+            engine.army.NameGroupMember.custom_copied(row).e2_cells(mut out)
+            text_at(bytes, row.custom).e2_cells(mut out)
+            text_at(bytes, row.group).e2_cells(mut out)
             out.push("\n")
             say(mut out, "of template", try groups.of_template(row.template, mut bytes))
         } else { say(mut out, "inputs", inputs) }
@@ -155,7 +155,7 @@ priv fn names(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.me
 /// The words of a refusal, in place of a value.
 @derive(Eq)
 priv struct Words { why: str }
-impl Cells for Words { fn cells(value: Words, mut out: str) { out.push(value.why) } }
+impl E2Cells for Words { fn e2_cells(value: Words, mut out: str) { out.push(value.why) } }
 priv fn hollow(why: str) -> Words { Words { why: why.clone() } }
 priv fn text_of(bytes: [u8], place: Result<engine.memory.Span, engine.memory.Refused>) -> Result<Hex, engine.memory.Refused> {
     match place {
@@ -268,21 +268,21 @@ priv fn movement(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) ne
                 out.push("movement")
                 all(mut out, [r.division])
                 all(mut out, [r.source, r.target])
-                r.numerator.cells(mut out)
+                r.numerator.e2_cells(mut out)
                 all(mut out, [r.retreat, r.strategic_redeployment])
-                r.strategic_action.cells(mut out)
-                r.naval_transfer.cells(mut out)
-                r.combat_count.cells(mut out)
-                r.combat_role.cells(mut out)
-                r.combat_province.cells(mut out)
-                r.map_entity.cells(mut out)
-                found.paths.view_of()[r.path_start..r.path_start + r.path_len].to_vec().cells(mut out)
-                found.paths.view_of()[r.alternate_start..r.alternate_start + r.alternate_len].to_vec().cells(mut out)
-                r.withdrawal.cells(mut out)
-                r.movement_priority.cells(mut out)
-                r.base_speed.cells(mut out)
-                r.fuel.cells(mut out)
-                r.queued_actions.cells(mut out)
+                r.strategic_action.e2_cells(mut out)
+                r.naval_transfer.e2_cells(mut out)
+                r.combat_count.e2_cells(mut out)
+                r.combat_role.e2_cells(mut out)
+                r.combat_province.e2_cells(mut out)
+                r.map_entity.e2_cells(mut out)
+                found.paths.view_of()[r.path_start..r.path_start + r.path_len].to_vec().e2_cells(mut out)
+                found.paths.view_of()[r.alternate_start..r.alternate_start + r.alternate_len].to_vec().e2_cells(mut out)
+                r.withdrawal.e2_cells(mut out)
+                r.movement_priority.e2_cells(mut out)
+                r.base_speed.e2_cells(mut out)
+                r.fuel.e2_cells(mut out)
+                r.queued_actions.e2_cells(mut out)
                 out.push("\n")
                 match r.combat_references {
                     .None => out.push("in battles -\n")
@@ -308,13 +308,13 @@ priv fn movement(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) ne
                 let copied = try motion.push_paths(mut paths)
                 if copied.is_err() { paths = [0u32 for _ in 0..motion.ordinary.count + motion.alternate.count] }
                 out.push("motion ${motion.target} ${motion.combat_role} ${motion.combat_province} ${motion.combat_count}")
-                motion.attacking.cells(mut out)
-                motion.ordinary.cells(mut out)
-                motion.alternate.cells(mut out)
-                copied.cells(mut out)
+                motion.attacking.e2_cells(mut out)
+                motion.ordinary.e2_cells(mut out)
+                motion.alternate.e2_cells(mut out)
+                copied.e2_cells(mut out)
                 out.push("\nmotion in")
                 match count {
-                    .Ok(_) => references.cells(mut out)
+                    .Ok(_) => references.e2_cells(mut out)
                     .Err(why) => out.push(" !${why.why}")
                 }
                 say(mut out, "", paths)
@@ -338,7 +338,7 @@ priv fn orders(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) -> V
             say_three(mut out, "order of battle", battle.groups.len(), battle.members.len(), battle.children.len())
             for r in battle.groups {
                 out.push("group ${r.handle} ${r.country} ${r.is_army_group} ${r.motorization_level} ${r.theatre}")
-                r.theatre_ordinal.cells(mut out)
+                r.theatre_ordinal.e2_cells(mut out)
                 all(mut out, [r.theater_group, r.parent, r.leader, r.hq_provider, r.pointer])
                 let bytes: Vec<u8> = []
                 let name = try engine.army.OrdersGroup.copy_name(r.pointer, mut bytes)
@@ -389,7 +389,7 @@ priv fn orders(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) -> V
     if walk.outcome is .Rows(_) {
         for r in portraits {
             out.push("portrait ${r.leader} ${r.character}")
-            for text in r.strings { hex(text).cells(mut out) }
+            for text in r.strings { hex(text).e2_cells(mut out) }
             out.push("\n")
         }
     }
@@ -408,9 +408,9 @@ priv fn commander(pointer: u64, mut out: str) needs { engine.memory.Game } {
     let character = engine.memory.read<u32>(pointer.wrapping_add(engine.army.UnitLeader.CHARACTER_ID.offset)) ?? 0
     let identity = try engine.army.UnitLeader.identity(pointer)
     out.push("leader $pointer")
-    identity.cells(mut out)
-    (try engine.army.UnitLeader.handle(pointer)).cells(mut out)
-    (try engine.army.UnitLeader.read(pointer, character)).cells(mut out)
+    identity.e2_cells(mut out)
+    (try engine.army.UnitLeader.handle(pointer)).e2_cells(mut out)
+    (try engine.army.UnitLeader.read(pointer, character)).e2_cells(mut out)
     say(mut out, "", try engine.army.UnitLeader.read(pointer, character ^ 1))
     let bytes: Vec<u8> = []
     let texts = try engine.army.UnitLeader.read_text(pointer, mut bytes)
@@ -497,8 +497,8 @@ priv fn battles(state: u64, mut out: str) needs { engine.memory.Game } {
         let source = found.source
         let members = engine.army.LandCombatMembers { pointers: found.pointers.view_of(), handles: found.handles.view_of(), attackers: found.attackers }
         out.push("source")
-        source.cells(mut out)
-        found.pointers.cells(mut out)
+        source.e2_cells(mut out)
+        found.pointers.e2_cells(mut out)
         say_two(mut out, "", found.handles, found.attackers)
         for is_known in [true, false] {
             let taking: Vec<((u8, u32), u64, (u64, u32, u8))> = []
@@ -531,7 +531,7 @@ priv fn units(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.me
     engine.army.SubUnitDefinition.stage_division_maxima(sums, mut maxima)
     for i in 0..sums.len() {
         out.push("sums ${sums[i]}")
-        maxima[i].cells(mut out)
+        maxima[i].e2_cells(mut out)
         say_two(mut out, "", effective_of(try engine.army.SubUnitDefinition.division_maxima(sums[i])), effective_of(maxima[i].clone()))
         for held in [Option<engine.army.DivisionMaxima>.None, maxima[i].clone().ok()] { say(mut out, "strength", try engine.army.SubUnitDefinition.capture_attack_stats(sums[i], held)) }
     }
@@ -579,11 +579,11 @@ priv fn nations(state: u64, mut out: str) needs { engine.memory.Game } {
         let bare = engine.army.CombatTactic.preferred_identity(country.pointer, country.id)
         let found = engine.army.CombatTactic.preferred(country.pointer, country.id, mut token)
         out.push("tactic")
-        bare.outcome.cells(mut out)
-        bare.row.cells(mut out)
-        bare.pointer.cells(mut out)
-        found.outcome.cells(mut out)
-        found.row.cells(mut out)
+        bare.outcome.e2_cells(mut out)
+        bare.row.e2_cells(mut out)
+        bare.pointer.e2_cells(mut out)
+        found.outcome.e2_cells(mut out)
+        found.row.e2_cells(mut out)
         say_two(mut out, "", found.pointer, hex(token))
         if read is .Ok(context) {
             let weight = try engine.army.CombatTactic.weight(country.pointer, found, context)

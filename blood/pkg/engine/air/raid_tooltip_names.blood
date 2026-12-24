@@ -94,8 +94,6 @@ fn push_member(member: u64, kind: u32, group_kind: u32, custom_kind: u32, cached
     tip_table(group, engine.army.NameGroupMember.GROUP_VTABLE_RVA)?
     push_name(group.wrapping_add(engine.army.NameGroupMember.GROUP_KEY.offset), group_kind, mut sink)?
 }
-/// Where a design has its group of names.
-priv const DESIGN_NAMES: u64 = 0x480
 
 /// The design that a ship has most of, the first among equals. 0 without a ship.
 priv fn commonest_design(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {

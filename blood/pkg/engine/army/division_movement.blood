@@ -169,12 +169,9 @@ priv fn state_of(province: Option<u64>) -> u64 needs { engine.memory.Game } fail
 /// Fills in the speed of every division that has a route.
 priv fn read_speeds(seeds: [DivisionSeed], mut rows: Vec<MovementRow>) needs { engine.memory.Game } {
     let moving: Vec<u64> = [i for i in 0..rows.len() if rows[i].path_len != 0 && (seeds[i].stat_block ?? 0) != 0]
-    let speed: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: exe.sites.after_strength(SubUnitDefinition.MAXIMUM_SPEED.offset) }
-    let shape: view engine.memory.Shape<SubUnitDefinition> = if exe.sites.Sites.is_postern_1_20_2() { SPEED_POSTERN } else { SPEED }
-    let blocks = engine.memory.gather([seeds[i].stat_block ?? 0 for i in moving], shape)
+    let blocks = engine.memory.gather([seeds[i].stat_block ?? 0 for i in moving], SPEED.now())
     let expected = exe.sites.at(SubUnitDefinition.VTABLE_RVA)
     if expected.is_none() { return }
-    for i in 0..moving.len() { if blocks.read(i, SubUnitDefinition.VTABLE_FIELD) == expected { rows[moving[i]].base_speed = blocks.read(i, speed) } }
+    for i in 0..moving.len() { if blocks.read(i, SubUnitDefinition.VTABLE_FIELD) == expected { rows[moving[i]].base_speed = blocks.read(i, SubUnitDefinition.MAXIMUM_SPEED.now()) } }
 }
-priv const SPEED: engine.memory.Shape<SubUnitDefinition> = engine.memory.Shape.new([SubUnitDefinition.VTABLE_FIELD.part(), span(0x290, 8)])
-priv const SPEED_POSTERN: engine.memory.Shape<SubUnitDefinition> = engine.memory.Shape.new([SubUnitDefinition.VTABLE_FIELD.part(), span(0x298, 8)])
+priv const SPEED: engine.memory.MovedShape<SubUnitDefinition> = engine.memory.MovedShape.new([SubUnitDefinition.VTABLE_FIELD.part()], [SubUnitDefinition.MAXIMUM_SPEED.part()])

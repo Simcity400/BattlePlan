@@ -331,18 +331,17 @@ priv fn place_of(location: u64, mut memo: EtaMemo) -> (u32, u64) needs { engine.
     (id, terrain)
 }
 
-priv fn roster_shape() -> engine.memory.Shape<Ship> needs { engine.memory.Game } { engine.memory.Shape.new([SHIP_TABLE.part(), Ship.TASK_FORCE.now().part(), Ship.CLASS_DATABASE_ID.part()]) }
+priv const ROSTER_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new([SHIP_TABLE.part(), Ship.CLASS_DATABASE_ID.part()], [Ship.TASK_FORCE.part()])
 
 /// The mean of what the terrain does to each ship. Ships of one class mostly stand together, so each run of them is
 /// counted at once.
 priv fn add_terrain(task: u64, terrain: u64, mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(ships) = the<TaskForce>(task).list(TaskForce.SHIPS, 8) else { fail engine.memory.Refused { why: "fresh task-force ship roster invalid" } }
     let expected = site(Ship.VTABLE_RVA, ETA.withheld)?
-    let shape = roster_shape()
     let class: u32 = 0
     let count: i64 = 0
     ships.pages("fresh task-force ship pointer unreadable") { _, page =>
-        let rows = engine.memory.gather(page.to_vec(), shape)
+        let rows = engine.memory.gather(page.to_vec(), ROSTER_SHIP.now())
         for row in 0..rows.len() {
             if rows.object(row).address == 0 { fail engine.memory.Refused { why: "fresh task-force address overflow or null" } }
             let unreadable = "fresh task-force operand unreadable"
@@ -409,7 +408,7 @@ priv fn add_officer(officer: u64, mut total: Terms, mut memo: EtaMemo) needs { e
     let reference = eta_field(the<TaskForceMission>(commander), TaskForceMission.COMMANDER_CHARACTER)?
     let .Some(character) = memo.references.resolve(reference)? else { return }
     check_eta(character, engine.equipment.Character.VTABLE_RVA)?
-    if eta_field(the<engine.equipment.Character>(character), engine.equipment.Character.TYPE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
+    if eta_field(the<engine.equipment.Character>(character), CHARACTER_HANDLE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
     let leader = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER)?
     if leader == 0 {
         let named = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?
