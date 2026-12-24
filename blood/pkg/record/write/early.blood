@@ -69,6 +69,7 @@ priv fn Laying.fill_unrecorded(mut laying: Laying, container: record.file.Contai
 /// One epoch over a stretch of the column that tells which rows are there.
 priv fn unrecorded_epoch(container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> ColumnPiece needs { record.file.Reading } fails { record.file.Refused } {
     let alive = Replay.of(container, epochs[0], .Number, LIVE_RULES.rare, mut unpacker)?
+    alive.column.follows = true
     let column = Column.new(kind, LIVE_RULES.rare)
     let rows = epochs[0].entry.keys.to_u64()
     for row in 0..rows { if is_there(mut alive, row.to_u32())? { let _ = column.set(row.to_u32(), .Unrecorded)? } }

@@ -324,6 +324,7 @@ fn stretches_of(epochs: [SourceEpoch]) -> Vec<Vec<SourceEpoch>> {
 
 priv fn follow_stretch(container: record.file.Container, epochs: Vec<SourceEpoch>, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Following needs { record.file.Reading } fails { record.file.Refused } {
     let replay = Replay.of(container, epochs[0], kind, LIVE_RULES.rare, mut unpacker)?
+    replay.column.follows = true
     Following { epochs: epochs.clone(), at: 0, replay, next: 0, is_even: true }
 }
 

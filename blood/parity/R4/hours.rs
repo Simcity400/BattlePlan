@@ -348,6 +348,7 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                     saved = Some(revision);
                 }
                 beside.floor(floor(&writer, stays, saved, revision));
+                let _ = writeln!(trace, "length {}", writer.sink().len());
                 let before = beside.newest();
                 if ends {
                     beside.end(&mut writer, &reader)?;
@@ -357,7 +358,7 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 if beside.newest() != before && saved == Some(revision) {
                     saved = beside.newest();
                 }
-                let _ = writeln!(trace, "saved {}", saved.map_or(0, |held| held.length));
+                let _ = writeln!(trace, "saved {} length {}", saved.map_or(0, |held| held.length), writer.sink().len());
                 tell(&mut beside, &mut trace);
             }
             13 => {

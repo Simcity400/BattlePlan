@@ -107,6 +107,7 @@ priv fn Cuts.cut_chain(
     mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop,
 ) needs { record.file.Reading } fails { NotWritten } {
     let replay = Replay.of(container, epochs[from], kind, LIVE_RULES.rare, mut unpacker) catch { why => fail .Held(why) }
+    replay.column.follows = true
     let last = epochs[to - 1].entry.last
     let (state, stored) = replay.state(mut presses)?
     let cutter = record.layout.Cutter.after(stored, kappa)

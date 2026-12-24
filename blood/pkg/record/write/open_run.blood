@@ -26,6 +26,8 @@ pub struct OpenRun {
     last_page: Option<record.file.Extent>
     /// The year of the run in which the directory was written whole.
     saved_year: u32
+    /// Whether the run was taken up and no hour ended since.
+    is_untouched: bool
 }
 
 /// No place yet.
@@ -35,7 +37,7 @@ fn OpenRun.starting(run: u32, move start: record.file.RunStart) -> OpenRun {
     let directory = record.file.RunDirectory.starting(run, start)
     directory.through = directory.first - 1
     let through = directory.through
-    OpenRun { directory, states: [], logs: [], places: [], words: Words.new(), ended: .None, page: DirectoryPage.at(through), page_at: [], saved: .None, last_page: .None, saved_year: 0 }
+    OpenRun { directory, states: [], logs: [], places: [], words: Words.new(), ended: .None, page: DirectoryPage.at(through), page_at: [], saved: .None, last_page: .None, saved_year: 0, is_untouched: false }
 }
 
 pub fn OpenRun.number(run: OpenRun) -> u32 { run.directory.run }
