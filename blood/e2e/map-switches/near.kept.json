@@ -1,0 +1,52 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-as-the-game.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "01-as-the-game.png": "1500x950 8fc8c6aa09b3df55bde540bb4ce058b9c98f393d01b9e3918e3560c3b1cd3241",
+   "01-as-the-game.state.json": "ba7e4265a4ec0c9785951a40a92520c979fdac5e2428c40df2b4b6b164083559",
+   "02-shadows.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "02-shadows.png": "1500x950 2bb782dd22bc04dd9e5830cf223fb27307da1144ff6afc70cc79e6ece6a4fc19",
+   "02-shadows.state.json": "2f17cac65aa55cd8705e075c270e32fa1f06a785f168a0c5570a85bc215041e0",
+   "03-rivers.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "03-rivers.png": "1500x950 9077dbad2577e4b24739b07a55dfd5a0c6b681073239905c09700f43218ff5bf",
+   "03-rivers.state.json": "91147214c5f4c175a6a3f5e55a7096360fab115329ebb4ddd5cf136e4c8653b5",
+   "04-trees.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "04-trees.png": "1500x950 f305463fd4ded25724f46c19871e9f0d830aa199b2df45e26bd0c3f332bc1a75",
+   "04-trees.state.json": "7e4f48cb1bc83f6f3d8e7b8225386b4f030fabb7b0ef480346b2045e03354e80",
+   "05-railways.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "05-railways.png": "1500x950 92bacd074e1de7b6ac50e5fe9aa2667db5d6eaf7da66990ff150fdabdfed7572",
+   "05-railways.state.json": "54e6a9f1f0e8ffecc74ead6a7477fe7ac9d17b7e105ad6983ca8b412a380fa64",
+   "06-rails.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "06-rails.png": "1500x950 b524938e82b1f68b8cb89b69b9ae08ec715948f3f5ef8a304df7a0045bd05df6",
+   "06-rails.state.json": "d342ef93ef23b2fafad2d80eb1eb4a35ae79708f2cb1b7ccabb6d6d6a7bef4b3",
+   "07-railwayBridges.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "07-railwayBridges.png": "1500x950 88bdfc122186da8bc65664cc0fa9007105751a07c9bef99ade84d105ec58d590",
+   "07-railwayBridges.state.json": "ffa35eedc81f846e399aaee74fba9f3f84c912b4c56009d6c9bbb1e9e52067ff",
+   "08-supplyTrains.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "08-supplyTrains.png": "1500x950 de2a90f1728e7affbe2ec06734abcaa74056dfb990cbe9aeaec7d5c47860dae1",
+   "08-supplyTrains.state.json": "2f95ba4fe77ea48f063688cef83573177c5054b3a2d3b06b8f3e97f48d005db1",
+   "09-citySprawl.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "09-citySprawl.png": "1500x950 bcdbd7a85c43026c20b41e14ad83435fdeb0c0d06a4fa117827db8fa7215229a",
+   "09-citySprawl.state.json": "eb46d029f32479ae8844e52c3bf02725c934ee836138e6f819daafb6cad0e14f",
+   "10-buildings.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "10-buildings.png": "1500x950 76b113138397aa3126114c98e847664d0c3faae0bdae3c0a9091a3d300389b2a",
+   "10-buildings.state.json": "53a9a0af122f382bb877207f2928fdd9b58f1773d34dde0df52a139b64894c62",
+   "11-units.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "11-units.png": "1500x950 c1cf41c598b5e0db89a3b5fda55a3139d4234455ffd9b963d2777acf2dc00633",
+   "11-units.state.json": "aea035313b672d5af08ce537e844ad7641194ff8701cba0c534574f01925940b",
+   "12-unitFigures.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "12-unitFigures.png": "1500x950 b9a09fbf0326c089636052397f37e3454681102940a4e142da42e988397d92a2",
+   "12-unitFigures.state.json": "45c20e0312063cb00606a353a73c7ecb2e08861fc45ca4b2e7841c9307e2e2c0",
+   "13-aircraft.nodes.json": "557c4d3ac6fc21c742436b5217f37b62b80b600f034d2a32ba52c97b9c3e4edd",
+   "13-aircraft.png": "1500x950 232c2416fee931c2ff3292942d1be8ca681780294add6c46a978e844613f03eb",
+   "13-aircraft.state.json": "36b2b72476b0c4e7f6808f942a40d426f3b7e1434a5259a64163f2aa00e61f90",
+   "replies.json": "fbd8277fd1c3321f755d021d3578e2d41e9e63cf5243b97ba5de8b7327bc111a"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "f9dbc16b06"
+}
