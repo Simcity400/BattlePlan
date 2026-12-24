@@ -171,7 +171,7 @@ def pictures(ask, where, env, out):
         for side in found:
             if side == "theirs":
                 continue
-            apart = {name: sum(a != b for a, b in zip(data, found[side].get(name, b""))) for name, data in found["theirs"].items()}
+            apart = {name: sum(a != b for a, b in zip(data, found[side][name])) if len(found[side].get(name, b"")) == len(data) else "all, there is no such picture" for name, data in found["theirs"].items()}
             say(len(found["theirs"]) == 2 and found[side] == found["theirs"], f"{where}: {scene} {side}: bytes that differ {apart} of {[len(data) for data in found['theirs'].values()]}")
         viewer = (ask.reference / "first" / f"{scene}.rgba16f").read_bytes()
         same = found["theirs"].get("rgba16float.bin") == viewer
