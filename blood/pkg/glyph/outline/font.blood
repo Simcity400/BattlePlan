@@ -30,12 +30,6 @@ pub const TRUE: u32 = 0x7472_7565
 pub const OTTO: u32 = 0x4f54_544f
 pub const TTCF: u32 = 0x7474_6366
 
-/// How many faces the file holds.
-pub fn faces_in(file: [u8]) -> u32 {
-    let kind = u32_at(file, 0) ?? 0
-    if kind == TTCF { u32_at(file, 8) ?? 0 } else if kind == TRUE_TYPE || kind == TRUE || kind == OTTO { 1 } else { 0 }
-}
-
 pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } {
     let start: u64 = 0
     if u32_at(file, 0)? == TTCF {
