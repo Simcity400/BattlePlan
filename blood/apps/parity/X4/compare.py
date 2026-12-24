@@ -1,21 +1,22 @@
 """Unit X4's comparison: what pkg/shade makes of every shader file against what the Rust app's own code makes of it.
 
-    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts source effects order]
+    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts words source effects order]
 
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
-WORK/files.txt names the effects, one a line. --wrong: PROGRAM was built with a wrong
-value in every file that WRONG names, and each has to be found.
+WORK/files.txt names the effects, one a line. --wrong-tree writes a wrong value into every file that WRONG names, in another
+checkout; --wrong: PROGRAM was built from that one, and each has to be found.
 
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
+words   walk.py over the words of every form of every program, those `facts` kept for --texts
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
 order   the store: nothing is compiled twice, a second start compiles nothing, a damaged file is made again
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
-import argparse, collections, json, random, shutil, subprocess, sys
+import argparse, ast, collections, json, random, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -30,6 +31,14 @@ WRONG = [
     ("program.blood", "fail_step: stencil_of(state.front_fail)", "fail_step: stencil_of(state.front_pass)", "depth"),
     ("zero_work.blood", ".Theirs { from: 34, to: 43 }", ".Theirs { from: 34, to: 42 }", "technique"),
     ("instances.blood", "let stride = edit.from.size(block.ty)", "let stride = edit.from.size(block.ty) + 16", "rows"),
+    ("pass.blood", "anisotropy: if anisotropic { 16 }", "anisotropy: if anisotropic { 8 }", "asks"),
+    ("effect.blood", "if made is .Ok(_) { continue }", "if made is .Ok(_) { return .None }", "note shader"),
+    ("order.blood", "SELECT => return [words[5], words[4], words[3]]", "SELECT => return [words[3], words[4], words[5]]", "words DIFFERENT order"),
+    ("constants.blood", "NORMALIZE => {", "70 => {", "words normalize for c"),
+    ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
+    ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
+    ("batch.blood", "(2u32, 144u32)", "(2u32, 140u32)", "words in for in"),
+    ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
 ]
 
 
@@ -100,7 +109,7 @@ def differences(name, ours, theirs, shown=8):
                 a[other] += a.pop(key)
     kinds = collections.Counter()
     for (under, line), count in ((a - b) + (b - a)).items():
-        kinds[" ".join(w for w in line.split(" ")[:2] if not w[:1].isdigit())] += count
+        kinds[" ".join(w for w in line.split()[:2] if not w[:1].isdigit())] += count
     for side, rest in (("blood", a - b), ("rust ", b - a)):
         for (under, line), _ in list(rest.items())[:shown]:
             print(f"  {side} {under}: {line[:260]}")
@@ -119,12 +128,10 @@ def broken_texts(path, count=60000):
 
 
 def wrong_tree(target):
-    shutil.copytree(ROOT / "blood", target, ignore=shutil.ignore_patterns("build", ".blood*", "__pycache__"))
     for file, right, bad, _ in WRONG:
-        path = target / "pkg" / "shade" / file
-        text = path.read_text(encoding="utf-8")
+        text = (ROOT / "blood" / "pkg" / "shade" / file).read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{file}: {right!r} stands there {text.count(right)} times"
-        path.write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
+        (target / "blood" / "pkg" / "shade" / file).write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
 
 
 def with_shaders(user, shaders, work):
@@ -194,7 +201,7 @@ def main():
     user = with_shaders(args.user, args.shaders, args.work) if args.shaders else args.user
     failed, kinds, stack = 0, collections.Counter(), user.name
     places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
-    for kind in args.kinds or ["facts", "source", "effects", "order"]:
+    for kind in args.kinds or ["facts", "words", "source", "effects", "order"]:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
@@ -203,6 +210,13 @@ def main():
             ours.write_bytes(b"")
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
             count, found = differences(f"{stack} {kind}", ours, theirs)
+        elif kind == "words":
+            facts = args.work / f"{stack}-facts"
+            run = subprocess.run([sys.executable, Path(__file__).with_name("walk.py"), f"{facts}.blood.spv", f"{facts}.rust.wgsl", "2"], text=True, capture_output=True, timeout=3600)
+            print("\n".join(line[:260] for line in run.stdout.splitlines()[-9:]) + run.stderr)
+            found = collections.Counter({f"words {what}": n for what, n in ast.literal_eval(run.stdout[run.stdout.rindex("{"):run.stdout.rindex("}") + 1]).items()})
+            count = run.returncode
+            print(f"{'FAIL' if count else 'PASS'} {stack} words: {found['words outputs']} outputs of {found['words stages']} different pairs of stages")
         elif kind == "effects":
             look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
             subprocess.run([args.rust, "effects", *look, theirs], check=True)
@@ -232,6 +246,8 @@ def main():
                 print("  " + "; ".join(line))
             print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} files")
             count, found = 0 if right else 1, collections.Counter()
+            if not told_lines[2][1].startswith("compiled 1,"):
+                found["order damaged"] = 1
         failed += count > 0
         kinds += found
     if args.wrong:
