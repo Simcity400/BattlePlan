@@ -49,7 +49,7 @@ what = "4,000 made-up lists of vertices of the game's windows and 4,000 streams 
 [[case]]
 name = "draws"
 kind = "pictures"
-what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. Nothing is drawn before loops.py has refused programs that might not end and valid.py those that break a rule: a driver may end the program over such a one. The two entries `by-hand` and `unsteady` below say what may differ on the AMD chip"
+what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. Nothing is drawn before loops.py has refused programs that might not end and valid.py those that break a rule: a driver may end the program over such a one. The entry `unsteady` below says what may differ on the AMD chip"
 
 [[case]]
 name = "frames"
@@ -99,17 +99,6 @@ agreed = "the lead, 2026-12-25, 01:49"
 reason = """
 A pixel stage that says for itself how a value goes from corner to corner (Persp: noperspective, nointerpolation,
 centroid) is drawn by ours and refused by wgpu, which wants both stages to say the same. Direct3D and Vulkan ask only the pixel stage."""
-
-[[allowed]]
-part = "by-hand"
-approved = true
-agreed = "the lead, 2026-12-25, 01:49: one step of the last bit, in this form only"
-reason = """
-The form that filters its pictures by hand is only for a card that won't filter 32-bit floats, and no card here is one. On the RTX 5090
-every picture of it is equal. On the AMD chip some pictures of it have floats that are the next larger or smaller one. compare.py lets a
-picture of this form pass there when no float in it is further away than that. The arithmetic and its order are the same on both sides,
-which `words` compares. The Rust app's text calls functions for the filter and ours has the steps in place; that this is the cause is
-likely and not proven."""
 
 [[allowed]]
 part = "unsteady"

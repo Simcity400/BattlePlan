@@ -97,7 +97,7 @@ priv fn start_of(identity: [u8; 32]) -> str {
     out
 }
 
-fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool needs { All } fails { Broken } {
+fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool needs { All, sys.process.Native } fails { Broken } {
     let ask = wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
     let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     defer wgpu.Card.close(move card)
@@ -110,8 +110,9 @@ fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool nee
 
 /// Makes every pass of every technique, in each form that the map asks for, so that no driver meets words of ours for the first
 /// time in front of the user. Each is asked for a second time, which has to give the same pipeline.
-priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Layers, files: Vec<str>) -> bool needs { All } {
+priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Layers, files: Vec<str>) -> bool needs { All, sys.process.Native } {
     let passes = shade.Passes.open()
+    let asked: Vec<u64> = []
     let (made, refused, wrong): (u64, u64, u64) = (0, 0, 0)
     let filters = card.has(wgpu.Feature.FLOAT32_FILTERABLE)
     let seen: Set<str> = Set.new()
@@ -131,7 +132,9 @@ priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Laye
                     continue
                 }
                 let first = try passes.pass(card, both, own, ask)
+                let from = sys.process.Native.thread_cycles()
                 let again = passes.ready(both, own, ask)
+                asked.push(sys.process.Native.thread_cycles() - from)
                 if first is .Ok(pass) && again is .Some(.Ok(other)) && other.pipeline == pass.pipeline {
                     made += 1
                     // With pictures of 32-bit floats everything that is filtered is to be done by hand, unless this card filters them.
@@ -155,6 +158,8 @@ priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Laye
         std.sys.Stdio.eprintln("FAIL the empty cube: ${if cube is .Err(fault) { one_line(fault.why) } else { "asked again it is another one" }}")
     }
     shade.Passes.close(move passes)
+    asked.sort()
+    if asked.len() > 0 { std.sys.Stdio.eprintln("asked for a pass that is there: ${asked[asked.len() / 2]} cycles in the middle, at most ${asked[asked.len() - 1]}, with up to ${asked.len()} passes") }
     let good = wrong == 0 && made > 0
     std.sys.Stdio.eprintln("${if good { "PASS" } else { "FAIL" }} ${card.about.name}: $made passes made of ${seen.len()} programs, $refused forms refused by us, $wrong by the card")
     good

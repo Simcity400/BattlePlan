@@ -27,8 +27,6 @@ refuses in its own words, so only the fact of it counts. What Rust alone writes 
 import argparse, ast, collections, json, os, random, re, shutil, subprocess, sys
 from pathlib import Path
 
-import numpy as np
-
 import made
 import valid
 from loops import open_loops
@@ -349,52 +347,32 @@ def drawn_by_both(theirs, ours):
     return *copies, wrong
 
 
-def steps(a, b):
-    """How many floats lie between the two values that differ most, of two pictures or of one pixel."""
-    a, b = (np.frombuffer(one, dtype="<i4").astype(np.int64) for one in (a, b))
-    a, b = (np.where(one < 0, -(one & 0x7fffffff), one) for one in (a, b))
-    return int(np.abs(a - b).max(initial=0))
-
-
 def pixels_apart(a, b): return {i for i in range(0, len(a), 16) if a[i:i + 16] != b[i:i + 16]}
 
 
-def without_excused(ours, theirs, rust, places, options):
-    """A copy of our answer without a word about the two kinds of pictures that may differ on the AMD chip, as X4.toml says: those of the
-    form by hand in which no float is more than one step away (`by-hand`), and those of the shaders in UNSTEADY where every pixel that
-    differs is one in which runs of the Rust app alone differ among themselves (`unsteady`)."""
+def without_unsteady(ours, theirs, rust, places, options):
+    """A copy of our answer without a word about pictures of the shaders in UNSTEADY on the AMD chip where every pixel that differs is one
+    in which runs of the Rust app alone differ among themselves (`unsteady` in X4.toml)."""
     lines = ours.read_text(encoding="utf-8").splitlines()
-    differ = {line.split(" ")[1] for line in lines if " DIFFERENT " in line}
-    if not differ or not re.search("Radeon|AMD", os.environ.get("WGPU_ADAPTER_NAME", "")):
+    unsteady = {name for name in (line.split(" ")[1] for line in lines if " DIFFERENT " in line) if name.split("_own_")[0].rsplit("_", 1)[0] in UNSTEADY}
+    if not unsteady or not re.search("Radeon|AMD", os.environ.get("WGPU_ADAPTER_NAME", "")):
         return ours
-    picture = lambda side, name: Path(f"{side}.px", name).read_bytes()
-    unsteady = {name for name in differ if name.split("_own_")[0].rsplit("_", 1)[0] in UNSTEADY}
-    runs = []
-    if unsteady:
-        folder = ours.with_name("again")
-        folder.mkdir(exist_ok=True)
-        files = Path(places[2], "files.txt").read_text().splitlines()
-        (folder / "files.txt").write_text("\n".join(file for file in files if file.replace("/", "_") in UNSTEADY) + "\n", newline="\n")
-        runs = [folder / str(run) for run in range(20)]
-        for run in runs:
-            shutil.rmtree(f"{run}.px", ignore_errors=True)
-            subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
-    kinds = collections.Counter()
+    folder = ours.with_name("again")
+    folder.mkdir(exist_ok=True)
+    files = Path(places[2], "files.txt").read_text().splitlines()
+    (folder / "files.txt").write_text("\n".join(file for file in files if file.replace("/", "_") in UNSTEADY) + "\n", newline="\n")
+    runs = [folder / str(run) for run in range(20)]
+    for run in runs:
+        shutil.rmtree(f"{run}.px", ignore_errors=True)
+        subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
     for at, line in enumerate(lines):
-        if " DIFFERENT " not in line: continue
+        if " DIFFERENT " not in line or line.split(" ")[1] not in unsteady: continue
         _, name, form, number, *_ = line.split(" ")
-        file = f"{name}.{form}.{number}.bin"
-        own, other = picture(ours, file), picture(theirs, file)
-        if form == "hand" and steps(own, other) <= 1:
-            kinds["by-hand"] += 1
-        elif name in unsteady:
-            moving = set().union(*(pixels_apart(other, picture(run, file)) for run in runs))
-            if not pixels_apart(own, other) <= moving: continue
-            kinds["unsteady"] += 1
-            print(f"  unsteady: {name} {form} {number}: {len(pixels_apart(own, other))} pixels, all among the {len(moving)} in which 21 runs of the Rust app differ")
-        else: continue
+        own, other, *more = [Path(f"{side}.px", f"{name}.{form}.{number}.bin").read_bytes() for side in (ours, theirs, *runs)]
+        moving = set().union(*(pixels_apart(other, one) for one in more))
+        if not pixels_apart(own, other) <= moving: continue
+        print(f"  unsteady: {name} {form} {number}: {len(pixels_apart(own, other))} pixels, all among the {len(moving)} in which 21 runs of the Rust app differ")
         lines[at] = line[:line.index(" DIFFERENT ")]
-    print(f"  excused on the AMD chip, as X4.toml allows: {dict(kinds)}")
     steady = ours.with_name(ours.name + ".steady")
     steady.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return steady
@@ -477,7 +455,7 @@ def main():
             shutil.rmtree(f"{ours}.px", ignore_errors=True)
             subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
             if not args.wrong:
-                ours = without_excused(ours, theirs, args.rust, places, rust)
+                ours = without_unsteady(ours, theirs, args.rust, places, rust)
             if args.shaders and args.shaders.name == "made-shaders":
                 theirs, ours, alone = drawn_by_both(theirs, ours)
                 failed += alone
