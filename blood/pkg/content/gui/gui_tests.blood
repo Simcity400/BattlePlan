@@ -1,0 +1,113 @@
+/// The rules by which the game reads its interface files, each on a made-up window or two.
+namespace content.gui.native
+
+const WINDOWS: str = "guiTypes = {
+	containerWindowType = {
+		name = \"Made\" position = { x = 10 y = -20 } size = { width = 100%% height = 50 } orientation = center clipping = no
+		background = { name = \"Back\" spriteType = \"GFX_back\" }
+		iconType = { name = \"icon\" spriteType = \"GFX_one\" position = { x = 1 y = 2 } frame = 3 }
+		iconType = { name = \"ICON\" spriteType = \"GFX_two\" }
+		buttonType = { name = \"close\" quadTextureSprite = \"GFX_close\" pdx_tooltip = \"CLOSE_TT\" clicksound = \"tick\" }
+		instantTextBoxType = { name = \"text\" font = \"made_18\" text = \"MADE_TEXT\" maxWidth = 200 maxHeight = 30 format = right fixedsize = yes }
+		containerWindowType = { name = \"inner\" iconType = { name = \"deep\" spriteType = \"GFX_deep\" } gridboxType = { name = \"grid\" slotsize = { width = 10 height = 20 } } }
+		odd = 1
+	}
+	containerWindowType = { name = \"other\" }
+	containerWindowType = { name = \"MADE\" }
+}"
+priv fn named(found: Option<view Element>) -> str { if found is .Some(own) { own.name() } else { "none" } }
+priv fn sprite_of(found: Option<view Element>) -> str {
+    if found is .Some(own) && own.icon() is .Some(icon) { return std.text.from_utf8_lossy(icon.sprite) }
+    if found is .Some(own) && own.button() is .Some(button) { return std.text.from_utf8_lossy(button.sprite) }
+    "none"
+}
+test "a window: what its fields say, and what is there where they say nothing" {
+    let gui = read(content.gui.sample_words(), WINDOWS)
+    assert gui.templates().len() == 3
+    let made: view Element = gui.templates()[0]
+    let .Some(own) = made.container() else { fail content.Refused { why: "no container" } }
+    assert made.name() == "Made" && own.position.x.value == 10 && own.position.y.value == -20 && own.size.size[0].value == 100 && own.size.size[0].percent && own.size.size[1].value == 50 && own.orientation == .Center && own.clipping == .Some(false)
+    assert own.scale == 1.0 && own.fade_time == 1000 && own.show_animation == .None && !own.moveable && own.backgrounds.len() == 1 && own.backgrounds[0].name() == "Back"
+    assert made.find(.TextBox, "text") is .Some(text) && text.text_box() is .Some(fields) && fields.max_width == 200 && fields.format == .Right && fields.fixed_size && fields.text == b"MADE_TEXT" && fields.font == b"made_18"
+    assert made.find(.Button, "close") is .Some(close) && close.common.tooltip_key == b"CLOSE_TT" && close.button() is .Some(fields) && fields.click_sound == b"tick" && fields.scale == 1.0
+    // The game passes over a field it does not know.
+    assert made.refusals().is_empty() && gui.refusals().is_empty()
+}
+test "how the game finds an element: by kind and name, the first of a name, large and small letters alike" {
+    let gui = read(content.gui.sample_words(), WINDOWS)
+    let made: view Element = gui.templates()[0]
+    assert sprite_of(made.find(.Icon, "Icon")) == "GFX_one" && named(made.find(.Icon, "deep")) == "none" && sprite_of(made.find_recursive(.Icon, "DEEP")) == "GFX_deep" && named(made.find(.Button, "icon")) == "none"
+    assert named(made.child_named("inner")) == "inner" && sprite_of(made.path_named("inner/deep")) == "GFX_deep" && named(made.path_named("back")) == "Back" && named(made.path_named("inner/nothing")) == "none" && named(made.path_named("")) == "Made"
+    // The last window of a name takes it.
+    assert gui.template("made") is .Some(last) && last.children.is_empty() && gui.template("nothing") is .None && !gui.text_box_named("text")
+    let guis = Guis.new([("a.gui", read(content.gui.sample_words(), WINDOWS)), ("b.gui", read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = other iconType = { name = i } } }"))])
+    assert guis.template("OTHER") is .Some(over) && over.children.len() == 1 && named(guis.template("nothing")) == "none"
+}
+test "orientations by name and by number" {
+    assert Orientation.from_value(4) is .Some(own) && own.name() == "center" && Orientation.from_value(9) is .None && Orientation.from_value(-1) is .None
+    assert Orientation.LowerRight.gui_value() == 3 && Orientation.CenterLeft.gui_value() == 0 && Orientation.parse("CENTER_LEFT") == .UpperLeft && Orientation.parse("lower_left") == .LowerLeft
+}
+test "the sounds of a button: its own, then its sprite's, then the interface's; none if it says so" {
+    let gui = read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = w buttonType = { name = b } } }")
+    let held: view Element = gui.templates()[0]
+    let .Some(child) = held.find(.Button, "b") else { fail content.Refused { why: "no button" } }
+    let .Some(plain) = child.button() else { fail content.Refused { why: "no button" } }
+    let button = plain.to_owned()
+    let defaults = DefaultSounds { click: .Some(b"d_click"), over: .Some(b"d_over"), down: .None, up: .Some(b"") }
+    let own = button.sounds("s_click", defaults)
+    assert own.click == .Some(b"s_click") && own.over == .Some(b"d_over") && own.up is .None && own.down is .None && own.uncheck == .Some(b"s_click")
+    button.up_sound = b"up"
+    assert button.sounds("", defaults).click == .Some(b"d_click") && button.sounds("", defaults).uncheck == .Some(b"up")
+    button.no_click_sound = true
+    assert button.sounds("s_click", defaults).click is .None && button.sounds("s_click", defaults).over is .None
+}
+
+priv fn or_why<T>(read: Result<T, content.Failure>, shown: (T) -> str) -> str { match read { .Ok(own) => shown(own), .Err(failure) => "!${failure.why}" } }
+test "what a window says of its buttons and icons" {
+    let guis = Guis.new([("a.gui", read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = w buttonType = { name = b quadTextureSprite = GFX_b pdx_tooltip = TT } buttonType = { name = bare } containerWindowType = { name = in iconType = { name = i spriteType = GFX_i frame = 2 } } } windowType = { name = old } }"))])
+    let warnings: Vec<str> = []
+    assert or_why(try content.gui.native.windows.window_button_tooltip(guis, "W", "B", mut warnings), { own => own.clone() }) == "TT"
+    assert or_why(try content.gui.native.windows.window_button_tooltip(guis, "w", "bare", mut warnings), { own => own.clone() }) == "!bare in w has no tooltip"
+    assert or_why(try content.gui.native.windows.window_icon_frame(guis, "w", ["in"], "i", mut warnings), { own => "${own.0} ${own.1}" }) == "GFX_i 2" && warnings.is_empty()
+    assert or_why(try content.gui.native.windows.window_icon_sprite(guis, "w", "gone", mut warnings), { own => own.clone() }) == "!w has no gone icon"
+    assert or_why(try content.gui.native.windows.window_icon_sprite(guis, "nothing", "i", mut warnings), { own => own.clone() }) == "!no interface file declares a nothing window"
+    assert or_why(try content.gui.native.windows.window_icon_sprite(guis, "old", "i", mut warnings), { own => own.clone() }) == "!old is windowType, not the containerWindowType the game opens"
+}
+
+const SPRITES: str = "spriteTypes = {
+	spriteType = { name = \"GFX_one\" texturefile = \"gfx//interface\\one.dds\" noOfFrames = 4 clicksound = tick }
+	spriteType = { name = \"GFX_one\" texturefile = \"gfx/interface/later.dds\" }
+	spriteType = { name = \"GFX_low\" texturefile = \"gfx/x.dds\" noOfFrames = -1 }
+	corneredTileSpriteType = { name = \"GFX_tile\" textureFile = \"gfx/tile.dds\" size = { x = 40 y = 30 } borderSize = { x = 4 y = 5 } }
+	progressbartype = { name = \"GFX_bar\" color = { 1 0 0 } size = { x = 10 y = 20 } }
+}
+bitmapfonts = { bitmapfont = { name = \"made_18\" fontfiles = { \"gfx/fonts/a\" \"gfx/fonts/b\" } color = 0xffffffff } bitmapfont_override = { name = \"made_18\" fontfiles = { \"gfx/fonts/ru\" } languages = { \"l_russian\" } } }"
+test "sprites: a path of our own, the frames, and what cannot be shown" {
+    let file = content.gui.native.sprites.read(content.gui.sample_words(), SPRITES, std.BTreeSet.new())
+    assert file.sprites.len() == 5 && file.sprites[0].kind.keyword() == "spritetype" && file.sprites[3].kind.keyword() == "corneredtilespritetype"
+    assert content.gui.native.sprites.usable(file.sprites[0])? == ("GFX_one", .Some("gfx/interface/one.dds"), 4) && content.gui.native.sprites.usable(file.sprites[3])? == ("GFX_tile", .Some("gfx/tile.dds"), 1)
+    let low = try content.gui.native.sprites.usable(file.sprites[2])
+    assert low is .Err(refused) && refused.why == "its noOfFrames is -1"
+    assert file.sprites[0].kind.plain() is .Some(plain) && plain.grid() == [4, 1] && plain.frame_direction == 0 && plain.draw_step([0.25, 1.0]) == [0.25, 0.0] && content.gui.native.resources.frame_extent(plain, [100, 30]) == [25, 30]
+    assert file.sprites[0].kind.click_sound() == b"tick" && file.sprites[0].kind.plain() is .Some(plain) && plain.effect() == b"gfx/FX/buttonstate.lua"
+    let refused = content.gui.native.sprites.Refused.of([("a.gfx", file)])
+    assert refused.names.len() == 1 && refused.names.get_cloned("GFX_low") == .Some("a.gfx: its noOfFrames is -1")
+}
+test "the registry: the last sprite of a name, those laid over it, and the font for a language" {
+    let file = content.gui.native.sprites.read(content.gui.sample_words(), SPRITES, std.BTreeSet.new())
+    let over = file.sprites[4].clone()
+    over.name = b"GFX_low"
+    let all = content.gui.native.resources.Registry.from_files([("a.gfx", file)])
+    assert all.names().len() == 4 && all.sprite("GFX_one") is .Some(own) && own.kind.plain() is .Some(plain) && plain.frames == 1 && all.sprite("gfx_one") is .None && all.sprite_file("GFX_one") == .Some("a.gfx")
+    let .Some(font) = all.fonts.get("made_18") else { fail content.Refused { why: "no font" } }
+    assert font.families.len() == 2 && font.family("l_russian").files == [b"gfx/fonts/ru"] && font.family("l_english").files.len() == 2 && all.fonts.get("other") is .None && all.fonts.get_or_fallback("other") is .Some(_)
+    let laid = content.gui.native.resources.Registry.with_sprites(all, "mine", [over])
+    assert laid.sprite("GFX_low") is .Some(own) && own.kind.keyword() == "progressbartype" && laid.sprite("GFX_one") is .Some(_) && laid.names().len() == 4 && laid.sprite_file("GFX_low") == .Some("mine")
+}
+test "glyphs: the first page says how high a line is, and a space has no height" {
+    let family = content.gui.native.fonts.FontFamily { files: [b"a", b"gone"], languages: [] }
+    let set = content.gui.native.fonts.load_glyphs(family, { file => if file == b"a.fnt" { .Some(std.bytes.of_str("info face=x padding=0,0,0,0 spacing=1,1 common lineHeight=20 base=15 scaleW=256 page id=0 chars count=3 char id=32 x=1 y=2 width=3 height=4 xoffset=5 yoffset=6 xadvance=7 page=0 char id=65 x=10 y=20 width=30 height=40 xoffset=-1 yoffset=0 xadvance=9 page=0 char id=65 x=0 y=0 width=0 height=0 xoffset=0 yoffset=0 xadvance=0 page=0 kernings count=2 kerning first=65 second=32 amount=-2 kerning first=65 second=32 amount=5")) } else { .None } })
+    assert set.line_height == .Some(20) && set.base == .Some(15) && set.pages == [b"a.tga", b"gone.tga"] && set.missing == ["gone.fnt"] && set.glyphs.len() == 2
+    assert set.glyphs.get_view(32) is .Some(space) && space.height == 0 && space.xadvance == 7
+    assert set.glyphs.get_view(65) is .Some(letter) && letter.x == 10 && letter.height == 40 && letter.xoffset == -1 && letter.kernings.get_cloned(32) == .Some(-2)
+}

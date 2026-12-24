@@ -1,0 +1,108 @@
+/// The rules of flags, trains and shader files, each on a made-up one.
+namespace content.gui
+
+test "a flag has the size of its cell, and its rows run upwards in blue, green and red" {
+    let bytes: Vec<u8> = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 24, 0, 1, 2, 3, 4, 5, 6]
+    let flag = content.gui.flags.decode_checked(bytes, [1, 2])?
+    assert flag.pixels == [6, 5, 4, 255, 3, 2, 1, 255]
+    assert why_no_flag(bytes, [2, 1]) == .Some(.EngineRefused) && why_no_flag(bytes.view_of()[..23], [1, 2]) == .Some(.Truncated) && why_no_flag(bytes.view_of()[..17], [1, 2]) == .Some(.Truncated)
+    let other = bytes.clone()
+    other[16] = 32
+    assert why_no_flag(other, [1, 2]) == .Some(.Truncated)
+    other.push_bytes([7, 8])
+    assert content.gui.flags.decode_checked(other, [1, 2])?.pixels == [7, 6, 5, 8, 3, 2, 1, 4]
+    // Behind a name the game goes two bytes too far; a name of 236 bytes and more is a negative length.
+    let titled = bytes.clone()
+    titled[0] = 2
+    assert why_no_flag(titled, [1, 2]) == .Some(.Truncated)
+    titled.push_bytes([7, 8, 9, 10])
+    assert content.gui.flags.decode_checked(titled, [1, 2])?.pixels == [10, 9, 8, 255, 7, 6, 5, 255]
+    titled[0] = 235
+    assert why_no_flag(titled, [1, 2]) == .Some(.EngineRefused)
+}
+priv fn why_no_flag(bytes: [u8], cell: [u32; 2]) -> Option<content.gui.flags.DecodeFailure> {
+    let read = try content.gui.flags.decode_checked(bytes, cell)
+    match read { .Ok(_) => .None, .Err(failure) => .Some(failure) }
+}
+
+priv fn roster_of(folder: str) -> content.map.mesh.descriptors.Roster needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/entities/a.asset", "entity = { name = \"engine\" } entity = { name = \"wagon\" } entity = { name = \"tail\" }")])?
+    defer content.script.close_sample(move mount)
+    content.map.mesh.descriptors.Roster.read(mount.layers())?
+}
+test "a train: the country's own, else its culture's, else the one for all, as long as it has an engine" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-trains")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let roster = roster_of(folder.path())?
+        let tags: Set<str> = Set.new()
+        let _ = tags.insert("GER")
+        let cultures = content.gui.train_gfx.parse_cultures("made_gfx other_gfx")?
+        let all = content.gui.train_gfx.Database.default()
+        let names: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        all.add("wagon_data = { entity = engine length = 3 rotation = 180 shift = { 1 x } } wagon_data = { entity = wagon scale = big } wagon_data = { entity = gone } default = { train = { wagon_0 = engine wagons = { wagon wagon nothing } wagon_last = wagon } } GER = { TRAIN = { wagon_1 = wagon } armoured = { wagon_0 = engine } } made = { train = { wagon_0 = wagon odd = 1 } } nobody = { }", "t.txt", content.gui.train_gfx.Registries { tags, cultures, roster }, mut names)?
+        assert all.wagons.len() == 2 && all.wagons[0].length == 3.0 && all.wagons[0].rotation == 3.1415927f32 && all.wagons[0].shift == [1.0, 0.0, 0.0] && all.wagons[1].scale == 1.0 && all.wagons[1].length == 2.0
+        for (tag, culture, kind, level) in [(Option<str>.Some("GER"), Option<str>.Some("made_gfx"), "armoured", "Country"), (.Some("GER"), .Some("made_gfx"), "nothing", "Culture"), (.Some("GER"), .None, "nothing", "Default"), (.None, .Some("made_gfx"), "nothing", "Default"), (.Some("FRA"), .Some("other_gfx"), "x", "Default")] {
+            let .Some(own) = all.lookup(tag, culture, kind, "Train") else { fail content.Refused { why: "no train" } }
+            assert (match own.0 { .Country => "Country", .Culture => "Culture", .Default => "Default" }) == level
+        }
+        assert all.lookup(.None, .None, "train", "") is .Some(own) && own.1.wagons == [1, 1] && own.1.fixed() == [0] && own.1.wagon_last == .Some(1) && all.lookup(.None, .None, "x", "y") is .None
+        assert all.diagnostics == ["t.txt: wagon_data field shift is unreadable; its default is kept", "t.txt: wagon_data field scale is unreadable; its default is kept", "t.txt: wagon_data entity \"gone\" is not a registered entity; the wagon is discarded", "t.txt: default.train names unknown wagon nothing", "t.txt: made.train has unexpected field odd", "t.txt: nobody is neither a country tag nor a graphical culture; skipped"]
+        let keyed = try content.gui.train_gfx.parse_cultures("a = b")
+        assert keyed is .Err(failure) && failure.cause == .Invalid && failure.why == "common/graphicalculturetype.txt: only bare culture names are supported"
+    }
+}
+
+const EFFECT: str = "Includes = { \"made.fxh\" }
+PixelShader = { Samplers = { Colour = { Index = 1 MagFilter = \"Linear\" AddressU = \"Clamp\" } } MainCode MakePixel [[ float4 main() { return Half; } ]] }
+VertexShader = { MainCode MakeVertex [[ void main() { } ]] }
+VertexStruct VS_IN
+{
+	float2 Place : POSITION;
+};
+ConstantBuffer( 2, 0 )
+{
+	float4 Tint;
+	float Steps[3];
+};
+BlendState Blend { BlendEnable = yes SourceBlend = \"src_alpha\" DestBlend = \"inv_src_alpha\" }
+Effect One { VertexShader = \"MakeVertex\" PixelShader = \"MakePixel\" BlendState = \"Blend\" Defines = { \"WIDE\" } }
+Effect Two { VertexShader = \"Missing\" PixelShader = \"MakePixel\" }"
+priv fn or_refused(read: Result<f32, content.Refused>) -> str { match read { .Ok(own) => "$own", .Err(refused) => refused.why.clone() } }
+priv fn program_of(folder: str, files: [(str, str)]) -> Result<content.gui.pdxshader.program.Program, content.Refused> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    mount.words = sample_words()
+    defer content.script.close_sample(move mount)
+    try content.gui.pdxshader.program.read(mount.layers(), "gfx/FX/made.lua")
+}
+test "an effect: its includes first, its states by name, and the whole text for the compiler" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-effect")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert content.gui.pdxshader.effect_path("gfx/FX/a.lua") == b"gfx/FX/a.shader" && content.gui.pdxshader.effect_path("gfx/FX/a.shader") == b"gfx/FX/a.shader"
+        let header = ("gfx/FX/defines_hlsl_dx11.fxh", "#define CreateSampler2D(a) a\n")
+        let include = ("gfx/FX/made.fxh", "Includes = { \"made.fxh\" \"gone.fxh\" } Code [[ static const float Half = 0.5f; ]]")
+        let read = program_of(folder.join("whole")?, [header.clone(), include, ("gfx/FX/made.shader", EFFECT)])?
+        assert (match read { .Ok(_) => "", .Err(refused) => refused.why.clone() }) == ""
+        let .Ok(own) = read else { fail content.Refused { why: "no program" } }
+        let paths: Vec<str> = [std.text.from_utf8_lossy(path) for path in own.dependencies]
+        assert paths == ["gfx/FX/made.fxh", "gfx/FX/made.shader", "gfx/FX/defines_hlsl_dx11.fxh"] && own.warnings == ["shader include \"gfx/FX/gone.fxh\" not loaded"]
+        let .Some(one) = own.technique("ONE") else { fail content.Refused { why: "no technique" } }
+        assert own.blend(one).enable && own.blend(one).source != 1 && own.depth_stencil(one).depth_enable && own.sampler(1) is .Some(sampler) && sampler.name == "Colour" && own.sampler(0) is .None
+        assert or_refused(try own.static_float("Half", [])) == "0.5" && or_refused(try own.static_float("Half", ["Half=1"])) == "gfx/FX/made.lua: Half is defined for the compiler" && or_refused(try own.static_float("Tint", [])) == "gfx/FX/made.lua declares no static const float Tint"
+        let text = own.hlsl(one, .Pixel, ["DEEP"]) ?? ""
+        let at: u64 = 0
+        for part in ["#define PIXEL_SHADER\n#define DEEP\n#define WIDE\n", "#line 1 \"gfx/FX/defines_hlsl_dx11.fxh\"", "Texture2D Colour_Texture : register(t1);", "cbuffer dx11_cb2 : register(b2) {\nfloat4 Tint;\nfloat Steps[3];\n\n}", "struct VS_IN {\nfloat2 Place : POSITION;\n", "static const float Half", "return Half;"] {
+            let found = text[at..].find(part) catch { std.NotFound {} => std.u64.MAX }
+            assert (if found == std.u64.MAX { "$part is not behind ${text[at..]}" } else { "" }) == ""
+            at += found
+        }
+        let .Some(two) = own.technique("Two") else { fail content.Refused { why: "no technique" } }
+        let missing = try own.hlsl(two, .Vertex, [])
+        assert missing is .Err(refused) && refused.why.contains("missing Vertex") && !own.blend(two).enable
+        let empty = program_of(folder.join("none")?, [header])?
+        assert empty is .Ok(nothing) && nothing.techniques.is_empty() && nothing.warnings == ["effect \"gfx/FX/made.lua\": missing gfx/FX/made.shader; empty technique record"]
+        let bare = program_of(folder.join("bare")?, [("gfx/FX/made.shader", EFFECT)])?
+        assert bare is .Err(refused) && refused.why == "effect \"gfx/FX/made.lua\": missing gfx/FX/defines_hlsl_dx11.fxh"
+    }
+}
