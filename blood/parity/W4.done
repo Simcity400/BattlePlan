@@ -81,7 +81,8 @@ A ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['as
 B ['listed=0 picked=27 executed=27 passed=27 failed=0 skipped=0 refused=0'] ['failed=0 skipped=0 refused=0']
 C ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.a reading alone at the end of a stretch is drawn as soon as the line does', 'failed=1 skipped=0 refused=0']
 I ['listed=0 picked=27 executed=27 passed=27 failed=0 skipped=0 refused=0'] ['failed=0 skipped=0 refused=0']
-Found by nothing: B and I of charts (the axis), N, O, P, Q, R, V and X of timelines, 9 of 30. They are on the list for later; the code beside each was read again.
+21 of 30 are found. B and I of charts (the axis) are found by nothing. N, O, P, Q, R, V and X of timelines are found neither by the comparison nor by kept widgets; the unit
+tests were not run with them. All nine are on the list for later; the code beside each was read again.
 The letters of the first version (16 and 6, all found) were not repeated.
 
 NOT DONE
