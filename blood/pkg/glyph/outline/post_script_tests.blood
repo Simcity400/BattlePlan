@@ -31,11 +31,32 @@ test "numbers in tens keep their digits and a power beside them" {
 
 test "a font's matrix is scaled to its largest power" {
     let dict: Vec<u8> = [30, 10, 0, 31, 139, 30, 10, 0, 1, 103, 255, 30, 10, 0, 31, 139, 139, 12, 7]
-    let found = read_entries(dict, .None, [])?
+    let heights = glyph.hint.FontHeights {}
+    let found = read_entries(dict, .None, [], mut heights)?
     let .Some(m) = found.matrix else { assert false; return }
     assert m == Matrix { xx: ONE, yx: 0, xy: 10945, yy: ONE, dx: 0, dy: 0, scale: 1000 }
     let flat: Vec<u8> = [30, 15, 30, 15, 30, 15, 30, 15, 30, 15, 30, 15, 12, 7]
-    assert read_entries(flat, .None, [])?.matrix is .None
+    assert read_entries(flat, .None, [], mut heights)?.matrix is .None
+}
+
+priv fn value_of(bytes: Vec<u8>, by_1000: bool) -> i32 fails { Broken } {
+    let at: u64 = 0
+    in_16_16(read_tens(bytes, mut at)?, by_1000)
+}
+
+test "numbers in tens as 16.16, small ones a thousand times larger on the way" {
+    assert value_of([0xe2, 0xa2, 0x5f], false)? == -147456 && value_of([0x0a, 0x14, 0x05, 0x41, 0xc3, 0xff], false)? == 9
+    assert value_of([0x0a, 0x03, 0x96, 0x25, 0xff], true)? == 2597
+    assert value_of([0x99, 0x99, 0x9f], false)? == 0x7fff_ffff && value_of([0x1c, 0x9f], false)? == 0
+}
+
+test "a font's heights are read as sums, and the last number of a scale keeps its digits" {
+    // -15 to 0, 536 to 547; 0.05; 3; 1.
+    let dict: Vec<u8> = [124, 154, 248, 172, 150, 6, 30, 10, 5, 255, 12, 9, 142, 12, 10, 140, 12, 17]
+    let heights = glyph.hint.FontHeights {}
+    let _ = read_entries(dict, .None, [], mut heights)?
+    assert heights.tops == [-15 * ONE, 0, 536 * ONE, 547 * ONE] && heights.bottoms.is_empty()
+    assert heights.scale == 3277 && heights.shift == 3 * ONE && heights.fuzz == ONE && heights.group == 1
 }
 
 test "a damaged table draws nothing and does not end the program" {
