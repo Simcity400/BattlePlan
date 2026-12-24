@@ -1,9 +1,14 @@
+/// A demand in a peace conference, `CPeaceAction`: to take a state, to free a country, to make it a subject, to change its
+/// government or to take its navy.
 namespace engine.events
 
-@derive(Copy, Eq)
-pub enum PeaceActionForm { TakeState, Liberate, Puppet, Government, Navy }
+/// The states of all but the last begin with the same fields.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum PeaceActionForm { @std.Default(default) TakeState, Liberate, Puppet, Government, Navy }
 
-@derive(Eq)
+/// `country_operand` is the country that is freed, that becomes a subject or whose government a subject gets. `ship` is
+/// the reference of a ship that is taken alone, 0 for none, and `ratio` how much of a navy is taken.
+@derive(Copy, Eq)
 pub struct PeaceActionRow {
     pub token: u32
     pub taker: u32
@@ -19,4 +24,101 @@ pub struct PeaceActionRow {
     pub ship: Option<u64>
     pub ratio: Option<i64>
     pub name_key: Option<[u8; 22]>
+}
+/// Whether the game carries a demand with this status out.
+priv fn is_carried_out(status: i32) -> bool { status != 3 && status != 4 }
+
+@derive(Copy)
+priv struct PeaceAction {}
+priv const PeaceAction.TABLE: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0 }
+priv const PeaceAction.TOKEN: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x8 }
+priv const PeaceAction.NAME: engine.memory.Field<PeaceAction, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const PeaceAction.TAKER: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x30 }
+priv const PeaceAction.GIVER: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x34 }
+priv const PeaceAction.NEGOTIATOR: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x38 }
+priv const PeaceAction.STATUS: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x3c }
+priv const PeaceAction.COST: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x40 }
+priv const PeaceAction.STATE: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x48 }
+priv const PeaceAction.FLAGS: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x4c }
+priv const PeaceAction.COUNTRY: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x50 }
+priv const PeaceAction.PUPPET_AUXILIARY: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x58 }
+/// In a demand for a navy.
+priv const PeaceAction.SHIP: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x48 }
+priv const PeaceAction.RATIO: engine.memory.Field<PeaceAction, i64> = engine.memory.Field { offset: 0x50 }
+
+/// The classes by their form.
+priv const ACTION_TABLES: [exe.Rva; 5] = [exe.Rva { at: 0x2a4c7b0 }, exe.Rva { at: 0x2a4c8d0 }, exe.Rva { at: 0x2a4c9f0 }, exe.Rva { at: 0x2a4cb10 }, exe.Rva { at: 0x2a4cc30 }]
+priv const ACTION_FORMS: [PeaceActionForm; 5] = [.TakeState, .Liberate, .Puppet, .Government, .Navy]
+/// How much of an object of each form the reader needs. That of a government is shorter than the others in the game too.
+priv const ACTION_LENGTHS: [u64; 5] = [0x50, 0x54, 0x60, 0x54, 0x58]
+/// The key of the text that names a demand for a navy, in the program itself.
+priv const NAVY_NAME_RVA: exe.Rva = exe.Rva { at: 0x29ec188 }
+
+/// The form of the demand at an address, and its token.
+priv fn action_identity(pointer: u64) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 12] = [0; 12]
+    fill(pointer, mut head, "peace action header unreadable")?
+    let class = exe.sites.which(held(head, PeaceAction.TABLE), ACTION_TABLES)
+    for i in 0..ACTION_TABLES.len() { if class == .Some(ACTION_TABLES[i]) { return (i, held(head, PeaceAction.TOKEN)) } }
+    refused("peace action vtable unsupported")?
+}
+/// Whether the settlement has the demand at an address.
+fn is_action_settled(pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = action_identity(pointer)?
+    is_carried_out(object<PeaceAction>(pointer).expect(PeaceAction.STATUS, "peace action status unreadable")?)
+}
+
+fn read_peace_action(pointer: u64) -> PeaceActionRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (form_at, token) = action_identity(pointer)?
+    let form = ACTION_FORMS[form_at]
+    let bytes: [u8; 0x60] = [0; 0x60]
+    let first = PeaceAction.TAKER.offset
+    fill(plus(pointer, first, "peace action address overflow")?, mut bytes[first..ACTION_LENGTHS[form_at]], "peace action operands unreadable")?
+    let row = PeaceActionRow {
+        token
+        taker: held(bytes, PeaceAction.TAKER)
+        giver: held(bytes, PeaceAction.GIVER)
+        negotiator: held(bytes, PeaceAction.NEGOTIATOR)
+        status: held(bytes, PeaceAction.STATUS)
+        cost: held(bytes, PeaceAction.COST)
+        form
+        state: .None
+        flags: .None
+        country_operand: .None
+        puppet_auxiliary: .None
+        ship: .None
+        ratio: .None
+        name_key: .None
+    }
+    if form == .Navy {
+        row.name_key = .Some(read_navy_key()?)
+        row.ship = .Some(ship_reference(held(bytes, PeaceAction.SHIP))?)
+        row.ratio = .Some(held(bytes, PeaceAction.RATIO))
+        return row
+    }
+    let at = PeaceAction.FLAGS.offset
+    row.state = .Some(held(bytes, PeaceAction.STATE))
+    row.flags = .Some([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    if form != .TakeState { row.country_operand = .Some(held(bytes, PeaceAction.COUNTRY)) }
+    if form == .Puppet { row.puppet_auxiliary = .Some(held(bytes, PeaceAction.PUPPET_AUXILIARY)) }
+    row
+}
+priv fn read_navy_key() -> [u8; 22] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let key: [u8; 22] = [0; 22]
+    fill(site(NAVY_NAME_RVA, "peace navy naming key unreadable")?, mut key, "peace navy naming key unreadable")?
+    for byte in key { if byte == 0 { return key } }
+    refused("peace navy naming literal has no terminator")?
+}
+priv fn ship_reference(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if ship == 0 { return 0 }
+    let head: [u8; 16] = [0; 16]
+    fill(ship, mut head, "peace selected ship identity unreadable")?
+    if exe.sites.at(engine.ship.Ship.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("peace selected ship vtable mismatch")? }
+    let reference = std.bytes.load_u64_le(head, 8)
+    if reference == 0 { return refused("peace selected ship has null reference")? }
+    reference
+}
+/// The name that the game has worked out for the demand at an address.
+fn read_action_name(pointer: u64) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.TextAt.read(plus(pointer, PeaceAction.NAME.offset, "peace name address overflow")?)?
 }

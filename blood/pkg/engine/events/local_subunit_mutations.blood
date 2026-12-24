@@ -1,14 +1,22 @@
+/// Where a country's own version of a battalion changes.
 namespace engine.events
 
 @derive(Copy)
 pub struct LocalSubunitMutations {}
 
+/// In the status: the list of bonuses, and how many versions there are.
 pub const LocalSubunitMutations.BONUS_LIST: engine.memory.Field<LocalSubunitMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const LocalSubunitMutations.CLONE_COUNT: engine.memory.Field<LocalSubunitMutations, engine.memory.Place> = engine.memory.Field { offset: 0x2c }
-pub fn LocalSubunitMutations.mutations() -> [(AdvisorMutationsMutationSite, LocalSubunitMutationsReceiver); 6] { sys.missing() }
 
+/// What the first argument of the function is.
 @derive(Copy, Eq)
 pub enum LocalSubunitMutationsReceiver { Status, BonusList, Unnamed }
 
-pub fn LocalSubunitMutationsReceiver.handle(receiver: LocalSubunitMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn LocalSubunitMutationsReceiver.own(receiver: LocalSubunitMutationsReceiver) -> LocalSubunitMutationsReceiver { sys.missing() }
+pub fn LocalSubunitMutations.mutations() -> [(MutationSite, LocalSubunitMutationsReceiver); 6] { [
+    (change_at("ensure_local_subunit", 0xd6f9c0), .Status)
+    (change_at("rebuild_local_subunit", 0x10a1060), .BonusList)
+    (change_at("clear_local_subunits", 0xd70550), .Status)
+    (change_at("initialize_default_subunits", 0xd75560), .Status)
+    (change_at("find_or_create_subunit_definition", 0xb15120), .Unnamed)
+    (change_at("reload_equipment_content", 0x17e760), .Unnamed)
+] }

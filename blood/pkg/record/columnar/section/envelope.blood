@@ -1,0 +1,66 @@
+/// What a journal says about itself: the tables it was written with, the campaign and what the game had loaded.
+namespace record.columnar.section
+
+/// Hours in a block of the journal.
+pub const BLOCK_HOURS: u32 = 720
+priv const IDENTITY_VERSION: u64 = 1
+
+/// Why a run begins.
+pub const RUN_START: u8 = 0
+pub const RUN_LOAD: u8 = 1
+pub const RUN_BRANCH: u8 = 2
+pub const RUN_GAP: u8 = 3
+pub const RUN_WRITE_FAILURE: u8 = 8
+
+@derive(Eq)
+pub struct CaptureIdentity {
+    pub schema: [u8; 32]
+    pub campaign: Vec<u8>
+    pub content: Vec<u8>
+    pub capture_mode: u8
+}
+
+priv fn kind_number(kind: record.rows.Kind) -> u8 {
+    match kind {
+        .U8 => 0, .I8 => 1, .U16 => 2, .I16 => 3, .U32 => 4, .I32 => 5, .U64 => 6, .I64 => 7, .Bool => 8
+        .OptionalI32 => 9, .OptionalU32 => 10, .OptionalI64 => 11, .OptionalU64 => 12, .Bytes => 13, .U32List => 14, .U64List => 15, .Opaque => 16
+    }
+}
+
+/// The hash of every table's columns, in order.
+pub fn schema_digest(tables: [Vec<record.rows.Kind>]) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    for kinds in tables {
+        let said: Vec<u8> = Vec.with_capacity(8 + kinds.len())
+        said.push_u64_le(kinds.len())
+        for kind in kinds { said.push(kind_number(kind)) }
+        hash.update(said)
+    }
+    hash.finish()
+}
+
+pub fn CaptureIdentity.put(identity: CaptureIdentity, mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, IDENTITY_VERSION)
+    out.push_bytes(identity.schema)
+    record.codec.push_varint_u64(mut out, identity.campaign.len())
+    out.push_bytes(identity.campaign)
+    record.codec.push_varint_u64(mut out, identity.content.len())
+    out.push_bytes(identity.content)
+    out.push_byte(identity.capture_mode)
+}
+
+pub fn CaptureIdentity.read(bytes: [u8]) -> CaptureIdentity fails { record.Invalid } {
+    let at: u64 = 0
+    let version = record.columnar.leaf.take_varint(bytes, mut at)?
+    if version != IDENTITY_VERSION { fail record.Invalid { why: "a capture identity of version $version; this build reads version $IDENTITY_VERSION only" } }
+    let stored = record.columnar.leaf.take(bytes, mut at, 32)?
+    let schema: [u8; 32] = [0; 32]
+    for i in 0..32u64 { schema[i] = stored[i] }
+    let campaign_bytes = record.columnar.leaf.take_varint(bytes, mut at)?
+    let campaign = record.columnar.leaf.take(bytes, mut at, campaign_bytes)?.to_vec()
+    let content_bytes = record.columnar.leaf.take_varint(bytes, mut at)?
+    let content = record.columnar.leaf.take(bytes, mut at, content_bytes)?.to_vec()
+    let capture_mode = record.columnar.leaf.take_byte(bytes, mut at)?
+    record.columnar.leaf.finish(bytes, at)?
+    CaptureIdentity { schema, campaign, content, capture_mode }
+}

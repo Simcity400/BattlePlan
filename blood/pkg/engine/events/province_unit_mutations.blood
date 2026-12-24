@@ -1,6 +1,10 @@
+/// Where a unit enters or leaves a province.
 namespace engine.events
 
 @derive(Copy)
 pub struct ProvinceUnitMutations {}
 
-pub fn ProvinceUnitMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }
+pub fn ProvinceUnitMutations.mutations() -> [MutationSite; 2] { [
+    change_at("add_unit", 0xeeb1d0)
+    change_at("remove_unit", 0xef10d0)
+] }

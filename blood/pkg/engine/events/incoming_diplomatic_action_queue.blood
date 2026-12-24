@@ -1,8 +1,31 @@
+/// The offers that wait for a country's answer: its queue of `CIncomingDiplomaticAction`, each around the action itself.
 namespace engine.events
 
 @derive(Copy)
 pub struct IncomingDiplomaticActionQueue {}
+priv const IncomingDiplomaticActionQueue.ACTIONS: engine.memory.Field<IncomingDiplomaticActionQueue, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+priv const IncomingDiplomaticActionQueue.OWNER: engine.memory.Field<IncomingDiplomaticActionQueue, u32> = engine.memory.Field { offset: 0x20 }
 
+@derive(Copy)
+priv struct IncomingDiplomaticAction {}
+priv const INCOMING_ACTION_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2aaf838 }
+priv const INCOMING_ACTION_KIND: u32 = 4713
+priv const IncomingDiplomaticAction.TABLE: engine.memory.Field<IncomingDiplomaticAction, u64> = engine.memory.Field { offset: 0 }
+priv const IncomingDiplomaticAction.REFERENCE: engine.memory.Field<IncomingDiplomaticAction, u64> = engine.memory.Field { offset: 0x8 }
+priv const IncomingDiplomaticAction.STATUS: engine.memory.Field<IncomingDiplomaticAction, u8> = engine.memory.Field { offset: 0x10 }
+priv const IncomingDiplomaticAction.BODY: engine.memory.Field<IncomingDiplomaticAction, u64> = engine.memory.Field { offset: 0x18 }
+
+@derive(Copy)
+priv struct DiplomaticActionBody {}
+priv const DiplomaticActionBody.ACTION_TYPE: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x10 }
+priv const DiplomaticActionBody.ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x14 }
+priv const DiplomaticActionBody.ORIGINAL_ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x18 }
+priv const DiplomaticActionBody.RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x1c }
+priv const DiplomaticActionBody.ORIGINAL_RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x20 }
+priv const DiplomaticActionBody.HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x30 }
+priv const DiplomaticActionBody.LAST_COMMAND_HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x48 }
+
+/// `ordinal` is the place in the country's queue, which can have empty ones.
 @derive(Copy, Eq)
 pub struct IncomingDiplomaticActionQueueRow {
     pub country: u32
@@ -18,4 +41,39 @@ pub struct IncomingDiplomaticActionQueueRow {
     pub last_command_hour: i32
 }
 
-pub fn IncomingDiplomaticActionQueue.walk(game_state: u64, mut output: Vec<IncomingDiplomaticActionQueueRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_ACTION_FIELD: str = "incoming diplomatic action field unreadable or address overflow"
+
+/// Reads the offers of every country.
+pub fn IncomingDiplomaticActionQueue.walk(game_state: u64, mut output: Vec<IncomingDiplomaticActionQueueRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let queue = value_at<u64>(country.pointer, engine.country.Country.INCOMING_ACTION_QUEUE.offset, NO_ACTION_FIELD, NO_ACTION_FIELD)?
+        if queue == 0 { continue }
+        if take(object(queue), IncomingDiplomaticActionQueue.OWNER, NO_ACTION_FIELD, NO_ACTION_FIELD)? != country.id { return refused("incoming diplomatic action queue owner differs from its country")? }
+        let actions = need(object(queue).list(IncomingDiplomaticActionQueue.ACTIONS, 8), "incoming diplomatic action queue header unreadable or invalid")?
+        actions.pointers("incoming diplomatic action pointer unreadable") { ordinal, action => if action != 0 { output.push(read_offer(action, country.id, ordinal)?) } }?
+    }
+}
+priv fn read_offer(action: u64, country: u32, ordinal: u32) -> IncomingDiplomaticActionQueueRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 32] = [0; 32]
+    fill(action, mut head, "incoming diplomatic action identity unreadable")?
+    if held(head, IncomingDiplomaticAction.TABLE) != site(INCOMING_ACTION_TABLE_RVA, "module address overflow")? { return refused("incoming diplomatic action vtable mismatch")? }
+    let handle = held(head, IncomingDiplomaticAction.REFERENCE)
+    if handle.to_u32() != INCOMING_ACTION_KIND { return refused("incoming diplomatic action reference type mismatch")? }
+    let body = object<DiplomaticActionBody>(held(head, IncomingDiplomaticAction.BODY))
+    if body.address == 0 { return refused("queued incoming diplomatic action has a null body")? }
+    IncomingDiplomaticActionQueueRow {
+        country
+        ordinal
+        handle
+        status: held(head, IncomingDiplomaticAction.STATUS)
+        action_type: body.expect(DiplomaticActionBody.ACTION_TYPE, NO_ACTION_FIELD)?
+        actor: body.expect(DiplomaticActionBody.ACTOR, NO_ACTION_FIELD)?
+        original_actor: body.expect(DiplomaticActionBody.ORIGINAL_ACTOR, NO_ACTION_FIELD)?
+        recipient: body.expect(DiplomaticActionBody.RECIPIENT, NO_ACTION_FIELD)?
+        original_recipient: body.expect(DiplomaticActionBody.ORIGINAL_RECIPIENT, NO_ACTION_FIELD)?
+        hour: body.expect(DiplomaticActionBody.HOUR, NO_ACTION_FIELD)?
+        last_command_hour: body.expect(DiplomaticActionBody.LAST_COMMAND_HOUR, NO_ACTION_FIELD)?
+    }
+}
