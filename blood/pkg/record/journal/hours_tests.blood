@@ -46,12 +46,12 @@ priv fn provinces(hour: i32) -> Vec<record.tables.domains.world.ProvinceRow> fai
     rows
 }
 
-priv fn a_campaign(hour: i32) -> record.tables.TableRows fails { record.Invalid } {
+priv fn a_campaign(hour: i32) -> Vec<record.tables.domains.world.CampaignRow> fails { record.Invalid } {
     let row: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
     // A new text now and then.
-    row.id = std.bytes.of_str("campaign ${(hour - FIRST_HOUR) / 7}").to_vec()
+    row.id = std.bytes.of_str("campaign ${(hour - FIRST_HOUR) / 7}")
     row.start = .Value(.Some(FIRST_HOUR))
-    .Campaign([row])
+    [row]
 }
 
 priv fn PROVINCES() -> u64 { std.arena.Ordinal.index(record.tables.Table.Provinces) }
@@ -61,7 +61,7 @@ priv fn an_hour(hour: i32) -> record.frame.HourGiven fails { record.Invalid } {
     clock.hour = hour
     let given = record.frame.HourGiven { branch: 7, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
     given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] = .Rows(.Clock([clock]))
-    given.tables[std.arena.Ordinal.index(record.tables.Table.Campaign)] = .Rows(a_campaign(hour)?)
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Campaign)] = .Rows(.Campaign(a_campaign(hour)?))
     for id in 0..2u64 { given.metrics.table_ns[id] = 5 }
     given
 }
@@ -124,7 +124,8 @@ priv fn play(keeps: record.frame.Keeps, spools: bool) -> u64 needs { codec.zstd.
         } else {
             assert taking.store.tables[PROVINCES()].status == .Truncated { missing: 3 } && writer.rows(.Provinces)?.is_none()
         }
-        assert rows_of(.Campaign, taking.store.rows(1), writer.texts)? == a_campaign(hour)?
+        let campaign = rows_of(.Campaign, taking.store.rows(1), writer.texts)?
+        assert campaign is .Campaign(named) && named == a_campaign(hour)?
     }
     parts
 }

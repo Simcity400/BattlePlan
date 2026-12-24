@@ -1,30 +1,46 @@
-/// `parity_r6 COMMAND FOLDER ..`: the collector's journal and spool against what spool.rs wrote with the Rust app's own code.
+/// `parity_r6 COMMAND ..`: journal, spool and what surrounds them, against what spool.rs and session.rs wrote with the Rust app's own
+/// code.
 namespace parity_r6
 
-const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust"
+const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust\nhistory FOLDER ..\norders FOLDER ..\n    what FOLDER/given holds, compared with FOLDER/history.rust or FOLDER/orders.rust\ntold RECORDING ANSWERS\nspool FOLDER ANSWERS\ndamaged-files RECORDING FOLDER"
 
 struct Differs { why: str }
 
 fn differs(why: str) -> Differs { Differs { why: why.clone() } }
 
+priv fn compare(command: str, args: [str]) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    match command {
+        "hours" => compare_hours(args[0])?
+        "damaged" => compare_damaged(args[0])?
+        "history" => compare_history(args[0])?
+        "orders" => compare_orders(args[0])?
+        "told" => compare_told(args[0], args[1])?
+        "spool" => compare_spool(args[0], args[1])?
+        _ => compare_damaged_files(args[0], args[1])?
+    }
+}
+
 /// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < 2 || !(args[0] == "hours" || args[0] == "damaged") {
+    let takes: u64 = if args.is_empty() { 0 } else { match args[0] { "hours" | "damaged" | "history" | "orders" => 1, "told" | "spool" | "damaged-files" => 2, _ => 0 } }
+    if takes == 0 || args.len() < 2 || (args.len() - 1) % takes != 0 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
     let out = std.bytes.Bytes.new()
     let good = true
-    for folder in args.slice(1, args.len()) {
-        let said = provide { codec.zstd.Library } { if args[0] == "hours" { try compare_hours(folder) } else { try compare_damaged(folder) } }
+    let next: u64 = 1
+    while next < args.len() {
+        let said = provide { std.tasks.PoolTasks, codec.zstd.Library } { try compare(args[0], args.slice(next, next + takes)) }
         match said {
-            .Ok(told) => out.push_str("$folder: $told, 0 differ\n")
+            .Ok(told) => out.push_str("${args[next]}: $told, 0 differ\n")
             .Err(Differs { why }) => {
                 good = false
-                out.push_str("$folder: DIFFERS: $why\n")
+                out.push_str("${args[next]}: DIFFERS: $why\n")
             }
         }
+        next += takes
     }
     std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
     if good { 0 } else { 1 }

@@ -1,0 +1,80 @@
+namespace record.journal
+
+/// Writes two segments and brings each to the disk when it ended.
+priv fn write_synced(sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.make_dir_all(SESSION) catch { error => fail .File(error) }
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let done = try fill_synced(mut writer, sections)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer.finish(.Some(STOP))?
+}
+
+priv fn fill_synced(mut writer: JournalWriter, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    writer.controls([b"one".to_vec()])?
+    let ended = writer.next_segment()?
+    if move ended is .Some(file) {
+        let done = try std.sys.Fs.sync(file, .Ordered)
+        std.sys.Fs.close_quiet(move file)
+        done catch { error => fail .File(error) }
+    }
+    writer.run(7, RUN_WHY, -3)?
+    for witness in WITNESSES { writer.hour(witness, b"manifest", sections)? }
+}
+
+priv fn left_of(name: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.read(std.path.join(SESSION, name))) is .Ok(bytes) { bytes.len() } else { 0 } }
+
+/// Whether what the journal tells is a beginning of the whole one, without a word of refusal unless its first segment is gone.
+priv fn tells_a_beginning(whole: [str]) -> bool needs { std.sys.Fs } {
+    let answer = try told(SESSION, 100)
+    match answer {
+        .Ok(words) => {
+            let kept = words.len()
+            if kept > 0 && words[kept - 1].starts_with("damage") { kept -= 1 }
+            kept <= whole.len() && words[..kept] == whole[..kept]
+        }
+        .Err(_) => left_of("columnar.0.0.h4j") < MAGIC.len()
+    }
+}
+
+priv layer Stopping(whole: Vec<str>): std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { () }
+    fn run() fails { std.sys.IoError } { write_synced(b"sections") catch { why => fail std.sys.io(.Invalid, why.text()) } }
+    fn verify() -> bool fails { std.sys.IoError } { tells_a_beginning(whole) }
+}
+
+test "a power cut at any write leaves a journal that tells its beginning" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        write_synced(b"sections")?
+        let whole = told(SESSION, 100)?
+        assert whole.len() == 8
+        provide { Stopping(whole) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 12
+            assert swept.passed()
+        }
+    }
+}
+
+test "a disk that is full keeps every hour it took, and the journal goes on when there is room again" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+        defer writer.close()
+        let _ = is_none(writer.next_segment()?)
+        writer.run(7, RUN_WHY, -3)?
+        let used = left_of("columnar.0.0.h4j") + left_of("columnar.0.1.h4j")
+        for room in 1..60u64 {
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: used + room })
+            let taken = try writer.hour(.None, b"manifest", b"some sections of an hour that needs more room than this")
+            assert taken.is_err()
+        }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        assert told(SESSION, 100)?.len() == 3
+        writer.hour(.None, b"manifest", b"sections")?
+        let words = told(SESSION, 100)?
+        assert words.len() == 4 && words[3].starts_with("hour unseen manifest 8")
+    }
+}

@@ -1,12 +1,22 @@
-"""Builds the Rust side: spool.rs beside the Rust app's own crates, on Boat.
+"""Builds the Rust side: spool.rs and session.rs beside the Rust app's own crates, on Boat.
 
     python blood/parity/R6/reference.py TREE OUT
 
-TREE: a worktree of the Rust app at the reference commit; it gets the file as an example of replay-live. OUT gets r6_spool.exe:
+TREE: a worktree of the Rust app at the reference commit; it gets the files as examples of replay-live, and two functions of
+replay::campaign that only the crate itself could call become public. OUT gets r6_spool.exe:
 
     r6_spool.exe hours RECORDING FOLDER SEED HOURS    hands recorded hours over as a collector does: FOLDER/given, and the spool and journal in FOLDER/rust
     r6_spool.exe damaged FOLDER SEED COUNT            reads them cut off and damaged: FOLDER/cases and FOLDER/damaged.rust
     r6_spool.exe read FOLDER OUT                      tells what a spool and a journal hold, also those that ours wrote
+
+and r6_session.exe:
+
+    r6_session.exe told RECORDING OUT                 what a recording says beside its hours, and OUT.state, the recorder's entry
+    r6_session.exe spool FOLDER OUT                   the history that a spool tells
+    r6_session.exe damaged RECORDING FOLDER SEED COUNT    the same of damaged copies: FOLDER/cases and FOLDER/damaged.rust
+    r6_session.exe commands FOLDER SEED COUNT         made-up players' commands: FOLDER/given and FOLDER/orders.rust
+    r6_session.exe orders RECORDING FOLDER            the same for the commands of a recording
+    r6_session.exe history FOLDER SEED COUNT          made-up records: FOLDER/given and FOLDER/history.rust
 """
 from pathlib import Path
 import shutil
@@ -16,9 +26,15 @@ import sys
 tree, out = map(Path, sys.argv[1:3])
 examples = tree / "crates/replay-live/examples"
 examples.mkdir(exist_ok=True)
-shutil.copyfile(Path(__file__).with_name("spool.rs"), examples / "r6_spool.rs")
+for name in ["spool", "session"]:
+    shutil.copyfile(Path(__file__).with_name(f"{name}.rs"), examples / f"r6_{name}.rs")
 manifest = tree / "crates/replay-live/Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
 if "crc32fast" not in text:
-    manifest.write_text(text.replace("serde_json.workspace = true\n", 'serde_json.workspace = true\n\n[dev-dependencies]\ncrc32fast = "1"\n', 1), encoding="utf-8", newline="\n")
-subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "replay-live", "--example", "r6_spool", "--out", str(out)], cwd=tree, check=True)
+    manifest.write_text(text.replace("serde_json.workspace = true\n", 'serde_json.workspace = true\n\n[dev-dependencies]\ncrc32fast = "1"\nreplay-capture-spool = { workspace = true, features = ["test-support"] }\n', 1), encoding="utf-8", newline="\n")
+campaign = tree / "crates/replay/src/campaign.rs"
+text = campaign.read_text(encoding="utf-8")
+for name in ["build_history", "validate_records"]:
+    text = text.replace(f"\nfn {name}(", f"\npub fn {name}(")
+campaign.write_text(text, encoding="utf-8", newline="\n")
+subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "replay-live", "--example", "r6_spool", "--example", "r6_session", "--out", str(out)], cwd=tree, check=True)

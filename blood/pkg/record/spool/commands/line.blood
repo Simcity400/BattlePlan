@@ -1,0 +1,79 @@
+/// The commands along a line of history, which goes through several branches.
+namespace record.spool.commands
+
+/// The hours that a line takes from one branch.
+@derive(Copy, Eq)
+pub struct LinePiece {
+    pub branch: u64
+    pub first_hour: i32
+    pub last_hour: i32
+    /// Where the branch says it begins, which can be before its first recorded hour.
+    pub declared: i32
+    /// Whether its first hour is also the last one of the piece before.
+    pub shares_first: bool
+    /// The session in which a load led here.
+    pub load_session: Option<u64>
+}
+
+/// The hours of which each piece's commands count.
+priv fn command_hours(pieces: [LinePiece], at: u64) -> (i32, i32) {
+    let piece = pieces[at]
+    let last = piece.last_hour
+    if at + 1 < pieces.len() {
+        let next = pieces[at + 1]
+        last = std.num.min(last, if next.shares_first { next.first_hour } else { next.declared.saturating_sub(1) })
+    }
+    (std.num.min(piece.declared, piece.first_hour), last)
+}
+
+/// The tick from which a load took time: the last one of the world before, when nothing is missing between the two.
+priv fn load_from_qpc(before: Timeline, after: Timeline, session: u64) -> Option<u64> {
+    if before.key.session != session || after.key.session != session || before.key.capture != after.key.capture || before.key.world >= after.key.world { return .None }
+    let .Some(ended) = before.last_packet_to else { return .None }
+    let .Some(began) = after.first_packet_from else { return .None }
+    if ended < began || after.spans.is_empty() || before.spans.is_empty() { return .None }
+    let resumed = after.spans[0]
+    if resumed.hour != after.hours.0 || before.spans[before.spans.len() - 1].to_qpc > resumed.from_qpc { return .None }
+    let .Some(kept) = before.measure_clock(before.hours.0, before.hours.1) else { return .None }
+    let is_adjacent = resumed.hour == kept.last_hour || resumed.hour == kept.last_hour.saturating_add(1)
+    if kept.last_hour == before.hours.1 && is_adjacent { .Some(kept.to_qpc) } else { .None }
+}
+
+/// Counts the commands along a line. Without pieces it is `fallback_branch` alone. The clock's reports are those of the first piece.
+pub fn index_line(sessions: [record.records.Session], controls: [record.records.Control], pieces: [LinePiece], fallback_branch: u64, check: () -> () fails E) -> Index needs { codec.zstd.Library } fails { record.Invalid, E } {
+    if pieces.is_empty() { return index(sessions, controls, fallback_branch, check)? }
+    let whole: Option<Index> = .None
+    for at in 0..pieces.len() {
+        let held = index(sessions, controls, pieces[at].branch, check)?
+        let (first, last) = command_hours(pieces, at)
+        held.hotjoin_commands.retain({ command => first <= command.hour && command.hour <= last })
+        for i in 0..held.timelines.len() { held.timelines[i].keep(first, last) }
+        let .Some(line) = whole else {
+            whole = .Some(held)
+            continue
+        }
+        if pieces[at].load_session is .Some(session) && !line.timelines.is_empty() && !held.timelines.is_empty() { held.timelines[0].load_from_qpc = load_from_qpc(line.timelines[line.timelines.len() - 1], held.timelines[0], session) }
+        let Index { recorded, lost_observations, unattributed_commands, players, hotjoin_commands, timelines, scanned, .. } = move held
+        line.recorded = line.recorded || recorded
+        line.lost_observations += lost_observations
+        line.unattributed_commands += unattributed_commands
+        line.scanned += scanned
+        for player in move players { line.players.push(player) }
+        for command in move hotjoin_commands { line.hotjoin_commands.push(command) }
+        for timeline in move timelines { line.timelines.push(timeline) }
+        whole = .Some(line)
+    }
+    let .Some(line) = whole else { fail invalid("a line has no pieces") }
+    line
+}
+
+/// Leaves out the players who were seen only after these hours.
+priv fn Timeline.keep(mut timeline: Timeline, first: i32, last: i32) {
+    timeline.hours = (first, last)
+    let until = timeline.bounds(first, last)
+    for i in 0..timeline.players.len() {
+        let known = if until is .Some((_, to)) { timeline.players[i].seen.view_of().partition_point({ seen => seen.actor.at_qpc <= to }) } else { 0 }
+        timeline.players[i].seen.truncate(known)
+    }
+    timeline.players.retain({ player => !player.seen.is_empty() })
+}

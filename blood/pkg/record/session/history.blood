@@ -74,7 +74,14 @@ pub fn CampaignHistory.of(campaign: [u8], identity: record.identity.Identity, re
     history
 }
 
-priv fn CampaignHistory.place_of(history: CampaignHistory, branch: u64) -> Option<u64> { history.branches.find_index({ held => held.start.id == branch }) }
+/// Of two branches with one number, which no recorder writes, the later one counts.
+priv fn CampaignHistory.place_of(history: CampaignHistory, branch: u64) -> Option<u64> {
+    for back in 0..history.branches.len() {
+        let at = history.branches.len() - 1 - back
+        if history.branches[at].start.id == branch { return .Some(at) }
+    }
+    .None
+}
 
 priv fn CampaignHistory.tail_at(history: CampaignHistory, session: u64) -> Option<u64> { history.tails.find_index({ tail => tail.session == session }) }
 

@@ -36,7 +36,7 @@ priv fn an_encoder() -> record.frame.FrameEncoder {
 /// Two segments: a session with some hours, and the same branch gone on with until the collector lets go.
 priv fn write_two(mut writer: SpoolWriter) needs { std.sys.Fs, codec.zstd.Library } fails { Failed, record.Invalid, record.frame.Refused } {
     let encoder = an_encoder()
-    let context = [Sealed.record(.SessionStart(a_session()))?, Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(a_witness(FIRST))?]
+    let context: Vec<Sealed> = [Sealed.record(.SessionStart(a_session()))?, Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(a_witness(FIRST))?]
     context.push(a_frame(mut encoder, 1, FIRST, false)?)
     writer.start(context, true, 0)?
     for hour in FIRST + 1..FIRST + 5 {
@@ -54,16 +54,10 @@ test "a spool reads back as it was written, and cut anywhere it keeps what stand
     provide { std.sys.MemFs, codec.zstd.Library } {
         std.sys.Fs.make_dir_all(FOLDER)?
         let writer = SpoolWriter.new(FOLDER, 0)
-        let mark_early = writer.mark()
-        let written = write_two(mut writer) catch {
-            Failed.Wrong { why } => why.clone()
-            Failed.File(_) => "a file"
-            record.Invalid { why } => why
-            record.frame.Refused { why } => why
-        }
+        defer writer.close()
+        assert writer.mark().is_none()
+        write_two(mut writer)?
         let mark = writer.mark()
-        writer.close()
-        assert written == () && mark_early.is_none()
         assert mark is .Some(last) && last.segment == 1 && last.frames == 6
         let segments = recover_folder(FOLDER)?
         assert segments.len() == 2 && segments[0].0 == 0 && segments[1].0 == 1

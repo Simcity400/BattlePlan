@@ -1,0 +1,192 @@
+namespace record.session
+
+priv const START: i32 = 60_000
+priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+
+priv fn an_identity(version: str) -> record.identity.Identity {
+    record.identity.Identity {
+        game_version: version.clone(), exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Unchecked
+    }
+}
+
+priv fn a_session(id: u64) -> record.records.Session {
+    record.records.Session { id, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity: an_identity("1.20.2") }
+}
+
+priv fn a_branch(id: u64, session: u64, first_hour: i32) -> record.records.BranchStart {
+    record.records.BranchStart { id, session, loaded_hour: .None, first_hour, parent: .Unknown, reason: if id == session { .SessionStart } else { .LoadSignal } }
+}
+
+/// Session 1 with branches 1 and 2, session 3 with branch 3.
+priv fn some_records() -> record.records.CampaignRecords {
+    let records = record.records.CampaignRecords.none()
+    records.sessions = [a_session(1), a_session(3)]
+    records.branches = [a_branch(1, 1, START), a_branch(2, 1, START + 10), a_branch(3, 3, START + 20)]
+    records
+}
+
+priv fn hours(branch: u64, first: i32, last: i32) -> HoursHeld { HoursHeld { branch, first, last, load_signal: .Some(branch.to_i64()) } }
+
+priv fn commands(session: u64, start: record.records.BranchStart, qpc: u64, hour: i32) -> record.records.Control needs { codec.zstd.Library } fails { record.Invalid } {
+    let campaign: [u8; 36] = [0; 36]
+    let letters = std.bytes.of_str(CAMPAIGN)
+    for i in 0..36u64 { campaign[i] = letters[i] }
+    let packet = record.records.Packet.pack(record.records.PacketHead { branch: start.id, capture: 1, world: 2, ordinal: 4, from_qpc: 1, to_qpc: qpc, lost: 0 }, record.records.Batch.none())?
+    packet.phase = .Some(record.records.Phase { start, campaign, qpc, hour, load_signal: 0 })
+    .PlayerCommands { session, packet }
+}
+
+test "the recorder's state reads back, and a later format is refused" {
+    let state = RecorderState {
+        source: "C:/sessions/one", capture: 2, at: JournalPlace { segment: 3, read: 400 }, saved: .Earlier(record.file.RevisionPlace { number: 7, length: 9_000, digest: (1, std.u64.MAX) })
+        identity: [], campaign: std.bytes.of_str(CAMPAIGN), records: [1, 2, 3], run: .Some(RunStarted { run: 5, branch: 6, why: 2, first_hour: -3 }), intake: [9], writers: []
+    }
+    let bytes = state.encode()
+    assert RecorderState.read(bytes)? == state
+    assert state.campaign_named()? == .Some(std.bytes.of_str(CAMPAIGN))
+    for length in 0..bytes.len() { assert (try RecorderState.read(bytes[..length])).is_err() }
+    let longer = bytes.clone()
+    longer.push(0)
+    assert (try RecorderState.read(longer)).is_err()
+    let later = bytes.clone()
+    later[0] = 2
+    assert (try RecorderState.read(later)) is .Err(record.Invalid { why }) && why == "The recording's resume entry is of format 2; this build takes up format 1"
+    let outside = RecorderState.outside([])
+    assert RecorderState.read(outside.encode())? == outside && outside.campaign_named()?.is_none()
+}
+
+test "records are added piece by piece" {
+    provide { codec.zstd.Library } {
+        let first = some_records()
+        let second = record.records.CampaignRecords.none()
+        second.gaps = [record.records.Gap { branch: 2, first_hour: START + 12, last_hour: START + 13, reason: "a reason" }]
+        let runs = [RunStarted { run: 0, branch: 1, why: 0, first_hour: START }, RunStarted { run: 1, branch: 2, why: 3, first_hour: -1 }]
+        let (records, begun) = (record.records.CampaignRecords.none(), Vec<RunStarted>.new())
+        add_records(encode_records(first, runs[..1])?, mut records, mut begun)?
+        add_records(encode_records(second, runs[1..])?, mut records, mut begun)?
+        assert records.sessions == first.sessions && records.branches == first.branches && records.gaps == second.gaps && begun.view_of() == runs
+        let bytes = encode_records(second, runs)?
+        for length in 0..bytes.len() { assert (try add_records(bytes[..length], mut records, mut begun)).is_err() }
+    }
+}
+
+test "a session goes on where it was last seen" {
+    provide { codec.zstd.Library } {
+        let records = some_records()
+        let held = [hours(1, START, START + 5), hours(2, START + 10, START + 14), hours(3, START + 20, START + 22)]
+        let history = CampaignHistory.of(std.bytes.of_str(CAMPAIGN), an_identity("1.20.2"), records, held)?
+        assert history.branches[0].hours.len() == 6 && history.branches[0].last_missing_hour.is_none()
+        assert history.tail(1) == .Some(SessionTail { session: 1, branch: 2, hour: START + 14, load_signal: .Some(2), is_recorded: true })
+        let tracker = history.tracker_for(a_session(1))?
+        assert tracker.last_seen() == .Some((2, START + 14)) && tracker.last_load_signal() == .Some(2)
+        // A session nobody knows begins anew behind all others.
+        assert history.tracker_for(a_session(9))?.last_seen().is_none()
+
+        // Hours that are missing behind the last recorded one are not recorded again.
+        records.gaps = [record.records.Gap { branch: 2, first_hour: START + 15, last_hour: START + 17, reason: "a reason" }]
+        let gone_on = CampaignHistory.of(std.bytes.of_str(CAMPAIGN), an_identity("1.20.2"), records, held)?
+        assert gone_on.tracker_for(a_session(1))?.last_seen() == .Some((2, START + 17))
+
+        // Commands behind the last hour count, those before it don't.
+        records.gaps = []
+        records.controls = [.ClockWitness { session: 1, qpc: 100, hour: START + 14, load_signal: .Some(2) }, commands(1, records.branches[1], 90, START + 13)?]
+        assert CampaignHistory.of([], an_identity("1.20.2"), records, held)?.tail(1) is .Some(tail) && tail.hour == START + 14 && tail.is_recorded
+        records.controls.push(commands(1, records.branches[1], 110, START + 16)?)
+        let followed = CampaignHistory.of([], an_identity("1.20.2"), records, held)?
+        assert followed.tail(1) == .Some(SessionTail { session: 1, branch: 2, hour: START + 16, load_signal: .None, is_recorded: false })
+        assert followed.tracker_for(a_session(1))?.last_seen() == .Some((2, START + 16))
+        records.controls = [commands(1, records.branches[1], 110, START + 16)?]
+        assert (try CampaignHistory.of([], an_identity("1.20.2"), records, held)) is .Err(record.Invalid { why }) && why == "frame and command phase order has no clock witness"
+    }
+}
+
+test "a history that contradicts itself is refused" {
+    let records = some_records()
+    for held in [[hours(4, 0, 1)], [hours(1, START, START + 5), hours(1, START + 5, START + 6)], [hours(1, START + 5, START)]] { assert (try CampaignHistory.of([], an_identity("1.20.2"), records, held)).is_err() }
+    let history = CampaignHistory.of([], an_identity("1.20.2"), records, [hours(1, START, START)])?
+    let other = a_session(1)
+    other.identity = an_identity("1.20.3")
+    assert (try history.tracker_for(other)) is .Err(record.Invalid { why }) && why == "existing campaign replay has different content"
+    let mapped = a_session(9)
+    mapped.capture_mode = .Map
+    assert (try history.tracker_for(mapped)) is .Err(record.Invalid { why }) && why == "existing campaign replay has another capture mode; record into a new file"
+    let changed = a_session(1)
+    changed.process_id = 5
+    assert (try history.tracker_for(changed)) is .Err(record.Invalid { why }) && why == "same process session has conflicting collector or content metadata"
+    assert (try history.tracker_for(a_session(3))) is .Err(record.Invalid { why }) && why == "existing process session has no witnessed frame or command phase to resume"
+}
+
+priv fn refuses(records: record.records.CampaignRecords) -> bool {
+    let held = records.clone()
+    (try check_records(mut held, an_identity("1.20.2"), [])).is_err()
+}
+
+test "records that nobody can read are taken out with a warning, and others refuse the recording" {
+    let good = some_records()
+    good.gaps = [record.records.Gap { branch: 1, first_hour: START, last_hour: START, reason: "" }]
+    assert check_records(mut good, an_identity("1.20.2"), []) is .Ok(check) && check.warnings.is_empty() && good.gaps.len() == 1
+    good.gaps.push(record.records.Gap { branch: 8, first_hour: START, last_hour: START, reason: "" })
+    good.controls = [.Detach { session: 4, last_hour: .None }]
+    let check = check_records(mut good, an_identity("1.20.2"), [])?
+    assert check.damaged_parts == 2 && good.gaps.len() == 1 && good.controls.is_empty()
+    assert check.warnings == ["Unreadable gap metadata: gap refers to an unknown branch", "Unreadable controls: replay control refers to an unknown session"]
+    for (controls, why) in [
+        ([record.records.Control.EventLoss { session: 1, branch: 3, after_hour: 1, hour: 2 }], "event loss refers to another session's branch")
+        ([.EventLoss { session: 1, branch: 1, after_hour: 1, hour: 2 }, .EventLoss { session: 1, branch: 1, after_hour: 1, hour: 2 }], "event loss is recorded twice")
+        ([.Partial { session: 1, reason: " ", failed_hour: .None }], "duplicate or invalid partial capture")
+        ([.Partial { session: 1, reason: "a", failed_hour: .None }, .Partial { session: 1, reason: "b", failed_hour: .None }], "duplicate or invalid partial capture")
+    ] {
+        good.controls = controls
+        assert check_records(mut good, an_identity("1.20.2"), [])?.warnings == ["Unreadable controls: $why"]
+    }
+    assert refuses(record.records.CampaignRecords.none())
+    let twice = some_records()
+    twice.sessions.push(a_session(1))
+    assert refuses(twice)
+    let unknown = some_records()
+    unknown.branches.push(a_branch(4, 9, START))
+    assert refuses(unknown)
+    let begun_twice = some_records()
+    begun_twice.branches[1].reason = .SessionStart
+    assert refuses(begun_twice)
+}
+
+test "game facts belong to the content they were packed for" {
+    provide { std.sys.MemFs } {
+        let bytes = encode_facts(an_identity("1.20.2"), [7, 8, 9])?
+        assert facts_for(bytes, an_identity("1.20.2")) == .Some([7, 8, 9]) && facts_for(bytes, an_identity("1.20.3")).is_none()
+        assert (try encode_facts(an_identity("1.20.2"), [])).is_err()
+        for length in 0..bytes.len() - 2 { assert facts_for(bytes[..length], an_identity("1.20.2")).is_none() }
+        std.sys.Fs.write("/$FACTS_FILE", bytes)?
+        let file = std.sys.Fs.open("/$FACTS_FILE", .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        assert facts_place(file, an_identity("1.20.2"))? == .Some((bytes.len() - 3, 3)) && facts_place(file, an_identity("1.20.3"))?.is_none()
+    }
+}
+
+test "packing pays for its bytes only while the game runs" {
+    assert Manner.Background.workers(16) == 1 && Manner.CatchUp.workers(16) == 4 && Manner.CatchUp.workers(4) == 2 && Manner.Foreground.workers(16) == 8 && Manner.Foreground.workers(1) == 1
+    let quarter: u64 = 250_000_000
+    // After a rest 8 MiB are free, then each MiB takes a 32nd of a second.
+    assert due_after(0, 10 * quarter, 8 << 20) == 10 * quarter && due_after(10 * quarter, 10 * quarter, 8 << 20) == 11 * quarter
+    assert due_after(20 * quarter, 10 * quarter, 32 << 20) == 24 * quarter && due_after(0, 0, 1 << 20) == quarter / 8
+    provide { std.sys.Clock.Live } {
+        let pace = Pace.new()
+        assert pace.manner().name() == "background" && pace.piece(1 << 20) == 64 << 10 && pace.piece(9) == 9
+        pace.count(.Pack, 0)
+        assert pace.timings()[1].is_none()
+        pace.set_behind(true)
+        // Nothing to pay, so it comes back at once.
+        pace.spend(std.u64.MAX / 4)
+        assert pace.manner().name() == "catch_up_normal"
+        pace.set_behind(false)
+        assert pace.manner() == .Background
+        pace.promote()
+        pace.spend(std.u64.MAX / 4)
+        assert pace.manner().name() == "foreground" && pace.piece(1 << 20) == 1 << 20
+        pace.count(.Pack, 0)
+        assert pace.timings()[1].is_some() && pace.timings()[0].is_none()
+        pace.close()
+    }
+}

@@ -119,7 +119,8 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
         hours += 1
     }
     let last = given.field()
-    spool.append(sealed(decoded(last)?)?, 0) catch { why => fail Differs { why: why.text() } }
+    let ending = sealed(decoded(last)?)?
+    spool.append(ending, 0) catch { why => fail Differs { why: why.text() } }
     spool.finish(0) catch { why => fail Differs { why: why.text() } }
     journal.controls([last]) catch { why => fail Differs { why: why.text() } }
     if given.at != given.bytes.len() { fail differs("the hours are not read whole") }
