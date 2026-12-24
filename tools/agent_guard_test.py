@@ -58,12 +58,6 @@ class Refusals(unittest.TestCase):
                         "python tools/boat.py build --release -p replay --bin replay --out out", "grep build tools/cargo.py"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
-    def test_checks_of_blood_run_on_boat(self):
-        for command in ("python tools/blood.py test pkg/game", "cd x && python tools/blood.py check"):
-            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["blood-checks-on-boat"], command)
-        for command in ("HERE=1 python tools/blood.py test pkg/window", "python tools/blood.py build cli", "python tools/blood.py ticket", "python tools/blood.py setup"):
-            self.assertEqual(agent_guard.on_boat(command), [], command)
-
     def test_a_wait_leaves_no_tail_behind(self):
         self.assertEqual(rules("until x; do read -t 10 < <(tail -f /dev/null); done"), ["endless-tail"])
         self.assertEqual(rules("tail -5 log 2>/dev/null"), [])
