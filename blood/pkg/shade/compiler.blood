@@ -1,11 +1,16 @@
-/// Turns the game's HLSL into SPIR-V with the pinned `dxcompiler.dll`, which is called through its COM tables.
-/// Windows only so far: Linux loads `libdxcompiler.so` with `dlopen`.
+/// Turns the game's HLSL into SPIR-V with the pinned `dxcompiler.dll`, or `libdxcompiler.so`, which is called through its
+/// COM tables. They are the same on both systems.
 namespace shade
 
 pub extern service Loader {
-    priv fn load(path: u64) -> u64 = "LoadLibraryW";
-    priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os = "windows") priv fn load(path: u64) -> u64 = "LoadLibraryW";
+    @target(os = "windows") priv fn address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os = "linux") priv fn open(path: u64, how: i32) -> u64 = "dlopen";
+    @target(os = "linux") priv fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "dlsym";
 }
+
+/// `RTLD_NOW`.
+const AT_ONCE: i32 = 2
 
 /// What compiling a shader needs. `main` provides the services by name, `Com` inside the others.
 pub bundle Compiling = { Loader, Com, wgpu.Memory, std.Unsafe }
@@ -71,9 +76,9 @@ priv fn let_go(this: u64) needs { Com, std.Unsafe } { let _ = Com.release(method
 pub fn ShaderCompiler.open(library: str) -> ShaderCompiler needs { Compiling } fails { ShaderFault } {
     let room = wgpu.Room.open()
     defer wgpu.Room.close(move room)
-    let module = Loader.load(wide(library, mut room))
+    let module = if std.os.target() is .Windows { Loader.load(wide(library, mut room)) } else { Loader.open(room.bytes("$library\0"), AT_ONCE) }
     if module == 0 { fail ShaderFault { why: "$library did not load" } }
-    let entry = Loader.address(module, c"DxcCreateInstance")
+    let entry = if std.os.target() is .Windows { Loader.address(module, c"DxcCreateInstance") } else { Loader.symbol(module, c"DxcCreateInstance") }
     if entry == 0 { fail ShaderFault { why: "$library has no DxcCreateInstance" } }
     let out = room.space(8)
     if Com.create(entry, COMPILER_CLASS, COMPILER, out) < 0 { fail ShaderFault { why: "$library made no compiler" } }
@@ -102,11 +107,23 @@ priv fn c_text(at: u64) -> str needs { wgpu.Memory, std.Unsafe } {
     std.text.from_utf8_lossy(wgpu.bytes_at(at, length))
 }
 
-/// Windows' wide text, ended by a zero.
+/// The system's wide text, ended by a zero: two bytes a unit on Windows, four a letter elsewhere, where only plain words go
+/// this way.
 priv fn wide(word: str, mut room: wgpu.Room) -> u64 needs { wgpu.Memory } {
-    let units = std.utf16.utf8_to_utf16(word)
-    units.push(0)
-    room.halves(units)
+    if std.os.target() is .Windows {
+        let units = std.utf16.utf8_to_utf16(word)
+        units.push(0)
+        room.halves(units)
+    } else {
+        let letters: Vec<u32> = []
+        let bytes: [u8] = word
+        for byte in bytes {
+            assert byte < 128
+            letters.push(byte.to_u32())
+        }
+        letters.push(0)
+        room.words(letters)
+    }
 }
 
 priv fn blob_bytes(blob: u64) -> Vec<u8> needs { Com, wgpu.Memory, std.Unsafe } {

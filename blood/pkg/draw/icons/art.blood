@@ -1,15 +1,6 @@
-/// Pictures of the game and the app: what names one, and where it stands in a box.
+/// Pictures of the game and the app: what is known of one, and where it stands in a box. A picture is named by the handle of its
+/// `value.Art`.
 namespace draw.icons
-
-/// `handle` names the picture, `short` says it in words.
-@derive(Eq, Hash)
-pub struct Art { pub handle: str, pub short: str }
-pub const FLAG_NOT_RECORDED: str = "Flag Not Recorded"
-priv const MISSING: str = "missing/1/"
-/// A place where the recording holds no picture, with the reason.
-pub fn Art.missing(what: str, why: str) -> Art { Art { handle: "$MISSING$why", short: what.clone() } }
-pub fn Art.why_missing(art: Art) -> Option<str> { if art.handle.starts_with(MISSING) { .Some("${art.handle[MISSING.len()..]}") } else { .None } }
-pub fn Art.is_flag(art: Art) -> bool { art.handle.contains("flag-chain/1/") || art.why_missing() == .Some(FLAG_NOT_RECORDED.clone()) }
 
 /// What is known of a picture without drawing it. `content` is the part that is not empty.
 @derive(Copy, Eq)
