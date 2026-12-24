@@ -27,5 +27,5 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         }
         std.sys.write_text(given[2], answer)?
         0
-    } catch { _ => 1 }
+    } catch { std.sys.IoError { .. } => 1 }
 }

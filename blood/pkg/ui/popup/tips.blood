@@ -14,12 +14,10 @@ pub fn Tips.turn(mut t: Tips, router: ui.route.Router, has_moved: bool, told: [u
     t.over.retain { own => !is_away && router.is_hovered(own.key) }
     if is_away { return }
     for key in router.hovered { if !(t.over.any { own => own.key == key }) { t.over.push(Over { key }) } }
-    for i in 0..t.over.len() {
-        let own = t.over[i]
+    for own in mut t.over {
         own.is_armed = own.is_armed || has_moved
         own.is_spent = own.is_spent || router.is_held(own.key) || was_clicked(told, own.key)
         if !own.is_armed || own.is_spent { own.since = .None } else { if own.since is .None { own.since = .Some(now) } }
-        t.over[i] = own
     }
 }
 priv fn was_clicked(told: [ui.route.Told], key: draw.marks.Key) -> bool {

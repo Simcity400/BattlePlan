@@ -275,6 +275,7 @@ pub fn Field.follow(mut f: Field, caret: f32, width: f32, room: f32) {
     f.shift = f.shift.min(width - room).max(0.0)
 }
 /// The lines under what an input method holds: the part that is changing, and the rest.
+@derive(Copy)
 pub struct Underline { pub from: u64, pub to: u64, pub is_active: bool }
 pub fn Field.underlines(f: Field) -> Vec<Underline> {
     let (from, to) = f.selected()

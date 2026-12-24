@@ -5,6 +5,7 @@
 namespace ui.controls
 
 /// What things look like. `scale` is the pixels of a point.
+@derive(Copy)
 pub struct Look { pub c: view draw.style.ChromeStyle, pub frame: view draw.style.FrameStyle, pub tokens: view draw.style.Tokens, pub drawings: view draw.icons.Drawings, pub scale: f32, pub reduced: bool = false }
 /// What was drawn, from the lowest to the highest, each with the part of the window it is seen in. `clip` and `fade` are those of what
 /// comes next.
@@ -19,7 +20,7 @@ priv fn faded(move shape: draw.shapes.Shape, by: f32) -> draw.shapes.Shape {
         .Box(own) => .Box(draw.shapes.Box { fill: own.fill.faded(by), line: thin(own.line, by), ..own })
         .Words(own) => .Words(draw.shapes.Words { fade: own.fade * by, ..own })
         .Mesh(own) => {
-            for i in 0..own.corners.len() { own.corners[i].ink = own.corners[i].ink.faded(by) }
+            for corner in mut own.corners { corner.ink = corner.ink.faded(by) }
             .Mesh(own)
         }
     }

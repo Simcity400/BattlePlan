@@ -133,13 +133,11 @@ pub fn first_focus(layers: [ui.route.Layer], layer: u64, wanted: Option<draw.mar
 /// What has just closed is shown once more as if it were open.
 pub fn Popups.step(mut p: Popups, dt: f32, motions: draw.style.Motions, reduced: bool) -> bool needs { sys.maths.C64 } {
     let is_moving = false
-    for i in 0..p.all.len() {
-        let own = p.all[i]
+    for own in mut p.all {
         if own.is_closing && !own.is_fresh && own.opacity.goal() != 0.0 { own.opacity.aim(0.0, motions.overlay_out, reduced) } else { if own.is_closing || !own.is_fresh { own.opacity.step(dt) } }
         if own.is_closing && own.is_fresh { own.left = 1.0 - own.opacity.value() }
         is_moving = is_moving || own.is_closing || own.opacity.is_moving()
         own.is_fresh = false
-        p.all[i] = own
     }
     p.all.retain { own => !own.is_closing || own.opacity.value() > 0.0 }
     is_moving

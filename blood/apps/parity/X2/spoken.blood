@@ -146,7 +146,7 @@ pub fn spoken(given: str) -> str {
             stamp.f32(scale)
             let at = widgets.find_index { held => held.placement == placement } ?? 0
             let one = widgets[at].marks.clone()
-            for i in 0..one.len() { one[i].said.bounds = shrunk(one[i].said.bounds, scale) }
+            for mark in mut one { mark.said.bounds = shrunk(mark.said.bounds, scale) }
             page.group(draw.marks.Key { bits: 1000 + placement }, stamp.stamp(), clip, ui.spoken.holder(.Group, title), { mut group => group.sheet(one, frame, clip, widgets[at].shape, widgets[at].label) })
         }
         if page.finish(.None) is .Some(tree) { hear(mut heard, tree) }

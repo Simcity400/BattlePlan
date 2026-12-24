@@ -33,11 +33,11 @@ pub fn Empty.draw(empty: Empty, mut s: Sketch, look: Look, mut letters: draw.sha
     if hint is .Some(laid) { y = centred_words(mut s, middle, y + space.get(.Md), laid, look.ink(.TextPrimary)) }
     if empty.first is .Some(button) {
         y += space.get(.Xxl)
-        let rect = put_button(mut s, look, mut letters, to_32nd(middle - (if is_row { both } else { wide_first }) * 0.5), y, button.clone(), first_key(key), router, mut places)
-        if is_row && empty.second is .Some(other) { let _ = put_button(mut s, look, mut letters, rect.x1 + space.get(.Lg), y, other.clone(), second_key(key), router, mut places) }
+        let rect = put_button(mut s, look, mut letters, to_32nd(middle - (if is_row { both } else { wide_first }) * 0.5), y, button, first_key(key), router, mut places)
+        if is_row && empty.second is .Some(other) { let _ = put_button(mut s, look, mut letters, rect.x1 + space.get(.Lg), y, other, second_key(key), router, mut places) }
         y += high
     }
-    if empty.second is .Some(button) && !is_row { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide_second * 0.5), y + space.get(.Lg), button.clone(), second_key(key), router, mut places) }
+    if empty.second is .Some(button) && !is_row { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide_second * 0.5), y + space.get(.Lg), button, second_key(key), router, mut places) }
     s.fade = around
 }
 priv fn width_wanted(button: Option<Button>, look: Look, mut letters: draw.shapes.Letters) -> f32 needs { glyph.shape.HarfBuzz } { if button is .Some(own) { own.extent(look, mut letters).0 } else { 0.0 } }
@@ -63,7 +63,7 @@ pub fn Empty.draw_plate(empty: Empty, mut s: Sketch, look: Look, mut letters: dr
     icon(mut s, look, square(tile.centre(), c.empty_icon_size), empty.icon, look.ink(c.quiet_ink))
     let y = middle_words(mut s, look, mut letters, middle, tile.y1 + c.settings_row_pad_y, inner, empty.title, c.empty_title_font, look.ink(c.overlay_ink)).y1
     let wide = width_wanted(empty.first, look, mut letters)
-    if empty.first is .Some(button) { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide * 0.5), y + c.settings_row_pad_x, button.clone(), first_key(key), router, mut places) }
+    if empty.first is .Some(button) { let _ = put_button(mut s, look, mut letters, to_32nd(middle - wide * 0.5), y + c.settings_row_pad_x, button, first_key(key), router, mut places) }
     s.fade = around
     height
 }

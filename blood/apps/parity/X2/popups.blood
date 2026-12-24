@@ -59,7 +59,7 @@ priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Te
         let trigger = next_key(mut d)
         choosers.push(Chooser { text, button, menu, trigger, options: some_keys(mut d, 4), chosen: at, holder: ids[at + 1] })
     }
-    Test_page { c: tokens.styles(design).chrome.clone(), motions: tokens.motion.clone(), reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
+    Test_page { c: tokens.styles(design).chrome.clone(), motions: tokens.motion, reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
 }
 priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
 /// Says of the layers what the Rust side only knows in its code.
@@ -102,6 +102,7 @@ priv fn name(p: Test_page, key: draw.marks.Key) -> str {
     for i in 0u64..2 { if p.choosers[i].menu == key { return ["B menu", "D menu"][i].clone() } }
     "?"
 }
+@derive(Copy)
 priv struct Stood { key: draw.marks.Key, x: f32, y: f32 }
 
 pub fn popups(tape: str) -> str needs { sys.maths.C, sys.maths.C64 } {

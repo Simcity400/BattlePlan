@@ -12,7 +12,7 @@ priv fn escape() -> ui.route.Told { .Key { to: .None, key: .Escape, mods: window
 test "one menu at a time, the one below stays, and Escape goes to the highest that hears it" {
     provide { sys.maths.C64 } {
         let design = draw.style.Design.built_in()
-        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion.clone()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
         let p = Popups.new()
         p.open_menu(key("a"), .None, .None, motions, false)
         p.open_menu(key("b"), .Some(key("button")), .None, motions, false)

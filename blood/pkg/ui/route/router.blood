@@ -194,7 +194,7 @@ fn covering(layers: [Layer], at: draw.marks.Point) -> Option<draw.marks.Key> {
     .None
 }
 fn button_place(button: window.input.Button) -> u64 { match button { .Primary => 0, .Secondary => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
-fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, button: window.input.Button, pressed: bool, mods: window.input.Mods, is_shut: bool, now: f64, mut told: Vec<Told>) {
+priv fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, button: window.input.Button, pressed: bool, mods: window.input.Mods, is_shut: bool, now: f64, mut told: Vec<Told>) {
     r.at = .Some(at)
     r.was = .Some(at)
     let was_down = r.any_down()
