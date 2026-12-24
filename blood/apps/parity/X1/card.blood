@@ -1,0 +1,187 @@
+/// What the oracle says about its card, line for line, about ours.
+namespace x1
+
+priv fn CardWords.kind(kind: wgpu.CardKind) -> str {
+    match kind {
+        .Other => "Other"
+        .Integrated => "IntegratedGpu"
+        .Discrete => "DiscreteGpu"
+        .Virtual => "VirtualGpu"
+        .Cpu => "Cpu"
+    }
+}
+
+@derive(Copy) priv struct CardWords {}
+
+priv fn CardWords.backend(backend: wgpu.Backend) -> str {
+    match backend {
+        .Vulkan => "Vulkan"
+        .Dx12 => "Dx12"
+        .Gl => "Gl"
+    }
+}
+
+const ASKED: [u32; 6] = [
+    wgpu.Feature.TEXTURE_COMPRESSION_BC, wgpu.Feature.FLOAT32_FILTERABLE, wgpu.Feature.DUAL_SOURCE_BLENDING
+    wgpu.Feature.ADAPTER_FORMATS, wgpu.Feature.CLAMP_TO_BORDER, wgpu.Feature.PIPELINE_CACHE
+]
+
+pub fn told(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let about: view wgpu.About = card.about
+    say("name ${about.name}")?
+    say("kind ${CardWords.kind(about.kind)} backend ${CardWords.backend(about.backend)} vendor ${about.vendor} device ${about.device}")?
+    say("driver ${about.driver} / ${about.driver_info}")?
+    say("limits ${card.limits.texture_side} ${card.limits.buffer_bytes} ${card.limits.storage_bytes}")?
+    say("tick ${card.tick().to_bits()}")?
+    say("features ${std.text.join([if card.has(feature) { "true" } else { "false" } for feature in ASKED], " ")}")?
+    let counts = card.sample_counts([.Rgba16Float, .Depth24PlusStencil8])
+    say("samples [${std.text.join(["$count" for count in counts], ", ")}]")?
+    let alone: [wgpu.TextureFormat; 5] = [.Rgba8Unorm, .Rgba8Uint, .R32Float, .Rgba32Float, .Depth32Float]
+    let each = [std.text.join(["$count" for count in card.sample_counts([format])], " ") for format in alone]
+    say("samples of each: ${std.text.join(each, ", ")}")?
+    for missing in card.lacks() { say("lacks $missing")? }
+}
+
+/// Compiles every shader of the sheet's `kept`.
+priv fn compile(card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_layout([])?
+    defer layout.release()
+    for at in 0..sheet.kept.len() {
+        let module = card.new_wgsl("", sheet.kept[at])?
+        defer module.release()
+        if at % 2 == 0 {
+            card.new_compute_pipeline("", layout, wgpu.Stage { module, entry: "work" })?.release()
+        } else {
+            card.new_render_pipeline(wgpu.RenderAsk {
+                layout, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+                targets: [wgpu.ColorTarget { format: .Rgba8Unorm }]
+            })?.release()
+        }
+    }
+}
+
+const SUM: u64 = 32
+
+/// A store of pipelines with the checksum behind it that `Card.pipelines` gives it.
+priv fn summed(store: [u8]) -> Vec<u8> {
+    let out = store.to_vec()
+    for byte in std.hash.blake3(store) { out.push(byte) }
+    out
+}
+
+/// The store without its checksum, which has to be the right one.
+priv fn stored(card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let saved = card.pipelines()?
+    let store = saved[..saved.len() - SUM].to_vec()
+    if summed(store) != saved { fail wgpu.CardFault { why: "The checksum behind the store of pipelines is wrong" } }
+    store
+}
+
+/// How large the store is that comes of `data`, or the last line of why there is none. The library itself has to say it, so the
+/// checksum is right.
+priv fn given(mut card: wgpu.Card, data: [u8]) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let answer = try card.recall(summed(data))
+    if answer is .Err(fault) {
+        let lines = [game.text.trim(line).to_owned() for line in fault.why.split("\n") if !game.text.trim(line).is_empty()]
+        return "refused: ${lines[lines.len() - 1]}"
+    }
+    "${stored(card)?.len()}"
+}
+
+pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
+    if !card.has(wgpu.Feature.PIPELINE_CACHE) {
+        say("cache none")?
+        return
+    }
+    say("cache new ${stored(card)?.len()}")?
+    compile(card, sheet)?
+    let data = stored(card)?
+    say("cache filled ${data.len()}")?
+    say("cache again ${given(mut card, data)?}")?
+    let damaged = data.clone()
+    damaged[20] ^= 0x40
+    say("cache of another card ${given(mut card, damaged)?}")?
+    say("cache cut ${given(mut card, data[..10])?}")?
+    let other = data.clone()
+    other[data.len() - 1] ^= 0x40
+    say("cache damaged at its end ${given(mut card, other)?}")?
+    std.sys.Fs.write(out, data)?
+}
+
+/// `kept` holds what the oracle's pipelines left. If the driver takes it, ours find themselves there and add nothing.
+pub fn kept(mut card: wgpu.Card, sheet: Sheet, path: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let taken = given(mut card, data)?
+    compile(card, sheet)?
+    say("kept ${data.len()} bytes, taken $taken, after the same pipelines ${stored(card)?.len()}")?
+}
+
+/// Saved stores that were damaged since, which NVIDIA's driver would lose the device over: one wrong bit in each byte, a page of
+/// zeroes as a power cut leaves it, an end that is missing. None may be taken up, and the whole one must be.
+pub fn damaged(mut card: wgpu.Card, sheet: Sheet) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let marks = Marks {}
+    if !card.has(wgpu.Feature.PIPELINE_CACHE) {
+        let store = card.pipelines()?
+        marks.mark(store.is_empty() && card.recall(store)?, "this card keeps no store of pipelines, and takes nothing for a whole one")?
+        return marks.failed == 0
+    }
+    compile(card, sheet)?
+    let saved = card.pipelines()?
+    let (bits, pages, zeroes, ends): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let bad = saved.clone()
+    for at in 0..saved.len() {
+        bad[at] = saved[at] ^ (1u8 << (at % 8).to_u8())
+        if card.recall(bad)? { bits += 1 }
+        bad[at] = saved[at]
+    }
+    for from in 0..saved.len() / 4096 + 1 {
+        let page = saved.clone()
+        for at in from * 4096..std.num.min((from + 1) * 4096, saved.len()) { page[at] = 0 }
+        if page == saved { continue }
+        pages += 1
+        if card.recall(page)? { zeroes += 1 }
+    }
+    for size in [1u64, SUM - 1, SUM, SUM + 1, saved.len() / 2, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
+    let longer = saved.clone()
+    longer.push(0)
+    if card.recall(longer)? { ends += 1 }
+    marks.mark(bits == 0, "$bits of ${saved.len()} stores with one wrong bit were taken")?
+    marks.mark(pages > 0 && zeroes == 0, "$zeroes of $pages stores with a page of zeroes were taken")?
+    marks.mark(ends == 0, "$ends of 8 stores with another end were taken")?
+    marks.mark(card.recall([])?, "no bytes at all are nothing that was damaged")?
+    marks.mark(card.pipelines()? == saved, "the card's own store stayed as it was")?
+    marks.mark(card.recall(saved)? && stored(card)?.len() == saved.len() - SUM, "the whole one is taken up")?
+    compile(card, sheet)?
+    marks.failed == 0
+}
+
+pub fn memory(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made {}
+    defer Made.release(move made)
+    for size in [100u64, 5000, 70_000, 3 << 20, 9 << 20] { made.buffers.push(card.new_buffer(wgpu.BufferAsk { label: "held", size, usage: wgpu.BufferUsage.STORAGE })?) }
+    for side in [64u32, 500, 2048] {
+        made.textures.push(card.new_texture(wgpu.TextureAsk {
+            label: "picture", size: wgpu.Extent { width: side, height: side }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING
+        })?)
+    }
+    if card.memory() is .Some(held) {
+        say("memory ${held.allocated} of ${held.reserved}")?
+        let pieces = ["${piece.0} ${piece.1}" for piece in held.pieces]
+        pieces.sort()
+        say("pieces ${std.text.join(pieces, ", ")}")?
+    } else {
+        say("memory unknown")?
+    }
+}
+
+/// `Card.read_texture` and the uploads go by these sizes. The oracle's copies of every format did, too.
+pub fn formats(sheet: Sheet) -> bool needs { std.sys.Stdio } fails { Unknown, std.sys.IoError } {
+    let marks = Marks {}
+    for one in sheet.formats {
+        let format = texture_format(one.name)?
+        let (bytes, side) = format.block() ?? (0u32, 0u32)
+        if bytes != one.bytes || side != one.side || format.has_depth() != one.depth { marks.mark(false, "a block of ${one.name} takes $bytes bytes and has the side $side")? }
+    }
+    marks.mark(sheet.formats.len() == 63, "${sheet.formats.len()} formats were asked for")?
+    marks.failed == 0
+}

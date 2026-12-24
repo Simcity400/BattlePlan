@@ -1,0 +1,230 @@
+/// Numbers of the division panel: attrition, bonuses, and the trees that say where a modifier comes from.
+namespace map.base.sight
+
+pub const PANEL_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .DivisionPanelSources, columns: "node reason" }]
+const PANEL_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(PANEL_READS)
+
+priv fn panel_key(kind: u8, owner: u64, ordinal: u32) -> record.file.Key { record.file.Key { high: kind.to_u64() << 32 | owner >> 32, low: owner << 32 | ordinal.to_u64() } }
+priv fn node_of(row: record.tables.domains.land.DivisionPanelSourceRow) -> view game.values.modifier_breakdown.SourceNode from { row } fails { record.Invalid } {
+    let .Some(node) = row.node else { fail record.Invalid { why: std.text.from_utf8_lossy(row.reason) } }
+    node
+}
+priv fn value_of(node: game.values.modifier_breakdown.SourceNode, key: u32) -> i64 {
+    let at = node.values.view_of().partition_point({ value => value.key < key })
+    if at < node.values.len() && node.values[at].key == key { node.values[at].raw } else { 0 }
+}
+
+/// The raw number of a modifier at a place of the panel. A place that is there but does not name it has 0.
+pub fn panel_operand(frame: record.derive.Frame, kind: u8, owner: u64, ordinal: u32, key: u32) -> i64 fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
+    let found: Option<record.tables.domains.land.DivisionPanelSourceRow> = frame.find(panel_key(kind, owner, ordinal))?
+    let .Some(row) = found else { fail record.Invalid { why: "attrition operand $kind/$owner/$ordinal/$key absent" } }
+    value_of(node_of(row)?, key)
+}
+/// The same as it counts for the recording's game.
+pub fn panel_modifier(frame: record.derive.Frame, registry: record.derive.modifiers.Registry, kind: u8, owner: u64, key: u32) -> i64 fails { record.Invalid } {
+    let definition = registry.indexed(key)?
+    registry.effective(definition, panel_operand(frame, kind, owner, 0, key)?)?
+}
+/// A modifier of a state for a country.
+pub fn panel_state(frame: record.derive.Frame, state: u32, country: u32, key: u32) -> i64 fails { record.Invalid } { panel_operand(frame, 4, state.to_u64() << 32 | country.to_u64(), 0, key)? }
+
+pub const IDENTITY_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot" }]
+const IDENTITY_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(IDENTITY_READS)
+
+/// The number under which a country is recorded, by any of its numbers. 0 for none. Needs `IDENTITY_READS`.
+pub fn country_identity(frame: record.derive.Frame, raw: u32) -> u64 fails { record.Invalid } {
+    frame.check_reads(IDENTITY_NEEDS)?
+    if raw == 0 { return 0 }
+    let links = record.derive.Links.read(frame)?
+    let slot = links.slot_or(raw, "attrition owner country link unavailable")?
+    if slot == 0 { return 0 }
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    for row in countries { if row.canonical_slot == slot { return row.id.to_u64() } }
+    fail record.Invalid { why: "attrition owner country identity unavailable" }
+}
+
+/// What equipment adds to a number: pieces with their bonus. It never brings it below nothing.
+pub fn with_equipment(base: i64, pieces: [(i64, i64)]) -> i64 {
+    let sum: i64 = 0
+    for (quantity, bonus) in pieces { if quantity != 0 { sum = sum.wrapping_add(bonus) } }
+    base.wrapping_add(std.num.max(sum, 0i64.wrapping_sub(base)))
+}
+
+/// Whether a country fights anybody.
+pub fn is_at_war(frame: record.derive.Frame, links: record.derive.Links, raw: u32) -> bool fails { record.Invalid } {
+    frame.check_reads(AT_WAR_NEEDS)?
+    let slot = links.slot_or(raw, "attrition logical owner unresolved")?
+    let wars: Vec<record.tables.domains.politics.CountryWarRow> = frame.complete()?
+    for row in wars { if links.slot(row.country) == .Some(slot) && row.enemies_read != 0 && !row.enemies.is_empty() { return true } }
+    let own: Vec<record.tables.domains.wars.WarOwnedRelationRow> = frame.complete()?
+    for row in own { if links.slot(row.owner) == .Some(slot) { return true } }
+    false
+}
+pub const AT_WAR_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .CountryWars, columns: "enemies_read enemies" }, record.derive.Reads { table: .WarOwnedRelations, columns: "" }]
+const AT_WAR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(AT_WAR_READS)
+
+/// What the equipment that a division holds adds on a kind of ground.
+pub fn held_bonus(frame: record.derive.Frame, division: u64, terrain: u32) -> i64 fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
+    let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frame.between(panel_key(5, division, 0), panel_key(5, division, 0xffff_ffff))?
+    if rows.is_empty() || rows[0].ordinal != 0 { fail record.Invalid { why: "held variant membership unavailable" } }
+    let _ = node_of(rows[0])?
+    let sum: i64 = 0
+    for at in 1..rows.len() {
+        let .Some(node) = rows[at].node else { fail record.Invalid { why: "held variant membership refused" } }
+        if node.values.is_empty() { fail record.Invalid { why: "held variant identity unavailable" } }
+        sum = sum.wrapping_add(panel_operand(frame, 3, node.values[0].raw.to_u64(), terrain, 0)?)
+    }
+    sum
+}
+
+/// The attrition of a state for a division of `owner`, whose land `controller` holds. `shared` and `relations` are read once an hour.
+pub fn state_attrition(frame: record.derive.Frame, links: record.derive.Links, shared: record.derive.visibility.Shared, relations: Result<record.derive.visibility.Relations, record.Invalid>, state: u32, owner: u32, controller: u32) -> i64 fails { record.Invalid } {
+    let value = panel_state(frame, state, owner, game.values.modifier_keys.ATTRITION)?
+    if shared.event(owner, controller, true)? { return value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER)?) }
+    if owner.to_i32() <= 0 { return value }
+    let (own, other) = (attrition_slot(links, owner)?, attrition_slot(links, controller)?)
+    if record.derive.kept(relations)?.at_war(own, other) { value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ENEMY_ATTRITION)?) } else { value }
+}
+priv fn attrition_slot(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } { if raw == 0 { 0 } else { links.slot_or(raw, "attrition country $raw unresolved")? } }
+
+/// A place in the tree of a modifier: its name, its value, and how many of the following belong to it.
+@derive(Eq)
+pub struct BreakdownNode { pub children: u32, pub value: i64, pub name: Vec<u8> }
+
+/// Where a modifier of the panel comes from, each place before those below it.
+pub fn panel_tree(frame: record.derive.Frame, kind: u8, owner: u64, key: u32) -> Vec<BreakdownNode> fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
+    let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frame.between(panel_key(kind, owner, 0), panel_key(kind, owner, 0xffff_ffff))?
+    if rows.is_empty() { fail record.Invalid { why: "shared modifier source $kind/$owner unavailable" } }
+    let registry = record.derive.modifiers.Registry.read(frame)?
+    let nodes: Vec<BreakdownNode> = []
+    for at in 0..rows.len() {
+        if rows[at].ordinal.to_u64() != at { fail record.Invalid { why: "shared modifier source preorder incomplete" } }
+        let node = node_of(rows[at])?
+        nodes.push(BreakdownNode { children: node.children, value: registry.effective(registry.indexed(key)?, value_of(node, key))?, name: node.name.clone() })
+    }
+    nodes
+}
+
+/// What decides a border conflict.
+pub struct BorderDefines { pub org: i64, pub strength: i64, pub victory: i64 }
+pub fn BorderDefines.of(defines: content.defines_values.Defines) -> BorderDefines fails { content.Failure } {
+    BorderDefines { org: defines.fixed5("NMilitary", "COMBAT_VALUE_ORG_IMPORTANCE")?, strength: defines.fixed5("NMilitary", "COMBAT_VALUE_STR_IMPORTANCE")?, victory: defines.fixed5("NMilitary", "BORDER_WAR_VICTORY")? }
+}
+/// What of the game's files the strength of a border conflict needs.
+pub struct BorderContent {
+    /// The provinces of each state.
+    pub members: std.BTreeMap<u32, Vec<u32>>
+    /// The states beside each state, or why they are not known.
+    pub neighbors: Result<std.BTreeMap<u32, Vec<u32>>, str>
+    pub defines: Result<BorderDefines, str>
+}
+pub const BORDER_READS: [record.derive.Reads; 10] = [
+    record.derive.Reads { table: .StateFlags, columns: "border_conflict_active" }
+    record.derive.Reads { table: .States, columns: "controller" }
+    record.derive.Reads { table: .Divisions, columns: "logical_owner orders_group organisation hit_points" }
+    record.derive.Reads { table: .DivisionStatus, columns: "border_combat_stats" }
+    record.derive.Reads { table: .ProvinceUnitOrder, columns: "mixed" }
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+    record.derive.Reads { table: .OrdersGroups, columns: "leader" }
+    record.derive.Reads { table: .UnitLeaders, columns: "skill_status skill_level" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot border_land_doctrine_level" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+]
+
+const BORDER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BORDER_READS)
+
+pub fn is_same_country(links: record.derive.Links, a: u32, b: u32) -> bool fails { record.Invalid } {
+    if a == b { return true }
+    if a == 0 || b == 0 { return false }
+    links.slot_or(a, "CountryLinks lacks border country $a")? == links.slot_or(b, "CountryLinks lacks border country $b")?
+}
+
+/// The strength of a division in a border conflict.
+pub fn combat_value(division: record.tables.domains.land.DivisionRow, stats: [i64; 3], skill: i32, defines: BorderDefines) -> i64 {
+    let whole_stats = stats[0].wrapping_add(stats[1]).wrapping_add(stats[2]).wrapping_add(skill.to_i64().wrapping_mul(100_000))
+    let factor = 100_000i64.wrapping_add(division.organisation.wrapping_mul(defines.org) / 100_000).wrapping_add(division.hit_points.wrapping_mul(defines.strength) / 100_000)
+    (factor.wrapping_mul(whole_stats) / 100_000).wrapping_mul(100) / 100_000
+}
+/// The enemy's share of both strengths.
+pub fn enemy_ratio(power: [i64; 2]) -> i64 {
+    let total = power[0].wrapping_add(power[1])
+    if total < 1 { return 50_000 }
+    let own = if power[0].to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { 0xffff_ffffi64 } else { power[0].wrapping_mul(100_000) / total }
+    100_000i64.wrapping_sub(own)
+}
+
+/// The strength of the viewer and of the enemy in the border conflict of a state.
+pub fn border_power(border: BorderContent, frame: record.derive.Frame, viewer: u32, links: record.derive.Links, state: u32) -> [i64; 2] fails { record.Invalid } {
+    frame.check_reads(BORDER_NEEDS)?
+    let states: Vec<record.tables.domains.world.StateRow> = frame.complete()?
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let flags: Vec<record.tables.domains.politics.StateFlagRow> = frame.complete()?
+    if border.defines is .Err(why) { fail record.Invalid { why: why.clone() } }
+    if border.neighbors is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(defines) = border.defines else { return [0, 0] }
+    let .Ok(all_neighbors) = border.neighbors else { return [0, 0] }
+    let .Some(neighbors) = all_neighbors.get_view(state) else { fail record.Invalid { why: "border state neighbors absent" } }
+    let demanded: Vec<u32> = [state]
+    for id in neighbors.view_of() {
+        if id == state { continue }
+        let at = states.view_of().partition_point({ row => row.id < id })
+        if at == states.len() || states[at].id != id { fail record.Invalid { why: "neighbor state absent" } }
+        let flag = flags.view_of().partition_point({ row => row.state < id })
+        if flag == flags.len() || flags[flag].state != id { fail record.Invalid { why: "neighbor active predicate absent" } }
+        if flags[flag].border_conflict_active.require("StateFlags.border_conflict_active")? != 0 && !is_same_country(links, states[at].controller, viewer)? { demanded.push(id) }
+    }
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = frame.complete()?
+    let statuses: Vec<record.tables.domains.land.DivisionStatusRow> = frame.complete()?
+    let order: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> = frame.complete()?
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = frame.complete()?
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = frame.complete()?
+    let leaders: Vec<record.tables.domains.intelligence.UnitLeaderRow> = frame.complete()?
+    let power: [i64; 2] = [0, 0]
+    let controllers: Vec<u32> = []
+    for own in demanded {
+        let .Some(members) = border.members.get_view(own) else { fail record.Invalid { why: "border state content absent" } }
+        for id in members.view_of() {
+            let place = provinces.view_of().partition_point({ row => row.id < id })
+            if place == provinces.len() || provinces[place].id != id { fail record.Invalid { why: "border province absent" } }
+            let stands = order.view_of().partition_point({ row => row.province < id })
+            if stands == order.len() || order[stands].province != id { fail record.Invalid { why: "selected border province $id unit roster unavailable" } }
+            for handle in order[stands].mixed {
+                let at = divisions.view_of().partition_point({ row => row.id < handle })
+                if at == divisions.len() || divisions[at].id != handle { continue }
+                let status = statuses.view_of().partition_point({ row => row.division < handle })
+                if status == statuses.len() || statuses[status].division != handle { fail record.Invalid { why: "selected border army $handle status unavailable" } }
+                let .Some(stats) = statuses[status].border_combat_stats.require("DivisionStatus.border_combat_stats")? else { fail record.Invalid { why: "selected border army $handle cached defense/soft/hard attack unavailable" } }
+                let skill = leader_skill(divisions[at].orders_group, groups, leaders)?
+                let side: u64 = if is_same_country(links, divisions[at].logical_owner, viewer)? { 0 } else { 1 }
+                power[side] = power[side].wrapping_add(combat_value(divisions[at], stats, skill, defines))
+            }
+            let known = false
+            for raw in controllers { if is_same_country(links, raw, provinces[place].controller)? { known = true } }
+            if !known { controllers.push(provinces[place].controller) }
+        }
+    }
+    for raw in controllers {
+        let slot = links.slot_or(raw, "border province controller unresolved")?
+        let found: Option<u64> = .None
+        for at in 0..countries.len() { if countries[at].canonical_slot == slot { found = .Some(at) } }
+        let .Some(at) = found else { fail record.Invalid { why: "selected controller absent" } }
+        let .Some(level) = countries[at].border_land_doctrine_level.require("Countries.border_land_doctrine_level")? else { fail record.Invalid { why: "selected controller $raw land-doctrine cache unavailable" } }
+        let side: u64 = if is_same_country(links, raw, viewer)? { 0 } else { 1 }
+        power[side] = power[side].wrapping_mul(level.wrapping_add(1).to_i64())
+    }
+    power
+}
+priv fn leader_skill(group: u64, groups: Vec<record.tables.domains.land.OrdersGroupRow>, leaders: Vec<record.tables.domains.intelligence.UnitLeaderRow>) -> i32 fails { record.Invalid } {
+    if group == 0 { return 0 }
+    let at = groups.view_of().partition_point({ row => row.handle < group })
+    if at == groups.len() || groups[at].handle != group { fail record.Invalid { why: "border army orders group absent" } }
+    let leader = groups[at].leader
+    if leader == 0 { return 0 }
+    let own = leaders.view_of().partition_point({ row => (row.id.to_u64() << 32 | row.reference_type.to_u64()) < leader })
+    if own == leaders.len() || (leaders[own].id.to_u64() << 32 | leaders[own].reference_type.to_u64()) != leader { fail record.Invalid { why: "border army leader absent" } }
+    if leaders[own].skill_status == 0 { fail record.Invalid { why: "border army leader skill unavailable" } }
+    leaders[own].skill_level
+}

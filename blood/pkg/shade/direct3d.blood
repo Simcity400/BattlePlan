@@ -231,7 +231,7 @@ priv fn Patch.smoothstep(mut patch: Patch, mut out: Vec<u32>, set: u32, shape: S
 }
 
 /// What the module says of its floats before any code.
-priv struct Facts {
+priv struct Floats {
     extensions: Set<u32> = Set.new()
     /// 32-bit float types and how many components each has.
     floats: Map<u32, u32> = Map.new()
@@ -265,7 +265,7 @@ priv fn least_words(opcode: u32) -> u64 {
     }
 }
 
-priv fn learn(words: [u32], mut facts: Facts, mut patch: Patch) fails { ShaderFault } {
+priv fn learn(words: [u32], mut facts: Floats, mut patch: Patch) fails { ShaderFault } {
     let opcode = words[0] & 0xffff
     if words.len() < least_words(opcode) { fail ShaderFault { why: "The compiled shader holds a cut instruction" } }
     match opcode {
@@ -294,12 +294,12 @@ priv fn learn(words: [u32], mut facts: Facts, mut patch: Patch) fails { ShaderFa
     if makes_value(opcode) && words.len() >= 3 && facts.floats.contains(words[1]) { facts.values.insert(words[2], words[1]) }
 }
 
-priv fn Facts.count(facts: Facts, ty: u32) -> u32 fails { ShaderFault } { facts.floats.lookup(ty) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float type" } }
+priv fn Floats.count(facts: Floats, ty: u32) -> u32 fails { ShaderFault } { facts.floats.lookup(ty) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float type" } }
 
-priv fn Facts.type_of(facts: Facts, value: u32) -> u32 fails { ShaderFault } { facts.values.lookup(value) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float operand" } }
+priv fn Floats.type_of(facts: Floats, value: u32) -> u32 fails { ShaderFault } { facts.values.lookup(value) ?? fail ShaderFault { why: "The compiled shader holds a float instruction without a float operand" } }
 
 /// Rewrites one instruction of the GLSL extension. Answers whether it was one of those that differ.
-priv fn rewrite_extension(words: [u32], facts: Facts, mut patch: Patch, mut out: Vec<u32>) -> bool fails { ShaderFault } {
+priv fn rewrite_extension(words: [u32], facts: Floats, mut patch: Patch, mut out: Vec<u32>) -> bool fails { ShaderFault } {
     let which = words[4]
     let known: Vec<u32> = [MIN, MAX, CLAMP, STEP, SMOOTHSTEP, NAN_MIN, NAN_MAX, NAN_CLAMP]
     if !facts.extensions.contains(words[3]) || !known.contains(which) { return false }
@@ -323,7 +323,7 @@ priv fn rewrite_extension(words: [u32], facts: Facts, mut patch: Patch, mut out:
     true
 }
 
-priv fn rewrite(words: [u32], facts: Facts, mut patch: Patch, mut out: Vec<u32>) fails { ShaderFault } {
+priv fn rewrite(words: [u32], facts: Floats, mut patch: Patch, mut out: Vec<u32>) fails { ShaderFault } {
     let opcode = words[0] & 0xffff
     if opcode == EXTENSION && rewrite_extension(words, facts, mut patch, mut out)? { return }
     if opcode == IS_NAN || opcode == IS_INFINITE {
@@ -343,13 +343,13 @@ priv fn rewrite(words: [u32], facts: Facts, mut patch: Patch, mut out: Vec<u32>)
 
 const HEADER: u64 = 5
 
+/// The module with Direct3D's rules, from the compiler's own answer.
 pub fn direct3d_numbers(spirv: [u8]) -> Vec<u8> fails { ShaderFault } {
-    let words: Vec<u32> = []
-    for i in 0..spirv.len() / 4 { words.push(std.bytes.load_u32_le(spirv, i * 4)) }
+    let words = words_of(spirv)?
     if words.len() < HEADER { fail ShaderFault { why: "The compiled shader holds no header" } }
     let starts = instruction_starts(words)?
     let patch = Patch { next: words[3] }
-    let facts = Facts {}
+    let facts = Floats {}
     for i in 0..starts.len() - 1 { learn(words.view_of()[starts[i]..starts[i + 1]], mut facts, mut patch)? }
     let (before, code): (Vec<u32>, Vec<u32>) = ([], [])
     let in_code = false

@@ -79,7 +79,7 @@ test "a row comes out as its type, and says when a column of it is not recorded"
     let country = record.file.Plane.with_capacity(.Number, 2)
     country.put_number(0, 7)
     country.put_number(1, 70_000)
-    let table = TableRows { keys: [record.file.Key { high: 0, low: 5 << 32 }, record.file.Key { high: 0, low: (6 << 32) + 2 }], rows: [0, 1], columns: [country, record.file.Plane.unrecorded(.Bytes, 2)] }
+    let table = TableRows { keys: [record.file.Key { high: 0, low: 5 << 32 }, record.file.Key { high: 0, low: (6 << 32) + 2 }], rows: [0, 1], columns: [country, record.file.Plane.unrecorded(.Bytes, 2)], held: Held.EVER }
     let row: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(1)?
     assert row.character == 6 && row.ideology == 2 && row.country == 70_000 && row.current_ideology is .NotRecorded
 }

@@ -1,0 +1,241 @@
+/// Where snow counts for the colours of the finished picture: the boxes and heights of `gfx/posteffect_volumes.txt`, and how much of
+/// the land under each box lies under snow.
+namespace map.ground
+
+priv const VOLUMES: str = "gfx/posteffect_volumes.txt"
+
+/// From how much snow on the picture turns wintry, for one province and for all under a box.
+@derive(Copy, Eq)
+pub struct SnowDefines {
+    pub per_province: [f32; 2]
+    pub total: [f32; 2]
+}
+
+/// A province that stands for its region under a box, and its share of the land there.
+@derive(Copy, Eq)
+pub struct SnowRecord {
+    pub province: u32
+    pub weight: f32
+}
+
+pub struct Winter {
+    pub defines: SnowDefines
+    /// By box, in the order of the file.
+    pub records: Vec<Vec<SnowRecord>>
+}
+
+/// Settings of the finished picture from a height on.
+@derive(Eq)
+pub struct HeightVolume {
+    pub day: str
+    pub night: str
+    pub height: f32
+    pub fade_distance: f32
+}
+
+/// Settings of the finished picture inside a box.
+@derive(Eq)
+pub struct BoxVolume {
+    pub day: str
+    pub night: str
+    pub day_winter: Option<str>
+    pub night_winter: Option<str>
+    pub position: [f32; 3]
+    pub size: [f32; 3]
+    pub fade_distance: f32
+}
+
+/// The file with the settings of the finished picture and where they hold.
+pub fn read_post_effects(layers: content.layers.Layers) -> content.parser.Document needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(std.bytes.of_str(VOLUMES))?
+    let (document, _) = content.parser.parse_unclosed(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("$VOLUMES: $why") }
+    document
+}
+
+priv fn refused(why: str) -> content.Failure { content.Failure.invalid("$VOLUMES: $why") }
+
+priv fn first_of(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
+    let at = std.slice.find_index(items, { item => item.has_key(std.bytes.of_str(key)) })?
+    .Some(items[at].value)
+}
+
+/// A text without blanks around it and without its quotes.
+priv fn name_in(items: [content.parser.Item], key: str) -> Option<str> {
+    let value = first_of(items, key)?
+    let said = value.scalar_str()?
+    let text = game.text.trim(said)
+    let bytes = std.bytes.of_str(text)
+    let (start, end) = (0u64, bytes.len())
+    while start < end && bytes[start] == 34 { start += 1 }
+    while end > start && bytes[end - 1] == 34 { end -= 1 }
+    .Some("${text[start..end]}")
+}
+
+priv fn number_in(items: [content.parser.Item], key: str) -> Option<f32> fails { content.Failure } {
+    let .Some(value) = first_of(items, key) else { return .None }
+    let .Some(number) = plain_number(value) else { fail refused("$key is not a number") }
+    .Some(number)
+}
+
+priv fn plain_number(value: content.parser.Value) -> Option<f32> {
+    let said = value.scalar_str()?
+    (try std.num.parse_f32(game.text.trim(said))).ok()
+}
+
+priv fn three_in(items: [content.parser.Item], key: str) -> [f32; 3] fails { content.Failure } {
+    let out: [f32; 3] = [0.0f32; 3]
+    let .Some(value) = first_of(items, key) else { fail refused("$key is not three numbers") }
+    let .Some(own) = value.items() else { fail refused("$key is not three numbers") }
+    if own.len() != 3 { fail refused("$key is not three numbers") }
+    for at in 0..3 {
+        let .Some(number) = plain_number(own[at].value) else { fail refused("$key is not three numbers") }
+        out[at] = number
+    }
+    out
+}
+
+/// The volumes whose settings `known` has, in the order of the file.
+pub fn volumes(document: content.parser.Document, known: |str| -> bool) -> (Vec<HeightVolume>, Vec<BoxVolume>) fails { content.Failure } {
+    let (heights, boxes): (Vec<HeightVolume>, Vec<BoxVolume>) = ([], [])
+    for outer in document.get_all(std.bytes.of_str("posteffect_volumes")) {
+        let .Some(inside) = outer.items() else { fail refused("posteffect_volumes is not a block") }
+        for item in inside {
+            if !item.has_key(std.bytes.of_str("posteffect_height_volume")) { continue }
+            let .Some(own) = item.value.items() else { fail refused("posteffect_height_volume is not a block") }
+            let .Some(day) = name_in(own, "posteffect_values_day") else { continue }
+            let .Some(night) = name_in(own, "posteffect_values_night") else { continue }
+            if !known(day) || !known(night) { continue }
+            heights.push(HeightVolume { day, night, height: number_in(own, "height")? ?? 0.0f32, fade_distance: number_in(own, "fade_distance")? ?? 0.0f32 })
+        }
+        for item in inside {
+            if !item.has_key(std.bytes.of_str("posteffect_volume")) { continue }
+            let .Some(own) = item.value.items() else { fail refused("posteffect_volume is not a block") }
+            let .Some(day) = name_in(own, "posteffect_values_day") else { continue }
+            let .Some(night) = name_in(own, "posteffect_values_night") else { continue }
+            if !known(day) || !known(night) { continue }
+            let day_winter = name_in(own, "posteffect_values_day_winter")
+            let night_winter = name_in(own, "posteffect_values_night_winter")
+            if day_winter is .Some(name) && !known(name) { day_winter = .None }
+            if night_winter is .Some(name) && !known(name) { night_winter = .None }
+            boxes.push(BoxVolume { day, night, day_winter, night_winter, position: three_in(own, "position")?, size: three_in(own, "size")?, fade_distance: number_in(own, "fade_distance")? ?? 0.0f32 })
+        }
+    }
+    (heights, boxes)
+}
+
+/// The names of all settings of the finished picture.
+pub fn post_effect_names(document: content.parser.Document) -> std.BTreeSet<str> fails { content.Failure } {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for value in document.get_all(std.bytes.of_str("posteffect_values")) {
+        let .Some(own) = value.items() else { fail refused("posteffect_values is not a block") }
+        let .Some(name) = name_in(own, "name") else { fail refused("posteffect_values without a name") }
+        let _ = names.insert(name)
+    }
+    names
+}
+
+/// Where a province lies: its west and south end and its size, each rounded out to even numbers, and its pixels.
+@derive(Copy)
+priv struct Extent {
+    low: [i32; 2] = [0, 0]
+    size: [i32; 2] = [0, 0]
+    area: i32 = 0
+    land: bool = false
+    known: bool = false
+}
+
+priv fn extents_of(provinces: content.map.MapData) -> Vec<Extent> {
+    let last: u32 = 0
+    provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
+    for id in provinces.province_ids { last = std.num.max(last, id) }
+    let out: Vec<Extent> = Vec.filled(last.to_u64() + 1, Extent {})
+    let ends: Vec<[i32; 4]> = Vec.filled(last.to_u64() + 1, [std.i32.MAX, std.i32.MAX, -1, -1])
+    provinces.definitions.for_each { id, own => out[id.to_u64()] = Extent { land: own.kind == .Land, known: true } }
+    let width = std.num.max(provinces.width, 1).to_u64()
+    for at in 0..provinces.province_ids.len() {
+        let id = provinces.province_ids[at].to_u64()
+        if !out[id].known { continue }
+        let (column, row) = ((at % width).to_i32(), provinces.height.to_i32() - 1 - (at / width).to_i32())
+        out[id].area = out[id].area.wrapping_add(1)
+        let own = ends[id]
+        ends[id] = [std.num.min(own[0], column), std.num.min(own[1], row), std.num.max(own[2], column), std.num.max(own[3], row)]
+    }
+    for id in 0..out.len() {
+        let own = ends[id]
+        if !out[id].known || own[2] < 0 { continue }
+        out[id].low = [own[0] & ~1, own[1] & ~1]
+        out[id].size = [(own[2] + 2 & ~1) - out[id].low[0], (own[3] + 2 & ~1) - out[id].low[1]]
+    }
+    out
+}
+
+/// A number between nothing and one; what is no number counts as nothing.
+pub fn saturate(value: f32) -> f32 { if 0.0f32 <= value { value.min(1.0f32) } else { 0.0f32 } }
+
+priv const LEAST_WIDTH: f32 = 0.001f32
+
+/// How far a value has come from `low` to `high`.
+pub fn band(value: f32, low: f32, high: f32) -> f32 {
+    let width = if high - low <= LEAST_WIDTH { LEAST_WIDTH } else { high - low }
+    saturate((value - low) / width)
+}
+
+/// The regions with land under a box, each by the last of its provinces there, weighed by how much of it lies there.
+priv fn records_under(volume: BoxVolume, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, extents: [Extent]) -> Vec<SnowRecord> {
+    let (west, south) = (volume.position[0] - volume.size[0] * 0.5f32, volume.position[2] - volume.size[2] * 0.5f32)
+    let (east, north) = (volume.position[0] + volume.size[0] * 0.5f32, volume.position[2] + volume.size[2] * 0.5f32)
+    let areas: Vec<(u32, i32)> = []
+    let total: u32 = 0
+    let seen: Vec<bool> = Vec.filled(extents.len(), false)
+    regions.for_each { _, own =>
+        let area: i32 = 0
+        let last: Option<u32> = .None
+        for id in own.provinces {
+            let at = id.to_u64()
+            if at >= extents.len() || !extents[at].known || seen[at] { continue }
+            seen[at] = true
+            let one = extents[at]
+            let inside = one.low[0].to_f32() < east && west < one.low[0].wrapping_add(one.size[0]).to_f32() && one.low[1].to_f32() < north && south < one.low[1].wrapping_add(one.size[1]).to_f32()
+            if one.land && inside {
+                last = .Some(id)
+                area = area.wrapping_add(one.area)
+            }
+        }
+        for id in own.provinces { if id.to_u64() < extents.len() { seen[id.to_u64()] = false } }
+        if area != 0 && last is .Some(province) {
+            areas.push((province, area))
+            total = total.wrapping_add(area.to_u32())
+        }
+    }
+    [SnowRecord { province: own.0, weight: saturate(own.1.to_f32() / total.to_i32().to_f32()) } for own in areas]
+}
+
+pub fn Winter.read(basis: map.world.Basis) -> Winter needs { content.Reading } fails { content.Failure } {
+    let document = read_post_effects(basis.layers())?
+    let names = post_effect_names(document)?
+    let (_, boxes) = volumes(document, { name => names.contains(name) })?
+    let extents = extents_of(basis.provinces)
+    let defines = SnowDefines {
+        per_province: [graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MAX_SNOW")?]
+        total: [graphics_number(basis.rules, "POSTEFFECT_TOTAL_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_TOTAL_MAX_SNOW")?]
+    }
+    Winter { defines, records: [records_under(volume, basis.regions, extents) for volume in boxes] }
+}
+
+/// A rule for graphics.
+fn graphics_number(rules: content.defines_values.Defines, key: str) -> f32 fails { content.Failure } {
+    let value = rules.number("NGraphics", key)?.to_f32()
+    if !value.is_finite() { fail content.Failure.invalid("NDefines.NGraphics.$key is outside f32") }
+    value
+}
+
+/// How wintry the picture is under the box of these records, or none where the snow of one of its provinces is unknown. `snow` gives a
+/// province's snow in the game's fixed numbers.
+pub fn Winter.factor(winter: Winter, at: u64, snow: |u32| -> Option<i64>) -> Option<f32> {
+    let sum = 0.0f32
+    for record in winter.records[at] {
+        let raw = snow(record.province)?
+        sum += band(raw.to_f32() / 100000.0f32, winter.defines.per_province[0], winter.defines.per_province[1]) * record.weight
+    }
+    .Some(band(sum, winter.defines.total[0], winter.defines.total[1]))
+}

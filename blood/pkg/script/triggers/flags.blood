@@ -1,0 +1,190 @@
+/// Flags that scripts set on countries, states, characters and organisations.
+namespace script.triggers
+
+@derive(Copy)
+priv struct Bound32 { comparison: content.parser.Operator, wanted: i32 }
+/// What a trigger asks of a flag.
+priv struct FlagTest { name: Vec<u8>, value: Option<Bound32>, date: Option<Bound32>, days: Option<Bound32> }
+
+priv fn Evaluator.flag_test(mut e: Evaluator, given: Given, place: Place, trigger: str) -> FlagTest fails { Failure } {
+    let asked = FlagTest { name: std.bytes.of_str("none"), value: .None, date: .None, days: .None }
+    let .Some(block) = given.block(place) else {
+        asked.name = content.parser.c_string(given.bytes(place)).to_vec()
+        return asked
+    }
+    let seen: Vec<str> = []
+    for at in 0..block.len.to_u64() {
+        let field = block.place(at)
+        let key = lossy(given.word(field))
+        if seen.contains(key) { fail e.notes.refuse_token("$trigger assigns $key more than once, and what the reader keeps is not reproduced") }
+        match key {
+            "flag" => {
+                if given.scalar(field) is .None { fail e.notes.refuse("$trigger needs a scalar flag name") }
+                asked.name = content.parser.c_string(given.bytes(field)).to_vec()
+            }
+            "value" => { asked.value = .Some(Bound32 { comparison: given.operator(field), wanted: e.flag_number(given, field, trigger)? }) }
+            "date" => { asked.date = .Some(Bound32 { comparison: given.operator(field), wanted: e.flag_date(given, field, trigger)? }) }
+            "days" => { asked.days = .Some(Bound32 { comparison: given.operator(field), wanted: e.flag_number(given, field, trigger)? }) }
+            _ => fail e.notes.refuse_token("$trigger field ${given.key_text(field)} takes the reader's error path, whose recovery is not reproduced")
+        }
+        seen.push(key)
+    }
+    asked
+}
+priv fn Evaluator.flag_number(mut e: Evaluator, given: Given, field: Place, trigger: str) -> i32 fails { Failure } {
+    let text = given.bytes(field)
+    let value = content.parser.decimal_i32(text)
+    if value == std.i32.MIN || value == std.i32.MAX { fail e.notes.refuse_token("$trigger ${given.key_text(field)} = ${lossy(text)} reaches the end of the 32-bit range, whose conversion is not reproduced") }
+    value
+}
+priv fn Evaluator.flag_date(mut e: Evaluator, given: Given, field: Place, trigger: str) -> i32 fails { Failure } {
+    let text = given.bytes(field)
+    if hour_of_date(content.parser.c_string(text)) is .Some(hour) { hour } else { fail e.notes.refuse_token("$trigger date ${lossy(text)} is not a year.month.day date, and how the date reader recovers is not reproduced") }
+}
+/// The hour at which the day begins that is written as `1936.1.1`.
+priv fn hour_of_date(text: [u8]) -> Option<i32> {
+    let parts: Vec<i64> = []
+    let start: u64 = 0
+    for at in 0..text.len() + 1 {
+        if at < text.len() && text[at] != '.' { continue }
+        let part = text[start..at]
+        let negative = part.len() > 0 && part[0] == '-'
+        let digits = if negative { part[1..] } else { part }
+        if digits.len() == 0 || digits.len() > 9 { return .None }
+        let value: i64 = 0
+        for digit in digits {
+            if digit < '0' || digit > '9' { return .None }
+            value = value * 10 + (digit - '0').to_i64()
+        }
+        parts.push(if negative { 0 - value } else { value })
+        start = at + 1
+    }
+    if parts.len() != 3 || parts[1] < 1 || parts[1] > 12 { return .None }
+    let month = parts[1].to_u64() - 1
+    if parts[2] < 1 || parts[2] > game.time.MONTH_LENGTHS[month].to_i64() { return .None }
+    let before: i64 = 0
+    for at in 0..month { before += game.time.MONTH_LENGTHS[at].to_i64() }
+    let hour = game.time.HOUR_EPOCH.to_i64() + parts[0] * 365 * 24 + (before + parts[2] - 1) * 24
+    if hour < std.i32.MIN.to_i64() || hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
+}
+
+/// The hour at which the day of this hour began.
+priv fn day_start(hour: i32) -> i32 { hour.wrapping_sub(hour.wrapping_sub(game.time.HOUR_EPOCH) % 24) }
+priv fn Bound32.holds(bound: Bound32, value: i32) -> bool { match bound.comparison { .Greater => value > bound.wanted, .Less => value < bound.wanted, .Equals => value == bound.wanted } }
+/// Whether a flag with this value, set in that hour, is what the trigger asks for. An equals sign before a date or a number of days
+/// asks for nothing.
+priv fn FlagTest.holds(asked: FlagTest, value: i16, set_hour: i32, now: i32) -> bool {
+    let held = if asked.value is .Some(bound) { bound.holds(value.to_i32()) } else { value > 0 }
+    if asked.date is .Some(bound) && bound.comparison != .Equals && !bound.holds(set_hour) { held = false }
+    if asked.days is .Some(bound) && bound.comparison != .Equals {
+        let threshold = Bound32 { wanted: day_start(set_hour).wrapping_add(bound.wanted.wrapping_mul(24)), ..bound }
+        if !threshold.holds(day_start(now)) { held = false }
+    }
+    held
+}
+
+/// Whether the flag of the trigger is set on `id`. `kind`: 0 for everybody, 1 a country, 2 a state, 3 a character.
+fn Evaluator.flag_trigger(mut e: Evaluator, given: Given, place: Place, kind: u8, id: u32, scopes: Scopes) -> Eval fails { Failure } {
+    let asked = e.flag_test(given, place, given.key_text(place))?
+    let name = e.flag_name(given, asked.name, scopes)?
+    let .Some(flag) = given.world.flag(mut e.notes, kind, id, name)? else { return .False }
+    Eval.of(asked.holds(flag.value, flag.set_hour, given.world.hour()))
+}
+/// `has_mio_flag`
+fn Evaluator.organisation_flag(mut e: Evaluator, given: Given, place: Place, reference: u64, scopes: Scopes) -> Eval fails { Failure } {
+    let asked = e.flag_test(given, place, "has_mio_flag")?
+    let name = e.flag_name(given, asked.name, scopes)?
+    let .Some(token) = given.world.token_of(mut e.notes, name)? else { return .False }
+    for flag in given.world.organisation_details(mut e.notes, reference)?.flags { if flag.token == token { return Eval.of(asked.holds(flag.value, flag.set_hour, given.world.hour())) } }
+    .False
+}
+
+/// The name of a flag with what stands behind its `@`: the tag of a country or the number of a state.
+pub fn Evaluator.flag_name(mut e: Evaluator, given: Given, name: [u8], scopes: Scopes) -> Vec<u8> fails { Failure } {
+    let world = given.world
+    let cut = std.bytes.find_byte(name, 0, name.len(), '@')
+    if cut == 0 || cut >= name.len() { return name.to_vec() }
+    let selector = name[cut + 1..]
+    if std.bytes.find_byte(selector, 0, selector.len(), '@') < selector.len() { return name.to_vec() }
+    let word = lossy(content.parser.lower(selector))
+    let country: Option<u32> = .None
+    let state: u32 = NULL_STATE
+    match word {
+        "this" | "root" | "prev" | "from" => {
+            let object = e.flag_scope(given, content.script.scopes.Keyword.named(selector) ?? .This, scopes)?
+            country = e.flag_country(given, object)?
+            state = flag_members(object).1
+        }
+        "owner" | "controller" | "occupied" | "capital" => {
+            let here = e.flag_scope(given, .This, scopes)?
+            let own = flag_members(here).1
+            if word == "capital" { state = e.flag_capital(given, if own == NULL_STATE { here } else { .Some(.State(own)) })? } else if own != NULL_STATE {
+                if word == "occupied" { fail e.notes.refuse_token("dynamic flag occupied needs the state's unrecorded occupier") }
+                let .Some(row) = world.state_row(mut e.notes, own) else { fail e.notes.refuse("dynamic flag selector has no States row") }
+                let raw = if word == "owner" { row.0 } else { row.1 }
+                if raw.to_i32() > 0 { country = .Some(raw) }
+            }
+        }
+        "random" => ()
+        _ => {
+            let target = "event_target:"
+            if !std.bytes.starts_with(selector, target) { return name.to_vec() }
+            let saved = e.saved_flag_scope(given, selector[target.len()..], scopes)?
+            country = saved.0
+            state = saved.1
+        }
+    }
+    let resolved = name[..cut].to_vec()
+    if country is .Some(raw) {
+        let .Some(slot) = world.slot(mut e.notes, raw) else { fail e.notes.refuse("dynamic flag country has no country links row") }
+        if world.raw_country(mut e.notes, slot) != .Some(raw) { fail e.notes.refuse_token("dynamic flag raw country $raw has no recorded tag spelling") }
+        let .Some(tag) = world.tag(mut e.notes, slot) else { fail e.notes.refuse("dynamic flag country has no recorded tag") }
+        resolved.push_bytes(tag)
+        return resolved
+    }
+    if state == NULL_STATE { return std.bytes.of_str("none") }
+    resolved.push_str("${state.to_i32()}")
+    resolved
+}
+priv fn Evaluator.flag_capital(mut e: Evaluator, given: Given, owner: Option<EventObject>) -> u32 fails { Failure } {
+    let .Some(raw) = e.flag_country(given, owner)? else { return NULL_STATE }
+    let .Some(country) = given.world.slot(mut e.notes, raw) else { fail e.notes.refuse("dynamic flag capital owner has no country links row") }
+    match e.enter_flat(given, .Keyword(.CapitalScope), Scopes.of(.Country(country)))? {
+        .None => NULL_STATE
+        .Some(.State(state)) => state
+        .Some(_) => fail e.notes.refuse("dynamic flag capital did not resolve to a state")
+    }
+}
+/// How many days ago the flag was set, or how many it has left. Nothing: it is not set.
+pub fn Evaluator.flag_age(mut e: Evaluator, given: Given, name: [u8], left: bool, scopes: Scopes) -> Option<i64> fails { Failure } {
+    let here = e.flag_scope(given, .This, scopes)?
+    let (country, state) = e.flag_raw_members(given, here)?
+    let kind: u8 = if country is .Some(_) { 1 } else if state != NULL_STATE { 2 } else { 0 }
+    let .Some(flag) = given.world.flag(mut e.notes, kind, country ?? state, name)? else { return .None }
+    if left { return .Some(flag.remaining_days.to_i64() * ONE) }
+    let today = (given.world.hour().wrapping_sub(game.time.HOUR_EPOCH) / 24).to_i64()
+    .Some((today - (flag.set_hour.wrapping_sub(game.time.HOUR_EPOCH) / 24).to_i64()) * ONE)
+}
+/// The number of the country and the state of a scope.
+fn Evaluator.flag_raw_members(mut e: Evaluator, given: Given, object: Option<EventObject>) -> (Option<u32>, u32) fails { Failure } {
+    if object is .Some(.Province(_)) { fail e.notes.refuse_token("dynamic flag province scope is not reproduced") }
+    let (country, state) = flag_members(object)
+    let .Some(slot) = country else { return (.None, state) }
+    let .Some(raw) = given.world.raw_country(mut e.notes, slot) else { fail e.notes.refuse("dynamic flag country has no Countries row") }
+    (if raw.to_i32() > 0 { .Some(raw) } else { .None }, state)
+}
+priv fn Evaluator.flag_country(mut e: Evaluator, given: Given, object: Option<EventObject>) -> Option<u32> fails { Failure } {
+    let (country, state) = e.flag_raw_members(given, object)?
+    if country is .Some(_) || state == NULL_STATE { return country }
+    let .Some(row) = given.world.state_row(mut e.notes, state) else { fail e.notes.refuse("dynamic flag scope has no States row") }
+    if row.0.to_i32() > 0 { .Some(row.0) } else { .None }
+}
+priv fn flag_members(object: Option<EventObject>) -> (Option<u32>, u32) {
+    match object {
+        .Some(.Country(country)) => (.Some(country), NULL_STATE)
+        .Some(.CountryUnitLeader { country, .. }) => (.Some(country), NULL_STATE)
+        .Some(.CountryState { country, state }) => (.Some(country), state)
+        .Some(.State(state)) => (.None, state)
+        _ => (.None, NULL_STATE)
+    }
+}

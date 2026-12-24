@@ -1,0 +1,368 @@
+/// SPIR-V taken apart once: its instructions, types, constants, names and decorations. Every reading and every change of a
+/// compiled stage starts from here, on the words themselves.
+namespace shade
+
+const NAME: u32 = 5
+const ENTRY_POINT: u32 = 15
+const TYPE_MATRIX: u32 = 24
+const TYPE_IMAGE: u32 = 25
+const TYPE_SAMPLER: u32 = 26
+const TYPE_ARRAY: u32 = 28
+const TYPE_RUNTIME_ARRAY: u32 = 29
+const TYPE_STRUCT: u32 = 30
+const TYPE_POINTER: u32 = 32
+const NULL: u32 = 46
+const PARAMETER: u32 = 55
+const FUNCTION_END: u32 = 56
+const VARIABLE: u32 = 59
+const LOAD: u32 = 61
+const STORE: u32 = 62
+const CHAIN: u32 = 65
+const CHAIN_IN_BOUNDS: u32 = 66
+const DECORATE: u32 = 71
+const MEMBER_DECORATE: u32 = 72
+const EXTRACT_AT: u32 = 77
+const SHUFFLE: u32 = 79
+const CONSTRUCT: u32 = 80
+const EXTRACT: u32 = 81
+const INSERT: u32 = 82
+const SAMPLED_IMAGE: u32 = 86
+const SAMPLE: u32 = 87
+const SAMPLE_EXPLICIT: u32 = 88
+const LABEL: u32 = 248
+
+/// Storage classes.
+const IN_CONSTANTS: u32 = 0
+const IN_INPUT: u32 = 1
+const IN_UNIFORM: u32 = 2
+const IN_OUTPUT: u32 = 3
+const IN_PRIVATE: u32 = 6
+const IN_FUNCTION: u32 = 7
+const IN_BUFFER: u32 = 12
+
+/// Decorations.
+const IS_BLOCK: u32 = 2
+const IS_BUFFER_BLOCK: u32 = 3
+const ROW_MAJOR: u32 = 4
+const ARRAY_STRIDE: u32 = 6
+const BUILT_IN: u32 = 11
+const FLAT: u32 = 14
+const LOCATION: u32 = 30
+const BINDING: u32 = 33
+const SET: u32 = 34
+const OFFSET: u32 = 35
+
+/// SPIR-V's own limit for the numbers of values.
+const MOST_IDS: u32 = 4_194_303
+const NOWHERE: u32 = 0xffff_ffff
+
+/// A decoration of a value, or of a member of a type.
+@derive(Copy)
+priv struct Decoration {
+    target: u32
+    member: u32
+    kind: u32
+    value: u32
+}
+
+pub struct Spirv {
+    words: Vec<u32>
+    /// Where each instruction starts, and where the last one ends.
+    starts: Vec<u64>
+    /// By its number: the instruction that makes a type or a value, or `NOWHERE`.
+    makers: Vec<u32>
+    decorations: Vec<Decoration>
+    /// Values from one number to before another that stand where they are, whatever order the rest comes in.
+    placed: Vec<(u32, u32)> = []
+}
+
+/// Words to the first operand that this code reads of an instruction, and the last one it relies on.
+priv fn relied_on(opcode: u32) -> u64 {
+    match opcode {
+        TYPE_BOOL | TYPE_SAMPLER | TYPE_STRUCT | NAME | LABEL => 2
+        TYPE_FLOAT | TYPE_RUNTIME_ARRAY | CONSTANT_TRUE | CONSTANT_FALSE | CONSTANT_PARTS | NULL | EXTENSION_IMPORT | STORE | DECORATE | PARAMETER | CONSTRUCT | 1 | 250 => 3
+        TYPE_INT | TYPE_VECTOR | TYPE_MATRIX | TYPE_ARRAY | TYPE_POINTER | CONSTANT | VARIABLE | LOAD | MEMBER_DECORATE | CHAIN | CHAIN_IN_BOUNDS | ENTRY_POINT | EXTRACT => 4
+        CAPABILITY => 2
+        SAMPLED_IMAGE | SAMPLE | SHUFFLE | FUNCTION | INSERT | EXTRACT_AT | EXTENSION => 5
+        SAMPLE_EXPLICIT => 6
+        TYPE_IMAGE => 9
+        246 | 251 => 3
+        _ => 1
+    }
+}
+
+/// The place among an instruction's words of the type or value it makes, or 0.
+priv fn result_at(opcode: u32) -> u64 {
+    match opcode {
+        7 | EXTENSION_IMPORT | 73 | LABEL => 1
+        0 | 3 | 4 | 5 | 6 | 8 | 10 | 14 | 15 | 16 | 17 | 39 | FUNCTION_END | STORE | 63 | 64 | DECORATE | MEMBER_DECORATE | 74 | 75 | 99 | 218 | 219 | 220 | 221 | 224 | 225 | 228 => 0
+        246 | 247 | 249 | 250 | 251 | 252 | 253 | 254 | 255 | 256 | 257 | 317 | 319 | 330 | 331 | 332 | 4416 | 5632 | 5633 => 0
+        _ => if opcode >= 19 && opcode <= 38 { 1 } else { 2 }
+    }
+}
+
+/// The words of `bytes`, little-endian, or a refusal where they end inside one.
+priv fn words_of(bytes: [u8]) -> Vec<u32> fails { ShaderFault } {
+    if bytes.len() % 4 != 0 { fail ShaderFault { why: "The compiled shader ends inside a word" } }
+    let words: Vec<u32> = Vec.with_capacity(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 { words.push(std.bytes.load_u32_le(bytes, i * 4)) }
+    words
+}
+
+priv fn bytes_of(words: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(words.len() * 4)
+    for word in words { out.push_u32_le(word) }
+    out
+}
+
+pub fn Spirv.read(bytes: [u8]) -> Spirv fails { ShaderFault } { Spirv.of(words_of(bytes)?)? }
+
+fn Spirv.of(move words: Vec<u32>) -> Spirv fails { ShaderFault } {
+    if words.len() < HEADER || words[0] != 0x0723_0203 { fail ShaderFault { why: "The compiled shader holds no header" } }
+    let most = words[3]
+    if most > MOST_IDS { fail ShaderFault { why: "The compiled shader numbers $most values" } }
+    let starts = instruction_starts(words)?
+    let makers = Vec.filled(most.to_u64(), NOWHERE)
+    let decorations: Vec<Decoration> = []
+    for i in 0..starts.len() - 1 {
+        let (at, count) = (starts[i], starts[i + 1] - starts[i])
+        let opcode = words[at] & 0xffff
+        if count < relied_on(opcode) { fail ShaderFault { why: "The compiled shader holds a cut instruction" } }
+        let place = result_at(opcode)
+        if place != 0 && place < count {
+            let id = words[at + place]
+            if id >= most { fail ShaderFault { why: "The compiled shader holds a value past its own count" } }
+            makers[id.to_u64()] = i.to_u32()
+        }
+        if opcode == DECORATE { decorations.push(Decoration { target: words[at + 1], member: NOWHERE, kind: words[at + 2], value: if count > 3 { words[at + 3] } else { 0 } }) }
+        if opcode == MEMBER_DECORATE { decorations.push(Decoration { target: words[at + 1], member: words[at + 2], kind: words[at + 3], value: if count > 4 { words[at + 4] } else { 0 } }) }
+    }
+    Spirv { words, starts, makers, decorations }
+}
+
+/// The module as a file holds it.
+pub fn Spirv.to_bytes(spirv: Spirv) -> Vec<u8> { bytes_of(spirv.words) }
+
+fn Spirv.count(spirv: Spirv) -> u64 { spirv.starts.len() - 1 }
+
+/// One instruction with all its words.
+fn Spirv.at(spirv: Spirv, i: u64) -> [u32] from { spirv } { spirv.words.view_of()[spirv.starts[i]..spirv.starts[i + 1]] }
+
+fn Spirv.opcode(spirv: Spirv, i: u64) -> u32 { spirv.words[spirv.starts[i]] & 0xffff }
+
+/// The instruction that makes a value, or nothing.
+fn Spirv.maker(spirv: Spirv, id: u32) -> Option<u64> {
+    if id.to_u64() >= spirv.makers.len() || spirv.makers[id.to_u64()] == NOWHERE { return .None }
+    .Some(spirv.makers[id.to_u64()].to_u64())
+}
+
+/// The words of the instruction that makes a type or value; none for a number that nothing makes.
+fn Spirv.making(spirv: Spirv, id: u32) -> [u32] from { spirv } {
+    if spirv.maker(id) is .Some(i) { return spirv.at(i) }
+    spirv.words.view_of()[..0]
+}
+
+/// The opcode of what makes a value, or 0.
+fn Spirv.made_by(spirv: Spirv, id: u32) -> u32 { if spirv.maker(id) is .Some(i) { spirv.opcode(i) } else { 0 } }
+
+/// The type of a value, or 0 for a type and for nothing.
+fn Spirv.type_of(spirv: Spirv, id: u32) -> u32 {
+    let made = spirv.making(id)
+    if made.len() > 2 && result_at(made[0] & 0xffff) == 2 { made[1] } else { 0 }
+}
+
+fn Spirv.decoration(spirv: Spirv, target: u32, member: u32, kind: u32) -> Option<u32> {
+    for one in spirv.decorations { if one.target == target && one.member == member && one.kind == kind { return .Some(one.value) } }
+    .None
+}
+
+fn Spirv.decorated(spirv: Spirv, target: u32, kind: u32) -> Option<u32> { spirv.decoration(target, NOWHERE, kind) }
+
+/// The name the compiler gave a value.
+fn Spirv.name(spirv: Spirv, id: u32) -> str {
+    for i in 0..spirv.count() {
+        let words = spirv.at(i)
+        if words[0] & 0xffff == NAME && words[1] == id { return text_at(words, 2) }
+        if words[0] & 0xffff == FUNCTION { break }
+    }
+    ""
+}
+
+/// The text that begins at a word and ends at its first zero.
+priv fn text_at(words: [u32], from: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from * 4..words.len() * 4 {
+        let byte = (words[i / 4] >> (i % 4 * 8).to_u32() & 255).to_u8()
+        if byte == 0 { break }
+        out.push(byte)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Whether a number that is written down stands behind a value: a constant whole number.
+fn Spirv.whole(spirv: Spirv, id: u32) -> Option<u32> {
+    let made = spirv.making(id)
+    if made.is_empty() { return .None }
+    let opcode = made[0] & 0xffff
+    if opcode == CONSTANT && spirv.made_by(made[1]) == TYPE_INT { return .Some(made[3]) }
+    if opcode == NULL && spirv.made_by(made[1]) == TYPE_INT { return .Some(0) }
+    .None
+}
+
+/// What the program declares outside its functions: a place in memory, its storage class and the type that lies there.
+@derive(Copy)
+struct Global {
+    id: u32
+    storage: u32
+    ty: u32
+}
+
+fn Spirv.globals(spirv: Spirv) -> Vec<Global> {
+    let out: Vec<Global> = []
+    for i in 0..spirv.count() {
+        let words = spirv.at(i)
+        if words[0] & 0xffff == FUNCTION { break }
+        if words[0] & 0xffff == VARIABLE { out.push(Global { id: words[2], storage: words[3], ty: spirv.pointee(words[1]) }) }
+    }
+    out
+}
+
+/// What a pointer type points at.
+fn Spirv.pointee(spirv: Spirv, ty: u32) -> u32 {
+    let made = spirv.making(ty)
+    if made.len() > 3 && made[0] & 0xffff == TYPE_POINTER { made[3] } else { 0 }
+}
+
+/// How many parts a type has: components, columns, elements or members. An array without a written length has none.
+fn Spirv.parts(spirv: Spirv, ty: u32) -> u64 {
+    let made = spirv.making(ty)
+    if made.is_empty() { return 0 }
+    match made[0] & 0xffff {
+        TYPE_VECTOR | TYPE_MATRIX => made[3].to_u64()
+        TYPE_ARRAY => (spirv.whole(made[3]) ?? 0).to_u64()
+        TYPE_STRUCT => made.len() - 2
+        _ => 0
+    }
+}
+
+/// The type of a part.
+fn Spirv.part(spirv: Spirv, ty: u32, index: u64) -> u32 {
+    let made = spirv.making(ty)
+    if made.is_empty() { return 0 }
+    match made[0] & 0xffff {
+        TYPE_VECTOR | TYPE_MATRIX | TYPE_ARRAY | TYPE_RUNTIME_ARRAY => made[2]
+        TYPE_STRUCT => if index + 2 < made.len() { made[index + 2] } else { 0 }
+        _ => 0
+    }
+}
+
+fn Spirv.is_scalar(spirv: Spirv, ty: u32) -> bool {
+    let opcode = spirv.made_by(ty)
+    opcode == TYPE_BOOL || opcode == TYPE_INT || opcode == TYPE_FLOAT
+}
+
+/// How many numbers a value of the type is made of.
+fn Spirv.numbers(spirv: Spirv, ty: u32) -> u64 {
+    if spirv.is_scalar(ty) { return 1 }
+    if spirv.made_by(ty) != TYPE_STRUCT { return spirv.parts(ty) * if spirv.parts(ty) == 0 { 0 } else { spirv.numbers(spirv.part(ty, 0)) } }
+    let sum: u64 = 0
+    for i in 0..spirv.parts(ty) { sum += spirv.numbers(spirv.part(ty, i)) }
+    sum
+}
+
+priv fn up_to(value: u32, step: u32) -> u32 { (value + step - 1) / step * step }
+
+/// What a type asks for in a constant block. Only a matrix of three rows and a vector of three differ from their size.
+fn Spirv.alignment(spirv: Spirv, ty: u32) -> u32 {
+    let made = spirv.making(ty)
+    if made.is_empty() { return 1 }
+    match made[0] & 0xffff {
+        TYPE_INT | TYPE_FLOAT => made[2] / 8
+        TYPE_VECTOR => (if made[3] == 2 { 2 } else { 4 }) * spirv.alignment(made[2])
+        TYPE_MATRIX | TYPE_ARRAY => spirv.alignment(made[2])
+        TYPE_STRUCT => {
+            let most: u32 = 1
+            for part in made[2..] { most = std.num.max(most, spirv.alignment(part)) }
+            most
+        }
+        _ => 1
+    }
+}
+
+/// The bytes of a type in a constant block, as the wgpu crate counts them: a struct ends at a step of its largest part.
+fn Spirv.size(spirv: Spirv, ty: u32) -> u32 {
+    let made = spirv.making(ty)
+    if made.is_empty() { return 0 }
+    match made[0] & 0xffff {
+        TYPE_INT | TYPE_FLOAT => made[2] / 8
+        TYPE_VECTOR => made[3] * spirv.size(made[2])
+        TYPE_MATRIX => made[3] * spirv.alignment(made[2])
+        TYPE_ARRAY => (spirv.whole(made[3]) ?? 0).saturating_mul(spirv.decorated(ty, ARRAY_STRIDE) ?? 0)
+        TYPE_STRUCT => {
+            let end: u32 = 0
+            for i in 0..made.len() - 2 { end = spirv.offset(ty, i).saturating_add(spirv.size(made[i + 2])) }
+            up_to(std.num.min(end, 1 << 30), spirv.alignment(ty))
+        }
+        _ => 0
+    }
+}
+
+/// Where a part of a type lies in a constant block.
+fn Spirv.offset(spirv: Spirv, ty: u32, index: u64) -> u32 {
+    let made = spirv.making(ty)
+    if made.is_empty() { return 0 }
+    let place = index.to_u32()
+    match made[0] & 0xffff {
+        TYPE_VECTOR => place.saturating_mul(spirv.size(made[2]))
+        TYPE_MATRIX => place.saturating_mul(spirv.alignment(made[2]))
+        TYPE_ARRAY => place.saturating_mul(spirv.decorated(ty, ARRAY_STRIDE) ?? 0)
+        TYPE_STRUCT => spirv.decoration(ty, place, OFFSET) ?? 0
+        _ => 0
+    }
+}
+
+/// Where an instruction of a function names the values it reads. Numbers written into it, such as places and masks, are not among
+/// them, and what stands outside the functions reads nothing.
+fn Spirv.read_places(spirv: Spirv, i: u64) -> Vec<u64> {
+    let words = spirv.at(i)
+    let opcode = words[0] & 0xffff
+    match opcode {
+        EXTRACT | LOAD => [3]
+        SHUFFLE | INSERT => [3, 4]
+        STORE => [1, 2]
+        250 | 251 | 254 => [1]
+        VARIABLE => if words.len() > 4 { [4] } else { [] }
+        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => []
+        // Behind the picture and the place stands a mask, and before it, where a texel is compared or gathered, one more value.
+        SAMPLE | SAMPLE_EXPLICIT | 89 | 90 | 95 | 96 | 97 => {
+            let mask: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
+            [k for k in 3..words.len() if k != mask]
+        }
+        245 => [k for k in 3..words.len() if k % 2 == 1]
+        EXTENSION => [k for k in 5..words.len()]
+        _ => if opcode > FUNCTION { [k for k in result_at(opcode) + 1..words.len()] } else { [] }
+    }
+}
+
+fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) { for place in spirv.read_places(i) { read(spirv.at(i)[place]) } }
+
+/// A pointer as the variable it begins at and the steps from there.
+struct Path {
+    root: u32
+    steps: Vec<u32>
+}
+
+fn Spirv.path(spirv: Spirv, pointer: u32) -> Path {
+    let steps: Vec<u32> = []
+    let at = pointer
+    // A chain may stand on another one. No program holds more of them than it has instructions.
+    for _ in 0..spirv.count() {
+        let made = spirv.making(at)
+        if made.is_empty() || made[0] & 0xffff != CHAIN && made[0] & 0xffff != CHAIN_IN_BOUNDS { break }
+        let before = made[4..].to_vec()
+        for step in steps { before.push(step) }
+        steps = before
+        at = made[3]
+    }
+    Path { root: at, steps }
+}

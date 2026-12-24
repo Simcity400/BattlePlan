@@ -1,0 +1,9 @@
+/// The occupation_marks layer. Unit M8 writes it.
+namespace map.names
+
+/// What it makes of an hour.
+pub struct OccupationMarks {}
+
+pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks {} }
+
+pub fn OccupationMarks.build(mut out: OccupationMarks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

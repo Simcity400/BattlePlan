@@ -1,0 +1,86 @@
+/// Snow, curves, particles and lights.
+namespace map.ground
+
+priv fn parsed_items(text: str) -> content.parser.Document fails { content.Failure } { content.parser.parse(std.bytes.of_str(text))? }
+
+test "a curve runs through its knots and says what it does to a value" {
+    let document = parsed_items("animation = { name = a curve = { 0.0 0.0 1.0 1.0 } op = add time = life minValue = 0 maxValue = 2 }")?
+    let curve = Curve.read(block_of(document.items, "animation"))?
+    assert curve.way == .Add && curve.time == .Life && !curve.repeats && curve.samples.len() == 64
+    assert curve.samples[0] == 0.0f32 && (curve.samples[63] - 2.0f32).abs() < 0.001f32
+    assert curve.sample(-1.0f32) == curve.samples[0] && curve.sample(5.0f32) == curve.samples[63]
+    for wrong in ["a = { curve = { 0 0 1 } }", "a = { curve = { 0 0 0 1 } }", "a = { op = max }", "a = { duration = { 1 2 } }"] {
+        let other = parsed_items(wrong)?
+        assert (try Curve.read(block_of(other.items, "a"))) is .Err(_)
+    }
+}
+
+test "numbers of a particle file: the last of a name counts" {
+    let document = parsed_items("size = 1 size = \"2,extra\" name = x")?
+    assert number_of(document.items, "size", 9.0f32) == 2.0f32 && number_of(document.items, "life", 9.0f32) == 9.0f32 && text_of(document.items, "name") == "x"
+}
+
+test "the same seed draws the same numbers" {
+    let (one, other): (u64, u64) = (77, 77)
+    for _ in 0..50 {
+        let value = random(mut one)
+        assert value == random(mut other) && value >= 0.0f32 && value <= 1.0f32
+    }
+    assert one == other && first_seed(3, 1) != first_seed(3, 2) && first_seed(-1, 0) == 0u64.wrapping_sub(0x100_0000_01b3)
+}
+
+test "a light finds its cells, at most four in each" {
+    let light = Light { position: [20.0f32, 5.0f32, 20.0f32], radius: 1.0f32, color: [1.0f32, 0.5f32, 0.0f32], intensity: 2.0f32, falloff: 1.0f32 }
+    let cells = LightCells.new()
+    cells.lay([0, 0], [light, light, light, light, light])
+    assert cells.count == 4 && cells.places[2 * 64 + 2] == 0x0302_0100 && cells.places[40 * 64] == 0xffff_ffff
+    assert cells.numbers[4] == 2.0f32.to_bits() && cells.numbers[5] == 1.0f32.to_bits()
+    // A light that lies outside of the cells gets no place.
+    cells.lay([32, 32], [light])
+    assert cells.count == 0 && cells.grid[0] == 256.0f32
+}
+
+test "the band that snow counts in" {
+    assert band(0.0f32, 1.0f32, 2.0f32) == 0.0f32 && band(5.0f32, 1.0f32, 2.0f32) == 1.0f32 && band(1.5f32, 1.0f32, 2.0f32) == 0.5f32
+    assert saturate(std.f32.NAN) == 0.0f32 && saturate(-1.0f32) == 0.0f32 && saturate(3.0f32) == 1.0f32
+}
+
+test "a region without recorded snow makes no factor" {
+    let winter = Winter { defines: SnowDefines { per_province: [0.0f32, 1.0f32], total: [0.0f32, 1.0f32] }, records: [[SnowRecord { province: 1, weight: 0.25f32 }, SnowRecord { province: 2, weight: 0.75f32 }], []] }
+    assert winter.factor(0, { province => if province == 1 { Option.Some(100000i64) } else { Option.Some(0i64) } }) == .Some(0.25f32)
+    assert winter.factor(0, { _ => Option<i64>.None }) == .None && winter.factor(1, { _ => Option<i64>.None }) == .Some(0.0f32)
+}
+
+test "the time between two pictures is smoothed and never goes back" {
+    let delta = SmoothDelta {}
+    assert delta.advance(1.0f32) == 0.0f32 && delta.advance(1.0f32) == 0.0f32
+    let first = delta.advance(1.1f32)
+    assert first > 0.0f32 && first < 0.1f32
+    assert delta.advance(0.5f32) == 0.0f32
+    for turn in 0..1100 { let _ = delta.advance(0.5f32 + turn.to_f32() * 0.25f32) }
+    assert (delta.advance(0.5f32 + 1100.0f32 * 0.25f32) - 0.25f32).abs() < 0.0001f32
+}
+
+test "weather fades and slows with the camera's height" {
+    let d = WeatherDefines { distance_cutoff: 100.0f32, distance_fade_length: 20.0f32, zoom_in_cutoff: 10.0f32, zoom_in_fade_length: 10.0f32, zoom_in_fade_factor: 0.5f32, playback_rate: 0.2f32, playback_rate_cutoff: 80.0f32, playback_rate_length: 40.0f32 }
+    assert d.gates(5.0f32).0 == 0.5f32 && d.gates(15.0f32).0 == 0.75f32 && d.gates(50.0f32).0 == 1.0f32
+    let (alpha, far, rate) = d.gates(90.0f32)
+    assert alpha == 0.5f32 && far && rate == 0.2f32
+    assert d.gates(200.0f32).0 == 0.0f32 && d.gates(0.0f32).2 == 1.0f32
+}
+
+test "a trail has two vertices for each particle, one on each side" {
+    let words: Vec<u32> = []
+    for at in 0..3 {
+        for value in [at.to_f32(), 0.0f32, 0.0f32, 0.5f32] { words.push(value.to_bits()) }
+        for word in [0u32, 0, 0, 1, 0xff00ff00] { words.push(word) }
+    }
+    let out: Vec<u32> = []
+    assert put_trail(mut out, words, [0.0f32, 10.0f32, 0.0f32], 1.0f32, false) && out.len() == 3 * 2 * 7
+    // It runs to the east, so its sides lie to the north and south.
+    assert std.f32.from_bits(out[2]).abs() == 0.5f32 && std.f32.from_bits(out[2]) == -std.f32.from_bits(out[9]) && out[6] == 0xff00ff00
+    let one: Vec<u32> = []
+    assert put_trail(mut one, words[0..9], [0.0f32, 10.0f32, 0.0f32], 1.0f32, true) && one.is_empty()
+    words[0] = std.f32.INFINITY.to_bits()
+    assert !put_trail(mut one, words, [0.0f32, 10.0f32, 0.0f32], 1.0f32, false)
+}

@@ -1,0 +1,215 @@
+/// Builds what a picture needs in up to three waves: a layer of a later one reads the results of the earlier ones. In a wave all
+/// are built side by side, each into a place of its own.
+namespace map.layers.run
+
+/// What a result was made of. With an equal key, in an hour and from a place for which the result holds, the layer is left as it is.
+@derive(Copy, Eq)
+struct LayerKey {
+    /// The run, and the last hour up to the shown one in which a column or a standing that the layer named changed. Runs overlap, so an
+    /// hour alone could name two states.
+    change: map.hour.LastChange
+    /// When the table was last read of which that matters to it.
+    read: Option<i32>
+    /// Goes up with every other choice of options, and with every part of the still map that arrives.
+    choice: u64
+    /// Goes up whenever one of the layers it reads was built.
+    earlier: u64
+}
+
+/// One layer of a view.
+pub struct LayerSlot {
+    pub layer: Layer
+    /// The columns that it named, and where they lie in the view's values.
+    reads: map.hour.Wanted
+    chosen: map.hour.Chosen
+    /// None when it has to be built whatever the hour.
+    key: Option<LayerKey>
+    holds: Holds
+    /// The hour of the last picture for which the result was found to hold.
+    stands: Option<map.hour.Shown>
+    pub out: LayerOut
+    /// Why it shows nothing.
+    pub fault: Option<map.hour.Withheld>
+    /// Whether it refuses these options whatever the hour.
+    refused: bool
+    /// Goes up whenever it is built.
+    pub version: u64
+    /// The nanoseconds of the thread that built it last. A layer that shares its work out counts only its own thread.
+    pub took: u64
+}
+
+fn LayerSlot.of(layer: Layer, move out: LayerOut, version: u64) -> LayerSlot {
+    LayerSlot { layer, reads: map.hour.Wanted.nothing(), chosen: map.hour.Chosen.nothing(), key: .None, holds: Holds.nowhere(), stands: .None, out, fault: .None, refused: false, version, took: 0 }
+}
+
+/// Whether the result is the one of this hour.
+fn LayerSlot.stands_at(slot: LayerSlot, hour: map.hour.Hour) -> bool { slot.stands is .Some(shown) && shown == hour.shown() }
+
+/// The layers of a view, by wave.
+pub struct Layers {
+    waves: Vec<Vec<LayerSlot>>
+    /// What they were last built with, and how often that was something else.
+    options: Option<MapOptions>
+    world: u64
+    choice: u64
+}
+
+/// The layers that a picture needs with these options from this height, the ones they need included.
+pub struct LayerSet {
+    /// In the order of the app.
+    pub layers: Vec<Layer>
+    /// The columns that each of them reads, in the same order.
+    pub reads: Vec<map.hour.Wanted>
+    pub refused: Vec<Option<map.hour.Withheld>>
+    /// Whether the report is looked at, which reads some columns of its own.
+    pub report: bool = false
+}
+
+pub fn LayerSet.of(options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    for at in 0..LAYER_COUNT { if Layer.of(at).shows(options, camera, limits) { need(Layer.of(at), mut needed) } }
+    let set = LayerSet { layers: [], reads: [], refused: [], report: options.report }
+    for at in 0..LAYER_COUNT {
+        if !needed[at] { continue }
+        let layer = Layer.of(at)
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(options, camera, limits, mut wanted)
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(layer.refuses(options))
+    }
+    set
+}
+
+priv fn need(layer: Layer, mut needed: Vec<bool>) {
+    if needed[layer.index()] { return }
+    needed[layer.index()] = true
+    for before in layer.after() { if before is .Some(one) { need(one, mut needed) } }
+}
+
+/// All columns of the set, or only those of the layers whose work goes to the card first, or of the others. The report is one of those.
+pub fn LayerSet.wanted(set: LayerSet, part: Part) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    for at in 0..set.layers.len() {
+        if part == .Every || (part == .Front) == set.layers[at].is_front() { wanted.add_all(set.reads[at]) }
+    }
+    if set.report && part != .Front { wanted.add_all(report_reads()) }
+    wanted
+}
+
+/// The picture is sent in two halves. No layer of the front reads one of the others.
+@derive(Copy, Eq)
+pub enum Part { Every, Front, Beside }
+
+pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, world: 0, choice: 0 } }
+
+/// Makes the layers those of the set, for values that `columns` has room for. A layer that was there already and names the same
+/// columns keeps its result, or the reason why it has none. One that names others is built anew.
+pub fn Layers.adopt(mut layers: Layers, set: LayerSet, columns: map.hour.HourColumns) {
+    let old: Vec<LayerSlot> = []
+    for wave in move std.mem.replace(mut layers.waves, [[] for _ in 0..WAVES]) { for slot in move wave { old.push(slot) } }
+    // What a layer read is known by the sum of versions. So one that comes, perhaps again, begins behind all that were there.
+    let newest: u64 = 0
+    for slot in old { newest = std.num.max(newest, slot.version) }
+    for i in 0..set.layers.len() {
+        let layer = set.layers[i]
+        let slot = if old.find_index({ held => held.layer == layer }) is .Some(at) { std.mem.replace(mut old[at], LayerSlot.of(layer, LayerOut.nothing(), 0)) } else { LayerSlot.of(layer, LayerOut.of(layer), newest) }
+        let refused = set.refused[i] is .Some(_)
+        if refused || slot.refused || slot.reads != set.reads[i] {
+            slot.key = .None
+            slot.stands = .None
+            slot.fault = set.refused[i].clone()
+        }
+        slot.refused = refused
+        slot.reads = set.reads[i].clone()
+        slot.chosen = columns.choose(set.reads[i]).of_reader("The ${layer.name()} layer", layer.sampled())
+        layers.waves[layer.wave()].push(slot)
+    }
+}
+
+/// The layer's place, if the view has it.
+pub fn Layers.slot(layers: Layers, layer: Layer) -> Option<view LayerSlot> from { layers } {
+    let slots = layers.waves[layer.wave()].view_of()
+    let .Some(at) = slots.find_index({ slot => slot.layer == layer }) else { return .None }
+    .Some(slots[at])
+}
+
+/// Builds the layers of `part` for the scene's hour, wave by wave. One whose result still holds is left alone. One that fails shows
+/// nothing, says why, and takes with it only the layers that read it.
+pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Building } {
+    layers.look_at(scene)
+    for wave in 0..WAVES {
+        // While a wave is built nobody can reach it: a layer sees only the ones before.
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        let earlier: view Layers = layers
+        std.tasks.par_for_chunks_mut(mut now, 1) { _, mut one =>
+            if one[0].is_due(scene, earlier, part) {
+                let used = Used.nothing()
+                let begun = std.perf.now_ns()
+                let made = try build_layer(scene.given(one[0].layer, one[0].chosen, used, earlier), one[0].layer, mut one[0].out)
+                one[0].done(scene, earlier, used, made, std.perf.now_ns() - begun)
+            }
+        }
+        layers.waves[wave] = now
+    }
+}
+
+/// Takes notice of other options and of parts of the still map that have arrived. Every layer may have used either.
+fn Layers.look_at(mut layers: Layers, scene: Scene) {
+    let same_options = if layers.options is .Some(before) { before == scene.options } else { false }
+    if same_options && layers.world == scene.world.version() { return }
+    layers.options = .Some(scene.options.to_owned())
+    layers.world = scene.world.version()
+    layers.choice += 1
+}
+
+/// Whether the layer has to be built for the scene. When its result still holds, that is noted.
+fn LayerSlot.is_due(mut slot: LayerSlot, scene: Scene, earlier: Layers, part: Part) -> bool {
+    if slot.refused || (part != .Every && (part == .Front) != slot.layer.is_front()) { return false }
+    let key = slot.key_for(scene, earlier)
+    if key is .None || key != slot.key { return true }
+    let .Some(moment) = scene.hour.moment() else { return true }
+    if !slot.holds.in_scene(scene, moment.at.hour) { return true }
+    slot.stands = .Some(scene.hour.shown())
+    false
+}
+
+fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used, move made: Result<(), map.hour.Withheld>, took: u64) {
+    slot.fault = if move made is .Err(why) { .Some(why) } else { .None }
+    slot.key = slot.key_for(scene, earlier)
+    slot.holds = used.holds(scene)
+    slot.stands = .Some(scene.hour.shown())
+    slot.version += 1
+    slot.took = took
+}
+
+/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last, or when a layer that it needs
+/// has not been looked at for this hour.
+priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Option<LayerKey> {
+    let .Some(change) = scene.hour.last_change(slot.chosen) else { return .None }
+    let versions: u64 = 0
+    for needed in slot.layer.after() {
+        if needed is .Some(one) && earlier.slot(one) is .Some(before) {
+            if !before.refused && !before.stands_at(scene.hour) { return .None }
+            versions += before.version
+        }
+    }
+    .Some(LayerKey { change, read: scene.hour.last_read_of(slot.chosen), choice: earlier.choice, earlier: versions })
+}
+
+/// The layers that show nothing at this hour, and why.
+pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
+    let refusals: Vec<(Layer, str)> = []
+    for at in 0..LAYER_COUNT {
+        if layers.slot(Layer.of(at)) is .Some(slot) && slot.fault is .Some(why) { refusals.push((slot.layer, why.why.clone())) }
+    }
+    refusals
+}
+
+/// How long each layer took when it was built last, on its own thread, the longest first.
+pub fn Layers.times(layers: Layers) -> Vec<(Layer, u64)> {
+    let times: Vec<(Layer, u64)> = []
+    for wave in layers.waves { for slot in wave { times.push((slot.layer, slot.took)) } }
+    times.sort_by { a, b => b.1.cmp(a.1).then(a.0.index().cmp(b.0.index())) }
+    times
+}

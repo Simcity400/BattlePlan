@@ -1,0 +1,237 @@
+/// Triggers about one side of a land battle, such as the conditions of a tactic. Whoever shows the battle fills in what is recorded.
+namespace script.triggers
+
+/// Whether the commander's traits are recorded.
+@derive(Eq)
+pub enum CommanderTraits {
+    /// There is no commander, or he is no character.
+    Nobody
+    /// The recording says something about him that this program does not know.
+    Unread { state: u8 }
+    /// `assigned` are the numbers of his traits; nothing if he has no role as a commander.
+    Known { character: u32, assigned: Option<Vec<i32>> }
+}
+/// A division that takes part, or why its row is missing.
+@derive(Eq)
+pub struct Participant {
+    pub unit: u64
+    pub missing: Option<str>
+    /// Its hardness; nothing if its values are in neither table.
+    pub hardness: Option<i64>
+    /// A bit for each category of its equipment.
+    pub categories: u64
+    /// How many it has of each kind of battalion, or why nobody knows.
+    pub parts: Result<Vec<(i64, Vec<u8>)>, str>
+}
+@derive(Eq)
+pub struct KnownTactic {
+    pub id: i32
+    pub token: Vec<u8>
+    /// Why the content's definition can't be read.
+    pub refused: Option<str>
+    /// Whether every country has it from the start.
+    pub active: bool
+    /// The word by which it is unlocked.
+    pub unlock: u32
+}
+/// The content's tactics in their order, and which of them each country has unlocked.
+@derive(Eq, Default)
+pub struct Tactics { pub refused: Option<str>, pub held: Vec<KnownTactic>, pub unlocked: std.BTreeMap<u32, Vec<u32>> }
+
+pub struct Battle {
+    /// The side's first country.
+    pub country: Result<u32, str>
+    pub attacks: bool
+    pub phase: i32
+    pub has_reserves: bool
+    /// The skill of the commander here and there; 0 where nobody commands.
+    pub skill: i32
+    pub other_skill: i32
+    pub traits: CommanderTraits
+    /// The terrain that the battle keeps, if it is one, and every terrain of the content.
+    pub terrain: Option<Vec<u8>>
+    pub terrains: Vec<Vec<u8>>
+    pub province: u32
+    pub victory_points: Option<i32>
+    /// Whether no more width is left.
+    pub frontage_full: Result<bool, str>
+    pub participants: Vec<Participant>
+    pub crosses_river: Option<bool>
+    /// The content's kinds of battalions, or why they can't be read at all.
+    pub sub_units: Result<view content.script.sub_units.SubUnits, view str>
+    pub tactics: Tactics
+}
+
+/// What a battle's trigger says. Nothing: it is none of them.
+fn Evaluator.battle_trigger(mut e: Evaluator, given: Given, battle: Battle, name: str, place: Place, this: Scope) -> Option<Eval> {
+    if name == "has_tactic" { return .Some(Eval.from_result(try e.has_tactic(given, battle, place, this))) }
+    if this != .Combat { return .None }
+    match (try e.battle_answer(given, battle, name, place)) {
+        .Ok(.None) => .None
+        .Ok(.Some(held)) => .Some(Eval.of(held))
+        .Err(failure) => .Some(Eval.unknown(failure.clone()))
+    }
+}
+
+/// A failure with the trigger's line in front, as the battle says it.
+priv fn Evaluator.battle_refusal(mut e: Evaluator, given: Given, place: Place, why: str) -> Failure { e.notes.refuse(given.about(place, why)) }
+priv fn Evaluator.battle_boolean(mut e: Evaluator, given: Given, place: Place) -> bool fails { Failure } { e.boolean(given, place) catch { failure => fail e.battle_refusal(given, place, failure.message) } }
+/// Compares a number of the battle with the trigger's operand.
+priv fn Evaluator.battle_number(mut e: Evaluator, given: Given, place: Place, actual: i64, fixed: bool) -> bool fails { Failure } {
+    let wanted = e.required(given, given.bytes(place), given.quoted(place), fixed, Scopes.combat()) catch { failure => fail e.battle_refusal(given, place, failure.message) }
+    compare(actual, wanted, given.operator(place), fixed)
+}
+
+priv fn Evaluator.battle_answer(mut e: Evaluator, given: Given, battle: Battle, name: str, place: Place) -> Option<bool> fails { Failure } {
+    let bytes = given.bytes(place)
+    let answer = match name {
+        "is_attacker" => e.battle_boolean(given, place)? == battle.attacks
+        "phase" => {
+            let .Some(operand) = given.text(place) else { fail e.battle_refusal(given, place, "the operand is not UTF-8") }
+            let phase = std.num.parse_i32(operand) catch { _ => fail e.battle_refusal(given, place, "the operand is not a phase ID resolved from the content") }
+            phase == battle.phase
+        }
+        "has_reserves" => e.battle_boolean(given, place)? == battle.has_reserves
+        "skill" => e.battle_number(given, place, battle.skill.to_i64() * ONE, false)?
+        "skill_advantage" => e.battle_number(given, place, battle.skill.wrapping_sub(battle.other_skill).to_i64() * ONE, false)?
+        "has_trait" => match battle.traits {
+            .Nobody => false
+            .Unread { state } => fail e.battle_refusal(given, place, "the commander's recorded character state $state is not one whose traits the viewer reads")
+            .Known { character, assigned } => {
+                let held: Option<[i32]> = if assigned is .Some(own) { .Some(own.view_of()) } else { .None }
+                given.world.character_traits(given.facts, mut e.notes, character, bytes, held) catch { failure => fail e.battle_refusal(given, place, failure.message) }
+            }
+        }
+        "is_fighting_in_terrain" => e.battle_terrain(given, battle, place)?
+        "province_vp" => {
+            let .Some(points) = battle.victory_points else { fail e.battle_refusal(given, place, "province ${battle.province} has no Provinces row") }
+            e.battle_number(given, place, points.to_i64() * ONE, true)?
+        }
+        "frontage_full" => {
+            let full = match battle.frontage_full { .Ok(full) => full, .Err(why) => fail e.battle_refusal(given, place, why) }
+            e.battle_boolean(given, place)? == full
+        }
+        "hardness" => e.battle_hardness(given, battle, place)?
+        "has_combat_modifier" => {
+            if given.quoted(place) { fail e.battle_refusal(given, place, "the operand is quoted, so token 0xF names no combat-modifier keyword; what the trigger then holds is not reproduced") }
+            let .Some(operand) = given.text(place) else { fail e.battle_refusal(given, place, "the operand is not UTF-8") }
+            if !content.parser.same_word(operand, "river_crossing") { fail e.battle_refusal(given, place, "only the river_crossing combat modifier is reproduced") }
+            let .Some(crosses) = battle.crosses_river else { fail e.battle_refusal(given, place, "the combat's LandCombatSides marker flags are unavailable") }
+            crosses
+        }
+        "has_unit_type" => e.battle_has_part(given, battle, place)?
+        "has_artillery_ratio" => e.battle_artillery(given, battle, place)?
+        _ => return .None
+    }
+    .Some(answer)
+}
+
+priv fn Evaluator.battle_terrain(mut e: Evaluator, given: Given, battle: Battle, place: Place) -> bool fails { Failure } {
+    let bytes = given.bytes(place)
+    let named = battle.terrains.find_index({ name => !given.quoted(place) && content.parser.same_word(name, bytes) })
+    let .Some(at) = named else { return battle.terrain is .None }
+    let name = battle.terrains[at].view_of()
+    let .Some(own) = battle.terrain else { return false }
+    if own.view_of() != name { return false }
+    if battle.terrains.count({ other => other.view_of() == name }) > 1 { fail e.battle_refusal(given, place, "the content defines terrain ${lossy(name)} more than once and the recording does not say which the combat holds") }
+    true
+}
+/// The softest or the hardest division, whichever the comparison is about.
+priv fn Evaluator.battle_hardness(mut e: Evaluator, given: Given, battle: Battle, place: Place) -> bool fails { Failure } {
+    let comparison = given.operator(place)
+    if comparison == .Equals { fail e.battle_refusal(given, place, "the game asserts on '=' instead of choosing a reduction") }
+    let greater = comparison == .Greater
+    let actual: i64 = if greater { ONE } else { 0 }
+    for unit in battle.participants {
+        if unit.missing is .Some(why) { fail e.battle_refusal(given, place, why) }
+        let .Some(own) = unit.hardness else { fail e.battle_refusal(given, place, "a participant's stats are in neither its LandCombatDivisions row nor its division's rows") }
+        actual = if greater { std.num.min(actual, own) } else { std.num.max(actual, own) }
+    }
+    e.battle_number(given, place, actual, true)?
+}
+priv fn Evaluator.battle_parts(mut e: Evaluator, given: Given, place: Place, unit: Participant) -> Vec<(i64, Vec<u8>)> fails { Failure } {
+    if unit.missing is .Some(why) { fail e.battle_refusal(given, place, why) }
+    match unit.parts { .Ok(parts) => parts.clone(), .Err(why) => fail e.battle_refusal(given, place, why) }
+}
+priv fn Evaluator.battle_has_part(mut e: Evaluator, given: Given, battle: Battle, place: Place) -> bool fails { Failure } {
+    let .Some(bytes) = given.scalar(place) else { fail e.battle_refusal(given, place, "the operand is a block") }
+    let wanted = content.parser.c_string(bytes)
+    for unit in battle.participants { for part in e.battle_parts(given, place, unit)? { if content.parser.same_word(part.1, wanted) { return true } } }
+    false
+}
+priv fn Evaluator.battle_artillery(mut e: Evaluator, given: Given, battle: Battle, place: Place) -> bool fails { Failure } {
+    let kinds = match battle.sub_units { .Ok(kinds) => kinds, .Err(why) => fail e.battle_refusal(given, place, "the content's sub-unit database is unreadable: $why") }
+    let total: i64 = 0
+    let artillery: i64 = 0
+    for unit in battle.participants {
+        let count: i64 = 0
+        for (units, name) in e.battle_parts(given, place, unit)? {
+            count = count.wrapping_add(units)
+            let own = kinds.artillery(name) catch { content.Refused { why } => fail e.battle_refusal(given, place, why) }
+            if own { artillery = artillery.wrapping_add(units) }
+        }
+        if count > 32_767 { fail e.battle_refusal(given, place, "division ${unit.unit} holds $count sub-units, beyond the proved signed16 grid-count bound") }
+        total = total.wrapping_add(count)
+    }
+    e.battle_number(given, place, if total == 0 { 0 } else { artillery.wrapping_mul(ONE) / total }, true)?
+}
+/// How many of the side's divisions have equipment of the kind.
+fn Battle.category_share(battle: Battle, mut notes: Notes, mask: u64) -> i64 fails { Failure } {
+    let matching: i64 = 0
+    for unit in battle.participants {
+        if unit.missing is .Some(why) { fail notes.refuse(why) }
+        if unit.categories & mask != 0 { matching += 1 }
+    }
+    let units = battle.participants.len().to_i64()
+    if units == 0 { 0 } else { matching * 10_000_000_000 / (units * ONE) }
+}
+
+priv fn Evaluator.has_tactic(mut e: Evaluator, given: Given, battle: Battle, place: Place, this: Scope) -> bool fails { Failure } {
+    let .Some(bytes) = given.scalar(place) else { fail e.battle_refusal(given, place, "the operand is a block") }
+    let operand = content.parser.c_string(bytes)
+    let answer = try e.tactic_known(given, battle, operand, this)
+    match answer { .Ok(held) => held, .Err(failure) => fail e.battle_refusal(given, place, failure.message) }
+}
+priv fn Evaluator.tactic_known(mut e: Evaluator, given: Given, battle: Battle, operand: [u8], this: Scope) -> bool fails { Failure } {
+    let shown = lossy(operand)
+    let rows = given.world.rows.lexical_tokens.view_of()
+    let spelled: Vec<u64> = []
+    given.world.each_called(.Tokens, operand, { at =>
+        spelled.push(at)
+        spelled.len() < 2
+    })
+    if spelled.is_empty() {
+        // A word may only be missing here, while one that was read is what it is.
+        if given.world.rows.state(.LexicalTokens).refusal(.LexicalTokens, given.world.hour()) is .Some(why) { fail e.notes.refuse("$shown is not in the recorded lexical dictionary, which is not the whole dictionary (LexicalTokens is not complete this hour: $why), so the spelling the trigger looks up is unknown") }
+        fail e.notes.refuse("$shown is not in the recorded lexical dictionary, though the trigger's reader interns it")
+    }
+    if spelled.len() > 1 { fail e.notes.refuse("$shown is spelled by tokens ${rows[spelled[0]].token} and ${rows[spelled[1]].token} in the recorded lexical dictionary, so which the trigger's reader interns is unknown") }
+    let stored = rows[spelled[0]].literal.view_of()
+    if battle.tactics.refused is .Some(why) { fail e.notes.refuse("the tactic name registry is incomplete: $why") }
+    let found: Option<u64> = .None
+    for at in 0..battle.tactics.held.len() { if battle.tactics.held[at].token.view_of() == stored { found = .Some(at) } }
+    let .Some(at) = found else { return true }
+    let tactic = battle.tactics.held[at]
+    if tactic.refused is .Some(why) { fail e.notes.refuse(why) }
+    if tactic.active { return true }
+    let slot = match this {
+        .Combat => e.battle_country(given)?
+        .Country(slot) => slot
+        _ => {
+            let who = e.describe(given, this)
+            fail e.notes.refuse("the trigger's scope check passed in a $who scope, which holds no country")
+        }
+    }
+    let .Some(unlocked) = battle.tactics.unlocked.get_view(slot) else { fail e.notes.refuse("country slot $slot has no CountryTacticUnlocks row") }
+    let known = false
+    for id in unlocked.view_of() {
+        if id == 0 {
+            if at_number(rows, tactic.unlock) is .Some(word) && content.parser.same_word(rows[word].literal, "nullCombatTactic") { known = true }
+            continue
+        }
+        let place = id.to_u64() - 1
+        if place >= battle.tactics.held.len() || battle.tactics.held[place].id.to_u32() != id { fail e.notes.refuse("country slot $slot records unlocked tactic ID $id, outside the matching tactic registry") }
+        if battle.tactics.held[place].unlock == tactic.unlock { known = true }
+    }
+    known
+}

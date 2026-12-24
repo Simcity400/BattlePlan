@@ -1,0 +1,4 @@
+unit = "M3"
+folders = ["pkg/map/hour", "pkg/map/layers/run"]
+compare = "python blood/parity/M3/compare.py cells|standings|walk PROGRAM RECORDING .., and python blood/parity/M3/reads.py --check"
+reference = "`reference cells` of the exporter at 7270d3776a, for the hours that blood/parity/M3/hours.py picks, and blood/parity/R3/lines.rs"

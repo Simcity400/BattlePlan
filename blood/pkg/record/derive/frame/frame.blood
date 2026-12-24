@@ -92,6 +92,29 @@ pub fn Frame.check_complete(frame: Frame, table: record.tables.Table) fails { re
 /// What is told of a table that nobody read.
 pub const NOT_SELECTED: str = "table was not selected"
 
+/// The numbers of one column of a complete table, one for each of its `keys`. For a rule that looks at few columns of many rows: a row in
+/// the types of `record.tables` costs many times as much. Refuses in the words of the rows; a cell without a value gives its reason.
+pub fn Frame.numbers(frame: Frame, table: record.tables.Table, column: str) -> Vec<i64> fails { record.Invalid } {
+    frame.check_complete(table)?
+    let .Some(held) = frame.table(table) else { return [] }
+    held.numbers(frame.hour, column)?
+}
+/// The same of the rows that are there. The names of the columns stand in the source, so one that the table lacks is our own mistake.
+pub fn Held.numbers(held: Held, hour: i32, column: str) -> Vec<i64> fails { record.Invalid } {
+    let described = held.table.columns()
+    let at = described.find_index({ one => one.name == column }) ?? described.len()
+    assert at < described.len() && described[at].kind.is_number()
+    if held.keys.is_empty() { return [] }
+    if held.mask >> at & 1 == 0 { fail record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: its column $column was not selected" } }
+    let plane: view record.file.Plane = held.columns[at]
+    let numbers: Vec<i64> = Vec.with_capacity(held.places.len())
+    for place in held.places {
+        if !plane.state(place.to_u64()).carries() { fail record.Invalid { why: "hour $hour ${held.table.name()} is unavailable: column $column: uncatalogued absent row field" } }
+        numbers.push(plane.numbers[place.to_u64()])
+    }
+    numbers
+}
+
 /// Every row of a complete table, by key.
 pub fn Frame.complete<T: record.rows.Row + Tabled>(frame: Frame) -> Vec<T> from {} fails { record.Invalid } { frame.complete_in<T>(Tabled.table<T>())? }
 /// The same for a row type that several tables share.

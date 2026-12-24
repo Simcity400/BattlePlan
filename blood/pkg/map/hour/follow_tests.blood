@@ -1,0 +1,263 @@
+namespace map.hour
+
+/// The recording as it was after half of its commits.
+priv fn half() -> (Vec<u8>, Vec<u64>, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (file, commits) = following()?
+    let at = commits.len() / 2
+    (file, commits, at)
+}
+
+/// Waits for the state of the recording that `file` has, and lets go of the one before.
+priv fn grow(mut on: record.file.Recording, file: [u8], mut unpacker: record.file.Unpacker) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.NotOpened } {
+    std.sys.Fs.write("r", file.to_vec())?
+    let found = on.newer(mut unpacker)?
+    let .Some(newer) = move found else { return }
+    let old = std.mem.replace(mut on, newer)
+    old.close()
+}
+
+priv fn last_hour(history: History) -> Moment {
+    let run: view RunHistory = history.runs[history.runs.len() - 1]
+    Moment { at: record.file.RunHour { run: run.run, hour: run.through }, read_from: run.first }
+}
+
+test "a view that is older than its history refuses, and is right again with its next hour" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        for step in [1u64, 3, 10, 40] {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            std.sys.Fs.write("r", file.slice(0, commits[at]))?
+            let on = record.file.Recording.open_newest("r", mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let wanted = every_column(on)
+            let history = History.fill(on, wanted, wanted, FAR_SHARE)
+            let shown = HourColumns.of(history, wanted)
+            let chosen = shown.choose(wanted)
+            let hour = last_hour(history)
+            show(on, history, Near.nothing(), hour, chosen, mut shown)
+            let cells: u64 = 0
+            assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+            grow(mut on, file.view_of()[0..commits[std.num.min(at + step, commits.len() - 1)]], mut unpacker)?
+            let followed = history.follow(on)
+            // Nothing of it is taken in yet: the pictures go on.
+            assert shown.differences(history, on, chosen, mut cells).is_empty()
+            assert history.take(followed)
+            // The numbers of eras are others now, so nothing is told by the old ones.
+            let look = shown.look(history)
+            assert (try look.table_of(.Recorded(200))) is .Err(why) && why.why.ends_with(" was read before the recording had grown")
+            assert look.last_change(chosen) is .None && look.standing_of(.Recorded(200))? is .None && look.hour() == .Some(hour.at.hour)
+            assert !shown.differences(history, on, chosen, mut cells).is_empty()
+            // Whoever compares with it is told that everything is another.
+            let next = HourColumns.of(history, wanted)
+            show(on, history, Near.nothing(), hour, chosen, mut next)
+            let differs: Vec<Differs> = []
+            differ(shown.look(history), next.look(history), chosen, mut differs)
+            assert !differs.is_empty() && differs.all({ one => one.everything })
+            show(on, history, Near.nothing(), hour, chosen, mut shown)
+            cells = 0
+            assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+            differ(shown.look(history), next.look(history), chosen, mut differs)
+            assert differs.is_empty()
+        }
+    }
+}
+
+test "only what is new is read of a recording that grows" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let nothing = History.nothing()
+        nothing.name_lanes(wanted, FAR_SHARE)
+        nothing.rows = MapRows.named(wanted)
+        let everything = nothing.follow(on)
+        let (epochs, keys, joints) = (everything.epochs, everything.keys, everything.joints)
+        assert epochs > 0 && keys > 0 && joints > 0
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        // Without anything new there is nothing to read.
+        let still = history.follow(on)
+        assert still.epochs == 0 && still.keys == 0 && still.joints == 0
+        // The pictures go on without a sign of it.
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), last_hour(history), chosen, mut shown)
+        assert history.take(still) && shown.look(history).last_change(chosen) is .Some(_)
+        // The file has one more commit now.
+        grow(mut on, file.view_of()[0..commits[at + 1]], mut unpacker)?
+        let more = history.follow(on)
+        assert more.epochs > 0 && more.epochs < epochs / 4 && more.keys < keys / 2 && more.joints <= more.epochs
+        // What was read for the history as it was does not fit one that went on meanwhile, nor one that got more columns.
+        let again = history.follow(on)
+        assert history.take(more) && !history.take(again)
+        assert is_as(history, History.fill(on, wanted, wanted, FAR_SHARE))
+        let part = Wanted.nothing()
+        part.table(record.tables.Table.of(200) ?? .Clock)
+        let small = History.fill(on, part, wanted, FAR_SHARE)
+        let early = small.follow(on)
+        assert small.join(small.beside(on, wanted, FAR_SHARE)) && !small.take(early)
+    }
+}
+
+test "a joint to an era that stays is checked, and one table that fails leaves the others alone" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        grow(mut on, file.view_of(), mut unpacker)?
+        // A lane that goes on where it stood, and whose last era reaches the hour in which the next one opens.
+        let news = history.follow(on)
+        let found: Option<(u64, u64, u64)> = .None
+        for run in 0..news.runs.len() {
+            let .Some(before) = news.runs[run].before else { continue }
+            for lane in 0..news.runs[run].now.lanes.len() {
+                let stay = news.runs[run].stay[lane]
+                if stay == 0 || news.runs[run].now.lanes[lane].is_empty() || history.runs[before].lanes[lane][stay - 1].last < news.runs[run].now.lanes[lane][0].first { continue }
+                if history.runs[before].lanes[lane][stay - 1].rows > 0 { found = .Some((before, lane, stay)) }
+            }
+        }
+        let .Some((run, lane, stay)) = found else { assert false; return }
+        let table = history.lanes[lane].table
+        // What stays is changed by hand: another state for each of its codes.
+        for state in mut history.runs[run].lanes[lane][stay - 1].book.states { state = if state == .Unrecorded { .Absent } else { .Unrecorded } }
+        let wrong = history.follow(on)
+        assert history.take(wrong)
+        assert history.runs[run].tables[table].source == .File && history.unheld.len() == 1 && history.unheld[0].why.starts_with("its changes do not lead to the state")
+        for other in 0..history.tables.len() { assert (history.runs[run].tables[other].source == .File) == (other == table) }
+        // It is read from the file, and right.
+        let made = compare(on, history, wanted, 1_500)
+        assert made.found.is_empty() && made.left > 0
+        // Nothing new: what could not be held is still named. Something new: it is tried again.
+        assert history.take(history.follow(on)) && history.unheld.len() == 1
+    }
+}
+
+priv fn stretch(first: i32, last: i32) -> record.hour.Stretch { record.hour.Stretch { run: 1, first, last, read_from: 1_000, began: 1_000 } }
+
+test "a view goes into a gap and out of it, and along a recording that grows" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let line = record.hour.Line {
+            id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [stretch(1_000, 1_200), stretch(1_300, 1_500)], joins: []
+            gaps: [record.hour.Gap { first: 1_201, last: 1_299, reason: "the test left it out" }], live: false
+        }
+        let pair = Pair.of(history, wanted)
+        let chosen = pair.shown.choose(wanted)
+        let differs: Vec<Differs> = []
+        let steps: Vec<(i32, bool, bool)> = []
+        for hour in [1_150i32, 1_200, 1_250, 1_260, 1_300, 1_300] {
+            pair.go(on, history, Near.nothing(), line, hour, chosen, mut differs)?
+            steps.push((hour, differs.is_empty(), !differs.is_empty() && differs.all({ one => one.everything })))
+            assert pair.shown.look(history).hour() == .Some(hour)
+        }
+        // Every table goes into the gap and comes out of it as a whole. Within it, and in the same hour, nothing changes.
+        assert steps[0] == (1_150, false, true) && steps[1].0 == 1_200 && !steps[1].2
+        assert steps[2] == (1_250, false, true) && steps[3] == (1_260, true, false) && steps[4] == (1_300, false, true) && steps[5] == (1_300, true, false)
+        assert (try pair.go(on, history, Near.nothing(), line, 999, chosen, mut differs)) is .Err(_) && pair.shown.look(history).hour() == .Some(1_300)
+        // The history goes on while the view stands still: the same hour is shown anew.
+        grow(mut on, file.view_of(), mut unpacker)?
+        assert history.take(history.follow(on))
+        pair.go(on, history, Near.nothing(), line, 1_300, chosen, mut differs)?
+        assert !differs.is_empty() && differs.all({ one => one.everything })
+        let cells: u64 = 0
+        assert pair.shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+        pair.go(on, history, Near.nothing(), line, 1_300, chosen, mut differs)?
+        assert differs.is_empty()
+    }
+}
+
+test "the words of a table are those of the history that is shown" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.table(table)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_200), chosen, mut shown)
+        assert shown.look(history).seen(table)? == .Complete
+        // The run was written anew, and the same standing by number says something else now.
+        let .Some(told) = shown.tables[0].told else { assert false; return }
+        history.runs[told.0].tables[told.1].stands[told.2].standing = .Truncated { missing: 7 }
+        history.stamp = history.stamp ^ 1
+        show(on, history, Near.nothing(), moment(1, 1_200), chosen, mut shown)
+        assert shown.look(history).seen(table)? == .Truncated { missing: 7 }
+    }
+}
+
+/// Eras of made-up numbers, one for each pair of hours.
+priv fn eras_over(spans: [(i32, i32)], seed: i64) -> Vec<Era> {
+    let eras: Vec<Era> = []
+    for span in spans {
+        let traced = Traced.new(.Number, span.0, span.1)
+        for row in 0..40i64 {
+            let code = traced.coder.number(row * seed)
+            traced.start.push(code)
+        }
+        // So many changes that the era has several blocks.
+        for hour in span.0 + 1..=span.1 {
+            for row in 0..5u32 {
+                let code = traced.coder.number((hour.to_i64() * seed + row.to_i64()) % 50)
+                traced.changes.push(Change { row: row * 7, hour: (hour - span.0).to_u32(), code })
+            }
+        }
+        for era in traced.eras(Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
+    }
+    eras
+}
+
+test "an hour is found behind eras that were laid out anew" {
+    // What stood there before, how much of it stays, and what comes behind that.
+    let before = [(0i32, 299i32), (300, 899), (900, 1_499), (1_500, 1_999)]
+    let cases: Vec<(u64, Vec<(i32, i32)>)> = [(1, [(300, 1_999), (2_000, 2_900)]), (1, [(300, 330), (331, 340), (341, 2_600)]), (2, [(900, 2_100)]), (4, [(2_000, 2_500)]), (4, []), (3, []), (0, [(0, 2_999)])]
+    for (stay, comes) in cases {
+        let was = RunHistory { run: 1, first: 0, through: 1_999, place: .None, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [], tables: [], notes: .Ok(.None) }
+        was.mark([0, 0])
+        let through = if comes.is_empty() { 1_999 } else { comes[comes.len() - 1].1 }
+        let run = RunHistory { run: 1, first: 0, through, place: .None, lanes: [eras_over(comes, 11), []], marks: [], tables: [], notes: .Ok(.None) }
+        run.go_on_from(was, [stay, 1])
+        assert run.lanes[0].len() == stay + comes.len() && run.lanes[1].len() == 1
+        // The marks are those of a run that is marked from the start.
+        let anew = run.clone()
+        anew.marks = []
+        anew.mark([0, 0])
+        assert run.marks.len() == anew.marks.len() && run.marks.len() == 2 * run.mark_count()
+        for at in 0..run.marks.len() { assert run.marks[at].era == anew.marks[at].era && run.marks[at].block == anew.marks[at].block }
+        for hour in 0..=through {
+            let mark = run.marks[(hour / MARK_HOURS).to_u64() * 2]
+            let found = answering(run.lanes[0], mark, hour)
+            let holds = run.lanes[0].find_index({ era => era.first <= hour && hour <= era.last })
+            assert (found is .Some(_)) == (holds is .Some(_))
+            if found is .Some(place) {
+                assert holds == .Some(place.era.to_u64()) && place.block.to_u64() == run.lanes[0][place.era.to_u64()].block_at(hour, 0)
+            }
+        }
+    }
+}

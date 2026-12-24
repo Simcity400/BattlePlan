@@ -1,0 +1,215 @@
+/// The stable sort of the C++ library that the game is built with. Some of the game's comparisons contradict themselves; then the order
+/// depends on which pairs are asked, so the same pairs are asked here in the same turn.
+///
+/// The library takes a buffer for the longer half. It has a way to go on without one, which it needs only when memory has run out; that
+/// way is left out here.
+namespace map.base
+
+/// Up to here values are put in one by one.
+priv const INSERTED: u64 = 32
+
+/// The places of `count` things in the order that the game puts them in. `less` says whether the thing at the first place comes before
+/// the one at the second.
+pub fn game_order(count: u64, less: (u64, u64) -> bool) -> Vec<u64> {
+    let values = [at for at in 0..count]
+    if count <= INSERTED {
+        insertion_sort(mut values[0..count], less)
+        return values
+    }
+    let first = count - count / 2
+    let buffer: Vec<u64> = Vec.with_capacity(first)
+    merge_sort(mut values[0..first], mut buffer, less)
+    merge_sort(mut values[first..count], mut buffer, less)
+    merge_halves(mut values[0..count], first, mut buffer, less)
+    values
+}
+
+priv fn insertion_sort(mut values: [u64], less: (u64, u64) -> bool) {
+    for next in 1..std.num.max(values.len(), 1) {
+        let value = values[next]
+        let hole = next
+        if less(value, values[0]) {
+            while hole > 0 {
+                values[hole] = values[hole - 1]
+                hole -= 1
+            }
+        } else {
+            while less(value, values[hole - 1]) {
+                values[hole] = values[hole - 1]
+                hole -= 1
+            }
+        }
+        values[hole] = value
+    }
+}
+
+/// Sorts runs of 32 and merges them to and fro between `values` and the buffer.
+priv fn merge_sort(mut values: [u64], mut buffer: Vec<u64>, less: (u64, u64) -> bool) {
+    let count = values.len()
+    let begin: u64 = 0
+    while begin < count {
+        let end = std.num.min(begin + INSERTED, count)
+        insertion_sort(mut values[begin..end], less)
+        begin = end
+    }
+    if count <= INSERTED { return }
+    buffer.clear()
+    for at in 0..count {
+        let own = values[at]
+        buffer.push(own)
+    }
+    let chunk = INSERTED
+    merge_chunks(values, mut buffer[0..count], chunk, less)
+    chunk *= 2
+    loop {
+        merge_chunks(buffer[0..count], mut values, chunk, less)
+        chunk *= 2
+        if count <= chunk { return }
+        merge_chunks(values, mut buffer[0..count], chunk, less)
+        chunk *= 2
+    }
+}
+
+priv fn merge_chunks(source: [u64], mut target: [u64], chunk: u64, less: (u64, u64) -> bool) {
+    let first: u64 = 0
+    let remaining = source.len()
+    while chunk < remaining {
+        remaining -= chunk
+        let second = std.num.min(chunk, remaining)
+        remaining -= second
+        let last = first + chunk + second
+        merge_two(source[first..last], chunk, mut target[first..last], less)
+        first = last
+    }
+    for at in first..source.len() { target[at] = source[at] }
+}
+
+/// Merges `source[..middle]` and `source[middle..]`.
+priv fn merge_two(source: [u64], middle: u64, mut target: [u64], less: (u64, u64) -> bool) {
+    let (left, right, out): (u64, u64, u64) = (0, middle, 0)
+    while left < middle && right < source.len() {
+        if less(source[right], source[left]) {
+            target[out] = source[right]
+            right += 1
+        } else {
+            target[out] = source[left]
+            left += 1
+        }
+        out += 1
+    }
+    while left < middle {
+        target[out] = source[left]
+        left += 1
+        out += 1
+    }
+    while right < source.len() {
+        target[out] = source[right]
+        right += 1
+        out += 1
+    }
+}
+
+/// Merges the two sorted halves of `values` where they lie, with the shorter one in the buffer.
+priv fn merge_halves(mut values: [u64], middle: u64, mut buffer: Vec<u64>, less: (u64, u64) -> bool) {
+    // What stands right at both ends already stays.
+    let first: u64 = 0
+    while first < middle && !less(values[middle], values[first]) { first += 1 }
+    if first == middle { return }
+    let last = values.len() - 1
+    while last > middle && !less(values[last], values[middle - 1]) { last -= 1 }
+    let (left, right) = (middle - first, last + 1 - middle)
+    if right == 1 {
+        let own = values[middle]
+        let at = middle
+        while at > first {
+            values[at] = values[at - 1]
+            at -= 1
+        }
+        values[first] = own
+        return
+    }
+    if left == 1 {
+        let own = values[first]
+        for at in first..last { values[at] = values[at + 1] }
+        values[last] = own
+        return
+    }
+    if left <= right {
+        buffer.clear()
+        for at in first..middle {
+            let own = values[at]
+            buffer.push(own)
+        }
+        merge_from_left(mut values[first..last + 1], left, buffer, less)
+    } else {
+        buffer.clear()
+        for at in middle..last + 1 {
+            let own = values[at]
+            buffer.push(own)
+        }
+        merge_from_right(mut values[first..last + 1], left, buffer, less)
+    }
+}
+
+/// `saved` is the left half. The first of the right half is known to come first, and the last of the left half last.
+priv fn merge_from_left(mut values: [u64], middle: u64, saved: Vec<u64>, less: (u64, u64) -> bool) {
+    let final = saved.len() - 1
+    let (out, next, left): (u64, u64, u64) = (1, middle + 1, 0)
+    values[0] = values[middle]
+    loop {
+        if less(values[next], saved[left]) {
+            values[out] = values[next]
+            next += 1
+            out += 1
+            if next == values.len() {
+                for at in left..saved.len() { values[out + at - left] = saved[at] }
+                return
+            }
+        } else {
+            values[out] = saved[left]
+            left += 1
+            out += 1
+            if left == final {
+                while next < values.len() {
+                    values[out] = values[next]
+                    out += 1
+                    next += 1
+                }
+                values[out] = saved[final]
+                return
+            }
+        }
+    }
+}
+
+/// `saved` is the right half, and the values are laid down from the end.
+priv fn merge_from_right(mut values: [u64], middle: u64, saved: Vec<u64>, less: (u64, u64) -> bool) {
+    let last = values.len() - 1
+    values[last] = values[middle - 1]
+    let (left, right) = (middle - 2, saved.len() - 1)
+    loop {
+        last -= 1
+        if less(saved[right], values[left]) {
+            values[last] = values[left]
+            if left == 0 {
+                for at in 0..right + 1 { values[at] = saved[at] }
+                return
+            }
+            left -= 1
+        } else {
+            values[last] = saved[right]
+            right -= 1
+            if right == 0 {
+                // The last of the left half goes in front of what is laid down, and the first of the right half before all.
+                while true {
+                    last -= 1
+                    values[last] = values[left]
+                    if left == 0 { break }
+                    left -= 1
+                }
+                values[0] = saved[0]
+                return
+            }
+        }
+    }
+}
