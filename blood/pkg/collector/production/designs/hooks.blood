@@ -29,9 +29,10 @@ const BONUS_GONE: u64 = 5
 /// A country's named bonuses were changed, or are about to be thrown away: the address of its production.
 const PROVIDER: u64 = 6
 const PROVIDER_RESET: u64 = 7
-/// An organisation stands in a country's list, or goes: its handle. `LIVE` says whether the game finds it by that.
+/// An organisation stands in a country's list, or goes: its handle. `LIVE` says whether the game finds it by that, `GONE` that it goes.
 const ORGANISATION: u64 = 8
 const LIVE: u64 = 1 << 8
+const GONE: u64 = 1 << 9
 
 /// What the hooks tell of. Each list rises.
 struct Used { designs: Vec<u64>, bonuses: Vec<u64>, providers: Vec<u64>, organisations: Vec<u64> }
@@ -51,6 +52,10 @@ fn holds(rising: [u64], key: u64) -> bool {
 /// Whether the reader has to hear of it.
 fn counts(kind: Use, key: u64) -> bool needs { collector.slots.Native } {
     if collector.slots.Slot.DesignsInDoubt.load() != 0 { return true }
+    is_used(kind, key) ?? true
+}
+/// Whether it stood in the lists of the last hour. `.None` as long as there are none.
+priv fn is_used(kind: Use, key: u64) -> Option<bool> needs { collector.slots.Native } {
     USED.look { used =>
         match kind {
             .Design => holds(used.designs, key)
@@ -58,7 +63,7 @@ fn counts(kind: Use, key: u64) -> bool needs { collector.slots.Native } {
             .Provider => holds(used.providers, key)
             .Organisation => holds(used.organisations, key)
         }
-    } ?? true
+    }
 }
 /// Something is newer than `USED`.
 fn doubt() needs { collector.slots.Native } { let _ = collector.slots.Slot.DesignsInDoubt.add(1) }
@@ -134,12 +139,12 @@ priv fn see_published(design: u64) needs { Looking } {
         .Err(_) => lose()
     }
 }
-/// A design that has no handle was never in the game's list.
+/// A design that has no handle was never in the game's list, or has been taken out of it already: then the reader knows its handle.
 priv fn see_destroyed(design: u64) needs { Looking } {
     if !counts(.Design, design) { return }
     touch_life(design)
     let handle = engine.memory.read<u64>(design.wrapping_add(HANDLE)) ?? 0
-    if handle != 0 { tell(DESTROYED, design, handle) }
+    if handle != 0 || is_used(.Design, design) == .Some(true) { tell(DESTROYED, design, handle) }
 }
 priv fn see_moved(to: u64, from: u64) needs { Looking } {
     if !counts(.Design, to) && !counts(.Design, from) { return }
@@ -229,9 +234,13 @@ priv fn see_organisation(organisation: u64) needs { Looking } {
         .Err(_) => lose()
     }
 }
+/// A copy has the handle of the one that it was made from, and that one stays when the copy goes. Rust knows them by their addresses.
 priv fn see_organisation_go(organisation: u64) needs { Looking } {
     let handle = engine.memory.read<u64>(organisation.wrapping_add(HANDLE)) ?? 0
-    if handle != 0 && counts(.Organisation, handle) { tell(ORGANISATION, handle, organisation) }
+    if handle == 0 || !counts(.Organisation, handle) { return }
+    let found = try engine.equipment.ReferenceRegistry.resolve(handle)
+    if found is .Ok(known) && known is .Some(one) && one != organisation { return }
+    tell(ORGANISATION | GONE, handle, organisation)
 }
 
 /// The number of the country that a production belongs to, once both are seen to be what they are.

@@ -166,6 +166,8 @@ pub fn Designs.read(mut designs: Designs, at: collector.observe.events.market.At
     designs.hour = Hour.nothing()
     designs.hour.is_read = true
     let are_hooked = missing.is_none()
+    // What happens while the hooks aren't there stands in no list, so nothing of the hour before may be carried over once they are.
+    if !are_hooked { designs.is_known = false }
     collector.slots.Slot.DesignsUnheard.store(if are_hooked { 0 } else { 1 })
     let withheld = collector.memory.Withheld.nothing()
     designs.hour.fog = withheld.reading(.DesignObserverContext, { => fog_now() })
@@ -265,17 +267,22 @@ pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch,
     let has_bonuses = designs.is_known && (hour.is_whole || hour.lost.is_none())
     let (of_definitions, of_modules) = (stretch.at(.VariantDefinitions, at.hour), stretch.at(.VariantModules, at.hour))
     let (of_figures, of_upgrades) = (stretch.at(.VariantStats, at.hour), stretch.at(.VariantUpgrades, at.hour))
-    let definitions: Vec<record.tables.domains.economy.VariantDefinitionRow> = [designs.all[place].definition_row() for place in places_told(designs.definitions_told, of_definitions, hour.went(DEFINITIONS, hour.has_rows), designs.all, differences.definitions)]
+    // A table that the recording's writer has refused is told whole in the next hour, also when nothing has happened since.
+    let definitions_went = hour.went(DEFINITIONS, hour.has_rows || !designs.definitions_told.stands(of_definitions))
+    let modules_went = hour.went(MODULES, hour.has_whole_rows || !designs.modules_told.stands(of_modules))
+    let figures_went = hour.went(FIGURES_OF, hour.has_whole_rows || !designs.figures_told.stands(of_figures))
+    let upgrades_went = hour.went(UPGRADES, hour.has_whole_rows || !designs.upgrades_told.stands(of_upgrades))
+    let definitions: Vec<record.tables.domains.economy.VariantDefinitionRow> = [designs.all[place].definition_row() for place in places_told(designs.definitions_told, of_definitions, definitions_went, designs.all, differences.definitions)]
     let modules: Vec<record.tables.domains.economy.VariantModuleRow> = []
-    for place in places_told(designs.modules_told, of_modules, hour.went(MODULES, hour.has_whole_rows), designs.all, differences.modules) { designs.all[place].push_modules(mut modules) }
-    let figures: Vec<record.tables.domains.economy.VariantStatsRow> = [designs.all[place].figures_row() for place in places_told(designs.figures_told, of_figures, hour.went(FIGURES_OF, hour.has_whole_rows), designs.all, differences.figures)]
+    for place in places_told(designs.modules_told, of_modules, modules_went, designs.all, differences.modules) { designs.all[place].push_modules(mut modules) }
+    let figures: Vec<record.tables.domains.economy.VariantStatsRow> = [designs.all[place].figures_row() for place in places_told(designs.figures_told, of_figures, figures_went, designs.all, differences.figures)]
     let upgrades: Vec<record.tables.domains.economy.VariantUpgradeRow> = []
-    for place in places_told(designs.upgrades_told, of_upgrades, hour.went(UPGRADES, hour.has_whole_rows), designs.all, differences.upgrades) { designs.all[place].push_upgrades(mut upgrades) }
+    for place in places_told(designs.upgrades_told, of_upgrades, upgrades_went, designs.all, differences.upgrades) { designs.all[place].push_upgrades(mut upgrades) }
     DesignTables {
-        definitions: tell_rows(mut designs.definitions_told, of_definitions, hour.went(DEFINITIONS, hour.has_rows), designs.all, differences.definitions, hour.gone, 0, move definitions)
-        modules: tell_rows(mut designs.modules_told, of_modules, hour.went(MODULES, hour.has_whole_rows), designs.all, differences.modules, hour.gone, 32, move modules)
-        stats: tell_rows(mut designs.figures_told, of_figures, hour.went(FIGURES_OF, hour.has_whole_rows), designs.all, differences.figures, hour.gone, 0, move figures)
-        upgrades: tell_rows(mut designs.upgrades_told, of_upgrades, hour.went(UPGRADES, hour.has_whole_rows), designs.all, differences.upgrades, hour.gone, 32, move upgrades)
+        definitions: tell_rows(mut designs.definitions_told, of_definitions, definitions_went, designs.all, differences.definitions, hour.gone, 0, move definitions)
+        modules: tell_rows(mut designs.modules_told, of_modules, modules_went, designs.all, differences.modules, hour.gone, 32, move modules)
+        stats: tell_rows(mut designs.figures_told, of_figures, figures_went, designs.all, differences.figures, hour.gone, 0, move figures)
+        upgrades: tell_rows(mut designs.upgrades_told, of_upgrades, upgrades_went, designs.all, differences.upgrades, hour.gone, 32, move upgrades)
         changes: move changes
         bonuses: designs.bonuses.tell(stretch.at(.VariantBonusSnapshots, at.hour), has_bonuses)
         country_modifiers: designs.context.tell_modifiers(stretch.at(.DesignCountryModifiers, at.hour))
@@ -287,7 +294,7 @@ pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch,
 
 /// How a table fared this hour.
 priv enum Went { NotRead, Some, Whole, Refused(str) }
-/// `has_rows`: something happened that this table tells of. As long as nobody can say what happens to designs, the tables hold in the hour in which they were read and in no other.
+/// `has_rows`: something happened that this table tells of, or the recording doesn't have the table. As long as nobody can say what happens to designs, the tables hold in the hour in which they were read and in no other.
 priv fn Hour.went(hour: Hour, table: u64, has_rows: bool) -> Went {
     if hour.is_whole { return if hour.refusals[table] is .Some(why) { .Refused(why.clone()) } else { .Whole } }
     if hour.lost is .Some(why) { return .Refused(why.clone()) }
@@ -295,8 +302,8 @@ priv fn Hour.went(hour: Hour, table: u64, has_rows: bool) -> Went {
 }
 
 /// Which designs differ from what was told of them, by their places, and for each of `Hour.renewed` whether it differs in anything.
-priv struct Differences { definitions: Vec<u64>, modules: Vec<u64>, figures: Vec<u64>, upgrades: Vec<u64>, renewed: Vec<bool> }
-priv fn Designs.differences(designs: Designs, hour: Hour) -> Differences {
+struct Differences { definitions: Vec<u64>, modules: Vec<u64>, figures: Vec<u64>, upgrades: Vec<u64>, renewed: Vec<bool> }
+fn Designs.differences(designs: Designs, hour: Hour) -> Differences {
     let found = Differences { definitions: [], modules: [], figures: [], upgrades: [], renewed: [] }
     for i in 0..hour.renewed.len() {
         let .Some(at) = designs.places.lookup(hour.renewed[i].address) else {
@@ -330,6 +337,9 @@ priv fn Designs.differences(designs: Designs, hour: Hour) -> Differences {
     rebonused.sort_u64()
     rebonused.dedup()
     for address in rebonused { if designs.places.lookup(address) is .Some(place) { found.definitions.push(place.to_u64()) } }
+    // Where one with another bonus went a new one may lie by now, and a table with a key twice is refused.
+    found.definitions.sort_u64()
+    found.definitions.dedup()
     found
 }
 

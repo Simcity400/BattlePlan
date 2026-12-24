@@ -41,15 +41,18 @@ fn shared_out(weights: [u64], least: u64) -> Vec<Vec<u32>> {
     sorted
 }
 
+/// So many jobs at most, as long as nobody knows what there is to do: the number of slots comes from the game, and nobody has looked at the slots yet.
+priv const BLIND_JOBS: u32 = 64
 /// Where the jobs behind the first one begin when the countries are shared in the order of their slots, rising. `work` says for each slot with a country how much there was to do the last time, and a job ends as
-/// soon as it has `share`. As long as nobody knows, a job has `blind` of the `count` slots.
+/// soon as it has `share`. As long as nobody knows, a job has `blind` of the `count` slots, or more of them if there were too many jobs.
 fn slot_starts(work: [(u32, u64)], share: u64, count: u32, blind: u32) -> Vec<u32> {
     let starts: Vec<u32> = []
     if work.is_empty() {
-        let next = blind
+        let width = std.num.max(blind, count / BLIND_JOBS)
+        let next = width
         while next < count {
             starts.push(next)
-            next += blind
+            next += width
         }
         return starts
     }
