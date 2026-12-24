@@ -184,6 +184,63 @@ test "a wrong row and every short read make all definitions unavailable" {
     assert walked(short, .None).0.outcome == unavailable("modifier definition table header invalid")
 }
 
+/// The words that the game's reader of scripts knows, by their numbers.
+priv fn put_script_words(mut made: Made, words: [str]) {
+    let count = words.len().to_u32()
+    made.put_bytes(engine.equipment.PdxLexer.INITIALIZED_RVA.at, Vec.zeroed_u8(64))
+    made.put_u8(engine.equipment.PdxLexer.INITIALIZED_RVA.at, 1)
+    for last in [engine.equipment.PdxLexer.MAX_TOKEN_ID_RVA, engine.equipment.PdxLexer.STATIC_MAX_TOKEN_ID_RVA] { made.put_u32(last.at, count - 1) }
+    for size in [engine.equipment.PdxLexer.TOKEN_ALLOCATION_RVA, engine.equipment.PdxLexer.TOKEN_CAPACITY_RVA] { made.put_u32(size.at, count) }
+    made.put_u64(engine.equipment.PdxLexer.TOKEN_NAMES_RVA.at, 0x2_0000)
+    let heap: u64 = 0x3_0000
+    for i in 0..words.len() {
+        let at = 0x2_0000 + i * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE
+        if words[i].len() <= 15 {
+            made.put_bytes(at, Vec.zeroed_u8(16))
+            made.put_text(at, words[i])
+        } else {
+            made.put_u64(at, heap)
+            made.put_u64(at + 8, 0)
+            made.put_u64(at + 16, words[i].len())
+            made.put_u64(at + 24, words[i].len() | 31)
+            made.put_bytes(heap, std.bytes.of_str(words[i]))
+            made.put_u8(heap + words[i].len(), 0)
+            heap += words[i].len() + 1
+        }
+    }
+}
+priv fn keys_named(made: Made, names: [str]) -> (Vec<Option<u32>>, engine.memory.List) fails { engine.memory.Refused } {
+    let wanted: Vec<Vec<u8>> = [std.bytes.of_str(name) for name in names]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { ModifierDefinition.keys_by_names_at(wanted)? }
+}
+test "a name in scripts leads to the place of its modifier through the script's words" {
+    let made = definition_table([
+        .Some(NamedDefinition { index: 0, token: 1, name: "MODIFIER_NONE", postfix: "", argument: "" })
+        .None
+        .Some(NamedDefinition { index: 2, token: 3, name: LONG_NAME, postfix: "", argument: "" })
+        .Some(NamedDefinition { index: 3, token: 2, name: "MODIFIER_WS", postfix: "", argument: "" })
+    ])
+    put_script_words(mut made, ["", "none", "war_support_factor", "stability_factor"])
+    let (keys, list) = keys_named(made, ["war_support_factor", "stability", "stability_factor", "none"])?
+    assert keys == [Option<u32>.Some(3), .None, .Some(2), .Some(0)]
+    assert list.data == 0x2000 && list.count == 4
+    // The same word twice, and a word that there is not.
+    for token in [3u32, 9] {
+        made.put_u32(0x2000 + 3 * 0x78 + ModifierDefinition.TOKEN.offset, token)
+        assert (try keys_named(made, ["stability_factor"])).is_err()
+    }
+    made.put_u32(0x2000 + 3 * 0x78 + ModifierDefinition.TOKEN.offset, 2)
+    assert keys_named(made, ["stability_factor"])?.0 == [Option<u32>.Some(2)]
+    made.put_u32(engine.equipment.PdxLexer.WRITER_FLAG_RVA.at, 1)
+    assert (try keys_named(made, ["stability_factor"])).is_err()
+}
+test "a word of any length names a modifier" {
+    let name = "m".repeat(5_001)
+    let made = definition_table([.Some(NamedDefinition { index: 0, token: 1, name: "custom", postfix: "", argument: "" })])
+    put_script_words(mut made, ["", name.clone()])
+    assert keys_named(made, [name])?.0 == [Option<u32>.Some(0)]
+}
+
 test "a filter keeps its categories, the extra keys, and places without a definition" {
     let made = four_definitions()
     for (key, mask) in [(0u32, 0u32), (1, 2), (3, 0)] { made.put_u32(definition_at(key) + 0x64, mask) }
@@ -312,6 +369,13 @@ test "an arena copies a list once and ends with its hour" {
         arena.clear()
         assert why_of(try arena.value(second)) == "modifier snapshot observation expired"
         assert arena.observed(list_of(0x1000)).is_none()
+    }
+    // One with memory kept ready begins empty like any other.
+    let ready = SnapshotArena.try_new(SnapshotCapacity { nodes: 2, entries: 2 })
+    assert ready.required_capacity() == SnapshotCapacity { nodes: 0, entries: 0 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let kept = ready.capture(0x1000, 2)?
+        assert ready.value(kept)? == value(-15) && ready.required_capacity() == SnapshotCapacity { nodes: 1, entries: 2 }
     }
 }
 
