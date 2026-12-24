@@ -143,14 +143,14 @@ fn Voice.ability(mut voice: Voice, desk: Desk, definition: content.units.abiliti
     voice.speaker = move speaker
     unwrapped(move answer)?
 }
-/// A modifier of an occupied state, told in the scope of the state as its occupier sees it.
-fn Voice.occupation_modifier(mut voice: Voice, desk: Desk, definition: content.politics.occupation_modifiers.Definition, country: u32, state: u32) -> script.effects.Description fails { content.Refused } {
-    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryState { country, state })])
+/// A modifier of an occupied state in its scopes. `country` is the one that holds the state, with whose eyes it is told.
+fn Voice.occupation_modifier(mut voice: Voice, desk: Desk, definition: content.politics.occupation_modifiers.Definition, move scopes: script.triggers.EventScopes, country: u32) -> script.effects.Description fails { content.Refused } {
+    let graph = scopes
     let teller = std.mem.replace(mut voice.teller, script.effects.Describer.default())
     let speaker = std.mem.replace(mut voice.speaker, script.texts.Expander.new())
-    let told_text = try voice.telling(desk, "common/occupation_laws")
+    let told_text = try voice.telling(desk, "common/resistance_compliance_modifiers")
     let answer = match told_text {
-        .Ok(telling) => .Ok(telling.occupation_modifier(mut teller, mut speaker, definition, mut graph))
+        .Ok(telling) => .Ok(script.effects.Telling { texts: telling.texts.about(country), perspective: country, ..telling }.occupation_modifier(mut teller, mut speaker, definition, mut graph))
         .Err(refusal) => .Err(refused(refusal.why))
     }
     voice.teller = move teller
