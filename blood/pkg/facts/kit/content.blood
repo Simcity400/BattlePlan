@@ -34,6 +34,7 @@ pub shareable service Content {
     /// The category of ideas that a slot belongs to.
     fn idea_category(slot: str) -> Result<Option<str>, str>
     fn decision(token: str) -> Result<Option<Decision>, str>
+    fn event(token: str) -> Result<Option<Event>, str>
     /// An effect of one of the game's own modifiers, in hundred thousandths.
     fn static_modifier(name: str, effect: str) -> Result<i64, str>
 }
@@ -43,6 +44,10 @@ pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
 /// A decision: its category, and whether a state can stand in its title.
 @derive(Eq)
 pub struct Decision { pub category: str, pub state_in_title: bool }
+
+/// An event: how many choices it offers, and whether the game never shows it.
+@derive(Copy, Eq)
+pub struct Event { pub options: u64, pub is_hidden: bool }
 
 @derive(Eq)
 pub enum Picture { Sprite(str), Path(str) }

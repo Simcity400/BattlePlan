@@ -21,4 +21,5 @@ pub layer Plain(months: Result<i32, str>): Content {
     fn idea_category(slot: str) -> Result<Option<str>, str> { if slot.starts_with("slot_") { .Ok(.Some("group_$slot")) } else { .Ok(.None) } }
     fn decision(token: str) -> Result<Option<Decision>, str> { if token.starts_with("no_") { .Ok(.None) } else { .Ok(.Some(Decision { category: "of_$token", state_in_title: false })) } }
     fn static_modifier(name: str, effect: str) -> Result<i64, str> { let _ = name.len() + effect.len(); .Ok(100_000) }
+    fn event(_token: str) -> Result<Option<facts.kit.Event>, str> { .Err("no game") }
 }

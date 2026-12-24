@@ -259,6 +259,21 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
         missing.with { mut list => list.push(question.clone()) }
         .Err("")
     }
+    fn event(token: str) -> Result<Option<facts.kit.Event>, str> {
+        let question = "event(${game.text.quoted(token)},)"
+        let .Some(answer) = image.answers.get_cloned(question) else {
+            missing.with { mut list => list.push(question.clone()) }
+            return .Ok(.None)
+        }
+        match result_of(answer) {
+            .Err(why) => .Err(why)
+            .Ok(held) => {
+                let .Some(event) = inside(held, "Some(Event ") else { return .Ok(.None) }
+                let options = part_of(event, "option_keys: [", "], hidden: ")
+                .Ok(.Some(facts.kit.Event { options: if options.is_empty() { 0 } else { std.text.split(options, "Ok(").len().saturating_sub(1) }, is_hidden: event.contains("hidden: true") }))
+            }
+        }
+    }
     fn told() -> Vec<str> {
         let all: Vec<str> = []
         missing.with { mut list => all = std.mem.replace(mut list, []) }

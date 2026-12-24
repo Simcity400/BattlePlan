@@ -76,6 +76,7 @@ pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) n
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
     if fresh.is_empty() { return }
     campaign.find(fresh)?
+    campaign.join_logs(fresh)
     campaign.forget(fresh)
     let entered = try campaign.enter(fresh)
     if move entered is .Err(why) {
@@ -116,6 +117,33 @@ priv fn Campaign.find(mut campaign: Campaign, datasets: [facts.all.Dataset]) nee
         }
         at += 1
     }
+}
+/// Puts together the logs whose rows go on from run to run. A run has one way in, so it does not matter which line comes first.
+priv fn Campaign.join_logs(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    for dataset in datasets {
+        if !dataset.is_joined() { continue }
+        for line in 0..campaign.lines.len() {
+            for stretch in 0..campaign.lines[line].stretches.len() {
+                let .Some(place) = campaign.found_of(campaign.lines[line].stretches[stretch].run) else { continue }
+                if campaign.found[place].is_joined(dataset) { continue }
+                let from = campaign.way_into(line, stretch, dataset)
+                let own: view record.file.RunDirectory = campaign.recording.runs[place].directory
+                dataset.join_log(mut campaign.found, place, facts.all.RunSpan { first: own.first, last: own.through, ends: own.finished }, from)
+            }
+        }
+    }
+}
+priv fn Campaign.found_of(campaign: Campaign, run: u32) -> Option<u64> { campaign.found.find_index({ held => held.run == run }) }
+/// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
+priv fn Campaign.way_into(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<facts.all.GoesOn> needs { record.file.Reading, std.tasks.Tasks } {
+    if stretch == 0 { return .None }
+    let held: view record.hour.Line = campaign.lines[line]
+    let before = campaign.found_of(held.stretches[stretch - 1].run)?
+    let parent: view record.file.RunDirectory = campaign.recording.runs[before].directory
+    let goes_on = if join_into(held, stretch) is .Some(join) { !join.rereads && dataset.carry().takes_load_hour() && campaign.goes_on(dataset.descriptor().name, join) } else { false }
+    let .Over(over) = passage(dataset.carry(), held, stretch, parent, goes_on) else { return .None }
+    let seam = over.seam?
+    .Some(facts.all.GoesOn { before, hours: facts.all.RunSpan { first: parent.first, last: over.at.hour, ends: parent.finished && over.at.hour == parent.through }, seam })
 }
 priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: [facts.all.Finding]) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let unpacker = record.file.Unpacker.open()

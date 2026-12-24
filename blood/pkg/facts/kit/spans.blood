@@ -73,16 +73,16 @@ priv fn Joining.enter(mut joining: Joining, stretch: SpanStretch) {
         for key in joining.open_keys() { if !held.contains(key) { joining.end(key, first, false) } }
         for span in rows.spans { if span.first <= first && first <= span.last { joining.hold(span, first) } }
     }
-    let events: Vec<Event> = []
+    let events: Vec<SpanEdge> = []
     for at in 0..rows.spans.len() {
         let span = rows.spans[at]
-        if span.first > first && span.first <= stretch.last { events.push(Event { hour: span.first, kind: 2, at }) }
-        if span.last >= first && span.last < stretch.last && span.last != STILL { events.push(Event { hour: span.last + 1, kind: 0, at }) }
+        if span.first > first && span.first <= stretch.last { events.push(SpanEdge { hour: span.first, kind: 2, at }) }
+        if span.last >= first && span.last < stretch.last && span.last != STILL { events.push(SpanEdge { hour: span.last + 1, kind: 0, at }) }
     }
     for at in 0..rows.dark.len() {
         let hours = rows.dark[at]
-        if hours.first > first && hours.first <= stretch.last { events.push(Event { hour: hours.first, kind: 1, at: at + 1 }) }
-        if hours.last >= first && hours.last < stretch.last { events.push(Event { hour: hours.last + 1, kind: 1, at: LIT }) }
+        if hours.first > first && hours.first <= stretch.last { events.push(SpanEdge { hour: hours.first, kind: 1, at: at + 1 }) }
+        if hours.last >= first && hours.last < stretch.last { events.push(SpanEdge { hour: hours.last + 1, kind: 1, at: LIT }) }
     }
     events.sort()
     for event in events {
@@ -103,7 +103,7 @@ priv fn Joining.blind(mut joining: Joining, hour: i32, rows: SpanRows, at: u64) 
 /// Something happens at an hour: 0 a span has ended, 1 hours are known again (`LIT`) or are not from here on, by one more than their
 /// place, 2 a span begins.
 @derive(Copy, Eq, Ord)
-priv struct Event { hour: i32, kind: u8, at: u64 }
+priv struct SpanEdge { hour: i32, kind: u8, at: u64 }
 priv const LIT: u64 = 0
 
 /// The span holds at an hour. It goes on when the same held before and it did not begin anew.

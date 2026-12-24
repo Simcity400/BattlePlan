@@ -97,6 +97,8 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
+        // A log is asked for its pages (`pages`).
+        .EventChoices => return not_ready(ask)
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -149,6 +151,8 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
             .PowerSpending { .. } => sys.missing()
+            // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
+            .EventChoices => sys.missing()
             .PoliticalPower | .Score | .Fuel => facts.kit.Names.of(0, 0)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
@@ -172,6 +176,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
         }
         .PoliticalPower | .Score | .Fuel => [slot_key(answer, row.to_u64()) for row in rows]
+        .EventChoices => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }
