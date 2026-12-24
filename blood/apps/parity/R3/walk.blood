@@ -26,6 +26,8 @@ struct Walked {
     together: u64
     /// Windows that begin at an edge.
     edges: u64
+    /// Tables that went by steps with only some of their rows.
+    stepped_rows: u64
     cells: u64
     /// Places that a step said have changed, and the ones that really are not as before.
     told: u64
@@ -41,7 +43,7 @@ pub fn walk(path: str, seed: u64, windows: u64, long: u64) -> std.bytes.Bytes ne
     defer recording.close()
     recording.hold_epochs()
     let dice = Dice { state: seed }
-    let walked = Walked { windows: 0, steps: 0, again: 0, held: 0, some_rows: 0, kept: 0, together: 0, edges: 0, cells: 0, told: 0, moved: 0, differ: [] }
+    let walked = Walked { windows: 0, steps: 0, again: 0, held: 0, some_rows: 0, kept: 0, together: 0, edges: 0, stepped_rows: 0, cells: 0, told: 0, moved: 0, differ: [] }
     for _ in 0..windows {
         let run = dice.below(recording.runs.len())
         walked.window(recording, recording.runs[run], long, mut dice, mut unpacker)?
@@ -49,7 +51,7 @@ pub fn walk(path: str, seed: u64, windows: u64, long: u64) -> std.bytes.Bytes ne
     }
     let out = std.bytes.Bytes.new()
     for line in walked.differ { out.push_str("$line\n") }
-    out.push_str("${walked.windows} windows, ${walked.edges} of them at an edge, ${walked.steps} steps compared with a read, ${walked.again} read again, ${walked.held} hours inside `held`, ")
+    out.push_str("${walked.windows} windows, ${walked.edges} of them at an edge, ${walked.steps} steps compared with a read, ${walked.again} read again, ${walked.stepped_rows} tables stepped by some rows, ${walked.held} hours inside `held`, ")
     out.push_str("${walked.some_rows} wishes for some rows, ${walked.together} planes read together, ${walked.kept} from kept sections, ${walked.cells} cells, ")
     out.push_str("${walked.moved} changed places all among the ${walked.told} told, ${walked.differ.len()} differ\n")
     out
@@ -100,11 +102,19 @@ priv fn Walked.window(mut walked: Walked, recording: record.file.Recording, run:
     walked.some_rows_of(recording, run, wishes, from, mut dice)
     let other = recording.runs[dice.below(recording.runs.len())].directory
     walked.read_together(recording, wishes, [record.file.RunHour { run: run.directory.run, hour: last }, record.file.RunHour { run: other.run, hour: other.first }, record.file.RunHour { run: run.directory.run, hour: from }])
+    // From here on some of the tables are asked for by a part of their rows, most often the ones behind the first chunks.
+    for i in 0..wishes.len() {
+        let .Some(table) = run.directory.table(wishes[i].table) else { continue }
+        if dice.below(3) > 0 || table.rows() == 0 { continue }
+        let (behind, salt) = (dice.below(table.rows()), dice.below(1_000))
+        wishes[i].rows = .Rows([row.to_u32() for row in behind..table.rows() if row == behind || mix(row + salt) % 9 == 0])
+        walked.stepped_rows += 1
+    }
     let steps = record.hour.steps(recording, kept, wishes, run.directory.run, from, last)
     let planes = record.hour.read(recording, nothing, wishes, [record.file.RunHour { run: run.directory.run, hour: from }])
     walked.held_of(recording, run, wishes, planes, mut dice)
     // Without cells only the rows, the standing and the marks of the rows that were read can end the hours.
-    let bare: Vec<record.hour.Wish> = [record.hour.Wish { table: wish.table, fields: [], rows: .All } for wish in wishes]
+    let bare: Vec<record.hour.Wish> = [record.hour.Wish { table: wish.table, fields: [], rows: wish.rows.clone() } for wish in wishes]
     walked.held_of(recording, run, bare, record.hour.read(recording, nothing, bare, [record.file.RunHour { run: run.directory.run, hour: from }]), mut dice)
     for _ in 0..20u64 {
         let to = from + dice.below((last - from).to_u64() + 1).to_i32()

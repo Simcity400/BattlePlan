@@ -146,6 +146,33 @@ test "steps lead to the values that a read gives, forwards and backwards" {
     }
 }
 
+test "steps of rows behind the first thousand lead to the values that a read gives" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let run = on.runs[0].directory.run
+        let fields: Vec<record.file.Field> = [.Value(i) for i in 0..5u16]
+        // Rows come in chunks of 1,024: these lie in the second and the third, and only in the third.
+        let wishes = [Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows([1_024, 2_040, 2_999]) }, Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows([2_048, 2_500]) }]
+        for (from, through) in [(0i32, 399i32), (150, 260)] {
+            let over = steps(on, Kept.nothing(), wishes, run, from, through)
+            let planes = read(on, Kept.nothing(), wishes, [record.file.RunHour { run, hour: from }])
+            let told: u64 = 0
+            for to in [through, from + 1, from + 100, from + 37, through - 1, from] {
+                let fresh = read(on, Kept.nothing(), wishes, [record.file.RunHour { run, hour: to }])
+                for i in 0..wishes.len() {
+                    let moved = Moved.nothing()
+                    assert planes[i].step(over[i], to, mut moved) && same_cells(planes[i], fresh[i])
+                    for column in moved.columns { told += column.len() }
+                }
+            }
+            assert told > 0
+        }
+    }
+}
+
 test "a row has one number in all runs" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
