@@ -191,12 +191,8 @@ priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } 
     Words.pass(RSI, rsi)
     Words.pass(RDI, rdi)
     let own = hook_at(site)
+    // Two places where the app taps what a track gains. We hear of it from `doctrine_daily_grants`.
     if site == 0x104c825 || site == 0x104c82c {
-        let registers: [u64; 16] = [0; 16]
-        registers[9] = rsi
-        registers[1] = arguments[0]
-        let notice = collector.core.Notice.made(collector.core.Call.made(own ?? .NuclearImpact, caller, [0; 8]), registers, 0)
-        assert give_notice(site, mut notice)
         let _ = playing.run(mut script, false)?
         return
     }

@@ -37,6 +37,10 @@ AGAIN = {"CountryStability", "CountryStabilityLines", "CountryResearch", "Countr
 LOOKS_AGAIN = {"a29290", "a28770", "d8ea80", "d8e930", "f60170", "f5ffe0", "f5f820", "f60950", "f5ca80", "f60650", "dabf10"}
 
 
+# Where the app taps what a track gains in a day: it names the track (domain 3) and track 0 (domain 2).
+GAINS = {"104c825", "104c82c"}
+
+
 def covers(a, b):
     """Whether everybody that `a` names is named by `b` too."""
     return b == ["every"] or a != ["every"] and set(a) <= set(b)
@@ -52,6 +56,12 @@ def allowed(name, a, b, one, calls):
         return "told by the resets of countries alone"
     if name == "OrderMembers" and "c" in calls and covers(a, b):
         return "a deleted army is told to both readers"
+    if name == "WingPreferences" and "19d18b0" in calls and not a and b == ["every"]:
+        return "a command that can't be read, while the app knows no wing"
+    if name == "Doctrines" and calls & GAINS and a != ["every"] and covers([key for key in a if key != str(2 << 56) and int(key) >> 56 != 3], b):
+        return "what a track gains: told by the daily hook of its status, in the same hour"
+    if name == "Doctrines" and "1467b70" in calls and covers(a, b):
+        return "that daily hook"
     if name == "Opinions" and "d8f350" in calls and covers(a, b):
         return "an opinion that can't be read is touched"
     if name in AGAIN and calls & LOOKS_AGAIN and covers(a, b):

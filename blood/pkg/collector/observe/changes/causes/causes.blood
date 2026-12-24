@@ -198,8 +198,8 @@ priv fn release(country: u64, released: u64, cause: record.tables.domains.events
 
 /// With the game's parts at hand.
 priv fn look(callers: Callers, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
-    let hook = call.hook
-    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(hook) } {
+    // The feed hears its own families only, so what is told here goes under its name.
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(collector.observe.events.feed.teller()) } {
         let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { begins(callers, mut call) } }
     }
     true

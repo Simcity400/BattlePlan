@@ -3,6 +3,10 @@
 /// Rust copies what changes while the game stands at the hook, into tables that were laid out for every receiver beforehand. Here the reader looks at whoever was touched, behind the
 /// gate: what the game stored lies there. Only how often the grants of a country grew a day older can't be read afterwards, so that is an event (`doctrine_daily_grants`), whose
 /// first number is the country's doctrine status.
+///
+/// **What the tracks gain in a day** is stored by the game's workers at midnight, for all countries at once (`CDoctrineSystem::DailyUpdate`). Rust taps the two places where they store it. Here no hooked function
+/// is under way on those threads, and a tap outside of one ends the recording (`INSIDE` in tools/blood/join.py). It isn't needed: once the workers are done, the same function goes over the same statuses and has
+/// the grants of each grow a day older, on the thread that runs the hour. So `doctrine_daily_grants` tells that what stands in the status's folders is new as well.
 namespace collector.observe.changes.doctrines
 
 /// Parts of doctrine statuses, folders and tracks, by `part`.
@@ -12,12 +16,6 @@ pub const DOCTRINES: collector.timing.Watch = collector.timing.Watch.of(.Doctrin
 pub fn part(domain: engine.events.DoctrineMutationsDomain, address: u64) -> u64 { address | std.arena.Ordinal.index(domain) << 56 }
 /// Which part a key stands for, and of whom.
 pub fn part_of(key: u64) -> (engine.events.DoctrineMutationsDomain, u64) { (std.arena.Ordinal.of(key >> 56), key & 0x00ff_ffff_ffff_ffff) }
-
-/// The game has worked out what a track gains in a day and is about to store it.
-priv fn gain_stored(notice: collector.core.Notice) needs { collector.timing.Marking } {
-    DOCTRINES.touch_also(part(.Track, 0))
-    DOCTRINES.touch_also(part(.Gains, notice.register(.Rsi).wrapping_add(notice.register(.R14))))
-}
 
 pub fn doctrine_reset_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.StatusFolders, call.arguments[0])); true }
 pub fn doctrine_select_grand_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Folder, call.arguments[0])); true }
@@ -31,9 +29,7 @@ pub fn doctrine_complete_sub_before(mut call: collector.core.Call) -> bool needs
 pub fn doctrine_add_cost_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Costs, call.arguments[0])); true }
 pub fn doctrine_consume_cost_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Costs, call.arguments[0])); true }
 pub fn doctrine_add_grant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Grants, call.arguments[0])); true }
-pub fn doctrine_daily_grants_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.GrantExpiry, call.arguments[0])); call.report([call.arguments[0], 0, 0, 0, 0, 0]); true }
+pub fn doctrine_daily_grants_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.GrantExpiry, call.arguments[0])); DOCTRINES.touch_also(part(.StatusFolders, call.arguments[0])); call.report([call.arguments[0], 0, 0, 0, 0, 0]); true }
 pub fn doctrine_apply_reward_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Equipment, call.arguments[0])); true }
 pub fn doctrine_remove_reward_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Equipment, call.arguments[0])); true }
 pub fn doctrine_post_read_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Status, call.arguments[0])); true }
-pub fn doctrine_computed_gain_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { gain_stored(notice); true }
-pub fn doctrine_base_gain_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { gain_stored(notice); true }

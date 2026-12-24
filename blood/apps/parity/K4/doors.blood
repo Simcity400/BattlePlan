@@ -183,8 +183,6 @@ fn hook_at(site: u64) -> Option<collector.timing.Hook> {
         0x1467e20 => .DoctrineApplyReward
         0x14699e0 => .DoctrineRemoveReward
         0x1468a30 => .DoctrinePostRead
-        0x104c825 => .DoctrineComputedGain
-        0x104c82c => .DoctrineBaseGain
         0x147d030 => .CombatantAddUnit
         0x147f390 => .CombatantRemoveUnit
         0x16b4740 => .NavalAddTransfer
@@ -957,8 +955,6 @@ fn call_after(site: u64, mut call: collector.core.Call) -> bool needs { collecto
 }
 fn give_notice(site: u64, mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
     match site {
-        0x104c825 => collector.observe.changes.doctrines.doctrine_computed_gain_notice(mut notice)
-        0x104c82c => collector.observe.changes.doctrines.doctrine_base_gain_notice(mut notice)
         _ => false
     }
 }
@@ -1475,7 +1471,6 @@ fn watches() -> Vec<(str, collector.timing.Marks)> { [
     ("ArmyProgression", .ArmyProgression)
     ("ArmyStats", .ArmyStats)
     ("BuildingProvinces", .BuildingProvinces)
-    ("CapitalMarks", .CapitalMarks)
     ("CharacterIdentities", .CharacterIdentities)
     ("CharacterRoster", .CharacterRoster)
     ("Characters", .Characters)

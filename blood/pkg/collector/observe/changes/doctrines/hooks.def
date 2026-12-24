@@ -16,5 +16,3 @@ HOOK(doctrine_daily_grants, doctrine_changes, NO_MARKS, WRITES, BEFORE, 0x1467b7
 HOOK(doctrine_apply_reward, doctrine_changes, NO_MARKS, WRITES, BEFORE, 0x1467e20, u64, 6, (u64, u64, u64, u64, u64, u64))
 HOOK(doctrine_remove_reward, doctrine_changes, NO_MARKS, WRITES, BEFORE, 0x14699e0, u64, 5, (u64, u64, u64, u64, u64))
 HOOK(doctrine_post_read, doctrine_changes, NO_MARKS, WRITES, BEFORE, 0x1468a30, u64, 4, (u64, u64, u64, u64))
-TAP(doctrine_computed_gain, doctrine_changes, NO_MARKS, INSIDE, NOTICE, 0x104c825)
-TAP(doctrine_base_gain, doctrine_changes, NO_MARKS, INSIDE, NOTICE, 0x104c82c)

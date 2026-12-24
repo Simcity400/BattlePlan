@@ -19,7 +19,8 @@ for path in sorted((packages / "collector" / "observe" / "changes").rglob("hooks
     for line in path.read_text(encoding="utf-8").splitlines():
         kind, _, rest = line.partition("(")
         words = [word.strip(" )") for word in rest.split(",")]
-        if kind == "MARKS":
+        # Its marks are the core's, for the small capture of Z4, and no watch.
+        if kind == "MARKS" and words[0] != "capital_marks":
             marks.append(words[0])
         if kind in ("FAMILY", "MARKS") or not line.strip():
             continue

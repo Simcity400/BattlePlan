@@ -94,14 +94,7 @@ priv fn push_search(mut out: str, calls: Vec<Given>, rounds: u64) needs { Words 
 }
 priv fn play(given: Given) needs { collector.core.Hooked, Words } {
     let own = hook_at(given.site)
-    if given.site == 0x104c825 || given.site == 0x104c82c {
-        let registers: [u64; 16] = [0; 16]
-        registers[9] = given.tags[0]
-        registers[1] = given.arguments[0]
-        let notice = collector.core.Notice.made(collector.core.Call.made(own ?? .NuclearImpact, given.caller, [0; 8]), registers, 0)
-        assert give_notice(given.site, mut notice)
-        return
-    }
+    if given.site == 0x104c825 || given.site == 0x104c82c { return }
     Words.pass(RSI, given.tags[0])
     Words.pass(RDI, given.tags[1])
     let call = collector.core.Call.made(own ?? .NuclearImpact, given.caller, given.arguments)

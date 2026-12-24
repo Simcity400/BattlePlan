@@ -81,6 +81,5 @@ priv fn push_fact(mut out: str, told: Result<collector.observe.changes.causes.Fa
 }
 /// The events of the feed that these hooks tell.
 priv fn of_feed(event: collector.core.Event) -> Option<Result<collector.observe.changes.causes.Fact, str>> needs { collector.memory.Keeping } {
-    let family = collector.timing.Hook.of(event.hook).family()
-    if family == .EventCauses || family == .TerritoryChanges { collector.observe.changes.causes.fact_in(event.fields) } else { .None }
+    if event.hook == collector.observe.events.feed.teller() { collector.observe.changes.causes.fact_in(event.fields) } else { .None }
 }

@@ -49,14 +49,14 @@ pub fn set_state_owner_before(mut call: collector.core.Call) -> bool needs { col
     state_changed(call.arguments[0], true, true)
     collector.observe.changes.occupation.state_changed(call.arguments[0])
     collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
-    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(collector.observe.events.feed.teller()) } {
         let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_begins(mut call) } }
     }
     true
 }
 pub fn set_state_owner_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
-    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(collector.observe.events.feed.teller()) } {
         let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_ends(call) } }
     }
     true
