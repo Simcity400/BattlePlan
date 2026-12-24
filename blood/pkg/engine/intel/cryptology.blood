@@ -1,7 +1,16 @@
+/// How far each country is in breaking the ciphers of the others.
 namespace engine.intel
 
 @derive(Copy)
 pub struct Cryptology {}
+
+/// The work on the cipher of one country.
+@derive(Copy)
+priv struct DecryptionState {}
+priv const DecryptionState.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37ea0 }
+priv const DecryptionState.STRIDE: u64 = 0x38
+/// The bytes of it that are read.
+priv const DecryptionState.HEAD: u64 = 32
 
 @derive(Copy, Eq)
 pub struct CryptologyRow {
@@ -14,4 +23,60 @@ pub struct CryptologyRow {
     pub ordinal: u32
 }
 
-pub fn Cryptology.walk(game_state: u64, mut output: Vec<CryptologyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const CRYPTOLOGY_FIELD: str = "cryptology field unreadable or address overflow"
+priv const CRYPTOLOGY_TABLE: str = "cryptology object vtable unreadable or mismatched"
+
+pub fn Cryptology.walk(game_state: u64, mut output: Vec<CryptologyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    let seen = engine.memory.SlotSet.new()
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let agency = object<engine.parts.IntelligenceAgency>(object<engine.country.Country>(country.pointer).expect(engine.country.Country.INTELLIGENCE_AGENCY, CRYPTOLOGY_FIELD)?)
+        if agency.address == 0 { continue }
+        expect_table(agency.address, engine.parts.IntelligenceAgency.VTABLE_RVA, NO_MODULE, CRYPTOLOGY_TABLE)?
+        if agency.expect(engine.parts.IntelligenceAgency.OWNER_COUNTRY, CRYPTOLOGY_FIELD)? != country.pointer { return refused("cryptology agency owner mismatch")? }
+        let own = object<engine.parts.Cryptology>(agency.expect(engine.parts.IntelligenceAgency.CRYPTOLOGY, CRYPTOLOGY_FIELD)?)
+        if own.address == 0 { continue }
+        expect_table(own.address, engine.parts.Cryptology.VTABLE_RVA, NO_MODULE, CRYPTOLOGY_TABLE)?
+        if own.expect(engine.parts.Cryptology.OWNER_COUNTRY, CRYPTOLOGY_FIELD)? != country.pointer { return refused("cryptology owner mismatch")? }
+        let states = need(own.list(engine.parts.Cryptology.DECRYPTION_STATES, DecryptionState.STRIDE), "cryptology state array unreadable or invalid")?
+        push_states(countries, country.id, states, mut seen, mut output)?
+        seen.clear()
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+priv const STATES_AT_ONCE: u32 = 64
+
+priv fn push_states(countries: engine.country.CountryReader, owner: u32, states: engine.memory.List, mut seen: engine.memory.SlotSet, mut output: Vec<CryptologyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(exe.sites.at(DecryptionState.VTABLE_RVA), NO_MODULE)?
+    let targets: Vec<u32> = []
+    let bytes = Vec.zeroed_u8(STATES_AT_ONCE.to_u64() * DecryptionState.STRIDE)
+    let first: u32 = 0
+    while first < states.count {
+        let count = std.num.min(states.count - first, STATES_AT_ONCE).to_u64()
+        let at = need(states.element(first, DecryptionState.STRIDE), "cryptology row address overflow")?
+        let is_whole = engine.memory.read_bytes(at, mut bytes[..(count - 1) * DecryptionState.STRIDE + DecryptionState.HEAD])
+        for i in 0..count {
+            let from = i * DecryptionState.STRIDE
+            if !is_whole { fill(at.wrapping_add(from), mut bytes[from..from + DecryptionState.HEAD], "cryptology state unreadable")? }
+            if std.bytes.load_u64_le(bytes, from) != table { return refused("cryptology state vtable mismatch")? }
+            let target_country = std.bytes.load_u32_le(bytes, from + 0x08)
+            let slot = countries.resolve(target_country)?.canonical_slot
+            if seen.insert(slot, { => targets.contains(slot) }) { return refused("duplicate cryptology target")? }
+            targets.push(slot)
+            output.push(CryptologyRow {
+                owner_country: owner
+                target_country
+                amount_raw: std.bytes.load_u64_le(bytes, from + 0x18).to_i64()
+                bonus_days: std.bytes.load_u32_le(bytes, from + 0x0c).to_i32()
+                bonus_active: bytes[from + 0x10]
+                decrypting: bytes[from + 0x12]
+                ordinal: first + i.to_u32()
+            })
+        }
+        first += count.to_u32()
+    }
+}

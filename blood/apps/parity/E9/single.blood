@@ -1,0 +1,96 @@
+/// Each field that the readers read, broken alone.
+///
+/// The Rust side makes up a memory as for `made`, but for a small world of 30 countries and 80 characters. It notes what
+/// each group of readers reads, takes PICKS places of every field (a field is a class, a distance from the object it belongs
+/// to, and a length; what lies far from every object is one field, with 40 places) and breaks one word of them at a time:
+/// gone, zero, all ones, or one bit turned over. Of a group it takes at most 8,000, those with all ones first. FILE has
+/// behind each graft the number of these words, then for each the group, the word (its address divided by 8), the kind and
+/// the value. For each word both sides write what differs from the lines of the whole memory.
+namespace parity_e9
+
+/// One word of the memory below is gone (kind 0), has the value `turn` (kind 1) or has the bits of `turn` turned over.
+layer Broken(word: u64, kind: u64, turn: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_broken(address, mut bytes[..width], Break { word, kind, turn }) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_broken(address, mut to, Break { word, kind, turn }) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_broken(objects[i].wrapping_add(part.from), mut to[at..at + part.length], Break { word, kind, turn }) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+@derive(Copy)
+priv struct Break { word: u64, kind: u64, turn: u64 }
+priv fn read_broken(address: u64, mut to: [u8], broken: Break) -> bool needs { engine.memory.Memory } {
+    if to.len() == 0 { return true }
+    if to.len() - 1 > std.u64.MAX - address { return false }
+    let touches = address / 8 <= broken.word && broken.word <= (address + to.len() - 1) / 8
+    if touches && broken.kind == 0 { return false }
+    if !engine.memory.Memory.copy(address, mut to) { return false }
+    if touches {
+        for i in 0..to.len() {
+            if (address + i) / 8 != broken.word { continue }
+            let turn = (broken.turn >> ((address + i) % 8 * 8)).to_u8()
+            to[i] = if broken.kind == 1 { turn } else { to[i] ^ turn }
+        }
+    }
+    true
+}
+
+fn push_singles(state: u64, hour: i32, nth: u64, mut file: GraftFile, holes: Holes, located: exe.sites.Located, words: exe.sites.FixedWords, roots: [u64], mut out: str) needs { engine.memory.Memory } {
+    let wholes: Vec<str> = []
+    for group in 0..POLITICS_GROUPS + INTEL_GROUPS {
+        let whole = lines_of(group, state, hour, holes, located, words, roots)
+        out.push("small $nth group $group\n")
+        out.push(whole)
+        wholes.push(whole)
+    }
+    let count = file.number()
+    for _ in 0..count {
+        let group = file.number()
+        let word = file.number()
+        let kind = file.number()
+        let turn = file.number()
+        out.push("single $nth group $group word $word kind $kind\n")
+        provide { Broken(word, kind, turn) } { push_changes(wholes[group], lines_of(group, state, hour, holes, located, words, roots), mut out) }
+    }
+}
+/// Everything one group of readers says.
+priv fn lines_of(group: u64, state: u64, hour: i32, holes: Holes, located: exe.sites.Located, words: exe.sites.FixedWords, roots: [u64]) -> str needs { engine.memory.Memory } {
+    let out = ""
+    let kept = Kept.new()
+    provide { Damaged(0, 1, 0, 0, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        if group < POLITICS_GROUPS { push_politics_group(group, state, hour, mut kept, mut out) } else { push_intel_group(group - POLITICS_GROUPS, state, roots, mut kept, mut out) }
+    }
+    out
+}
+
+/// How many bytes are the same from the beginning and from the end, always whole lines, a sum of what lies between, and the
+/// first of its lines.
+priv fn push_changes(whole: str, now: str, mut out: str) {
+    let a = std.bytes.of_str(whole)
+    let b = std.bytes.of_str(now)
+    let from: u64 = 0
+    while from < a.len() && from < b.len() && a[from] == b[from] { from += 1 }
+    while from > 0 && b[from - 1] != 10 { from -= 1 }
+    let behind: u64 = 0
+    while behind < a.len() - from && behind < b.len() - from && a[a.len() - 1 - behind] == b[b.len() - 1 - behind] { behind += 1 }
+    while behind > 0 && b.len() - behind > from && b[b.len() - behind - 1] != 10 { behind -= 1 }
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    for i in from..b.len() - behind { sum = (sum ^ b[i].to_u64()).wrapping_mul(0x100_0000_01b3) }
+    out.push("changed $from $behind $sum\n")
+    let end = from
+    let lines: u64 = 0
+    while end < b.len() - behind && lines < 12 {
+        if b[end] == 10 { lines += 1 }
+        end += 1
+    }
+    out.push(b.slice(from, end).into_str() ?? "")
+}

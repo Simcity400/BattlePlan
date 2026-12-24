@@ -1,23 +1,21 @@
+/// The railway guns, `CRailwayGun`: where each stands and goes, how strong it is, and what its counter and its tooltip on the
+/// map are drawn from.
 namespace engine.production
 
 @derive(Copy)
 pub struct RailwayGunCounterInputs {}
+priv const GUN_NAME: u64 = 0x258
 
-pub struct CombatReferencesArena { pub entries: Vec<engine.army.MapCombatReference>, pub used: u64, pub required: u64 }
-
+/// How far the gun has come on its way to the next province, and how fast it goes.
 @derive(Copy, Eq)
 pub struct EtaOperands { pub numerator: i64, pub current_speed: i64 }
 
+/// What the speed is worked out from anew at `sample_hour`.
 @derive(Copy, Eq)
 pub struct FreshEta { pub sample_hour: i32, pub maximum_speed: Option<i64>, pub land_supply_factor: Option<i64>, pub orders_group: Option<u64> }
 
-pub struct FreshEtaObservations {}
-
-pub struct NameArena { pub bytes: Vec<u8>, pub used: u64, pub required: u64, pub failures: u64 }
-
-@derive(Copy, Eq)
-pub struct NameDemand { pub rows: u64, pub bytes: u64, pub paths: u64, pub named_bonuses: u64, pub supply_origins: u64, pub combat_references: u64 }
-
+/// The routes are numbers from the starts on in `RailwayGuns.paths`, the ordinary one first. `name`, `combat_references` and
+/// the origins of the supply say in the same way where theirs lie.
 @derive(Eq)
 pub struct RailwayGunCounterInputsRow {
     pub gun: u64
@@ -46,7 +44,7 @@ pub struct RailwayGunCounterInputsRow {
     pub ordinary_len: u64
     pub alternate_start: u64
     pub alternate_len: u64
-    pub name: Option<(u64, u64)>
+    pub name: Option<engine.memory.Span>
     pub eta: Option<EtaOperands>
     pub supply: Option<engine.army.UnitSupplyInputs>
     pub supply_origins_start: u64
@@ -54,27 +52,263 @@ pub struct RailwayGunCounterInputsRow {
     pub withdrawal: Option<u8>
     pub fresh: Option<FreshEta>
     pub fresh_failure: Option<str>
+    /// Why the top speed, the supply factor and the orders group of `fresh` are missing.
     pub fresh_failures: [Option<str>; 3]
-    pub combat_references: Option<(u64, u64)>
+    pub combat_references: Option<engine.memory.Span>
     pub combat_references_failure: Option<str>
     pub theatre: Option<u64>
     pub queued_actions: Option<i32>
 }
 
-@derive(Eq)
-pub struct RailwayGunCounterInputsWalk { pub outcome: engine.memory.Outcome, pub paths_len: u64, pub required_paths: u64 }
+/// What the walk fills.
+pub struct RailwayGuns {
+    pub rows: Vec<RailwayGunCounterInputsRow> = []
+    pub paths: Vec<u32> = []
+    pub names: Vec<u8> = []
+    /// How many names could not be read.
+    pub name_failures: u64 = 0
+    pub supply_origins: Vec<engine.army.UnitSupplyInputsOrigin> = []
+    pub combat_references: Vec<engine.army.MapCombatReference> = []
+}
+pub fn RailwayGuns.new() -> RailwayGuns { RailwayGuns {} }
 
-pub struct TooltipScratch {
-    pub guns: Vec<(u64, u64)>
-    pub fresh_observations: Vec<FreshEtaObservations>
-    pub sample_hour: Option<i32>
-    pub named: NamedBonuses
-    pub layout: Option<engine.equipment.FixedReport>
-    pub layout_buffer: Vec<u8>
-    pub supply_origins: Vec<engine.army.UnitSupplyInputsOrigin>
-    pub supply_origins_len: u64
-    pub required_supply_origins: u64
+/// Whether the game's word for the top speed is the one we take it for. The answer stands for the whole run of the game.
+pub struct SpeedWord { priv report: Option<Result<engine.equipment.FixedReport, engine.memory.Refused>> = .None }
+pub fn SpeedWord.new() -> SpeedWord { SpeedWord {} }
+
+/// A gun that has its row, and what else is read of it once all rows stand.
+@derive(Copy)
+priv struct GunAt { pointer: u64, location: u64 }
+
+/// Pushes the railway guns of all countries. `sample_hour` is the hour at hand, if it is known: without it there is no fresh
+/// speed and no list of battles. `words` are the program's own.
+pub fn RailwayGunCounterInputs.walk(game_state: u64, sample_hour: Option<i32>, words: exe.keywords.KeywordTables, mut speed_word: SpeedWord, mut combats: engine.army.FirstCombatMemo, mut guns: RailwayGuns) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first = guns.rows.len()
+    let places: Vec<GunAt> = []
+    push_guns(game_state, sample_hour.is_some(), mut combats, mut places, mut guns)?
+    let speeds = GunSpeeds { game_state, registry: engine.equipment.HeaderResolver.new(), known: Vec.filled(places.len(), KnownSpeed { maximum: .None, supply: .None }) }
+    for i in 0..places.len() {
+        if guns.rows[first + i].ordinary_len == 0 { continue }
+        let next = guns.paths[guns.rows[first + i].ordinary_start]
+        guns.rows[first + i].eta = (try speeds.current(i, places[i], guns.rows[first + i], next, words, mut speed_word)).ok()
+    }
+    for i in 0..places.len() {
+        guns.rows[first + i].supply_origins_start = guns.supply_origins.len()
+        let supply = try engine.army.UnitSupplyInputs.capture(places[i].pointer, mut guns.supply_origins)
+        match supply {
+            .Ok(inputs) => {
+                if inputs.origins_len is .Err(failure) { guns.rows[first + i].supply_failure = .Some(failure) }
+                guns.rows[first + i].supply = .Some(inputs)
+            }
+            .Err(failure) => guns.rows[first + i].supply_failure = .Some(failure)
+        }
+        guns.rows[first + i].withdrawal = engine.army.Unit.read_withdrawal(places[i].pointer)
+    }
+    for i in 0..places.len() {
+        let .Some(hour) = sample_hour else {
+            guns.rows[first + i].fresh_failure = .Some("railway gun fresh ETA callback hour unavailable")
+            continue
+        }
+        let is_exiled = guns.rows[first + i].exiled
+        let is_at_sea = guns.rows[first + i].naval_transfer
+        let (fresh, failures) = speeds.fresh(i, places[i].pointer, is_exiled, is_at_sea, hour, words, mut speed_word)
+        guns.rows[first + i].fresh = .Some(fresh)
+        guns.rows[first + i].fresh_failures = move failures
+    }
+    speed_word.settle()
 }
 
-pub fn RailwayGunCounterInputs.name_demand(state: u64) -> NameDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RailwayGunCounterInputs.walk_with_tooltip_and_combat_references(game_state: u64, mut output: Vec<RailwayGunCounterInputsRow>, mut paths: Vec<u32>, mut combats: engine.army.FirstCombatMemo, mut names: NameArena, mut tooltip: TooltipScratch, mut references: CombatReferencesArena) -> RailwayGunCounterInputsWalk needs { engine.memory.Game } { sys.missing() }
+priv const GUN_OVERFLOW: str = "railway gun address overflow"
+priv fn gun_words(lost: str) -> Words { Words { behind: GUN_OVERFLOW, lost: lost.clone() } }
+
+/// What the walk over the guns keeps between two of them.
+priv struct GunWalk { game_state: u64, provinces: engine.memory.List, registry: engine.equipment.HeaderResolver, rail: Option<engine.memory.List>, wants_references: bool }
+
+priv fn push_guns(game_state: u64, wants_references: bool, mut combats: engine.army.FirstCombatMemo, mut places: Vec<GunAt>, mut guns: RailwayGuns) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let provinces = need(the<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8), "railway gun province roster invalid")?
+    let walk = GunWalk { game_state, provinces, registry: engine.equipment.HeaderResolver.new(), rail: .None, wants_references }
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        let roster = need(engine.memory.List.read(plus(country.pointer, engine.country.Country.RAILWAY_UNITS.offset, GUN_OVERFLOW)?, 8), "railway gun country roster invalid")?
+        for index in 0..roster.count {
+            let pointer = need(engine.memory.read<u64>(roster.element(index, 8) ?? 0), "railway gun roster pointer unreadable")?
+            let row = walk.read_gun(pointer, country, countries, mut combats, mut places, mut guns)?
+            guns.rows.push(row)
+        }
+    }
+}
+
+/// The handle of a railway gun, once the object is seen to be one.
+priv fn gun_handle(pointer: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refuse("railway gun roster has a null counted slot")? }
+    let (handle, class) = engine.army.Unit.counter_identity(pointer, mut registry)?
+    let second_table = site(engine.parts.RailwayGun.SECONDARY_VTABLE_RVA, "railway gun module overflow")?
+    if class != game.values.native.land_combat.RAILWAY_GUN_CLASS || engine.memory.read<u64>(plus(pointer, 0x10, GUN_OVERFLOW)?) != .Some(second_table) { return refuse("railway gun class or secondary identity mismatch")? }
+    handle
+}
+
+/// The row of one gun but for its speed and supply. Its way, its name and its battles are pushed.
+fn GunWalk.read_gun(mut walk: GunWalk, pointer: u64, country: engine.memory.Country, countries: engine.country.CountryReader, mut combats: engine.army.FirstCombatMemo, mut places: Vec<GunAt>, mut guns: RailwayGuns) -> RailwayGunCounterInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let gun_id = gun_handle(pointer, mut walk.registry)?
+    let unit = the<engine.army.Unit>(pointer)
+    let gun = the<engine.parts.RailwayGun>(pointer)
+    let owners = gun_words("railway gun owner fields unreadable")
+    let roster_owner = take(unit, engine.army.Unit.ROSTER_OWNER, owners)?
+    let expeditionary_owner = take(unit, engine.army.Unit.EXPEDITIONARY_OWNER, owners)?
+    let logical_owner = take(unit, engine.army.Unit.LOGICAL_OWNER, owners)?
+    if countries.resolve(roster_owner)?.canonical_slot != country.canonical_slot { return refuse("railway gun owner differs from country roster")? }
+    let location = take(unit, engine.army.Unit.LOCATION, gun_words("railway gun location unreadable"))?
+    let province = engine.army.Unit.registered_province(walk.provinces, location)?
+    let motion = engine.army.Unit.read_map_motion(walk.game_state, walk.provinces, pointer, logical_owner, mut combats)?
+    let references_start = guns.combat_references.len()
+    let combat_references: Option<engine.memory.Span> = .None
+    let combat_references_failure: Option<str> = .None
+    if walk.wants_references {
+        let pushed = try motion.push_combat_references(mut walk.registry, mut guns.combat_references)
+        match pushed {
+            .Ok(count) => combat_references = .Some(engine.memory.Span { start: references_start, length: count })
+            .Err(refused) => combat_references_failure = .Some(refused.why.clone())
+        }
+    }
+    let (naval_transfer, transfer_action_status) = gun_transfer(unit, mut walk.registry)?
+    let railway_building_level: Option<i16> = if province == 0 { .None } else { walk.building_level(province, the(location))? }
+    let exiled = take(unit, engine.army.Unit.EXILED, gun_words("railway gun exile byte unreadable"))? != 0
+    let retreat = take(unit, engine.army.Unit.RETREAT, gun_words("railway gun retreat byte unreadable"))? != 0
+    let strategic_redeployment = take(unit, engine.army.Unit.STRATEGIC_REDEPLOYMENT, gun_words("railway gun strategic redeployment unreadable"))? != 0
+    let theatre: Option<u64> = .None
+    if unit.read(engine.army.Unit.THEATRE) is .Some(at) { theatre = (try engine.world.Theatre.unit_theatre(country.pointer, at)).ok() }
+    let queued_actions = unit.read(engine.army.Unit.QUEUED_ACTION_COUNT)
+    let reference_entry_count = take(gun, engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT, gun_words("railway gun reference entry count unreadable"))?
+    let assignee_group = gun_assignee(pointer, mut walk.registry)?
+    let (subunit_token, maximum_strength) = gun_stats(unit)?
+    let current_strength = take(gun, engine.parts.RailwayGun.CURRENT_STRENGTH, gun_words("railway gun current strength unreadable"))?
+    let received_supply_ratio = take(unit, engine.army.Unit.RECEIVED_SUPPLY_RATIO, gun_words("railway gun received supply ratio unreadable"))?
+    let ordinary_start = guns.paths.len()
+    motion.push_paths(mut guns.paths)?
+    let name = push_gun_name(pointer, mut guns.names)
+    if name.is_none() { guns.name_failures += 1 }
+    places.push(GunAt { pointer, location })
+    RailwayGunCounterInputsRow {
+        gun: gun_id
+        roster_owner
+        expeditionary_owner
+        logical_owner
+        province
+        naval_transfer
+        transfer_action_status
+        exiled
+        retreat
+        strategic_redeployment
+        reference_entry_count
+        assignee_group
+        subunit_token
+        current_strength
+        maximum_strength
+        received_supply_ratio
+        railway_building_level
+        target: motion.target
+        combat_role: motion.combat_role
+        combat_province: motion.combat_province
+        combat_count: motion.combat_count
+        attacking: motion.attacking
+        ordinary_start
+        ordinary_len: motion.ordinary.count.to_u64()
+        alternate_start: ordinary_start + motion.ordinary.count.to_u64()
+        alternate_len: motion.alternate.count.to_u64()
+        name
+        eta: .None
+        supply: .None
+        supply_origins_start: 0
+        supply_failure: .None
+        withdrawal: .None
+        fresh: .None
+        fresh_failure: .None
+        fresh_failures: [.None, .None, .None]
+        combat_references
+        combat_references_failure
+        theatre
+        queued_actions
+    }
+}
+
+/// Pushes the gun's name, or nothing when it cannot be read. Its length is not trusted before the end was found.
+priv fn push_gun_name(pointer: u64, mut names: Vec<u8>) -> Option<engine.memory.Span> needs { engine.memory.Game } {
+    if pointer > std.u64.MAX - GUN_NAME { return .None }
+    let name = (try engine.equipment.StoredString.read(pointer + GUN_NAME)).ok()?
+    let start = names.len()
+    if engine.memory.read<u8>(name.source() + name.len) != .Some(0) { return .None }
+    (try engine.memory.push_bytes(name.source(), name.len, mut names, "railway gun name unreadable")).ok()?
+    .Some(engine.memory.Span { start, length: name.len })
+}
+
+/// Whether the gun is on a ship, and whether the transfer has begun.
+priv fn gun_transfer(unit: engine.memory.Object<engine.army.Unit>, mut registry: engine.equipment.HeaderResolver) -> (bool, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = take(unit, engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP, gun_words("railway gun naval transfer unreadable"))?
+    let read = try engine.ship.NavalUnitTransfer.transfer(pointer) { handle => registry.resolve(handle)? }
+    if read is .Err(refused) { return refuse(gun_transfer_reason(refused.why))? }
+    if read is .Ok(.Present { handle: _, status }) {
+        let action = need((status).ok(), "railway gun naval transfer action unreadable")?
+        return (true, action != 0)
+    }
+    (false, false)
+}
+/// The words for guns are their own.
+priv fn gun_transfer_reason(why: str) -> str {
+    if why == "selected transport transfer module overflow" { "railway gun naval transfer module overflow" }
+    else if why == "selected transport transfer vtable mismatch" { "railway gun naval transfer vtable mismatch" }
+    else if why == "selected transport transfer full handle invalid" { "railway gun naval transfer handle invalid" }
+    else if why == "selected transport transfer registry mismatch" { "railway gun naval transfer registry mismatch" }
+    else { why.clone() }
+}
+
+/// The level of the railways in the province where the gun stands, `.None` where there are none.
+fn GunWalk.building_level(mut walk: GunWalk, id: u32, province: engine.memory.Object<engine.world.Province>) -> Option<i16> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if walk.rail.is_none() { walk.rail = .Some(gun_rail_slots(walk.game_state, walk.provinces)?) }
+    let slots = walk.rail ?? engine.memory.List {}
+    let pointer = need(engine.memory.read<u64>(slots.element(id, 8) ?? 0), "railway gun rail-info slot unreadable")?
+    if pointer == 0 { return .None }
+    let info = the<ProvinceRailwayInfo>(pointer)
+    if info.read(INFO_TABLE) != .Some(site(INFO_VTABLE, "railway gun rail-info module overflow")?) { return refuse("railway gun rail-info vtable mismatch")? }
+    let definition = the<engine.world.ProvinceDefinition>(live(engine.memory.read<u64>(plus(province.address, engine.world.Province.DEFINITION.offset, GUN_OVERFLOW)?), "railway gun province definition unreadable or null")?)
+    let status = plus(province.address, engine.world.Province.BUILDING_STATUS.offset, GUN_OVERFLOW)?
+    if definition.read(engine.world.ProvinceDefinition.ID) != .Some(id) || info.read(INFO_DEFINITION) != .Some(definition.address) || info.read(INFO_BUILDING_STATUS) != .Some(status) { return refuse("railway gun rail-info province backlink mismatch")? }
+    let building = the<engine.world.Building>(info.expect(INFO_BUILDING, "railway gun rail building pointer unreadable")?)
+    if building.address == 0 { return .None }
+    if engine.memory.read<u64>(building.address) != .Some(site(engine.world.Building.VTABLE_RVA, "railway gun rail building module overflow")?) || building.read(engine.world.Building.BUILDING_STATUS) != .Some(status) { return refuse("railway gun rail building identity mismatch")? }
+    .Some(building.expect(engine.world.Building.LEVEL, "railway gun rail building level unreadable")?)
+}
+priv fn gun_rail_slots(game_state: u64, provinces: engine.memory.List) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = live(engine.memory.read<u64>(plus(game_state, engine.world.GameState.RAIL_MANAGER.offset, GUN_OVERFLOW)?), "railway gun rail manager unreadable or null")?
+    if engine.memory.read<u64>(manager) != .Some(site(MANAGER_VTABLE, "railway gun rail manager module overflow")?) { return refuse("railway gun rail manager vtable mismatch")? }
+    let mismatch = "railway gun rail-info table extent mismatch"
+    let slots = need(the<engine.parts.RailwayManager>(manager).list(engine.parts.RailwayManager.PROVINCE_INFO_TABLE, engine.parts.RailwayManager.PROVINCE_INFO_STRIDE), mismatch)?
+    if slots.count != provinces.count { return refuse(mismatch)? }
+    slots
+}
+
+/// The army that the gun was assigned to, 0 for none.
+priv fn gun_assignee(gun: u64, mut registry: engine.equipment.HeaderResolver) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = need(engine.memory.read<u64>(plus(gun, engine.parts.RailwayGun.ASSIGNEE.offset, GUN_OVERFLOW)?), "railway gun assignee pointer unreadable")?
+    if pointer == 0 { return 0 }
+    if pointer < engine.parts.RailwayGun.ASSIGNEE_BASE.offset { return refuse("railway gun assignee address underflow")? }
+    if engine.memory.read<u64>(pointer) != .Some(site(engine.parts.RailwayGun.ORDERS_GROUP_ASSIGNEE_VTABLE_RVA, "railway gun assignee module overflow")?) { return refuse("railway gun assignee secondary vtable mismatch")? }
+    registered_group(pointer - engine.parts.RailwayGun.ASSIGNEE_BASE.offset, mut registry, "railway gun assignee registry identity mismatch")?
+}
+/// The handle of an army or an army group, checked against the registry of references.
+priv fn registered_group(group: u64, mut registry: engine.equipment.HeaderResolver, mismatch: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let handle = engine.army.OrdersGroup.plan_pointer_handle(group)?
+    if handle >> 32 == 0 { return refuse(mismatch)? }
+    if registry.resolve(handle)? != .Some(group) { return refuse(mismatch)? }
+    handle
+}
+
+/// The keyword and the full strength of the kind of gun.
+priv fn gun_stats(unit: engine.memory.Object<engine.army.Unit>) -> (u32, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stats = the<engine.army.SubUnitDefinition>(live(engine.memory.read<u64>(plus(unit.address, engine.army.Unit.STAT_BLOCK.offset, GUN_OVERFLOW)?), "railway gun stat block pointer unreadable or null")?)
+    if stats.read(engine.army.SubUnitDefinition.VTABLE_FIELD) != .Some(site(engine.army.SubUnitDefinition.VTABLE_RVA, "railway gun stat block module overflow")?) { return refuse("railway gun stat block vtable mismatch")? }
+    let token = take(stats, engine.army.SubUnitDefinition.TOKEN, gun_words("railway gun subunit token unreadable"))?
+    let maximum = take(stats, engine.army.SubUnitDefinition.MAXIMUM_STRENGTH, gun_words("railway gun maximum strength unreadable"))?
+    (token, maximum)
+}

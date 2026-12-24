@@ -95,7 +95,7 @@ pub fn read_alone(raw: [u8], coding: Coding) fails { Refused } {
         }
         .Named => {
             // Its name is not known here, so it is read as either entry of the recorder.
-            if (try check_entry(raw)) is .Ok(_) { return }
+            if (try read_entry(raw)) is .Ok(_) { return }
             let records = Records.none()
             records.read_link(raw)?
         }

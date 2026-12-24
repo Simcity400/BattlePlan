@@ -2,7 +2,7 @@
 /// output, screen readers and downloads. No drawing, and nothing that knows what BattlePlan is.
 Package {
     name: "window"
-    deps: [Dep { name: "game" }]
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
     ffi: Ffi {
         symbols: [
             "SDL_*", "accesskit_*", "window_*", "@indirect",
