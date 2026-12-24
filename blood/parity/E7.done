@@ -1,0 +1,44 @@
+commit     3a2102d743
+reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
+compiler   the pin of blood/toolchain/pin.toml, still without our patches; and the patched one of 2026-12-24, 03:41, on a copy
+           of f2c6eb61e4: check, the 119 tests and the build of the comparison's program
+reader     nobody has read it yet
+
+python blood/apps/parity/E7/compare.py OUT GAME_FILE day.trace 26 --seeds 150 --rate 300 --grafts 30 --graft-seeds 20 --graft-rate 100
+with --ship, a release build
+    trace: 5380304 lines, 0 differ
+    made: 7873424 lines, 0 differ
+the same two programs over Z6's second run: trace GAME_FILE paused.trace 1 40 300
+    1116276 lines, 0 differ
+Before the last merges, unoptimised, at 232a81a1da: trace 5259568 and made 7441244 lines, 0 differ.
+
+python tools/blood.py test pkg/engine/air
+    after the last merge (4c81a4d0ea)                                  picked=119 passed=119 failed=0
+    before it (7e84578c9e to 232a81a1da), also with --guard, with
+    BLOOD_RT_SCRUB=1 and with BLOOD_CPU=generic --release              picked=119 passed=119 failed=0
+python tools/blood.py check pkg/engine/air apps/parity/E7              ok: check (at 4c81a4d0ea)
+lint: OPEN. At 3a2102d743 it stops before the air folder, at two definitions of E5 that ask E2's moved fields for `.offset`
+    (pkg/engine/ship/naval_air_details.blood:46 and naval_air_efficiency_inputs.blood:36). The last whole one, at c4e639a47d, had about
+    65 findings. The ten that ask for a change of code were followed afterwards. The rest are names that repeat `air` and large records
+    that copy, both from E1's signatures.
+
+wrong values: 31 in the code of the folder, in three builds, each in a reader of its own. The comparison finds all. As it was
+before, it missed five of them (missions, orders about sea battles, the fuel of ships' bases, the commonest design of a ship, the
+night over a raid), because its made-up games never got that far, and one more (raids that ended two hours ago) because it did not
+ask. Now it does.
+
+fields that 1.20.2 moved: every use of after_strength, postern_fields and native_stat_index in the two crates has its counterpart,
+and the recorded game is build 1.20.2.1.
+
+refusals: 473 texts in the code. 349 were seen in compared answers, 10 more in unit tests. 42 need an address that overflows or a
+build without the place. 72 were seen nowhere. Of those not seen, all but one stand word
+for word in the Rust crates; that one Rust puts together with a macro (NDefines.NCountry..).
+
+only made-up memory reaches: LoopHistory, MenuHistory, AirKamikaze.history_windows and task_force_combats, AirRegionCombatData,
+RaidSystem's raids and cooldowns, RaidSpeedInputs and RaidEquipment with rows, the operands of a raid (all 36 kinds),
+CommandOwners, CommandInputs.player_at, AirLossSites with a history. No recorded run has a war yet.
+reached by unit tests only: a loss writer that changes the day during its call.
+
+catch_unwind: none in the two crates.
+Not ported, because only tests used it: notes/units/E7.md. The four Rust tests of transport_spotting_graph went with it.
+Linux: not tested. speed: not timed.

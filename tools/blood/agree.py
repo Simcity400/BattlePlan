@@ -15,6 +15,7 @@ import numpy
 
 TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
 SHOWN = 400
+OR = ".or"
 
 
 @dataclass
@@ -156,7 +157,8 @@ def slow_row(how, line, above, channels):
     return line
 
 
-def picture(ours, theirs, name):
+def picture(ours, theirs, name, other=None):
+    """Two pictures, texel by texel. If theirs has two versions, each texel of ours has to be that of one of them."""
     found = Found()
     left = pixels(ours)
     right = left if ours == theirs else pixels(theirs)
@@ -165,6 +167,10 @@ def picture(ours, theirs, name):
         found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
         return found
     parted = (left != right).any(axis=2)
+    if other is not None:
+        second = pixels(other)
+        found.add("pixels with two versions", int((right != second).any(axis=2).sum()))
+        parted &= (left != second).any(axis=2)
     if count := int(parted.sum()):
         y, x = (int(at) for at in numpy.argwhere(parted)[0])
         rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
@@ -193,6 +199,17 @@ def png_of(texels):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + chunk(b"IEND", b"")
 
 
+def settled(first, second, most):
+    """One picture out of two that a program at rest shows in turns: a rounding error can swing between two values for ever,
+    and which one a picture catches is chance. Each texel takes the larger. None if more than `most` texels swing, or any by
+    more than one step."""
+    left, right = pixels(first), pixels(second)
+    if left.shape != right.shape:
+        return None
+    apart = numpy.abs(left.astype(int) - right)
+    return None if apart.max() > 1 or numpy.count_nonzero(apart.any(axis=2)) > most else png_of(numpy.maximum(left, right))
+
+
 def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 
@@ -203,9 +220,11 @@ def rules(entries):
 
 
 def folders(ours, theirs, allowed=(), diffs=None):
-    """Compares two answers file by file. `diffs` is a folder for pictures of what differs."""
+    """Compares two answers file by file. `diffs` is a folder for pictures of what differs. NAME.png.or beside a picture
+    of theirs is a second version that they showed as well."""
     found = Found()
     left, right = files(ours), files(theirs)
+    others = {name.removesuffix(OR): right.pop(name).read_bytes() for name in list(right) if name.endswith(OR)}
     for name in sorted(left.keys() | right.keys()):
         if name not in left or name not in right:
             found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
@@ -213,7 +232,7 @@ def folders(ours, theirs, allowed=(), diffs=None):
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
         if left[name].suffix == ".png":
-            one = picture(mine, wanted, name)
+            one = picture(mine, wanted, name, others.get(name))
             if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
                 target = Path(diffs) / name
                 target.parent.mkdir(parents=True, exist_ok=True)

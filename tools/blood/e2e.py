@@ -10,12 +10,15 @@ blood/e2e/NAME/CASE.json is one script:
      "steps": [["app", "open", "{recording}", "--hour", "60801000"], {"keep": "map"},
                {"fails": "map.modeUnavailable", "words": ["app", "map", "--mode", "supply"]}]}
 
-"size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a headless session of its own profile. The app's time stands
-still between commands and runs in equal steps inside `app wait --seconds`, so moving things look the same in every run.
-A picture is kept only when the map reports itself whole and the picture stays the same.
+"size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a
+headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, frame
+by frame, each after the program has finished what it had begun, so moving things look the same in every run.
+A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
+picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
 BATTLEPLAN_REFERENCE_CLOCK in the environment, which this tool sets, they start at second 10 and move only while
-`app wait --seconds` runs. The Rust side is therefore the exporter's build of the app, and ours has to do the same.
+`app wait --seconds` runs. The Rust side is therefore the build named `pictures` in blood/parity/inputs.toml, and ours has to
+do the same.
 That is why the scripts are written in commands and not in the steps of `--script`, whose waits run on the clock of the
 wall. The other steps:
 
@@ -38,16 +41,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
 import agree
+import at_rest
 import blood
 import reference
 from tickets import Refused
@@ -57,9 +61,16 @@ LOOKS = ("dark@1", "light@1.5")
 SIZE = (1500, 950)
 MINUTES = 15
 ROWS_FAR = 80
-REST = 180
+REST = 600
 LOOK_AGAIN = 0.5
-QUIET_ON_MAP = 8
+SWINGING = 16
+CHANCE = 0.001
+FRAME = 1 / 30
+BETWEEN_FRAMES = 0.1
+FADES = 20
+NEW_VIEW = 10
+NUMBERS = {"limit", "seconds"}
+SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
 UNSTEADY = {"given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
@@ -85,6 +96,9 @@ class App:
         self.stand_ins = sorted(((str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(reference.home()), "(reference)"),
                                  (reference.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
         self.session = self.on_map = False
+        self.server, self.asked = None, 0
+        self.quiet = None
+        self.known = False
 
     def ask(self, words, keep=True):
         """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
@@ -111,16 +125,48 @@ class App:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         return reply["result"]
 
+    def own(self, words):
+        """What the harness itself wants to know. Starting a program can take seconds on a busy computer, so these questions
+        go to one that stays, `battleplan-cli mcp`, and only the script's own commands start one each."""
+        if self.server is None:
+            self.server = subprocess.Popen([str(self.cli.with_name(f"battleplan{reference.EXE}")), "mcp", "--groups", "app", "--data", str(self.data)],
+                                           env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        given, at = {"session": "e2e"}, 2
+        while at < len(words):
+            name = re.sub("-(.)", lambda letter: letter[1].upper(), words[at].removeprefix("--"))
+            valued = at + 1 < len(words) and not words[at + 1].startswith("--")
+            given[name] = (json.loads(words[at + 1]) if name in NUMBERS else words[at + 1]) if valued else True
+            at += 2 if valued else 1
+        self.asked += 1
+        call = {"jsonrpc": "2.0", "id": self.asked, "method": "tools/call", "params": {"name": "_".join(words[:2]), "arguments": given, "_meta": SPOKEN}}
+        self.server.stdin.write((json.dumps(call) + "\n").encode())
+        self.server.stdin.flush()
+        answered = {}
+        while answered.get("id") != self.asked:
+            line = self.server.stdout.readline()
+            if not line:
+                raise Refused(f"`battleplan-cli mcp` ended with {self.server.wait()} at {' '.join(words)}")
+            answered = json.loads(line)
+        if "result" not in answered:
+            raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(answered.get('error'), ensure_ascii=False)}")
+        reply = json.loads(answered["result"]["content"][0]["text"])
+        if not reply.get("ok"):
+            raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
+        return reply["result"]
+
     def __enter__(self):
         wide, high = self.size
         started = self.told(["session", "start", "e2e", "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
-        self.session, self.card = True, started.get("gpu")
+        self.session, self.card, self.process = True, started.get("gpu"), at_rest.Program(started["pid"])
         folders = [f"folders.{part}={folder}" for part, folder in (self.stack or {}).items()]
         if folders:
             self.told(["app", "settings", *(word for folder in folders for word in ("--set", folder)), "--session", "e2e"], keep=False)
         return self
 
     def __exit__(self, *_):
+        if self.server is not None:
+            self.server.stdin.close()
+            self.server.wait()
         if self.session:
             self.ask(["session", "stop", "e2e"], keep=False)
         if self.seed is not None and not self.seed.is_dir() and self.worked_out.is_dir():
@@ -137,7 +183,7 @@ class App:
             return
         until = time.monotonic() + REST
         while True:
-            report = self.told(["app", "map", "--report", "--session", "e2e"], keep=False).get("report") or {}
+            report = self.own(["app", "map", "--report"]).get("report") or {}
             hour = ((report.get("shown") or {}).get("hour") or {}).get("hour")
             late = [layer["name"] for layer in report.get("layers", []) if not layer["refused"] and (not layer["ready"] or layer["hour"] not in (None, hour))]
             if hour is not None and report["loaded"] and not report["shown"]["stale"] and not report["waiting"] and not late and report["counters"]["hour"] == hour:
@@ -147,32 +193,58 @@ class App:
             time.sleep(LOOK_AGAIN)
 
     def still(self):
-        """A picture that stays the same for a while, while the app's own time stands: what was still being read when the
-        last step ended has arrived. On the map, pieces come in one by one, some of them seconds after the others."""
+        """A picture that stays the same while the app's own time stands and the program has nothing left to do. Two pictures
+        that come in turns are one, if next to nothing swings."""
+        if self.quiet is not None:
+            return self.quiet
         self.map_whole()
-        until, last, same = time.monotonic() + REST, None, 0
+        until, last, before = time.monotonic() + REST, None, None
         while True:
-            shot = Path(self.told(["app", "shot", "--session", "e2e"], keep=False)["path"]).read_bytes()
-            same = same + 1 if shot == last else 0
-            if same == (QUIET_ON_MAP if self.on_map else 1):
-                return shot
+            if not self.process.rest(REST):
+                raise Refused(f"the program was still busy after {REST} s")
+            shot = Path(self.own(["app", "shot"])["path"]).read_bytes()
+            if shot in (last, before):
+                self.quiet = shot if shot == last else agree.settled(shot, last, SWINGING)
+                if self.quiet is not None:
+                    return self.quiet
             if time.monotonic() > until:
                 raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
-            last = shot
-            time.sleep(LOOK_AGAIN)
+            last, before = shot, last
+
+    def run(self, seconds):
+        """Lets the app's time run, frame by frame, and gives it before each frame the time to finish what it has begun.
+        Else the frame in which something arrives, and an animation starts, would depend on how busy the computer is."""
+        self.quiet = None
+        for _ in range(round(seconds / FRAME)):
+            if not self.process.rest(REST, BETWEEN_FRAMES):
+                raise Refused(f"the program was still busy after {REST} s")
+            self.own(["app", "wait", "--seconds", repr(FRAME)])
 
     def resting(self):
-        """The picture to keep. On the map what glides, the camera and the counters behind it, needs time to come to rest."""
+        """The picture to keep. What fades in or glides, a widget that has its data, the camera, the counters behind it, needs
+        time to come to rest. The map never rests, water and clouds go on, so there it is a fixed time: longer where the view is
+        new, because the ships and soldiers in it take some seconds to stand as they will."""
+        before = self.still()
         if self.on_map:
-            self.still()
-            self.told(["app", "wait", "--seconds", "3", "--session", "e2e"], keep=False)
-        return self.still()
+            self.run(3 if self.known else NEW_VIEW)
+            self.known = True
+            return self.still()
+        for _ in range(FADES):
+            self.run(1)
+            if (after := self.still()) == before:
+                return after
+            before = after
+        raise Refused(f"the page still moved after {FADES} s of its own time")
 
     def step(self, words, fails=None):
+        if words[:3] == ["app", "wait", "--seconds"]:
+            return self.run(float(words[3]))
         # An animation begins when its data arrives, so everything has to arrive before time runs again.
         if self.on_map:
             self.still()
+        self.quiet = None
         reply = self.ask([*words, "--session", "e2e"])
+        self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):
             self.on_map = words[2] == "map"
         code = None if reply.get("ok") else reply["error"]["code"]
@@ -186,7 +258,7 @@ class App:
         """The visible nodes of that name, each place once: a widget's nodes are listed by the widget and by the page."""
         words = ["app", "ui", "--limit", "0", "--match", name, *(["--within", within] if within else []), *(["--role", role] if role else [])]
         found = []
-        for node in self.told([*words, "--session", "e2e"], keep=False)["nodes"]:
+        for node in self.own(words)["nodes"]:
             left, top, right, bottom = node["box"]
             middle = ((left + right) / 2, (top + bottom) / 2)
             if node["name"] == name and right - left > 4 and bottom - top > 4 and not any(abs(middle[0] - x) < 4 and abs(middle[1] - y) < 4 for x, y in found):
@@ -204,16 +276,16 @@ class App:
         for _ in range(ROWS_FAR):
             if self.nodes(step["row"], step["in"], step.get("role", "row")):
                 return self.point({**step, "click": step["row"], "role": step.get("role", "row")}, "click")
+            self.quiet = None
             self.ask(["app", "scroll", step.get("list", "Table"), "--role", step.get("kind", "table"), "--within", step["in"], "--by", "-8", "--session", "e2e"], keep=False)
         raise Refused(f"no row {step['row']!r} in {step['in']}")
 
     def keep(self, target):
         """The window's picture, its nodes and its state, as they are now."""
-        here = ["--session", "e2e"]
         Path(f"{target}.png").write_bytes(self.resting())
-        nodes = self.told(["app", "ui", "--all", "--limit", "0", *here], keep=False)
-        state = self.told(["app", "state", *here], keep=False)
-        whole = json.loads(Path(self.told(["app", "state", "--debug", *here], keep=False)["path"]).read_text(encoding="utf-8"))
+        nodes = self.own(["app", "ui", "--all", "--limit", "0"])
+        state = self.own(["app", "state"])
+        whole = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))
         self.write(f"{target}.nodes.json", nodes)
         if "marks" in whole:
             Path(f"{target}.marks.txt").write_text("".join(f"{widget['title']}\t{at}\t{mark}\n" for widget in whole["marks"] for at, mark in enumerate(widget["marks"])), encoding="utf-8", newline="\n")
@@ -240,11 +312,17 @@ def words_of(step, script):
 
 @contextlib.contextmanager
 def workplace():
-    """A folder for one run, with a short path, because the app puts long ones below it."""
-    root = reference.home() / "work"
-    root.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root, prefix="", ignore_cleanup_errors=True) as folder:
-        yield Path(folder)
+    """The folder of one run. Its path is short, because the app puts long ones below it, and the same every time, because
+    the settings show it. The ticket for the card keeps two runs apart."""
+    folder = reference.home() / "work" / "run"
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        raise Refused(f"{folder} is still in use by a program of an earlier run")
+    folder.mkdir(parents=True)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def seed_of(script, program):
@@ -342,7 +420,7 @@ def main(argv):
     asked = parser.parse_args(argv)
     if asked.freeze and asked.program != "rust":
         parser.error("only the Rust program's pictures are kept")
-    program = reference.program("battleplan-cli", "exporter") if asked.program == "rust" else blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
+    program = reference.program("battleplan-cli", "pictures") if asked.program == "rust" else blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
     if not program.is_file():
         raise Refused(f"{program} is missing: python tools/blood.py build battleplan, then build cli")
     kept_in = reference.home() / ("marks" if asked.marks else "pictures") / reference.commit()
@@ -377,9 +455,17 @@ def fresh(folder):
 
 
 def freeze(run, script, program, look, target, held, kept, marks):
-    """Keeps what two runs of the Rust program both showed. What differs between them can't judge ours, so it is refused."""
+    """Keeps what two runs of the Rust program both showed. Where a few texels differ, because it is chance in the Rust program
+    which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
+    that, or a different word, can't judge ours, so it is refused."""
     card = run(script, program, look, fresh(held / "first"), marks)
     run(script, program, look, fresh(held / "second"), marks)
+    for name, path in agree.files(held / "first").items():
+        other = held / "second" / name
+        if path.suffix == ".png" and other.is_file():
+            one = agree.picture(path.read_bytes(), other.read_bytes(), name)
+            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
+                shutil.copyfile(other, path.with_name(path.name + agree.OR))
     found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:
@@ -387,7 +473,7 @@ def freeze(run, script, program, look, target, held, kept, marks):
         return 1
     fresh(target).parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(held / "first", target)
-    kept["card"], kept["program"] = card, reference.commit("exporter")
+    kept["card"], kept["program"] = card, reference.commit("pictures")
     kept["looks"][look] = digest(target)
     print(f"kept {name}: {found}", flush=True)
     shutil.rmtree(held)

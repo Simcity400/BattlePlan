@@ -13,17 +13,44 @@ struct Kept {
     classes: engine.equipment.CategoryCache
     tables: engine.equipment.HeaderResolver
     hours: u64
+    /// Reads until now that the trace answered with bytes it had held since an earlier capture, or refused for one.
+    older: u64
+    /// Those reads by hour and kind of reader. What was read there is the same on both sides, but not the game's hour.
+    told: str
+}
+/// Adds what the reader that has just run has read of an earlier capture.
+priv fn Kept.note(mut kept: Kept, reader: str) needs { engine.trace.Replay } {
+    let told = engine.trace.Replay.told()
+    let older = told.carried + told.refused_earlier
+    if older != kept.older { kept.told.push("hour ${kept.hours}, $reader: ${older - kept.older} reads of an earlier capture\n") }
+    kept.older = older
 }
 
-fn push_hour(state: u64, words: exe.keywords.KeywordTables, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+fn push_hour(state: u64, words: exe.keywords.KeywordTables, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages, engine.trace.Replay } {
+    out.push("reader designs\n")
     let designs = push_designs(state, mut kept, mut out)
+    kept.note("designs")
+    out.push("reader production\n")
     push_production(state, mut kept, mut out)
+    kept.note("production")
+    out.push("reader orders\n")
     push_orders(state, mut out)
+    kept.note("orders")
+    out.push("reader characters\n")
     push_characters(state, mut out)
+    kept.note("characters")
+    out.push("reader variables\n")
     push_variables(state, mut kept, mut out)
+    kept.note("variables")
+    out.push("reader templates\n")
     push_templates(state, mut out)
+    kept.note("templates")
+    out.push("reader the rest\n")
     push_small(state, designs, mut kept, mut out)
+    kept.note("the rest")
+    out.push("reader fixed words\n")
     push_fixed(words, mut out)
+    kept.note("fixed words")
     kept.hours += 1
 }
 
@@ -64,7 +91,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
     let installed = exe.tables.Tables.from_executable(args[0]) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of ${args[0]}" } }
     let keywords = installed.tables.keywords.get_view() catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
     let words = exe.sites.FixedWords.Unknown
-    let kept = Kept { modules: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), entries: [], classes: engine.equipment.CategoryCache {}, tables: engine.equipment.HeaderResolver {}, hours: 0 }
+    let kept = Kept { modules: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), entries: [], classes: engine.equipment.CategoryCache {}, tables: engine.equipment.HeaderResolver {}, hours: 0, older: 0, told: "" }
     let out = ""
     let done: u64 = 0
     provide { engine.trace.Replayed(move trace) } {
@@ -95,6 +122,8 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
             }
         }
     }
+    // Beside the answer, not in it: the Rust side does not count them.
+    std.sys.Fs.write("${args[5]}.older", std.bytes.of_str(kept.told)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write ${args[5]}.older" } }
     write_all(args[5], out)?
 }
 priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }

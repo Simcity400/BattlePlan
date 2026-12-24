@@ -33,6 +33,12 @@ rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:v
 blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 
 [[case]]
+name = "texts-of-the-spanish-ideas"
+kind = "texts"
+rust = ["reference", "texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
 name = "passes-of-europe"
 kind = "passes"
 passes = "map world,post copy"

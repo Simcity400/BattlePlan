@@ -63,7 +63,7 @@ priv fn flying_game() -> Made {
     made.i32(FLYING_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original, 1)
     made.i32(FLYING_WING + engine.parts.AirWing.PLANE_COUNT.offset, 50)
     made.u64(FLYING_ARMY + engine.army.Unit.STAT_BLOCK.offset, FLYING_STATS)
-    made.i64(FLYING_STATS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset, 400_000)
+    made.i64(FLYING_STATS + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original, 400_000)
     made.u8(FLYING_ACE + engine.parts.Ace.ALIVE.offset, 1)
     made.u64(FLYING_ACE + engine.parts.Ace.OWNER_COUNTRY.offset, country_at(3))
     made.u64(FLYING_ACE + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, FLYING_REFERENCES[1])

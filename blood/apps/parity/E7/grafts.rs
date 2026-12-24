@@ -1,7 +1,3 @@
-//! Made-up air fights, histories, missions, raids and aces, put into the memory of the recorded run, which has none of them.
-//! They lie in `AREA`, each object by itself, and words of the real memory point at them.
-//! File: for each graft the number of objects u64, then address u64, length u64 and bytes of each; the number of changed
-//! bytes u64, then address u64 and value u64 of each; the number of orders u64, then four numbers of each.
 use super::*;
 use engine_native::cnaval_combatant;
 use std::collections::BTreeMap;
@@ -17,7 +13,6 @@ impl Random {
     fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len())] }
 }
 
-/// The memory of `inner` with the graft in it.
 pub struct Grafted<'a, M> { pub inner: &'a M, pub objects: Vec<(usize, Vec<u8>)>, pub changed: BTreeMap<usize, u8> }
 impl<M: Memory> Memory for Grafted<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -41,8 +36,8 @@ impl<M: Memory> Memory for Grafted<'_, M> {
 }
 
 pub struct Graft<'a, M> { pub memory: Grafted<'a, M>, base: usize, state: usize, r: Random, pub orders: Vec<[u64; 4]>,
-    /// The country of the player whose order is made up at the moment.
-    actor: u32 }
+    actor: u32,
+    raiding: Vec<usize> }
 
 fn site(base: usize, rva: engine_sites::Rva) -> u64 { engine_sites::at(base, rva).map_or(1, |at| at as u64) }
 fn after(offset: usize) -> usize { engine_sites::after_strength(offset) }
@@ -65,10 +60,8 @@ impl<'a, M: Memory> Graft<'a, M> {
     fn u64(&mut self, at: usize, value: u64) { self.put(at, &value.to_le_bytes()) }
     fn i64(&mut self, at: usize, value: i64) { self.put(at, &value.to_le_bytes()) }
     fn table(&mut self, at: usize, rva: engine_sites::Rva) { let value = site(self.base, rva); self.u64(at, value) }
-    /// An object that begins with its method table.
     fn object(&mut self, len: usize, rva: engine_sites::Rva) -> usize { let at = self.room(len); self.table(at, rva); at }
     fn header(&mut self, at: usize, data: usize, count: usize) { self.u64(at, data as u64); self.u32(at + 8, count as u32 + 3); self.u32(at + 12, count as u32) }
-    /// A list of elements of `stride` bytes. Answers where they lie.
     fn list(&mut self, at: usize, count: usize, stride: usize) -> usize {
         if count == 0 && self.r.one_in(2) { self.header(at, 0, 0); return 0 }
         let data = self.room(count * stride + 1);
@@ -84,7 +77,6 @@ impl<'a, M: Memory> Graft<'a, M> {
         if len <= 15 { self.put(at, &bytes); self.u64(at + 24, 15) } else { let far = self.room(len + 1); self.put(far, &bytes); self.u64(at, far as u64); self.u64(at + 24, (len + len / 2) as u64) }
         self.u64(at + 16, len as u64);
     }
-    /// A sorted list of modifiers with some of `keys`.
     fn modifiers(&mut self, at: usize, keys: &[u32]) {
         let mut some: Vec<u32> = keys.iter().copied().filter(|_| self.r.one_in(2)).collect();
         some.extend((0..self.r.below(4)).map(|_| self.r.below(0x700) as u32));
@@ -98,7 +90,6 @@ impl<'a, M: Memory> Graft<'a, M> {
         let Some(list) = Array::read(&self.memory, at, 8) else { return Vec::new() };
         (0..list.count.min(limit as u32)).filter_map(|i| list.element(i, 8)).map(|at| self.read(at)).collect()
     }
-    /// The table in which the game finds the objects of one type by their handles.
     fn registry(&mut self, kind: u32, objects: &[(u64, usize)]) {
         use engine_native::creference_registry as registry;
         let capacity = (objects.len() * 8 / 7 + 1).next_power_of_two().max(8);
@@ -127,8 +118,6 @@ impl<'a, M: Memory> Graft<'a, M> {
         let root = site(self.base, registry::LOW_ROOTS_RVA) as usize + kind as usize * 8;
         self.u64(root, table as u64);
     }
-
-    // ---- what a country remembers of its fights
 
     fn window(&mut self, history: usize, capacity: usize) -> usize {
         let at = self.object(0x40, engine_native_parts::loop_history_window::VTABLE_RVA);
@@ -184,7 +173,6 @@ impl<'a, M: Memory> Graft<'a, M> {
         }
         at
     }
-    /// A pool of equipment, and behind it how much of each kind there is.
     fn pool(&mut self, at: usize, variants: &[usize]) {
         self.table(at, engine_sites::Rva(0x27c_6ec8));
         let count = if variants.is_empty() { 0 } else { self.r.below(5) };
@@ -201,17 +189,17 @@ impl<'a, M: Memory> Graft<'a, M> {
     }
 }
 
-/// Keys that the operands of a raid and the speeds ask for.
 fn keys() -> Vec<u32> {
     use engine_executable::modifier_keys::*;
     vec![
         AIR_DEFENCE_FACTOR, AIR_AGILITY_FACTOR, AIR_NIGHT_PENALTY, AIR_WEATHER_PENALTY, AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, AIR_ACE_BONUSES_FACTOR, AIR_HOME_DEFENCE_FACTOR, AIR_POWER_PROJECTION_FACTOR,
         AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, ACE_EFFECTIVENESS_FACTOR, AIR_MAXIMUM_SPEED_FACTOR,
+        AIR_RANGE_FACTOR, AIR_FUEL_CONSUMPTION_FACTOR, AIR_ATTACK_FACTOR,
     ]
 }
 
 pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, seed: u64, exe: &Classes) -> Graft<'a, M> {
-    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new(), actor: 0 };
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new(), actor: 0, raiding: Vec::new() };
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let mut roots = Vec::new();
@@ -223,8 +211,9 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     variants.sort_unstable();
     variants.dedup();
     let areas: Vec<usize> = (0..12).map(|i| { let at = g.object(0x100, engine_native::cstrategic_region::VTABLE_RVA); g.table(at + 8, engine_native::cstrategic_region::SECONDARY_VTABLE_RVA); g.u32(at + 0x58, i * 5 + 1); at }).collect();
-    places(&mut g, &known, &areas);
+    places(&mut g, &known, &areas, &wings);
     weather(&mut g, &areas);
+    for country in &known { g.modifiers(country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, &keys()) }
     let armies = armies(&mut g, &known);
     let raids = raids(&mut g, &known, &wings, &variants, &armies, hour);
     let aces = aces(&mut g, &known, &wings);
@@ -246,7 +235,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     g
 }
 
-fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
+fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize], wings: &[cair_wing::Source]) {
     use engine_native::{cbuilding, cprovince, cstate};
     let mut kinds: Vec<usize> = Vec::new();
     for i in 0..5 { let at = g.object(0x510, engine_native_parts::cbuilding_template::VTABLE_RVA); let active = u8::from(!g.r.one_in(4)); g.u32(at + 8, 100 + i); g.u8(at + 0x20, active); g.u32(at + 0x2e0, i); kinds.push(at) }
@@ -274,7 +263,7 @@ fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
     };
     for (i, &at) in states.iter().enumerate() {
         let template = g.room(0x160);
-        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, g.r.pick(known).id);
+        let (x, y, resistance, owner, holder) = (g.r.below(5000) as u32, g.r.below(5000) as u32, g.r.raw(), g.r.pick(known).id, if g.r.one_in(3) { g.r.pick(known).id } else { g.r.pick(wings).row.owner });
         g.u32(template + 0x148, x); g.u32(template + 0x14c, y);
         let own: Vec<u64> = provinces.iter().skip(i * 5).take(if i == 7 { 0 } else { 5 }).map(|at| *at as u64).collect();
         g.pointers(at + 0x18, &own); g.u64(at + 0x30, template as u64); g.u32(at + 0x58, i as u32 + 1);
@@ -295,7 +284,6 @@ fn places<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], areas: &[usize]) {
     g.pointers(state + 0x2b0, &with_none(&provinces)); g.pointers(state + 0x2c8, &with_none(&states));
 }
 
-/// Where `places` put them.
 const PROVINCES: usize = 0x2b0;
 const STATES: usize = 0x2c8;
 fn place<M: Memory>(g: &mut Graft<'_, M>, list: usize) -> usize { let all = g.read_list(g.state + list, 100); let at = 1 + g.r.below(all.len() - 1); all[at] }
@@ -305,6 +293,7 @@ fn building<M: Memory>(g: &mut Graft<'_, M>) -> usize {
     if all.is_empty() { 0 } else { g.r.pick(&all) }
 }
 
+const GROUP: u64 = 66;
 const ARMY: u64 = 70;
 const LEADER: u64 = 71;
 const TEMPLATE: u64 = 72;
@@ -330,7 +319,6 @@ fn name<M: Memory>(g: &mut Graft<'_, M>, ship: usize, templates: &[(u64, usize)]
     at
 }
 
-/// Armies by their handles, with their figures and names; ships, leaders and division templates beside them.
 fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
     use engine_native::{carmy, carmy_leader, cname_group_member as member, cship, ctask_force, creferenced_division_template as template};
     let groups: Vec<usize> = (0..3).map(|_| { let at = g.object(0x60, member::GROUP_VTABLE_RVA); g.text(at + 8); at }).collect();
@@ -350,6 +338,7 @@ fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
         armies.push((i << 32 | ARMY, at + 0x10));
     }
     let leaders: Vec<_> = (1..4u64).map(|i| { let at = g.object(0x1068, carmy_leader::VTABLE_RVA); let captor = if i == 1 { 0 } else { g.r.pick(known).id }; g.u32(at + 0x105c, captor); (i << 32 | LEADER, at) }).collect();
+    let designs: Vec<usize> = (0..4).map(|_| { let at = g.object(after(0x480) + 8, engine_sites::Rva(0x29c_e250)); let group = if g.r.one_in(4) { 0 } else { g.r.pick(&groups) }; g.u64(at + after(0x480), group as u64); at }).collect();
     let ships: Vec<_> = (0x7000..0x7004u64).map(|i| {
         let at = g.object(after(0x920), cship::VTABLE_RVA);
         let task = g.object(0x3a0, ctask_force::VTABLE_RVA);
@@ -358,6 +347,7 @@ fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
         g.u64(at + after(0x728), task as u64);
         let own = name(g, at, &templates, &groups);
         g.u64(at + 8, i << 32 | SHIP); g.u64(at + after(0x818), own as u64);
+        g.pool(at + cship::EQUIPMENT_POOL, &designs);
         (i << 32 | SHIP, at)
     }).collect();
     let bases: Vec<_> = (0x7000..0x7006u64).map(|i| {
@@ -403,7 +393,7 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
             let (outcome, wait, travelled, kind, nukes) = (g.r.below(6) as u32, g.r.below(500) as u32, g.r.raw(), if g.r.one_in(9) { 0 } else { g.r.pick(&kinds) }, g.r.below(3) as u32);
             g.u64(at + 8, handle); g.u32(at + 0x38, phase); g.u32(at + 0x3c, outcome); g.u32(at + 0x44, wait); g.i64(at + 0x50, travelled); g.u64(at + 0x58, owner.pointer as u64); g.u64(at + 0x98, kind as u64); g.u32(at + 0x150, nukes);
             target(g, at + 0xa0);
-            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings).row.id; g.u64(at + 0xd0, wing) }
+            if g.r.one_in(3) { let army = g.r.pick(armies); g.u64(at + 0xc8, army) } else if !g.r.one_in(9) { let wing = g.r.pick(wings); figures(g, wing.pointer); g.u64(at + 0xd0, wing.row.id) }
             source(g, at + 0xd8, known);
             g.pool(at + 0x110, variants);
             let (seen, ended, victim) = (g.r.below(2) as u8, phase == 5 && !g.r.one_in(8), g.r.pick(known).id);
@@ -428,6 +418,16 @@ fn raids<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing:
     }
     g.registry(craid_instance::REFERENCE_TYPE_VALUE, &raids);
     raids.iter().map(|raid| raid.0).collect()
+}
+fn figures<M: Memory>(g: &mut Graft<'_, M>, wing: usize) {
+    let stride = engine_native::air_wing_mission_stats::mission_stat_stride();
+    for at in (0..0x270).step_by(8) { let value = g.r.raw(); g.i64(wing + 0x390 + at, value) }
+    let roster = wing + after(0x968);
+    let data = g.list(roster, 3, stride);
+    for at in (0..3 * stride).step_by(8) { let value = g.r.raw(); g.i64(data + at, value) }
+    for mission in 0..24 { let index = g.r.pick(&[0u8, 1, 2, 0xff]); g.u8(roster + 0x18 + mission, index) }
+    g.modifiers(wing + 0x238, &keys());
+    g.raiding.push(wing);
 }
 fn target<M: Memory>(g: &mut Graft<'_, M>, at: usize) {
     match g.r.below(5) {
@@ -482,7 +482,6 @@ fn aces<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], wings: &[cair_wing::
     aces.iter().map(|ace| ace.0).collect()
 }
 
-/// The weather of every region and the sun over every province, and what the game's rules say about fuel.
 fn weather<M: Memory>(g: &mut Graft<'_, M>, areas: &[usize]) {
     use engine_native::cweather_manager as weather;
     use engine_native_parts::air_fuel_defines as defines;
@@ -519,15 +518,20 @@ fn weather<M: Memory>(g: &mut Graft<'_, M>, areas: &[usize]) {
     }
 }
 
-/// Gives the wings on ships something to burn fuel for.
 fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[usize]) {
-    use engine_native_parts::air_mission as mission;
+    use engine_native_parts::{air_mission as mission, ccountry_air_container as container};
     let mut rows = Vec::new();
     let _ = cair_base::walk(g.memory.inner, g.base, g.state, &mut rows);
+    let manager = g.read(g.state + STRATEGIC_AIR_MANAGER);
+    for base in g.read_list(manager + 0xd8, 400) {
+        for container in g.read_list(base + cair_base::COUNTRY_CONTAINERS, 500) {
+            if container == 0 { continue }
+            for at in [container::FUEL_DEMAND_RAW, container::FUEL_ALLOCATED_RAW, container::CAPACITY_RAW] { let value = g.r.raw(); g.i64(container + at, value) }
+        }
+    }
     for wing in wings {
         if !rows.iter().any(|base| base.state.is_none() && base.id == wing.row.air_base) || g.r.one_in(4) { continue }
         let at = wing.pointer + 0x90;
-        // A wing whose mission is on a list keeps it.
         if g.read(at + mission::REGION) != 0 && !g.r.one_in(300) { continue }
         let trains = g.r.one_in(2);
         let (kind, mode, class, planes, area, table) = (g.r.below(18), g.r.below(3) as u8, g.r.below(4) as u32, g.r.below(100) as u32, g.r.pick(areas), site(g.base, mission::VTABLE_RVA));
@@ -536,7 +540,6 @@ fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[u
         let nowhere = g.r.one_in(9);
         g.u64(at + mission::REGION, if nowhere { 0 } else { area as u64 });
         if trains { g.u32(wing.pointer + 0x60, 5); g.u32(wing.pointer + 0x64, 4 + 3 * g.r.0 as u32 % 9); g.u8(wing.pointer + 0x79, 0); g.u64(wing.pointer + 0x48, 0) }
-        // What the collector did not read on that day: the kind of the ship and how many planes its deck takes.
         let definition = g.read(wing.pool + engine_native_parts::cair_wing_pool::DEFINITION);
         for i in 0..4 { let value = g.r.below(120) as u32; g.u32(definition + after(0x600) + i * 4, value) }
         let base = g.read(wing.pool + engine_native_parts::cair_wing_pool::AIR_BASE_REFERENCE) as u64;
@@ -548,22 +551,26 @@ fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[u
     }
 }
 
-/// Sends wings on missions, and gives some an ace or a raid.
 fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing::Source], areas: &[usize], aces: &[u64], raids: &[u64]) {
     use engine_native_parts::air_mission as mission;
     let mut sent: BTreeMap<usize, BTreeMap<u32, Vec<u64>>> = BTreeMap::new();
     let table = site(g.base, mission::VTABLE_RVA);
     let wanted = keys();
+    let groups: Vec<(u64, usize)> = (1..4u64).map(|i| { let at = g.object(0x40, engine_native::corders_group::VTABLE_RVA); let handle = i << 32 | GROUP; g.u64(at + 8, handle); (handle, at) }).collect();
+    g.registry(GROUP as u32, &groups[..2]);
+    for at in g.raiding.clone() { if !aces.is_empty() && !g.r.one_in(3) { let ace = g.r.pick(aces); g.u64(at + 0x2e8, ace) } }
     for _ in 0..90 {
         let wing = g.r.pick(wings);
         let at = wing.pointer;
+        let (own, foreign, lost, learnt, theatre, group, vetoed) =
+            (g.r.below(5000) as u32, g.r.pick(wings).row.owner, g.r.below(90) as u32, g.r.raw(), g.r.next(), if g.r.one_in(4) { 0 } else { g.r.pick(&groups).1 as u64 }, u8::from(g.r.one_in(8)));
+        g.u32(at + 0x80, own); g.u32(at + after(0x9c8), foreign); g.u32(at + 0x84, lost); g.i64(at + 0x218, learnt); g.u64(at + 0x40, theatre); g.u64(at + after(0x9b8), group); g.u8(at + 0x79, vetoed);
         if !aces.is_empty() && g.r.one_in(2) { let ace = g.r.pick(aces); g.u64(at + 0x2e8, ace) }
         if !raids.is_empty() && g.r.one_in(2) { let raid = g.r.pick(raids); g.u64(at + after(0xa2c), raid) }
         let handle = (0x7000 + g.r.below(7) as u64) << 32 | BASE;
         if g.r.one_in(3) { g.u64(at + 0x48, handle) }
         g.modifiers(at + 0x238, &wanted); g.text(at + after(0x998));
         let country = g.r.below(90) as u32;
-        // One mission that belongs to another country than its list refuses them all.
         let flies_for_others = g.r.one_in(9);
         if flies_for_others { g.u32(at + after(0x9c4), country) }
         let numbers = sent.entry(wing.row.owner_slot as usize).or_default();
@@ -571,6 +578,8 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
         let area = g.r.below(areas.len());
         let (kind, context, class, active, planes) = (g.r.below(18), g.r.below(3) as u8, g.r.below(3) as u32, g.r.below(2) as u8, g.r.below(100) as u32);
         let more = if g.r.one_in(3) { 1 << g.r.below(18) } else { 0 };
+        let able = g.r.next() as u32 >> 14;
+        g.u32(at + 0x30, able);
         let at = at + 0x90;
         g.u64(at, table); g.u32(at + mission::ENABLED_MASK, 1 << kind | more); g.u32(at + mission::CURRENT_TYPE, kind as u32); g.u8(at + mission::CONTEXT_MODE, context);
         g.u32(at + mission::CAPACITY_CLASS, class); g.u8(at + mission::ACTIVE, active); g.u64(at + mission::WING, wing.pointer as u64); g.u64(at + mission::REGION, areas[area] as u64); g.u32(at + mission::EFFECTIVE_AIRCRAFTS, planes);
@@ -595,7 +604,6 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
     g.registry(WING as u32, &handles);
 }
 
-/// Battles at sea for some task forces.
 fn patrols<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) {
     for country in known {
         for fleet in g.read_list(country.pointer + 0x278, 40) {
@@ -611,7 +619,6 @@ fn patrols<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) {
     }
 }
 
-/// The tags of the countries, and two people.
 fn people<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) {
     let state = g.state;
     let tags = g.list(state + engine_native::cgame_state::COUNTRY_TAGS, 100, 32);
@@ -632,7 +639,6 @@ fn people<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) {
     }
 }
 
-/// The kinds of orders in the game's program, and a class of each kind of object that has an owner.
 pub struct Classes { kinds: Vec<(u32, engine_executable::executable_tables::commands::Target)>, objects: Vec<u32> }
 impl Classes {
     pub fn read(exe: &std::path::Path) -> std::io::Result<Self> {
@@ -647,10 +653,8 @@ impl Classes {
     }
 }
 
-/// The type of every object that an order names.
 const OWNED: u64 = 90;
 
-/// An object of one kind with everything that leads to its owner.
 fn owned<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes, kind: engine_executable::executable_tables::commands::Object, things: &mut Vec<(u64, usize)>) -> (u64, usize) {
     use engine_executable::executable_tables::commands::Object as O;
     let at = g.room(0xa40);
@@ -702,7 +706,6 @@ fn owned<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes, kind
     (handle, at)
 }
 
-/// Orders of many kinds. `orders` gets the address of each, its class, who gave it and what he plays.
 fn orders<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], exe: &Classes) {
     use engine_executable::executable_tables::commands::{Object, Source, Target};
     let mut things = Vec::new();

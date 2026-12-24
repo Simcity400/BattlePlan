@@ -1,6 +1,10 @@
 /// usage: parity_e7 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT
 ///        parity_e7 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
-/// `air.rs` says what is written. The reads of the trace that its side could not do lie in `holes.trace.rust` beside OUT.
+/// OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
+/// again SEEDS times from the last hour's memory with one word in RATE changed or taken away; every second time one word in 12
+/// is, around one object. `made` puts GRAFTS times what `grafts.rs` makes up into that memory, takes it from FILE, where the
+/// other side wrote it, and damages only what is made up. `air.rs` writes the same lines with the Rust readers. The reads of
+/// the trace that it could not do lie in `holes.trace.rust` beside OUT.
 namespace parity_e7
 
 struct Failure { text: str }
