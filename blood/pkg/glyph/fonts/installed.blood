@@ -65,26 +65,48 @@ pub fn list_file(path: str, mut into: Vec<Listed>) -> bool needs { std.sys.Fs } 
     true
 }
 
+/// What the environment says about where fonts lie. Blood lets no forked task ask `Env`, so the program reads this once and hands
+/// it to whoever opens a `Text` or lists fonts.
+pub struct Whereabouts {
+    /// Windows' own folder, by the two names it goes by: all fonts are listed below the first, `Quick` looks below the second.
+    priv system: Option<str>
+    priv windows: Option<str>
+    priv home: Option<str>
+    /// The file, the folder of settings and the folder of data that fontconfig is told of.
+    priv settings: Option<str>
+    priv config: Option<str>
+    priv data: Option<str>
+}
+pub fn Whereabouts.read() -> Whereabouts needs { std.sys.Env } {
+    Whereabouts {
+        system: std.sys.Env.var("SYSTEMROOT")
+        windows: std.sys.Env.var("WINDIR")
+        home: std.sys.Env.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" })
+        settings: std.sys.Env.var("FONTCONFIG_FILE")
+        config: std.sys.Env.var("XDG_CONFIG_HOME")
+        data: std.sys.Env.var("XDG_DATA_HOME")
+    }
+}
+
 /// Every installed face, then those that are built in.
-pub fn list_installed() -> Vec<Listed> needs { Folders, std.sys.Env, std.sys.Fs } {
+pub fn list_installed(places: Whereabouts) -> Vec<Listed> needs { Folders, std.sys.Fs } {
     let faces: Vec<Listed> = []
     let seen: Set<str> = Set.new()
-    for folder in folders() { list_folder(folder, mut faces, mut seen) }
+    for folder in places.folders() { list_folder(folder, mut faces, mut seen) }
     for face in move theme_faces() { faces.push(move face) }
     faces
 }
 
-priv fn folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let found: Vec<str> = []
+priv fn Whereabouts.folders(places: Whereabouts) -> Vec<str> needs { std.sys.Fs } {
     if std.os.target() is .Windows {
-        found.push(std.path.join(std.sys.Env.var("SYSTEMROOT") ?? "C:\\Windows", "Fonts"))
-        if std.sys.Env.var("USERPROFILE") is .Some(home) {
+        let found: Vec<str> = [std.path.join(places.system ?? "C:\\Windows", "Fonts")]
+        if places.home is .Some(home) {
             found.push(std.path.join(home, "AppData\\Local\\Microsoft\\Windows\\Fonts"))
             found.push(std.path.join(home, "AppData\\Roaming\\Microsoft\\Windows\\Fonts"))
         }
         return found
     }
-    font_config_folders()
+    font_config_folders(places)
 }
 
 /// The files on Windows that together cover most scripts, in the order they are asked. Reading these is quicker than all.
@@ -97,11 +119,11 @@ priv const WINDOWS_STAND_INS: [str; 12] = [
 pub struct Quick { pub faces: Vec<Listed>, pub stand_ins: Vec<u64>, priv next: u64 }
 pub fn Quick.new() -> Quick { Quick { faces: [], stand_ins: [], next: 0 } }
 /// Reads the next file. False when there are no more.
-pub fn Quick.more(mut quick: Quick) -> bool needs { std.sys.Env, std.sys.Fs } {
+pub fn Quick.more(mut quick: Quick, places: Whereabouts) -> bool needs { std.sys.Fs } {
     if !(std.os.target() is .Windows) || quick.next == WINDOWS_STAND_INS.len() { return false }
     let name = WINDOWS_STAND_INS[quick.next]
     quick.next += 1
-    if std.sys.Env.var("WINDIR") is .Some(windows) {
+    if places.windows is .Some(windows) {
         let before = quick.faces.len()
         let path = std.path.join(std.path.join(windows, "Fonts"), name)
         if list_file(path, mut quick.faces) { for at in stand_ins_of(quick.faces, before) { quick.stand_ins.push(at) } }

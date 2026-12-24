@@ -364,15 +364,37 @@ fn hex_number(word: str) -> u32 {
 }
 fn bits(word: str) -> f32 { std.f32.from_bits(hex_number(word)) }
 
-fn fonts_of(kind: str) -> glyph.Fonts fails { Fault } { if kind == "bundled" { .BuiltIn } else if kind == "system" { .Installed } else { fail Fault { why: "the kind is `bundled` or `system`" } } }
+/// `bundled`: only the built-in fonts. `system`: the installed ones too, read when a text needs them. `handed`: read beforehand in a
+/// task of their own.
+fn fonts_of(kind: str) -> glyph.Fonts needs { std.sys.Env } fails { Fault } {
+    match kind {
+        "bundled" => .BuiltIn
+        "system" | "handed" => .Installed(glyph.fonts.Whereabouts.read())
+        _ => fail Fault { why: "the kind is `bundled`, `system` or `handed`" }
+    }
+}
+
+/// Reads the installed fonts in a task of their own while the text goes on, as the app does after its first picture.
+fn hand_in(text: glyph.Text) needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let places = glyph.fonts.Whereabouts.read()
+    let fonts = scope {
+        let reading = fork { glyph.InstalledFonts.read(places) }
+        for n in 0..100u32 { let _ = text.width(glyph.INTER, "beside it $n", glyph.TypeStyle { size: 13.0, line_height: 0.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface }) }
+        reading.join_ok()
+    }
+    text.take_installed(fonts)
+}
 
 fn family_at(at: u32) -> glyph.TypeFamily { match at { 0 => .Interface, 1 => .Display, 2 => .Tables, 3 => .Diagnostics, _ => .Figures } }
 
 /// `styles` holds lines `choose NAME|NAME|..` and `style SIZE WEIGHT TRACKING TABULAR FAMILY`, `cases` lines
 /// `CHOICE STYLE WIDTH TEXT`. Floats are bits in hex, texts UTF-8 in hex.
-fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
+/// Says on its output whether all installed fonts were read in the end, or only the few that stand in first.
+fn lay(kind: str, styles: str, cases: str, to: str, whole: bool) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     let text = glyph.Text.open(fonts_of(kind)?)
+    if kind == "handed" { hand_in(text) }
     let answer = try { laid_lines(text, styles, cases, whole)? }
+    std.sys.Stdio.println(if text.installed_families() is .Some(_) { "all" } else { "first" })
     text.close()
     std.sys.Fs.write(to, answer?)?
 }
@@ -420,7 +442,7 @@ fn laid_lines(text: glyph.Text, styles: str, cases: str, whole: bool) -> Vec<u8>
 
 /// The families to choose from, the face that each picks at every weight, and the order of the stand-ins.
 fn fonts(kind: str, to: str) needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { Fault, std.sys.IoError } {
-    let catalogue = glyph.fonts.Catalogue.over(if fonts_of(kind)? == .Installed { glyph.fonts.list_installed() } else { glyph.fonts.theme_faces() })
+    let catalogue = glyph.fonts.Catalogue.over(if fonts_of(kind)? is .Installed(places) { glyph.fonts.list_installed(places) } else { glyph.fonts.theme_faces() })
     let out = std.bytes.Bytes.new()
     for family in catalogue.families {
         out.push_str("family ${family.monospace} ${family.name}\n")
@@ -497,11 +519,49 @@ fn atlas_steps(text: glyph.Text, page: u32, budget: u32, steps: str) -> Vec<u8> 
 const REGULAR: [str; 10] = ["Fraunces", "IBM Plex Mono", "Manrope", "Space Mono", "Source Serif 4", "Arial", "Consolas", "DejaVu Sans", "Segoe UI", "No Such Font"]
 
 /// The faces that together cover Chinese, Japanese and Korean, the families to choose from, the face at 400 of some, and the ink
-/// for many colours.
-fn some_faces(to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let text = glyph.Text.open(.Installed)
+/// for many colours. Two texts have to agree on the fonts: one that reads them because a family needs them and gets them handed in
+/// afterwards, and one that draws with the built-in fonts alone and has nothing before they are handed in.
+fn some_faces(to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let text = glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read()))
+    let early = text.installed_families() is .Some(_)
+    let regular = regular_lines(text)
+    let read = text.installed_families() is .Some(_)
+    let none = text.cjk_faces().len() == 0
+    hand_in(text)
+    let families = family_lines(text)
+    let cjk = cjk_lines(text)
+    text.close()
+    if early || !read || !none { fail Fault { why: "the installed fonts are read at another time than they should" } }
+
+    let plain = glyph.Text.open(.BuiltIn)
+    let nothing = plain.installed_families() is .None && plain.cjk_faces().len() == 0
+    hand_in(plain)
+    let same = regular_lines(plain) == regular && family_lines(plain) == families && cjk_lines(plain) == cjk
+    plain.close()
+    if !nothing || !same { fail Fault { why: "fonts that are handed in are not those that a text reads by itself" } }
+
     let out = std.bytes.Bytes.new()
-    for family in text.installed_families() { out.push_str("family ${family.name} ${family.monospace}\n") }
+    out.push_str(families)
+    out.push_str(regular)
+    let digest = Digest.new()
+    let color: u32 = 0
+    while color < 1 << 24 {
+        digest.byte(if glyph.Ink.of_tint(color | 0xff00_0000) is .Light { 1 } else { 0 })
+        color += 7
+    }
+    out.push_str("inks ")
+    digest.show(mut out)
+    out.push_byte('\n')
+    out.push_str(cjk)
+    std.sys.Fs.write(to, out.into_vec())?
+}
+fn family_lines(text: glyph.Text) -> str {
+    let out = std.bytes.Bytes.new()
+    for family in text.installed_families() ?? [] { out.push_str("family ${family.name} ${family.monospace}\n") }
+    std.text.from_utf8_lossy(out)
+}
+fn regular_lines(text: glyph.Text) -> str needs { glyph.fonts.Folders, std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
     for start in [0u64, 5] {
         let names: Vec<Option<str>> = [Option.Some(REGULAR[start + i].clone()) for i in 0..5u64]
         let faces = text.regular_faces(glyph.Families { interface: names[0].clone(), display: names[1].clone(), tables: names[2].clone(), diagnostics: names[3].clone(), figures: names[4].clone() })
@@ -513,21 +573,15 @@ fn some_faces(to: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph
             } else { out.push_str("none\n") }
         }
     }
-    let digest = Digest.new()
-    let color: u32 = 0
-    while color < 1 << 24 {
-        digest.byte(if glyph.Ink.of_tint(color | 0xff00_0000) is .Light { 1 } else { 0 })
-        color += 7
-    }
-    out.push_str("inks ")
-    digest.show(mut out)
-    out.push_byte('\n')
+    std.text.from_utf8_lossy(out)
+}
+fn cjk_lines(text: glyph.Text) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
     for face in text.cjk_faces() {
         let file = text.face_file(face)
         out.push_str("cjk ${file.name} ${file.index} ${file.size}\n")
     }
-    text.close()
-    std.sys.Fs.write(to, out.into_vec())?
+    std.text.from_utf8_lossy(out)
 }
 
 /// Every face of the font files that `list` names.

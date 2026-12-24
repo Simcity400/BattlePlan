@@ -9,31 +9,31 @@ priv struct Unclear {}
 /// An element right below the root. `text` is `.None` when something else stands first in it.
 priv struct Item { name: str, prefix: str, text: Option<str> }
 
-priv struct Settings { folders: Vec<str>, read: Set<str> }
+priv struct Settings { places: Whereabouts, folders: Vec<str>, read: Set<str> }
 
 priv const SETTINGS_FOLDER: str = "/etc/fonts"
 
-priv fn font_config_folders() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let settings = Settings { folders: [], read: Set.new() }
-    if std.sys.Env.var("FONTCONFIG_FILE") is .Some(file) { let _ = try settings.merge(file) } else {
-        let own = std.path.join(at_home(std.sys.Env.var("XDG_CONFIG_HOME") ?? "~/.config"), "fontconfig/fonts.conf")
+priv fn font_config_folders(places: Whereabouts) -> Vec<str> needs { std.sys.Fs } {
+    let settings = Settings { places: places.clone(), folders: [], read: Set.new() }
+    if places.settings is .Some(file) { let _ = try settings.merge(file) } else {
+        let own = std.path.join(places.at_home(places.config ?? "~/.config"), "fontconfig/fonts.conf")
         if (try settings.merge(own)).ok() is .None { let _ = try settings.merge("/etc/fonts/local.conf") }
         let _ = try settings.merge("/etc/fonts/fonts.conf")
     }
     if settings.folders.len() > 0 { return settings.folders }
-    ["/usr/share/fonts", "/usr/local/share/fonts", at_home("~/.fonts"), at_home("~/.local/share/fonts")]
+    ["/usr/share/fonts", "/usr/local/share/fonts", places.at_home("~/.fonts"), places.at_home("~/.local/share/fonts")]
 }
 
-priv fn at_home(path: str) -> str needs { std.sys.Env } {
+priv fn Whereabouts.at_home(places: Whereabouts, path: str) -> str {
     if path != "~" && !path.starts_with("~/") { return path.clone() }
-    let home = std.sys.Env.var("HOME") ?? "/"
+    let home: str = if places.home is .Some(home) { home.clone() } else { "/" }
     if path.len() <= 2 { return home }
     let below: str = path[2..].clone()
     std.path.join(home, below)
 }
 
 /// Takes in a file, unless that has happened already.
-priv fn Settings.merge(mut settings: Settings, file: str) needs { std.sys.Env, std.sys.Fs } fails { Unclear } {
+priv fn Settings.merge(mut settings: Settings, file: str) needs { std.sys.Fs } fails { Unclear } {
     let real = std.sys.Fs.resolve(file) catch { std.sys.IoError { .. } => fail Unclear {} }
     if !settings.read.insert(real) { return }
     let text = std.sys.Fs.read_text(file) catch { _ => fail Unclear {} }
@@ -41,11 +41,11 @@ priv fn Settings.merge(mut settings: Settings, file: str) needs { std.sys.Env, s
         match item.name {
             "reset-dirs" => settings.folders.clear()
             "dir" => {
-                let folder = place_of(item, file, "XDG_DATA_HOME", "~/.local/share", ".")?
+                let folder = settings.places.place_of(item, file, settings.places.data ?? "~/.local/share", ".")?
                 settings.folders.push(folder)
             }
             "include" => {
-                let place = place_of(item, file, "XDG_CONFIG_HOME", "~/.config", SETTINGS_FOLDER)?
+                let place = settings.places.place_of(item, file, settings.places.config ?? "~/.config", SETTINGS_FOLDER)?
                 let _ = try settings.include(place)
             }
             _ => {}
@@ -54,7 +54,7 @@ priv fn Settings.merge(mut settings: Settings, file: str) needs { std.sys.Env, s
 }
 
 /// A file, or all files of a folder in the order of their names. One that can't be followed does not stop the others.
-priv fn Settings.include(mut settings: Settings, place: str) needs { std.sys.Env, std.sys.Fs } fails { Unclear } {
+priv fn Settings.include(mut settings: Settings, place: str) needs { std.sys.Fs } fails { Unclear } {
     let stat = std.sys.Fs.stat(place) catch { std.sys.IoError { .. } => fail Unclear {} }
     if stat.kind is .File { return settings.merge(place)? }
     if !(stat.kind is .Dir) { return }
@@ -64,16 +64,17 @@ priv fn Settings.include(mut settings: Settings, place: str) needs { std.sys.Env
     for file in files { let _ = try settings.merge(file) }
 }
 
-/// The path an element means. `usual` is where a relative one starts when the element does not say.
-priv fn place_of(item: Item, file: str, variable: str, otherwise: str, usual: str) -> str needs { std.sys.Env } fails { Unclear } {
+/// The path an element means. `usual` is where a relative one starts when the element does not say, `own` where one starts that
+/// counts from the user's own folder.
+priv fn Whereabouts.place_of(places: Whereabouts, item: Item, file: str, own: str, usual: str) -> str fails { Unclear } {
     let start: str = match item.prefix {
         "" | "default" => usual.clone()
         "cwd" => "."
         "relative" => file[..file.rfind("/") ?? 0].clone()
-        "xdg" => at_home(std.sys.Env.var(variable) ?? otherwise)
+        "xdg" => places.at_home(own)
         _ => fail Unclear {}
     }
-    let path = at_home(item.text ?? { fail Unclear {} })
+    let path = places.at_home(item.text ?? { fail Unclear {} })
     if path.starts_with("/") { path } else { std.path.join(start, path) }
 }
 

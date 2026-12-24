@@ -58,6 +58,39 @@ pub fn Catalogue.over(move faces: Vec<Listed>) -> Catalogue {
     Catalogue { faces, families: sorted, stand_ins }
 }
 
+/// Chinese, Japanese and Korean, letters that only one of them writes, and two from beyond the first 65,536.
+priv const CJK_SAMPLES: [u32; 8] = [0x4e2d, 0x3042, 0x30a2, 0xd55c, 0x7ebf, 0x555f, 0x2_0bb7, 0x2_82e2]
+
+/// The faces that together cover Chinese, Japanese and Korean, in the order of the stand-ins. Opens the files it looks into.
+pub fn Catalogue.cjk(catalogue: Catalogue) -> Vec<Listed> needs { std.sys.Fs } {
+    let left: Vec<u32> = [c for c in CJK_SAMPLES]
+    let found: Vec<Listed> = []
+    for at in catalogue.stand_ins {
+        if left.len() == 0 { break }
+        let missing = catalogue.faces[at].lacks(left)
+        if missing.len() == left.len() { continue }
+        left = missing
+        found.push(catalogue.faces[at].clone())
+    }
+    found
+}
+/// Those of some characters that a face does not have: all of them when its file can't be read.
+priv fn Listed.lacks(face: Listed, characters: Vec<u32>) -> Vec<u32> needs { std.sys.Fs } {
+    match face.place {
+        .BuiltIn(at) => lacks_in(theme_face(at), face.index, characters)
+        .File(path) => {
+            let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return characters.clone() }
+            let missing = lacks_in(map.view_of(), face.index, characters)
+            let _ = try map.close()
+            missing
+        }
+    }
+}
+priv fn lacks_in(file: [u8], index: u32, characters: Vec<u32>) -> Vec<u32> {
+    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return characters.clone() }
+    [c for c in characters if !font.covers(c)]
+}
+
 /// The faces every theme can name.
 pub fn theme_faces() -> Vec<Listed> {
     let faces: Vec<Listed> = []

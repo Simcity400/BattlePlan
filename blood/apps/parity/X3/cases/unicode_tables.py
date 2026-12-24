@@ -5,7 +5,7 @@ usage: python apps/parity/X3/cases/unicode_tables.py UNICODE.txt    (written by 
 import pathlib
 import sys
 
-OUT = pathlib.Path(__file__).parents[2] / "pkg/glyph/shape/unicode_tables.blood"
+OUT = pathlib.Path(__file__).resolve().parents[4] / "pkg/glyph/shape/unicode_tables.blood"
 CLASSES = ["L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON",
            "LRE", "LRO", "RLE", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"]
 HANGUL = range(0xAC00, 0xD7A4)
