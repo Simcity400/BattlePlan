@@ -1,0 +1,57 @@
+/// The rows of an hour beside those that were laid out last: a body lays out again only what changed.
+namespace widget.family
+
+/// A row of a body. `blank` stands for one that was taken out of a list.
+pub trait Keyed {
+    fn row_key(row: Self) -> view value.RowKey from { row }
+    fn blank() -> Self
+}
+/// `at`: where each row was, or `NOWHERE`. `is_same`: nothing in it changed. `in_place`: all are where they were. `all_same`:
+/// in place, and nothing in any of them changed.
+pub struct Compared { pub at: Vec<u64> = [], pub is_same: Vec<bool> = [], pub in_place: bool = false, pub all_same: bool = false }
+pub const NOWHERE: u64 = std.u64.MAX
+
+/// Where each row was. Most are where they were, or one beside that.
+priv fn places_before<T: Keyed>(held: [T], rows: [T]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(rows.len())
+    let next: u64 = 0
+    let missed: u64 = 0
+    let all: Map<str, u64> = Map.new()
+    for row in rows {
+        let found = NOWHERE
+        if next < held.len() { if Keyed.row_key(held[next]) == Keyed.row_key(row) { found = next } }
+        if found == NOWHERE {
+            missed += 1
+            // Beyond a few rows it is cheaper to look them all up.
+            if missed == 8 { for i in 0..held.len() { let _ = all.insert(Keyed.row_key(held[i]).text.clone(), i) } }
+            if missed >= 8 { found = all.lookup(Keyed.row_key(row).text) ?? NOWHERE } else { for i in 0..held.len() { if Keyed.row_key(held[i]) == Keyed.row_key(row) { found = i; break } } }
+        }
+        if found != NOWHERE { next = found + 1 }
+        out.push(found)
+    }
+    out
+}
+pub fn compared<T: Keyed + std.Eq>(held: [T], rows: [T]) -> Compared {
+    let at = places_before(held, rows)
+    let out = Compared { is_same: Vec.with_capacity(rows.len()), in_place: held.len() == rows.len(), all_same: held.len() == rows.len() }
+    for i in 0..rows.len() {
+        let is_same = at[i] != NOWHERE && held[at[i]] == rows[i]
+        out.is_same.push(is_same)
+        if at[i] != i { out.in_place = false }
+        if !is_same { out.all_same = false }
+    }
+    if !out.in_place { out.all_same = false }
+    out.at = at
+    out
+}
+/// The rows to keep for the next time. Only those that changed are copied.
+pub fn renewed<T: Keyed + std.Eq + std.Clone + std.Storable>(move held: Vec<T>, rows: [T], own: Compared) -> Vec<T> {
+    if own.all_same { return held }
+    if own.in_place {
+        for i in 0..rows.len() { if !own.is_same[i] { held[i] = rows[i].clone() } }
+        return held
+    }
+    let out: Vec<T> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() { if i < own.is_same.len() && own.is_same[i] { out.push(std.mem.replace(mut held[own.at[i]], Keyed.blank())) } else { out.push(rows[i].clone()) } }
+    out
+}

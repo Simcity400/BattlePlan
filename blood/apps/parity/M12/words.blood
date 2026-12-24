@@ -1,0 +1,112 @@
+/// The lines that both sides write: words with a space between them, floats as their bits, names with `%xx` for unusual bytes.
+namespace parity_m12
+
+priv const DIGITS: str = "0123456789abcdef"
+
+pub fn word(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        if byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte is '_' | '.' | '/' | ':' | '-' | ',' | '=' { out.push_byte(byte) } else {
+            out.push_byte('%')
+            put_hex(mut out, byte)
+        }
+    }
+    if bytes.is_empty() { "%" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+priv fn put_hex(mut out: std.bytes.Bytes, byte: u8) {
+    out.push_byte(DIGITS.byte((byte >> 4).to_u64()))
+    out.push_byte(DIGITS.byte((byte & 15).to_u64()))
+}
+
+/// One line in the making.
+struct Line { bytes: std.bytes.Bytes }
+fn Line.new(what: str) -> Line {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(what)
+    Line { bytes }
+}
+fn Line.raw(mut line: Line, text: str) {
+    line.bytes.push_byte(' ')
+    line.bytes.push_str(text)
+}
+fn Line.w(mut line: Line, bytes: [u8]) { line.raw(word(bytes)) }
+fn Line.s(mut line: Line, text: str) { line.raw(word(std.bytes.of_str(text))) }
+fn Line.n(mut line: Line, value: u64) { line.raw("$value") }
+fn Line.i(mut line: Line, values: [i32]) { for value in values { line.raw("$value") } }
+fn Line.b(mut line: Line, value: bool) { line.raw(if value { "1" } else { "0" }) }
+fn Line.f(mut line: Line, values: [f32]) {
+    for value in values {
+        line.bytes.push_byte(' ')
+        let bits = if value.is_nan() { 0x7fc0_0000u32 } else { value.to_bits() }
+        for at in [24u32, 16u32, 8u32, 0u32] { put_hex(mut line.bytes, (bits >> at).to_u8()) }
+    }
+}
+fn Line.hex(mut line: Line, bytes: [u8]) {
+    line.bytes.push_byte(' ')
+    if bytes.is_empty() { line.bytes.push_byte('-') }
+    for byte in bytes { put_hex(mut line.bytes, byte) }
+}
+fn Line.done(line: Line) -> str { std.text.from_utf8_lossy(line.bytes.view_of()) }
+
+/// Reads a line word by word.
+struct Words { line: Vec<u8>, at: u64 }
+fn Words.of(line: str) -> Words { Words { line: std.bytes.of_str(line), at: 0 } }
+fn Words.next(mut words: Words) -> Vec<u8> {
+    let from = words.at
+    while words.at < words.line.len() && words.line[words.at] != ' ' { words.at += 1 }
+    let out = words.line.view_of()[from..words.at].to_vec()
+    words.at += 1
+    out
+}
+fn Words.text(mut words: Words) -> str { std.text.from_utf8_lossy(words.next()) }
+priv fn digit(byte: u8) -> u32 { if byte >= 'a' { (byte - 'a').to_u32() + 10 } else { (byte - '0').to_u32() } }
+/// A name as it was before it was written down.
+fn Words.name(mut words: Words) -> Vec<u8> {
+    let raw = words.next()
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        if raw[at] == '%' {
+            if at + 2 < raw.len() { out.push((digit(raw[at + 1]) * 16 + digit(raw[at + 2])).to_u8()) }
+            at += 3
+        } else {
+            out.push(raw[at])
+            at += 1
+        }
+    }
+    out
+}
+fn Words.f(mut words: Words) -> f32 {
+    let bits: u32 = 0
+    for byte in words.next() { bits = bits << 4 | digit(byte) }
+    std.f32.from_bits(bits)
+}
+fn Words.f64(mut words: Words) -> f64 {
+    let bits: u64 = 0
+    for byte in words.next() { bits = bits << 4 | digit(byte).to_u64() }
+    std.f64.from_bits(bits)
+}
+fn Words.two(mut words: Words) -> [f32; 2] {
+    let a = words.f()
+    let b = words.f()
+    [a, b]
+}
+fn Words.four(mut words: Words) -> [f32; 4] {
+    let a = words.two()
+    let b = words.two()
+    [a[0], a[1], b[0], b[1]]
+}
+fn Words.i(mut words: Words) -> i32 {
+    let raw = words.next()
+    let out: i64 = 0
+    for byte in raw { if byte != '-' { out = out * 10 + (byte - '0').to_i64() } }
+    if raw.len() > 0 && raw[0] == '-' { (-out).to_i32() } else { out.to_i32() }
+}
+fn Words.u(mut words: Words) -> u64 {
+    let out: u64 = 0
+    for byte in words.next() { out = out * 10 + (byte - '0').to_u64() }
+    out
+}
+fn Words.b(mut words: Words) -> bool { words.is("1") }
+/// Whether the next word is this one. It is taken either way.
+fn Words.is(mut words: Words, what: str) -> bool { words.next().view_of() == std.bytes.of_str(what).view_of() }

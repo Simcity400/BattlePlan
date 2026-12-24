@@ -123,7 +123,7 @@ PIXELS = {
     "Clock": "return v.col * saturate( ( Time - Since ) * 0.5f ) + sin( Time ) * 0;",
     "Settle": "return lerp( v.col, Tone, smoothstep( 0.0f, 2.0f, Time - Since ) );",
     "Broken": "return v.col;",
-    "Wire": "return v.col;",
+    "Wire": "return v.col * 0.5f;",
 }
 LOOPS = {
     "DoIf": "float best = 0; int at = 0; int i = 0; do { float h = v.col.x * i + v.uv.y; if( h > best ) { best = h * 0.5f + Tone.x; at = i; } i++; } while( i < 6 ); return float4( best, at, i, 1 );",
@@ -141,6 +141,7 @@ LOOPS = {
     "Again": "float4 c = 0; int i = 0; while( true ) { c += Plain_Texture.SampleLevel( Plain_Sampler, v.uv + c.xy, 0 ) * 0.3f; if( i >= 4 ) break; c *= Bones[i]; i++; } return c + Plain_Texture.SampleLevel( Plain_Sampler, c.xy, 1 );",
     "Slot": "float a[4]; a[0] = v.col.x; a[1] = v.col.y; a[2] = v.uv.x; a[3] = Time; int i = 0, k; float s = 0.3f; while( true ) { k = int( s * 3 ) & 3; s += a[k]; a[k] = s * 0.5f; if( i >= 5 ) break; i++; } return float4( s, a[k], a[0], 1 );",
     "Deep": "float s = 0; float4 t, u; int i = 0, k; while( true ) { t = v.col * i + s; k = 0; while( true ) { u = t * k + Tone; if( k >= 3 ) break; s += u.x * 0.1f; k++; } if( i >= 4 ) break; s += u.y * 0.2f; i++; } return t + u * s;",
+    "DeepPart": "float s = 0; float4 t, u; float x; int i = 0, k; while( true ) { t = v.col * i + s; k = 0; while( true ) { u = t * k + Tone; if( k >= 3 ) break; s += u.y * 0.1f; k++; } x = u.x; s += x * x; if( i >= 4 ) break; s += x * 0.2f; i++; } return float4( x, s, x * s, 1 );",
     "Chain": "float s = 0; float t, u; int i = 0, k = 0; while( true ) { t = v.col.x * i + s; if( i >= 3 ) break; s += t * 0.25f; i++; } while( true ) { u = t * k + s; if( k >= 4 ) break; s += u * 0.1f; k++; } return float4( t, u, s, 1 );",
     "Between": "float s = v.col.y; float r = 0; for( int i = 0; i < 5; ++i ) { s = s * 0.5f + Bones[i].x * v.uv.x; float q = v.uv.y * i + Bones[i].y; if( q > 1.5f ) { r += q * Tone.x + 0.1f; } } return float4( s, r, s * r, 1 );",
     "ElseOnly": "float q; if( v.uv.x > 0.25f ) { q = v.col.x * Tone.y + v.uv.x; } else { discard; } float r = v.col.y * Tone.x + 0.5f; return float4( r, r * r, q, 1 );",

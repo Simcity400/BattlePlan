@@ -29,6 +29,28 @@ test "a picture is filtered by hand only where the card won't and the pass wants
     assert filtered_by_hand(textures, false, { binding => format_at(binding) }) == 2 && filtered_by_hand(textures, true, { binding => format_at(binding) }) == 0
 }
 
+test "sprites share a draw only as triangles whose stream steps by vertex" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { independent: true }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: true }
+    let stream = wgpu.VertexStream { stride: 8, attributes: [] }
+    let ask = PassAsk { targets: [], sprites: true, streams: [stream.clone()] }
+    let state = State { samplers: [], blend: .None, mask: 15 }
+    provide { sys.maths.C } {
+        for refused in [
+            PassAsk { topology: .LineList, ..ask.clone() }, PassAsk { topology: .PointList, ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }, PassAsk { streams: [stream.clone(), stream.clone()], ..ask.clone() }
+            PassAsk { streams: [wgpu.VertexStream { step: .Instance, ..stream.clone() }], ..ask.clone() }
+        ] { assert (try own.words(state, refused)) is .Err(fault) && fault.why == "program retains native topology or vertex rate" }
+        // Such triangles get further, to where this stage of ours lacks a place.
+        for taken in [ask.clone(), PassAsk { topology: .TriangleStrip, ..ask.clone() }] { assert (try own.words(state, taken)) is .Err(fault) && fault.why == "a batched vertex stage writes no position" }
+    }
+}
+
+test "triangles that are only wires are refused, and the faces of others are told" {
+    let state = content.gui.pdxshader.RasterizerState { cull_mode: 1, front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
+    assert faces_of(state)? == (wgpu.FrontFace.Ccw, wgpu.CullMode.Front)
+    assert (try faces_of(content.gui.pdxshader.RasterizerState { fill_mode: 1, ..state })) is .Err(fault) && fault.why.contains("wires")
+}
+
 /// A stage with one value at location 0 that it writes: a float, or with `whole` a number with a sign.
 priv fn stage_with(whole: bool) -> Spirv fails { ShaderFault } {
     let words = words_of(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?

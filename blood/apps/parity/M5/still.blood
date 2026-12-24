@@ -110,11 +110,12 @@ fn snow(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { B
     out.lines("volumes", told_volumes(bench)?)
     let input = Input.open(bench.args[6])?
     let hours = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let hour = map.ground.SnowHour {}
     for line in std.text.lines(std.text.from_utf8_lossy(hours)) {
         if std.text.trim(line).is_empty() { continue }
         for missing in ["0", "97"] {
             if input.u() == 0 { continue }
-            snow_at(part, "${std.text.trim(line)} $missing", mut input, mut out)
+            snow_at(part, mut hour, "${std.text.trim(line)} $missing", mut input, mut out)
         }
     }
 }
@@ -132,7 +133,7 @@ priv fn told_volumes(bench: Bench) -> Vec<str> needs { All } fails { Broken } {
 }
 
 /// The picture of an hour as `Snow.cell` works it out, what is unknown, and how wintry each box is.
-priv fn snow_at(part: map.ground.Snow, at: str, mut input: Input, mut out: Out) {
+priv fn snow_at(part: map.ground.Snow, mut hour: map.ground.SnowHour, at: str, mut input: Input, mut out: Out) {
     let complete = input.u() != 0
     let count = part.largest.to_u64() + 1
     let provinces: Vec<u32> = Vec.filled(count, 0u32)
@@ -158,9 +159,12 @@ priv fn snow_at(part: map.ground.Snow, at: str, mut input: Input, mut out: Out) 
         for byte in [own[1], own[0], own[0], own[1]] { texels.push(byte) }
     }
     out.put("$at snow", texels)
-    let unknown: Vec<u8> = []
-    part.find_unknown(known, mut unknown)
-    out.put("$at unknown", if unknown.is_empty() { Vec.filled(wide * tall, 0u8) } else { unknown })
+    // As a drag does it: one hour that is filled again and again.
+    hour.mark_unknown(part, known)
+    let before = hour.unknown.clone()
+    hour.mark_unknown(part, known)
+    if before != hour.unknown { before = [2] }
+    out.put("$at unknown", if before.is_empty() { Vec.filled(wide * tall, 0u8) } else { before })
     let factors: Vec<u32> = []
     for box_ in 0..part.winter.records.len() { factors.push(if part.winter.factor(box_, { province => amounts[province.to_u64()] }) is .Some(share) { share.to_bits() } else { 7 }) }
     out.words("$at factors", factors)

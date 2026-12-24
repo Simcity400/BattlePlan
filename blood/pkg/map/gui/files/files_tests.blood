@@ -1,0 +1,275 @@
+/// The rules by which the game lays its windows out, each on a made-up window.
+namespace map.gui.files
+
+const MADE: str = "
+	containerWindowType = {
+		name = Made position = { x = -50 y = 10 } size = { width = 100 height = 50%% } orientation = center clipping = no
+		background = { name = Back spriteType = GFX_tile }
+		iconType = { name = icon spriteType = GFX_plain position = { x = 5 y = 6 } }
+		buttonType = { name = go quadTextureSprite = GFX_button position = { x = 40 y = 6 } clicksound = tick }
+		instantTextBoxType = { name = label font = made text = MADE_TEXT maxWidth = 60 maxHeight = 40 position = { x = 1 y = 2 } }
+		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
+	}
+	containerWindowType = { name = Item size = { width = 20 height = 15 } iconType = { name = one spriteType = GFX_alpha position = { x = 2 y = 3 } } }
+	containerWindowType = { name = Fading size = { width = 10 height = 10 } fade_type = linear fade_time = 1000 iconType = { name = frames spriteType = GFX_frames } }
+	containerWindowType = { name = Broken size = { width = 10 height = 10 } iconType = { name = none spriteType = GFX_missing } }"
+
+struct Bench { interface: Interface, texts: content.texts.localisation.Localisation, art: Sample, walk: Walk }
+fn Bench.new() -> Bench fails { content.Failure } { Bench { interface: sample_interface(MADE), texts: sample_texts()?, art: Sample.new(), walk: Walk.new() } }
+const PLAIN: LayFor = LayFor { regions: true, stamp: 0, flag_stamp: .None }
+fn at_name(window: Window, path: str) -> Spot {
+    let .Some(own) = window.named_path(path) else { assert false }
+    own
+}
+
+test "windows are found by their names in any case, and elements by numbers in the files' order" {
+    let interface = sample_interface(MADE)
+    assert interface.len() == 4 && interface.number(b"ITEM") is .Some(at) && interface.name(at) == b"item" && interface.number(b"nothing") is .None
+    let .Some(made) = interface.number(b"made") else { assert false }
+    // The background comes before the children.
+    assert interface.path(Spot { window: made, at: 0 }) == interface.window(made).path && interface.path(Spot { window: made, at: 1 }).ends_with("Back") && interface.path(Spot { window: made, at: 2 }).ends_with("icon")
+    assert gui_viewport([1920, 1080], 1.5) == [1280, 720] && interface.reader_failures().is_empty() && interface.guis().template("Made") is .Some(_)
+}
+
+test "what lies in a window: its parts and children, in which element each lies, and what its file says" {
+    let bench = Bench.new()?
+    let window = Window.new(Given.of(bench.interface, bench.texts, bench.art), b"made")?
+    let label = at_name(window, "label")
+    assert window.nested(window.root()).len() == 5 && window.children(window.root()).len() == 4 && window.children(label).is_empty()
+    assert window.parent(label) == .Some(window.root()) && window.parent(window.root()) is .None && window.at_path(window.element(label).path) == .Some(label)
+    assert window.find(window.root(), .TextBox, "LABEL") == .Some(label) && window.find(window.root(), .Icon, "label") is .None && window.element(label).position_type() is .None
+    assert window.element(at_name(window, "go")).button() is .Some(button) && button.click_sound == b"tick" && window.element(label).text_box() is .Some(own) && own.max_width == 60
+}
+
+test "a button's sounds: its own, and the click also when a box is ticked" {
+    let sounds = content.gui.native.ButtonSounds { click: .Some(b"click"), over: .Some(b"over"), down: .None, up: .Some(b"up"), uncheck: .Some(b"off") }
+    assert PointerSound.Over.of(sounds) == .Some(b"over") && PointerSound.Down.of(sounds) is .None && PointerSound.Up.of(sounds) == .Some(b"up")
+    assert PointerSound.Click.of(sounds) == .Some(b"click") && PointerSound.Check.of(sounds) == .Some(b"click") && PointerSound.Uncheck.of(sounds) == .Some(b"off") && !PointerSound.Up.clicks() && PointerSound.Uncheck.clicks()
+}
+
+test "a window lies about its anchor, its background fills it, and its children count from its corner" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"made")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        // Nothing is shown until it is asked for.
+        assert instance.lay(given, window, PLAIN, mut bench.walk) && instance.layout() is .None && instance.refused().is_empty()
+        instance.gui_show(window, window.root())
+        instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut bench.walk)
+        assert instance.lay(given, window, PLAIN, mut bench.walk)
+        let .Some(layout) = instance.layout() else { assert false }
+        // Half of the screen's height, less where it begins.
+        assert instance.position() == [350, 310] && layout.size == [100, 290] && layout.holders.len() == 1 && layout.holders[0].before.to_u64() == layout.parts.len()
+        assert layout.parts[0].kind is .Tiles { .. } && layout.rect(layout.parts[0]) == .Some([0.0, 0.0, 100.0, 290.0])
+        assert layout.parts[1].kind is .Sprite { sprite, .. } && sprite.at == 0 && layout.rect(layout.parts[1]) == .Some([5.0, 6.0, 20.0, 10.0])
+        // Only the button is a place the pointer can hit beside those that merely lie there.
+        assert layout.parts[3].kind is .Text { letters, .. } && layout.letters_of(letters).len() == 4
+    }
+}
+
+test "a layout holds until something is written, and laying out again takes no new memory" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"made")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        let icon = at_name(window, "icon")
+        instance.gui_show(window, window.root())
+        instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut bench.walk)
+        assert instance.lay(given, window, PLAIN, mut bench.walk) && !instance.lay(given, window, PLAIN, mut bench.walk)
+        // The same value again is no change.
+        instance.control(window, icon, { mut own => own.offset = .Some([0, 0]) })
+        assert instance.lay(given, window, PLAIN, mut bench.walk)
+        instance.control(window, icon, { mut own => own.offset = .Some([0, 0]) })
+        assert !instance.lay(given, window, PLAIN, mut bench.walk)
+        // Other pictures make another layout; other flags only where one is shown.
+        assert instance.lay(given, window, LayFor { stamp: 1, ..PLAIN }, mut bench.walk) && !instance.lay(given, window, LayFor { stamp: 1, flag_stamp: .Some(5), ..PLAIN }, mut bench.walk)
+        for step in 0i32..12 { drag(mut instance, given, window, icon, step, mut bench.walk) }
+        drag_again(mut instance, given, window, icon, mut bench.walk)
+        assert instance.layout() is .Some(layout) && layout.rect(layout.parts[1]) == .Some([12.0, 6.0, 20.0, 10.0])
+    }
+}
+fn drag(mut instance: Instance, given: Given<Sample>, window: Window, icon: Spot, step: i32, mut walk: Walk) needs { sys.maths.C } {
+    instance.control(window, icon, { mut own => own.offset = .Some([step, 0]) })
+    let _ = instance.lay(given, window, PLAIN, mut walk)
+}
+@budget(max_heap_allocs: 0)
+priv fn drag_again(mut instance: Instance, given: Given<Sample>, window: Window, icon: Spot, mut walk: Walk) needs { sys.maths.C } { drag(mut instance, given, window, icon, 7, mut walk) }
+
+test "a sprite that was not loaded refuses its window by name" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"broken")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        instance.gui_show(window, window.root())
+        assert instance.lay(given, window, PLAIN, mut bench.walk) && instance.layout() is .None && instance.refused().len() == 1
+        assert instance.refused()[0].kind == .MissingResource && instance.refused()[0].detail.contains("GFX_missing")
+    }
+}
+
+test "a button under the pointer lights up, goes down and clicks when it is let go" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"made")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        instance.gui_show(window, window.root())
+        instance.tick(given, window, Tick { time: 0.0, dt: 0.0 }, mut bench.walk)
+        let go = at_name(window, "go")
+        let state = PointerState.new()
+        let heard: Vec<PointerSound> = []
+        let on: Option<PointerPlace> = .Some(PointerPlace.new([45.0, 8.0]))
+        for (place, press, held) in [(on, false, false), (on, true, true), (on, false, false), (Option<PointerPlace>.None, false, false)] {
+            state.new_frame()
+            let pointer = state.begin(mut instance, PointerStep { place, press, held, order: 0 })
+            for _ in 0..2 {
+                assert instance.lay_pointed(given, window, pointer, true, mut bench.walk)?
+                if !state.end(bench.walk.layout(), bench.art) { break }
+                pointer = state.pointer()
+            }
+            for own in state.sounds {
+                assert own.path == go
+                heard.push(own.sound)
+            }
+            assert state.is_holding() == held && state.highlighted() == (if place is .Some(_) { Option<Spot>.Some(go) } else { .None })
+        }
+        assert heard == [.Over, .Down, .Click, .Over, .Up] || heard == [.Over, .Down, .Click, .Up]
+    }
+}
+
+test "a window that fades is half there after half its time, and its animation of frames runs on" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"fading")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        instance.gui_show(window, window.root())
+        instance.tick(given, window, Tick { time: 0.5, dt: 0.5 }, mut bench.walk)
+        assert instance.opacity() == 0.5 && instance.transitioning() && instance.active(window) && instance.longest_transition(window) == 1.0
+        instance.settle_transitions()
+        instance.tick(given, window, Tick { time: 1.1, dt: 0.6 }, mut bench.walk)
+        assert instance.opacity() == 1.0 && !instance.transitioning()
+        assert instance.lay(given, window, PLAIN, mut bench.walk) && instance.layout() is .Some(_)
+        let .Some(layout) = instance.layout() else { assert false }
+        let .Sprite { uv, offsets, .. } = layout.parts[0].kind else { assert false }
+        // The third of four frames, a fifth on its way to the next.
+        assert uv[2] == 0.25 && offsets[0] == 0.5 && offsets[2] == 0.75 && (layout.parts[0].shading.animation - 0.2f32).abs() < 0.0001
+    }
+}
+
+fn holder_of(instance: Instance) -> Holder {
+    let .Some(layout) = instance.layout() else { assert false }
+    layout.holders[0]
+}
+fn parts_of(instance: Instance) -> u64 { if instance.layout() is .Some(layout) { layout.parts.len() } else { 0 } }
+test "windows in a holder are painted where it stands, cut by it, and their regions go with them" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let (outer, inner) = (Window.new(given, b"made")?, Window.new(given, b"item")?)
+        let around = Instance.new(given, outer, [800, 600], mut bench.walk)?
+        let item = Instance.new(given, inner, [800, 600], mut bench.walk)?
+        around.gui_show(outer, outer.root())
+        item.gui_show(inner, inner.root())
+        let _ = around.lay(given, outer, PLAIN, mut bench.walk)
+        let _ = item.lay(given, inner, PLAIN, mut bench.walk)
+        let .Some(own) = item.layout() else { assert false }
+        let holder = holder_of(around)
+        let count = parts_of(around)
+        // Two columns in the grid's middle, then the next row; the grid grows with what lies beyond it.
+        let entry = GridItem { at: [0, 0], size: [20, 15], slot: .None }
+        let grid = around.finalize_grid(outer, holder, [entry, entry, entry, entry])?
+        assert grid.items == [[10, 0], [30, 0], [10, 15], [30, 15]] && grid.extent == [50, 40] && around.revision() > 0
+        around.place_items({ mut into =>
+            into.clear_placed()
+            for at in 0..4u64 { into.place(0, grid.place(at), own) }
+        })
+        let .Some(filled) = around.layout() else { assert false }
+        assert around.control_of(outer, holder.path) == Control.NONE
+        let order = PaintOrder.new()
+        let painted: Vec<u64> = []
+        while filled.next_painted(mut order) is .Some(at) { painted.push(at) }
+        assert painted.len() == count + 4 && filled.rect(filled.parts[count + 1]) == .Some([42.0, 23.0, 4.0, 2.0])
+        // A holder may be taken as if it stood elsewhere and at another size; then nothing is cut.
+        around.place_items({ mut into =>
+            into.clear_placed()
+            into.place_by(0, Holder { origin: [100.0, 50.0], scale: 2.0, ..holder }, [1, 1], own, false)
+            let part = into.parts[into.parts.len() - 1]
+            assert into.rect(part) == .Some([106.0, 58.0, 8.0, 4.0]) && part.clip is .None && into.moved(part) == (2.0f32, [102.0f32, 52.0f32])
+        })
+        // The window's own place, then that of its icon.
+        assert own.regions.len() == 2
+        around.place_items({ mut into =>
+            let lies = into.place_region(holder, [20, 0], own, own.regions[1])
+            let .Some(area) = into.hit_area(lies, [0, 0]) else { assert false }
+            let .Some(bounds) = area.bounds() else { assert false }
+            // The rectangle is a pixel wider on each side than what can be hit, and the right half of the picture is transparent.
+            assert area.contains(bench.art, [bounds[0] + 1.5, bounds[1] + 1.5]) && !area.contains(bench.art, [bounds[0] + 3.5, bounds[1] + 1.5]) && !area.contains(bench.art, [bounds[0] + 0.5, bounds[1] + 1.5])
+        })
+    }
+}
+
+test "text is broken between words and cut where its box ends; marks take no room" {
+    let art = Sample.new()
+    let laid = Laid.default()
+    let letters: Vec<u32> = []
+    let limits = Limits { width: 14, height: 100, border: [0, 0], newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: true, icons_add_height: false }
+    assert decode("ab \u{11}Rcd\u{11}!", mut letters)
+    let done = try lay_letters(art.font, letters, limits, false, { _ => Option<u64>.None }, { _ => Option<TextIcon>.None }, { _ => "" }, mut laid)
+    assert done is .Ok(_) && laid.heights.len() == 2 && laid.widest() == 10 && laid.tall() == 20
+    let (stack, pieces): (Vec<[f32; 4]>, Vec<Piece>) = ([], [])
+    let colors = Colors { own: [1.0, 1.0, 1.0, 1.0], font: art.font.text_colors, common: art.colors }
+    let drawn = try draw_letters(art.font, laid, true, 0, { _, _ => 0 }, colors, { _ => Option<TextIcon>.None }, { _ => "" }, mut stack, mut pieces)
+    assert drawn is .Ok(_) && pieces.len() == 4 && pieces[0] is .Glyph { color, .. } && color[1] == 1.0 && pieces[2] is .Glyph { glyph, at, color: red } && glyph.letter == 'c' && at == [0, 11] && red == [1.0, 0.0, 0.0, 1.0]
+}
+
+test "a scrollbar's values keep to its steps and its thumb to its way" {
+    let range = Range.new(0, 1_000_000, 300_000)
+    assert range.clamp(-5) == 0 && range.clamp(2_000_000) == 1_000_000 && range.snap(400_000) == 300_000
+    assert Range.new(0, 1_000_000, 100_000).thumb(500_000, 80) == 40
+    let slide = Slide { vertical: true, travel: 100, thumb: 20 }
+    assert slide.dragged(30, [0, 10]) == 5 && slide.dragged(500, [0, 10]) == 10 && Slide.default().dragged(9, [3, 8]) == 3
+    assert normalized_progress_value(0.5, 7) == 4 && normalized_progress_value(std.f32.NAN, 7) == std.i32.MIN && normalized_progress_value(2.0, 7) == 7
+}
+
+test "the icons of a map take turns in a pool of windows, which grows by a tick later" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let given = Given.of(bench.interface, bench.texts, bench.art)
+        let window = Window.new(given, b"item")?
+        let first = Instance.new(given, window, [800, 600], mut bench.walk)?
+        let pool: Pool<u32> = Pool.new(window, first, 2, 10)
+        let (one, two) = (pool.request(1), pool.request(2))
+        assert one == .Some(SlotId { at: 0 }) && two == .Some(SlotId { at: 1 }) && pool.request(1) == one && pool.request(3) is .None
+        assert pool.requests_pending() && pool.retry() is .Some(retry) && retry.requests == 1 && pool.instance(SlotId { at: 1 }) is .Some(_) && pool.registration(SlotId { at: 1 }) == Registration { at: 11 }
+        let pass: Pass<u32> = Pass.new()
+        pool.update(window, mut pass, { owner, _ => if owner == 1 { Admission.Outside } else { Admission.Inside([5, 6]) } })
+        assert pass.updated == [(2u32, SlotId { at: 1 })] && pass.erased.len() == 1 && pool.live().len() == 1 && pool.is_visible(SlotId { at: 1 }) && pool.slot_of(1) is .None
+        pool.tick(given, window, Tick { time: 0.1, dt: 0.1 }, mut bench.walk)
+        assert pool.len() == 18 && pool.take_diagnostics().len() == 1
+        // The game looks for a free one behind the last it gave out, and begins anew at the end.
+        assert pool.request(3) == .Some(SlotId { at: 0 }) && pool.request(4) == .Some(SlotId { at: 2 })
+        assert pool.lay(given, window, SlotId { at: 1 }, PLAIN, mut bench.walk) && !pool.lay(given, window, SlotId { at: 1 }, PLAIN, mut bench.walk)
+        // Two parts are unknown; the icon is drawn again once both are known.
+        pool.refuse(SlotId { at: 1 }, .Part("name"), "no name")
+        pool.refuse(SlotId { at: 1 }, .Part("flag"), "no flag")
+        pool.known(SlotId { at: 1 }, "name")
+        assert pool.withheld(SlotId { at: 1 }) == .Some("no flag")
+        pool.rewrote(SlotId { at: 1 }, .Some("flag"))
+        assert pool.withheld(SlotId { at: 1 }) is .None
+        assert pool.erase(window, 2).is_empty() && !pool.with(SlotId { at: 1 }, { mut own => own.set_opacity(window, window.root(), 0.5, false) })
+    }
+}
+
+test "of several windows the one where the button went down has the pointer until it goes up" {
+    let place: Option<PointerPlace> = .Some(PointerPlace.new([90.0, 5.0]))
+    let left: Option<PointerPlace> = .Some(PointerPlace.new([10.0, 5.0]))
+    let input = PointerInput { place, buttons: [PointerButton { down: true, place: left, order: 0 }, PointerButton { down: false, place, order: 1 }], held: false }
+    let of = input.shared(Option<u32>.None, { at => if at[0] < 50.0 { Option<u32>.Some(1) } else { Option<u32>.Some(2) } }, 2)
+    // The button went down over the first window, so the second sees neither that nor how it is let go.
+    assert of.buttons[0].place is .None && of.buttons[1].place is .None && of.place == place
+    let inside = input.local([10.0, 0.0], 2.0)
+    assert inside.place is .Some(own) && own.at == [40.0, 2.5] && input.filter({ at => at[0] < 50.0 }).place is .None
+}

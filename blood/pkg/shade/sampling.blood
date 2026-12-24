@@ -204,6 +204,8 @@ priv fn Edit.folded(mut edit: Edit, ty: u32, place: u32, mirrored: [bool; 3]) ->
 priv struct ByHand {
     count: u32
     picture: u32
+    /// The variable of the picture.
+    held_in: u32
     real: u32
     signed: u32
     truth: u32
@@ -214,16 +216,22 @@ priv struct ByHand {
     texels_first: bool
 }
 
-priv fn Edit.by_hand(mut edit: Edit, words: Vec<u32>, own: Sampled) -> ByHand {
+priv fn Edit.by_hand(mut edit: Edit, words: Vec<u32>, own: Sampled) -> ByHand fails { ShaderFault } {
     let count: u32 = if own.kind == .D3 { 3 } else { 2 }
     let (real, signed, truth) = (edit.real_type(), edit.signed_type(), edit.truth_type())
     let (reals, signeds) = (edit.vector(real, count), edit.vector(signed, count))
     edit.wants(PICTURE_QUESTIONS)
     let joined = edit.from.making(words[3]).to_vec()
-    ByHand { count, picture: joined[3], real, signed, truth, reals, signeds, texel: edit.vector(real, 4), modes: [own.sampler.u, own.sampler.v, own.sampler.w], texels_first: own.texels_first }
+    let .Some(held_in) = edit.from.loaded_from(joined[3]) else { fail ShaderFault { why: "sampling uses an unresolved picture" } }
+    ByHand { count, picture: joined[3], held_in, real, signed, truth, reals, signeds, texel: edit.vector(real, 4), modes: [own.sampler.u, own.sampler.v, own.sampler.w], texels_first: own.texels_first }
 }
 
 priv fn Edit.part(mut edit: Edit, ty: u32, value: u32, k: u32) -> u32 { edit.make(EXTRACT, ty, [value, k]) }
+
+priv fn Edit.truth(mut edit: Edit, value: bool) -> u32 {
+    let ty = edit.truth_type()
+    edit.declare([if value { CONSTANT_TRUE } else { CONSTANT_FALSE }, ty])
+}
 
 priv fn Edit.signed(mut edit: Edit, count: u32, value: i32) -> u32 {
     let part = edit.signed_type()
@@ -303,12 +311,41 @@ priv fn Edit.corner(mut edit: Edit, hand: ByHand, level: u32, sides: u32, base: 
     edit.texel(hand, level, sides, at)
 }
 
-/// The picture's level `level` at `place`, filtered between the texels around it.
-priv fn Edit.smooth(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32) -> u32 {
-    let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, level])
+/// The picture's level `level` at `place`: one texel, or the texels around it weighed where `linear` is true. It is a function with two
+/// ways, as in the Rust app's text. With both answers side by side and a choice between them an AMD card gave other last bits.
+priv fn Edit.filtered(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32, linear: u32) -> u32 {
+    let caller = edit.take()
+    let given = [(hand.reals, place), (hand.reals, offset), (hand.signed, level), (hand.truth, linear)]
+    let kind = edit.declare([TYPE_FUNCTION, hand.texel, hand.reals, hand.reals, hand.signed, hand.truth])
+    let (function, begin, single, around) = (edit.id(), edit.id(), edit.id(), edit.id())
+    let own = [edit.id() for _ in given]
+    put(mut edit.code, FUNCTION, [hand.texel, function, 0, kind])
+    for k in 0..own.len() { put(mut edit.code, PARAMETER, [given[k].0, own[k]]) }
+    put(mut edit.code, LABEL, [begin])
+    let inner = ByHand { picture: edit.make(LOAD, edit.from.type_of(hand.picture), [hand.held_in]), ..hand }
+    let sides = edit.make(SIZE_AT, hand.signeds, [inner.picture, own[2]])
     let wide = edit.make(FROM_SIGNED, hand.reals, [sides])
-    let scaled = edit.make(MULTIPLY, hand.reals, [place, wide])
-    let p = edit.make(ADD, hand.reals, [scaled, offset])
+    let scaled = edit.make(MULTIPLY, hand.reals, [own[0], wide])
+    let p = edit.make(ADD, hand.reals, [scaled, own[1]])
+    let alone = edit.make(NOT, hand.truth, [own[3]])
+    put(mut edit.code, CHOICE, [around, 0])
+    put(mut edit.code, BRANCH_IF, [alone, single, around])
+    put(mut edit.code, LABEL, [single])
+    let floor = edit.glsl_make(FLOOR, hand.reals, [p])
+    let at = edit.to_signed(hand, floor)
+    let texel = edit.texel(inner, own[2], sides, at)
+    put(mut edit.code, RETURN_VALUE, [texel])
+    put(mut edit.code, LABEL, [around])
+    let sum = edit.weighed(inner, p, own[2], sides)
+    put(mut edit.code, RETURN_VALUE, [sum])
+    put(mut edit.code, FUNCTION_END, [])
+    for word in edit.take() { edit.functions.push(word) }
+    edit.code = caller
+    edit.make(CALL, hand.texel, [function, place, offset, level, linear])
+}
+
+/// The texels around the place `p` of a level, each times its weights, added up.
+priv fn Edit.weighed(mut edit: Edit, hand: ByHand, p: u32, level: u32, sides: u32) -> u32 {
     let half = edit.real(hand.count, 0.5)
     let q = edit.make(SUBTRACT, hand.reals, [p, half])
     let floor = edit.glsl_make(FLOOR, hand.reals, [q])
@@ -332,17 +369,6 @@ priv fn Edit.smooth(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level
     sum ?? 0
 }
 
-/// The picture's level at `place` without filtering.
-priv fn Edit.nearest(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32) -> u32 {
-    let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, level])
-    let wide = edit.make(FROM_SIGNED, hand.reals, [sides])
-    let scaled = edit.make(MULTIPLY, hand.reals, [place, wide])
-    let p = edit.make(ADD, hand.reals, [scaled, offset])
-    let floor = edit.glsl_make(FLOOR, hand.reals, [p])
-    let at = edit.to_signed(hand, floor)
-    edit.texel(hand, level, sides, at)
-}
-
 /// A float as a whole number. `for_driver` holds it to what fits one.
 priv fn Edit.to_signed(mut edit: Edit, hand: ByHand, value: u32) -> u32 { edit.make(TO_SIGNED, hand.signeds, [value]) }
 
@@ -352,30 +378,8 @@ priv fn Edit.between(mut edit: Edit, ty: u32, value: u32, least: u32, most: u32)
     edit.glsl_make(39, ty, [above, most])
 }
 
-/// Both ways side by side, and the one that `magnified` and the sampler choose.
-priv fn Edit.filtered(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32, smooth: Smooth) -> u32 {
-    match smooth {
-        .Always => edit.smooth(hand, place, offset, level)
-        .Never => edit.nearest(hand, place, offset, level)
-        .Where(chosen) => {
-            let (soft, hard) = (edit.smooth(hand, place, offset, level), edit.nearest(hand, place, offset, level))
-            let truths = edit.vector(hand.truth, 4)
-            let all = edit.make(CONSTRUCT, truths, [chosen, chosen, chosen, chosen])
-            edit.make(SELECT, hand.texel, [all, soft, hard])
-        }
-    }
-}
-
-/// Whether texels are filtered between one another; `Where` holds a truth worked out for each pixel.
-@derive(Copy)
-priv enum Smooth {
-    Always
-    Never
-    Where(u32)
-}
-
 priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled, operands: Operands) fails { ShaderFault } {
-    let hand = edit.by_hand(words, own)
+    let hand = edit.by_hand(words, own)?
     let sampler = own.sampler
     if edit.from.parts(edit.from.type_of(words[4])) != hand.count.to_u64() { fail ShaderFault { why: "a picture of ${hand.count} sides is sampled at another kind of place" } }
     // What the Rust app's function is called with, in that order.
@@ -401,11 +405,10 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
     let below = edit.glsl_make(MIN, hand.real, [most, moved])
     let clamped = edit.glsl_make(MAX, hand.real, [least, below])
     let nothing = edit.real(1, 0.0)
-    let (min_smooth, mag_smooth) = (sampler.min == .Linear, sampler.mag == .Linear)
-    let smooth: Smooth = if min_smooth && mag_smooth { .Always } else if !min_smooth && !mag_smooth { .Never } else {
-        // Direct3D 11.3, 7.18.11: a picture is magnified where the clamped level is not above nothing.
-        .Where(edit.make(if mag_smooth { 188 } else { 186 }, hand.truth, [clamped, nothing]))
-    }
+    // Direct3D 11.3, 7.18.11: a picture is magnified where the clamped level is not above nothing.
+    let magnified = edit.make(188, hand.truth, [clamped, nothing])
+    let (mag_linear, min_linear) = (edit.truth(sampler.mag == .Linear), edit.truth(sampler.min == .Linear))
+    let linear = edit.make(SELECT, hand.truth, [magnified, mag_linear, min_linear])
     let last = edit.signed(1, 1)
     let top = edit.make(SUBTRACT_WHOLE, hand.signed, [levels, last])
     let single = ByHand { count: 1, reals: hand.real, signeds: hand.signed, ..hand }
@@ -420,7 +423,7 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
         let (above, further) = (edit.make(186, hand.truth, [clamped, nothing]), edit.make(173, hand.truth, [next, base]))
         let mixes = edit.make(AND, hand.truth, [above, further])
         let weight = edit.make(SELECT, hand.real, [mixes, between, nothing])
-        let (low, high) = (edit.filtered(hand, place, offset, base, smooth), edit.filtered(hand, place, offset, next, smooth))
+        let (low, high) = (edit.filtered(hand, place, offset, base, linear), edit.filtered(hand, place, offset, next, linear))
         let one = edit.real(1, 1.0)
         let other = edit.make(SUBTRACT, hand.real, [one, weight])
         let (near, far) = (edit.make(SCALE, hand.texel, [low, other]), edit.make(SCALE, hand.texel, [high, weight]))
@@ -431,7 +434,7 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
         let floor = edit.glsl_make(FLOOR, hand.real, [up])
         let whole = edit.to_signed(single, floor)
         let at = edit.between(hand.signed, whole, zero, top)
-        answer = edit.filtered(hand, place, offset, at, smooth)
+        answer = edit.filtered(hand, place, offset, at, linear)
     }
     put(mut edit.code, COPY, [words[1], words[2], answer])
     edit.keep(i)
@@ -450,7 +453,7 @@ priv fn Edit.gather(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bo
     let mirrored = own.mirrored()
     if own.kind != .D2 || !(mirrored[0] || mirrored[1] || own.by_hand) { return false }
     let operands = operands_of(words, 6)?
-    let hand = edit.by_hand(words, own)
+    let hand = edit.by_hand(words, own)?
     let zero = edit.signed(1, 0)
     let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, zero])
     let wide = edit.make(FROM_SIGNED, hand.reals, [sides])

@@ -22,7 +22,19 @@ pub fn Coverage.count(mut coverage: Coverage, unknown: [u8], grid: [u32; 2]) {
     let width = grid[0].to_u64()
     for z in 0..grid[1].to_u64() {
         let tiles = z / CELLS_ACROSS.to_u64() * coverage.columns.to_u64()
-        for x in 0..width { if unknown[z * width + x] != 0 { coverage.tiles[tiles + x / CELLS_ACROSS.to_u64()] += 1 } }
+        let x: u64 = 0
+        while x + 32 <= width {
+            let marked = (std.simd.u8x32.load_slice(unknown, z * width + x) == std.simd.u8x32.splat(0)).bitmask() ^ 0xffff_ffff
+            if marked != 0 {
+                coverage.tiles[tiles + x / 16] += (marked & 0xffff).popcount()
+                coverage.tiles[tiles + x / 16 + 1] += (marked >> 16).popcount()
+            }
+            x += 32
+        }
+        while x < width {
+            if unknown[z * width + x] != 0 { coverage.tiles[tiles + x / 16] += 1 }
+            x += 1
+        }
     }
     coverage.covered = 0
     for tile in coverage.tiles { if tile != 0 { coverage.covered += 1 } }
