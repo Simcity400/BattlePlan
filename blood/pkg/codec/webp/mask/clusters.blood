@@ -54,7 +54,7 @@ fn Clusters.new() -> Clusters {
 }
 
 /// How many squares of `2^bits` pixels lie side by side in `size` pixels.
-@inline
+@inline @overflow(wrap)
 fn squares(size: u64, bits: u32) -> u64 { (size + (1u64 << bits) - 1) >> bits }
 
 /// Divides the tiles of `2^bits` pixels a side into clusters: `chosen` and `sums`.
@@ -278,7 +278,7 @@ priv fn Queue.lift(mut q: Queue, k: u64) {
 }
 
 /// `HistoQueuePopPair`: the last pair takes its place.
-@inline
+@inline @overflow(wrap)
 priv fn Queue.remove(mut q: Queue, k: u64) {
     q.count -= 1
     q.pairs[k] = q.pairs[q.count]

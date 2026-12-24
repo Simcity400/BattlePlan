@@ -31,6 +31,7 @@ fn pack_two(plane: [u8], width: u64, height: u64, mut out: [u8]) -> Option<(bool
 }
 
 /// What `pack_two` met so far: the bits of other values, and the bits that some pixels and that all pixels had.
+@derive(Copy)
 priv struct Seen { others: simd<u8, 16>, any: u32, all: u32 }
 
 /// The upper bits of sixteen pixels, which say everything if each is 0 or 255.

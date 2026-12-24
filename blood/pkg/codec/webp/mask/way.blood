@@ -346,19 +346,15 @@ priv fn Way.walk(mut w: Way, im: Image, matches: Vec<Match>, may_skip: bool) {
                     fresh = false
                 }
                 if at + length - 1 > reach {
-                    // The last pixel up to the one behind `reach` that still has this distance is taken instead. If that one is
-                    // behind this pixel already, libwebp offers nothing.
-                    let to = at
-                    let to_length: u64 = 0
-                    if at <= reach {
-                        let last = here
-                        while matches[last + 1].back == m.back && matches[last + 1].start.to_u64() <= reach + 1 { last += 1 }
-                        to = std.num.min(matches[last + 1].start.to_u64() - 1, reach + 1)
-                        to_length = matches[last].length(to)
-                    }
+                    // The last pixel up to the one behind `reach` that still has this distance is offered instead.
+                    let last = here
+                    while matches[last + 1].back == m.back && matches[last + 1].start.to_u64() <= reach + 1 { last += 1 }
+                    let to = std.num.min(matches[last + 1].start.to_u64() - 1, reach + 1)
+                    let to_length = matches[last].length(to)
                     w.settle(to - 1, false)
                     w.settle(to, false)
-                    w.push(w.cost_at(to - 1) + back_cost, to, to_length)
+                    let to_cost = w.cost_at(to - 1) + back_cost
+                    w.push(to_cost, to, to_length)
                     reach = to + to_length - 1
                 }
             }

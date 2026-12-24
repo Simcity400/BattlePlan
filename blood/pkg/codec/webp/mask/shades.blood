@@ -146,7 +146,6 @@ priv fn difference(mode: u64, plane: [u8], width: u64, at: u64) -> u32 {
 }
 
 /// How often each difference occurs, in green and in alpha.
-@derive(Copy)
 priv struct Differences { green: [u32; 256], alpha: [u32; 256] }
 
 /// `VP8LResidualImage`: chooses for each tile of `2^bits` pixels a side how its pixels are guessed.
@@ -176,7 +175,7 @@ fn choose_guesses(plane: [u8], width: u64, height: u64, bits: u32, mut modes: Ve
             if cost < least {
                 least = cost
                 best = mode
-                found = own
+                found = move own
             }
         }
         for k in 0..256u64 {

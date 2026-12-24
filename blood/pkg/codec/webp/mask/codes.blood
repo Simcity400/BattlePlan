@@ -73,7 +73,7 @@ priv fn apart(a: u32, b: u32) -> bool { a - b + 3 > 6 }
 
 /// `GenerateOptimalTree`: how many bits each symbol gets, at most `most`. Rare symbols are counted as more frequent until that holds.
 @overflow(wrap)
-priv fn Workbench.set_lengths(mut w: Workbench, counts: [u32], most: u8) {
+fn Workbench.set_lengths(mut w: Workbench, counts: [u32], most: u8) {
     let least: u32 = 1
     for symbol in 0..counts.len() { w.lengths[symbol] = 0 }
     loop {

@@ -60,9 +60,8 @@ priv fn Search.link(mut s: Search, im: Image) {
         let start = im.runs[r].to_u64()
         let end = im.runs[r + 1].to_u64()
         if end > start + 2 {
-            // Pixels that too many equal ones follow have no link: the pixel before them will do.
+            // Pixels that too many equal ones follow need no link: the pixel before them has a match that cannot be longer.
             let from = std.num.max(end, start + LONGEST + 2) - LONGEST - 2
-            for at in start..from { s.before[at] = 0 }
             link_inside(mut s.before[from..end - 2], mut s.last, color, s.base + from.to_u32())
         }
         if end > start + 1 { s.join(end - 2, key_of(color, color)) }

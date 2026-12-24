@@ -11,7 +11,7 @@ struct Nearby {
     fresh_count: u64
 }
 
-priv fn Nearby.of_width(width: u64) -> Nearby {
+fn Nearby.from_width(width: u64) -> Nearby {
     let by_code: [u64; 32] = [0; 32]
     for up in 0..7u64 {
         for right in 0..13u64 {
@@ -54,7 +54,7 @@ priv fn Nearby.next_longest(near: Nearby, matches: Vec<Match>, from: u64, at: u6
 /// `BackwardReferencesLz77Box`: for each pixel the longest match of more than four pixels at a place nearby, where equal lengths go to the
 /// shortest code. The longest copies that the whole search found nearby are taken over. Only for images of one channel.
 fn find_nearby(im: Image, matches: Vec<Match>, mut out: Vec<Match>) {
-    let near = Nearby.of_width(im.width)
+    let near = Nearby.from_width(im.width)
     // For each place the first pixel from the present one on that is not the one there. Below the present pixel it is out of date.
     let change: [u64; 32] = [0; 32]
     out.clear()
