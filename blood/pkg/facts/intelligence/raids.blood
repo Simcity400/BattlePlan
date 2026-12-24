@@ -347,6 +347,14 @@ priv fn RaidEntry.gained_in(entry: RaidEntry, hour: i32) -> Vec<u64> {
     lines
 }
 
+/// The lines of the tally over time. It keeps nothing of its own: all counts are the entry's.
+pub struct RaidDrawing {}
+impl facts.sweep.Drawing for RaidDrawing {
+    fn looks_at(_drawing: RaidDrawing) -> Vec<facts.kit.Field> { raid_line_reads() }
+    fn put_lines(mut _drawing: RaidDrawing, _found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { if entry.brought is .Raids(own) { own.view().put_lines(mut past, mut out) } else { out.blind(RAIDS_NOT_READY) } }
+}
+priv const RAIDS_NOT_READY: str = "intelligence.raids was asked before the recording was made ready for it"
+
 pub fn raids_descriptor() -> facts.all.Descriptor {
     facts.all.Descriptor {
         name: "intelligence.raids", version: 3, choices: "", shape: .Series, title: "Raid tally by country"
