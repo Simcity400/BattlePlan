@@ -164,23 +164,28 @@ pub fn Doctrines.tell(mut doctrines: Doctrines, stretch: collector.projection.St
         } for row in doctrines.unlocked]
         doctrines.kept_tactics.tell(stretch.at(TACTICS, hour), doctrines.tactics_went, move rows)
     }
-    times.timed(COUNTRIES) { mut _inner =>
-        let went = std.mem.replace(mut doctrines.went, Went.Refused(NOT_READ))
-        let Found { countries, folders, tracks, leaders, costs, grants, equipment } = std.mem.replace(mut doctrines.statuses.found, Found.nothing())
-        let is_lost = doctrines.is_lost
-        let told = Tables {
-            tactics
-            countries: told_part(mut doctrines.countries, .DoctrineCountries, stretch, hour, went, move countries, mut is_lost)
-            folders: told_part(mut doctrines.folders, .DoctrineFolders, stretch, hour, went, move folders, mut is_lost)
-            tracks: told_part(mut doctrines.tracks, .DoctrineTracks, stretch, hour, went, move tracks, mut is_lost)
-            leaders: told_part(mut doctrines.leaders, .DoctrineLeaderMastery, stretch, hour, went, move leaders, mut is_lost)
-            costs: told_part(mut doctrines.costs, .DoctrineCostReductions, stretch, hour, went, move costs, mut is_lost)
-            grants: told_part(mut doctrines.grants, .DoctrineMasteryGrants, stretch, hour, went, move grants, mut is_lost)
-            equipment: told_part(mut doctrines.equipment, .DoctrineEquipmentBonuses, stretch, hour, went, move equipment, mut is_lost)
-        }
-        doctrines.is_lost = is_lost
-        told
+    let told = times.timed(COUNTRIES) { mut _inner => doctrines.tell_statuses(stretch) }
+    told.tactics = move tactics
+    told
+}
+/// The seven tables, without the tactics.
+priv fn Doctrines.tell_statuses(mut doctrines: Doctrines, stretch: collector.projection.Stretch) -> Tables {
+    let hour = doctrines.hour
+    let went = std.mem.replace(mut doctrines.went, Went.Refused(NOT_READ))
+    let Found { countries, folders, tracks, leaders, costs, grants, equipment } = std.mem.replace(mut doctrines.statuses.found, Found.nothing())
+    let is_lost = doctrines.is_lost
+    let told = Tables {
+        tactics: .NotRead
+        countries: told_part(mut doctrines.countries, .DoctrineCountries, stretch, hour, went, move countries, mut is_lost)
+        folders: told_part(mut doctrines.folders, .DoctrineFolders, stretch, hour, went, move folders, mut is_lost)
+        tracks: told_part(mut doctrines.tracks, .DoctrineTracks, stretch, hour, went, move tracks, mut is_lost)
+        leaders: told_part(mut doctrines.leaders, .DoctrineLeaderMastery, stretch, hour, went, move leaders, mut is_lost)
+        costs: told_part(mut doctrines.costs, .DoctrineCostReductions, stretch, hour, went, move costs, mut is_lost)
+        grants: told_part(mut doctrines.grants, .DoctrineMasteryGrants, stretch, hour, went, move grants, mut is_lost)
+        equipment: told_part(mut doctrines.equipment, .DoctrineEquipmentBonuses, stretch, hour, went, move equipment, mut is_lost)
     }
+    doctrines.is_lost = is_lost
+    told
 }
 pub fn Doctrines.missed(mut doctrines: Doctrines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
     doctrines.is_lost = true

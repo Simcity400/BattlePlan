@@ -68,7 +68,7 @@ pub fn Places.new() -> Places {
 }
 
 /// The tags of the countries that may use a base, as the save spells them. `.None` in `texts` is one that couldn't be read.
-priv struct Tags {
+struct Tags {
     /// In which state of the game, from which list and in which campaign they were read. `.None` when that couldn't be told, and then nothing stands.
     source: Option<(u64, engine.memory.List, u64)>
     places: Map<u32, u64>

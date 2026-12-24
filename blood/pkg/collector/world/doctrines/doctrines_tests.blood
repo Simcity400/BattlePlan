@@ -71,7 +71,7 @@ priv fn teach(days: i32) -> Taught {
 priv fn Taught.put_grant(mut taught: Taught, at: u64, days: i32, daily: u64) {
     let grant = taught.grants + at * engine.land.DoctrineState.GRANT_STRIDE
     taught.made.put_table(grant, engine.land.DoctrineState.GRANT_VTABLE)
-    taught.made.put_text(grant + engine.land.DoctrineState.GRANT_NAME.offset, if at == 0 { [] } else { std.bytes.of_str("more") })
+    taught.made.put_text(grant + engine.land.DoctrineState.GRANT_NAME.offset, std.bytes.of_str(if at == 0 { "" } else { "more" }))
     taught.made.put_table(grant + 0x28, engine.land.DoctrineState.FILTER_VTABLE)
     taught.made.put_32(grant + 0x50, 0xffff_ffff)
     taught.made.put_64(grant + 0x58, daily)

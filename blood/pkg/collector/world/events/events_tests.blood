@@ -55,10 +55,12 @@ priv fn bytes_of(number: u64) -> Vec<u8> {
 }
 /// What a hook tells when the game comes to it.
 priv fn seen(made: collector.world.Made, kind: record.tables.domains.events.MapEventFamily, of: [u64; 8]) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping } {
-    provide { collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        assert happens(kind, of)
-        [event(kind, 1, fields) for fields in collector.observe.events.notes.Told.taken()]
+    let (is_told, told) = provide { collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let is_told = happens(kind, of)
+        (is_told, collector.observe.events.notes.Told.taken())
     }
+    assert is_told
+    [event(kind, 1, fields) for fields in told]
 }
 
 test "a building is told only when its level lost health, with a client, a text and a reason" {
