@@ -187,6 +187,7 @@ priv fn speed_of(hour: map.hour.Hour) -> Option<i32> fails { map.hour.Withheld }
 pub fn Ships.told(made: Ships, stock: Option<view map.units.Stock>) -> Vec<str> {
     let lines: Vec<str> = []
     if made.refused is .Some(why) { lines.push("Unit models: no model for 1 stacks: $why.") }
-    lines.append_cloned(made.fleet.report.lines(made.choices, stock))
+    let rest = made.fleet.report.lines(made.choices, stock)
+    lines.append_cloned(rest)
     lines
 }

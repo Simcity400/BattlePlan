@@ -3,8 +3,8 @@
 namespace map.layers.forces
 
 priv fn member(province: u32, owner: u32, next: Option<[u32; 2]>, id: u64) -> Member {
-    let row = id.to_u32()
-    if next is .Some(own) { Member { province, owner, goes: 1, next: own, id, row, way: row + 100 } } else { Member { province, owner, goes: 0, next: [0, 0], id, row, way: NO_WAY } }
+    let row = (id & 0xffff).to_u32()
+    if next is .Some(own) { Member { province, owner, goes: 1, next: own[0], second: own[1], id, row, way: row + 100 } } else { Member { province, owner, goes: 0, next: 0, second: 0, id, row, way: NO_WAY } }
 }
 priv const NO_WAY: u32 = 0xffff_ffff
 
@@ -30,7 +30,7 @@ test "a stack is one owner's divisions in a province that go the same way, and i
 
 priv fn listed(ids: [u64]) -> Vec<u8> {
     let out: Vec<u8> = []
-    for id in ids { for at in 0u32..8 { out.push((id >> (8 * at) & 0xff).to_u8()) } }
+    for id in ids { for at in 0u64..8 { out.push((id >> (8 * at) & 0xff).to_u8()) } }
     out
 }
 
@@ -85,8 +85,7 @@ test "the click's columns are among those of the layer, and models bring their o
 
 test "figures that cannot be drawn are told, and a recording without DivisionStatus is not" {
     let units = Units.nothing()
-    let hour_lines = units.told(.None, .None)
-    assert hour_lines.is_empty()
+    assert units.told(.None, .None).is_empty()
     units.refused = .Some("The units layer is refused: DivisionStatus is not recorded here")
     assert units.told(.None, .None).is_empty()
     units.refused = .Some("The land unit models cannot be chosen at the head: no rows")

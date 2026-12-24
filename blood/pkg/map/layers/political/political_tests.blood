@@ -63,6 +63,23 @@ test "a mode with nothing to show names the country, or gives no hint when nobod
     assert country_of(.Networks(9)) == 9 && country_of(.Occupies(3)) == 3
 }
 
+test "songs have no chances until a world of scripts was read, and raids are told while some are under way" {
+    let made = Scripts.nothing()
+    assert made.songs() is .None && !made.is_current
+    made.chances.weights = [.Some(0.5), .None]
+    made.songs_of = .Some(3)
+    assert made.songs() is .Some(chances) && chances.weights.len() == 2
+    // Without a world the last chances go on, and the layer says that they are old.
+    assert !made.is_current
+    made.raids = 2
+    let told = map.base.Limitations.told([])
+    told.note_raid_arrows(made.raids, made.launched)
+    assert told.lines.len() == 1
+    made.launched = 1
+    told.note_raid_arrows(made.raids, made.launched)
+    assert told.lines.len() == 3
+}
+
 test "the columns of a mode's name are only read where it can be needed" {
     let names = map.hour.column(.CountryAppearance, "cosmetic_tag")
     for (mode, reads) in [("resistance", true), ("compliance", true), ("operatives", true), ("states", false), ("diplomacy", false)] {

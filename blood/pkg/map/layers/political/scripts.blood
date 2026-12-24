@@ -2,14 +2,22 @@
 namespace map.layers.political
 
 /// The answers of the scripts at an hour.
+///
+///     if layers.slot(.Scripts) is .Some(slot) && slot.fault is .None { shown.chances = slot.out.scripts[0].songs() }     // `media.sound.Shown`
 pub struct Scripts {
+    /// Whether the chances of songs are those of this hour. The world that scripts ask is read beside the pictures (`LayerGiven.scripts`), so a
+    /// song may go by the chances of an hour before. That is the one thing a layer keeps from hour to hour: nobody sees it.
+    pub is_current: bool
+    /// By the place of a song in `SoundBank.cues`, and for which country they were worked out. None: there are no chances.
+    chances: media.sound.Chances
+    songs_of: Option<u32>
     /// How many raids of the viewing country are under way, and how many of those were launched. The report tells by them what holds for raids.
     raids: u64
     launched: u64
     rows: Vec<u32>
 }
 
-pub fn Scripts.nothing() -> Scripts { Scripts { raids: 0, launched: 0, rows: [] } }
+pub fn Scripts.nothing() -> Scripts { Scripts { is_current: false, chances: media.sound.Chances.new(), songs_of: .None, raids: 0, launched: 0, rows: [] } }
 
 priv const RAID_COUNTRY: map.hour.NumberColumn = map.hour.number(.Raids, "parent_slot")
 priv const RAID_PHASE: map.hour.NumberColumn = map.hour.number(.Raids, "phase")
@@ -20,16 +28,41 @@ priv const OVER: i64 = 5
 /// Adds the columns that `build` reads. The world that the scripts ask is none of them: it comes from beside the pictures.
 fn Scripts.wants(mut wanted: map.hour.Wanted) { for column in [RAID_COUNTRY, RAID_PHASE] { wanted.number(column) } }
 
-/// Works the hour out from the start. It asks for raids only while their icons are shown.
+/// Works the hour out from the start, but for the chances of songs while the world of the hour is still being read. A chance that cannot be
+/// worked out is told in the chances and refuses nothing. It is asked about songs only with the sound on, and about raids only while their
+/// icons are shown.
 ///
-/// A frame: one look at every raid of the hour.
+/// A frame: one look at every raid of the hour, and a script for each song whose station plays when the world of an hour arrives. Whoever
+/// asks for that world does so for songs alone at most 4 times a second, as the app does, and never in a drag. Limit 1 ms of one thread.
 pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let ours = given.viewer()?.ours
     out.raids = 0
     out.launched = 0
     let graphics = given.graphics()
-    if !graphics.counter(graphics.raid_icons) || given.hour.seen(.Raids)? != .Complete { return }
-    let ours = given.viewer()?.ours
-    let raids = given.hour.whole(.Raids)?
+    if graphics.counter(graphics.raid_icons) { out.count_raids(given.hour, ours)? }
+    out.is_current = false
+    if !given.sound() {
+        out.songs_of = .None
+        return
+    }
+    // Another country listens to other songs.
+    if out.songs_of != .Some(ours) { out.songs_of = .None }
+    let read = try given.world.sounds()
+    let .Ok(bank) = read else { return }
+    let .Some(cues) = bank.cues() else { return }
+    if cues.songs.is_empty() { return }
+    let .Some(scripts) = given.scripts() else { return }
+    let asker = script.triggers.Evaluator.new()
+    let scopes = script.triggers.Scopes.of(.Country(ours))
+    cues.chances_into(mut out.chances, { _, chance => (try asker.mean_time_to_happen(scripts, "music chance", chance, scopes)).map_err({ move failure => failure.message }) })
+    out.songs_of = .Some(ours)
+    out.is_current = true
+}
+
+/// The raids of the viewing country that are not over. An hour whose raids are not all recorded has none.
+priv fn Scripts.count_raids(mut out: Scripts, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    if hour.seen(.Raids)? != .Complete { return }
+    let raids = hour.whole(.Raids)?
     let (countries, phases) = (raids.numbers(RAID_COUNTRY)?, raids.numbers(RAID_PHASE)?)
     for row in raids.there(mut out.rows) {
         let phase = phases.value(row.to_u64()) ?? 0
@@ -38,6 +71,9 @@ pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs {
         if phase == LAUNCHED { out.launched += 1 }
     }
 }
+
+/// How likely each song is, for `media.sound.Shown.chances`. None while no music shall play and before the first world of scripts was read.
+pub fn Scripts.songs(made: Scripts) -> Option<view media.sound.Chances> from { made } { if made.songs_of is .Some(_) { .Some(made.chances) } else { .None } }
 
 /// What the report of the map says about raids.
 pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes {

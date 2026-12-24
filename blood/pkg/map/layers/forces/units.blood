@@ -43,7 +43,8 @@ struct Member {
     owner: u32
     /// 1 for one that goes, with the next two provinces of its way.
     goes: u32
-    next: [u32; 2]
+    next: u32
+    second: u32
     id: u64
     /// Its rows in Divisions and in DivisionMovement, `NO_ROW` where it has none.
     row: u32
@@ -155,7 +156,7 @@ priv fn Units.gather(mut out: Units, given: map.layers.run.LayerGiven, divisions
         let .Some(owner) = viewer.slot((owners.value(row) ?? 0).to_u32()) else { continue }
         let key = divisions.key(row)
         if vision.land_sight(row, key.low, owner, province) == map.base.sight.Sight.None { continue }
-        let member = Member { province, owner, goes: 0, next: [0, 0], id: key.low, row: rows[at], way: NO_ROW }
+        let member = Member { province, owner, goes: 0, next: 0, second: 0, id: key.low, row: rows[at], way: NO_ROW }
         if ways is .Some(own) && own.table.find(key) is .Some(found) {
             member.way = found.to_u32()
             // Two that go different ways stand apart, as long as the files can place where they go.
@@ -165,7 +166,8 @@ priv fn Units.gather(mut out: Units, given: map.layers.run.LayerGiven, divisions
                 let route = way.route(out.read)
                 if route.stack_kind(province, land.ways, { place => basis.stacks.at(place, map.base.STANDSTILL) is .Some(_) }) is .Some(_) && next_two(route) is .Some(next) {
                     member.goes = 1
-                    member.next = next
+                    member.next = next[0]
+                    member.second = next[1]
                 }
             }
         }
@@ -181,7 +183,7 @@ fn Units.stack_up(mut out: Units) {
         let own = out.members[at]
         if at > 0 {
             let before = out.members[at - 1]
-            if before.province == own.province && before.owner == own.owner && before.goes == own.goes && before.next == own.next { continue }
+            if before.province == own.province && before.owner == own.owner && before.goes == own.goes && before.next == own.next && before.second == own.second { continue }
         }
         out.stacks.push(Stack { province: own.province, owner: own.owner, oldest: own.id, row: own.row, way: own.way, side: .None })
     }
@@ -305,6 +307,7 @@ pub fn Units.told(made: Units, ships: Option<view Ships>, stock: Option<view map
     if made.is_told && made.refused is .Some(why) { lines.push("Unit models: land figures not drawn: $why") }
     // Without the ships there is still what was told while the models were read.
     let nothing = map.units.ModelReport {}
-    lines.append_cloned(if ships is .Some(own) { own.told(stock) } else { nothing.lines(made.choices, stock) })
+    let rest: Vec<str> = if ships is .Some(own) { own.told(stock) } else { nothing.lines(made.choices, stock) }
+    lines.append_cloned(rest)
     lines
 }
