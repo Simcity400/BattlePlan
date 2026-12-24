@@ -1,0 +1,27 @@
+/// All writers of derived tables, in the order in which they run. A writer may read what those before it made.
+namespace derived
+
+@derive(derived.kit.Writer)
+pub enum AnyWriter {
+    Stability(Box<derived.politics.Stability>)
+    StabilityParts(Box<derived.politics.StabilityParts>)
+    GameScore(Box<derived.politics.GameScore>)
+    Threats(Box<derived.politics.Threats>)
+    FactionAccounts(Box<derived.politics.FactionAccounts>)
+    ThreatTotals(Box<derived.politics.ThreatTotals>)
+    FactionTotals(Box<derived.politics.FactionTotals>)
+}
+
+pub fn every_writer() -> Vec<AnyWriter> {
+    [
+        .Stability(Box.new(derived.politics.Stability.new()))
+        .StabilityParts(Box.new(derived.politics.StabilityParts.new()))
+        .GameScore(Box.new(derived.politics.GameScore.new()))
+        .Threats(Box.new(derived.politics.Threats.new()))
+        .FactionAccounts(Box.new(derived.politics.FactionAccounts.new()))
+        .ThreatTotals(Box.new(derived.politics.ThreatTotals.new()))
+        .FactionTotals(Box.new(derived.politics.FactionTotals.new()))
+    ]
+}
+
+pub fn writers() -> derived.kit.Writers<AnyWriter> { derived.kit.Writers.new(every_writer()) }

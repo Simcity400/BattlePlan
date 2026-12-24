@@ -1,0 +1,389 @@
+/// Runs the writers of derived tables, hour after hour, and keeps what they made in the store. A writer that breaks a rule,
+/// or that lacks a table it needs, is stopped: its tables are unavailable from then on and say why. The others go on.
+namespace derived.kit
+
+struct Entry<W> {
+    writer: W
+    plan: Plan
+    /// Why it doesn't work any more in this run.
+    withheld: Option<str>
+    /// Whether it ran in the last hour, or had nothing to do.
+    ran: bool
+}
+
+pub struct Writers<W> {
+    entries: Vec<Entry<W>>
+    names: Names
+    /// Whether the store knows what this run needs of it.
+    checked: bool
+    definitions: Definitions
+}
+
+pub fn Writers.new<W: Writer>(move writers: Vec<W>) -> Writers<W> {
+    let entries: Vec<Entry<W>> = Vec.with_capacity(writers.len())
+    for writer in move writers {
+        let plan = Writer.plan(writer)
+        entries.push(Entry { writer, plan, withheld: .None, ran: false })
+    }
+    Writers { entries, names: Names.new(), checked: false, definitions: Definitions.unpacked() }
+}
+
+/// The tables that the writers make, rising.
+pub fn Writers.tables<W: Writer>(writers: Writers<W>) -> Vec<record.tables.Table> {
+    let tables: Vec<record.tables.Table> = []
+    for entry in writers.entries { for output in entry.plan.tables { tables.push(output.table()) } }
+    tables.sort_by_key { table => table.id() }
+    tables
+}
+
+/// The tables that they make or read, rising.
+pub fn Writers.touched<W: Writer>(writers: Writers<W>) -> Vec<record.tables.Table> {
+    let tables = writers.tables()
+    for entry in writers.entries { for read in entry.plan.reads { tables.push(read.table) } }
+    tables.sort_by_key { table => table.id() }
+    tables.dedup()
+    tables
+}
+
+/// The definitions of the game that they need, each once.
+pub fn Writers.wanted<W: Writer>(writers: Writers<W>) -> Vec<Definition> {
+    let wanted: Vec<Definition> = []
+    for entry in writers.entries { for uses in entry.plan.definitions { if !wanted.contains(uses.definition) { wanted.push(uses.definition.clone()) } } }
+    wanted
+}
+
+/// Takes the definitions. Writers that use some begin anew when they are others than before.
+pub fn Writers.define<W: Writer>(mut writers: Writers<W>, move definitions: Definitions) {
+    if definitions == writers.definitions { return }
+    writers.definitions = move definitions
+    for entry in mut writers.entries { if !entry.plan.definitions.is_empty() { entry.ran = false } }
+}
+
+/// Refuses writers that say something else about their tables than the format does, or that read one in a way it can't be
+/// read.
+pub fn Writers.check<W: Writer>(writers: Writers<W>) fails { record.Invalid } {
+    for entry in writers.entries {
+        let name = entry.plan.name.clone()
+        for output in entry.plan.tables {
+            let table = output.table()
+            if output is .Log { hour_at, .. } && hour_at > 96 { fail record.Invalid { why: "$name declares the keys of ${table.name()} carry their hour at bit $hour_at: a key's 128 bits end before the hour's 32" } }
+            let is_log = output is .Log { .. }
+            if is_log != table.is_log() { fail record.Invalid { why: "$name declares ${table.name()} ${class(is_log)}, which the schema holds as ${class(!is_log)}" } }
+            for read in entry.plan.reads { if read.table == table { fail record.Invalid { why: "$name reads ${table.name()}, which it writes" } } }
+        }
+        for read in entry.plan.reads {
+            if read.table.is_log() && read.watch != .Appended { fail record.Invalid { why: "$name reads log table ${read.table.name()} as if its rows changed: a log is read by its appended rows" } }
+            if !read.table.is_log() && read.watch == .Appended { fail record.Invalid { why: "$name reads state table ${read.table.name()} by its appended rows: only a log has some" } }
+        }
+    }
+}
+
+priv fn class(is_log: bool) -> str { if is_log { "a log" } else { "state" } }
+
+/// Begins a run.
+pub fn Writers.start_run<W: Writer>(mut writers: Writers<W>) {
+    for entry in mut writers.entries {
+        Writer.start(mut entry.writer)
+        entry.withheld = .None
+        entry.ran = false
+    }
+    writers.names = Names.new()
+    writers.checked = false
+}
+
+/// Asks the store to keep what the writers want to know of cells and rows that are gone.
+priv fn Writers.keep<W: Writer>(writers: Writers<W>, mut store: record.columnar.store.Store) {
+    for entry in writers.entries {
+        for read in entry.plan.reads {
+            if read.watch == .Dropped { store.keep_previous(read.table.id().to_u64()) }
+            if read.watch == .Deleted { store.keep_dropped(read.table.id().to_u64()) }
+        }
+    }
+}
+
+priv fn Writers.prepare<W: Writer>(mut writers: Writers<W>, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
+    writers.check()?
+    for table in writers.touched() { store.index(table.id().to_u64()) }
+    writers.keep(mut store)
+    writers.checked = true
+}
+
+/// Runs the writers for an hour whose rows are in the store. `first` is whether the run begins with it.
+pub fn Writers.hour<W: Writer>(mut writers: Writers<W>, branch: u64, hour: i32, first: bool, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
+    if !writers.checked { writers.prepare(mut store)? }
+    for entry in mut writers.entries { entry.run(mut writers.names, writers.definitions, branch, hour, first, mut store)? }
+}
+
+/// What a writer leaves for the store.
+priv struct Made {
+    lent: Vec<record.columnar.store.Lent>
+    logs: Vec<Appends>
+    statuses: Vec<(record.tables.Table, record.columnar.section.Status)>
+}
+
+priv fn Entry.run<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions: Definitions, branch: u64, hour: i32, first: bool, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
+    for output in entry.plan.tables {
+        if store.tables[output.table().id().to_u64()].has_landed() {
+            fail record.Invalid { why: "${output.table().name()} is ${entry.plan.name}'s, and the hour landed it before ${entry.plan.name} ran: a table has one source" }
+        }
+    }
+    let blocked = entry.blocked(definitions, store)
+    let idle = entry.ran && !first && !entry.is_due(store, hour)
+    let made = Made { lent: [], logs: [], statuses: [] }
+    if blocked is .None && !idle {
+        match entry.work(mut names, definitions, branch, hour, first, mut store)? {
+            .Ok(done) => made = done
+            .Err(why) => {
+                let reason = "the recorder stopped working this out: $why"
+                entry.withheld = .Some(reason.clone())
+                blocked = .Some(reason)
+            }
+        }
+    }
+    entry.ran = blocked is .None
+    // Rows of a log that is not whole make tables that aren't.
+    let inherited: record.columnar.section.Status = .Complete
+    for read in entry.plan.reads {
+        let status = store.tables[read.table.id().to_u64()].status
+        if read.watch == .Appended && inherited == .Complete { inherited = status }
+    }
+    let landed = false
+    let (next_state, next_log) = (0u64, 0u64)
+    for output in entry.plan.tables {
+        let index = output.table().id().to_u64()
+        let (held, sampled) = (store.tables[index].status, store.tables[index].sampled)
+        let status = held
+        if blocked is .Some(reason) {
+            let text = std.bytes.of_str(reason)
+            let says_so = held is .Unavailable { reason: id } && store.strings.get(id) is .Some(told) && told == text.view_of()
+            if !says_so {
+                let id = names.id(text)?
+                names.pin(mut store)?
+                status = .Unavailable { reason: id }
+            }
+        } else if !idle {
+            status = inherited
+            for (table, own) in made.statuses { if table == output.table() { status = own } }
+        }
+        let is_named = false
+        if blocked is .None && !idle { is_named = if output is .State(_) { made.lent[next_state].named } else { made.logs[next_log].is_named() } }
+        if blocked is .None { sampled = .Some(hour) }
+        landed = landed || is_named || status != held
+        store.set_status(index, status, blocked is .None, sampled, is_named)?
+        if blocked is .None && !idle {
+            if output is .State(_) {
+                store.land(made.lent[next_state])?
+                next_state += 1
+            } else {
+                made.logs[next_log].land(mut store)?
+                next_log += 1
+            }
+        }
+    }
+    if landed || blocked is .Some(_) { store.settle()? }
+}
+
+/// Why the writer can't run in this hour.
+priv fn Entry.blocked<W: Writer>(entry: Entry<W>, definitions: Definitions, store: record.columnar.store.Store) -> Option<str> {
+    if entry.withheld is .Some(reason) { return .Some(reason.clone()) }
+    for read in entry.plan.reads {
+        let status = store.tables[read.table.id().to_u64()].status
+        if read.required && status != .Complete { return .Some(input_missing(store, read.table, status)) }
+    }
+    for uses in entry.plan.definitions {
+        if uses.required && definitions.reason(uses.definition) is .Some(reason) { return .Some("the game's definition ${uses.definition.text()} is not held: $reason") }
+    }
+    .None
+}
+
+priv fn input_missing(store: record.columnar.store.Store, input: record.tables.Table, status: record.columnar.section.Status) -> str {
+    let what = input.words()
+    match status {
+        .NotRecorded => "$what: not recorded"
+        .Complete => "$what: complete"
+        .Truncated { missing } => "$what: read only in part ($missing rows not read)"
+        .Unavailable { reason } => if store.strings.get(reason) is .Some(text) && !text.is_empty() { "$what: not available (${std.text.from_utf8_lossy(text)})" } else { "$what: not available" }
+    }
+}
+
+priv fn Entry.is_due<W: Writer>(entry: Entry<W>, store: record.columnar.store.Store, hour: i32) -> bool {
+    if entry.plan.is_hourly { return true }
+    for read in entry.plan.reads { if has_moved(store.tables[read.table.id().to_u64()], read, hour) { return true } }
+    false
+}
+
+priv fn has_moved(held: record.columnar.store.Held, read: Read, hour: i32) -> bool {
+    let changes: view record.columnar.store.Changes = held.changes
+    if changes.status_changed || changes.appended != 0 || !changes.forgotten.is_empty() { return true }
+    match read.watch {
+        .Appended => false
+        .EveryRead => held.sampled == .Some(hour)
+        .Changed | .Dropped | .Deleted => changes.whole || changes_any(changes, read.columns)
+    }
+}
+
+/// Lets the writer work out the hour. What it says is not in the store yet. An error is a mistake of the program, a refusal
+/// in the answer ends only this writer's work.
+priv fn Entry.work<W: Writer>(mut entry: Entry<W>, mut names: Names, definitions: Definitions, branch: u64, hour: i32, first: bool, mut store: record.columnar.store.Store) -> Result<Made, str> needs { codec.zstd.Library } fails { record.Invalid } {
+    for read in entry.plan.reads { store.thaw(read.table.id().to_u64()) }
+    let strings: Vec<u32> = []
+    for text in entry.plan.strings { strings.push(names.id(std.bytes.of_str(text))?) }
+    names.pin(mut store)?
+    let lent: Vec<record.columnar.store.Lent> = []
+    let logs: Vec<Appends> = []
+    for output in entry.plan.tables {
+        let index = output.table().id().to_u64()
+        match output {
+            .State(_) => lent.push(store.lend(index)?)
+            .Log { table, hour_at } => {
+                let listed = std.mem.replace(mut store.tables[index].listed, record.columnar.store.Listed.none())
+                logs.push(Appends { table, hour_at, hour, from: store.tables[index].count, rows: record.columnar.table.Table.new(store.tables[index].shape.kinds), keys: Set.new(), listed, forgotten: [] })
+            }
+        }
+    }
+    let out = Rows.new(move lent, move logs, std.mem.replace(mut names, Names.new()))
+    let seen = Hour.new(store, definitions, strings, entry.plan.tables, branch, hour, first, !entry.ran)
+    let ended = try Writer.hour(mut entry.writer, seen, mut out)
+    let Rows { lent, logs, names: given, statuses, fault, refused, .. } = move out
+    names = move given
+    for log in mut logs { store.tables[log.table.id().to_u64()].listed = std.mem.replace(mut log.listed, record.columnar.store.Listed.none()) }
+    let why: Option<str> = match ended {
+        .Err(record.Invalid { why }) => .Some(why.clone())
+        .Ok(_) => if fault is .None { refused.clone() } else { .None }
+    }
+    if ended is .Ok(_) && fault is .None && why is .None {
+        for table in mut lent { store.take_back(mut table) }
+        names.pin(mut store)?
+        return .Ok(Made { lent, logs, statuses })
+    }
+    for table in mut lent {
+        table.undo()?
+        store.take_back(mut table)
+    }
+    names.forget()
+    let .Some(reason) = why else { fail record.Invalid { why: fault ?? "" } }
+    .Err(reason)
+}
+
+/// Whether the hour has already said something about the table.
+priv fn record.columnar.store.Held.has_landed(held: record.columnar.store.Held) -> bool {
+    let changes: view record.columnar.store.Changes = held.changes
+    changes.status_changed || changes.present || changes.appended != 0 || !changes.forgotten.is_empty() || !changes.inserted.is_empty() || !changes.deleted.is_empty() || changes.has_written()
+}
+
+/// Writes what the next hours need, for a recorder that goes on after a restart.
+pub fn Writers.save<W: Writer>(writers: Writers<W>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, writers.names.next.to_u64())
+    let texts: Vec<(u32, Vec<u8>)> = []
+    writers.names.ids.for_each { text, id => texts.push((id, text.clone())) }
+    texts.sort_by_key { one => one.0 }
+    record.codec.push_varint_u64(mut out, texts.len())
+    for (id, text) in texts {
+        record.codec.push_varint_u64(mut out, id.to_u64())
+        put_framed(mut out, text)
+    }
+    record.codec.push_varint_u64(mut out, writers.entries.len())
+    for entry in writers.entries {
+        put_framed(mut out, std.bytes.of_str(entry.plan.name))
+        record.codec.push_varint_u64(mut out, entry.plan.version.to_u64())
+        out.push_byte(if entry.ran { 1 } else { 0 })
+        if entry.withheld is .Some(reason) {
+            out.push_byte(1)
+            put_framed(mut out, std.bytes.of_str(reason))
+        } else { out.push_byte(0) }
+        let own = std.bytes.Bytes.new()
+        Writer.save(entry.writer, mut own)
+        put_framed(mut out, own)
+        // How many logs have keys that don't carry their hour. The Rust app foresees them and has none.
+        record.codec.push_varint_u64(mut out, 0)
+    }
+    out
+}
+
+/// How many bytes each writer saves, by its name.
+pub fn Writers.saved_sizes<W: Writer>(writers: Writers<W>) -> Vec<(str, u64)> {
+    let sizes: Vec<(str, u64)> = []
+    for entry in writers.entries {
+        let own = std.bytes.Bytes.new()
+        Writer.save(entry.writer, mut own)
+        sizes.push((entry.plan.name.clone(), own.len()))
+    }
+    sizes
+}
+
+fn put_framed(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+fn take_framed(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let length = record.columnar.leaf.take_varint(bytes, mut at)?
+    record.columnar.leaf.take(bytes, mut at, length)?
+}
+
+const OTHER_VERSION: str = "another version of the recorder worked this out, and this version cannot take up its saved work"
+
+/// What was saved of one writer.
+priv struct Saved { name: str, version: u32, ran: bool, withheld: Option<str>, own: Vec<u8>, has_past_keys: bool }
+
+/// Takes up what `save` wrote. The texts of the writers go into the store. A writer that was saved by another version, or
+/// not at all, is withheld.
+pub fn Writers.load<W: Writer>(mut writers: Writers<W>, bytes: [u8], mut store: record.columnar.store.Store) fails { record.Invalid } {
+    writers.keep(mut store)
+    let at: u64 = 0
+    writers.names = Names.new()
+    writers.names.next = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() { fail record.Invalid { why: "A writers' resume state counts more strings than it holds" } }
+    for _ in 0..count {
+        let id = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+        let text = take_framed(bytes, mut at)?
+        store.strings.pin(id, text)?
+        writers.names.ids.insert(text.to_vec(), id)
+    }
+    let saved: Vec<Saved> = []
+    for _ in 0..record.columnar.leaf.take_varint(bytes, mut at)? { saved.push(take_saved(bytes, mut at)?) }
+    record.columnar.leaf.finish(bytes, at)?
+    for entry in mut writers.entries {
+        Writer.start(mut entry.writer)
+        entry.ran = false
+        entry.withheld = .Some(OTHER_VERSION.clone())
+        // Of two with one name the last counts.
+        for i in 0..saved.len() {
+            let one = saved.len() - 1 - i
+            if saved[one].name != entry.plan.name { continue }
+            if saved[one].version == entry.plan.version && !saved[one].has_past_keys {
+                Writer.load(mut entry.writer, saved[one].own)?
+                entry.withheld = saved[one].withheld.clone()
+                entry.ran = saved[one].ran
+            }
+            break
+        }
+    }
+}
+
+priv fn take_saved(bytes: [u8], mut at: u64) -> Saved fails { record.Invalid } {
+    let name = std.text.from_utf8_slice(take_framed(bytes, mut at)?) catch { std.Malformed { .. } => fail record.Invalid { why: "A writer's name is not UTF-8" }, _ => ? }
+    let version = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    let ran = record.columnar.leaf.take_byte(bytes, mut at)? != 0
+    let withheld: Option<str> = .None
+    if record.columnar.leaf.take_byte(bytes, mut at)? != 0 { withheld = .Some(std.text.from_utf8_lossy(take_framed(bytes, mut at)?)) }
+    let own = take_framed(bytes, mut at)?.to_vec()
+    let logs = record.columnar.leaf.take_varint(bytes, mut at)?
+    if logs > bytes.len() { fail record.Invalid { why: "A writer's resume state counts more logs than it holds" } }
+    for _ in 0..logs {
+        let runs = record.columnar.leaf.take_varint(bytes, mut at)?
+        if runs > bytes.len() { fail record.Invalid { why: "A writer's resume state counts more key ranges than it holds" } }
+        let _ = record.columnar.leaf.take(bytes, mut at, runs * 32)?
+    }
+    Saved { name, version, ran, withheld, own, has_past_keys: logs != 0 }
+}
+
+/// Lets the writers find in the tables what was not saved. `hour` is the last one that was recorded, and the store holds it.
+pub fn Writers.prime<W: Writer>(mut writers: Writers<W>, mut store: record.columnar.store.Store, branch: u64, hour: i32) needs { codec.zstd.Library } {
+    for table in writers.touched() { store.index(table.id().to_u64()) }
+    for entry in mut writers.entries {
+        if entry.withheld is .None && entry.ran { Writer.prime(mut entry.writer, Hour.new(store, writers.definitions, [], [], branch, hour, false, false)) }
+    }
+}

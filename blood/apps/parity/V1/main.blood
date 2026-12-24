@@ -1,0 +1,34 @@
+/// `parity_v1 answer CASE OUT [TABLE FROM TO]`: feeds our writers with the hours of a case that blood/parity/V1/reference
+/// wrote, and tells what they made in the words of the Rust side. With a table and two hours it also shows the rows.
+/// `parity_v1 define RECORDING GAME USER CACHE OUT`: the definitions of the game that a recording's writers need.
+namespace parity_v1
+
+const USAGE: str = "parity_v1 answer CASE OUT [TABLE FROM TO]\nparity_v1 define RECORDING GAME USER CACHE OUT"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done: Result<str, str> = .Err(USAGE)
+    if args.len() >= 3 && args[0] == "answer" { provide { codec.zstd.Library } { done = answered(args) } }
+    if args.len() == 6 && args[0] == "define" { done = defined(args) }
+    match done {
+        .Ok(told) => {
+            std.sys.Stdio.write_out("$told\n") catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+    }
+}
+
+priv fn answered(args: Vec<str>) -> Result<str, str> needs { std.sys.Fs, codec.zstd.Library } {
+    let show: Option<Show> = .None
+    if args.len() == 6 {
+        let (from, to) = (std.num.parse_i64(args[4]) ?? 0, std.num.parse_i64(args[5]) ?? 0)
+        show = .Some(Show { table: args[3].clone(), from: from.to_i32(), to: to.to_i32() })
+    }
+    let told = answer(args[1], show) catch { record.Invalid { why } => return .Err(why) }
+    std.sys.Fs.write(args[2], told.out.view_of().to_vec()) catch { std.sys.IoError { .. } => return .Err("cannot write ${args[2]}") }
+    .Ok("ours: ${told.hours} hours, ${told.lines} lines")
+}

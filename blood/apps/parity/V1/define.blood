@@ -1,0 +1,4 @@
+/// The definitions that a recording carries, in the words of the Rust side.
+namespace parity_v1
+
+fn defined(args: Vec<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } { .Err("not yet") }

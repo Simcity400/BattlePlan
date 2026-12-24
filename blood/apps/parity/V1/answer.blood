@@ -1,0 +1,264 @@
+/// Reads a case and runs the writers over it.
+namespace parity_v1
+
+struct Show { table: str, from: i32, to: i32 }
+
+struct Told { out: std.bytes.Bytes, hours: u64, lines: u64 }
+
+/// A case, read step by step.
+linear struct Steps { file: std.os.Fd, at: u64 }
+
+priv fn Steps.read(mut steps: Steps, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { record.Invalid } {
+    let out = std.bytes.Bytes.with_capacity(count)
+    while out.len() < count {
+        let got = std.sys.Fs.read_at(steps.file, steps.at + out.len(), count - out.len(), mut out) catch { std.sys.IoError { .. } => fail record.Invalid { why: "a case can't be read" } }
+        if got == 0 { fail record.Invalid { why: "a case ends early" } }
+    }
+    steps.at += count
+    out.into_vec()
+}
+
+/// The next step: its kind and what it holds.
+priv fn Steps.next(mut steps: Steps) -> (u8, Vec<u8>) needs { std.sys.Fs } fails { record.Invalid } {
+    let head = steps.read(5)?
+    let body = steps.read(std.bytes.load_u32_le(head, 1).to_u64())?
+    (head[0], body)
+}
+
+struct Input { bytes: Vec<u8>, at: u64 }
+
+fn Input.u8(mut input: Input) -> u8 {
+    input.at += 1
+    input.bytes[input.at - 1]
+}
+fn Input.u32(mut input: Input) -> u32 {
+    input.at += 4
+    std.bytes.load_u32_le(input.bytes, input.at - 4)
+}
+fn Input.u64(mut input: Input) -> u64 {
+    input.at += 8
+    std.bytes.load_u64_le(input.bytes, input.at - 8)
+}
+fn Input.key(mut input: Input) -> uint.U128 {
+    let low = input.u64()
+    let high = input.u64()
+    uint.U128.from_halves(high, low)
+}
+fn Input.framed(mut input: Input) -> Vec<u8> {
+    let count = input.u32().to_u64()
+    input.at += count
+    input.bytes[input.at - count..input.at].to_vec()
+}
+fn Input.text(mut input: Input) -> str { std.text.from_utf8_lossy(input.framed()) }
+
+/// Writes the next cell into a table.
+priv fn Input.put_cell(mut input: Input, mut store: record.columnar.store.Store, table: u64, slot: u32, column: u64) fails { record.Invalid } {
+    match input.u8() {
+        0 => store.write(table, slot, column, .Unrecorded)?
+        1 => store.write(table, slot, column, .Missing)?
+        2 => {
+            let number = input.u64().to_i64()
+            store.write(table, slot, column, .Number(number))?
+        }
+        3 => {
+            let id = input.u32()
+            store.write(table, slot, column, .Text(id))?
+        }
+        _ => {
+            let bytes = input.framed()
+            store.write(table, slot, column, .List(bytes))?
+        }
+    }
+}
+
+fn new_store() -> record.columnar.store.Store {
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    for id in 0..record.tables.TABLE_COUNT.to_u16() {
+        let table = record.tables.Table.of(id) ?? .Clock
+        let columns = table.columns()
+        shapes.push(record.columnar.store.TableShape {
+            name: table.name(), columns: [column.name.clone() for column in columns], kinds: [column.kind for column in columns], is_log: table.is_log()
+            keeps_last: table is .Divisions | .DivisionEquipmentDeletions | .SunkShips, freezes: false
+        })
+    }
+    record.columnar.store.Store.new(shapes)
+}
+
+/// The hour's rows of the tables that the writers read.
+priv fn apply(mut input: Input, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
+    for _ in 0..input.u32() {
+        let table = input.u32().to_u64()
+        let kind = input.u8()
+        let number = input.u32()
+        let status: record.columnar.section.Status = match kind { 0 => .NotRecorded, 1 => .Complete, 2 => .Truncated { missing: number }, _ => .Unavailable { reason: number } }
+        let flags = input.u8()
+        let sampled = input.u32().to_i32()
+        let from = input.at
+        let has_rows = input.u32() != 0
+        input.at = from
+        store.set_status(table, status, flags & 1 != 0, if flags & 2 != 0 { .Some(sampled) } else { .None }, has_rows)?
+        store.open(table)
+        for _ in 0..input.u32() {
+            let slot = store.rows(table).find(input.key())
+            store.delete(table, slot.to_u32())?
+        }
+        for _ in 0..input.u32() {
+            let slot = store.insert(table, input.key())?
+            for column in 0..store.tables[table].shape.kinds.len() { input.put_cell(mut store, table, slot, column)? }
+        }
+        for _ in 0..input.u32() {
+            let slot = store.rows(table).find(input.key())
+            let column = input.u32().to_u64()
+            input.put_cell(mut store, table, slot.to_u32(), column)?
+        }
+    }
+}
+
+/// The numbers that a case tells of the game.
+priv fn definitions_of(mut head: Input) -> derived.kit.Definitions {
+    let own = derived.kit.Definitions.absent("no registered writer declares it")
+    for _ in 0..head.u32() {
+        assert head.u8() == 1
+        let section = head.text()
+        let name = head.text()
+        let form: derived.kit.Form = if head.u8() == 1 { .Fixed5 } else { .Int32 }
+        let is_known = head.u8() == 1
+        let value: Result<i64, str> = if is_known { .Ok(head.u64().to_i64()) } else { .Err(head.text()) }
+        own.note_define(derived.kit.Define { section, name, form }, value)
+    }
+    own
+}
+
+/// Only the writers that the case names.
+priv fn chosen(names: Vec<str>, definitions: derived.kit.Definitions) -> derived.kit.Writers<derived.AnyWriter> {
+    let list: Vec<derived.AnyWriter> = []
+    for writer in move derived.every_writer() {
+        let name = derived.kit.Writer.plan(writer).name
+        if names.contains(name) { list.push(writer) }
+    }
+    let writers = derived.kit.Writers.new(move list)
+    writers.define(definitions.clone())
+    writers
+}
+
+fn answer(path: str, show: Option<Show>) -> Told needs { std.sys.Fs, codec.zstd.Library } fails { record.Invalid } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => fail record.Invalid { why: "cannot open $path" } }
+    let steps = Steps { file, at: 0 }
+    let told = try walk(mut steps, show)
+    let Steps { file, .. } = move steps
+    std.sys.Fs.close_quiet(move file)
+    match move told { .Ok(done) => done, .Err(refused) => fail refused }
+}
+
+priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, codec.zstd.Library } fails { record.Invalid } {
+    let (_, first) = steps.next()?
+    let head = Input { bytes: first, at: 0 }
+    let names: Vec<str> = []
+    for _ in 0..head.u32() { names.push(head.text()) }
+    let definitions = definitions_of(mut head)
+    let writers = chosen(names, definitions)
+    let tables = writers.tables()
+    let store = new_store()
+    let out = std.bytes.Bytes.new()
+    let texts: Vec<Vec<u8>> = []
+    let (branch, failed, hours) = (0u64, false, 0u64)
+    let last: Map<u16, str> = Map.new()
+    loop {
+        let (kind, bytes) = steps.next()?
+        let input = Input { bytes, at: 0 }
+        if kind == 4 { break }
+        if kind == 1 {
+            branch = input.u64()
+            store.begin_run(input.u32().to_i32())
+            writers.start_run()
+            texts.clear()
+            last.clear()
+            failed = false
+            continue
+        }
+        if failed { continue }
+        if kind == 3 {
+            put_saved(mut out, writers, store.hour)
+            let saved = writers.save()
+            store = resumed(store, texts)?
+            writers = chosen(names, definitions)
+            writers.start_run()
+            writers.load(saved, mut store)?
+            let hour = store.hour
+            writers.prime(mut store, branch, hour)
+            continue
+        }
+        let hour = input.u32().to_i32()
+        let appends: Vec<Vec<u8>> = []
+        for _ in 0..input.u32() { appends.push(input.framed()) }
+        let views = [text.view_of() for text in appends]
+        store.begin_hour(hour, views)?
+        for text in move appends { texts.push(text) }
+        apply(mut input, mut store)?
+        store.settle()?
+        hours += 1
+        let is_first = store.is_first()
+        let ended = try writers.hour(branch, hour, is_first, mut store)
+        if ended is .Err(refused) {
+            out.push_str("$hour FAILED ${refused.why}\n")
+            failed = true
+            continue
+        }
+        store.settle()?
+        for table in tables {
+            let shown = show is .Some(asked) && asked.table == table.name() && asked.from <= hour && hour <= asked.to
+            let held: view record.columnar.store.Held = store.tables[table.id().to_u64()]
+            let stands = "${status_text(store, held)} ${age_text(held, hour)}"
+            let is_new = if last.get_view(table.id()) is .Some(before) { before.to_owned() != stands } else { true }
+            if held.changes.present || is_new { tell(mut out, store, table, hour, false, shown) }
+            let _ = last.put(table.id(), stands)
+            if hours % 500 == 0 && !table.is_log() { tell(mut out, store, table, hour, true, shown) }
+        }
+        if hours % 100 == 0 { put_saved(mut out, writers, hour) }
+        store.end_hour()?
+    }
+    let lines: u64 = 0
+    for byte in out.view_of() { if byte == '\n' { lines += 1 } }
+    Told { out, hours, lines }
+}
+
+/// The store as a recorder has it that goes on after a restart: the rows, and the texts of the journal.
+priv fn resumed(old: record.columnar.store.Store, texts: Vec<Vec<u8>>) -> record.columnar.store.Store needs { codec.zstd.Library } fails { record.Invalid } {
+    let store = new_store()
+    store.begin_run(old.hour.wrapping_sub(1))
+    let views = [text.view_of() for text in texts]
+    store.begin_hour(old.hour, views)?
+    // The texts of the writers come back with what they saved. Until then only the numbers are known.
+    for id in old.strings.pinned_ids() { if old.strings.get(id) is .Some(text) { store.strings.pin(id, text)? } }
+    for table in 0..old.tables.len() {
+        let held: view record.columnar.store.Held = old.tables[table]
+        let has_rows = !held.shape.is_log && held.rows_are_there()
+        store.set_status(table, held.status, false, held.sampled, has_rows)?
+        if !has_rows { continue }
+        store.open(table)
+        for slot in derived.kit.slots_of(old.rows(table)) {
+            let into = store.insert(table, old.rows(table).key(slot))?
+            for column in 0..held.shape.kinds.len() { store.write(table, into, column, old.rows(table).value(slot, column))? }
+        }
+    }
+    store.settle()?
+    store.end_hour()?
+    store
+}
+
+priv fn record.columnar.store.Held.rows_are_there(held: record.columnar.store.Held) -> bool { held.bytes() != 0 }
+
+priv fn put_saved(mut out: std.bytes.Bytes, writers: derived.kit.Writers<derived.AnyWriter>, hour: i32) {
+    let bytes = writers.save()
+    out.push_str("$hour saved ${bytes.len()} ${hex16(digest(bytes))}\n$hour blobs")
+    for (name, size) in writers.saved_sizes() { out.push_str(" $name=$size") }
+    out.push_str("\n")
+}
+
+fn digest(bytes: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) }
+    hash
+}
+
+fn hex16(value: u64) -> str { std.text.from_utf8_lossy(uint.U128.from_u64(value).to_hex_bytes_lower()[16..]) }

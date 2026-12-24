@@ -1,0 +1,94 @@
+/// Stability, war support and the most command power of every country.
+namespace derived.politics
+
+pub struct Stability {
+    /// After a restart: everything is worked out again when something changes.
+    rebuild: bool
+    /// Whether the table of command power is whole.
+    has_command: bool
+    /// The slot of every country, and the countries of a slot.
+    slots: Map<u32, u32>
+    countries: Map<u32, Vec<u32>>
+}
+
+pub fn Stability.new() -> Stability { Stability { rebuild: false, has_command: false, slots: Map.new(), countries: Map.new() } }
+
+priv const COUNTRY_SLOT: u64 = derived.kit.column(.Countries, "canonical_slot")
+/// The columns of CountryStabilityInputs that the three sums need.
+priv const SUM_COLUMNS: u64 = (1u64 << 34) - 1
+
+priv fn Stability.read_slots(mut writer: Stability, hour: derived.kit.Hour) {
+    writer.slots.clear()
+    writer.countries.clear()
+    let rows = hour.table(.Countries)
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(canonical) = derived.kit.number(rows, slot, COUNTRY_SLOT) else { continue }
+        let country = rows.key(slot).low_u64().to_u32()
+        writer.slots.insert(country, canonical.to_u32())
+        writer.countries.push_entry(canonical.to_u32(), country)
+    }
+}
+
+/// The sums of a country, if it is there and has inputs.
+priv fn Stability.row_of(writer: Stability, hour: derived.kit.Hour, country: u32) -> Option<record.tables.derived.CountryStabilityRow> fails { record.Invalid } {
+    let .Some(canonical) = writer.slots.lookup(country) else { return .None }
+    let inputs: Option<record.tables.domains.politics.CountryStabilityInputRow> = hour.row_of(hour.table(.CountryStabilityInputs), uint.U128.from_u64(country.to_u64()), SUM_COLUMNS)?
+    let .Some(input) = inputs else { return .None }
+    let command: Option<record.tables.domains.politics.CountryCommandPowerRow> = .None
+    if writer.has_command { command = hour.row_of(hour.table(.CountryCommandPower), uint.U128.from_u64(canonical.to_u64()), derived.kit.EVERY_COLUMN)? }
+    .Some(record.tables.derived.CountryStabilityRow {
+        country
+        stability: recorded(record.tables.country.stability(input).value)
+        war_support: recorded(record.tables.country.war_support(input).value)
+        max_command_power: recorded(record.tables.country.max_command_power(input, command).value)
+    })
+}
+
+/// A value that may be unknown.
+fn recorded(value: Option<i64>) -> record.rows.Recorded<i64> { if value is .Some(known) { .Value(known) } else { .NotRecorded } }
+
+impl derived.kit.Writer for Stability {
+    fn plan(_writer: Stability) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Stability"
+            tables: [.State(.CountryStability)]
+            reads: [
+                derived.kit.Read { table: .CountryStabilityInputs, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1u64 << COUNTRY_SLOT, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryCommandPower, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: Stability) { writer = Stability.new() }
+    fn hour(mut writer: Stability, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let has_command = hour.is_complete(.CountryCommandPower)
+        let due: Set<u32> = Set.new()
+        if hour.fresh || writer.rebuild || has_command != writer.has_command || hour.wrote(.Countries, 1u64 << COUNTRY_SLOT) {
+            writer.read_slots(hour)
+            writer.has_command = has_command
+            writer.rebuild = false
+            for key in derived.kit.keys_of(hour.table(.CountryStabilityInputs)) { let _ = due.insert(key.low_u64().to_u32()) }
+            for key in derived.kit.keys_of(out.table(.CountryStability)) { let _ = due.insert(key.low_u64().to_u32()) }
+        } else {
+            for key in hour.edited_keys(.CountryStabilityInputs, derived.kit.EVERY_COLUMN) { let _ = due.insert(key.low_u64().to_u32()) }
+            if has_command {
+                for key in hour.edited_keys(.CountryCommandPower, derived.kit.EVERY_COLUMN) {
+                    if writer.countries.get_view(key.low_u64().to_u32()) is .Some(countries) { for country in countries.view_of() { let _ = due.insert(country) } }
+                }
+            }
+        }
+        for country in due.items_view() {
+            let key = uint.U128.from_u64(country.to_u64())
+            if writer.row_of(hour, country)? is .Some(row) { out.put(.CountryStability, row) } else if out.table(.CountryStability).find(key) != derived.kit.NONE { out.delete(.CountryStability, key) }
+        }
+    }
+    fn save(_writer: Stability, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Stability, bytes: [u8]) fails { record.Invalid } {
+        check_nothing_saved(bytes, "Stability's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Stability, _hour: derived.kit.Hour) {}
+}
+
+/// Most writers find all they need in the tables and save nothing.
+fn check_nothing_saved(bytes: [u8], whose: str) fails { record.Invalid } { if bytes.len() != 0 { fail record.Invalid { why: "$whose state holds nothing" } } }

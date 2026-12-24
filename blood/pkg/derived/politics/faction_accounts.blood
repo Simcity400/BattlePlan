@@ -1,0 +1,166 @@
+/// Which faction an account of a faction's member belongs to. The game keeps accounts by the number of a country; this names
+/// the country and its faction, and keeps them for a country that has left as long as its account stays.
+namespace derived.politics
+
+@derive(Eq)
+priv struct AccountHolder { country: u32, tag: Vec<u8> }
+
+@derive(Eq)
+priv struct AccountOwner { faction: u64, slot: u32, holder: AccountHolder, is_member: bool }
+
+/// Who is where. A slot with two countries and a slot in two factions stand here with nothing.
+priv struct AccountIndex {
+    links: Map<u32, u32>
+    holders: Map<u32, Option<AccountHolder>>
+    factions: Map<u32, Option<u64>>
+    /// Every member of a faction was found among the countries.
+    is_joined: bool
+}
+
+pub struct FactionAccounts {
+    held: std.BTreeMap<u32, AccountOwner>
+    index: Option<Box<AccountIndex>>
+    last: Option<i32>
+}
+
+pub fn FactionAccounts.new() -> FactionAccounts { FactionAccounts { held: std.BTreeMap.new(), index: .None, last: .None } }
+
+priv const ACCOUNT_COUNTRY: u64 = derived.kit.column(.FactionAccounts, "country")
+priv const MEMBER_FACTION: u64 = derived.kit.column(.FactionMembers, "faction")
+priv const CANONICAL: u64 = derived.kit.column(.Countries, "canonical_slot")
+priv const TAG: u64 = derived.kit.column(.Countries, "tag")
+
+/// The account that a row of FactionAccounts is about. Rows of other kinds tell nothing about its owner.
+priv fn account_of(key: uint.U128) -> Option<u32> { if key.low_u64() == 0 { .Some(key.high_u64().to_u32()) } else { .None } }
+
+priv fn AccountIndex.holder(index: AccountIndex, country: u32) -> Option<(u32, AccountHolder)> {
+    let .Some(slot) = index.links.lookup(country) else { return .None }
+    if index.holders.lookup(slot) is .Some(.Some(holder)) { .Some((slot, holder)) } else { .None }
+}
+
+priv fn AccountIndex.read(hour: derived.kit.Hour) -> AccountIndex fails { record.Invalid } {
+    let index = AccountIndex { links: Map.new(), holders: Map.new(), factions: Map.new(), is_joined: true }
+    let links = hour.table(.CountryLinks)
+    for slot in derived.kit.slots_of(links) { if derived.kit.number(links, slot, 0) is .Some(canonical) { index.links.insert(links.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+    let countries = hour.table(.Countries)
+    for slot in derived.kit.slots_of(countries) {
+        let .Some(canonical) = derived.kit.number(countries, slot, CANONICAL) else { continue }
+        let .Some(tag) = hour.text_in(countries, slot, TAG) else { fail record.Invalid { why: "A country names a tag its run never added" } }
+        let holder: Option<AccountHolder> = if index.holders.contains(canonical.to_u32()) { .None } else { .Some(AccountHolder { country: countries.key(slot).low_u64().to_u32(), tag: tag.to_vec() }) }
+        let _ = index.holders.put(canonical.to_u32(), holder)
+    }
+    let members = hour.table(.FactionMembers)
+    for slot in derived.kit.slots_of(members) {
+        let .Some(faction) = derived.kit.number(members, slot, MEMBER_FACTION) else { continue }
+        let .Some((canonical, _)) = index.holder(members.key(slot).low_u64().to_u32()) else {
+            index.is_joined = false
+            continue
+        }
+        let own: Option<u64> = if index.factions.lookup(canonical) is .Some(held) && held != .Some(faction.to_u64()) { .None } else { .Some(faction.to_u64()) }
+        let _ = index.factions.put(canonical, own)
+    }
+    index
+}
+
+/// The owner of an account that names `country`. `before` was the owner in the hour before.
+priv fn AccountIndex.owner(index: AccountIndex, country: Option<u32>, before: Option<AccountOwner>) -> Option<AccountOwner> {
+    let .Some(number) = country else { return .None }
+    let .Some((slot, holder)) = index.holder(number) else { return .None }
+    match index.factions.lookup(slot) {
+        .Some(.Some(faction)) => .Some(AccountOwner { faction, slot, holder, is_member: true })
+        .Some(.None) => .None
+        .None => if index.is_joined && before is .Some(own) && own.slot == slot && own.holder == holder { .Some(AccountOwner { is_member: false, ..own.clone() }) } else { .None }
+    }
+}
+
+priv fn FactionAccounts.settle(mut writer: FactionAccounts, account: u32, country: Option<u32>, mut out: derived.kit.Rows) {
+    let .Some(index) = writer.index else { return }
+    let before = writer.held.get_cloned(account)
+    let now = index.view().owner(country, before)
+    if now == before { return }
+    if now is .Some(owner) {
+        out.put(.FactionAccountOwners, record.tables.derived.FactionAccountOwnerRow { account, faction: owner.faction, slot: owner.slot, id: owner.holder.country, member: if owner.is_member { 1 } else { 0 } })
+        writer.held.insert(account, owner.clone())
+    } else { writer.forget(account, mut out) }
+}
+
+priv fn FactionAccounts.forget(mut writer: FactionAccounts, account: u32, mut out: derived.kit.Rows) {
+    out.delete(.FactionAccountOwners, uint.U128.from_u64(account.to_u64()))
+    let _ = writer.held.remove(account)
+}
+
+/// The accounts of the hour and the country that each names.
+priv fn accounts_of(hour: derived.kit.Hour) -> std.BTreeMap<u32, u32> {
+    let rows = hour.table(.FactionAccounts)
+    let accounts: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for slot in derived.kit.slots_of(rows) {
+        if account_of(rows.key(slot)) is .Some(account) && derived.kit.number(rows, slot, ACCOUNT_COUNTRY) is .Some(country) { accounts.insert(account, country.to_u32()) }
+    }
+    accounts
+}
+
+impl derived.kit.Writer for FactionAccounts {
+    fn plan(_writer: FactionAccounts) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "FactionAccounts"
+            tables: [.State(.FactionAccountOwners)]
+            reads: [
+                derived.kit.Read { table: .FactionAccounts, columns: 1u64 << ACCOUNT_COUNTRY, watch: .Changed, required: true }
+                derived.kit.Read { table: .FactionMembers, columns: 1u64 << MEMBER_FACTION, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1u64 << CANONICAL | 1u64 << TAG, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: FactionAccounts) { writer = FactionAccounts.new() }
+    fn hour(mut writer: FactionAccounts, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let follows = writer.last is .Some(last) && last < std.i32.MAX && last + 1 == hour.hour
+        let is_broken = hour.fresh || !follows
+        writer.last = .Some(hour.hour)
+        let has_moved = hour.wrote(.Countries, 1u64 << CANONICAL | 1u64 << TAG) || hour.wrote(.CountryLinks, 1) || hour.wrote(.FactionMembers, 1u64 << MEMBER_FACTION)
+        if is_broken {
+            // Hours are missing in between, so nobody knows that the country only left.
+            for (account, owner) in writer.held.entries_cloned() { if !owner.is_member { writer.forget(account, mut out) } }
+        }
+        if is_broken || has_moved || writer.index is .None {
+            writer.index = .Some(Box.new(AccountIndex.read(hour)?))
+            let accounts = accounts_of(hour)
+            let every = accounts.keys_cloned()
+            every.append_copy(writer.held.keys_cloned())
+            every.sort_unstable()
+            every.dedup()
+            for account in every { writer.settle(account, accounts.get_cloned(account), mut out) }
+            return
+        }
+        if !hour.wrote(.FactionAccounts, 1u64 << ACCOUNT_COUNTRY) { return }
+        let touched: std.BTreeSet<u32> = std.BTreeSet.new()
+        for key in hour.edited_keys(.FactionAccounts, 1u64 << ACCOUNT_COUNTRY) { if account_of(key) is .Some(account) { let _ = touched.insert(account) } }
+        let rows = hour.table(.FactionAccounts)
+        for account in touched.to_vec_cloned() {
+            let slot = rows.find(uint.U128.from_halves(account.to_u64(), 0))
+            let country: Option<u32> = if slot != derived.kit.NONE && derived.kit.number(rows, slot, ACCOUNT_COUNTRY) is .Some(number) { .Some(number.to_u32()) } else { .None }
+            writer.settle(account, country, mut out)
+        }
+    }
+    fn save(_writer: FactionAccounts, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: FactionAccounts, bytes: [u8]) fails { record.Invalid } {
+        check_nothing_saved(bytes, "FactionAccounts'")?
+        writer = FactionAccounts.new()
+    }
+    fn prime(mut writer: FactionAccounts, hour: derived.kit.Hour) {
+        writer = FactionAccounts.new()
+        let read = try AccountIndex.read(hour)
+        let .Ok(index) = move read else { return }
+        let rows = hour.table(.FactionAccountOwners)
+        for slot in derived.kit.slots_of(rows) {
+            let known: Result<record.tables.derived.FactionAccountOwnerRow, record.Invalid> = try hour.row(rows, slot, derived.kit.EVERY_COLUMN)
+            let .Ok(row) = known else { continue }
+            if index.holders.lookup(row.slot) is .Some(.Some(holder)) && holder.country == row.id {
+                writer.held.insert(row.account, AccountOwner { faction: row.faction, slot: row.slot, holder: holder.clone(), is_member: row.member != 0 })
+            }
+        }
+        writer.index = .Some(Box.new(move index))
+        writer.last = .Some(hour.hour)
+    }
+}
