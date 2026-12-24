@@ -115,15 +115,18 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
     defer ring.give_back(move open)
     let span = open.write { mut part => part.put_words([1]) }
     let (written, failed): (Vec<u8>, u64) = (Vec.filled(MIB, 7u8), 0)
-    for _ in 0..FAILED_FRAMES {
-        card.write(target, 0, written)?
-        let answer = try failed_frame(mut card, mut ring, span, target, true)
-        if answer is .Err(_) { failed += 1 }
+    // First they fail when they are sent, then already when they are finished.
+    for late in [true, false] {
+        for _ in 0..FAILED_FRAMES {
+            card.write(target, 0, written)?
+            let answer = try failed_frame(mut card, mut ring, span, target, late)
+            if answer is .Err(_) { failed += 1 }
+        }
     }
     std.sys.Stdio.write_out("holding\n")?
     let rest = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in(mut rest)? > 0 {}
-    failed == FAILED_FRAMES
+    failed == 2 * FAILED_FRAMES
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {

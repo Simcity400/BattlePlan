@@ -134,6 +134,9 @@ priv fn rules(mut marks: Marks) needs { std.sys.Stdio } fails { std.sys.IoError 
         if offer.present(true) != with_beat || offer.present(false) != without { wrong += 1 }
     }
     marks.mark(wrong == 0, "$wrong of 8 offers got another way of presenting than wgpu's own rule gives")?
+    let lists: Vec<Vec<wgpu.TextureFormat>> = [[.Bgra8UnormSrgb, .Rgb10A2Unorm, .Bgra8Unorm, .Rgba8Unorm], [.Rgb10A2Unorm, .Bgra8UnormSrgb], []]
+    let taken = [wgpu.Offer { formats: formats.clone(), presents: [], usages: 0 }.format() for formats in lists]
+    marks.mark(taken == [.Some(.Bgra8Unorm), .Some(.Rgb10A2Unorm), .None], "a window's format is the first that holds colours as they are, or else its first")?
 }
 
 priv fn offered(card: wgpu.Card, offer: wgpu.Offer) needs { std.sys.Stdio } fails { std.sys.IoError } {
