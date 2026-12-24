@@ -1,0 +1,178 @@
+/// The game's battles, words, fixed numbers and content at every hour of a recorded run, and again on damaged copies of the last one. `walk.rs` does the
+/// same with the Rust collector's own code.
+namespace parity_k2
+
+@overflow(wrap)
+priv fn mixed(word: u64, seed: u64) -> u64 {
+    let h = word ^ (seed * 0x9e37_79b9_7f4a_7c15)
+    h = (h ^ (h >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+/// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
+priv fn change_of(h: u64) -> Option<(u64, u64)> {
+    match (h >> 32) % 9 {
+        0 | 1 => .None
+        2 => .Some((0, 0))
+        3 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 64)))
+        4 => .Some((0, (h >> 40) & 0xff))
+        5 => .Some((0xffff_ffff, 0))
+        6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
+        7 => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+        // The header of a list that has at least 262,144 elements now.
+        _ => .Some((0x0003_ffff_0000_0000, 0x0004_0000_7fff_ffff))
+    }
+}
+
+/// The memory below with some words changed or gone, the same ones for a seed. Seed 0 changes nothing.
+layer Damaged(seed: u64, rate: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_damaged(address, mut bytes[..width], seed, rate) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, seed, rate) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], seed, rate) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if !engine.memory.is_readable_range(address, length) { return false }
+    if seed == 0 { return engine.memory.Memory.copy(address, mut to) }
+    let changes: Vec<(u64, u64, u64)> = []
+    for word in address / 8..=(address + length - 1) / 8 {
+        let h = mixed(word, seed)
+        if h % rate != 0 { continue }
+        let .Some((keep, turn)) = change_of(h) else { return false }
+        changes.push((word, keep, turn))
+    }
+    if !engine.memory.Memory.copy(address, mut to) { return false }
+    for (word, keep, turn) in changes {
+        for i in 0..length {
+            let place = address + i
+            if place / 8 != word { continue }
+            let shift = place % 8 * 8
+            to[i] = (to[i] & (keep >> shift).to_u8()) ^ (turn >> shift).to_u8()
+        }
+    }
+    true
+}
+
+/// A division whose own row would tell its values, by a rule that both sides have.
+priv fn is_joined(division: u64) -> bool { (division >> 32) % 3 == 0 }
+
+fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -> str needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let recorded = read_file(trace_path)?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let program = read_program(game_path, trace.base)?
+    let words = program.words.fixed_words()
+    let known = collector.workers.words.Words.new()
+    let battles = collector.workers.battles.Battles.new()
+    let text = ""
+    let done: u64 = 0
+    let hunger: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
+            let .Some(step) = next else { break }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            done += 1
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            for seed in 0..=if done == captures { seeds } else { 0 } {
+                text.push("hour ${step.hour} seed $seed\n")
+                let before = std.perf.heap_bytes()
+                provide { Damaged(seed, rate), exe.sites.Sites.Installed(program.located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    push_battles(state, mut battles, mut text)
+                    if seed == 0 { push_words(step.hour, mut known, mut text) } else { push_words(step.hour, mut collector.workers.words.Words.new(), mut text) }
+                    push_layout(program.words, mut text)
+                    if seed == 0 { push_roster(step.hour, mut text) }
+                }
+                let taken = std.perf.heap_bytes() - before
+                if seed == 0 {
+                    hunger = std.num.max(hunger, taken)
+                    text.push("holes 0\n")
+                    // Goes to no other place after this, so that a read outside the trace is only refused.
+                    if done == captures && (try engine.trace.Replay.next()) is .Err(halt) { fail Failure { text: halt.text() } }
+                } else if taken > hunger * 2 + 64_000_000 {
+                    fail Failure { text: "seed $seed asked for $taken bytes, the sound game for $hunger" }
+                }
+            }
+        }
+    }
+    text
+}
+
+fn hex(number: u64, digits: u64) -> str { std.text.fmt_hex_u64(number, digits) }
+priv fn key_text(key: uint.U128) -> str { if key.high_u64() == 0 { hex(key.low_u64(), 0) } else { "${hex(key.high_u64(), 0)}${hex(key.low_u64(), 16)}" } }
+/// Every row by its key, with a sum of each of its columns.
+priv fn push_rows<R: record.rows.Row>(name: str, outcome: engine.memory.Outcome, move rows: Vec<R>, mut text: str) {
+    match collector.projection.whole(outcome, move rows) {
+        .Whole(all) => {
+            text.push("$name ${all.len()}\n")
+            let columns = record.rows.Row.columns<R>()
+            let cells = record.rows.Cells.new()
+            for row in all {
+                text.push(" ${key_text(record.rows.Row.key(row))}")
+                cells.clear()
+                let _ = try record.rows.Row.put_cells(row, std.u64.MAX, mut cells)
+                for i in 0..columns.len() {
+                    let bytes = std.bytes.Bytes.new()
+                    let _ = try record.rows.put_whole(columns[i].kind, cells, i, mut bytes)
+                    text.push(" ${hex(std.hash.crc32(bytes).to_u64(), 8)}")
+                }
+                text.push("\n")
+            }
+        }
+        .Partial { missing, .. } => text.push("$name without $missing\n")
+        .Unavailable(why) => text.push("$name unavailable $why\n")
+        _ => text.push("$name told in another way\n")
+    }
+}
+
+priv fn push_battles(state: u64, mut battles: collector.workers.battles.Battles, mut text: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    battles.read(state) { _ => false }
+    let rows = battles.tell { division, _ => is_joined(division) }
+    push_rows("LandCombatDetails", rows.outcomes[0], rows.details.clone(), mut text)
+    push_rows("LandCombatDivisions", rows.outcomes[1], rows.divisions.clone(), mut text)
+    push_rows("LandCombatModifiers", rows.outcomes[2], rows.modifiers.clone(), mut text)
+    push_rows("LandCombatSides", rows.outcomes[3], rows.sides.clone(), mut text)
+    push_rows("LandCombatDivisionModifiers", rows.outcomes[4], rows.division_modifiers.clone(), mut text)
+    push_rows("ReserveModifierTrees", rows.outcomes[5], rows.trees.clone(), mut text)
+}
+
+priv fn push_words(hour: i32, mut words: collector.workers.words.Words, mut text: str) needs { engine.memory.Game } {
+    words.walk()
+    let told = words.tell(collector.projection.Moment { branch: 1, hour, unbroken_since: std.i32.MIN })
+    if told is .Unavailable(why) {
+        text.push("words unavailable $why\n")
+        return
+    }
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = [record.tables.domains.politics.LexicalTokenRow { token: i.to_u32(), literal: words.word(i).to_vec() } for i in 0..words.count()]
+    let bytes = std.bytes.Bytes.new()
+    let _ = try record.rows.put_rows(rows, mut bytes)
+    text.push("words ${rows.len()} ${hex(std.hash.crc32(bytes).to_u64(), 8)}\n")
+}
+
+priv fn push_layout(words: exe.keywords.KeywordTables, mut text: str) needs { engine.memory.Game } {
+    let layout = try engine.equipment.Fixed.check(words)
+    for (table, reason) in collector.workers.content.doubtful_tables(layout) { text.push("doubt ${table.name()} $reason\n") }
+    let checked = Option<Result<engine.equipment.FixedReport, engine.memory.Refused>>.Some(move layout)
+    let refusal = collector.workers.content.eta_refusal(checked) ?? "-"
+    let status = collector.workers.content.fixed_status(checked)
+    text.push("layout ${std.json.encode(status)} $refusal\n")
+}
+
+priv fn push_roster(hour: i32, mut text: str) needs { engine.memory.Game, std.sys.Fs } {
+    let roster = collector.workers.content.Roster.read(.Some(hour))
+    let expected = collector.workers.content.Expected { mounts: ["F:/game"], layers: [Option<collector.workers.content.MountLayer>.None], mod_descriptors: [], notes: [] }
+    let found = collector.workers.content.verify(roster, record.identity.Roster { dlc: ["dlc001"], mods: [] }, expected)
+    text.push("roster ${verification_text(found)} ${collector.workers.content.diagnostics(roster, 7, expected.mounts, found)}\n")
+}

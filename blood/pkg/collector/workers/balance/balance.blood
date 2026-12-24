@@ -60,8 +60,10 @@ pub fn balance_daily_after(mut call: collector.core.Call) -> bool needs { collec
 pub fn balance_refresh_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_begins(mut call) }
 pub fn balance_refresh_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { write_ends(call, 0x80) }
 
+/// Before and after the game moves a series on, empties it or throws it away.
+pub fn note_history(history: u64) needs { Balances } { Balances.changed(history) }
 priv fn moved(call: collector.core.Call) -> bool needs { Balances } {
-    Balances.changed(call.arguments[0])
+    note_history(call.arguments[0])
     true
 }
 pub fn history_advances_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked, Balances } { moved(call) }

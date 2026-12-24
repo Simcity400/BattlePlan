@@ -266,7 +266,6 @@ priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.
     let .Some(rows) = state.list(engine.world.GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE) else { fail lost("command roster invalid") }
     if !commands.is_stale && commands.roster == rows { return }
     commands.next_players.clear()
-    let next_actor = commands.next_actor
     for index in 0..rows.count {
         let .Some(at) = rows.element(index, engine.equipment.Human.STRIDE) else { fail lost("command player offset overflow") }
         let found = engine.air.CommandInputs.player_at(at)?
@@ -277,11 +276,11 @@ priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.
             fail lost("command player storage allocation failed")
         }
         let known = commands.players.find({ one => one.key == found.key })
-        let player = Player { key: found.key, actor: next_actor, country: found.country, since: time }
+        let player = Player { key: found.key, actor: commands.next_actor, country: found.country, since: time }
         if known is .Some(before) {
             player.actor = before.actor
             player.since = before.since
-        } else { next_actor += 1 }
+        } else { commands.next_actor += 1 }
         commands.name(player, found.name, time)?
         commands.next_players.push(player)
     }
@@ -290,7 +289,6 @@ priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.
         if !commands.next_players.any({ one => one.actor == actor }) { commands.note(time, .Left(actor))? }
     }
     std.mem.swap(mut commands.players, mut commands.next_players)
-    commands.next_actor = next_actor
     commands.roster = rows
     commands.is_stale = false
 }

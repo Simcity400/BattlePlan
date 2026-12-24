@@ -43,9 +43,9 @@ pub struct FixedStatus {
     @std.Json(omit_empty: true) layout_failures: Option<Vec<str>> = .None
     @std.Json(omit_empty: true) refusals: Option<Vec<FixedRefusal>> = .None
 }
-/// For `status.json`.
-pub fn fixed_status(layout: Option<engine.equipment.FixedReport>) -> FixedStatus {
-    let .Some(report) = layout else { return FixedStatus { state: "unverified" } }
+/// For `status.json`. `.None`: nobody has looked yet.
+pub fn fixed_status(layout: Option<Result<engine.equipment.FixedReport, engine.memory.Refused>>) -> FixedStatus {
+    let .Some(.Ok(report)) = layout else { return FixedStatus { state: "unverified" } }
     let refusals: Vec<FixedRefusal> = []
     for family in record.derive.modifiers.FAMILIES {
         if report.failure(family.keys, family.tokens) is .Some(failure) { refusals.push(FixedRefusal { tables: [table.name() for table in family.tables], reason: "${family.name} refused: ${failure.text()}" }) }

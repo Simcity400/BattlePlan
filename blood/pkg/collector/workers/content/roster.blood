@@ -25,8 +25,9 @@ pub fn Roster.read(hour: Option<i32>) -> Roster needs { engine.memory.Game } {
     let mounts: Vec<Vec<u8>> = []
     let read = try engine.deploy.read_search_path(mut mounts)
     let outcome = engine.memory.Outcome.of(read, mut mounts, 0)
-    Roster { is_read: true, deployment: engine.deploy.read_deployment(), mounts, mounts_outcome: outcome, hour }
+    Roster.of(engine.deploy.read_deployment(), move mounts, move outcome, hour)
 }
+pub fn Roster.of(move deployment: engine.deploy.Deployment, move mounts: Vec<Vec<u8>>, move mounts_outcome: engine.memory.Outcome, hour: Option<i32>) -> Roster { Roster { is_read: true, deployment, mounts, mounts_outcome, hour } }
 /// Before anybody has read them.
 pub fn Roster.unread() -> Roster {
     let missing = engine.memory.Outcome.Unavailable("not sampled")

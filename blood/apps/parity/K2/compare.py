@@ -1,0 +1,70 @@
+"""What the workers of the collector say, by Blood and by Rust.
+
+    python compare.py RUST OURS OUT [--game EXE] [--trace TRACE] [--captures N] [--damaged N] [--rate N] [--seeds N] [--steps N] KIND ..
+
+RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write. KIND is walk
+(battles, words, fixed numbers and content over a recorded day), owners, balance, roster, commands or facts. The Rust program makes the
+made-up games and answers them, ours reads them. Every line must be the same."""
+import argparse
+import concurrent.futures
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def start(program, *words):
+    before = [] if os.name == "nt" else ["wine"]
+    done = subprocess.run([*before, str(Path(program).resolve()), *map(str, words)], capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        raise SystemExit(f"{program} {words[0]} ended with {done.returncode}: {(done.stderr or done.stdout)[-1500:]}")
+
+
+def judge(kind, asked):
+    case, rust, ours = (asked.out / f"{kind}.{end}" for end in ("case", "rust", "ours"))
+    if kind == "walk":
+        words = [asked.game, asked.trace, asked.captures, asked.damaged, asked.rate]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for one in [pool.submit(start, asked.rust, kind, *words, rust), pool.submit(start, asked.ours, kind, *words, ours)]:
+                one.result()
+    else:
+        game = [asked.game] if kind in ("balance", "commands") else []
+        size = {"owners": [asked.seeds, asked.steps], "balance": [asked.seeds, asked.steps], "commands": [asked.seeds, asked.steps], "roster": [asked.seeds], "facts": [asked.seeds]}[kind]
+        start(asked.rust, kind, *([asked.game] if kind == "facts" else game), *size, case, rust)
+        start(asked.ours, kind, *game, case, ours)
+    left, right = (one.read_text(encoding="utf-8", errors="replace").splitlines() for one in (rust, ours))
+    differ, shown, near = 0, 0, ""
+    counts = {}
+    for at in range(max(len(left), len(right))):
+        one, other = (rows[at] if at < len(rows) else "(nothing)" for rows in (left, right))
+        if one.startswith(("seed ", "hour ")):
+            near = one
+        first = one.split(" ")[0] or "row"
+        counts[first if not first.lstrip("-").isdigit() else "line"] = counts.get(first if not first.lstrip("-").isdigit() else "line", 0) + 1
+        if one != other:
+            differ += 1
+            if shown < asked.show:
+                shown += 1
+                print(f"{kind} line {at + 1}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
+    said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
+    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}")
+    return differ + (not left)
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=__doc__)
+    for name in ("rust", "ours"):
+        parser.add_argument(name)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("kinds", nargs="+")
+    parser.add_argument("--game")
+    parser.add_argument("--trace")
+    for name, number in (("captures", 25), ("damaged", 0), ("rate", 20000), ("seeds", 60), ("steps", 200), ("show", 5), ("width", 400)):
+        parser.add_argument(f"--{name}", type=int, default=number)
+    asked = parser.parse_args()
+    asked.out.mkdir(parents=True)
+    sys.exit(1 if sum(judge(kind, asked) for kind in asked.kinds) else 0)
+
+
+if __name__ == "__main__":
+    main()

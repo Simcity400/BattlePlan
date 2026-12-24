@@ -8,7 +8,7 @@ priv fn game(dlcs: [str], mods: [str], mounts: [str]) -> Roster {
     let mod_rows: Vec<engine.deploy.ContentRow> = [row(one) for one in mods]
     let paths: Vec<Vec<u8>> = [std.bytes.of_str(mount) for mount in mounts]
     let deployment = engine.deploy.Deployment { dlcs: dlc_rows, mods: mod_rows, dlc_filter_strings_outcome: rows(0), requested_mods_outcome: rows(0), dlcs_outcome: rows(dlcs.len()), mods_outcome: rows(mods.len()) }
-    Roster { is_read: true, deployment, mounts: paths, mounts_outcome: rows(mounts.len()), hour: .Some(100) }
+    Roster.of(move deployment, move paths, rows(mounts.len()), .Some(100))
 }
 priv fn with_dlc(ids: [str]) -> Roster {
     let descriptors: Vec<str> = ["dlc/$id/${id[4..]}.dlc" for id in ids]
