@@ -70,17 +70,15 @@ priv fn skies(records: [(u32, i32)]) -> collector.sorties.Made {
     }
     made
 }
-priv fn hour(mut combats: Combats, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> needs { collector.timing.Marking } {
+priv fn hour(mut combats: Combats, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
-        combats.read(at)
-        let told = combats.tell(at, collector.sorties.since(10))
-        if told is .Unavailable(_) { combats.forget() } else { combats.settled() }
-        told
-    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { combats.read(at) }
+    let told = combats.tell(at, collector.sorties.since(10))
+    if told is .Unavailable(_) { combats.forget() } else { combats.settled() }
+    told
 }
 test "only a region that the game wrote to is read again, and only its last records" {
-    provide { collector.timing.Marking } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirCombatRecords).to_u32(), 64) != 0
         let combats = Combats.new()
         let first = collector.sorties.rows_of(hour(mut combats, skies([(7, 1), (8, 10)]), 10, collector.timing.Marking.look()))
@@ -107,13 +105,10 @@ test "only a region that the game wrote to is read again, and only its last reco
 }
 test "an object that doesn't go on from what is known has everything read, from then on in every hour" {
     let combats = Combats.new()
-    provide { collector.timing.Marking } {
-        let _ = combats.take(Found { address: FIGHTS, country: 1, area: 2, since: .None, holder: tail(0, [(7, 1)]) })
-        let row: view record.tables.domains.air.AirRegionCombatRow = combats.regions[0].row
-        assert row.own.len() == 1
-        provide { engine.memory.Memory.Recorded(skies([(7, 1), (8, 2), (9, 20)]).image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
-            // Two records older than the last hour, where one is known.
-            assert !(combats.follow(collector.sorties.GAME, [FIGHTS], 10)?)
-        }
+    let _ = combats.hold(Found { address: FIGHTS, country: 1, area: 2, since: .None, holder: tail(0, [(7, 1)]) })
+    assert combats.regions[0].row.own.len() == 1
+    provide { engine.memory.Memory.Recorded(skies([(7, 1), (8, 2), (9, 20)]).image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        // Two records older than the last hour, where one is known.
+        assert !(combats.follow(collector.sorties.GAME, [FIGHTS], 10)?)
     }
 }

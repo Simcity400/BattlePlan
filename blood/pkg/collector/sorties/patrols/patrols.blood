@@ -263,7 +263,7 @@ pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At
     let telling = Telling { is_idle: is_whole, covers: [], rows: [] }
     let failure = patrols.failure.clone()
     let found = std.mem.replace(mut patrols.found, Found.nothing())
-    if failure is .None { if (try patrols.take(move found, mut telling)) is .Err(refused) { failure = .Some(refused.why) } }
+    if failure is .None { if (try patrols.catch_up(move found, mut telling)) is .Err(refused) { failure = .Some(refused.why) } }
     patrols.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
     if failure is .Some(why) {
         patrols.forget()
@@ -280,7 +280,7 @@ pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At
 }
 
 /// Brings the copies up to what was found, and tells what that changes.
-priv fn Patrols.take(mut patrols: Patrols, move found: Found, mut telling: Telling) fails { engine.memory.Refused } {
+priv fn Patrols.catch_up(mut patrols: Patrols, move found: Found, mut telling: Telling) fails { engine.memory.Refused } {
     let Found { roots, emptied, dropped, moved, days, copies } = move found
     patrols.changes += 1
     patrols.fit(roots.len(), mut telling)
@@ -306,15 +306,15 @@ priv fn Patrols.take(mut patrols: Patrols, move found: Found, mut telling: Telli
         patrols.countries[country].change = patrols.changes
         telling.push_record(spot, patrols.countries[country].histories[place].menu, 0, day.windows[0].current)
     }
-    for (spot, history) in move copies { patrols.put(spot, move history, mut telling) }
+    for (spot, history) in move copies { patrols.replace(spot, move history, mut telling) }
 }
 /// The game's list of countries has so many places. Every place has a row that says that its histories were read.
 priv fn Patrols.fit(mut patrols: Patrols, places: u64, mut telling: Telling) {
-    for place in places..std.num.max(patrols.countries.len(), places) { telling.covers(collector.projection.Range.from_owner<record.tables.domains.air.AirNavalPatrolHistoryRow>(place.to_u32())) }
+    for place in places..std.num.max(patrols.countries.len(), places) { telling.cover(collector.projection.Range.from_owner<record.tables.domains.air.AirNavalPatrolHistoryRow>(place.to_u32())) }
     patrols.countries.truncate(places)
     while patrols.countries.len() < places {
         let witness = record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(patrols.countries.len().to_u32())
-        telling.covers(collector.projection.Range.one(record.rows.Row.key(witness)))
+        telling.cover(collector.projection.Range.one(record.rows.Row.key(witness)))
         telling.push(witness)
         patrols.countries.push(Country { root: 0, histories: [], change: patrols.changes })
     }
@@ -333,7 +333,7 @@ priv fn Patrols.move_on(mut patrols: Patrols, spot: Spot, count: u64, mut tellin
     }
 }
 /// Puts a history that was read whole in the place of the old one, or between the others.
-priv fn Patrols.put(mut patrols: Patrols, spot: Spot, move history: History, mut telling: Telling) {
+priv fn Patrols.replace(mut patrols: Patrols, spot: Spot, move history: History, mut telling: Telling) {
     let country = spot.country.to_u64()
     let place = patrols.countries[country].place(spot.area)
     patrols.spots.insert(history.address, spot)

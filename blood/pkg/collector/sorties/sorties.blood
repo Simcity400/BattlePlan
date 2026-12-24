@@ -44,7 +44,7 @@ priv struct Mission {
     count_reached: u64
 }
 priv const NOT_READ: str = "air sortie inputs not captured"
-priv fn Found.nothing(why: str) -> Found { Found { failure: .Some(why.clone()), missions: [], reached: [], base_countries: [], modifiers: [], special_bases: [], metadata: .None } }
+fn Found.nothing(why: str) -> Found { Found { failure: .Some(why.clone()), missions: [], reached: [], base_countries: [], modifiers: [], special_bases: [], metadata: .None } }
 
 pub fn Sorties.new() -> Sorties {
     Sorties {
@@ -316,14 +316,16 @@ priv fn Found.look_at_weather(mut found: Found, regions: engine.memory.List, flo
 }
 /// The same for the countries, with every region where one has something.
 priv fn Found.look_at_countries(mut found: Found, countries: engine.country.CountryReader, demand: Demand, flown: [u32], seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { engine.memory.Game } {
-    let unread: u32 = 0
+    let (next, unread): (u64, u32) = (0, 0)
     for slot in 1..countries.count() {
         let before = found.modifiers.len()
         let is_read = false
+        while next < flown.len() && flown[next] < slot { next += 1 }
+        let is_flown = next < flown.len() && flown[next] == slot
         match (try countries.at(slot)) {
             .Ok(.Some(country)) => {
                 if country.id.to_i32() <= 0 { continue }
-                is_read = (try found.look_at_country(country, slot, demand, flown.contains(slot), seen)).is_ok()
+                is_read = (try found.look_at_country(country, slot, demand, is_flown, seen)).is_ok()
             }
             .Ok(.None) => continue
             .Err(_) => {}
@@ -350,7 +352,7 @@ priv fn Found.look_at_country(mut found: Found, country: engine.memory.Country, 
 }
 
 /// How much of the night counts over the regions of those that look for the enemy, while the game holds the weather still. Each region is asked once. What can't be read is missing in the row.
-priv fn Found.read_night(mut found: Found, game: u64, manager: u64) needs { engine.memory.Game } {
+fn Found.read_night(mut found: Found, game: u64, manager: u64) needs { engine.memory.Game } {
     if !found.missions.any({ mission => engine.raids.MapAirSortieInputsPatrol.demanded(mission.operands) }) { return }
     let .Ok(.Some(night)) = try engine.raids.HeldNight.read(game, manager) else { return }
     let known: Map<u64, Option<i64>> = Map.new()
@@ -400,7 +402,7 @@ priv struct MissionNote {
     detection: [Option<i64>; 2]
     patrol: engine.raids.MapAirSortieInputsPatrolInputs
 }
-priv fn Mission.note(mission: Mission) -> MissionNote {
+fn Mission.note(mission: Mission) -> MissionNote {
     let own: view engine.raids.MapAirSortieInputsMission = mission.operands
     let note = MissionNote {
         coverage_raw: own.coverage_raw, reassignment_penalty_raw: own.reassignment_penalty_raw, last_target_province: own.last_target_province, reached_count: own.reached.count

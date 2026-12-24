@@ -65,7 +65,7 @@ pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At
     if read is .Err(refused) { combats.failure = .Some(refused.why) }
 }
 /// Reads what the touched objects have since then. False when one of them doesn't go on from what is known of it.
-priv fn Combats.follow(mut combats: Combats, game: u64, touched: [u64], since: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Combats.follow(mut combats: Combats, game: u64, touched: [u64], since: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     for address in touched {
         let holder = engine.air.AirRegionCombatDataHolder {}
         if combats.by_address.lookup(address) is .Some(place) {
@@ -106,23 +106,23 @@ pub fn Combats.tell(mut combats: Combats, at: collector.observe.events.market.At
     if combats.is_whole { combats.drop_all() }
     combats.told = .Some((at.hour, at.look))
     let touched: Vec<u64> = []
-    for one in std.mem.take(mut combats.found) { if combats.take(one) is .Some(place) { touched.push(place) } }
+    for one in std.mem.take(mut combats.found) { if combats.hold(one) is .Some(place) { touched.push(place) } }
     let moment = stretch.at(.AirRegionCombat, at.hour)
     let rows: Vec<record.tables.domains.air.AirRegionCombatRow> = []
     if combats.is_whole || !combats.keys.stands(moment) {
-        for region in combats.regions { if !region.is_empty() { rows.push(region.row.clone()) } }
+        for one in combats.regions { if !one.is_empty() { rows.push(one.row.clone()) } }
         return combats.keys.tell_whole(moment, .Rows(rows.len()), move rows)
     }
     let covers: Vec<collector.projection.Range> = []
     for place in touched {
-        let region: view Region = combats.regions[place]
-        covers.push(collector.projection.Range.one(uint.U128.from_u64(key_of(region.row.country, region.row.area))))
-        if !region.is_empty() { rows.push(region.row.clone()) }
+        let one: view Region = combats.regions[place]
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(key_of(one.row.country, one.row.area))))
+        if !one.is_empty() { rows.push(one.row.clone()) }
     }
     combats.keys.tell(moment, covers, move rows)
 }
 /// A region without any record has no row.
-priv fn Region.is_empty(region: Region) -> bool { region.row.own.is_empty() && region.row.foreign.is_empty() }
+priv fn Region.is_empty(one: Region) -> bool { one.row.own.is_empty() && one.row.foreign.is_empty() }
 priv fn Combats.drop_all(mut combats: Combats) {
     combats.regions.clear()
     combats.by_address.clear()
@@ -130,7 +130,7 @@ priv fn Combats.drop_all(mut combats: Combats) {
     combats.told = .None
 }
 /// Puts what was read of an object to what is known of its region. Answers the region's place if anything differs.
-priv fn Combats.take(mut combats: Combats, found: Found) -> Option<u64> {
+fn Combats.hold(mut combats: Combats, found: Found) -> Option<u64> {
     if found.since is .Some(since) {
         let place = combats.by_address.lookup(found.address)?
         let own = splice(mut combats.regions[place].row.own, since, found.holder, 0)
