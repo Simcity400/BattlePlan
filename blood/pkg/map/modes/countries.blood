@@ -23,7 +23,7 @@ fn country_columns(stock: Stock, mut wanted: map.hour.Wanted) {
         .Diplomacy => {
             for column in [MEMBER_OF, OPINION, SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL] { wanted.number(column) }
             for column in [WAR_GOALS, DIRECTED_WARS] { wanted.bytes(column) }
-            want_reads(mut wanted, record.derive.wars.READS)
+            wanted.add_reads(record.derive.wars.READS)
         }
         _ => {}
     }

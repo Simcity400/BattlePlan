@@ -12,7 +12,7 @@ fn script_columns(mut wanted: map.hour.Wanted) {
     for stock in [Stock.Factions, Stock.Players, Stock.Ideology, Stock.Diplomacy] { country_columns(stock, mut wanted) }
     state_columns(.States, mut wanted)
     for column in [SINGLE_HOLDER, STATE_HELD_BY, LAND_HELD_BY] { wanted.number(column) }
-    want_reads(mut wanted, EVENT_READS)
+    wanted.add_reads(EVENT_READS)
 }
 
 /// The strength of an area whose script says nothing of a band.
@@ -295,17 +295,17 @@ priv fn ScriptRun.style_of(run: ScriptRun, layer: content.map.scripted_map_modes
         .False => return .None
         .Unknown(missing) => fail Refusals { why: [one.message.clone() for one in missing] }
     }
-    let alpha = share_in(mut evaluator, b"alpha")?
+    let alpha = run.share_in(mut evaluator, b"alpha")?
     if alpha <= 0.0f32 { return .None }
-    let color = [share_in(mut evaluator, b"red")?, share_in(mut evaluator, b"green")?, share_in(mut evaluator, b"blue")?, alpha]
-    let pulse = temp_in(mut evaluator, b"highlighted")? != 0
-    let fill = if layer.thickness { temp_in(mut evaluator, b"thickness")?.to_f32() / WHOLE.to_f32() } else { 1.0f32 }
+    let color = [run.share_in(mut evaluator, b"red")?, run.share_in(mut evaluator, b"green")?, run.share_in(mut evaluator, b"blue")?, alpha]
+    let pulse = run.temp_in(mut evaluator, b"highlighted")? != 0
+    let fill = if layer.thickness { run.temp_in(mut evaluator, b"thickness")?.to_f32() / WHOLE.to_f32() } else { 1.0f32 }
     .Some(record.derive.Style { color: [packed_channel(color[0]).to_u8(), packed_channel(color[1]).to_u8(), packed_channel(color[2]).to_u8(), packed_channel(color[3]).to_u8()], pulse, fill })
 }
 
 /// A variable that the script may have set, 0 when it did not.
-priv fn temp_in(mut evaluator: script.triggers.Evaluator, name: [u8]) -> i64 fails { Refusals } {
-    match evaluator.temp_value(name) {
+priv fn ScriptRun.temp_in(run: ScriptRun, mut evaluator: script.triggers.Evaluator, name: [u8]) -> i64 fails { Refusals } {
+    match evaluator.temp_value(run.given, name) {
         .None => 0
         .Some(.Ok(value)) => value
         .Some(.Err(failure)) => fail Refusals { why: [failure.message.clone()] }
@@ -313,4 +313,4 @@ priv fn temp_in(mut evaluator: script.triggers.Evaluator, name: [u8]) -> i64 fai
 }
 
 /// The same as a fraction between 0 and 1.
-priv fn share_in(mut evaluator: script.triggers.Evaluator, name: [u8]) -> f32 fails { Refusals } { std.num.clamp(temp_in(mut evaluator, name)?, 0, WHOLE).to_f32() / WHOLE.to_f32() }
+priv fn ScriptRun.share_in(run: ScriptRun, mut evaluator: script.triggers.Evaluator, name: [u8]) -> f32 fails { Refusals } { std.num.clamp(run.temp_in(mut evaluator, name)?, 0, WHOLE).to_f32() / WHOLE.to_f32() }

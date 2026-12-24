@@ -86,20 +86,11 @@ pub fn Dominance.nothing() -> Dominance { Dominance { attributes: [], refused: [
 
 /// Adds the columns that `Dominance.read` reads.
 pub fn Dominance.wants(mut wanted: map.hour.Wanted) {
-    want_reads(mut wanted, record.derive.naval.CONTROL_READS)
-    want_reads(mut wanted, record.derive.wars.READS)
+    wanted.add_reads(record.derive.naval.CONTROL_READS)
+    wanted.add_reads(record.derive.wars.READS)
     for column in [CLAIM_CURRENT, CLAIM_PREVIOUS, TUPLE_FIRST, TUPLE_SECOND] { wanted.number(column) }
     wanted.bytes(DIRECTED_WARS)
     wanted.bytes(LITERAL)
-}
-
-/// Adds the columns that a rule of `record.derive` names.
-fn want_reads(mut wanted: map.hour.Wanted, reads: [record.derive.Reads]) {
-    for read in reads {
-        wanted.table(read.table)
-        let mask = record.derive.mask_of(read)
-        for at in 0..read.table.columns().len() { if mask >> at & 1 == 1 { wanted.add(record.file.Column { table: .Recorded(read.table.id()), field: .Value(at.to_u16()) }) } }
-    }
 }
 
 /// Works out the hour from the start. Values that were not read on the hour's own day count for nothing, as in the game: it asks

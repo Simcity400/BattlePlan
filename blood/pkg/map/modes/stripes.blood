@@ -147,8 +147,8 @@ pub fn Stripes.wants(mode: MapMode, with_choice: bool, mut wanted: map.hour.Want
     if mode.is(.StrategicAir) {
         for column in [RELATION_OTHER, LOOK_RED, LOOK_GREEN, LOOK_BLUE, PROVINCE_HELD_BY] { wanted.number(column) }
         if with_choice {
-            want_reads(mut wanted, map.reads.air.RANGE_READS)
-            want_reads(mut wanted, record.derive.air.BASE_READS)
+            wanted.add_reads(map.reads.air.RANGE_READS)
+            wanted.add_reads(record.derive.air.BASE_READS)
             for column in [SHIP_FORCE, FORCE_MISSION, FORCE_PROVINCE] { wanted.number(column) }
         }
     }
