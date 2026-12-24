@@ -124,14 +124,14 @@ priv fn measure(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.
                 let own = Split {}
                 let taken = std.perf.heap_allocs()
                 let begun = std.perf.now_ns()
-                if what == "move" { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, cx) } else if what == "wheel" {
+                if what == "move" { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done) } else if what == "wheel" {
                     let meant = s.w.wheel(s.given, at, draw.marks.Point { x: 0.0, y: by }, .Free, f)
-                    obey(mut s, meant, mut done, cx)
+                    obey(mut s, meant, mut done)
                 }
                 let is_built = renew_timed(mut s, mut own, cx, design)
                 let clock = std.perf.now_ns()
                 let (_, meant) = s.w.step(s.given, time, cx)
-                obey(mut s, meant, mut done, cx)
+                obey(mut s, meant, mut done)
                 own.step = since(mut clock)
                 let card = card_of(mut s, cx)
                 own.card = since(mut clock)

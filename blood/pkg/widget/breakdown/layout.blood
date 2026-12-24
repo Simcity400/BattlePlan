@@ -15,7 +15,7 @@ pub fn Given.picture(given: Given, opened: Opened) -> draw.marks.Stamp {
 /// what it showed is gone. Where nothing has changed since the last time it does nothing.
 pub fn Given.tell(given: Given, mut opened: Opened, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     if to.data is .Some(_) && opened.memo.told == told_stamp(given, opened, to, cx) { return }
-    if opened.follow(given.now) { w.list = widget.core.ListState {} }
+    if opened.follow(given.now) { widget.family.forget_list(mut w) }
     to.data = .Some(given.picture(opened))
     to.level = opened.level()
     to.foot = given.now.foot(opened, w.body_cx(to, cx))
@@ -36,10 +36,12 @@ priv fn path_key(path: [Step]) -> draw.marks.Key {
 @derive(Copy)
 priv struct DrawnPart { key: draw.marks.Key, made_of: draw.marks.Stamp, number: u64 }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout. `missing`: what it says where the subject
-/// of the widget has no parts at this hour. `data`: whose layout this is, and `tree` which of its parts are below which.
+/// of the widget has no parts at this hour. `data`: whose layout this is, and `tree` which of its parts are below which. `rules`:
+/// how far a click may go, in the look of this layout.
 pub struct Layout {
     priv data: draw.marks.Stamp
     priv tree: Tree
+    priv rules: draw.style.FrameStyle
     pub body: draw.marks.Rect
     priv laid: Laid
     priv level: Level
@@ -280,7 +282,7 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
     let chosen = own.spec.form
     if is_subject_gone(own, tree, opened) {
         let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
-        return Layout { data: given.stamp, tree, body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
+        return Layout { data: given.stamp, tree, rules: cx.styles.frame.clone(), body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
     }
     let fresh = is_fresh(own, opened, cx)
     let t = trial_of(opened, room.list, body, fresh, given.is_expanded, given.is_cell, cx)
@@ -300,7 +302,7 @@ priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut
     if !fresh && form is .Ring && last.is_ring && last.hidden == own.spec.hidden { is_moved = keep_order(mut level.parts, last.sectors) }
     let laid = if done is .Some(own_done) && !is_moved { own_done.1 } else { lay_form(own, t, level, form, opened.is_legend_open, cx) }
     if given_up is .Some(natural) { laid.natural = natural }
-    Layout { body, level, drawn: [], is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, tree, opened), starts: [entry.span.0 for entry in laid.entries], laid, data: given.stamp, tree }
+    Layout { rules: cx.styles.frame.clone(), body, level, drawn: [], is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, tree, opened), starts: [entry.span.0 for entry in laid.entries], laid, data: given.stamp, tree }
 }
 /// Whether the form would hide too much behind others, so that a list is better.
 priv fn judged(own: Breakdown, tree: Tree, t: Trial, move first: Tried, mut shades: Shades, cx: widget.core.Cx) -> (Tried, bool) needs { value.missing.Met, sys.maths.C64 } {

@@ -52,9 +52,8 @@ pub const ORDER_OPTION: str = "laneOrder"
 pub const PICKS_OPTION: str = "regions"
 
 /// Obeys an input. What it asks of the page is answered.
-pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input, cx: widget.core.Cx) -> Vec<widget.family.Intent> {
+pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let own = given.now
-    let f = cx.styles.frame
     let asked: Vec<widget.family.Intent> = []
     let before = state.clone()
     match input {
@@ -62,7 +61,7 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: 
             state.at = .Some(at)
             if std.mem.replace(mut state.drag, .None) is .Some(drag) {
                 drag.at = at
-                if (at.y - drag.from.y).abs() > f.click_slop { drag.is_moved = true }
+                if (at.y - drag.from.y).abs() > l.rules.click_slop { drag.is_moved = true }
                 state.drag = .Some(drag)
             }
         }
@@ -72,7 +71,7 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: 
             state.drag = .None
             if is_held(before) {
                 let order = l.base.clone()
-                let _ = put_held(mut order, own, before, l.geo.row_height + cx.styles.heat_lanes.row_gap.round(), l.geo.rows_top, track_of(l).held(w.list.scroll.at()))
+                let _ = put_held(mut order, own, before, l.geo, track_of(l).held(w.list.scroll.at()))
                 let keys = [own.lanes[i].key.text.clone() for i in order]
                 asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
                 state.order = .Some(keys)
@@ -82,7 +81,7 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: 
     }
     // Without lanes there is nothing to walk to; the list of the core does not know lists without rows.
     let event: Option<widget.core.ListEvent> = .None
-    if !(own.lanes.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, Rows { given, laid: l }, f) }
+    if !(own.lanes.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, Rows { given, laid: l }, l.rules) }
     if event is .Some(meant) { if meant is .Activate(key) { if target_at(own, l, key) is .Some(target) { choose(mut state, own, l, target, mut asked) } } else { asked.push(.Menu) } }
     // Another picture only when something of it is another one: not for every step of the pointer.
     if is_held(before) || is_held(state) { if before.drag != state.drag { state.revision += 1 } }

@@ -122,3 +122,84 @@ test "an order ends with the lanes it is made of" {
         assert (state.order is .Some(_)) == (order == ["l1", "l0", "l2"])
     }
 }
+priv fn Page.tell(mut page: Page, input: widget.core.Input) { if page.laid is .Some(l) { let _ = obey_lanes(mut page.w, mut page.state, page.own, l, input) } }
+/// Takes a lane by its name with the mouse. Answers where.
+priv fn Page.grab(mut page: Page, lane: u64) -> draw.marks.Point {
+    let at = draw.marks.Point { x: 0.0, y: 0.0 }
+    let input: widget.core.Input = .Leave
+    if page.laid is .Some(l) {
+        let rect = lane_box(l, lane)
+        at = draw.marks.Point { x: rect.x0 + 12.0, y: rect.y0 + rect.height() * 0.5 }
+        input = .Press { at, over: .Some(widget.core.Over { key: l.work.keys[lane].place, rect, local: at }), button: .Primary }
+    }
+    page.tell(input)
+    at
+}
+/// The lanes that are seen: their numbers, `^` for one that is held, and their places.
+priv fn Page.seen(page: Page) -> str { if page.laid is .Some(l) { std.text.join([ "${p.at}${if p.is_lifted { "^" } else { "" }}@${l.tops[p.at].0.to_i32()}" for p in l.visible], " ") } else { "" } }
+test "a lane that is let go without another order stands where it was" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        // The pointer is lost, it is put down where it was, or it is brought back within one frame.
+        for way in 0..3u64 {
+            let page = Page.of(some_lanes(4))
+            page.show(kit)
+            page.rest(kit)
+            let first = page.seen()
+            let at = page.grab(1)
+            let to = draw.marks.Point { x: at.x, y: at.y + (if way == 1 { 7.0f32 } else { 60.0f32 }) }
+            page.tell(.Move { at: to, over: .None })
+            page.show(kit)
+            assert page.seen() != first
+            if way == 0 { page.tell(.Leave) } else {
+                let end = if way == 1 { to } else { at }
+                page.tell(.Move { at: end, over: .None })
+                page.tell(.Release { at: end, over: .None, button: .Primary })
+            }
+            page.show(kit)
+            assert page.seen() == first
+        }
+    }
+}
+test "a lane is put down where it is shown, and held after as many pixels, at every zoom" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for zoom in [1.0f32, 1.5, 0.6] {
+            let count: u64 = 0
+            for step in 0..60u64 {
+                let page = Page.of(some_lanes(20))
+                page.given.zoom = zoom
+                page.given.height = 1400.0
+                page.show(kit)
+                let at = page.grab(0)
+                let to = draw.marks.Point { x: at.x, y: at.y + 200.0 * zoom + step.to_f32() * 7.0 }
+                page.tell(.Move { at: to, over: .None })
+                page.show(kit)
+                let shown: Vec<str> = if page.laid is .Some(l) { [l.work.names[i].clone() for i in l.order] } else { [] }
+                page.tell(.Release { at: to, over: .None, button: .Primary })
+                if page.state.order is .Some(asked) { count += 1; assert asked == shown }
+            }
+            assert count > 50
+            for (far, is_far) in [(3.5f32, false), (4.5f32, true)] {
+                let page = Page.of(some_lanes(3))
+                page.given.zoom = zoom
+                page.show(kit)
+                let at = page.grab(0)
+                page.tell(.Move { at: draw.marks.Point { x: at.x, y: at.y + far * zoom }, over: .None })
+                assert is_held(page.state) == is_far
+            }
+        }
+    }
+}
+test "the names of categories that the legend has no room for are said anew when they change" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(some_lanes(2))
+        page.own.now.spec.categories = [widget.heat.Category { key: "c$i", label: "Category $i" } for i in 0..60u64]
+        page.show(kit)
+        page.own.now.spec.categories[59].label = "Another"
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        assert page.w.kept.sheet.spoken().any({ node => node.said.name.contains("Another") })
+    }
+}

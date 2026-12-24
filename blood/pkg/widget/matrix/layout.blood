@@ -39,11 +39,13 @@ priv struct Heads { whole: Option<(f32, draw.text.Line)> = .None, rest: Option<(
 /// that was left, and the bar it shrinks from. `squared`: so many rows are shown because no more fit. `census`: what is met in
 /// the cells that are shown. `around`: a stamp of what all rows have in common. `is_settled`: laid out again, the same data
 /// would stand in the same order; rows of the same rank follow those that were shown before, which can be fewer than all.
+/// `rules`: how far a click may go, in the look of this layout.
 pub struct Layout {
     priv work: Work
     priv census: Census
     priv around: draw.marks.Stamp
     priv is_settled: bool
+    priv rules: draw.style.FrameStyle
     priv geo: Geo
     priv grid: Grid
     priv scroll: (f32, f32)
@@ -581,7 +583,7 @@ priv fn lay_cells(given: Given, state: State, room: widget.core.BodyGiven, move 
         if old.columns != columns { entered.1 = [key.clone() for key in columns if !old.columns.contains(key)] }
     }
     let l = Layout {
-        work, census: fit.census, around: draw.marks.Stamp { bits: 0 }, is_settled, geo: g.clone(), grid: fit.grid, scroll: (0.0, 0.0), window: 0.0, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: Heads {}, shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
+        work, census: fit.census, around: draw.marks.Stamp { bits: 0 }, is_settled, rules: cx.styles.frame.clone(), geo: g.clone(), grid: fit.grid, scroll: (0.0, 0.0), window: 0.0, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: Heads {}, shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
         is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, is_natural: is_natural && square is .None, spec: own.spec.clone(), numbered: 0, squared: square, list, picture: draw.marks.Stamp { bits: 0 }, asked: (room.list.clone(), room.across)
     }
     scroll_to(mut l, room)

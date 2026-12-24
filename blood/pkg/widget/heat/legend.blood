@@ -279,10 +279,7 @@ pub fn Legend.place_beside(legend: Legend, rect: draw.marks.Rect, step: f32, rad
     p.more = more_of(legend, shown, cx)
     p
 }
-pub fn LegendPlaced.is_same(a: LegendPlaced, b: LegendPlaced) -> bool { a.marks == b.marks && a.hits == b.hits && a.has_ramp == b.has_ramp }
 pub fn LegendPlaced.has_more(p: LegendPlaced) -> bool { p.hits.any({ hit => hit.id == widget.core.MORE_ID }) }
-/// Whether an entry with this id can be pointed at.
-pub fn LegendPlaced.holds(p: LegendPlaced, id: str) -> bool { p.hits.any({ hit => hit.id == id }) }
 pub fn LegendPlaced.stops(p: LegendPlaced) -> Vec<draw.marks.Rect> { [hit.rect for hit in p.hits] }
 
 /// All of it that can be seen, for the stamp of the part that draws it.

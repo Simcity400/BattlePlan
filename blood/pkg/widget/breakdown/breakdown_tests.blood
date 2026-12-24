@@ -126,16 +126,46 @@ test "a part is opened, saved, held and left again" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let own = three(.Parts)
         let opened = Opened.new()
-        assert opened.hold(["r:b"]) && opened.saved(own) == ["r:b", "n:Part b"] && opened.level() != Opened.new().level()
+        assert hold_steps(mut opened, ["r:b"]) && opened.saved(own) == ["r:b", "n:Part b"] && opened.level() != Opened.new().level()
         assert !opened.follow(own) && own.drill(opened) is .Some(_)
         // The widget's own subject is not left.
         opened.set_root(["r:b", "n:Part b"])
-        assert !opened.back() && own.drill(opened) is .None && !opened.hold(["r:a"])
+        assert !opened.back() && own.drill(opened) is .None && !hold_steps(mut opened, ["r:a"])
         // Saved places that cannot be read are passed over.
         assert read_steps(["o:x:", "o:3", "z", "o:3:b", "r:a"]) == [Step.Other { parent: .Some(value.RowKey.of("b")), from: 3 }, Step.Part(value.RowKey.of("a"))]
         // What is gone at another hour is left, and the list begins anew.
         let other = Opened.new()
         other.path = [Step.Part(value.RowKey.of("b"))]
         assert other.follow(losses(.Parts, [a_part("a", .None, 1)])) && other.path.is_empty()
+    }
+}
+priv fn Page.tell(mut page: Page, input: widget.core.Input) { if page.laid is .Some(l) { let _ = obey_breakdown(mut page.w, mut page.opened, page.own, l, input) } }
+priv fn Page.is_lit(page: Page) -> bool { if page.laid is .Some(l) { l.laid.centre is .Some(_) } else { false } }
+test "on a ring a part that the keyboard was on is left when the pointer moves" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(three(.Ring))
+        page.show(kit)
+        page.rest(kit)
+        page.tell(.Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 })
+        page.rest(kit)
+        assert page.is_lit()
+        page.tell(.Move { at: draw.marks.Point { x: 590.0, y: 390.0 }, over: .None })
+        page.rest(kit)
+        assert !page.is_lit()
+    }
+}
+test "a place that is held again is shown from its beginning" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(three(.Parts))
+        hold_breakdown(mut page.w, mut page.opened, ["r:b"])
+        page.show(kit)
+        page.rest(kit)
+        page.tell(.Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 })
+        page.rest(kit)
+        assert page.w.list.focus is .Some(_) && page.w.keep(page.given, HOUR, kit.cx())
+        hold_breakdown(mut page.w, mut page.opened, ["r:b"])
+        assert page.w.list.focus is .None && !page.w.keep(page.given, HOUR, kit.cx())
     }
 }

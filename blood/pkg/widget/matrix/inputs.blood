@@ -48,14 +48,14 @@ pub const ORDER_OPTION: str = "countryOrder"
 pub fn leave_matrix(mut w: widget.core.Widget, mut state: State) {
     if state.is_root { return }
     leave_cell(mut state)
-    w.list = widget.core.ListState {}
+    widget.family.forget_list(mut w)
 }
 /// Obeys an input. What it asks of the page is answered.
-pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let own = given.now
     if l.cell is .Some(open) {
         fix_path(mut state)
-        let asked = widget.breakdown.obey_breakdown(mut w, mut state.parts, open.given, open.laid, input, f)
+        let asked = widget.breakdown.obey_breakdown(mut w, mut state.parts, open.given, open.laid, input)
         if state.parts.path.is_empty() && !state.is_root { leave_matrix(mut w, mut state) }
         return asked
     }
@@ -67,7 +67,7 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l:
         .Wheel { by, .. } => w.scroll_across(w.across + by.x, l.geo.extent.0 - l.geo.grid.width())
         .Move { at, .. } => if std.mem.replace(mut state.drag, .None) is .Some(drag) {
             drag.at = at
-            if (if drag.is_column { at.x - drag.from.x } else { at.y - drag.from.y }).abs() > f.click_slop { drag.is_moved = true }
+            if (if drag.is_column { at.x - drag.from.x } else { at.y - drag.from.y }).abs() > l.rules.click_slop { drag.is_moved = true }
             state.drag = .Some(drag)
         }
         .Leave => state.drag = .None
@@ -84,9 +84,11 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l:
         }
         _ => {}
     }
-    // Without rows there is nothing to walk to; the list of the core does not know lists without rows.
+    // Without rows there is nothing to walk to; the list of the core does not know lists without rows. And where a cell was opened
+    // since the last build, the list is that of its parts already: what still means the matrix does not walk or scroll it.
     let event: Option<widget.core.ListEvent> = .None
-    if !(l.rows.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, Rows { given, laid: l }, f) }
+    let is_walk = input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }
+    if !(l.rows.is_empty() && is_walk || (is_walk || input is .Wheel { .. } | .Key { nav: .Char(_), .. }) && is_opening(given, state, l)) { event = w.obey(input, Rows { given, laid: l }, l.rules) }
     if w.list.focus is .Some(key) { if target_at(own, l, key) is .Some(target) { if target is .Column(_) | .Legend(_) { w.list.focus = .None } } }
     let .Some(meant) = event else { return asked }
     let .Activate(key) = meant else { asked.push(.Menu); return asked }
@@ -100,6 +102,8 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l:
     if target is .Legend(id) { if id == widget.core.MORE_ID { state.is_legend_open = !state.is_legend_open } else { asked.push(widget.family.toggle_entry(own.spec.hidden, id)) } }
     asked
 }
+/// Whether a cell was opened that the last build does not show yet.
+priv fn is_opening(given: Given, state: State, l: Layout) -> bool { if state.opened is .Some(cell) { can_open(given.now, cell.0, cell.1) && l.picture != given.picture(state) } else { false } }
 /// The keyboard goes on to the next column, or back to the row itself.
 priv fn step_column(mut w: widget.core.Widget, own: Matrix, l: Layout, is_right: bool) {
     let .Some(focus) = w.list.focus else { return }

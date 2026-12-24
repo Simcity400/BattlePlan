@@ -13,10 +13,10 @@ priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design:
     match s.family { .Breakdowns => s.breakdown.build(mut s.w, s.given, fades, cx, design), .Lanes => s.lanes.build(mut s.w, s.given, fades, cx, design), .Matrices => s.matrix.build(mut s.w, s.given, fades, cx, design) }
     true
 }
-priv fn tell(mut s: Shown, input: widget.core.Input, mut done: Vec<str>, cx: widget.core.Cx) {
+priv fn tell(mut s: Shown, input: widget.core.Input, mut done: Vec<str>) {
     // The steps of lanes are the page's, and so is the way back from them.
     if s.family is .Lanes && input is .Key { nav: .Escape, .. } && s.lanes.is_drilled() { s.lanes.leave(.None); return }
-    let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input, cx.styles.frame), .Lanes => s.lanes.obey(mut s.w, input, cx), .Matrices => s.matrix.obey(mut s.w, input, cx.styles.frame) }
+    let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input), .Lanes => s.lanes.obey(mut s.w, input), .Matrices => s.matrix.obey(mut s.w, input) }
     for own in asked { done.push(intent_text(own)) }
 }
 priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -128,7 +128,7 @@ priv fn intent_text(intent: widget.family.Intent) -> str {
     }
 }
 priv fn control_text(control: widget.core.Control) -> str { match control { .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand", .Crumb(n) => "Crumb($n)", .Total => "Total", .Scope => "Scope" } }
-priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, cx: widget.core.Cx) {
+priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>) {
     match meant {
         .Nothing | .Used => {}
         .Control(control) => match control {
@@ -139,8 +139,8 @@ priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, cx: wid
         .IconMenu(_) => done.push("icon")
         .Action(action) => done.push("do ${action.label()}")
         .Body { input, then } => {
-            tell(mut s, input, mut done, cx)
-            if then is .Some(more) { tell(mut s, more, mut done, cx) }
+            tell(mut s, input, mut done)
+            if then is .Some(more) { tell(mut s, more, mut done) }
         }
     }
 }
@@ -152,32 +152,32 @@ priv fn act(mut s: Shown, mut g: Given, mut out: str, cx: widget.core.Cx) needs 
     let now = g.number()
     let done: Vec<str> = []
     match what {
-        0 | 1 => { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, cx) }
-        2 => { let meant = s.w.leave(s.given); obey(mut s, meant, mut done, cx) }
+        0 | 1 => { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done) }
+        2 => { let meant = s.w.leave(s.given); obey(mut s, meant, mut done) }
         3 | 4 | 5 => {
             let button: widget.core.Button = if g.flag() { .Secondary } else { .Primary }
             let first = s.w.move_to(s.given, at)
-            obey(mut s, first, mut done, cx)
+            obey(mut s, first, mut done)
             let second = s.w.press(s.given, at, button, f)
-            obey(mut s, second, mut done, cx)
+            obey(mut s, second, mut done)
             let third = s.w.release(s.given, at, button)
-            obey(mut s, third, mut done, cx)
+            obey(mut s, third, mut done)
         }
         6 | 7 => {
             let meant = s.w.key(s.given, NAVS[g.number()], widget.core.Mods {}, now, f)
-            obey(mut s, meant, mut done, cx)
+            obey(mut s, meant, mut done)
         }
         8 => {
             let first = s.w.move_to(s.given, at)
-            obey(mut s, first, mut done, cx)
+            obey(mut s, first, mut done)
             let second = s.w.press(s.given, at, .Primary, f)
-            obey(mut s, second, mut done, cx)
+            obey(mut s, second, mut done)
         }
         9 => {
             let first = s.w.move_to(s.given, at)
-            obey(mut s, first, mut done, cx)
+            obey(mut s, first, mut done)
             let second = s.w.release(s.given, at, .Primary)
-            obey(mut s, second, mut done, cx)
+            obey(mut s, second, mut done)
         }
         12 => { let _ = s.w.tab(g.flag()) }
         _ => {
@@ -185,7 +185,7 @@ priv fn act(mut s: Shown, mut g: Given, mut out: str, cx: widget.core.Cx) needs 
             let is_free = g.flag()
             let across = g.float()
             let meant = s.w.wheel(s.given, at, draw.marks.Point { x: across, y: g.float() }, if is_free { .Free } else { .Notches(turns) }, f)
-            obey(mut s, meant, mut done, cx)
+            obey(mut s, meant, mut done)
         }
     }
     out.push("did $what ${std.text.join(done, ";")}\n")
@@ -245,7 +245,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 let reduced = g.flag()
                 let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
                 let done: Vec<str> = []
-                obey(mut s, meant, mut done, cx)
+                obey(mut s, meant, mut done)
                 let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
                 if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
                 let _ = renew(mut s, SOFT, cx, design)

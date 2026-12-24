@@ -103,6 +103,7 @@ fn intent_text(intent: &Intent) -> String {
     }
 }
 pub static WALKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DRAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
 const NAVS: [Nav; 14] = [Nav::Activate, Nav::Down, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Right, Nav::Left, Nav::Escape, Nav::Char('s'), Nav::Menu, Nav::Right];
 
@@ -138,6 +139,7 @@ where
     let mut now = 0u64;
     let mut at = Point::new(0.0, 0.0);
     let steps = start.map_or(4 + d.below(4), |own| own.steps);
+    let drags = DRAGS.load(Ordering::Relaxed);
     for step in 0..steps {
         if d.one_in(10) {
             look = 1 - look;
@@ -176,7 +178,7 @@ where
             let _ = panel.set_model(Valid::new(made).unwrap(), next.map(|m| Valid::new(m).unwrap()));
         }
         F::page(d, given, &mut panel);
-        if d.one_in(9) {
+        if d.one_in(if drags { 3 } else { 9 }) {
             let zoom = [1.0, 0.8, 1.25, 1.5][d.below(4) as usize];
             panel.set_zoom(zoom);
             given.word("zoom");
@@ -195,10 +197,10 @@ where
         }
         writeln!(out, "step {step}").unwrap();
         see(&mut panel, &mut seen, out, false);
-        for _ in 0..d.below(5) {
+        for _ in 0..if drags { 2 + d.below(5) } else { d.below(5) } {
             let room = panel.picture_rect().unwrap();
             if !d.one_in(4) {
-                at = match d.below(6) {
+                at = match if drags { [3, 3, 3, 0][d.below(4) as usize] } else { d.below(6) } {
                     0 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y0 + d.below(30) as f32),
                     1 => Point::new(room.x1 + cx.styles.frame.rail_gap + 1.0, room.y0 + d.below(size.1 as u64) as f32),
                     2 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y1 - d.below(30) as f32),
@@ -209,7 +211,7 @@ where
             now += d.below(700);
             let walks = WALKS.load(Ordering::Relaxed);
             let is_back = walks && panel.drill().is_some() && d.one_in(3);
-            let what = if is_back || walks && d.one_in(3) { 6 } else { d.below(13) };
+            let what = if drags && !d.one_in(8) { [8, 0, 0, 0, 9, 9, 2, 10][d.below(8) as usize] } else if is_back || walks && d.one_in(3) { 6 } else { d.below(13) };
             given.word("act");
             given.int(what as u32);
             given.float(at.x);

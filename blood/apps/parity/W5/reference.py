@@ -26,9 +26,12 @@ in it. And what is lit under the pointer fades at the pace of other things once 
 kept. A row that is held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there.
 And scripts are told of the rows of a matrix without columns, which shows none. While a cell is opened the keyboard stops at the entries of
 the matrix's own legend, which are not there. A row that is put down goes among the rows as they were given, not as they are shown, where
-some have the same rank. And a row that is new when an order of rows ends for it stands there at once, where others slide in. After new data
-the hover card does not say what a click does until the pointer moves to another place, and is missing if it says nothing else. It is looked
-up by the step after a build; as a sheet is looked at here before that step, the driver asks for it (look_again).
+some have the same rank. And a row that is new when an order of rows ends for it stands there at once, where others slide in. A lane that is
+taken with the mouse or let go keeps the cut that it had, so that it is seen beyond the lanes or cut off where it is held. And where a ring
+has both the pointer and the keyboard, the hover card of the keyboard's part says what a click on the other one does.
+
+That the hover card says what a click does is looked up by the step after a build. As a sheet is looked at here before that step, the driver
+asks for it (look_again). That is no fault.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -84,6 +87,8 @@ REPAIRED = [
     }
 
     fn drillable(model: &LanesModel)"""),
+    ("widget-heat/src/lanes/layout.rs", "(head == p.done_stamp && unclamped &&", "(p.lifted == (lifted == Some(i)) && head == p.done_stamp && unclamped &&"),
+    ("widget-core/src/panel.rs", "Tooltip { click: self.click.or(tip.click), inside, ..tip }", "Tooltip { click: self.click.filter(|_| F::hovered(&self.state).as_ref() == Some(&target)).or(tip.click), inside, ..tip }"),
     ("widget-heat/src/lanes/marks.rs", "    out.group(Key::of((\"heat-lanes\", \"under\")), l.overlay, |out| under(model, l, state, cx, out));\n", "    under(model, l, state, cx, out);\n"),
     ("widget-heat/src/matrix/family.rs", "        for p in &layout.visible {\n            let subject: Arc<str> = p.key.0.clone();\n", "        for p in layout.visible.iter().filter(|_| !marks::says_nothing(model, layout)) {\n            let subject: Arc<str> = p.key.0.clone();\n"),
     ("widget-heat/src/matrix/family.rs", "        layout.legend_marks.hits.iter().map(", "        layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("),
