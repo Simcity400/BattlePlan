@@ -147,6 +147,7 @@ priv fn Trade.scan(mut trade: Trade, ways: [Way]) {
 priv const TWINS: str = "two resources map rows share one key"
 /// Brings the rows into the order of their keys. A table in which two have the same one isn't believed.
 priv fn in_order<T>(mut rows: Vec<T>, outcome: engine.memory.Outcome, key: T -> u64) -> engine.memory.Outcome {
+    if outcome is .Unavailable(why) { return .Unavailable(why.clone()) }
     rows.sort_by { a, b => key(a).cmp(key(b)) }
     for i in 1..std.num.max(rows.len(), 1) { if key(rows[i - 1]) == key(rows[i]) { return .Unavailable(TWINS) } }
     outcome.clone()

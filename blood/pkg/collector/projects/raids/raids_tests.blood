@@ -38,7 +38,7 @@ test "how often the end of a raid was withheld is counted by the reason" {
     raids.count_refusals(one)
     let told = raids.completion()
     assert told.refused == 3
-    assert std.json.encode(told) == "\{\"refused\":3,\"refusals\":\{\"raid completion country handle unlinked\":1,\"raid end date unreadable\":2\},\"scope\":\"cumulative withheld raid completion date or completion country fields; other raid fields remain recorded\"\}"
+    assert std.json.encode(told) == "{\"refused\":3,\"refusals\":{\"raid completion country handle unlinked\":1,\"raid end date unreadable\":2},\"scope\":\"cumulative withheld raid completion date or completion country fields; other raid fields remain recorded\"}"
 }
 
 test "a country's modifiers are lent as long as it is the same country with the same list" {
