@@ -187,8 +187,8 @@ priv fn came_over(number: u64, pointer: u64, surface: u64) {
 /// The way of a scroll, in parts of a point of which 256 make one.
 @c_fn("window_wayland_axis")
 pub fn wayland_axis(number: u64, pointer: u64, _time: u32, axis: u32, by: i32) {
-    let by = by.to_i64()
-    add(number, pointer, if axis == VERTICAL { window.input.Scroll { down: by } } else { window.input.Scroll { right: by } })
+    let way = by.to_i64()
+    add(number, pointer, if axis == VERTICAL { window.input.Scroll { down: way } } else { window.input.Scroll { right: way } })
 }
 
 /// The same from an old compositor, which has no frames.

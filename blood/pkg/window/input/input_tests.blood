@@ -35,7 +35,7 @@ test "AltGr picks a character and is no modifier" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []
     // Q of a German keyboard, where Windows says that Ctrl and Alt are down; the text itself comes from SDL.
-    let mods = held(NUM_LOCK | ALT, false, true, true, false, true)
+    let mods = Down { ctrl: true, alt: true, alt_graph: true }.held(NUM_LOCK | ALT)
     assert mods == NUM_LOCK | ALT_GRAPH && typing(mods) & ALT_GRAPH != 0
     assert reader.key(pressed(20, '@', mods), mut out) is .Nothing
     reader.typed("@", mut out)
@@ -45,7 +45,7 @@ test "AltGr picks a character and is no modifier" {
 test "keys that are down when the keyboard goes are let go" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []
-    reader.modifiers(held(0, true, true, false, false, false), mut out)
+    reader.modifiers(Down { shift: true, ctrl: true }.held(0), mut out)
     reader.focused(false, mut out)
     assert out == [Event.Mods(Mods { ctrl: true, shift: true }), Event.Mods(Mods {}), Event.Focused(false)]
 }

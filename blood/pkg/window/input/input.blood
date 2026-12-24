@@ -227,15 +227,19 @@ pub const NUM_LOCK: u32 = 0x1000
 /// `SDL_KMOD_MODE`.
 pub const ALT_GRAPH: u32 = 0x4000
 
-/// SDL's number for the keys that Windows says are down. `told` is what SDL thinks; only its locks count. Windows holds Ctrl
-/// and Alt down while AltGr is, but AltGr is neither: it picks another character.
-pub fn held(told: u32, shift: bool, ctrl: bool, alt: bool, logo: bool, alt_graph: bool) -> u32 {
+/// What Windows says is down.
+@derive(Copy, Eq)
+pub struct Down { pub shift: bool = false, pub ctrl: bool = false, pub alt: bool = false, pub logo: bool = false, pub alt_graph: bool = false }
+
+/// The same in SDL's numbers. `told` is what SDL thinks; only its locks count. Windows holds Ctrl and Alt down while AltGr is,
+/// but AltGr is neither: it picks another character.
+pub fn Down.held(down: Down, told: u32) -> u32 {
     let keys = told & ~(SHIFT | CTRL | ALT | LOGO | ALT_GRAPH)
-    if shift { keys |= 0x1 }
-    if logo { keys |= 0x400 }
-    if alt_graph { return keys | ALT_GRAPH }
-    if ctrl { keys |= 0x40 }
-    if alt { keys |= 0x100 }
+    if down.shift { keys |= 0x1 }
+    if down.logo { keys |= 0x400 }
+    if down.alt_graph { return keys | ALT_GRAPH }
+    if down.ctrl { keys |= 0x40 }
+    if down.alt { keys |= 0x100 }
     keys
 }
 

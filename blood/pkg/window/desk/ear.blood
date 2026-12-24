@@ -299,8 +299,11 @@ const DECIMAL: u32 = 99
 /// what is down right now, also when it went down over another window; winit asked it with every key and every deed of the mouse.
 priv fn held_keys(told: u16) -> u32 needs { window.System } {
     if !(std.os.target() is .Windows) { return told.to_u32() }
-    let logo = is_down(0x5b) || is_down(0x5c)
-    window.input.held(told.to_u32(), is_down(0x10), is_down(0x11), is_down(0x12), logo, is_down(0xa5) && has_alt_graph())
+    let down = window.input.Down {
+        shift: is_down(0x10), ctrl: is_down(0x11), alt: is_down(0x12), logo: is_down(0x5b) || is_down(0x5c)
+        alt_graph: is_down(0xa5) && has_alt_graph()
+    }
+    down.held(told.to_u32())
 }
 
 /// By the `VK` number of the key.
