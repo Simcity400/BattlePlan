@@ -1,4 +1,4 @@
-/// `parity_r2 DIR`: the text of rows that `vectors.rs` wrote into DIR, against the text of the same rows read by our code.
+/// `parity_r2 DIR`: everything that blood/parity/R2/vectors.rs wrote into DIR against what our code reads, writes and answers.
 namespace parity_r2
 
 /// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
@@ -8,36 +8,71 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln("parity_r2 DIR")
         return 2
     }
-    let seen = Seen { tables: 0, rows: 0, bytes: 0, differ: 0, odd: 0, hurt: 0, refused: 0, said: std.bytes.Bytes.new() }
+    let seen = Seen { tables: 0, whole: 0, stored: 0, rows: 0, bytes: 0, differ: 0, odd: 0, hurt: 0, refused: 0, said: std.bytes.Bytes.new() }
     try {
         compare_all(args[0], mut seen)?
         compare_facts(args[0], mut seen)?
         compare_traces(args[0], mut seen)?
     } catch {
-        record.Invalid { why } => std.sys.Stdio.eprintln("refused: $why")
-        game.Refused { why } => std.sys.Stdio.eprintln("refused: $why")
-        std.Malformed { .. } => std.sys.Stdio.eprintln("a text of the Rust side is no text")
-        std.sys.IoError { .. } => std.sys.Stdio.eprintln("a file of the Rust side can't be read")
+        record.Invalid { why } => seen.stop("refused: $why")
+        game.Refused { why } => seen.stop("refused: $why")
+        std.Malformed { .. } => seen.stop("a text of the Rust side is no text")
+        std.sys.IoError { .. } => seen.stop("a file of the Rust side can't be read")
     }
-    seen.said.push_str("${seen.tables} tables, ${seen.rows} rows, ${seen.bytes} letters: ${seen.differ} tables differ\n")
+    seen.said.push_str("${seen.tables} tables, ${seen.whole} rows, ${seen.stored} bytes: columns, whole, as changes and read back; ${seen.rows} of the rows as text, ${seen.bytes} letters\n")
     seen.said.push_str("${seen.odd} rows that may break a rule, ${seen.hurt} damaged tables: ${seen.refused} refused, all as in the Rust app unless said otherwise\n")
+    seen.said.push_str("${seen.differ} differ\n")
     std.sys.Stdio.write_out(seen.said) catch { std.sys.IoError { .. } => return 1 }
     if seen.differ == 0 && seen.tables == 434 { 0 } else { 1 }
 }
 
-pub struct Seen { pub tables: u64, pub rows: u64, pub bytes: u64, pub differ: u64, pub odd: u64, pub hurt: u64, pub refused: u64, pub said: std.bytes.Bytes }
+pub struct Seen { pub tables: u64, pub whole: u64, pub stored: u64, pub rows: u64, pub bytes: u64, pub differ: u64, pub odd: u64, pub hurt: u64, pub refused: u64, pub said: std.bytes.Bytes }
 
-/// The rows after the changes, as text, up to as many as the Rust side wrote.
-fn compare<T: record.rows.Row + R2Text>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { record.Invalid, std.Malformed, std.sys.IoError } {
-    let file = std.sys.Fs.read("$folder/$name.rows")?
-    let at: u64 = 4
-    let skipped = record.codec.take_u32_le(file, mut at)?.to_u64()
-    at += skipped
+/// Nothing after this place was compared.
+priv fn Seen.stop(mut seen: Seen, why: str) {
+    seen.differ += 1
+    seen.said.push_str("$why\n")
+}
+
+/// The rows of a block, which have to give the same bytes when they are written again.
+priv fn rows_of<T: record.rows.Row>(file: [u8], mut at: u64, mut wrong: Vec<str>) -> Vec<T> from {} fails { record.Invalid } {
     let count = record.codec.take_u32_le(file, mut at)?.to_u64()
     let length = record.codec.take_u32_le(file, mut at)?.to_u64()
     let stored = record.codec.take(file, mut at, length)?
     let read: u64 = 0
     let rows: Vec<T> = record.rows.take_rows(count, stored, mut read)?
+    let again = std.bytes.Bytes.new()
+    record.rows.put_rows(rows, mut again)?
+    if read != length || again.view_of() != stored { wrong.push("rows are written differently") }
+    rows
+}
+
+/// A table's columns, its rows in two hours whole and as changes, and the later rows as text, name by name, up to as many as the
+/// Rust side wrote.
+fn compare<T: record.rows.Row + R2Text + std.Eq>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs, std.sys.Stdio } fails { record.Invalid, std.Malformed, std.sys.IoError } {
+    let wrong: Vec<str> = []
+    let columns: str = ""
+    for column in record.rows.Row.columns<T>() {
+        let step = if column.step is .Some(step) { "${step.raw} ${step.rounding.name()}" } else { "-" }
+        columns.push("${column.name}\t${column.kind.name()}\t$step\n")
+    }
+    if columns != std.sys.Fs.read_text("$folder/$name.columns")? { wrong.push("columns differ") }
+    let file = std.sys.Fs.read("$folder/$name.rows")?
+    let at: u64 = 0
+    let old: Vec<T> = rows_of(file, mut at, mut wrong)?
+    let rows: Vec<T> = rows_of(file, mut at, mut wrong)?
+    let count = rows.len()
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let changes = record.codec.take(file, mut at, length)?
+    let written = std.bytes.Bytes.new()
+    let _ = record.rows.put_changes_from(rows, old, mut written)?
+    if written.view_of() != changes { wrong.push("changes are written differently") }
+    seen.whole += old.len() + count
+    seen.stored += file.len()
+    let applied: u64 = 0
+    if record.rows.take_changes_onto(move old, changes, mut applied)? != rows || applied != length || at != file.len() { wrong.push("changes lead to other rows") }
+    for why in wrong { seen.said.push_str("$name: $why\n") }
+    if !wrong.is_empty() { seen.differ += 1 }
     let text: str = ""
     for row in rows[..std.num.min(count, 40)] {
         R2Text.put(row, mut text)

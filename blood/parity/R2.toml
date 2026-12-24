@@ -1,26 +1,37 @@
 unit = "R2"
 folders = ["pkg/record/tables/domains", "pkg/record/tables/base/day_night", "pkg/record/tables/base/kit_rows.blood", "pkg/record/tables/base/plain.blood"]
-rust = "copy blood/parity/R2/vectors.rs to crates/replay-data/examples/r2_vectors.rs, then python tools/boat.py build --release -p replay-data --example r2_vectors --out BIN, then BIN/r2_vectors OUT 300"
-blood = "python tools/blood.py build parity_r1.main -o BIN/r1.exe; python tools/blood.py build parity_r2.main -o BIN/r2.exe"
-compare = "BIN/r1.exe rows OUT TABLE ..; BIN/r2.exe OUT"
-inputs = "every row, event and hour is drawn by the Rust side and lies in OUT"
+rust = "copy blood/parity/R2/vectors.rs to crates/replay-data/examples/r2_vectors.rs, python tools/boat.py build --release -p replay-data --example r2_vectors --out BIN, then BIN/r2_vectors OUT 300"
+build = "python tools/blood.py build parity_r2.main -o BIN/r2.exe"
+blood = "BIN/r2 OUT"
+small = "BIN/r2_vectors SMALL 6 writes SMALL/every-table.rows, which is pkg/record/vectors/subjects.rows for the test of all tables"
+inputs = "every row, damage, event and hour is drawn by the Rust side and lies in OUT; the program prints what differs and ends with 1, also when a file is missing"
 
 [[case]]
 kind = "bytes"
 part = "NAME.columns, NAME.rows"
-what = "434 tables: the columns, 300 rows of two hours whole, the changes between them, and both read back; by parity_r1"
+what = "434 tables: the columns, 300 rows of two hours whole, the changes between them, both read back"
 
 [[case]]
 kind = "vectors"
 part = "NAME.text"
-what = "40 rows of each table as text, every value behind the name it has in Rust, so that no two columns or parts stand in each other's place"
+what = "40 rows of each table as text, every value behind its name in Rust, so that no two columns or parts stand in each other's place"
+
+[[case]]
+kind = "vectors"
+part = "NAME.odd, NAME.said"
+what = "240 rows of each table that may break its rules: taken by both, or refused in the same words"
+
+[[case]]
+kind = "vectors"
+part = "NAME.hurt, NAME.read"
+what = "150 damages of each table and 6,000 of the event feed: refused by both, or read as the same rows"
 
 [[case]]
 kind = "vectors"
 part = "NAME.drawn, facts.text"
-what = "what the functions of the rows answer"
+what = "what the functions of the rows answer, day and night among them"
 
 [[case]]
 kind = "vectors"
 part = "Script.drawn, Temperature.drawn, traces.text"
-what = "60 made-up games of script state over 60 hours each, 12 worlds of temperatures over 70 readings each, everything both hold after every step"
+what = "60 games of script state over 60 hours, 12 worlds of temperatures over 70 readings: everything both hold after every step"
