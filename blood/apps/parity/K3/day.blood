@@ -1,0 +1,336 @@
+/// The recorded day of Z6, played to our hooks: every call of a hook of the event feed with its registers, the memory as today's collector saw
+/// it there, and at each capture the row of the hour. Beside it the rows that today's collector wrote on that day.
+namespace parity_k3
+
+/// A hook's call that is to be looked at, at the place in the trace where today's collector read for it.
+priv struct Moment { call: u64, is_after: bool }
+priv struct Called { hook: u64, seen: collector.observe.events.feed.Seen, thread: u32, frame: u64, caller: u64 }
+
+/// The hooks of hooks.def, in its order: the name and the site.
+struct Line { name: str, site: exe.Rva, is_window: bool, asks: str }
+fn lines_of(text: str, is_window: bool) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    for row in std.text.split(text, "\n") {
+        if row == "" || std.text.starts_with(row, "FAMILY(") || std.text.starts_with(row, "MARKS(") { continue }
+        let words = std.text.split(row, ",")
+        let name = std.text.split(words[0], "(")[1].clone()
+        let site: str = "${game.text.trim(words[5])}"
+        let hex = std.text.replace(std.text.replace(std.text.replace(site, "WITHIN(", ""), ")", ""), "0x", "")
+        lines.push(Line { name, site: exe.Rva { at: hex_of(hex) }, is_window, asks: "${game.text.trim(words[4])}" })
+    }
+    lines
+}
+
+priv fn hex_of(text: str) -> u64 {
+    let value: u64 = 0
+    for byte in std.bytes.of_str(text) { value = value * 16 + (if byte >= 97 { byte - 87 } else { byte - 48 }).to_u64() }
+    value
+}
+
+/// Where in the trace each call is looked at. Today's collector reads behind the mark that its family has gone in, or, without one, right
+/// at the hook; and after the game's function behind the mark that it is back. Two kinds are otherwise: `ties` are calls whose way back is told
+/// by their family going in once more, and of the hook `late` the feed reads only when the family of politics, which has it, has gone out.
+priv fn plan_of(bytes: Vec<u8>, places: Map<u64, u64>, ties: [u64], late: u64) -> (Vec<Called>, Map<u64, Vec<Moment>>) fails { Failure } {
+    let trace = engine.trace.File.open(bytes.clone()) catch { halt => fail Failure { text: halt.text() } }
+    let calls: Vec<Called> = []
+    let plan: Map<u64, Vec<Moment>> = Map.new()
+    let hooks: Map<u32, u64> = Map.new()
+    // For each thread its newest call whose function wasn't called yet, with the place of the hook, and the calls it is inside of.
+    let newest: Map<u32, (u64, u64)> = Map.new()
+    let inside: Map<u32, Vec<Option<u64>>> = Map.new()
+    let waiting: Map<u32, u64> = Map.new()
+    let tied: Map<u32, u64> = Map.new()
+    let to_come: Map<u32, u64> = Map.new()
+    loop {
+        let next = trace.next() catch { halt => fail Failure { text: halt.text() } }
+        let .Some(step) = next else { break }
+        // A call that is still to be looked at: here, if its family goes in, or at its hook.
+        if step.kind is .Hook | .FamilyIn | .FamilyOut | .OriginalCalled | .OriginalReturned {
+            if waiting.lookup(step.thread) is .Some(call) {
+                let place = if step.kind == .FamilyIn { step.number } else { calls[call].frame }
+                plan.push_entry(place, Moment { call, is_after: false })
+                let _ = waiting.remove(step.thread)
+                if ties.any({ tie => tie == calls[call].hook }) { let _ = tied.insert(step.thread, call) }
+            } else if step.kind == .FamilyIn && step.body.len() >= 1 && step.body[0] == 1 {
+                if tied.lookup(step.thread) is .Some(call) {
+                    plan.push_entry(step.number, Moment { call, is_after: true })
+                    let _ = tied.remove(step.thread)
+                }
+            } else if step.kind == .FamilyOut {
+                if to_come.lookup(step.thread) is .Some(call) {
+                    plan.push_entry(step.number, Moment { call, is_after: true })
+                    let _ = to_come.remove(step.thread)
+                }
+            }
+        }
+        match step.kind {
+            .Site => {
+                let address = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+                if places.lookup(address) is .Some(line) { let _ = hooks.insert(step.what, line) }
+            }
+            .Hook => {
+                let own = hooks.lookup(step.what)
+                if own is .Some(hook) {
+                    let game_call = step.hook_call() catch { halt => fail Failure { text: halt.text() } }
+                    calls.push(Called { hook, seen: seen_of(game_call), thread: step.thread, frame: step.number, caller: game_call.stack[0] })
+                    let _ = waiting.insert(step.thread, calls.len() - 1)
+                    let _ = newest.insert(step.thread, (calls.len() - 1, 1))
+                } else { let _ = newest.insert(step.thread, (0, 0)) }
+            }
+            .OriginalCalled => {
+                let (call, is_ours) = newest.lookup(step.thread) ?? (0, 0)
+                inside.push_entry(step.thread, if is_ours == 1 { .Some(call) } else { .None })
+                let _ = newest.insert(step.thread, (0, 0))
+            }
+            .OriginalReturned => {
+                let open = inside.index_of_opt(step.thread) ?? { fail Failure { text: "a function came back that was never called" } }
+                let last = inside.pop_at(open) catch { std.NotFound { .. } => fail Failure { text: "a function came back that was never called" } }
+                if last is .Some(call) {
+                    calls[call].seen.result = if step.body.len() >= 8 { step.word(0) ?? 0 } else { 0 }
+                    if calls[call].hook == late { let _ = to_come.insert(step.thread, call) } else { plan.push_entry(step.number, Moment { call, is_after: true }) }
+                }
+            }
+            _ => {}
+        }
+    }
+    (calls, plan)
+}
+priv fn seen_of(call: engine.trace.Call) -> collector.observe.events.feed.Seen {
+    let arguments: [u64; 8] = [call.rcx, call.rdx, call.r8, call.r9, call.stack[5], call.stack[6], call.stack[7], call.stack[8]]
+    let registers: [u64; 16] = [call.r15, call.r14, call.r13, call.r12, call.r11, call.r10, call.r9, call.r8, call.rdi, call.rsi, call.rbp, call.rbx, call.rdx, call.rcx, call.rax, call.flags]
+    collector.observe.events.feed.Seen { arguments, result: 0, kept: [0; 2], registers, stack: call.rsp }
+}
+
+/// What the hooks of politics (K9) do for the feed, done by us as long as they aren't ported: the functions that take a decision tell it and name
+/// themselves as the cause, and the feed hears of each change of political power. Here it hears of it only where it tells the balance.
+priv const DECISION: exe.Rva = exe.Rva { at: 0x76fc80 }
+priv const TIMEOUT: exe.Rva = exe.Rva { at: 0x770f00 }
+const TARGETED: exe.Rva = exe.Rva { at: 0x77dab0 }
+
+/// The game's threads as this one plays them: what each has in our numbers of a thread.
+priv struct Threads { now: u32, numbers: Map<u32, Vec<u64>> }
+priv fn Threads.turn_to(mut threads: Threads, thread: u32) needs { collector.slots.Native } {
+    if threads.now == thread { return }
+    let first = std.arena.Ordinal.index(collector.slots.Local.EventFeedCause)
+    let last = std.arena.Ordinal.index(collector.slots.Local.EventWindowReloading)
+    let kept: Vec<u64> = []
+    for i in first..=last {
+        let local: collector.slots.Local = std.arena.Ordinal.of(i)
+        kept.push(local.load())
+    }
+    let _ = threads.numbers.insert(threads.now, move kept)
+    let next = threads.numbers.lookup(thread) ?? Vec.filled(last - first + 1, 0u64)
+    for i in first..=last {
+        let local: collector.slots.Local = std.arena.Ordinal.of(i)
+        local.store(next[i - first])
+    }
+    threads.now = thread
+}
+fn enter(route: record.tables.domains.events.EventFeedRoute) -> collector.observe.events.feed.Inside needs { collector.slots.Native } {
+    let before = collector.observe.events.feed.Inside.now()
+    let inside = before
+    inside.route = route
+    inside.within = before.route
+    inside.ally = .None
+    inside.reason = .None
+    inside.flags = 0
+    inside.go()
+    before
+}
+/// The political power of a country, as today's collector read it last.
+priv fn power_at(country: u64) -> i64 needs { engine.memory.Memory } {
+    let status = engine.memory.read<u64>(country + engine.country.Country.POLITICAL_STATUS.offset) ?? 0
+    if status == 0 { return 0 }
+    engine.memory.read<i64>(status + engine.parts.PoliticalStatus.POLITICAL_POWER.offset) ?? 0
+}
+
+/// The capture mark of a step that closed the gate.
+priv const CAPTURE: u32 = 1
+
+/// `defs`: our two hooks.def, first that of the feed.
+fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.Fs, std.sys.Stdio, sys.files.Native, collector.slots.Native, collector.memory.Keeping, std.tasks.Tasks } fails { Failure } {
+    let bytes = read_file(trace_path)?
+    let trace = engine.trace.File.open(bytes.clone()) catch { halt => fail Failure { text: halt.text() } }
+    let base = trace.base
+    let file = read_file(game_path)?
+    let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(game_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game_path" } }
+    let keywords = installed.tables.keywords.get_view() catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
+    let lines = lines_of(read_file(defs[0])?.into_str() ?? "", false)
+    let of_feed = lines.len()
+    for line in lines_of(read_file(defs[1])?.into_str() ?? "", true) { lines.push(line.clone()) }
+    let own = lines.len()
+    for (name, site) in [("decision", DECISION), ("decision_timeout", TIMEOUT)] { lines.push(Line { name: name.clone(), site, is_window: false, asks: "BOTH" }) }
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..lines.len() { if located.find(lines[i].site) is .Some(address) { let _ = places.insert(address, i) } else { std.sys.Stdio.eprintln("${lines[i].name} is withheld") } }
+    let ties: Vec<u64> = [i for i in 0..lines.len() if lines[i].name == "war_tied" || lines[i].name == "annex_done"]
+    let late = lines.find_index({ line => line.site == TARGETED }) ?? 0
+    let (calls, plan) = plan_of(bytes, places, ties, late)?
+    let text: str = ""
+    let counts: Vec<u64> = Vec.filled(lines.len(), 0u64)
+    let words = keywords.fixed_words()
+    let nobody = record.tables.domains.events.EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }
+    let feed = collector.observe.events.feed.Feed.new(.None, nobody) catch { engine.memory.Refused { why } => fail Failure { text: why } }
+    let events: Vec<collector.core.Event> = []
+    let number: u64 = 0
+    let threads = Threads { now: 0, numbers: Map.new() }
+    let before: Map<u64, collector.observe.events.feed.Inside> = Map.new()
+    let powers: Map<u64, i64> = Map.new()
+    let last: str = "nothing"
+    provide { engine.trace.Replayed(move trace), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+        collector.observe.events.feed.open() catch { collector.core.Failure { why } => fail Failure { text: why } }
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => {
+                write_file(out, text)?
+                fail Failure { text: "$last: ${halt.text()}, base ${std.text.fmt_hex_u64(base, 0)}" }
+            } }
+            let .Some(step) = next else { break }
+            if step.kind == .GateClosed && step.what == CAPTURE {
+                let hooks = collector.observe.events.feed.Hooks { feed: .None, others: true, verdicts: .None, windows: .None }
+                let row = feed.look(events, 1, step.hour, false, hooks)
+                feed.settled()
+                events.clear()
+                push_row(mut text, step.hour, row)
+                if powers.is_empty() {
+                    let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+                    if (try engine.country.CountryReader.new(state)) is .Ok(countries) {
+                        for slot in 1..countries.count() { if (try countries.at(slot)) is .Ok(.Some(country)) { let _ = powers.insert(country.pointer, power_at(country.pointer)) } }
+                    }
+                }
+            }
+            let .Some(moments) = plan.lookup(step.number) else { continue }
+            for moment in moments {
+                let line = calls[moment.call].hook
+                if lines[line].asks == (if moment.is_after { "BEFORE" } else { "AFTER" }) { continue }
+                counts[line] += 1
+                let told: Vec<[u64; 6]> = []
+                last = "${lines[line].name} ${if moment.is_after { "after" } else { "before" }} at ${step.number}, called at ${calls[moment.call].frame}"
+                threads.turn_to(calls[moment.call].thread)
+                let is_targeted = lines[line].site == TARGETED
+                provide { collector.observe.events.notes.Telling.Collected() } {
+                    if is_targeted && !moment.is_after { let _ = before.insert(moment.call, enter(.TargetedDecision)) }
+                    if lines[line].name == "candidates_final" {
+                        let country = engine.memory.read<u64>(calls[moment.call].seen.arguments[0] + engine.events.DecisionStatus.COUNTRY.offset) ?? 0
+                        let now = power_at(country)
+                        collector.observe.events.feed.political_power(country, engine.memory.read<u32>(country + engine.country.Country.ID.offset) ?? 0, powers.lookup(country) ?? 0, now)
+                        let _ = powers.insert(country, now)
+                    }
+                    if line >= own {
+                        let seen = calls[moment.call].seen
+                        let is_timeout = lines[line].site == TIMEOUT
+                        if moment.is_after { if before.lookup(moment.call) is .Some(inside) { inside.go() } }
+                        else {
+                            let _ = before.insert(moment.call, enter(if is_timeout { .DecisionTimeout } else { .Decision }))
+                            let is_mission = located.find(engine.events.Decision.MISSION_COMPLETION_RETURN_RVA) == .Some(calls[moment.call].caller)
+                            if is_timeout { collector.observe.events.feed.decision_runs(.DecisionTimeoutEffect, seen.arguments[0], seen.arguments[1], .Some(seen.arguments[2])) }
+                            else if !is_mission { collector.observe.events.feed.decision_runs(.DecisionSelected, seen.arguments[0], seen.arguments[1], .None) }
+                        }
+                    } else if line < of_feed {
+                        let seen = calls[moment.call].seen
+                        collector.observe.events.feed.AIDS.with { mut aids => collector.observe.events.feed.act(std.arena.Ordinal.of(line), moment.is_after, mut seen, mut aids) }
+                        calls[moment.call].seen = seen
+                    } else { collector.observe.events.windows.act(std.arena.Ordinal.of(line - of_feed), calls[moment.call].seen) }
+                    if is_targeted && moment.is_after { if before.lookup(moment.call) is .Some(inside) { inside.go() } }
+                    told = collector.observe.events.notes.Told.taken()
+                }
+                for fields in told {
+                    number += 1
+                    events.push(collector.core.Event { number, hook: 0, thread: calls[moment.call].thread, fields, world: 1 })
+                }
+            }
+        }
+        collector.observe.events.feed.close()
+        let told = engine.trace.Replay.told()
+        std.sys.Stdio.eprintln("reads ${told.reads}, at their place ${told.exact}, older ${told.carried}, changed later ${told.changed_later}, refused ${told.refused}")
+    }
+    for i in 0..lines.len() { if counts[i] != 0 { std.sys.Stdio.eprintln("${counts[i]} ${lines[i].name}") } }
+    write_file(out, text)?
+}
+
+/// The market of the same day. No script wrote a variable of a contract on it, so the watch that K7's hooks will touch stays silent.
+fn trade_day(game_path: str, trace_path: str, defs: str, out: str) needs {
+    std.sys.Fs, std.sys.Stdio, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, std.tasks.Tasks, std.sys.Clock
+} fails { Failure } {
+    let bytes = read_file(trace_path)?
+    let trace = engine.trace.File.open(bytes.clone()) catch { halt => fail Failure { text: halt.text() } }
+    let file = read_file(game_path)?
+    let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let lines = lines_of(read_file(defs)?.into_str() ?? "", false)
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..lines.len() { if located.find(lines[i].site) is .Some(address) { let _ = places.insert(address, i) } else { std.sys.Stdio.eprintln("${lines[i].name} is withheld") } }
+    let (calls, plan) = plan_of(bytes, places, [], std.u64.MAX)?
+    let counts: Vec<u64> = Vec.filled(lines.len(), 0u64)
+    let text: str = ""
+    let trade = Trade.new()
+    let market = collector.observe.events.market.Market.new(.None) catch { engine.memory.Refused { why } => fail Failure { text: why } }
+    let events: Vec<collector.core.Event> = []
+    let number: u64 = 0
+    let first = std.arena.Ordinal.index<collector.timing.Hook>(.AgreementAmended).to_u32()
+    let variables = collector.timing.Watch.of(.CapitalMarks)
+    let _ = collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32(), 100)
+    let stretch: Option<collector.projection.Stretch> = .None
+    let last: str = "nothing"
+    provide { engine.trace.Replayed(move trace), exe.sites.Sites.Installed(located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing } {
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => {
+                write_file(out, text)?
+                fail Failure { text: "$last: ${halt.text()}" }
+            } }
+            let .Some(step) = next else { break }
+            if step.kind == .GateClosed && step.what == CAPTURE {
+                let game = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+                if stretch.is_none() { stretch = .Some(collector.projection.Stretch.from_hour(1, step.hour)) }
+                let .Some(whole) = stretch.clone() else { continue }
+                let at = collector.observe.events.market.At { game, world: 1, hour: step.hour, look: collector.timing.Marking.look(), is_forced: false }
+                let tables = market.look(at, events, whole, collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }, variables)
+                market.settled()
+                events.clear()
+                trade.push(mut text, step.hour, tables)
+            }
+            let .Some(moments) = plan.lookup(step.number) else { continue }
+            for moment in moments {
+                let line = calls[moment.call].hook
+                if lines[line].asks == (if moment.is_after { "BEFORE" } else { "AFTER" }) { continue }
+                counts[line] += 1
+                last = "${lines[line].name} at ${step.number}"
+                let told: Vec<[u64; 6]> = []
+                provide { collector.observe.events.notes.Telling.Collected() } {
+                    let seen = calls[moment.call].seen
+                    if !collector.observe.events.market.act(std.arena.Ordinal.of(line), moment.is_after, mut seen) { fail Failure { text: "$last: no memory" } }
+                    calls[moment.call].seen = seen
+                    told = collector.observe.events.notes.Told.taken()
+                }
+                for fields in told {
+                    number += 1
+                    events.push(collector.core.Event { number, hook: first, thread: calls[moment.call].thread, fields, world: 1 })
+                }
+            }
+        }
+        let told = engine.trace.Replay.told()
+        std.sys.Stdio.eprintln("reads ${told.reads}, at their place ${told.exact}, older ${told.carried}, changed later ${told.changed_later}, refused ${told.refused}")
+    }
+    for i in 0..lines.len() { if counts[i] != 0 { std.sys.Stdio.eprintln("${counts[i]} ${lines[i].name}") } }
+    write_file(out, text)?
+}
+
+/// The rows of a recording, for the hours that a trace has.
+fn recorded(path: str, first: i32, last: i32, out: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Fs } fails { Failure } {
+    let text: str = ""
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failure { text: refused.text() } }
+    defer recording.close()
+    for hour in first..=last {
+        let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { continue }
+        let .Some(run) = recording.runs.get_view(at) else { continue }
+        let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.EventFeedHistory], hour)
+        match read[0] {
+            .Ok(rows) => for place in rows.rows {
+                let row: record.tables.domains.events.EventFeedHistoryRow = rows.typed(place.to_u64()) catch { record.Invalid { why } => fail Failure { text: why } }
+                push_row(mut text, hour, row)
+            }
+            .Err(refused) => text.push("hour $hour: ${refused.told_at(hour)}\n")
+        }
+    }
+    write_file(out, text)?
+}
