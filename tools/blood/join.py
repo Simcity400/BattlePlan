@@ -28,7 +28,8 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
             BEFORE, AFTER, BOTH or NEITHER, for the kinds that see no end NOTICE or NEITHER. For each callback asked for the
             folder of the piece has `pub fn NAME_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked }`,
             or `NAME_after`, or `NAME_notice(mut notice: collector.core.Notice)`. Their doors into the DLL become
-            blood/apps/collector/callbacks.blood.
+            blood/apps/collector/callbacks.blood. The names of the MARKS and FAMILY lines become the cases of `Marks` and
+            `Family` in blood/pkg/collector/timing/names.blood.
 
 reach.txt   how an agent reaches what a person can press or set. A block begins with `enum` or `struct` and the full name of
             the type; then a line for each case or field: its name, and one of
@@ -110,8 +111,25 @@ def hooks(packages, out):
     return f"/* {MADE.format('hooks.def')} */\n{''.join(parts)}" if seen else None
 
 
+def camel(name):
+    return "".join(part[:1].upper() + part[1:] for part in name.split("_"))
+
+
+def names(packages, out):
+    """Blood's names for the tables and the families of hooks.def. A case's place in its enum is its number in C."""
+    joined = hooks(packages, packages / "collector" / "native" / "hooks.def")
+    if joined is None:
+        return None
+    text = f"/// {MADE.format('hooks.def')}\nnamespace collector.timing\n"
+    for kind, what in (("Marks", "The tables that hooks mark."), ("Family", "The families of hooks.")):
+        found = [HOOK.match(line)[1] for line in joined.splitlines() if line.startswith(f"{kind.upper()}(")]
+        cases = "".join(f"    {camel(name)}\n" for name in found)
+        text += f"\n/// {what}\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum {kind} {{\n{cases}}}\npub const {kind}.COUNT: u32 = {len(found)}\n"
+    return text
+
+
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
-PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Words, collector.core.Rehearsal"
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.core.Words, collector.core.Rehearsal"
 
 
 def callbacks(packages, out):
@@ -183,7 +201,7 @@ def reach(packages, out):
             f"{''.join(tables).replace('    Table {', '    agent.reach.Table {')}] }}\n{''.join(checks)}")
 
 
-JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "../apps/collector/callbacks.blood": callbacks,
+JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "collector/timing/names.blood": names, "../apps/collector/callbacks.blood": callbacks,
           "app/reach/tables.blood": reach}
 
 

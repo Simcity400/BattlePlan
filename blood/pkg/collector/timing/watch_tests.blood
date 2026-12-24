@@ -1,0 +1,103 @@
+namespace collector.timing
+
+/// The tests stand on C alone. The core's marks, which `begin_look` asks, exist only in the DLL; the test game of Z4 has them.
+priv const STATES: u32 = 400
+priv const THINGS: u32 = 401
+
+priv fn same(table: u32, key: u64, since: u32) -> bool needs { Marking } {
+    let place: u32 = 0
+    Marking.same(table, key, mut place, since) != 0
+}
+priv fn touched(table: u32, since: u32) -> Option<Vec<u64>> needs { Marking } {
+    if Marking.vouches(table, since) == 0 { return .None }
+    let some: [u64; 5] = [0; 5]
+    let keys: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let count = Marking.touched(table, since, mut from, mut some)
+        for i in 0..count { keys.push(some[i]) }
+        if count < 5 { break }
+    }
+    keys.sort()
+    .Some(move keys)
+}
+
+test "a row stands until it is touched, for every reader by its own look" {
+    provide { Marking } {
+        assert Marking.open(STATES, 300, 0) == 1 && Marking.open(STATES, 300, 0) == 0
+        let first = Marking.look()
+        assert same(STATES, 7, first) && same(STATES, 0, first)
+        // A value from before the table was there.
+        assert !same(STATES, 7, first - 1)
+        Marking.touch(STATES, 7)
+        assert !same(STATES, 7, first) && same(STATES, 8, first)
+        let second = Marking.look()
+        // Read now, so it stands for whoever read it now, and not for whoever read it before.
+        assert same(STATES, 7, second) && !same(STATES, 7, first)
+        assert touched(STATES, first) == .Some([7]) && touched(STATES, second) == .Some([])
+        Marking.close(STATES)
+        assert !same(STATES, 7, second) && touched(STATES, second) == .None
+    }
+}
+
+test "a row beyond the table makes all of them doubtful once, and then there is room for it" {
+    provide { Marking } {
+        assert Marking.open(STATES, 10, 0) == 1
+        let first = Marking.look()
+        Marking.touch(STATES, 5000)
+        assert !same(STATES, 3, first) && touched(STATES, first) == .None
+        let second = Marking.look()
+        assert same(STATES, 5000, second) && same(STATES, 3, second)
+        Marking.touch(STATES, 5000)
+        assert same(STATES, 3, second) && !same(STATES, 5000, second) && touched(STATES, second) == .Some([5000])
+        assert !same(STATES, 1 << 40, second)
+        Marking.close(STATES)
+    }
+}
+
+test "an object is watched once somebody asked for it" {
+    provide { Marking } {
+        assert Marking.open(THINGS, 4, 1) == 1
+        Marking.touch(THINGS, 0x7000)
+        let first = Marking.look()
+        assert !same(THINGS, 0x7000, first - 1) && same(THINGS, 0x7000, first)
+        let place: u32 = 0
+        assert Marking.same(THINGS, 0x7000, mut place, first) != 0
+        Marking.touch(THINGS, 0x7000)
+        Marking.touch(THINGS, 0x9000)
+        Marking.touch(THINGS, 0)
+        assert Marking.same(THINGS, 0x7000, mut place, first) == 0
+        assert touched(THINGS, first) == .Some([0x7000])
+        // Nobody is at address 0.
+        assert !same(THINGS, 0, first)
+        Marking.all(THINGS)
+        let second = Marking.look()
+        assert same(THINGS, 0x7000, second)
+        Marking.all(THINGS)
+        assert touched(THINGS, first) == .None && !same(THINGS, 0x7000, first) && same(THINGS, 0x7000, second)
+        Marking.close(THINGS)
+    }
+}
+
+test "many objects keep their touches when room is made, and those that nobody asks for are left out" {
+    provide { Marking } {
+        assert Marking.open(THINGS, 4, 1) == 1
+        let first = Marking.look()
+        for i in 1u64..=5000 { assert !same(THINGS, i * 16, first - 1) }
+        for i in 1u64..=5000 { if i % 7 == 0 { Marking.touch(THINGS, i * 16) } }
+        for i in 5001u64..=20000 { assert !same(THINGS, i * 16, first - 1) }
+        for i in 1u64..=5000 { assert same(THINGS, i * 16, first) == (i % 7 != 0) }
+        assert touched(THINGS, first) == .Some([i * 16 for i in 1u64..=5000 if i % 7 == 0])
+        // Only the first hundred are asked for from now on, and others come and go.
+        let look = first
+        for round in 0u64..120 {
+            look = Marking.look()
+            for i in 1u64..=100 { let _ = same(THINGS, i * 16, look) }
+            for i in 0u64..1000 { let _ = same(THINGS, (1 << 30) + (round * 1000 + i) * 16, look) }
+        }
+        for i in 1u64..=100 { assert same(THINGS, i * 16, first) == (i % 7 != 0) }
+        // One that was left out is new again, although nobody touched it.
+        assert !same(THINGS, 101 * 16, first) && same(THINGS, 101 * 16, look)
+        Marking.close(THINGS)
+    }
+}
