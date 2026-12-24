@@ -72,7 +72,7 @@ priv fn read_stocks(mut stocks: collector.economy.Found<engine.fuel.CountryFuelS
 pub fn Fuel.tell(mut fuel: Fuel, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FuelTables needs { collector.economy.Afterwards } {
     // What stands here still belongs to events that a lost frame has had, and that are here again.
     fuel.pages.clear()
-    fuel.days.play(at.hour, fuel.events, fuel.about, mut fuel.pages)
+    fuel.days.play(at.hour, fuel.events, fuel.about, Tables.here(), mut fuel.pages)
     if !record.tables.Table.CountryFuel.should_walk(at.hour, at.is_forced) { return FuelTables { countries: .NotRead, consumers: .NotRead, demand: .NotRead, recipients: .NotRead } }
     let asked = std.mem.replace(mut fuel.asked, Asked.nothing())
     let index = asked.index()

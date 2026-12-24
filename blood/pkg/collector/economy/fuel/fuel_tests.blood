@@ -48,9 +48,10 @@ priv fn begun(country: u32, status: u64) -> engine.fuel.FuelAwardsStarted {
 priv fn award(kind: u32, reference: u64, name: str, amount: i64) needs { Tested } {
     let page: [u8; 256] = [0; 256]
     let text = std.bytes.of_str(name)
-    for i in 0..text.len() { page[48 + i] = text[i] }
-    assert keep_award(if kind == 1 { NAMELESS } else { NAMED }, amount, receiver(kind, reference), text.len(), mut page)
+    for i in 0..text.len() { page[WORDS + i] = text[i] }
+    assert keep_award(if kind == 1 { NAMELESS } else { NAMED }, amount, receiver(kind, reference), (0, 0), text.len(), mut page)
 }
+priv const NO_TABLES: Tables = Tables { of_kind: [1, 1, 1], part: 1 }
 /// The turn of a country in which these got something: kind, reference, name and amount. `short` is what the game has given out besides.
 priv fn turn(country: u32, status: u64, awards: [(u32, u64, str, i64)], short: i64) -> collector.core.Event needs { Tested } {
     let received: [i64; 3] = [short, 0, 0]
@@ -68,7 +69,7 @@ priv fn about(is_unbroken: bool) -> collector.observe.changes.HourOfEvents { col
 /// Plays an hour and lets go of what came with it, as after a frame that was staged.
 priv fn play(mut days: Days, hour: i32, events: [collector.core.Event]) needs { Tested } {
     let pages: Vec<u64> = []
-    days.play(hour, events, about(true), mut pages)
+    days.play(hour, events, about(true), NO_TABLES, mut pages)
     for page in pages { collector.memory.let_go(page) }
 }
 priv fn why(days: Days, country: u32, hour: i32) -> str { std.text.from_utf8_lossy(days.day_of(country, hour).reason) }
@@ -143,16 +144,75 @@ test "more for the same one is added to him, and a long name or the reason for n
                 note.words("a name")
             } else { note.refusal("no name") }
             let page: [u8; 256] = [0; 256]
-            std.bytes.store_u64_le_slice(mut page, 48, note.close() ?? 0)
-            assert keep_award(NOTED, 1, receiver(0, if is_long { 2 } else { 3 }), 8, mut page)
+            std.bytes.store_u64_le_slice(mut page, WORDS, note.close() ?? 0)
+            assert keep_award(NOTED, 1, receiver(0, if is_long { 2 } else { 3 }), (0, 0), 8, mut page)
         }
         let update = Update.nothing()
         let pages: Vec<u64> = []
         let scratch: Vec<u8> = []
-        update.read_awards(collector.slots.Local.FuelAwarded.load(), mut scratch, mut pages)
+        update.read_awards(collector.slots.Local.FuelAwarded.load(), NO_TABLES, mut scratch, mut pages)
         collector.slots.Local.FuelAwarded.store(0)
         assert [(one.reference, one.amount, one.is_named, std.text.from_utf8_lossy(one.text.of(update.texts))) for one in update.awards] == [(3u64, 1i64, false, "no name"), (2, 1, true, "a name"), (8, 9, false, "")]
         assert update.received() == [2, 9, 0] && pages.len() == 7
+        for page in pages { collector.memory.let_go(page) }
+    }
+}
+
+priv const DIVISION: u64 = 0x50000
+priv const TASK_FORCE: u64 = 0x60000
+priv const BASE: u64 = 0x70000
+priv const PART: u64 = 0x71000
+priv fn put_unit(mut made: collector.observe.changes.Made, unit: u64, table: exe.Rva, class: u32, reference: u64, name_at: u64, name: str) {
+    for word in 0u64..4 { made.put_64(unit + word * 8, 0) }
+    made.put_64(unit, table.at)
+    made.put_32(unit + engine.army.Unit.CLASS.offset, class)
+    made.put_64(unit + engine.army.Unit.HANDLE.offset, reference)
+    made.put_32(unit + engine.army.Unit.ROSTER_OWNER.offset, 7)
+    for word in 0u64..4 { made.put_64(name_at + word * 8, 0) }
+    let text = std.bytes.of_str(name)
+    let is_inline = text.len() <= 15
+    let bytes_at = if is_inline { name_at } else { unit + 0x4000 }
+    if !is_inline { made.put_64(name_at, bytes_at) }
+    for i in 0..text.len() { made.put_8(bytes_at + i, text[i]) }
+    made.put_8(bytes_at + text.len(), 0)
+    made.put_64(name_at + 0x10, text.len())
+    made.put_64(name_at + 0x18, if is_inline { 15 } else { 31 })
+}
+test "a hook copies who gets some as it finds him, and the reader sees whether he was what the hook took him for" {
+    let made = collector.observe.changes.Made.new()
+    let member = DIVISION + 0x2000
+    put_unit(mut made, DIVISION, engine.army.Army.VTABLE_RVA, game.values.native.land_combat.DIVISION_CLASS, 9u64 << 32 | 51, member + engine.army.NameGroupMember.CACHED_NAME.offset, "1. Division")
+    made.put_64(DIVISION + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, member)
+    put_unit(mut made, TASK_FORCE, engine.ship.TaskForce.VTABLE_RVA, game.values.native.land_combat.TASK_FORCE_CLASS, 8u64 << 32 | 51, TASK_FORCE + 0x258, "Second Carrier Strike")
+    made.put_64(BASE, engine.parts.AirBase.VTABLE_RVA.at)
+    made.put_64(BASE + engine.parts.AirBase.HANDLE.offset, 6u64 << 32 | 40)
+    made.put_64(BASE + engine.parts.AirBase.HOST_REFERENCE.offset, 44)
+    made.put_64(PART, engine.parts.CountryAirContainer.VTABLE_RVA.at)
+    made.put_32(PART + engine.parts.CountryAirContainer.COUNTRY.offset, 7)
+    let base = Given { kind: 1, pointer: BASE, container: PART, amount: 6 }
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        collector.slots.Local.FuelTurn.store(1 | 7u64 << 32)
+        provide { engine.memory.Memory.Recorded(made.image()) } {
+            for one in [Given { kind: 0, pointer: DIVISION, container: 0, amount: 4 }, Given { kind: 2, pointer: TASK_FORCE, container: 0, amount: 5 }, base] { assert keep_copied(one) == .Some(true) }
+            // Nothing there, a division in place of a task force, and the base of another country than the one whose turn it is.
+            assert keep_copied(Given { kind: 0, pointer: 0, container: 0, amount: 1 }).is_none() && keep_copied(Given { kind: 2, pointer: DIVISION, container: 0, amount: 1 }).is_none()
+            collector.slots.Local.FuelTurn.store(1 | 8u64 << 32)
+            assert keep_copied(base).is_none()
+        }
+        let tables = provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { Tables.here() }
+        let update = Update.nothing()
+        let pages: Vec<u64> = []
+        let scratch: Vec<u8> = []
+        let last = collector.slots.Local.FuelAwarded.load()
+        for local in [collector.slots.Local.FuelTurn, collector.slots.Local.FuelAwarded, collector.slots.Local.FuelReceiver, collector.slots.Local.FuelContainer] { local.store(0) }
+        update.read_awards(last, tables, mut scratch, mut pages)
+        assert update.is_sound && [(one.kind, one.reference >> 32, one.host) for one in update.awards] == [(1u32, 6u64, 44u64), (2, 8, 0), (0, 9, 0)] && update.received() == [4, 6, 5]
+        assert [(one.owner, one.is_named, std.text.from_utf8_lossy(one.text.of(update.texts))) for one in update.awards] == [(7u32, false, ""), (7, true, "Second Carrier Strike"), (7, true, "1. Division")]
+        for wrong in [Tables { part: 1, ..tables }, Tables { of_kind: [1, tables.of_kind[1], tables.of_kind[2]], ..tables }] {
+            let again: Vec<u64> = []
+            update.read_awards(last, wrong, mut scratch, mut again)
+            assert !update.is_sound
+        }
         for page in pages { collector.memory.let_go(page) }
     }
 }
@@ -176,7 +236,7 @@ test "the hooks tell a turn when it ends, and that it can't be trusted when some
             let update = Update.nothing()
             let pages: Vec<u64> = []
             let scratch: Vec<u8> = []
-            update.read(last[1], mut scratch, mut pages)
+            update.read(last[1], NO_TABLES, mut scratch, mut pages)
             assert update.turn == Turn { status: STATUS, country: 3, instance: 21, is_good: what == 0, gains: [0, 7, 8, 0], own_gain: 15, transfers: [0, 0, 0, 0], consumed: 0, received: [0, 0, 0] }
             for page in pages { collector.memory.let_go(page) }
         }

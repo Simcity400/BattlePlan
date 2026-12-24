@@ -3,7 +3,9 @@
 /// Every hour each country has its turn, and the whole of it runs on one thread: the turn begins, everybody who gets some gets it, the turn ends. There are thousands of awards an hour, so none is an event. The bytes of each
 /// are kept without a lock (`collector.memory.keep`) and name those of the award before; the thread knows the last one. Only the end of the turn is told, with the last award and what the turn came to.
 ///
-/// **What it spares the game** as Rust does: who gets some twice running, as an air base does for each of its wings, is read once.
+/// **What it spares the game.** As Rust does: who gets some twice running, as an air base does for each of its wings, is read once. Rust remembers for each unit where it stands in the registry and where its name lies, to read all of
+/// it in one copy. Here a hook doesn't ask the registry at all: it copies a unit in one go and its name behind it, about 100 bytes, takes no memory and works nothing out. The reader sees afterwards whether that was what the place in the
+/// program says (`Tables`). Only where something isn't as it mostly is, the hook goes the long way through `engine.fuel.FuelAwards`, which knows the reasons.
 namespace collector.economy.fuel
 
 /// The first word of an event. The second one is the bytes of a turn, the last award of a turn that never ended, or a status.
@@ -105,7 +107,66 @@ fn was_reset(status: u64) -> bool needs { collector.observe.changes.Seeing } {
     true
 }
 
-/// Reads who it is. His name is copied with him, for he may be gone or renamed when the hour is told.
+/// Copies what says who it is, with his name, for he may be gone or renamed when the hour is told. `.None`: something isn't as it mostly is, and `was_given` finds out what. `.Some(false)`: no memory.
+fn keep_copied(one: Given) -> Option<bool> needs { engine.memory.Memory, collector.slots.Native, collector.memory.Keeping } {
+    let page: [u8; 256] = [0; 256]
+    let (who, found, length) = if one.kind == 1 { copy_base(one)? } else { copy_unit(one, mut page)? }
+    .Some(keep_award(if one.kind == 1 { NAMELESS } else { NAMED }, one.amount, who, found, length, mut page) && follows(one))
+}
+/// `engine.fuel` keeps this place to itself.
+priv const TASK_FORCE_NAME: engine.memory.Field<engine.ship.TaskForce, engine.memory.Text> = engine.memory.Field { offset: 0x258 }
+/// Who it is, the table of functions that he had, and how long the name in the page is. A copy has the unit's first 32 bytes, its owner, and from 48 on the head of its name, which a division has in an object of its own.
+priv fn copy_unit(one: Given, mut page: [u8; 256]) -> Option<(engine.fuel.FuelAwardsRecipient, (u64, u64), u64)> needs { engine.memory.Memory } {
+    let raw: [u8; 80] = [0; 80]
+    let is_division = one.kind == 0
+    let named = if is_division { engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset), start: 40, length: 8 } }
+        else { engine.memory.Copied { address: one.pointer.wrapping_add(TASK_FORCE_NAME.offset), start: 48, length: 32 } }
+    let places = [engine.memory.Copied { address: one.pointer, start: 0, length: 32 }, engine.memory.Copied { address: one.pointer.wrapping_add(engine.army.Unit.ROSTER_OWNER.offset), start: 32, length: 4 }, named]
+    if engine.memory.Memory.spans(places, mut raw) != 3 { return .None }
+    let table = std.bytes.load_u64_le(raw, 0)
+    let reference = std.bytes.load_u64_le(raw, engine.army.Unit.HANDLE.offset)
+    let class = std.bytes.load_u32_le(raw, engine.army.Unit.CLASS.offset)
+    let wanted = if is_division { game.values.native.land_combat.DIVISION_CLASS } else { game.values.native.land_combat.TASK_FORCE_CLASS }
+    if table == 0 || reference >> 32 == 0 || class != wanted { return .None }
+    if is_division && !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 40).wrapping_add(engine.army.NameGroupMember.CACHED_NAME.offset), mut raw[48..80]) { return .None }
+    let length = copy_name(raw, mut page)?
+    .Some((engine.fuel.FuelAwardsRecipient { kind: one.kind, reference, owner: std.bytes.load_u32_le(raw, 32), host: 0 }, (table, 0), length))
+}
+/// A name whose head stands at 48. One that is too long for the page goes the long way too.
+priv fn copy_name(raw: [u8; 80], mut page: [u8; 256]) -> Option<u64> needs { engine.memory.Memory } {
+    let length = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(raw, 48 + engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY || length >= PAGE - WORDS { return .None }
+    // With the zero behind it.
+    if capacity == engine.memory.Text.INLINE_CAPACITY { sys.bytes.copy(mut page[WORDS..WORDS + length + 1], raw[48..48 + length + 1]) }
+    else if !engine.memory.read_bytes(std.bytes.load_u64_le(raw, 48), mut page[WORDS..WORDS + length + 1]) { return .None }
+    if page[WORDS + length] == 0 { .Some(length) } else { .None }
+}
+/// The base's first 16 bytes and the ship that it is on, and the first word of the country's part of it and whose that is. One of another country than the one whose turn it is goes the long way.
+priv fn copy_base(one: Given) -> Option<(engine.fuel.FuelAwardsRecipient, (u64, u64), u64)> needs { engine.memory.Memory, collector.slots.Native } {
+    let raw: [u8; 40] = [0; 40]
+    let places = [
+        engine.memory.Copied { address: one.pointer, start: 0, length: 16 }, engine.memory.Copied { address: one.pointer.wrapping_add(engine.parts.AirBase.HOST_REFERENCE.offset), start: 16, length: 8 }
+        engine.memory.Copied { address: one.container, start: 24, length: 8 }, engine.memory.Copied { address: one.container.wrapping_add(engine.parts.CountryAirContainer.COUNTRY.offset), start: 32, length: 4 }
+    ]
+    if engine.memory.Memory.spans(places, mut raw) != 4 { return .None }
+    let found = (std.bytes.load_u64_le(raw, 0), std.bytes.load_u64_le(raw, 24))
+    let reference = std.bytes.load_u64_le(raw, engine.parts.AirBase.HANDLE.offset)
+    let owner = std.bytes.load_u32_le(raw, 32)
+    if found.0 == 0 || found.1 == 0 || reference >> 32 == 0 || owner != country_of(collector.slots.Local.FuelTurn.load()) { return .None }
+    .Some((engine.fuel.FuelAwardsRecipient { kind: 1, reference, owner, host: std.bytes.load_u64_le(raw, 16) }, found, 0))
+}
+/// The tables of functions that a division, an air base and a task force must have here, and a country's part of an air base. 0 where this build withholds one.
+@derive(Copy)
+struct Tables { of_kind: [u64; 3], part: u64 }
+fn Tables.here() -> Tables needs { exe.sites.Sites } {
+    Tables { of_kind: [table_at(engine.army.Army.VTABLE_RVA), table_at(engine.parts.AirBase.VTABLE_RVA), table_at(engine.ship.TaskForce.VTABLE_RVA)], part: table_at(engine.parts.CountryAirContainer.VTABLE_RVA) }
+}
+priv fn table_at(table: exe.Rva) -> u64 needs { exe.sites.Sites } { exe.sites.at(table) ?? 0 }
+/// Whether what a hook has found is right. 0: the hook has looked at it itself.
+priv fn Tables.fit(tables: Tables, kind: u32, found: (u64, u64)) -> bool { (found.0 == 0 || found.0 == tables.of_kind[kind.to_u64()]) && (found.1 == 0 || found.1 == tables.part) }
+
+/// Reads who it is with every reason why not.
 fn was_given(one: Given) -> bool needs { collector.observe.changes.Seeing } {
     let registry = engine.equipment.HeaderResolver.new()
     if one.kind == 1 {
@@ -115,7 +176,7 @@ fn was_given(one: Given) -> bool needs { collector.observe.changes.Seeing } {
             return true
         }
         let page: [u8; 256] = [0; 256]
-        return keep_award(NAMELESS, one.amount, who, 0, mut page) && follows(one)
+        return keep_award(NAMELESS, one.amount, who, (0, 0), 0, mut page) && follows(one)
     }
     let read = try engine.fuel.FuelAwards.unit(one.pointer, one.kind, mut registry)
     let .Ok((who, name)) = read else {
@@ -131,9 +192,9 @@ priv fn follows(one: Given) -> bool needs { collector.slots.Native } {
     true
 }
 
-/// How an award is kept: the one before, its form with the kind above, the amount, and who got it, in words of eight bytes; then his name. A long name, or why there is none, lies in a note of its own, whose number stands in place of the
-/// name.
-priv const WORDS: u64 = 48
+/// How an award is kept: the one before, its form with the kind above, the amount, who got it, and which tables of functions the hook has found (0 when it has looked at them itself), in words of eight bytes; then his name. A long name, or
+/// why there is none, lies in a note of its own, whose number stands in place of the name.
+const WORDS: u64 = 64
 priv const PAGE: u64 = 256
 const NAMELESS: u64 = 1
 const NAMED: u64 = 2
@@ -142,9 +203,9 @@ const NOTED: u64 = 3
 const MORE: u64 = 4
 
 /// `length` bytes stand in the page behind the words already. False when there is no memory.
-fn keep_award(form: u64, amount: i64, who: engine.fuel.FuelAwardsRecipient, length: u64, mut page: [u8; 256]) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
-    let words: [u64; 6] = [collector.slots.Local.FuelAwarded.load(), form | who.kind.to_u64() << 8, amount.to_u64(), who.reference, who.host, who.owner.to_u64() | length << 32]
-    for i in 0u64..6 { std.bytes.store_u64_le_slice(mut page, i * 8, words[i]) }
+fn keep_award(form: u64, amount: i64, who: engine.fuel.FuelAwardsRecipient, found: (u64, u64), length: u64, mut page: [u8; 256]) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
+    let words: [u64; 8] = [collector.slots.Local.FuelAwarded.load(), form | who.kind.to_u64() << 8, amount.to_u64(), who.reference, who.host, who.owner.to_u64() | length << 32, found.0, found.1]
+    for i in 0u64..8 { std.bytes.store_u64_le_slice(mut page, i * 8, words[i]) }
     let .Some(kept) = collector.memory.keep(page[..WORDS + length]) else { return false }
     collector.slots.Local.FuelAwarded.store(kept)
     true
@@ -153,7 +214,7 @@ priv fn keep_unit(one: Given, who: engine.fuel.FuelAwardsRecipient, name: Result
     let page: [u8; 256] = [0; 256]
     if name is .Ok(text) && text.length <= PAGE - WORDS {
         let read = try text.read_chunk(0, mut page[WORDS..WORDS + text.length])
-        if read is .Ok(_) { return keep_award(NAMED, one.amount, who, text.length, mut page) && follows(one) }
+        if read is .Ok(_) { return keep_award(NAMED, one.amount, who, (0, 0), text.length, mut page) && follows(one) }
     }
     let note = collector.observe.events.notes.Note.new()
     match name {
@@ -166,7 +227,7 @@ priv fn keep_unit(one: Given, who: engine.fuel.FuelAwardsRecipient, name: Result
     let .Some(kept) = note.close() else { return false }
     std.bytes.store_u64_le_slice(mut page, WORDS, kept)
     collector.slots.Local.FuelReceiver.store(0)
-    keep_award(NOTED, one.amount, who, 8, mut page)
+    keep_award(NOTED, one.amount, who, (0, 0), 8, mut page)
 }
 fn keep_more(amount: i64) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
     let page: [u8; 24] = [0; 24]
@@ -197,12 +258,12 @@ fn Turn.nothing() -> Turn { Turn { status: 0, country: 0, instance: 0, is_good: 
 /// Who got how much in it. His name, or why there is none, lies in the texts of the update.
 @derive(Copy, Eq)
 struct Award { kind: u32, owner: u32, reference: u64, host: u64, amount: i64, is_named: bool, text: engine.memory.Span }
-/// One update of a country's fuel: its turn with everybody who got some.
-struct Update { turn: Turn, awards: Vec<Award>, texts: Vec<u8> }
-fn Update.nothing() -> Update { Update { turn: Turn.nothing(), awards: [], texts: [] } }
+/// One update of a country's fuel: its turn with everybody who got some. `is_sound`: they all were what the hook took them for.
+struct Update { turn: Turn, awards: Vec<Award>, texts: Vec<u8>, is_sound: bool }
+fn Update.nothing() -> Update { Update { turn: Turn.nothing(), awards: [], texts: [], is_sound: true } }
 
 /// Takes the bytes of a turn apart, and pushes what is to be let go of once the frame is staged. `scratch` is room.
-fn Update.read(mut update: Update, kept: u64, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+fn Update.read(mut update: Update, kept: u64, tables: Tables, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
     scratch.clear()
     collector.memory.push_kept(kept, mut scratch)
     pages.push(kept)
@@ -211,12 +272,13 @@ fn Update.read(mut update: Update, kept: u64, mut scratch: Vec<u8>, mut pages: V
         status: word[1], country: word[2].to_u32(), instance: (word[2] >> 32).to_u32(), is_good: word[3] != 0, gains: [word[4].to_i64(), word[5].to_i64(), word[6].to_i64(), word[7].to_i64()], own_gain: word[8].to_i64()
         transfers: [word[9].to_i64(), word[10].to_i64(), word[11].to_i64(), word[12].to_i64()], consumed: word[13].to_i64(), received: [word[14].to_i64(), word[15].to_i64(), word[16].to_i64()]
     }
-    update.read_awards(word[0], mut scratch, mut pages)
+    update.read_awards(word[0], tables, mut scratch, mut pages)
 }
 /// From the last award back to the first, so whoever got more is met after it.
-fn Update.read_awards(mut update: Update, last: u64, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+fn Update.read_awards(mut update: Update, last: u64, tables: Tables, mut scratch: Vec<u8>, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
     update.awards.clear()
     update.texts.clear()
+    update.is_sound = true
     let more: i64 = 0
     let next = last
     while next != 0 {
@@ -231,12 +293,14 @@ fn Update.read_awards(mut update: Update, last: u64, mut scratch: Vec<u8>, mut p
             continue
         }
         more = 0
+        let kind = (form >> 8).to_u32()
+        if !tables.fit(kind, (std.bytes.load_u64_le(scratch, 48), std.bytes.load_u64_le(scratch, 56))) { update.is_sound = false }
         let owner = std.bytes.load_u64_le(scratch, 40)
         let start = update.texts.len()
         let is_named = form & 0xff == NAMED
         if form & 0xff == NOTED { is_named = push_noted(std.bytes.load_u64_le(scratch, WORDS), mut update.texts, mut pages) } else { update.texts.push_bytes(scratch[WORDS..WORDS + (owner >> 32)]) }
         update.awards.push(Award {
-            kind: (form >> 8).to_u32(), owner: owner.to_u32(), reference: std.bytes.load_u64_le(scratch, 24), host: std.bytes.load_u64_le(scratch, 32), amount, is_named
+            kind, owner: owner.to_u32(), reference: std.bytes.load_u64_le(scratch, 24), host: std.bytes.load_u64_le(scratch, 32), amount, is_named
             text: engine.memory.Span { start, length: update.texts.len() - start }
         })
     }
@@ -275,6 +339,7 @@ priv fn look(notice: collector.core.Notice, seen: Seen) -> bool needs { collecto
 priv fn give(notice: collector.core.Notice, one: Given) -> bool needs { collector.core.Hooked } {
     if collector.slots.Local.FuelTurn.load() == 0 { return true }
     if one.pointer != 0 && collector.slots.Local.FuelReceiver.load() == one.pointer && collector.slots.Local.FuelContainer.load() == one.container { return collector.observe.changes.went_on(.Some(keep_more(one.amount))) }
+    if keep_copied(one) is .Some(is_kept) { return collector.observe.changes.went_on(.Some(is_kept)) }
     look(notice, .Given(one))
 }
 priv fn give_division(notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { give(notice, Given { kind: 0, pointer: notice.register(.Rax), container: 0, amount: notice.register(.Rdx).to_i64() }) }

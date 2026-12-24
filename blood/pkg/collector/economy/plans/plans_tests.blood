@@ -30,7 +30,7 @@ priv fn world(name: str, blitz: u8, kind: i32) -> collector.observe.changes.Made
 }
 /// What the walk over the orders finds in it.
 priv fn walked(made: collector.observe.changes.Made) -> engine.land.OrderExecutionOrders {
-    let roots = [engine.army.OrdersGroupRoot { pointer: GROUP, handle: HANDLE, country: 1 }]
+    let roots: Vec<engine.army.OrdersGroupRoot> = [engine.army.OrdersGroupRoot { pointer: GROUP, handle: HANDLE, country: 1 }]
     let rows: Vec<engine.equipment.OrderInstanceRow> = []
     let geometry: Vec<u32> = []
     let visits: Vec<engine.equipment.OrderInstanceVisit> = []

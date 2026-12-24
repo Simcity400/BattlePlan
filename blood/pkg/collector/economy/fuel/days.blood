@@ -58,7 +58,7 @@ priv fn Days.place(mut days: Days, country: u32) -> u64 {
 /// Plays what the hooks have told in an hour. An hour that doesn't follow the last one, or in which a hook couldn't say whose fuel was set back, begins all days anew, and nothing of it is taken: its first turns may be missing.
 ///
 /// `pages` gets everything that is to be let go of once the frame is staged, also of an hour or a world that isn't taken.
-fn Days.play(mut days: Days, hour: i32, events: [collector.core.Event], about: collector.observe.changes.HourOfEvents, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+fn Days.play(mut days: Days, hour: i32, events: [collector.core.Event], about: collector.observe.changes.HourOfEvents, tables: Tables, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
     let follows = about.is_unbroken && days.hour is .Some(last) && last.wrapping_add(1) == hour
     for event in events { if event.fields[0] == RESET && event.fields[1] == 0 { follows = false } }
     days.why = if !about.is_hooked { .Some(UNHOOKED.clone()) } else if !follows { .Some(NO_SAMPLE.clone()) } else { .None }
@@ -66,8 +66,8 @@ fn Days.play(mut days: Days, hour: i32, events: [collector.core.Event], about: c
     if about.is_hooked { days.hour = .Some(hour) }
     for event in events {
         let counts = days.why.is_none() && event.world == about.world
-        if event.fields[0] == TURN { days.turn_ended(event.fields[1], hour, counts, mut pages) }
-        else if event.fields[0] == DROPPED { days.spare.read_awards(event.fields[1], mut days.scratch, mut pages) }
+        if event.fields[0] == TURN { days.turn_ended(event.fields[1], hour, counts, tables, mut pages) }
+        else if event.fields[0] == DROPPED { days.spare.read_awards(event.fields[1], tables, mut days.scratch, mut pages) }
         else if counts { days.begin_anew(event.fields[1]) }
     }
 }
@@ -89,14 +89,14 @@ priv fn Days.begin_anew(mut days: Days, status: u64) {
     days.all[place].since = .None
     days.forget_life(place)
 }
-priv fn Days.turn_ended(mut days: Days, kept: u64, hour: i32, counts: bool, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
-    days.spare.read(kept, mut days.scratch, mut pages)
+priv fn Days.turn_ended(mut days: Days, kept: u64, hour: i32, counts: bool, tables: Tables, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    days.spare.read(kept, tables, mut days.scratch, mut pages)
     if !counts { return }
     let turn = days.spare.turn
     let place = days.place(turn.country)
     let is_first = days.all[place].turned != .Some(hour)
     days.all[place].turned = .Some(hour)
-    if !is_first || !turn.is_good || days.spare.received() != turn.received {
+    if !is_first || !turn.is_good || !days.spare.is_sound || days.spare.received() != turn.received {
         days.all[place].since = .None
         return
     }
