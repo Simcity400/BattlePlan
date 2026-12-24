@@ -39,13 +39,6 @@ priv fn element_pointer(list: engine.memory.List, index: u32, why: str) -> u64 n
     pointer
 }
 
-/// The 32 bytes of a text in a longer copy.
-priv fn text_header(bytes: [u8], at: u64) -> [u8; 32] {
-    let header: [u8; 32] = [0; 32]
-    sys.bytes.copy(mut header, bytes[at..at + 32])
-    header
-}
-
 /// A country with its intelligence agency.
 @derive(Copy)
 priv struct AgencyOf { country: engine.memory.Country, agency: engine.memory.Object<engine.parts.IntelligenceAgency> }
