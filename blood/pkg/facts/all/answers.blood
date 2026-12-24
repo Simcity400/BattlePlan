@@ -91,10 +91,21 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
     answer
+}
+/// What the lines of a dataset hold at one hour, a row for each line. Which country holds a slot is another dataset's to say.
+priv fn column_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {
+    let scale: value.number.Scale = if ask.dataset.descriptor().columns.is_empty() { .Decimal(0) } else { ask.dataset.descriptor().columns[0].scale() }
+    if ask.dataset.columns() is .Some(lines) { facts.kit.column_rows(tables, lines, scale, ask.at) } else { facts.kit.Answer.new(ask.at, []) }
+}
+/// `#5` or `#5:1`: the slot and the part.
+priv fn slot_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    if answer.ids[row] is .Nothing { "#${key.high}" } else { "#${key.high}:${key.low}" }
 }
 /// Without what the runs before gave, every sum would be too small and look right. So there is no answer, and it holds for no
 /// hour: the next question asks again, for the dataset may be ready by then.
@@ -127,6 +138,7 @@ priv fn name_rows(on: record.file.Recording, kept: record.hour.Kept, mut out: An
     let names = match out.of[place].dataset {
         .ProductionLines => facts.production.line_names(out.hours[hour], answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
+        .PoliticalPower | .Score | .Fuel => facts.kit.Names.of(0, 0)
     }
     out.of[place].book.take_in(move names, rows.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
 }
@@ -142,6 +154,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .PoliticalPower | .Score | .Fuel => [slot_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

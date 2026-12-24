@@ -111,7 +111,7 @@ pub fn Points.light(mut points: Points, light: Light) {
 }
 
 /// The whole steps of the hours. `step` numbers count from the game's calendar.
-fn Points.into_block(move points: Points, at: i64) -> (Block, Vec<str>) {
+fn Points.into_block(move points: Points) -> (Block, Vec<str>) {
     let shift = points.shift ?? 0
     let first = step_of(points.first, shift)
     let end = points.last.saturating_add(1)
@@ -120,7 +120,7 @@ fn Points.into_block(move points: Points, at: i64) -> (Block, Vec<str>) {
     let steps = (step_of(end, shift) - first).to_u64()
     let order: Vec<u64> = [line for line in 0..points.keys.len()]
     order.sort_by_key { line => points.keys[line] }
-    let block = Block { at, shift, first, steps, keys: [], sums: [], reasons: [], lights: points.lights.clone() }
+    let block = Block { at: step_of(points.first, std.num.max(BLOCK_SHIFT, shift)), shift, first, steps, keys: [], sums: [], reasons: [], lights: points.lights.clone() }
     for line in order {
         if !points.sums[line].view_of()[..steps].any({ sum => sum.flags != 0 }) { continue }
         block.keys.push(points.keys[line])

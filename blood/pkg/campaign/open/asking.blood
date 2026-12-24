@@ -28,14 +28,18 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
     }
 }
 
-/// The answers to everything that a page asks at one hour of a line, or why no run answers for it. `out`: what this campaign gave
-/// before, or nothing yet. What still answers the question at its place stays, whatever was asked there before.
+/// The answers to everything that a page asks at one hour of a line. `out`: what this campaign gave before, or nothing yet. What
+/// still answers the question at its place stays, whatever was asked there before.
 ///
-/// A table that cannot be read refuses only what rests on it, by name, and is looked at again by the next question. Only a
-/// recording that the recorder has written anew since it was opened refuses the question as a whole: `out` then stays as it
-/// was, and whoever asked opens the recording again.
+/// It fails when no run answers for the hour: then the lines and the pages of logs are answered all the same, because they tell of
+/// the hours before it, and the rows stay as they were. A table that cannot be read refuses only what rests on it, by name, and is
+/// looked at again by the next question. Only a recording that the recorder has written anew since it was opened refuses the
+/// question as a whole: whoever asked opens the recording again.
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
+    facts.all.charts(campaign.recording, campaign.kept, held, questions.lines, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    if !questions.pages.is_empty() { sys.missing<()>() }
+    if questions.rows.is_empty() { out.of.clear(); return }
     let asks: Vec<facts.all.Ask> = []
     for question in questions.rows {
         let asked = question.hour ?? hour
@@ -47,7 +51,6 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
         let own = answered_by(held, held.stretch_at(questions.rows[place].hour ?? hour) ?? 0)
         out.of[place].answer.held = out.of[place].answer.held.and(own)
     }
-    if !questions.lines.is_empty() || !questions.pages.is_empty() { sys.missing() }
 }
 /// The hours for which the line asks this run. Behind them another one answers.
 fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {

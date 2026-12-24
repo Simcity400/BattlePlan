@@ -325,3 +325,46 @@ priv fn ColumnNow.note_hour(now: ColumnNow, steps: record.hour.Steps, hour: i32,
         at += 1
     }
 }
+
+/// The same at a single hour: a row for each line, with the slot and the part as its key.
+pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale, at: record.file.RunHour) -> Answer {
+    let table: view TableAt = tables.held[tables.place(lines.parts[0].units.table)]
+    let scales: Vec<value.number.Scale> = [scale]
+    let answer = Answer.with_scales(at, scales)
+    let countries: Stand = if lines.key == .Object { tables.stand_of(TAG_HOLDERS.rows()) } else { .Complete }
+    if darkness(lines, table.stand, countries) is .Some(why) {
+        answer.missing = .Some(why)
+        return answer
+    }
+    let there: Vec<bool> = [state == .Value for state in table.alive.states]
+    let holders: Vec<record.file.Key> = []
+    if lines.key == .Object { let held: view TableAt = tables.at(TAG_HOLDERS); for row in held.rows() { holders.push(held.key(row)) } }
+    let everyone: Vec<bool> = [true for _ in holders]
+    let placed = place_rows(lines.key, table.keys, there, holders, everyone)
+    let rows: Vec<(u64, u32)> = []
+    for row in 0..table.keys.len() { for slot in placed.slots.view_of()[placed.from[row].to_u64()..placed.from[row + 1].to_u64()] { rows.push((slot, row.to_u32())) } }
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    for (slot, row) in rows {
+        for part in 0..lines.parts.len() {
+            if lines.skip.contains(lines.line(slot, part)) { continue }
+            answer.keys.push(RowKey { high: slot, low: part })
+            answer.ids.push(if lines.parts.len() > 1 { .Number(part) } else { .Nothing })
+            answer.push(0, lines.parts[part].figure(table, row))
+        }
+    }
+    answer
+}
+priv fn LinePart.figure(part: LinePart, table: TableAt, row: u32) -> Figure {
+    if table.number(part.units, row) is .Some(units) {
+        return match part.scale {
+            .Plain => .Known(units)
+            .By { factor, too_large } => if (try units.checked_mul(factor)) is .Ok(more) { .Known(more) } else { Figure.missing(too_large) }
+            .Of(turn) => match turn(units) { .Ok(shown) => .Known(shown), .Err(why) => Figure.missing(why) }
+        }
+    }
+    if part.reasons is .Some(own) {
+        let code = table.number(own.0, row) ?? -1
+        if code >= 0 && code.to_u64() < own.1.len() && !own.1[code.to_u64()].is_empty() { return Figure.missing("${part.missing}: ${own.1[code.to_u64()]}") }
+    }
+    Figure.missing("${part.missing} at this hour")
+}
