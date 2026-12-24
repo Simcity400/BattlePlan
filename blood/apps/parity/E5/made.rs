@@ -191,6 +191,16 @@ impl Builder {
             }
         }
         self.terms(leader + 0x408 + 0x10);
+        for (offset, stride) in [(0x130, 0x38), (0x148, 0xd0)] {
+            let kinds: Vec<u32> = (0..7).filter(|_| self.r.below(2) == 0).collect();
+            let data = self.f.allocate((kinds.len() + 1) * stride);
+            self.f.array(leader + offset, data, kinds.len());
+            for (i, kind) in kinds.iter().enumerate() {
+                self.f.u32(data + i * stride + 8, *kind);
+                if stride == 0xd0 { self.terms(data + i * stride + 0x20) } else { for lane in 0x10..0x38 { let value = self.r.below(256) as u8; self.f.put(data + i * stride + lane, &[value]) } }
+            }
+        }
+        self.terms(leader + 0x188 + 0x10);
         for offset in [0x248, 0x260] {
             let data = self.f.allocate(3 * 0x28);
             self.f.array(leader + offset, data, 3);
@@ -323,6 +333,7 @@ pub fn game(seed: u64) -> Made {
                 b.f.u64(data + i * 16, definition as u64);
                 b.f.u32(data + i * 16 + 8, b.r.below(5) as u32);
             }
+            b.f.u32(ship + engine_native::cship::SUBUNIT_INDEX, 1 + b.r.below(5) as u32);
             if b.r.below(2) == 0 {
                 let data = b.f.allocate(32);
                 b.f.array(ship + engine_native::cship::EQUIPMENT_POOL + engine_native::cequipment_variant::pool::ITEMS, data, 1);
