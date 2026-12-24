@@ -28,10 +28,11 @@ WRONG VALUES
 28 in 27 files before the review, one at a time, all found by the comparison.
 After it, by the comparison (2651764 lines): the stamps of a division taken in the middle of a pass, 1656 lines; DEFENDER for
 ATTACKER in the later battles of a unit, 2138; a climate that is not the active one slows a division, 799; an army that is carried
-over is not known for one, and a common stamp that changed is still trusted (18237 of 1203680 lines together); an answer kept for
-another army, 266; land_combatant and reading, 146873 together; army_combat_inputs ends the run with a read outside the trace.
+over is not known for one, 18237 of 1203680 lines; an answer kept for another army, 266; land_combatant and reading, 146873 together; army_combat_inputs ends the run with a read outside the trace.
 By the tests: the first three, the key of a kept answer, the stamp of another army group, parts joined out of order, an army that
 was not read whole, a list in fex_member that ends early.
+Not by the comparison, only by division_rules_tests: a common stamp that changed is still trusted (0 of 4186259 lines), maxima
+that are known already, and whose supply is read.
 None was tried in fex_air (one address, compared as a constant).
 
 NOT COVERED by a recorded or made-up run, only by tests: border wars, divisions in battles at sea, hits on ships (FexMember). One
