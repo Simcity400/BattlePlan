@@ -74,7 +74,7 @@ pub fn Vocabulary.of(tables: exe.tables.Tables) -> Vocabulary {
     let variables: Result<exe.variables.VariableTables, exe.Withheld> = match (try tables.variables.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) }
     Vocabulary.new(keywords, registries, auxiliary, variables)
 }
-priv fn auxiliary_of(own: exe.auxiliary.AuxiliaryTables) -> Auxiliary {
+priv fn auxiliary_of(own: exe.auxiliary.Tables) -> Auxiliary {
     let families: Result<CategoryFamilies, exe.Withheld> = match (try own.category_families.get_view()) {
         .Ok(f) => .Ok(CategoryFamilies { land: f.land, air: f.air, naval: f.naval, ship_designer: f.ship_designer, tank_designer: f.tank_designer, plane_designer: f.plane_designer })
         .Err(withheld) => .Err(withheld.clone())

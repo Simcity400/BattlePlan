@@ -3,5 +3,5 @@ Package {
     name: "parity_c2"
     entry: "parity_c2.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
-    deps: [Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }]
+    deps: [Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }]
 }

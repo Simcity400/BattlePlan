@@ -147,24 +147,26 @@ pub fn LazyScriptedTriggers.lookup(triggers: LazyScriptedTriggers, layers: conte
         let bytes = layers.read(path)?
         let one = content.script.scripted_trigger_grammar.ScriptedTriggers.default()
         one.templates.insert(folded.clone(), content.script.scripted_trigger_grammar.Template { name: place.name.clone(), body: .Ok([]) })
-        one.apply_bodies(std.text.from_utf8_lossy(path), read_one(layers.words(), bytes, place.span, names, folded), false)
+        one.apply_bodies(std.text.from_utf8_lossy(path), read_one(layers.words(), bytes, place.span, names, folded, { name => triggers.index.contains(name) }), false)
         template = one.templates.remove(folded)
     }
     let result = template.clone()
     triggers.found.with({ mut found => found.insert(folded.clone(), template.clone()) })
     result
 }
-/// Reads the body alone where that gives the same as reading the file, first without the names of the content.
-priv fn read_one(words: content.script.Vocabulary, bytes: [u8], span: Option<(u64, u64)>, names: content.script.key_names.KeyNames, folded: Vec<u8>) -> content.script.native.Read {
-    let part = if span is .Some(span) && span.1 <= bytes.len() { bytes[span.0..span.1] } else { bytes }
-    let (plain, needs_names) = content.script.scripted_trigger_grammar.parse_bodies(words, part, .None, { name => name == folded })
-    if plain.unsettled is .None {
-        if !needs_names { return plain }
-        if span is .Some(_) {
+/// Reads the body alone where that gives the same as reading the file, first without the names of the content. The whole
+/// file is read with every trigger known, as `read` does: where only the wanted one is known, the first other one is read
+/// as a single value, its closing brace ends the file for the reader, and the wanted body stays empty, which is always true.
+priv fn read_one(words: content.script.Vocabulary, bytes: [u8], span: Option<(u64, u64)>, names: content.script.key_names.KeyNames, folded: Vec<u8>, is_known: (Vec<u8>) -> bool) -> content.script.native.Read {
+    if span is .Some(span) && span.1 <= bytes.len() {
+        let part = bytes[span.0..span.1]
+        let (plain, needs_names) = content.script.scripted_trigger_grammar.parse_bodies(words, part, .None, { name => name == folded })
+        if plain.unsettled is .None {
+            if !needs_names { return plain }
             let (read, _) = content.script.scripted_trigger_grammar.parse_bodies(words, part, .Some(names), { name => name == folded })
             if read.unsettled is .None { return read }
         }
     }
-    let (whole, _) = content.script.scripted_trigger_grammar.parse_bodies(words, bytes, .Some(names), { name => name == folded })
+    let (whole, _) = content.script.scripted_trigger_grammar.parse_bodies(words, bytes, .Some(names), is_known)
     whole
 }

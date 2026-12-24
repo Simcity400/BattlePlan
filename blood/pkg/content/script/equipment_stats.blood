@@ -50,6 +50,9 @@ pub fn stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64
 /// As `stat_index`, with the stats that only units have.
 pub fn unit_bonus_stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64> fails { content.Refused } {
     let stats = stat_metadata(words)?
-    for at in 0..stats.len() { if std.bytes.of_str(stats[at].0).view_of() == keyword { return .Some(at) } }
+    for at in 0..stats.len() {
+        let own: [u8] = stats[at].0
+        if own == keyword { return .Some(at) }
+    }
     .None
 }

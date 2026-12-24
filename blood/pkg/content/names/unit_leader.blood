@@ -75,15 +75,17 @@ pub enum TraitReference {
 priv const FOLDER: str = "common/unit_leader/"
 priv const DEFAULT_EXPERIENCE: i32 = 1000
 
-/// Reads all traits and levels. Without the terrains their adjusters are read as modifiers.
-pub fn Leaders.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>) -> Leaders needs { content.Reading } fails { content.Failure } {
+/// Reads all traits and levels. Without the terrains their adjusters are read as modifiers. `registry` says whether the
+/// recording has a modifier of this name, or nothing where nobody knows. The content alone never knows: `{ _ => .None }`.
+/// Where that leaves something open (`conditional`), read again with the definitions that the recording has.
+pub fn Leaders.load(layers: content.layers.Layers, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>, registry: ([u8]) -> Option<bool>) -> Leaders needs { content.Reading } fails { content.Failure } {
     let words = layers.words()
     let files = files(layers)?
     let leaders = Leaders { traits: Traits.default(), skills: content.names.unit_leader.skills.Skills.default(), misreads: [] }
     for file in files { leaders.traits.register(words, file.1, file.0) }
     let adjusters: Map<u64, Vec<str>> = Map.new()
     let gaps: Vec<str> = []
-    for file in files { if leaders.read(words, file.1, file.0, names, terrains, mut adjusters) is .Some(gap) { gaps.push(gap) } }
+    for file in files { if leaders.read(words, file.1, file.0, names, terrains, registry, mut adjusters) is .Some(gap) { gaps.push(gap) } }
     for reason in gaps {
         for at in 0..leaders.traits.entries.len() { if !leaders.traits.entries[at].effects.unsupported.contains(reason) { leaders.traits.entries[at].effects.unsupported.push(reason.clone()) } }
         leaders.skills.refuse(reason)
@@ -141,7 +143,7 @@ priv struct Found {
     references: Vec<(u64, u64, Result<TraitReference, str>)>
 }
 
-priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Vec<str>>, terrains: Option<view content.script.terrain.TerrainDefinitions>, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Vec<str>>, terrains: Option<view content.script.terrain.TerrainDefinitions>, registry: ([u8]) -> Option<bool>, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
     let key = field.word()
     match node {
         .Top => {
@@ -180,7 +182,7 @@ priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Ve
         }
         .TraitModifier(index) => {
             let adjuster: Option<str> = if field.keyword_bytes() is .Some(_) { adjuster_key(field.key.text, terrains) } else { .None }
-            let .Some(name) = adjuster else { return found.modifier(.Modifier, field) }
+            let .Some(name) = adjuster else { return found.modifier(.Modifier, registry, field) }
             let is_default = name == "none"
             let seen = adjusters.remove(index) ?? []
             let is_repeated = seen.contains(name)
@@ -188,19 +190,19 @@ priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Ve
             adjusters.insert(index, seen)
             if is_repeated == is_default { .Object(Node.Adjuster) } else if is_repeated { .One } else { .Twice(Node.Adjuster) }
         }
-        .Modifier(node) => found.modifier(node, field)
+        .Modifier(node) => found.modifier(node, registry, field)
         .Adjuster => if key is "attack" | "defence" | "movement" { .One } else { .Skip }
         .SubUnitTable => .Object(Node.SubUnit)
-        .SubUnit => if key == "units" { .Object(Node.Adjuster) } else { found.modifier(.Modifier, field) }
+        .SubUnit => if key == "units" { .Object(Node.Adjuster) } else { found.modifier(.Modifier, registry, field) }
         .Experience => if field.keyword_bytes() is .Some(_) && traits.index(field.key.text) is .Some(_) { .One } else { .Skip }
         .Parent => if key == "traits" { .List } else { .One }
         .Mtth => content.script.native.mean_time_to_happen(field)
         .UnitTypes => .One
     }
 }
-priv fn Found.modifier(mut found: Found, node: content.script.modifiers.Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+priv fn Found.modifier(mut found: Found, node: content.script.modifiers.Node, registry: ([u8]) -> Option<bool>, field: content.script.native.Field) -> content.script.native.Shape<Node> {
     let undecided: Vec<content.script.modifiers.Undecided> = []
-    let shape = content.script.modifiers.shape(node, field, { _ => .None }, mut undecided)
+    let shape = content.script.modifiers.shape(node, field, registry, mut undecided)
     for one in undecided {
         let condition = Conditional { modifier: one.name.clone(), place: "${found.path} line ${one.line}" }
         if !found.pending.contains(condition) { found.pending.push(condition.clone()) }
@@ -263,10 +265,10 @@ priv fn reference_of(current: content.script.native.Token) -> Result<TraitRefere
 }
 
 /// Reads a file. Returns why the rest of it is unknown, if somewhere nobody can say how the game goes on.
-priv fn Leaders.read(mut leaders: Leaders, words: content.script.Vocabulary, bytes: [u8], path: str, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>, mut adjusters: Map<u64, Vec<str>>) -> Option<str> {
+priv fn Leaders.read(mut leaders: Leaders, words: content.script.Vocabulary, bytes: [u8], path: str, names: content.script.key_names.KeyNames, terrains: Option<view content.script.terrain.TerrainDefinitions>, registry: ([u8]) -> Option<bool>, mut adjusters: Map<u64, Vec<str>>) -> Option<str> {
     let found = Found { path: path.clone(), bodies: [], pending: [], conditions: [], skills_conditions: [], component_conditions: [], current: .Top, references: [] }
     let traits: view Traits = leaders.traits
-    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(Node.Top), .Some(names), { node, field => found.shape(traits, mut adjusters, terrains, node, field) })
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(Node.Top), .Some(names), { node, field => found.shape(traits, mut adjusters, terrains, registry, node, field) })
     for misread in read.misreads { leaders.misreads.push("$path ${misread.text()}") }
     let body: u64 = 0
     for item in read.items {

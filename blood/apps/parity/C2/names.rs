@@ -280,14 +280,14 @@ fn odd_people(out: &mut String, work: &Path, names: &KeyNames) {
     }
 }
 
-fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, names: &KeyNames) {
+fn terrains(mounted: &ResolvedLayers) -> terrain::TerrainDefinitions {
     let mut terrains = terrain::TerrainDefinitions::default();
     for path in mounted.directory_files(terrain::DEFINITIONS_DIRECTORY, ".txt").unwrap() { if terrains.append(&path.read(mounted).unwrap()).is_err() { break; } }
-    let named = |name: &str| terrains.categories.iter().find(|one| one.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|one| String::from_utf8(one.name.clone()).ok());
-    let leaders = Leaders::<String>::load(mounted, read_defines, &named).unwrap();
+    terrains
+}
+fn category(terrains: &terrain::TerrainDefinitions, name: &str) -> Option<String> { terrains.categories.iter().find(|one| one.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|one| String::from_utf8(one.name.clone()).ok()) }
+fn leaders(out: &mut String, leaders: &Leaders<String>) {
     writeln!(out, "commanders | {} | {} | {}", leaders.conditional(), short(&leaders.misreads.join("; ")), ss(&leaders.traits.unsupported)).unwrap();
-    let registered = unit_leader::Traits::registered(mounted).unwrap();
-    writeln!(out, "spellings | {}", registered.spellings().collect::<Vec<_>>() == leaders.traits.spellings().collect::<Vec<_>>()).unwrap();
     let adjuster = |a: &unit_leader::Adjuster| format!("{} {} {} {}", a.key, a.attack, a.defence, a.movement);
     let conditions = |own: &[unit_leader::Conditional]| all(own, |one| one_line(&one.to_string()));
     for one in leaders.traits.iter() {
@@ -302,6 +302,13 @@ fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, n
     for level in -1..15 { writeln!(out, "skill {level} | {}", all(-1..5, |kind| option(skills.next_required_experience(level, kind), number))).unwrap(); }
     match skills.components() { Ok(own) => for (component, kind, level, given) in own { writeln!(out, "component {component:?} {kind} {level} | {}", show_modifiers(given)).unwrap(); }, Err(why) => writeln!(out, "components | !{why}").unwrap() }
     writeln!(out, "component | {} | {}", answer(skills.component_modifiers(Component::Attack, 3, 1), |own| option(own, show_modifiers)), answer(skills.component_modifiers(Component::Planning, 3, 7), |own| option(own, show_modifiers))).unwrap();
+}
+fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, names: &KeyNames) {
+    let terrains = terrains(mounted);
+    let read = Leaders::<String>::load(mounted, read_defines, &|name| category(&terrains, name)).unwrap();
+    leaders(out, &read);
+    let registered = unit_leader::Traits::registered(mounted).unwrap();
+    writeln!(out, "spellings | {}", registered.spellings().collect::<Vec<_>>() == read.traits.spellings().collect::<Vec<_>>()).unwrap();
     let units = names.sub_units.as_ref().unwrap();
     for name in units.registered() { writeln!(out, "wing {} | {} | {}", t(name), answer(units.air_carrier_capable(name, database), |v| v.to_string()), answer(units.air_wing_sizes(name, database), |own| all(own, |v| v.to_string()))).unwrap(); }
     let needs = DesignerNeeds::read(mounted, database).unwrap();
@@ -342,7 +349,11 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     let own = read_defines(&mounted).unwrap();
     defines(out, &own, work);
     let products = mounted.key_name_products(read_defines).unwrap();
-    out.push_str(&names_text(&products.names));
+    let triggers = mounted.trigger_key_names(read_defines).unwrap();
+    let mut names = products.names.clone();
+    names.counts.provincial = triggers.counts.provincial.clone();
+    out.push_str(&names_text(&names));
+    writeln!(out, "trigger counts | {}", names.counts == triggers.counts).unwrap();
     for line in show_units(products.names.sub_units.as_ref().unwrap()).lines() { writeln!(out, "unit | {}", short(line)).unwrap(); }
     small(out, &mounted, &own);
     if let Some(found) = &products.buildings { show_buildings(out, "building", found, &own); }
@@ -355,6 +366,41 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     people(out, &mounted, &products.names);
     odd_people(out, work, &products.names);
     events(out, &mounted, work);
+}
+
+/// The stacks `odd` and `lost`: commanders whose modifiers are given blocks, read again with what a recording could say of their
+/// names, and buildings whose definitions disagree.
+pub fn odd(out: &mut String, work: &Path, game: &str, name: &str) {
+    let mounted = stack(work, game, name);
+    let own = read_defines(&mounted).unwrap();
+    let products = mounted.key_name_products(read_defines).unwrap();
+    let names = &products.names;
+    let found = products.buildings.as_ref().unwrap();
+    show_buildings(out, "building", found, &own);
+    let counts = key_name_products::count_trigger_names(found, &ideologies::read(&mounted).unwrap().0, &resources::read(&mounted).unwrap().0);
+    for name in &counts.buildings { writeln!(out, "stands {} | {}", t(name), option(counts.is_provincial(&name.to_ascii_uppercase()), |known| known.to_string())).unwrap(); }
+    let triggers = mounted.trigger_key_names(read_defines).unwrap();
+    for (name, known) in &counts.provincial { if triggers.counts.provincial.get(name) != Some(known) { eprintln!("the Rust app at odds with itself: {} stands in a province: {known:?} by the buildings, {:?} by trigger_key_names", t(name), triggers.counts.provincial.get(name)); } }
+    let terrains = terrains(&mounted);
+    let read = Leaders::<String>::load(&mounted, read_defines, &|name| category(&terrains, name)).unwrap();
+    leaders(out, &read);
+    let real = |name: &[u8]| Some(modifiers::registered(name, Some(names)) == Some(true));
+    let registries: [(&str, unit_leader::Registry<'_>); 5] = [("nobody knows", &|_| None), ("all", &|_| Some(true)), ("none", &|_| Some(false)), ("some", &|name| [None, Some(true), Some(false)][name.len() % 3]), ("real", &real)];
+    for (title, registry) in registries {
+        writeln!(out, "again {title}").unwrap();
+        leaders(out, &read.reread(&|name| category(&terrains, name), registry));
+    }
+}
+
+/// What the key of a condition stands for, where some scopes and some counts are not known.
+fn dispatched(all: &trigger_keys::TriggerNames, names: &KeyNames, item: &Item) -> String {
+    use trigger_keys::{Dispatch, ScopeStep};
+    let step = |text: &[u8], quoted: bool| {
+        let Ok(text) = std::str::from_utf8(text) else { return ScopeStep::Unknown("no text".to_owned()) };
+        match scope::parse(text, quoted, &Known(names)) { scope::Scope::Unknown(_) if text.len() % 2 == 0 => ScopeStep::Unknown("nobody knows".to_owned()), scope::Scope::Unknown(_) => ScopeStep::NotScope, target => ScopeStep::Scope(target) }
+    };
+    let count = |text: &[u8]| if text.len() % 11 == 10 { Err("nobody counts".to_owned()) } else { names.counts.count_kind(text) };
+    answer(all.dispatch(item, step, count), |told| format!("{} | {}", match told.dispatch { Dispatch::Coded => "coded".into(), Dispatch::Scope(target) => format!("scope {}", one_line(&target.to_string())), Dispatch::Count(kind) => trigger_keys::describe(kind).into(), Dispatch::Scripted(template) => format!("scripted {}", t(&template.name)), Dispatch::Absent => "absent".to_owned() }, option(told.unless_scope, |why| why)))
 }
 
 /// What nothing else asks for.
@@ -384,7 +430,11 @@ pub fn rest(out: &mut String, work: &Path, game: &str) {
     for line in lines(&work.join("groups.list")) { let mut into = vec![b"already".to_vec(), b"infantry_equipment_1".to_vec()]; let told = groups.expand_into(&[line.as_bytes()], &mut into); writeln!(out, "into {line} | {} | {}", answer(told, |()| "ok".into()), ts(&into)).unwrap(); }
     let dlcs: BTreeSet<String> = ["No Step Back", "Graveyard of Empires", "Waking the Tiger"].map(str::to_owned).into();
     for (name, one) in &scripted_triggers::read(&mounted, read_defines).unwrap().templates { if let Ok(items) = &one.body { writeln!(out, "dlc {} | {}", t(name), number(triggers::dlc_decided(items, &dlcs))).unwrap(); } }
+    let all = trigger_keys::TriggerNames::new(scripted_triggers::read(&mounted, read_defines).unwrap(), names.counts.clone());
     for (at, text) in read_blocks(&work.join("made.bin")).iter().take(6000).enumerate() {
+        let conditions = triggers::read(text, names);
+        writeln!(out, "conditions {at} | {}", show_read(&conditions)).unwrap();
+        for item in &conditions.items { writeln!(out, "dispatched {at} | {}", dispatched(&all, names, item)).unwrap(); }
         let read = native::read_in_effect_scope(text, Mode::KeepMark, Top::File(()), Some(names), 1 << (at % 12), &mut |(), field| effect_keys::shape(Some(names), field));
         writeln!(out, "scoped {at} | {}", show_read(&read)).unwrap();
         let mut shaper = trigger_grammar::Shaper::new(None);
