@@ -1,74 +1,69 @@
 Unit X4: pkg/shade, game shaders
-commit     64ab047c40 on blood/X4 is the last one that changes pkg/shade; 4d93702e7d merges the joined branch of 25 December, 00:26. The
-           judged programs are built from that merge with FRESH=1. Behind it only the comparison and this record changed
-reference  f0d3904991 on blood/X4-reference (71e97dd60d with the insides of crates/shader-pipeline opened), DXC 1.9 0d3ee6b5 without
-           dxil.dll. The Rust program is built on Boat
+commit     7ce3ab3983 on blood/X4 is the last one that changes pkg/shade; aaf6fbcb53 merges the joined branch at 5775ea907d
+reference  4e700e6ab8 on blood/X4-reference (71e97dd60d with the insides of crates/shader-pipeline opened), DXC 1.9 0d3ee6b5 without
+           dxil.dll. The comparisons ran with the Rust program built from f0d3904991; behind it only the program for the cost came
 compiler   Blood 0.0.19, the pin of blood/toolchain/pin.toml; checked and tested with our patched one too (PATCHED=1)
-machines   the comparisons ran on this computer, because the game's texts and captured frames don't leave it. Checks, tests, lint and builds
-           ran on Boat
-reader     one independent review; its eleven findings are closed below. Nobody has read the repair yet
+machines   comparisons and pictures on this computer; checks, tests, builds and the cost on Boat (Wine 9)
+reader     two independent reviews. Nobody has looked at the repair of the second one yet
 
-COMPARED (compare.py, commands in X4.toml)
-vanilla facts: 0 of 101780 lines differ (3510 texts, 2405 compiled)
-vanilla words: PASS, 36184 outputs of 2632 different pairs of stages, 23247 rounds of loops, the order of the float arithmetic too
-vanilla effects: 0 of 1223 lines differ
-made-up source: 0 of 60000 lines differ
-vanilla order: PASS, 504 texts, 185 different ones, 183 files, 2 that DXC refuses; one text asked by 16 tasks at once is compiled once
-made-up shaders, facts: 0 of 28732 lines differ; words: PASS, 3724 outputs of 329 different pairs of stages
+COMPARED (compare.py, commands in X4.toml), program of 7ce3ab3983 before the merge
+vanilla facts: 0 of 101780 lines differ; words: PASS, 36184 outputs of 2632 different pairs of stages, order of the float arithmetic too
+vanilla effects: 0 of 1223 lines differ; made-up source: 0 of 60000
+vanilla order: PASS, 504 texts, 185 different ones, 183 kept in one file, 2 that DXC refuses; a damaged answer and one that was cut off
+    are made again; one text asked by 16 tasks at once is compiled once
+made-up shaders facts: 0 of 46100 lines differ; words: PASS, 5606 outputs of 528 different pairs of stages
 made-up vertices: 0 of 8000 lines differ
 campaign facts: 0 of 101780 lines differ; effects: 0 of 1223
-mods (Millennium Dawn's seven files and eleven of two others) facts: 0 of 114961 lines differ; words: PASS, 37632 outputs of 2822 pairs;
-    effects: 0 of 1343 lines differ
+mods facts: 0 of 114961 lines differ; words: PASS, 37632 outputs of 2822 pairs; effects: 0 of 1343
+rules of SPIR-V (valid.py): 0 broken in 1530 modules of the game, 314 of made.py and 1630 of the mods
+after the merge, program of aaf6fbcb53: vanilla facts 0 of 101780, effects 0 of 1223, and every file of words as before
 
 PICTURES, every bit of four 32-bit floats, against the Rust app's own pipelines
-RTX 5090, Vulkan
-    vanilla: 0 of 3503 lines differ, 3228 pictures of 193 programs, 572 of them empty, 52887552 pixels
-    mods: 0 of 3902 lines differ, 3585 pictures of 216 programs, 547 of them empty, 58736640 pixels
-    made-up: 0 of 670 lines differ, 585 pictures of 40 programs, 14 of them empty, 9584640 pixels
-AMD Radeon graphics, Vulkan: all three runs say FAIL, for the form that filters pictures by hand alone (`by-hand` in X4.toml)
-    vanilla: 12 of 3503 lines differ, 6 of the 408 pictures of that form; plain, rows, stream, tint and sprites: 0
-    mods: 12 of 3902 lines differ, the same 6 pictures; 4 more pictures of radar shaders are named "unsteady": the Rust app itself doesn't
-        draw them alike in two runs
-    made-up: 6 of 670 lines differ, 3 pictures of the technique Grad
-frames.py, twelve captured frames, RTX 5090, Vulkan, our SPIR-V in the place of every shader of the game
-    0 of 108015636 pixels differ between the Rust app's shaders and ours, both drawn by Z5's player
-    The control run, the viewer's own shaders against the viewer's own pictures, FAILS in all twelve (205241 to 3806111 pixels a frame):
-    the player leaves out the viewports of the luminance steps and the scissors of the window's sprites. So this holds shaders, not frames
+The runs over the game's and the mods' shaders were made before the last changes, which touch no word: every module of the final program has
+the SHA-256 of the one that was drawn (55198 files of the game, 65910 of the mods). The made-up shaders were drawn with the final program.
+RTX 5090, Vulkan: vanilla 0 of 3503 lines differ, mods 0 of 3902, made-up 0 of 1105 (975 pictures of 65 programs, 15974400 pixels)
+AMD Radeon graphics, Vulkan: made-up 0 of 1105. The form that filters by hand differs nowhere any more
+    vanilla: FAIL, 2 of 3503 lines, one picture: progress.lua Texture by rows, 4 pixels
+    mods, all forms: FAIL, 2 of 3902 lines, one picture of radar5/2.shader. Drawn again in the form stream alone with the exception as it
+    stands now: FAIL, 4 of 864 lines, two pictures (radar5/1.shader 2 pixels, radar5/2.shader 4)
+    None of these three was a value the Rust app doesn't draw, as far as runs can show it. radar5/1: 4 different pictures in 18 runs of the Rust
+    app and the same 4 in 16 of ours. radar5/2: 4 in 38 and the same 4 in 16; no pixel of ours had a value that no run of the Rust app had.
+    So 21 runs, as compare.py takes, are too few to see all that the Rust app draws. progress.lua: in 14 more runs of each side all were
+    alike and equal; the Rust app alone changed 8 pixels of a neighbouring picture of it once in 40 runs. The exception `unsteady` names
+    four radar shaders; radar5/1 and progress are not in it and wait for the lead
+frames.py: FRAMES
 
 PIPELINES (parity_x4 card, each asked for twice and made once; 105 programs, six forms)
-    RTX 5090, Vulkan, handed to the driver: 600 passes, 0 refused by the card
-    RTX 5090, Vulkan, read again by the library: 600 passes, 0 refused
+    RTX 5090, Vulkan, handed to the driver: 600 passes, 0 refused by the card; read again by the library: 600, 0
     AMD Radeon graphics, Vulkan, handed to the driver: 600 passes, 0 refused
     RTX 5090, Direct3D 12, in six parts: 998 passes, 0 refused
     30 forms are refused by ours before the card is asked; which forms each side refuses is part of `facts`
 
 WRONG VALUES
-21 at once, each in a file of its own, found by rows of their own (wrong.sh, compare.py --wrong). 3 more that only pictures show, each in a
-program of its own: blocks.blood 8 lines, passes.blood 768, pass.blood 316. 24 of 24 found.
+22 in one program, each found by rows of its own (wrong.sh, compare.py --wrong); 3 more that only pictures show, each in a program of its own:
+blocks.blood 8 lines, passes.blood 768, pass.blood 316. 25 of 25 found.
 
 TESTS
-python tools/blood.py test pkg/shade: 35 of 35 on Boat, also with --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1.
+python tools/blood.py test pkg/shade: 43 of 43 on Boat after the merge, also with --guard, BLOOD_RT_SCRUB=1 and PATCHED=1; before it with
+BLOOD_CPU=generic too.
 
-THE REVIEW'S FINDINGS
- 1 signed remainder     written out as a - a / d * d with a guarded divisor (driver.blood); made's IntRest, draws
- 2 loop counter         loops.blood, naga's counter; words counts rounds, draws on the AMD chip
- 3 settles, joins       fields, worked out once when an effect is compiled (program.blood)
- 4 missing parts        vertices.blood, passes.blood, Store.variant; cases vertices, card, effects, draws
- 5 zero-work line       in Store.told().log; effects compares both lists
- 6 ours accepts more    LOOSER and LOOSER_CARD in compare.py, entries `looser` (agreed) and `looser-card` (waits)
- 7 abilities            refused by name (facts.blood); STRICTER, made's Prim, Long, Doub
- 8 control run          said above and in X4.toml
- 9 new_pass             private to the package now; draws holds it
-10 one text twice       turns.blood; order asks for one text from sixteen tasks
-11 leftovers            gone, but for one: DXC's version text is not freed, a few bytes once a start
+COST: the table `cost` in X4.toml. A start is 2.3 times as fast as the Rust app's, words for the driver 9.5 to 28 times, vertices 1.7 to 3.9.
 
-FOUND BESIDE IT, by the new case draws and by card
-matrices were read as they lie; NVIDIA gave 33 of 7757 pixels of an arrow another last bit (matrices.blood)
-blocks were read through a pointer each; NVIDIA gave 45 of 55 pixels of a unit's shadow another last bit (blocks.blood)
-that repair had buffers in a storage class the library's own reader refuses, so 299 of 600 pipelines failed there and on Direct3D 12;
-    they lie in the class for buffers now (blocks.blood, instances.blood)
-the form by hand worked out its steps in another order than the Rust app's text; words looks at that order too now
+THE SECOND REVIEW'S FINDINGS
+ 1 loops left in the middle  scopes.blood; valid.py inside facts, words and in front of draws; 24 loops in made.py
+ 2 the hint of [loop]        written as 0, as the translator does (loops.blood)
+ 3 four pixels of DoTex      the way back of a loop: a step that chooses asks "done?" first (loops.blood). 0 now
+ 4 [noinline]                a function beside main is refused by name (facts.blood)
+ 5 sprites                   only triangles, one stream, by vertex (batch.blood)
+ 6 fill_wireframe            refused by faces_of (program.blood)
+ 7 two unreached functions   `parity_x4 card` calls both
+ 8 a copy of the buffer      lent; vertices are moved in whole pieces (vertices.blood)
+ 9 Direct3D 12 without DXC   said in X4.toml and in the packaging unit's list
+10 LOOSER is not complete    said in X4.toml
 
-NOT COVERED
-pixels on Direct3D 12; non-square matrices of mods, which stay as they lie; modules with more than one function; times, nothing is timed;
-Store.retry_failures, Block.check_written and Block.put_read are held by tests only.
+FOUND BESIDE IT
+values that are read outside the branch that makes them were worked out in another place than in the Rust app's text (scopes.blood)
+the last bits of the form by hand on AMD came from both answers side by side with a choice; two ways in a function give 0 (sampling.blood)
+a start opened a file for each stage, which was most of its time; it is one file now (store.blood)
+
+NOT COVERED: C:/Users/aaugu/battleplan-blood/notes/later/X4.md has the list.
