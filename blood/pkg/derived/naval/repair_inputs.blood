@@ -1,0 +1,135 @@
+/// What the repair of ships rests on, out of the tables of the hour.
+namespace derived.naval
+
+const REPAIR_BASE: u64 = derived.kit.columns(.NavalBases, "country countries countries_unreadable")
+const BASE_COUNTRY: u64 = derived.kit.column(.NavalBases, "country")
+const ALLOCATION: u64 = derived.kit.columns(.NavalRepairBases, "allocated_dockyards")
+priv const ALLOCATED: u64 = derived.kit.column(.NavalRepairBases, "allocated_dockyards")
+const QUEUED: u64 = derived.kit.columns(.NavalRepairQueue, "ship")
+priv const QUEUED_SHIP: u64 = derived.kit.column(.NavalRepairQueue, "ship")
+const REPAIR_SHIP: u64 = derived.kit.columns(.Ships, "task_force strength")
+priv const FORCE_OF_SHIP: u64 = derived.kit.column(.Ships, "task_force")
+priv const STRENGTH_OF_SHIP: u64 = derived.kit.column(.Ships, "strength")
+const REPAIR_MODEL: u64 = derived.kit.columns(.ShipModels, "variant counter has_criticals")
+const REPAIR_FORCE: u64 = derived.kit.columns(.TaskForces, "roster_owner province")
+priv const FORCE_LISTED_BY: u64 = derived.kit.column(.TaskForces, "roster_owner")
+priv const FORCE_PROVINCE: u64 = derived.kit.column(.TaskForces, "province")
+const CONTROLLER: u64 = derived.kit.columns(.Provinces, "controller")
+priv const PROVINCE_CONTROLLER: u64 = derived.kit.column(.Provinces, "controller")
+const FACTION: u64 = derived.kit.columns(.FactionMembers, "faction")
+priv const FACTION_COLUMN: u64 = derived.kit.column(.FactionMembers, "faction")
+const ACCESS: u64 = derived.kit.columns(.RelationLinks, "links")
+priv const ACCESS_COLUMN: u64 = derived.kit.column(.RelationLinks, "links")
+
+/// Who may use whose ports.
+struct PortRules { relations: record.derive.visibility.Relations, access: record.derive.visibility.AccessLinks }
+
+priv const RULE_TABLES: [record.tables.Table; 4] = [.FactionMembers, .WarRelations, .Subjects, .RelationLinks]
+
+fn port_rules_moved(hour: derived.kit.Hour) -> bool {
+    for (table, columns) in [(record.tables.Table.FactionMembers, FACTION), (.WarRelations, 0u64), (.Subjects, 0u64), (.RelationLinks, ACCESS)] { if hour.changes(table).status_changed || hour.wrote(table, columns) { return true } }
+    false
+}
+
+/// The pairs of countries that a table's keys name.
+priv fn pairs_in(rows: record.columnar.table.Table) -> Vec<(u32, u32)> { [((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32()) for key in derived.kit.keys_of(rows)] }
+
+fn PortRules.read(hour: derived.kit.Hour, links: record.derive.Links) -> PortRules fails { record.Invalid } {
+    for table in RULE_TABLES { if !hour.is_complete(table) { fail record.Invalid { why: "txt_capacity: relation tables unavailable" } } }
+    let factions: Vec<(u32, u64)> = []
+    let members = hour.table(.FactionMembers)
+    for slot in derived.kit.slots_of(members) {
+        let .Some(faction) = derived.kit.number(members, slot, FACTION_COLUMN) else { fail record.Invalid { why: "txt_capacity: FactionMembers unreadable" } }
+        factions.push((members.key(slot).low_u64().to_u32(), faction.to_u64()))
+    }
+    let rights: Vec<(u32, u32, u8)> = []
+    let relations = hour.table(.RelationLinks)
+    for slot in derived.kit.slots_of(relations) {
+        let .Some(held) = derived.kit.number(relations, slot, ACCESS_COLUMN) else { fail record.Invalid { why: "txt_capacity: RelationLinks unreadable" } }
+        rights.push(((relations.key(slot).low_u64() >> 32).to_u32(), relations.key(slot).low_u64().to_u32(), held.to_u8()))
+    }
+    PortRules { relations: record.derive.visibility.Relations.of(factions, pairs_in(hour.table(.WarRelations)), pairs_in(hour.table(.Subjects)), links)?, access: record.derive.visibility.AccessLinks.of(rights, links)? }
+}
+
+/// The hour's tables as the rules of repairs ask them. `queues` are the ships of every base in their order.
+struct RepairTables {
+    hour: view derived.kit.Hour
+    queues: view Map<u32, Vec<record.derive.naval.SelectedRepair>>
+    rules: view Result<PortRules, record.Invalid>
+}
+
+priv fn unavailable(table: record.tables.Table) -> record.Invalid { record.Invalid { why: "${table.name()} unavailable" } }
+
+fn RepairTables.allocated(from: RepairTables, province: u32) -> Option<i32> fails { record.Invalid } {
+    if !from.hour.is_complete(.NavalRepairBases) { fail unavailable(.NavalRepairBases) }
+    let rows = from.hour.table(.NavalRepairBases)
+    let slot = rows.find(uint.U128.from_u64(province.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, ALLOCATED) is .Some(count) { .Some(count.to_i32()) } else { .None }
+}
+
+priv fn RepairTables.queue_in(from: RepairTables, province: u32) -> Vec<record.derive.naval.SelectedRepair> fails { record.Invalid } {
+    if !from.hour.is_complete(.NavalRepairQueue) { fail unavailable(.NavalRepairQueue) }
+    from.queues.lookup(province) ?? []
+}
+
+priv fn RepairTables.ship_in(from: RepairTables, id: u64) -> Option<record.derive.naval.QueuedShip> fails { record.Invalid } {
+    if !from.hour.is_complete(.Ships) { fail unavailable(.Ships) }
+    read_queued_ship(from.hour, id)?
+}
+
+fn read_queued_ship(hour: derived.kit.Hour, id: u64) -> Option<record.derive.naval.QueuedShip> fails { record.Invalid } {
+    let rows = hour.table(.Ships)
+    let slot = rows.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, FORCE_OF_SHIP) is .Some(force) && derived.kit.number(rows, slot, STRENGTH_OF_SHIP) is .Some(strength) { return .Some(record.derive.naval.QueuedShip { task_force: force.to_u64(), strength }) }
+    fail unavailable(.Ships)
+}
+
+priv fn RepairTables.force_in(from: RepairTables, id: u64) -> Option<record.derive.naval.QueuedForce> fails { record.Invalid } {
+    if !from.hour.is_complete(.TaskForces) { fail unavailable(.TaskForces) }
+    let rows = from.hour.table(.TaskForces)
+    let slot = rows.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, FORCE_LISTED_BY) is .Some(owner) && derived.kit.number(rows, slot, FORCE_PROVINCE) is .Some(province) { return .Some(record.derive.naval.QueuedForce { roster_owner: owner.to_u32(), province: province.to_u32() }) }
+    fail unavailable(.TaskForces)
+}
+
+fn RepairTables.model_in(from: RepairTables, ship: u64) -> Option<record.derive.naval.QueuedModel> fails { record.Invalid } {
+    if !from.hour.is_complete(.ShipModels) { fail unavailable(.ShipModels) }
+    let row = from.hour.row_of<record.tables.domains.presentation.ShipModelRow>(from.hour.table(.ShipModels), uint.U128.from_u64(ship), REPAIR_MODEL)?
+    if row is .Some(held) { .Some(record.derive.naval.QueuedModel.of(held)) } else { .None }
+}
+
+priv fn RepairTables.controller_in(from: RepairTables, province: u32) -> Option<u32> fails { record.Invalid } {
+    if !from.hour.is_complete(.Provinces) { fail unavailable(.Provinces) }
+    let rows = from.hour.table(.Provinces)
+    let slot = rows.find(uint.U128.from_u64(province.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, PROVINCE_CONTROLLER) is .Some(controller) { .Some(controller.to_u32()) } else { fail unavailable(.Provinces) }
+}
+
+priv fn RepairTables.port_in(from: RepairTables, owner: u32, controller: u32) -> bool fails { record.Invalid } {
+    let rules: view PortRules = record.derive.kept(from.rules)?
+    rules.relations.known_port(rules.access, owner, controller)
+}
+
+impl record.derive.naval.RepairOperands for RepairTables {
+    fn allocation(from: RepairTables, province: u32) -> Result<Option<i32>, record.Invalid> { try from.allocated(province) }
+    fn queue(from: RepairTables, province: u32) -> Result<Vec<record.derive.naval.SelectedRepair>, record.Invalid> { try from.queue_in(province) }
+    fn ship(from: RepairTables, id: u64) -> Result<Option<record.derive.naval.QueuedShip>, record.Invalid> { try from.ship_in(id) }
+    fn force(from: RepairTables, id: u64) -> Result<Option<record.derive.naval.QueuedForce>, record.Invalid> { try from.force_in(id) }
+    fn model(from: RepairTables, ship: u64) -> Result<Option<record.derive.naval.QueuedModel>, record.Invalid> { try from.model_in(ship) }
+    fn controller(from: RepairTables, province: u32) -> Result<Option<u32>, record.Invalid> { try from.controller_in(province) }
+    fn port(from: RepairTables, owner: u32, controller: u32) -> Result<bool, record.Invalid> { try from.port_in(owner, controller) }
+}
+
+/// The number of the country that has a base, if its row tells it.
+fn base_country(bases: record.columnar.table.Table, slot: u64) -> Option<u32> { if derived.kit.number(bases, slot, BASE_COUNTRY) is .Some(raw) { .Some(raw.to_u32()) } else { .None } }
+
+/// The ship in a place of a queue.
+fn ship_in_queue(queue: record.columnar.table.Table, key: uint.U128) -> Option<u64> {
+    let slot = queue.find(key)
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(queue, slot, QUEUED_SHIP) is .Some(ship) { .Some(ship.to_u64()) } else { .None }
+}

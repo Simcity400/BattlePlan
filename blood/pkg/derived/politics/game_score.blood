@@ -1,0 +1,238 @@
+/// The score that the game gives every country, with the reason for each part that can't be told.
+namespace derived.politics
+
+priv const Q: i64 = 100_000
+
+priv const SCORE_INPUTS: u64 = derived.kit.columns(.CountryGameScoreInputs, "army_count army_error navy_count navy_error land_count land_error air_state air_error first_sites")
+priv const BASE_WINGS: u64 = derived.kit.column(.AirBaseRegistrations, "wings")
+priv const WING_PLANES: u64 = derived.kit.column(.AirWingGameScoreStats, "planes")
+priv const WING_STAT: u64 = derived.kit.column(.AirWingGameScoreStats, "stat_raw")
+priv const WING_READS: u64 = derived.kit.columns(.AirWingGameScoreStats, "planes planes_error stat_raw stat_error")
+priv const MULTIPLIER_NAMES: [str; 6] = ["army_raw", "navy_raw", "air_raw", "industry_raw", "land_raw", "total_raw"]
+priv const FACTORY_NAMES: [str; 7] = ["naval_total_raw", "civilian_total_raw", "military_total_raw", "civilian_to_others", "civilian_to_overlord", "military_to_others", "military_to_overlord"]
+
+priv fn factory_reads() -> u64 {
+    let columns: u64 = 0
+    for name in FACTORY_NAMES { columns |= 1u64 << derived.kit.column(.CountryFactories, name) }
+    columns
+}
+priv const FACTORY_READS: u64 = factory_reads()
+
+/// The parts of a score by their places in a row. Each is a `Result<i64, u8>`: its value, or the number of the reason why it
+/// is not known.
+priv const SCORE_ARMY: u64 = 0
+priv const SCORE_NAVY: u64 = 1
+priv const SCORE_AIR: u64 = 2
+priv const SCORE_INDUSTRY: u64 = 3
+priv const SCORE_LAND: u64 = 4
+priv const SCORE_TOTAL: u64 = 5
+
+@overflow(wrap)
+priv fn count_score(count: i32, multiplier: i64) -> i64 { count.to_i64() * multiplier * Q / Q }
+
+/// How many factories count: whole ones, less those that work for others.
+@overflow(wrap)
+priv fn industry_count(factories: [i64]) -> i32 {
+    let count = (factories[0] / Q).to_i32() + (factories[1] / Q).to_i32() + (factories[2] / Q).to_i32()
+    count - factories[3].to_i32() - factories[4].to_i32() - factories[5].to_i32() - factories[6].to_i32()
+}
+
+@overflow(wrap)
+priv fn wing_score(planes: i32, stat: i64) -> i64 { stat * (planes.to_i64() * Q) / Q }
+
+@overflow(wrap)
+priv fn total_score(army: i64, navy: i64, air: i64, multiplier: i64) -> i64 { (air + navy + army) * multiplier / Q }
+
+@overflow(wrap)
+priv fn scaled(sum: i64, multiplier: i64) -> i64 { sum * multiplier / Q }
+
+/// What a country's score in the air was worked out from.
+@derive(Eq)
+priv struct Reach { registrations: Vec<uint.U128>, wings: Vec<u64> }
+
+priv fn Reach.none() -> Reach { Reach { registrations: [], wings: [] } }
+priv fn Reach.is_empty(reach: Reach) -> bool { reach.registrations.is_empty() && reach.wings.is_empty() }
+
+pub struct GameScore {
+    rebuild: bool
+    links: Map<u32, u32>
+    multipliers: [Option<i64>; 6]
+    /// Which of the tables in `OPTIONAL` are whole.
+    whole: [bool; 5]
+    reach: Map<u32, Reach>
+    by_registration: Map<uint.U128, Vec<u32>>
+    by_wing: Map<u64, Vec<u32>>
+}
+
+priv const OPTIONAL: [record.tables.Table; 5] = [.CountryGameScoreInputs, .GameScoreMultipliers, .CountryFactories, .AirBaseRegistrations, .AirWingGameScoreStats]
+
+pub fn GameScore.new() -> GameScore {
+    GameScore { rebuild: false, links: Map.new(), multipliers: [.None; 6], whole: [false; 5], reach: Map.new(), by_registration: Map.new(), by_wing: Map.new() }
+}
+
+priv fn GameScore.unindex(mut writer: GameScore, country: u32) {
+    let .Some(reach) = writer.reach.remove(country) else { return }
+    for key in reach.registrations { drop_country(mut writer.by_registration, key, country) }
+    for wing in reach.wings { drop_country(mut writer.by_wing, wing, country) }
+}
+
+priv fn drop_country<K: std.Eq + std.Hash + std.Clone>(mut index: Map<K, Vec<u32>>, key: K, country: u32) {
+    let countries = index.remove(key) ?? []
+    countries.retain { one => one != country }
+    if !countries.is_empty() { index.insert(key.clone(), move countries) }
+}
+
+priv fn GameScore.index(mut writer: GameScore, country: u32, move reach: Reach) {
+    if reach.is_empty() { return }
+    for key in reach.registrations { writer.by_registration.push_entry(key, country) }
+    for wing in reach.wings { writer.by_wing.push_entry(wing, country) }
+    writer.reach.insert(country, move reach)
+}
+
+priv fn GameScore.read_whole(mut writer: GameScore, hour: derived.kit.Hour, whole: [bool; 5]) {
+    writer.whole = whole
+    writer.links.clear()
+    let links = hour.table(.CountryLinks)
+    for slot in derived.kit.slots_of(links) { if derived.kit.number(links, slot, 0) is .Some(canonical) { writer.links.insert(links.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+    writer.multipliers = [.None; 6]
+    if whole[1] {
+        let rows = hour.table(.GameScoreMultipliers)
+        let slot = rows.find(uint.U128.ZERO)
+        if slot != derived.kit.NONE { for at in 0u64..6 { writer.multipliers[at] = derived.kit.number(rows, slot, derived.kit.column(.GameScoreMultipliers, MULTIPLIER_NAMES[at])) } }
+    }
+    writer.reach.clear()
+    writer.by_registration.clear()
+    writer.by_wing.clear()
+}
+
+/// What the wings on a country's strategic bases are worth. An error is a damaged row, a reason one that is not known.
+priv fn GameScore.air(writer: GameScore, hour: derived.kit.Hour, row: record.tables.domains.wars.CountryGameScoreInputRow, slot: Option<u32>, mut reach: Reach) -> Result<i64, u8> fails { record.Invalid } {
+    if row.air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_ABSENT { return .Ok(0) }
+    if row.air_state != record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT { return .Err(record.tables.derived.CountryGameScoreRow.AIR_ENTRY) }
+    let sum: i64 = 0
+    for site in row.first_sites {
+        if site.access == record.tables.domains.wars.GameScoreAirSite.ACCESS_FALSE { continue }
+        if site.access != record.tables.domains.wars.GameScoreAirSite.ACCESS_TRUE { return .Err(record.tables.derived.CountryGameScoreRow.BASE_ACCESS) }
+        let .Some(own) = slot else { return .Err(record.tables.derived.CountryGameScoreRow.NO_LINK) }
+        let key = uint.U128.from_u64(site.base).shl(32).bit_or(uint.U128.from_u64(own.to_u64()))
+        reach.registrations.push(key)
+        if !writer.whole[3] { return .Err(record.tables.derived.CountryGameScoreRow.REGISTRATIONS_INCOMPLETE) }
+        let registrations = hour.table(.AirBaseRegistrations)
+        let at = registrations.find(key)
+        if at == derived.kit.NONE { return .Err(record.tables.derived.CountryGameScoreRow.NO_REGISTRATION) }
+        let .List(wings) = registrations.value(at, BASE_WINGS) else { fail record.Invalid { why: "An AirBaseRegistrations row holds no wings list" } }
+        for i in 0..wings.len() / 8 {
+            let wing = std.bytes.load_u64_le(wings, i * 8)
+            reach.wings.push(wing)
+            if !writer.whole[4] { return .Err(record.tables.derived.CountryGameScoreRow.WINGS_INCOMPLETE) }
+            let stats = hour.table(.AirWingGameScoreStats)
+            let place = stats.find(uint.U128.from_u64(wing))
+            if place == derived.kit.NONE { return .Err(record.tables.derived.CountryGameScoreRow.NO_WING) }
+            let .Some(planes) = derived.kit.number(stats, place, WING_PLANES) else { return .Err(record.tables.derived.CountryGameScoreRow.PLANES) }
+            let .Some(stat) = derived.kit.number(stats, place, WING_STAT) else { return .Err(record.tables.derived.CountryGameScoreRow.STAT) }
+            sum = sum.wrapping_add(wing_score(planes.to_i32(), stat))
+        }
+    }
+    if writer.multipliers[SCORE_AIR] is .Some(multiplier) { .Ok(scaled(sum, multiplier)) } else { .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
+}
+
+priv fn counted(count: Option<i32>, multiplier: Option<i64>) -> Result<i64, u8> {
+    let .Some(known) = count else { return .Err(record.tables.derived.CountryGameScoreRow.COUNT_UNREAD) }
+    if multiplier is .Some(factor) { .Ok(count_score(known, factor)) } else { .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
+}
+
+priv fn GameScore.industry(writer: GameScore, hour: derived.kit.Hour, key: uint.U128) -> Result<i64, u8> {
+    if !writer.whole[2] { return .Err(record.tables.derived.CountryGameScoreRow.FACTORIES_INCOMPLETE) }
+    let rows = hour.table(.CountryFactories)
+    let slot = rows.find(key)
+    let factories: Vec<i64> = []
+    if slot != derived.kit.NONE { for name in FACTORY_NAMES { if derived.kit.number(rows, slot, derived.kit.column(.CountryFactories, name)) is .Some(value) { factories.push(value) } } }
+    if factories.len() != FACTORY_NAMES.len() { return .Err(record.tables.derived.CountryGameScoreRow.NO_FACTORIES_ROW) }
+    if writer.multipliers[SCORE_INDUSTRY] is .Some(multiplier) { .Ok(count_score(industry_count(factories), multiplier)) } else { .Err(record.tables.derived.CountryGameScoreRow.MULTIPLIER) }
+}
+
+priv fn GameScore.row_of(mut writer: GameScore, hour: derived.kit.Hour, country: u32) -> record.tables.derived.CountryGameScoreRow fails { record.Invalid } {
+    let key = uint.U128.from_u64(country.to_u64())
+    let input: Option<record.tables.domains.wars.CountryGameScoreInputRow> = .None
+    if writer.whole[0] { input = hour.row_of(hour.table(.CountryGameScoreInputs), key, SCORE_INPUTS)? }
+    let missing = if writer.whole[0] { record.tables.derived.CountryGameScoreRow.NO_INPUT_ROW } else { record.tables.derived.CountryGameScoreRow.INPUTS_INCOMPLETE }
+    let parts: [Result<i64, u8>; 6] = [.Err(missing); 6]
+    let reach = Reach.none()
+    if input is .Some(row) {
+        parts[SCORE_ARMY] = counted(row.army_count, writer.multipliers[SCORE_ARMY])
+        parts[SCORE_NAVY] = counted(row.navy_count, writer.multipliers[SCORE_NAVY])
+        parts[SCORE_LAND] = counted(row.land_count, writer.multipliers[SCORE_LAND])
+        parts[SCORE_AIR] = writer.air(hour, row, writer.links.lookup(country), mut reach)?
+        parts[SCORE_TOTAL] = .Err(record.tables.derived.CountryGameScoreRow.TOTAL_PARTS)
+        if parts[SCORE_ARMY] is .Ok(army) && parts[SCORE_NAVY] is .Ok(navy) && parts[SCORE_AIR] is .Ok(air) && writer.multipliers[SCORE_TOTAL] is .Some(multiplier) { parts[SCORE_TOTAL] = .Ok(total_score(army, navy, air, multiplier)) }
+    }
+    parts[SCORE_INDUSTRY] = writer.industry(hour, key)
+    reach.registrations.sort_unstable()
+    reach.registrations.dedup()
+    reach.wings.sort_unstable()
+    reach.wings.dedup()
+    let is_known = if writer.reach.get_view(country) is .Some(held) { held.to_owned() == reach } else { reach.is_empty() }
+    if !is_known {
+        writer.unindex(country)
+        writer.index(country, move reach)
+    }
+    record.tables.derived.CountryGameScoreRow {
+        country
+        army: value_of(parts[SCORE_ARMY]), navy: value_of(parts[SCORE_NAVY]), air: value_of(parts[SCORE_AIR]), industry: value_of(parts[SCORE_INDUSTRY]), land: value_of(parts[SCORE_LAND]), total: value_of(parts[SCORE_TOTAL])
+        army_reason: reason_of(parts[SCORE_ARMY]), navy_reason: reason_of(parts[SCORE_NAVY]), air_reason: reason_of(parts[SCORE_AIR])
+        industry_reason: reason_of(parts[SCORE_INDUSTRY]), land_reason: reason_of(parts[SCORE_LAND]), total_reason: reason_of(parts[SCORE_TOTAL])
+    }
+}
+
+priv fn value_of(part: Result<i64, u8>) -> record.rows.Recorded<i64> { if part is .Ok(value) { .Value(value) } else { .NotRecorded } }
+priv fn reason_of(part: Result<i64, u8>) -> u8 { if part is .Err(reason) { reason } else { record.tables.derived.CountryGameScoreRow.KNOWN } }
+
+impl derived.kit.Writer for GameScore {
+    fn plan(_writer: GameScore) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "GameScore"
+            tables: [.State(.CountryGameScores)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: 0, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryGameScoreInputs, columns: SCORE_INPUTS, watch: .Changed, required: false }
+                derived.kit.Read { table: .GameScoreMultipliers, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryFactories, columns: FACTORY_READS, watch: .Changed, required: false }
+                derived.kit.Read { table: .AirBaseRegistrations, columns: 1u64 << BASE_WINGS, watch: .Changed, required: false }
+                derived.kit.Read { table: .AirWingGameScoreStats, columns: WING_READS, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: GameScore) { writer = GameScore.new() }
+    fn hour(mut writer: GameScore, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let whole: [bool; 5] = [false; 5]
+        for at in 0u64..5 { whole[at] = hour.is_complete(OPTIONAL[at]) }
+        let countries = hour.table(.Countries)
+        let due: std.BTreeSet<uint.U128> = std.BTreeSet.new()
+        if hour.fresh || writer.rebuild || whole != writer.whole || hour.wrote(.CountryLinks, 1) || hour.wrote(.GameScoreMultipliers, derived.kit.EVERY_COLUMN) {
+            writer.rebuild = false
+            writer.read_whole(hour, whole)
+            for key in derived.kit.keys_of(out.table(.CountryGameScores)) { if countries.find(key) == derived.kit.NONE { out.delete(.CountryGameScores, key) } }
+            for key in derived.kit.keys_of(countries) { let _ = due.insert(key) }
+        } else {
+            for gone in hour.changes(.Countries).deleted {
+                writer.unindex(gone.key.low_u64().to_u32())
+                out.delete(.CountryGameScores, gone.key)
+            }
+            for key in hour.edited_keys(.Countries, 0) { let _ = due.insert(key) }
+            for key in hour.edited_keys(.CountryGameScoreInputs, SCORE_INPUTS) { let _ = due.insert(key) }
+            for key in hour.edited_keys(.CountryFactories, FACTORY_READS) { let _ = due.insert(key) }
+            for key in hour.edited_keys(.AirBaseRegistrations, 1u64 << BASE_WINGS) { add_countries(mut due, writer.by_registration.lookup(key)) }
+            for key in hour.edited_keys(.AirWingGameScoreStats, WING_READS) { add_countries(mut due, writer.by_wing.lookup(key.low_u64())) }
+        }
+        for key in due.to_vec_cloned() { if countries.find(key) != derived.kit.NONE { out.put(.CountryGameScores, writer.row_of(hour, key.low_u64().to_u32())?) } }
+    }
+    fn save(_writer: GameScore, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: GameScore, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "GameScore's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: GameScore, _hour: derived.kit.Hour) {}
+}
+
+priv fn add_countries(mut due: std.BTreeSet<uint.U128>, countries: Option<Vec<u32>>) { if countries is .Some(list) { for country in list { let _ = due.insert(uint.U128.from_u64(country.to_u64())) } } }

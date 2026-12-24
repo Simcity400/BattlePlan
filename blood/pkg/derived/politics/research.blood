@@ -1,0 +1,654 @@
+/// What every country researched in each of its slots, from when to when and how it ended. The game's slots are read country
+/// by country over a day, so each hour looks only at the countries that were read in it.
+namespace derived.politics
+
+/// Something in a slot, as a row of ResearchAssignments tells it.
+@derive(Copy, Eq)
+priv struct Assignment {
+    technology: u32
+    /// The technology's place in the game's list.
+    place: i32
+    /// The number of its name among the texts of the run.
+    token: u32
+    level: i32
+    continuity_start: i32
+    first_observed: i32
+    started_after: Option<i32>
+    last_observed: Option<i32>
+    ended_by: Option<i32>
+    outcome: u8
+    outcome_observed: Option<i32>
+    /// It left the slot and nobody knows yet whether it was finished.
+    is_awaiting: bool
+}
+
+/// A slot shows one row in lane 0; what still waits for its end moves to another lane.
+@derive(Copy, Eq)
+priv struct OpenResearch { lane: u16, assignment: Assignment, is_changed: bool }
+
+/// A country and the slots of its research.
+priv struct ResearchHolder {
+    tag: Vec<u8>
+    last_read: Option<i32>
+    observed: Option<i32>
+    /// From when on the research is known without a gap.
+    since: Option<i32>
+    /// Until when it was, if it isn't any more.
+    reached: Option<i32>
+    continuity_start: i32
+    available: std.BTreeSet<u32>
+    slots: std.BTreeMap<u32, Vec<OpenResearch>>
+}
+
+/// A slot as the game has it this hour.
+@derive(Copy)
+priv struct ResearchSlot { country: u32, index: u32, technology: u32, present: u8, token: Option<u32>, classifier: u32, level: i32, place: Option<i32> }
+
+@derive(Copy)
+priv struct KnownTechnology { classifier: u32, level: i32, is_researched: bool }
+
+priv struct ResearchIndex {
+    links: Map<u32, u32>
+    /// The numbers that lead to a slot of a country, rising.
+    owners: Map<u32, Vec<u32>>
+    /// The tag of each holder.
+    tags: std.BTreeMap<u64, Vec<u8>>
+}
+
+priv struct EndedResearch { holder: u64, index: u32, open: OpenResearch }
+
+/// A holder is named by its country's slot and number as one number, the slot above.
+pub struct Research {
+    holders: std.BTreeMap<u64, ResearchHolder>
+    index: Option<Box<ResearchIndex>>
+    /// How many slots each country has.
+    counts: Option<Map<u32, u32>>
+    /// The last hour in which nothing could be read.
+    last_bad: Option<i32>
+    recheck: std.BTreeSet<u64>
+    /// The rows that go in the next hour.
+    closing: Vec<uint.U128>
+    ended: Vec<EndedResearch>
+    last: Option<i32>
+}
+
+pub fn Research.new() -> Research { Research { holders: std.BTreeMap.new(), index: .None, counts: .None, last_bad: .None, recheck: std.BTreeSet.new(), closing: [], ended: [], last: .None } }
+
+priv const RESEARCH_SLOT_COUNTRY: u64 = derived.kit.column(.Countries, "canonical_slot")
+priv const RESEARCH_TAG: u64 = derived.kit.column(.Countries, "tag")
+priv const INPUT_TECHNOLOGY: u64 = derived.kit.column(.ResearchInputs, "technology_handle")
+priv const INPUT_PRESENT: u64 = derived.kit.column(.ResearchInputs, "technology_present")
+priv const INPUT_TOKEN: u64 = derived.kit.column(.ResearchInputs, "token")
+priv const INPUT_CLASSIFIER: u64 = derived.kit.column(.ResearchInputs, "classifier")
+priv const INPUT_LEVEL: u64 = derived.kit.column(.ResearchInputs, "level")
+priv const INPUT_PLACE: u64 = derived.kit.column(.ResearchInputs, "database_index")
+priv const KNOWN_CLASSIFIER: u64 = derived.kit.column(.ResearchTechnologies, "classifier")
+priv const KNOWN_LEVEL: u64 = derived.kit.column(.ResearchTechnologies, "level")
+priv const KNOWN_RESEARCHED: u64 = derived.kit.column(.ResearchTechnologies, "researched")
+priv const RESEARCH_SAMPLE: u64 = derived.kit.column(.SliceReads, "sample_hour")
+priv const DAY: i32 = 24
+priv const COMPLETED_CLASS: u32 = game.values.native.technology.CLASSIFIER_COMPLETED
+
+priv fn ResearchHolder.new(tag: Vec<u8>) -> ResearchHolder {
+    ResearchHolder { tag: tag.clone(), last_read: .None, observed: .None, since: .None, reached: .None, continuity_start: 0, available: std.BTreeSet.new(), slots: std.BTreeMap.new() }
+}
+
+priv fn ResearchHolder.is_covered(holder: ResearchHolder) -> bool { holder.since.is_some() && holder.last_read.is_some() }
+
+priv fn OpenResearch.is_active(open: OpenResearch) -> bool { open.assignment.outcome == record.tables.derived.ResearchAssignmentRow.ACTIVE }
+
+/// The place of the technology that the slot holds.
+priv fn ResearchSlot.holds(slot: ResearchSlot) -> Option<i32> { if slot.present != 0 { slot.place } else { .None } }
+
+priv fn assignment_key(holder: u64, index: u32, lane: u16) -> uint.U128 { uint.U128.from_u64(holder).shl(48).bit_or(uint.U128.from_u64(index.to_u64() << 16 | lane.to_u64())) }
+priv fn coverage_key(holder: u64, member: u32) -> uint.U128 { uint.U128.from_u64(holder).shl(32).bit_or(uint.U128.from_u64(member.to_u64())) }
+
+priv fn optional(value: Option<i32>) -> record.columnar.table.Value from {} { if value is .Some(number) { .Number(number.to_i64()) } else { .Missing } }
+
+/// Gives the row. Its name keeps the number that the journal gave it.
+priv fn put_assignment(mut out: derived.kit.Rows, key: uint.U128, own: Assignment) {
+    let cells: Vec<record.columnar.table.Value> = [
+        .Number(own.technology.to_i64()), .Number(own.place.to_i64()), .Text(own.token), .Number(own.level.to_i64()), .Number(own.continuity_start.to_i64()), .Number(own.first_observed.to_i64())
+        optional(own.started_after), optional(own.last_observed), optional(own.ended_by), .Number(own.outcome.to_i64()), optional(own.outcome_observed), .Number(if own.is_awaiting { 1 } else { 0 })
+    ]
+    out.set(.ResearchAssignments, key, cells)
+}
+
+priv fn ResearchIndex.read(hour: derived.kit.Hour) -> ResearchIndex fails { record.Invalid } {
+    let index = ResearchIndex { links: Map.new(), owners: Map.new(), tags: std.BTreeMap.new() }
+    let links = hour.table(.CountryLinks)
+    for slot in derived.kit.slots_of(links) {
+        let .Some(canonical) = derived.kit.number(links, slot, 0) else { continue }
+        let country = links.key(slot).low_u64().to_u32()
+        index.links.insert(country, canonical.to_u32())
+        index.owners.push_entry(canonical.to_u32(), country)
+    }
+    index.owners.for_each_mut { _, mut owners => owners.sort_unstable() }
+    let countries = hour.table(.Countries)
+    for slot in derived.kit.slots_of(countries) {
+        let .Some(canonical) = derived.kit.number(countries, slot, RESEARCH_SLOT_COUNTRY) else { continue }
+        let country = countries.key(slot).low_u64().to_u32()
+        if index.links.lookup(country) != .Some(canonical.to_u32()) { continue }
+        let .Some(tag) = hour.text_in(countries, slot, RESEARCH_TAG) else { fail record.Invalid { why: "A country names a tag its run never added" } }
+        index.tags.insert(canonical.to_u32().to_u64() << 32 | country.to_u64(), tag.to_vec())
+    }
+    index
+}
+
+priv fn count_slots(hour: derived.kit.Hour) -> Map<u32, u32> {
+    let counts: Map<u32, u32> = Map.new()
+    for key in derived.kit.keys_of(hour.table(.ResearchInputs)) {
+        let country = (key.low_u64() >> 32).to_u32()
+        let _ = counts.put(country, (counts.lookup(country) ?? 0) + 1)
+    }
+    counts
+}
+
+/// When the research of a country was read last.
+priv fn research_read(hour: derived.kit.Hour, country: u32) -> Option<i32> {
+    let rows = hour.table(.SliceReads)
+    let slot = rows.find(uint.U128.from_u64(record.tables.Table.ResearchInputs.id().to_u64() << 32 | country.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, RESEARCH_SAMPLE) is .Some(read) { .Some(read.to_i32()) } else { .None }
+}
+
+priv fn is_fresh(hour: derived.kit.Hour, country: u32) -> bool { research_read(hour, country) == .Some(hour.hour) }
+
+/// Whether the slots can be believed: numbered without a gap, each filled one with a name.
+priv fn are_valid(hour: derived.kit.Hour, slots: [ResearchSlot]) -> bool {
+    for at in 0..slots.len() {
+        let slot = slots[at]
+        if slot.index.to_u64() != at || slot.present > 1 { return false }
+        if slot.present == 0 { continue }
+        if slot.place is .Some(place) && place <= 0 { return false }
+        let .Some(token) = slot.token else { return false }
+        let .Some(name) = hour.text(token) else { return false }
+        if name.is_empty() || name.len() > 512 || (try std.bytes.validate_utf8(name)).is_err() { return false }
+    }
+    true
+}
+
+/// The slots of all numbers of a country, or nothing when a row is missing or not whole.
+priv fn Research.slots_of(writer: Research, hour: derived.kit.Hour, owners: [u32]) -> Option<Vec<ResearchSlot>> {
+    let rows = hour.table(.ResearchInputs)
+    let slots: Vec<ResearchSlot> = []
+    let .Some(counts) = writer.counts else { return .None }
+    for owner in owners {
+        for index in 0u64..(counts.lookup(owner) ?? 0).to_u64() {
+            let at = rows.find(uint.U128.from_u64(owner.to_u64() << 32 | index))
+            if at == derived.kit.NONE { return .None }
+            let (technology, present) = (derived.kit.number(rows, at, INPUT_TECHNOLOGY), derived.kit.number(rows, at, INPUT_PRESENT))
+            let (classifier, level) = (derived.kit.number(rows, at, INPUT_CLASSIFIER), derived.kit.number(rows, at, INPUT_LEVEL))
+            let token: Option<u32> = if rows.value(at, INPUT_TOKEN) is .Text(id) { .Some(id) } else { .None }
+            let place: Option<i32> = if derived.kit.number(rows, at, INPUT_PLACE) is .Some(number) { .Some(number.to_i32()) } else { .None }
+            if technology is .Some(handle) && present is .Some(there) && classifier is .Some(class) && level is .Some(reached) {
+                slots.push(ResearchSlot { country: owner, index: index.to_u32(), technology: handle.to_u32(), present: there.to_u8(), token, classifier: class.to_u32(), level: reached.to_i32(), place })
+            } else { return .None }
+        }
+    }
+    .Some(slots)
+}
+
+/// The research of a holder is no longer known without a gap.
+priv fn uncover(key: u64, mut holder: ResearchHolder, hour: i32, mut out: derived.kit.Rows) {
+    if !holder.is_covered() { return }
+    out.delete(.ResearchCoverage, coverage_key(key, record.tables.derived.ResearchCoverageRow.HOLDER))
+    for index in holder.available.to_vec_cloned() { out.delete(.ResearchCoverage, coverage_key(key, index)) }
+    holder.available.clear()
+    holder.since = .None
+    holder.reached = .Some(hour.wrapping_sub(1))
+}
+
+/// The holder is gone. What it researched ends without anybody knowing how.
+priv fn Research.discontinue(mut writer: Research, key: u64, mut holder: ResearchHolder, hour: i32) {
+    for (index, opens) in holder.slots.entries_cloned() {
+        for one in opens {
+            let open = one
+            if open.is_active() {
+                open.assignment.outcome = record.tables.derived.ResearchAssignmentRow.UNKNOWN
+                open.assignment.ended_by = .Some(hour)
+                open.assignment.last_observed = holder.observed
+            }
+            writer.ended.push(EndedResearch { holder: key, index, open })
+        }
+    }
+    holder.slots.clear()
+}
+
+/// Writes what ended with its holder, in a lane that no other row has.
+priv fn Research.write_ended(mut writer: Research, mut out: derived.kit.Rows) {
+    if writer.ended.is_empty() { return }
+    let ended = std.mem.replace(mut writer.ended, [])
+    let taken: Set<uint.U128> = Set.new()
+    for one in ended {
+        let _ = taken.insert(assignment_key(one.holder, one.index, one.open.lane))
+        for lane in writer.lanes_of(one.holder, one.index) { let _ = taken.insert(assignment_key(one.holder, one.index, lane)) }
+    }
+    for one in ended {
+        let lane = one.open.lane
+        if writer.lanes_of(one.holder, one.index).contains(lane) {
+            lane = 1
+            while taken.contains(assignment_key(one.holder, one.index, lane)) { lane += 1 }
+            let _ = taken.insert(assignment_key(one.holder, one.index, lane))
+        }
+        let key = assignment_key(one.holder, one.index, lane)
+        put_assignment(mut out, key, Assignment { is_awaiting: false, ..one.open.assignment })
+        if lane != 0 { writer.closing.push(key) }
+    }
+}
+
+priv fn Research.lanes_of(writer: Research, holder: u64, index: u32) -> Vec<u16> {
+    let lanes: Vec<u16> = []
+    if writer.holders.get_view(holder) is .Some(held) && held.slots.get_view(index) is .Some(opens) { for open in opens.view_of() { lanes.push(open.lane) } }
+    lanes
+}
+
+priv fn Research.reindex(mut writer: Research, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let index = ResearchIndex.read(hour)?
+    for key in writer.holders.keys_cloned() {
+        let stays = writer.holders.get_view(key) is .Some(held) && index.tags.get_view(key) is .Some(tag) && tag.view_of() == held.tag.view_of()
+        if stays { continue }
+        if writer.holders.remove(key) is .Some(gone) {
+            let holder = gone
+            uncover(key, mut holder, hour.hour, mut out)
+            writer.discontinue(key, mut holder, hour.hour)
+        }
+    }
+    writer.index = .Some(Box.new(move index))
+}
+
+/// The holders whose research was read in this hour.
+priv fn Research.touched(writer: Research, hour: derived.kit.Hour) -> std.BTreeSet<u64> {
+    let touched: std.BTreeSet<u64> = std.BTreeSet.new()
+    let .Some(index) = writer.index else { return touched }
+    for key in hour.edited_keys(.SliceReads, 1u64 << RESEARCH_SAMPLE) {
+        if key.shr(32).low_u64().to_u32() != record.tables.Table.ResearchInputs.id().to_u32() { continue }
+        let .Some(slot) = index.view().links.lookup(key.low_u64().to_u32()) else { continue }
+        index.view().tags.for_each_range(.Included(slot.to_u64() << 32), .Included(slot.to_u64() << 32 | 0xffff_ffff)) { holder, _ => let _ = touched.insert(holder) }
+    }
+    touched
+}
+
+/// What is known of a technology: from a slot that holds it, or from the country's own list.
+priv fn known_technology(hour: derived.kit.Hour, slots: [ResearchSlot], owner: Option<u32>, place: i32) -> Option<KnownTechnology> {
+    for i in 0..slots.len() {
+        let slot = slots[slots.len() - 1 - i]
+        if slot.holds() == .Some(place) { return .Some(KnownTechnology { classifier: slot.classifier, level: slot.level, is_researched: false }) }
+    }
+    let .Some(country) = owner else { return .None }
+    let rows = hour.table(.ResearchTechnologies)
+    let at = rows.find(uint.U128.from_u64(country.to_u64() << 32 | place.to_u32().to_u64()))
+    if at == derived.kit.NONE { return .None }
+    let (classifier, level, researched) = (derived.kit.number(rows, at, KNOWN_CLASSIFIER), derived.kit.number(rows, at, KNOWN_LEVEL), derived.kit.number(rows, at, KNOWN_RESEARCHED))
+    if classifier is .Some(class) && level is .Some(reached) && researched is .Some(done) { .Some(KnownTechnology { classifier: class.to_u32(), level: reached.to_i32(), is_researched: done != 0 }) } else { .None }
+}
+
+/// What a holder's open rows become in this hour. `finished` gets those that nobody has to look at again.
+priv struct Look { hour: i32, previous: Option<i32>, inventory: Option<u32> }
+
+/// Looks for the end of something that left its slot. Says whether it is settled.
+priv fn settle_awaiting(hour: derived.kit.Hour, slots: [ResearchSlot], look: Look, mut open: OpenResearch) -> bool {
+    let (place, level) = (open.assignment.place, open.assignment.level)
+    let known = known_technology(hour, slots, look.inventory, place)
+    let is_back = false
+    for slot in slots { if slot.holds() == .Some(place) { is_back = known is .Some(own) && own.level == level } }
+    let ended = open.assignment.ended_by ?? look.hour
+    if look.hour.saturating_sub(ended) > DAY || is_back {
+        open.assignment.is_awaiting = false
+        return true
+    }
+    if known is .Some(own) && (own.level > level || (level == 0 && own.is_researched) || own.classifier == COMPLETED_CLASS) {
+        open.assignment.outcome = record.tables.derived.ResearchAssignmentRow.COMPLETED
+        open.assignment.outcome_observed = .Some(look.hour)
+        open.assignment.is_awaiting = false
+        return true
+    }
+    false
+}
+
+/// Compares something active with its slot. Says whether it is settled.
+priv fn settle_active(hour: derived.kit.Hour, slots: [ResearchSlot], look: Look, index: u32, mut open: OpenResearch) -> bool {
+    let place = open.assignment.place
+    let known = known_technology(hour, slots, look.inventory, place)
+    let (is_there, stays, moved) = (false, false, false)
+    for slot in slots {
+        let holds = slot.holds() == .Some(place)
+        if slot.index == index {
+            // Numbers are used once, so there is one such slot.
+            is_there = true
+            stays = holds
+        } else if holds { moved = true }
+    }
+    let completed = known is .Some(own) && (own.level > open.assignment.level || own.is_researched || (!moved && own.classifier == COMPLETED_CLASS))
+    if !completed && stays { return false }
+    open.assignment.ended_by = .Some(look.hour)
+    open.assignment.last_observed = look.previous
+    open.assignment.outcome = if completed { record.tables.derived.ResearchAssignmentRow.COMPLETED } else if is_there && known.is_some() { record.tables.derived.ResearchAssignmentRow.SWITCHED } else { record.tables.derived.ResearchAssignmentRow.UNKNOWN }
+    open.assignment.is_awaiting = !completed && !moved
+    open.is_changed = true
+    !open.assignment.is_awaiting
+}
+
+/// Takes in the slots of a holder.
+priv fn Research.observe(mut writer: Research, hour: derived.kit.Hour, key: u64, mut holder: ResearchHolder, slots: [ResearchSlot], inventory: Option<u32>, is_continuous: bool, mut out: derived.kit.Rows) {
+    let at = hour.hour
+    let look = Look { hour: at, previous: holder.observed, inventory }
+    holder.observed = .Some(at)
+    // By slot what is finished, and what stays open.
+    let finished: std.BTreeMap<u32, Vec<OpenResearch>> = std.BTreeMap.new()
+    let open_slots: std.BTreeMap<u32, Vec<OpenResearch>> = std.BTreeMap.new()
+    let due: std.BTreeSet<u32> = std.BTreeSet.new()
+    if !is_continuous { holder.continuity_start = at }
+    for (index, opens) in holder.slots.entries_cloned() {
+        let (kept, done): (Vec<OpenResearch>, Vec<OpenResearch>) = ([], [])
+        for one in opens {
+            let open = one
+            let is_settled = true
+            if !is_continuous {
+                if open.is_active() {
+                    open.assignment.outcome = record.tables.derived.ResearchAssignmentRow.UNKNOWN
+                    open.assignment.ended_by = .Some(at)
+                    open.assignment.last_observed = look.previous
+                }
+                open.assignment.is_awaiting = false
+            } else if open.assignment.is_awaiting { is_settled = settle_awaiting(hour, slots, look, mut open) } else { is_settled = settle_active(hour, slots, look, index, mut open) }
+            if is_settled { done.push(open) } else {
+                if open.is_changed { let _ = due.insert(index) }
+                kept.push(open)
+            }
+        }
+        if !done.is_empty() {
+            let _ = due.insert(index)
+            finished.insert(index, move done)
+        }
+        open_slots.insert(index, move kept)
+    }
+    let started: std.BTreeMap<u32, OpenResearch> = std.BTreeMap.new()
+    for slot in slots {
+        let has_active = false
+        if open_slots.get_view(slot.index) is .Some(opens) { for open in opens.view_of() { if open.is_active() { has_active = true } } }
+        if slot.classifier == COMPLETED_CLASS || has_active { continue }
+        if slot.holds() is .Some(place) && slot.token is .Some(token) {
+            let assignment = Assignment {
+                technology: slot.technology, place, token, level: slot.level, continuity_start: holder.continuity_start, first_observed: at
+                started_after: if is_continuous { look.previous } else { .None }, last_observed: .None, ended_by: .None
+                outcome: record.tables.derived.ResearchAssignmentRow.ACTIVE, outcome_observed: .None, is_awaiting: false
+            }
+            started.insert(slot.index, OpenResearch { lane: 0, assignment, is_changed: true })
+            let _ = due.insert(slot.index)
+        }
+    }
+    for index in due.to_vec_cloned() {
+        let opens = open_slots.remove(index) ?? []
+        let done = finished.remove(index) ?? []
+        if started.get_cloned(index) is .Some(new) {
+            let lanes: Set<u16> = Set.new()
+            for open in opens { let _ = lanes.insert(open.lane) }
+            for open in done { let _ = lanes.insert(open.lane) }
+            for open in mut opens { give_lane(mut open, mut lanes) }
+            for open in mut done { give_lane(mut open, mut lanes) }
+            opens.push(new)
+        }
+        for open in mut opens {
+            if open.is_changed { put_assignment(mut out, assignment_key(key, index, open.lane), open.assignment) }
+            open.is_changed = false
+        }
+        for open in done {
+            let row = assignment_key(key, index, open.lane)
+            put_assignment(mut out, row, open.assignment)
+            if open.lane != 0 { writer.closing.push(row) }
+        }
+        opens.sort_by { a, b => a.lane.cmp(b.lane) }
+        open_slots.insert(index, move opens)
+    }
+    holder.slots.clear()
+    open_slots.for_each { index, opens => if !opens.is_empty() { holder.slots.insert(index, opens.clone()) } }
+}
+
+/// Moves a row out of lane 0, because something new begins there.
+priv fn give_lane(mut open: OpenResearch, mut lanes: Set<u16>) {
+    if open.lane != 0 { return }
+    let lane: u16 = 1
+    while lanes.contains(lane) { lane += 1 }
+    let _ = lanes.insert(lane)
+    open.lane = lane
+    open.is_changed = true
+}
+
+priv fn Research.step(mut writer: Research, hour: derived.kit.Hour, key: u64, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let tag: Vec<u8> = []
+    let owners: Vec<u32> = []
+    if writer.index is .Some(index) && index.view().tags.get_view(key) is .Some(own) {
+        tag = own.to_owned()
+        owners = index.view().owners.lookup((key >> 32).to_u32()) ?? []
+    } else { return }
+    let holder = if move writer.holders.remove(key) is .Some(held) { held } else { ResearchHolder.new(tag) }
+    writer.look_at(hour, key, mut holder, owners, mut out)
+    if holder.observed.is_some() || holder.last_read.is_some() || holder.since.is_some() { writer.holders.insert(key, move holder) }
+}
+
+priv fn Research.look_at(mut writer: Research, hour: derived.kit.Hour, key: u64, mut holder: ResearchHolder, owners: [u32], mut out: derived.kit.Rows) {
+    let at = hour.hour
+    let fresh: Option<u32> = .None
+    let reads: Vec<i32> = []
+    for owner in owners {
+        let .Some(read) = research_read(hour, owner) else { continue }
+        reads.push(read)
+        if read == at && fresh is .None { fresh = .Some(owner) }
+    }
+    if fresh is .None {
+        // Not read again since: nothing new, as long as all its numbers were read at once.
+        let is_proven = !reads.is_empty()
+        for read in reads { if holder.last_read != .Some(read) { is_proven = false } }
+        if !is_proven { uncover(key, mut holder, at, mut out) }
+        return
+    }
+    let found = writer.slots_of(hour, owners)
+    let slots = found.clone() ?? []
+    let owner: Option<u32> = if !slots.is_empty() { .Some(slots[0].country) } else { fresh }
+    let is_read = found.is_some() && owner is .Some(country) && is_fresh(hour, country)
+    for slot in slots { if !is_fresh(hour, slot.country) { is_read = false } }
+    if holder.last_read is .Some(last) && last >= at { return }
+    if !is_read {
+        uncover(key, mut holder, at, mut out)
+        return
+    }
+    let was_covered = holder.is_covered()
+    let read_after: Option<i32> = .None
+    if holder.last_read is .Some(last) && at.wrapping_sub(last) <= DAY {
+        let is_good = if writer.last_bad is .Some(bad) { bad <= last } else { true }
+        if is_good { read_after = .Some(last) }
+    }
+    let goes_on = was_covered || (holder.reached is .Some(reached) && (reached.wrapping_add(1) == at || read_after == .Some(reached)))
+    let is_continuous = holder.observed.is_some() && goes_on
+    if !are_valid(hour, slots) {
+        uncover(key, mut holder, at, mut out)
+        holder.last_read = .Some(at)
+        return
+    }
+    let inventory: Option<u32> = if hour.is_complete(.ResearchTechnologies) { owner } else { .None }
+    writer.observe(hour, key, mut holder, slots, inventory, is_continuous, mut out)
+    if !was_covered {
+        uncover(key, mut holder, at, mut out)
+        holder.since = .Some(at)
+        put_coverage(mut out, key, record.tables.derived.ResearchCoverageRow.HOLDER, at)
+    }
+    let now: std.BTreeSet<u32> = std.BTreeSet.new()
+    for slot in slots { let _ = now.insert(slot.index) }
+    for index in holder.available.to_vec_cloned() { if !now.contains(index) { out.delete(.ResearchCoverage, coverage_key(key, index)) } }
+    for index in now.to_vec_cloned() { if !was_covered || !holder.available.contains(index) { put_coverage(mut out, key, index, at) } }
+    holder.available = move now
+    holder.last_read = .Some(at)
+    holder.reached = .None
+    for read in reads { if read != at { let _ = writer.recheck.insert(key) } }
+}
+
+priv fn put_coverage(mut out: derived.kit.Rows, key: u64, member: u32, since: i32) {
+    out.put(.ResearchCoverage, record.tables.derived.ResearchCoverageRow { holder_slot: (key >> 32).to_u32(), holder_id: key.to_u32(), member, since })
+}
+
+/// Follows how many slots each country has.
+priv fn Research.follow_counts(mut writer: Research, hour: derived.kit.Hour) {
+    if writer.counts is .None {
+        writer.counts = .Some(count_slots(hour))
+        return
+    }
+    let counts = std.mem.replace(mut writer.counts, .None) ?? Map.new()
+    let changes = hour.changes(.ResearchInputs)
+    let rows = hour.table(.ResearchInputs)
+    for slot in changes.inserted {
+        let country = (rows.key(slot.to_u64()).low_u64() >> 32).to_u32()
+        let _ = counts.put(country, (counts.lookup(country) ?? 0) + 1)
+    }
+    for gone in changes.deleted {
+        let country = (gone.key.low_u64() >> 32).to_u32()
+        let .Some(count) = counts.lookup(country) else { continue }
+        if count <= 1 { let _ = counts.remove(country) } else { let _ = counts.put(country, count - 1) }
+    }
+    writer.counts = .Some(move counts)
+}
+
+priv const RESEARCH_COUNTRY_READS: u64 = 1u64 << RESEARCH_SLOT_COUNTRY | 1u64 << RESEARCH_TAG
+
+impl derived.kit.Writer for Research {
+    fn plan(_writer: Research) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Research"
+            tables: [.State(.ResearchAssignments), .State(.ResearchCoverage)]
+            reads: [
+                derived.kit.Read { table: .ResearchInputs, columns: derived.kit.columns(.ResearchInputs, "technology_handle technology_present token classifier level database_index"), watch: .Changed, required: false }
+                derived.kit.Read { table: .ResearchTechnologies, columns: derived.kit.columns(.ResearchTechnologies, "classifier level researched"), watch: .Changed, required: false }
+                derived.kit.Read { table: .SliceReads, columns: 1u64 << RESEARCH_SAMPLE, watch: .Changed, required: false }
+                derived.kit.Read { table: .Countries, columns: RESEARCH_COUNTRY_READS, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: Research) { writer = Research.new() }
+    fn hour(mut writer: Research, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in writer.closing { out.delete(.ResearchAssignments, key) }
+        writer.closing.clear()
+        let at = hour.hour
+        let follows = writer.last is .Some(last) && last < std.i32.MAX && last + 1 == at
+        let is_broken = hour.fresh || !follows
+        writer.last = .Some(at)
+        let is_observable = hour.is_complete(.Countries) && hour.is_complete(.CountryLinks) && hour.is_complete(.ResearchInputs) && hour.is_complete(.SliceReads)
+        if is_broken || !is_observable {
+            writer.last_bad = .Some(if is_observable { at.wrapping_sub(1) } else { at })
+            for key in writer.holders.keys_cloned() {
+                if writer.holders.remove(key) is .Some(held) {
+                    let holder = held
+                    uncover(key, mut holder, at, mut out)
+                    writer.holders.insert(key, move holder)
+                }
+            }
+            writer.recheck.clear()
+            writer.index = .None
+            writer.counts = .None
+            if !is_observable { return }
+        }
+        if writer.index is .None || hour.wrote(.Countries, RESEARCH_COUNTRY_READS) || hour.wrote(.CountryLinks, 1) { writer.reindex(hour, mut out)? }
+        writer.follow_counts(hour)
+        let due = writer.touched(hour)
+        for key in writer.recheck.to_vec_cloned() { let _ = due.insert(key) }
+        writer.recheck.clear()
+        if is_broken && writer.index is .Some(index) { for key in index.view().tags.keys_cloned() { let _ = due.insert(key) } }
+        for key in due.to_vec_cloned() { writer.step(hour, key, mut out)? }
+        writer.write_ended(mut out)
+    }
+    fn save(writer: Research, mut out: std.bytes.Bytes) {
+        derived.kit.put_maybe_hour(mut out, writer.last_bad)
+        record.codec.push_varint_u64(mut out, writer.recheck.len())
+        writer.recheck.for_each { key => put_holder_key(mut out, key) }
+        record.codec.push_varint_u64(mut out, writer.holders.len())
+        writer.holders.for_each { key, holder =>
+            put_holder_key(mut out, key)
+            derived.kit.put_framed(mut out, holder.tag)
+            derived.kit.put_maybe_hour(mut out, holder.last_read)
+            derived.kit.put_maybe_hour(mut out, holder.observed)
+            derived.kit.put_maybe_hour(mut out, holder.reached)
+            record.codec.push_varint_u64(mut out, holder.continuity_start.to_u32().to_u64())
+        }
+    }
+    fn load(mut writer: Research, bytes: [u8]) fails { record.Invalid } {
+        writer = Research.new()
+        let at: u64 = 0
+        writer.last_bad = derived.kit.take_maybe_hour(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Research's state counts more holders than it holds")? { let _ = writer.recheck.insert(take_holder_key(bytes, mut at)?) }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Research's state counts more holders than it holds")? {
+            let key = take_holder_key(bytes, mut at)?
+            let holder = ResearchHolder.new(derived.kit.take_framed(bytes, mut at)?.to_vec())
+            holder.last_read = derived.kit.take_maybe_hour(bytes, mut at)?
+            holder.observed = derived.kit.take_maybe_hour(bytes, mut at)?
+            holder.reached = derived.kit.take_maybe_hour(bytes, mut at)?
+            holder.continuity_start = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()
+            writer.holders.insert(key, move holder)
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut writer: Research, hour: derived.kit.Hour) {
+        writer.closing.clear()
+        let rows = hour.table(.ResearchAssignments)
+        for slot in derived.kit.slots_of(rows) {
+            let key = rows.key(slot)
+            let .Some(open) = open_of(rows, slot) else { continue }
+            if !open.assignment.is_awaiting && !open.is_active() {
+                if open.lane != 0 { writer.closing.push(key) }
+                continue
+            }
+            let index = (key.low_u64() >> 16).to_u32()
+            if writer.holders.remove(key.shr(48).low_u64()) is .Some(held) {
+                let holder = held
+                let opens = holder.slots.remove(index) ?? []
+                opens.push(open)
+                opens.sort_by { a, b => a.lane.cmp(b.lane) }
+                holder.slots.insert(index, move opens)
+                writer.holders.insert(key.shr(48).low_u64(), move holder)
+            }
+        }
+        let coverage = hour.table(.ResearchCoverage)
+        for slot in derived.kit.slots_of(coverage) {
+            let .Some(since) = derived.kit.number(coverage, slot, 0) else { continue }
+            let key = coverage.key(slot)
+            let member = key.low_u64().to_u32()
+            if writer.holders.remove(key.shr(32).low_u64()) is .Some(held) {
+                let holder = held
+                if member == record.tables.derived.ResearchCoverageRow.HOLDER { holder.since = .Some(since.to_i32()) } else { let _ = holder.available.insert(member) }
+                writer.holders.insert(key.shr(32).low_u64(), move holder)
+            }
+        }
+        if hour.is_complete(.Countries) && hour.is_complete(.CountryLinks) {
+            let read = try ResearchIndex.read(hour)
+            writer.index = if move read is .Ok(index) { .Some(Box.new(move index)) } else { .None }
+        }
+        writer.counts = if hour.is_complete(.ResearchInputs) { .Some(count_slots(hour)) } else { .None }
+        writer.last = .Some(hour.hour)
+    }
+}
+
+/// The row as it was written, unless it is not whole.
+priv fn open_of(rows: record.columnar.table.Table, slot: u64) -> Option<OpenResearch> {
+    let whole: Vec<i64> = []
+    for column in [0u64, 1, 3, 4, 5, 9, 11] { if derived.kit.number(rows, slot, column) is .Some(number) { whole.push(number) } }
+    let .Text(token) = rows.value(slot, 2) else { return .None }
+    if whole.len() != 7 { return .None }
+    let maybe: [Option<i32>; 4] = [.None; 4]
+    for at in 0u64..4 { if derived.kit.number(rows, slot, [6u64, 7, 8, 10][at]) is .Some(number) { maybe[at] = .Some(number.to_i32()) } }
+    let assignment = Assignment {
+        technology: whole[0].to_u32(), place: whole[1].to_i32(), token, level: whole[2].to_i32(), continuity_start: whole[3].to_i32(), first_observed: whole[4].to_i32()
+        started_after: maybe[0], last_observed: maybe[1], ended_by: maybe[2], outcome: whole[5].to_u8(), outcome_observed: maybe[3], is_awaiting: whole[6] != 0
+    }
+    .Some(OpenResearch { lane: rows.key(slot).low_u64().to_u16(), assignment, is_changed: false })
+}
+
+priv fn put_holder_key(mut out: std.bytes.Bytes, key: u64) {
+    record.codec.push_varint_u64(mut out, key >> 32)
+    record.codec.push_varint_u64(mut out, key & 0xffff_ffff)
+}
+
+priv fn take_holder_key(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let slot = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_u64()
+    let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_u64()
+    slot << 32 | country
+}

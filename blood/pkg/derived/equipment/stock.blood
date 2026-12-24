@@ -1,0 +1,150 @@
+/// How much of every design each country has in stock, over all places of its stockpile.
+namespace derived.equipment
+
+/// One place of a stockpile.
+@derive(Copy)
+priv struct StockPlace { country: u32, variant: u64, amount: i64 }
+
+/// A sum over places and how many there are.
+@derive(Copy)
+priv struct StockSum { amount: game.number.Wide, places: i64 }
+
+priv const NO_STOCK: StockSum = StockSum { amount: game.number.Wide.from_i64(0), places: 0 }
+
+pub struct Stockpile {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// How many places belong to a number that leads to no country. As long as there are some, no sum is sure.
+    unlinked: i64
+    /// The sums that don't fit in 64 bits, by the keys of their rows.
+    wide: Map<uint.U128, game.number.Wide>
+}
+
+pub fn Stockpile.new() -> Stockpile { Stockpile { rebuild: false, links: Map.new(), unlinked: 0, wide: Map.new() } }
+
+priv const VARIANT: u64 = derived.kit.column(.Stockpiles, "variant_handle")
+priv const AMOUNT: u64 = derived.kit.column(.Stockpiles, "amount_raw")
+priv const STOCK: u64 = 1u64 << VARIANT | 1u64 << AMOUNT
+
+priv fn read_place(hour: derived.kit.Hour, slot: u64) -> StockPlace fails { record.Invalid } {
+    let rows = hour.table(.Stockpiles)
+    let variant = derived.kit.needed(rows, .Stockpiles, slot, VARIANT)?.to_u64()
+    StockPlace { country: (rows.key(slot).low_u64() >> 32).to_u32(), variant, amount: derived.kit.needed(rows, .Stockpiles, slot, AMOUNT)? }
+}
+
+/// The key of the sum that a place belongs to, if its country is known.
+priv fn Stockpile.sum_key(writer: Stockpile, place: StockPlace) -> Option<uint.U128> {
+    if place.country != 0 && writer.links.lookup(place.country) is .Some(slot) { .Some(uint.U128.from_halves(slot.to_u64(), place.variant)) } else { .None }
+}
+
+/// Adds a place, or with -1 takes it away.
+priv fn Stockpile.count(mut writer: Stockpile, place: StockPlace, sign: i64, mut sums: Map<uint.U128, StockSum>) {
+    let .Some(key) = writer.sum_key(place) else {
+        writer.unlinked += sign
+        return
+    }
+    let sum = sums.lookup(key) ?? NO_STOCK
+    let own = game.number.Wide.from_i64(place.amount)
+    let amount = if sign > 0 { sum.amount.wrapping_add(own) } else { sum.amount.wrapping_sub(own) }
+    let _ = sums.put(key, StockSum { amount, places: sum.places + sign })
+}
+
+priv fn fits(sum: game.number.Wide) -> bool { (try sum.to_i64()).is_ok() }
+
+/// Adds up every place anew.
+priv fn Stockpile.read_all(mut writer: Stockpile, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+    writer = Stockpile { links: derived.kit.country_links(hour), ..Stockpile.new() }
+    let sums: Map<uint.U128, StockSum> = Map.new()
+    for slot in derived.kit.slots_of(hour.table(.Stockpiles)) { writer.count(read_place(hour, slot)?, 1, mut sums) }
+    for key in derived.kit.keys_of(out.table(.StockByVariant)) { if !sums.contains(key) { out.delete(.StockByVariant, key) } }
+    for (key, sum) in sums.entries() {
+        if !fits(sum.amount) { let _ = writer.wide.put(key, sum.amount) }
+        if writer.unlinked != 0 { out.set(.StockByVariant, key, [.Unrecorded, .Unrecorded]) } else { out.set(.StockByVariant, key, [derived.kit.exact(sum.amount), .Number(sum.places)]) }
+    }
+}
+
+/// The number in a cell that the hour took away or wrote over.
+priv fn old_number(value: record.columnar.table.Value) -> i64 fails { record.Invalid } {
+    if value is .Number(number) { number } else { fail record.Invalid { why: "a Stockpiles cell was not recorded, which its row cannot say" } }
+}
+
+/// The places that the hour changed: what each was, with -1, and what it is, with 1.
+priv fn changed_places(hour: derived.kit.Hour) -> Vec<(StockPlace, i64)> fails { record.Invalid } {
+    let rows = hour.table(.Stockpiles)
+    let changes = hour.changes(.Stockpiles)
+    let places: Vec<(StockPlace, i64)> = []
+    for at in 0..changes.dropped.len() {
+        let variant = old_number(changes.dropped_value(at, VARIANT, rows.columns.len()))?.to_u64()
+        let amount = old_number(changes.dropped_value(at, AMOUNT, rows.columns.len()))?
+        places.push((StockPlace { country: (changes.dropped[at].low_u64() >> 32).to_u32(), variant, amount }, -1))
+    }
+    let old: Map<u64, u64> = Map.new()
+    for at in 0..changes.previous.len() {
+        let cell = changes.previous[at].slot.to_u64() << 32 | changes.previous[at].column.to_u64()
+        if !old.contains(cell) { let _ = old.put(cell, at) }
+    }
+    let written: Vec<u32> = []
+    for column in [VARIANT, AMOUNT] { for slot in changes.written(column) { written.push(slot) } }
+    written.sort_unstable()
+    written.dedup()
+    for own in written {
+        let slot = own.to_u64()
+        let now = read_place(hour, slot)?
+        let before = now
+        if old.lookup(slot << 32 | VARIANT) is .Some(at) { before.variant = old_number(changes.previous_value(at))?.to_u64() }
+        if old.lookup(slot << 32 | AMOUNT) is .Some(at) { before.amount = old_number(changes.previous_value(at))? }
+        places.push((before, -1))
+        places.push((now, 1))
+    }
+    for slot in changes.inserted { places.push((read_place(hour, slot.to_u64())?, 1)) }
+    places
+}
+
+/// Adds what the hour changed to the sums that the table holds. Says false when they can't be built on.
+priv fn Stockpile.apply(mut writer: Stockpile, hour: derived.kit.Hour, mut out: derived.kit.Rows) -> bool fails { record.Invalid } {
+    if hour.changes(.Stockpiles).whole || hour.wrote(.CountryLinks, 1) { return false }
+    let places = changed_places(hour)?
+    let unlinked = writer.unlinked
+    let moved: Map<uint.U128, StockSum> = Map.new()
+    for (place, sign) in places { writer.count(place, sign, mut moved) }
+    if unlinked != 0 || writer.unlinked != 0 { return unlinked == writer.unlinked && moved.is_empty() }
+    let told: Vec<(uint.U128, StockSum)> = []
+    let table = out.table(.StockByVariant)
+    for (key, change) in moved.entries() {
+        if change.places == 0 && change.amount.cmp(game.number.Wide.from_i64(0)) == .Equal { continue }
+        let held = NO_STOCK
+        let slot = table.find(key)
+        if slot != derived.kit.NONE {
+            let .Some(count) = derived.kit.number(table, slot, 1) else { return false }
+            held.places = count
+            if writer.wide.lookup(key) is .Some(sum) { held.amount = sum } else if derived.kit.number(table, slot, 0) is .Some(sum) { held.amount = game.number.Wide.from_i64(sum) } else { return false }
+        }
+        told.push((key, StockSum { amount: held.amount.wrapping_add(change.amount), places: held.places + change.places }))
+    }
+    for (key, sum) in told {
+        if sum.places <= 0 || fits(sum.amount) { let _ = writer.wide.remove(key) } else { let _ = writer.wide.put(key, sum.amount) }
+        if sum.places <= 0 { out.delete(.StockByVariant, key) } else { out.set(.StockByVariant, key, [derived.kit.exact(sum.amount), .Number(sum.places)]) }
+    }
+    true
+}
+
+impl derived.kit.Writer for Stockpile {
+    fn plan(_writer: Stockpile) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Stockpile"
+            tables: [.State(.StockByVariant)]
+            reads: [
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .Stockpiles, columns: STOCK, watch: .Dropped, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: Stockpile) { writer = Stockpile.new() }
+    fn hour(mut writer: Stockpile, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } { if hour.fresh || writer.rebuild || !writer.apply(hour, mut out)? { writer.read_all(hour, mut out)? } }
+    fn save(_writer: Stockpile, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Stockpile, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Stockpile's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Stockpile, _hour: derived.kit.Hour) {}
+}

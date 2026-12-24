@@ -1,0 +1,203 @@
+/// What writers must know of the game's files: areas of provinces, a few of the game's own numbers, what sub-units need, the
+/// strategic regions and what the weather's temperatures are made from. A recording carries them, or names the installation
+/// that has them. What can't be read says why, and only the writers that need it stand still.
+namespace derived.kit
+
+@derive(Eq)
+pub enum Definition {
+    ProvinceAreas
+    Define(Define)
+    SubUnitNeeds
+    StrategicRegions
+    Temperature
+}
+
+/// One of the game's own numbers.
+@derive(Eq)
+pub struct Define { pub section: str, pub name: str, pub form: Form }
+
+@derive(Copy, Eq)
+pub enum Form {
+    Int32
+    /// A fraction, as a count of hundred thousandths.
+    Fixed5
+}
+
+pub fn Definition.text(definition: Definition) -> str {
+    match definition {
+        .ProvinceAreas => "province areas"
+        .Define(define) => "define ${define.section}.${define.name}"
+        .SubUnitNeeds => "sub-unit equipment needs"
+        .StrategicRegions => "strategic regions"
+        .Temperature => "weather temperature content"
+    }
+}
+
+/// Which strategic region each province belongs to. One that several regions claim belongs to none.
+@derive(Eq, Default)
+pub struct ProvinceRegions { regions: std.BTreeMap<u32, u32> }
+
+pub fn ProvinceRegions.new(claims: [(u32, Vec<u32>)]) -> ProvinceRegions {
+    let own = ProvinceRegions { regions: std.BTreeMap.new() }
+    let disputed: Set<u32> = Set.new()
+    for (area, provinces) in claims {
+        for province in provinces {
+            if own.regions.get_cloned(province) is .Some(held) && held != area { let _ = disputed.insert(province) }
+            own.regions.insert(province, area)
+        }
+    }
+    for province in disputed.items_view() { let _ = own.regions.remove(province) }
+    own
+}
+
+pub fn ProvinceRegions.of(own: ProvinceRegions, province: u32) -> Option<u32> { own.regions.get_cloned(province) }
+
+@derive(Eq)
+pub struct Definitions {
+    /// By the province's number, in pixels of the map.
+    pub areas: Result<Vec<i64>, str>
+    pub needs: Result<content.names.unit_leader.sub_unit_needs.SubUnitNeeds, str>
+    pub regions: Result<ProvinceRegions, str>
+    pub temperature: Result<content.weather.temperature.Content, str>
+    defines: Vec<(Define, Result<i64, str>)>
+    /// Why a number is not there that nobody asked for.
+    defines_absent: str
+}
+
+/// Nothing is known, for this reason.
+pub fn Definitions.absent(reason: str) -> Definitions {
+    Definitions { areas: .Err(reason.clone()), needs: .Err(reason.clone()), regions: .Err(reason.clone()), temperature: .Err(reason.clone()), defines: [], defines_absent: reason.clone() }
+}
+
+pub fn Definitions.unpacked() -> Definitions { Definitions.absent("the session's game facts are not packed yet") }
+
+/// Notes a number, in place of the one that was known.
+pub fn Definitions.note_define(mut own: Definitions, define: Define, value: Result<i64, str>) {
+    let at = own.defines.find_index({ held => held.0.section == define.section && held.0.name == define.name })
+    if at is .Some(place) { let _ = own.defines.try_remove(place) }
+    own.defines.push((define.clone(), value.clone()))
+}
+
+pub fn Definitions.define(own: Definitions, section: str, name: str) -> Result<i64, str> {
+    for (define, value) in own.defines { if define.section == section && define.name == name { return value.clone() } }
+    .Err(own.defines_absent.clone())
+}
+
+/// Why a definition is not there, if it isn't.
+pub fn Definitions.reason(own: Definitions, definition: Definition) -> Option<str> {
+    match definition {
+        .ProvinceAreas => refusal(own.areas)
+        .Define(define) => refusal(own.define(define.section, define.name))
+        .SubUnitNeeds => refusal(own.r#needs)
+        .StrategicRegions => refusal(own.regions)
+        .Temperature => refusal(own.temperature)
+    }
+}
+
+priv fn refusal<T>(value: Result<T, str>) -> Option<str> { if value is .Err(why) { .Some(why.clone()) } else { .None } }
+
+/// The game, DLC and mods of a recording as the readers of its files want them.
+pub fn identity_for_layers(identity: record.identity.Identity) -> content.layers.Identity {
+    let loaded = record.identity.Verification.loaded(identity.verification) ?? record.identity.Loaded.nothing()
+    content.layers.Identity {
+        exe_hash: identity.exe_hash
+        vanilla_hash: identity.vanilla_hash
+        dlc: [content.layers.Dlc { id: one.id.clone(), hash: one.hash, declared_checksum: one.declared_checksum.clone() } for one in identity.dlc]
+        mods: [content.layers.Mod { id: one.id.clone(), display_name: one.display_name.clone(), declared_version: one.declared_version.clone(), hash: one.hash } for one in identity.mods]
+        loaded: content.layers.Loaded { unproven: roster_for_layers(loaded.unproven), absent: roster_for_layers(loaded.absent), order: roster_for_layers(loaded.order), shadowed: roster_for_layers(loaded.shadowed) }
+    }
+}
+
+priv fn roster_for_layers(roster: record.identity.Roster) -> content.layers.Roster { content.layers.Roster { dlc: roster.dlc.clone(), mods: roster.mods.clone() } }
+
+/// Reads what `wanted` names out of the files that a recording carries: `length` bytes at `place`, packed for `identity`.
+/// `options` says where the game, the player's folder and the cache are, for a recording that names the installed files.
+pub fn read_definitions(move place: content.layers.PackPlace, length: u64, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
+    let opened = try content.layers.Pack.open(move place, length)
+    let pack = match move opened {
+        .Ok(pack) => pack
+        .Err(failure) => return Definitions.absent("the recording's game facts cannot be read: ${failure.why}")
+    }
+    let mounted = try content.layers.mount_recorded(identity_for_layers(identity), .Some(move pack), "", options)
+    let mount = match move mounted {
+        .Ok(mount) => mount
+        .Err(failure) => return Definitions.absent("the recording's game facts cannot be mounted: ${failure.why}")
+    }
+    // A pack of another recording is not mounted.
+    let own = if mount.packs.len() == 0 { Definitions.absent(other_pack(mount)) } else { read_mounted(mount, wanted) }
+    let _ = mount.close()
+    own
+}
+
+priv fn other_pack(mount: content.layers.Mount) -> str {
+    for layer in mount.layers { if layer.withheld is .Some(why) { return why.clone() } }
+    "the recording's facts belong to another recording"
+}
+
+priv const FACTS: str = "from the recording's game facts"
+
+priv fn read_mounted(mount: content.layers.Mount, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
+    let layers = mount.layers()
+    let own = Definitions.absent("no registered writer declares it")
+    let defines: Option<Result<content.defines_values.Defines, content.Failure>> = .None
+    for definition in wanted {
+        match definition {
+            .ProvinceAreas => own.areas = match (try content.tables.province_area.ProvinceAreas.read(layers)) {
+                .Ok(areas) => .Ok(areas.land.clone())
+                .Err(failure) => .Err("the province areas cannot be read $FACTS: ${failure.why}")
+            }
+            .Define(define) => {
+                if defines is .None { defines = .Some(try content.defines.read(layers)) }
+                match defines {
+                    .Some(.Ok(numbers)) => own.note_define(define, number_in(numbers, define))
+                    .Some(.Err(failure)) => own.defines_absent = "the defines cannot be read $FACTS: ${failure.why}"
+                    .None => ()
+                }
+            }
+            .StrategicRegions => own.regions = match (try content.map.regions.read(layers)) {
+                .Ok(read) => {
+                    let claims: Vec<(u32, Vec<u32>)> = []
+                    read.regions.for_each { _, area => claims.push((area.id, area.provinces.clone())) }
+                    .Ok(ProvinceRegions.new(claims))
+                }
+                .Err(failure) => .Err("the strategic regions cannot be read $FACTS: ${failure.why}")
+            }
+            .SubUnitNeeds => own.r#needs = match (try needs_of(mount.packs[0], layers)) {
+                .Ok(own_needs) => .Ok(own_needs.clone())
+                .Err(refused) => .Err(refused.why.clone())
+            }
+            .Temperature => own.temperature = match (try temperature_of(layers)) {
+                .Ok(read) => .Ok(read.clone())
+                .Err(failure) => .Err("the weather temperature content cannot be read $FACTS: ${failure.why}")
+            }
+        }
+    }
+    own
+}
+
+priv fn number_in(numbers: content.defines_values.Defines, define: Define) -> Result<i64, str> {
+    let found = match define.form {
+        .Int32 => try { numbers.int32(define.section, define.name)?.to_i64() }
+        .Fixed5 => try numbers.fixed5(define.section, define.name)
+    }
+    match found {
+        .Ok(value) => .Ok(value)
+        .Err(failure) => .Err("${define.section}.${define.name} in the recording's game facts: ${failure.why}")
+    }
+}
+
+priv fn temperature_of(layers: content.layers.Layers) -> content.weather.temperature.Content needs { content.Reading, lua.Native } fails { content.Failure } {
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
+    content.weather.temperature.read(layers, products.names)?
+}
+
+/// The equipment is read only when the recorder left it to the reader to work the needs out.
+priv fn needs_of(pack: content.layers.Pack, layers: content.layers.Layers) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds needs { content.Reading, lua.Native } fails { content.Refused } {
+    let awaits = (try pack.equipment_section()) is .Err(refused) && refused.why == content.names.equipment_facts.AWAITING_VERDICT
+    let equipment = content.names.equipment.Database.new()
+    if awaits {
+        let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers)) catch { content.Failure { why, .. } => fail content.Refused { why: "the equipment database cannot be read: $why" } }
+        equipment = products.equipment.clone()
+    }
+    content.names.equipment_facts.sub_unit_needs(pack, layers, equipment)?
+}
