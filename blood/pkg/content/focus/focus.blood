@@ -1,0 +1,61 @@
+namespace content.focus
+
+@derive(Eq)
+pub struct Focuses {}
+
+@derive(Eq, Default)
+pub struct FocusDefinition {
+    pub localisation: str
+    pub description: str
+    pub cost: Option<f64>
+    pub icon: Option<str>
+    pub scripted_icon: bool
+    pub icon_present: bool
+    pub icons: content.script.scripted_keys.ScriptedKey
+    pub alternate_icons: content.script.scripted_keys.ScriptedKey
+    pub alternate_icon_present: bool
+}
+
+@derive(Copy, Eq)
+pub enum Database {
+    National
+    Continuous
+}
+
+@derive(Eq)
+pub struct StaticFocuses {}
+
+@derive(Eq)
+pub enum Unknown {
+    Gap(content.parser.Gap)
+    Ambiguous
+}
+
+@derive(Eq)
+pub struct StaticFocus {
+    pub cost: Option<f64>
+    pub icon_present: bool
+    pub icon: StaticIcon
+}
+
+@derive(Eq)
+pub enum StaticIcon {
+    Chosen(Option<str>)
+    TriggerDependent(content.script.scripted_keys.ScriptedKey)
+    Error(str)
+}
+
+pub const UNKNOWN_ICON: str = "GFX_goal_unknown"
+
+pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.map.states.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_national(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.map.states.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Focuses.to_static_lookup(focuses: Focuses, database: Database) -> StaticFocuses { sys.missing() }
+pub fn Focuses.get_in(focuses: Focuses, database: Database, id: str) -> Option<view FocusDefinition> from { focuses, id } fails { content.parser.Gap } { sys.missing() }
+pub fn Focuses.get(focuses: Focuses, id: str) -> Option<view FocusDefinition> from { focuses, id } fails { Unknown } { sys.missing() }
+pub fn FocusDefinition.icon(focus_definition: FocusDefinition, alternate: Option<bool>, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { focus_definition } fails { content.Refused, E } { sys.missing() }
+pub fn FocusDefinition.button_sprite_overrides(focus_definition: FocusDefinition, token: str, tag: Option<str>) -> Vec<str> { sys.missing() }
+pub fn StaticFocuses.get(static_focuses: StaticFocuses, id: str) -> Option<view StaticFocus> from { static_focuses, id } fails { content.parser.Gap } { sys.missing() }
+pub fn StaticFocus.localisation(static_focus: StaticFocus, id: str) -> view str from { static_focus, id } { sys.missing() }
+pub fn StaticFocus.button_sprite_overrides(static_focus: StaticFocus, token: str, tag: Option<str>) -> Vec<str> { sys.missing() }

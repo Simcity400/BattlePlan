@@ -37,6 +37,7 @@ pub struct Root {
     pub named: Vec<NamedExtent>
 }
 
+@derive(Eq)
 pub struct RunRef {
     pub run: u32
     pub first: i32
@@ -92,7 +93,7 @@ pub enum Standing {
     Withheld { reason: u32 }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct StandingRun {
     pub from: i32
     pub standing: Standing
@@ -108,26 +109,36 @@ pub struct ColumnDirectory {
     pub years: Vec<Option<Extent>>
     /// The epochs that are in no year page yet.
     pub recent: EpochList
+    /// What the pages of `years` hold, as far as they are read (`Recording.hold_epochs`).
+    pub held: Vec<Option<HeldPage>>
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct KeyBlock {
     pub first: u32
     pub count: u32
     pub section: SectionRef
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct LogBlock {
     pub first_row: u64
     pub rows: u32
+    /// The hours in which the first and the last of its rows were born.
+    pub first: i32
+    pub last: i32
     pub section: SectionRef
 }
 
 /// Later changes of log rows.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct AmendmentBlock {
     pub count: u32
+    pub first: i32
+    pub last: i32
+    /// The first and the last row that it changes.
+    pub low: u64
+    pub high: u64
     pub extent: Extent
 }
 
@@ -294,6 +305,8 @@ pub fn RunDirectory.decode(raw: [u8], coding: Coding) -> RunDirectory fails { Re
 pub fn RunDirectory.holds(directory: RunDirectory, hour: i32) -> bool { directory.first <= hour && hour <= directory.through }
 
 pub fn RunDirectory.table(directory: RunDirectory, table: TableId) -> Option<view TableDirectory> {
+    // A recorder declares the recorded tables by their numbers, so a table mostly stands at its own.
+    if table is .Recorded(id) && id.to_u64() < directory.tables.len() && directory.tables[id.to_u64()].table == table { return directory.tables.get_view(id.to_u64()) }
     let .Some(at) = directory.tables.find_index({ held => held.table == table }) else { return .None }
     directory.tables.get_view(at)
 }
@@ -349,17 +362,17 @@ priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails
     for _ in 0..c.count()? {
         let first_row = c.varint()?
         let rows = c.count32()?
-        let _first = c.hour()?
-        let _last = c.hour()?
-        table.log_blocks.push(LogBlock { first_row, rows, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
+        let first = c.hour()?
+        let last = c.hour()?
+        table.log_blocks.push(LogBlock { first_row, rows, first, last, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
     }
     for _ in 0..c.count()? {
-        let _first = c.hour()?
-        let _last = c.hour()?
-        let _low = c.varint()?
-        let _high = c.varint()?
+        let first = c.hour()?
+        let last = c.hour()?
+        let low = c.varint()?
+        let high = c.varint()?
         let count = c.count32()?
-        table.amendments.push(AmendmentBlock { count, extent: Extent.read(mut c)? })
+        table.amendments.push(AmendmentBlock { count, first, last, low, high, extent: Extent.read(mut c)? })
     }
 }
 
@@ -419,7 +432,7 @@ priv fn read_column(mut c: Cursor, table: TableId, coding: Coding) -> ColumnDire
     let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail undeclared("names an unknown column kind") }
     let class = c.u8()?
     if class > 2 { fail undeclared("names an unknown column class") }
-    ColumnDirectory { field, kind, class, coding: coding.in_column(table, field), years: [], recent: EpochList.new() }
+    ColumnDirectory { field, kind, class, coding: coding.in_column(table, field), years: [], recent: EpochList.new(), held: [] }
 }
 
 priv fn read_standings(mut c: Cursor) -> Vec<StandingRun> fails { Refused } {
@@ -442,6 +455,13 @@ pub fn Standing.read(mut c: Cursor) -> Standing fails { Refused } {
         4 => .Withheld { reason: c.count32()? }
         _ => fail damaged("a table standing", "names an unknown standing")
     }
+}
+
+/// How many rows the table has had. Its key blocks must be able to hold them: whoever makes room for rows asks here.
+pub fn TableDirectory.rows(table: TableDirectory) -> u64 {
+    let held: u64 = 0
+    for block in table.key_blocks { held += std.num.min(block.count.to_u64(), 8 * block.section.extent.raw.to_u64()) }
+    std.num.min(held, table.keys.to_u64())
 }
 
 /// How the table stands at `hour`: the last standing that started by then.

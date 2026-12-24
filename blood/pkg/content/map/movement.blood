@@ -1,0 +1,60 @@
+namespace content.map.movement
+
+@derive(Copy, Eq, Default)
+pub struct ProvinceTerrain {
+    pub flags: u8
+    pub index: i32
+}
+
+@derive(Eq)
+pub struct MovementDefines {
+    pub embark_distance: i64
+    pub transport_scale: i64
+    pub invasion_speed: i64
+    pub outer_scale: i64
+    pub river_crossing_two: i64
+    pub river_crossing_three: i64
+    pub organisation: Result<(i64, i64), str>
+    pub noncore_supply: [Result<i64, str>; 2]
+    pub combat_movement: Result<i64, str>
+    pub rail: Result<RailMovementDefines, str>
+    pub naval: Result<NavalMovementDefines, str>
+}
+
+pub struct MovementMap {}
+
+@derive(Copy, Eq)
+pub struct RailMovementDefines {
+    pub speed: [i64; 4]
+    pub maximum_level: i32
+}
+
+@derive(Eq)
+pub struct NavalMovementDefines {
+    pub range_scale: i64
+    pub use_home_base: Result<bool, str>
+}
+
+@derive(Copy, Eq)
+pub struct NeighbourRecord {
+    pub to: u32
+    pub distance: Option<i64>
+    pub kind: Option<u8>
+    pub no_midpoint: bool
+    pub crossing: [i32; 2]
+}
+
+pub fn raster_neighbours(width: u64, height: u64, top_down: [u32]) -> Vec<Vec<u32>> fails { content.Failure } { sys.missing() }
+pub fn MovementDefines.read(defines: content.defines_values.Defines) -> MovementDefines fails { content.Failure } { sys.missing() }
+pub fn MovementMap.read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> MovementMap needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn MovementMap.read_with_terrain(layers: content.layers.Layers, defines: content.defines_values.Defines, terrain: content.script.terrain.TerrainDefinitions) -> MovementMap needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn MovementMap.terrain(movement_map: MovementMap, province: u32) -> Option<ProvinceTerrain> { sys.missing() }
+pub fn MovementMap.neighbours(movement_map: MovementMap, province: u32) -> Option<[u32]> from { movement_map } { sys.missing() }
+pub fn MovementMap.distance(movement_map: MovementMap, r#from: u32, to: u32) -> Option<i64> { sys.missing() }
+pub fn MovementMap.crossing_kind(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u8> { sys.missing() }
+pub fn MovementMap.front_border_target(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u32> { sys.missing() }
+pub fn MovementMap.route_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<Option<[i32; 2]>> from { movement_map } { sys.missing() }
+pub fn MovementMap.neighbour_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<[i32; 2]> from { movement_map } { sys.missing() }
+pub fn MovementMap.unavailable_edges(movement_map: MovementMap) -> view std.BTreeMap<(u32, u32), str> from { movement_map } { sys.missing() }
+pub fn MovementMap.records(movement_map: MovementMap) -> u64 { sys.missing() }
+pub fn MovementMap.neighbour_records(movement_map: MovementMap, province: u32) -> Option<Vec<NeighbourRecord>> { sys.missing() }

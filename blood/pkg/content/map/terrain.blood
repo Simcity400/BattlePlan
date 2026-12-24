@@ -1,0 +1,5 @@
+namespace content.map.terrain
+
+pub fn read_definitions(layers: content.layers.Layers) -> content.script.terrain.TerrainDefinitions needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers) -> (content.script.terrain.TerrainDefinitions, content.script.terrain.DefaultMap) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_default_map(layers: content.layers.Layers) -> content.script.terrain.DefaultMap needs { content.Reading } fails { content.Failure } { sys.missing() }

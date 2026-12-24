@@ -2,7 +2,7 @@
 namespace record.file
 
 /// A row's 128-bit key.
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, Hash)
 pub struct Key {
     pub high: u64
     pub low: u64

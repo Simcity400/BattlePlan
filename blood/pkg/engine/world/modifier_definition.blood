@@ -71,7 +71,10 @@ pub fn ModifierDefinition.enabled(key: u32) -> bool needs { engine.memory.Game }
 
 priv fn modifier_operands(key: u32, with_flags: bool) -> game.values.modifiers.Operands needs { engine.memory.Game } fails { engine.memory.Refused } {
     let list = target(engine.memory.read<u64>(site(ModifierDefinition.TABLE_RVA, "modifier metadata root withheld")?), "modifier metadata table unreadable or null")?
-    let row = engine.memory.Object<ModifierDefinition> { address: list.wrapping_add((key.to_i32().to_i64() * 0x78).to_u64()) }
+    let distance = key.to_i32().to_i64() * 0x78
+    let row = engine.memory.Object<ModifierDefinition> { address: list.wrapping_add(distance.to_u64()) }
+    if if distance < 0 { row.address > list } else { row.address < list } { return refused("modifier metadata row overflow")? }
+    if row.address > std.u64.MAX - ModifierDefinition.FEATURE_SELECTOR.offset { return refused("modifier selector address overflow")? }
     let selector = row.expect(ModifierDefinition.FEATURE_SELECTOR, "modifier selector unreadable")?
     let operands = game.values.modifiers.Operands { flags: 0, selector, eligibility_flags: if selector == 0 { 0 } else { feature_flags()? } }
     if with_flags && operands.enabled() { operands.flags = row.expect(ModifierDefinition.FLAGS, "modifier flags unreadable")? }

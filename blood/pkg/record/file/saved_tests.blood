@@ -1,0 +1,69 @@
+/// saved.recording was committed six times. The second and the fifth time the game had just been saved, and the later ones name
+/// that revision. In the other files the second revision names one that is not there. saved.answers is what the Rust app says of
+/// them, cut at each commit (blood/parity/R3/saving.rs).
+namespace record.file
+
+/// What the Rust side prints about a recording that was opened.
+priv fn told(recording: Recording) -> str {
+    let hours = "none"
+    if !recording.runs.is_empty() { hours = "Some((${recording.runs[0].directory.first}, ${recording.runs[recording.runs.len() - 1].directory.through}))" }
+    "revision ${recording.container.root.revision} length ${recording.container.length} damaged ${recording.container.damaged_roots} hours $hours"
+}
+
+test "a recording opens at the last save, or at the last hour, as in the Rust app" {
+    let answers = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/record/vectors/saved.answers")? }
+    let cases: u64 = 0
+    for line in answers.split("\n") {
+        if line.is_empty() { continue }
+        let fields = line.split("\t")
+        let file = provide { std.sys.Host } { vector(fields[0])? }
+        file.truncate(std.num.parse_u64(fields[1])?)
+        if fields[2] == "longer" { file.resize_u8(file.len() + 100, 0) }
+        if fields[2] == "hurt" { file[file.len() - 1] ^= 0x20 }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = Unpacker.open()
+            defer unpacker.close()
+            let said = try {
+                let recording = if fields[3] == "saved" { Recording.open("r", mut unpacker)? } else { Recording.open_newest("r", mut unpacker)? }
+                defer recording.close()
+                told(recording)
+            } catch { refused => refused.text() }
+            assert said == fields[4]
+        }
+        cases += 1
+    }
+    assert cases == 84
+}
+
+test "a recording is newer after the next save, or when a later revision is damaged" {
+    let file = provide { std.sys.Host } { vector("saved")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, 661))?
+        let saved = Recording.open("r", mut unpacker)?
+        defer saved.close()
+        std.sys.Fs.write("r", file.slice(0, 938))?
+        let newest = Recording.open_newest("r", mut unpacker)?
+        defer newest.close()
+        // Hours were written, but the game was not saved.
+        assert is_none(saved.newer(mut unpacker)?) && is_none(newest.newer(mut unpacker)?)
+        let hurt = file.slice(0, 1_215)
+        hurt[1_214] ^= 0x20
+        std.sys.Fs.write("r", hurt)?
+        let .Some(damaged) = newest.newer(mut unpacker)? else { assert false; return }
+        defer damaged.close()
+        assert told(damaged) == "revision 3 length 938 damaged 1 hours Some((0, 35))" && is_none(damaged.newer(mut unpacker)?)
+        std.sys.Fs.write("r", file.slice(0, 1_470))?
+        let .Some(later) = saved.newer(mut unpacker)? else { assert false; return }
+        defer later.close()
+        assert told(later) == "revision 5 length 1470 damaged 0 hours Some((0, 59))"
+    }
+}
+
+priv fn is_none(move found: Option<Recording>) -> bool needs { std.sys.Fs } {
+    let .Some(recording) = move found else { return true }
+    recording.close()
+    false
+}

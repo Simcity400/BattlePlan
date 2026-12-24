@@ -9,11 +9,7 @@ pub enum Window {
     Wayland { display: u64, surface: u64 }
 }
 
-pub linear struct Surface {
-    priv core: bgpu_core.Surface
-    /// The picture that was taken and not shown yet.
-    priv out: Option<bgpu_core.TextureId> = .None
-}
+pub linear struct Surface { priv core: bgpu_core.Surface }
 
 @derive(Copy, Eq) @repr(u32) pub enum PresentMode { Undefined, Fifo, FifoRelaxed, Immediate, Mailbox }
 
@@ -101,35 +97,21 @@ pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails 
     Offer { formats, presents, usages: raw.usages.to_u64() & TextureUsage.KNOWN }
 }
 
-/// Whether a picture is out that its owner still holds. One that was given back without being shown is dropped here.
-priv fn Surface.is_out(mut surface: Surface, card: Card) -> bool needs { Gpu } {
-    let .Some(id) = surface.out else { return false }
-    if card.device.texture_descriptor(id).is_some() { return true }
-    surface.core.discard()
-    let _ = fault_of(card.device)
-    surface.out = .None
-    false
-}
-
-/// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
+/// Fits the surface to its window, once the card has done all that was sent to it. After a refusal it may be asked again. While a
+/// picture is out it is always refused, and the surface keeps what it had.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
     card.check()?
     if ask.usage & ~TextureUsage.KNOWN != 0 { fail CardFault { why: "A word of the window's picture names nothing" } }
-    // bgpu refuses it while a picture is out.
-    let _ = surface.is_out(card)
     surface.core.configure(card.device, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format: ask.format.raw()?, width: ask.width, height: ask.height, present_mode: ask.present.raw(), desired_maximum_frame_latency: ask.latency })
     card.check()?
 }
 
-/// The picture to draw next. It is released after `present`.
+/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed: then it is the
+/// next one again, with whatever was drawn in it, because no driver takes a picture back that was not shown.
 pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
-    let _ = surface.is_out(card)
     let given = try { surface.core.get_current_texture()? } catch { _ => fail CardFault { why: "The window has not been set up for drawing" } }
     card.check()?
-    if given.texture is .Some(id) {
-        surface.out = .Some(id)
-        return .Ready { texture: Texture { id, card: card.number }, stale: given.status is .Suboptimal }
-    }
+    if given.texture is .Some(id) { return .Ready { texture: Texture { id, card: card.number }, stale: given.status is .Suboptimal } }
     match given.status {
         .Timeout => .Timeout
         .Outdated => .Outdated
@@ -141,7 +123,6 @@ pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu
 
 pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { CardFault } {
     let status = surface.core.present(card.device, [])
-    surface.out = .None
     card.check()?
     if status is .Validation { fail CardFault { why: "The window did not take its picture" } }
 }

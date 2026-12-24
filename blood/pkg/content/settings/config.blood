@@ -1,0 +1,18 @@
+namespace content.settings.config
+
+@derive(Eq, Default)
+pub struct Config {
+    pub game_dir: str
+    pub user_dir: str
+}
+
+pub struct ContentOptions {
+    pub options: content.layers.ResolveOptions
+    pub allow_unverified: bool
+}
+
+pub const MISSING_USER: str = "ThisParadoxuserfolderdoesn’texist."
+
+pub fn Config.path() -> str fails { content.Failure } { sys.missing() }
+pub fn Config.load() -> Config fails { content.Failure } { sys.missing() }
+pub fn Config.resolve_options(config: Config) -> content.layers.ResolveOptions fails { content.Failure } { sys.missing() }

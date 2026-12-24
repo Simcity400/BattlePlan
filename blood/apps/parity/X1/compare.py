@@ -186,14 +186,18 @@ def on_card(ask, card, plans):
     checks(f"{where}: damaged stores of pipelines", run(ask.program, "damaged", plans, **env))
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
+        shown = seen(ask.program, env)
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
             told_of_a_window(ask, where, env)
+            same_lines(f"{where}: what is to be seen in a window", seen(ask.oracle, env), shown, lambda line: line.startswith("seen"))
             if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
                 checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
+        checks(f"{where}: frames that failed are not to be seen", shown)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
+        hands(ask, where, env, out, plans, theirs)
         if os.name == "nt":
             waiting(ask, where, env)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
@@ -209,6 +213,28 @@ def on_card(ask, card, plans):
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+def seen(program, env):
+    """What a window shows. Once in some 200 times Windows gave a black picture of a window from its beginning to its end, so a side that
+    reads nothing but black is asked again, twice at most, and it is said."""
+    for _ in range(3):
+        done = run(program, "seen", **env)
+        if "seen 000000, half a second later 000000, and then 000000" not in done.stdout:
+            break
+        print(f"  NOTE Windows showed nothing of the window of {program.stem}")
+    return done
+
+
+def hands(ask, where, env, out, plans, theirs):
+    """The jobs by two tasks at once. One does all of them, the other half, and closes its hand on the card before the first is through."""
+    for order in ("older-first", "newer-first"):
+        for part in ("all", "half"):
+            (out / "hands" / order / part).mkdir(parents=True, exist_ok=True)
+    checks(f"{where}: two tasks on one card", run(ask.program, "hands", plans, out / "hands", **env))
+    for order in ("older-first", "newer-first"):
+        for part, names in (("all", list(theirs)), ("half", list(theirs)[:len(theirs) // 2])):
+            compare_cases({name: theirs[name] for name in names}, answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
 
 
 def told_of_a_window(ask, where, env):

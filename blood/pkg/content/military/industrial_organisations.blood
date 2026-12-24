@@ -1,0 +1,23 @@
+namespace content.military.industrial_organisations
+
+pub struct Database {
+    pub templates: std.BTreeMap<Vec<u8>, Template>
+    pub policies: content.military.industrial_organisations.policies.Catalog
+    pub notes: Vec<str>
+}
+
+@derive(Default)
+pub struct Template {
+    pub token: Vec<u8>
+    pub include: Option<Vec<u8>>
+    pub delete_visible: bool
+    pub visible: Vec<content.parser.Item>
+    pub name: Vec<u8>
+    pub initial_trait_name: Option<Vec<u8>>
+    pub delete_name: bool
+    pub delete_initial_trait: bool
+    pub delete_initial_name: bool
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.template(database: Database, token: [u8]) -> view Template from { database, token } fails { content.Refused } { sys.missing() }

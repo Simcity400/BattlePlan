@@ -1,0 +1,178 @@
+namespace content.raids
+
+@derive(Eq)
+pub struct RaidType {
+    pub name: str
+    pub tooltip: content.raids.tooltips.Definition
+    pub category: Option<str>
+    pub custom_map_icon: Option<str>
+    pub allowed: Vec<content.parser.Item>
+    pub visible: Vec<content.parser.Item>
+    pub show_target: Vec<content.parser.Item>
+    pub available: Vec<content.parser.Item>
+    pub launchable: Vec<content.parser.Item>
+    pub launchable_from: Vec<content.parser.Item>
+    pub fire_only_once: bool
+    pub any_province: bool
+    pub target_types: Vec<TargetType>
+    pub command_power_raw: i64
+    pub essential_equipment: Vec<(str, i32)>
+    pub nukes: i32
+    pub additional_equipment: Vec<(str, i32)>
+    pub additional_nukes: i32
+    pub thermonuclear: bool
+    pub starting_point: StartingPoint
+    pub unit_requirements: Vec<UnitRequirement>
+    pub max_distance_raw: Option<i64>
+    pub range_factor_raw: i64
+    pub unlimited_ai_range: bool
+    pub arrow: RaidArrowKind
+    pub unit_model: RaidUnitModel
+    pub speed_multiplier_raw: i64
+    pub unit_animations: Vec<RaidAnimationStage>
+}
+
+@derive(Eq, Default)
+pub struct RaidAnimationStage {
+    pub state: str
+    pub intro: Option<str>
+    pub at_progress_raw: i64
+}
+
+@derive(Copy, Eq)
+pub enum RaidArrowKind {
+    Line
+    Ballistic
+    Air
+    Naval
+    Land
+}
+
+@derive(Eq)
+pub struct RaidUnitModel {
+    pub equipment: u64
+    pub entity: Option<str>
+    pub default_entity: Option<str>
+    pub start_offset_raw: i64
+    pub scale_raw: i64
+}
+
+@derive(Eq)
+pub struct RaidGraphicsDefines {
+    pub preparing_color: [f32; 4]
+    pub ready_color: [f32; 4]
+    pub active_color: [f32; 4]
+    pub ballistic_shape: f32
+    pub ballistic_max_height: f32
+    pub ballistic_max_segment_length: f32
+    pub ballistic_max_segments: i32
+    pub air_height: f32
+    pub air_source_steepness: f32
+    pub air_source_length: f32
+    pub air_target_steepness: f32
+    pub air_target_length: f32
+    pub air_max_segment_length: f32
+    pub air_max_segments: i32
+    pub naval: PathArrowDefines
+    pub land: PathArrowDefines
+    pub unit_base_scale: f32
+    pub unit_offset: [f32; 3]
+    pub speed_multiplier_raw: i64
+}
+
+@derive(Eq)
+pub enum TargetType {
+    Provinces(Vec<u32>)
+    Building(BuildingSelector)
+    State { ids: Vec<u32>, triggers: Vec<content.parser.Item> }
+    CapturedArmyLeader
+}
+
+@derive(Eq, Default)
+pub struct StartingPoint {
+    pub types: Vec<SourceKind>
+    pub building_types: Vec<str>
+    pub allow_faction_buildings: bool
+}
+
+@derive(Eq, Default)
+pub struct UnitRequirement {
+    pub battalions: Vec<BattalionRequirement>
+    pub equipment: Vec<EquipmentRequirement>
+}
+
+@derive(Copy, Eq)
+pub struct PathArrowDefines {
+    pub subdivisions: i32
+    pub sharp_turn_smoothness: f32
+    pub use_midpoints: bool
+}
+
+@derive(Eq, Default)
+pub struct Catalog {
+    pub types: Vec<RaidType>
+    pub categories: std.BTreeMap<str, RaidCategory>
+    pub refused: Vec<str>
+    pub unsupported: Vec<(str, str)>
+    pub misreads: Vec<content.map.states.Diagnostic>
+    pub uncertain: Vec<UncertainType>
+    pub withheld: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct BuildingSelector {
+    pub types: Vec<str>
+    pub tags: Vec<str>
+    pub minimum_level: Option<i32>
+    pub maximum_level: Option<i32>
+    pub is_coastal: bool
+}
+
+@derive(Copy, Eq, Ord)
+pub enum SourceKind {
+    AirBase
+    RocketSite
+    NavalBase
+    Carrier
+    Submarine
+}
+
+@derive(Eq, Default)
+pub struct BattalionRequirement {
+    pub name: str
+    pub min: Option<i32>
+    pub max: Option<i32>
+}
+
+@derive(Eq, Default)
+pub struct EquipmentRequirement {
+    pub types: Vec<str>
+    pub modules: Vec<Vec<str>>
+    pub min: Option<i32>
+    pub max: Option<i32>
+}
+
+@derive(Eq, Default)
+pub struct RaidCategory {
+    pub name: str
+    pub visible: Vec<content.parser.Item>
+    pub available: Vec<content.parser.Item>
+    pub free_targeting: bool
+}
+
+@derive(Eq)
+pub struct UncertainType {
+    pub name: str
+    pub kind: content.parser.DiagnosticKind
+    pub reason: str
+    pub declarations: Vec<RaidType>
+}
+
+pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn RaidType.base_icon(raid_type: RaidType) -> str { sys.missing() }
+pub fn RaidType.icon(raid_type: RaidType, template: Option<str>, known: (str) -> bool) -> Option<str> { sys.missing() }
+pub fn RaidArrowKind.parse(keyword: str) -> Option<RaidArrowKind> { sys.missing() }
+pub fn RaidArrowKind.arrow_type(move raid_arrow_kind: RaidArrowKind) -> view str from { raid_arrow_kind } { sys.missing() }
+pub fn RaidGraphicsDefines.read(defines: content.sound.Defines) -> RaidGraphicsDefines fails { content.Failure } { sys.missing() }
+pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view RaidType> from { catalog, name } { sys.missing() }
+pub fn Catalog.essential_caps(catalog: Catalog, equipment: content.names.equipment.Database) -> std.BTreeMap<Vec<u8>, i32> fails { content.Refused } { sys.missing() }

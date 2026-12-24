@@ -2,10 +2,10 @@
 Package {
     name: "x1"
     entry: "x1.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
     ffi: Ffi {
-        symbols: ["CreateWindowExW", "SetWindowPos", "DestroyWindow", "GetModuleHandleW", "X*"]
-        windows: Link { libs: ["user32"] }
+        symbols: ["CreateWindowExW", "SetWindowPos", "DestroyWindow", "GetModuleHandleW", "GetDC", "ReleaseDC", "PrintWindow", "GetPixel", "CreateCompatible*", "DeleteDC", "DeleteObject", "SelectObject", "X*"]
+        windows: Link { libs: ["user32", "gdi32"] }
         linux: Link { libs: ["X11"] }
     }
     deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "game" }]

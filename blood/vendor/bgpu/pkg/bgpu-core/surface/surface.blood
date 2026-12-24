@@ -15,8 +15,9 @@ linear struct SurfaceState {
     /// The device it is configured for, or none.
     device: Vec<DeviceLink>
     config: Option<bgpu_types.SurfaceConfiguration> = .None
-    /// The texture it gave that was neither shown nor given back. It is held.
+    /// The texture it gave that was neither shown nor given back, and what was said of it. It is held.
     acquired: Option<u32> = .None
+    said: bgpu_types.SurfaceStatus = .Good
 }
 
 /// A window as its system names it. Both must be good for as long as the surface is.

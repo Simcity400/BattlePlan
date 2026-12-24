@@ -1,0 +1,21 @@
+namespace content.map.regions
+
+@derive(Eq)
+pub struct StrategicRegion {
+    pub id: u32
+    pub name_key: str
+    pub provinces: Vec<u32>
+    pub naval_terrain: Option<str>
+    pub static_modifiers: bool
+    pub static_modifier_names: Vec<str>
+    pub periods_refused: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct StrategicRegions {
+    pub regions: std.BTreeMap<u32, StrategicRegion>
+    pub notes: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> StrategicRegions needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn StrategicRegion.native_provinces(strategic_region: StrategicRegion, exists: (u32) -> bool) -> Vec<u32> { sys.missing() }

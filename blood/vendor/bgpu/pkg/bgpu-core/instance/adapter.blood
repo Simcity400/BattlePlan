@@ -9,6 +9,9 @@ pub linear struct Adapter {
     priv consumed: std.sync.Atomic<bool>
 }
 
+/// Another handle, for whoever needs it to stay.
+pub fn Adapter.share(a: Adapter) -> Adapter { Adapter { exposed: a.exposed.clone(), instance: a.instance.share(), consumed: std.sync.Atomic.new<bool>(a.consumed.load(.Acquire)) } }
+
 pub fn Adapter.close(move a: Adapter) needs { bgpu_hal.Gpu, std.Log } {
     let Adapter { instance, .. } = move a
     close_instance(move instance)

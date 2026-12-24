@@ -1,0 +1,130 @@
+Unit G2: pkg/agent, pkg/update; and for them pkg/game/json, pkg/game/text/paths.blood and utf16.blood, pkg/sys/errors, pkg/sys/pipes,
+pkg/sys/blocks, pkg/sys/threads/line.blood and handles.blood, pkg/window/download
+commit       91dab1a91b on blood/G2, with t3/rewrite-repo-in-blood-1 at 002e9c5246 merged (X7 is in it). Behind it only the comparison's own
+             scripts and these files.
+reference    crates/app-agent and crates/app-update as they lie in that commit, with oracle/ around them
+compiler     v0.0.19 as in blood/toolchain/pin.toml; and once more with the patched one of tools/blood.py (PATCHED=1)
+program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,515,968 bytes, SHA-256 fa122711a883..., twice the same bytes
+reader       two independent reviews (24 December, eight and five findings); all were right, and all are repaired. The repairs of the
+             second have not been read by anybody else yet.
+
+COMPARED
+python blood/apps/parity/G2/compare.py RUST BLOOD WORK, with that program
+cases     25774 lines, 0 differ
+whole     15887 lines, 0 differ; the contract equals schema-v3.json but for `build`: 51 commands, 14 definitions
+update    9313 lines, 0 differ, and 1 besides as meant (a signature with the random number 0)
+crypto    130098 signatures (--rounds 16) with both hashes of their messages, 0 differ from libsodium 1.0.20; 85 of 420 keys with a
+          part of small order are taken by libsodium and refused by Blood, as meant
+talk      502 lines compared, 0 differences (MCP 166, the channel 222, session folders 114)
+feed      1350 lines compared, 0 differences (the updater 1168, setup's folder and pipe 182)
+ends      106 lines compared, 0 differences
+A package of 150 MB, checked, downloaded and installed, takes 160 MB at most; the Rust app 280 (measured before the second review).
+
+The parts cases, whole, update and crypto gave the same with the program of the patched compiler.
+
+TESTS
+python tools/blood.py test pkg/update pkg/agent pkg/game pkg/sys pkg/window/download
+ok listed=0 picked=118 executed=108 passed=118 failed=0 skipped=0 refused=0 cached=10
+The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. On Windows itself: pkg/sys/threads 4 of 4,
+pkg/agent 14 of 14, pkg/update 18 of 18, pkg/window/download 5 of 5.
+What only Linux has (sockets, the exchange of an AppImage, the restart into it, the text for a Debian installation) is covered by these
+tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
+check of the whole tree: ok, with both compilers. lint: no warning in this unit, only advice.
+
+A WRONG VALUE IN THE CODE IS FOUND
+python blood/apps/parity/G2/wrong.py RUST WORK, all in one fresh build; `tests` are the unit's own tests
+found  pkg/agent/envelope.blood: .AtLeast => 3 (cases)
+found  pkg/agent/registry/errors.blood: the headless session couldn't start; details names its log (whole)
+found  pkg/agent/request/nearest.blood: std.num.max(std.text.char_count(lowered), 4) / 3 (cases)
+found  pkg/agent/validate/validate.blood: name == "number" && found == "string" (cases)
+found  pkg/agent/reach/reach.blood: if !table.lines.all({ line => line.0 == name }) (whole)
+found  pkg/agent/sessions/sessions.blood: PREVIOUS: str = "previous.jsn" (talk)
+found  pkg/agent/channel/calls.blood: "The request was canceled." (talk)
+found  pkg/agent/mcp/mcp.blood: LIST_KEPT_MS: u64 = 3_600_001 (talk)
+found  pkg/game/json/read.blood: const DEEPEST: u64 = 127 (cases)
+found  pkg/game/text/paths.blood: let bare_drive = false && is_drive(base) (cases)
+found  pkg/game/text/utf16.blood: 0xdc00 + (above & 0x1ff) (feed)
+found  pkg/sys/errors/errors.blood: narrow(room.view_of()[..length])} (error $code)" (feed)
+found  pkg/update/version/version.blood: if first != second { return if first { .Greater } else { .Less } } (update)
+found  pkg/update/feed/feed.blood: url.starts_with("http://[::2]:") (update)
+found  pkg/update/verify/verify.blood: "The signature verification has failed" (update)
+found  pkg/update/channel.blood: "{\n    \"channel\" (update)
+found  pkg/update/updates.blood: No update waits to be downloaded. (feed)
+found  pkg/update/updates.blood: asked.store(false, std.sync.Ordering.Release) (feed)
+found  pkg/update/download/download.blood: 503 => "Service Not Available" (feed)
+found  pkg/update/install/windows.blood: "battleplan-$version-setup2.exe" (feed)
+found  pkg/update/control/control.blood: BUSY: u8 = 'b' (feed)
+found  pkg/update/session/session.blood: BattlePlan didn’t check for unsaved changes (ends)
+found  pkg/agent/channel/windows.blood: wide("D:P(A;;GA;;;WD)") (talk)
+found  pkg/agent/channel/windows.blood: (if first { 0x0008_0000 } else { 0 }), 0x0, 255 (talk)
+found  pkg/agent/channel/windows.blood: 3, 0x4000_0000, 0) (talk)
+found  pkg/agent/sessions/sessions.blood: [((process >> (i * 8)) & 255).to_u8() for i in 0..3u32] (talk)
+found  pkg/sys/threads/handles.blood: if all { let _ = Handles.wait(count, handles, 0, within ?? FOREVER) } (talk)
+found  pkg/sys/threads/line.blood: for bell in [stop.waiting[i] for i in 0..0u64] { (feed)
+found  pkg/sys/pipes/pipes.blood: pub const ROOM: u64 = 500 (feed)
+found  pkg/update/control/server.blood: 0x4 | 0x2, 255 (feed)
+found  pkg/update/updates.blood: inner.state.downgrade = false (feed)
+found  pkg/update/channel.blood: .Denied => 5 (feed)
+found  pkg/update/download/download.blood: needs more memory than there is (feed)
+found  pkg/window/download/request.blood: const DETOURS: u32 = 0 (feed)
+found  pkg/update/verify/verify.blood: SMALL_ORDER.all({ small => small == written }) (tests)
+found  pkg/update/updates.blood: CHECK_EVERY: u64 = 4 * 60 * 60 * SECOND (tests)
+found  pkg/update/updates.blood: without trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { .. (tests)
+found  pkg/update/install/install.blood: { "/P /BATTLEPLANRECORDER" } else { "/P /R" } (tests)
+found  pkg/sys/blocks/blocks.blood: most (tests)
+found  pkg/update/saving/saving.blood: HEIGHT: i32 = 131 (ends)
+found  pkg/agent/channel/windows.blood: pipe.read(most, .None, .None) catch (talk)
+found  pkg/sys/pipes/pipes.blood: length.to_u32(), 0, end.room) != 0, .None, within)? (talk)
+found  pkg/agent/channel/stopper.blood: heard.next_within(.None, within) (talk)
+found  pkg/agent/channel/linux.blood: if open.writes { 2 } else { 1 } (tests)
+found  pkg/agent/mcp/mcp.blood: job.call.out.close() after a tool, which is the fault that the server had (talk)
+found  pkg/update/install/install.blood: a name that begins with a hyphen passes (tests)
+found  pkg/update/updates.blood: without if sys.threads.is_said(closing) { return } (tests)
+found  pkg/update/download/download.blood: const FEED_WITHIN: u32 = 31 (tests)
+found  pkg/window/download/request.blood: const STALLED: u32 = 61 (tests)
+found  pkg/update/control/control.blood: READ_BACK_LIMIT: u32 = 5_001 (tests)
+50 wrong values, 0 not found. The run itself said 1 not found, the hyphen: the test tried only `-o=x`, which is refused for its `=`. It
+tries `-o` and `--reinstall` now, and with that very value put in again it fails as it should ("-o" != "battleplan.deb").
+
+WHAT THE REVIEW FOUND, AND WHERE IT IS HELD NOW
+1 a signature with the random number 0 was trusted: refused by update.verify.is_signed (libsodium's seven points); crypto, a test
+2 no memory for a download ended the program: sys.blocks, a refusal in Rust's words, the package lies there once; feed, two cases
+3 every wait in the system kept a place of the task pool: sys.threads.line and wait_for; talk "nine of each kind", two tests
+4 closing waited for the server: Updates.stop ends a check and a download at once; feed, four cases, a test
+5 sessions::pipe_name was missing: agent.sessions.pipe_name; talk, each program names the other's pipe
+6 wrong values that nobody saw: rights and kind of both pipes, what a caller gives away, a downgrade, interval, second check, setup's words
+7 a file that somebody holds was called "access denied": sys.errors.refusal; feed "updates.json is held by another program"
+8 the judged program was not a fresh build: it is now, see above
+
+WHAT THE SECOND REVIEW FOUND, AND WHERE IT IS HELD NOW
+1 a hostile feed could put a command into the text for a Debian installation: update.install.plain_name and plain_address; a test
+2 a connection that was open could not be ended, so a session would wait for a silent client: agent.channel.Stopper ends accept, every
+  stream, relay and a question of our own; talk "a host ends while its client ..", five ways, and four tests on both systems
+3 a stop could get lost between accept's look and Windows' wait: the stop is an event that stays set and no call; a test
+4 feed looked at a state after a fixed time: it waits for the state itself (`until`)
+5 after stop a check that got its turn still told the app a state, and no test held the time limits: update.enter and emit; three tests
+
+FOUND WHILE REPAIRING, by nobody before
+The MCP server answered one tool and then nothing more: each tool held a Sink of the output, and a Channel closes with its last Sink. Every
+case until then had asked once. Now the server keeps one of its own; talk "one tool after the other" and a test. The judged program of
+the first round has the fault: 3 lines where Rust gives 11.
+
+SIGNATURES
+libsodium is gone; update.verify uses std.crypto, which says of itself that it is early and unaudited. Tried with the vectors of
+RFC 8032, 7.1, with a file that minisign itself has signed, and against libsodium 1.0.20 (part crypto).
+
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 11 of 314, counted from the calls
+tests cover: agent.channel.Call.canceller, agent.mcp.Call.while_wanted, agent.request.not_unicode, update.Source.is_test,
+update.install.restart_into_update, setup_notice, update.verify.to_base64, window.download.curl_gives and curl_step
+nothing covers: update.control.open_for (it would serve the pipe of the user's own app; its two halves are compared) and
+update.install.refused_during_setup (it would have to pretend that setup runs)
+Reached by a call but never run: update.control.other_app_blocked, because it would ask the user's own app; what it asks with,
+update.control.ask and pipe_name, is compared.
+
+CATCH_UNWIND
+app-update/src/lib.rs has two. Slot::drop tells the app that a check, download or install "stopped unexpectedly", and `scheduled`
+goes on polling after a panic. Here everything that is expected to fail is a value, and a trap ends the program.
+
+NOT DONE HERE
+A setup that really starts, and Windows' own question before it. A disk that is really full: only the number that is shown for it was
+read. The updater on Linux against a feed: the Rust side is built for Windows only; the download itself has a test there. Speed: not timed.

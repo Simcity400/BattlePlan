@@ -1,0 +1,23 @@
+namespace content.military.combat_tactics
+
+@derive(Eq, Default)
+pub struct Database {
+    pub phases: Vec<Vec<u8>>
+    pub tactics: Vec<Tactic>
+    pub unsupported: Vec<str>
+    pub logged: Vec<str>
+}
+
+@derive(Eq)
+pub struct Tactic {
+    pub id: i32
+    pub token: Vec<u8>
+    pub fields: Vec<content.parser.Item>
+    pub phase: i32
+    pub display_phase: i32
+    pub effects: [i64; 6]
+    pub unproven: Option<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn resolve_phase_triggers(phases: [Vec<u8>], mut items: Vec<content.parser.Item>) { sys.missing() }

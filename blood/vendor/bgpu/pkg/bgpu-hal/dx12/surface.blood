@@ -22,6 +22,9 @@ struct Swapchain {
     acquired_count: u64 = 0
     /// Frames presented, or counted as such, whose room was not waited for yet.
     pending_present_count: u64
+    /// Its room was waited for, and no frame was presented since. A frame that is given up leaves it to the next, also when the
+    /// buffers are resized meanwhile: nothing gives it back, and the next would wait a whole second for more.
+    has_room: bool
     present_mode: bgpu_types.PresentMode
     format: bgpu_types.TextureFormat
     size: bgpu_types.Extent3d
@@ -180,8 +183,10 @@ priv fn Surface.configure_locked(s: Surface, mut state: SurfaceState, d: Device,
     // The range for `SetMaximumFrameLatency` is 1 to 16, so the maximum latency requested should be 15 because we add 1.
     let count = std.num.min(config.maximum_frame_latency + 1, 16)
     let nothing: Option<Swapchain> = .None
+    let has_room = false
     let raw = match std.mem.replace(mut state.swapchain, move nothing) {
         .Some(old) => {
+            has_room = old.has_room
             // The device waited for the frames in flight, and the caller has released its own textures.
             old.release_resources(s.libraries)
             try { old.raw.as_swap_chain().resize_buffers(count, config.extent.width, config.extent.height, format, flags.raw.to_u32())? } catch {
@@ -198,7 +203,7 @@ priv fn Surface.configure_locked(s: Surface, mut state: SurfaceState, d: Device,
             scaling: bgpu_d3d12.DXGI_SCALING_STRETCH, swap_effect: bgpu_d3d12.DXGI_SWAP_EFFECT_FLIP_DISCARD, flags: flags.raw.to_u32(),
         })?,
     }
-    let c = Swapchain { raw, pending_present_count: config.maximum_frame_latency.to_u64(), present_mode: config.present_mode, format: config.format, size: config.extent }
+    let c = Swapchain { raw, pending_present_count: config.maximum_frame_latency.to_u64(), has_room, present_mode: config.present_mode, format: config.format, size: config.extent }
     try { s.finish_configuring(mut c, d, config, count)? } catch {
         e => {
             c.release_resources(s.libraries)
@@ -263,9 +268,10 @@ fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>) -> bg
 }
 
 priv fn Swapchain.acquire(mut c: Swapchain, s: Surface, timeout: Option<std.time.Duration>) -> bgpu_hal.AcquiredSurfaceTexture needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
-    if s.options.latency_waitable_object is .Wait && c.pending_present_count > 0 {
+    if s.options.latency_waitable_object is .Wait && c.pending_present_count > 0 && !c.has_room {
         c.wait(s.libraries, timeout)?
         c.pending_present_count -= 1
+        c.has_room = true
     }
     let index = (c.raw.get_current_back_buffer_index().to_u64() + c.acquired_count) % c.buffers.len()
     c.acquired_count += 1
@@ -318,7 +324,10 @@ fn Surface.present(s: Surface) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.
             what = "Present(RESTART)"
         }
         let answer = c.raw.as_swap_chain().present(interval, flags)
-        if answer.is_ok() { c.pending_present_count += 1 }
+        if answer.is_ok() {
+            c.pending_present_count += 1
+            c.has_room = false
+        }
         state.swapchain = .Some(move c)
         if !answer.is_ok() { fail device_failed(s, what, bgpu_d3d12.Error { result: answer }) }
     })

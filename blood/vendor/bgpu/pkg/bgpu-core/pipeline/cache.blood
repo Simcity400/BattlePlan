@@ -69,6 +69,11 @@ fn State.cache_for(s: State, g: Gear, id: Option<PipelineCacheId>) -> Option<bgp
 
 fn State.cache_at(s: State, id: PipelineCacheId) -> Option<u32> { s.caches.find(id.at, s.facts.tag, s.clock.now) }
 
+/// One more user, who drops it as well.
+pub fn Device.keep_pipeline_cache(d: Device, id: PipelineCacheId) {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { if l.state.slot[0].cache_at(id) is .Some(i) { l.state.slot[0].caches.slots[i.to_u64()].users += 1 } })
+}
+
 pub fn Device.drop_pipeline_cache(d: Device, id: PipelineCacheId) needs { bgpu_hal.Gpu } { d.drop_resource(.PipelineCache, id.at) }
 
 fn free_cache(mut s: State, g: Gear, i: u32) needs { bgpu_hal.Gpu } {

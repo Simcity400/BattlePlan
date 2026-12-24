@@ -8,7 +8,8 @@ priv const FRAME_TIMEOUT_MS: i64 = 1000
 @derive(Copy) pub struct SurfaceOutput { pub status: bgpu_types.SurfaceStatus, pub texture: Option<TextureId> = .None }
 
 /// Gives the next texture to draw on, which then has to be shown ([[Surface.present]]) or given back
-/// ([[Surface.discard]]). Waits up to a second for it.
+/// ([[Surface.discard]]). Waits up to a second for it. One that was only dropped, as when its frame has failed, is the next one
+/// again with whatever was drawn on it: no driver takes a texture back that was not shown.
 ///
 /// Mistakes go to the error scopes of the device, and give `Validation`. This only fails if there is no device.
 pub fn Surface.get_current_texture(s: Surface) -> SurfaceOutput needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
@@ -32,8 +33,12 @@ priv fn SurfaceState.acquire(mut x: SurfaceState) -> SurfaceOutput needs { bgpu_
         if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
         (l.state.slot[0].fence, l.gear.hal.backend())
     })
-    // Told before the system is asked, which has nothing to say about it.
-    if x.acquired is .Some { fail SurfaceError.AlreadyAcquired }
+    if x.acquired is .Some(i) {
+        let again = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> Option<TextureId> { l.state.slot[0].take_up(i) })
+        // Told before the system is asked, which has nothing to say about it.
+        if again is .None { fail SurfaceError.AlreadyAcquired }
+        return SurfaceOutput { status: x.said, texture: again }
+    }
     let .Some(raw) = x.raw_of(backend) else { fail SurfaceError.Invalid }
     // The device is not locked meanwhile, so other threads can go on.
     let got = try { x.raws[raw].acquire_texture(.Some(std.time.millis(FRAME_TIMEOUT_MS)), fence)? } catch { e => {
@@ -56,7 +61,17 @@ priv fn SurfaceState.acquire(mut x: SurfaceState) -> SurfaceOutput needs { bgpu_
         (i, TextureId { at: l.state.slot[0].textures.ref_to(i, l.state.slot[0].facts.tag) })
     })
     x.acquired = .Some(i)
-    SurfaceOutput { status: if got.suboptimal { .Suboptimal } else { .Good }, texture: .Some(id) }
+    x.said = if got.suboptimal { .Suboptimal } else { .Good }
+    SurfaceOutput { status: x.said, texture: .Some(id) }
+}
+
+/// Gives a surface's texture to a user again who has dropped it. Its id leads to it as before.
+priv fn State.take_up(mut s: State, i: u32) -> Option<TextureId> {
+    let k = i.to_u64()
+    if s.textures.slots[k].users > 0 || !s.textures.is_usable(i) { return .None }
+    s.textures.slots[k].users = 1
+    s.textures.slots[k].dropped_at = u64.MAX
+    .Some(TextureId { at: s.textures.ref_to(i, s.facts.tag) })
 }
 
 priv fn add_surface_texture(mut s: State, g: Gear, t: bgpu_hal.SurfaceTexture, config: bgpu_types.SurfaceConfiguration) -> u32 needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
@@ -174,7 +189,7 @@ pub fn Surface.discard(s: Surface) needs { bgpu_hal.Gpu, std.Log } {
     })
 }
 
-priv fn SurfaceState.discard(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
+fn SurfaceState.discard(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
     let taken = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> (Option<bgpu_hal.SurfaceTexture>, bgpu_hal.Backend) {
         if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
         let .Some(i) = x.acquired else { fail SurfaceError.NothingToPresent }

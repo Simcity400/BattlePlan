@@ -39,6 +39,7 @@ const FOR_TIMES: [(u32, bgpu_types.Features); 2] = [
 ]
 
 /// The device, its queue and what it can do. One task owns it and sends; others may borrow it to make objects and to record.
+/// A task that sends on its own gets a hand of its own, with `Card.again`.
 pub linear struct Card {
     priv instance: bgpu_core.Instance
     priv adapter: bgpu_core.Adapter
@@ -140,7 +141,20 @@ pub fn Card.open_for(ask: CardAsk, window: Window) -> (Card, Surface) needs { Gp
     }
 }
 
-/// Waits for the card to finish what it has. Objects that were not released go with it.
+/// A second hand on the same card, for a task that sends while the first goes on: the map draws, and more of it is loaded.
+/// Objects and `Sent` hold for both, and the card does what either sends in the order in which it came. A failure is told to the
+/// one that caused it, the loss of the card to both. Each has a `Ring` of its own and is closed by itself, in any order. While a
+/// window is configured or closed, whoever sends waits for it. A forked task gets its hand through a `Channel<Card>`.
+pub fn Card.again(card: Card) -> Card needs { Gpu } {
+    Cards.join(card.number)
+    if card.store is .Some(id) { card.device.keep_pipeline_cache(id) }
+    Card {
+        instance: card.instance.share(), adapter: card.adapter.share(), device: card.device.share(), number: card.number, about: card.about.clone()
+        limits: card.limits, features: card.features.clone(), store: card.store
+    }
+}
+
+/// Waits for the card to finish what it has, unless there is another hand on it. Objects that were not released go with the last.
 pub fn Card.close(move card: Card) needs { Gpu } {
     let Card { instance, adapter, device, number, store, .. } = move card
     if store is .Some(id) { device.drop_pipeline_cache(id) }
@@ -171,13 +185,12 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
 
 /// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn, and answers whether it is whole. Bytes that were
 /// damaged since never reach the driver, because NVIDIA's loses the device over a single wrong bit: the store then stays as it was.
-/// What an older driver made is left out without a word. What another card made is a failure: save it with `about`.
+/// No bytes at all are whole, because a card that keeps nothing gives none. What an older driver made is left out without a
+/// word. What another card made is a failure: save it with `about`.
 pub fn Card.recall(mut card: Card, held: [u8]) -> bool needs { Gpu } fails { CardFault } {
-    if held.len() < SUM { return false }
-    let size = held.len() - SUM
-    let sum = std.hash.blake3(held[..size])
-    if held[size..] != sum { return false }
-    let store = store_of(card.device, card.features, held[..size])?
+    if held.is_empty() { return true }
+    if !is_whole(held) { return false }
+    let store = store_of(card.device, card.features, held[..held.len() - SUM])?
     if card.store is .Some(old) { card.device.drop_pipeline_cache(old) }
     card.store = store
     true
@@ -186,15 +199,25 @@ pub fn Card.recall(mut card: Card, held: [u8]) -> bool needs { Gpu } fails { Car
 /// The bytes of the checksum that stands behind a saved store. wgpu's own header has room for one and never looks at it.
 priv const SUM: u64 = 32
 
+/// Whether the checksum behind a saved store is the right one.
+priv fn is_whole(held: [u8]) -> bool {
+    if held.len() < SUM { return false }
+    let sum = std.hash.blake3(held[..held.len() - SUM])
+    held[held.len() - SUM..] == sum
+}
+
+priv fn with_sum(move store: Vec<u8>) -> Vec<u8> {
+    for byte in std.hash.blake3(store) { store.push(byte) }
+    store
+}
+
 /// What the driver has made of the shaders so far, and its checksum. Empty where the card keeps nothing.
 pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
     card.check()?
     let .Some(store) = card.store else { return [] }
     let given = card.device.pipeline_cache_data(store)
     card.check()?
-    let held = given ?? []
-    for byte in std.hash.blake3(held) { held.push(byte) }
-    held
+    with_sum(given ?? [])
 }
 
 /// How many samples a pixel may have in pictures of all these formats, of 1, 2, 4 and 8. Colours must be joined afterwards.
@@ -329,7 +352,7 @@ pub fn Card.wait(card: Card, sent: Sent) needs { Gpu } fails { CardFault } {
     card.poll(.Wait { submission_index: .Some(sent.number), timeout: .None })?
 }
 
-/// Puts `bytes` into a buffer before the next work that is sent. Each call makes a buffer of its own; frames use a `Ring`.
+/// Puts `bytes` into a buffer before the next work that is sent, by whichever hand. Each call makes a buffer of its own; frames use a `Ring`.
 pub fn Card.write(card: Card, buffer: Buffer, at: u64, bytes: [u8]) needs { Gpu } fails { CardFault } {
     card.device.write_buffer(buffer.id, at, bytes)
     card.check()?
