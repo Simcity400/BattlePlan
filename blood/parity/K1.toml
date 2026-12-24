@@ -7,7 +7,7 @@ folders = ["pkg/collector/timing", "pkg/collector/memory", "pkg/collector/raw", 
 
 [[case]]
 kind = "vectors"
-what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, partly read and refused hours, branches and gaps. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
+what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, tables that the writer refused, branches and gaps. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
 rust = "rows tell ROWS OUT 200 80"
 blood = "parity_k1 tell CASE OUT"
 
@@ -20,7 +20,7 @@ blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "what may be carried from look to look: 200 games of up to 6,000 objects, 300 looks each, beside WatchRegistry and DirtySet"
+what = "what may be carried from look to look, and the list of what was touched since the last look and since one up to 200 looks ago: 200 games of up to 6,000 objects, 300 looks each, in some more touches than there is room for, beside WatchRegistry and DirtySet with their `take`"
 rust = "rows watch 200 300 CASE OUT"
 blood = "parity_k1 watch CASE OUT"
 
@@ -29,6 +29,13 @@ kind = "vectors"
 what = "how 400 sets of durations are spread, beside Distribution"
 rust = "rows spread 400 CASE OUT"
 blood = "parity_k1 spread CASE OUT"
+
+[[case]]
+kind = "vectors"
+inputs = "hoi4.exe"
+what = "which of the fixed keywords the collector finds proven in the game's file, worked out on one thread"
+rust = "rows words GAME_FILE OUT"
+blood = "parity_k1 words GAME_FILE OUT"
 
 [[case]]
 kind = "scenarios"

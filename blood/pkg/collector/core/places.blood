@@ -44,13 +44,16 @@ priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
 /// The base of the running program.
 priv fn game_base() -> u64 needs { Win } { Win.module(0) }
 
-/// The fixed keywords, out of the game's file. The compiler's own threads can't be shut down in a DLL, so all of it happens on this one.
-priv fn read_words(session: Session) -> exe.sites.FixedWords needs { Win, std.sys.Fs } fails { Failure } {
-    let bytes = read_file(module_path(0)?, "game executable")?
+/// The fixed keywords of a game's file. Blood's own threads can't be shut down in a DLL, so all of it happens on this one.
+pub fn words_of(move file: Vec<u8>, identity: exe.build.Identity) -> exe.sites.FixedWords fails { exe.Invalid } {
     provide { std.tasks.Tasks.Deterministic } {
-        let program = exe.program.Program.parse(move bytes)?
-        exe.keywords.KeywordTables.decode(program, session.start.exe)?.fixed_words()
-    } catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
+        let program = exe.program.Program.parse(move file)?
+        exe.keywords.KeywordTables.decode(program, identity)?.fixed_words()
+    }
+}
+priv fn read_words(session: Session) -> exe.sites.FixedWords needs { Win, std.sys.Fs } fails { Failure } {
+    let file = read_file(module_path(0)?, "game executable")?
+    words_of(move file, session.start.exe) catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
 }
 
 /// Finds every site of this build. What can't be found is withheld by name, and costs only what stands on it.

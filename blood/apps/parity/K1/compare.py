@@ -4,6 +4,7 @@
     python compare.py RUST OURS OUT --game EXE --trace TRACE --captures N [--damaged N] [--rate N]    raw reads
     python compare.py RUST OURS OUT --looks N [--seeds N]                                  what may be carried
     python compare.py RUST OURS OUT --spreads N                                            how durations are spread
+    python compare.py RUST OURS OUT --words EXE                                            which fixed keywords are proven
 
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write.
 
@@ -170,6 +171,13 @@ def spreads(asked):
     return texts(rust, ours, "spreads")
 
 
+def words(asked):
+    rust, ours = asked.out / "words.rust", asked.out / "words.ours"
+    must(start(asked.rust, "words", asked.words, rust), "the Rust program")
+    must(start(asked.ours, "words", asked.words, ours), "our program")
+    return texts(rust, ours, "fixed keywords")
+
+
 def main():
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("rust")
@@ -185,9 +193,10 @@ def main():
     parser.add_argument("--seeds", type=int, default=60)
     parser.add_argument("--hours", type=int, default=60)
     parser.add_argument("--spreads", type=int)
+    parser.add_argument("--words")
     asked = parser.parse_args()
     asked.out.mkdir(parents=True)
-    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks), (spreads, asked.spreads)) if wanted]
+    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks), (spreads, asked.spreads), (words, asked.words)) if wanted]
     if not kinds:
         parser.error("say what to compare")
     sys.exit(1 if sum(kind(asked) for kind in kinds) else 0)
