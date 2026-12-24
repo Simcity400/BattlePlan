@@ -131,6 +131,9 @@ priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u
     reel
 }
 
+/// Where this encoder stands among the sides that work on one thread.
+priv const OURS_AT: u64 = 2
+
 /// All sides that work on one thread, one picture at a time. Who begins changes from picture to picture and from round to round, and
 /// everybody follows everybody equally often.
 priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, codec.webp.Library, C } fails { parity_x8.Failure } {
@@ -138,9 +141,16 @@ priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { 
     let sides: Vec<Side> = [Side { who: .Library, threads: 1 }, Side { who: .Rival, threads: 1 }, ours]
     if reel.setting == plan.control { sides.push(Side { who: .LibraryAgain, threads: 1 }) }
     let spent = Vec.filled(sides.len(), Spent {})
-    let films = [if side.who == .Ours { 0 } else { open(reel, side, plan.slowed)? } for side in sides]
-    let writer = parity_x8.ours.begin(reel.film, settings(reel, 1)) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
     let busy = Busy.begin()
+    let films: Vec<u64> = []
+    for n in 0..sides.len() {
+        let clock = Clock.begin()
+        films.push(if sides[n].who == .Ours { 0 } else { open(reel, sides[n], plan.slowed)? })
+        clock.end(mut spent[n])
+    }
+    let clock = Clock.begin()
+    let writer = parity_x8.ours.begin(reel.film, settings(reel, 1)) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
+    if ours.who == .Ours { clock.end(mut spent[OURS_AT]) }
     let turn = round
     for i in 0..reel.film.times.len() {
         for place in 0..sides.len() {
@@ -159,7 +169,7 @@ priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { 
     if ours.who == .Ours {
         let clock = Clock.begin()
         let made = writer.finish(end_ms) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
-        clock.end(mut spent[2])
+        clock.end(mut spent[OURS_AT])
         check(reel, ours, made)?
     } else { writer.close() }
     for n in 0..sides.len() {
