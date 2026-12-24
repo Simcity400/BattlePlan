@@ -35,21 +35,20 @@ pub fn Which.takes(which: Which, slot: Option<u32>, key: RowKey) -> bool {
     }
 }
 
-/// By what rows are put in order. Rows with the same figures follow each other by their names and then by their keys as they are
-/// spelled, as in every table of the Rust app; a row without a figure comes last in both directions.
-pub struct Sort {
-    pub by: Vec<SortBy>
-    pub direction: value.Direction
-    /// Which of the dataset's texts is the row's name. Without one the keys alone decide.
-    pub name: Option<u64>
-}
+/// By what rows are put in order. A row without a figure or a text comes last in both directions.
+pub struct Sort { pub by: Vec<SortBy>, pub direction: value.Direction, pub ties: Ties }
 /// `Figure` and `Text` count the dataset's figures and texts, like `Answer.figures` and `Names.texts`.
 @derive(Copy, Eq)
 pub enum SortBy { Figure(u64), Text(u64) }
+/// How equal rows follow each other: by the text that is their name and then by their keys as they are spelled, or as the dataset
+/// gives them.
+@derive(Copy, Eq)
+pub enum Ties { Named(u64), AsGiven }
 
 /// The rows from place `from` on in the asked order. `held`: the hours in which this version of the answer has the same order.
 pub struct Sorted { pub from: u64, pub rows: Vec<u32>, pub held: record.hour.Held }
 
-/// The widest text of a column over all rows of an answer, also those that are not shown: `row` has it.
+/// The widest text of a column over all rows of an answer, also those that are not shown: `row` has it. `lacks`: some row has no
+/// text there, only a reason why.
 @derive(Copy)
-pub struct Widest { pub width: f32, pub row: Option<u32>, pub held: record.hour.Held }
+pub struct Widest { pub width: f32, pub row: Option<u32>, pub lacks: bool, pub held: record.hour.Held }

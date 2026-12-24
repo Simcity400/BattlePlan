@@ -178,7 +178,7 @@ priv fn counted_since(hour: i32) -> str {
 priv fn produced(before: Option<Made>, now: Option<Made>, lost: Option<str>) -> facts.kit.Figure {
     let made = if before is .Some(earlier) { if now is .Some(later) { earlier.then(later) } else { earlier } } else if now is .Some(only) { only } else { return facts.kit.Figure.missing("Total output not recorded") }
     if !made.exact { return .None { remark: .NotRecorded, why: "Inexact output history", label: true } }
-    let .Ok(units) = try made.units.to_i64() else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    let .Ok(units) = try made.units.to_i64() else { return .Large(made.units) }
     // Hours that were missed at a load count only against lines that an earlier run knew.
     let missed: Option<str> = if before is .Some(_) { lost } else { .None }
     if made.whole_life { return if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why } } else { .Known(units) } }
@@ -212,7 +212,7 @@ pub fn line_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32
             names.arts[2].push(.None)
         } else {
             let found = facts.shared.organisation(tables, holding, organisation)
-            if found.scripted { names.held = record.hour.Held.at(tables.hour) }
+            if found.scripted { names.only_now(names.texts[5].len()) }
             names.texts[5].push(.Some(found.name))
             names.arts[2].push(found.art)
         }

@@ -17,7 +17,7 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
 }
 
 test "an answer stands only for the question it was given for" {
-    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []) }
+    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), widths: [] }
     held.answer.held = record.hour.Held { from: 45, until: 51 }
     let ask = asked(LOSSES, .Some(4))
     assert held.answers(ask)

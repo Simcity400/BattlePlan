@@ -6,7 +6,7 @@ namespace facts.all
 pub struct Ask { pub dataset: Dataset, pub which: facts.kit.Which, pub at: record.file.RunHour, pub entry: Option<u64> }
 
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, widths: Vec<Width> }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
@@ -69,8 +69,14 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         let same = if place < out.of.len() { out.of[place].dataset == ask.dataset && out.of[place].which == ask.which && next.shows_the_same(out.of[place].answer) } else { false }
         if !same { out.made += 1 }
         next.version = if same { before } else { out.made }
-        let given = Given { dataset: ask.dataset, which: ask.which.clone(), entry: ask.entry, hour, answer: move next }
-        if place < out.of.len() { out.of[place] = move given } else { out.of.push(move given) }
+        if place == out.of.len() { out.of.push(Given { dataset: ask.dataset, which: .All, entry: .None, hour, answer: facts.kit.Answer.new(ask.at, []), book: facts.kit.NameBook.new(), widths: [] }) }
+        // Names of another dataset are made in another way from what may be the same ids.
+        if out.of[place].dataset != ask.dataset { out.of[place].book = facts.kit.NameBook.new() }
+        out.of[place].dataset = ask.dataset
+        out.of[place].which = ask.which.clone()
+        out.of[place].entry = ask.entry
+        out.of[place].hour = hour
+        out.of[place].answer = move next
     }
 }
 priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Found], entries: [Entry], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
@@ -102,16 +108,27 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
 
 /// The names of some rows of an answer, and how long they last. Like `answers` it fails when the recording was written anew.
 pub fn names(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
+    let at = out.of[place].answer.at
+    let _ = out.of[place].book.open_at(at)
+    let answer = std.mem.replace(mut out.of[place].answer, facts.kit.Answer.new(at, []))
+    let (places, unnamed) = out.of[place].book.look_up(answer, rows, at.hour)
+    let named: Result<(), record.file.Refused> = if unnamed.is_empty() && !out.of[place].book.hours.is_empty() { .Ok(()) } else { try name_rows(on, kept, mut out, place, answer, unnamed) }
+    out.of[place].answer = move answer
+    if named is .Err(why) {
+        out.of[place].book = facts.kit.NameBook.new()
+        fail why
+    }
+    out.of[place].book.names_at(places, at.hour)
+}
+priv fn name_rows(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, answer: facts.kit.Answer, rows: [u32]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let hour = out.of[place].hour
     let known = out.known.place(out.of[place].dataset)
-    out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
-    let answer: view facts.kit.Answer = out.of[place].answer
+    out.hours[hour].bring(on, kept, out.known.of[known].names, answer.at)?
     let names = match out.of[place].dataset {
         .ProductionLines => facts.production.line_names(out.hours[hour], answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
     }
-    names.held = names.held.and(out.hours[hour].held_with(out.known.of[known].names))
-    names
+    out.of[place].book.take_in(move names, rows.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
 }
 /// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
 pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {

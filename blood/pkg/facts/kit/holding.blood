@@ -14,7 +14,7 @@ pub const COUNTRY_READS: [Field; 3] = [LINKED_SLOT, COUNTRY_APPEARANCE.field("or
 
 /// One tag that stands for a slot.
 @derive(Copy, Eq, Ord)
-priv struct Pair { slot: u32, number: u32 }
+struct Pair { slot: u32, number: u32 }
 
 pub struct Holding {
     /// By slot, then by the number of the tag, each pair once.

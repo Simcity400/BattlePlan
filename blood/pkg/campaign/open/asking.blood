@@ -71,7 +71,15 @@ pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, 
     keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     keys
 }
-/// Its rows in another order, `count` of them from place `from` on. Names are only asked for where figures are equal.
-pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+/// Its rows in another order, `count` of them from place `from` on. Names are only asked for where rows are equal otherwise.
+pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let sorted = facts.all.sorted(campaign.recording, campaign.kept, mut out, place, sort, from, count)?
+    sorted.held = sorted.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    sorted
+}
 /// The widest text in column `text` of its texts over all of its rows, in a style. Texts are measured on the calling thread.
-pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } { sys.missing() }
+pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } {
+    let widest = facts.all.widest(campaign.recording, campaign.kept, mut out, place, text, style)?
+    widest.held = widest.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    widest
+}
