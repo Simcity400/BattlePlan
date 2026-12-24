@@ -30,7 +30,7 @@ fn Made.put_list(mut made: Made, at: u64, data: u64, elements: [u64]) {
 /// A text of up to 15 bytes.
 fn Made.put_text(mut made: Made, at: u64, text: str) {
     let bytes = std.bytes.of_str(text)
-    for i in 0..bytes.len() { made.put_8(at + i, bytes[i]) }
+    for i in 0u64..16 { made.put_8(at + i, if i < bytes.len() { bytes[i] } else { 0 }) }
     made.put_64(at + 16, bytes.len())
     made.put_64(at + 24, 15)
 }

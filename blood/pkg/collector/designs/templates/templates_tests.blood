@@ -97,7 +97,10 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     made.put_32(template(1) + CUSTOM_ICON, 7)
     TEMPLATES.touch_also(template(1))
     told = play(mut unit, 22, stretch, made)
-    assert told.templates == .Changed { on: 21, rows: [daily(1, 1, "Guards")], gone: [], kept: [] } && told.countries == .Same { on: 21 }
+    assert told.countries == .Same { on: 21 }
+    assert told.templates is .Changed { on, gone, kept, .. } && on == 21 && gone.is_empty() && kept.is_empty()
+    assert told.templates is .Changed { rows, .. } && rows.len() == 1
+    assert told.templates is .Changed { rows, .. } && rows[0] == daily(1, 1, "Guards")
     assert told.icons is .Changed { on, rows, gone, kept } && on == 21 && rows.len() == 1 && rows[0].template == handle(1) && rows[0].custom_icon == 7 && gone.is_empty() && kept == [all_but(2)]
     unit.settled()
     // So is what a country has chosen, and with it all that it has.

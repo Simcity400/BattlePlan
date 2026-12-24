@@ -50,10 +50,10 @@ priv fn context(amount: i64) -> record.tables.base.TemplateHqContext {
     let deployment = record.tables.base.HqDeployment { country: 1, priority: 0, allow_zero: 0, assembled_manpower: 0, requested_manpower: 0, order: 0, requisitioned: 0 }
     record.tables.base.TemplateHqContext { target: DESIGN, deployed: 0, queued: 1, deployment: .Some(deployment), equipment: [], required: [record.tables.base.HqRequirement { token: 41, amount }] }
 }
-/// The row of the first army, with what its general adds at night and what its headquarters wants.
+/// The row of the first army, with what its general adds at night and what its headquarters wants. How long he is on his way is missing: this game has no registry to find him in.
 priv fn first(night: i64, wants: Option<i64>) -> record.tables.domains.presentation.OrdersGroupCounterInputRow {
     record.tables.domains.presentation.OrdersGroupCounterInputRow {
-        group: handle(0), withdrawing: 0, hq_distance: .Value(.Some(0)), leader_enroute_days: .Value(.Some(0)), border_war_presence: .Value(.Some(0)), invasion_source_distance: .Value(.Some(0)), attack: .Value(record.rows.Witnessed { value: .None })
+        group: handle(0), withdrawing: 0, hq_distance: .Value(.Some(0)), leader_enroute_days: .Value(.None), border_war_presence: .Value(.Some(0)), invasion_source_distance: .Value(.Some(0)), attack: .Value(record.rows.Witnessed { value: .None })
         commander_attack: .Value(.Some(.Some(record.tables.base.CommanderAttackStats { leader: GENERAL_HANDLE, terrain: [11], fort: 0, river: 0, snow: 0, night })))
         commander_movement: .Value(.Some(.Some(record.tables.base.CommanderMovementStats { terrain: [12] }))), hq_nearest_front: .Value(.Some(0))
         template_context: .Value(if wants is .Some(amount) { .Some(context(amount)) } else { .None })
