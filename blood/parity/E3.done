@@ -1,4 +1,4 @@
-commit     05eefa6d49 on blood/E3, with the joined branch (d41bf89e60) and blood/E1 merged before it
+commit     05eefa6d49 on blood/E3, with the joined branch at c068015f28 (E2 to E8 in it) merged
 reference  19f46a0997; the Rust side is blood/apps/parity/E3/world.rs, built on Boat as an example of trace-replay on blood/Z6-recorder
 compiler   the pin of blood/toolchain/pin.toml, still without our patches, from an empty store (FRESH=1). The patched one accepts the unit
            and passes its tests
@@ -41,21 +41,20 @@ A read of ours that the trace does not hold ends the run, unless Rust failed to 
 Not compared: how far a walk came before it failed. Rust gives a count, we give 0, and the collector does not record it.
 
 python tools/blood.py test pkg/engine/world
-    plain: ok listed=0 picked=142 executed=141 passed=142 failed=0 skipped=0 refused=0 cached=1
+    plain: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
     scrub: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
     guard: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
     generic: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
     patched: ok listed=0 picked=142 executed=142 passed=142 failed=0 skipped=0 refused=0
-python tools/blood.py lint, on a copy in which the places of E5, E6 and E7 are bridged that still read SubUnitDefinition in the old
-form: advice only. On this branch those places are refused, so check and lint of all of pkg/engine cannot pass yet.
+python tools/blood.py test pkg/engine: 901 of 901 pass. check of everything: ok. lint of everything: advice only for this unit.
 
 found by the comparison, all repaired: areas of provinces that were taken over kept old labels; the direction of the daylight was read in
 three pieces; and two refusals gave another reason than Rust: of two broken states in a roster the wrong one was named, and a list of
 provinces that cannot be read was called invalid.
 found by the second reviewer, repaired: rows of buildings, working buildings and held provinces took memory for each entry that a header
 claims. They, the category filter, forts, units in their order, areas and units of theatres and the roster of states now grow with what was read.
-wrong values: 31 of 31 in one build found, each by its own rows, two of them by the memory of their table. Eight more in a build for
-the unit tests, all found there.
+wrong values: 31 of 31 in one build found, each by its own rows, two of them by the memory of their table. Nine more in a build for
+the unit tests, all found there. The build with the wrong values stood on 0b0bc569bf, before the last merge.
 reached by unit tests only: GameStateClock.with_campaign_id, GeometryPacket.acquire_province_id and stage_province_ids,
 ProvinceCapture.park_buffers, SnapshotArena.try_new, State.copy_ids. Counted by name.
 refusals: 550 texts. 224 came up in rows that were written whole and 56 more stand in tests. The damaged runs above saw more, but their rows
