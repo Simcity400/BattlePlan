@@ -168,8 +168,6 @@ priv fn shape(context: Context, node: Node, field: content.script.native.Field, 
     }
 }
 
-priv fn no_items() -> Vec<content.parser.Item> { [] }
-priv fn items_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { items.to_vec() } else { no_items() } }
 priv fn scalar(item: content.parser.Item) -> [u8] from { item } { if item.value.scalar() is .Some(text) { text } else { b"" } }
 priv fn scanned(item: content.parser.Item) -> Option<i32> { content.parser.scan_i32(scalar(item)).stored() }
 priv fn key_text(item: content.parser.Item) -> str { if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
@@ -179,6 +177,7 @@ priv fn key_number(item: content.parser.Item) -> i32 { if item.key is .Some(key)
 priv struct Parsed { state: StateDefinition, notes: Vec<str> }
 
 priv fn parse(context: Context, input: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) fails { content.Failure } {
+    let nothing: Vec<content.parser.Item> = []
     let dispatched: u64 = 0
     let lost: Option<Lost> = .None
     let read = content.script.native.read_in_effect_scope(context.words, input, .KeepMark, .File(Node.Top), .Some(context.names), content.script.scopes.ScopeKind.State.bit(), { node, field => shape(context, node, field, mut dispatched, mut lost) })
@@ -195,7 +194,7 @@ priv fn parse(context: Context, input: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) f
         let where_ = "the reading there"
         if gap.at < all.len() {
             where_ = "the state being read there (no id read yet)"
-            for field in items_of(read.items[all[gap.at]]) { if field.keyword_is("id") { where_ = "the state being read there (id ${(scanned(field) ?? -1).to_u32()} so far)" } }
+            for field in content.map.items_of(read.items[all[gap.at]], nothing) { if field.keyword_is("id") { where_ = "the state being read there (id ${(scanned(field) ?? -1).to_u32()} so far)" } }
         }
         fail content.Failure.content("${gap.why}; $where_ and every state after it in the file are unknown; the state inventory is unavailable because their ids and candidate provinces cannot be determined")
     }
@@ -222,6 +221,7 @@ priv fn parse(context: Context, input: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) f
 priv fn misread(mut notes: Vec<Diagnostic>, cause: MisreadCause, move message: str) { notes.push(Diagnostic { kind: .Misread, message, cause: .Some(cause) }) }
 
 priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDefinition, Vec<Diagnostic>) fails { content.Failure } {
+    let nothing: Vec<content.parser.Item> = []
     let notes: Vec<Diagnostic> = []
     let state = StateDefinition { id: std.u32.MAX, name_key: .Ok(""), category: .None, impassable: false, manpower: .None, provinces: [], resources: .Ok([]), victory_points: [], buildings: std.BTreeMap.new(), province_buildings: std.BTreeMap.new(), skipped_history: [] }
     let off_map: Vec<i32> = []
@@ -236,7 +236,7 @@ priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDef
                 misread(mut notes, .InvalidImpassable, "impassable `${content.escape_ascii(scalar(item))}` is not yes or no; the game keeps the previous value")
             }
         } else if item.keyword_is("provinces") {
-            for entry in items_of(item) {
+            for entry in content.map.items_of(item, nothing) {
                 if !entry.number() { continue }
                 let province = content.parser.decimal_i32(scalar(entry))
                 if province >= 1 && province.to_u32() < context.provinces { state.provinces.push(province.to_u32()) } else { off_map.push(province) }
@@ -252,7 +252,7 @@ priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDef
     let unknown: Option<str> = .None
     for item in items {
         if !item.keyword_is("resources") { continue }
-        for entry in items_of(item) {
+        for entry in content.map.items_of(item, nothing) {
             let name: Vec<u8> = entry.key.clone() ?? []
             match context.resources.find(name) {
                 .Found => amounts.push((key_text(entry), content.parser.decimal_i32(scalar(entry))))
@@ -264,11 +264,11 @@ priv fn parse_state(items: [content.parser.Item], context: Context) -> (StateDef
     state.resources = if unknown is .Some(why) { .Err(why.clone()) } else { .Ok(amounts) }
     for history in items {
         if !history.keyword_is("history") { continue }
-        for item in items_of(history) {
+        for item in content.map.items_of(history, nothing) {
             if key_number(item) != 0 || item.keyword_is("if") {
                 state.skipped_history.push(key_text(item))
             } else if item.keyword_is("victory_points") {
-                let values = items_of(item)
+                let values = content.map.items_of(item, nothing)
                 if values.len() == 2 { state.victory_points.push((scanned(values[0]) ?? 0, scanned(values[1]) ?? 0)) } else {
                     misread(mut notes, .InvalidVictoryPoints, "state ${state.id}: victory_points holds ${values.len()} values, not a province and a value; the game records an error and keeps none")
                 }
@@ -294,11 +294,12 @@ priv fn building_level(item: content.parser.Item, context: Context) -> BuildingL
 }
 /// A block under a province's number holds the buildings of that province.
 priv fn StateDefinition.read_buildings(mut state: StateDefinition, items: [content.parser.Item], context: Context) {
+    let nothing: Vec<content.parser.Item> = []
     for item in items {
         let province = key_number(item)
         if province > 0 {
             let own = state.province_buildings.remove(province.to_u32()) ?? std.BTreeMap.new()
-            for inner in items_of(item) { own.insert(std.text.ascii_lower_str(key_text(inner)), building_level(inner, context)) }
+            for inner in content.map.items_of(item, nothing) { own.insert(std.text.ascii_lower_str(key_text(inner)), building_level(inner, context)) }
             state.province_buildings.insert(province.to_u32(), own)
         } else {
             state.buildings.insert(std.text.ascii_lower_str(key_text(item)), building_level(item, context))

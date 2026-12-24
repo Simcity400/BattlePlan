@@ -11,19 +11,20 @@
 /// A file that changed outside the recording's content identity changes no digest of the layers; only this tells of it.
 namespace content.layers
 
-/// What a mount saw at a path.
+/// What a mount saw at a path, by the way in which it looked; `.None` where nothing was there.
 @derive(Eq)
 enum Witness {
-    /// Nothing was there.
-    Gone
-    File(FileStamp)
+    File(Option<FileStamp>)
     /// A folder, by the names in it.
-    Names([u8; 32])
-    /// A folder, by the names in it and the stamps of its files.
-    Files([u8; 32])
-    /// A folder that somebody named: where it leads to, and which folder that is.
-    Root { real: str, identity: (u64, u64) }
+    Names(Option<[u8; 32]>)
+    /// A folder, by the names in it and by the stamps of its files.
+    Files(Option<([u8; 32], [u8; 32])>)
+    /// Where a link leads: the true name of what is there.
+    Leads(Option<str>)
+    /// Where a path leads that a person or a descriptor names: the true name, and which file or folder that is.
+    Root(Option<(str, (u64, u64))>)
 }
+priv fn same_way(a: Witness, b: Witness) -> bool { match a { .File(_) => b is .File(_), .Names(_) => b is .Names(_), .Files(_) => b is .Files(_), .Leads(_) => b is .Leads(_), .Root(_) => b is .Root(_) } }
 
 /// Where a link leads: what is there, and the folder to be watched for it, with all below or without. A watcher of the folder that
 /// holds the link hears nothing of what lies behind it.
@@ -32,10 +33,11 @@ priv struct Link { real: str, place: (str, bool) }
 priv fn folder_link(real: str, below: bool) -> Link { Link { real: real.clone(), place: (real.clone(), below) } }
 priv fn file_link(real: str) -> Link { Link { real: real.clone(), place: (folder_above(real), false) } }
 
-/// What is seen while a mount is made or read. The first look at a path counts. Whoever is about to read something notes it here
-/// first, so that a change in between is noticed too.
+/// What is seen while a mount is made or read. A path may be looked at in several ways: a folder of DLC is searched for descriptors, and
+/// its files are a layer's. Each way counts, and of each the first look. Whoever is about to read something notes it here first, so that a
+/// change in between is noticed too.
 struct Seen {
-    paths: Map<str, Witness>
+    paths: Map<str, Vec<Witness>>
     /// The links on the way to these paths, by their own paths.
     links: Map<str, Link>
     /// The folders of layers that could not be walked to the end, and that somebody may put right.
@@ -44,30 +46,68 @@ struct Seen {
     since: u64 = 0
 }
 fn Seen.new() -> Seen { Seen { paths: Map.new(), links: Map.new() } }
-fn Seen.note(mut seen: Seen, path: str, move witness: Witness) { if !seen.paths.contains(path) { seen.paths.insert(path.clone(), witness) } }
-fn Seen.link(mut seen: Seen, path: str, link: Link) { if !seen.links.contains(path) { seen.links.insert(path.clone(), link.clone()) } }
-/// All of it, by path.
+/// Whether it is new.
+fn Seen.note(mut seen: Seen, path: str, move witness: Witness) -> bool {
+    let known = seen.paths.get_cloned(path) ?? []
+    if known.any({ old => same_way(old, witness) }) { return false }
+    known.push(witness)
+    seen.paths.insert(path.clone(), known)
+    true
+}
+fn Seen.link(mut seen: Seen, path: str, link: Link) {
+    if seen.links.contains(path) { return }
+    seen.links.insert(path.clone(), link.clone())
+    let _ = seen.note(path, .Leads(.Some(link.real.clone())))
+}
+/// Whether somebody has looked at the path as a file; as a folder.
+fn Seen.knows_file(seen: Seen, path: str) -> bool { (seen.paths.get_cloned(path) ?? []).any({ one => one is .File(_) }) }
+fn Seen.knows_folder(seen: Seen, path: str) -> bool { (seen.paths.get_cloned(path) ?? []).any({ one => one is .Names(_) | .Files(_) }) }
+/// All of it, by path. The names of a folder go without saying where its files say them too.
 fn Seen.rows(seen: Seen) -> Vec<(str, Witness)> {
     let rows: Vec<(str, Witness)> = []
-    seen.paths.for_each { path, witness => rows.push((path.clone(), witness.clone())) }
+    seen.paths.for_each { path, all =>
+        for one in all { if !(one is .Names(.Some(names)) && all.any({ other => other is .Files(.Some(files)) && files.0 == names })) { rows.push((path.clone(), one.clone())) } }
+    }
     rows.sort_by { a, b => a.0.cmp(b.0) }
     rows
 }
+/// Takes over what somebody else has seen.
+fn Seen.join(mut seen: Seen, other: Seen) {
+    other.links.for_each { path, link => seen.link(path, link) }
+    for (path, witness) in other.rows() { let _ = seen.note(path, witness.clone()) }
+    for folder in other.broken { seen.broken.push(folder.clone()) }
+}
 fn Seen.file(mut seen: Seen, path: str) needs { content.Files } {
-    if seen.paths.contains(path) { return }
+    if seen.knows_file(path) { return }
     let own = try std.sys.Fs.stat(path)
     if own is .Ok(stat) && !(stat.kind is .Symlink) {
-        seen.note(path, .File(stamp_from(stat)))
+        let _ = seen.note(path, .File(.Some(stamp_from(stat))))
         return
     }
     if (try canonical(path)) is .Ok(real) { seen.link(path, file_link(real)) }
-    seen.note(path, file_witness(path))
+    let _ = seen.note(path, file_witness(path))
 }
-fn Seen.names(mut seen: Seen, folder: str) needs { std.sys.Fs } { if !seen.paths.contains(folder) { seen.note(folder, names_witness(folder)) } }
-fn Seen.root(mut seen: Seen, path: str) needs { content.Files } { if path != "" { seen.note(path, root_witness(path)) } }
+/// Where a path leads that a person or a descriptor names. It has to go on leading there; one that leads nowhere may do so later.
+fn Seen.root(mut seen: Seen, path: str) -> str needs { content.Files } fails { content.Failure } {
+    if path == "" { fail system(.NotFound) }
+    let real = try canonical(path)
+    let _ = seen.note(path, root_witness(path, real))
+    real?
+}
 /// Finds out whether a link leads to the folder. `below`: all below it matters.
 fn Seen.reach(mut seen: Seen, folder: str, below: bool) needs { content.Files } {
     if (try canonical(folder)) is .Ok(real) && real != seen.truly(folder) { seen.link(folder, folder_link(real, below)) }
+}
+/// The names in the folder `relative` below `root`, and the links on the way there. A folder that is missing on the way is a folder without
+/// names: what else comes beside it does not matter.
+fn Seen.names(mut seen: Seen, root: str, relative: str) needs { content.Files } {
+    let folder = root.clone()
+    for part in relative.split("/") {
+        if part == "" { continue }
+        folder = joined(folder, part)
+        seen.reach(folder, false)
+    }
+    if !seen.knows_folder(folder) { let _ = seen.note(folder, names_witness(folder)) }
 }
 /// The last link on the way to the path, or the path itself if it is one.
 priv fn Seen.link_on(seen: Seen, path: str) -> Option<str> {
@@ -115,9 +155,12 @@ priv fn Seen.hears(seen: Seen, folder: str, watched: Watched) -> bool {
 /// looked at every time.
 fn Seen.told(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool {
     match witness {
-        .Root { real, .. } => same_place(path, real) && heard(folder_above(real), watched.folders)
-        .Names(_) | .Files(_) => seen.hears(path, watched)
-        .File(_) | .Gone => seen.hears(folder_above(path), watched) && (if seen.links.get_cloned(path) is .Some(link) { heard(link.place.0, watched.sound) } else { true })
+        .Root(found) => if found is .Some(root) { same_place(path, root.0) && heard(folder_above(root.0), watched.folders) } else { false }
+        // The folder that holds a link hears that it is led elsewhere.
+        .Leads(_) => seen.links.contains(path) && seen.hears(folder_above(path), watched)
+        .Names(.Some(_)) | .Files(.Some(_)) => seen.hears(path, watched)
+        .Names(.None) | .Files(.None) => seen.hears(folder_above(path), watched)
+        .File(_) => seen.hears(folder_above(path), watched) && (if seen.links.get_cloned(path) is .Some(link) { heard(link.place.0, watched.sound) } else { true })
     }
 }
 /// Whether somebody wrote the true name of a place, in whatever letters: then no link leads there.
@@ -126,29 +169,27 @@ priv fn same_place(path: str, real: str) -> bool {
     content.parser.same_word(without_marks(path.replace("/", "\\")), without_marks(real))
 }
 
-priv fn file_witness(path: str) -> Witness needs { std.sys.Fs } { if (try stamp_of(path)) is .Ok(stamp) { .File(stamp) } else { .Gone } }
+priv fn file_witness(path: str) -> Witness needs { std.sys.Fs } { .File((try stamp_of(path)).ok()) }
 /// A folder that is there and can't be listed counts by why it can't.
 priv fn names_witness(folder: str) -> Witness needs { std.sys.Fs } { listing_witness(try std.sys.Fs.list_lossless(folder)) }
 priv fn listing_witness(listed: Result<std.os.DirListing, std.sys.IoError>) -> Witness {
     match listed {
-        .Ok(listing) => .Names(names_digest(listing.entries, listing.invalid))
-        .Err(error) => if error.kind is .NotFound { .Gone } else { .Names(std.hash.blake3(std.bytes.of_str(error.kind.message()))) }
+        .Ok(listing) => .Names(.Some(names_digest(listing.entries, listing.invalid)))
+        .Err(error) => .Names(if error.kind is .NotFound { .None } else { .Some(std.hash.blake3(std.bytes.of_str(error.kind.message()))) })
     }
 }
-priv fn root_witness(path: str) -> Witness needs { content.Files } {
-    let real = (try canonical(path)).ok() ?? return .Gone
-    let stamp = (try stamp_of(path)).ok() ?? return .Gone
-    .Root { real, identity: (stamp.volume, stamp.identity) }
+priv fn root_witness(path: str, real: Result<str, content.Failure>) -> Witness needs { std.sys.Fs } {
+    if real is .Ok(name) && (try stamp_of(path)) is .Ok(stamp) { .Root(.Some((name.clone(), (stamp.volume, stamp.identity)))) } else { .Root(.None) }
 }
 priv fn files_witness(folder: str) -> Witness needs { std.sys.Fs } {
-    let entries = (try entries_in(folder)).ok() ?? return .Gone
+    let entries = (try entries_in(folder)).ok() ?? return .Files(.None)
     let stamps: Vec<FileStamp> = []
-    for entry in entries { if entry.kind is .File { stamps.push((try own_stamp(joined(folder, entry.name))).ok() ?? return .Gone) } }
-    .Files(files_digest(names_digest(entries, []), stamps))
+    for entry in entries { if entry.kind is .File { stamps.push((try own_stamp(joined(folder, entry.name))).ok() ?? return .Files(.None)) } }
+    .Files(.Some((names_digest(entries, []), stamps_digest(stamps))))
 }
 /// Whether the path still is as it was seen.
 priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
-    let now = match witness { .Names(_) => names_witness(path), .Files(_) => files_witness(path), .Root { .. } => root_witness(path), .File(_) | .Gone => file_witness(path) }
+    let now: Witness = match witness { .File(_) => file_witness(path), .Names(_) => names_witness(path), .Files(_) => files_witness(path), .Leads(_) => .Leads((try canonical(path)).ok()), .Root(_) => root_witness(path, try canonical(path)) }
     now == witness
 }
 
@@ -170,9 +211,8 @@ priv fn names_digest(entries: Vec<std.sys.DirEntry>, odd: Vec<Vec<u8>>) -> [u8; 
     }
     hash.finish()
 }
-priv fn files_digest(names: [u8; 32], stamps: Vec<FileStamp>) -> [u8; 32] {
+priv fn stamps_digest(stamps: Vec<FileStamp>) -> [u8; 32] {
     let hash = std.hash.Blake3.new()
-    hash.update(names)
     for stamp in stamps { push_stamp(mut hash, stamp) }
     hash.finish()
 }
@@ -186,15 +226,20 @@ priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
 linear struct Standing { held: std.sync.Mutex<Held> }
 struct Held {
     seen: Seen
-    /// What a watcher tells of, while one does, and the paths of which it does not.
+    /// What a watcher tells of, while one does, and what it does not tell of.
     watched: Option<Watched>
-    outside: Vec<str>
-    /// The paths that only the visual mods rest on that are shown now.
-    shown: Vec<str>
+    outside: Vec<(str, Witness)>
+    /// What only the visual mods rest on that are shown now, and the links on the way there; and the folders and archives of such mods that
+    /// something was read from.
+    shown: Vec<(str, Witness)>
+    shown_links: Vec<str>
+    shown_read: Set<str>
+    /// What visual mods that are shown no longer rested on where something was read from them, and the links on the way there.
+    kept: Seen
     /// How often something stirred, and how often it had when all was last found as it was.
     stirred: u64
     quiet: Option<u64>
-    /// What was read, by a digest of its bytes, in layers whose files have none that could refuse them.
+    /// What was read, by its true place and a digest of its bytes, in layers whose files have none that could refuse them.
     read: Map<str, u64>
     /// The first file that a read found changed.
     met: Option<str>
@@ -205,25 +250,33 @@ struct Held {
     failed: u64
     unreadable: bool
 }
-fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
+fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
 fn Standing.close(move standing: Standing) {
     let Standing { held } = move standing
     let _ = held.into_inner()
 }
+/// Finds out anew what the watcher does not tell of.
+priv fn Held.sort_out(mut held: Held) {
+    let outside: Vec<(str, Witness)> = []
+    if held.watched is .Some(watched) {
+        for (path, witness) in held.seen.rows() { if !held.seen.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+        for (path, witness) in held.kept.rows() { if !held.kept.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+    }
+    held.outside = outside
+}
 /// For a reader that is about to look at more. What it notes comes back with `take`.
 fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred } } }
-/// Takes over what a reader has seen, and gives the paths that are new. If something stirred meanwhile it may have been one of them, and
-/// whoever looked then did not know of it: the next `admit` looks again.
-fn Standing.take(standing: Standing, seen: Seen) -> Vec<str> {
+/// Takes over what a reader has seen, and gives what is new of it. If something stirred meanwhile it may have been there, and whoever
+/// looked then did not know of it: the next `admit` looks again.
+fn Standing.take(standing: Standing, seen: Seen) -> Vec<(str, Witness)> {
     standing.held.with { mut held =>
-        seen.links.for_each { path, link => held.seen.link(path, link) }
+        seen.links.for_each { path, link => if !held.seen.links.contains(path) { held.seen.links.insert(path.clone(), link.clone()) } }
         for folder in seen.broken { held.seen.broken.push(folder.clone()) }
-        let fresh: Vec<str> = []
+        let fresh: Vec<(str, Witness)> = []
         for (path, witness) in seen.rows() {
-            if held.seen.paths.contains(path) { continue }
-            held.seen.note(path, witness.clone())
-            if held.watched is .Some(watched) && !held.seen.told(path, witness, watched) { held.outside.push(path.clone()) }
-            fresh.push(path.clone())
+            if !held.seen.note(path, witness.clone()) { continue }
+            if held.watched is .Some(watched) && !held.seen.told(path, witness, watched) { held.outside.push((path.clone(), witness.clone())) }
+            fresh.push((path.clone(), witness.clone()))
         }
         if fresh.len() > 0 && held.stirred != seen.since { held.stirred += 1 }
         fresh
@@ -231,25 +284,44 @@ fn Standing.take(standing: Standing, seen: Seen) -> Vec<str> {
 }
 /// Takes over the files of the visual mods that are shown from now on.
 fn Standing.show(standing: Standing, seen: Seen) {
+    standing.held.with { mut held => for (path, _) in link_rows(seen.links) { if !held.seen.links.contains(path) { held.shown_links.push(path.clone()) } } }
     let fresh = standing.take(seen)
-    standing.held.with { mut held => for path in fresh { held.shown.push(path.clone()) } }
+    standing.held.with { mut held => for one in fresh { held.shown.push(one.clone()) } }
 }
-/// The visual mods that were shown make room for others: their files matter no longer, unless something else rests on them.
+/// The visual mods that were shown make room for others, or are shown anew: what they rest on matters no longer, and their links may lead
+/// elsewhere by the time that they are shown again. Only a folder or an archive that something was read from is kept, because somebody may
+/// still show what he read.
 fn Standing.forget_shown(standing: Standing) {
     standing.held.with { mut held =>
-        for path in std.mem.replace(mut held.shown, []) {
-            let _ = held.seen.paths.remove(path)
-            held.outside.retain { own => own != path }
+        let used = std.mem.replace(mut held.shown_read, Set.new())
+        for (path, witness) in std.mem.replace(mut held.shown, []) {
+            if used.contains(path) {
+                let _ = held.kept.note(path, witness.clone())
+                let at = path.clone()
+                while held.seen.link_on(at) is .Some(link) {
+                    if held.seen.links.get_cloned(link) is .Some(own) { held.kept.link(link, own) }
+                    at = folder_above(link)
+                }
+            }
+            let rest = held.seen.paths.get_cloned(path) ?? []
+            rest.retain { own => own != witness }
+            if rest.len() > 0 { held.seen.paths.insert(path.clone(), rest) } else { let _ = held.seen.paths.remove(path) }
         }
+        for path in std.mem.replace(mut held.shown_links, []) { let _ = held.seen.links.remove(path) }
+        held.sort_out()
     }
 }
-fn Standing.knows(standing: Standing, path: str) -> bool { standing.held.with { mut held => held.seen.paths.contains(path) } }
-/// Whether the bytes are those that this file had when it was read before. If not, the mount is over.
-fn Standing.reads_alike(standing: Standing, file: str, bytes: [u8]) -> bool {
+fn Standing.knows_file(standing: Standing, path: str) -> bool { standing.held.with { mut held => held.seen.knows_file(path) } }
+fn Standing.knows_folder(standing: Standing, path: str) -> bool { standing.held.with { mut held => held.seen.knows_folder(path) } }
+/// Whether the bytes are those that this file had when it was read before, by whatever way. If not, the mount is over. `name` is that of a
+/// record in an archive, `shown` says that the file is a visual mod's.
+fn Standing.reads_alike(standing: Standing, file: str, name: str, bytes: [u8], shown: bool) -> bool {
     let digest = std.hash.xxh64(bytes, 0)
     standing.held.with { mut held =>
-        let alike = (held.read.get_cloned(file) ?? digest) == digest
-        held.read.insert(file.clone(), digest)
+        let key = "${held.seen.truly(file)}\0$name"
+        let alike = (held.read.get_cloned(key) ?? digest) == digest
+        held.read.insert(key, digest)
+        if shown { let _ = held.shown_read.insert(if name == "" { folder_above(file) } else { file.clone() }) }
         held.stale = held.stale || !alike
         alike
     }
@@ -287,7 +359,7 @@ pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
             add_place(mut all, link.place.0, link.place.1)
             add_place(mut all, held.seen.truly(folder_above(path)), false)
         }
-        for (_, witness) in held.seen.rows() { if witness is .Root { real, .. } { all.push((folder_above(real), false)) } }
+        for (_, witness) in held.seen.rows() { if witness is .Root(.Some(root)) { all.push((folder_above(root.0), false)) } }
         // One that lies in another is watched with it.
         let kept: Vec<(str, bool)> = []
         for at in 0..all.len() {
@@ -318,10 +390,8 @@ priv fn link_rows(links: Map<str, Link>) -> Vec<(str, Link)> {
 pub fn Mount.listen(mount: Mount, folders: Vec<(str, bool)>) {
     let watched = watched_by(folders)
     mount.standing.held.with { mut held =>
-        let outside: Vec<str> = []
-        for (path, witness) in held.seen.rows() { if !held.seen.told(path, witness, watched) { outside.push(path.clone()) } }
-        held.outside = outside
         held.watched = .Some(watched.clone())
+        held.sort_out()
         held.stirred += 1
     }
 }
@@ -342,13 +412,11 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
     if stale { fail content.Failure.invalid("content generation needs to be refreshed") }
     let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
         let quiet = !all && held.watched is .Some(_) && held.quiet == .Some(held.stirred)
-        let asked: Vec<(str, Witness)> = []
-        if quiet {
-            for path in held.outside { if held.seen.paths.get_cloned(path) is .Some(witness) { asked.push((path.clone(), witness)) } }
-        } else {
-            asked = held.seen.rows()
+        if quiet { held.outside.clone() } else {
+            let rows = held.seen.rows()
+            for one in held.kept.rows() { rows.push(one.clone()) }
+            rows
         }
-        asked
     }
     let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
     for at in 0..answers.len() {

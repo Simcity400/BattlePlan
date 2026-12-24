@@ -20,10 +20,12 @@ pub fn Layers.read_uncovered(layers: Layers, path: [u8]) -> Vec<u8> needs { cont
 priv struct Read { hit: Hit, bytes: Vec<u8> }
 
 /// Reads and tells the read log how it went.
-priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs { content.Reading } fails { content.Failure } {
+priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs { content.Reading } fails { content.Failure } { read_known(layers, request, uncovered, .None)? }
+/// As `read_told`, from where the caller has found the file already.
+priv fn read_known(layers: Layers, request: [u8], uncovered: bool, known: Option<Hit>) -> Read needs { content.Reading } fails { content.Failure } {
     if layers.stop is .Some(stop) { stop.check()? }
     let .Some(path) = sanitize(request) else { fail not_found(request) }
-    let read = try read_found(layers, path, uncovered)
+    let read = try read_found(layers, path, uncovered, known)
     if read is .Err(failed) { layers.mount.standing.count(failed.failure) }
     if layers.reads is .Some(log) {
         match read {
@@ -35,10 +37,11 @@ priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs 
 }
 /// A read that failed, and the layer whose file it was, if one was found.
 priv struct FailedRead { failure: content.Failure, layer: Option<u64> }
-priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { content.Reading } fails { FailedRead } {
+priv fn read_found(layers: Layers, path: [u8], uncovered: bool, known: Option<Hit>) -> Read needs { content.Reading } fails { FailedRead } {
     // A listed file that is gone by now leaves its place to the next layer.
     for sure in [false, true] {
-        let found = find(layers, path, sure) catch { content.Failure { cause, why } => fail FailedRead { failure: content.Failure { cause, why }, layer: .None } }
+        let found: Option<Hit> = known.clone()
+        if sure || found is .None { found = find(layers, path, sure) catch { content.Failure { cause, why } => fail FailedRead { failure: content.Failure { cause, why }, layer: .None } } }
         let .Some(hit) = found else {
             if uncovered { note_uncovered(layers, path) }
             fail FailedRead { failure: not_found(path), layer: .None }
@@ -226,20 +229,34 @@ priv fn unmounted_above(layers: Layers, answered: Option<u64>, path: [u8]) -> Op
     }
     .None
 }
-pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } {
-    let .Some(path) = sanitize(request) else { return .Missing }
-    if layers.unproven_answer(path) is .Some((layer, why)) { return .Unmounted { layer, reason: "its art is withheld: $why" } }
-    let found = reached(layers, path)?
-    if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer: place_of(layers, layer), reason } }
-    if found is .Some(hit) { .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone() } } else { .Missing }
+/// The file that answers for artwork, or the layer, by its number, that may have had it.
+priv enum Art {
+    At(Hit)
+    Away { layer: u64, reason: str }
+    Missing
 }
-pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } {
-    match layers.art_file_source(request)? {
+priv fn art_of(layers: Layers, request: [u8]) -> Art needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { return .Missing }
+    if layers.unproven_answer(path) is .Some((layer, why)) { return .Away { layer, reason: "its art is withheld: $why" } }
+    let found = reached(layers, path)?
+    if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Away { layer: place_of(layers, layer), reason } }
+    if found is .Some(hit) { .At(hit) } else { .Missing }
+}
+pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } {
+    match art_of(layers, request)? {
         .Missing => .Missing
-        .Unmounted { layer, reason } => .Unmounted { layer, reason: reason.clone() }
-        .Mounted { layer, path } => {
-            let read = read_told(layers, request, true)?
-            .Mounted { layer, path: path.clone(), bytes: read.bytes }
+        .Away { layer, reason } => .Unmounted { layer, reason: reason.clone() }
+        .At(hit) => .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone() }
+    }
+}
+/// Reads the file that was found, by the name its layer has for it: asked for in other letters it is still one file.
+pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } {
+    match art_of(layers, request)? {
+        .Missing => .Missing
+        .Away { layer, reason } => .Unmounted { layer, reason: reason.clone() }
+        .At(hit) => {
+            let read = read_known(layers, hit.path, true, .Some(hit.clone()))?
+            .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone(), bytes: read.bytes }
         }
     }
 }
@@ -367,14 +384,14 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
         let own = Walked {}
         let shown = layer.facts != .Own || layer.is_overlay()
         let top = joined(root, "")
-        witness_folders(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
+        witness_folder(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
         let seen = mount.standing.begin()
         for place in folded(root, std.text.from_utf8_lossy(folder), true)? {
             if shown && is_link(place) && !leads_on(place)? { continue }
             walk(place, std.bytes.of_str(cut(place, top.len(), place.len()).replace("\\", "/")), shown, mut own)?
         }
         for (path, link) in own.links { seen.link(path, link) }
-        for (path, names, _) in own.folders { seen.note(path, .Names(names)) }
+        for (path, names, _) in own.folders { let _ = seen.note(path, .Names(.Some(names))) }
         let _ = mount.standing.take(seen)
         for file in own.files { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
         found.sort_by { a, b => std.slice.cmp(a, b) }

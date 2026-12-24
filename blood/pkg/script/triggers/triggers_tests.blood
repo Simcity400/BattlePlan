@@ -1,0 +1,130 @@
+namespace script.triggers
+
+test "and, or, not: what is certain decides, whatever else is unknown" {
+    let ger = Scope.Country(GER)
+    assert asked("always = yes", ger) == "yes" && asked("always = no", ger) == "no" && asked("", ger) == "yes"
+    assert asked("always = yes has_war = yes", ger) == "yes" && asked("has_war = no", ger) == "no"
+    assert asked("or = { always = no has_war = yes }", ger) == "yes" && asked("not = { always = no has_war = yes }", ger) == "no"
+    assert asked("not = { always = no }", ger) == "yes"
+    let lost = "trigger lost_rule: "
+    assert asked("lost_rule = yes always = no", ger) == "no" && asked("or = { lost_rule = yes always = yes }", ger) == "yes"
+    assert asked("lost_rule = yes", ger) == "scripted trigger lost_rule: its file ends early"
+    assert !asked("lost_rule = yes", ger).starts_with(lost)
+}
+
+test "if: the first branch that applies decides, and none is true" {
+    let ger = Scope.Country(GER)
+    assert asked("if = { limit = { has_war = yes } always = no }", ger) == "no"
+    assert asked("if = { limit = { has_war = no } always = no }", ger) == "yes"
+    assert asked("if = { limit = { has_war = no } always = no } else_if = { limit = { always = yes } has_war = yes } else = { always = no }", ger) == "yes"
+    assert asked("if = { limit = { has_war = no } always = yes } else = { always = no }", ger) == "no"
+    assert asked("if = { limit = { always = no } always = no else = { has_war = no } }", ger) == "no"
+    assert asked("if = yes", ger).contains("the conditional is not a block")
+    // Nobody knows whether the branch applies, but it holds either way.
+    assert asked("if = { limit = { lost_rule = yes } always = yes }", ger) == "yes"
+}
+
+test "scripted triggers: yes, no, a block, and one that calls itself" {
+    let ger = Scope.Country(GER)
+    assert asked("made_rule = yes", ger) == "yes" && asked("made_rule = no", ger) == "no" && asked("empty_rule = no", ger) == "no"
+    assert asked("made_rule = { }", ger) == "no"
+    assert asked("made_rule = yes", .State(0)) == "no" && asked("made_rule = no", .State(0)) == "yes"
+    assert asked("loop_a = yes", ger).contains("calls itself (loop_a -> loop_b -> loop_a)")
+}
+
+test "scopes: a country, a state, their owner, and what leads nowhere" {
+    let ger = Scope.Country(GER)
+    assert asked("ENG = { has_war = no }", ger) == "yes" && asked("ENG = { tag = ENG }", ger) == "yes" && asked("3 = { is_owned_by = ENG }", ger) == "yes"
+    assert asked("owner = { tag = GER }", .State(2)) == "yes" && asked("controller = { tag = ENG }", .State(2)) == "yes"
+    assert asked("ENG = { root = { tag = GER } }", ger) == "yes" && asked("ENG = { prev = { tag = GER } }", ger) == "yes"
+    assert asked("ENG = { this = { tag = ENG } }", ger) == "yes" && asked("ENG = { prev.this = { tag = GER } }", ger) == "yes"
+    assert asked("99 = { always = yes }", ger) == "no"
+    assert asked("event_target:nobody = { always = yes }", ger) == "no"
+    // A trigger of states asked of a country is false, and the other way round.
+    assert asked("is_owned_by = GER", ger) == "no" && asked("has_war = yes", .State(1)) == "no"
+}
+
+test "countries: wars, subjects, factions, land, flags" {
+    let ger = Scope.Country(GER)
+    assert asked("has_war_with = FRA", ger) == "yes" && asked("has_war_with = ENG", ger) == "no" && asked("has_war = no", .Country(ENG)) == "yes"
+    assert asked("is_subject_of = GER", .Country(ENG)) == "yes" && asked("is_subject = yes", ger) == "no"
+    assert asked("is_in_faction_with = ENG", ger) == "no"
+    let rows = sample_rows()
+    for (token, set, value, days) in [(102u32, NOW - 48, 3i16, 5i16)] {
+        let flag: record.tables.domains.politics.ScriptFlagRow = blank_of(1, 11, token)
+        flag.set_hour = set
+        flag.value = value
+        flag.remaining_days = days
+        rows.script_flags.push(flag)
+    }
+    let world = World.of(rows)
+    let facts = sample_facts()
+    assert asked_of(world, facts, "has_country_flag = made_flag", ger) == "yes" && asked_of(world, facts, "has_country_flag = Made_Flag", .Country(ENG)) == "no"
+    assert asked_of(world, facts, "has_country_flag = { flag = made_flag value > 2 }", ger) == "yes" && asked_of(world, facts, "has_country_flag = { flag = made_flag value > 3 }", ger) == "no"
+    assert asked_of(world, facts, "has_country_flag = { flag = made_flag days > 1 }", ger) == "yes" && asked_of(world, facts, "has_country_flag = { flag = made_flag days > 2 }", ger) == "no"
+    assert asked_of(world, facts, "has_country_flag = { flag = made_flag date > 1935.12.20 }", ger) == "yes" && asked_of(world, facts, "has_country_flag = { flag = made_flag date < 1935.12.20 }", ger) == "no"
+    assert asked_of(world, facts, "has_country_flag = { flag = made_flag flag = other }", ger).contains("assigns flag more than once")
+}
+
+test "states: who owns, controls, claims, and where they lie" {
+    let two = Scope.State(2)
+    assert asked("is_owned_by = GER is_controlled_by = ENG is_core_of = FRA", two) == "yes" && asked("is_owned_and_controlled_by = GER", two) == "no"
+    assert asked("is_fully_controlled_by = ENG", .State(3)) == "yes" && asked("is_fully_controlled_by = ENG", two) == "no"
+    assert asked("is_claimed_by = GER impassable = yes", .State(4)) == "yes" && asked("is_claimed_by = GER", two) == "no"
+    assert asked("is_coastal = yes", .State(1)) == "yes" && asked("is_coastal = yes", two) == "no"
+    assert asked("state = 2 is_on_continent = Europe", two) == "yes" && asked("state = 3", two) == "no"
+    assert asked("is_on_continent = asia", two) == "trigger is_on_continent = asia: refused token: continent asia has no recorded-content declaration"
+}
+
+test "iterators: any, all, and how many" {
+    let ger = Scope.Country(GER)
+    assert asked("any_enemy_country = { tag = FRA }", ger) == "yes" && asked("all_enemy_country = { tag = ENG }", ger) == "no"
+    assert asked("any_neighbor_state = { is_owned_by = ENG }", .State(1)) == "yes" && asked("all_neighbor_state = { is_owned_by = ENG }", .State(1)) == "no"
+    assert asked("any_neighbor_state = { count = 2 always = yes }", .State(1)) == "yes" && asked("any_neighbor_state = { count = 3 always = yes }", .State(1)) == "no"
+    assert asked("any_neighbor_state = { is_owned_by = ENG }", .State(2)) == "any_neighbor_state: neighbour state 9 is not recorded"
+    assert asked("any_country_with_core = { tag = FRA }", .State(2)) == "yes" && asked("any_country_with_core = { tag = ENG }", .State(2)) == "no"
+}
+
+test "temporary variables last for one evaluation" {
+    let ger = Scope.Country(GER)
+    assert asked("set_temp_variable = { x = 5 } add_to_temp_variable = { x = 2.5 } check_variable = { x = 7.5 }", ger) == "yes"
+    assert asked("set_temp_variable = { x = 5 } check_variable = { var = x value = 4 compare = greater_than }", ger) == "yes"
+    assert asked("set_temp_variable = { x = { value = 2 multiply = { value = 3 add = 1 } } } check_variable = { x = 8 }", ger) == "yes"
+    assert asked("set_temp_variable = { x = 2.6 } round_temp_variable = x check_variable = { x = 3 }", ger) == "yes"
+    assert asked("set_temp_variable = { x = GER } var:x = { tag = GER }", .Country(FRA)) == "yes"
+    assert asked("all_of = { always = yes }", ger).contains("this temp writer is not reproduced")
+}
+
+test "what is not known is said" {
+    let ger = Scope.Country(GER)
+    assert asked("made_up = yes", ger) == "yes"
+    let rows = sample_rows()
+    rows.set_state(.WarRelations, .Truncated { missing: 2 })
+    assert asked_of(World.of(rows), sample_facts(), "has_war = yes", ger).starts_with("trigger has_war = yes: ")
+    let nameless = content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value: .Scalar(std.bytes.of_str("yes")), kind: .Bare }
+    assert asked_items(sample_world(), sample_facts(), [nameless], ger) == "the value yes without a trigger name is not a condition"
+    assert asked("has_dlc = \"Made DLC\"", ger) == "yes" && asked("has_dlc = \"Another\"", ger) == "no"
+}
+
+test "a colour is unknown as soon as anything was missing" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let e = Evaluator.new()
+    let items = sample_items("or = { lost_rule = yes always = yes }")
+    assert answer(e.evaluate(given, items, Scopes.of(.Country(GER)))) == "yes"
+    assert e.evaluate_colour(given, items, Scopes.of(.Country(GER)), []).is_unknown()
+}
+
+test "a script may nest as deep as it likes" {
+    let inner = sample_items("always = no")
+    for _ in 0..50_001 { inner = [content.parser.Item { key: .Some(std.bytes.of_str("not")), key_quoted: false, operator: .Equals, value: .Block(move inner), kind: .Open }] }
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let e = Evaluator.new()
+    assert answer(e.evaluate(Given { world, facts, words, battle: .None, code }, inner, Scopes.of(.Country(GER)))) == "yes"
+}

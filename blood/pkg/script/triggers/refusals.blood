@@ -1,0 +1,174 @@
+/// Whether a trigger holds, and how the game words it. A question is answered for one hour from recorded rows (`World`) and the
+/// content of the game's files (`Facts`); `Evaluator` holds what changes while a script runs.
+namespace script.triggers
+
+/// What is missing: a recorded value, or a part of the game that is not reproduced.
+@derive(Eq, Ord, Hash)
+pub enum Identity {
+    Input { table: record.tables.Table, field: str, scope: Option<content.tables.Store> }
+    Unsupported(str)
+}
+
+/// Why something can't be said. The message says it in full; the identities stay the same whatever is said around them.
+@derive(Eq)
+pub struct Failure { pub message: str, pub identities: Vec<Identity> }
+
+/// The same failure with more said around its message.
+pub fn Failure.told(move failure: Failure, move message: str) -> Failure {
+    let Failure { identities, .. } = move failure
+    Failure { message, identities }
+}
+
+/// `what: message`.
+pub fn Failure.within(move failure: Failure, what: str) -> Failure {
+    let message = "$what: ${failure.message}"
+    failure.told(message)
+}
+
+/// Several failures as one.
+pub fn Failure.merge(failures: [Failure]) -> Failure {
+    let messages: Vec<str> = []
+    let identities: Vec<Identity> = []
+    for failure in failures {
+        messages.push(failure.message.clone())
+        for identity in failure.identities { if !identities.contains(identity) { identities.push(identity.clone()) } }
+    }
+    Failure { message: std.text.join(messages, "; "), identities }
+}
+
+/// By message, then by what is missing.
+pub fn Failure.order(a: Failure, b: Failure) -> std.Ordering {
+    let first = std.slice.cmp(std.bytes.of_str(a.message), std.bytes.of_str(b.message))
+    if first == .Equal { std.slice.cmp(a.identities, b.identities) } else { first }
+}
+
+/// Reasons sorted, each once.
+pub fn add_reason(mut reasons: Vec<Failure>, move failure: Failure) {
+    let at = std.slice.partition_point(reasons, { held => held.order(failure) == .Less })
+    if at < reasons.len() && reasons[at] == failure { return }
+    reasons.insert(at, move failure) catch { NotFound => assert false }
+}
+pub fn add_reasons(mut reasons: Vec<Failure>, move more: Vec<Failure>) { for failure in move more { add_reason(mut reasons, move failure) } }
+
+/// What was missing on the way to an answer, also where the answer did not depend on it. The map's colours ask for it: a colour
+/// is only shown if nothing at all was missing.
+pub struct Notes {
+    priv captures: Vec<Vec<Identity>>
+    /// While an index is made nothing is noted; whoever uses the index notes it.
+    priv deferred: u64
+    /// Lookups that found nothing, for the index that is being made.
+    priv lookups: Option<Vec<Identity>>
+}
+pub fn Notes.new() -> Notes { Notes { captures: [], deferred: 0, lookups: .None } }
+
+fn add_identities(mut into: Vec<Identity>, identities: [Identity]) { for identity in identities { if !into.contains(identity) { into.push(identity.clone()) } } }
+
+fn Notes.note(mut notes: Notes, identities: [Identity]) {
+    if notes.deferred > 0 { return }
+    for capture in mut notes.captures { add_identities(mut capture, identities) }
+}
+fn Notes.note_lookup(mut notes: Notes, identities: [Identity]) {
+    notes.note(identities)
+    if std.mem.replace(mut notes.lookups, .None) is .Some(found) {
+        let held = found.clone()
+        add_identities(mut held, identities)
+        notes.lookups = .Some(held)
+    }
+}
+
+/// Something that is not reproduced or can't be read.
+pub fn Notes.refuse(mut notes: Notes, why: str) -> Failure {
+    let identities: Vec<Identity> = [.Unsupported(why.clone())]
+    notes.note(identities)
+    Failure { message: why.clone(), identities }
+}
+/// As `refuse`, for texts that show it as a token of their own.
+pub fn Notes.refuse_token(mut notes: Notes, why: str) -> Failure { notes.refuse(why).told("${content.tables.REFUSED}$why") }
+
+/// A recorded value that is not there.
+pub fn Notes.input(mut notes: Notes, table: record.tables.Table, field: str, scope: Option<content.tables.Store>, move why: str) -> Failure {
+    let identities: Vec<Identity> = [.Input { table, field: field.clone(), scope }]
+    notes.note_lookup(identities)
+    Failure { message: why, identities }
+}
+/// A reference to a row that the table does not hold.
+pub fn Notes.lost_reference(mut notes: Notes, table: record.tables.Table, scope: Option<content.tables.Store>) -> Failure {
+    notes.input(table, "", scope, "${table.words()}: the object it refers to is not recorded")
+}
+
+/// Notes a failure that was made earlier and matters now.
+pub fn Notes.reach(mut notes: Notes, failure: Failure) { notes.note(failure.identities) }
+/// The same for a lookup that found nothing because of it.
+pub fn Notes.reach_lookup(mut notes: Notes, failure: Failure) { notes.note_lookup(failure.identities) }
+
+/// From here to `end_capture` everything missing is collected.
+pub fn Notes.begin_capture(mut notes: Notes) { notes.captures.push([]) }
+/// What was missing, each named by what it is.
+pub fn Notes.end_capture(mut notes: Notes) -> Vec<Failure> {
+    let found = notes.captures.pop() catch { NotFound => return [] }
+    let reasons: Vec<Failure> = []
+    for identity in move found { add_reason(mut reasons, named(move identity)) }
+    reasons
+}
+priv fn named(move identity: Identity) -> Failure {
+    let message = match identity {
+        .Input { table, field, scope } => "${subject(table, field, scope)}: not available or refused"
+        .Unsupported(why) => why.clone()
+    }
+    Failure { message, identities: [move identity] }
+}
+/// Which value of whom.
+pub fn subject(table: record.tables.Table, field: str, scope: Option<content.tables.Store>) -> str {
+    let out = table.words()
+    if !field.is_empty() { out.push(", ${field.replace("_", " ")}") }
+    match scope {
+        .None => ()
+        .Some(.Global) => ()
+        .Some(.Country(id)) => out.push(" of country $id")
+        .Some(.State(id)) => out.push(" of state $id")
+        .Some(.Character(id)) => out.push(" of character $id")
+        .Some(.Project { id, .. }) => out.push(" of project $id")
+        .Some(.IndustrialOrganisation(id)) => out.push(" of industrial organisation $id")
+    }
+    out
+}
+
+/// The value of a column that older recordings lack and that a recorder may have failed to read.
+pub fn Notes.captured<T: std.Clone>(mut notes: Notes, value: record.rows.Recorded<Option<T>>, table: record.tables.Table, field: str, scope: Option<content.tables.Store>) -> T fails { Failure } {
+    match value {
+        .Value(.Some(held)) => held.clone()
+        .Value(.None) => fail notes.input(table, field, scope, "${subject(table, field, scope)}: not captured")
+        .NotRecorded => fail notes.input(table, field, scope, "${subject(table, field, scope)} not recorded")
+    }
+}
+
+/// The same where the message names the value in words of its own.
+pub fn Notes.capture<T: std.Clone>(mut notes: Notes, value: record.rows.Recorded<Option<T>>, table: record.tables.Table, field: str, scope: Option<content.tables.Store>, what: str) -> T fails { Failure } {
+    match value {
+        .Value(.Some(held)) => held.clone()
+        .Value(.None) => fail notes.input(table, field, scope, "$what capture unavailable")
+        .NotRecorded => fail notes.input(table, field, scope, "$what not recorded")
+    }
+}
+
+/// Something worked out of a whole table, with what was missing for it.
+pub struct Index<T> { priv value: Option<T>, priv refused: Option<Failure>, priv missing: Vec<Identity> }
+
+/// Makes an index. What is missing is noted by whoever asks it.
+fn indexed<T>(make: (mut Notes) -> Result<T, Failure>) -> Index<T> {
+    let notes = Notes { captures: [], deferred: 1, lookups: .Some([]) }
+    let made = make(mut notes)
+    let missing = notes.lookups.clone() ?? []
+    match move made {
+        .Ok(value) => Index { value: .Some(value), refused: .None, missing }
+        .Err(failure) => Index { value: .None, refused: .Some(failure), missing }
+    }
+}
+fn Index.of<T>(index: Index<T>, mut notes: Notes) -> view T from { index } fails { Failure } {
+    notes.note_lookup(index.missing)
+    if index.value is .Some(value) { value } else {
+        let failure = index.refused.clone() ?? Failure { message: "", identities: [] }
+        notes.reach(failure)
+        fail failure
+    }
+}

@@ -163,27 +163,58 @@ changed_by = {
     "new-script": lambda game, player: [("write", f"{game}/common/ideas/b.txt", "ideas = { }")],
     "new-art": lambda game, player: [("write", f"{game}/mods/zz/gfx/flags/YYY.tga", "y")],
     "uncovered": lambda game, player: [("folder", f"{game}/mods/zz/music"), ("write", f"{game}/mods/zz/music/a.ogg", "y")],
+    "dlc-file": lambda game, player: [("write", f"{game}/dlc/dlc001_one/files/gfx/flags/ONE.tga", "one more")],
+    "new-dlc-file": lambda game, player: [("write", f"{game}/dlc/dlc001_one/files/gfx/flags/TWO.tga", "two")],
+    "integrated-file": lambda game, player: [("write", f"{game}/integrated_dlc/dlc002_two/common/two.txt", "zwei")],
+    "new-integrated-file": lambda game, player: [("write", f"{game}/integrated_dlc/dlc002_two/common/more.txt", "more")],
+    "mod-file": lambda game, player: [("write", f"{game}/mods/zz/{IDEAS}", "ideas = { zz_b = { } }")],
+    "new-folder": lambda game, player: [("folder", f"{game}/events"), ("write", f"{game}/events/e.txt", "e = { }")],
 }
 for how in ("mount", "carried", "bare", "installed"):
     for change, make in changed_by.items():
-        for way in ("looked", "heard"):
+        # `own`: heard of, and the folders are named as Windows itself writes them.
+        for way in ("looked", "heard", "own"):
             name = f"{how}-{change}-{way}"
             place = campaign(name)
             do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
-            mount = ("mount" if how == "carried" else how, *place)
+            mount = ("mount" if how == "carried" else how, *(folder.replace("/", "\\") if way == "own" else folder for folder in place))
             if way == "looked":
                 do(*mount), do("validate"), do("clock"), [do(*step) for step in make(*place)], do("validate"), do("unsound"), do("read", IDEAS)
             elif make(*place):
                 hear(*mount), after(*make(*place))
-for name, kept, asked in (("mod-returns", "player/mod/zz.mod", FLAG), ("dlc-returns", "game/dlc/dlc001_one", "gfx/flags/ONE.tga"), ("mod-folder-returns", "game/mods/zz", FLAG)):
+
+
+def workshop(name):
+    """A campaign in a Steam library, with its mod in the Workshop."""
+    place = campaign(name)
+    where, item = base / name / "steamapps", "workshop/content/394360/111"
+    (where / "common").mkdir(parents=True), (where / item).parent.mkdir(parents=True)
+    (where.parent / "game/mods/zz").rename(where / item), (where.parent / "game").rename(where / "common/Game")
+    put(where / item / "descriptor.mod", 'name="zz"\nremote_file_id="111"\n')
+    descriptor(where.parent / "player", "zz.mod", "zz", f'path="@ROOT@/{name}/steamapps/{item}"\nremote_file_id="111"\n')
+    return f"~/{name}/steamapps/common/Game", place[1]
+
+
+def beside(name):
+    """A campaign whose mod lies in the player's own folder, named from there."""
+    place = campaign(name)
+    (base / name / "game/mods/zz").rename(base / name / "player/mod/files")
+    descriptor(base / name / "player", "zz.mod", "zz", 'path="mod/files"\n')
+    return place
+
+
+for name, made, kept, asked in (
+    ("mod-returns", campaign, ["player/mod/zz.mod"], FLAG), ("dlc-returns", campaign, ["game/dlc/dlc001_one"], "gfx/flags/ONE.tga"), ("mod-folder-returns", campaign, ["game/mods/zz"], FLAG),
+    ("integrated-returns", campaign, ["game/integrated_dlc/dlc002_two"], "common/two.txt"), ("player-returns", campaign, ["player"], FLAG), ("mods-return", campaign, ["player/mod"], FLAG),
+    ("own-folder-returns", beside, ["player/mod/files"], FLAG), ("workshop-item-returns", workshop, ["steamapps/workshop/content/394360/111"], FLAG), ("workshop-returns", workshop, ["steamapps/workshop", "player/mod/zz.mod"], FLAG)):
     for way in ("looked", "heard"):
-        place = campaign(f"{name}-{way}")
-        own, aside = f"~/{name}-{way}/{kept}", f"~/{name}-{way}/aside"
-        do("case", f"{name}-{way}"), do("record", *place), do("move", own, aside), do("mount", *place), do("read", asked), do("validate")
+        case = f"{name}-{way}"
+        place = made(case)
+        do("case", case), do("record", *place), [do("move", f"~/{case}/{one}", f"~/{case}/aside{at}") for at, one in enumerate(kept)], do("mount", *place), do("read", asked), do("validate")
         if way == "looked":
-            do("move", aside, own), do("validate")
+            do("move", f"~/{case}/aside0", f"~/{case}/{kept[0]}"), do("validate")
         else:
-            do("listen"), do("admit"), do("admit"), do("clock"), after(("move", aside, own))
+            do("listen"), do("admit"), do("admit"), do("clock"), after(("move", f"~/{case}/aside0", f"~/{case}/{kept[0]}"))
         do("mount", *place), do("read", asked)
 
 
@@ -195,6 +226,62 @@ def elsewhere(name, link, target, kind="folder"):
     links.append(row(kind, f"~/{name}/{link}", f"~/{name}/{target}"))
 
 
+def led_elsewhere(name, link):
+    """What lies at `link` moves away and a link leads there, and another link, to other files of the same names, takes its place later."""
+    last = link.rsplit("/", 1)[-1]
+    shutil.copytree(base / name / link, base / name / "other" / last)
+    for path in (base / name / "other").rglob("*"):
+        if path.is_file() and path.suffix not in (".mod", ".dlc"):
+            path.write_text(path.read_text() + " otherwise")
+    elsewhere(name, link, f"far/{last}"), links.append(row("folder", f"~/{name}/door", f"~/{name}/other/{last}"))
+    return ("move", f"~/{name}/{link}", f"~/{name}/aside"), ("move", f"~/{name}/door", f"~/{name}/{link}")
+
+
+for how in ("mount", "carried", "bare", "installed"):
+    for which, link in (("dlc", "game/dlc"), ("integrated", "game/integrated_dlc"), ("mods", "game/mods"), ("mod", "game/mods/zz"), ("game", "game"), ("player-mods", "player/mod")):
+        name = f"relinked-{which}-{how}"
+        place = campaign(name)
+        steps_there = led_elsewhere(name, link)
+        do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
+        hear("mount" if how == "carried" else how, *place, then=[("read", FLAG), ("read", "gfx/flags/ONE.tga")]), after(*steps_there)
+for how in ("mount", "carried", "bare", "installed"):
+    name = f"relinked-named-dlc-{how}"
+    place = campaign(name)
+    (base / name / "game/dlc/dlc001_one/files").rename(base / name / "game/elsewhere"), put(base / name / "game/dlc/dlc001_one/dlc001.dlc", 'name="One"\npath="elsewhere"\n')
+    steps_there = led_elsewhere(name, "game/elsewhere")
+    do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
+    hear("mount" if how == "carried" else how, *place, then=[("read", "gfx/flags/ONE.tga")]), after(*steps_there)
+for name, link in (("relinked-unread", "game/mods/zz/music"), ("relinked-one-dlc", "game/dlc/dlc001_one")):
+    place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
+    steps_there = led_elsewhere(name, link)
+    do("case", name), do("record", *campaign(f"{name}-before")), hear("mount", *place, then=[("read", "gfx/flags/ONE.tga")]), after(*steps_there)
+for how in ("mount", "installed"):
+    name = f"unlinked-mod-{how}"
+    place = campaign(name)
+    elsewhere(name, "game/mods/zz", "far/zz")
+    do("case", name), do("record", *place)
+    hear(how, *place, then=[("read", FLAG)]), after(("move", f"{place[0]}/mods/zz", f"~/{name}/aside"))
+for name, deeper in (("relinked-look", None), ("linked-look", None), ("linked-look-deep", "game/mods/look/gfx/flags")):
+    place = campaign(name)
+    if deeper:
+        elsewhere(name, deeper, "far/flags"), elsewhere(name, "game/mods/look", "far/look")
+        links[-2:] = [links[-1], row("folder", f"~/{name}/far/look/gfx/flags", f"~/{name}/far/flags")]
+    steps_there = led_elsewhere(name, "game/mods/look") if name == "relinked-look" else [("write", f"{place[0]}/mods/look/gfx/flags/LOOK.tga", "look_b")]
+    if name == "linked-look":
+        elsewhere(name, "game/mods/look", "far/look")
+    do("case", name), do("record", *place)
+    hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga")]), after(*steps_there)
+for how in ("mount", "carried", "bare", "installed"):
+    for name, asked, change in (("beside", ("uncovered", "music/deep/m.txt"), ("write", "music/other.txt", "new")), ("within", ("uncovered", "music/deep/m.txt"), ("write", "music/deep/other.txt", "new")), ("above-missing", ("has", "music/none/m.txt"), ("write", "music/other.txt", "new")), ("missing-comes", ("has", "music/none/m.txt"), ("folder", "music/none")),
+                                ("listed-overwritten", ("list", "music", ".txt"), ("write", "music/deep/m.txt", "b")), ("listed-gains", ("list", "music", ".txt"), ("write", "music/deep/other.txt", "new"))):
+        name = f"{name}-{how}"
+        place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
+        do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
+        hear("mount" if how == "carried" else how, *place, then=[asked]), after((change[0], f"{place[0]}/mods/zz/{change[1]}", *change[2:]))
+name = "exe-mounted-twice"
+place = campaign(name)
+do("case", name), do("record", *place), do("mount", *place)
+hear("mount", *place), after(("write", f"{place[0]}/hoi4.exe", "exe two"))
 for how in ("mount", "carried"):
     name = f"linked-top-{how}"
     place = campaign(name)
@@ -221,6 +308,13 @@ put(base / name / "other/flags/LOOK.tga", "look_b")
 elsewhere(name, "game/mods/look/gfx/flags", "shared/flags"), links.append(row("folder", f"~/{name}/door", f"~/{name}/other/flags"))
 do("case", name), do("record", *place)
 hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga")]), after(("move", f"{place[0]}/mods/look/gfx/flags", f"~/{name}/old"), ("move", f"~/{name}/door", f"{place[0]}/mods/look/gfx/flags"))
+name = "linked-shown-again"
+place = campaign(name)
+put(base / name / "other/flags/LOOK.tga", "look_b")
+elsewhere(name, "game/mods/look/gfx/flags", "shared/flags"), links.append(row("folder", f"~/{name}/door", f"~/{name}/other/flags"))
+do("case", name), do("record", *place)
+hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga"), ("move", f"{place[0]}/mods/look/gfx/flags", f"~/{name}/old"), ("move", f"~/{name}/door", f"{place[0]}/mods/look/gfx/flags"), ("looks", *place, "mod/look.mod")])
+do("shown", "gfx/flags/LOOK.tga"), after(("write", f"~/{name}/other/flags/LOOK.tga", "look_c"))
 for name, link, change in (("linked-player-mods", "player/mod", ("write", "~/{}/shared/zz.mod", 'name="zz" path="nowhere"')), ("linked-dlc", "game/dlc", ("write", "~/{}/shared/dlc009.dlc", 'name="Nine" path="dlc/files"'))):
     place = campaign(name)
     elsewhere(name, link, "shared")
@@ -229,18 +323,30 @@ for name, link, change in (("linked-player-mods", "player/mod", ("write", "~/{}/
 for which, at in (("game", 0), ("player", 1)):
     name = f"linked-{which}"
     place = campaign(name)
-    put(base / name / "second/there.txt", "x")
-    links += [row("folder", f"~/{name}/door", place[at]), row("folder", f"~/{name}/spare", f"~/{name}/second")]
-    through = tuple(f"~/{name}/door" if index == at else folder for index, folder in enumerate(place))
+    put(base / name / "second/there.txt", "x"), put(base / name / "porch/there.txt", "x")
+    links += [row("folder", f"~/{name}/porch/door", place[at]), row("folder", f"~/{name}/porch/spare", f"~/{name}/second")]
+    through = tuple(f"~/{name}/porch/door" if index == at else folder for index, folder in enumerate(place))
     do("case", name), do("record", *through)
     hear("mount", *through), after(("write", f"{place[0]}/mods/zz/{FLAG}", "zz_b") if at == 0 else ("write", f"{place[1]}/mod/zz.mod", 'name="zz" path="nowhere"'))
-    hear("mount", *through), after(("move", f"~/{name}/door", f"~/{name}/shut"), ("move", f"~/{name}/spare", f"~/{name}/door"))
+    hear("mount", *through), after(("move", f"~/{name}/porch/door", f"~/{name}/porch/shut"), ("move", f"~/{name}/porch/spare", f"~/{name}/porch/door"))
+name = "linked-inside"
+place = campaign(name)
+(base / name / "player").rename(base / name / "game/player")
+place = (place[0], f"{place[0]}/player")
+elsewhere(name, "game/player/mod", "shared")
+do("case", name), do("record", *place)
+hear("mount", *place), after(("write", f"~/{name}/shared/zz.mod", 'name="zz" path="nowhere"'))
 name = "linked-music"
 place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
 elsewhere(name, "game/mods/zz/music", "shared/music")
 do("case", name), do("record", *place)
 hear("mount", *place, then=[("uncovered", "music/deep/m.txt")]), after(("write", f"~/{name}/shared/music/deep/m.txt", "b"))
 do("mount", *place), do("listen"), do("admit"), do("admit"), do("uncovered", "music/deep/m.txt"), do("clock"), after(("write", f"~/{name}/shared/music/deep/m.txt", "c"))
+name = "linked-missing"
+place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
+elsewhere(name, "game/mods/zz/music", "shared/music")
+do("case", name), do("record", *place)
+hear("mount", *place, then=[("has", "music/deep/n.txt")]), after(("write", f"~/{name}/shared/music/deep/n.txt", "b"))
 name = "linked-listing"
 place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
 elsewhere(name, "game/mods/zz/music", "shared/music")
@@ -276,6 +382,10 @@ place = campaign(name)
 picture = f"{place[0]}/mods/look/gfx/flags/LOOK.tga"
 do("case", name), do("record", *place), do("mount", *place), do("looks", *place, "mod/look.mod"), do("looks", *place, ""), do("clock"), do("write", picture, "look_b"), do("validate")
 do("mount", *place), do("looks", *place, "mod/look.mod"), do("clock"), do("write", picture, "look_c"), do("looks", *place, "mod/look.mod"), do("shown", "gfx/flags/LOOK.tga"), do("validate"), do("clock"), do("write", picture, "look_d"), do("validate")
+for name, asked in (("looks-read-again", "gfx/flags/LOOK.tga"), ("looks-read-beside", "interface/look.gui")):
+    place = campaign(name)
+    picture = f"{place[0]}/mods/look/gfx/flags/LOOK.tga"
+    do("case", name), do("record", *place), do("mount", *place), do("looks", *place, "mod/look.mod"), do("shown", asked), do("clock"), do("write", picture, f"seen with {asked}"), do("looks", *place, "mod/look.mod"), do("validate"), do("shown", "gfx/flags/LOOK.tga"), do("unsound"), do("validate")
 name = "outside"
 place = campaign(name)
 do("case", name), do("record", *place), do("move", f"{place[1]}/mod/zz.mod", f"~/{name}/kept"), hear("mount", *place), after(("write", f"{place[1]}/mod/look.mod", 'name="look" path="nowhere"')), do("admit")
