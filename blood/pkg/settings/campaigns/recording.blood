@@ -1,0 +1,118 @@
+/// An open recording as the app knows it: its histories and how they were joined.
+namespace settings.campaigns
+
+/// Names a campaign, whichever file it is in.
+@derive(Eq, Ord, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct RecordingId { pub text: str }
+impl game.json.Key for RecordingId {
+    fn read_key(mut r: game.json.Reader, bytes: [u8]) -> RecordingId fails { game.json.Unread } { RecordingId { text: game.json.Key.read_key<str>(mut r, bytes)? } }
+    fn write_key(x: RecordingId, mut out: str) { game.json.Key.write_key<str>(x.text, mut out) }
+}
+/// The place of an open campaign among the others.
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct Role { pub number: u16 }
+impl game.json.Key for Role {
+    fn read_key(mut r: game.json.Reader, bytes: [u8]) -> Role fails { game.json.Unread } { Role { number: r.whole_key(bytes, "u16", 0xffff)?.to_u16() } }
+    fn write_key(x: Role, mut out: str) { out.push("\"${x.number}\"") }
+}
+
+/// How sure it is that a play goes on from the one before.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Evidence { Confirmed, Unconfirmed, Unrecorded, Chosen }
+@derive(Eq, game.json.Serde)
+pub struct JoinChoice { pub segment: str, pub extent: game.time.Extent }
+/// Where a play goes on from another, and the plays it could go on from.
+@derive(Eq, game.json.Serde)
+pub struct Join { pub segment: str, pub at: i32, pub evidence: Evidence, pub parent: str, pub choices: Vec<JoinChoice> }
+/// One continuous history.
+@derive(Eq, game.json.Serde)
+pub struct Branch {
+    pub id: u64
+    @game.json.Serde(default: true) pub player_slot: Option<u32>
+    pub extent: game.time.Extent
+    pub gaps: Vec<game.time.Extent>
+    pub fork: Option<i32>
+    pub joins: Vec<Join>
+    pub main: bool
+}
+/// The main one, or the first.
+pub fn default_branch(branches: [Branch]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..branches.len() {
+        if branches[i].main { return .Some(i) }
+        if best is .Some(at) { if branches[i].id < branches[at].id { best = .Some(i) } } else { best = .Some(i) }
+    }
+    best
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Detail { pub detail: str }
+@derive(Eq, game.json.Serde)
+pub struct DamagedParts { pub parts: u32, pub detail: str }
+@derive(Eq, game.json.Serde)
+pub struct GameVersion { pub version: str }
+@derive(Eq, game.json.Serde)
+pub struct Omits { pub omits: str }
+@derive(Copy, Eq, game.json.Serde)
+pub struct LostHours { pub after: i32, pub hour: i32 }
+/// What the user should know about a recording.
+@derive(Eq, game.json.Serde)
+pub enum Notice {
+    @game.json.Serde(fields: true) Partial(Detail)
+    @game.json.Serde(fields: true) Damaged(DamagedParts)
+    @game.json.Serde(fields: true) UnrecognisedBuild(GameVersion)
+    @game.json.Serde(fields: true) Mods(Detail)
+    @game.json.Serde(fields: true) ArtMissing(Detail)
+    @game.json.Serde(fields: true) MapOnly(Omits)
+    @game.json.Serde(fields: true) EventLoss(LostHours)
+    @game.json.Serde(fields: true) Analytics(Detail)
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Recording {
+    pub id: RecordingId
+    /// The first file of the campaign. Choices of joins are kept by it.
+    @game.json.Serde(default: true) pub origin: str
+    /// Another one whenever the file is written anew.
+    @game.json.Serde(default: true) pub revision: str
+    pub path: settings.paths.Path
+    pub name: str
+    pub branches: Vec<Branch>
+    pub notices: Vec<Notice>
+    @game.json.Serde(default: true) pub map_levels: settings.play.MapLevels
+}
+pub fn Recording.branch(recording: Recording, id: u64) -> Option<view Branch> from { recording } {
+    let at = recording.branches.find_index({ branch => branch.id == id })
+    if at is .Some(i) { .Some(recording.branches[i]) } else { .None }
+}
+/// The plays that a play may go on from, or nothing when there is no such join.
+pub fn Recording.join_(recording: Recording, segment: str) -> Option<Join> {
+    for i in 0..recording.branches.len() {
+        let at = recording.branches[i].joins.find_index({ join => join.segment == segment })
+        if at is .Some(j) { return .Some(recording.branches[i].joins[j].clone()) }
+    }
+    .None
+}
+/// The key by which the choice of a join is kept.
+pub fn Recording.join_key(recording: Recording, segment: str) -> str { "${recording.origin}:$segment" }
+/// Why it can't be shown.
+pub fn Recording.fault(recording: Recording) -> Option<str> {
+    for branch in recording.branches { if branch.extent.first > branch.extent.last { return .Some(inverted(branch)) } }
+    .None
+}
+pub fn inverted(branch: Branch) -> str { "This recording can\u{2019}t be shown: its history ${branch.id} runs from hour ${branch.extent.first} to hour ${branch.extent.last}, which ends before it starts." }
+
+/// The country in the header, and what became of it.
+@derive(Eq, game.json.Serde)
+pub struct Pick { pub tag: str, pub slot: u32 }
+@derive(Eq)
+pub enum Followed { Player, Country(Pick), Gone(Pick) }
+pub fn Followed.selection(followed: Followed) -> Option<Pick> {
+    match followed {
+        .Player => .None
+        .Country(pick) => .Some(pick.clone())
+        .Gone(pick) => .Some(pick.clone())
+    }
+}

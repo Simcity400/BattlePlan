@@ -7,7 +7,7 @@
 /// | `impl Default`, `default = "f"` | `blank: Type.usual` on the type, a function that gives the whole value |
 /// | `#[serde(default)]` on a struct | `default: true` on the struct |
 /// | `skip_serializing_if` | `leave_out: true`: what `is_empty` is not written |
-/// | `#[serde(skip)]` | `skip: true` |
+/// | `#[serde(skip)]` | `skip: true`; a case with it is never read, and writing one is a mistake of the program |
 /// | a case with named fields | a case that holds a struct, with `fields: true` |
 /// | `struct Id(String)` | a struct of one field, with `transparent: true` |
 /// | `BTreeMap`, `BTreeSet`, `usize`, `PathBuf` | `std.BTreeMap`, `std.BTreeSet`, `u64`, a type of one's own |

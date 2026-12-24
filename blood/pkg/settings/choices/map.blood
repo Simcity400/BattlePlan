@@ -1,0 +1,122 @@
+/// What the user set about the map. What isn't set follows the game.
+namespace settings.choices
+
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Switch {
+    FullResolution, HighGfxShaders, WaterReflections, Shadows, DayNight
+    Water, Borders, LandBorders, SeaBorders, DemilitarizedZones, StraitCrossings, Rivers, Trees, Railways, Rails, RailwayBridges, SupplyTrains
+    CitySprawl, Buildings, MapTable, NuclearStrikes, BombardmentExplosions, MissileExplosions, Weather, Sky
+    CountryNames, CityNames, MapText, TextFakeDivisions, TextRailwayGuns, TextBombardments, TextGenerals, TextParadrops, TextResistance, TextBuildings, Tooltips
+    Units, UnitFigures, Aircraft, Counters, LandCounters, RailwayGunCounters, NavalCounters, PortCounters, BaseIcons, TheatrePins, LandCombatMarkers, NavalMarkers, RaidIcons
+    NatoCounters, MovementArrows
+    BattlePlans, FrontLines, OffensiveLines, PlannedMovement, NavalInvasions, Paradrops, RaidPaths, PlanLabels, ShowAlliedPlans
+    AirPatrols, AirReconnaissance, AirSupport, AirBombing, AirCombat, AirKamikaze, AirSupply, AirMissiles
+}
+/// All of them, in the order of the settings.
+pub const Switch.ALL: [Switch; 68] = [
+    .FullResolution, .HighGfxShaders, .WaterReflections, .Shadows, .DayNight, .Water, .Borders, .LandBorders, .SeaBorders, .DemilitarizedZones,
+    .StraitCrossings, .Rivers, .Trees, .Railways, .Rails, .RailwayBridges, .SupplyTrains, .CitySprawl, .Buildings, .MapTable, .NuclearStrikes,
+    .BombardmentExplosions, .MissileExplosions, .Weather, .Sky, .CountryNames, .CityNames, .MapText, .TextFakeDivisions, .TextRailwayGuns,
+    .TextBombardments, .TextGenerals, .TextParadrops, .TextResistance, .TextBuildings, .Tooltips, .Units, .UnitFigures, .Aircraft, .Counters,
+    .LandCounters, .RailwayGunCounters, .NavalCounters, .PortCounters, .BaseIcons, .TheatrePins, .LandCombatMarkers, .NavalMarkers, .RaidIcons,
+    .NatoCounters, .MovementArrows, .BattlePlans, .FrontLines, .OffensiveLines, .PlannedMovement, .NavalInvasions, .Paradrops, .RaidPaths,
+    .PlanLabels, .ShowAlliedPlans, .AirPatrols, .AirReconnaissance, .AirSupport, .AirBombing, .AirCombat, .AirKamikaze, .AirSupply, .AirMissiles,
+]
+/// The name it has in files.
+pub fn Switch.id(switch: Switch) -> str { bare(game.json.to_text(switch)) }
+/// A name without its quotes.
+priv fn bare(quoted: str) -> str { "${quoted[1..quoted.len() - 1]}" }
+impl game.json.Key for Switch {
+    fn read_key(mut r: game.json.Reader, bytes: [u8]) -> Switch fails { game.json.Unread } { game.json.Serde.read<Switch>(mut r, bytes)? }
+    fn write_key(x: Switch, mut out: str) { game.json.Serde.write<Switch>(x, mut out) }
+}
+
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Sound { Master, Ambient, Units, Combat, Interface, Voice, Music }
+pub const Sound.ALL: [Sound; 7] = [.Master, .Ambient, .Units, .Combat, .Interface, .Voice, .Music]
+pub fn Sound.id(sound: Sound) -> str { bare(game.json.to_text(sound)) }
+impl game.json.Key for Sound {
+    fn read_key(mut r: game.json.Reader, bytes: [u8]) -> Sound fails { game.json.Unread } { game.json.Serde.read<Sound>(mut r, bytes)? }
+    fn write_key(x: Sound, mut out: str) { game.json.Serde.write<Sound>(x, mut out) }
+}
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+pub enum Texture { High, Medium, Low }
+pub const SAMPLE_COUNTS: [u8; 4] = [1, 2, 4, 8]
+pub const LOUDEST: u8 = 100
+@derive(Eq, Ord, game.json.Serde)
+pub struct VisualMod { pub id: str, pub name: str }
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true)
+pub struct MapChoices {
+    pub switches: std.BTreeMap<Switch, bool>
+    pub samples: Option<u8>
+    pub texture: Option<Texture>
+    pub volumes: std.BTreeMap<Sound, u8>
+    /// Nothing stands for the mods that the game shows.
+    pub visual_mods: Option<Vec<VisualMod>>
+}
+pub fn MapChoices.new() -> MapChoices { MapChoices { switches: std.BTreeMap.new(), samples: .None, texture: .None, volumes: std.BTreeMap.new(), visual_mods: .None } }
+/// One thing that can be set.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Choice { Switch(Switch), Samples, Texture, Volume(Sound), VisualMods }
+@derive(Eq, game.json.Serde)
+pub enum MapChange {
+    Switch(Switch, Option<bool>)
+    Samples(Option<u8>)
+    Texture(Option<Texture>)
+    Volume(Sound, Option<u8>)
+    VisualMods(Option<Vec<VisualMod>>)
+    Fog(bool)
+    /// Everything but the mods follows the game again.
+    Inherit
+}
+const BAD_SAMPLES: str = "Anti-aliasing is off, 2×, 4× or 8×."
+const BAD_VOLUME: str = "A volume runs from 0 to 100."
+const BAD_VISUAL_MODS: str = "A visual mod is chosen twice or has no id."
+
+/// The fog of war stands beside the choices, so a change of it leaves them.
+pub fn MapChoices.changed(choices: MapChoices, change: MapChange) -> MapChoices {
+    let next = choices.clone()
+    match change {
+        .Switch(switch, value) => { if value is .Some(on) { next.switches.insert(switch, on) } else { let _ = next.switches.remove(switch) } }
+        .Samples(samples) => next.samples = samples
+        .Texture(texture) => next.texture = texture
+        .Volume(sound, value) => { if value is .Some(volume) { next.volumes.insert(sound, volume) } else { let _ = next.volumes.remove(sound) } }
+        .VisualMods(mods) => next.visual_mods = mods.clone()
+        .Fog(_) => {}
+        .Inherit => return MapChoices { visual_mods: choices.visual_mods.clone(), ..MapChoices.new() }
+    }
+    next
+}
+/// Whether anything but the mods differs from the game.
+pub fn MapChoices.overrides(choices: MapChoices) -> bool { !choices.switches.is_empty() || choices.samples.is_some() || choices.texture.is_some() || !choices.volumes.is_empty() }
+pub fn MapChoices.holds(choices: MapChoices, choice: Choice) -> bool {
+    match choice {
+        .Switch(switch) => choices.switches.contains(switch)
+        .Samples => choices.samples.is_some()
+        .Texture => choices.texture.is_some()
+        .Volume(sound) => choices.volumes.contains(sound)
+        .VisualMods => choices.visual_mods.is_some()
+    }
+}
+pub fn MapChoices.differing(choices: MapChoices, other: MapChoices) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for switch in Switch.ALL { if choices.switches.get_cloned(switch) != other.switches.get_cloned(switch) { out.push(.Switch(switch)) } }
+    for sound in Sound.ALL { if choices.volumes.get_cloned(sound) != other.volumes.get_cloned(sound) { out.push(.Volume(sound)) } }
+    if choices.samples != other.samples { out.push(.Samples) }
+    if choices.texture != other.texture { out.push(.Texture) }
+    if choices.visual_mods != other.visual_mods { out.push(.VisualMods) }
+    out
+}
+pub fn MapChoices.check(choices: MapChoices) fails { settings.machine.Undone } {
+    if choices.samples is .Some(samples) && !SAMPLE_COUNTS.any({ count => count == samples }) { fail settings.machine.refused(BAD_SAMPLES) }
+    let too_loud = false
+    choices.volumes.for_each { _, volume => if volume > LOUDEST { too_loud = true } }
+    if too_loud { fail settings.machine.refused(BAD_VOLUME) }
+    let .Some(mods) = choices.visual_mods else { return }
+    let met = std.BTreeSet.new<str>()
+    for chosen in mods { if chosen.id.is_empty() || !met.insert(chosen.id.clone()) { fail settings.machine.refused(BAD_VISUAL_MODS) } }
+}

@@ -1,0 +1,300 @@
+/// Where widgets lie on a page: from parts and rows to pixels, and which place a widget takes among the others.
+namespace settings.pages
+
+/// A row's height, the gap between widgets and the least width of one, in pixels.
+@derive(Copy, Eq, game.json.Serde)
+pub struct GridMetrics { pub row: f32, pub gap: f32, pub least: f32 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+/// No widget begins below this row.
+pub const ROWS: u16 = 32767
+
+/// The width of a page and its grid.
+@derive(Copy, Eq)
+pub struct Room { pub width: f32, pub metrics: GridMetrics }
+pub fn Room.new(width: f32, metrics: GridMetrics) -> Room { Room { width: if width.is_finite() { width.max(0.0f32) } else { 0.0f32 }, metrics } }
+priv fn Room.span(room: Room) -> f32 { room.width + room.metrics.gap }
+priv fn Room.edge(room: Room, at: Share) -> f32 { at.of(room.span()) }
+pub fn Room.points(room: Room, w: Share) -> f32 { room.edge(w) - room.metrics.gap }
+/// Whether a widget may be so narrow.
+pub fn Room.holds(room: Room, w: Share) -> bool { room.points(w) + 0.5f32 >= room.metrics.least }
+/// How many of the narrowest widgets fit beside each other.
+pub fn Room.across(room: Room) -> u32 {
+    let fit = room.span() / (room.metrics.least.max(1.0f32) + room.metrics.gap)
+    if fit.is_finite() && fit >= 1.0f32 { fit.min(room.span().max(1.0f32)).to_u32() } else { 1 }
+}
+pub fn Room.rect(room: Room, cell: Cell) -> Rect {
+    let (row, gap) = (room.metrics.row, room.metrics.gap)
+    let x = room.edge(cell.x)
+    Rect {
+        x: x.round(), y: ((row + gap) * cell.y.to_f32()).round(), w: (room.edge(cell.right()) - x - gap).round(),
+        h: (row * cell.h.to_f32() + gap * (std.num.max(cell.h, 1) - 1).to_f32()).round(),
+    }
+}
+pub fn Room.share_at(room: Room, x: f32) -> f32 {
+    let share = x / room.span()
+    if share.is_finite() { share } else { 0.0f32 }
+}
+/// The row that is drawn at `y`.
+pub fn Room.row_at(room: Room, y: f32) -> u16 {
+    let down = room.metrics.row + room.metrics.gap
+    if !(y > 0.0f32) || !(down > 0.0f32) || !down.is_finite() { return 0 }
+    let last = ROWS - 1
+    let index = (y / down).min(last.to_f32()).to_u16()
+    // Rows are drawn at whole pixels, so the quotient may be one off.
+    while index < last && (down * (index + 1).to_f32()).round() <= y { index += 1 }
+    while index > 0 && (down * index.to_f32()).round() > y { index -= 1 }
+    index
+}
+pub fn Room.rows_in(room: Room, h: f32) -> u16 {
+    let rows = ((h + room.metrics.gap) / (room.metrics.row + room.metrics.gap)).round()
+    if !(rows >= 1.0f32) { 1 } else if rows >= ROWS.to_f32() { ROWS } else { rows.to_u16() }
+}
+/// Where the edge of a widget may come to rest: at even parts of the page and at the edges of others. Of two that lie closer than
+/// the gap the simpler one stays.
+pub fn Room.stops(room: Room, others: [Cell]) -> Vec<Share> {
+    let across = room.across()
+    let columns = if across == 1 { 1 } else if across == 2 { GRID_COLUMNS / 2 } else { std.num.max(GRID_COLUMNS, across) }
+    let all: Vec<Share> = []
+    for n in [columns, across] { for k in 0..=n { all.push(Share.new(k, n)) } }
+    for cell in others {
+        all.push(cell.x)
+        all.push(cell.right())
+    }
+    all.retain({ at => at <= Share.WHOLE })
+    all.sort()
+    let kept: Vec<Share> = []
+    for at in all {
+        if kept.is_empty() { kept.push(at); continue }
+        let last = kept[kept.len() - 1]
+        if at == last { continue }
+        if room.edge(at) - room.edge(last) < room.metrics.gap {
+            if at.denominator() < last.denominator() { kept[kept.len() - 1] = at }
+        } else { kept.push(at) }
+    }
+    kept
+}
+/// The first of those that lie nearest to `at`.
+priv fn nearest(ends: [Share], at: f32) -> Option<u64> {
+    let wanted = if at.is_finite() { at } else { 0.0f32 }
+    let best: Option<u64> = .None
+    let least = 0.0f32
+    for i in 0..ends.len() {
+        let distance = (ends[i].to_f32() - wanted).abs()
+        if best.is_none() || game.number.total_cmp_f32(distance, least) is .Less {
+            best = .Some(i)
+            least = distance
+        }
+    }
+    best
+}
+/// Where a widget of width `w` lands that is dragged to `at`.
+pub fn Room.landing(room: Room, others: [Cell], w: Share, at: f32) -> Share {
+    let last = Share.WHOLE.minus(w)
+    let stops = [x for x in room.stops(others) if x <= last]
+    stops.push(last)
+    stops[nearest(stops, at) ?? 0]
+}
+/// How wide a widget at `x` gets whose right edge is dragged to `at`.
+pub fn Room.reach(room: Room, others: [Cell], x: Share, at: f32) -> Share {
+    let widths = [right.minus(x) for right in room.stops(others) if right > x && room.holds(right.minus(x))]
+    let ends = [x.plus(w) for w in widths]
+    if nearest(ends, at) is .Some(i) { widths[i] } else { Share.WHOLE.minus(x) }
+}
+/// The least part of the page that a widget may take.
+pub fn Room.least(room: Room) -> Share { Share.new(1, room.across()) }
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct Arranged { pub id: PlacementId, pub cell: Cell, pub rect: Rect }
+/// A page as it is drawn. `derived`: not as it was saved, because it is too narrow or a view needs more rows.
+@derive(Eq, game.json.Serde)
+pub struct Arrangement { pub derived: bool, pub widgets: Vec<Arranged>, pub height: f32 }
+
+/// The page in this width, with `least` rows for each widget.
+pub fn arranged(placements: [Placement], width: u32, metrics: GridMetrics, least: Placement -> u16) -> Arrangement {
+    let room = Room.new(width.to_f32(), metrics)
+    let moved = fitted(placements, room, least)
+    let is_derived = moved.is_some()
+    let shown = moved ?? [placement.clone() for placement in placements]
+    let rows: u16 = 0
+    for placement in shown { rows = std.num.max(rows, placement.cell.bottom()) }
+    let height = if rows == 0 { 0.0f32 } else { room.rect(Cell { x: Share.ZERO, y: 0, w: Share.WHOLE, h: rows }).h }
+    Arrangement { derived: is_derived, widgets: [Arranged { id: placement.id, cell: placement.cell, rect: room.rect(placement.cell) } for placement in shown], height }
+}
+/// The widgets as they have to lie in this room, or nothing when they can stay where they are.
+pub fn fitted(placements: [Placement], room: Room, least: Placement -> u16) -> Option<Vec<Placement>> {
+    let heights = [std.num.max(placement.cell.h, least(placement)) for placement in placements]
+    let is_wide = true
+    let is_high = true
+    for i in 0..placements.len() {
+        let cell = placements[i].cell
+        if cell.w != Share.WHOLE && !room.holds(cell.w) { is_wide = false }
+        if cell.h < heights[i] { is_high = false }
+    }
+    let next: Vec<Placement> = []
+    for i in 0..placements.len() {
+        let placement = placements[i].clone()
+        placement.cell.h = heights[i]
+        next.push(placement)
+    }
+    if is_wide { return if is_high { .None } else { .Some(pushed(move next)) } }
+    // Line by line, each widget as many of the narrowest as it needs.
+    let across = room.across()
+    in_order(mut next)
+    let (x, top, floor): (u32, u16, u16) = (0, 0, 0)
+    for placement in mut next {
+        let units = std.num.clamp(placement.cell.w.ceil_times(across), 1, across)
+        if x + units > across {
+            x = 0
+            top = floor
+        }
+        let h = placement.cell.h
+        placement.cell = Cell { x: Share.new(x, across), y: placed_at(top, h), w: Share.new(units, across), h }
+        floor = std.num.max(floor, placement.cell.bottom())
+        x += units
+    }
+    .Some(compact(move next))
+}
+/// From the top down, from the left to the right.
+fn in_order(mut placements: Vec<Placement>) { placements.sort_by { a, b => before(a, b) } }
+priv fn before(a: Placement, b: Placement) -> Ordering {
+    let down = a.cell.y.cmp(b.cell.y)
+    if !(down is .Equal) { return down }
+    let across = std.Ord.cmp(a.cell.x, b.cell.x)
+    if !(across is .Equal) { return across }
+    a.id.number.cmp(b.id.number)
+}
+/// An id that no widget has.
+pub fn fresh_placement(placements: [Placement]) -> PlacementId {
+    let most: u32 = 0
+    for placement in placements { most = std.num.max(most, placement.id.number) }
+    // It wraps as the Rust app does.
+    PlacementId { number: most.wrapping_add(1) }
+}
+priv fn columns_meet(a: Cell, b: Cell) -> bool { a.x < b.right() && b.x < a.right() }
+fn overlaps(a: Cell, b: Cell) -> bool { columns_meet(a, b) && a.y < b.bottom() && b.y < a.bottom() }
+/// Not so far down that the last row has no number.
+priv fn placed_at(y: u16, h: u16) -> u16 { std.num.min(y, std.u16.MAX - h) }
+
+/// Every widget as high as it can go.
+pub fn compact(move placements: Vec<Placement>) -> Vec<Placement> {
+    in_order(mut placements)
+    for i in 0..placements.len() {
+        let y: u16 = 0
+        for j in 0..i { if columns_meet(placements[j].cell, placements[i].cell) { y = std.num.max(y, placements[j].cell.bottom()) } }
+        placements[i].cell.y = placed_at(y, placements[i].cell.h)
+    }
+    placements
+}
+/// Down until it lies on none of these.
+priv fn below_all(placed: [Placement], cell: Cell) -> Cell {
+    let own = cell
+    loop {
+        let below: Option<u16> = .None
+        for above in placed { if overlaps(above.cell, own) { below = .Some(std.num.max(below ?? 0, above.cell.bottom())) } }
+        let .Some(y) = below else { return own }
+        let next = placed_at(y, own.h)
+        if next == own.y { return own }
+        own.y = next
+    }
+}
+/// Widgets that grew push down what lies below them.
+priv fn pushed(move placements: Vec<Placement>) -> Vec<Placement> {
+    in_order(mut placements)
+    let placed: Vec<Placement> = []
+    for placement in move placements {
+        placement.cell = below_all(placed, placement.cell)
+        placed.push(move placement)
+    }
+    placed
+}
+/// The one that was moved stays, the others make room, and then all go up.
+pub fn settle(placements: [Placement], moved: PlacementId) -> Vec<Placement> {
+    let placed = [placement.clone() for placement in placements if placement.id == moved]
+    let others = [placement.clone() for placement in placements if placement.id != moved]
+    in_order(mut others)
+    for placement in move others {
+        placement.cell = below_all(placed, placement.cell)
+        placed.push(move placement)
+    }
+    compact(move placed)
+}
+priv fn is_free(placements: [Placement], cell: Cell) -> bool {
+    for placement in placements { if overlaps(placement.cell, cell) { return false } }
+    true
+}
+/// The first free place for a widget of this size: as high, then as far left as it can be.
+pub fn first_free(placements: [Placement], w: Share, h: u16) -> Cell {
+    let (width, height) = (whole_width(w), std.num.max(h, 1))
+    let last = Share.WHOLE.minus(width)
+    let rows: Vec<u16> = [placement.cell.bottom() for placement in placements]
+    rows.push(0)
+    rows.sort()
+    let lefts = [placement.cell.right() for placement in placements if placement.cell.right() <= last]
+    lefts.push(Share.ZERO)
+    lefts.sort()
+    for y in rows {
+        if y.to_u32() + height.to_u32() > std.u16.MAX.to_u32() { continue }
+        for x in lefts {
+            let cell = Cell { x, y, w: width, h: height }
+            if is_free(placements, cell) { return cell }
+        }
+    }
+    Cell { x: Share.ZERO, y: placed_at(rows[rows.len() - 1], height), w: width, h: height }
+}
+/// To the right of `source` or below it, where there is room.
+pub fn beside(placements: [Placement], source: Cell, w: Share, h: u16) -> Cell {
+    let (width, height) = (whole_width(w), std.num.max(h, 1))
+    let right = Cell { x: source.right(), y: source.y, w: width, h: height }
+    let below = Cell { x: std.num.min(source.x, Share.WHOLE.minus(width)), y: source.bottom(), w: width, h: height }
+    for cell in [right, below] { if cell.right() <= Share.WHOLE && is_free(placements, cell) { return cell } }
+    first_free(placements, width, height)
+}
+
+/// The page with one more widget, at the first free place or beside `source`.
+fn with_added(placements: [Placement], placement: Placement, source: Option<Cell>) -> Vec<Placement> {
+    let next = [p.clone() for p in placements]
+    let own = placement.clone()
+    own.cell = if source is .Some(near) { beside(placements, near, own.cell.w, own.cell.h) } else { first_free(placements, own.cell.w, own.cell.h) }
+    next.push(own)
+    next
+}
+/// The page after a widget was dragged or resized to `cell`, or nothing when that changes nothing. `draft` is the page as it is
+/// saved, `visible` as it is drawn, which differs on a narrow one.
+fn arrange(draft: [Placement], visible: [Placement], id: PlacementId, cell: Cell, least: Placement -> u16) -> Option<Vec<Placement>> {
+    let placed = visible.find_index({ p => p.id == id })
+    let own = placed?
+    let from_ = visible[own].cell
+    let w = whole_width(cell.w)
+    let to = Cell { x: std.num.min(cell.x, Share.WHOLE.minus(w)), y: cell.y, w, h: std.num.max(cell.h, std.num.max(least(visible[own]), 1)) }
+    if to == from_ { return .None }
+    let in_draft = draft.find_index({ p => p.id == id })
+    let at = in_draft?
+    // Dropped exactly onto another of the same size: they change places.
+    if from_.w == to.w && from_.h == to.h {
+        let other = visible.find_index({ p => p.cell == to })
+        if other is .Some(there) {
+            let dest = draft.find_index({ p => p.id == visible[there].id })
+            if dest is .Some(d) && draft[d].cell.h >= least(visible[own]) && draft[at].cell.h >= least(visible[there]) {
+                let next = [p.clone() for p in draft]
+                next[at].cell = draft[d].cell
+                next[d].cell = draft[at].cell
+                return .Some(next)
+            }
+        }
+    }
+    if from_.x == to.x && from_.y == to.y && from_.w == to.w {
+        let next = [p.clone() for p in draft]
+        next[at].cell.h = to.h
+        return .Some(settle(next, id))
+    }
+    let trial = [p.clone() for p in visible]
+    trial[own].cell = to
+    let next = settle(trial, id)
+    let moved = next.any({ p => !visible.any({ old => old.id == p.id && old.cell == p.cell }) })
+    if moved { .Some(next) } else { .None }
+}
+fn without(placements: [Placement], id: PlacementId) -> Option<Vec<Placement>> {
+    let kept = [placement.clone() for placement in placements if placement.id != id]
+    if kept.len() < placements.len() { .Some(compact(move kept)) } else { .None }
+}

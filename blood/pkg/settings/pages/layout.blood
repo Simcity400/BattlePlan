@@ -1,0 +1,261 @@
+/// The user's pages as they are saved: pages, their layouts, the widgets on them.
+namespace settings.pages
+
+/// A page is as wide as twelve of these; saved pages of version 1 counted in them.
+const GRID_COLUMNS: u32 = 12
+/// Counts up when the pages that come with the app change.
+const DEFAULTS_VERSION: u32 = 24
+pub const ZOOM_LEAST: u16 = 50
+pub const ZOOM_MOST: u16 = 200
+/// The option that the country in the header fills.
+pub const COUNTRY_OPTION: str = "country"
+/// The option that names the country to pick out.
+pub const FOLLOW_OPTION: str = "follow"
+
+@derive(Eq, Ord, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct PageId { pub text: str }
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct LayoutId { pub number: u32 }
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct PlacementId { pub number: u32 }
+/// A kind of widget and one of its views.
+@derive(Eq, Ord, game.json.Serde)
+pub struct ViewRef { pub kind: str, pub view: str }
+
+/// Across in parts of the page, down in rows.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Cell { pub x: Share, pub y: u16, pub w: Share, pub h: u16 }
+pub fn Cell.right(cell: Cell) -> Share { cell.x.plus(cell.w) }
+fn Cell.bottom(cell: Cell) -> u16 { cell.y.saturating_add(cell.h) }
+@derive(Copy, Eq)
+pub struct Size { pub w: Share, pub h: u16 }
+
+@derive(Eq, game.json.Serde)
+pub enum Group { Humans, Faction(str), War(str), Top(u32) }
+@derive(Eq, game.json.Serde)
+pub enum Countries { Follow, All, Group(Group), Ever(Group) }
+pub fn Countries.group(countries: Countries) -> Option<Group> {
+    match countries {
+        .Group(group) => .Some(group.clone())
+        .Ever(group) => .Some(group.clone())
+        .Follow => .None
+        .All => .None
+    }
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct Hours { pub from: i32, pub to: i32 }
+@derive(Copy, Eq, game.json.Serde)
+pub enum TimeMode { Follow, Campaign, Pin(i32), @game.json.Serde(fields: true) Range(Hours) }
+@derive(Copy, Eq)
+pub enum TimeKind { Follow, Campaign, Pin, Range }
+pub fn TimeMode.kind(time: TimeMode) -> TimeKind {
+    match time {
+        .Follow => .Follow
+        .Campaign => .Campaign
+        .Pin(_) => .Pin
+        .Range(_) => .Range
+    }
+}
+
+/// Which open campaign a widget reads: the one that is shown, or always the same.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Reads { Shown, Role(settings.campaigns.Role) }
+/// The campaign it reads when that isn't the one shown.
+pub fn Reads.other_role(reads: Reads, shown: Option<settings.campaigns.Role>) -> Option<settings.campaigns.Role> {
+    if reads is .Role(role) && shown != .Some(role) { .Some(role) } else { .None }
+}
+
+/// One of several views drawn above each other in one widget.
+@derive(Eq, game.json.Serde)
+pub struct Stacked { pub view: str, pub weight: u16 }
+pub const STACK_WEIGHT: u16 = 1000
+
+/// A widget on a page.
+@derive(Eq, game.json.Serde)
+pub struct Placement {
+    pub id: PlacementId
+    pub view: ViewRef
+    pub options: std.BTreeMap<str, settings.widgets.OptionValue>
+    /// What other views of the kind held before the view was changed.
+    @game.json.Serde(default: true, leave_out: true) pub aside: std.BTreeMap<str, settings.widgets.OptionValue>
+    pub cell: Cell
+    @game.json.Serde(default: true, leave_out: true) pub title: Option<str>
+    @game.json.Serde(default: true, leave_out: true) pub preset: Option<PresetId>
+    pub zoom: u16
+    pub countries: Countries
+    pub time: TimeMode
+    pub reads: Reads
+    @game.json.Serde(default: true, leave_out: true) pub table: settings.widgets.TableChoices
+    /// The steps of a drill-down that the widget begins at.
+    @game.json.Serde(default: true, leave_out: true) pub root: Vec<str>
+    @game.json.Serde(default: true, leave_out: true) pub folded: Vec<str>
+    @game.json.Serde(default: true, leave_out: true) pub stack: Vec<Stacked>
+}
+/// The views that are drawn, one at least.
+pub fn Placement.stacked(p: Placement) -> Vec<Stacked> { if p.stack.is_empty() { [Stacked { view: p.view.view.clone(), weight: STACK_WEIGHT }] } else { p.stack.clone() } }
+
+/// How the hours of compared campaigns lie beside each other.
+@derive(Eq, game.json.Serde)
+pub enum Alignment { Calendar, Anchors(std.BTreeMap<settings.campaigns.Role, u32>) }
+
+@derive(Eq, game.json.Serde)
+pub struct Layout {
+    pub id: LayoutId
+    @game.json.Serde(default: true, leave_out: true) pub name: Option<str>
+    pub placements: Vec<Placement>
+    @game.json.Serde(default: true, leave_out: true) pub alignment: Alignment
+}
+pub fn Layout.shown_name(layout: Layout) -> str { layout.name.clone() ?? DEFAULT_LAYOUT }
+
+@derive(Eq, game.json.Serde)
+pub struct Page {
+    pub id: PageId
+    @game.json.Serde(default: true, leave_out: true) pub label: Option<str>
+    pub layouts: Vec<Layout>
+    pub current: LayoutId
+}
+priv fn Page.current_at(page: Page) -> u64 {
+    let at = page.layouts.find_index({ layout => layout.id == page.current })
+    // `check` has seen to it that the current layout is there.
+    at ?? 0
+}
+pub fn Page.layout(page: Page) -> view Layout from { page } { page.layouts[page.current_at()] }
+fn Page.place(mut page: Page, move placements: Vec<Placement>) {
+    let at = page.current_at()
+    page.layouts[at].placements = move placements
+}
+fn blank_page(id: PageId, move placements: Vec<Placement>) -> Page {
+    Page { id: id.clone(), label: .None, layouts: [Layout { id: LayoutId { number: 1 }, name: .None, placements: move placements, alignment: .Calendar }], current: LayoutId { number: 1 } }
+}
+
+@derive(Eq, game.json.Serde)
+pub struct PagesDocument {
+    pub pages: Vec<Page>
+    pub shown: PageId
+    @game.json.Serde(default: true) pub defaults_version: u32
+}
+fn PagesDocument.at(document: PagesDocument, id: PageId) -> Option<u64> { document.pages.find_index({ page => page.id == id }) }
+pub fn PagesDocument.page(document: PagesDocument, id: PageId) -> Option<view Page> from { document } { if document.at(id) is .Some(at) { .Some(document.pages[at]) } else { .None } }
+pub fn PagesDocument.shown_page(document: PagesDocument) -> view Page from { document } { document.pages[document.at(document.shown) ?? 0] }
+/// An id that no page has.
+fn PagesDocument.fresh_page(document: PagesDocument) -> PageId {
+    let n: u32 = 1
+    loop {
+        let id = PageId { text: "page-$n" }
+        if document.at(id).is_none() { return id }
+        n += 1
+    }
+}
+
+const NEW_PAGE: str = "New Page"
+const DEFAULT_LAYOUT: str = "Default"
+pub const UNSUPPORTED_TIME: str = "This widget doesn\u{2019}t offer that time mode. Choose one from its time menu."
+pub const UNOFFERED: str = "That value isn\u{2019}t one this widget offers."
+pub const GROUP_UNAVAILABLE: str = "This widget was saved showing only a group of countries, which this view can\u{2019}t choose, so it shows nothing rather than every country. Its saved settings are retained."
+pub const OFF_THE_GRID: str = "A widget must sit inside the page, with some width and at least one row."
+pub const ZOOM_RANGE: str = "Zoom runs from 50% to 200%."
+pub const RANGE_ORDER: str = "A date range ends after it starts."
+pub const STACK_VIEWS: str = "A widget stacks only views of its own kind, each once, every one given room."
+
+/// What the types can't say about a widget.
+pub fn Placement.check(p: Placement) fails { settings.machine.Undone } {
+    if p.cell.w.is_zero() || p.cell.h == 0 || p.cell.right() > Share.WHOLE { fail settings.machine.refused(OFF_THE_GRID) }
+    if p.zoom < ZOOM_LEAST || p.zoom > ZOOM_MOST { fail settings.machine.refused(ZOOM_RANGE) }
+    if p.time is .Range(hours) && hours.from > hours.to { fail settings.machine.refused(RANGE_ORDER) }
+    if p.stack.is_empty() { return }
+    let fits = p.stack.len() >= 2 && p.stack[0].view == p.view.view
+    for i in 0..p.stack.len() {
+        if p.stack[i].weight == 0 { fits = false }
+        for j in 0..i { if p.stack[j].view == p.stack[i].view { fits = false } }
+    }
+    if !fits { fail settings.machine.refused(STACK_VIEWS) }
+}
+
+priv fn broken(what: str) -> settings.machine.Undone { settings.machine.refused("The pages and layouts document is inconsistent: $what.") }
+priv fn check_page(page: Page) fails { settings.machine.Undone } {
+    if !page.layouts.any({ layout => layout.id == page.current }) { fail broken("a page's current layout is missing") }
+    for i in 0..page.layouts.len() {
+        let layout = page.layouts[i]
+        let name = game.text.lower(layout.shown_name())
+        for j in 0..i {
+            if page.layouts[j].id == layout.id || game.text.lower(page.layouts[j].shown_name()) == name { fail broken("two layouts on a page share an id or a name") }
+        }
+        let met = std.BTreeSet.new<PlacementId>()
+        for placement in layout.placements {
+            if !met.insert(placement.id) { fail broken("two widgets on a layout share an id") }
+            placement.check() catch { undone => fail broken(without_stop(undone)) }
+        }
+    }
+}
+priv fn without_stop(undone: settings.machine.Undone) -> str {
+    let .Refused { why } = undone else { return "" }
+    let end = why.len()
+    while end > 0 && why.byte(end - 1) == '.' { end -= 1 }
+    "${why[..end]}"
+}
+impl settings.machine.Document for PagesDocument {
+    fn name() -> str { "pages and layouts" }
+    fn version() -> u32 { 3 }
+    fn converts(version: u32) -> bool { version == 1 || version == 2 }
+    /// Version 1 counted the width of a page in twelfths.
+    fn converted(move value: std.json.Value, version: u32) -> std.json.Value {
+        if version != 1 { return value }
+        in_each(move value, ["pages", "layouts", "placements"], 0)
+    }
+    fn check(x: PagesDocument) fails { settings.machine.Undone } {
+        if x.pages.is_empty() { fail broken("it holds no page") }
+        for i in 0..x.pages.len() {
+            for j in 0..i { if x.pages[j].id == x.pages[i].id { fail broken("two pages share an id") } }
+            check_page(x.pages[i])?
+        }
+        if x.at(x.shown).is_none() { fail broken("the shown page is missing") }
+    }
+}
+/// Goes down the lists of these names and rewrites the cell of everything in the last one.
+priv fn in_each(move value: std.json.Value, names: [str], depth: u64) -> std.json.Value {
+    if depth == names.len() {
+        let cell = game.json.copy_at(value, "cell")
+        if !(cell is .Object { .. }) { return value }
+        for key in ["x", "w"] {
+            if game.json.u64_at(cell, key) is .Some(twelfths) && twelfths <= std.u32.MAX.to_u64() {
+                let _ = game.json.put(mut cell, key, game.json.of_text(Share.new(twelfths.to_u32(), GRID_COLUMNS).text()))
+            }
+        }
+        let _ = game.json.put(mut value, "cell", cell)
+        return value
+    }
+    let listed = game.json.copy_at(value, names[depth])
+    if listed is .List { items } {
+        let changed: Vec<std.json.Value> = []
+        for i in 0..items.len() { changed.push(in_each(items[i].clone(), names, depth + 1)) }
+        let _ = game.json.put(mut value, names[depth], game.json.list(changed))
+    }
+    value
+}
+
+/// A widget that comes ready made, with some options set.
+@derive(Eq, Ord, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct PresetId { pub text: str }
+@derive(Eq, game.json.Serde)
+pub struct PresetEntry {
+    pub id: PresetId
+    pub view: ViewRef
+    pub title: str
+    pub category: str
+    pub options: std.BTreeMap<str, settings.widgets.OptionValue>
+    /// It comes from the recording that is open, not with the app.
+    @game.json.Serde(default: true) pub recorded: bool
+}
+pub fn PresetEntry.matches(preset: PresetEntry, placement: Placement) -> bool {
+    if placement.view != preset.view { return false }
+    let same = true
+    preset.options.for_each { name, value =>
+        let held = placement.options.get_view(name)
+        if held is .Some(own) { if own != value { same = false } } else { same = false }
+    }
+    same
+}

@@ -379,7 +379,7 @@ pub fn moved(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys, map: Keym
 }
 /// Whether the search of the settings finds an action.
 pub fn matches(action: Action, query: str, map: Keymap) -> bool {
-    let wanted = game.text.lower(game.text.trim(query))
+    let wanted = game.text.lower(game.text.trim(query).to_owned())
     if wanted.is_empty() || game.text.lower(action.label()).contains(wanted) { return true }
     map.chords(action).any({ chord => chord_matches(chord, wanted) })
 }

@@ -101,7 +101,10 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
 }
 
 priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
-    let cases = s.variants()
+    let cases: Vec<std.meta.Variant> = []
+    let has_skipped = false
+    for case in s.variants() { if std.meta.attr_bool(case.attrs, "skip")? { has_skipped = true } else { cases.push(case.clone()) } }
+    if cases.is_empty() { fail no("", "an enum whose cases are all skipped has nothing to read") }
     let b = std.meta.builder(s)
     let head = std.meta.def_attrs(s, s.target)
     let rule = std.meta.attr_str(head, "rename_all", "")?
@@ -127,6 +130,11 @@ priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         names.push(quote { $shown })
         let arm = put_case(mut b, s, case, shown)?
         arms.push(arm)
+    }
+    if has_skipped {
+        let others = std.meta.wild_pat(mut b)
+        let refused = quote { $no_field() }
+        arms.push(std.meta.arm(mut b, others, refused))
     }
     let found = std.meta.local(mut b, "found")
     let read = quote { $no_case() }
@@ -159,7 +167,7 @@ priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         let usual_pattern = std.meta.variant_bind_pat(mut b, target, first_name, "the_", first.fields)
         let yes = quote { true }
         let answers: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, usual_pattern, yes)]
-        if cases.len() > 1 {
+        if has_skipped || cases.len() > 1 {
             let others = std.meta.wild_pat(mut b)
             let not_so = quote { false }
             answers.push(std.meta.arm(mut b, others, not_so))

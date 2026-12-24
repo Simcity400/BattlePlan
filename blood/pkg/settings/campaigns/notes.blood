@@ -1,0 +1,173 @@
+/// What the user wrote down about campaigns: names, flags, colours, choices, and where they stopped.
+namespace settings.campaigns
+
+@derive(Copy, Eq)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+impl game.json.Serde for Rgb {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Rgb fails { game.json.Unread } {
+        let x: Vec<u8> = game.json.read_items<u8>(mut r, bytes, 3, "tuple struct Rgb with 3 elements")?
+        Rgb { r: x[0], g: x[1], b: x[2] }
+    }
+    fn write(x: Rgb, mut out: str) { game.json.write_items<u8>([x.r, x.g, x.b], mut out) }
+    fn blank() -> Rgb { Rgb { r: 0, g: 0, b: 0 } }
+}
+@derive(Eq, game.json.Serde)
+pub struct Faction { pub colour: Option<Rgb>, pub name: Option<str> }
+/// The hour that was shown last, and the country in the header.
+@derive(Eq, game.json.Serde)
+pub struct Place { pub hour: i32, pub header: Option<Pick> }
+
+@derive(Eq, game.json.Serde)
+pub struct Notes {
+    pub name: Option<str>
+    pub flag: Option<str>
+    @game.json.Serde(default: true, leave_out: true) pub pins: std.BTreeSet<settings.paths.Path>
+    pub factions: std.BTreeMap<str, Faction>
+    @game.json.Serde(default: true, leave_out: true) pub country_colours: std.BTreeMap<str, [u8; 3]>
+    /// Which play goes on from which, by the campaign's first file and the play.
+    pub joins: std.BTreeMap<str, str>
+    pub aircraft: Option<str>
+    @game.json.Serde(default: true) pub branch: Option<u64>
+    @game.json.Serde(default: true) pub place: Option<Place>
+}
+pub fn Notes.new() -> Notes {
+    Notes { name: .None, flag: .None, pins: std.BTreeSet.new(), factions: std.BTreeMap.new(), country_colours: std.BTreeMap.new(), joins: std.BTreeMap.new(), aircraft: .None, branch: .None, place: .None }
+}
+/// The kept choices that fit a recording, and whether some of them don't.
+pub fn Notes.joins_for(notes: Notes, recording: Recording) -> (std.BTreeMap<str, str>, bool) {
+    let (joins, skipped) = (no_joins(), false)
+    for item in notes.joins.entries_cloned() {
+        let colon: Option<u64> = (try item.0.find(":")).ok()
+        let .Some(at) = colon else { skipped = true; continue }
+        if item.0[..at] != recording.origin { continue }
+        let segment = "${item.0[at + 1..]}"
+        let fits = recording.join_(segment) is .Some(join) && join.choices.any({ choice => choice.segment == item.1 })
+        if fits { joins.insert(segment, item.1.clone()) } else { skipped = true }
+    }
+    (joins, skipped)
+}
+
+/// What was open when the app was closed.
+@derive(Eq, game.json.Serde)
+pub struct Last { pub path: settings.paths.Path, pub recording: RecordingId, pub location: settings.app.Location }
+@derive(Eq, game.json.Serde)
+pub struct SetEntry { pub faction: str, pub colour: Rgb, pub name: Option<str> }
+/// Colours of factions under a name, for other campaigns.
+@derive(Eq, game.json.Serde)
+pub struct ColourSet { pub id: str, pub name: str, pub entries: Vec<SetEntry> }
+
+@derive(Eq, game.json.Serde)
+pub struct CampaignNotes {
+    pub campaigns: std.BTreeMap<RecordingId, Notes>
+    pub shared: std.BTreeMap<str, Rgb>
+    pub sets: Vec<ColourSet>
+    @game.json.Serde(default: true) pub last: Option<Last>
+}
+pub fn CampaignNotes.new() -> CampaignNotes { CampaignNotes { campaigns: std.BTreeMap.new(), shared: std.BTreeMap.new(), sets: [], last: .None } }
+const NAME_A_SET: str = "Enter a name for the colour set."
+impl settings.machine.Document for CampaignNotes {
+    fn name() -> str { "campaign notes" }
+    fn version() -> u32 { 1 }
+    fn converts(_version: u32) -> bool { false }
+    fn converted(move value: std.json.Value, _version: u32) -> std.json.Value { value }
+    fn check(x: CampaignNotes) fails { settings.machine.Undone } {
+        for i in 0..x.sets.len() {
+            let set = x.sets[i]
+            if game.text.trim(set.name).is_empty() { fail settings.machine.refused(NAME_A_SET) }
+            for j in 0..i { if x.sets[j].id == set.id { fail settings.machine.refused("Two colour sets share the id ${set.id}.") } }
+        }
+    }
+}
+
+@derive(Eq, game.json.Serde)
+pub enum NoteEdit {
+    Rename(RecordingId, str)
+    Flag(RecordingId, Option<str>)
+    Pin(RecordingId, settings.paths.Path, bool)
+    Faction(RecordingId, str, Faction)
+    CountryColour(RecordingId, str, Option<[u8; 3]>)
+    Join(RecordingId, str, Option<str>)
+    Aircraft(RecordingId, Option<str>)
+    @game.json.Serde(skip: true) Branch(RecordingId, Option<u64>)
+    @game.json.Serde(skip: true) Place(RecordingId, Option<Place>)
+    @game.json.Serde(skip: true) Last(Option<Last>)
+    Shared(str, Option<Rgb>)
+    ColourSet(ColourSet)
+    DropColourSet(str)
+}
+
+pub fn CampaignNotes.name_of(notes: CampaignNotes, recording: Recording) -> str {
+    if notes.campaigns.get_view(recording.id) is .Some(own) && own.name is .Some(name) { return name.clone() }
+    recording.name.clone()
+}
+pub fn CampaignNotes.of(notes: CampaignNotes, recording: RecordingId) -> Option<view Notes> from { notes } { notes.campaigns.get_view(recording) }
+pub fn CampaignNotes.is_pinned(notes: CampaignNotes, recording: RecordingId, path: settings.paths.Path) -> bool { notes.of(recording) is .Some(own) && own.pins.contains(path) }
+/// The colour of a faction: the campaign's own, or the one for all campaigns.
+pub fn CampaignNotes.colour(notes: CampaignNotes, recording: RecordingId, identity: str) -> Option<Rgb> {
+    if notes.of(recording) is .Some(own) && own.factions.get_view(identity) is .Some(faction) && faction.colour is .Some(colour) { return .Some(colour) }
+    notes.shared.get_cloned(identity)
+}
+/// The colours the user gave countries, if any.
+pub fn CampaignNotes.country_colours(notes: CampaignNotes, recording: RecordingId) -> Option<view std.BTreeMap<str, [u8; 3]>> from { notes } {
+    let .Some(own) = notes.of(recording) else { return .None }
+    if own.country_colours.is_empty() { .None } else { .Some(own.country_colours) }
+}
+
+/// Text that says something, without blanks around it when `trims`.
+priv fn said(text: Option<str>, trims: bool) -> Option<str> {
+    let .Some(own) = text else { return .None }
+    let bare = game.text.trim(own)
+    if bare.is_empty() { .None } else if trims { .Some(bare.to_owned()) } else { .Some(own.clone()) }
+}
+priv fn put_or_remove<V>(mut map: std.BTreeMap<str, V>, key: str, move value: Option<V>) { if move value is .Some(own) { map.insert(key.clone(), move own) } else { let _ = map.remove(key) } }
+/// The notes on one campaign after a change of them.
+priv fn Notes.edited(notes: Notes, edit: NoteEdit) -> Notes {
+    let next = notes.clone()
+    match edit {
+        .Rename(_, name) => next.name = said(.Some(name.clone()), true)
+        .Flag(_, flag) => next.flag = said(flag, false)
+        .Pin(_, path, is_pinned) => { let _ = if is_pinned { next.pins.insert(path.clone()) } else { next.pins.remove(path) } }
+        .CountryColour(_, holder, colour) => put_or_remove(mut next.country_colours, holder, colour)
+        .Faction(_, identity, faction) => put_or_remove(mut next.factions, identity, if faction.colour.is_none() && faction.name.is_none() { .None } else { .Some(faction.clone()) })
+        .Join(_, segment, parent) => put_or_remove(mut next.joins, segment, parent.clone())
+        .Aircraft(_, aircraft) => next.aircraft = aircraft.clone()
+        .Branch(_, branch) => next.branch = branch
+        .Place(_, place) => next.place = place.clone()
+        _ => {}
+    }
+    next
+}
+priv fn NoteEdit.campaign(edit: NoteEdit) -> Option<RecordingId> {
+    match edit {
+        .Rename(id, _) => .Some(id.clone())
+        .Flag(id, _) => .Some(id.clone())
+        .Pin(id, _, _) => .Some(id.clone())
+        .Faction(id, _, _) => .Some(id.clone())
+        .CountryColour(id, _, _) => .Some(id.clone())
+        .Join(id, _, _) => .Some(id.clone())
+        .Aircraft(id, _) => .Some(id.clone())
+        .Branch(id, _) => .Some(id.clone())
+        .Place(id, _) => .Some(id.clone())
+        _ => .None
+    }
+}
+/// The notes after a change. A campaign about which nothing is written any more is forgotten.
+pub fn CampaignNotes.edited(notes: CampaignNotes, edit: NoteEdit) -> CampaignNotes {
+    let next = notes.clone()
+    if edit.campaign() is .Some(id) {
+        let own = (next.campaigns.remove(id) ?? Notes.new()).edited(edit)
+        if own != Notes.new() { next.campaigns.insert(id.clone(), own) }
+        return next
+    }
+    match edit {
+        .Last(last) => next.last = last.clone()
+        .Shared(identity, colour) => put_or_remove(mut next.shared, identity, colour)
+        .ColourSet(set) => {
+            let known = next.sets.find_index({ held => held.id == set.id })
+            if known is .Some(at) { next.sets[at] = set.clone() } else { next.sets.push(set.clone()) }
+        }
+        .DropColourSet(id) => next.sets.retain({ set => set.id != id })
+        _ => {}
+    }
+    next
+}

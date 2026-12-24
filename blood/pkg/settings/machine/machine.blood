@@ -10,6 +10,7 @@ pub struct Token { pub number: u64 }
 /// Hands out tokens, each once.
 @derive(Copy, Eq)
 pub struct Mint { priv last: u64 = 0 }
+pub fn Mint.new() -> Mint { Mint {} }
 pub fn Mint.next(mut mint: Mint) -> Token {
     mint.last += 1
     Token { number: mint.last }
@@ -29,5 +30,7 @@ pub enum Undone {
 }
 pub fn refused(why: str) -> Undone { .Refused { why: why.clone() } }
 
+/// The first of the two that is there.
+pub fn either<T>(move a: Option<T>, move b: Option<T>) -> Option<T> { if a.is_some() { a } else { b } }
 /// The answer must be one that somebody waits for.
 pub fn check_awaited(token: Token, awaited: Option<Token>) fails { Undone } { if awaited != .Some(token) { fail .Stale } }

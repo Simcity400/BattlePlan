@@ -1,0 +1,78 @@
+/// Several campaigns beside each other: which hour of one stands beside an hour of another.
+namespace settings.pages
+
+/// Where an hour of the shown campaign falls in another.
+@derive(Copy, Eq)
+pub enum InTrack { Hour(i32), Gap(game.time.Extent), Outside }
+@derive(Eq)
+priv struct Track { role: settings.campaigns.Role, offset: Option<i32>, extent: game.time.Extent, gaps: Vec<game.time.Extent> }
+@derive(Eq)
+pub struct Compare { priv reference: settings.campaigns.Role, priv tracks: Vec<Track> }
+
+/// The hour that is put beside the others' own.
+priv fn origin(alignment: Alignment, role: settings.campaigns.Role, branch: settings.campaigns.Branch) -> Option<i64> {
+    let .Anchors(anchors) = alignment else { return .Some(0) }
+    let .Some(after) = anchors.get_cloned(role) else { return .None }
+    let at = branch.extent.first.to_i64() + after.to_i64()
+    if at <= branch.extent.last.to_i64() { .Some(at) } else { .None }
+}
+/// `compared` may name the shown campaign as well, and one twice: the last counts.
+pub fn Compare.new(alignment: Alignment, shown: settings.campaigns.Role, branch: settings.campaigns.Branch, compared: [(settings.campaigns.Role, settings.campaigns.Branch)]) -> Compare {
+    let base = if alignment is .Calendar { 0 } else { origin(alignment, shown, branch) ?? branch.extent.first.to_i64() }
+    let tracks: Vec<Track> = [Track { role: shown, offset: .Some(0), extent: branch.extent, gaps: branch.gaps.clone() }]
+    for item in compared {
+        if item.0 == shown { continue }
+        let offset: Option<i32> = .None
+        if origin(alignment, item.0, item.1) is .Some(at) { offset = game.number.fit_i32(at - base) }
+        let own = Track { role: item.0, offset, extent: item.1.extent, gaps: item.1.gaps.clone() }
+        let known = tracks.find_index({ track => track.role == item.0 })
+        if known is .Some(i) { tracks[i] = own } else { tracks.push(own) }
+    }
+    tracks.sort_by { a, b => a.role.number.cmp(b.role.number) }
+    Compare { reference: shown, tracks }
+}
+priv fn Compare.at(compare: Compare, role: settings.campaigns.Role) -> Option<u64> { compare.tracks.find_index({ track => track.role == role }) }
+pub fn Compare.reference(compare: Compare) -> settings.campaigns.Role { compare.reference }
+pub fn Compare.roles(compare: Compare) -> Vec<settings.campaigns.Role> { [track.role for track in compare.tracks] }
+pub fn Compare.offset(compare: Compare, role: settings.campaigns.Role) -> Option<i32> { compare.tracks[compare.at(role)?].offset }
+pub fn Compare.extent(compare: Compare, role: settings.campaigns.Role) -> Option<game.time.Extent> { .Some(compare.tracks[compare.at(role)?].extent) }
+/// The hour of a campaign at a place of the shown one, recorded or not.
+pub fn Compare.hour(compare: Compare, role: settings.campaigns.Role, position: f64) -> Option<i32> {
+    let offset = compare.offset(role)?
+    if !position.is_finite() { return .None }
+    game.number.fit_i32(position.floor().to_i64().saturating_add(offset.to_i64()))
+}
+pub fn Compare.place(compare: Compare, role: settings.campaigns.Role, position: f64) -> InTrack {
+    let (at, hour) = (compare.at(role), compare.hour(role, position))
+    if at is .Some(i) && hour is .Some(own) {
+        let extent = compare.tracks[i].extent
+        if own < extent.first || own > extent.last { return .Outside }
+        for gap in compare.tracks[i].gaps { if gap.first <= own && own <= gap.last { return .Gap(gap) } }
+        return .Hour(own)
+    }
+    .Outside
+}
+/// The hours of all of them, counted as the shown campaign counts.
+pub fn Compare.axis(compare: Compare) -> game.time.Extent {
+    let axis = compare.tracks[compare.at(compare.reference) ?? 0].extent
+    for track in compare.tracks {
+        let .Some(offset) = track.offset else { continue }
+        axis.first = std.num.min(axis.first, track.extent.first.saturating_sub(offset))
+        axis.last = std.num.max(axis.last, track.extent.last.saturating_sub(offset))
+    }
+    axis
+}
+/// The time of a widget that is given another campaign: the same moment there, or nothing when it has none.
+pub fn Compare.carry(compare: Compare, from_: settings.campaigns.Role, to: settings.campaigns.Role, time: TimeMode) -> Option<TimeMode> {
+    if time is .Follow | .Campaign { return .Some(time) }
+    let shift = (compare.offset(to)?).to_i64() - (compare.offset(from_)?).to_i64()
+    let extent = compare.extent(to)?
+    if time is .Pin(hour) {
+        let own = game.number.fit_i32(hour.to_i64() + shift)?
+        return if own >= extent.first && own <= extent.last { .Some(.Pin(own)) } else { .None }
+    }
+    let .Range(hours) = time else { return .Some(time) }
+    let first = std.num.max(game.number.fit_i32(hours.from.to_i64() + shift)?, extent.first)
+    let last = std.num.min(game.number.fit_i32(hours.to.to_i64() + shift)?, extent.last)
+    if first <= last { .Some(.Range(Hours { from: first, to: last })) } else { .None }
+}

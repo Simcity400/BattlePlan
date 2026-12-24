@@ -27,8 +27,8 @@ pub fn Notices.new(shown: [Notice]) -> Notices {
 }
 pub fn Notices.shown(notices: Notices) -> [Notice] { notices.shown }
 pub fn Notices.about(notices: Notices, about: About) -> Option<view Notice> from { notices } {
-    for notice in notices.shown { if notice.about == about { return .Some(notice) } }
-    .None
+    let at = notices.shown.find_index({ notice => notice.about == about })
+    if at is .Some(i) { .Some(notices.shown[i]) } else { .None }
 }
 /// Whether anything changed.
 pub fn Notices.raise(mut notices: Notices, notice: Notice) -> bool {

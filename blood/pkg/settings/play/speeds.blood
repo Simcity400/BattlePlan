@@ -1,0 +1,175 @@
+/// How fast a campaign plays: five levels on the pages, the game's own five on the map, or a speed of the user's.
+namespace settings.play
+
+/// Game hours a second. In events a listed speed stands as its number, any other as `{"hours_per_second":2.5}`.
+@derive(Copy, Eq)
+pub struct Speed { priv hours: f64 }
+pub const SPEEDS: [f64; 8] = [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0]
+pub const SLOWEST: f64 = 0.25
+pub const FASTEST: f64 = 1440.0
+pub const Speed.DEFAULT: Speed = Speed { hours: 1.0 }
+
+pub fn Speed.at(index: u64) -> Option<Speed> { if index < SPEEDS.len() { .Some(Speed { hours: SPEEDS[index] }) } else { .None } }
+pub fn Speed.custom(hours: f64) -> Speed fails { settings.machine.Undone } {
+    if !(hours.is_finite() && hours >= SLOWEST && hours <= FASTEST) { fail settings.machine.refused("Choose a speed between 0.25 and 1440 game hours per second.") }
+    Speed { hours }
+}
+pub fn Speed.is_preset(speed: Speed) -> bool { speed.preset().is_some() }
+priv fn Speed.preset(speed: Speed) -> Option<u64> {
+    for i in 0..SPEEDS.len() { if SPEEDS[i] == speed.hours { return .Some(i) } }
+    .None
+}
+pub fn Speed.hours_per_second(speed: Speed) -> f64 { speed.hours }
+/// `2 days/s`, `4 h/s`.
+pub fn Speed.label(speed: Speed) -> str {
+    let hours = speed.hours
+    if hours >= 168.0 && hours % 168.0 == 0.0 { return "${value.format.counted((hours / 168.0).to_i64(), "week", "weeks")}/s" }
+    if hours >= 24.0 && hours % 24.0 == 0.0 { return "${value.format.counted((hours / 24.0).to_i64(), "day", "days")}/s" }
+    "${speed.hours_figure()} h/s"
+}
+pub fn Speed.hours_figure(speed: Speed) -> str {
+    let out = ""
+    game.text.push_display(mut out, (speed.hours * 100.0).round() / 100.0)
+    out
+}
+
+@derive(Eq, game.json.Serde)
+priv struct Custom { hours_per_second: Rate }
+/// A number that may be written in any way.
+@derive(Copy, Eq)
+priv struct Rate { hours: f64 }
+impl game.json.Serde for Rate {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Rate fails { game.json.Unread } { Rate { hours: game.json.Serde.read<f64>(mut r, bytes)? } }
+    fn write(x: Rate, mut out: str) { game.json.Serde.write<f64>(x.hours, mut out) }
+    fn blank() -> Rate { Rate { hours: 0.0 } }
+}
+impl game.json.Serde for Speed {
+    /// serde tries both forms on the parsed value and says only that neither fits.
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Speed fails { game.json.Unread } {
+        let form = r.value(bytes)?
+        if (try game.json.from_value<u8>(form)) is .Ok(index) {
+            return Speed.at(index.to_u64()) ?? fail game.json.Unread { why: "There is no speed $index; the speeds are 0 to ${SPEEDS.len() - 1}." }
+        }
+        if (try game.json.from_value<Custom>(form)) is .Ok(custom) {
+            return Speed.custom(custom.hours_per_second.hours) catch { undone => fail game.json.Unread { why: if undone is .Refused { why } { why.clone() } else { "" } } }
+        }
+        fail game.json.Unread { why: "data did not match any variant of untagged enum SpeedForm" }
+    }
+    fn write(x: Speed, mut out: str) { if x.preset() is .Some(index) { out.push("$index") } else { game.json.Serde.write<Custom>(Custom { hours_per_second: Rate { hours: x.hours } }, mut out) } }
+    fn blank() -> Speed { Speed.DEFAULT }
+}
+
+pub const LEVELS: u64 = 5
+priv const PAGE_LEVELS: [f64; 5] = [24.0, 60.0, 168.0, 720.0, 1440.0]
+/// Where the game keeps its speeds.
+pub const GAME_SPEEDS: (str, str) = ("NGame", "GAME_SPEED_SECONDS")
+pub const NO_LEVELS: str = "This recording doesn\u{2019}t carry the game\u{2019}s speed levels, so the map plays at page speeds."
+pub const NOT_FIVE: str = "NDefines.NGame.GAME_SPEED_SECONDS must hold exactly five non-negative numbers"
+pub const NOT_READ: str = "The recording's speed levels are not read yet"
+
+/// Each surface remembers its own speed.
+@derive(Copy, Eq, Hash, game.json.Serde)
+pub enum Surface { Map, Pages }
+pub fn Surface.speed_name(surface: Surface) -> str { if surface is .Map { "Map Speed" } else { "Page Speed" } }
+/// How well a level of the game can be played.
+@derive(Copy, Eq)
+pub enum Fit { Exact, Unbound, TooFast, TooSlow }
+@derive(Copy, Eq)
+pub struct Level { pub speed: Speed, pub fit: Fit }
+
+/// The game's five speeds, in seconds an hour, as the recording has them.
+@derive(Eq, game.json.Serde)
+pub enum MapLevels { Unread, Read([f64; 5]), Missing(str) }
+pub fn MapLevels.from_define(seconds: [f64]) -> MapLevels {
+    if seconds.len() != LEVELS { return .Missing(NOT_FIVE) }
+    for value in seconds { if !(value.is_finite() && value >= 0.0) { return .Missing(NOT_FIVE) } }
+    .Read([seconds[0], seconds[1], seconds[2], seconds[3], seconds[4]])
+}
+pub fn MapLevels.missing(levels: MapLevels) -> Option<str> {
+    match levels {
+        .Read(_) => .None
+        .Unread => .Some(NOT_READ)
+        .Missing(why) => .Some(why.clone())
+    }
+}
+priv fn map_level(seconds: f64) -> Level {
+    if seconds <= 0.0 { return Level { speed: Speed { hours: FASTEST }, fit: .Unbound } }
+    let rate = 1.0 / seconds
+    if rate > FASTEST { Level { speed: Speed { hours: FASTEST }, fit: .TooFast } } else if rate < SLOWEST { Level { speed: Speed { hours: SLOWEST }, fit: .TooSlow } } else { Level { speed: Speed { hours: rate }, fit: .Exact } }
+}
+
+/// The five levels of a surface.
+@derive(Eq)
+pub enum Scale { Pages, Map([Level; 5]), MapWithoutLevels(str) }
+pub fn Scale.of(surface: Surface, levels: MapLevels) -> Scale {
+    if surface is .Pages { return .Pages }
+    if levels is .Read(seconds) { return .Map([map_level(seconds[0]), map_level(seconds[1]), map_level(seconds[2]), map_level(seconds[3]), map_level(seconds[4])]) }
+    .MapWithoutLevels(levels.missing() ?? NOT_READ)
+}
+pub fn Scale.levels(scale: Scale) -> [Level; 5] {
+    if scale is .Map(levels) { return levels }
+    let level = Level { speed: Speed { hours: PAGE_LEVELS[0] }, fit: .Exact }
+    let levels = [level, level, level, level, level]
+    for i in 1..PAGE_LEVELS.len() { levels[i].speed = Speed { hours: PAGE_LEVELS[i] } }
+    levels
+}
+pub fn Scale.surface(scale: Scale) -> Surface { if scale is .Pages { .Pages } else { .Map } }
+pub fn Scale.missing(scale: Scale) -> Option<str> { if scale is .MapWithoutLevels(why) { .Some(why.clone()) } else { .None } }
+
+/// A level from 1 to 5, or a speed between them.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Chosen { Level(u8), Speed(Speed) }
+priv fn place_of(n: u8) -> u64 { std.num.clamp(n, 1, 5).to_u64() - 1 }
+pub fn Scale.speed(scale: Scale, chosen: Chosen) -> Speed {
+    match chosen {
+        .Level(n) => scale.levels()[place_of(n)].speed
+        .Speed(speed) => speed
+    }
+}
+pub fn Scale.level_of(scale: Scale, chosen: Chosen) -> Option<u8> { if chosen is .Level(n) { .Some(n) } else { .None } }
+/// A speed as the level that has it.
+pub fn Scale.choose(scale: Scale, speed: Speed) -> Chosen {
+    let levels = scale.levels()
+    for i in 0..levels.len() { if levels[i].speed == speed { return .Level(i.to_u8() + 1) } }
+    .Speed(speed)
+}
+/// The next level up or down, if there is one.
+pub fn Scale.stepped(scale: Scale, chosen: Chosen, up: bool) -> Option<Chosen> {
+    let levels = scale.levels()
+    if chosen is .Level(n) {
+        if up { return if n < 5 { .Some(.Level(n + 1)) } else { .None } }
+        return if n > 1 { .Some(.Level(n - 1)) } else { .None }
+    }
+    let .Speed(speed) = chosen else { return .None }
+    let found: Option<Chosen> = .None
+    for i in 0..levels.len() {
+        let hours = levels[i].speed.hours
+        if up && hours > speed.hours { return .Some(.Level(i.to_u8() + 1)) }
+        if !up && hours < speed.hours { found = .Some(.Level(i.to_u8() + 1)) }
+    }
+    found
+}
+pub fn Scale.hover(scale: Scale, n: u8) -> str {
+    if scale is .MapWithoutLevels(_) { return NO_LEVELS }
+    let level = scale.levels()[place_of(n)]
+    let how = match level.fit {
+        .Exact => ""
+        .Unbound => "Capped At "
+        .TooFast => "Capped At "
+        .TooSlow => "Raised To "
+    }
+    "${scale.surface().speed_name()} $n · ${if scale is .Pages { "" } else { how }}${level.speed.label()}"
+}
+pub fn Scale.spoken(scale: Scale, chosen: Chosen) -> str {
+    let speed = scale.speed(chosen).label()
+    if chosen is .Level(n) { "${scale.surface().speed_name()} $n, $speed" } else { speed }
+}
+
+/// What each surface was set to last.
+@derive(Copy, Eq)
+pub struct SurfaceSpeeds { pub map: Chosen, pub pages: Chosen }
+pub fn SurfaceSpeeds.new() -> SurfaceSpeeds { SurfaceSpeeds { map: .Level(3), pages: .Level(1) } }
+pub fn SurfaceSpeeds.of(speeds: SurfaceSpeeds, surface: Surface) -> Chosen { if surface is .Map { speeds.map } else { speeds.pages } }
+pub fn SurfaceSpeeds.set(mut speeds: SurfaceSpeeds, surface: Surface, chosen: Chosen) { if surface is .Map { speeds.map = chosen } else { speeds.pages = chosen } }
+@derive(Copy, Eq, game.json.Serde)
+pub enum SpeedEvent { Level(u8), Up, Down }

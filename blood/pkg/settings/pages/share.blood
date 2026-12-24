@@ -1,0 +1,89 @@
+/// A part of a page's width: a fraction without rounding, so that three thirds are the whole.
+namespace settings.pages
+
+@derive(Copy)
+pub struct Share { priv n: u32, priv d: u32 }
+pub const Share.ZERO: Share = Share { n: 0, d: 1 }
+pub const Share.WHOLE: Share = Share { n: 1, d: 1 }
+
+priv fn whole(n: u64) -> uint.U128 { uint.U128.from_u64(n) }
+/// Nobody asks for a division by nothing here.
+priv fn divided(a: uint.U128, b: uint.U128) -> uint.U128 { a.div(b) catch { std.DivByZero {} => whole(0) } }
+priv fn gcd(a: uint.U128, b: uint.U128) -> uint.U128 {
+    let (x, y) = (a, b)
+    while !y.is_zero() {
+        let rest = x.rem(y) catch { std.DivByZero {} => whole(0) }
+        x = y
+        y = rest
+    }
+    x
+}
+/// Products of two shares have more digits than 64 bits: they are cut down as the Rust app cuts them.
+priv fn reduced(n: uint.U128, d: uint.U128) -> Share {
+    let divisor = gcd(n, d)
+    if divisor.is_zero() { divisor = whole(1) }
+    let (above, below) = (divided(n, divisor), divided(d, divisor))
+    let most = whole(std.u32.MAX.to_u64())
+    if below.cmp(most) is .Greater || above.cmp(most) is .Greater {
+        let larger = if below.cmp(above) is .Greater { below } else { above }
+        let scale = divided(larger.wrapping_add(most).wrapping_sub(whole(1)), most)
+        above = divided(above.wrapping_add(divided(scale, whole(2))), scale)
+        below = divided(below, scale)
+        if below.is_zero() { below = whole(1) }
+        let again = gcd(above, below)
+        if again.is_zero() { again = whole(1) }
+        above = divided(above, again)
+        below = divided(below, again)
+    }
+    Share { n: above.low_u64().to_u32(), d: below.low_u64().to_u32() }
+}
+priv fn product(a: u32, b: u32) -> uint.U128 { whole(a.to_u64() * b.to_u64()) }
+
+pub fn Share.new(n: u32, d: u32) -> Share { reduced(whole(n.to_u64()), whole(std.num.max(d, 1).to_u64())) }
+pub fn Share.numerator(share: Share) -> u32 { share.n }
+pub fn Share.denominator(share: Share) -> u32 { share.d }
+/// Of a length.
+pub fn Share.of(share: Share, span: f32) -> f32 { span * share.n.to_f32() / share.d.to_f32() }
+pub fn Share.to_f32(share: Share) -> f32 { share.n.to_f32() / share.d.to_f32() }
+pub fn Share.is_zero(share: Share) -> bool { share.n == 0 }
+pub fn Share.plus(a: Share, b: Share) -> Share { reduced(product(a.n, b.d).wrapping_add(product(b.n, a.d)), product(a.d, b.d)) }
+/// Never below nothing.
+pub fn Share.minus(a: Share, b: Share) -> Share {
+    let (one, other) = (product(a.n, b.d), product(b.n, a.d))
+    reduced(if one.cmp(other) is .Greater { one.wrapping_sub(other) } else { whole(0) }, product(a.d, b.d))
+}
+pub fn Share.times(share: Share, k: u32) -> Share { reduced(product(share.n, k), whole(share.d.to_u64())) }
+/// How many of `k` parts it reaches into.
+pub fn Share.ceil_times(share: Share, k: u32) -> u32 {
+    let parts = share.n.to_u64() * k.to_u64()
+    let d = share.d.to_u64()
+    std.num.min(parts / d + (if parts % d == 0 { 0 } else { 1 }), std.u32.MAX.to_u64()).to_u32()
+}
+impl std.Ord for Share {
+    fn cmp(a: Share, b: Share) -> Ordering { (a.n.to_u64() * b.d.to_u64()).cmp(b.n.to_u64() * a.d.to_u64()) }
+    fn unordered(_x: Share) -> bool { false }
+}
+impl std.Eq for Share { fn eq(a: Share, b: Share) -> bool { a.n.to_u64() * b.d.to_u64() == b.n.to_u64() * a.d.to_u64() } }
+
+pub fn Share.text(share: Share) -> str { if share.d == 1 { "${share.n}" } else { "${share.n}/${share.d}" } }
+/// `1/3`, or a whole number.
+pub fn Share.parse(text: str) -> Option<Share> {
+    let (above, below) = (text.clone(), "1")
+    let slash: Option<u64> = (try text.find("/")).ok()
+    if slash is .Some(at) {
+        above = "${text[..at]}"
+        below = "${text[at + 1..]}"
+    }
+    let n: Option<u32> = try std.num.parse_u32(game.text.trim(above))
+    let d: Option<u32> = try std.num.parse_u32(game.text.trim(below))
+    if n is .Some(own) && d is .Some(parts) && parts != 0 { .Some(Share.new(own, parts)) } else { .None }
+}
+impl game.json.Serde for Share {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Share fails { game.json.Unread } {
+        let text = r.text(bytes)?
+        // Without a place of its own: the object around it has one.
+        Share.parse(text) ?? fail game.json.Unread { why: "“$text” is not a share of the page, written as a whole number or a fraction such as 1/3" }
+    }
+    fn write(x: Share, mut out: str) { out.push("\"${x.text()}\"") }
+    fn blank() -> Share { Share.ZERO }
+}

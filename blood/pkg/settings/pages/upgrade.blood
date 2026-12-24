@@ -1,0 +1,183 @@
+/// Pages that an earlier version of the app saved, as the present one means them. What the user changed stays as it is.
+namespace settings.pages
+
+/// The page of version 0 that everybody had: view, place and size in twelfths and rows.
+priv const FIRST_OVERVIEW: [(str, str, (u32, u16, u32, u16)); 20] = [
+    ("scoreboard", "default", (0, 0, 4, 10)), ("game-score", "lines", (4, 0, 4, 10)), ("world-tension", "tension", (8, 0, 4, 10)),
+    ("wars", "gantt", (0, 10, 8, 10)), ("campaign-clock", "default", (8, 10, 4, 10)), ("event-feed", "default", (0, 20, 8, 12)),
+    ("factions", "default", (8, 20, 4, 12)), ("faction-strength", "lines", (0, 32, 4, 10)), ("territory", "lines", (4, 32, 4, 10)),
+    ("factories", "lines", (8, 32, 4, 10)), ("army-size", "lines", (0, 42, 4, 10)), ("air-force-size", "lines", (4, 42, 4, 10)),
+    ("navy-size", "lines", (8, 42, 4, 10)), ("casualties-between", "matrix", (0, 52, 8, 13)), ("casualties", "butterfly", (8, 52, 4, 13)),
+    ("land-battles", "default", (0, 65, 4, 10)), ("naval-battles", "default", (4, 65, 4, 10)), ("peace-deals", "default", (8, 65, 4, 10)),
+    ("national-focus", "default", (0, 75, 6, 10)), ("ruling-party", "default", (6, 75, 6, 10)),
+]
+priv fn cell_in_twelfths(x: u32, y: u16, w: u32, h: u16) -> Cell { Cell { x: Share.new(x, GRID_COLUMNS), y, w: Share.new(w, GRID_COLUMNS), h } }
+priv fn Catalogue.is_first_overview(catalogue: Catalogue, placements: [Placement]) -> bool {
+    if placements.len() != FIRST_OVERVIEW.len() { return false }
+    for i in 0..placements.len() {
+        let (kind, shown, place) = FIRST_OVERVIEW[i]
+        let saved = placements[i]
+        if saved.view.kind != kind || saved.view.view != shown { return false }
+        let own = catalogue.placement(saved.view, PlacementId { number: i.to_u32() + 1 }, .Some(cell_in_twelfths(place.0, place.1, place.2, place.3)))
+        let .Some(first) = own else { return false }
+        if kind == "navy-size" { first.options.insert("measure", .Choice("ships")) }
+        if kind == "event-feed" {
+            let _ = first.options.remove("oneCountry")
+            let _ = first.options.remove("country")
+        }
+        if kind == "naval-battles" {
+            let _ = first.options.remove("sort")
+            let _ = first.options.remove("reversed")
+        }
+        if saved != first { return false }
+    }
+    true
+}
+
+/// The pages of version 1 in two columns: left, right, row, height and the width of the left one in twelfths.
+priv const TWO_COLUMNS: [(str, str, u16, u16, u32); 8] = [
+    ("scoreboard", "world-tension", 0, 11, 7), ("territory", "faction-strength", 11, 11, 6), ("factories", "army-size", 22, 10, 6),
+    ("equipment-produced", "ships-produced", 32, 11, 6), ("trade-flows", "lend-lease-balance", 43, 11, 6), ("air-force-size", "navy-size", 54, 11, 6),
+    ("casualties", "air-kills-losses", 65, 11, 6), ("casualties-between", "", 76, 14, 12),
+]
+priv const TWO_COLUMNS_COUNTRY: [(str, str, u16, u16, u32); 4] = [
+    ("factories", "construction-spending", 0, 11, 6), ("military-factory-spending", "dockyard-spending", 11, 11, 6),
+    ("political-power-spending-breakdown", "equipment-losses", 22, 12, 6), ("equipment-stockpile", "", 34, 13, 12),
+]
+priv fn is_two_columns(default: DefaultPage, placements: [Placement]) -> bool {
+    let rows: Vec<(str, str, u16, u16, u32)> = if default.id.text == "overview" { [row.clone() for row in TWO_COLUMNS] } else { [row.clone() for row in TWO_COLUMNS_COUNTRY] }
+    if placements.len() != rows.len() * 2 - 1 { return false }
+    for i in 0..placements.len() {
+        let saved = placements[i]
+        let (left, right, y, h, split) = rows[i / 2]
+        let is_left = i % 2 == 0
+        let kind = if is_left { left } else { right }
+        let shown = if kind == "military-factory-spending" { "ring" } else if kind == "equipment-stockpile" { "bars" } else { saved.view.view.clone() }
+        let known = default.placements.find_index({ p => p.view.kind == kind && p.view.view == shown })
+        let .Some(at) = known else { return false }
+        let first = default.placements[at].clone()
+        first.id = PlacementId { number: i.to_u32() + 1 }
+        first.cell = if is_left { cell_in_twelfths(0, y, split, h) } else { cell_in_twelfths(split, y, GRID_COLUMNS - split, h) }
+        if kind == "trade-flows" { let _ = first.options.remove("top") }
+        if first.view.view == "ring" { first.options.insert("showLegend", .Toggle(true)) }
+        if kind == "equipment-losses" { first.options.insert("count", .Choice("units")) }
+        if saved != first { return false }
+    }
+    true
+}
+
+priv fn digest_of(placements: Vec<Placement>) -> str {
+    let digits = "0123456789abcdef"
+    let text = game.json.to_text(placements)
+    let out = ""
+    for byte in std.crypto.sha256(text) {
+        let (high, low) = ((byte / 16).to_u64(), (byte % 16).to_u64())
+        out.push("${digits[high..high + 1]}${digits[low..low + 1]}")
+    }
+    out
+}
+priv fn is_saved_default(version: u32, page: str, placements: Vec<Placement>) -> bool {
+    for known in SAVED_DEFAULTS {
+        if version < known.first || version > known.last || known.page != page { continue }
+        if known.kind != "" && !placements.any({ p => p.view.kind == known.kind && p.options.contains(known.option) == known.has }) { continue }
+        return digest_of(placements) == known.digest
+    }
+    false
+}
+
+/// Pages nobody has changed get the widgets that they come with today.
+priv fn Catalogue.update_defaults(catalogue: Catalogue, mut document: PagesDocument) {
+    let version = document.defaults_version
+    if version >= DEFAULTS_VERSION { return }
+    document.defaults_version = DEFAULTS_VERSION
+    for page in mut document.pages {
+        let .Some(at) = catalogue.default_page(page.id) else { continue }
+        if page.layouts.len() != 1 || page.label.is_some() { continue }
+        let layout = page.layouts[0].clone()
+        if layout.id.number != 1 || layout.name.is_some() || !(layout.alignment is .Calendar) { continue }
+        let id = page.id.text.clone()
+        let is_unchanged = if version >= 2 { is_saved_default(version, id, layout.placements) } else if version == 1 && (id == "overview" || id == "country-overview") { is_two_columns(catalogue.pages[at], layout.placements) } else if version == 0 && id == "overview" { catalogue.is_first_overview(layout.placements) } else if version == 0 && id == "country-overview" { false } else { layout.placements.is_empty() }
+        if is_unchanged { page.place(catalogue.defaults(PageId { text: id })) }
+    }
+    if version != 0 { return }
+    // Version 0 had no page about one country.
+    let country = PageId { text: "country-overview" }
+    let (overview, own) = (document.at(PageId { text: "overview" }), catalogue.default_page(country))
+    if overview is .Some(at) && own is .Some(default) {
+        let label = catalogue.pages[default].label.clone()
+        let is_there = document.pages.any({ page => page.id == country || std.text.eq_ignore_ascii_case(catalogue.page_label(page), label) })
+        if !is_there { let _ = try document.pages.insert(at + 1, blank_page(country, catalogue.defaults(country))) }
+    }
+}
+
+/// Names that say no more than the app would say by itself are left out, so that they follow the app.
+priv fn Catalogue.own_names(catalogue: Catalogue, mut document: PagesDocument) {
+    for page in mut document.pages {
+        if page.label is .Some(label) && catalogue.own_label(page.id, label).is_none() { page.label = .None }
+        for layout in mut page.layouts {
+            if layout.name == .Some(DEFAULT_LAYOUT) { layout.name = .None }
+            for placement in mut layout.placements {
+                let .Some(title) = placement.title.clone() else { continue }
+                if placement.preset.is_none() {
+                    for preset in catalogue.presets { if preset.title == title && preset.matches(placement) { placement.preset = .Some(preset.id.clone()); break } }
+                }
+                if catalogue.built_in_title(placement) == title { placement.title = .None }
+            }
+        }
+    }
+}
+
+/// Losses of equipment were one widget once; what was about ships is a widget of its own now.
+priv fn split_equipment_losses(mut placement: Placement) {
+    let scope = "all"
+    if placement.options.get_view("scope") is .Some(held) && held is .Choice(own) { scope = own.clone() }
+    let by_cause = false
+    if placement.options.get_view("splitBy") is .Some(held) && held is .Choice(split) { by_cause = split == "cause" }
+    let hides_factories = false
+    if placement.options.get_view("hidden") is .Some(held) && held is .Rows(keys) { hides_factories = keys.contains("Military Factories") && !keys.contains("Dockyards") }
+    let is_naval = scope == "naval" || (scope == "all" && placement.view.view == "mosaic" && placement.root.is_empty() && !by_cause && hides_factories)
+    if placement.root.len() > 0 {
+        let step = placement.root[0]
+        if step == "r:Dockyards" || step == "r:sunk-ships" || step == "r:sunk-convoys" || step.starts_with("r:Dockyards\u{1f}") { is_naval = true }
+    }
+    if is_naval { placement.view.kind = "naval-equipment-losses" }
+    without_factories(mut placement.options, is_naval)
+    without_factories(mut placement.aside, is_naval)
+    placement.root.retain({ step => step != "r:Dockyards" && step != "r:Military Factories" && step != "n:Dockyard IC Lost" && step != "n:Military Factory IC Lost" })
+}
+priv fn without_factories(mut options: std.BTreeMap<str, settings.widgets.OptionValue>, is_naval: bool) {
+    if is_naval {
+        let _ = options.remove("scope")
+        let _ = options.remove("land-source")
+    }
+    if options.get_cloned("hidden") is .Some(held) && held is .Rows(keys) { options.insert("hidden", .Rows([key.clone() for key in keys if key != "Military Factories" && key != "Dockyards"])) }
+}
+/// Figures are shown with two decimals at most.
+priv fn with_two_decimals(mut options: std.BTreeMap<str, settings.widgets.OptionValue>) {
+    for name in ["decimals", "icDecimals", "fuelDecimals", "digits"] {
+        if options.get_cloned(name) is .Some(held) && held is .Count(count) && count is .Some(places) && places >= 3 && places <= 5 { options.insert(name.clone(), .Count(.Some(2))) }
+    }
+}
+
+/// The document that the app begins with: the saved one brought up to date, or its own.
+fn Catalogue.opened(catalogue: Catalogue, saved: Option<PagesDocument>) -> PagesDocument {
+    let document = catalogue.document()
+    if saved is .Some(own) && (try settings.machine.Document.check(own)).is_ok() { document = own.clone() }
+    catalogue.own_names(mut document)
+    catalogue.update_defaults(mut document)
+    for page in mut document.pages {
+        for layout in mut page.layouts {
+            for placement in mut layout.placements {
+                if placement.view.kind == "navy-size" {
+                    let _ = placement.options.remove("measure")
+                    let _ = placement.aside.remove("measure")
+                }
+                if placement.view.kind == "equipment-losses" { split_equipment_losses(mut placement) }
+                if placement.view.kind == "military-factory-spending" && placement.options.remove("equipment") is .Some(chosen) && !placement.options.contains("scope") { placement.options.insert("scope", chosen) }
+                with_two_decimals(mut placement.options)
+                with_two_decimals(mut placement.aside)
+            }
+        }
+    }
+    document
+}
