@@ -2,12 +2,13 @@ namespace publish.session
 
 priv const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
 
-/// A session with the journal of two branches, the second of which follows a load. The collector may still write it.
-priv fn a_session(folder: str, ends: bool) -> Places needs { publish.Outside } fails { publish.Failed } {
+/// A session with the journal of two branches, the second of which follows a load. `load` is the mark of the one that the first follows, 0
+/// for none. The collector may still write it.
+priv fn a_session(folder: str, load: i64, ends: bool) -> Places needs { publish.Outside } fails { publish.Failed } {
     let places = Places { session: game.text.join_path(folder, "a session"), recordings: game.text.join_path(folder, "recordings") }
     let first = publish.made.FIRST
     let segment = publish.made.a_segment(1, [
-        publish.made.Stretch { branch: 1, first, count: 400, load: 0, players: 1 }
+        publish.made.Stretch { branch: 1, first, count: 400, load, players: 1 }
         publish.made.Stretch { branch: 2, first: first + 100, count: 60, load: 77, players: 1 }
     ]) catch { record.Invalid { why } | record.frame.Refused { why } => fail publish.Failed { why } }
     publish.made.write_journal(places.campaign(CAMPAIGN), 0, std.bytes.of_str(CAMPAIGN), [segment], ends)?
@@ -48,13 +49,14 @@ test "helpers that die lose no hour and write none twice" {
         for helpers in [0u64, 1, 4] {
             let folder = std.r#test.TempDir.with_prefix("helpers")?
             defer std.r#test.TempDir.close_quiet(move folder)
-            let places = a_session(folder.path(), helpers != 1)?
+            let places = a_session(folder.path(), 0, helpers != 1)?
             let ended = with_recorder(folder.path(), { naming, lent => try write_by_helpers(places, naming, lent, helpers) })?
             assert ended.errors == [] && ended.recordings.len() == 1 && ended.saved_campaigns.contains(CAMPAIGN)
             // No table says who plays, so the country has no name.
             assert game.text.path_name(ended.recordings[0]) == "Campaign 1936.battleplan" && publish.made.count_right_hours(ended.recordings[0])? == 460
             assert locate(places.recordings, CAMPAIGN)? is .Some(path) && path == ended.recordings[0]
-            assert written_campaigns(places.session)?.is_empty() && first_loaded_campaign(places.session) == .Some(CAMPAIGN.clone())
+            // Where nobody decides about loads, each branch is kept before the journal tells which one it follows, so none is listed.
+            assert written_campaigns(places.session)?.is_empty() && first_loaded_campaign(places.session).is_none()
             let newest = record.session.Newest.of(ended.recordings[0])?
             assert newest.saved == .Some(newest.revision)
         }
@@ -91,10 +93,10 @@ test "loads are asked about one after the other, and a discard takes everything 
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
         let folder = std.r#test.TempDir.with_prefix("asked")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let places = a_session(folder.path(), true)?
+        let places = a_session(folder.path(), 5, true)?
         assert with_recorder(folder.path(), { naming, lent => try ask_and_discard(places, naming, lent) })? == "400 hours, a recording, gone"
         assert first_asked_for(places.session) && session_admissions(places.session)? is .Some(held) && held.holds(CAMPAIGN) && held.has_refused(CAMPAIGN)
-        assert recorded_before_load(places.session, CAMPAIGN, 0) && noted_discards(places.session)?.is_empty() && journal_campaigns(places.session)?.is_empty()
+        assert first_loaded_campaign(places.session) == .Some(CAMPAIGN.clone()) && recorded_before_load(places.session, CAMPAIGN, 77) && noted_discards(places.session)?.is_empty() && journal_campaigns(places.session)?.is_empty()
     }
 }
 
@@ -112,7 +114,7 @@ test "notes of revisions read back, and what is no note is refused" {
     }
     let omission = Omission { campaign: "a", load: .None, hours: 3, refusal: .None }
     assert std.json.encode(omission.json()) == "{\"campaign\":\"a\",\"hours\":3,\"load\":null,\"reason\":\"not_admitted\"}"
-    assert is_unsaved_recording("D:/r/.unsaved/a.battleplan") && !is_unsaved_recording("D:/r/a.battleplan") && stem_of("D:/r/a (2).battleplan") == "a (2)"
+    assert is_unsaved_recording("D:/r/.unsaved/a.battleplan") && is_unsaved_recording(record.settings.unsaved_path("D:/r/", "a")) && !is_unsaved_recording("D:/r/a.battleplan") && stem_of("D:/r/a (2).battleplan") == "a (2)"
 }
 
 priv fn a_witness(branch: Option<u64>, load: Option<i64>, failed: Option<i32>) -> record.witness.TerminalWitness {

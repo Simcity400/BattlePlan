@@ -29,8 +29,8 @@ test "a recording is told of line by line" {
             "map_events family=paradrop_landing events=0 complete_intervals=0 incomplete_intervals=0"
             "oracle=not run"
         ] { assert is_said(lines, start) }
-        // What was not recorded is no gap.
-        assert !is_said(lines, "table_gap") && !is_said(lines, "Characters")
+        // What was not recorded is no gap. Only the recorder's own tables have some here, because they lack what they are worked out from.
+        assert !lines.view_of().any({ line => line.starts_with("table_gap") && line.contains(" table=Characters ") }) && !is_said(lines, "Characters")
         let refused = try characters(path, "Tito", first, 1, { _ => () })
         assert refused is .Err(publish.Failed { why }) && why == "hour $first Characters is not recorded in a full recording"
         let gap = try characters(path, "Tito", first + 60, 1, { _ => () })

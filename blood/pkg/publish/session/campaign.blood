@@ -78,8 +78,9 @@ fn Campaign.write(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, 
             admits: admits_of(admissions, campaign.name, way.is_over), saves: way.saves, facts: .File { path: game.text.join_path(places.session, record.session.FACTS_FILE) }
             is_packing_facts: way.is_packing_facts, is_over: way.is_over, rhythm: way.rhythm
         }
-        campaign.waiting = .None
         let progress = campaign.advance(places, mut loads, orders, lent, stop)?
+        // Not before: a campaign that can't be written for a while still waits for the answer about its load.
+        campaign.waiting = .None
         if progress == .Waiting {
             let later = captures_in(folder)?.any({ capture => capture > campaign.capture })
             if !way.is_over && !way.has_names && !later { return .Journal }
