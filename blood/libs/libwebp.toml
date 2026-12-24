@@ -1,7 +1,7 @@
 version = "1.5.0"
 address = "https://static.crates.io/crates/libwebp-sys2/libwebp-sys2-0.2.0.crate"
 sha256 = "6dc3d00aeaa1d6bf4f35f3003bc1835135e0fb41f2fc19082a3f98d619792505"
-into = "pkg/codec/native/libwebp"
+into = "apps/parity/X8/native/libwebp"
 
 [take]
 "libwebp-sys2-0.2.0/c_src/src/dec" = "src/dec"
