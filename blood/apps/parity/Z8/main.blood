@@ -5,7 +5,7 @@
 ///     1  opens the recording and reads the columns at hour number INPUT
 ///     2  reads the columns at the next hour of the list, in a recording that is open
 ///     3  unpacks picture number INPUT
-///     10 is 2 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2
+///     10 is 2 with the columns kept beforehand (`Kept.keep`); the Rust side does as in 2, whose cache holds them
 ///     11 is 2 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
 ///
 /// and those that every program has which is timed (`[common]` in perf/operations.toml):
