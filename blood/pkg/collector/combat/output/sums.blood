@@ -41,7 +41,7 @@ fn Sums.new<L>() -> Sums<L> {
 
 /// Begins an hour. `unbroken_since` is the first hour from which on the recording has everything that was told of all these tables. With a new branch all sums begin at zero, and what was told
 /// until then belongs to none.
-fn Sums.begin<L>(mut sums: Sums<L>, branch: u64, hour: i32, unbroken_since: i32, unhooked: Option<str>) -> Begun {
+fn Sums.begin<L: std.Storable>(mut sums: Sums<L>, branch: u64, hour: i32, unbroken_since: i32, unhooked: Option<str>) -> Begun {
     sums.texts.clear()
     let was_lost = sums.is_open
     sums.is_open = true
@@ -65,7 +65,7 @@ fn Sums.begin<L>(mut sums: Sums<L>, branch: u64, hour: i32, unbroken_since: i32,
 }
 
 /// The lines whose end the recording has go. If it doesn't have the last telling, everything is told once more, and so are the lines whose end is missing in it.
-fn Sums.let_go<L>(mut sums: Sums<L>, hour: i32, unbroken_since: i32, was_lost: bool) {
+fn Sums.let_go<L: std.Storable>(mut sums: Sums<L>, hour: i32, unbroken_since: i32, was_lost: bool) {
     let .Some(told) = sums.published else { return }
     let stands = !was_lost && told >= unbroken_since
     if !stands { sums.is_due = true }

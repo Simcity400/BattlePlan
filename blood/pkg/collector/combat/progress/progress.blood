@@ -15,7 +15,8 @@
 /// **What vouches.** Nobody. Every battle is read in every hour, as in Rust. The columns `a` and `b` of `CombatLogObservers` are taken anew once a day, at `COMBAT_LOG_NUMERIC_HOUR`; in between a line that
 /// was there an hour ago for the same army or design keeps what it had, or the recording would hold all of them anew in every hour. A line keeps its number (`ordinal`) as long as it is there.
 ///
-/// **What it costs.** For each battle its two sides with what they lost, and two observers of 752 bytes with their lists. Not timed yet.
+/// **What it costs.** For each battle its two sides with what they lost, and two observers of 752 bytes with their lists. The lines of a side come in the same order in every hour, so each is found among those
+/// of the hour before by going through both at once; nothing is sorted but the lines that are new. Not timed yet.
 namespace collector.combat.progress
 
 pub struct Tables {
@@ -23,23 +24,252 @@ pub struct Tables {
     pub observers: collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow>
 }
 
-pub struct Progress {}
+/// A battle: what the attackers and the defenders have lost, their equipment as stretches of one list.
+@derive(Copy)
+priv struct Fought { combat: u64, sides: [engine.land.LossSpan; 2] }
+/// The people that both sides have lost. The equipment lies in the record.
+@derive(Copy, Eq)
+priv struct Lost { attackers: i32, defenders: i32 }
+/// Where the lines of a battle lie in a list: from where, where those of the defenders begin, and to where.
+@derive(Copy)
+priv struct Block { first: u64, middle: u64, end: u64 }
 
-pub fn Progress.new() -> Progress { sys.missing() }
+/// The lines of an hour.
+priv struct Lines { rows: Vec<record.tables.domains.economy.CombatLogObserverRow>, blocks: Map<u64, Block> }
+priv fn Lines.new() -> Lines { Lines { rows: [], blocks: Map.new() } }
+priv fn Lines.clear(mut lines: Lines) {
+    lines.rows.clear()
+    lines.blocks.clear()
+}
+
+pub struct Progress {
+    priv world: u64
+    /// The frame of the last hour hasn't been staged.
+    priv is_open: bool
+    /// The amounts of all lines are taken anew in this hour.
+    priv is_refresh: bool
+    priv battles: Vec<Fought>
+    priv equipment: Vec<engine.land.LossEntry>
+    priv failure: Option<str>
+    priv outcome: engine.memory.Outcome
+    /// The lines of this hour, and those of the last one with the numbers under which they were told.
+    priv lines: Lines
+    priv before: Lines
+    priv line_failure: Option<str>
+    /// Of the lines of the last hour: which are there still. Of those of this hour: which differ, and which are new.
+    priv is_there: Vec<bool>
+    priv changed: Vec<u64>
+    priv fresh: Vec<u64>
+    /// When the lines were told last: the branch and the hour.
+    priv told: Option<(u64, i32)>
+    priv keys: collector.projection.Keys
+    priv held: collector.projection.Held<Lost>
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Progress.new() -> Progress {
+    Progress {
+        world: 0, is_open: false, is_refresh: true, battles: [], equipment: [], failure: .None, outcome: .Rows(0), lines: Lines.new(), before: Lines.new(), line_failure: .None, is_there: [], changed: [], fresh: []
+        told: .None, keys: collector.projection.Keys.new(), held: collector.projection.Held.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
 
 /// Behind the closed gate, before the first battle. If the last hour never came to `settled`, or the world is another one, no line keeps anything.
-pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.market.At) { sys.missing() }
+pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.market.At) {
+    if progress.is_open || progress.world != at.world {
+        progress.before.clear()
+        progress.told = .None
+    }
+    progress.world = at.world
+    progress.is_open = true
+    progress.is_refresh = at.is_forced || record.tables.Cadence.Daily(record.tables.COMBAT_LOG_NUMERIC_HOUR).is_refresh(at.hour)
+    progress.battles.clear()
+    progress.equipment.clear()
+    progress.failure = .None
+    progress.outcome = .Rows(0)
+    progress.lines.clear()
+    progress.line_failure = .None
+    progress.is_there = Vec.filled(progress.before.rows.len(), false)
+    progress.changed.clear()
+    progress.fresh.clear()
+}
 
 /// A battle that a walk has found. One that can't be read is no failure of the walk: it takes these two tables away, or the second alone, and nothing else.
-pub fn Progress.visit(mut progress: Progress, source: engine.army.LandCombatSource) needs { engine.memory.Game } { sys.missing() }
+pub fn Progress.visit(mut progress: Progress, source: engine.army.LandCombatSource) needs { engine.memory.Game } {
+    if progress.failure.is_some() { return }
+    let withheld = std.mem.replace(mut progress.withheld, collector.memory.Withheld.nothing())
+    let read = try withheld.reading(.LandCombatProgress, { => progress.read(source)? })
+    progress.withheld = move withheld
+    if read is .Err(refused) { progress.failure = .Some(refused.why.clone()) }
+}
+priv fn Progress.read(mut progress: Progress, source: engine.army.LandCombatSource) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let plans = engine.land.LossPlan.read_sides(source.sides)?
+    let start = progress.equipment.len()
+    engine.land.LossPlan.push_sides(plans, mut progress.equipment)?
+    let attackers = plans[0].equipment.count.to_u64()
+    progress.battles.push(Fought {
+        combat: source.id
+        sides: [engine.land.LossSpan { manpower: plans[0].manpower, start, len: attackers }, engine.land.LossSpan { manpower: plans[1].manpower, start: start + attackers, len: plans[1].equipment.count.to_u64() }]
+    })
+    if progress.line_failure.is_some() { return }
+    let block = Block { first: progress.lines.rows.len(), middle: 0, end: 0 }
+    for side in 0u64..2 {
+        if side == 1 { block.middle = progress.lines.rows.len() }
+        if (try progress.read_lines(source, side)) is .Err(refused) {
+            progress.line_failure = .Some(refused.why.clone())
+            return
+        }
+    }
+    block.end = progress.lines.rows.len()
+    if progress.lines.blocks.contains(source.id) { progress.line_failure = .Some("combat log observer occurrence repeated") }
+    else { let _ = progress.lines.blocks.insert(source.id, block) }
+}
+/// What the game observes about one side.
+priv fn Progress.read_lines(mut progress: Progress, source: engine.army.LandCombatSource, side: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (next, end): (u64, u64) = (0, 0)
+    if progress.before.blocks.lookup(source.id) is .Some(old) {
+        next = if side == 0 { old.first } else { old.middle }
+        end = if side == 0 { old.middle } else { old.end }
+    }
+    let keeps_army = false
+    let fault: Option<str> = .None
+    engine.land.CombatLogEvents.observer(source.sides[side], { fact =>
+        if fault.is_none() {
+            let made = try record.tables.domains.economy.CombatLogObserverRow.from_fact(source.id, side == 0, fact.kind.to_u8(), fact.item, fact.values)
+            match made {
+                .Ok(row) => progress.take_line(row, mut next, end, mut keeps_army)
+                .Err(refused) => fault = .Some(refused.why.clone())
+            }
+        }
+    })?
+    if fault is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+}
+/// Puts a line behind the others. `next` goes through the lines that this side had an hour ago, up to `end`: both have the order of the game's own record.
+fn Progress.take_line(mut progress: Progress, line: record.tables.domains.economy.CombatLogObserverRow, mut next: u64, end: u64, mut keeps_army: bool) {
+    let row = line
+    while next < end && progress.before.rows[next].logical_order() < row.logical_order() { next += 1 }
+    let at = progress.lines.rows.len()
+    let is_known = next < end && progress.before.rows[next].logical_order() == row.logical_order()
+    let is_same = is_known && names_same(progress.before.rows[next], row)
+    let kind = record.tables.domains.economy.CombatLogObserverKind.of(row.kind)
+    if kind == .Some(.Activity) { keeps_army = is_same }
+    // The equipment and the damage of an army are those of another one if the army is.
+    let is_part = kind == .Some(.ActivityEquipment) || kind == .Some(.ActivityDamage)
+    if !progress.is_refresh && is_same && (!is_part || keeps_army) {
+        row.a = progress.before.rows[next].a
+        row.b = progress.before.rows[next].b
+    }
+    if is_known {
+        row.ordinal = progress.before.rows[next].ordinal
+        progress.is_there[next] = true
+        if row != progress.before.rows[next] { progress.changed.push(at) }
+        next += 1
+    } else { progress.fresh.push(at) }
+    progress.lines.rows.push(row)
+}
+priv fn names_same(old: record.tables.domains.economy.CombatLogObserverRow, now: record.tables.domains.economy.CombatLogObserverRow) -> bool {
+    old.identity == now.identity && old.identity_2 == now.identity_2 && old.identity_3 == now.identity_3
+}
 
 /// All battles were handed over. `walked` is how the walk ended, with the number of its battles.
-pub fn Progress.finish(mut progress: Progress, walked: engine.memory.Outcome) { sys.missing() }
+pub fn Progress.finish(mut progress: Progress, walked: engine.memory.Outcome) {
+    let count = progress.battles.len()
+    progress.outcome = if progress.failure is .Some(why) { .Unavailable(why.clone()) }
+        else if walked is .Unavailable(why) { .Unavailable(why.clone()) }
+        else if walked.count() != count { .Unavailable("combat progress visits differ from parent census") }
+        else if walked is .Partial { unread, .. } { engine.memory.Outcome.counted(count, unread) }
+        else { .Rows(count) }
+}
 
 /// How many battles of this hour couldn't be read for their losses, for `LandEvents.tell`: 1 when all of them are missing. Stands from `finish` to the next `begin`.
-pub fn Progress.lost_reads(progress: Progress) -> u64 { sys.missing() }
+pub fn Progress.lost_reads(progress: Progress) -> u64 {
+    match progress.outcome {
+        .Rows(_) => 0
+        .Partial { unread, .. } => unread.to_u64()
+        .Unavailable(_) => 1
+    }
+}
 
-pub fn Progress.tell(mut progress: Progress, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables { sys.missing() }
+pub fn Progress.tell(mut progress: Progress, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables {
+    let losses = progress.tell_losses(at, stretch.at(.LandCombatProgress, at.hour))
+    Tables { progress: move losses, observers: progress.tell_lines(at, stretch.at(.CombatLogObservers, at.hour)) }
+}
+priv fn Progress.tell_losses(mut progress: Progress, at: collector.observe.events.market.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.land.LandCombatProgressRow> {
+    let refusal: Option<str> = if progress.outcome is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    if refusal is .Some(why) { return progress.held.missed(.LandCombatProgress, moment, at.is_forced, why) }
+    let equipment = std.mem.take(mut progress.equipment)
+    let battles = std.mem.take(mut progress.battles)
+    let told = progress.held.tell_noted(moment, progress.outcome, battles, { battle, mut record =>
+        for side in battle.sides {
+            record.number(side.len)
+            for entry in equipment[side.start..side.start + side.len] {
+                record.number(entry.variant)
+                record.number(entry.amount_raw.to_u64())
+            }
+        }
+        (uint.U128.from_u64(battle.combat), .Some(Lost { attackers: battle.sides[0].manpower, defenders: battle.sides[1].manpower }))
+    }, { battle => row_of(battle, equipment) })
+    progress.equipment = move equipment
+    progress.battles = move battles
+    told
+}
+priv fn row_of(battle: Fought, equipment: [engine.land.LossEntry]) -> record.tables.domains.land.LandCombatProgressRow {
+    record.tables.domains.land.LandCombatProgressRow {
+        combat: battle.combat
+        attacker_progress: record.rows.Retired { value: 0 }, defender_progress: record.rows.Retired { value: 0 }, direction_attacker: record.rows.Retired { value: 0 }, direction_province: record.rows.Retired { value: 0 }
+        attacker_manpower_loss: .Value(battle.sides[0].manpower), defender_manpower_loss: .Value(battle.sides[1].manpower)
+        attacker_equipment_losses: .Value(losses_in(battle.sides[0], equipment)), defender_equipment_losses: .Value(losses_in(battle.sides[1], equipment))
+    }
+}
+priv fn losses_in(side: engine.land.LossSpan, equipment: [engine.land.LossEntry]) -> Vec<record.tables.base.LandEquipmentLoss> {
+    Vec.from_fn(side.len) { i => record.tables.base.LandEquipmentLoss { variant: equipment[side.start + i].variant, amount_raw: equipment[side.start + i].amount_raw } }
+}
+
+priv fn Progress.tell_lines(mut progress: Progress, at: collector.observe.events.market.At, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
+    let why: Option<str> = progress.line_failure.clone()
+    if why.is_none() && progress.outcome is .Unavailable(reason) { why = .Some(reason.clone()) }
+    if why.is_none() && progress.outcome is .Partial { .. } { why = .Some("combat log observer census incomplete") }
+    if why is .Some(reason) {
+        progress.before.clear()
+        progress.told = .None
+        return progress.keys.missed(.CombatLogObservers, moment, at.is_forced, reason)
+    }
+    let stands = progress.keys.stands(moment) && (if progress.told is .Some((branch, hour)) { branch == moment.branch && hour >= moment.unbroken_since } else { false })
+    if !stands { progress.fresh = Vec.from_fn(progress.lines.rows.len()) { i => i } }
+    progress.number_fresh(!stands)
+    let told: collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> = .NotRead
+    if stands {
+        let rows: Vec<record.tables.domains.economy.CombatLogObserverRow> = Vec.with_capacity(progress.changed.len() + progress.fresh.len())
+        for i in progress.changed { rows.push(progress.lines.rows[i]) }
+        for i in progress.fresh { rows.push(progress.lines.rows[i]) }
+        let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(record.rows.Row.key(row)) for row in rows]
+        for i in 0..progress.is_there.len() { if !progress.is_there[i] { covers.push(collector.projection.Range.one(record.rows.Row.key(progress.before.rows[i]))) } }
+        told = progress.keys.tell(moment, covers, move rows)
+    } else {
+        let all = progress.lines.rows.clone()
+        told = progress.keys.tell_whole(moment, .Rows(all.len()), move all)
+    }
+    progress.told = .Some((moment.branch, moment.hour))
+    let old = std.mem.replace(mut progress.before, Lines.new())
+    progress.before = std.mem.replace(mut progress.lines, move old)
+    told
+}
+/// Gives the lines that are new their numbers, behind the highest one of the last hour and in the order of what they are about.
+priv fn Progress.number_fresh(mut progress: Progress, is_anew: bool) {
+    let next: u64 = 0
+    if !is_anew { for row in progress.before.rows { next = std.num.max(next, row.ordinal + 1) } }
+    let order = std.mem.take(mut progress.fresh)
+    order.sort_by_key { i => place_of(progress.lines.rows[i]) }
+    for i in order {
+        progress.lines.rows[i].ordinal = next
+        next += 1
+    }
+    progress.fresh = move order
+}
+
+/// `semantic_key` as something that can be ordered: the battle, the side with the kind, the item, the index.
+priv fn place_of(row: record.tables.domains.economy.CombatLogObserverRow) -> (u64, u32, u64, u64) { (row.combat, (if row.attacker { 256u32 } else { 0 }) + row.kind.to_u32(), row.item, row.index) }
 
 /// The frame with the last tables is staged.
-pub fn Progress.settled(mut progress: Progress) { sys.missing() }
+pub fn Progress.settled(mut progress: Progress) { progress.is_open = false }

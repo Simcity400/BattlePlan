@@ -32,6 +32,8 @@ pub struct Neighbours {
     pub launch_bases: Option<record.tables.domains.presentation.LaunchNavalBases>
     /// How many theatres on land the reserved country has (K12).
     pub land_theatres: Option<u32>
+    /// How many countries the reserved country knows something of, and in which hour that was read (K7).
+    pub country_intel: Option<record.tables.domains.presentation.ReservedCountryIntelSample>
 }
 
 pub struct Countries {}

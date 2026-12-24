@@ -127,7 +127,7 @@ test "rockets are summed for the world, a country and a design, and what is unkn
     rockets.hear(Launch.Spent(0, -950_009, true), 5001, TANK)
     rockets.hear(Launch.Delivered(.Some(-2), true), 5001, TANK)
     let design = rocket_row(rockets, 5001, TANK)
-    assert (design.spent_raw, design.instant_raw, design.units, design.ticks, design.deliveries) == (-175_003i64, -950_009i64, -2i64, 2u64, 1u64) && design.exact && design.units_exact
+    assert (design.spent_raw, design.instant_raw, design.units) == (-175_003i64, -950_009i64, -2i64) && (design.ticks, design.deliveries) == (2u64, 1u64) && design.exact && design.units_exact
     // A country whose design is unknown, and a design whose country is.
     rockets.hear(Launch.Spent(0, 0, false), 5002, 0)
     assert rocket_row(rockets, 0, 0).exact && !rocket_row(rockets, 5002, 0).exact && rocket_row(rockets, 5001, 0).exact
@@ -165,7 +165,7 @@ test "construction keeps factory output, bank, repairs, carries and the cheat ap
         let told = rows_of(construction.tell(hour_at(24), day, stretch, .None, buildings([FIRST, SECOND], [RAIL])))
         construction.settled()
         let first = told[0]
-        assert (first.construction_raw, first.bank_raw, first.repair_raw, first.ticks, first.repair_ticks) == (95i64, 7i64, 38i64, 2i32, 1i32) && first.linked && !first.exact && !first.observed_since_creation
+        assert (first.construction_raw, first.bank_raw, first.repair_raw) == (95i64, 7i64, 38i64) && (first.ticks, first.repair_ticks) == (2i32, 1i32) && first.linked && !first.exact && !first.observed_since_creation
         let second = told[1]
         assert (second.instant_raw, second.construction_raw) == (1_000i64, 70i64) && second.linked && second.observed_since_creation && second.built_levels == .Value(.Some(2))
         let rail = told[2]
@@ -174,6 +174,22 @@ test "construction keeps factory output, bank, repairs, carries and the cheat ap
         construction.settled()
         assert rows_of(done).any({ row => row.line == FIRST && row.ended && row.completion == .Value(.Some(record.tables.domains.economy.ConstructionCompletion { hour: 47, cancelled: false })) })
     }
+}
+
+test "the queues of others become a census, and one that isn't whole names its table" {
+    let line = record.tables.domains.economy.ProductionLineRow {
+        handle: SECOND, country: 5001, kind: game.values.native.production_line.KIND_SHIP_REFIT, variant: SHIP, mio: 0, active_factories: 1, requested_factories: 1, cost_raw: 1, speed_raw: 1, produced_raw: record.rows.Retired { value: 0 }
+        priority: 0, amount: 1, max_factories: 5, efficiency_raw: 0
+    }
+    assert queued_lines(.Some(.Rows(1)), [line]) is .All(lines) && lines == [QueuedLine { handle: SECOND, country: 5001, variant: SHIP, mio: 0, is_refit: true }]
+    assert queued_lines(.None, [line]) is .NotRead && queued_lines(.Some(.Partial { rows: 1, unread: 1 }), [line]) is .Missing(.ProductionLines)
+    let rail = record.tables.domains.economy.RailwayConstructionRow {
+        id: RAIL, country: 5002, queue_ordinal: 0, active_factories: 0, cost: 0, speed: 0, produced: 0, priority: 0, amount: 1, created_hour: 0, base_level: 0, target_level: 1, cancelled: 0, current_segment: 0, remaining_cost: 0, route: [7, 8, 9]
+    }
+    let one = queued_constructions(.Some([.Rows(0), .Rows(1)]), [], [rail])
+    assert one is .All(all) && all.len() == 1 && all[0].is_railway && all[0].identity.country == 5002 && all[0].identity.route_first == .Some(7) && all[0].identity.route_last == .Some(9)
+    assert queued_constructions(.None, [], []) is .NotRead && queued_constructions(.Some([.Rows(0), .Unavailable("no")]), [], []) is .Missing(.RailwayConstruction)
+    assert queued_constructions(.Some([.Unavailable("no"), .Unavailable("no")]), [], []) is .Missing(.BuildingConstruction)
 }
 
 test "what can't be read of a construction ends the sums with the first reason of all" {

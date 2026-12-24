@@ -1,0 +1,125 @@
+/// Battles over hours, first with made-up sides of the game, then line by line.
+namespace collector.combat.progress
+
+priv const SIDE_ONE: u64 = 0x10000
+priv const SIDE_TWO: u64 = 0x20000
+priv const POOL_ITEMS: u64 = 0x30000
+priv const DESIGN: u64 = 0x40000
+priv const FIGHT: u64 = 0x7_0000_003e
+
+priv fn time_at(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn source_of(id: u64) -> engine.army.LandCombatSource { engine.army.LandCombatSource { pointer: 0x5000, id, sides: [SIDE_ONE, SIDE_TWO], attackers: engine.memory.List {}, defenders: engine.memory.List {}, provinces: engine.memory.List {} } }
+
+/// Two sides without lists but for one piece of equipment that the attackers have lost `amount` of.
+priv fn sides(manpower: i32, amount: i64, progress: u64) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = []
+    let observer = engine.army.LandCombatant.STATS_OBSERVER.offset
+    let pool_table = engine.equipment.EquipmentVariantPool.VTABLE_RVA.at
+    for (side, lost, count) in [(SIDE_ONE, manpower, 1u32), (SIDE_TWO, 13, 0)] {
+        let bytes: Vec<u8> = Vec.filled(752, 0)
+        bytes.put_u64_le(0, engine.land.StatsObserver.VTABLE_RVA.at)
+        bytes.put_u32_le(engine.land.StatsObserver.MANPOWER_LOSS.offset, lost.to_u32())
+        let pool = engine.land.StatsObserver.EQUIPMENT_LOSSES.offset
+        bytes.put_u64_le(pool, pool_table)
+        bytes.put_u64_le(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, POOL_ITEMS)
+        bytes.put_u32_le(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset + 8, 4)
+        bytes.put_u32_le(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset + 12, count)
+        bytes.put_u64_le(0x58, engine.land.LoggedSide.VTABLE_RVA.at)
+        for at in engine.land.LoggedSide.POOLS { bytes.put_u64_le(0x58 + at, pool_table) }
+        bytes.put_u64_le(0x268, progress)
+        stretches.push(engine.memory.Stretch { address: side + observer, bytes: move bytes })
+    }
+    let item: Vec<u8> = Vec.filled(16, 0)
+    item.put_u64_le(0, DESIGN)
+    item.put_u64_le(engine.equipment.EquipmentEntry.AMOUNT.offset, amount.to_u64())
+    stretches.push(engine.memory.Stretch { address: POOL_ITEMS, bytes: move item })
+    let design: Vec<u8> = Vec.filled(16, 0)
+    design.put_u64_le(0, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    design.put_u64_le(8, 0x1_0000_0046)
+    stretches.push(engine.memory.Stretch { address: DESIGN, bytes: move design })
+    engine.memory.Image.new(move stretches)
+}
+priv fn play_hour(mut progress: Progress, hour: i32, move image: engine.memory.Image, stretch: collector.projection.Stretch) -> Tables {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        progress.begin(time_at(hour))
+        progress.visit(source_of(FIGHT))
+        progress.finish(.Rows(1))
+        progress.tell(time_at(hour), stretch)
+    }
+}
+
+test "a battle's losses are told when they change, and one that can't be read is never told as nothing lost" {
+    let progress = Progress.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 7)
+    let first = play_hour(mut progress, 7, sides(-7, 500, 40), stretch)
+    progress.settled()
+    assert first.progress is .Whole(rows) && rows.len() == 1 && rows[0].attacker_manpower_loss == .Value(-7) && rows[0].defender_manpower_loss == .Value(13)
+    assert first.progress is .Whole(all) && all[0].attacker_equipment_losses == .Value([record.tables.base.LandEquipmentLoss { variant: 0x1_0000_0046, amount_raw: 500 }])
+    let same = play_hour(mut progress, 8, sides(-7, 500, 41), stretch)
+    progress.settled()
+    // `b` of the state is the progress, which is taken anew once a day.
+    assert same.progress == .Same { on: 7 } && same.observers == .Same { on: 7 }
+    let more = play_hour(mut progress, 9, sides(-7, 501, 41), stretch)
+    progress.settled()
+    assert more.progress is .Changed { rows, .. } && rows.len() == 1
+    let broken = play_hour(mut progress, 10, engine.memory.Image.new([]), stretch)
+    progress.settled()
+    assert broken.progress is .Unavailable(_) && broken.observers is .Unavailable(_) && progress.lost_reads() == 1
+    let back = play_hour(mut progress, 11, sides(-7, 501, 41), stretch)
+    progress.settled()
+    assert back.progress is .Whole(_) && back.observers is .Whole(_) && progress.lost_reads() == 0
+}
+
+priv fn army_line(kind: u8, item: u64, words: [u64; 5]) -> record.tables.domains.economy.CombatLogObserverRow fails { game.Refused } { record.tables.domains.economy.CombatLogObserverRow.from_fact(FIGHT, true, kind, item, words)? }
+/// An hour whose lines are given, as if a battle's attackers had them.
+priv fn line_hour(mut progress: Progress, hour: i32, lines: [record.tables.domains.economy.CombatLogObserverRow], stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow> {
+    progress.begin(time_at(hour))
+    let (next, end): (u64, u64) = (0, 0)
+    if progress.before.blocks.lookup(FIGHT) is .Some(old) {
+        next = old.first
+        end = old.middle
+    }
+    let keeps_army = false
+    for line in lines { progress.take_line(line, mut next, end, mut keeps_army) }
+    let count = progress.lines.rows.len()
+    let _ = progress.lines.blocks.insert(FIGHT, Block { first: 0, middle: count, end: count })
+    progress.finish(.Rows(0))
+    progress.tell(time_at(hour), stretch).observers
+}
+
+test "a line keeps its number and its amounts as long as it is about the same" {
+    let progress = Progress.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 7)
+    let state = army_line(20, 0, [1, 2, 3, 0, 0])?
+    let army = army_line(24, 0, [71, 0, 0, 0, 0])?
+    let harm = army_line(26, 0, [0, 72, 10, 0, 0])?
+    let first = line_hour(mut progress, 7, [state, army, harm], stretch)
+    progress.settled()
+    assert first is .Whole(rows) && [row.ordinal for row in rows] == [0u64, 1, 2]
+    // The damage has grown, which is told tomorrow; the state's third number is told now.
+    let next = line_hour(mut progress, 8, [army_line(20, 0, [5, 6, 4, 0, 0])?, army, army_line(26, 0, [0, 72, 25, 0, 0])?], stretch)
+    progress.settled()
+    assert next is .Changed { rows, .. } && rows.len() == 1 && rows[0].a == 1 && rows[0].b == 2 && rows[0].c == 4
+    // A counter comes in between, and another army stands in the place of the first: its damage is its own.
+    let other = line_hour(mut progress, 9, [state, army_line(21, 0, [9, 0, 0, 0, 0])?, army_line(24, 0, [88, 0, 0, 0, 0])?, army_line(26, 0, [0, 72, 25, 0, 0])?], stretch)
+    progress.settled()
+    assert other is .Changed { rows, gone, .. } && gone.is_empty() && rows.len() == 4 && [row.ordinal for row in rows] == [0u64, 1, 2, 3] && rows[2].a == 25 && rows[3].kind == 21
+    // At six all amounts are taken anew.
+    let daily = line_hour(mut progress, 30, [army_line(20, 0, [5, 6, 3, 0, 0])?], stretch)
+    progress.settled()
+    assert daily is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].a == 5 && gone.len() == 3
+    // Nobody staged this one, so the numbers begin again.
+    let _ = line_hour(mut progress, 31, [state], stretch)
+    let anew = line_hour(mut progress, 32, [army, harm], collector.projection.Stretch.from_hour(1, 32))
+    assert anew is .Whole(rows) && [row.ordinal for row in rows] == [0u64, 1]
+}
+
+test "the count of the walk and that of the battles must agree" {
+    let progress = Progress.new()
+    progress.begin(time_at(7))
+    progress.finish(.Rows(2))
+    assert progress.lost_reads() == 1 && progress.outcome == .Unavailable("combat progress visits differ from parent census")
+    progress.finish(.Partial { rows: 0, unread: 3 })
+    assert progress.lost_reads() == 3
+    assert progress.tell(time_at(7), collector.projection.Stretch.from_hour(1, 7)).observers == .Unavailable("combat log observer census incomplete")
+}
