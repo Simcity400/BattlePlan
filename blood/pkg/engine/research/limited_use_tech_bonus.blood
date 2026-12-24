@@ -1,0 +1,13 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct LimitedUseTechBonus {}
+
+pub const LimitedUseTechBonus.AHEAD_REDUCTION: engine.memory.Field<LimitedUseTechBonus, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const LimitedUseTechBonus.ID: engine.memory.Field<LimitedUseTechBonus, i32> = engine.memory.Field { offset: 0x30 }
+pub const LimitedUseTechBonus.NAME: engine.memory.Field<LimitedUseTechBonus, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+pub const LimitedUseTechBonus.SPEED_BONUS: engine.memory.Field<LimitedUseTechBonus, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const LimitedUseTechBonus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1918 }
+
+@derive(Eq)
+pub struct LimitedUseTechBonusValue { pub id: i32, pub name: ResearchInputsText, pub ahead_reduction_raw: i64, pub speed_bonus_raw: i64 }

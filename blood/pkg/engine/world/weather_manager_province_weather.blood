@@ -1,0 +1,35 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct WeatherManagerProvinceWeather {}
+
+pub fn WeatherManagerProvinceWeather.clock_fields() -> [engine.memory.Part; 1] { sys.missing() }
+pub const WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES: u64 = 36
+pub const WeatherManagerProvinceWeather.CLOCK_STRIDE: u64 = 0x330
+pub fn WeatherManagerProvinceWeather.fields() -> [engine.memory.Part; 8] { sys.missing() }
+pub const WeatherManagerProvinceWeather.ID: engine.memory.Field<WeatherManagerProvinceWeather, u32> = engine.memory.Field { offset: 0x8 }
+pub const WeatherManagerProvinceWeather.MODIFIERS: engine.memory.Field<WeatherManagerProvinceWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const WeatherManagerProvinceWeather.RECORD_BYTES: u64 = 61
+pub const WeatherManagerProvinceWeather.STRIDE: u64 = 0x180
+pub const WeatherManagerProvinceWeather.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f4098 }
+
+@derive(Eq)
+pub struct WeatherManagerProvinceWeatherRow {
+    pub id: u32
+    pub snow: i64
+    pub permanent_snow: i64
+    pub display_snow: u8
+    pub display_mud: u8
+    pub raw_mud: u8
+    pub temperature: i64
+    pub drift: i64
+    pub staged_temperature: i64
+    pub working_drift: i64
+    pub local_hour: i32
+    pub night_factor: i64
+}
+
+pub fn WeatherManagerProvinceWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerProvinceWeatherRow fails { engine.memory.Refused } { sys.missing() }
+pub fn WeatherManagerProvinceWeather.fill_clock_record(record: [u8], copied: u64, mut row: WeatherManagerProvinceWeatherRow) fails { engine.memory.Refused } { sys.missing() }
+pub fn WeatherManagerProvinceWeather.read_static_modifiers(list: engine.memory.List, definition_vtable: u64, mut out: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WeatherManagerProvinceWeather.static_modifier_list(header: [u8; 16]) -> Option<engine.memory.List> { sys.missing() }

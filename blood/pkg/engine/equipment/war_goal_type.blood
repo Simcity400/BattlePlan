@@ -1,0 +1,6 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct WarGoalType {}
+
+pub fn WarGoalType.token(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

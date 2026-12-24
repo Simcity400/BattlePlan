@@ -1,0 +1,12 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalUnitTransfer {}
+
+pub const NavalUnitTransfer.HANDLE: engine.memory.Field<NavalUnitTransfer, u64> = engine.memory.Field { offset: 0x8 }
+pub const NavalUnitTransfer.UNITS: engine.memory.Field<NavalUnitTransfer, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const NavalUnitTransfer.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea3a0 }
+
+pub struct SpeedInputs {}
+
+pub fn SpeedInputs.evaluate(move inputs: SpeedInputs) -> i64 { sys.missing() }

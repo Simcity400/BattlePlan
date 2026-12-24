@@ -1,0 +1,13 @@
+namespace engine.land
+
+pub struct CombatSources {}
+
+pub struct CombatSourcesImages {}
+
+pub struct DivisionImage {}
+
+pub fn CombatSourcesImages.clear(mut images: CombatSourcesImages) { sys.missing() }
+pub fn CombatSourcesImages.capture(mut images: CombatSourcesImages, armies: [u64]) needs { engine.memory.Game } { sys.missing() }
+pub fn CombatSourcesImages.division(images: CombatSourcesImages, row: u64, army: u64) -> DivisionImage needs { engine.memory.Game } { sys.missing() }
+pub fn CombatSources.new() -> CombatSources { sys.missing() }
+pub fn CombatSources.clear(mut sources: CombatSources) { sys.missing() }

@@ -1,0 +1,7 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct ManpowerValueEntry {}
+
+pub const ManpowerValueEntry.COUNT: engine.memory.Field<ManpowerValueEntry, i32> = engine.memory.Field { offset: 0x4 }
+pub const ManpowerValueEntry.STRIDE: u64 = 0x8

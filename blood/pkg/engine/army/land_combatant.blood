@@ -1,0 +1,24 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct LandCombatant {}
+
+pub const LandCombatant.AIR_KILLS: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x160 }
+pub const LandCombatant.AIR_STRENGTH_DAMAGE: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x168 }
+pub const LandCombatant.AIR_SUPPORT: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+pub const LandCombatant.ANTI_AIR_ATTACK: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x158 }
+pub const LandCombatant.COMBAT: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x18 }
+pub const LandCombatant.COMMITTED: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+pub const LandCombatant.COUNTRIES: engine.memory.Field<LandCombatant, u64> = engine.memory.Field { offset: 0x38 }
+pub const LandCombatant.FLAGS: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const LandCombatant.IS_ATTACKER: engine.memory.Field<LandCombatant, u8> = engine.memory.Field { offset: 0xd8 }
+pub const LandCombatant.ORGANISATION_LOSS_COUNT: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x1cc }
+pub const LandCombatant.ORGANISATION_LOSS_WINDOW: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x198 }
+pub const LandCombatant.OUTCOME_FLAGS: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x4b8 }
+pub const LandCombatant.PROGRESS: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x438 }
+pub const LandCombatant.RESERVES: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
+pub const LandCombatant.SECONDARY_COUNTRIES: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+pub const LandCombatant.STATS_OBSERVER: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x1d0 }
+pub const LandCombatant.TACTIC: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x130 }
+pub const LandCombatant.UNITS: engine.memory.Field<LandCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const LandCombatant.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a236a0 }

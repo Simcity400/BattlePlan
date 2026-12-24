@@ -1,0 +1,14 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct RailwayMutations {}
+
+pub fn RailwayMutations.mutations() -> [(AdvisorMutationsMutationSite, RailwayMutationsReceiver); 9] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum RailwayMutationsReceiver { Province, Info, CooldownList, Every }
+
+pub fn RailwayMutations.province(info: u64) -> Option<u32> needs { engine.memory.Game } { sys.missing() }
+pub fn RailwayMutationsReceiver.handle(receiver: RailwayMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn RailwayMutationsReceiver.own(receiver: RailwayMutationsReceiver) -> RailwayMutationsReceiver { sys.missing() }
+pub fn RailwayMutationsReceiver.renames(receiver: RailwayMutationsReceiver) -> bool { sys.missing() }

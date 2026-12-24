@@ -1,0 +1,14 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct RaidTooltipOperands {}
+
+@derive(Copy, Eq)
+pub struct RaidTooltipOperandsRow { pub raid: u64, pub ordinal: u32, pub kind: u32, pub key: u32, pub raw: i64 }
+
+pub struct RaidTooltipOperandsSink {}
+
+pub fn RaidTooltipOperands.field<T: engine.memory.Raw>(at: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidTooltipOperands.unit(handle: u64, vtable: exe.Rva) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidTooltipOperands.wing(game: u64, pointer: u64, mut sink: RaidTooltipOperandsSink) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidTooltipOperandsRow.key(row: RaidTooltipOperandsRow) -> u64 { sys.missing() }

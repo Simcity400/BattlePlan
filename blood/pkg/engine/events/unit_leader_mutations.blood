@@ -1,0 +1,9 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct UnitLeaderMutations {}
+
+pub const UnitLeaderMutations.DEPLOYMENT_PAYMENTS: [u64; 2] = [32, 33]
+pub const UnitLeaderMutations.EXILE_GENERATION: u64 = 15
+pub const UnitLeaderMutations.EXILE_REMOVAL: u64 = 16
+pub fn UnitLeaderMutations.mutations() -> [AdvisorMutationsMutationSite; 34] { sys.missing() }

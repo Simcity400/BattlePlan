@@ -1,0 +1,26 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalAirEfficiencyInputs {}
+
+@derive(Copy, Eq)
+pub struct NavalAirEfficiencyInputsModifier { pub raw: i64, pub present: u8 }
+
+@derive(Eq)
+pub struct NavalAirEfficiencyInputsRow {
+    pub source: u8
+    pub pool_type_flags: u64
+    pub mission: i32
+    pub container_present: u8
+    pub base_crowding: i64
+    pub night: i64
+    pub modifiers: [NavalAirEfficiencyInputsModifier; 3]
+    pub modifier_metadata: [[u32; 2]; 4]
+    pub feature_flags: u32
+    pub eligibility_callback: u8
+}
+
+@derive(Copy, Eq)
+pub struct WingKill { pub wing: u64, pub index: u32, pub category: u64, pub count: i32 }
+
+pub fn NavalAirEfficiencyInputs.wing(reference: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

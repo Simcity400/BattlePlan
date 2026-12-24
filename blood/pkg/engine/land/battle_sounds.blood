@@ -1,0 +1,26 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct BattleSounds {}
+
+@derive(Copy, Eq)
+pub struct BattleSoundsDemand { pub battles: u64, pub provinces: u64 }
+
+@derive(Copy, Eq)
+pub struct BattleSoundsRow {
+    pub ordinal: u32
+    pub center_x: u32
+    pub center_z: u32
+    pub radius: u32
+    pub provinces_start: u64
+    pub provinces_len: u64
+    pub sounding: bool
+    pub object: u64
+}
+
+pub struct BattleSoundsWalk { pub outcome: engine.memory.Outcome, pub provinces: u64, pub required: BattleSoundsDemand }
+
+pub fn BattleSounds.walk(mut rows: Vec<BattleSoundsRow>, mut provinces: Vec<u32>) -> BattleSoundsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn BattleSoundsDemand.raise(mut demand: BattleSoundsDemand, other: BattleSoundsDemand) { sys.missing() }
+pub fn BattleSoundsDemand.max(demand: BattleSoundsDemand, other: BattleSoundsDemand) -> BattleSoundsDemand { sys.missing() }
+pub fn BattleSoundsRow.key(row: BattleSoundsRow) -> uint.U128 { sys.missing() }

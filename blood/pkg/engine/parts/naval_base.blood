@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NavalBase {}
+
+pub const NavalBase.HOLDER: engine.memory.Field<NavalBase, u64> = engine.memory.Field { offset: 0x8 }
+pub const NavalBase.HOLDER_COUNTRY: engine.memory.Field<NavalBase, u32> = engine.memory.Field { offset: 0x10 }
+pub const NavalBase.PROVINCE_ID: engine.memory.Field<NavalBase, u32> = engine.memory.Field { offset: 0x10 }
+pub const NavalBase.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef8b0 }

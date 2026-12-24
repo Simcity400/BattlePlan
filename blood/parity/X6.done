@@ -1,10 +1,10 @@
 Unit X6: pkg/x86, pkg/lua
-commit     bb063f2174 on blood/X6, with t3/rewrite-repo-in-blood-1 at 7fb22e2a82 merged last. Behind it only cases were added to
-           pkg/lua/lua_tests.blood, and this file.
+commit     7f68938665 on blood/X6, with t3/rewrite-repo-in-blood-1 at 7fb22e2a82 merged last. Behind it only this file.
 reference  19f46a0997, whose Cargo.lock pins iced-x86 1.22.0, mlua 0.12.3 and lua-src 551.1.1 (Lua 5.1.5)
-compiler   the pin of blood/toolchain/pin.toml; and all of it once more with our patched one of 2026-12-24, 03:41 (SHA-256 6e0d934b...)
-reader     an independent review of 5470f9967f: "holds, nothing blocks". Its five points are closed. What came after it
-           (values.blood, the tests, compare.py) has had no second reader.
+compiler   the pin of blood/toolchain/pin.toml. Our patched one of 2026-12-24, 03:41 (SHA-256 6e0d934b...) checks and tests both
+           packages; its program went through the whole comparison at bb063f2174.
+reader     an independent review of 5470f9967f and a second one of a21844804b: both "holds". What the second one found is
+           repaired; that repair (writes.blood, script.c, the tests, compare.py) has had no reader yet.
 
 COMPARED
 python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR
@@ -16,26 +16,27 @@ python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR
     PASS  noise: 0 differ of 100663296 places, 79734535 instructions
     PASS  game: 0 differ of 41477120 places, 39281248 instructions
     PASS  functions: 0 differ of 9620950 places, 9620000 instructions
-    PASS  lua: 0 differ of 2,043,360 lines; 15 more differ as parity/X6.toml allows
+    PASS  lua: 0 differ of 2,043,544 lines; 17 more differ as parity/X6.toml allows
+    PASS  tests: those of pkg/x86
+    PASS  tests: those of pkg/lua
     0 failed
-The program built by the patched compiler prints the same.
+X6.toml says how many lines each allowed difference has, and any other number fails.
 
 WRONG VALUES
 python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR --wrong
-    16 wrong values, 8 in pkg/x86 and 8 in pkg/lua, one at a time: the comparison found every one, and the unchanged code
-    agreed. The packages' own tests found 14 of them; the cases for the other two (2^63, the 101st fallback table) were
-    added afterwards and find them.
-    The run was cut in two: --only facts --only lua ran by itself, with programs that were not optimised.
+    24 wrong values, 13 in pkg/x86 and 11 in pkg/lua, one at a time. The packages' own tests find every one, and --wrong
+    fails if they don't. The comparison finds the 17 whose part isn't `tests`: the 10 of pkg/lua in this state, the 7 of
+    pkg/x86 at bb063f2174 (the decoder and the comparison's program are the same since).
+    The run was cut in pieces: --only lua, --only tests, and every wrong value against the packages' own tests alone.
 
 TESTS
 python tools/blood.py test pkg/x86 pkg/lua
-    ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0
-Also with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1 and BLOOD_RT_GUARD=1. With the two cases above, pkg/lua alone: 9 passed.
+    ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+On Windows, there also with BLOOD_RT_SCRUB=1 and BLOOD_RT_GUARD=1, and on Linux (Boat, and WSL with --release).
 The old code has no unit tests for these two. check: ok. lint: 0 findings. python tools/ci.py check: success.
 
 catch_unwind: neither crate of the old code has one. mlua catches panics of its callbacks; ours calls no Blood from Lua.
-Linux: facts and Lua give the answers above, but for the largest text that fits under the memory limit (Lua's buffer is
-BUFSIZ, which is another size there). The earlier state was compared there on cases, game and functions too. Of the tests,
-the 8 that pkg/lua had then pass unoptimised and the 4 of pkg/x86 with --release; without it GNU ld refuses those ("TLS
-definition mismatches non-TLS reference"), as it does for other units.
+Linux: Lua gives the answers above, but for the largest text that fits under the memory limit (Lua's buffer is BUFSIZ,
+which is another size there). Facts, cases, game and functions were compared there in earlier states. With GNU ld an
+unoptimised test of pkg/x86 does not link there ("TLS definition mismatches non-TLS reference"); with LLD it does.
 speed: not timed.

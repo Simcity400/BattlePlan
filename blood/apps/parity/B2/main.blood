@@ -1,0 +1,53 @@
+/// Our side of the comparison of unit B2. `compare.sh` runs it beside the Rust programs.
+namespace parity_b2
+
+priv fn hexadecimal_rows(path: str) -> Vec<Vec<u64>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let rows: Vec<Vec<u64>> = []
+    for line in std.sys.Fs.read_text(path)?.split("\n") {
+        if line == "" { continue }
+        let row: Vec<u64> = []
+        for number in line.split(" ") {
+            let at: u64 = 0
+            row.push(std.bytes.parse_u64(number, 16, mut at)?)
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+priv const USAGE: str = "usage: parity_b2 [alone] sites KEYS.txt PLAN.txt EXE... | parity_b2 tables PLAN.txt GAME | parity_b2 pin EXE | parity_b2 files GAME... | parity_b2 synthetic"
+
+priv fn run(arguments: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { exe.Invalid, exe.Withheld, std.sys.IoError, std.Malformed, std.Overflow } {
+    if arguments.len() >= 4 && arguments[0] == "sites" {
+        let keys = [row[0] for row in hexadecimal_rows(arguments[1])?]
+        let plan = hexadecimal_rows(arguments[2])?
+        for path in arguments[3..] { std.sys.Stdio.write_out(sites(std.sys.Fs.read(path)?, keys, plan)?)? }
+    } else if arguments.len() == 3 && arguments[0] == "tables" {
+        let plan = hexadecimal_rows(arguments[1])?
+        let installed = exe.tables.Tables.from_game(arguments[2])?
+        let documentation: Result<str, str> = if (try installed.tables.variables.get_view()) is .Err(withheld) { .Err(withheld.reason.clone()) } else { .Ok(exe.variables.documentation(arguments[2])?) }
+        std.sys.Stdio.write_out(tables(plan, std.sys.Fs.read(std.path.join(arguments[2], "hoi4.exe"))?, documentation)?)?
+    } else if arguments.len() >= 2 && arguments[0] == "files" { for folder in arguments[1..] { std.sys.Stdio.write_out(files(folder))? }
+    } else if arguments.len() == 2 && arguments[0] == "pin" { std.sys.Stdio.write_out(pin(std.sys.Fs.read(arguments[1])?)?)? }
+    else if arguments.len() == 1 && arguments[0] == "synthetic" { std.sys.Stdio.write_out(synthetic()?)? }
+    else { fail exe.Invalid { why: USAGE } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let why = try {
+            let arguments = std.os.args()
+            // The game's own process has no thread pool to give, so the same must come out one after the other.
+            if arguments.len() > 1 && arguments[0] == "alone" { provide { std.tasks.Tasks.Deterministic } { run(arguments[1..])? } } else { run(arguments)? }
+            ""
+        } catch {
+            exe.Invalid { why } => why.clone()
+            exe.Withheld { part, reason } => "$part withheld: $reason"
+            std.sys.IoError { .. } => "a file could not be read"
+            std.Malformed { .. } | std.Overflow { .. } => "a list holds something other than hexadecimal numbers"
+        }
+        if why == "" { return 0 }
+        std.sys.Stdio.eprintln(why)
+    }
+    1
+}

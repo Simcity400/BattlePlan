@@ -1,0 +1,16 @@
+namespace engine.country
+
+pub struct NativeReferenceContext {}
+
+pub struct NativeReferenceMemo {}
+
+pub fn NativeReferenceContext.canonical_slot(context: NativeReferenceContext, raw: u32) -> Result<u32, engine.memory.Refused> { sys.missing() }
+pub fn NativeReferenceContext.resolve(context: NativeReferenceContext, raw: u32) -> Result<engine.memory.Country, engine.memory.Refused> { sys.missing() }
+pub fn NativeReferenceMemo.vacant() -> NativeReferenceMemo { sys.missing() }
+pub fn NativeReferenceMemo.try_with_capacity(raw_references: u64, links: u64) -> NativeReferenceMemo { sys.missing() }
+pub fn NativeReferenceMemo.reset(mut memo: NativeReferenceMemo, game_state: u64) needs { exe.sites.Sites } { sys.missing() }
+pub fn NativeReferenceMemo.reserve(mut memo: NativeReferenceMemo, raw_references: u64, links: u64) { sys.missing() }
+pub fn NativeReferenceMemo.r#view(memo: NativeReferenceMemo, game_state: u64) -> NativeReferenceContext needs { engine.memory.Game } { sys.missing() }
+pub fn NativeReferenceMemo.raw_required(memo: NativeReferenceMemo) -> u64 { sys.missing() }
+pub fn NativeReferenceMemo.link_required(memo: NativeReferenceMemo) -> u64 { sys.missing() }
+pub fn NativeReferenceMemo.allocated_bytes(memo: NativeReferenceMemo) -> u64 { sys.missing() }

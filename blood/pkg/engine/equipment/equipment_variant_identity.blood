@@ -1,0 +1,9 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentVariantIdentity {}
+
+pub const EquipmentVariantIdentity.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ce250 }
+
+pub fn EquipmentVariantIdentity.identity(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EquipmentVariantIdentity.identity_from_header(expected: u64, bytes: [u8; 16]) -> u64 fails { engine.memory.Refused } { sys.missing() }

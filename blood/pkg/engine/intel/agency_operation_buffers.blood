@@ -1,0 +1,23 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct AgencyOperationBuffers {}
+
+@derive(Copy, Eq)
+pub struct AgencyOperationBuffersEntry {
+    pub definition: u32
+    pub country: u32
+    pub duration: Option<i32>
+    pub operation: u64
+    pub state: Option<u32>
+}
+
+@derive(Copy, Eq)
+pub struct AgencyOperationBuffersRow { pub entries_start: u64, pub counts: [u64; 5] }
+
+@derive(Eq)
+pub struct AgencyOperationBuffersWalk { pub outcome: engine.memory.Outcome, pub entries_len: u64, pub required_entries: u64 }
+
+pub fn AgencyOperationBuffers.speed_key() -> engine.world.NamedKey { sys.missing() }
+pub fn AgencyOperationBuffers.walk(state: u64, mut rows: Vec<AgencyOperationBuffersRow>, mut entries: Vec<AgencyOperationBuffersEntry>, mut speed: engine.world.NamedKey) -> AgencyOperationBuffersWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AgencyOperationBuffersEntry.key(entry: AgencyOperationBuffersEntry) -> (u8, u32, u64) { sys.missing() }

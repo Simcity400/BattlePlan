@@ -1,0 +1,17 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct DivisionLandInputs {}
+
+@derive(Copy, Eq)
+pub struct DivisionLandInputsContributor { pub country: u32, pub amount: i32 }
+
+@derive(Copy, Eq)
+pub struct DivisionLandInputsRow { pub division: u64, pub start: u64, pub len: u64, pub naval_transfer: bool }
+
+pub struct DivisionLandInputsScratch { pub pointers: Vec<u64>, pub ordinals: Vec<u64>, pub first: Vec<[u8; 16]> }
+
+pub struct DivisionLandInputsWalk { pub outcome: engine.memory.Outcome, pub contributors: u64, pub required_contributors: u64 }
+
+pub fn DivisionLandInputs.capture(sources: [engine.army.DivisionSeed], source: engine.memory.Outcome, mut rows: Vec<DivisionLandInputsRow>, mut contributors: Vec<DivisionLandInputsContributor>, mut scratch: DivisionLandInputsScratch) -> DivisionLandInputsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DivisionLandInputsRow.key(row: DivisionLandInputsRow) -> (u32, u32, u8, u16, u32) { sys.missing() }

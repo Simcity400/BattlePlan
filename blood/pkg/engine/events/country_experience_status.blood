@@ -1,0 +1,20 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct CountryExperienceStatus {}
+
+@derive(Eq)
+pub struct CountryExperienceStatusRow {
+    pub country: u32
+    pub army_raw: i64
+    pub army_daily_raw: i64
+    pub army_daily_training_raw: i64
+    pub navy_raw: i64
+    pub navy_daily_raw: i64
+    pub navy_daily_training_raw: i64
+    pub air_raw: i64
+    pub air_daily_raw: i64
+    pub armies_for_training_raw: i64
+}
+
+pub fn CountryExperienceStatus.walk(game_state: u64, mut output: Vec<CountryExperienceStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

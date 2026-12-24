@@ -1,0 +1,187 @@
+/// The DLC and mods that the running game was started with, as its own content manager lists them.
+namespace engine.deploy
+
+/// The game's `CDlcManager`.
+@derive(Copy)
+pub struct ContentManager {}
+pub const ContentManager.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x034f_83a8 }
+pub const ContentManager.DLC_FILTER_STRINGS: engine.memory.Field<ContentManager, engine.memory.List> = engine.memory.Field { offset: 0x50 }
+pub const ContentManager.REQUESTED_MODS: engine.memory.Field<ContentManager, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const ContentManager.DLCS: engine.memory.Field<ContentManager, ContentMap> = engine.memory.Field { offset: 0xa0 }
+pub const ContentManager.MODS: engine.memory.Field<ContentManager, ContentMap> = engine.memory.Field { offset: 0xb0 }
+
+/// Its two maps from a descriptor's path to the content.
+@derive(Copy)
+pub struct ContentMap {}
+pub const ContentMap.HEAD: engine.memory.Field<ContentMap, engine.memory.Object<engine.memory.TreeNode>> = engine.memory.Field { offset: 0 }
+pub const ContentMap.COUNT: engine.memory.Field<ContentMap, u64> = engine.memory.Field { offset: 0x08 }
+/// Where a node of the map keeps its content.
+pub const ContentMap.VALUE: engine.memory.Field<engine.memory.TreeNode, Content> = engine.memory.Field { offset: 0x40 }
+
+@derive(Copy)
+pub struct Content {}
+pub const Content.NAME: engine.memory.Field<Content, engine.memory.Text> = engine.memory.Field { offset: 0x08 }
+pub const Content.DESCRIPTOR: engine.memory.Field<Content, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
+pub const Content.PATH: engine.memory.Field<Content, engine.memory.Text> = engine.memory.Field { offset: 0x68 }
+pub const Content.KIND: engine.memory.Field<Content, engine.memory.Place> = engine.memory.Field { offset: 0x248 }
+pub const Content.DLC_REPORTED_ACTIVE: engine.memory.Field<Content, u8> = engine.memory.Field { offset: 0x298 }
+
+/// A DLC or a mod. `reported_active` is the game's own word for a DLC; for a mod it says that the mod was asked for.
+@derive(Eq)
+pub struct ContentRow { pub name: Vec<u8>, pub descriptor: Vec<u8>, pub reported_active: bool }
+
+/// All that the content manager lists. The outcome of a list says whether its rows are all there.
+@derive(Eq)
+pub struct Deployment {
+    pub dlc_filter_strings: Vec<Vec<u8>> = []
+    pub requested_mods: Vec<Vec<u8>> = []
+    pub dlcs: Vec<ContentRow> = []
+    pub mods: Vec<ContentRow> = []
+    pub dlc_filter_strings_outcome: engine.memory.Outcome
+    pub requested_mods_outcome: engine.memory.Outcome
+    pub dlcs_outcome: engine.memory.Outcome
+    pub mods_outcome: engine.memory.Outcome
+}
+
+pub fn read_deployment() -> Deployment needs { engine.memory.Game } {
+    let manager: engine.memory.Object<ContentManager> = engine.memory.Object { address: root(ContentManager.SINGLETON_RVA) }
+    let missing = engine.memory.Outcome.Unavailable("DLC/mod manager is unreadable or not constructed")
+    let found = Deployment { dlc_filter_strings_outcome: missing.clone(), requested_mods_outcome: missing.clone(), dlcs_outcome: missing.clone(), mods_outcome: move missing }
+    if manager.address == 0 { return found }
+    let read = try push_strings(manager.part(ContentManager.DLC_FILTER_STRINGS).address, mut found.dlc_filter_strings)
+    found.dlc_filter_strings_outcome = engine.memory.Outcome.of(read, mut found.dlc_filter_strings, 0)
+    read = try push_strings(manager.part(ContentManager.REQUESTED_MODS).address, mut found.requested_mods)
+    found.requested_mods_outcome = engine.memory.Outcome.of(read, mut found.requested_mods, 0)
+    read = try push_contents(manager.part(ContentManager.DLCS), .None, mut found.dlcs)
+    found.dlcs_outcome = engine.memory.Outcome.of(read, mut found.dlcs, 0)
+    if found.requested_mods_outcome is .Rows(_) {
+        read = try push_contents(manager.part(ContentManager.MODS), .Some(found.requested_mods), mut found.mods)
+        found.mods_outcome = engine.memory.Outcome.of(read, mut found.mods, 0)
+    } else { found.mods_outcome = .Unavailable("complete requested mod list unavailable") }
+    found
+}
+
+/// What a global of the program points at, or 0.
+priv fn root(site: exe.Rva) -> u64 needs { engine.memory.Game } {
+    let .Some(global) = exe.sites.at(site) else { return 0 }
+    engine.memory.read<u64>(global) ?? 0
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+priv fn push_strings(array: u64, mut rows: Vec<Vec<u8>>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(array, engine.memory.Text.STRIDE) else { return refused("content string array unreadable or invalid")? }
+    for index in 0..list.count {
+        let .Some(address) = list.element(index, engine.memory.Text.STRIDE) else { return refused("requested content address overflow")? }
+        rows.push(content_text(address, "content string unreadable or exceeds prepared storage", "content string contains an interior NUL")?)
+    }
+}
+priv fn has(bytes: [u8], wanted: u8) -> bool {
+    for byte in bytes { if byte == wanted { return true } }
+    false
+}
+priv fn content_text(address: u64, unreadable: str, interior_nul: str) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = engine.memory.read_text(address) catch { engine.memory.Refused { .. } => refused(unreadable)? }
+    if has(text, 0) { return refused(interior_nul)? }
+    text
+}
+
+priv fn link(node: engine.memory.Object<engine.memory.TreeNode>, which: engine.memory.Field<engine.memory.TreeNode, engine.memory.Object<engine.memory.TreeNode>>) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    reachable(node, which.offset)?
+    node.expect(which, "content pointer unreadable")?
+}
+/// A pointer out of the game may lie so high that a field of it lies nowhere.
+priv fn reachable(node: engine.memory.Object<engine.memory.TreeNode>, offset: u64) fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - node.address { return refused("content address overflow")? }
+}
+/// 1 in the head node, 0 in any other.
+priv fn sentinel_mark(node: engine.memory.Object<engine.memory.TreeNode>) -> Option<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if node.address == 0 { return .None }
+    reachable(node, engine.memory.TreeNode.NIL.offset)?
+    node.read(engine.memory.TreeNode.NIL)
+}
+
+/// The first node below `from`. `count` nodes are all there are.
+priv fn leftmost(from: engine.memory.Object<engine.memory.TreeNode>, head: engine.memory.Object<engine.memory.TreeNode>, count: u64) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let node = from
+    for _ in 0..count {
+        let left = link(node, engine.memory.TreeNode.LEFT)?
+        if left == head { return node }
+        node = left
+    }
+    refused("content map child cycle")?
+}
+
+/// `requested` holds the paths of the mods that were asked for, and is `.None` for the DLC.
+priv fn push_contents(map: engine.memory.Object<ContentMap>, requested: Option<view Vec<Vec<u8>>>, mut rows: Vec<ContentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let left = engine.memory.TreeNode.LEFT
+    let parent = engine.memory.TreeNode.PARENT
+    let right = engine.memory.TreeNode.RIGHT
+    let head = map.expect(ContentMap.HEAD, "content pointer unreadable")?
+    let count = map.expect(ContentMap.COUNT, "content map count unreadable")?
+    if sentinel_mark(head)? != .Some(1) { return refused("content map sentinel invalid or node limit exceeded")? }
+    let first = link(head, left)?
+    let last = link(head, right)?
+    let node = link(head, parent)?
+    if count == 0 {
+        if node != head || first != head || last != head { return refused("empty content map has live links")? }
+        return
+    }
+    if link(node, parent)? != head { return refused("content map root parent is not its sentinel")? }
+    if node != head { node = leftmost(node, head, count)? }
+    if node != first { return refused("content map leftmost node mismatch")? }
+    let read: u64 = 0
+    let before = head
+    while node != head {
+        if sentinel_mark(node)? != .Some(0) { return refused("content map node invalid")? }
+        if read == count { return refused("content map has more nodes than declared")? }
+        for side in [left, right] {
+            let child = link(node, side)?
+            if child != head && (child.address == 0 || link(child, parent)? != node) { return refused("content map child parent mismatch")? }
+        }
+        rows.push(content_row(node.part(ContentMap.VALUE), requested)?)
+        read += 1
+        before = node
+        let next = link(node, right)?
+        if next != head { node = leftmost(next, head, count)? }
+        else {
+            let child = node
+            node = link(child, parent)?
+            let steps: u64 = 0
+            while node != head && link(node, right)? == child {
+                if steps == count { return refused("content map parent cycle")? }
+                steps += 1
+                child = node
+                node = link(child, parent)?
+            }
+        }
+    }
+    if read != count || before != last { return refused("content map count or rightmost node mismatch")? }
+}
+
+priv fn content_row(content: engine.memory.Object<Content>, requested: Option<view Vec<Vec<u8>>>) -> ContentRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let descriptor = content_text(content.part(Content.DESCRIPTOR).address, "content descriptor unreadable or exceeds prepared storage", "content descriptor contains an interior NUL")?
+    let name = content.text(Content.NAME) catch { engine.memory.Refused { .. } => refused("content name unreadable or exceeds prepared storage")? }
+    let reported_active = if requested is .Some(paths) { paths.any { path => is_requested(path, descriptor) } } else { content.expect(Content.DLC_REPORTED_ACTIVE, "DLC active byte unreadable")? != 0 }
+    ContentRow { name: move name, descriptor: move descriptor, reported_active }
+}
+
+/// The game's own rule: a mod was asked for when the last two parts of the asked path, joined with `/`, are the path
+/// of its descriptor. A path with a backslash anywhere is split at backslashes alone.
+priv fn is_requested(path: [u8], descriptor: [u8]) -> bool {
+    let separator: u8 = if has(path, '\\') { '\\' } else { '/' }
+    let cut = path.len()
+    let cuts: [u64; 2] = [0, 0]
+    let found: u64 = 0
+    while found < 2 && cut > 0 {
+        cut -= 1
+        if path[cut] == separator {
+            cuts[found] = cut
+            found += 1
+        }
+    }
+    if found == 0 { return false }
+    let last = path[cuts[0] + 1..]
+    let folder = if found == 2 { path[cuts[1] + 1..cuts[0]] } else { path[..cuts[0]] }
+    descriptor.len() == folder.len() + 1 + last.len() && descriptor[..folder.len()] == folder && descriptor[folder.len()] == '/' && descriptor[folder.len() + 1..] == last
+}

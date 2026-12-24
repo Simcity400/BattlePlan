@@ -1,0 +1,37 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct CombatTactic {}
+
+pub const CombatTactic.COUNTER_ID: engine.memory.Field<CombatTactic, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub const CombatTactic.DATABASE_ENTRIES: u64 = 0x10
+pub const CombatTactic.DATABASE_RVA: exe.Rva = exe.Rva { at: 0x33df180 }
+pub const CombatTactic.ID: engine.memory.Field<CombatTactic, i32> = engine.memory.Field { offset: 0x98 }
+pub const CombatTactic.TOKEN: engine.memory.Field<CombatTactic, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+pub const CombatTactic.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2863970 }
+
+@derive(Eq)
+pub struct CombatTacticPreferred { pub outcome: engine.memory.Outcome, pub row: CombatTacticRow, pub pointer: u64, pub required_token_bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct CombatTacticRow { pub country: u32, pub tactic_id: i32, pub token_len: u64 }
+
+pub struct WeightContext { pub country_factor_raw: i64 }
+
+@derive(Copy, Eq)
+pub struct WeightRow {
+    pub country: u32
+    pub tactic_id: i32
+    pub modifier_key: u32
+    pub metadata_flags: u32
+    pub metadata_gate: i32
+    pub country_factor_raw: i64
+    pub accumulator_raw: i64
+    pub accumulator_entry_present: u8
+}
+
+pub fn CombatTactic.count_preferred(country: u64, country_id: u32) -> CombatTacticPreferred needs { engine.memory.Game } { sys.missing() }
+pub fn CombatTactic.preferred_buffer(country: u64, country_id: u32, mut token: Vec<u8>) -> CombatTacticPreferred needs { engine.memory.Game } { sys.missing() }
+pub fn CombatTactic.preferred_identity(country: u64, country_id: u32) -> CombatTacticPreferred needs { engine.memory.Game } { sys.missing() }
+pub fn CombatTactic.weight(country: u64, preferred: CombatTacticPreferred, move context: WeightContext) -> Option<WeightRow> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WeightContext.read() -> WeightContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

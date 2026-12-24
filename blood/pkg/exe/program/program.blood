@@ -1,0 +1,424 @@
+/// The executable's file: its sections, functions, texts and classes. Every read is checked, so a decoder that follows
+/// a wrong number fails and never leaves the file.
+namespace exe.program
+
+pub const PREFERRED_IMAGE_BASE: u64 = 0x140000000
+priv const AMD64: u16 = 0x8664
+priv const PE32_PLUS: u16 = 0x020b
+priv const EXECUTABLE_SECTION: u32 = 0x20000000
+priv const WRITABLE_SECTION: u32 = 0x80000000
+priv const EXCEPTION_DIRECTORY: u64 = 3
+priv const SECURITY_DIRECTORY: u64 = 4
+/// How much code one task looks through.
+priv const PIECE: u64 = 1048576
+
+@derive(Copy)
+pub struct Section {
+    pub rva: u32
+    pub raw_size: u32
+    priv raw_offset: u64
+    priv virtual_end: u32
+    pub is_executable: bool
+    pub is_writable: bool
+}
+pub fn Section.is_read_only(section: Section) -> bool { !section.is_executable && !section.is_writable }
+/// Whether the file holds the whole span.
+priv fn Section.holds(section: Section, rva: u32, len: u64) -> bool {
+    rva >= section.rva && rva.to_u64() + len <= section.rva.to_u64() + section.raw_size.to_u64()
+}
+
+/// A method table of a class, and the class's description.
+@derive(Copy, Eq)
+pub struct RttiClass { pub locator: u32, pub offset: u32, pub descriptor: u32, pub vtable: u32 }
+
+/// An instruction that loads the address of something in the image.
+@derive(Copy, Eq)
+pub struct RipLea { pub instruction: u32, pub target: u32, pub register: u64 }
+
+pub struct Program {
+    priv bytes: Vec<u8>
+    priv sections: Vec<Section>
+    priv functions: Vec<(u32, u32)>
+    priv executable_ranges: Vec<(u32, u32)>
+    priv image_size: u32
+    priv leas: Vec<RipLea>
+    priv classes: Vec<RttiClass>
+    pub base: u64
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+priv fn file_bytes(bytes: [u8], offset: u64, len: u64) -> [u8] from { bytes } fails { exe.Invalid } {
+    if offset > bytes.len() || len > bytes.len() - offset { fail invalid("PE file span is truncated") }
+    bytes[offset..offset + len]
+}
+priv fn file_u16(bytes: [u8], offset: u64) -> u16 fails { exe.Invalid } { std.bytes.load_u16_le(file_bytes(bytes, offset, 2)?, 0) }
+priv fn file_u32(bytes: [u8], offset: u64) -> u32 fails { exe.Invalid } { std.bytes.load_u32_le(file_bytes(bytes, offset, 4)?, 0) }
+priv fn file_u64(bytes: [u8], offset: u64) -> u64 fails { exe.Invalid } { std.bytes.load_u64_le(file_bytes(bytes, offset, 8)?, 0) }
+priv fn is_power_of_two(x: u32) -> bool { x != 0 && x & (x - 1) == 0 }
+
+priv fn parse_sections(bytes: [u8], table: u64, count: u64, headers_size: u64, image_size: u32) -> Vec<Section> fails { exe.Invalid } {
+    let sections: Vec<Section> = []
+    for index in 0..count {
+        let entry = table + index * 40
+        let virtual_size = file_u32(bytes, entry + 8)?
+        let rva = file_u32(bytes, entry + 12)?
+        let raw_size = file_u32(bytes, entry + 16)?
+        let raw_offset = file_u32(bytes, entry + 20)?.to_u64()
+        let virtual_end = rva.to_u64() + std.num.max(virtual_size, raw_size).to_u64()
+        if virtual_end > std.u32.MAX.to_u64() { fail invalid("PE section RVA range overflows") }
+        if virtual_end > image_size.to_u64() || rva.to_u64() < headers_size { fail invalid("PE section exceeds the image or overlaps its headers") }
+        if raw_size != 0 {
+            if raw_offset < headers_size { fail invalid("PE section file data overlaps its headers") }
+            let _ = file_bytes(bytes, raw_offset, raw_size.to_u64())?
+        }
+        let flags = file_u32(bytes, entry + 36)?
+        sections.push(Section {
+            rva
+            raw_size
+            raw_offset
+            virtual_end: virtual_end.to_u32()
+            is_executable: flags & EXECUTABLE_SECTION != 0
+            is_writable: flags & WRITABLE_SECTION != 0
+        })
+    }
+    sections.sort_by { a, b => a.rva.cmp(b.rva) }
+    for i in 1..sections.len() { if sections[i - 1].virtual_end > sections[i].rva { fail invalid("PE virtual sections overlap") } }
+    let raw: Vec<(u64, u64)> = [(section.raw_offset, section.raw_offset + section.raw_size.to_u64()) for section in sections if section.raw_size != 0]
+    raw.sort()
+    for i in 1..raw.len() { if raw[i - 1].1 > raw[i].0 { fail invalid("PE section file ranges overlap") } }
+    sections
+}
+
+/// Reads the headers, the functions with unwind data, the classes and every loaded address.
+pub fn Program.parse(move bytes: Vec<u8>) -> Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    if file_bytes(bytes, 0, 2)? != b"MZ"[..] { fail invalid("PE DOS signature is missing") }
+    let pe = file_u32(bytes, 0x3c)?.to_u64()
+    if pe < 0x40 || file_bytes(bytes, pe, 4)? != b"PE\0\0"[..] { fail invalid("PE signature is missing") }
+    let coff = pe + 4
+    let _ = file_bytes(bytes, coff, 20)?
+    if file_u16(bytes, coff)? != AMD64 { fail invalid("PE machine must be AMD64") }
+    let section_count = file_u16(bytes, coff + 2)?.to_u64()
+    if section_count == 0 { fail invalid("PE has no sections") }
+    let optional_size = file_u16(bytes, coff + 16)?.to_u64()
+    let optional = coff + 20
+    let _ = file_bytes(bytes, optional, optional_size)?
+    if optional_size < 112 || file_u16(bytes, optional)? != PE32_PLUS { fail invalid("PE optional header must be PE32+") }
+    let base = file_u64(bytes, optional + 24)?
+    if base != PREFERRED_IMAGE_BASE { fail invalid("PE preferred image base is unsupported") }
+    let section_alignment = file_u32(bytes, optional + 32)?
+    let file_alignment = file_u32(bytes, optional + 36)?
+    if !is_power_of_two(section_alignment) || !is_power_of_two(file_alignment) || section_alignment < file_alignment {
+        fail invalid("PE section and file alignments are invalid")
+    }
+    let image_size = file_u32(bytes, optional + 56)?
+    let headers_size = file_u32(bytes, optional + 60)?.to_u64()
+    if image_size == 0 || headers_size == 0 || headers_size > bytes.len() { fail invalid("PE image or header size is invalid") }
+    let directory_count = file_u32(bytes, optional + 108)?.to_u64()
+    if directory_count * 8 > optional_size - 112 { fail invalid("PE directories exceed the optional header") }
+    let section_table = optional + optional_size
+    let _ = file_bytes(bytes, section_table, section_count * 40)?
+    if section_table + section_count * 40 > headers_size { fail invalid("PE sections exceed the declared headers") }
+    let sections = parse_sections(bytes, section_table, section_count, headers_size, image_size)?
+    let executable_ranges: Vec<(u32, u32)> = [(section.rva, section.rva + section.raw_size) for section in sections if section.is_executable && section.raw_size != 0]
+    let program = Program { bytes: move bytes, sections, functions: [], executable_ranges, image_size, leas: [], classes: [], base }
+
+    let exception: Option<(u32, u64)> = .None
+    for index in 0..directory_count {
+        let entry = optional + 112 + index * 8
+        let rva = file_u32(program.bytes, entry)?
+        let size = file_u32(program.bytes, entry + 4)?.to_u64()
+        if rva == 0 && size == 0 { continue }
+        if rva == 0 || size == 0 { fail invalid("PE directory has an incomplete span") }
+        // This one is a place in the file.
+        if index == SECURITY_DIRECTORY { let _ = file_bytes(program.bytes, rva.to_u64(), size)? } else { let _ = program.bytes_at(rva, size)? }
+        if index == EXCEPTION_DIRECTORY { exception = .Some((rva, size)) }
+    }
+    let .Some((rva, size)) = exception else { fail invalid("PE exception directory is missing") }
+    if size % 12 != 0 { fail invalid("PE exception directory has a partial function entry") }
+    let functions: Vec<(u32, u32)> = Vec.with_capacity(size / 12)
+    for index in 0..size / 12 {
+        let entry = rva + (index * 12).to_u32()
+        let start = program.u32_at(entry)?
+        let end = program.u32_at(entry + 4)?
+        let unwind = program.u32_at(entry + 8)?
+        if start >= end || !program.is_executable_range(start, end) { fail invalid("PE function extent is invalid or lacks executable file backing") }
+        let _ = program.bytes_at(unwind & ~3u32, 4)?
+        if index > 0 && functions[index - 1].1 > start { fail invalid("PE function entries are unsorted or overlap") }
+        functions.push((start, end))
+    }
+    program.functions = functions
+    let leas = find_leas(program)
+    program.leas = leas
+    let classes = find_classes(program)
+    program.classes = classes
+    program
+}
+
+/// The file's bytes of a span of the image, which must lie in one section.
+pub fn Program.bytes_at(program: Program, rva: u32, len: u64) -> [u8] from { program } fails { exe.Invalid } {
+    if len > std.u32.MAX.to_u64() { fail invalid("PE span length exceeds the RVA address space") }
+    if rva.to_u64() + len > std.u32.MAX.to_u64() { fail invalid("PE RVA span overflows") }
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if section.raw_size == 0 || !section.holds(rva, len) { continue }
+        let from = section.raw_offset + (rva - section.rva).to_u64()
+        return program.bytes.view_of()[from..from + len]
+    }
+    fail invalid("PE RVA span lacks complete file backing in one section")
+}
+pub fn Program.u8_at(program: Program, rva: u32) -> u8 fails { exe.Invalid } { program.bytes_at(rva, 1)?[0] }
+pub fn Program.u32_at(program: Program, rva: u32) -> u32 fails { exe.Invalid } { std.bytes.load_u32_le(program.bytes_at(rva, 4)?, 0) }
+pub fn Program.u64_at(program: Program, rva: u32) -> u64 fails { exe.Invalid } { std.bytes.load_u64_le(program.bytes_at(rva, 8)?, 0) }
+
+/// The bytes of a text up to its zero. They are UTF-8.
+pub fn Program.text_bytes(program: Program, rva: u32) -> [u8] from { program } fails { exe.Invalid } {
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if !section.holds(rva, 1) { continue }
+        let data = program.section_data(i)
+        let from = (rva - section.rva).to_u64()
+        let end = std.bytes.find_byte(data, from, data.len(), 0)
+        if end == data.len() { fail invalid("PE string is not NUL-terminated within its section") }
+        if !std.bytes.is_valid_utf8(data[from..end]) { fail invalid("PE string contains invalid UTF-8") }
+        return data[from..end]
+    }
+    fail invalid("PE string starts outside file-backed section data")
+}
+pub fn Program.text(program: Program, rva: u32) -> str fails { exe.Invalid } {
+    let bytes = program.text_bytes(rva)?
+    std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail invalid("PE string contains invalid UTF-8") }
+}
+
+/// The place in the image that an address names.
+pub fn Program.rva_of(program: Program, address: u64) -> u32 fails { exe.Invalid } {
+    if address < program.base { fail invalid("PE virtual address precedes the preferred image base") }
+    let relative = address - program.base
+    if relative > std.u32.MAX.to_u64() { fail invalid("PE virtual address exceeds the RVA address space") }
+    if relative >= program.image_size.to_u64() { fail invalid("PE virtual address lies outside the image") }
+    relative.to_u32()
+}
+pub fn Program.address_of(program: Program, rva: u32) -> u64 { program.base + rva.to_u64() }
+
+/// All instructions of a span, which must be whole.
+pub fn Program.instructions(program: Program, start: u32, end: u32) -> Vec<x86.Instruction> fails { exe.Invalid } {
+    if start > end || !program.is_executable_range(start, end) { fail invalid("PE instruction range lacks executable file backing") }
+    let decoder = x86.Decoder.new(program.bytes_at(start, (end - start).to_u64())?, program.address_of(start))
+    let instructions: Vec<x86.Instruction> = []
+    while decoder.can_decode() {
+        let instruction = decoder.decode()
+        if instruction.is_invalid() { fail invalid("PE instruction range contains an invalid or truncated instruction") }
+        instructions.push(instruction)
+    }
+    instructions
+}
+/// The bounds of the function with unwind data that holds `rva`.
+pub fn Program.function_at(program: Program, rva: u32) -> (u32, u32) fails { exe.Invalid } {
+    let next = program.functions_until(rva)
+    if next > 0 && rva < program.functions[next - 1].1 { return program.functions[next - 1] }
+    fail invalid("PE address has no exception-directory function extent")
+}
+/// How many functions start at or before `rva`.
+pub fn Program.functions_until(program: Program, rva: u32) -> u64 {
+    let low: u64 = 0
+    let high = program.functions.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if program.functions[middle].0 <= rva { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+pub fn Program.function_instructions(program: Program, rva: u32) -> Vec<x86.Instruction> fails { exe.Invalid } {
+    let (start, end) = program.function_at(rva)?
+    program.instructions(start, end)?
+}
+/// Functions with unwind data as (start, end), in order.
+pub fn Program.functions(program: Program) -> [(u32, u32)] from { program } { program.functions }
+/// The code as (start, end), in order.
+pub fn Program.executable_ranges(program: Program) -> [(u32, u32)] from { program } { program.executable_ranges }
+pub fn Program.is_executable_range(program: Program, start: u32, end: u32) -> bool {
+    for i in 0..program.executable_ranges.len() {
+        let range = program.executable_ranges[i]
+        if start >= range.0 && start <= end && end <= range.1 { return true }
+    }
+    false
+}
+pub fn Program.is_code(program: Program, rva: u32) -> bool {
+    for i in 0..program.executable_ranges.len() {
+        let range = program.executable_ranges[i]
+        if rva >= range.0 && rva < range.1 { return true }
+    }
+    false
+}
+pub fn Program.is_code_pointer(program: Program, address: u64) -> bool {
+    if address < program.base || address - program.base >= program.image_size.to_u64() { return false }
+    program.is_code((address - program.base).to_u32())
+}
+
+/// The sections in order. The bytes of number `i` are `section_data(i)`.
+pub fn Program.sections(program: Program) -> [Section] from { program } { program.sections }
+pub fn Program.section_data(program: Program, i: u64) -> [u8] from { program } {
+    let section = program.sections[i]
+    program.bytes.view_of()[section.raw_offset..section.raw_offset + section.raw_size.to_u64()]
+}
+pub fn Program.is_read_only(program: Program, rva: u32, len: u64) -> bool {
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if section.is_read_only() && section.holds(rva, len) { return true }
+    }
+    false
+}
+/// Whether the game keeps variables there, in the file or not.
+pub fn Program.is_writable_virtual(program: Program, rva: u32, len: u64) -> bool {
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if !section.is_executable && section.is_writable && rva >= section.rva && rva.to_u64() + len <= section.virtual_end.to_u64() { return true }
+    }
+    false
+}
+/// A read-only text of exactly this length that begins at `rva`, or nothing.
+pub fn Program.whole_text_at(program: Program, rva: u32, len: u64) -> Option<[u8]> from { program } {
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if !section.is_read_only() || !section.holds(rva, 1) { continue }
+        let data = program.section_data(i)
+        let at = (rva - section.rva).to_u64()
+        if (at > 0 && data[at - 1] != 0) || at + len >= data.len() || data[at + len] != 0 { return .None }
+        if std.bytes.find_byte(data, at, at + len, 0) != at + len { return .None }
+        return .Some(data[at..at + len])
+    }
+    .None
+}
+
+/// Every address that code loads with a `lea`, in order.
+pub fn Program.leas(program: Program) -> [RipLea] from { program } { program.leas }
+/// Every method table with its class, by locator and table.
+pub fn Program.classes(program: Program) -> [RttiClass] from { program } { program.classes }
+pub fn Program.type_name(program: Program, descriptor: u32) -> [u8] from { program } fails { exe.Invalid } {
+    program.text_bytes(rtti(descriptor, 16)?)?
+}
+priv fn rtti(rva: u32, offset: u32) -> u32 fails { exe.Invalid } {
+    rva.checked_add(offset) catch { std.Overflow {} => fail invalid("RTTI address overflows") }
+}
+/// The classes a class is made of, itself first: the description of each and where it lies in the object.
+pub fn Program.locator_bases(program: Program, locator: u32) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    let hierarchy = program.u32_at(rtti(locator, 16)?)?
+    let count = program.u32_at(rtti(hierarchy, 8)?)?.to_u64()
+    let bases = program.u32_at(rtti(hierarchy, 12)?)?
+    let list = program.bytes_at(bases, count * 4)?
+    let found: Vec<(u32, u32)> = []
+    for index in 0..count {
+        let descriptor = std.bytes.load_u32_le(list, index * 4)
+        let own = program.u32_at(descriptor)?
+        found.push((own, program.u32_at(rtti(descriptor, 8)?)?))
+    }
+    found
+}
+
+/// The functions that hold these instructions, in order and each once.
+pub fn Program.referencing_functions(program: Program, references: [u32]) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    let held: Vec<((u32, u32), u32)> = []
+    for reference in references { held.push((program.function_at(reference)?, reference)) }
+    held.sort()
+    let extents: Vec<(u32, u32)> = []
+    let starts: Vec<u32> = []
+    for (extent, reference) in held {
+        if extents.is_empty() || extents[extents.len() - 1] != extent {
+            starts.clear()
+            for instruction in program.instructions(extent.0, extent.1)? { starts.push((instruction.ip() - program.base).to_u32()) }
+            extents.push(extent)
+        }
+        if (try starts.binary_search(reference)).is_err() { fail invalid("PE reference does not start an instruction") }
+    }
+    extents
+}
+
+/// A stretch of code for one task: the section, and where in it.
+@derive(Copy)
+priv struct Piece { section: u64, from: u64, to: u64 }
+priv fn pieces_of_code(program: Program) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    for section in 0..program.sections.len() {
+        if !program.sections[section].is_executable { continue }
+        let size = program.sections[section].raw_size.to_u64()
+        let from: u64 = 0
+        while from < size {
+            let to = std.num.min(from + PIECE, size)
+            pieces.push(Piece { section, from, to })
+            from = to
+        }
+    }
+    pieces
+}
+
+priv fn find_leas(program: Program) -> Vec<RipLea> needs { std.tasks.Tasks } {
+    let pieces = pieces_of_code(program)
+    let found = std.tasks.par_map(pieces) { piece => leas_in(program.section_data(piece.section), program.sections[piece.section].rva, piece.from, piece.to) }
+    let all: Vec<RipLea> = []
+    for part in move found { all.append_move(move part) }
+    all
+}
+/// `48 8d 05` and its likes: a 64-bit `lea` of an address relative to the instruction.
+priv fn leas_in(code: [u8], rva: u32, from: u64, to: u64) -> Vec<RipLea> {
+    let found: Vec<RipLea> = []
+    let next = from
+    loop {
+        let at = std.bytes.find_byte(code, next, to, 0x8d)
+        if at == to { break }
+        next = at + 1
+        if at == 0 || at + 6 > code.len() || code[at - 1] & 0xfb != 0x48 || code[at + 1] & 0xc7 != 0x05 { continue }
+        let target = rva.to_i64() + at.to_i64() + 6 + std.bytes.load_i32_le(code, at + 2).to_i64()
+        if target < 0 || target > std.u32.MAX.to_i64() { continue }
+        let register = ((code[at - 1] & 4) << 1u8 | ((code[at + 1] >> 3u8) & 7)).to_u64()
+        found.push(RipLea { instruction: rva + at.to_u32() - 1, target: target.to_u32(), register })
+    }
+    found
+}
+
+priv fn find_classes(program: Program) -> Vec<RttiClass> {
+    let locators: Vec<(u32, u32, u32)> = []
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if !section.is_read_only() { continue }
+        let data = program.section_data(i)
+        let at: u64 = 0
+        while at + 24 <= data.len() {
+            let rva = section.rva + at.to_u32()
+            if std.bytes.load_u32_le(data, at) == 1 && std.bytes.load_u32_le(data, at + 20) == rva {
+                locators.push((rva, std.bytes.load_u32_le(data, at + 4), std.bytes.load_u32_le(data, at + 12)))
+            }
+            at += 4
+        }
+    }
+    let classes: Vec<RttiClass> = []
+    if locators.is_empty() { return classes }
+    let low = program.address_of(locators[0].0)
+    let high = program.address_of(locators[locators.len() - 1].0)
+    for i in 0..program.sections.len() {
+        let section = program.sections[i]
+        if !section.is_read_only() { continue }
+        let data = program.section_data(i)
+        let at: u64 = 0
+        while at + 16 <= data.len() {
+            let pointer = std.bytes.load_u64_le(data, at)
+            if pointer >= low && pointer <= high && program.is_code_pointer(std.bytes.load_u64_le(data, at + 8)) {
+                let locator = (pointer - program.base).to_u32()
+                if find_locator(locators, locator) is .Some((offset, descriptor)) {
+                    classes.push(RttiClass { locator, offset, descriptor, vtable: section.rva + at.to_u32() + 8 })
+                }
+            }
+            at += 8
+        }
+    }
+    classes.sort_by { a, b => if a.locator != b.locator { a.locator.cmp(b.locator) } else { a.vtable.cmp(b.vtable) } }
+    classes
+}
+priv fn find_locator(locators: [(u32, u32, u32)], rva: u32) -> Option<(u32, u32)> {
+    let low: u64 = 0
+    let high = locators.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if locators[middle].0 < rva { low = middle + 1 } else { high = middle }
+    }
+    if low < locators.len() && locators[low].0 == rva { .Some((locators[low].1, locators[low].2)) } else { .None }
+}

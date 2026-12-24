@@ -1,0 +1,23 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct WorldInputMutations {}
+
+pub const WorldInputMutations.CONTAINER_COUNTRY: engine.memory.Field<WorldInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const WorldInputMutations.DOMAINS: u64 = 8
+pub fn WorldInputMutations.mutations() -> [(AdvisorMutationsMutationSite, WorldInputMutationsDomain); 27] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum WorldInputMutationsDomain {
+    ProvinceNames
+    RegionAccess
+    Tension
+    DynamicModifiers
+    IndustrialOrganisationRosters
+    IndustrialOrganisationPolicies
+    DesignIndustrialOrganisation
+    GameFog
+}
+
+pub fn WorldInputMutationsDomain.structure(domain: WorldInputMutationsDomain) -> bool { sys.missing() }
+pub fn WorldInputMutationsDomain.popularity(domain: WorldInputMutationsDomain) -> bool { sys.missing() }

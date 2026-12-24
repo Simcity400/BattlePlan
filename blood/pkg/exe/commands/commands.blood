@@ -1,0 +1,321 @@
+/// Every command a player can give, by its class: the number it is sent with, and where it names its owner.
+namespace exe.commands
+
+priv const COMMAND_TYPE: u64 = 0xfa4cd01aa014fc8b
+priv const ACCESS_CHECK_TEXT: exe.program.Hashed = exe.program.Hashed { len: 12, fnv: 0x2483988f1cc566b3 }
+/// How many instructions of a permission check are followed.
+priv const CONFIRMATION_BUDGET: u64 = 4096
+/// How far a function without unwind data is read.
+priv const LEAF_BYTES: u32 = 128
+
+/// The number of a command's type: fixed, or in a variable of the game at this place.
+@derive(Copy, Eq)
+pub enum Token { Constant(u32), Word(u32) }
+
+pub struct Kind { pub vtable: u32, pub name: str, pub token: Token, pub target: Target }
+
+pub struct CommandTables {
+    /// By method table.
+    pub kinds: Vec<Kind>
+    /// (method table, which kinds of `Object` its class is), by method table.
+    pub objects: Vec<(u32, u32)>
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+pub fn CommandTables.content_digest(tables: CommandTables) -> [u8; 32] {
+    let order = [i for i in 0..tables.kinds.len()]
+    order.sort_by { a, b =>
+        let names = std.bytes.cmp(tables.kinds[a].name, tables.kinds[b].name)
+        if names == .Equal { a.cmp(b) } else { names }
+    }
+    let bytes = std.bytes.Bytes.new()
+    for i in order {
+        let kind = tables.kinds[i]
+        bytes.push_u32_le(kind.name.len().to_u32())
+        bytes.push_str(kind.name)
+        match kind.token {
+            .Constant(value) => {
+                bytes.push_byte(0)
+                bytes.push_u32_le(value)
+            }
+            .Word(_) => { bytes.push_byte(1) }
+        }
+        push_target(mut bytes, kind.target)
+    }
+    let masks = [object.1 for object in tables.objects]
+    masks.sort()
+    for mask in masks { bytes.push_u32_le(mask) }
+    std.crypto.sha256(bytes)
+}
+priv fn push_target(mut bytes: std.bytes.Bytes, target: Target) {
+    let (tag, field): (u8, u32) = match target {
+        .Unknown => (0, 0)
+        .Country(field) => (1, field)
+        .Group(field) => (2, field)
+        .Unit(field) => (3, field)
+        .Units(field) => (4, field)
+        .Wings(field) => (5, field)
+        .Sources(_) => (6, 0)
+    }
+    bytes.push_byte(tag)
+    let .Sources(sources) = target else {
+        bytes.push_u32_le(field)
+        return
+    }
+    bytes.push_byte(sources.len().to_u8())
+    for source in sources {
+        let (tag, object): (u8, Option<Object>) = match source {
+            .Country(_) => (0, .None)
+            .Reference(_, object) => (1, .Some(object))
+            .References(_, object) => (2, .Some(object))
+            .Pointer(_, object) => (3, .Some(object))
+            .Province(_) => (4, .None)
+            .Building { .. } => (5, .None)
+            .NavalSide { .. } => (6, .None)
+            .ScriptCountry { .. } => (7, .None)
+        }
+        bytes.push_byte(tag)
+        bytes.push_byte(if object is .Some(object) { std.arena.Ordinal.index(object).to_u8() } else { 255 })
+        for field in source.fields() { bytes.push_u32_le(field) }
+    }
+}
+
+/// Whether the class of a method table is a kind of `expected`.
+pub fn CommandTables.is_object(tables: CommandTables, vtable: u32, expected: Object) -> bool {
+    if tables.objects.is_empty() { return false }
+    // As in `exe.keywords.find_name`, for damaged recordings.
+    let at: u64 = 0
+    let size = tables.objects.len()
+    while size > 1 {
+        let half = size / 2
+        if tables.objects[at + half].0 <= vtable { at += half }
+        size -= half
+    }
+    tables.objects[at].0 == vtable && tables.objects[at].1 & expected.mask() != 0
+}
+
+/// The hash by which a class is known here, of its name in the recording.
+pub fn class_hash(name: str) -> u64 { exe.program.fnv1a(name) }
+
+/// The hash of a class's name as the program describes it. The same few hundred base classes come up again and again.
+pub fn type_hash(program: exe.program.Program, mut names: Map<u32, u64>, descriptor: u32) -> u64 fails { exe.Invalid } {
+    if names.lookup(descriptor) is .Some(hash) { return hash }
+    let hash = exe.program.fnv1a(program.type_name(descriptor)?)
+    names.insert(descriptor, hash)
+    hash
+}
+
+/// The classes that matter here, by locator.
+priv struct Families { base: u32, commands: Vec<u32>, objects: Vec<(u32, u32)> }
+priv fn families_of(program: exe.program.Program) -> Families fails { exe.Invalid } {
+    let bases: Vec<u32> = []
+    let families = Families { base: 0, commands: [], objects: [] }
+    let names: Map<u32, u64> = Map.new()
+    let last: Option<u32> = .None
+    for class in program.classes() {
+        if class.offset != 0 || last == .Some(class.locator) { continue }
+        last = .Some(class.locator)
+        let mask: u32 = 0
+        let is_command = false
+        for (descriptor, displacement) in program.locator_bases(class.locator)? {
+            if displacement != 0 { continue }
+            let hash = type_hash(program, mut names, descriptor)?
+            if family(hash) is .Some(object) { mask |= object.mask() }
+            if hash != COMMAND_TYPE { continue }
+            if descriptor == class.descriptor { bases.push(class.locator) } else { is_command = true }
+        }
+        if is_command { families.commands.push(class.locator) }
+        if mask != 0 { families.objects.push((class.locator, mask)) }
+    }
+    if bases.len() != 1 { fail invalid("command base type missing or repeated") }
+    families.base = bases[0]
+    families
+}
+/// The one method table of a class.
+priv fn vtable_of(program: exe.program.Program, locator: u32) -> u32 fails { exe.Invalid } {
+    let found: Option<u32> = .None
+    let classes = program.classes()
+    let low: u64 = 0
+    let high = classes.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if classes[middle].locator < locator { low = middle + 1 } else { high = middle }
+    }
+    while low < classes.len() && classes[low].locator == locator {
+        if found.is_some() { fail invalid("command type vtable missing or repeated") }
+        found = .Some(classes[low].vtable)
+        low += 1
+    }
+    found ?? fail invalid("command type vtable missing or repeated")
+}
+
+pub fn CommandTables.decode(program: exe.program.Program) -> CommandTables fails { exe.Invalid } {
+    let families = families_of(program)?
+    let base = slots(program, vtable_of(program, families.base)?)?
+    let concrete: Vec<u32> = []
+    for locator in families.commands { concrete.push(vtable_of(program, locator)?) }
+    let type_slot = type_slot_of(program, base, concrete)?
+    // Classes that inherit the type of the base are never sent.
+    let sent: Vec<u32> = []
+    for vtable in concrete { if (try slot(program, vtable, type_slot)) is .Ok(reader) && reader != base[type_slot] { sent.push(vtable) } }
+    let check = access_check(program)?
+    let permission_slot = permission_slot_of(program, base, sent, type_slot, check)?
+
+    let confirmed: Map<u32, Vec<i64>> = Map.new()
+    let kinds: Vec<Kind> = []
+    for vtable in sent {
+        let name = exe.registries.class_name(program, vtable)?
+        let reader = slot(program, vtable, type_slot)?
+        let .Some(token) = type_token(program, reader) else { fail invalid("command type reader unsupported: $name") }
+        let target = owner_of(class_hash(name))
+        let fields = target_fields(target)
+        if !fields.is_empty() {
+            let permission = slot(program, vtable, permission_slot)?
+            if !confirmed.contains(permission) { confirmed.insert(permission, operand_offsets(program, permission)) }
+            for field in fields {
+                let is_read = if confirmed.get_view(permission) is .Some(read) { read.contains(field.to_i64()) } else { false }
+                if !is_read { fail invalid("command owner operands unconfirmed: $name") }
+            }
+        }
+        kinds.push(Kind { vtable, name, token, target })
+    }
+    kinds.sort_by { a, b => a.vtable.cmp(b.vtable) }
+    let is_double = kinds.is_empty()
+    for i in 1..kinds.len() { if kinds[i - 1].vtable == kinds[i].vtable { is_double = true } }
+    if is_double { fail invalid("command type catalog missing or duplicated") }
+
+    let objects: Vec<(u32, u32)> = []
+    for class in program.classes() {
+        for (locator, mask) in families.objects { if locator == class.locator { objects.push((class.vtable, mask)) } }
+    }
+    objects.sort()
+    objects.dedup()
+    if objects.is_empty() { fail invalid("command operand identities missing") }
+    CommandTables { kinds, objects }
+}
+
+/// The method that gives a command's type: every command that has its own hands out a number.
+priv fn type_slot_of(program: exe.program.Program, base: [u32], concrete: [u32]) -> u64 fails { exe.Invalid } {
+    let found: Vec<u64> = []
+    for index in 0..base.len() {
+        let is_issued = false
+        let all_tokens = true
+        for vtable in concrete {
+            if !all_tokens { break }
+            let function = slot(program, vtable, index)?
+            if function == base[index] { continue }
+            if type_token(program, function).is_none() { all_tokens = false }
+            is_issued = true
+        }
+        if all_tokens && is_issued { add_slot(mut found, index, "type")? }
+    }
+    the_slot(found, "type")?
+}
+/// The method that asks whether the player may give the command: one of them asks the game's access check.
+priv fn permission_slot_of(program: exe.program.Program, base: [u32], concrete: [u32], type_slot: u64, check: u32) -> u64 fails { exe.Invalid } {
+    let found: Vec<u64> = []
+    for index in 0..base.len() {
+        if index == type_slot { continue }
+        let checked: Set<u32> = Set.new()
+        for vtable in concrete {
+            let function = slot(program, vtable, index)?
+            if function == base[index] || !checked.insert(function) || !reaches(program, function, check) { continue }
+            add_slot(mut found, index, "permission")?
+            break
+        }
+    }
+    the_slot(found, "permission")?
+}
+priv fn add_slot(mut found: Vec<u64>, index: u64, role: str) fails { exe.Invalid } {
+    if !found.is_empty() { fail invalid("command $role slot is ambiguous") }
+    found.push(index)
+}
+priv fn the_slot(found: [u64], role: str) -> u64 fails { exe.Invalid } {
+    if found.is_empty() { fail invalid("command $role slot missing") }
+    found[0]
+}
+
+priv fn target_fields(target: Target) -> Vec<u32> {
+    match target {
+        .Unknown => []
+        .Country(field) | .Group(field) | .Unit(field) | .Units(field) | .Wings(field) => [field]
+        .Sources(sources) => {
+            let fields: Vec<u32> = []
+            for source in sources { for field in source.fields() { fields.push(field) } }
+            fields
+        }
+    }
+}
+
+priv fn at(rva: u32, by: u64) -> u32 fails { exe.Invalid } {
+    if rva.to_u64() + by > std.u32.MAX.to_u64() { fail invalid("command address overflows") }
+    rva + by.to_u32()
+}
+/// The methods of a table, up to the first value that is no code.
+priv fn slots(program: exe.program.Program, vtable: u32) -> Vec<u32> fails { exe.Invalid } {
+    let slots: Vec<u32> = []
+    loop {
+        let entry = program.u64_at(at(vtable, slots.len() * 8)?)?
+        if !program.is_code_pointer(entry) { return slots }
+        slots.push(program.rva_of(entry)?)
+    }
+}
+priv fn slot(program: exe.program.Program, vtable: u32, index: u64) -> u32 fails { exe.Invalid } {
+    let entry = program.u64_at(at(vtable, index * 8)?)?
+    if !program.is_code_pointer(entry) { fail invalid("command vtable is shorter than its base") }
+    program.rva_of(entry)?
+}
+
+/// The number that a method puts into the place it is given and returns: a constant, or a variable's value.
+priv fn type_token(program: exe.program.Program, function: u32) -> Option<Token> {
+    let .Ok(bytes) = try program.bytes_at(function, 16) else { return .None }
+    let decoder = x86.Decoder.new(bytes, program.address_of(function))
+    let load = decoder.decode()
+    if load.mnemonic() != .Mov { return .None }
+    let is_constant = load.op0_kind() == .Memory && load.memory_base() == .RDX && load.memory_displacement64() == 0 && load.op1_kind() == .Immediate32
+    let token: Token = .Constant(0)
+    if is_constant { token = .Constant(load.immediate32()) }
+    else {
+        if load.op0_register() != .EAX || load.op1_kind() != .Memory || !load.is_ip_rel_memory_operand() { return .None }
+        let .Ok(word) = try program.rva_of(load.ip_rel_memory_address()) else { return .None }
+        token = .Word(word)
+        let store = decoder.decode()
+        if store.mnemonic() != .Mov || store.memory_base() != .RDX || store.memory_displacement64() != 0 || store.op1_register() != .EAX { return .None }
+    }
+    let result = decoder.decode()
+    let end = decoder.decode()
+    let is_whole = result.mnemonic() == .Mov && result.op0_register() == .RAX && result.op1_register() == .RDX && end.mnemonic() == .Ret
+    if is_whole { .Some(token) } else { .None }
+}
+
+/// The function that asks for access, known by the text it reports.
+priv fn access_check(program: exe.program.Program) -> u32 fails { exe.Invalid } {
+    let users: Vec<u32> = [lea.instruction for lea in program.leas() if ACCESS_CHECK_TEXT.is_at(program, lea.target)]
+    let found = program.referencing_functions(users)?
+    if found.is_empty() { fail invalid("command access check missing") }
+    if found.len() > 1 { fail invalid("command access check repeated") }
+    found[0].0
+}
+
+/// Whether a function calls or jumps to `target`. One without unwind data is read up to its first end.
+priv fn reaches(program: exe.program.Program, function: u32, target: u32) -> bool {
+    let end = function.saturating_add(LEAF_BYTES)
+    let is_leaf = true
+    if (try program.function_at(function)) is .Ok(bounds) && bounds.0 == function {
+        end = bounds.1
+        is_leaf = false
+    }
+    let limit: u32 = 0
+    for (from, to) in program.executable_ranges() { if limit == 0 && function >= from && function < to { limit = to } }
+    if limit == 0 { return false }
+    let .Ok(bytes) = try program.bytes_at(function, (std.num.min(end, limit) - function).to_u64()) else { return false }
+    let decoder = x86.Decoder.new(bytes, program.address_of(function))
+    while decoder.can_decode() {
+        let instruction = decoder.decode()
+        if instruction.is_invalid() { return false }
+        if instruction.mnemonic() is .Call | .Jmp && instruction.op0_kind() == .NearBranch64 && instruction.near_branch_target() == program.address_of(target) { return true }
+        if is_leaf && instruction.flow_control() is .Return | .UnconditionalBranch | .IndirectBranch | .Interrupt { return false }
+    }
+    false
+}

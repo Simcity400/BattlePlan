@@ -1,0 +1,5 @@
+namespace engine.land
+
+pub struct OrderExecutionDemand { pub capacity: OrderExecutionCapacity, pub failure: Option<str> }
+
+pub fn OrderExecutionDemand.demand(state: u64) -> OrderExecutionDemand needs { engine.memory.Game } { sys.missing() }

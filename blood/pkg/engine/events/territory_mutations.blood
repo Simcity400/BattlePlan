@@ -1,0 +1,16 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct TerritoryMutations {}
+
+pub fn TerritoryMutations.mutations() -> [(AdvisorMutationsMutationSite, TerritoryMutationsReceiver); 16] { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct StateRows { pub state: bool, pub provinces: bool }
+
+@derive(Copy, Eq)
+pub enum TerritoryMutationsReceiver { Province, State(StateRows), EveryProvince, EveryState }
+
+pub fn TerritoryMutationsReceiver.handle(receiver: TerritoryMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn TerritoryMutationsReceiver.own(receiver: TerritoryMutationsReceiver) -> TerritoryMutationsReceiver { sys.missing() }
+pub fn TerritoryMutationsReceiver.renames(receiver: TerritoryMutationsReceiver) -> bool { sys.missing() }

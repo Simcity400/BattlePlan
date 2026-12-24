@@ -1,0 +1,6 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct Ability {}
+
+pub const Ability.TOKEN: engine.memory.Field<Ability, engine.memory.Place> = engine.memory.Field { offset: 0x70 }

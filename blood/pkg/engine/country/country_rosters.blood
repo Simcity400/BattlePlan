@@ -1,0 +1,37 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct CountryRosters {}
+
+pub const CountryRosters.OWNER: engine.memory.Field<CountryRosters, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const CountryRosters.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a06b48 }
+
+pub struct CounterRosters {
+    pub capture_sent_expeditionaries: bool
+    pub states: Vec<u32>
+    pub leaders: Vec<u64>
+    pub state_len: u64
+    pub leader_len: u64
+    pub required: RosterDemand
+}
+
+@derive(Copy, Eq)
+pub struct EffectRosterDemand { pub neighbors: u64, pub policies: u64 }
+
+pub struct EffectRosters {
+    pub neighbors: Vec<u32>
+    pub policies: Vec<u32>
+    pub neighbor_len: u64
+    pub policy_len: u64
+    pub required: EffectRosterDemand
+}
+
+@derive(Copy, Eq)
+pub struct RosterDemand { pub states: u64, pub leaders: u64 }
+
+@derive(Copy, Eq)
+pub struct RosterSpan { pub start: u64, pub count: u64 }
+
+pub fn CountryRosters.characters_object(country: engine.memory.Country, vtable: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRosters.counter_effect_roster_demand(state: u64) -> EffectRosterDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRosters.counter_roster_demand_with_pride_observer(state: u64, observer: (Result<u64, engine.memory.Refused>) -> ()) -> RosterDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

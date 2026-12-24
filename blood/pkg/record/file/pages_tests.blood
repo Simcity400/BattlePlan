@@ -1,0 +1,184 @@
+/// following.recording was committed 56 times by the Rust app's own writer while its first run grew longer than a year.
+/// parity/R3/following.rs says what each cell holds. Cut at a commit, the file is what a reader finds at that moment.
+namespace record.file
+
+const STOCKS: TableId = TableId.Recorded(200)
+/// The first run declares this one 5,003 hours after it began.
+const LATE: TableId = TableId.Recorded(201)
+const LOG: TableId = TableId.Recorded(202)
+
+/// How much higher the numbers of a run are than those of the others.
+priv fn apart(run: u32) -> i64 { if run == 2 { 13 } else { 0 } }
+
+/// The number of a stock at an hour, or nothing when the stock is not there.
+priv fn stock_number(run: u32, key: i64, at: i64) -> Option<i64> {
+    if at < 1_000 + key * 97 || (at / 500 + key) % 11 == 0 || (key == 3 && at > 5_000) { return .None }
+    .Some(at * (key + 1) + (at / 7) % 5 + apart(run))
+}
+
+/// The epoch that answers for an hour and its parts, looked for from the hour's own year back.
+priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> (EpochEntry, Vec<EpochPart>) needs { Reading } fails { Refused } {
+    let year = year_of(directory.first, hour)
+    loop {
+        let list = container.epochs_of_year(column, directory.first, year, mut unpacker)?
+        if list.holding(hour) is .Some(entry) { return (entry, list.parts_of(entry).to_vec()) }
+        if year == 0 { fail damaged("a column", "has no epoch for hour $hour") }
+        year -= 1
+    }
+}
+
+priv fn cells_then(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> Plane needs { Reading } fails { Refused } {
+    let (entry, parts) = answering(container, directory, column, hour, mut unpacker)?
+    container.sections([part.section.extent for part in parts], mut unpacker).cells_at(entry, parts, hour)?
+}
+
+/// Compares the first column of two tables at an hour with what was written, and returns how many cells there are.
+priv fn check_cells(container: Container, directory: RunDirectory, hour: i32, mut unpacker: Unpacker) -> u64 needs { Reading, std.test.Asserts } fails { Refused } {
+    let at = hour.to_i64()
+    let cells: u64 = 0
+    let .Some(stocks) = directory.table(STOCKS) else { assert false; return 0 }
+    let (.Some(alive), .Some(numbers)) = (stocks.column(.Alive), stocks.column(.Value(0))) else { assert false; return 0 }
+    let there = cells_then(container, directory, alive, hour, mut unpacker)?
+    let held = cells_then(container, directory, numbers, hour, mut unpacker)?
+    let keys = container.sections([block.section.extent for block in stocks.key_blocks], mut unpacker).keys(stocks.key_blocks)?
+    let found: Map<u64, i64> = Map.new()
+    for row in 0..keys.len() {
+        if there.state(row) == .Value { found.insert(keys[row].low, held.numbers[row]) }
+    }
+    for key in 0..30i64 {
+        assert (try found.get(key.to_u64())).ok() == stock_number(directory.run, key, at)
+        cells += 1
+    }
+    let since = if directory.run == 1 { 6_003 } else { directory.first }
+    let .Some(late) = directory.table(LATE) else {
+        assert directory.through < since
+        return cells
+    }
+    assert directory.through >= since
+    if hour < since { return cells }
+    let .Some(first) = late.column(.Value(0)) else { assert false; return 0 }
+    let shares = cells_then(container, directory, first, hour, mut unpacker)?
+    assert shares.numbers == [at / (key + 1) + apart(directory.run) for key in 0..5i64]
+    cells + 5
+}
+
+/// Every epoch of a run stands once and in order, only the last one of a column is open, and none is when the run has ended.
+/// Returns in how many hours one closes and the next one of its year opens. Then the one that closes answers.
+priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker: Unpacker) -> u64 needs { Reading, std.test.Asserts } fails { Refused } {
+    let shared: u64 = 0
+    for table in directory.tables {
+        // The rows of a log lie in blocks and not in epochs.
+        if table.shape == .Log { continue }
+        for column in table.columns {
+            let years = column.years.len()
+            let before: Option<EpochEntry> = .None
+            for year in 0..years + 1 {
+                let list = container.epochs_written(column, year, years, mut unpacker)?
+                for entry in list.entries {
+                    if before is .Some(last) {
+                        assert last.closed && last.first < entry.first && last.last <= entry.first
+                        if last.last == entry.first && year_of(directory.first, last.first) == year_of(directory.first, entry.first) {
+                            let (answers, _) = answering(container, directory, column, entry.first, mut unpacker)?
+                            assert answers.first == last.first
+                            shared += 1
+                        }
+                    }
+                    before = .Some(entry)
+                }
+            }
+            assert before is .Some(last) && (last.closed || !directory.finished)
+        }
+    }
+    shared
+}
+
+/// What the pages of a run said that its directory did not say yet.
+@derive(Copy)
+struct Told {
+    year: bool
+    closed: bool
+    table: bool
+}
+
+priv fn Told.note(mut told: Told, before: RunDirectory, after: RunDirectory) {
+    told.table = told.table || after.tables.len() > before.tables.len()
+    for i in 0..before.tables.len() {
+        for j in 0..before.tables[i].columns.len() {
+            let old = before.tables[i].columns[j]
+            let new = after.tables[i].columns[j]
+            told.year = told.year || new.years.len() > old.years.len()
+            for entry in old.recent.entries {
+                if !entry.closed && new.recent.entries.any({ held => held.first == entry.first && held.closed }) { told.closed = true }
+            }
+        }
+    }
+}
+
+test "a run that is still being written is whole at each of its commits" {
+    let (file, lengths) = provide { std.sys.Host } { (vector("following")?, std.sys.Fs.read_text("pkg/record/vectors/following.commits")?) }
+    let told = Told { year: false, closed: false, table: false }
+    let commits: u64 = 0
+    let cells: u64 = 0
+    let shared: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for line in lengths.split("\n") {
+            if line.is_empty() { continue }
+            std.sys.Fs.write("r", file.slice(0, std.num.parse_u64(line)?))?
+            let container = Container.open("r", .Today)?
+            defer container.close()
+            let newest = container.runs[container.runs.len() - 1]
+            let directory = container.run_directory(newest, mut unpacker)?
+            if newest.directory is .Some(extent) { told.note(RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding())?, directory) }
+            shared += check_epochs(container, directory, mut unpacker)?
+            let (first, last) = (directory.first, directory.through)
+            for hour in [first, first + (last - first) / 2, last - (last - first) / 9, last] { cells += check_cells(container, directory, hour, mut unpacker)? }
+            commits += 1
+        }
+    }
+    assert commits == 56 && cells > 6_000 && shared > 0
+    assert told.year && told.closed && told.table
+}
+
+test "the rows of a log are found with their later changes" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let .Some(log) = directory.table(LOG) else { assert false; return }
+        let numbers: Vec<i64> = []
+        let texts: Vec<str> = []
+        for block in log.log_blocks {
+            let rows = container.log_rows(log, block, mut unpacker)?
+            assert rows.first_row == numbers.len()
+            for i in 0..rows.born.len() {
+                assert rows.born[i].to_u64() == 1_023 + 31 * numbers.len()
+                numbers.push(rows.columns[0].numbers[i])
+                texts.push(std.text.from_utf8_lossy(rows.columns[1].bytes(i)))
+            }
+        }
+        let changed: u64 = 0
+        for block in log.amendments {
+            let changes = container.log_amendments(log, block, mut unpacker)?
+            for i in 0..changes.rows.len() {
+                let row = changes.rows[i]
+                if changes.columns[i] == 0 { numbers[row] = changes.cells.numbers[i] } else { texts[row] = std.text.from_utf8_lossy(changes.cells.bytes(i)) }
+                changed += 1
+            }
+        }
+        assert changed > 0 && numbers.len() == 293
+        for row in 0..numbers.len() {
+            // Every third row from the sixth on changed the number four rows before it and the text of the last one.
+            let born = 1_023 + 31 * row
+            let (by_fourth, by_next) = (row + 4, row + 1)
+            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { -(born + 4 * 31).to_i64() } else { (born * born).to_i64() }
+            let text = if by_next % 3 == 0 && by_next > 3 && by_next < numbers.len() { "told anew in hour ${born + 31}" } else { "entry of hour $born" }
+            assert numbers[row] == number && texts[row] == text
+        }
+    }
+}

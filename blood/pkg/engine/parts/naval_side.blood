@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NavalSide {}
+
+pub const NavalSide.COUNTRIES: engine.memory.Field<NavalSide, u64> = engine.memory.Field { offset: 0x38 }
+pub const NavalSide.COUNTRY_COUNT: engine.memory.Field<NavalSide, i32> = engine.memory.Field { offset: 0x48 }

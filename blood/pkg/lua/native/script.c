@@ -38,7 +38,7 @@
 
 #include <stdint.h>
 
-#define HELD_BY_MLUA 4048
+#define HELD_BY_MLUA 3864
 
 #define SPENT "define script exceeded its instruction limit"
 
@@ -249,12 +249,12 @@ static int told(Script *s, int status) {
     return status == LUA_ERRSYNTAX ? SYNTAX_ERROR : status == LUA_ERRMEM ? MEMORY_ERROR : RUNTIME_ERROR;
 }
 
-static int guarded(Script *s, lua_CFunction work, void *data) {
+enum { HANDLE_ERROR = 1, LOAD_CHUNK, WALK, BUILD };
+
+static int guarded(Script *s, int work, void *data) {
     lua_State *L = s->lua;
-    s->limit_is_off += 1;
-    lua_pushcfunction(L, handle_error);
-    lua_pushcfunction(L, work);
-    s->limit_is_off -= 1;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, HANDLE_ERROR);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, work);
     lua_pushlightuserdata(L, data);
     int status = lua_pcall(L, 1, LUA_MULTRET, 1);
     return status ? told(s, status) : DONE;
@@ -309,8 +309,17 @@ static const char GUARD[] =
     "    coroutine.resume = function(...) return guard(resume(...)) end\n"
     "end\n";
 
+static int load_chunk(lua_State *L);
+static int walk(lua_State *L);
+static int build(lua_State *L);
+
 static int set_up(lua_State *L) {
     const int *step_instructions = lua_touserdata(L, 1);
+    static const lua_CFunction READY[] = {[HANDLE_ERROR] = handle_error, [LOAD_CHUNK] = load_chunk, [WALK] = walk, [BUILD] = build};
+    for (int work = HANDLE_ERROR; work <= BUILD; work++) {
+        lua_pushcfunction(L, READY[work]);
+        lua_rawseti(L, LUA_REGISTRYINDEX, work);
+    }
     require(L, "_G", luaopen_base);
 
     lua_pushlightuserdata(L, (void *)&SPENT_ERROR);
@@ -357,11 +366,10 @@ uint64_t bp_lua_open(uint64_t memory_bytes, uint32_t step_instructions, uint32_t
     s->most_steps = steps;
     s->lua = lua_newstate(allocate, s);
     int instructions = (int)step_instructions;
-    if (!s->lua || guarded(s, set_up, &instructions)) {
+    if (!s->lua || lua_cpcall(s->lua, set_up, &instructions)) {
         bp_lua_close((uint64_t)(uintptr_t)s);
         return 0;
     }
-    lua_settop(s->lua, 0);
     s->limit_is_off = 0;
     return (uint64_t)(uintptr_t)s;
 }
@@ -392,7 +400,7 @@ int32_t bp_lua_run(uint64_t lua, const unsigned char *source, size_t len, const 
     Script *s = (Script *)(uintptr_t)lua;
     lua_State *L = s->lua;
     Chunk chunk = {len ? (const char *)source : "", len, name};
-    int failed = guarded(s, load_chunk, &chunk);
+    int failed = guarded(s, LOAD_CHUNK, &chunk);
     if (failed) return failed;
     int status = (int)lua_tointeger(L, -1);
     lua_pop(L, 1);
@@ -493,7 +501,7 @@ int32_t bp_lua_take(uint64_t lua, const char *name) {
     lua_Hook hook = lua_gethook(L);
     int mask = lua_gethookmask(L), count = lua_gethookcount(L);
     s->result_len = 0;
-    int status = guarded(s, walk, (void *)name);
+    int status = guarded(s, WALK, (void *)name);
     s->limit_is_off = 0;
     if (!lua_gethook(L)) lua_sethook(L, hook, mask, count);
     if (status) return status;
@@ -566,7 +574,7 @@ static int build(lua_State *L) {
 int32_t bp_lua_give(uint64_t lua, const unsigned char *parcel, const char *name) {
     Script *s = (Script *)(uintptr_t)lua;
     Parcel p = {parcel, name};
-    int status = guarded(s, build, &p);
+    int status = guarded(s, BUILD, &p);
     lua_settop(s->lua, 0);
     return status;
 }

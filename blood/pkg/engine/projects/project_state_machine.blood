@@ -1,0 +1,12 @@
+namespace engine.projects
+
+@derive(Copy, Eq)
+pub struct ProjectStateMachineState {
+    pub current_offset: u32
+    pub state_enums: [u32; 4]
+    pub not_completed: u8
+    pub phase_progress: i64
+    pub phase_target: i32
+    pub prototype_progress: i32
+    pub iterations: i32
+}
