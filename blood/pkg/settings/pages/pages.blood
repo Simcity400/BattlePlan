@@ -8,8 +8,16 @@ pub enum Panel { Closed, Picker { query: str, chosen: Option<ViewRef> }, Confirm
 pub struct Draft { pub placements: Vec<Placement>, pub panel: Panel }
 @derive(Eq)
 pub enum PageTask { Idle, Renaming { page: PageId, label: str }, Deleting { page: PageId } }
+/// A place among the pages, counted from 0. Rust calls its type `usize`, and so does a refusal.
+@derive(Copy, Eq)
+pub struct PlaceAt { pub at: u64 }
+impl game.json.Serde for PlaceAt {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> PlaceAt fails { game.json.Unread } { PlaceAt { at: r.whole(bytes, "usize", std.u64.MAX)? } }
+    fn write(x: PlaceAt, mut out: str) { game.json.Serde.write<u64>(x.at, mut out) }
+    fn blank() -> PlaceAt { PlaceAt { at: 0 } }
+}
 @derive(Copy, Eq, game.json.Serde)
-pub enum Shift { Up, Down, To(u64) }
+pub enum Shift { Up, Down, To(PlaceAt) }
 @derive(Copy, Eq, game.json.Serde)
 pub enum SaveAs { Update, New }
 
@@ -212,7 +220,7 @@ priv fn Pages.page_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDoc
             let to = match shift {
                 .Up => if at > 0 { at - 1 } else { at }
                 .Down => at + 1
-                .To(place) => place
+                .To(place) => place.at
             }
             if to == at || to >= document.pages.len() { fail .NotNow }
             let moved = document.pages[at].clone()

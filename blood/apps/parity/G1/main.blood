@@ -3,7 +3,7 @@
 namespace parity_g1
 
 struct Failed { message: str }
-priv const USAGE: str = "documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--part K/N] [--to FILE]"
+priv const USAGE: str = "documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | events FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--part K/N] [--to FILE]"
 
 /// The answers: a key, and the length and the digest of its text. `full` writes the text as well.
 struct Sheet { out: std.bytes.Bytes, only: Option<str>, full: bool, count: u64, part: u64, parts: u64 }
@@ -60,6 +60,7 @@ priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C64,
         "app" => tell_app(options[1], mut sheet)?
         "pure" => tell_pure(whole(options[1])?, whole(options[2])?, mut sheet)?
         "listed" => tell_listed(options[1], mut sheet)?
+        "events" => tell_events(options[1], mut sheet)?
         "disk" => tell_disk(options[1], options[2], mut sheet)?
         _ => fail Failed { message: USAGE }
     }

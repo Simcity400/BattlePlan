@@ -8,7 +8,7 @@ mod random;
 mod scripts;
 mod tell;
 
-const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--to FILE]";
+const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | events FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--to FILE]";
 
 pub struct Sheet {
     out: String,
@@ -48,6 +48,7 @@ fn main() {
         Some("app") => answers::answer(std::path::Path::new(&args[1]), &mut sheet),
         Some("disk") => disk::answer(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &mut sheet),
         Some("pure") => pure::answer(whole(1), whole(2), &mut sheet),
+        Some("events") => answers::events(std::path::Path::new(&args[1]), &mut sheet),
         Some("listed") => listed::answer(std::path::Path::new(&args[1]), &mut sheet),
         _ => panic!("{USAGE}"),
     }

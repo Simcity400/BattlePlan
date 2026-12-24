@@ -142,6 +142,13 @@ fn effects(found: &[AppEffect]) -> String {
     found.iter().map(crate::tell::effect).collect::<Vec<_>>().join("\n")
 }
 
+pub fn events(folder: &Path, sheet: &mut crate::Sheet) {
+    for (at, line) in std::fs::read_to_string(folder.join("events.txt")).unwrap().split('\n').enumerate() {
+        let read = AppEvent::from_json(serde_json::from_str(line).unwrap());
+        sheet.tell(&format!("event {at}"), &read.map_or_else(|error| error.to_string(), |event| format!("{} {} {}", event.area(), crate::tell::j(&event), line.len())));
+    }
+}
+
 pub fn answer(folder: &Path, sheet: &mut crate::Sheet) {
     let catalogue = app_base::catalogue::build();
     for path in crate::documents::files(folder, "script-") {

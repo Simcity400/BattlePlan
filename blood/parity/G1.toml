@@ -16,12 +16,20 @@ kind = "replies"
 what = "`listed WORK`: the 215 names, values and choices of `app settings` for the default settings and for every settings document that can be read, taken from the app's own list (reference/build.rs cuts it out of app-runtime); beside them the 97 colours of the theme as it is drawn in both modes"
 
 [[case]]
+kind = "replies"
+what = "`events WORK`: one event of every kind that the scripts hold (some 400), whole and with each of its parts damaged in five ways: the JSON that is written of what was read, or the words of the refusal"
+
+[[case]]
+kind = "bytes"
+what = "`disk WORK NEW`: every fifth document loaded from the disk, saved into a new folder and over an older one, with what lies in the folder afterwards; a file that isn't there, a folder in its place, a folder below a file, a guarded folder. Also run on Windows itself"
+
+[[case]]
 kind = "scripts"
 what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs)"
 
 [[case]]
 kind = "vectors"
-what = "`pure SEED COUNT`: twelve topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes"
+what = "`pure SEED COUNT`: thirteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings"
 
 [[allowed]]
 what = "A picture whose range ends before it begins (`to` below `from`) ends the Rust app when its hour, its output or a step back is set next (export.rs 743 and 1203, `clamp` with min > max). Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"

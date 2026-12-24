@@ -67,3 +67,8 @@ test "a change of an option is refused when the view doesn't offer it" {
     let time = try catalogue.changed(widget, .Time(.Range(Hours { from: 5, to: 9 })))
     assert time is .Err(.Refused { why: said }) && said == UNSUPPORTED_TIME
 }
+test "a place among the pages is refused in Rust's words" {
+    let refused = try game.json.from_bytes<Shift>("{\"To\":[1]}")
+    assert refused is .Err(why) && why.text() == "invalid type: sequence, expected usize at line 1 column 6"
+    assert game.json.from_bytes<Shift>("{\"To\":2}")? == Shift.To(PlaceAt { at: 2 })
+}

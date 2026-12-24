@@ -100,6 +100,17 @@ priv fn step(mut app: settings.app.App, kind: str, text: str) -> str {
         }
     }
 }
+/// One event of every kind, whole and with each of its parts damaged: what is read of it, or how it is refused.
+fn tell_events(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text("$folder/events.txt") catch { _ => fail Failed { message: "events.txt can't be read" } }
+    let lines = text.split("\n")
+    for at in 0..lines.len() {
+        let line = lines[at]
+        let value = game.json.read(line) catch { refused => fail unread("line $at", refused) }
+        let read = try settings.app.AppEvent.of_json(value)
+        sheet.tell("event $at", match read { .Ok(event) => "${event.area()} ${j(event)} ${line.len()}", .Err(refused) => refused.text() })
+    }
+}
 fn tell_app(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
     let catalogue = read_catalogue(folder)?
     let number: u64 = 0

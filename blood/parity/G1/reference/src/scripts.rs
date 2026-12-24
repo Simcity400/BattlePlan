@@ -609,9 +609,13 @@ fn damage(rng: &Random, value: &mut Value) {
     let mut all = Vec::new();
     nodes(value, "", &mut all);
     let at = rng.pick(&all[all.len().min(2) - 1..]).clone();
+    damage_at(rng, value, &at);
+}
+
+fn damage_at(rng: &Random, value: &mut Value, at: &str) {
     let junk = [Value::Null, json!(true), json!(-1), json!(1), json!(3.5), json!("text"), json!([]), json!({}), json!([1, "a"]), json!({ "a": 1, "b": 2 }), json!({ "Unknown": 1 }), json!(70000), json!(300), json!(5_000_000_000_u64), json!(1e300), json!("\u{1f600}\n")];
     match rng.below(5) {
-        0 | 1 => *value.pointer_mut(&at).unwrap() = rng.pick(&junk).clone(),
+        0 | 1 => *value.pointer_mut(at).unwrap() = rng.pick(&junk).clone(),
         2 => {
             if let Some((parent, key)) = at.rsplit_once('/') {
                 match value.pointer_mut(parent).unwrap() {
@@ -621,14 +625,14 @@ fn damage(rng: &Random, value: &mut Value) {
                 }
             }
         }
-        3 => match value.pointer_mut(&at).unwrap() {
+        3 => match value.pointer_mut(at).unwrap() {
             Value::Object(map) => drop(map.insert("unknown field".to_owned(), rng.pick(&junk).clone())),
             Value::Array(list) => list.push(rng.pick(&junk).clone()),
             other => *other = rng.pick(&junk).clone(),
         },
         _ => {
-            let held = value.pointer(&at).unwrap().clone();
-            *value.pointer_mut(&at).unwrap() = if rng.chance(50) { json!([held]) } else { json!({ "Some": held }) };
+            let held = value.pointer(at).unwrap().clone();
+            *value.pointer_mut(at).unwrap() = if rng.chance(50) { json!([held]) } else { json!({ "Some": held }) };
         }
     }
 }
@@ -671,6 +675,44 @@ fn twelfths(value: &mut Value) {
             }
         }
     }
+}
+
+fn kind_of(value: &Value) -> String {
+    let (mut at, mut out) = (value, String::new());
+    for _ in 0..4 {
+        match at {
+            Value::Object(map) if map.len() == 1 => {
+                let (key, held) = map.iter().next().unwrap();
+                out = format!("{out}/{key}");
+                at = held;
+            }
+            Value::Array(list) if list.len() == 2 => at = &list[1],
+            Value::String(text) => return format!("{out}={text}"),
+            other => return format!("{out}:{}", if other.is_object() { "fields" } else { "value" }),
+        }
+    }
+    out
+}
+
+fn sweep(folder: &Path, rng: &Random, kinds: &std::collections::BTreeMap<String, Value>) -> usize {
+    let mut lines = Vec::new();
+    for value in kinds.values() {
+        let mut all = Vec::new();
+        nodes(value, "", &mut all);
+        while all.len() > 60 {
+            all.remove(rng.below(all.len() as u64) as usize);
+        }
+        lines.push(value.to_string());
+        for at in &all {
+            for _ in 0..5 {
+                let mut next = value.clone();
+                damage_at(rng, &mut next, at);
+                lines.push(next.to_string());
+            }
+        }
+    }
+    std::fs::write(folder.join("events.txt"), lines.join("\n")).unwrap();
+    lines.len()
 }
 
 fn stored(value: &Value, pretty: bool) -> String {
@@ -733,6 +775,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         }
         keep(folder, &rng, "settings", &mut settings, &stored(&value, true));
     }
+    let mut kinds = std::collections::BTreeMap::new();
     for script in 0..count {
         let folders = |rng: &Random| FoldersFile { game: rng.chance(15).then(|| (*rng.pick(&FOLDERS)).into()), user: rng.chance(15).then(|| (*rng.pick(&FOLDERS)).into()), recordings: rng.chance(30).then(|| (*rng.pick(&FOLDERS)).into()) };
         let document = |rng: &Random, prefix: &str, count: usize| rng.chance(70).then(|| String::from_utf8_lossy(&std::fs::read(folder.join(format!("{prefix}-{:05}.json", rng.below(count as u64)))).unwrap()).into_owned());
@@ -775,6 +818,9 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
             } else {
                 user_event(&rng, &app, focus)
             };
+            if kind == "Event" {
+                kinds.entry(kind_of(&value)).or_insert_with(|| value.clone());
+            }
             if kind == "Event" && rng.chance(4) {
                 damage(&rng, &mut value);
             }
@@ -800,5 +846,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         }
         std::fs::write(folder.join(format!("script-{script:04}.txt")), text).unwrap();
     }
+    let swept = sweep(folder, &rng, &kinds);
+    println!("{} kinds of events, {swept} times whole or damaged", kinds.len());
     println!("{settings} settings, {pages} pages, {notes} notes, {count} scripts, {ended} events left out that end the Rust app");
 }
