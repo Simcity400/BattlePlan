@@ -25,7 +25,7 @@ here = Path(__file__).resolve().parent
 root = here.parents[3]
 options = argparse.ArgumentParser()
 options.add_argument("out", type=Path)
-options.add_argument("--count", default="6000")
+options.add_argument("--count", default="11000")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--trace", type=Path, nargs="*", default=[])
 options = options.parse_args()

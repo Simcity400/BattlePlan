@@ -216,27 +216,55 @@ test "over many hours of coming, going, moving and changing the recording holds 
             // The hour after tells again, so the clock of `made` runs ahead by one.
             made.told = .Some((1, hour))
         }
-        assert noted.heap.len() <= noted.heap_room
+        assert noted.lists.heap.len() <= noted.heap_room
     }
 }
 
+/// The bytes of a record, as they are kept.
+priv fn kept(mut record: Record) -> Vec<u8> {
+    let place = record.keep()
+    record.heap[place.start..place.start + place.length].to_vec()
+}
+
 test "a record tells lists apart by their lengths and their values" {
-    let one = Record { bytes: [] }
+    let (one, two, three) = (Record.empty(), Record.empty(), Record.empty())
     one.number(1)
-    let two = Record { bytes: [] }
     two.numbers([-1, 2])
-    let three = Record { bytes: [] }
     three.ids([1, 2, 3])
-    assert one.bytes.len() == 8 && two.bytes.len() == 24 && three.bytes.len() == 20
-    assert std.bytes.load_u64_le(two.bytes, 0) == 2 && std.bytes.load_u64_le(two.bytes, 8).to_i64() == -1 && std.bytes.load_u64_le(two.bytes, 16) == 2
-    assert std.bytes.load_u64_le(three.bytes, 0) == 3 && std.bytes.load_u32_le(three.bytes, 16) == 3
+    let (one, two, three) = (kept(mut one), kept(mut two), kept(mut three))
+    assert one.len() == 8 && two.len() == 24 && three.len() == 20
+    assert std.bytes.load_u64_le(two, 0) == 2 && std.bytes.load_u64_le(two, 8).to_i64() == -1 && std.bytes.load_u64_le(two, 16) == 2
+    assert std.bytes.load_u64_le(three, 0) == 3 && std.bytes.load_u32_le(three, 16) == 3
     // An empty list in front of a full one isn't the other way round.
-    let (first, second) = (Record { bytes: [] }, Record { bytes: [] })
+    let (first, second) = (Record.empty(), Record.empty())
     first.ids([])
     first.ids([7])
     second.ids([7])
     second.ids([])
-    assert first.bytes != second.bytes
+    assert kept(mut first) != kept(mut second)
+}
+
+test "a record knows whether it says what it said before, wherever it goes apart" {
+    let record = Record.empty()
+    record.begin(NOWHERE)
+    record.text(b"Panzer")
+    record.ids([1, 2])
+    let before = record.keep()
+    let cases: Vec<(str, Vec<u32>, bool)> = [("Panzer", [1, 2], true), ("Panzer", [1, 3], false), ("Panzer", [1], false), ("Panzer", [1, 2, 3], false), ("Panzes", [1, 2], false), ("", [1, 2], false)]
+    for case in cases {
+        record.begin(before)
+        record.text(std.bytes.of_str(case.0))
+        record.ids(case.1)
+        assert record.is_as_before() == case.2 && record.says(before) == case.2
+        let place = record.keep()
+        let alone = Record.empty()
+        alone.text(std.bytes.of_str(case.0))
+        alone.ids(case.1)
+        assert record.heap[place.start..place.start + place.length] == kept(mut alone)
+    }
+    // Nothing at all, where something was before.
+    record.begin(before)
+    assert !record.is_as_before() && !record.says(before) && record.says(NOWHERE) && record.keep().length == 0
 }
 
 test "a table that can't be read is only missed in an hour that would have read it, and no run begins with a part" {
@@ -324,6 +352,6 @@ test "records are packed right once the heap is full" {
             (uint.U128.from_u64(one), .Some(0u64))
         }, { one => UnitRow { owner: 0, id: one.to_u32(), strength: 0, name: texts[one].clone() } })
         if hour == 0 { assert told is .Whole(_) } else { assert told is .Changed { rows, gone, .. } && gone.is_empty() && rows.len() == 1 && rows[0].id == place.to_u32() && rows[0].name == texts[place] }
-        assert held.heap.len() <= held.heap_room
+        assert held.lists.heap.len() <= held.heap_room
     }
 }

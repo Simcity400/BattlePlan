@@ -3,11 +3,12 @@
 #include <stdint.h>
 #include <string.h>
 
-#define TIMES (1ull << 40)
+#define ONE (1ull << 40)
+#define FILLED(state) ((state) & (ONE - 1))
 typedef struct Page {
     struct Page *next;
     uint64_t size;
-    _Atomic(uint64_t) used, live;
+    _Alignas(64) _Atomic(uint64_t) state;
     uint8_t bytes[];
 } Page;
 enum { PAGE = 65536 - sizeof(Page) };
@@ -26,28 +27,33 @@ static Page *add_page(uint64_t size) {
 
 static Page *empty_page(const Page *full, uint64_t need) {
     for (Page *page = atomic_load(&all); page; page = page->next) {
-        uint64_t used = atomic_load(&page->used);
-        if (page == full || page->size < need || atomic_load(&page->live)) continue;
-        if (!(used % TIMES) || atomic_compare_exchange_strong(&page->used, &used, (used / TIMES + 1) * TIMES)) return page;
+        uint64_t state = atomic_load(&page->state);
+        if (page == full || page->size < need || state >= ONE) continue;
+        if (!state || atomic_compare_exchange_strong(&page->state, &state, 0)) return page;
     }
     return NULL;
+}
+
+static void copy(uint8_t *to, const uint8_t *from, size_t length) {
+    for (; length >= 16; to += 16, from += 16, length -= 16) memcpy(to, from, 16);
+    if (length & 8) { memcpy(to, from, 8); to += 8; from += 8; }
+    for (length &= 7; length; length--) *to++ = *from++;
 }
 
 uint64_t texts_keep(const uint8_t *bytes, size_t length) {
     uint64_t need = (sizeof(Text) + length + 15) & ~(uint64_t)15;
     for (;;) {
-        Page *page = atomic_load(&newest);
+        Page *page = atomic_load_explicit(&newest, memory_order_acquire);
         if (page) {
-            atomic_fetch_add(&page->live, 1);
-            uint64_t at = atomic_fetch_add(&page->used, need) % TIMES;
+            uint64_t at = FILLED(atomic_fetch_add(&page->state, need + ONE));
             if (at <= page->size && need <= page->size - at) {
                 Text *text = (Text *)(page->bytes + at);
                 text->page = page;
                 text->length = length;
-                memcpy(text->bytes, bytes, length);
+                if (length <= 512) copy(text->bytes, bytes, length); else memcpy(text->bytes, bytes, length);
                 return (uint64_t)(uintptr_t)text;
             }
-            atomic_fetch_sub(&page->live, 1);
+            atomic_fetch_sub(&page->state, ONE);
         }
         Page *next = empty_page(page, need);
         if (!next) next = add_page(need > PAGE ? need : PAGE);
@@ -57,7 +63,7 @@ uint64_t texts_keep(const uint8_t *bytes, size_t length) {
 }
 uint64_t texts_length(uint64_t text) { return ((const Text *)(uintptr_t)text)->length; }
 void texts_read(uint64_t text, uint8_t *out, size_t length) { memcpy(out, ((const Text *)(uintptr_t)text)->bytes, length); }
-void texts_let_go(uint64_t text) { atomic_fetch_sub(&((Text *)(uintptr_t)text)->page->live, 1); }
+void texts_let_go(uint64_t text) { atomic_fetch_sub(&((Text *)(uintptr_t)text)->page->state, ONE); }
 
 uint32_t texts_prepare(void) {
     Page *page = atomic_load(&newest);
