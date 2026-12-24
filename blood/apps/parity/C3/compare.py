@@ -7,6 +7,7 @@ KIND: models provinces sounds texts scripts windows sprites shaders rest bare sm
 All from scripts to rest need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
 """
 import argparse
+from collections import Counter
 import itertools
 from pathlib import Path
 import random
@@ -60,7 +61,7 @@ WRONG = [
     ("texts/scripted_localisation.blood", ".to_i64() * 100_000", ".to_i64() * 200_000", "scripts", "scripted "),
     ("weather/weather.blood", "range[0] <= value && value < range[1]", "range[0] <= value && value <= range[1]", "rest", "weather at "),
     ("weather/temperature.blood", "settings.change_smoothing = value }", "settings.change_smoothing = value + 1 }", "rest", "temperature "),
-    ("map/states.blood", "if resources.tokens.contains(token) {", "if !token.is_rejected() && resources.tokens.contains(token) {", "small", "state note Misread Some(NonStrategicResource)"),
+    ("map/states.blood", "if resources.tokens.contains(token) {", "if token.is_rejected() { return .Null }\n    if resources.tokens.contains(token) {", "small", "state note Misread Some(NonStrategicResource)"),
     ("map/terrain_images.blood", "let bytes = layers.read(path)?\n    content.image.decode_indexed_bmp(bytes) catch", "content.image.decode_indexed_bmp(layers.read(path)?) catch", "small", "cities !NotFound"),
     ("weather/weather.blood", "let items = read_weather(layers)?\n    let names = effect_names(items) catch", "let names = effect_names(read_weather(layers)?) catch", "small", "weather effects !NotFound"),
     ("weather/temperature.blood", "let definitions = layers.read(path)?\n    let rows = content.map.definition_rows(definitions) catch", "let rows = content.map.definition_rows(layers.read(path)?) catch", "small", "temperature !NotFound"),
@@ -94,10 +95,10 @@ def found_wrong(stack, work, ended):
     missed = 0
     for file, _, bad, kind, start in WRONG:
         sides = [(work / f"{stack}-{kind}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
-        lines = [{line for line in side if line.startswith(start)} for side in sides]
-        count = len(lines[0] ^ lines[1])
+        lines = [Counter(line for line in side if line.startswith(start)) for side in sides]
+        count = ((lines[0] - lines[1]) + (lines[1] - lines[0])).total()
         missed += count == 0 or kind in ended
-        print(f"{'MISSED' if not count or kind in ended else 'found '} {file}: {bad.strip()!r}, {count} other lines beside {len(lines[0])} {start!r} of {kind}")
+        print(f"{'MISSED' if not count or kind in ended else 'found '} {file}: {bad.strip()!r}, {count} other lines beside {lines[0].total()} {start!r} of {kind}")
     return missed
 
 
