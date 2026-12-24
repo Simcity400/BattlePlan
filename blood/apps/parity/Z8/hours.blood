@@ -1,0 +1,73 @@
+/// Reads columns at an hour as `oracle/src/hours.rs` does with the Rust app's reader.
+namespace z8
+
+pub struct Asked {
+    path: str
+    hours: Vec<record.file.RunHour>
+    columns: Vec<record.hour.Wish>
+}
+
+priv fn pairs(path: str) -> Vec<(i64, i64)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { why: "$path cannot be read" } }
+    let found: Vec<(i64, i64)> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        if words.len() != 2 { fail Failed { why: "$path has a line that is no pair of numbers" } }
+        let first = std.num.parse_i64(words[0]) catch { _ => fail Failed { why: "$path has a line that is no pair of numbers" } }
+        let second = std.num.parse_i64(words[1]) catch { _ => fail Failed { why: "$path has a line that is no pair of numbers" } }
+        found.push((first, second))
+    }
+    found
+}
+
+/// One wish for each table, with its columns in the order of the list.
+pub fn Asked.of(path: str, hours: str, columns: str) -> Asked needs { std.sys.Fs } fails { Failed } {
+    let asked = Asked { path: path.clone(), hours: [], columns: [] }
+    for (run, hour) in pairs(hours)? { asked.hours.push(record.file.RunHour { run: run.to_u32(), hour: hour.to_i32() }) }
+    for (table, field) in pairs(columns)? {
+        let id = record.file.TableId.Recorded(table.to_u16())
+        let last = asked.columns.len()
+        if last > 0 && asked.columns[last - 1].table == id {
+            asked.columns[last - 1].fields.push(.Value(field.to_u16()))
+        } else {
+            asked.columns.push(record.hour.Wish { table: id, fields: [.Value(field.to_u16())], rows: .All })
+        }
+    }
+    asked
+}
+
+pub fn Asked.open(asked: Asked, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    record.file.Recording.open(asked.path, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+}
+
+/// The line that ends with a run, as the Rust side asks for it.
+pub fn line_of(histories: record.hour.Histories, run: u32) -> record.hour.Line fails { Failed } {
+    histories.line(run.to_u64(), []) catch { refused => fail Failed { why: refused.text() } }
+}
+
+pub fn Asked.read(asked: Asked, recording: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, at: record.file.RunHour) -> Vec<record.hour.Planes> needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    if line.place(at.hour) is .At(found) {
+        if found.run == at.run { return record.hour.read(recording, kept, asked.columns, [at]) }
+    }
+    fail Failed { why: "run ${at.run} does not answer for hour ${at.hour}" }
+}
+
+pub fn digest(read: [record.hour.Planes]) -> u64 {
+    let digest: u64 = 0
+    for table in read {
+        for column in table.columns {
+            for row in 0..column.len() {
+                let known = if table.read is .Some(marks) { marks.state(row) == .Value && marks.numbers[row] != 0 } else { true }
+                let (state, value): (u64, u64) = match column.states[row] {
+                    .Absent => continue
+                    .Unrecorded => (4, 0)
+                    .Missing => if known { (3, 0) } else { (4, 0) }
+                    .Value => if !known { (4, 0) } else if column.kind == .Bytes { (2, pace.hash(column.bytes(row))) } else { (1, column.numbers[row].to_u64()) }
+                }
+                digest = pace.folded(pace.folded(pace.folded(digest, row), state), value)
+            }
+        }
+    }
+    digest
+}

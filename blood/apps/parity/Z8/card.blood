@@ -1,0 +1,82 @@
+/// A picture whose price on the card is known: so many layers over a whole screen, each as dear as the one before. The Rust
+/// side draws the same (`oracle/src/card.rs`).
+namespace z8
+
+priv const WIDTH: u32 = 1920
+priv const HEIGHT: u32 = 1080
+priv const SIDE: u32 = 32
+
+pub linear struct Layers {
+    card: wgpu.Card
+    module: wgpu.ShaderModule
+    layout: wgpu.PipelineLayout
+    pipeline: wgpu.RenderPipeline
+    target: wgpu.Texture
+    view: wgpu.TextureView
+    times: wgpu.QuerySet
+    resolved: wgpu.Buffer
+    corner: wgpu.Buffer
+}
+
+pub fn Layers.open(name: str, shader: str) -> Layers needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let card = wgpu.Card.open(wgpu.CardAsk { adapter: name.clone(), backends: .Some(wgpu.Backends.VULKAN), timed: true })?
+    errdefer wgpu.Card.close(move card)
+    let module = card.new_wgsl("layers", shader)?
+    let layout = card.new_layout([])?
+    let part = wgpu.BlendPart { source: .One, destination: .One }
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        layout, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+        targets: [wgpu.ColorTarget { format: .Rgba16Float, blend: .Some(wgpu.Blend { color: part, alpha: part }) }]
+    })?
+    let target = card.new_texture(wgpu.TextureAsk {
+        size: wgpu.Extent { width: WIDTH, height: HEIGHT }, format: .Rgba16Float, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
+    })?
+    let view = card.new_view(target, wgpu.ViewAsk { format: .Rgba16Float })?
+    let times = card.new_queries(.Timestamp, 2)?
+    let resolved = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
+    let corner = card.new_buffer(wgpu.BufferAsk { size: (SIDE * SIDE * 8).to_u64(), usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    Layers { card: move card, module, layout, pipeline, target, view, times, resolved, corner }
+}
+
+pub fn Layers.close(move layers: Layers) needs { wgpu.Gpu } {
+    let Layers { card, module, layout, pipeline, target, view, times, resolved, corner } = move layers
+    corner.release()
+    resolved.release()
+    times.release()
+    view.release()
+    target.release()
+    pipeline.release()
+    layout.release()
+    module.release()
+    card.close()
+}
+
+/// Sends nothing and waits for it: in the driver, or by asking again and again.
+pub fn Layers.empty(mut layers: Layers, blocking: bool) needs { wgpu.Gpu, pace.Harness } fails { wgpu.CardFault } {
+    pace.start()
+    let commands = layers.card.encoder().finish()?
+    let sent = layers.card.send_one(move commands)?
+    if blocking { layers.card.wait(sent)? } else { while !layers.card.done(sent)? {} }
+    pace.stop()
+}
+
+pub fn Layers.draw(mut layers: Layers, count: u32) needs { wgpu.Gpu, pace.Harness } fails { wgpu.CardFault } {
+    pace.start()
+    let encoder = layers.card.encoder()
+    encoder.time(layers.times, 0)
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: layers.view, load: .Clear }], .None)
+    pass.set_pipeline(layers.pipeline)
+    pass.draw(3, count, 0, 0)
+    pass.end()
+    encoder.time(layers.times, 1)
+    encoder.resolve(layers.times, 0, 2, layers.resolved, 0)
+    let sent = layers.card.send_one(encoder.finish()?)?
+    while !layers.card.done(sent)? {}
+    pace.stop()
+    let copying = layers.card.encoder()
+    copying.copy_to_buffer(wgpu.Texels.of(layers.target), layers.corner, 0, SIDE * 8, SIDE, wgpu.Extent { width: SIDE, height: SIDE })
+    let _ = layers.card.send_one(copying.finish()?)?
+    let times = layers.card.read_buffer(layers.resolved, 16)?
+    pace.card(std.bytes.load_u64_le(times, 0), std.bytes.load_u64_le(times, 8), layers.card.tick().to_f64())
+    pace.answer(pace.hash(layers.card.read_buffer(layers.corner, (SIDE * SIDE * 8).to_u64())?))
+}

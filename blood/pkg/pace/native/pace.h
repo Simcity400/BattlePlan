@@ -1,0 +1,17 @@
+#ifndef PACE_H
+#define PACE_H
+#include <stdint.h>
+
+int32_t pace_open(void);
+int32_t pace_next(void);
+uint32_t pace_operation(void);
+uint32_t pace_input(void);
+uint32_t pace_rounds(void);
+void pace_start(void);
+void pace_mark(void);
+void pace_timer(uint64_t ns);
+void pace_stop(void);
+void pace_answer(uint64_t digest);
+void pace_card(uint64_t from, uint64_t to, double ns_a_tick);
+
+#endif
