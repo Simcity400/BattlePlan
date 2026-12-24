@@ -94,8 +94,9 @@ priv const LAST: collector.slots.Local = .StrikeEquipment
 fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.timing.Marking } fails { Failure } {
     let program = read_file(game)?
     let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
-    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
-    assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: installed.tables.fixed_words() })
+    let identity = exe.build.Identity.of(program)
+    let keywords = collector.core.keywords_of(move program, identity) catch { exe.Invalid { why } => fail Failure { text: why } }
+    assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: keywords.fixed_words(), keywords: move keywords })
     open_watches()
     let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.observe.changes.causes.open() } }
     assert opened == .Some(true)
