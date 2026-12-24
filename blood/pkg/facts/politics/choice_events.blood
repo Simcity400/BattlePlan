@@ -58,7 +58,7 @@ pub struct ChoiceEvent {
     pub scopes: Option<u32>
 }
 /// Something that an event is about. `holds`: 0 a country in `slot`, 1 a state, 2 both, 3 a character, 4 nobody can say, for `why`.
-@derive(Eq, Hash, record.rows.Value)
+@derive(Eq, record.rows.Value)
 pub struct FoundScope { pub holds: u8, pub slot: u32, pub object: u32, pub why: u32, pub bindings: [u32; 3], pub names: Option<[u32; 3]> }
 @derive(Eq, record.rows.Value)
 pub struct FoundScopes { pub list: Vec<FoundScope> }
@@ -333,9 +333,17 @@ priv fn window_of(bytes: [u8]) -> Option<(u32, str, str)> {
 
 const CARRIED: [str; 9] = ["a character", "an operation", "an ace", "a unit", "an industrial organisation", "a purchase contract", "a raid", "a project", "a faction"]
 fn are_scopes(own: FoundScopes, texts: u64) -> bool { own.list.all({ scope => is_text(scope.why, texts) && (if scope.names is .Some(names) { is_text(names[0], texts) && is_text(names[1], texts) && is_text(names[2], texts) } else { true }) }) }
-/// What events were about, each once.
-struct ScopeBook { list: Vec<FoundScopes>, places: Map<Vec<FoundScope>, u32> }
+/// What events were about, each once. `places`: where it stands, by its numbers one after the other.
+struct ScopeBook { list: Vec<FoundScopes>, places: Map<Vec<u8>, u32> }
 fn ScopeBook.new() -> ScopeBook { ScopeBook { list: [], places: Map.new() } }
+priv fn numbers_of(list: [FoundScope]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for scope in list {
+        for number in [scope.holds.to_u32(), scope.slot, scope.object, scope.why, scope.bindings[0], scope.bindings[1], scope.bindings[2], if scope.names is .Some(_) { 1u32 } else { 0 }] { out.push_u32_le(number) }
+        if scope.names is .Some(names) { for name in names { out.push_u32_le(name) } }
+    }
+    out
+}
 /// The scopes that an event fired with, a place among those that were found. Nothing when none were recorded.
 fn found_scopes(mut texts: FeedTexts, mut found: ScopeBook, holders: facts.sweep.Holders, bytes: [u8]) -> Option<u32> {
     if bytes.is_empty() { return .None }
@@ -345,9 +353,10 @@ fn found_scopes(mut texts: FeedTexts, mut found: ScopeBook, holders: facts.sweep
     if scopes.is_empty() { return .None }
     let list: Vec<FoundScope> = []
     for scope in scopes { list.push(scope_of(mut texts, holders, scope)) }
-    if found.places.get_cloned(list) is .Some(place) { return .Some(place) }
+    let numbers = numbers_of(list)
+    if found.places.get_cloned(numbers) is .Some(place) { return .Some(place) }
     let place = found.list.len().to_u32()
-    found.places.insert(list.clone(), place)
+    found.places.insert(numbers, place)
     found.list.push(FoundScopes { list })
     .Some(place)
 }
