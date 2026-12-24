@@ -105,8 +105,8 @@ priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
         std.meta.ImplFn { name: "shape", overflow: .Default, body: shown_shape },
-        std.meta.ImplFn { name: "place", overflow: .Default, body: where_is },
-        std.meta.ImplFn { name: "called", overflow: .Default, body: name_of },
+        std.meta.ImplFn { name: "place_of_field", overflow: .Default, body: where_is },
+        std.meta.ImplFn { name: "name_of_field", overflow: .Default, body: name_of },
         std.meta.ImplFn { name: "take", overflow: .Default, body: takes },
     ]
     std.meta.emit(b, functions)
@@ -193,8 +193,8 @@ priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
         std.meta.ImplFn { name: "shape", overflow: .Default, body: quote { $no_shape() } },
-        std.meta.ImplFn { name: "place", overflow: .Default, body: quote { 0u64 } },
-        std.meta.ImplFn { name: "called", overflow: .Default, body: quote { "" } },
+        std.meta.ImplFn { name: "place_of_field", overflow: .Default, body: quote { 0u64 } },
+        std.meta.ImplFn { name: "name_of_field", overflow: .Default, body: quote { "" } },
         std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $no_field() } },
     ]
     std.meta.emit(b, functions)

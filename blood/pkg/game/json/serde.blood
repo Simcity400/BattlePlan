@@ -45,8 +45,8 @@ pub trait Serde {
     fn is_empty(x: Self) -> bool { false }
     /// For structs: their fields, the place of the one with a name (their count if there is none), its name, and reading it.
     fn shape() -> Shape { no_shape() }
-    fn place(name: [u8]) -> u64 { 0 }
-    fn called(at: u64) -> str from {} { "" }
+    fn place_of_field(name: [u8]) -> u64 { 0 }
+    fn name_of_field(at: u64) -> str from {} { "" }
     fn take(mut x: Self, at: u64, mut r: Reader, bytes: [u8]) fails { Unread } { no_field() }
 }
 /// What can name the members of an object.
@@ -168,20 +168,20 @@ pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails {
     let met: u64 = 0
     while r.before_key(bytes, mut first)? {
         let from = r.at
-        let at = if r.plain(bytes) is .Some(name) { Serde.place<T>(name) } else {
+        let at = if r.plain(bytes) is .Some(name) { Serde.place_of_field<T>(name) } else {
             let spelled = r.quoted(bytes)?
-            Serde.place<T>(spelled)
+            Serde.place_of_field<T>(spelled)
         }
         if at == count {
             if shape.deny {
-                let names: Vec<str> = [Serde.called<T>(i).clone() for i in 0..count]
+                let names: Vec<str> = [Serde.name_of_field<T>(i).clone() for i in 0..count]
                 fail r.refusal(bytes, "unknown field `${r.passed(bytes, from)?}`, expected ${one_of(names)}")
             }
             r.colon(bytes)?
             r.pass(bytes)?
             continue
         }
-        if met & slot(at, true) != 0 { fail r.place_in_object(bytes, Unread { why: "duplicate field `${Serde.called<T>(at)}`" }) }
+        if met & slot(at, true) != 0 { fail r.place_in_object(bytes, Unread { why: "duplicate field `${Serde.name_of_field<T>(at)}`" }) }
         met |= slot(at, true)
         r.colon(bytes)?
         Serde.take<T>(mut x, at, mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
@@ -190,7 +190,7 @@ pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails {
     let there = met | shape.lacks
     for i in 0..count {
         if there & slot(i, true) != 0 { continue }
-        if shape.nullable & slot(i, true) == 0 { fail r.refusal(bytes, "missing field `${Serde.called<T>(i)}`") }
+        if shape.nullable & slot(i, true) == 0 { fail r.refusal(bytes, "missing field `${Serde.name_of_field<T>(i)}`") }
         // Nothing, whatever `blank` put there.
         let absent = Reader.of_value()
         Serde.take<T>(mut x, i, mut absent, "null")?
