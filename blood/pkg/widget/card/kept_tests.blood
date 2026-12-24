@@ -19,8 +19,8 @@ priv fn some_card(turn: u64) -> Given {
     if turn >= 4 { let _ = try rows.remove(6) }
     // Now all have the same day, and the heading says it for them.
     if turn >= 5 { for i in 1..8u64 { let key = rows[i].key.text.clone(); rows[i] = dated(key, "Thing $i", 24) } }
-    // Another day for all of them: only the heading looks different.
-    if turn >= 11 { for i in 1..8u64 { let key = rows[i].key.text.clone(); rows[i] = dated(key, "Thing $i", 48 + if turn == 12 { 24 } else { 0 }) } }
+    // Another day for all of them, which the heading says: nothing in its own row has changed.
+    if turn >= 11 { for i in 1..8u64 { let key = rows[i].key.clone(); rows[i] = Row { key, of: .Item(Item { title: widget.family.named("Thing $i"), date: .Some(.Hour(if turn == 12 { 72 } else { 48 })) }) } } }
     if turn >= 6 && turn < 11 { let key = rows[2].key.text.clone(); rows[2] = dated(key, "Thing 2", 72) }
     let own = Given { now: made(rows.clone()), stamp: draw.marks.Stamp { bits: turn } }
     if turn >= 7 {
