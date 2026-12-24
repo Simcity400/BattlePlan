@@ -62,3 +62,26 @@ test "a thousand frames leave no more behind than ten, and take no memory" {
         assert took == 0
     } }
 }
+
+test "what the queue writes on its own waits only for the buffers it writes to" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        // The back end ends the program if a call names a buffer that is gone.
+        let (i, d) = open_noop(bgpu_types.DeviceDescriptor {})?
+        let x = frame_things(d)
+        for _ in 0..3 { one_frame(d, x) }
+        d.drop_buffer(x.ring)
+        let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+        let _ = d.take_hal_calls()
+        d.write_buffer(x.target, 0, [1, 2, 3, 4])
+        let _ = d.submit([])
+        let barriers = [call.clone() for call in d.take_hal_calls() if call.contains(" buffers ")]
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        let told = std.text.join(barriers, "; ")
+        let letters: [u8] = told
+        assert went_well
+        // One for where the bytes wait, and one for where they go.
+        assert [at for at in 0..letters.len() if letters[at] == 58].len() == 2
+    } }
+}

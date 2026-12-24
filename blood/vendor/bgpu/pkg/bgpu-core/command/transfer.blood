@@ -30,10 +30,12 @@ fn copy_buffers(s: State, mut g: Gear, mut w: Work, m: Tape, src: Name, dst: Nam
     if size == 0 { return }
     w.note_init(s, b, dst_offset, dst_offset + size, .ImplicitlyInitialized)
     w.note_init(s, a, src_offset, src_offset + size, .NeedsInitializedMemory)
-    w.buffer_barriers.clear()
     for x in barriers { if x is .Some(barrier) { w.buffer_barriers.push(s.hal_buffer_barrier(barrier)) } }
     let e = w.run.encoder.to_u64()
-    if !w.buffer_barriers.is_empty() { g.encoders[e].transition_buffers(w.buffer_barriers) }
+    if !w.buffer_barriers.is_empty() {
+        g.encoders[e].transition_buffers(w.buffer_barriers)
+        w.buffer_barriers.clear()
+    }
     g.encoders[e].copy_buffer_to_buffer(from_, to, [bgpu_hal.BufferCopy { src_offset, dst_offset, size }])
 }
 

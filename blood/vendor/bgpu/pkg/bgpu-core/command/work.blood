@@ -138,21 +138,21 @@ fn Work.flush_barriers(mut w: Work, s: State, mut g: Gear) needs { bgpu_hal.Gpu 
     record_barriers(s, mut g, w.run.encoder.to_u64(), mut w.buffers.barriers, mut w.textures.barriers, mut w.buffer_barriers, mut w.texture_barriers)
 }
 
-/// Records barriers and takes them off their lists. The last two only lend their memory.
+/// Records barriers and takes them off their lists. The last two only lend their memory: they come and go empty.
 fn record_barriers(
     s: State, mut g: Gear, e: u64, mut buffers: Vec<BufferBarrier>, mut textures: Vec<TextureBarrier>, mut hal_buffers: Vec<bgpu_hal.BufferBarrier>, mut hal_textures: Vec<bgpu_hal.TextureBarrier>,
 ) needs { bgpu_hal.Gpu } {
     if !buffers.is_empty() {
-        hal_buffers.clear()
         for b in buffers { hal_buffers.push(s.hal_buffer_barrier(b)) }
         buffers.clear()
         g.encoders[e].transition_buffers(hal_buffers)
+        hal_buffers.clear()
     }
     if !textures.is_empty() {
-        hal_textures.clear()
         for t in textures { hal_textures.push(s.hal_texture_barrier(t)) }
         textures.clear()
         g.encoders[e].transition_textures(hal_textures)
+        hal_textures.clear()
     }
 }
 
