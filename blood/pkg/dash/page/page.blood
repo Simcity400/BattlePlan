@@ -245,23 +245,28 @@ priv fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widg
     let expanded: Option<settings.pages.PlacementId> = if shown.expanded is .Some(own) { .Some(own.placement) } else { .None }
     let is_other = leaf.expanded != expanded
     leaf.expanded = expanded
-    let count = shown.placements.len()
     for i in 0..leaf.tiles.len() {
-        if i < count { leaf.put_one(i, i, shown, offset, least, cx); continue }
-        if leaf.tiles[i].is_preview {
-            let id = leaf.tiles[i].id
-            if shown.previews.find_index({ own => own.id == id }) is .Some(at) {
-                let own = shown.previews[at]
-                leaf.tiles[i].size(own.rect, own.rect, .Some(own.clip), own.opacity, own.rect.intersects(own.clip) && own.opacity > 0.0)
-            }
-            continue
-        }
-        if dash.stack.owner_of(leaf.tiles[i].id) is .Some(of) { if shown.placements.find_index({ own => own.id == of.0 }) is .Some(owner) { leaf.put_one(i, owner, shown, offset, least, cx) } }
+        if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown); continue }
+        let owner = leaf.owner_at(i, shown)
+        if owner is .Some(at) { leaf.put_one(i, at, shown, offset, least, cx) }
     }
     if shown.opened is .Some(own) { for tile in mut leaf.tiles { tile.given.opened = if tile.id == own.0 { .Some(own.1) } else { .None } } } else { for tile in mut leaf.tiles { tile.given.opened = .None } }
     if is_other || leaf.head.counted != shown.map_foot { for tile in mut leaf.tiles { tile.is_head_due = true } }
     let exported: Option<widget.core.Exported> = if shown.pictured is .Some(own) { .Some(own.exported) } else { .None }
     if leaf.head.counted != shown.map_foot || leaf.head.exported != exported || leaf.head.is_editing != shown.is_editing { leaf.head = HeadOf { is_editing: shown.is_editing, is_expanded: false, exported, counted: shown.map_foot.clone() } }
+}
+/// The place among the placements of the widget that a tile is, or that it is a further view of.
+priv fn Leaf.owner_at(leaf: Leaf, i: u64, shown: Shown) -> Option<u64> {
+    if i < shown.placements.len() { return .Some(i) }
+    let .Some(of) = dash.stack.owner_of(leaf.tiles[i].id) else { return .None }
+    let id = of.0
+    shown.placements.find_index({ held => held.id == id })
+}
+priv fn Tile.put_preview(mut tile: Tile, shown: Shown) {
+    let id = tile.id
+    let .Some(at) = shown.previews.find_index({ held => held.id == id }) else { return }
+    let (rect, clip, opacity) = (shown.previews[at].rect, shown.previews[at].clip, shown.previews[at].opacity)
+    tile.size(rect, rect, .Some(clip), opacity, rect.intersects(clip) && opacity > 0.0)
 }
 /// Puts a widget, or one of the further views of its stack, into its box. `owner`: the place of the widget among the placements.
 priv fn Leaf.put_one(mut leaf: Leaf, i: u64, owner: u64, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx) {
@@ -322,12 +327,11 @@ priv fn Page.list(mut page: Page) {
     let own = page.at
     let has_moved = page.reading.len() != page.listed.len()
     for i in 0..page.listed.len() {
-        let tile: view Tile = page.leaves[own].tiles[i]
-        let seen = tile.spot.clipped(tile.clip)
+        let seen = page.leaves[own].tiles[i].spot.clipped(page.leaves[own].tiles[i].clip)
         if page.listed[i].rect != seen { page.listed[i].rect = seen; has_moved = true }
-        page.listed[i].is_hidden = tile.is_hidden
-        page.listed[i].is_excluded = tile.is_excluded
-        if page.listed[i].fault != tile.fault { page.listed[i].fault = tile.fault.clone() }
+        page.listed[i].is_hidden = page.leaves[own].tiles[i].is_hidden
+        page.listed[i].is_excluded = page.leaves[own].tiles[i].is_excluded
+        if page.listed[i].fault != page.leaves[own].tiles[i].fault { page.listed[i].fault = page.leaves[own].tiles[i].fault.clone() }
     }
     if !has_moved { return }
     page.reading = [i for i in 0..page.listed.len()]
@@ -405,7 +409,7 @@ pub fn Page.steps(page: Page, map: u32, mut steps: Vec<draw.card.Step>) {
         }
     }
 }
-priv fn Leaf.is_raised(leaf: Leaf, tile: Tile) -> bool {
+fn Leaf.is_raised(leaf: Leaf, tile: Tile) -> bool {
     let .Some(expanded) = leaf.expanded else { return false }
     tile.id == expanded || (if dash.stack.owner_of(tile.id) is .Some(of) { of.0 == expanded } else { false })
 }

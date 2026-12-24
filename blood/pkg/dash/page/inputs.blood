@@ -69,7 +69,7 @@ pub fn Page.input(mut page: Page, at: u64, what: ui.route.Inner, time_ms: u64, c
         let changes = std.mem.replace(mut page.changes, [])
         let done = page.leaves[own].tiles[tile_at].take(input, mut changes, f, cx)
         page.changes = changes
-        for asked in done.asked { handled.asked.push(asked) }
+        for asked in done.asked { handled.asked.push(asked.clone()) }
         handled.is_used = handled.is_used || done.is_used
     }
     if page.leaves[own].tiles[at].wants_retry { page.leaves[own].tiles[at].wants_retry = false; let _ = page.retry(at) }
@@ -81,7 +81,7 @@ priv enum Told {
     Key(widget.core.Nav, widget.core.Mods, u64), Tab(bool), Focus(bool)
 }
 /// A key and the text it types are told one after the other, and Ctrl+C comes as a copy besides: each counts once.
-priv fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line: f32) -> Vec<Told> {
+fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line: f32) -> Vec<Told> {
     match what {
         .Moved(at) => [.Move(at)]
         .Left => [.Leave]
@@ -103,7 +103,7 @@ priv fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line
             .Text(text) => {
                 let out: Vec<Told> = []
                 for letter in text.chars() {
-                    if letter.is_control() { continue }
+                    if letter < 32 || letter >= 127 && letter < 160 { continue }
                     if std.mem.replace(mut page.typed, .None) is .Some(before) { if before == letter || before == lowered(letter) { continue } }
                     out.push(.Key(.Char(letter), widget.core.Mods {}, time_ms))
                 }
@@ -114,7 +114,7 @@ priv fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line
         }
     }
 }
-priv fn lowered(letter: std.text.Char) -> std.text.Char { let code = letter.0; if code >= 0x41 && code <= 0x5a { std.text.Char(code + 0x20) } else { letter } }
+priv fn lowered(letter: std.text.Char) -> std.text.Char { if letter >= 'A' && letter <= 'Z' { std.text.lower_char(letter) } else { letter } }
 /// The pointer has gone from one widget to another without leaving the page.
 priv fn Page.leave_hovered(mut page: Page, cx: widget.core.Cx, mut handled: Handled) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(id) = std.mem.replace(mut page.hovered, .None) else { return }
@@ -123,7 +123,7 @@ priv fn Page.leave_hovered(mut page: Page, cx: widget.core.Cx, mut handled: Hand
     let changes = std.mem.replace(mut page.changes, [])
     let done = page.leaves[own].tiles[at].take(.Leave, mut changes, cx.styles.frame, cx)
     page.changes = changes
-    for asked in done.asked { handled.asked.push(asked) }
+    for asked in done.asked { handled.asked.push(asked.clone()) }
 }
 
 /// Lets the widget work out what is meant, and does it.
@@ -208,7 +208,7 @@ priv fn Tile.obey_body(mut tile: Tile, input: widget.core.Input, mut handled: Ha
             .OpenDetail(open) => {
                 // The window grows from the place that was clicked, which the page knows in the window.
                 let grown = open.clone()
-                let place = open.source ?? tile.pointed_place()
+                let place: Option<draw.marks.Rect> = if open.source is .Some(own) { .Some(own) } else { tile.pointed_place() }
                 if place is .Some(rect) { grown.source = .Some(rect.moved(tile.spot.x0, tile.spot.y0)) }
                 handled.asked.push(.Body(.OpenDetail(grown)))
             }

@@ -59,8 +59,7 @@ pub fn Page.is_on_header(page: Page, at: u64, point: draw.marks.Point) -> bool {
 /// What it shows: a picture, or the state in the place of one.
 pub fn Page.body(page: Page, at: u64) -> Option<view value.body.Body> from { page } {
     if page.is_blank() || at >= page.listed.len() { return .None }
-    let tile: view Tile = page.leaves[page.at].tiles[at]
-    .Some(tile.given.body)
+    .Some(page.leaves[page.at].tiles[at].given.body)
 }
 /// The hour of its picture; nothing for one that shows the whole history or no picture. It is the page's, a pinned one or that of a
 /// compared campaign, and an older one only while the body is `.Held`.
@@ -101,7 +100,11 @@ pub fn Page.facts(page: Page, kinds: dash.kinds.Kinds, at: u64, feed_counts: [(s
     if page.is_blank() || at >= page.listed.len() { return facts }
     let tile: view Tile = page.leaves[page.at].tiles[at]
     for table in tile.bodies.tables { facts.table = table.menu() }
-    if facts.table is .Some(menu) && menu.counts.is_empty() && tile.saved.view.kind == EVENT_FEED { facts.table = .Some(widget.table.Menu { counts: feed_counts.to_vec(), ..menu.clone() }) }
+    if facts.table is .Some(menu) && menu.counts.is_empty() && tile.saved.view.kind == EVENT_FEED {
+        let own = menu.clone()
+        own.counts = feed_counts.to_vec()
+        facts.table = .Some(own)
+    }
     facts.held = tile.bodies.held_options()
     facts.drawn = tile.bodies.own().view
     facts.names_countries = tile.bodies.names_countries()
@@ -160,7 +163,7 @@ priv fn list_rows(choices: views.shared.Choices, options: views.shared.Options, 
     let given: view facts.kit.Answer = work.answers.of[question].answer
     if given.missing is .Some(why) { return Offers { rows: [], missing: .Some(why.clone()), held: given.held.and(stands[stand].own_hours) } }
     let held = given.held.and(stands[stand].own_hours).and(stands[stand].world.held())
-    let on = ground(campaign, track, stands[stand], there)
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
     // Only the rows of the countries that the widget is about are offered, where it is about some.
     let scope: views.shared.CountryScope = if options.single_country() is .Some(tag) { .One(tag) } else { .Every }
     let listed = try views.shared.listed_choices(on, choices, scope, question, mut work)
@@ -244,17 +247,24 @@ pub fn Page.say(mut page: Page, kinds: dash.kinds.Kinds, mut spoken: ui.spoken.P
     for n in 0..page.reading.len() {
         let i = page.reading[n]
         if page.listed[i].is_hidden || page.listed[i].is_excluded { continue }
-        let (key, frame, clip) = (widget_key(page.listed[i].placement), page.leaves[own].tiles[i].spot, page.listed[i].rect.clipped(.Some(page.area)))
-        let shape: Option<ui.spoken.Shape> = if page.leaves[own].tiles[i].view is .Some(at) { shape_of(kinds.sheet(at).family) } else { .None }
-        let label = if page.leaves[own].tiles[i].view is .Some(at) { kinds.title(at).to_owned() } else { page.listed[i].title.clone() }
-        let stamp = draw.marks.Stamp.of((page.leaves[own].tiles[i].bodies.own().kept.sheet.spoken_revision(), (frame.x0, frame.y0, clip.y0), (clip.x1, clip.y1, page.listed[i].name.clone())))
-        let itself = window.access.Node { id: window.access.NodeId { number: 0 }, role: .Group, label: page.listed[i].name.clone() }
-        // The marks are gathered only where the group is said anew.
-        spoken.group(key, stamp, clip, itself, { mut group =>
-            let marks = page.leaves[own].tiles[i].spoken()
-            group.sheet(marks, frame, clip, shape, label)
-        })
+        page.leaves[own].tiles[i].say(page.listed[i], page.area, kinds, mut spoken)
     }
+}
+priv fn Tile.say(mut tile: Tile, listed: WidgetAt, area: draw.marks.Rect, kinds: dash.kinds.Kinds, mut spoken: ui.spoken.Page) {
+    let (frame, clip) = (tile.spot, listed.rect.clipped(.Some(area)))
+    let (shape, label) = tile.said_as(listed, kinds)
+    let stamp = draw.marks.Stamp.of((tile.bodies.own().kept.sheet.spoken_revision(), (frame.x0, frame.y0, clip.y0), (clip.x1, clip.y1, listed.name.clone())))
+    let itself = window.access.Node { id: window.access.NodeId { number: 0 }, role: .Group, label: listed.name.clone() }
+    // The marks are gathered only where the group is said anew.
+    spoken.group(widget_key(listed.placement), stamp, clip, itself, { mut group =>
+        let marks = tile.spoken()
+        group.sheet(marks, frame, clip, shape, label)
+    })
+}
+/// How its marks are read, and what they are all called.
+priv fn Tile.said_as(tile: Tile, listed: WidgetAt, kinds: dash.kinds.Kinds) -> (Option<ui.spoken.Shape>, str) {
+    let .Some(at) = tile.view else { return (.None, listed.title.clone()) }
+    (shape_of(kinds.sheet(at).family), kinds.title(at).to_owned())
 }
 priv fn Tile.spoken(mut tile: Tile) -> Vec<draw.acts.Spoken> {
     for table in mut tile.bodies.tables { return table.widget.kept.sheet.spoken() }

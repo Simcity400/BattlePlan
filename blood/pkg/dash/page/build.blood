@@ -31,7 +31,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
         tile.renew(time, if is_still { draw.marks.Fades.NONE } else { fades }, cx, design, mut did, mut page.changes)
         let w: view widget.core.Widget = tile.bodies.own()
         if w.next_step(tile.given, cx.styles.frame) is .Some(after) { page.next_in = .Some(if page.next_in is .Some(sooner) { sooner.min(after) } else { after }) }
-        let faults = if w.fault is .Some(.Failed { failure, .. }) { .Some(failure.detail.clone()) } else { Option<str>.None }
+        let faults: Option<str> = if w.fault is .Some(.Failed { failure, .. }) { .Some(failure.detail.clone()) } else { .None }
         if tile.fault != faults { tile.fault = faults }
     }
     let is_loose = tiles.any({ tile => tile.has_other_view() })

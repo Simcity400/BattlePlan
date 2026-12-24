@@ -215,13 +215,13 @@ fn Bodies.zoom(bodies: Bodies) -> Option<(i32, i32)> { if bodies.chart.zoom is .
 /// What the page knows beside the picture: windows that are not offered, rows collected elsewhere, the view that shows a country over
 /// time. Asked when it changed.
 fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
-    for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.clone(); own.given.history = beside.history.clone(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.clone(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.clone(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.clone(); own.given.stamp = other(own.given.stamp) } }
+    for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.to_owned(); own.given.history = beside.history.clone(); own.given.stamp = other(own.given.stamp) } }
+    for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
+    for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
+    for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
     for table in mut bodies.tables { if table.has_source() && table.source().around != beside.around {
         let (model, next) = (table.source().model.clone(), table.source().next.clone())
-        table.show(widget.table.Source { model, next, around: beside.around.clone() })
+        table.show(widget.table.Source { model, next, around: beside.around.to_owned() })
     } }
     for own in mut bodies.flows { own.given.is_playing = beside.is_playing }
 }
@@ -317,21 +317,13 @@ fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.
     for own in mut bodies.matrices { widget.matrix.build_matrix(mut bodies.widget, given, own.given, mut bodies.matrix, mut own.laid, fades, cx, design); return }
     for own in mut bodies.lanes { widget.lanes.build_lanes(mut bodies.widget, given, own.given, bodies.lane_state, mut own.laid, fades, cx, design); return }
     for own in mut bodies.charts {
-        let state = bodies.chart.clone()
-        let shown: view widget.chart.ChartGiven = own.given
-        bodies.widget.build(given, mut own.laid, fades, cx, design, { room, move before, look =>
-            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(shown, state, room, move before, look) }
-        }, { out, moves, _, laid, _, look => widget.chart.draw_chart(shown, laid, mut out, mut moves, look) })
+        build_chart(mut bodies.widget, given, own.given, bodies.chart, mut own.laid, fades, cx, design)
         if lent(own.laid) is .Some(laid) { bodies.chart.settle(own.given, laid) }
         if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.chart)) }
         return
     }
     for own in mut bodies.timelines {
-        let state = bodies.timeline.clone()
-        let shown: view widget.timeline.TimelineGiven = own.given
-        bodies.widget.build(given, mut own.laid, fades, cx, design, { room, move before, look =>
-            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(shown, state, room, move before, look) }
-        }, { out, moves, rails, laid, _, look => widget.timeline.draw_timeline(shown, laid, mut out, mut moves, mut rails, look) })
+        build_timeline(mut bodies.widget, given, own.given, bodies.timeline, mut own.laid, fades, cx, design)
         if lent(own.laid) is .Some(laid) { bodies.timeline.settle(own.given, laid) }
         if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.timeline)) }
         return
@@ -339,6 +331,16 @@ fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.
     // Nothing of any family yet: a state, or the frame of the map.
     let nothing: Option<u8> = .None
     bodies.widget.build(given, mut nothing, fades, cx, design, { _, move _, _ => (widget.core.BodyLaid {}, 0u8) }, { _, _, _, _, _, _ => widget.core.Due {} })
+}
+priv fn build_chart(mut w: widget.core.Widget, given: widget.core.WidgetGiven, chart: widget.chart.ChartGiven, state: widget.chart.ChartState, mut laid: Option<widget.chart.ChartLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(chart, state, room, move before, look) }
+    }, { out, moves, _, l, _, look => widget.chart.draw_chart(chart, l, mut out, mut moves, look) })
+}
+priv fn build_timeline(mut w: widget.core.Widget, given: widget.core.WidgetGiven, timeline: widget.timeline.TimelineGiven, state: widget.timeline.TimelineState, mut laid: Option<widget.timeline.TimelineLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(timeline, state, room, move before, look) }
+    }, { out, moves, rails, l, _, look => widget.timeline.draw_timeline(timeline, l, mut out, mut moves, mut rails, look) })
 }
 /// The build has let go of what is not there any more. That is no reason to build once more.
 priv fn keep_data(mut w: widget.core.Widget, stamp: draw.marks.Stamp) {

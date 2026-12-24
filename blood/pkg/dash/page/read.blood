@@ -162,12 +162,12 @@ pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign,
 }
 /// The field for this campaign. All that was kept of another recording or history goes, on every page.
 priv fn Page.field_of(mut page: Page, track: Track) -> u64 {
-    for leaf in mut page.leaves {
-        let at = leaf.fields.find_index({ field => field.role == track.role })
-        if at is .Some(i) { if leaf.fields[i].era != track.era || leaf.fields[i].line != track.line {
-            leaf.fields[i] = Field.new(track.role, track.era, track.line)
-            for tile in mut leaf.tiles { if tile.role == .Some(track.role) { tile.forget() } }
-        } }
+    for n in 0..page.leaves.len() {
+        let known = page.leaves[n].fields.find_index({ field => field.role == track.role })
+        let .Some(i) = known else { continue }
+        if page.leaves[n].fields[i].era == track.era && page.leaves[n].fields[i].line == track.line { continue }
+        page.leaves[n].fields[i] = Field.new(track.role, track.era, track.line)
+        for tile in mut page.leaves[n].tiles { if tile.role == .Some(track.role) { tile.forget() } }
     }
     page.stands.retain({ own => own.role != track.role || own.era == track.era && own.line == track.line })
     page.unaccounted.retain({ held => held.role != track.role || held.branch == track.branch })
@@ -283,7 +283,7 @@ priv fn Tile.way_to_list(tile: Tile, options: views.shared.Options) -> Option<va
     if options.row(WAR) is .None { return .None }
     if tile.given.body is .Blocked { ask, .. } && lent(tile.options) is .Some(before) && before.row(WAR) is .Some(gone) {
         let is_same = before.with_row(WAR, "").stamp() == options.with_row(WAR, "").stamp()
-        if is_same && ask.rows.any({ row => row.pick.option == WAR }) { return .Some(value.body.Pick.choice(WAR, gone, WARS)) }
+        if is_same && ask.rows.any({ row => row.pick.option == WAR }) { return .Some(value.body.Pick.choice(WAR, gone.to_owned(), WARS)) }
     }
     .Some(value.body.Pick.every(WAR, WARS))
 }
@@ -385,7 +385,7 @@ priv fn follow_with(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: 
         let own = own_hour(tile.drawn.time, track.extent)
         let stand = stand_at(mut stands, track, campaign, if own is .Some(hour) { .Own(hour) } else { .Page }, own ?? now.hour)?
         let .Some(there) = stands[stand].at else { continue }
-        let on = ground(campaign, track, stands[stand], there)
+        let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
         work.stand_at(places)
         let led = std.BTreeMap.new<str, str>()
         for offer in track.kinds.sheet(at).offers {
@@ -413,7 +413,8 @@ priv fn rule_of(offer: views.shared.Offer) -> Option<facts.all.Dataset> {
     }
 }
 priv fn rule_in(choices: views.shared.Choices) -> Option<facts.all.Dataset> { match choices.unset { .Follow(_) => .Some(choices.dataset), .Scoped { follow, .. } => if follow is .Some(_) { .Some(choices.dataset) } else { .None }, _ => .None } }
-priv fn ground(campaign: campaign.open.Campaign, track: Track, stand: Stand, at: record.file.RunHour) -> views.shared.Ground from { campaign, stand } { views.shared.Ground { recording: campaign.recording, kept: campaign.held_columns(), world: stand.world, tenures: campaign.of_line(track.line).tenures, at, own_hours: stand.own_hours } }
+/// `kept`: `Campaign.held_columns`, `tenures`: those of the line.
+fn ground(recording: record.file.Recording, kept: record.hour.Kept, tenures: facts.shared.Tenures, stand: Stand, at: record.file.RunHour) -> views.shared.Ground from { recording, kept, tenures, stand } { views.shared.Ground { recording, kept, world: stand.world, tenures, at, own_hours: stand.own_hours } }
 
 /// What stands in a `Made` once its picture has gone into the widget. `made` leaves it there as long as nothing has changed.
 priv const GONE: str = "\u{0}gone into the widget"
@@ -470,7 +471,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     let .Some(places) = board.place(tile.key()) else { return }
     let view = track.kinds.table.view(at)
 
-    let on = ground(campaign, track, stands[stand], there)
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
     let made = views.shared.made(on, mut work, places, options, std.mem.replace(mut tile.made, .None), { mut asked => try view.make(options, on, mut asked) })?
     let stamp = made.stamp()
     let picture = std.mem.replace(mut made.picture, gone())
@@ -500,7 +501,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     if shown.next is .Some(after) && body is .Picture && !made.holds(after) {
         let next_stand = stand_at(mut stands, track, campaign, .Next, after)?
         if stands[next_stand].at is .Some(then) {
-            let on_next = ground(campaign, track, stands[next_stand], then)
+            let on_next = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[next_stand], then)
             made = views.shared.made(on_next, mut ahead, places, options, .Some(move made), { mut asked => try view.make(options, on_next, mut asked) })?
             tile.is_ahead = true
             let coming = std.mem.replace(mut made.picture, gone())
@@ -592,7 +593,7 @@ priv fn Tile.take_exact(mut tile: Tile, at: u64, board: campaign.open.Board, mut
             let .Some(places) = board.place(tile.exact_key()) else { return }
             let .Some(own) = lent(tile.options) else { return }
             let options = own.unranked()
-            let on = ground(campaign, track, stands[stand], there)
+            let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
             let view = track.kinds.table.view(at)
             let made = views.shared.made(on, mut work, places, options, .None, { mut asked => try view.make(options, on, mut asked) })?
             let picture = std.mem.replace(mut made.picture, gone())

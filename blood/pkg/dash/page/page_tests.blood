@@ -96,24 +96,22 @@ test "a letter that comes as a key and as text counts once" {
     assert page.read_input(.Typed(.Copy), 6, 24.0).len() == 1
 }
 
+priv fn said_of(bound: settings.pages.BoundCountry, is_there: bool) -> (str, bool) {
+    let chip = country_chip(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), a_widget(1), .Some(bound), .None, { tag => Named { name: if is_there { "Germany" } else { tag.clone() }, is_there } })
+    if chip is .Some(own) { (own.label.clone(), own.pinned) } else { ("", false) }
+}
 test "a country is named, pinned, or said to be gone" {
-    let kinds = dash.kinds.Kinds.of([])
-    let catalogue = settings.pages.Catalogue.new()
-    let placement = a_widget(1)
-    let there = { tag: str => Named { name: "Germany", is_there: true } }
-    let gone = { tag: str => Named { name: tag.clone(), is_there: false } }
-    let label = { bound: settings.pages.BoundCountry, is_there: bool => if (if is_there { country_chip(kinds, catalogue, placement, .Some(bound), .None, there) } else { country_chip(kinds, catalogue, placement, .Some(bound), .None, gone) }) is .Some(chip) { (chip.label.clone(), chip.pinned) } else { ("", false) } }
-    assert label(.Following("GER"), true) == ("Germany", false)
-    assert label(.Pinned("GER"), true) == ("Germany · Pinned", true)
-    assert label(.Pinned("GER"), false) == ("GER · Not at this date", false)
-    assert label(.Gone("GER"), true) == ("GER · Not at this date", false)
-    assert label(.Unset, true) == ("Choose Country", false)
-    assert label(.Every, true) == (EVERY_COUNTRY, false)
+    assert said_of(.Following("GER"), true) == ("Germany", false)
+    assert said_of(.Pinned("GER"), true) == ("Germany · Pinned", true)
+    assert said_of(.Pinned("GER"), false) == ("GER · Not at this date", false)
+    assert said_of(.Gone("GER"), true) == ("GER · Not at this date", false)
+    assert said_of(.Unset, true) == ("Choose Country", false)
+    assert said_of(.Every, true) == (EVERY_COUNTRY, false)
 }
 priv fn a_widget(number: u32) -> settings.pages.Placement {
     settings.pages.Placement {
         id: settings.pages.PlacementId { number }, view: settings.pages.ViewRef { kind: "nothing", view: "default" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new(), cell: a_cell(), title: .None, preset: .None, zoom: 100
-        countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices {}, root: [], folded: [], stack: []
+        countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: []
     }
 }
 
@@ -156,7 +154,7 @@ test "a later change of the same thing takes the place of the one before" {
     let changes: Vec<settings.app.WidgetChange> = []
     let id = settings.pages.PlacementId { number: 3 }
     note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a"]) })
-    note(mut changes, settings.app.WidgetChange { placement: id, change: .Table(settings.widgets.TableChoices {}) })
+    note(mut changes, settings.app.WidgetChange { placement: id, change: .Table(settings.widgets.TableChoices.new()) })
     note(mut changes, settings.app.WidgetChange { placement: id, change: .Folded(["a", "b"]) })
     assert changes.len() == 2
     assert changes[1].change == .Folded(["a", "b"])
