@@ -1,6 +1,10 @@
+/// Where a battle in a province begins or ends.
 namespace engine.events
 
 @derive(Copy)
 pub struct ProvinceCombatMutations {}
 
-pub fn ProvinceCombatMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }
+pub fn ProvinceCombatMutations.mutations() -> [MutationSite; 2] { [
+    change_at("add_combat", 0xeeaeb0)
+    change_at("remove_combat", 0xef1040)
+] }

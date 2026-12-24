@@ -1,7 +1,9 @@
+/// Where a peace conference is carried out.
 namespace engine.events
 
 @derive(Copy)
 pub struct PeaceFinalizerSite {}
 
-pub const PeaceFinalizerSite.RETURN_RVA: exe.Rva = exe.Rva { at: 0xeb5090 }
+/// The call, and the place behind it.
 pub const PeaceFinalizerSite.RVA: exe.Rva = exe.Rva { at: 0xeb5089 }
+pub const PeaceFinalizerSite.RETURN_RVA: exe.Rva = exe.Rva { at: 0xeb5090 }

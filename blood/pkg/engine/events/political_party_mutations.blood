@@ -1,6 +1,10 @@
+/// Where the names of a party are set.
 namespace engine.events
 
 @derive(Copy)
 pub struct PoliticalPartyMutations {}
 
-pub fn PoliticalPartyMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }
+pub fn PoliticalPartyMutations.mutations() -> [MutationSite; 2] { [
+    change_at("party_names", 0x1232e70)
+    change_at("construct_party", 0x1230300)
+] }

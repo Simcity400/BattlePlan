@@ -1,9 +1,20 @@
+/// Where units join or leave a battle, and where the game works out who sees which battle.
 namespace engine.events
 
 @derive(Copy)
 pub struct CombatEngagementMutations {}
 
+/// The command that gives a country to another player: whose it is afterwards.
 pub const CombatEngagementMutations.CHANGE_CONTROLLER_TARGET: engine.memory.Field<CombatEngagementMutations, u32> = engine.memory.Field { offset: 0x28 }
-pub const CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER: engine.memory.Field<CombatEngagementMutations, u32> = engine.memory.Field { offset: 0x20 }
+/// The object that shows the battles, and for whom it last did.
 pub const CombatEngagementMutations.COMBAT_MANAGER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cd318 }
-pub fn CombatEngagementMutations.mutations() -> [AdvisorMutationsMutationSite; 6] { sys.missing() }
+pub const CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER: engine.memory.Field<CombatEngagementMutations, u32> = engine.memory.Field { offset: 0x20 }
+
+pub fn CombatEngagementMutations.mutations() -> [MutationSite; 6] { [
+    change_at("combatant_add_unit", 0x147d030)
+    change_at("combatant_remove_unit", 0x147f390)
+    change_at("naval_add_transfer_to_group", 0x16b4740)
+    change_at("change_country_controller_execute", 0x11dcfb0)
+    change_at("update_all_combats_shared_vision", 0xc0e940)
+    change_at("combat_manager_hourly_update", 0xc0c660)
+] }

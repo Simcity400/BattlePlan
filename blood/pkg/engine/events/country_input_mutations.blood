@@ -1,69 +1,42 @@
+/// Where the inputs of a country's tables change: stability, research, focuses, projects, names, counters and the weather.
 namespace engine.events
 
 @derive(Copy)
 pub struct CountryInputMutations {}
 
-pub const CountryInputMutations.ADD_EXILE_LEGITIMACY: u64 = 90
-pub const CountryInputMutations.ADD_EXILE_MANPOWER: u64 = 86
-pub const CountryInputMutations.ADD_SENT_EXPEDITIONARY: u64 = 96
-pub fn CountryInputMutations.crew_writers() -> (u64, u64) { sys.missing() }
-pub const CountryInputMutations.EFFECT_PROGRESS_SOURCE: u32 = 2
-pub const CountryInputMutations.EXILE_EQUIPMENT_LEGITIMACY: u64 = 92
-pub const CountryInputMutations.FACTION_SHARING_BASE: u64 = 70
-pub const CountryInputMutations.GROW_INTEL_NETWORK: u64 = 46
-pub fn CountryInputMutations.mutations() -> [(AdvisorMutationsMutationSite, CountryInputMutationsReceiver, CountryInputMutationsTables); 98] { sys.missing() }
-pub const CountryInputMutations.PROJECT_DATABASE_RESYNC: u64 = 54
-pub const CountryInputMutations.PROJECT_REWARD_OPTION: u64 = 52
-pub const CountryInputMutations.PROVINCE_WEATHER_REBUILD_RVA: exe.Rva = exe.Rva { at: 0xfa4b50 }
-pub const CountryInputMutations.REBUILD_LOCALIZED_NAME: u64 = 62
-pub const CountryInputMutations.REFRESH_SHIP_CREWS: u64 = 94
-pub const CountryInputMutations.REFRESH_WING_CREWS: u64 = 93
-pub const CountryInputMutations.REMOVE_SENT_EXPEDITIONARY: u64 = 97
-pub const CountryInputMutations.REMOVE_SHIP_CREWS: u64 = 95
-pub const CountryInputMutations.REMOVE_UNIT_LEADER: u64 = 67
-pub const CountryInputMutations.RESEARCH_PROGRESS: u64 = 83
-pub const CountryInputMutations.RESTORE_EXILE_MANPOWER: u64 = 87
-pub const CountryInputMutations.SET_EXILE_LEGITIMACY: u64 = 91
-pub const CountryInputMutations.SET_EXILE_MANPOWER_CAP: u64 = 89
-pub const CountryInputMutations.SET_RECRUITMENT_RATIO: u64 = 85
-pub const CountryInputMutations.SET_RECRUITMENT_TARGET: u64 = 84
+/// Places in the list.
 pub const CountryInputMutations.SYNC_RESEARCH_SLOTS: u64 = 15
-pub const CountryInputMutations.USE_EXILE_MANPOWER: u64 = 88
+pub const CountryInputMutations.GROW_INTEL_NETWORK: u64 = 46
+pub const CountryInputMutations.PROJECT_REWARD_OPTION: u64 = 52
+pub const CountryInputMutations.PROJECT_DATABASE_RESYNC: u64 = 54
+pub const CountryInputMutations.REBUILD_LOCALIZED_NAME: u64 = 62
+pub const CountryInputMutations.REMOVE_UNIT_LEADER: u64 = 67
+pub const CountryInputMutations.FACTION_SHARING_BASE: u64 = 70
 pub const CountryInputMutations.WEATHER_EXPIRY_REBUILD: u64 = 82
-pub fn CountryInputMutations.weather_writers() -> (u64, u64) { sys.missing() }
+pub const CountryInputMutations.RESEARCH_PROGRESS: u64 = 83
+pub const CountryInputMutations.SET_RECRUITMENT_TARGET: u64 = 84
+pub const CountryInputMutations.SET_RECRUITMENT_RATIO: u64 = 85
+pub const CountryInputMutations.ADD_EXILE_MANPOWER: u64 = 86
+pub const CountryInputMutations.RESTORE_EXILE_MANPOWER: u64 = 87
+pub const CountryInputMutations.USE_EXILE_MANPOWER: u64 = 88
+pub const CountryInputMutations.SET_EXILE_MANPOWER_CAP: u64 = 89
+pub const CountryInputMutations.ADD_EXILE_LEGITIMACY: u64 = 90
+pub const CountryInputMutations.SET_EXILE_LEGITIMACY: u64 = 91
+pub const CountryInputMutations.EXILE_EQUIPMENT_LEGITIMACY: u64 = 92
+pub const CountryInputMutations.REFRESH_WING_CREWS: u64 = 93
+pub const CountryInputMutations.REFRESH_SHIP_CREWS: u64 = 94
+pub const CountryInputMutations.REMOVE_SHIP_CREWS: u64 = 95
+pub const CountryInputMutations.ADD_SENT_EXPEDITIONARY: u64 = 96
+pub const CountryInputMutations.REMOVE_SENT_EXPEDITIONARY: u64 = 97
+/// Where the weather of a province is worked out anew.
+pub const CountryInputMutations.PROVINCE_WEATHER_REBUILD_RVA: exe.Rva = exe.Rva { at: 0xfa4b50 }
+/// The source of progress in a technology that is a script's effect.
+pub const CountryInputMutations.EFFECT_PROGRESS_SOURCE: u32 = 2
+/// The places of those that change the weather and the crews: from the first up to the second.
+pub const CountryInputMutations.WEATHER_WRITERS: (u64, u64) = (71, 83)
+pub const CountryInputMutations.CREW_WRITERS: (u64, u64) = (93, 96)
 
-@derive(Copy, Eq)
-pub enum CountryInputMutationsReceiver {
-    Country
-    Interception
-    Manpower
-    RelationStatus
-    WarRelation
-    CountryCharacters
-    PoliticalStatus
-    Party
-    Character
-    Scientist
-    ResearchSlot
-    SharedResearchSlot
-    TechnologyStatus
-    Technology
-    SharedTechnology
-    SharedTechnologyStatus
-    CompletedTechnology
-    ProgramStatus
-    FocusProgress
-    Project
-    FactionSharing
-    License
-    DiplomacyStatus
-    Subjects
-    StateOwner
-    StateController
-    TagPointer
-    Every
-}
-
+/// Which tables a change reaches.
 @derive(Copy, Eq)
 pub struct CountryInputMutationsTables {
     pub stability: bool
@@ -78,13 +51,156 @@ pub struct CountryInputMutationsTables {
     pub visibility: bool
     pub weather: bool
 }
+priv const NO_TABLES: CountryInputMutationsTables = CountryInputMutationsTables { stability: false, stability_lines: false, research: false, technologies: false, focus: false, intel_networks: false, projects: false, appearance: false, counters: false, visibility: false, weather: false }
+pub const CountryInputMutationsTables.NONE: CountryInputMutationsTables = NO_TABLES
+pub const CountryInputMutationsTables.STABILITY: CountryInputMutationsTables = CountryInputMutationsTables { stability: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.STABILITY_LINES: CountryInputMutationsTables = CountryInputMutationsTables { stability: true, stability_lines: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.RESEARCH: CountryInputMutationsTables = CountryInputMutationsTables { research: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.BOTH: CountryInputMutationsTables = CountryInputMutationsTables { stability: true, stability_lines: true, research: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.TECHNOLOGY: CountryInputMutationsTables = CountryInputMutationsTables { research: true, technologies: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.FOCUS: CountryInputMutationsTables = CountryInputMutationsTables { focus: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.INTEL_NETWORKS: CountryInputMutationsTables = CountryInputMutationsTables { intel_networks: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.PROJECTS: CountryInputMutationsTables = CountryInputMutationsTables { projects: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.APPEARANCE: CountryInputMutationsTables = CountryInputMutationsTables { appearance: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.COUNTERS: CountryInputMutationsTables = CountryInputMutationsTables { counters: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.VISIBILITY: CountryInputMutationsTables = CountryInputMutationsTables { visibility: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.WEATHER: CountryInputMutationsTables = CountryInputMutationsTables { weather: true, ..NO_TABLES }
+pub const CountryInputMutationsTables.ALL: CountryInputMutationsTables = CountryInputMutationsTables { stability: true, stability_lines: true, research: true, technologies: true, focus: true, projects: true, appearance: true, counters: true, visibility: true, ..NO_TABLES }
+/// The tables of both.
+pub fn CountryInputMutationsTables.with(tables: CountryInputMutationsTables, other: CountryInputMutationsTables) -> CountryInputMutationsTables {
+    CountryInputMutationsTables {
+        stability: tables.stability || other.stability
+        stability_lines: tables.stability_lines || other.stability_lines
+        research: tables.research || other.research
+        technologies: tables.technologies || other.technologies
+        focus: tables.focus || other.focus
+        intel_networks: tables.intel_networks || other.intel_networks
+        projects: tables.projects || other.projects
+        appearance: tables.appearance || other.appearance
+        counters: tables.counters || other.counters
+        visibility: tables.visibility || other.visibility
+        weather: tables.weather || other.weather
+    }
+}
 
-pub fn CountryInputMutations.countries(receiver: CountryInputMutationsReceiver, first: u64, second: u64, visit: (u32) -> ()) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn CountryInputMutations.faction_sharing_base(group: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
-pub fn CountryInputMutations.of_link(raw: u32) -> Option<u32> needs { engine.memory.Game } { sys.missing() }
-pub fn CountryInputMutations.slot_roster(status: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
-pub fn CountryInputMutations.unit_leader_counts(characters: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
-pub fn CountryInputMutationsReceiver.handle(receiver: CountryInputMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn CountryInputMutationsReceiver.own(receiver: CountryInputMutationsReceiver) -> CountryInputMutationsReceiver { sys.missing() }
-pub fn CountryInputMutationsReceiver.renames(receiver: CountryInputMutationsReceiver) -> bool { sys.missing() }
-pub fn CountryInputMutationsTables.with(tables: CountryInputMutationsTables, other: CountryInputMutationsTables) -> CountryInputMutationsTables { sys.missing() }
+/// What the first argument of the function is, and the second where that matters. `Shared..` and `CompletedTechnology` also
+/// change the research of the countries that share it. `Every`: any country can have changed.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum CountryInputMutationsReceiver {
+    Country, Interception, Manpower, RelationStatus, WarRelation, CountryCharacters, PoliticalStatus, Party
+    Character, Scientist, ResearchSlot, SharedResearchSlot, TechnologyStatus, Technology, SharedTechnology, SharedTechnologyStatus
+    CompletedTechnology, ProgramStatus, FocusProgress, Project, FactionSharing, License, DiplomacyStatus, Subjects
+    StateOwner, StateController, TagPointer, Every
+}
+/// The same change as it reaches the country alone.
+pub fn CountryInputMutationsReceiver.own(receiver: CountryInputMutationsReceiver) -> CountryInputMutationsReceiver {
+    match receiver {
+        .SharedTechnology => .Technology
+        .SharedTechnologyStatus | .CompletedTechnology => .TechnologyStatus
+        .SharedResearchSlot => .ResearchSlot
+        _ => receiver
+    }
+}
+/// Whether it can be about other countries once the function has run.
+pub fn CountryInputMutationsReceiver.renames(receiver: CountryInputMutationsReceiver) -> bool { receiver == .Subjects }
+
+pub fn CountryInputMutations.mutations() -> [(MutationSite, CountryInputMutationsReceiver, CountryInputMutationsTables); 98] { [
+    (change_at("recalculate_modifiers", 0x722930), .Country, CountryInputMutationsTables.BOTH.with(CountryInputMutationsTables.COUNTERS).with(CountryInputMutationsTables.VISIBILITY))
+    (change_at("add_stability", 0x719f40), .Country, CountryInputMutationsTables.STABILITY)
+    (change_at("add_war_support", 0x71b0b0), .Country, CountryInputMutationsTables.STABILITY)
+    (change_at("set_stability", 0x75aa30), .Country, CountryInputMutationsTables.STABILITY)
+    (change_at("set_war_support", 0x75aa80), .Country, CountryInputMutationsTables.STABILITY)
+    (change_at("weekly_update", 0x760e30), .Country, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("add_air_statistic", 0x7194a0), .Interception, CountryInputMutationsTables.STABILITY)
+    (change_at("replace_relation", 0xd78e60), .RelationStatus, CountryInputMutationsTables.STABILITY_LINES.with(CountryInputMutationsTables.COUNTERS))
+    (change_at("set_instigator", 0xd8ea80), .WarRelation, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("set_defender", 0xd8e930), .WarRelation, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("become_exiled", 0xd98790), .Every, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("clear_exile_links", 0xda9380), .Every, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("return_from_exile", 0xda9430), .Every, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("unappoint_advisor", 0x1172b90), .CountryCharacters, CountryInputMutationsTables.STABILITY_LINES)
+    (change_at("set_technology", 0xf60170), .SharedResearchSlot, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("sync_research_slots", 0xf615c0), .TechnologyStatus, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("set_level", 0xf5ffe0), .SharedTechnology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("claim_limited_use_bonuses", 0xf55f70), .Technology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("release_limited_use_bonuses", 0xf56460), .Technology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("complete_research_slot", 0xf5dd50), .TechnologyStatus, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("reset_research", 0xf5f820), .SharedTechnology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("set_design_team", 0xf5fd00), .Technology, CountryInputMutationsTables.RESEARCH)
+    (change_at("set_boosted_by_xp", 0xf619b0), .Technology, CountryInputMutationsTables.RESEARCH)
+    (change_at("research_completed", 0xf60950), .CompletedTechnology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("rebuild_or_transfer_b", 0xf5ca80), .SharedTechnologyStatus, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("rebuild_or_transfer_a", 0xf5ede0), .Every, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("add_limited_use_bonus", 0xf51ea0), .TechnologyStatus, CountryInputMutationsTables.RESEARCH)
+    (change_at("add_cost_reduction", 0xf51f10), .TechnologyStatus, CountryInputMutationsTables.RESEARCH)
+    (change_at("sharing_roster_add", 0xf523d0), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("sharing_roster_remove", 0xf5f9d0), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("sharing_add_member", 0xdea060), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("sharing_remove_member", 0xdec210), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("sharing_bonus", 0xdebd60), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("register_license", 0x14d7630), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("scientist_categories", 0xee7530), .ProgramStatus, CountryInputMutationsTables.RESEARCH)
+    (change_at("research_console", 0x294310), .Every, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("fresh_init", 0xf60650), .SharedTechnologyStatus, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("focus_reset", 0x2e7c70), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("focus_database_clear", 0x2e79f0), .Every, CountryInputMutationsTables.FOCUS)
+    (change_at("continuous_focus", 0x2f3650), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("focus_completed", 0x2e7d00), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("focus_copy", 0x2e8540), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("focus_remove_completed", 0x2f3380), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("set_focus_tree", 0x759be0), .Country, CountryInputMutationsTables.FOCUS)
+    (change_at("add_completed_focus", 0x2e5eb0), .FocusProgress, CountryInputMutationsTables.FOCUS)
+    (change_at("reload_technologies", 0x292770), .Every, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("grow_intel_network", 0x278400), .Every, CountryInputMutationsTables.INTEL_NETWORKS)
+    (change_at("start_project", 0x106b290), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("stop_project", 0x106b4a0), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("cancel_project", 0x106a410), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("complete_project", 0x1069c20), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("add_project_progress", 0x10666c0), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("project_reward_option", 0x1066a90), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("forced_project_update", 0x106a5a0), .Project, CountryInputMutationsTables.PROJECTS)
+    (change_at("project_database_resync", 0x151d070), .Every, CountryInputMutationsTables.PROJECTS)
+    (change_at("license_removal", 0x14d6620), .License, CountryInputMutationsTables.RESEARCH)
+    (change_at("license_extension", 0x14d3920), .License, CountryInputMutationsTables.RESEARCH)
+    (change_at("faction_set_leader", 0xdf92c0), .Every, CountryInputMutationsTables.RESEARCH)
+    (change_at("set_cosmetic_tag", 0x7593e0), .Country, CountryInputMutationsTables.APPEARANCE)
+    (change_at("copy_country_colors", 0x7593b0), .Country, CountryInputMutationsTables.APPEARANCE)
+    (change_at("resolve_graphical_culture", 0x75a3e0), .Country, CountryInputMutationsTables.APPEARANCE)
+    (change_at("resolve_graphical_culture_2d", 0x75a380), .Country, CountryInputMutationsTables.APPEARANCE)
+    (change_at("rebuild_localized_name", 0x75e6d0), .Country, CountryInputMutationsTables.APPEARANCE)
+    (change_at("rebuild_subjects", 0xdabf10), .Subjects, CountryInputMutationsTables.APPEARANCE)
+    (change_at("add_army", 0x71ab10), .Country, CountryInputMutationsTables.COUNTERS)
+    (change_at("remove_army", 0x747880), .Country, CountryInputMutationsTables.COUNTERS)
+    (change_at("insert_unit_leader", 0x1176eb0), .CountryCharacters, CountryInputMutationsTables.COUNTERS)
+    (change_at("remove_unit_leader", 0x1175010), .CountryCharacters, CountryInputMutationsTables.COUNTERS)
+    (change_at("refresh_neighbors", 0x7530b0), .Country, CountryInputMutationsTables.COUNTERS)
+    (change_at("reload_mio_policies", 0x2006d0), .Every, CountryInputMutationsTables.COUNTERS)
+    (change_at("faction_sharing_base", 0x1c7d5e0), .FactionSharing, CountryInputMutationsTables.RESEARCH)
+    (change_at("weather_reinitialize", 0xfa2600), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_reset", 0x245730), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_add_snow", 0x253e20), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_set_mud", 0x29c5b0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_set_region", 0x29eaa0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_read", 0xfa2670), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_initial_passes", 0xf9f6d0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_reload", 0x292ea0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_console_hours", 0x25b290), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_add_province_modifier", 0xf988b0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_remove_province_modifier", 0xfa3770), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("weather_expiry_rebuild", 0xf9b6c0), .Every, CountryInputMutationsTables.WEATHER)
+    (change_at("research_progress", 0xf52040), .Technology, CountryInputMutationsTables.TECHNOLOGY)
+    (change_at("set_recruitment_target", 0xd5fbe0), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("set_recruitment_ratio", 0xd5ff90), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("add_exile_manpower", 0xd5b8f0), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("restore_exile_manpower", 0xd5f970), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("use_exile_manpower", 0xd5ffa0), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("set_exile_manpower_cap", 0xd5fe90), .Manpower, CountryInputMutationsTables.STABILITY)
+    (change_at("add_exile_legitimacy", 0xd97e00), .DiplomacyStatus, CountryInputMutationsTables.STABILITY)
+    (change_at("set_exile_legitimacy", 0xdaab80), .DiplomacyStatus, CountryInputMutationsTables.STABILITY)
+    (change_at("exile_equipment_legitimacy", 0xda5810), .DiplomacyStatus, CountryInputMutationsTables.STABILITY)
+    (change_at("refresh_wing_crews", 0xfec940), .Every, CountryInputMutationsTables.NONE)
+    (change_at("refresh_ship_crews", 0xc94c40), .Every, CountryInputMutationsTables.NONE)
+    (change_at("remove_ship_crews", 0xc94820), .Every, CountryInputMutationsTables.NONE)
+    (change_at("add_sent_expeditionary", 0x719d20), .Country, CountryInputMutationsTables.COUNTERS)
+    (change_at("remove_sent_expeditionary", 0x7580e0), .Country, CountryInputMutationsTables.COUNTERS)
+] }

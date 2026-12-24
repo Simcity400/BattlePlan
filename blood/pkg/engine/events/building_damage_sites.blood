@@ -1,12 +1,37 @@
+/// Damage to a building: what it had before the game applies it, who does it, and how much it was.
 namespace engine.events
 
 @derive(Copy)
 pub struct BuildingDamageSites {}
 
+/// The function that applies it, and the places behind the calls of it with what each means.
 pub const BuildingDamageSites.APPLY_DAMAGE_RVA: exe.Rva = exe.Rva { at: 0x1163cd0 }
-pub fn BuildingDamageSites.callers() -> [(exe.Rva, game.values.building_damage.Cause); 10] { sys.missing() }
-pub fn BuildingDamageSites.caller_keys() -> [exe.Rva; 10] { sys.missing() }
+pub const BuildingDamageSites.CALLERS: [(exe.Rva, game.values.building_damage.Cause); 10] = [
+    (exe.Rva { at: 0x10002cb }, .AirMission)
+    (exe.Rva { at: 0x1a0f0db }, .AirNaval)
+    (exe.Rva { at: 0x133be87 }, .LandCombat)
+    (exe.Rva { at: 0x133c01c }, .LandCombat)
+    (exe.Rva { at: 0x133c0f8 }, .LandCombat)
+    (exe.Rva { at: 0x133c1f7 }, .LandCombat)
+    (exe.Rva { at: 0x3271ae }, .Scripted)
+    (exe.Rva { at: 0xa2bb51 }, .Weekly)
+    (exe.Rva { at: 0x14df801 }, .ProgramTeardown)
+    (exe.Rva { at: 0x14de667 }, .AbortDismantle)
+]
+/// These places alone, to ask whether this build has all of them.
+pub fn BuildingDamageSites.caller_keys() -> [exe.Rva; 10] {
+    let keys: [exe.Rva; 10] = [BuildingDamageSites.APPLY_DAMAGE_RVA; 10]
+    for i in 0..keys.len() { keys[i] = BuildingDamageSites.CALLERS[i].0 }
+    keys
+}
 
+/// In what the damage comes from: its kind, and for a mission of the air force the wing.
+priv const AIR_SOURCE: u32 = 1
+priv const SOURCE_WING_AT: u64 = 0x8
+
+/// A building before it is damaged. `attribution` adds where it stands, whom it belongs to and who attacks.
+/// `attribution_failed`: the attacker could not be told, which is something else than nobody.
+@derive(Copy, Eq)
 pub struct BuildingDamageSitesSnapshot {
     pub building: u64
     pub health_raw: i64
@@ -19,9 +44,183 @@ pub struct BuildingDamageSitesSnapshot {
     pub native_cause: u32
     pub cause: game.values.building_damage.Cause
     pub game_hour: i32
+    priv status: u64
+    priv game_state: u64
+    priv source: u64
+    priv template: u64
+    priv total_level: i16
 }
 
-pub fn BuildingDamageSites.applied_damage(before: BuildingDamageSitesSnapshot) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BuildingDamageSites.attribution(before: BuildingDamageSitesSnapshot) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BuildingDamageSites.building_count() -> Option<u64> needs { engine.memory.Game } { sys.missing() }
-pub fn BuildingDamageSites.snapshot(game_state: u64, building: u64, source: u64, return_address: u64, game_hour: i32) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const DAMAGE_BEHIND: str = "building damage address overflow"
+priv fn damage_field<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value_at(address, field.offset, DAMAGE_BEHIND, why)? }
+priv fn damage_list(address: u64, offset: u64, stride: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } { list_at(address, offset, stride, DAMAGE_BEHIND, why)? }
+priv fn check_damage_class(address: u64, class: exe.Rva, other: str) needs { engine.memory.Game } fails { engine.memory.Refused } { check_class(address, class, "module address overflow", other)? }
+
+/// The levels of a building, and its health: ten million for each whole level and what is left of the next.
+priv fn building_health(building: u64) -> (i16, i64) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let unread = "building damage health unreadable"
+    let levels = damage_field(building, engine.world.Building.LEVEL, unread)?
+    let healthy = damage_field(building, engine.world.Building.HEALTHY_LEVEL, unread)?
+    let partial = damage_field(building, engine.world.Building.PARTIAL_HEALTH, unread)?
+    if levels < 0 || healthy < 0 || healthy > levels || partial < 0 { return refused("building damage health form unsupported")? }
+    let whole = healthy.to_i64() * engine.world.Building.PARTIAL_HEALTH_PER_LEVEL
+    if partial > std.i64.MAX - whole { return refused("building damage health overflow")? }
+    (levels, whole + partial)
+}
+
+/// How many buildings the game has, or nothing when they cannot be counted. A hook's buffer holds a damage for each.
+pub fn BuildingDamageSites.building_count() -> Option<u64> needs { engine.memory.Game } { (try count_buildings()).ok() }
+priv fn count_buildings() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = need(engine.memory.read<u64>(site(engine.world.GameState.SINGLETON_RVA, DAMAGE_BEHIND)?), "building damage census game state unreadable")?
+    if game == 0 { return refused("building damage census game state unreadable")? }
+    let count: u64 = 0
+    for is_province in [false, true] {
+        let places = damage_list(game, damage_root(is_province), 8, "building damage census root invalid")?
+        places.pointers("building damage census location unreadable") { id, place => if place != 0 { count += count_at(place, id, is_province)? } }?
+    }
+    count
+}
+priv fn damage_root(is_province: bool) -> u64 { if is_province { engine.world.GameState.PROVINCES.offset } else { engine.world.GameState.STATES.offset } }
+priv const PROVINCE_SCOPE: u32 = 1
+priv const STATE_SCOPE: u32 = 2
+
+/// The buildings of the state or province at an address, whose number is `id`.
+priv fn count_at(place: u64, id: u32, is_province: bool) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "building damage census location mismatch"
+    check_damage_class(place, if is_province { engine.world.Province.VTABLE_RVA } else { engine.world.State.VTABLE_RVA }, other)?
+    let own_id = need(engine.memory.read<u32>(place.wrapping_add(if is_province { engine.world.Province.ID.offset } else { engine.world.State.ID.offset })), "building damage census id unreadable")?
+    if id == 0 || own_id != id { return refused(other)? }
+    let status = place.wrapping_add(if is_province { engine.world.Province.BUILDING_STATUS.offset } else { engine.world.State.BUILDING_STATUS.offset })
+    check_damage_class(status, engine.world.ProvinceBuildings.VTABLE_RVA, "building damage census status mismatch")?
+    let unread = "building damage census scope unreadable"
+    let scope = damage_field(status, engine.world.ProvinceBuildings.FLAGS, unread)? & (PROVINCE_SCOPE | STATE_SCOPE)
+    let status_id = damage_field(status, engine.world.ProvinceBuildings.ID, unread)?
+    if scope != (if is_province { PROVINCE_SCOPE } else { STATE_SCOPE }) || status_id != id { return refused(other)? }
+    damage_list(status, engine.world.ProvinceBuildings.BUILDINGS.offset, 8, "building damage census vector invalid")?.count.to_u64()
+}
+
+/// The building at an address as it is before the game damages it. `return_address` says who calls, and `source` is what
+/// the damage comes from.
+pub fn BuildingDamageSites.snapshot(game_state: u64, building: u64, source: u64, return_address: u64, game_hour: i32) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_damage_class(building, engine.world.Building.VTABLE_RVA, "building damage vtable mismatch")?
+    let building_type = damage_field(building, engine.world.Building.TYPE_ID, "building damage type unreadable")?
+    let status = damage_field(building, engine.world.Building.BUILDING_STATUS, "building damage status unreadable")?
+    let template = damage_field(building, engine.world.Building.TEMPLATE, "building damage template unreadable")?
+    let (total_level, health_raw) = building_health(building)?
+    let native_cause: u32 = 0
+    if source != 0 && health_raw != 0 { native_cause = need(engine.memory.read<u32>(source), "building damage source kind unreadable")? }
+    let caller = exe.sites.which(return_address, BuildingDamageSites.caller_keys())
+    let cause: game.values.building_damage.Cause = .Unknown
+    for (place, meaning) in BuildingDamageSites.CALLERS { if caller == .Some(place) { cause = meaning } }
+    BuildingDamageSitesSnapshot {
+        building
+        health_raw
+        attacker: .None
+        attribution_failed: false
+        victim: 0
+        state: 0
+        province: .None
+        building_type
+        native_cause
+        cause
+        game_hour
+        status
+        game_state
+        source
+        template
+        total_level
+    }
+}
+
+/// The same with where the building stands and who attacks, once the game has applied the damage.
+pub fn BuildingDamageSites.attribution(before: BuildingDamageSitesSnapshot) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_damage_class(before.status, engine.world.ProvinceBuildings.VTABLE_RVA, "building damage status vtable mismatch")?
+    let unread = "building damage status identity unreadable"
+    let scope = damage_field(before.status, engine.world.ProvinceBuildings.FLAGS, unread)? & (PROVINCE_SCOPE | STATE_SCOPE)
+    let id = damage_field(before.status, engine.world.ProvinceBuildings.ID, unread)?
+    if scope != PROVINCE_SCOPE && scope != STATE_SCOPE { return refused("building damage status scope unsupported")? }
+    let after = before
+    if scope == PROVINCE_SCOPE {
+        let (state, victim) = damaged_province(before, id)?
+        after.state = state
+        after.province = .Some(id)
+        after.victim = victim
+    } else {
+        after.state = id
+        after.victim = damaged_state(before, id)?
+    }
+    check_building_place(before)?
+    match (try attacker_of(before.source, before.native_cause)) {
+        .Ok(attacker) => after.attacker = attacker
+        .Err(_) => after.attribution_failed = true
+    }
+    after
+}
+/// The object of a state or province with a number, which must be the one that `status` lies in.
+priv fn damaged_place(before: BuildingDamageSitesSnapshot, id: u32, is_province: bool) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let places = damage_list(before.game_state, damage_root(is_province), 8, "building damage location root invalid")?
+    let slot = places.element(id, 8) ?? 0
+    if id == 0 || slot == 0 { return refused("building damage location outside root")? }
+    let place = need(engine.memory.read<u64>(slot), "building damage location pointer unreadable")?
+    check_damage_class(place, if is_province { engine.world.Province.VTABLE_RVA } else { engine.world.State.VTABLE_RVA }, "building damage location vtable mismatch")?
+    let own_id = value_at<u32>(place, if is_province { engine.world.Province.ID.offset } else { engine.world.State.ID.offset }, DAMAGE_BEHIND, "building damage location id unreadable")?
+    let status = plus(place, if is_province { engine.world.Province.BUILDING_STATUS.offset } else { engine.world.State.BUILDING_STATUS.offset }, DAMAGE_BEHIND)?
+    if own_id != id || status != before.status { return refused("building damage location identity mismatch")? }
+    place
+}
+priv const NO_CONTROLLER: str = "building damage controller unreadable"
+priv fn damaged_state(before: BuildingDamageSitesSnapshot, id: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { damage_field(damaged_place(before, id, false)?, engine.world.State.CONTROLLER, NO_CONTROLLER)? }
+/// The state of a province and who holds the province. A province of the sea has no state.
+priv fn damaged_province(before: BuildingDamageSitesSnapshot, id: u32) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let province = damaged_place(before, id, true)?
+    let victim = damage_field(province, engine.world.Province.CONTROLLER, NO_CONTROLLER)?
+    let state = damage_field(province, engine.world.Province.STATE, "building damage province state unreadable")?
+    if state == 0 { return (0, victim) }
+    check_damage_class(state, engine.world.State.VTABLE_RVA, "building damage province state vtable mismatch")?
+    let state_id = damage_field(state, engine.world.State.ID, "building damage province state id unreadable")?
+    let states = damage_list(before.game_state, engine.world.GameState.STATES.offset, 8, "building damage state root invalid")?
+    let slot = states.element(state_id, 8) ?? 0
+    if state_id == 0 || slot == 0 { return refused("building damage province state outside root")? }
+    if need(engine.memory.read<u64>(slot), "building damage state slot unreadable")? != state { return refused("building damage province state identity mismatch")? }
+    (state_id, victim)
+}
+/// Fails unless the state or province has this building at the place that belongs to its kind.
+priv fn check_building_place(before: BuildingDamageSitesSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mismatch = "building damage template type mismatch"
+    if before.template == 0 { return refused(mismatch)? }
+    if damage_field(before.template, engine.parts.BuildingTemplate.TYPE_ID, "building damage template type unreadable")? != before.building_type { return refused(mismatch)? }
+    let kind = damage_field(before.template, engine.parts.BuildingTemplate.DATABASE_ORDINAL, "building damage template ordinal unreadable")?
+    let indices = damage_list(before.status, engine.world.ProvinceBuildings.BUILDING_INDICES.offset, 4, "building damage indices invalid")?
+    let index = need(engine.memory.read<i32>(need(indices.element(kind, 4), "building damage template outside indices")?), "building damage index unreadable")?
+    let buildings = damage_list(before.status, engine.world.ProvinceBuildings.BUILDINGS.offset, 8, "building damage vector invalid")?
+    let slot = if index < 0 { 0 } else { buildings.element(index.to_u32(), 8) ?? 0 }
+    if slot == 0 { return refused("building damage index outside vector")? }
+    if need(engine.memory.read<u64>(slot), "building damage instance slot unreadable")? != before.building { return refused("building damage instance differs from status slot")? }
+}
+/// The country whose wing does the damage. Nobody for damage of another kind.
+priv fn attacker_of(source: u64, kind: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if kind != AIR_SOURCE { return .None }
+    let wing = value_at<u64>(source, SOURCE_WING_AT, DAMAGE_BEHIND, "building damage wing pointer unreadable")?
+    if wing == 0 { return .None }
+    check_damage_class(wing, engine.parts.AirWing.VTABLE_RVA, "building damage wing vtable mismatch")?
+    if damage_field(wing, engine.parts.AirWing.ID, "building damage wing id unreadable")? == 0 { return refused("building damage wing id is zero")? }
+    let given_to = damage_field(wing, engine.parts.AirWing.COUNTRY_OVERRIDE.now(), "building damage wing country unreadable")?
+    if given_to > 0 { return .Some(given_to.to_u32()) }
+    let pool = damage_field(wing, engine.parts.AirWing.POOL, "building damage wing pool unreadable")?
+    check_damage_class(pool, engine.parts.AirWingPool.VTABLE_RVA, "building damage wing pool vtable mismatch")?
+    let owner = damage_field(pool, engine.parts.AirWingPool.OWNER, "building damage air owner unreadable")?
+    check_damage_class(owner, engine.world.StrategicAir.VTABLE_RVA, "building damage air owner vtable mismatch")?
+    let country = damage_field(owner, engine.world.StrategicAir.COUNTRY, "building damage air owner country unreadable")?
+    if country == 0 { .None } else { .Some(country) }
+}
+
+/// How much health the building has lost since `before`. Negative when it has more now.
+pub fn BuildingDamageSites.applied_damage(before: BuildingDamageSitesSnapshot) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_damage_class(before.building, engine.world.Building.VTABLE_RVA, "building damage post vtable mismatch")?
+    if damage_field(before.building, engine.world.Building.TYPE_ID, "building damage post type unreadable")? != before.building_type
+        || damage_field(before.building, engine.world.Building.BUILDING_STATUS, "building damage post status unreadable")? != before.status
+        || damage_field(before.building, engine.world.Building.TEMPLATE, "building damage post template unreadable")? != before.template { return refused("building damage identity changed during call")? }
+    let (level, health) = building_health(before.building)?
+    if level != before.total_level { return refused("building damage total level changed during call")? }
+    before.health_raw - health
+}

@@ -1,6 +1,16 @@
+/// Where a character gets another country or another role.
 namespace engine.events
 
 @derive(Copy)
 pub struct CensusMutations {}
 
-pub fn CensusMutations.mutations() -> [AdvisorMutationsMutationSite; 8] { sys.missing() }
+pub fn CensusMutations.mutations() -> [MutationSite; 8] { [
+    change_at("set_country", 0x102a700)
+    change_at("create_army_role", 0x10218f0)
+    change_at("create_navy_role", 0x1021d10)
+    change_at("clear_unit_role", 0x102a670)
+    change_at("add_country_leader_role", 0x3618c0)
+    change_at("erase_leader_roles", 0x3d2830)
+    change_at("add_scientist_role", 0x364610)
+    change_at("set_operative_reference", 0x102a8b0)
+] }
