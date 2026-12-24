@@ -368,14 +368,17 @@ pub fn define(path: &str, out: &str) -> io::Result<()> {
     let mut said = String::new();
     for definition in &wanted {
         let told = match definition {
-            Definition::Define(define) => format!("{:?}", all.define(define.section, define.name)),
+            Definition::Define(define) => {
+                let value = all.define(define.section, define.name).map_or_else(|why| format!("refused: {why}"), |value| value.to_string());
+                format!("define {} {} {:?}: {value}", define.section, define.name, define.form)
+            }
             Definition::ProvinceAreas => match all.areas() {
-                Ok(areas) => format!("{} {:016x}", areas.len(), areas.iter().fold(Out::default(), |mut out, &area| { out.u64(area as u64); out }).digest()),
-                Err(why) => format!("refused: {why}"),
+                Ok(areas) => format!("areas: {} {:016x}", areas.len(), areas.iter().fold(Out::default(), |mut out, &area| { out.u64(area as u64); out }).digest()),
+                Err(why) => format!("areas: refused: {why}"),
             },
             Definition::StrategicRegions => match all.regions() {
-                Ok(regions) => format!("{:016x}", (0..70_000).fold(Out::default(), |mut out, province| { out.u32(regions.of(province).map_or(u32::MAX, |region| region)); out }).digest()),
-                Err(why) => format!("refused: {why}"),
+                Ok(regions) => format!("regions: {:016x}", (0..70_000).fold(Out::default(), |mut out, province| { out.u32(regions.of(province).map_or(u32::MAX, |region| region)); out }).digest()),
+                Err(why) => format!("regions: refused: {why}"),
             },
             Definition::SubUnitNeeds => match all.needs() {
                 Ok(needs) => {
@@ -383,9 +386,9 @@ pub fn define(path: &str, out: &str) -> io::Result<()> {
                     for (unit, need) in &needs.needs {
                         lines += &format!("\n  {unit}: {}", need.iter().map(|(kind, count)| format!("{kind}={count}")).collect::<Vec<_>>().join(" "));
                     }
-                    format!("{} dropped {}{lines}", needs.needs.len(), needs.dropped.join(" "))
+                    format!("needs: {} dropped {}{lines}", needs.needs.len(), needs.dropped.join(" "))
                 }
-                Err(why) => format!("refused: {why}"),
+                Err(why) => format!("needs: refused: {why}"),
             },
             Definition::Temperature => match all.temperature() {
                 Ok(content) => {
@@ -418,12 +421,12 @@ pub fn define(path: &str, out: &str) -> io::Result<()> {
                         out.i32(terrain.terrain);
                         out.u64(terrain.value as u64);
                     });
-                    format!("{} provinces {:016x}", content.provinces.len(), out.digest())
+                    format!("temperature: {} {:016x}", content.provinces.len(), out.digest())
                 }
-                Err(why) => format!("refused: {why}"),
+                Err(why) => format!("temperature: refused: {why}"),
             },
         };
-        said += &format!("{definition}: {told}\n");
+        said += &format!("{told}\n");
     }
     std::fs::write(out, said)
 }

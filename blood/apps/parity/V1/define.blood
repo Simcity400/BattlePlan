@@ -1,4 +1,131 @@
 /// The definitions that a recording carries, in the words of the Rust side.
 namespace parity_v1
 
-fn defined(args: Vec<str>) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } { .Err("not yet") }
+struct Undefined { why: str }
+
+/// The recording's facts and what its last session was played with.
+priv struct Facts { bytes: Vec<u8>, identity: record.identity.Identity }
+
+priv fn read_facts(path: str) -> Facts needs { record.file.Reading } fails { record.file.Refused, record.Invalid, Undefined } {
+    let container = record.file.Container.open(path, .Today)?
+    let unpacker = record.file.Unpacker.open()
+    let records = record.records.CampaignRecords.none()
+    let linked = try container.record_links(mut unpacker)
+    let found = try container.fact("session facts", mut unpacker)
+    container.close()
+    unpacker.close()
+    let links = match move linked { .Ok(own) => own, .Err(refused) => fail refused }
+    let fact = match move found { .Ok(own) => own, .Err(refused) => fail refused }
+    for link in links {
+        let c = record.file.open_section(.Named, link)?
+        if c.flag()? { let _ = record.file.Extent.read_link(mut c)? }
+        let count = c.count()?
+        records.add_from(c.ahead(count)?)?
+    }
+    let .Some(pack) = fact else { fail Undefined { why: "no facts" } }
+    if records.sessions.is_empty() { fail Undefined { why: "no session" } }
+    Facts { bytes: pack.bytes.clone(), identity: records.sessions[records.sessions.len() - 1].identity.clone() }
+}
+
+/// The numbers that the Rust side asked for: `define SECTION NAME FORM: ..`.
+priv fn asked(told: str) -> Vec<derived.kit.Definition> {
+    let wanted: Vec<derived.kit.Definition> = [.ProvinceAreas, .StrategicRegions, .SubUnitNeeds, .Temperature]
+    for line in std.text.lines(told) {
+        let words = std.text.split(line, " ")
+        if words.len() < 4 || words[0] != "define" { continue }
+        let form: derived.kit.Form = if words[3] == "Int32:" { .Int32 } else { .Fixed5 }
+        wanted.push(.Define(derived.kit.Define { section: words[1].clone(), name: words[2].clone(), form }))
+    }
+    wanted
+}
+
+/// `define RECORDING GAME USER CACHE RUST OUT`; `RUST` is what the Rust side answered.
+fn defined(args: Vec<str>) -> Result<str, str> needs { content.Reading, lua.Native } {
+    let facts = read_facts(args[1]) catch {
+        Undefined { why } => return .Err(why)
+        record.Invalid { why } => return .Err(why)
+        _ => return .Err("cannot read ${args[1]}")
+    }
+    let rust = std.sys.Fs.read(args[5]) catch { std.sys.IoError { .. } => return .Err("cannot read ${args[5]}") }
+    let wanted = asked(std.text.from_utf8_lossy(rust))
+    let length = facts.bytes.len()
+    let own = derived.kit.read_definitions(.Held(facts.bytes.clone()), length, facts.identity, content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: args[4].clone() }, wanted)
+    let out = std.bytes.Bytes.new()
+    for definition in wanted { out.push_str("${told_definition(own, definition)}\n") }
+    std.sys.Fs.write(args[6], out.into_vec()) catch { std.sys.IoError { .. } => return .Err("cannot write ${args[6]}") }
+    .Ok("ours: ${wanted.len()} definitions")
+}
+
+priv fn told_definition(own: derived.kit.Definitions, definition: derived.kit.Definition) -> str {
+    match definition {
+        .Define(define) => {
+            let value = match own.define(define.section, define.name) { .Ok(number) => "$number", .Err(why) => "refused: $why" }
+            "define ${define.section} ${define.name} ${if define.form == .Int32 { "Int32" } else { "Fixed5" }}: $value"
+        }
+        .ProvinceAreas => match own.areas {
+            .Ok(areas) => {
+                let out = std.bytes.Bytes.new()
+                for area in areas { out.push_u64_le(area.to_u64()) }
+                "areas: ${areas.len()} ${hex16(digest(out.view_of()))}"
+            }
+            .Err(why) => "areas: refused: $why"
+        }
+        .StrategicRegions => match own.regions {
+            .Ok(regions) => {
+                let out = std.bytes.Bytes.new()
+                for province in 0u32..70_000 { out.push_u32_le(regions.of(province) ?? std.u32.MAX) }
+                "regions: ${hex16(digest(out.view_of()))}"
+            }
+            .Err(why) => "regions: refused: $why"
+        }
+        .SubUnitNeeds => match own.r#needs {
+            .Ok(units) => told_units(units)
+            .Err(why) => "needs: refused: $why"
+        }
+        .Temperature => match own.temperature {
+            .Ok(content) => told_temperature(content)
+            .Err(why) => "temperature: refused: $why"
+        }
+    }
+}
+
+priv fn told_units(units: content.names.unit_leader.sub_unit_needs.SubUnitNeeds) -> str {
+    let told = "needs: ${units.r#needs.len()} dropped ${std.text.join(units.dropped, " ")}"
+    units.r#needs.for_each { unit, kinds =>
+        let words = ["$kind=$count" for (kind, count) in kinds]
+        told = "$told\n  $unit: ${std.text.join(words, " ")}"
+    }
+    told
+}
+
+priv fn put_words(mut out: std.bytes.Bytes, words: str) {
+    out.push_u32_le(words.len().to_u32())
+    out.push_str(words)
+}
+
+priv fn told_temperature(content: content.weather.temperature.Content) -> str {
+    let out = std.bytes.Bytes.new()
+    for province in content.provinces {
+        out.push_byte(if province.active { 1 } else { 0 })
+        for neighbour in province.neighbours { out.push_u32_le(neighbour) }
+        out.push_u32_le(province.area ?? std.u32.MAX)
+        match province.terrain {
+            .Ok(terrain) => out.push_u32_le((terrain ?? -1).to_u32())
+            .Err(why) => put_words(mut out, why)
+        }
+    }
+    content.periods.for_each { number, periods =>
+        out.push_u32_le(number)
+        match periods {
+            .Ok(known) => for period in known { for value in [period.start.to_i64(), period.end.to_i64(), period.minimum, period.maximum] { out.push_u64_le(value.to_u64()) } }
+            .Err(why) => put_words(mut out, why)
+        }
+    }
+    let settings = content.settings
+    for value in [settings.variation, settings.max_change, settings.smoothing, settings.change_smoothing, settings.provinces_per_update.to_i64()] { out.push_u64_le(value.to_u64()) }
+    for terrain in settings.terrain {
+        out.push_u32_le(terrain.terrain.to_u32())
+        out.push_u64_le(terrain.value.to_u64())
+    }
+    "temperature: ${content.provinces.len()} ${hex16(digest(out.view_of()))}"
+}

@@ -1,15 +1,16 @@
 /// `parity_v1 answer CASE OUT [TABLE FROM TO]`: feeds our writers with the hours of a case that blood/parity/V1/reference
 /// wrote, and tells what they made in the words of the Rust side. With a table and two hours it also shows the rows.
-/// `parity_v1 define RECORDING GAME USER CACHE OUT`: the definitions of the game that a recording's writers need.
+/// `parity_v1 define RECORDING GAME USER CACHE RUST OUT`: the definitions of the game that a recording's writers need, those
+/// that the Rust side told in the file RUST.
 namespace parity_v1
 
-const USAGE: str = "parity_v1 answer CASE OUT [TABLE FROM TO]\nparity_v1 define RECORDING GAME USER CACHE OUT"
+const USAGE: str = "parity_v1 answer CASE OUT [TABLE FROM TO]\nparity_v1 define RECORDING GAME USER CACHE RUST OUT"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done: Result<str, str> = .Err(USAGE)
     if args.len() >= 3 && args[0] == "answer" { provide { codec.zstd.Library } { done = answered(args) } }
-    if args.len() == 6 && args[0] == "define" { done = defined(args) }
+    if args.len() == 7 && args[0] == "define" { provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } { done = defined(args) } }
     match done {
         .Ok(told) => {
             std.sys.Stdio.write_out("$told\n") catch { std.sys.IoError { .. } => return 1 }
