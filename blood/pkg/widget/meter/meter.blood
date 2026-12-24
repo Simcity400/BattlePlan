@@ -111,9 +111,11 @@ pub fn MetersGiven.picture(given: MetersGiven) -> draw.marks.Stamp {
 }
 priv fn is_folded(given: MetersGiven, key: value.RowKey) -> bool { given.folds.contains(key) != (!given.is_expanded && given.now.spec.collapsed.contains(key)) }
 
-/// A row that can be pointed at.
+/// A row that can be pointed at. There is only one kind of place, so its number is not in the key.
 pub fn meter_key(row: value.RowKey) -> draw.marks.Key {
-    let digest = widget.family.place_digest(0)
+    let digest = draw.marks.Digest.new()
+    digest.text("hit")
+    digest.u64(2)
     digest.text(row.text)
     widget.family.finish_place(digest)
 }

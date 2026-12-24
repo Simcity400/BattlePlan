@@ -50,7 +50,7 @@ priv fn draw_placed(p: MeterPlaced, l: MetersLayout, offset: f32, look: draw.mar
     let has_line = !(l.spec.height is .Compact) && x1 > x0 && p.folded is .None && if p.chip is .Some(spot) { spot.is_last } else { true }
     let is_place = !p.is_heading || p.folded is .Some(_) || p.row.is_cut()
     let d = look
-    draw.marks.Keyed.feed((rect, p.height, p.is_focused), mut d)
+    draw.marks.Keyed.feed((rect, p.height, p.is_focused, p.is_hovered), mut d)
     draw.marks.Keyed.feed((has_line, is_place, p.is_heading, p.folded), mut d)
     feed_meter_row(p.row, mut d)
     moves.part(mut out, draw.marks.Key.of(("meter", "group", p.key.text.clone())), d.stamp()) { out, moves =>

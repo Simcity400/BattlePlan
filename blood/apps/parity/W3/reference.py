@@ -7,11 +7,12 @@
     python tools/boat.py build --release -p w3-reference --bin w3-reference --out OUT
     OUT/w3-reference.exe OUT [PART ..]
 
-Four faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
+Six faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
 taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
 few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
 that fades out lies under the pointer the widget is built after every step, which shows all that moves at its goal for one frame. A click on the
-other nodes of a flow opens them even while they fade out, when there are none any more.
+other nodes of a flow opens them even while they fade out, when there are none any more. Meters go on with the number of places that suited the
+figures of their first hour. And an empty body keeps the size of its letters when only the zoom changes.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -45,6 +46,8 @@ REPAIRED = [
         }
 """),
     ("widget-flow/src/family.rs", "ListEvent::Activate(FlowTarget::Node(End::Others(side))) => {", "ListEvent::Activate(FlowTarget::Node(End::Others(side))) if layout.plan.position(&End::Others(side)).is_some() => {"),
+    ("widget-card/src/meter/layout.rs", "|p| p.cols.clone());", "|p| Cols { form: Cols::of(t).form, ..p.cols.clone() });"),
+    ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash", "[body.x0, body.y0, body.x1, body.y1, cx.ty(TypeRole::Title).size].map(f32::to_bits)).hash"),
 ]
 
 if len(sys.argv) != 2:
