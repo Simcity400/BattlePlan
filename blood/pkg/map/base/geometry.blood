@@ -318,3 +318,47 @@ priv fn centers_of(map: ProvinceMap, centroids: Vec<Option<[i32; 2]>>) -> Vec<Op
     for province in 1..searches.len() { if searches[province] is .Some(search) { centers[province] = search.closest } }
     centers
 }
+
+/// The geometry as lists of plain values, for a cache.
+@derive(bind.Pack)
+priv struct PackedGeometry {
+    width: u32
+    middles: Vec<Option<(i32, i32)>>
+    pixels: Vec<u32>
+    centers: Vec<Option<(i64, i64)>>
+    keys: Vec<(u32, u32)>
+    ends: Vec<u32>
+    /// Two bytes for a column and two for a row.
+    points: Vec<u8>
+}
+
+pub fn ProvinceGeometry.pack(geometry: ProvinceGeometry, mut out: buf<u8>) {
+    let points = std.bytes.Bytes.with_capacity(geometry.borders.points.len() * 4)
+    for point in geometry.borders.points { points.push_u32_le(point[0].to_u32() | point[1].to_u32() << 16) }
+    bind.Pack.pack(PackedGeometry {
+        width: geometry.width, pixels: geometry.pixels.clone(), keys: geometry.borders.keys.clone(), ends: geometry.borders.ends.clone(), points: std.bytes.Bytes.into_vec(move points)
+        middles: [if place is .Some(own) { .Some((own[0], own[1])) } else { Option<(i32, i32)>.None } for place in geometry.centroids]
+        centers: [if place is .Some(own) { .Some((own[0], own[1])) } else { Option<(i64, i64)>.None } for place in geometry.centers]
+    }, mut out)
+}
+
+pub fn ProvinceGeometry.unpack(bytes: [u8], mut reader: bind.Reader) -> ProvinceGeometry fails { std.Malformed } {
+    let packed: PackedGeometry = bind.Pack.unpack(bytes, mut reader)?
+    let count = packed.points.len() / 4
+    let last: u32 = 0
+    for end in packed.ends {
+        if end < last { fail std.Malformed { at: reader.at } }
+        last = end
+    }
+    if packed.points.len() % 4 != 0 || packed.keys.len() != packed.ends.len() || last.to_u64() != count { fail std.Malformed { at: reader.at } }
+    let points: Vec<[u16; 2]> = Vec.with_capacity(count)
+    for at in 0..count {
+        let both = std.bytes.load_u32_le(packed.points, at * 4)
+        points.push([(both & 0xffff).to_u16(), (both >> 16).to_u16()])
+    }
+    ProvinceGeometry {
+        width: packed.width, pixels: packed.pixels, borders: BorderPixels { keys: packed.keys, ends: packed.ends, points }
+        centroids: [if place is .Some(own) { .Some([own.0, own.1]) } else { Option<[i32; 2]>.None } for place in packed.middles]
+        centers: [if place is .Some(own) { .Some([own.0, own.1]) } else { Option<[i64; 2]>.None } for place in packed.centers]
+    }
+}

@@ -9,6 +9,8 @@ pub struct LoadAsk {
     /// The recorded game's language, without `l_`.
     pub language: str
     pub game_version: str
+    /// The app's own version. What another one kept is made anew.
+    pub program: str
     /// 0 is the finest of three.
     pub texture_quality: u8
     pub opening: Opening
@@ -32,6 +34,7 @@ pub struct BasisGiven {
     pub layers: content.layers.Layers
     pub ask: view LoadAsk
     pub decode: content.image.Decode
+    kept: view Kept
 }
 
 /// The pictures of the map that say what lies where, one byte a province pixel.
@@ -84,6 +87,17 @@ pub linear struct Basis {
     pub settings: GameSettings
     /// What a person should hear about the files.
     pub warnings: Vec<str>
+    pub costs: Vec<Cost>
+    region_notes: Vec<str>
+    kept: Kept
+    /// The pieces that no cache had.
+    pub made: Vec<Piece>
+}
+
+/// How many cycles of its own thread a reader took. What it shared out to other threads is not in it.
+pub struct Cost {
+    pub what: str
+    pub cycles: u64
 }
 
 /// What the player set in the game.

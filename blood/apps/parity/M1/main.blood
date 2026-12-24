@@ -45,7 +45,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     mount.words = content.script.Vocabulary.of(tables.tables)
     let quality: u8 = if args[0] == "basis" { 0 } else { (std.num.parse_u32(args[5]) catch { _ => 0 }).to_u8() }
     let ask = map.world.LoadAsk {
-        user_dir: args[2].clone(), language: "english", game_version: "", texture_quality: quality, cache: .None
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: quality, cache: if std.sys.Env.var("M1_CACHE") is .Some(folder) { .Some(folder) } else { .None }
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
     let shaders = shade.Store.open(if args.len() > 6 { args[6] } else { "" }, .Some("${args[3]}/shaders"))
@@ -63,6 +63,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
                 "relief" => try relief(basis, ask, shaders, mut out)
                 _ => try times(basis, ask, shaders, spent, mut out)
             }
+            for fault in basis.keep(false) { std.sys.Stdio.eprintln(fault) }
             basis.close()
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }

@@ -285,3 +285,37 @@ priv fn read_anew(mut opened: Archive, hit: Hit) -> Vec<u8> needs { std.sys.Fs }
     let contents = archive_contents(mut opened)?
     read_record(mut opened, contents, hit)?
 }
+
+/// Names the facts that these layers answer with by the paths and bytes of their files alone: an installation and a recording of the same
+/// files have the same name. None where a layer's files are withheld or not sure, or their digests not known.
+pub fn Layers.facts_key(layers: Layers) -> Option<[u8; 32]> {
+    let stack = stack_of(layers)
+    for index in stack.at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.is_overlay() { continue }
+        if layer.withheld is .Some(_) || layer.unproven is .Some(_) { return .None }
+    }
+    let hash = std.hash.Blake3.new()
+    hash.update(b"content facts 1")
+    for one in stack.effective {
+        let layer: view Layer = layers.mount.layers[one.layer]
+        if layer.is_overlay() || !is_fact(one.lower) { continue }
+        let member: view Member = layer.inventory.members[one.member]
+        let digest = if member.fact is .Some(place) && layer.facts == .Carried {
+            if layers.mount.packs.is_empty() { return .None }
+            layers.mount.packs[0].pieces[place.to_u64()].digest
+        } else {
+            if !layer.hashed { return .None }
+            member.digest
+        }
+        push_field(mut hash, one.lower)
+        hash.update(digest)
+    }
+    .Some(hash.finish())
+}
+
+/// Whether every fact is read from an installation, and none from what a recording carries.
+pub fn Layers.reads_installed(layers: Layers) -> bool {
+    for index in stack_of(layers).at { if layers.mount.layers[index].facts == .Carried { return false } }
+    true
+}

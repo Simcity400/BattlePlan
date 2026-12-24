@@ -13,13 +13,14 @@ import hashlib
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0"]
 CAMERAS = 4000
 
 
@@ -105,7 +106,17 @@ def odd_stack(work, stacks, game):
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/odd.mod").write_text(f'name="Odd"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
     (user / "dlc_load.json").write_text('{"enabled_mods":["mod/odd.mod"],"disabled_dlcs":[]}', encoding="utf-8")
-    (user / "settings.txt").write_text("camera_tilt=37.25\n", encoding="utf-8")
+    settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
+    (user / "settings.txt").write_text(re.sub(r"(?m)^camera_tilt=.*\n", "", settings) + "\ncamera_tilt=37.25\n", encoding="utf-8")
+
+
+def pow2_stack(work, stacks):
+    """The player's setting that gives every picture sides of a power of two."""
+    user = work / "stacks/pow2"
+    if not user.exists():
+        shutil.copytree(stacks / "vanilla", user)
+        settings = (user / "settings.txt").read_text(encoding="utf-8")
+        (user / "settings.txt").write_text(re.sub(r"(?m)^force_pow2_textures=.*\n", "", settings) + "\nforce_pow2_textures=yes\n", encoding="utf-8")
 
 
 def pieces(path):
@@ -142,6 +153,7 @@ def main():
     if not (args.work / "cases.bin").is_file():
         cases(args.work / "cases.bin")
     odd_stack(args.work, args.stacks, args.game)
+    pow2_stack(args.work, args.stacks)
     rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:16]
     bad = total = count = 0
     for kind in args.kinds or KINDS:

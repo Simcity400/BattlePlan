@@ -119,13 +119,21 @@ pub fn audit_shaders(layers: content.layers.Layers) -> Vec<str> needs { content.
         lines.push("Map shader pass ${game.text.quoted(base[at].0)} (${shown[at].1}): ${changed.len()} differing source(s) [${std.text.join(changed, ", ")}]$told; compiled content shader; binding and compilation failures are reported by the pass.")
     }
     let uncovered: std.BTreeSet<str> = std.BTreeSet.new()
-    for both in read { for one in [both.0.files, both.1.files] { one.for_each { path, digest => if digest is .Some(_) && !layers.covered(std.bytes.of_str(path)) { let _ = uncovered.insert(path.clone()) } } } }
+    for at in 0..read.len() {
+        read[at].0.uncovered(layers, mut uncovered)
+        read[at].1.uncovered(layers, mut uncovered)
+    }
     let outside: Vec<str> = []
     uncovered.for_each { path => outside.push(path.clone()) }
     let named = if outside.is_empty() { "." } else { ": ${std.text.join(outside, ", ")}." }
     let out = ["Map shader source audit: ${lines.len()}/${base.len()} affected passes, ${differing.len()} distinct differing source/include file(s); all map passes use compiled content shaders; comparison is with the installed base game. ${outside.len()} source/include file(s) are outside recorded content hash coverage and are not hash-verified$named"].to_vec()
     for line in move lines { out.push(line) }
     out
+}
+
+/// Adds the files that a layer has and no recording covers.
+priv fn Sources.uncovered(sources: Sources, layers: content.layers.Layers, mut out: std.BTreeSet<str>) {
+    sources.files.for_each { path, digest => if digest is .Some(_) && !layers.covered(std.bytes.of_str(path)) { let _ = out.insert(path.clone()) } }
 }
 
 /// The files that are others in the two, in the order of their names.

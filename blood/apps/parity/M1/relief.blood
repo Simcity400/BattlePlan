@@ -75,7 +75,20 @@ priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     out.lines("relief warnings", warnings)
 }
 
-/// What each part costs. The parts that no unit has written yet are left out.
+/// What each reader of the basis costs, and what the ground's pictures do.
 fn times(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, spent: u64, mut out: Out) needs { All } fails { Broken } {
-    out.lines("times", ["basis ${spent / 1000} us of processor time"])
+    let lines = ["basis: ${spent / 1000} us of processor time in all"].to_vec()
+    for (what, cost) in map.world.costs_apart(basis.layers(), ask, shaders) catch { content.Failure { why, .. } => fail Broken { why } } { lines.push("alone, $what: $cost us") }
+    for cost in basis.costs { lines.push("${cost.what}: ${cost.cycles / 1000} thousand cycles") }
+    let card = opened()?
+    let uploads = map.base.Uploads.new(card)
+    let begun = sys.process.Native.process_ns()
+    let made: Option<map.world.Relief> = try map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads)
+    lines.push("relief: ${(sys.process.Native.process_ns() - begun) / 1000} us of processor time in all, ${uploads.bytes} bytes to the card")
+    let sent = try uploads.send(mut card)
+    if made is .Some(relief) { relief.release() }
+    card.close()
+    if sent is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    for line in lines { std.sys.Stdio.eprintln(line) }
+    out.lines("times", lines)
 }

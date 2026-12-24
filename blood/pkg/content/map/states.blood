@@ -40,7 +40,7 @@ pub struct States {
     priv diagnostics: Map<u32, Vec<str>>
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct BuildingLevel {
     pub level: i32
     pub conditional: bool
@@ -343,4 +343,63 @@ pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.De
 priv fn read_state_file(layers: content.layers.Layers, context: Context, file: [u8]) -> (Vec<Parsed>, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(file)?
     parse(context, bytes) catch { content.Failure { why, .. } => fail content.Failure.content("${std.text.from_utf8_lossy(file)}: $why") }
+}
+
+/// A state as a list of plain values, for a cache.
+@derive(bind.Pack)
+priv struct PackedState {
+    id: u32
+    name_key: Result<str, str>
+    category: Option<str>
+    impassable: bool
+    manpower: Option<i32>
+    provinces: Vec<u32>
+    resources: Result<Vec<(str, i32)>, str>
+    victory_points: Vec<(i32, i32)>
+    buildings: Vec<(str, BuildingLevel)>
+    province_buildings: Vec<(u32, Vec<(str, BuildingLevel)>)>
+    skipped_history: Vec<str>
+    source: Option<Vec<u8>>
+    diagnostics: Option<Vec<str>>
+}
+
+priv fn levels_of(buildings: std.BTreeMap<str, BuildingLevel>) -> Vec<(str, BuildingLevel)> {
+    let out: Vec<(str, BuildingLevel)> = []
+    buildings.for_each { name, level => out.push((name.clone(), level)) }
+    out
+}
+priv fn buildings_of(levels: Vec<(str, BuildingLevel)>) -> std.BTreeMap<str, BuildingLevel> {
+    let out: std.BTreeMap<str, BuildingLevel> = std.BTreeMap.new()
+    for (name, level) in levels { out.insert(name.clone(), level) }
+    out
+}
+
+pub fn States.pack(states: States, mut out: buf<u8>) {
+    let packed: Vec<PackedState> = []
+    states.definitions.for_each { id, own =>
+        let province_buildings: Vec<(u32, Vec<(str, BuildingLevel)>)> = []
+        own.province_buildings.for_each { province, buildings => province_buildings.push((province, levels_of(buildings))) }
+        packed.push(PackedState {
+            id, name_key: own.name_key.clone(), category: own.category.clone(), impassable: own.impassable, manpower: own.manpower, provinces: own.provinces.clone(), resources: own.resources.clone()
+            victory_points: own.victory_points.clone(), buildings: levels_of(own.buildings), province_buildings, skipped_history: own.skipped_history.clone()
+            source: states.sources.get_cloned(id), diagnostics: states.diagnostics.get_cloned(id)
+        })
+    }
+    bind.Pack.pack(packed, mut out)
+}
+
+pub fn States.unpack(bytes: [u8], mut reader: bind.Reader) -> States fails { std.Malformed } {
+    let packed: Vec<PackedState> = bind.Pack.unpack(bytes, mut reader)?
+    let states = States { definitions: std.BTreeMap.new(), sources: Map.new(), diagnostics: Map.new() }
+    for own in packed {
+        let province_buildings: std.BTreeMap<u32, std.BTreeMap<str, BuildingLevel>> = std.BTreeMap.new()
+        for (province, levels) in own.province_buildings { province_buildings.insert(province, buildings_of(levels)) }
+        if own.source is .Some(path) { states.sources.insert(own.id, path.clone()) }
+        if own.diagnostics is .Some(lines) { states.diagnostics.insert(own.id, lines.clone()) }
+        states.definitions.insert(own.id, StateDefinition {
+            id: own.id, name_key: own.name_key.clone(), category: own.category.clone(), impassable: own.impassable, manpower: own.manpower, provinces: own.provinces.clone(), resources: own.resources.clone()
+            victory_points: own.victory_points.clone(), buildings: buildings_of(own.buildings), province_buildings, skipped_history: own.skipped_history.clone()
+        })
+    }
+    states
 }
