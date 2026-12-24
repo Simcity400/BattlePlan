@@ -1,0 +1,57 @@
+unit = "W3"
+folders = ["pkg/widget/bars", "pkg/widget/flow", "pkg/widget/meter", "pkg/widget/card", "pkg/widget/upgrades", "pkg/widget/family"]
+build = "blood/apps/parity/W3/reference.py lays the Rust side into another checkout as the crates w3-reference and w3-models; its head says how they are built and which faults of the Rust app are repaired there first"
+rust = "OUT/w3-reference.exe OUT; and for the views of a recording OUT/w3-models.exe OUT RECORDING GAME USER CACHE"
+blood = "python tools/blood.py run parity.w3.main -- OUT"
+compare = "python blood/apps/parity/W3/compare.py OUT"
+inputs = "all that is made up, chosen and done to a widget lies in OUT/PART.given, written by the Rust side"
+
+[[case]]
+kind = "vectors"
+part = "bars-asked"
+what = "widget.bars: 900 questions of a view to a dataset: which rows are asked for, followed, lacking, named twice, ranked, cut to the first few, summed, split into parts, folded into others, hidden; the bars that come of them, their foot, and what is refused; 328,758 lines"
+
+[[case]]
+kind = "vectors"
+part = "bars"
+what = "widget.bars: 260 made-up widgets of all seven forms through four to six hours each, with the next hour or without, in tiles from 180 by 80 to 800 by 500 and on plates up to 2600 by 1300, both colour schemes, zoom, pictures that come; pointed at, clicked, scrolled, walked with the keys, sorted, folded, drilled into; every mark, clip, spoken node, hover card, fact for scripts and foot after every step and frame, with fades and rolling numbers on their way; 864,498 lines"
+
+[[case]]
+kind = "vectors"
+part = "flows"
+what = "widget.flow: the same for 260 flows on two sides and around a middle, with parts, others that are opened, legends, senders' colours, followed nodes, nodes under new keys after a drill-down; 1,177,209 lines"
+
+[[case]]
+kind = "vectors"
+part = "meters"
+what = "widget.meter: the same for 260 widgets with tracks, thresholds, pairs, chips, notes and their short forms, headings that fold; 589,356 lines"
+
+[[case]]
+kind = "vectors"
+part = "cards"
+what = "widget.card: the same for 260 cards with a person, large figures, readings, skills and badges, sections in one or two columns, items as rows, large, as tiles and as marks, lists, tracks, dates, states, pictures on plates; 795,786 lines"
+
+[[case]]
+kind = "vectors"
+part = "upgrades"
+what = "widget.upgrades: the same for 260 trees of upgrades in three widths, with levels, work on its way, an agency that is not there yet, and trees that are not known; 628,547 lines"
+
+[[case]]
+kind = "recording"
+part = "views"
+what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read from the recording long8 at six hours through the page of the Rust app, each hour with the next one; 360 widgets in three sizes and both colour schemes, driven like the made-up ones; 1,959,461 lines"
+
+[[allowed]]
+where = "widget.bars, widget.card, widget.upgrades: digits that roll, in the one frame in which the widget was built"
+why = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. 24 of the made-up frames, none in the views of the recording."
+approved = false
+
+[[allowed]]
+where = "widget.bars: the widths of columns after an hour in which only figures changed"
+why = "The Rust app keeps the widths of the last hour until a name, a rank or a picture changes (widget-bars/src/layout.rs, same_geometry_inputs), so that a longer figure can run over the edge of its column. Ours measures at every hour. Read in the Rust source; no case of this comparison shows it."
+approved = false
+
+[[allowed]]
+where = "faults of the Rust app that reference.py repairs before it is compared (REPAIRED)"
+why = "Bars with two sides keep the old bar behind the new one, or the app ends in a panic (widget-bars/src/layout.rs, the head of a row counts lines that were taken out). The line between ranked rows and a followed one stays where it was. A widget is built after every step while something that fades out lies under the pointer, and all that glides stands at its goal for a frame (widget-core/src/panel.rs). A click on a row or a node that fades out opens it. Meters, and rows of a card that are taken over, are written with as many places as suited an earlier hour, so that one row says 100.0% beside others that say 100%. An empty body keeps the size of its letters when the zoom changes. Headings between shares with a second line are drawn into the row above. Each of these draws or does what is not so; ours does none of it."
+approved = false
