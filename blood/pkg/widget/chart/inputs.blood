@@ -43,8 +43,7 @@ priv fn is_drawn(l: ChartLayout, c: TimeChart, place: ChartPlace) -> bool {
         .Gap(name) => l.gaps.any({ own => c.gaps[own.gap].name() == name })
     }
 }
-/// The state without what is no longer there. The page need not ask for it: the layout is made with it, every input begins with
-/// it, and so do hover cards.
+/// The state without what is no longer there.
 priv fn settled(state: ChartState, given: ChartGiven, l: ChartLayout) -> ChartState {
     let own = state.tidied(given.now)
     if l.readout is .Some(_) {
@@ -57,6 +56,8 @@ priv fn settled(state: ChartState, given: ChartGiven, l: ChartLayout) -> ChartSt
     own.labels = l.label_order.clone()
     own
 }
+/// Lets go of what is no longer there. The page need not call it: the layout, every input and every card do.
+pub fn ChartState.settle(mut state: ChartState, given: ChartGiven, l: ChartLayout) { state = settled(state, given, l) }
 
 priv fn is_in_plot(l: ChartLayout, at: draw.marks.Point) -> bool { l.readout is .None && l.plot.contains(at) }
 /// The hour under a point. `over`: what is there, and where in it, which on the plot is in hours: so it is right also while the
@@ -143,9 +144,9 @@ pub fn ChartState.leave(mut state: ChartState) {
     state.hover = .None
 }
 /// The way back out of a year, for `Frame.back`.
-pub fn ChartState.way_back(state: ChartState) -> Option<widget.core.Drill> {
+pub fn ChartGiven.way_back(given: ChartGiven, state: ChartState) -> Option<widget.core.Drill> {
     if state.root is .Some(_) { return .None }
-    let .Some(year) = state.year else { return .None }
+    let .Some(year) = state.tidied(given.now).year else { return .None }
     .Some(widget.core.Drill { title: .None, suffix: " In $year", parent: .None, path: ["$year"] })
 }
 /// What the chart is drilled into, as it is saved, and back.

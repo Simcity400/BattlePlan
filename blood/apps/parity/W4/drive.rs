@@ -254,7 +254,11 @@ where
                     done.extend(panel.press(cx, at, Button::Primary));
                     done
                 }
-                9 => panel.release(cx, at, Button::Primary),
+                9 => {
+                    let mut done = panel.pointer_move(cx, at);
+                    done.extend(panel.release(cx, at, Button::Primary));
+                    done
+                }
                 _ => {
                     let turns = d.below(5) as i32 - 2;
                     let free = d.one_in(2);

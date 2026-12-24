@@ -9,6 +9,11 @@ priv struct Shown {
     /// Another number for another model.
     models: u64
     chart: ChartHeld
+    /// What a click does, what the pointer was on when that was looked up, and whether the model is another since.
+    click: Option<widget.core.Click>
+    under: Option<draw.marks.Key>
+    is_new: bool
+    has_model: bool
     drilling: widget.core.Drilling
 }
 priv struct ChartHeld { given: Option<widget.chart.ChartGiven>, laid: Option<widget.chart.ChartLayout>, state: widget.chart.ChartState }
@@ -20,9 +25,9 @@ priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.
     let way: Option<widget.core.Drill> = .None
     match family {
         .Charts => {
-            way = s.chart.state.way_back()
             s.chart.state.is_expanded = s.given.is_expanded
             if s.chart.given is .Some(own) {
+                way = own.way_back(s.chart.state)
                 s.given.data = .Some(own.data(s.chart.state))
                 s.given.foot = own.foot(s.chart.state)
             }
@@ -31,6 +36,7 @@ priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.
     s.given.frame.back = if way is .Some(_) { way } else { s.drilling.frame(.None) }
     if s.w.keep(s.given, s.hour, cx) { return false }
     match family { .Charts => build_chart(mut s, fades, cx, design) }
+    if s.has_model { s.has_model = false; s.is_new = true; s.click = .None }
     true
 }
 priv fn build_chart(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -47,7 +53,21 @@ priv fn tell(mut s: Shown, family: Family, input: widget.core.Input, mut done: V
         .Charts => {
             let .Some(own) = std.mem.replace(mut s.chart.given, .None) else { return }
             if s.chart.laid is .Some(laid) {
+                let before = s.chart.state.clone()
+                before.settle(own, laid)
                 let answer = widget.chart.obey_chart(mut s.chart.state, own, laid, input, s.w.body_cx(s.given, cx))
+                // Rust builds again whenever anything of the state is another, also what is not drawn, and shows the beginning of the hour then.
+                let after = s.chart.state.clone()
+                if input is .Rest { .. } { after.settle(own, laid) }
+                if after != before { s.w.kept.is_due = true }
+                // Rust looks what a click does when the pointer comes to another place, not when it goes on within one.
+                match input {
+                    .Leave => { s.click = .None; s.under = .None }
+                    .Release { .. } => s.click = widget.chart.chart_click(own, s.chart.state, laid)
+                    .Move { over, .. } => look_up_click(mut s, over, widget.chart.chart_click(own, s.chart.state, laid))
+                    .Rest { over, .. } => look_up_click(mut s, over, widget.chart.chart_click(own, s.chart.state, laid))
+                    _ => {}
+                }
                 for intent in answer.asks { take(mut s.drilling, intent, mut done) }
                 if answer.said is .Some(words) { done.push("say $words") }
                 if input is .Wheel { at, .. } { assert answer.is_used == wheels(s, family, at) }
@@ -55,6 +75,12 @@ priv fn tell(mut s: Shown, family: Family, input: widget.core.Input, mut done: V
             s.chart.given = .Some(own)
         }
     }
+}
+priv fn look_up_click(mut s: Shown, over: Option<widget.core.Over>, click: Option<widget.core.Click>) {
+    let under: Option<draw.marks.Key> = if over is .Some(hit) { .Some(hit.key) } else { .None }
+    if s.is_new || under != s.under { s.click = click }
+    s.under = under
+    s.is_new = false
 }
 priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     match s.w.card(s.given, .None) {
@@ -68,7 +94,7 @@ priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widg
             let .Some(own) = s.chart.given else { return .None }
             let .Some(laid) = s.chart.laid else { return .None }
             let .Some(place) = widget.chart.chart_pointed(own, s.chart.state, laid) else { return .None }
-            widget.chart.chart_card(own, laid, place, s.w.place_of(place.key()), widget.chart.chart_click(own, s.chart.state, laid))
+            widget.chart.chart_card(own, laid, place, s.w.place_of(place.key()), s.click)
         }
     }
 }
@@ -218,7 +244,12 @@ priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, cx: widget
             let second = s.w.press(s.given, at, .Primary, f)
             obey(mut s, family, second, mut done, cx)
         }
-        9 => { let meant = s.w.release(s.given, at, .Primary); obey(mut s, family, meant, mut done, cx) }
+        9 => {
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, family, first, mut done, cx)
+            let second = s.w.release(s.given, at, .Primary)
+            obey(mut s, family, second, mut done, cx)
+        }
         _ => {
             let turns = g.int().to_i32()
             let is_free = g.flag()
@@ -232,6 +263,7 @@ priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, cx: widget
 
 priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
     s.models += 1
+    s.has_model = true
     match family {
         .Charts => {
             let now = read_chart(mut g)
@@ -260,7 +292,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let width = g.float()
     let height = g.float()
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
-    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height, fades_in_play: false }, hour: 0, models: 0, drilling: widget.core.Drilling.rooted([]), chart: ChartHeld { given: .None, laid: .None, state: widget.chart.ChartState {} } }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height, fades_in_play: false }, hour: 0, models: 0, click: .None, under: .None, is_new: false, has_model: false, drilling: widget.core.Drilling.rooted([]), chart: ChartHeld { given: .None, laid: .None, state: widget.chart.ChartState {} } }
     let step: u64 = 0
     loop {
         let word = g.word()

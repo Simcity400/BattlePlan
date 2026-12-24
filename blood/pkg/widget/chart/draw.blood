@@ -592,6 +592,8 @@ priv fn draw_entries(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx
     let key = draw.marks.Key.of((name_space(l.within), "legend"))
     let d = draw.marks.Digest.new()
     widget.family.feed_entries(legend.entries, mut d)
+    // What was folded away is only spoken.
+    for entry in legend.entries { d.text(entry.spoken()) }
     draw.marks.Keyed.feed(legend.rect, mut d)
     for own in legend.places { draw.marks.Keyed.feed((own.0.key(), own.1), mut d) }
     for own in l.readings { feed_line(own.name, mut d); feed_line(own.figure, mut d) }

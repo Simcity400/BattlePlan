@@ -2,10 +2,15 @@
 (Python 3.11+).
 
     git worktree add --detach ../blood-W4-reference HEAD
-    python blood/apps/parity/W4/reference.py ../blood-W4-reference
+    python blood/apps/parity/W4/reference.py ../blood-W4-reference [--as-it-is]
     cd ../blood-W4-reference
     python tools/boat.py build --release -p w4-reference --bin w4-reference --out OUT
     OUT/w4-reference.exe OUT [PART ..]
+
+Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
+of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
+had others; the name of a marker stayed cut when there was room for it; and while a pointer rests on a chart it was built after every step, which
+shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -19,7 +24,19 @@ HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-time-chart", "widget-timeline"]
 
-if len(sys.argv) != 2:
+REPAIRED = [
+    ("widget-models/src/time_chart/model.rs", "        let from = out.len();\n", "        let from = 0;\n"),
+    ("widget-time-chart/src/layout.rs", "        .filter(|p| !metrics && p.layout.readings.is_empty()", "        .filter(|p| false && !metrics && p.layout.readings.is_empty()"),
+    ("widget-time-chart/src/layout.rs", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room)", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room && !t.truncated)"),
+    ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
+     """        let before = self.state.clone();
+        if F::rest(model, &laid.layout, &mut self.state, &rest) {
+            if F::settle(model, &laid.layout, &self.state) == before { self.state = before } else { self.dirty = true }
+        }
+"""),
+]
+
+if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--as-it-is"]):
     sys.exit(__doc__)
 crates = Path(sys.argv[1]).resolve() / "crates"
 own = crates / "w4-reference"
@@ -35,3 +52,9 @@ for name in OPENED:
     lines = path.read_text(encoding="utf-8").split("\n")
     opened = [line if re.search(r"\buse\b", line) else re.sub(r"^mod picker;", "pub mod picker;", line.replace("pub(crate) ", "pub ")) for line in lines]
     path.write_text("\n".join(opened), encoding="utf-8", newline="\n")
+for name, old, new in REPAIRED if len(sys.argv) == 2 else []:
+    path = crates / name
+    text = path.read_text(encoding="utf-8")
+    if text.count(old) != 1:
+        sys.exit(f"{name} is no longer as it was: {old.strip()}")
+    path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
