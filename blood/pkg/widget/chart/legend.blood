@@ -1,6 +1,7 @@
 /// The legend of a chart: which lines it names, and what else its entries say.
 namespace widget.chart
 
+@derive(Copy)
 priv struct LegendWish { form: Form, window: (f32, f32), in_view: bool, is_compact: bool, is_narrow: bool, has_labels: bool, is_page: bool, within: Within, label_count: u64 }
 /// `side`: how wide it is where it stands beside the plot. `names_all`: it names every line, so that labels need not. `listed`: the
 /// lines it was made for, `names` the places of its first entries.

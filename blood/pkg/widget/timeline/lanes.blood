@@ -141,6 +141,7 @@ priv fn longest(lengths: [u64], sample: u64) -> Vec<u64> {
 }
 /// `named`: name, pair and second line in full. `titled`: the second line of a lane no longer than its name. `stacked`: the
 /// same, and groups with their second line below. `bare`: flags without names.
+@derive(Copy)
 priv struct WishedWidths { named: f32, titled: f32, stacked: f32, bare: f32, least: f32, is_flagged: bool }
 priv fn width_with(kind: LaneKind, has_pair: bool, chrome: f32, name: f32, pair: f32, sub: f32, inline: bool, st: draw.style.TimelineStyle) -> f32 {
     if kind is .Group && sub > 0.0 && !has_pair { return (chrome + (if inline { name + st.media_gap + sub } else { name.max(sub) })).min(st.label_width) }
@@ -148,7 +149,6 @@ priv fn width_with(kind: LaneKind, has_pair: bool, chrome: f32, name: f32, pair:
     chrome + (name + pair).max(sub)
 }
 priv fn wished_widths(t: Timeline, lines: [LaneLine], compact: bool, around: widget.family.Around, cx: widget.core.Cx) -> WishedWidths needs { draw.text.Measure, value.missing.Met } {
-    let st = cx.styles.timeline
     let (full, bare): (Vec<u64>, Vec<u64>) = ([], [])
     for line in lines {
         if !is_listed(t, line) { full.push(0); bare.push(0); continue }

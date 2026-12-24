@@ -518,16 +518,21 @@ priv fn draw_label(c: TimeChart, l: ChartLayout, label: EndLabel, mut out: draw.
         end_place(l, mut out, before)
     }
 }
-priv fn draw_who(label: EndLabel, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+/// The picture of a line, and those of others that share its label beside it.
+priv fn draw_who_art(label: EndLabel, n: u64, art: value.Art, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
     let st = cx.styles.time_chart
     let b = cx.styles.bars
+    let rect = draw.marks.Rect.from_size(st.end_label_art * n.to_f32(), (-(b.flag_h * 0.5)).round(), b.flag_w, b.flag_h)
+    let own = if n == 0 { key.child("art") } else { key.child(("art", n)) }
+    if !art.is_flag() {
+        let _ = widget.core.draw_trimmed(mut out, own, draw.marks.Rect.from_size(rect.x0, (-(st.end_label_height * 0.5)).round(), b.flag_w, st.end_label_height), art, label.opacity, cx)
+    } else if label.opacity < 1.0 { widget.core.draw_art(mut out, own, rect, art, widget.core.ArtStyle { radius: cx.flag_radius(), opacity: label.opacity }, cx) } else if label.name is .Some(_) { widget.core.draw_flag(mut out, own, rect, art, cx) } else { widget.core.draw_flag_alone(mut out, own, rect, art, cx) }
+}
+priv fn draw_who(label: EndLabel, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
     if label.art is .Some(first) {
-        for n in 0..1 + label.flags.len() {
-            let art = if n == 0 { first.clone() } else { label.flags[n - 1].clone() }
-            let rect = draw.marks.Rect.from_size(st.end_label_art * n.to_f32(), (-(b.flag_h * 0.5)).round(), b.flag_w, b.flag_h)
-            let own = if n == 0 { key.child("art") } else { key.child(("art", n)) }
-            if !art.is_flag() { let _ = widget.core.draw_trimmed(mut out, own, draw.marks.Rect.from_size(rect.x0, (-(st.end_label_height * 0.5)).round(), b.flag_w, st.end_label_height), art, label.opacity, cx) } else if label.opacity < 1.0 { widget.core.draw_art(mut out, own, rect, art, widget.core.ArtStyle { radius: cx.flag_radius(), opacity: label.opacity }, cx) } else if label.name is .Some(_) { widget.core.draw_flag(mut out, own, rect, art, cx) } else { widget.core.draw_flag_alone(mut out, own, rect, art, cx) }
-        }
+        draw_who_art(label, 0, first, key, mut out, cx)
+        for n in 0..label.flags.len() { draw_who_art(label, n + 1, label.flags[n], key, mut out, cx) }
     } else {
         let size = cx.styles.legend.swatch
         for n in 0..swatch_count(label) {
@@ -629,7 +634,6 @@ priv fn draw_reading(own: Reading, entry: widget.core.LegendEntry, art: value.Ar
 
 /// What a screen reader is told: the chart, each of its lines with what it comes to now, and the point under the pointer.
 priv fn say_chart(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out) needs { value.missing.Met } {
-    let space = name_space(l.within)
     let origin = c.origin()
     let range = value.date.format_date_range(origin.saturating_add(l.window.0.max(0.0).to_i32()), std.num.min(origin.saturating_add(l.window.1.max(0.0).to_i32()), c.hour()))
     let chart = say_lines(c, l, "${c.spec.measure}: ${l.lines.len()} series, $range", mut out)
