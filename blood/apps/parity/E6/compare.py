@@ -113,12 +113,17 @@ def by_hour(want):
     print("  " + ", ".join(f"{reader}: {count}" for reader, count in whole.items()))
 
 
+def refusals_alone(line):
+    """The line with every refusal as a bare `!`. A reason is words; the next value begins as no word does."""
+    return re.sub(rb"![^!]*?(?= [-!0-9\[\]]| x[0-9a-f]*(?: |$)|$)", b"!", line)
+
+
 def agree():
     """Whether both sides wrote the same lines. Where two things are broken each side may name another one first: that is
-    counted by itself."""
+    counted by itself, as long as both refuse the same values and all others are equal."""
     want, got = sections("rust"), sections("blood")
     kinds, lines, others = {}, 0, {}
-    counts = {"changed": 0, "missing": 0, "reason": 0}
+    counts = {"changed": 0, "reason": 0}
     if len(want) != len(got):
         print(f"rust has {len(want)} hours and seeds, blood {len(got)}")
         counts["changed"] += 1
@@ -130,12 +135,8 @@ def agree():
             continue
         head = one[0].decode()
         for a, b in places(one, two):
-            if len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y):
-                counts["reason"] += 1
-                kind = "another reason"
-            else:
-                kind = "missing" if head.startswith("seed") and int(head[5:]) % 2 else "changed"
-                counts[kind] += 1
+            kind = "reason" if len(a) == len(b) and all(refusals_alone(x) == refusals_alone(y) for x, y in zip(a, b)) else "changed"
+            counts[kind] += 1
             name = f"{kind}: {tag((a or b)[0])}"
             others[name] = others.get(name, 0) + 1
             if others[name] > 2:
@@ -149,7 +150,7 @@ def agree():
         print(others)
     if options.what[0] != "made":
         by_hour(want)
-    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['changed']}; only where words are missing: {counts['missing']}; refused by both, with another reason: {counts['reason']}")
+    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['changed']}; refused by both, with another reason: {counts['reason']}")
     return counts["changed"] == 0
 
 
