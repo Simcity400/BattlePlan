@@ -33,7 +33,37 @@ pub struct CameraLaw {
 }
 
 /// Out of the rules and the settings of the still map. Once.
-pub fn CameraLaw.of(basis: map.world.Basis) -> CameraLaw fails { content.Failure } { sys.missing() }
+pub fn CameraLaw.of(basis: map.world.Basis) -> CameraLaw fails { content.Failure } {
+    match move basis.layers().graphics_define("camera motion", basis.art_rules.get_view(0), basis.rules, { rules => try law_of(rules, basis.settings) }) {
+        .Ok(law) => law
+        .Err(failure) => fail failure
+    }
+}
+
+fn law_of(rules: content.defines_values.Defines, settings: map.world.GameSettings) -> CameraLaw fails { content.Failure } {
+    CameraLaw {
+        speed: map.base.define(rules, "NGraphics", "CAMERA_ZOOM_SPEED")?, key_scale: map.base.define(rules, "NGraphics", "CAMERA_ZOOM_KEY_SCALE")?
+        distance_mult: map.base.define(rules, "NGraphics", "CAMERA_ZOOM_SPEED_DISTANCE_MULT")?, interpolation: map.base.define(rules, "NFrontend", "CAMERA_INTERPOLATION_SPEED")?
+        zoom_speed: settings.zoom_speed, camera_speed: held_speed(settings.camera_speed), scroll_speed: settings.scroll_speed, edge_scrolling: settings.edge_scrolling
+    }
+}
+
+priv fn held_speed(speed: f32) -> f32 { if 5.0f32 > speed { 5.0f32 } else if speed > 95.0f32 { 95.0f32 } else { speed } }
+
+/// Whether the pointer lies so near to an end of the picture that the map moves.
+priv fn CameraLaw.edge_scrolls(law: CameraLaw, pointer: [f32; 2], size: [u32; 2]) -> bool {
+    let (width, height) = (size[0].to_i32(), size[1].to_i32())
+    let (x, y) = (pointer[0].to_i32(), pointer[1].to_i32())
+    law.edge_scrolling && (y < EDGE_PIXELS || y >= height - EDGE_PIXELS || x < EDGE_PIXELS || x >= width - EDGE_PIXELS)
+}
+
+priv const EDGE_PIXELS: i32 = 2
+/// A picture that took longer moves the camera no farther.
+priv const LONGEST_PICTURE: f32 = 0.7f32
+/// So near to its goal, squared, the camera has arrived.
+priv const SETTLED: f32 = 0.02f32
+/// Smaller steps in height are none.
+priv const LEAST_MOVE: f32 = 1.0f32
 
 /// Which of the keys that move the map are held.
 @derive(Copy, Eq)
@@ -54,32 +84,164 @@ pub struct CameraMotion {
     lines: f32 = 0.0f32
 }
 
-/// None while the camera is where it should be.
-pub fn CameraMotion.target(motion: CameraMotion) -> Option<map.base.Placement> { sys.missing() }
+/// Where the camera goes to. None as long as nothing has moved it.
+pub fn CameraMotion.target(motion: CameraMotion) -> Option<map.base.Placement> { motion.target }
+
+/// Its goal, or where it stands.
+priv fn CameraMotion.goal(motion: CameraMotion, camera: map.base.Camera) -> map.base.Placement { motion.target ?? camera.placement() }
 
 /// Forgets where it was going: after a jump, or when somebody else places the camera.
-pub fn CameraMotion.reset(mut motion: CameraMotion) { sys.missing() }
+pub fn CameraMotion.reset(mut motion: CameraMotion) { motion = CameraMotion {} }
 
 /// Moves the goal along with a camera that was dragged by hand or set over the map's seam.
-pub fn CameraMotion.shift(mut motion: CameraMotion, by: [f32; 2]) { sys.missing() }
+pub fn CameraMotion.shift(mut motion: CameraMotion, by: [f32; 2]) {
+    let .Some(goal) = motion.target else { return }
+    motion.target = .Some(map.base.Placement { center: [goal.center[0] + by[0], goal.center[1] + by[1]], ..goal })
+}
 
 /// Adds what the wheel turned, event by event in lines, and puts the whole notches behind `out`: 1 to the map, -1 away from it.
-pub fn CameraMotion.add_notches(mut motion: CameraMotion, lines: [f32], mut out: Vec<i32>) { sys.missing() }
+pub fn CameraMotion.add_notches(mut motion: CameraMotion, lines: [f32], mut out: Vec<i32>) {
+    for turned in lines {
+        if !turned.is_finite() { continue }
+        let sum = motion.lines + turned
+        let whole = sum.trunc()
+        motion.lines = sum - whole
+        let notches = whole.to_i32()
+        for _ in 0..notches.unsigned_abs() { out.push(if notches > 0 { 1i32 } else { -1i32 }) }
+    }
+}
 
 /// A key that zooms was pressed, or repeats.
-pub fn CameraMotion.key(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, zoom_in: bool, land: map.base.PickedLand) { sys.missing() }
+pub fn CameraMotion.key(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, zoom_in: bool, land: map.base.PickedLand) {
+    let step = law.speed * law.zoom_speed * law.key_scale
+    let before = motion.goal(camera)
+    let height = (if zoom_in { -step } else { step }) + camera.height
+    let goal = map.base.Placement { height: height - before.height + before.height, ..before }
+    hold(mut camera, mut goal, land)
+    motion.target = .Some(if LEAST_MOVE > (before.height - goal.height).abs() { before } else { goal })
+}
 
 /// Goes to a place: the small map, the search, a battle. Without a height it keeps the one it has.
-pub fn CameraMotion.place(mut motion: CameraMotion, mut camera: map.base.Camera, center: [f32; 2], height: Option<f32>, land: map.base.PickedLand) { sys.missing() }
+pub fn CameraMotion.place(mut motion: CameraMotion, mut camera: map.base.Camera, center: [f32; 2], height: Option<f32>, land: map.base.PickedLand) {
+    let before = motion.goal(camera)
+    let goal = map.base.Placement { center, height: height ?? before.height, pose: before.pose }
+    hold(mut camera, mut goal, land)
+    if height is .Some(_) && LEAST_MOVE > (before.height - goal.height).abs() { goal.height = before.height }
+    motion.target = .Some(goal)
+}
 
 /// The step of the wheel over the small map: half as high, or three quarters higher.
-pub fn CameraMotion.zoom_step(mut motion: CameraMotion, mut camera: map.base.Camera, zoom_in: bool, land: map.base.PickedLand) { sys.missing() }
+pub fn CameraMotion.zoom_step(mut motion: CameraMotion, mut camera: map.base.Camera, zoom_in: bool, land: map.base.PickedLand) {
+    let before = motion.goal(camera)
+    let step = ((if zoom_in { 0.5f32 } else { 0.75f32 }) * before.height).max(10.0f32)
+    motion.place(mut camera, before.center, .Some(if zoom_in { before.height - step } else { before.height + step }), land)
+}
 
 /// The wheel over the map, towards the ground under the pointer (`map.base.motion_ground_point`). Whether there is another goal.
-pub fn CameraMotion.wheel(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, notches: [i32], ground: Option<[f32; 3]>, land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
+pub fn CameraMotion.wheel(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, notches: [i32], ground: Option<[f32; 3]>, land: map.base.PickedLand) -> bool needs { sys.maths.C } {
+    let .Some(under) = ground else { return false }
+    let goal = motion.goal(camera)
+    let eye = camera.eye()
+    let top = whole(camera.defines.heights[1])
+    let low = lowest(camera, eye, land)
+    // How high the eye stands between the ground and the highest place: near the ground the steps are smaller.
+    let t = (eye[1] - low) / (top - low)
+    let correction = camera.map.height.to_i32().to_f32() * 0.015f32 * (1.0f32 - t)
+    let toward = way_of([under[0] - eye[0], under[1] - eye[1], under[2] - eye[2] - correction])
+    let base = longest(passed) * law.zoom_speed * law.speed
+    let quarter = std.f32.PI * 0.5f32
+    let rise = sys.maths.C.sin(t * quarter - quarter) + 1.0f32
+    let step = rise * law.distance_mult * base + base
+    let moved: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for turned in notches {
+        if t >= 1.0f32 && turned < 0 || 0.0f32 >= t && turned > 0 { continue }
+        let notch = turned.to_f32()
+        for axis in 0..3 { moved[axis] = moved[axis] + toward[axis] * step * notch }
+        let reached = moved[1] + goal.height
+        if low >= reached {
+            moved = [moved[0] * (t + 0.1f32), moved[1] + (low - reached), moved[2] * (t + 0.1f32)]
+        }
+    }
+    motion.go(goal, moved)
+}
 
 /// Keys and the window's edges, `passed` seconds behind the last picture. Whether there is another goal.
-pub fn CameraMotion.step(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], hand: Hand, land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
+pub fn CameraMotion.step(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], hand: Hand, land: map.base.PickedLand) -> bool needs { sys.maths.C } {
+    let pan = longest(passed) * law.scroll_speed * (0.1f32 * camera.height)
+    let moved: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    if hand.pointer is .Some(at) && law.edge_scrolls(at, size) { move_toward(mut moved, camera, size, [at[0].to_i32(), at[1].to_i32()], pan) }
+    let (width, height) = (size[0].to_i32(), size[1].to_i32())
+    if hand.keys.up { move_toward(mut moved, camera, size, [width / 2, 0], pan) }
+    if hand.keys.down { move_toward(mut moved, camera, size, [width / 2, height], pan) }
+    if hand.keys.left { move_toward(mut moved, camera, size, [0, height / 2], pan) }
+    if hand.keys.right { move_toward(mut moved, camera, size, [width, height / 2], pan) }
+    motion.go(motion.goal(camera), moved)
+}
+
+/// Moves over the ground towards what lies at a pixel.
+priv fn move_toward(mut moved: [f32; 3], camera: map.base.Camera, size: [u32; 2], pixel: [i32; 2], pan: f32) needs { sys.maths.C } {
+    let way = camera.pan_direction([pixel[0].to_f32(), pixel[1].to_f32()], size)
+    for axis in 0..3 { moved[axis] = moved[axis] + way[axis] * pan }
+}
+
+/// Sets the goal so much farther. Whether that is another one.
+priv fn CameraMotion.go(mut motion: CameraMotion, goal: map.base.Placement, moved: [f32; 3]) -> bool {
+    if moved[0] == 0.0f32 && moved[1] == 0.0f32 && moved[2] == 0.0f32 { return false }
+    motion.target = .Some(map.base.Placement { center: [goal.center[0] + moved[0], goal.center[1] + moved[2]], height: goal.height + moved[1], pose: goal.pose })
+    true
+}
 
 /// Brings the camera nearer to its goal. Whether it moved, so that another picture is due.
-pub fn CameraMotion.ease(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
+pub fn CameraMotion.ease(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], land: map.base.PickedLand) -> bool needs { sys.maths.C } {
+    let .Some(goal) = motion.target else { return false }
+    let lead = camera.defines.tilt_lead
+    let (x, z) = (goal.center[0] - camera.center[0], goal.center[1] - camera.center[1])
+    let rise = goal.height - camera.height
+    // The game looks at the way of the eye and at that of the place it sees; rounding can tell the two apart.
+    let eye_z = goal.center[1] - lead - (camera.center[1] - lead)
+    if !(x * x + rise * rise + eye_z * eye_z > SETTLED || x * x + z * z > SETTLED) { return false }
+    let pace = (100.0f32 - law.camera_speed) * law.interpolation * longest(passed)
+    let rate = if 0.0f32 > pace { 0.0f32 } else { pace.min(1.0f32) }
+    let before = camera.placement()
+    camera.height = camera.height + rise * rate
+    camera.center = [camera.center[0] + x * rate, camera.center[1] + z * rate]
+    hold(mut camera, mut goal, land)
+    let held = camera.center[1]
+    camera.clamp_center(size)
+    // Where the map ends the goal ends with it.
+    if camera.center[1] != held { goal.center[1] = camera.center[1] }
+    motion.target = .Some(goal)
+    camera.placement() != before
+}
+
+/// Keeps the camera and its goal over the map and between the ground and the highest place.
+priv fn hold(mut camera: map.base.Camera, mut goal: map.base.Placement, land: map.base.PickedLand) {
+    let rows = camera.map.height.to_i32().to_f32()
+    camera.center[1] = between(camera.center[1], 0.0f32, rows)
+    goal.center[1] = between(goal.center[1], 0.0f32, rows)
+    let top = whole(camera.defines.heights[1])
+    let low = lowest(camera, camera.eye(), land)
+    camera.height = between(camera.height, low, top)
+    goal.height = between(goal.height, low, top)
+}
+
+priv fn between(value: f32, low: f32, high: f32) -> f32 { if low > value { low } else if value > high { high } else { value } }
+
+/// The game counts its limits in whole numbers.
+priv fn whole(height: f32) -> f32 { height.to_i32().to_f32() }
+
+/// The lowest place under this eye: the ground, and never below what the game allows.
+priv fn lowest(camera: map.base.Camera, eye: [f32; 3], land: map.base.PickedLand) -> f32 { floor_at(land, eye[0], eye[2]).max(whole(camera.defines.heights[0])) }
+
+/// The ground. Nothing where the land's pictures do not fit together.
+priv fn floor_at(land: map.base.PickedLand, x: f32, z: f32) -> f32 {
+    if land.heights.is_empty() || land.heights.len() != land.width.to_u64() * land.height.to_u64() { return 0.0f32 }
+    map.base.terrain_height(land, [x, z])
+}
+
+priv fn longest(passed: f32) -> f32 { LONGEST_PICTURE.min(passed) }
+
+priv fn way_of(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    if length == 0.0f32 { v } else { [v[0] / length, v[1] / length, v[2] / length] }
+}
