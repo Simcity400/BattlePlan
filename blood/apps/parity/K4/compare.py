@@ -80,10 +80,18 @@ def allowed(name, a, b, one, calls):
 
 
 HEALTH = "refused 1 building damage health unreadable"
+OVERLAP = "event ledger native calls overlap"
+NESTED = "a strike within a strike, which the game doesn't have: the app gives the hour up, ours tells both"
+LOSSES = {"cb99b9", "cb9a09"}
 
 
 def allowed_told(kind, a, b, calls):
     """The same for what was told: all lines of a kind, of both sides."""
+    if a == [f"{kind} refused {OVERLAP}"]:
+        if kind == "strike" and calls.count("111fdf0") > 1:
+            return NESTED
+        if kind == "loss" and len(b) == 1 and b[0].startswith("loss refused ") and len(calls_of(calls, LOSSES)) > 1:
+            return "two refusals in one hour: the app names the inner call's, ours the first"
     if kind == "strike" and HEALTH in [line.split(" ", 2)[2] for line in a]:
         rest = [[words for words in (line.split(" ", 2)[2] for line in lines) if not words.startswith(("refused 1 ", "building "))] for lines in (a, b)]
         return "the unused bytes in a building's health can't be read" if rest[0] == rest[1] else None
@@ -93,8 +101,6 @@ def allowed_told(kind, a, b, calls):
         return "the unused bytes in a building's health can't be read"
     if a[0] == "loss refused strategic region address overflow" and b[0] == "loss refused strategic region identity or id unreadable":
         return "a region at an address beyond the last one"
-    if kind == "strike" and a == ["strike refused event ledger native calls overlap"] and calls.count("111fdf0") > 1:
-        return "a strike within a strike, which the game doesn't have: the app gives the hour up, ours tells both"
     if kind == "engagement" and " refused " in a[0] and " refused " in b[0] and len(calls_of(calls, ENGAGEMENTS)) > 1:
         return "two refusals in one hour: the app names the inner call's, ours the first"
     return None
@@ -123,14 +129,22 @@ def judge(theirs, ours, ahead):
         if a != b:
             yield f"{name}: Rust {' '.join(a) or 'nothing'}, ours {' '.join(b) or 'nothing'}", name, "more" if covers(a, b) else "missing", allowed(name, a, b, one, calls)
     a, b = ([line for line in lines if not line.startswith("touched ")] for lines in (theirs, ours))
-    count, (other, b) = numbered(a)[0], numbered(b, ahead[0])
-    ahead[0] += count - other
+    if ahead[0] is None:  # after a strike within a strike, whose numbers the app has counted but not told: from the next one on they go side by side again
+        firsts = [next((int(line.split()[1]) for line in lines if line.startswith("strike ") and line.split()[1].isdigit()), None) for lines in (a, b)]
+        if None not in firsts:
+            ahead[0] = firsts[0] - firsts[1]
+    if ahead[0] is not None:
+        count, (other, b) = numbered(a)[0], numbered(b, ahead[0])
+        ahead[0] += count - other
     for kind in dict.fromkeys(line.split()[0] for line in a + b):
         one, two = ([line for line in lines if line.split()[0] == kind] for lines in (a, b))
         if one != two:
             at = next(i for i in range(max(len(one), len(two))) if one[i:i + 1] != two[i:i + 1])
             words = f"told: Rust {(one[at:at + 1] or ['nothing'])[0]}\n              ours {(two[at:at + 1] or ['nothing'])[0]}"
-            yield words, "told " + kind, "told", allowed_told(kind, one, two, in_order)
+            rule = allowed_told(kind, one, two, in_order)
+            if rule == NESTED:
+                ahead[0] = None
+            yield words, "told " + kind, "told", rule
 
 
 def main():
