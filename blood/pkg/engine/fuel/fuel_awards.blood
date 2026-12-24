@@ -79,9 +79,17 @@ pub fn FuelAwards.start(status: u64) -> FuelAwardsStarted needs { engine.memory.
     expect_award_table(status, CountryFuelStatus.VTABLE_RVA)?
     let countries = award_countries()?
     let owner = object<engine.country.Country>(object<CountryFuelStatus>(status).expect(STATUS_COUNTRY, NO_AWARD)?)
-    let country = countries.of_pointer(owner.address)?
+    let country = owner_of(countries, owner)?
     if owner.expect(engine.country.Country.FUEL_STATUS, NO_AWARD)? != status { return refused("fuel award owner backlink mismatch")? }
     read_status(status, country.id, owner.expect(engine.country.Country.SURRENDER_TARGET, NO_AWARD)?)?
+}
+/// The country at an address. One that can be read is only held against the list of countries; the list of links is asked
+/// when that does not fit.
+priv fn owner_of(countries: engine.country.CountryReader, owner: engine.memory.Object<engine.country.Country>) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = owner.read(engine.country.Country.ID) ?? 0
+    let is_whole = owner.read(engine.country.Country.FUEL_STATUS).is_some() && owner.read(engine.country.Country.SURRENDER_TARGET).is_some()
+    if id != 0 && is_whole && owner.is_at(engine.country.Country.VTABLE_RVA) { if countries.verify_canonical_pointer(owner.address, id) is .Some(country) { return country } }
+    countries.of_pointer(owner.address)?
 }
 priv fn read_status(status: u64, country: u32, country_instance: u32) -> FuelAwardsStarted needs { engine.memory.Game } fails { engine.memory.Refused } {
     let fuel = object<CountryFuelStatus>(status)

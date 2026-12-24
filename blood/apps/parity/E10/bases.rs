@@ -277,7 +277,7 @@ pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, who
         match awards::unit_with_name_hinted(memory, base, pointer, kind, Some(&mut registry), None) {
             Ok((recipient, name, _)) => {
                 line!(out, "recipient", recipient);
-                match name { Ok(name) => { let mut bytes = vec![0; name.byte_len()]; line!(out, "recipient name", name.copy(memory, &mut bytes)); line!(out, "recipient name", Text(&bytes)) } Err(why) => line!(out, "recipient name", why) }
+                match name { Ok(name) => { let mut bytes = vec![0; name.byte_len()]; let done = name.copy(memory, &mut bytes); line!(out, "recipient name", done); if done.is_ok() { line!(out, "recipient name", Text(&bytes)) } } Err(why) => line!(out, "recipient name", why) }
             }
             Err(why) => line!(out, "recipient", why),
         }

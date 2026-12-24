@@ -1,6 +1,10 @@
 mod bases;
+mod battles;
 mod fleets;
 mod grafts;
+mod made;
+#[allow(dead_code)]
+mod naval_details_fixtures;
 mod pages;
 mod trace;
 
@@ -188,7 +192,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     if found.bases.is_empty() { found.bases = before.bases.iter().copied().step_by(grafts::BASES).collect() }
                     for seed in 0..=seeds {
                         let mut text = format!("graft {nth} seed {seed}\n");
-                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &found, true, &mut kept, &mut text);
+                        hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate: if seed % 2 == 1 { rate * 5 } else { rate }, within: if seed % 2 == 1 { 0..usize::MAX } else { grafts::AREA } }, base, state, at, &found, true, &mut kept, &mut text);
                         to.write_all(text.as_bytes())?;
                     }
                 }
@@ -197,8 +201,30 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Ok(())
             })
         }
-        _ => Err("usage: readers trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT | made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT".into()),
+        ["battles", games, seeds, rate, out] => battles(games.parse()?, seeds.parse()?, rate.parse()?, out),
+        _ => Err("usage: readers trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT | made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | battles GAMES SEEDS RATE OUT".into()),
     }
+}
+
+fn battles(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
+    use naval_details_fixtures::{IMAGE, STATE};
+    let all = |memory: &made::Made| { let mut text = String::new(); fleets::battles(memory, IMAGE, STATE, &Found::default(), &mut text); text };
+    let (mut text, mut file) = (String::new(), games.to_le_bytes().to_vec());
+    for game in 0..games {
+        let mut base = battles::game(game + 1);
+        base.learns = true;
+        let first = all(&base);
+        if !first.contains("tree battles 3 90\n") { return Err(first.lines().filter(|line| line.contains('!') || line.starts_with("tree")).take(9).collect::<Vec<_>>().join("\n").into()) }
+        let base = made::settled(base);
+        made::write(&base, &mut file);
+        for seed in 0..=seeds {
+            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
+            fleets::battles(&Damaged { inner: &base, seed, rate, within: 0..usize::MAX }, IMAGE, STATE, &Found::default(), &mut text);
+        }
+    }
+    std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;
+    std::fs::write(out, text)?;
+    Ok(())
 }
 
 fn replay(exe: &str, trace: &str, captures: u32, mut each: impl FnMut(&Replayed, usize, usize, i32, bool) -> Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {

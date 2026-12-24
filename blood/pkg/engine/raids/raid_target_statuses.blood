@@ -73,8 +73,8 @@ priv fn target_list(objects: engine.memory.Gathered<RaidTargetStatuses>, at: u64
 /// What the targets of a page are, but for their leaders.
 priv fn target_scopes(objects: engine.memory.Gathered<RaidTargetStatuses>) -> Vec<engine.world.RaidTargetRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let scopes: Vec<engine.world.RaidTargetRow> = []
+    expect_whole(objects, 0, objects.len(), NO_TARGET)?
     for i in 0..objects.len() {
-        if !objects.is_whole(i) { return refused(NO_TARGET)? }
         if some(objects.read(i, RaidTargetStatuses.VALID), NO_TARGET)? > 1 { return refused("raid target valid byte invalid")? }
         scopes.push(engine.world.RaidTargetRow {
             province: 0, leader_province: 0, state: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0

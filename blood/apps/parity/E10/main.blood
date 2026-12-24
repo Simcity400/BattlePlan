@@ -1,5 +1,6 @@
 /// usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT
 ///        parity_e10 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
+///        parity_e10 battles GAMES SEEDS RATE OUT
 /// `readers.rs` says what is written. The reads of the trace that its side could not do lie in `holes.trace.rust` beside OUT.
 namespace parity_e10
 
@@ -11,7 +12,8 @@ pub fn main() -> u8 {
         try {
             if args.len() == 7 && args[0] == "trace" { replay(args[1], args[2], number(args[3])?, 0, number(args[4])?, number(args[5])?, "", args[6])? }
             else if args.len() == 9 && args[0] == "made" { replay(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?, number(args[6])?, args[7], args[8])? }
-            else { fail Failure { text: "usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT" } }
+            else if args.len() == 5 && args[0] == "battles" { compare_battles(args)? }
+            else { fail Failure { text: "usage: parity_e10 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | battles GAMES SEEDS RATE OUT" } }
             0
         } catch {
             Failure { text } => {
@@ -87,7 +89,9 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     if found.bases.is_empty() { found.bases = [before.bases[i] for i in 0..before.bases.len() if i % GRAFTED_BASES == 0] }
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
-                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        // Every second time the game's own memory is damaged as well, by which the made-up objects are found.
+                        let (often, first, end): (u64, u64, u64) = if seed % 2 == 1 { (rate * 5, 0, std.u64.MAX) } else { (rate, MADE_START, MADE_END) }
+                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, often, first, end, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                             push_hour(state, step.hour, found, true, mut kept, mut out)
                         }
                     }
@@ -106,4 +110,39 @@ fn push_hour(state: u64, hour: i32, found: Found, is_last: bool, mut kept: Kept,
     push_map(state, found, mut out)
     push_raids(state, hour, mut kept, mut out)
     push_fuel(state, found, is_last, mut out)
+}
+
+/// Where the made-up games have the program and the game's state.
+priv const PROGRAM: u64 = 0x1400_0000
+priv const STATE: u64 = 0x1000
+
+/// Sea battles, which no recorded run holds.
+priv fn compare_battles(args: [str]) needs { std.sys.Fs } fails { Failure } {
+    let games = number(args[1])?
+    let seeds = number(args[2])?
+    let rate = number(args[3])?
+    let file = read_file(std.path.join(std.path.parent(args[4]) ?? "", "games"))?
+    let none = Holes { starts: [], lengths: [] }
+    let at: u64 = 8
+    let out = ""
+    for game in 0..games {
+        let stretches: Vec<engine.memory.Stretch> = []
+        let count = std.bytes.load_u64_le(file, at)
+        at += 8
+        for _ in 0..count {
+            let address = std.bytes.load_u64_le(file, at)
+            let length = std.bytes.load_u64_le(file, at + 8)
+            stretches.push(engine.memory.Stretch { address, bytes: file[at + 16..at + 16 + length].to_vec() })
+            at += 16 + length
+        }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)) } {
+            for seed in 0..=seeds {
+                out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
+                provide { Damaged(seed, rate, 0, std.u64.MAX, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    push_battles(STATE, Found {}, mut out)
+                }
+            }
+        }
+    }
+    write_file(args[4], out)?
 }

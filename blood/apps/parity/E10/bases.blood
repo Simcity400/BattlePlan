@@ -384,8 +384,9 @@ priv fn push_recipient(pointer: u64, kind: u32, mut registry: engine.equipment.H
                 .Ok(text) => {
                     let bytes = Vec.zeroed_u8(text.length)
                     let done = try text.read_chunk(0, mut bytes)
+                    let is_read = done.is_ok()
                     say_done(mut out, "recipient name", done)
-                    say_text(mut out, "recipient name", bytes)
+                    if is_read { say_text(mut out, "recipient name", bytes) }
                 }
             }
         }

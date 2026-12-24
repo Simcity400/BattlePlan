@@ -74,6 +74,8 @@ pub fn MapAirSortieInputs.read_missions(missions: [u64], execution: Option<[engi
     let output: Vec<MapAirSortieInputsMission> = []
     let rows = engine.memory.gather(missions.to_vec(), MISSION)
     let table = site(engine.parts.AirMission.VTABLE_RVA, NO_SORTIE_SITE)?
+    // None is looked at before all could be read. The other fields may be missing.
+    for i in 0..rows.len() { if !is_readable_mission(rows, i) { return refused(NO_MISSION)? } }
     for i in 0..rows.len() { output.push(read_mission(rows, i, table)?) }
     for i in 0..output.len() {
         let pointer = rows.object(i)
@@ -90,8 +92,15 @@ pub fn MapAirSortieInputs.read_missions(missions: [u64], execution: Option<[engi
     }
     output
 }
+priv const NO_MISSION: str = "air mission operands unreadable"
+priv fn is_readable_mission(rows: engine.memory.Gathered<engine.parts.AirMission>, at: u64) -> bool needs { engine.memory.Game } {
+    let header: [u8; 16] = [0; 16]
+    let is_known = table_of(rows, at).is_some() && rows.read(at, engine.parts.AirMission.REGION).is_some()
+    let has_list = is_known && engine.memory.read_bytes(rows.object(at).address_of(engine.parts.AirMission.REACHED_PROVINCES_DATA), mut header)
+    has_list && rows.read(at, MISSION_COVERAGE).is_some() && rows.read(at, MISSION_REASSIGNMENT_PENALTY).is_some() && rows.read(at, engine.parts.AirMission.LAST_TARGET_PROVINCE).is_some()
+}
 priv fn read_mission(rows: engine.memory.Gathered<engine.parts.AirMission>, at: u64, table: u64) -> MapAirSortieInputsMission needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let unreadable = "air mission operands unreadable"
+    let unreadable = NO_MISSION
     let own = some(table_of(rows, at), unreadable)?
     let region_pointer = some(rows.read(at, engine.parts.AirMission.REGION), unreadable)?
     let header = Vec.zeroed_u8(engine.memory.List.HEADER)

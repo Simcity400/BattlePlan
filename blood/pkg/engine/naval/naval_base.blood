@@ -34,7 +34,9 @@ pub fn NavalBase.country_text(game_state: u64, country: u32) -> Vec<u8> needs { 
         }
     } else { tags = object<engine.world.GameState>(game_state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) }
     let list = some(tags, "naval base raw country tag array unreadable")?
-    engine.memory.read_text(some(list.element(country, engine.memory.Text.STRIDE), "naval base raw country tag is outside its string array")?)?
+    let text: Vec<u8> = []
+    let _ = engine.memory.append_text(some(list.element(country, engine.memory.Text.STRIDE), "naval base raw country tag is outside its string array")?, mut text)?
+    text
 }
 
 /// A place of the game's table from provinces to bases.

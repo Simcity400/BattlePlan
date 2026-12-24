@@ -63,11 +63,6 @@ pub fn places(base: usize, out: &mut String) {
     for (count, region) in [(0, 0), (1, 0), (24, 23), (25, 24), (330, 7), (330, 329), (330, 330)] { line!(out, "region slice", mines::region_slice(count, region)) }
 }
 
-fn readable_text<M: Memory>(memory: &M, state: usize, id: u32) -> bool {
-    let Some(at) = engine_native_memory::cpdx_array::Array::read(memory, state + engine_native::cgame_state::COUNTRY_TAGS, 32).and_then(|list| list.element(id, 32)) else { return true };
-    id == 0 || memory.copy(at, &mut [0; 32])
-}
-
 pub fn naval<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found: &Found, out: &mut String) {
     let mut observed = Vec::new();
     let (mut rows, mut countries) = (Vec::new(), Vec::new());
@@ -84,7 +79,7 @@ pub fn naval<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found:
             for handle in &queue { line!(out, "queued", handle) }
         }
     }
-    for id in found.countries.iter().map(|country| country.id).chain([0, 9999]).take(12).filter(|id| readable_text(memory, state, *id)) { match cnaval_base::country_text(memory, base, state, id) { Ok(text) => line!(out, "country text", Text(&text)), Err(why) => line!(out, "country text", why) } }
+    for id in found.countries.iter().map(|country| country.id).chain([0, 9999]).take(12) { match cnaval_base::country_text(memory, base, state, id) { Ok(text) => line!(out, "country text", Text(&text)), Err(why) => line!(out, "country text", why) } }
 
     let reader = movement::Reader::new(memory, base, state);
     let slots = reader.bounds().navy_slots;
@@ -311,7 +306,13 @@ fn combats_of<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<usize> {
     combats[..len(walk.combats)].iter().take(2).filter_map(|row| crate::found(memory, base, row.id).ok().flatten()).collect()
 }
 
+fn is_long_staff<M: Memory>(memory: &M, side: usize) -> bool {
+    let (Some(begin), Some(end)) = (read::<u64>(memory, side + 0x60), read::<u64>(memory, side + 0x68)) else { return false };
+    end.checked_sub(begin).is_some_and(|bytes| bytes > 1 << 20)
+}
+
 fn result_side<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut String) {
+    if is_long_staff(memory, pointer) { return line!(out, "result side", "staff too long to ask Rust for it") }
     match side::capture_details(memory, base, pointer) {
         Ok(row) => { line!(out, "result side", row.leader, row.hq_leader, row.hq_influences.len()); for influence in &row.hq_influences { line!(out, "influence", influence) } }
         Err(why) => line!(out, "result side", why),
