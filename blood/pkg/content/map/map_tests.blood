@@ -61,8 +61,8 @@ test "buildings and weather keep to C's numbers and leave out lines of another l
     assert buildings.len() == 2 && buildings[0].kind == "fort" && buildings[0].x == 4.5 && buildings[0].adjacent_sea == 6
     assert buildings[1].state == 2 && buildings[1].x == 0.5 && buildings[1].y == -10.0 && buildings[1].z == 0.0 && buildings[1].adjacent_sea == std.u32.MAX
     assert failed(try content.map.positions.parse_buildings("1;fort;4;inf;12;0.5;6")) == "Invalid: buildings.txt line 1 has a non-finite y: \"inf\""
-    let (places, skipped) = content.map.positions.parse_weather_positions("1;2;3;4; SMALLER\r\n1;2;3;4\n\n9;2;3;4;large\n")
-    assert places.len() == 2 && places[0].small && !places[1].small && places[1].line == 4 && places[1].r#region == 9 && skipped == [(2, 4)]
+    let (places, skipped) = content.map.positions.parse_weather_positions("1;2;3;4; SMALLER\r\n1;2;3;4\n\n9;2;3;4;large\n8;2;3;4;small")
+    assert places.len() == 3 && places[0].small && !places[1].small && places[2].small && places[1].line == 4 && places[1].r#region == 9 && skipped == [(2, 4)]
 }
 
 test "a line runs over its longer side, and a way goes round the map where that is shorter" {
