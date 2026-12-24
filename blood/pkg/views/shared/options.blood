@@ -1,0 +1,117 @@
+/// The options of a view: what it offers, and what is chosen.
+///
+/// What it offers is said once, when the list of all views is made. What is chosen comes from the page with every default and the country
+/// in the header filled in (`settings.pages.Catalogue.effective_options`), so a view never asks where a choice comes from.
+namespace views.shared
+
+/// An option that a view offers, in the order of the settings window.
+///
+///     Offer { name: "countFor", label: "Expeditionary Forces Count For", kind: .Choice { choices: [("host", "Commanding Country"), ("owner", "Sending Country")], default: "host" } }
+pub struct Offer { pub name: str, pub label: str, pub kind: OfferKind, pub when: Option<settings.widgets.When> = .None }
+pub enum OfferKind {
+    /// Like a choice, but it stands in the head of the widget. A view has one at most.
+    Measure { choices: Vec<(str, str)>, default: str }
+    /// Each choice as it is saved and as people read it.
+    Choice { choices: Vec<(str, str)>, default: str }
+    Toggle { default: bool }
+    Count { min: u32, max: u32, default: Option<u32> }
+    Number { min: i64, max: i64 }
+    Country
+    Countries
+    Row(Box<Choices>)
+    Rows(Box<Choices>)
+    /// Keys of what the picture shows, such as hidden lines.
+    Keys
+    Text { max: u16 }
+}
+/// The same option, offered only while another one holds this.
+///
+///     legend_option().shown(on("byType"))
+pub fn Offer.shown(move offer: Offer, move when: settings.widgets.When) -> Offer { Offer { when: .Some(when), ..offer } }
+pub fn equal(option: str, choice: str) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Choices([choice.clone()]) } }
+pub fn one_of(option: str, choices: [str]) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Choices(choices.to_vec()) } }
+pub fn on(option: str) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Toggle(true) } }
+pub fn off(option: str) -> settings.widgets.When { settings.widgets.When { option: option.clone(), is_: .Toggle(false) } }
+/// As the pages keep it, without the words for its choices.
+pub fn Offer.entry(offer: Offer) -> settings.widgets.OptionEntry { sys.missing() }
+/// The words for what is chosen: "Commanding Country".
+pub fn Offer.chosen_label(offer: Offer, options: Options) -> str { sys.missing() }
+
+/// Rows of a dataset that can be chosen, such as divisions or wars. Columns are named as in its descriptor.
+pub struct Choices {
+    pub dataset: facts.all.Dataset
+    /// The column with the key that is saved, or "" for the key of the row.
+    pub key: str = ""
+    pub label: str
+    pub art: Option<str> = .None
+    pub group: Option<str> = .None
+    /// The words on the control: "Choose A Division", and in its search field: "Find A Division".
+    pub choose: str
+    pub find: str
+    /// What stands for no choice, and what is written beside it.
+    pub every: Option<(str, str)> = .None
+    pub unset: Unset
+}
+/// What a widget shows while nobody has chosen.
+pub enum Unset {
+    /// Nothing: it asks.
+    Choose
+    Every
+    /// What follows from the country in the header.
+    Follow(LeadRule)
+    /// The rows of the chosen countries. `country`: the column with the tag of each row. `automatic`: the words for it.
+    Scoped { country: str, follow: Option<LeadRule>, automatic: str }
+}
+/// `pick` answers with the rows to show, the best first; a widget for one takes the first.
+pub struct LeadRule { pub pick: fn(Leading) -> Leads }
+/// What a rule sees: the answer with the choices, the slots of the countries, and all other answers of the view.
+pub struct Leading { pub choices: view facts.all.Given, pub slots: view [u32], pub work: view Work }
+/// `Absent`: there is none to show, and why, such as a country without a faction.
+pub enum Leads { Rows(Vec<u32>), Absent(str) }
+
+/// How a widget is drawn beyond its options. `room`: how many rows fit into it, where it grows with its size.
+@derive(Eq)
+pub struct Look {
+    pub emphasis: bool = true
+    pub cues: bool = true
+    pub names: bool = true
+    pub follows_header: bool = false
+    pub room: Option<u32> = .None
+    pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None
+}
+
+/// What is chosen for one widget. Reading an option costs a look in a map of the view's own options.
+pub struct Options {
+    values: std.BTreeMap<str, settings.widgets.OptionValue>
+    pub look: Look
+    /// Where the widget stands below its own subject, and what is kept there.
+    pub drill: widget.core.Drilling
+}
+/// `given`: every option by its name. What the view does not offer at the moment gets its default, what it does not know is refused.
+/// `highlight`, `rankChanges` and `countryNames` go into the look.
+pub fn Options.of(sheet: Sheet, given: std.BTreeMap<str, settings.widgets.OptionValue>) -> Options fails { value.body.Failure } { sys.missing() }
+pub fn Options.defaults(offers: [Offer]) -> Options { sys.missing() }
+
+pub fn Options.has(options: Options, name: str) -> bool { sys.missing() }
+/// Each of these answers with nothing, "" or false for an option that the view does not have.
+pub fn Options.choice(options: Options, name: str) -> view str from { options } { sys.missing() }
+pub fn Options.toggle(options: Options, name: str) -> bool { sys.missing() }
+/// The same with an answer for a view without the option.
+pub fn Options.toggle_or(options: Options, name: str, absent: bool) -> bool { sys.missing() }
+pub fn Options.count(options: Options, name: str) -> Option<u32> { sys.missing() }
+pub fn Options.number(options: Options, name: str) -> Option<i64> { sys.missing() }
+pub fn Options.country(options: Options, name: str) -> Option<view str> from { options } { sys.missing() }
+pub fn Options.countries(options: Options, name: str) -> [str] from { options } { sys.missing() }
+pub fn Options.row(options: Options, name: str) -> Option<view str> from { options } { sys.missing() }
+pub fn Options.rows(options: Options, name: str) -> [str] from { options } { sys.missing() }
+pub fn Options.text(options: Options, name: str) -> view str from { options } { sys.missing() }
+/// Where the widget stands: the ids below its own subject, and that subject's.
+pub fn Options.drilled(options: Options) -> Vec<str> { sys.missing() }
+/// The only country that the widget is about: the one chosen, otherwise that of the header.
+pub fn Options.single_country(options: Options) -> Option<str> { sys.missing() }
+/// The options with another row chosen, for a widget that follows a rule.
+pub fn Options.with_row(options: Options, name: str, key: str) -> Options { sys.missing() }
+/// The same options without a limit of rows, for whoever wants all of them.
+pub fn Options.unranked(options: Options) -> Options { sys.missing() }
+/// Equal for equal options: a picture that was made with one is right for the other.
+pub fn Options.stamp(options: Options) -> draw.marks.Stamp { sys.missing() }

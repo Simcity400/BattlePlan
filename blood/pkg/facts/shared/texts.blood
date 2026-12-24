@@ -1,0 +1,41 @@
+/// Texts of the game beyond `facts.kit.text_of`: with blanks to fill, from somebody's place, and short ones for labels.
+///
+/// All of this is for names, which are made for rows that are looked at and kept by their ids. In a frame it costs nothing, unless a row
+/// comes into sight that was never named: then a lookup for each text, and what the game's script takes for one that it works out.
+namespace facts.shared
+
+/// What stands where a text may not be shown.
+pub const WITHHELD_LABEL: str = "\u{2039}withheld\u{203a}"
+
+/// A text with its blanks filled in, or the key itself where the game has none.
+///
+///     facts.shared.text_with("trait_xp_factor", [facts.rules.Fill { name: "VAL", with: .Fixed5(20_000) }])      // "Experience gain: +20%"
+pub fn text_with(key: str, fills: [facts.rules.Fill]) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The text or nothing, for whoever has another one to fall back on. The error says why it could not be read or may not be shown.
+pub fn text_found(key: str, fills: [facts.rules.Fill]) -> Result<Option<str>, str> needs { facts.kit.Content } { sys.missing() }
+/// A text as one line of a label or a list: never blank, never a reason. The key where nothing better is known.
+pub fn label(key: str) -> str needs { facts.kit.Content } { sys.missing() }
+
+/// A text that may depend on the state of the world, told from somebody's place. True when it does: then the row's name is only right
+/// for this hour (`facts.kit.Names.only_now`).
+///
+///     let (name, scripted) = facts.shared.text_from("GER_focus", .Tag("GER"), hour)
+pub fn text_from(key: str, scope: facts.rules.Scope, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } { sys.missing() }
+/// The same for what an event was about. `occurrence` is only asked for a text that needs it, because it costs a look at the rows of the
+/// hour in which the event happened.
+pub fn text_of_occurrence(key: str, hour: i32, occurrence: () -> Option<facts.rules.Occurrence>) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } { sys.missing() }
+
+/// The name of a group of rows, such as a kind of pact: the game's, or the app's own where the game has no word for it. The note says
+/// which. Rust: `Names::grouping`.
+@derive(Eq)
+pub struct Grouping { pub name: value.Value<value.Text>, pub note: value.Value<value.Text> }
+pub fn grouping(key: str, own: Option<str>) -> Grouping needs { facts.kit.Content } { sys.missing() }
+
+/// A text as the recording has it in bytes: up to its first zero, without the game's colour marks, nothing when nothing is left.
+pub fn stored_text(bytes: [u8]) -> Option<str> { sys.missing() }
+/// The words of the app itself, or that there are none.
+pub fn plain_text(text: str) -> value.Value<value.Text> { sys.missing() }
+/// `3 division's equipment`, `1,204 divisions' equipment`.
+pub fn counted_words(count: i64, one: str, many: str) -> str { sys.missing() }
+/// Texts by the numbers in them as people order them: `2nd Army` before `10th Army`. Rust: `natural` in `army.rs`.
+pub fn natural_order(a: str, b: str) -> Ordering { sys.missing() }

@@ -30,6 +30,20 @@ pub fn Category.factory(category: Category) -> str {
 }
 
 pub const NO_CATEGORY: str = "The equipment type has no production category"
+/// The category that a word of the game stands for, in small or large letters.
+pub fn Category.of_token(token: str) -> Option<Category> {
+    for words in WORDS { if std.text.eq_ignore_ascii_case(words.token, token) { return .Some(words.category) } }
+    .None
+}
+/// Whether dockyards build it, and not military factories.
+pub fn Category.is_naval(category: Category) -> bool { category is .CapitalShips | .ScreenShips | .OtherShips }
+/// Whether lists leave its types ungrouped, because they have nothing in common.
+pub fn Category.lumps_types(category: Category) -> bool { category == .OtherShips }
+/// Puts the category of a design into the names of one row: the factories that build it, its name and its word as three texts from place
+/// `text` on, its picture at place `art`. They are the columns `facts.all.FACTORY`, `CATEGORY`, `CATEGORY_KEY` and `CATEGORY_ART`.
+///
+///     facts.shared.push_category(design.category, 2, 1, mut names)
+pub fn push_category(category: Result<Option<Category>, str>, text: u64, art: u64, mut names: facts.kit.Names) needs { facts.kit.Content } { sys.missing() }
 
 pub fn category_of(equipment: str, capital: bool) -> Result<Option<Category>, str> needs { facts.kit.Content } {
     if capital { return .Ok(.Some(.CapitalShips)) }

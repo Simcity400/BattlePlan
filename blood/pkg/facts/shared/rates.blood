@@ -1,0 +1,56 @@
+/// Rates that are added up over time: what has gone from one country to another in all, where the recording only has how much goes a day.
+/// Trade, licences and lend-lease count so (`dataset::totals`).
+///
+/// A finding keeps for each pair of countries and each measure when its rate changed and what had come together by then. What stands at an
+/// hour is one look and one multiplication, so nothing is added up in a frame, also not after a leap.
+namespace facts.shared
+
+/// Who gives, who gets, and of what: a design, or 0. A giver that is not known is `NO_GIVER`.
+@derive(Copy, Eq, Ord, Hash, record.rows.Value)
+pub struct RateKey { pub from: u32, pub to: u32, pub of: u64 }
+pub const NO_GIVER: u32 = 4_294_967_295
+/// `1>2` or `1>2>4294967352`, as the rows of the dataset are called.
+pub fn RateKey.spelled(key: RateKey, with_design: bool) -> str { sys.missing() }
+
+/// A rate at an hour, in hundred-thousandths a day for each measure, or why it is not known.
+@derive(Eq)
+pub enum Rate { Known(i64), Unread(str) }
+
+/// Makes the finding while a sweep passes: every pair that is there at an hour is put in, then the hour is closed.
+///
+///     book.put(RateKey { from, to, of: variant }, measure, .Known(units))
+///     book.close(hour)                    // pairs that were not put in have ended
+///     book.blind(hour, why)               // nobody knows: all rates count as nothing, and all totals from here on as at least
+///
+/// `measures`: how many figures a pair has. `independent`: where one of them is not known, only its own total is a lower bound, and not
+/// all of the pair (`independent_rates` in Rust).
+pub struct RateBook { measures: u64, independent: bool, rows: RateRows, open: Map<RateKey, OpenRate> }
+struct OpenRate { rates: Vec<i64>, seen: i32 }
+pub fn RateBook.new(measures: u64, independent: bool) -> RateBook { RateBook { measures, independent, rows: RateRows.nothing(), open: Map.new() } }
+pub fn RateBook.put(mut book: RateBook, key: RateKey, measure: u64, rate: Rate) { sys.missing() }
+pub fn RateBook.close(mut book: RateBook, hour: i32) { sys.missing() }
+pub fn RateBook.blind(mut book: RateBook, hour: i32, why: str) { sys.missing() }
+pub fn RateBook.found(move book: RateBook) -> RateRows { sys.missing() }
+
+/// What a finding keeps.
+@derive(Eq, record.rows.Value)
+pub struct RateRows { pub steps: Vec<RateStep>, pub lost: Vec<RateLoss>, pub reasons: Vec<Vec<u8>> }
+/// From `hour` on `rate` goes, and `banked` had come together before: units times hours, in two halves of a number of 128 bits.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RateStep { pub key: RateKey, pub measure: u32, pub hour: i32, pub rate: i64, pub banked_high: i64, pub banked_low: u64 }
+/// From `hour` on the totals of a pair, or of all pairs there were, are lower bounds, in one measure or in all.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RateLoss { pub every_pair: bool, pub key: RateKey, pub every_measure: bool, pub measure: u32, pub hour: i32, pub why: u32 }
+pub fn RateRows.nothing() -> RateRows { RateRows { steps: [], lost: [], reasons: [] } }
+
+/// What a line has brought together when it comes into a run: the counts of the runs before (`Dataset.handed_on`).
+pub struct RateEntry { banked: std.BTreeMap<RateKey, Vec<game.number.Wide>>, missed: Option<str> }
+pub fn RateEntry.nothing() -> RateEntry { RateEntry { banked: std.BTreeMap.new(), missed: .None } }
+pub fn RateEntry.handed_on(before: RateEntry, found: RateRows, over: facts.kit.Handover, gap: str) -> RateEntry { sys.missing() }
+
+/// A pair at an hour. `rate`: what goes now. `total`: what has gone, in hundred-thousandths times 24, so that nothing is rounded.
+pub struct RateAt { pub key: RateKey, pub since: i32, pub rates: Vec<facts.kit.Figure>, pub totals: Vec<facts.kit.Figure> }
+/// Every pair that ever was, in the order of their keys. In a frame: a lookup and a multiplication for each pair.
+pub fn rates_at(found: RateRows, before: RateEntry, measures: u64, hour: i32) -> Vec<RateAt> { sys.missing() }
+/// What went between two hours, both included, for a widget that shows a range. Nothing for a pair whose start is not known.
+pub fn rates_between(found: RateRows, before: RateEntry, measures: u64, first: i32, last: i32) -> Vec<RateAt> { sys.missing() }
