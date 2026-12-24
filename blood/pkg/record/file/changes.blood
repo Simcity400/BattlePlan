@@ -97,20 +97,21 @@ fn Plane.note_runs(mut plane: Plane, runs: [KeyRun], hours: [i32], upto: i32) {
     }
 }
 
-/// Reads the hour of every change, key by key, and counts the ones that are due. There are `changes` of them, and `passed` holds a byte or
+/// Reads the hour of every change, key by key, and counts the ones that are due. There are `changes` of them, and `c` holds a byte or
 /// more for each.
 @overflow(wrap)
-fn read_hours(mut passed: Cursor, mut runs: Vec<KeyRun>, changes: u64, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
-    let hours: Vec<i32> = Vec.filled(changes, 0i32)
-    // A cursor of its own can stay in the processor's registers.
-    let c = passed
+fn read_hours(mut c: Cursor, mut runs: Vec<KeyRun>, changes: u64, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
+    let varints = c.varints(changes)
+    let written: view Vec<u64> = varints.read
+    let hours = Vec.filled(changes, 0i32)
     let (after, through, upto) = (replay.after.to_i64(), replay.through.to_i64(), replay.upto.to_i64())
     let from: u64 = 0
     for run in mut runs {
         let (hour, step, due): (i64, i64, u64) = (after, 1, 0)
         let to = from + run.changes
         for at in from..to {
-            step += c.zigzag()?
+            if at == written.len() { varints.reach(changes)? }
+            step += unzig(written[at])
             let next = hour + step
             if next <= hour || next > through { fail damaged(what, "holds a change outside its part or out of hour order") }
             hour = next
@@ -120,7 +121,6 @@ fn read_hours(mut passed: Cursor, mut runs: Vec<KeyRun>, changes: u64, replay: R
         run.due = due
         from = to
     }
-    passed.skip(c.position() - passed.position())?
     hours
 }
 
@@ -148,6 +148,7 @@ priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: N
 /// Replays the numbers of a chunk, which follow all its hours, key by key.
 fn Plane.replay_key_numbers<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [KeyRun], hours: [i32], marks: Marks, law: NumberLaw, mut watcher: W) fails { Refused } {
     let values = rest
+    if !watcher.hears() && !marks.marked && law.steps != .SinceLast && plane.add_up(values, runs, hours.len(), law) { return }
     let from: u64 = 0
     for run in runs {
         if marks.marked || law.steps == .SinceLast {
@@ -158,6 +159,34 @@ fn Plane.replay_key_numbers<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [K
         from += run.changes
     }
     values.finish("a key-major change chunk")?
+}
+
+/// Moves each key by the sum of its due steps, for whoever asks for nothing in between. False, and nothing done, when a number cannot be
+/// read or a step is so large that its scale could carry it out of range: then they are taken one by one, which says what is wrong.
+@overflow(wrap)
+priv fn Plane.add_up(mut plane: Plane, rest: Cursor, runs: [KeyRun], changes: u64, law: NumberLaw) -> bool {
+    let c = rest
+    let varints = c.varints(changes)
+    if varints.refused is .Some(_) || c.remaining() > 0 { return false }
+    let written: view Vec<u64> = varints.read
+    let widest = (std.i64.MAX.to_u64() / law.scale / 2).to_i64()
+    let moves: Vec<i64> = Vec.with_capacity(runs.len())
+    let from: u64 = 0
+    for run in runs {
+        let (step, moved, high, low): (i64, i64, i64, i64) = (0, 0, 0, 0)
+        for at in from..from + run.due {
+            let number = written[at]
+            step = if law.steps == .Twice { step + unzig(number) } else { unzig(number) }
+            moved += step
+            high = std.num.max(high, step)
+            low = std.num.min(low, step)
+        }
+        if law.scale != 1 && (high > widest || low < -widest) { return false }
+        moves.push(moved * law.scale.to_i64())
+        from += run.changes
+    }
+    for i in 0..runs.len() { if runs[i].due > 0 { plane.step_number(runs[i].row, moves[i]) } }
+    true
 }
 
 /// Replays a key whose changes are all values: their steps add up.

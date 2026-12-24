@@ -3,7 +3,10 @@
     python tools/blood.py setup [--from DIR]      make this checkout ready; `test` works after it
     python tools/blood.py check|test|lint|run ... the compiler's own commands, run in blood/, their answer unchanged
     python tools/blood.py build PROGRAM [--dev]   battleplan, cli, recorder or collector into blood/build; any other
-                                                  arguments go to the compiler, always for an old processor
+                                                  arguments go to the compiler, always for an old processor. With
+                                                  --final it is a program that is judged, timed or released, as the four
+                                                  always are without --dev: from an empty store, and with functions built
+                                                  into each other across the groups the compiler divides a program into
     python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first; each
                                                   step takes a ticket of its own
     python tools/blood.py ticket                  who holds a ticket and who waits
@@ -65,6 +68,8 @@ ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
 FREE_FLOOR = 60 * 2 ** 30
+FRESH_STORE = ".blood-fresh"
+FINAL = ("--lto", "thin")
 WIDE = re.compile(rb"\tv\w+\s.*%[xyz]mm|\tvzero")
 
 
@@ -155,10 +160,13 @@ def compiler(command, arguments, needs=None, **more):
         code = subprocess.call([sys.executable, script, command, *located(arguments)], cwd=TREE, env={**os.environ, **more})
         if code != 75:
             return code
-    folder = toolchain()
+    folder, store = toolchain(), []
     with ticket([needs or kind(command, arguments)], " ".join([command, *arguments])):
         join.join(TREE / "pkg")
-        return tickets.run([str(folder / PARTS[0]), command, *located(arguments)], environment(folder, **more), cwd=TREE)
+        if more.get("FRESH"):
+            shutil.rmtree(TREE / FRESH_STORE, ignore_errors=True)
+            store = ["--db", FRESH_STORE]
+        return tickets.run([str(folder / PARTS[0]), *store, command, *located(arguments)], environment(folder, **more), cwd=TREE)
 
 
 def llvm(name):
@@ -253,8 +261,13 @@ def wide_instructions(program):
 
 def build(arguments):
     name = arguments[0] if arguments else ""
+    final = "--final" in arguments or name in PROGRAMS and "--dev" not in arguments
+    arguments = [word for word in arguments if word != "--final"]
+    settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     if name not in PROGRAMS:
-        return compiler("build", arguments, BLOOD_CPU="generic")
+        if final and "--dev" in arguments:
+            raise Refused("a build is --dev or --final, not both")
+        return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
     if arguments[1:] not in ([], ["--dev"]):
         raise Refused(f"build {name} takes only --dev")
     manifest = TREE / "apps" / name / "package.blood"
@@ -265,7 +278,7 @@ def build(arguments):
     out = TREE / "build" / ("dev" if "--dev" in arguments else "release") / f"{PROGRAMS[name]}{LIBRARY if library else EXE}"
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
-    return compiler("build", [*entry, *arguments[1:], "-o", str(out)], BLOOD_CPU="generic") or wide_instructions(out)
+    return compiler("build", [*entry, *arguments[1:], *settings, "-o", str(out)], BLOOD_CPU="generic", **more) or wide_instructions(out)
 
 
 def under_ticket(arguments):

@@ -66,6 +66,15 @@ pub fn ask_hours(path: str, hours_path: str, columns_path: str, rounds: u64, mut
     defer on.close()
     out.push_str("opened in ${(std.perf.now_ns() - opening) / 1000} us\n")
     told_memory("opened", mut out)
+    for _ in 0..3 {
+        let t = std.perf.now_ns()
+        let again = record.file.Recording.open(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        let t1 = std.perf.now_ns()
+        let histories = record.hour.Histories.of(again, mut unpacker)
+        let t2 = std.perf.now_ns()
+        out.push_str("  opened as a player sees it in ${(t1 - t) / 1000} us, ${histories.runs.len()} runs joined in ${(t2 - t1) / 1000} us\n")
+        again.close()
+    }
     let wishes: Vec<record.hour.Wish> = []
     let columns: Vec<record.file.Column> = []
     for (table, field) in pairs {
