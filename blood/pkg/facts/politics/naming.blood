@@ -1,0 +1,35 @@
+/// Names of what was paid for and of events that wait: the game's texts for rows whose figures `spending.blood` and `choices.blood` make.
+///
+/// Both name things as they were called when they happened, in the words of the country they happened to. The ids of a row lead to the finding
+/// of the run in which that was, so whoever asks brings that finding along.
+namespace facts.politics
+
+/// The texts of `politics.power-spending`: the owner's key, the part, the part that it splits, the name, and what is said beside it. There
+/// is one colour and one picture.
+pub const SPENDING_OWNER: u64 = 0
+pub const SPENDING_PART: u64 = 1
+pub const SPENDING_PARENT: u64 = 2
+pub const SPENDING_NAME: u64 = 3
+pub const SPENDING_COMPOSITION: u64 = 4
+/// Adds the names of a row to those of others. `found`: of the run that `spending_run` gives, nothing for a row that names no item.
+///
+///     let run = facts.politics.spending_run(answer, row)
+///     facts.politics.put_spending_names(holding, answer, row, found_of(run), currency, mut names)
+pub fn put_spending_names(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64, found: Option<view Spending>, currency: Currency, mut names: facts.kit.Names) needs { facts.kit.Content } { sys.missing() }
+/// The run in which the item of a row was charged first.
+pub fn spending_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { sys.missing() }
+
+/// The texts of `politics.event-choices`: title, kind, the chosen option, description, the option's letter and the event's word. There is
+/// one picture.
+pub const CHOICE_EVENT: u64 = 0
+pub const CHOICE_KIND: u64 = 1
+pub const CHOICE_OPTION: u64 = 2
+pub const CHOICE_DESCRIPTION: u64 = 3
+pub const CHOICE_LETTER: u64 = 4
+pub const CHOICE_WORD: u64 = 5
+/// The same for an event and its steps. `found`: of the run that `choice_run` gives.
+pub fn put_choice_names(answer: facts.kit.Answer, row: u64, found: Option<view ChoiceEvents>, mut names: facts.kit.Names) needs { facts.kit.Content } { sys.missing() }
+/// The run whose finding says whom the event of a row is about.
+pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { sys.missing() }
+/// Whether the game never shows the event of a row. Such rows are left out unless the user wants to see them.
+pub fn is_hidden_choice(answer: facts.kit.Answer, row: u64) -> bool needs { facts.kit.Content } { sys.missing() }

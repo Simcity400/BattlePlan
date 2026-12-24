@@ -1,0 +1,49 @@
+/// `politics.stability`, stability and war support over time, and `politics.stability-parts`, what each of them is made of at an hour.
+namespace facts.politics
+
+/// Two lines for each country, in thousandths of a percent: stability is part 0, war support part 1.
+pub fn stability_lines() -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Object, parts: [
+        facts.kit.LinePart { units: facts.kit.COUNTRY_STABILITY.field("stability"), missing: "Stability was not recorded" }
+        facts.kit.LinePart { units: facts.kit.COUNTRY_STABILITY.field("war_support"), missing: "War support was not recorded" }
+    ] }
+}
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum StabilityMeasure { Stability, WarSupport }
+/// What a part is: a line of the game's tooltip, a term of its formula, what the lines leave over, what the limits take, and the shown
+/// value itself. Their numbers stand in the column of kinds.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum StabilityPart { Line, Term, Remainder, Clamp, Total }
+
+pub const FACTORS_UNRECORDED: str = "Factors not recorded"
+pub const FACTOR_NO_NAME: str = "Factor name not recorded"
+
+const FACTOR_COLUMNS: [facts.kit.Field; 7] = [
+    facts.kit.STABILITY_PARTS.field("value"), facts.kit.STABILITY_PART_KEYS.field("kind"), facts.kit.STABILITY_PART_KEYS.field("identity"), facts.kit.STABILITY_PART_KEYS.field("identity_id")
+    facts.kit.STABILITY_PART_KEYS.field("secondary"), facts.kit.STABILITY_PART_KEYS.field("script"), facts.kit.STABILITY_PART_KEYS.field("saved")
+]
+const FACTOR_LOOKS: [facts.kit.Field; 3] = [facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag"), facts.kit.COUNTRY_APPEARANCE.field("name_tag"), facts.kit.COUNTRY_APPEARANCE.field("original_tag")]
+pub fn stability_parts_reads() -> Vec<facts.kit.Field> { with_holders(FACTOR_COLUMNS) }
+pub fn stability_parts_name_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(FACTOR_COLUMNS)
+    for field in FACTOR_LOOKS { fields.push(field) }
+    fields
+}
+/// The figures: `StabilityMeasure`, `StabilityPart` and the effect in hundred thousandths.
+pub const FACTOR_MEASURE: u64 = 0
+pub const FACTOR_KIND: u64 = 1
+pub const FACTOR_VALUE: u64 = 2
+
+pub fn stability_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The parts of both measures. Those of one source are one row. A widget shows one country, and asks for that one alone: every country
+/// has a row for each line of two tooltips.
+///
+///     stability_parts(tables, at, facts.kit.Which.countries([slot]))
+pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// Two texts: the source's name and its id.
+pub fn stability_parts_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `1/0/remainder`, `1/1/total`: the slot, the measure and the source's id.
+pub fn stability_parts_key(tables: facts.kit.Tables, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The rows of a country's measure stand together: from the first to the one before the second.
+pub fn factors_of(answer: facts.kit.Answer, slot: u32, measure: StabilityMeasure) -> (u64, u64) { sys.missing() }

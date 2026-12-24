@@ -1,0 +1,75 @@
+/// How the event feed counts: rows of the log that belong together are one moment. News that several countries saw is one, a war with
+/// several enemies is one, and a window goes with the event that opened it. Pages of the feed are pages of moments, not of rows.
+///
+/// Only rows of the same hour go together, so the moments up to an hour are the first ones of a list that is made once for a line and a
+/// choice of kinds. Moving through time cuts that list at another place and makes nothing anew.
+namespace facts.politics
+
+/// What the feed can show. Each has a switch among the widget's options, at the same place in `FEED_SWITCHES`.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FeedKind {
+    CountryEvent, WorldNews, AirAce, WarDeclared, WarStarted, JoinedWar, Capitulated, Annexed, CeasedToExist, Peace, PeaceConference, StateTransferred
+    Released, CivilWar, NuclearStrike, JoinedFaction, LeftFaction, BecameSubject, Guaranteed
+}
+/// `option`: its name in saved pages. `word`: what the log says in its column of kinds.
+pub struct FeedSwitch { pub option: str, pub label: str, pub word: str, pub is_on: bool }
+pub const FEED_SWITCHES: [FeedSwitch; 19] = [
+    FeedSwitch { option: "countryEvents", label: "Country Events", word: "Country event", is_on: true }
+    FeedSwitch { option: "worldNews", label: "World News", word: "News event", is_on: true }
+    FeedSwitch { option: "airAceEvents", label: "Air Ace Events", word: "Air ace event", is_on: false }
+    FeedSwitch { option: "warDeclared", label: "War Declared", word: "War declared", is_on: true }
+    FeedSwitch { option: "warStarted", label: "War Started", word: "War started", is_on: true }
+    FeedSwitch { option: "joinedWar", label: "Joined A War", word: "Joined a war", is_on: true }
+    FeedSwitch { option: "capitulated", label: "Capitulated", word: "Capitulated", is_on: true }
+    FeedSwitch { option: "annexed", label: "Annexed", word: "Annexed", is_on: true }
+    FeedSwitch { option: "ceasedToExist", label: "Ceased To Exist", word: "Ceased to exist", is_on: true }
+    FeedSwitch { option: "peace", label: "Peace", word: "Peace", is_on: true }
+    FeedSwitch { option: "peaceConference", label: "Peace Conference", word: "Peace conference", is_on: false }
+    FeedSwitch { option: "stateTransferred", label: "State Transferred", word: "State transferred", is_on: true }
+    FeedSwitch { option: "released", label: "Released", word: "Released", is_on: true }
+    FeedSwitch { option: "civilWar", label: "Civil War Transferred", word: "Civil war transferred", is_on: true }
+    FeedSwitch { option: "nuclearStrike", label: "Nuclear Strike", word: "Nuclear strike", is_on: true }
+    FeedSwitch { option: "joinedFaction", label: "Joined Faction", word: "Joined faction", is_on: true }
+    FeedSwitch { option: "leftFaction", label: "Left Faction", word: "Left faction", is_on: true }
+    FeedSwitch { option: "becameSubject", label: "Became Subject", word: "Became subject", is_on: true }
+    FeedSwitch { option: "guaranteed", label: "Guaranteed", word: "Guaranteed", is_on: true }
+]
+
+/// The kinds that are switched on, a bit for each by its place.
+///
+///     FeedKinds.of([.Peace, .Annexed]).has(.Peace)
+@derive(Copy, Eq, Hash)
+pub struct FeedKinds { pub bits: u32 }
+pub fn FeedKinds.of(kinds: [FeedKind]) -> FeedKinds { sys.missing() }
+/// Those of a widget in which nobody changed a switch.
+pub fn FeedKinds.usual() -> FeedKinds { sys.missing() }
+pub fn FeedKinds.has(kinds: FeedKinds, kind: FeedKind) -> bool { sys.missing() }
+
+/// What has to be known of a row to put it into a moment. `born`: the hour from which the log has it, which may be later than its own
+/// `hour`. `kind`: nothing for the window of an event. `dispatch`: which news it is, the same number for all countries that saw it; 0
+/// for anything else.
+@derive(Copy, Eq)
+pub struct FeedMark { pub run: u32, pub row: u32, pub born: i32, pub hour: i32, pub kind: Option<FeedKind>, pub actor: Option<u32>, pub target: Option<u32>, pub dispatch: u32 }
+/// The marks of a run's rows that came between two of its hours. Events that the game never shows are left out unless the user wants them.
+/// `begins`: the first hour of the line. A war or a subject dated then or earlier was there already and is no moment.
+pub fn feed_marks(found: FoundFeed, run: u32, first: i32, last: i32, begins: i32) -> Vec<FeedMark> needs { facts.kit.Content } { sys.missing() }
+
+/// All moments of a line for one choice of kinds and one filter.
+///
+///     let moments = FeedMoments.of(marks, FeedKinds.usual())      // when the page opens, or a switch or the country changes
+///     moments.total(hour)                                         // a search by halves
+///     for place in moments.page(hour, 0, 40) { .. }               // the rows of the newest 40 moments, oldest first
+pub struct FeedMoments {}
+pub fn FeedMoments.of(marks: [FeedMark], kinds: FeedKinds) -> FeedMoments { sys.missing() }
+/// Takes in rows that the recorder wrote since. `marks`: only the new ones.
+pub fn FeedMoments.add(mut moments: FeedMoments, marks: [FeedMark]) { sys.missing() }
+/// How many moments the line has at an hour.
+pub fn FeedMoments.total(moments: FeedMoments, hour: i32) -> u64 { sys.missing() }
+/// A row of a moment. `position`: the moment's place among all, from the oldest.
+@derive(Copy, Eq)
+pub struct MomentRow { pub position: u64, pub run: u32, pub row: u32 }
+/// The rows of `limit` moments behind the newest `offset`, moment after moment. A window that goes with two of them stands in the first.
+pub fn FeedMoments.page(moments: FeedMoments, hour: i32, offset: u64, limit: u32) -> Vec<MomentRow> { sys.missing() }
+
+/// How many moments of each kind there are, by the place of the kind, for the details of a recording.
+pub fn feed_counts(marks: [FeedMark]) -> Vec<u64> { sys.missing() }

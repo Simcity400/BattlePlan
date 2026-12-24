@@ -1,0 +1,52 @@
+/// `politics.command-power`, command power and its ceiling, and `politics.power-balance`, the balances of power that countries have.
+namespace facts.politics
+
+pub const COMMAND_ABSENT: str = "This country was not recorded at this hour"
+pub const BALANCE_ABSENT: str = "No balance of power was recorded for this country at this hour"
+
+const COMMAND_COLUMNS: [facts.kit.Field; 2] = [facts.kit.COUNTRIES.field("command_power_raw"), facts.kit.COUNTRY_STABILITY.field("max_command_power")]
+pub fn command_power_reads() -> Vec<facts.kit.Field> { with_holders(COMMAND_COLUMNS) }
+/// Two lines for each country, in hundred thousandths of a point: command power is part 0, its ceiling part 1. They come out of two tables,
+/// and while one of them is not whole the other's line goes on.
+pub struct CommandPowerDrawing {}
+impl facts.sweep.Drawing for CommandPowerDrawing {
+    fn looks_at(_drawing: CommandPowerDrawing) -> Vec<facts.kit.Field> { command_power_reads() }
+    fn put_lines(mut _drawing: CommandPowerDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+
+const BALANCE_COLUMNS: [facts.kit.Field; 3] = [facts.kit.POWER_BALANCES.field("value_raw"), facts.kit.POWER_BALANCES.field("balance"), facts.kit.POWER_BALANCE_MEMBERS.field("country")]
+pub fn power_balance_reads() -> Vec<facts.kit.Field> { with_holders(BALANCE_COLUMNS) }
+/// The figures: the lower and the upper end of the axis, in hundred thousandths; never closer than -1 and 1.
+pub const BALANCE_MIN: u64 = 0
+pub const BALANCE_MAX: u64 = 1
+/// The texts: name, word, the names of the left and of the right side, and the ranges, a line for each.
+pub const BALANCE_NAME: u64 = 0
+pub const BALANCE_WORD: u64 = 1
+pub const BALANCE_LEFT: u64 = 2
+pub const BALANCE_RIGHT: u64 = 3
+pub const BALANCE_RANGES: u64 = 4
+
+pub fn power_balance_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each balance of power that a country has at the hour. The axis comes out of the game's files.
+pub fn power_balance(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn power_balance_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#2166136261`
+pub fn power_balance_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The key of the line that a country has for the balance of a row, and the row behind the key of a line.
+pub fn balance_line(answer: facts.kit.Answer, row: u64, slot: u32) -> u64 { sys.missing() }
+pub fn balance_row(answer: facts.kit.Answer, key: u64) -> Option<u64> { sys.missing() }
+/// A named stretch of the axis, in hundred thousandths.
+@derive(Eq)
+pub struct BalanceRange { pub first: i64, pub last: i64, pub name: str }
+/// The ranges out of their text, in the order of the files.
+///
+///     balance_ranges("-100000..-20000=Left Side\n-20000..20000=Even").len() == 2
+pub fn balance_ranges(text: str) -> Vec<BalanceRange> { sys.missing() }
+
+/// The value of each balance of each country, in hundred thousandths: a line by slot and `word_number` of the balance's word. A membership
+/// whose record is not there stands under `UNNAMED` with the reason.
+pub struct PowerBalanceDrawing {}
+impl facts.sweep.Drawing for PowerBalanceDrawing {
+    fn looks_at(_drawing: PowerBalanceDrawing) -> Vec<facts.kit.Field> { power_balance_reads() }
+    fn put_lines(mut _drawing: PowerBalanceDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

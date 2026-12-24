@@ -1,0 +1,74 @@
+/// `politics.focus`: the national focus of each country, how far it is, and every focus that was completed, with the hour.
+///
+/// The recording has the list of completed focuses, not when each came into it. That, and how much a focus gains in a day, is what the
+/// finding tells.
+namespace facts.politics
+
+/// What a row is. Its number stands in the column of roles.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FocusRole { Completed, Current, Continuous }
+
+pub const FOCUS_UNDATED: str = "The focus was already complete when the list was first read, or was completed while the list was not recorded"
+pub const FOCUS_NO_ROW: str = "No focus was recorded for this country"
+pub const FOCUS_INCOMPLETE: str = "The country's completed focus list was not recorded whole"
+pub const FOCUS_UNREAD: str = "This country's focus was not recorded at this hour"
+pub const FOCUS_NONE: str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus"
+
+/// A focus came into a country's list of completed ones. `country`: its number in the game. `hour`: nothing when nobody saw it come.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDone { pub country: u32, pub focus: u32, pub at: i32, pub hour: Option<i32> }
+/// From an hour on the focus in progress gains so much a day, in hundred thousandths. 0: it stood still for a whole day. Nothing: no step
+/// was seen yet.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPace { pub country: u32, pub at: i32, pub gain: Option<i64> }
+/// `focus` of the others is a place in `texts`. `unread`: hours in which the lists could not be told.
+@derive(Eq, record.rows.Value)
+pub struct FocusFound { pub done: Vec<FoundDone>, pub paces: Vec<FoundPace>, pub unread: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for FocusFound {
+    fn name() -> str { "focuses" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: FocusFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct FocusSweep {}
+pub fn FocusSweep.new() -> FocusSweep { sys.missing() }
+pub fn FocusSweep.found(mut sweep: FocusSweep) -> FocusFound { sys.missing() }
+impl facts.sweep.Sweep for FocusSweep {
+    fn reads(_sweep: FocusSweep) -> Vec<facts.kit.Field> { focus_reads() }
+    fn hour(mut _sweep: FocusSweep, mut past: facts.sweep.Past) { sys.missing() }
+    /// A day after the last step, when the gain becomes 0.
+    fn wake(_sweep: FocusSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: FocusSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: FocusSweep, through: i32) { sys.missing() }
+}
+
+/// The hours in which the focuses of the runs before were completed, and the pace of those in progress.
+pub struct FocusEntry {}
+pub fn FocusEntry.nothing(from: i32) -> FocusEntry { sys.missing() }
+pub fn FocusEntry.handed_on(entry: FocusEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: FocusFound) -> FocusEntry { sys.missing() }
+
+const FOCUS_COLUMNS: [facts.kit.Field; 6] = [
+    facts.kit.FOCUS.field("current"), facts.kit.FOCUS.field("continuous"), facts.kit.FOCUS.field("progress"), facts.kit.FOCUS.field("paused"), facts.kit.FOCUS.field("completed_count")
+    facts.kit.COMPLETED_FOCUSES.field("token")
+]
+pub fn focus_reads() -> Vec<facts.kit.Field> { with_holders(FOCUS_COLUMNS) }
+/// The figures: the role, days of progress, 1 when paused, the hour of completion, how many are completed, days that it takes, days that it
+/// gains a day. Days are hundred thousandths.
+pub const FOCUS_ROLE: u64 = 0
+pub const FOCUS_PROGRESS: u64 = 1
+pub const FOCUS_PAUSED: u64 = 2
+pub const FOCUS_COMPLETED: u64 = 3
+pub const FOCUS_LISTED: u64 = 4
+pub const FOCUS_DURATION: u64 = 5
+pub const FOCUS_GAIN: u64 = 6
+
+pub fn focus_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// How long a focus takes is told by the game's files. For one country it reads that country's rows alone.
+///
+///     focus(tables, at, found, entry, facts.kit.Which.countries([slot]))
+pub fn focus(tables: facts.kit.Tables, at: record.file.RunHour, found: FocusFound, entry: FocusEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// One text, the focus's name, and its picture. A name that the game works out from the state of the world passes with its hour.
+pub fn focus_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/current`, `GER#1/done/12`
+pub fn focus_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The row of a country's focus in progress, or that says there is none. A search by halves.
+pub fn focus_row(answer: facts.kit.Answer, slot: u32) -> Option<u64> { sys.missing() }

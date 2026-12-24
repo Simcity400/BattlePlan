@@ -1,0 +1,133 @@
+/// Governments: who leads each country (`politics.country-leaders`), when it votes next (`politics.elections`), which governments live
+/// abroad (`politics.exiles`) and which came to power (`politics.government-changes`), and what the advisors do
+/// (`politics.advisor-modifiers`).
+///
+/// The first three have a row for each country, whose key is `GER#1` and whose id is the slot. Names, flags and colours of countries, and
+/// how that key is spelled, are the same for every dataset of countries and are not made here.
+namespace facts.politics
+
+const LEADER_COLUMNS: [facts.kit.Field; 12] = [
+    facts.kit.POLITICAL_PARTIES.field("is_ruling"), facts.kit.POLITICAL_PARTIES.field("token"), facts.kit.POLITICAL_PARTIES.field("name_default"), facts.kit.POLITICAL_PARTIES.field("name")
+    facts.kit.PARTY_LEADERS.field("character"), facts.kit.PARTY_LEADERS.field("role"), facts.kit.CHARACTERS.field("name"), facts.kit.CHARACTERS.field("token")
+    facts.kit.COUNTRY_LEADER_ROLES.field("current_ideology"), facts.kit.LEXICAL_TOKENS.field("literal")
+    facts.kit.COUNTRY_APPEARANCE.field("original_tag"), facts.kit.COUNTRY_APPEARANCE.field("original_tag_reference")
+]
+/// It has no figures, so all of these are for its names; the rows need only the parties and who holds a slot.
+pub fn country_leaders_reads() -> Vec<facts.kit.Field> { with_holders([facts.kit.POLITICAL_PARTIES.rows()]) }
+pub fn country_leaders_name_reads() -> Vec<facts.kit.Field> { with_holders(LEADER_COLUMNS) }
+/// The texts: the leader's name, his ideology's, and the ruling party's.
+pub const LEADER_NAME: u64 = 0
+pub const LEADER_IDEOLOGY: u64 = 1
+pub const LEADER_PARTY: u64 = 2
+pub const NO_CHARACTER: str = "No character for the country leader"
+pub fn country_leaders_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for every country that holds a slot.
+pub fn country_leaders(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn country_leaders_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+const ELECTION_COLUMNS: [facts.kit.Field; 5] = [
+    facts.kit.POLITICS.field("last_election"), facts.kit.POLITICS.field("has_elections"), facts.kit.POLITICS.field("election_interval"), facts.kit.POLITICS.field("next_election_cache")
+    facts.kit.COUNTRY_COUNTER_INPUTS.field("owned_state_count")
+]
+pub fn elections_reads() -> Vec<facts.kit.Field> { with_holders(ELECTION_COLUMNS) }
+/// The figures: the hours of the last election and of the next one, and the months between them.
+pub const ELECTION_LAST: u64 = 0
+pub const ELECTION_NEXT: u64 = 1
+pub const ELECTION_INTERVAL: u64 = 2
+pub fn elections_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country that votes, or of which that is not known.
+pub fn elections(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+
+const EXILE_COLUMNS: [facts.kit.Field; 7] = [
+    facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_host"), facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_legitimacy"), facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_manpower")
+    facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_manpower_cap"), facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_leaders"), facts.kit.COUNTRY_DEPLOYED_MANPOWER.field("exile_air")
+    facts.kit.SLICE_READS.field("sample_hour")
+]
+pub fn exiles_reads() -> Vec<facts.kit.Field> { with_holders(EXILE_COLUMNS) }
+/// The figures: legitimacy in hundred thousandths of a percent, manpower and its cap, air crews, army leaders, and the hour at which all this
+/// was read last, for the recorder reads only some countries at a time.
+pub const EXILE_LEGITIMACY: u64 = 0
+pub const EXILE_MANPOWER: u64 = 1
+pub const EXILE_MANPOWER_CAP: u64 = 2
+pub const EXILE_AIR_CREWS: u64 = 3
+pub const EXILE_LEADERS: u64 = 4
+pub const EXILE_READ_HOUR: u64 = 5
+/// The texts and pictures behind those of the country itself: the host's name and tag, and its flag.
+pub const EXILE_HOST_TEXT: u64 = 2
+pub const EXILE_HOST_TAG_TEXT: u64 = 3
+pub const EXILE_HOST_ART: u64 = 1
+pub const HOST_NO_IDENTITY: str = "The host has no identity at this hour"
+pub fn exiles_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country whose government is a guest of another. Its second id is the host's slot, or the host's number where no slot
+/// has it.
+pub fn exiles(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+
+/// A government that came to power in a run. `ideology`: a place in `texts`, or the reason why its word is not known.
+@derive(Copy, Eq, record.rows.Value)
+pub struct GovernmentChange { pub hour: i32, pub slot: Option<u32>, pub ideology: u32, pub is_known: bool }
+/// The finding behind `politics.government-changes`, row for row of `log`.
+@derive(Eq, record.rows.Value)
+pub struct GovernmentFound { pub log: facts.kit.LogRows, pub changes: Vec<GovernmentChange>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for GovernmentFound {
+    fn name() -> str { "government-changes" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: GovernmentFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+const GOVERNMENT_COLUMNS: [facts.kit.Field; 5] = [
+    facts.kit.GOVERNMENT_CHANGES.field("epoch"), facts.kit.GOVERNMENT_CHANGES.field("hour"), facts.kit.GOVERNMENT_CHANGES.field("after_ideology")
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub struct GovernmentSweep {}
+pub fn GovernmentSweep.new() -> GovernmentSweep { sys.missing() }
+pub fn GovernmentSweep.found(mut sweep: GovernmentSweep) -> GovernmentFound { sys.missing() }
+impl facts.sweep.Sweep for GovernmentSweep {
+    fn reads(_sweep: GovernmentSweep) -> Vec<facts.kit.Field> { [field for field in GOVERNMENT_COLUMNS] }
+    fn hour(mut _sweep: GovernmentSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: GovernmentSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: GovernmentSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: GovernmentSweep, through: i32) { sys.missing() }
+}
+/// The figures: the hour, and the country's slot.
+pub const GOVERNMENT_DATE: u64 = 0
+pub const GOVERNMENT_SLOT: u64 = 1
+/// The column that a page is chosen by, counted as in the descriptor.
+pub const GOVERNMENT_COUNTRY: u8 = 1
+pub const GOVERNMENT_NO_COUNTRY: str = "The government change names no country the recording links to a holder slot"
+/// Puts a row into an answer. It returns 1: nothing stands below it, and nothing changes it later.
+pub fn put_government_change(found: GovernmentFound, run: u32, at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// One text, the ideology's word. It stands in the recording.
+pub fn government_changes_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+
+const ADVISOR_COLUMNS: [facts.kit.Field; 3] = [facts.kit.ADVISOR_ROLES.field("slot"), facts.kit.ADVISOR_ROLES.field("modifier_cache"), facts.kit.ADVISOR_ROLES.field("tooltip_keys")]
+const ADVISOR_NAMES: [facts.kit.Field; 12] = [
+    facts.kit.ADVISOR_ROLES.field("key"), facts.kit.ADVISOR_ROLES.field("idea"), facts.kit.MODIFIER_DEFINITIONS.field("token"), facts.kit.MODIFIER_DEFINITIONS.field("name_key")
+    facts.kit.MODIFIER_DEFINITIONS.field("postfix_key"), facts.kit.MODIFIER_DEFINITIONS.field("argument"), facts.kit.MODIFIER_DEFINITIONS.field("flags"), facts.kit.MODIFIER_DEFINITIONS.field("precision")
+    facts.kit.MODIFIER_DEFINITIONS.field("feature_selector"), facts.kit.LEXICAL_TOKENS.field("literal"), facts.kit.SIMULATION_FEATURES.field("dlc_mask"), facts.kit.ADVISOR_ROLES.field("slot")
+]
+pub fn advisor_modifiers_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in ADVISOR_COLUMNS]
+    for field in ADVISOR_NAMES { if !fields.contains(field) { fields.push(field) } }
+    fields
+}
+/// The figures: the character's number, the role's place among his roles, the value, and the line's place in the tooltip.
+pub const ADVISOR_CHARACTER: u64 = 0
+pub const ADVISOR_ROLE: u64 = 1
+pub const ADVISOR_VALUE: u64 = 2
+pub const ADVISOR_ORDER: u64 = 3
+/// The texts: the role's key, the idea's word, the seat, the modifier's name, its value as the game writes it, and `good`, `bad` or
+/// `neutral`.
+pub const ADVISOR_KEY_TEXT: u64 = 0
+pub const ADVISOR_IDEA_TEXT: u64 = 1
+pub const ADVISOR_SEAT_TEXT: u64 = 2
+pub const ADVISOR_LINE_TEXT: u64 = 3
+pub const ADVISOR_SHOWN_TEXT: u64 = 4
+pub const ADVISOR_TONE_TEXT: u64 = 5
+pub fn advisor_modifiers_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each line of each advisor's tooltip. Every character with such a role has some, hired or not, so a window that shows one
+/// character asks for the keys that `advisor_rows` gives.
+pub fn advisor_modifiers(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The keys of a character's lines: `facts.kit.Which.Keys(facts.politics.advisor_rows(tables, character))`.
+pub fn advisor_rows(tables: facts.kit.Tables, character: u32) -> Vec<facts.kit.RowKey> { sys.missing() }
+pub fn advisor_modifiers_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `77/0/3`
+pub fn advisor_modifiers_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

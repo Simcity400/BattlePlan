@@ -98,6 +98,7 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, ask)
+        .Politics(own) => politics_answer(tables, ask, own)
         // A log is asked for its pages (`pages`).
         .EventChoices => return not_ready(ask)
     }
@@ -160,6 +161,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             .PowerSpending { .. } => sys.missing()
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices => sys.missing()
+            .Politics(own) => politics_names(out.hours[hour], answer, unnamed, own)
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
@@ -182,6 +184,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
         }
+        .Politics(own) => politics_keys(out.hours[hour], answer, rows, own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .EventChoices => []
     }

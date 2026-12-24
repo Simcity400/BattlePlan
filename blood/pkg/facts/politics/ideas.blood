@@ -1,0 +1,162 @@
+/// Ideas: which a country holds and since when (`politics.active-ideas`), what it held when (`politics.ideas`), what they are called
+/// (`politics.idea-names`), and the categories of the political screen (`politics.idea-categories`).
+///
+/// Two findings stand behind the first three. `IdeaFound` tells from when to when each idea was held, `IdeaNamings` every way in which the
+/// recording named one. Neither asks the game's files: laws, spirits and hidden categories are told apart when somebody looks.
+namespace facts.politics
+
+/// What an idea is, as the game's files have it. `Spirit` also stands for one whose category they give no type.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum IdeaKind { Law, Advisor, Slotted, Spirit, Other }
+/// `Law`, `Advisor`, `Idea`, `National spirit`, `Other idea`.
+pub fn IdeaKind.text(kind: IdeaKind) -> str { sys.missing() }
+/// Whether a row counts as a national spirit by its text in the column of kinds. One whose kind is not known does.
+pub fn is_spirit(kind: value.Value<value.Text>) -> bool { sys.missing() }
+
+pub const NO_SLOT: str = "This idea fills no seat"
+pub const UNCATEGORISED: str = "No idea category in the recording's game content has this seat"
+pub const SHARED_KEY: str = "Two ideas share one name in the recording, so neither is named"
+pub const NOT_IN_CONTENT: str = "The idea is not defined in the recording's content, so its category is not known"
+
+/// Whose idea it is, which, and who fills the seat of an advisor. `idea` is `word_number` of its word.
+///
+///     let run = facts.politics.IdeaRun.of(span)
+///     let row = facts.politics.idea_name_row(names, run, "GER")        // the row of `politics.idea-names` that names it
+@derive(Copy, Eq, Hash)
+pub struct IdeaRun { pub slot: u32, pub idea: u32, pub character: Option<u32> }
+pub fn IdeaRun.of(span: facts.kit.Span) -> IdeaRun { sys.missing() }
+/// The key of its spans: the slot times 2^32 and the idea.
+pub fn IdeaRun.key(run: IdeaRun) -> u64 { sys.missing() }
+pub fn IdeaRun.of_row(answer: facts.kit.Answer, row: u64) -> IdeaRun { sys.missing() }
+
+/// A country held an idea from one hour of the run to another. `last`: `facts.kit.STILL` when it did at the run's end. `seen`: it began
+/// under our eyes; otherwise it was held before. Hours that could not be told do not end it, as `politics.active-ideas` has it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct IdeaHolding { pub country: u32, pub idea: u32, pub first: i32, pub last: i32, pub seen: bool }
+/// The finding behind the ideas of a run. `spans`: the history by slot, which hours that could not be told do interrupt.
+@derive(Eq, record.rows.Value)
+pub struct IdeaFound { pub spans: facts.kit.SpanRows, pub holdings: Vec<IdeaHolding> }
+impl facts.sweep.Lasting for IdeaFound {
+    fn name() -> str { "ideas" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: IdeaFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct IdeaSweep {}
+pub fn IdeaSweep.new() -> IdeaSweep { sys.missing() }
+pub fn IdeaSweep.found(mut sweep: IdeaSweep) -> IdeaFound { sys.missing() }
+impl facts.sweep.Sweep for IdeaSweep {
+    fn reads(_sweep: IdeaSweep) -> Vec<facts.kit.Field> { with_holders(HELD_IDEAS) }
+    fn hour(mut _sweep: IdeaSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: IdeaSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: IdeaSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: IdeaSweep, through: i32) { sys.missing() }
+}
+
+const HELD_IDEAS: [facts.kit.Field; 4] = [facts.kit.ACTIVE_IDEAS.field("token"), facts.kit.HIRED_ADVISORS.field("character"), facts.kit.HIRED_ADVISORS.field("idea"), facts.kit.HIRED_ADVISORS.field("slot")]
+const IDEA_LOOKS: [facts.kit.Field; 6] = [
+    facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag"), facts.kit.COUNTRY_APPEARANCE.field("name_tag"), facts.kit.COUNTRY_APPEARANCE.field("original_tag")
+    facts.kit.CHARACTERS.field("token"), facts.kit.CHARACTERS.field("name_token_id"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+
+/// Since when each idea is held, for a run that goes on from another. A join that missed no hours carries it, any other begins anew.
+pub struct IdeaEntry {}
+pub fn IdeaEntry.nothing(from: i32) -> IdeaEntry { sys.missing() }
+/// What the next run takes over. `found`: of the run that is left.
+pub fn IdeaEntry.handed_on(entry: IdeaEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: IdeaFound) -> IdeaEntry { sys.missing() }
+
+pub fn active_ideas_reads() -> Vec<facts.kit.Field> { with_holders(HELD_IDEAS) }
+pub fn active_ideas_name_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(HELD_IDEAS)
+    for field in IDEA_LOOKS { fields.push(field) }
+    fields
+}
+/// The figures of `politics.active-ideas`: the hour since which it is held, and 1 when it was held before that.
+pub const IDEA_SINCE: u64 = 0
+pub const IDEA_HELD_BEFORE: u64 = 1
+/// The texts of `politics.active-ideas` and of `politics.idea-names`, which are the same: name, kind, category, slot, the category's word,
+/// the slot's word and the description. Both have one picture.
+pub const IDEA_NAME: u64 = 0
+pub const IDEA_KIND: u64 = 1
+pub const IDEA_CATEGORY: u64 = 2
+pub const IDEA_SLOT: u64 = 3
+pub const IDEA_CATEGORY_WORD: u64 = 4
+pub const IDEA_SLOT_WORD: u64 = 5
+pub const IDEA_DESCRIPTION: u64 = 6
+
+/// Why the ideas cannot be told at the hour of the tables.
+pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each idea that a country holds. Those of hidden categories are left out unless the user wants to see them, and which those
+/// are is known by the game's files.
+///
+///     active_ideas(tables, at, found, entry, facts.kit.Which.countries([slot]))        // what the card of one country needs
+pub fn active_ideas(tables: facts.kit.Tables, at: record.file.RunHour, found: IdeaFound, entry: IdeaEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `rows`: only those that are looked at. A national spirit's description is read only here.
+pub fn active_ideas_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/2166136261`
+pub fn active_ideas_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// One way in which a run named an idea: its word, who held it and what that country looked like then, and the advisor in its seat with
+/// his own name. Texts are places in `IdeaNamings.texts`; `refused` is one too, and says why a part of it was not known.
+@derive(Copy, Eq, record.rows.Value)
+pub struct IdeaNaming {
+    pub hour: i32
+    pub slot: u32
+    pub idea: u32
+    pub word: u32
+    pub seat: Option<u32>
+    pub character: Option<u32>
+    pub character_name: Option<u32>
+    pub tag: Option<u32>
+    pub cosmetic: Option<u32>
+    pub name_tag: Option<u32>
+    pub original: Option<u32>
+    pub refused: Option<u32>
+}
+/// The finding behind `politics.idea-names`: each way once, at the first hour in which it was seen.
+@derive(Eq, record.rows.Value)
+pub struct IdeaNamings { pub namings: Vec<IdeaNaming>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for IdeaNamings {
+    fn name() -> str { "idea-names" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: IdeaNamings, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct IdeaNamingSweep {}
+pub fn IdeaNamingSweep.new() -> IdeaNamingSweep { sys.missing() }
+pub fn IdeaNamingSweep.found(mut sweep: IdeaNamingSweep) -> IdeaNamings { sys.missing() }
+impl facts.sweep.Sweep for IdeaNamingSweep {
+    fn reads(_sweep: IdeaNamingSweep) -> Vec<facts.kit.Field> { active_ideas_name_reads() }
+    fn hour(mut _sweep: IdeaNamingSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: IdeaNamingSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: IdeaNamingSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: IdeaNamingSweep, through: i32) { sys.missing() }
+}
+
+/// Every naming of the runs before, up to the hour in which each was left. It passes into every run, also over hours nobody read.
+pub struct IdeaNamesEntry {}
+pub fn IdeaNamesEntry.nothing() -> IdeaNamesEntry { sys.missing() }
+pub fn IdeaNamesEntry.handed_on(entry: IdeaNamesEntry, over: facts.kit.Handover, found: IdeaNamings) -> IdeaNamesEntry { sys.missing() }
+
+/// `politics.idea-names`: a row for each idea that was ever seen up to the hour, and one more for each country or advisor under whom it
+/// looks otherwise. Whether it does is asked of the game's files. It changes only in hours in which a naming was seen first.
+pub fn idea_names(at: record.file.RunHour, found: IdeaNamings, entry: IdeaNamesEntry) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn idea_names_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#2166136261`, `GER/2166136261` or `GER/2166136261@77`
+pub fn idea_names_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The row that names the idea of a span: the country's and the advisor's own if there is one, otherwise the idea's. A search by halves.
+pub fn idea_name_row(answer: facts.kit.Answer, run: IdeaRun, tag: str) -> Option<u64> { sys.missing() }
+
+/// `politics.idea-categories`: the political screen's categories that have slots, and below each its slots. It rests on the game's files
+/// alone, so it holds for every hour of a recording.
+pub fn idea_categories(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The figures: 1 for a seat of a character, how many seats, and the place in the files.
+pub const CATEGORY_CHARACTER: u64 = 0
+pub const CATEGORY_SEATS: u64 = 1
+pub const CATEGORY_ORDER: u64 = 2
+/// The texts: the category's name, on a slot's row the category's word, the slot's word, its name, and a note where the app names it.
+pub const CATEGORY_NAME: u64 = 0
+pub const CATEGORY_PARENT: u64 = 1
+pub const CATEGORY_SLOT_WORD: u64 = 2
+pub const CATEGORY_SLOT_NAME: u64 = 3
+pub fn idea_categories_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `economy`, and `economy/0` for its first slot.
+pub fn idea_categories_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

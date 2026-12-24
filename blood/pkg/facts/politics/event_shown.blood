@@ -1,0 +1,32 @@
+/// The window of an event: what a row of the feed or of the event choices hands to whoever draws it as the game does.
+///
+/// It travels as one text, the subject of a detail, so that a saved page or an agent can open the same window again. The Rust app writes
+/// the same text.
+namespace facts.politics
+
+/// The kind of detail that opens it.
+pub const EVENT_DETAIL: str = "game:event"
+
+/// `text`: what the option says, or why nobody knows.
+@derive(Eq)
+pub struct EventOption { pub text: Result<str, str>, pub is_chosen: bool }
+/// Each `Err` is the reason that stands in its place. `is_offered`: the options that the window offered were recorded. `picture`: a
+/// sprite's name. `note`: said instead of the options. `seen`: the countries that saw a piece of news, by name.
+@derive(Eq)
+pub struct EventShown {
+    pub is_news: bool
+    pub is_offered: bool
+    pub title: Result<str, str>
+    pub description: Result<str, str>
+    pub picture: Result<str, str>
+    pub options: Vec<EventOption>
+    pub note: Option<str>
+    pub seen: Vec<str>
+}
+/// The text that `of` reads. It begins with `event:n` for news and `event:c` for a country's event, an `o` behind it where options were
+/// offered; fields are parted by U+001F, items in a list by U+001E. Both are dropped where they stand in a text.
+pub fn EventShown.subject(event: EventShown) -> str { sys.missing() }
+/// Nothing for a text that is no event.
+///
+///     facts.politics.EventShown.of(asked.subject) ?? fail NoEvent {}
+pub fn EventShown.of(subject: str) -> Option<EventShown> { sys.missing() }

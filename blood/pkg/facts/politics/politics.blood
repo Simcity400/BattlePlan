@@ -1,0 +1,72 @@
+/// What a recording says of politics: ideas and focuses, parties and stability, power, elections, governments, and what happened.
+///
+/// Every dataset follows one scheme, so `facts.all` asks them all alike. `NAME_reads`: the columns of its figures. `NAME`: its answer
+/// at an hour. `NAME_names`: texts, pictures and colours of some rows. `NAME_key`: a row's key as the Rust app spells it. The places
+/// of figures and texts that views look at have names (`FOCUS_PROGRESS`); they are counted in the order of the descriptor.
+namespace facts.politics
+
+/// The datasets of this family that need nothing chosen.
+///
+///     facts.all.Question { dataset: .Politics(.Focus), which: facts.kit.Which.countries([slot]) }
+///
+/// They are one case of `facts.all.Dataset`, so that the lists every family shares get one line from this one. Three more have cases of
+/// their own there: `politics.power-spending`, `politics.event-choices` and `politics.decisions`.
+@derive(Copy, Eq, Hash)
+pub enum PoliticsDataset {
+    /// `politics.active-ideas`
+    ActiveIdeas
+    /// `politics.advisor-modifiers`
+    AdvisorModifiers
+    /// `politics.command-power`, lines alone
+    CommandPower
+    /// `politics.country-leaders`
+    CountryLeaders
+    /// `politics.elections`
+    Elections
+    /// `politics.exiles`
+    Exiles
+    /// `politics.feed`, a log
+    Feed
+    /// `politics.focus`
+    Focus
+    /// `politics.government-changes`, a log
+    GovernmentChanges
+    /// `politics.idea-categories`
+    IdeaCategories
+    /// `politics.idea-names`
+    IdeaNames
+    /// `politics.ideas`, a history
+    Ideas
+    /// `politics.parties`, with lines
+    Parties
+    /// `politics.power-balance`, with lines
+    PowerBalance
+    /// `politics.ruling-party`, a history
+    RulingParty
+    /// `politics.stability`, lines alone
+    Stability
+    /// `politics.stability-parts`
+    StabilityParts
+}
+
+/// The number of a word of the game, by which ideas, parties and balances of power are told apart in keys: 32 bits, never 0, which
+/// stands for a word that was not recorded. It needs no files of the game, so sweeps and drawings use it. Rust: `part_of`, `idea_of`.
+///
+///     word_number("democratic") == word_number("democratic")      // in every recording and every run
+pub fn word_number(word: str) -> u32 { sys.missing() }
+/// The place in a key of a word that was not recorded or could not be read.
+pub const UNNAMED: u32 = 0
+
+/// What a line of history brings into a run for the datasets of this family that take something along.
+pub enum PoliticsEntry { Focus(Box<FocusEntry>), Ideas(Box<IdeaEntry>), IdeaNames(Box<IdeaNamesEntry>) }
+
+/// All drawings of this family.
+@derive(facts.sweep.Drawing)
+pub enum PoliticsDrawing { CommandPower(Box<CommandPowerDrawing>), Parties(Box<PartiesDrawing>), PowerBalance(Box<PowerBalanceDrawing>) }
+
+/// Columns of a dataset, and those that say who holds a slot.
+fn with_holders(own: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in facts.kit.HOLDING_READS]
+    for field in own { fields.push(field) }
+    fields
+}

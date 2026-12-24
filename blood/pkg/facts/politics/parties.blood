@@ -1,0 +1,60 @@
+/// `politics.parties`, how popular each party is, and `politics.ruling-party`, which of them ruled when.
+///
+/// The Rust app counts parties in the order of the game's files. A drawing and a sweep know nothing of files, so lines and spans have
+/// `word_number` of the party's word there; what people and saved pages read (`party_part`) is worked out with the rows.
+namespace facts.politics
+
+pub const PARTY_ABSENT: str = "This party was not recorded for this country at this hour"
+/// Two parties whose words have one number.
+pub const PARTY_SHARED: str = "Two parties could not be told apart at this hour"
+
+const PARTY_COLUMNS: [facts.kit.Field; 2] = [facts.kit.POLITICAL_PARTIES.field("popularity"), facts.kit.POLITICAL_PARTIES.field("token")]
+const RULING_COLUMNS: [facts.kit.Field; 2] = [facts.kit.POLITICAL_PARTIES.field("is_ruling"), facts.kit.POLITICAL_PARTIES.field("token")]
+pub fn parties_reads() -> Vec<facts.kit.Field> { with_holders(PARTY_COLUMNS) }
+
+/// The number by which the Rust app knows a party: one more than its place among the game's ideologies, or for one that the game's files
+/// do not have the lower 31 bits of `word_number` with the highest bit set.
+pub fn party_part(word: str) -> u32 needs { facts.kit.Content } { sys.missing() }
+
+pub fn parties_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each party that any country has at the hour, in the order of `party_part`. It has no figures: they are its lines.
+pub fn parties(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Two texts, name and word; its colour; no picture.
+pub fn parties_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#1`
+pub fn parties_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The key of the line that a country's party has, for a chart that names its lines by the rows.
+///
+///     let key = facts.politics.party_line(given.of[0].answer, row, slot)
+pub fn party_line(answer: facts.kit.Answer, row: u64, slot: u32) -> u64 { sys.missing() }
+/// The row of the party behind the key of a line or of a span, nothing for one that no country has at the hour.
+pub fn party_row(answer: facts.kit.Answer, key: u64) -> Option<u64> { sys.missing() }
+
+/// The popularity of every party of every country, in the units of the recording: a line by slot and `word_number` of the party's word. One
+/// whose word was not recorded stands under `UNNAMED` with the reason.
+pub struct PartiesDrawing {}
+impl facts.sweep.Drawing for PartiesDrawing {
+    fn looks_at(_drawing: PartiesDrawing) -> Vec<facts.kit.Field> { parties_reads() }
+    fn put_lines(mut _drawing: PartiesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+
+/// The finding behind `politics.ruling-party`: spans by slot and party. `words`: of every party that ruled, by its number.
+@derive(Eq, record.rows.Value)
+pub struct RulingFound { pub spans: facts.kit.SpanRows, pub numbers: Vec<u32>, pub words: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for RulingFound {
+    fn name() -> str { "ruling-party" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: RulingFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct RulingSweep {}
+pub fn RulingSweep.new() -> RulingSweep { sys.missing() }
+pub fn RulingSweep.found(mut sweep: RulingSweep) -> RulingFound { sys.missing() }
+impl facts.sweep.Sweep for RulingSweep {
+    fn reads(_sweep: RulingSweep) -> Vec<facts.kit.Field> { with_holders(RULING_COLUMNS) }
+    fn hour(mut _sweep: RulingSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: RulingSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: RulingSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: RulingSweep, through: i32) { sys.missing() }
+}
+/// The word of the party that a span is about, also of one that no country has any more.
+pub fn RulingFound.word(found: RulingFound, key: u64) -> Option<str> { sys.missing() }
