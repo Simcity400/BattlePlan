@@ -29,8 +29,11 @@ the stand-in: 25 checks PASS, 0 FAIL; 11 of 11 controls                         
                                                                        and the DLL of the build below that only looks
 
 HOW LONG THE GAME STANDS STILL while hooks are placed, on a computer whose processor was full all the time
-the test's game, 95 threads, three times more to do than the processor can: 0.48 to 1.15 ms, one stop for all hooks, 4 variants
-the same in a job that forbids raising a thread: 0.28 to 0.33 ms at the longest; the collector of 448d146d34 there: 50,443 ms
+the test's game, 93 threads, three times more to do than the processor can: 0.48 to 1.15 ms, one stop for all hooks, 4 variants
+in a job that forbids raising a thread, as much to do as the processor can, 91 threads (still-limited): 0.28 to 0.33 ms at the longest
+the same job, three times more to do, two threads that never sleep, 3 tries in turn: 0.33 to 0.76 ms at the longest and 0.6 to 31.6 ms in
+    all. In 2 of the 3 the hooks stood only after 50 s, when the load ended. The longest that a thread of the game missed with the
+    collector of 448d146d34 there: 296, 1,184 and 2,671 ms, and 50,443 ms in one try some hours before
 170 hooks and 95 threads, the middle of 30 stops, in 8 rounds: 0.41 to 0.95 ms; beside it the way of today's collector, rebuilt, 1.4 to 3.3 ms
 the same with the processor 55 % busy: 0.41 and 1.2 ms. Never timed on an idle computer
 today's collector in the real game, by its own count in two runs of Z6: 9.5 and 16.6 ms, all its families in one stop
