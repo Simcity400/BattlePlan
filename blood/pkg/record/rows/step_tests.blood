@@ -118,6 +118,7 @@ priv fn settle_season(mut row: SeasonRow) { row.old.value += 1 }
 
 test "coded, retired and named columns, optional keys and rules of a row" {
     let columns = Row.columns<SeasonRow>()
+    assert (try blank_row<SeasonRow>(uint.U128.ONE)) is .Err(record.Invalid { why }) && why == "no row has this key"
     assert columns[0].name == "seasons[0]" && columns[0].kind == .U16 && columns[2].kind == .I64 && columns[3].kind == .Bytes
     let rows = [
         SeasonRow { place: .None, first: .Summer, later: [], old: Retired { value: 5 }, gone: RetiredText { value: .Some([1]) } }

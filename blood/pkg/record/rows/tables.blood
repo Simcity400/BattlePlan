@@ -242,7 +242,6 @@ pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> 
     let gone: u64 = 0
     for row in move old {
         let key = Row.key(row)
-        if gone < changes.gone.len() && changes.gone[gone].lt(key) { fail record.Invalid { why: "delta deletes an absent key" } }
         while next < changes.changed.len() && changes.changed[next].key.lt(key) {
             rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)
             next += 1
@@ -257,6 +256,7 @@ pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> 
         }
         rows.push(move row)
     }
+    // Keys rise in both, so one that no row had was never passed.
     if gone < changes.gone.len() { fail record.Invalid { why: "delta deletes an absent key" } }
     while next < changes.changed.len() {
         rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)

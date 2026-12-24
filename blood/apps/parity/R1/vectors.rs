@@ -2,12 +2,15 @@
 //! blood/apps/parity/R1/reference.py builds and runs it.
 use replay_data::cadence::{self, Cadence};
 use replay_data::codec::Decoder;
-use replay_data::rows::{self, DeltaRow, FuelDayRow, LOGS, TableId, TableRows, compatibility::*};
+use replay_data::kit::FORMAT_VERSION;
+use replay_data::kit::rows::{Field, Kind, List, Opaque};
+use replay_data::rows::{self, sample_extended_table, DeltaRow, FuelDayRow, LOGS, TableId, TableRows, compatibility::*};
 use replay_data::scope::{self, CaptureMode};
 use replay_data::witness::{TerminalWitness, UncommittedRange};
 use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification, layer_id_is_valid, mod_id_key, same_mod_id};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, path::Path};
 
 struct Draws(u64);
@@ -210,13 +213,28 @@ fn drawn(r: &mut Draws) -> u8 {
 fn bare(table: TableId, row: &Stored, numbers: bool) -> Stored {
     let mut row = row.clone();
     for (column, kind) in row.columns.iter_mut().zip(table.schema()) {
-        match format!("{kind:?}").as_str() {
-            "Opaque" => *column = with_length(&[0]),
-            "Bytes" | "U32List" | "U64List" => *column = vec![0; 4],
-            "Bool" => column.fill(0),
-            _ if !numbers => column.fill(0),
-            _ => {}
-        }
+        let nothing = match kind {
+            Kind::Opaque => Field::Opaque(Opaque::Encoded(&[0], FORMAT_VERSION)),
+            Kind::Bytes => Field::Bytes(&[]),
+            Kind::U32List => Field::U32List(List::Native(&[])),
+            Kind::U64List => Field::U64List(List::Native(&[])),
+            Kind::Bool => Field::Bool(false),
+            _ if numbers => continue,
+            Kind::U8 => Field::U8(0),
+            Kind::I8 => Field::I8(0),
+            Kind::U16 => Field::U16(0),
+            Kind::I16 => Field::I16(0),
+            Kind::U32 => Field::U32(0),
+            Kind::I32 => Field::I32(0),
+            Kind::U64 => Field::U64(0),
+            Kind::OptionalI32 => Field::OptionalI32(None),
+            Kind::OptionalU32 => Field::OptionalU32(None),
+            Kind::OptionalI64 => Field::OptionalI64(None),
+            Kind::OptionalU64 => Field::OptionalU64(None),
+            _ => Field::I64(0),
+        };
+        column.clear();
+        nothing.encode(column).unwrap();
     }
     row
 }
@@ -235,20 +253,24 @@ fn built(table: TableId, host: &Stored, column: usize, start: &[u8], r: &mut Dra
     None
 }
 
-/// Values of one nested column, grown from those the exported rows hold: some bytes change, others follow, and what the app
-/// reads stays. Where it says that bytes are left over, the value ends earlier.
-fn grown(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<Vec<u8>> {
-    let mut found: Vec<Vec<u8>> = Vec::new();
-    for row in hosts {
-        let value = row.columns[column][4..].to_vec();
-        if !found.contains(&value) { found.push(value); }
-    }
+/// Rows with values of one nested column, grown from those the exported rows hold: some bytes change, others follow, and
+/// what the app reads stays. Where it says that bytes are left over, the value ends earlier.
+fn grown(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<Stored> {
+    let mut known = BTreeSet::new();
+    let mut found: Vec<Stored> = hosts.iter().filter(|row| known.insert(row.columns[column].clone())).cloned().collect();
     let hosts: Vec<Stored> = hosts.iter().flat_map(|row| [row.clone(), row.clone(), bare(table, row, true), bare(table, row, false)]).collect();
-    let mut known: BTreeSet<Vec<u8>> = found.iter().cloned().collect();
-    for _ in 0..GROWTHS {
-        if found.len() >= VALUES { break; }
-        let host = &hosts[r.below(hosts.len() as u64) as usize];
-        let mut value = found[r.below(found.len() as u64) as usize].clone();
+    // By their first byte, which is mostly a kind or says which parts follow.
+    let first = |row: &Stored| row.columns[column].get(4).copied().unwrap_or_default();
+    let mut groups: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
+    for (at, row) in found.iter().enumerate() { groups.entry(first(row)).or_default().push(at); }
+    let mut fruitless = 0;
+    while fruitless < FRUITLESS && found.len() < 4 * VALUES {
+        fruitless += 1;
+        // The newest of a group grew the furthest.
+        let group = groups.values().nth(r.below(groups.len() as u64) as usize).unwrap();
+        let from = group[if r.below(2) == 0 { group.len() - 1 - r.below(group.len().min(16) as u64) as usize } else { r.below(group.len() as u64) as usize }];
+        let host = if r.below(2) == 0 { &found[from] } else { &hosts[r.below(hosts.len() as u64) as usize] };
+        let mut value = found[from].columns[column][4..].to_vec();
         for _ in 0..=r.below(3) {
             let at = r.below(value.len() as u64 + 1) as usize;
             match r.below(6) {
@@ -259,107 +281,154 @@ fn grown(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<
                 _ => value.truncate(at),
             }
         }
-        if r.below(8) == 0 {
-            value.truncate(r.below(value.len() as u64 + 1) as usize);
-            let value = built(table, host, column, &value, r).map(|row| row.columns[column][4..].to_vec());
-            if let Some(value) = value && value.len() <= LONGEST && known.insert(value.clone()) { found.push(value); }
-            continue;
-        }
-        let sure = value.len();
-        value.extend((0..r.below(4) * 24).map(|_| drawn(r)));
         let left_over = |error: &std::io::Error| error.to_string().contains("trailing bytes");
-        let kept = match with_value(table, host, column, &value) {
-            Ok(row) => Some(row),
-            Err(error) if left_over(&error) => {
-                let (mut short, mut long) = (0, value.len());
-                let mut kept = None;
-                while short < long {
-                    let end = (short + long) / 2;
-                    match with_value(table, host, column, &value[..end]) {
-                        Ok(row) => { kept = Some(row); break; }
-                        Err(error) if left_over(&error) => long = end,
-                        Err(_) => short = end + 1,
+        let kept = if r.below(8) == 0 {
+            value.truncate(r.below(value.len() as u64 + 1) as usize);
+            built(table, host, column, &value, r)
+        } else {
+            let sure = value.len();
+            value.extend((0..r.below(4) * 24).map(|_| drawn(r)));
+            match with_value(table, host, column, &value) {
+                Ok(row) => Some(row),
+                Err(error) if left_over(&error) => {
+                    let (mut short, mut long) = (0, value.len());
+                    let mut kept = None;
+                    while short < long {
+                        let end = (short + long) / 2;
+                        match with_value(table, host, column, &value[..end]) {
+                            Ok(row) => { kept = Some(row); break; }
+                            Err(error) if left_over(&error) => long = end,
+                            Err(_) => short = end + 1,
+                        }
                     }
+                    kept
                 }
-                kept
+                Err(_) => with_value(table, host, column, &value[..sure]).ok(),
             }
-            Err(_) => with_value(table, host, column, &value[..sure]).ok(),
         };
-        if let Some(row) = kept {
-            let value = row.columns[column][4..].to_vec();
-            if value.len() <= LONGEST && known.insert(value.clone()) { found.push(value); }
+        if let Some(row) = kept && row.columns[column].len() <= LONGEST && known.insert(row.columns[column].clone()) {
+            groups.entry(first(&row)).or_default().push(found.len());
+            found.push(row);
+            fruitless = 0;
         }
     }
-    found
+    // Of every group the same number, spread over their lengths: short values are many and alike, deep ones long and few.
+    let mut taken: Vec<Stored> = Vec::new();
+    let mut left = groups.len();
+    let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
+    groups.sort_by_key(Vec::len);
+    for mut group in groups {
+        group.sort_by_key(|&at| found[at].columns[column].len());
+        let share = group.len().min((VALUES.saturating_sub(taken.len())).div_ceil(left));
+        taken.extend((0..share).map(|at| found[group[group.len() - 1 - at * group.len() / share]].clone()));
+        left -= 1;
+    }
+    taken
 }
 
-const GROWTHS: usize = 12_000;
+const FRUITLESS: usize = 800;
 const VALUES: usize = 400;
 const LONGEST: usize = 600;
 
 /// Rows of every table that has nested columns, with many values in them. The exporter knows only the few that the app's
 /// own tests make. A line a table: its nested columns and how many values each got.
 fn nested(exported: &Path, out: &Path) -> String {
-    let mut listed = String::new();
     fs::create_dir_all(out).unwrap();
-    for table in TableId::ALL {
-        let columns: Vec<usize> = table.schema().iter().enumerate().filter(|(_, kind)| format!("{kind:?}") == "Opaque").map(|(at, _)| at).collect();
-        if columns.is_empty() { continue; }
-        let name = format!("{table:?}");
-        let set = sets_of(&fs::read(exported.join(format!("{name}.rows"))).unwrap()).remove(0);
-        let mut hosts = stored(&whole(table, set.count, &set.new).unwrap()).unwrap();
-        assert_eq!(joined(&hosts), set.new, "{name} is stored in another form");
-        for row in stored(&whole(table, set.old_count, &set.old).unwrap()).unwrap() {
-            if hosts.iter().all(|host| host.key != row.key) { hosts.push(row); }
-        }
-        hosts.sort_by_key(|row| row.key);
-        let mut r = Draws(0x51_7c_c1_b7_27_22_0a_95 ^ table as u64);
-        let values: Vec<Vec<Vec<u8>>> = columns.iter().map(|&column| grown(table, &hosts, column, &mut r)).collect();
-        writeln!(listed, "{name}\t{}", columns.iter().zip(&values).map(|(&at, values)| format!("{} {}", table.field_name(at).unwrap_or_default(), values.len())).collect::<Vec<_>>().join("\t")).unwrap();
-        let most = values.iter().map(Vec::len).max().unwrap();
-        let mut turn = 0;
-        let mut dressed = |row: &Stored, only: Option<usize>| {
-            turn += 1;
-            if turn % 3 == 0 {
-                let at = turn / 3 % columns.len();
-                if let Ok(row) = with_value(table, &bare(table, row, turn % 2 == 0), columns[at], &values[at][turn / 3 / columns.len() % values[at].len()]) { return row; }
+    let next = AtomicUsize::new(0);
+    let mut lines: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut lines = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(table) = TableId::ALL.into_iter().nth(at) else { return lines };
+                if let Some(line) = nested_table(table, exported, out) { lines.push((at, line)); }
             }
-            let mut row = row.clone();
-            for (at, &column) in columns.iter().enumerate().filter(|(at, _)| only.is_none_or(|only| only == *at)) {
-                if let Ok(other) = with_value(table, &row, column, &values[at][turn % values[at].len()]) { row = other; }
-            }
-            row
         };
-        let mut file = Vec::new();
-        for _ in 0..(3 * most / hosts.len()).max(1) {
-            let old: Vec<Stored> = hosts.iter().map(|row| dressed(row, None)).collect();
-            let mut new = Vec::new();
-            for row in &old {
-                match r.below(4) {
-                    0 if old.len() > 1 => {}
-                    1 => new.push(row.clone()),
-                    2 => new.push(dressed(row, Some(r.below(columns.len() as u64) as usize))),
-                    _ => new.push(dressed(row, None)),
-                }
-            }
-            if new.is_empty() { new.push(old[0].clone()); }
-            let old: Vec<Stored> = if old.len() > 1 { old.into_iter().filter(|_| r.below(6) != 0).collect() } else { old };
-            let (old_rows, new_rows) = (whole(table, old.len(), &joined(&old)).unwrap(), whole(table, new.len(), &joined(&new)).unwrap());
-            for (rows, count) in [(&old_rows, old.len()), (&new_rows, new.len())] {
-                let mut bytes = Vec::new();
-                rows.encode_rows(&mut bytes).unwrap();
-                file.extend_from_slice(&(count as u32).to_le_bytes());
-                file.extend(with_length(&bytes));
-            }
-            let (mut changes, mut deleted) = (Vec::new(), Vec::new());
-            new_rows.encode_changes(&old_rows, &mut changes, &mut deleted, None).unwrap();
-            file.extend(with_length(&changes));
-            file.extend(with_length(&deleted));
-        }
-        fs::write(out.join(format!("{name}.rows")), file).unwrap();
-        fs::copy(exported.join(format!("{name}.columns")), out.join(format!("{name}.columns"))).unwrap();
+        let threads: Vec<_> = (0..6).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    lines.sort();
+    lines.into_iter().map(|(_, line)| line + "\n").collect()
+}
+
+/// Where a value does not fit every row, a rule ties it to the key, and the rows at hand may know only some kinds of it:
+/// rows with a small number at every place of the key, each with a value built for it.
+fn other_keys(table: TableId, hosts: &[Stored], column: usize, r: &mut Draws) -> Vec<Stored> {
+    let value = &hosts[0].columns[column][4..];
+    let others = &hosts[1..];
+    if others.iter().filter(|row| with_value(table, row, column, value).is_err()).count() == 0 { return Vec::new(); }
+    let mut keys: BTreeSet<u128> = (0..table.key_bits()).flat_map(|place| (1..8).map(move |number| number << place)).collect();
+    keys.retain(|key| table.key_bits() == 128 || key >> table.key_bits() == 0);
+    let (mut found, tried) = (Vec::new(), keys.len());
+    for key in keys {
+        if hosts.iter().any(|row| row.key == key) { continue; }
+        let host = Stored { key, ..bare(table, &hosts[0], false) };
+        found.extend((0..32).find_map(|turn| built(table, &host, column, &[turn % 8], r)));
     }
-    listed
+    eprintln!("{table:?}: column {column} does not fit every row, {} of {tried} other keys have a row", found.len());
+    found
+}
+
+fn nested_table(table: TableId, exported: &Path, out: &Path) -> Option<String> {
+    let columns: Vec<usize> = table.schema().iter().enumerate().filter(|(_, kind)| format!("{kind:?}") == "Opaque").map(|(at, _)| at).collect();
+    if columns.is_empty() { return None; }
+    let name = format!("{table:?}");
+    let set = sets_of(&fs::read(exported.join(format!("{name}.rows"))).unwrap()).remove(0);
+    let mut hosts = stored(&whole(table, set.count, &set.new).unwrap()).unwrap();
+    assert_eq!(joined(&hosts), set.new, "{name} is stored in another form");
+    for row in stored(&whole(table, set.old_count, &set.old).unwrap()).unwrap() {
+        if hosts.iter().all(|host| host.key != row.key) { hosts.push(row); }
+    }
+    // The app's own samples have keys of every kind that a rule ties to a nested value.
+    for tick in 0..48 {
+        let Some(mut rows) = sample_extended_table(table, tick) else { continue };
+        rows.round_to_display();
+        let mut bytes = Vec::new();
+        if rows.encode_rows(&mut bytes).is_err() { continue; }
+        let Ok(rows) = whole(table, rows.len(), &bytes).and_then(|rows| stored(&rows)) else { continue };
+        for row in rows { if hosts.iter().all(|host| host.key != row.key) { hosts.push(row); } }
+    }
+    let mut r = Draws(0x51_7c_c1_b7_27_22_0a_95 ^ table as u64);
+    for &column in &columns {
+        let further = other_keys(table, &hosts, column, &mut r);
+        hosts.extend(further);
+    }
+    hosts.sort_by_key(|row| row.key);
+    let values: Vec<Vec<Stored>> = columns.iter().map(|&column| grown(table, &hosts, column, &mut r)).collect();
+    eprintln!("{name}: {} rows to grow in", hosts.len());
+    let line = format!("{name}\t{}", columns.iter().zip(&values).map(|(&at, values)| format!("{} {}", table.field_name(at).unwrap_or_default(), values.len())).collect::<Vec<_>>().join("\t"));
+    // The rows of each key: those that values grew in, and some with a value in every column that takes one.
+    let mut pool: BTreeMap<u128, Vec<Stored>> = BTreeMap::new();
+    for row in values.iter().flatten() { pool.entry(row.key).or_default().push(row.clone()); }
+    for turn in 0..3 * hosts.len().max(VALUES / 3) {
+        let mut row = hosts[turn % hosts.len()].clone();
+        for (values, &column) in values.iter().zip(&columns) {
+            let value = &values[r.below(values.len() as u64) as usize].columns[column][4..];
+            if let Ok(other) = with_value(table, &row, column, value) { row = other; }
+        }
+        pool.entry(row.key).or_default().push(row);
+    }
+    for rows in pool.values_mut() { for at in (1..rows.len()).rev() { rows.swap(at, r.below(at as u64 + 1) as usize); } }
+    let mut file = Vec::new();
+    for set in 0..pool.values().map(Vec::len).max().unwrap().div_ceil(2) {
+        let side = |side: usize| -> Vec<Stored> { pool.values().filter_map(|rows| rows.get(2 * set + side).or(if pool.len() == 1 { rows.last() } else { None })).cloned().collect() };
+        let (old, new) = (side(0), side(1));
+        let new = if new.is_empty() { old.clone() } else { new };
+        let (old_rows, new_rows) = (whole(table, old.len(), &joined(&old)).unwrap(), whole(table, new.len(), &joined(&new)).unwrap());
+        for (rows, count) in [(&old_rows, old.len()), (&new_rows, new.len())] {
+            let mut bytes = Vec::new();
+            rows.encode_rows(&mut bytes).unwrap();
+            file.extend_from_slice(&(count as u32).to_le_bytes());
+            file.extend(with_length(&bytes));
+        }
+        let (mut changes, mut deleted) = (Vec::new(), Vec::new());
+        new_rows.encode_changes(&old_rows, &mut changes, &mut deleted, None).unwrap();
+        file.extend(with_length(&changes));
+        file.extend(with_length(&deleted));
+    }
+    fs::write(out.join(format!("{name}.rows")), file).unwrap();
+    fs::copy(exported.join(format!("{name}.columns")), out.join(format!("{name}.columns"))).unwrap();
+    Some(line)
 }
 
 const IDS: [&str; 16] = ["1", "001", "01", "0", "00", "2819901234", "02819901234", "Local mod.mod", "dlc_alpha", "a/b", "c:", "..", " ", "x\u{1}y", "é", "dlc_beta"];
