@@ -73,7 +73,7 @@ priv fn RaidLaunch.choose(mut launch: RaidLaunch, game: u64) needs { engine.memo
             if found is .Ok(.Some(_)) { launch.selection.scan(mut launch.prints, slot, .Some(0)) }
         }
         for number in numbers {
-            let country = if number > std.u32.MAX.to_u64() { .None } else { (try countries.resolve(number.to_u32())).ok() }
+            let country: Option<engine.memory.Country> = if number > std.u32.MAX.to_u64() { .None } else { (try countries.resolve(number.to_u32())).ok() }
             if country is .Some(one) { launch.selection.mark(one.canonical_slot) } else { is_certified = false }
         }
     }
@@ -98,7 +98,7 @@ priv fn RaidLaunch.tell_sites(mut launch: RaidLaunch, at: collector.observe.even
     let rows: Vec<record.tables.domains.projects.RaidAirSiteRow> = Vec.with_capacity(sites.len())
     for one in sites { rows.push(record.tables.domains.projects.RaidAirSiteRow { canonical_slot: one.canonical_slot, ordinal: one.ordinal, list: one.list, base: one.base, container_capacity_raw: one.container_capacity_raw }) }
     let covers = launch.air_sites.covers<record.tables.domains.projects.RaidAirSiteRow>(launch.selection)
-    launch.air_sites.tell(.RaidAirSites, at, stretch, move covers, move rows)
+    launch.air_sites.tell(.RaidAirSites, at, stretch, covers, move rows)
 }
 pub fn RaidLaunch.settled(mut launch: RaidLaunch) { launch.stands = launch.told }
 pub fn RaidLaunch.forget(mut launch: RaidLaunch) {

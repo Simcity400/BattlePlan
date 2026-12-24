@@ -243,7 +243,7 @@ priv fn read_some(addresses: [u64]) -> Vec<History> needs { engine.memory.Game }
         match move read {
             .Ok(menu) => histories.push(History { area: 0, address: addresses[at], has_menu: true, menu: move menu, days: Days.nothing() })
             .Err(refused) => {
-                if !engine.air.MenuHistory.REFUSALS.contains(refused.why) { fail engine.memory.Refused { why: refused.why.clone() } }
+                if !engine.air.MenuHistory.REFUSALS.any({ why => why == refused.why }) { fail engine.memory.Refused { why: refused.why.clone() } }
                 histories.push(History { area: 0, address: addresses[at], has_menu: false, menu: no_menu(), days: Days.nothing() })
                 others.push(at)
             }

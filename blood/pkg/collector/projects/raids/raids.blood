@@ -178,7 +178,7 @@ fn Raids.count_refusals(mut raids: Raids, one: engine.air.RaidInstanceRow) {
 }
 pub fn Raids.completion(raids: Raids) -> RaidCompletion {
     let refused: u64 = 0
-    let refusals: Map<str, u64> = Map.new()
+    let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0u64..8 {
         if raids.refusals[i] == 0 { continue }
         refused += raids.refusals[i]
