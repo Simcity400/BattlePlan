@@ -1,0 +1,49 @@
+/// `land.army`: the size of each country's army in six measures, and on demand one of them split into its parts.
+///
+/// The value of the equipment goes through every design that a division holds, so a country's is only added up again when one of its
+/// designs or a price has changed.
+namespace facts.shared
+
+/// For whom expeditionary forces count: the country they belong to, or the one that commands them.
+@derive(Copy, Eq, Hash)
+pub enum ArmyCount { Owner, Host }
+/// What the part columns split: a measure by the kind of battalion, by the type of equipment, or by the army group.
+@derive(Copy, Eq, Hash)
+pub enum ArmyParts { Without, Line, Support, Equipment, GroupDivisions, GroupManpower, GroupStrength }
+/// The figures, by their places in the answer.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum ArmyMeasure { Battalions, Support, Divisions, Manpower, Strength, Equipment }
+pub fn ArmyMeasure.figure(measure: ArmyMeasure) -> u64 { std.arena.Ordinal.index(measure) }
+/// The part in the key of its line over time, `(slot << 32) | part`. Lines of parts have a `text_part` there.
+pub fn ArmyMeasure.line(measure: ArmyMeasure) -> u32 { sys.missing() }
+/// The parts that split a measure.
+pub fn ArmyMeasure.parts(measure: ArmyMeasure) -> ArmyParts { sys.missing() }
+
+/// What is said of a country without a row, in the table and in charts.
+pub const ARMY_ABSENT: str = "Army figures were not recorded for this country at this hour"
+/// Without parts the table of orders groups and the words of the game are not read.
+pub fn army_reads(parts: ArmyParts) -> Vec<facts.kit.Field> { sys.missing() }
+pub fn army_name_reads(parts: ArmyParts) -> Vec<facts.kit.Field> { sys.missing() }
+/// A row for each slot that somebody holds, in their order; its id is the slot. In a frame: nothing between two hours in which an army
+/// changes, else a pass over the totals, and with `Equipment` over the designs of the countries that changed.
+pub fn army(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour, count: ArmyCount, parts: ArmyParts) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn army_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What the part columns are called, their colours and pictures.
+pub fn army_part_names(tables: facts.kit.Tables, desk: Desk, answer: facts.kit.Answer, parts: ArmyParts) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
+/// Its lines over time.
+pub struct ArmyDrawing { count: ArmyCount, parts: ArmyParts }
+pub fn ArmyDrawing.of(count: ArmyCount, parts: ArmyParts) -> ArmyDrawing { ArmyDrawing { count, parts } }
+impl facts.sweep.Drawing for ArmyDrawing {
+    fn looks_at(drawing: ArmyDrawing) -> Vec<facts.kit.Field> { army_reads(drawing.parts) }
+    fn put_lines(mut _drawing: ArmyDrawing, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+}
+
+/// How the keys of figures of equipment and of divisions begin in `production.stat-panels`.
+pub const EQUIPMENT_STATS: str = "equipment/"
+pub const DIVISION_STATS: str = "division/"
+/// `production.stat-panels`: every figure of the game's designers, in the order of their panels. It follows from the content alone and is
+/// made once a recording.
+pub fn stat_panels(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Its key is the row's word.
+pub fn stat_panels_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+pub fn stat_panels_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

@@ -1,0 +1,46 @@
+/// Lines about modifiers as the game's tooltips write them: "Division Attack: +5%", in the order and the colour of the game.
+namespace facts.shared
+
+/// The definitions of modifiers at an hour, by their word and by their number. `DeskPart.Modifiers`. Made again only when one of its
+/// tables has changed.
+pub struct ModifierBook { by_token: Map<u32, ModifierDefinition>, by_number: Map<u32, u32>, features: Option<u32>, refused: Option<value.missing.Missing> }
+struct ModifierDefinition { number: u32, name_key: str, postfix_key: str, argument: str, flags: u32, precision: i32, feature: u32 }
+pub fn ModifierBook.refused(book: ModifierBook) -> Option<view value.missing.Missing> { sys.missing() }
+
+/// A line: `figure` as the files have it, `text` as the game writes it, or that the value is written into the name.
+@derive(Eq)
+pub struct ModifierLine { pub name: value.Value<value.Text>, pub figure: value.Value<value.number.Fixed>, pub text: value.Value<value.Text>, pub tone: game.values.modifiers.Tone }
+/// A line whose name says all, such as "Unlocks ..".
+pub fn ModifierLine.written(name: value.Value<value.Text>, figure: value.Value<value.number.Fixed>, tone: game.values.modifiers.Tone) -> ModifierLine { sys.missing() }
+/// `good`, `bad` or `neutral`, as the column `tone` has it.
+pub fn tone_word(tone: game.values.modifiers.Tone) -> str { match tone { .Good => "good", .Bad => "bad", .Neutral => "neutral" } }
+
+/// All lines of a block in the game's order, the tooltips last.
+///
+///     for line in desk.modifiers().block(values.block, desk.words()) { .. }
+///
+/// A line costs up to three texts. They are names: make them for the block that is looked at.
+pub fn ModifierBook.block(book: ModifierBook, block: facts.rules.ModifierBlock, words: Words) -> Vec<ModifierLine> needs { facts.kit.Content } { sys.missing() }
+/// The line of a modifier that the recording has by its number, or nothing when the game does not list it.
+pub fn ModifierBook.line(book: ModifierBook, number: u32, units: i64) -> Option<ModifierLine> needs { facts.kit.Content } { sys.missing() }
+
+/// The resources of the hour. `DeskPart.Resources`: made again only when their table or one of their words changes.
+pub struct Resources { of: Vec<Resource>, refused: Option<str> }
+/// `ordinal`: which of several with the same word it is, from 1 on.
+@derive(Eq)
+pub struct Resource { pub id: u32, pub token: Option<str>, pub ordinal: u32 }
+/// By number.
+pub fn Resources.all(resources: Resources) -> [Resource] from { resources } { sys.missing() }
+pub fn Resources.find(resources: Resources, id: u32) -> Option<view Resource> from { resources } { sys.missing() }
+/// What is said where a resource is not there.
+pub fn Resources.missing_why(resources: Resources) -> str { sys.missing() }
+/// The key of its column: `part:oil`, `part:oil#2`, `part:resource:7` where its word is not known.
+pub fn Resource.column_key(resource: Resource, prefix: str) -> str { sys.missing() }
+pub fn Resource.name(resource: Resource) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The name, or the word where it has none: a column always has a label.
+pub fn Resource.column_label(resource: Resource) -> str needs { facts.kit.Content } { sys.missing() }
+pub fn Resource.art(resource: Resource) -> Option<facts.kit.Art> { sys.missing() }
+/// The place among the colours for series by which every chart paints it.
+pub fn Resource.series(resource: Resource) -> u8 { sys.missing() }
+/// The picture for a column by its key alone.
+pub fn resource_column_art(key: str, prefix: str) -> Option<facts.kit.Art> { sys.missing() }

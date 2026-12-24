@@ -1,0 +1,43 @@
+/// Columns that many datasets have, word for word as the Rust app describes them to agents, and the descriptors of the datasets that all
+/// families share. A descriptor takes them in its place:
+///
+///     Descriptor { name: "air.missions", version: 2, choices: "", columns: [NAME, PAINT, ART, TAG, Column { key: "wings", .. }] }
+namespace facts.all
+
+pub const NAME: Column = Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+pub const PAINT: Column = Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+pub const ART: Column = Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+pub const TAG: Column = Column { key: "tag", label: "tag", kind: .Text, meaning: "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag" }
+pub const COMPOSITION: Column = Column { key: "composition", label: "composition", kind: .Text, meaning: "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole" }
+
+/// The production screen's category of a design: four texts and pictures in the order in which `facts.shared.push_category` puts them.
+pub const FACTORY: Column = Column { key: "factory", label: "Factories", kind: .Text, meaning: "The factories that build the design's production category: Military Factories or Dockyards, app labels for the game's two kinds of production line" }
+pub const CATEGORY: Column = Column { key: "category", label: "Category", kind: .Text, meaning: "The production screen's category of the design, named by the game's filter heading in the recording's localisation; a capital-ship design is a capital ship whatever its type" }
+pub const CATEGORY_ART: Column = Column { key: "category-art", label: "category-art", kind: .Art, meaning: "The production screen's checkbox icon for the category, drawn from the installed game" }
+pub const CATEGORY_KEY: Column = Column { key: "category-key", label: "category-key", kind: .Text, meaning: "The game's interface_category token of the category, for grouping in any language; the six follow the game's order" }
+
+/// The faction a country is in: its key and its name.
+pub const FACTION: Column = Column { key: "faction", label: "faction", kind: .Text, meaning: "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key" }
+pub const FACTION_NAME: Column = Column { key: "faction-name", label: "Faction", kind: .Text, meaning: "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why" }
+
+/// The columns of a table of parts (`facts.shared.PartKey`), with the dataset's own figure in its place.
+pub fn parts_columns(move figure: Column) -> Vec<Column> { sys.missing() }
+/// The four columns of a line about a modifier (`facts.shared.ModifierLine`): name, value, text and tone.
+pub fn modifier_columns() -> Vec<Column> { sys.missing() }
+/// The fifteen columns that the refits of ships are told in, in `naval.refit-history` and `production.spending`.
+pub fn refit_columns() -> Vec<Column> { sys.missing() }
+
+// The descriptors of `land.army`, `world.countries`, `world.factories`, `world.holders` and `production.stat-panels`.
+fn army_descriptor(count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts) -> Descriptor { sys.missing() }
+fn countries_descriptor() -> Descriptor { sys.missing() }
+fn factories_descriptor() -> Descriptor { sys.missing() }
+fn holders_descriptor(by_look: bool) -> Descriptor { sys.missing() }
+fn stat_panels_descriptor() -> Descriptor { sys.missing() }
+
+/// Which parts of the desk a dataset and its names need (`facts.shared.Desk`). Their columns come on top of `reads` and `name_reads`.
+pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
+        _ => []
+    }
+}

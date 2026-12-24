@@ -1,0 +1,87 @@
+/// What a view is, how it asks, and how a page has all of its views made.
+///
+/// Every family has one enum with a case for each of its views, and four functions on it (`SharedView` in `shared_views.blood` is the
+/// pattern). `views.all` lists the families, so nobody but the family itself changes a file for a new view.
+///
+///     pub fn AirView.sheet(view: AirView) -> views.shared.Sheet
+///     pub fn AirView.ask(view: AirView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks)
+///     pub fn AirView.make(view: AirView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture
+///         needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault }
+///
+/// `ask` says what the view wants to know. `make` finds the answers by the numbers that `ask` got for its questions, 0 for the first of
+/// each kind, and builds the picture. It is only called when an answer, a name or an option is another one than the last time.
+namespace views.shared
+
+@derive(Copy, Eq)
+pub enum Family { Bars, Table, Meter, Breakdown, Card, Flow, Matrix, Chart, Timeline, Lanes, Upgrades }
+
+/// A view as the list of all views and the settings know it. `label`: the word in the menu of views, such as "Race".
+pub struct Sheet {
+    pub kind: str
+    pub view: str
+    pub title: str
+    pub label: str
+    pub family: Family
+    pub offers: Vec<Offer>
+    pub prompt: Option<Prompt> = .None
+}
+/// What the widget says while `option` names nothing: "Choose a country to see its factories".
+pub struct Prompt { pub option: str, pub words: str }
+pub fn Sheet.reference(sheet: Sheet) -> settings.pages.ViewRef { settings.pages.ViewRef { kind: sheet.kind.clone(), view: sheet.view.clone() } }
+pub fn Sheet.offer(sheet: Sheet, name: str) -> Option<view Offer> from { sheet } { sys.missing() }
+/// The option in the widget's head, if the view has one.
+pub fn Sheet.measure(sheet: Sheet) -> Option<view Offer> from { sheet } { sys.missing() }
+/// The rows chosen in the widget's head, such as commanders or regions, with the word for several of them.
+pub fn Sheet.head_rows(sheet: Sheet) -> Option<(str, str)> { sys.missing() }
+pub fn Sheet.is_ranked(sheet: Sheet) -> bool { sheet.family == .Bars && (sheet.view == "race" || sheet.view == "mix") }
+/// The options about how it looks that a view has by itself: the highlighted country, changes of rank, names of countries.
+pub fn Sheet.looks(sheet: Sheet) -> Vec<Offer> { sys.missing() }
+/// All options as the pages keep them, those about looks last.
+pub fn Sheet.entries(sheet: Sheet) -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+/// What has to be chosen before the view can be asked, or nothing when all is there.
+pub fn Sheet.prompt_for(sheet: Sheet, options: Options) -> Option<value.body.Choice> { sys.missing() }
+/// Why a view was declared wrongly, for the test that goes through all of them.
+pub fn Sheet.fault(sheet: Sheet) -> Option<str> { sys.missing() }
+
+/// What is known before anything is asked: the hour, the countries, and who held what in all of the history. So a view asks for a
+/// country's rows or its page of a log at once, and nothing waits for a first answer.
+pub struct Known { pub hour: i32, pub world: view World, pub tenures: view facts.shared.Tenures, pub room: Room }
+/// How a widget's figures over time are asked: the points across its plot, and the hours that the page is zoomed to.
+@derive(Copy, Eq, Default)
+pub struct Room { pub across: u32 = 0, pub zoom: Option<(i32, i32)> = .None }
+
+/// The questions of a view, or of a page.
+pub struct Asks {
+    pub questions: facts.all.Questions
+    /// The view needs these answers before it knows the rest, because it follows a rule (`Unset.Follow`). It is asked once more
+    /// when they are there, with `led`.
+    pub waits: bool
+    /// By option: the key of the row that the rule chose. Empty the first time.
+    pub led: std.BTreeMap<str, str>
+}
+pub fn Asks.nothing() -> Asks { Asks { questions: facts.all.Questions {}, waits: false, led: std.BTreeMap.new() } }
+/// Each returns the number of the question among those of its kind.
+///
+///     let army = asks.rows(.Army { count: .Host, parts: .Line })          // 0
+///     let own = asks.rows_of(.Factories, facts.kit.Which.countries(slots))  // 1
+///     let line = asks.lines(.Fuel, chart_reach(options, on.room))          // 0 among the lines
+pub fn Asks.rows(mut asks: Asks, dataset: facts.all.Dataset) -> u64 { sys.missing() }
+pub fn Asks.rows_of(mut asks: Asks, dataset: facts.all.Dataset, move which: facts.kit.Which) -> u64 { sys.missing() }
+/// At another hour than the page's: where a range begins.
+pub fn Asks.rows_at(mut asks: Asks, dataset: facts.all.Dataset, move which: facts.kit.Which, hour: i32) -> u64 { sys.missing() }
+pub fn Asks.lines(mut asks: Asks, dataset: facts.all.Dataset, reach: facts.kit.Reach) -> u64 { sys.missing() }
+pub fn Asks.page(mut asks: Asks, dataset: facts.all.Dataset, move ask: facts.kit.PageAsk) -> u64 { sys.missing() }
+/// The rows of the country that is chosen, or none while its tag stands for nobody.
+pub fn Asks.rows_of_country(mut asks: Asks, dataset: facts.all.Dataset, options: Options, on: Known) -> u64 { sys.missing() }
+/// The rows that an option chooses from.
+pub fn Asks.choices(mut asks: Asks, choices: Choices) -> u64 { sys.missing() }
+
+/// Where the answers to a view's questions stand among those of the page.
+@derive(Eq, Default)
+pub struct Places { pub rows: Vec<u64> = [], pub lines: Vec<u64> = [], pub pages: Vec<u64> = [] }
+/// The questions of all views of a page, each once, however many ask it, and the places of each view's. A page asks them in one go
+/// (`Campaign.answers`), so every section of the recording is read once.
+///
+/// The order hangs on the views alone, not on the hour: the answers keep their places while the hour moves. It is made again only when
+/// an option or a widget changes.
+pub fn joined(asks: [Asks]) -> (facts.all.Questions, Vec<Places>) { sys.missing() }

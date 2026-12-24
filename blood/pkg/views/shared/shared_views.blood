@@ -1,0 +1,25 @@
+/// The views that belong to no family: Army Size and Factories. Every family's own list looks like this one.
+namespace views.shared
+
+@derive(Copy, Eq)
+pub enum SharedView { ArmyRace, ArmyMix, ArmyTable, ArmyLines, FactoriesRace, FactoriesMix, FactoriesCountry, FactoriesSources, FactoriesLines }
+pub const SHARED_VIEWS: [SharedView; 9] = [.ArmyRace, .ArmyMix, .ArmyTable, .ArmyLines, .FactoriesRace, .FactoriesMix, .FactoriesCountry, .FactoriesSources, .FactoriesLines]
+
+/// Made for each view once, when the list of all views is put together.
+pub fn SharedView.sheet(view: SharedView) -> Sheet { sys.missing() }
+/// Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn SharedView.ask(view: SharedView, options: Options, on: Known, mut asks: Asks) { sys.missing() }
+pub fn SharedView.make(view: SharedView, options: Options, on: Ground, mut work: Work) -> Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+
+/// The measure of army size that is chosen, for the families' views with the same option. `measure`: which figure of `land.army`.
+pub struct ArmyMeasured { pub measure: facts.shared.ArmyMeasure, pub label: str, pub unit: str, pub format: value.format.Format, pub scale: value.number.Scale }
+pub fn army_measured(options: Options) -> ArmyMeasured { sys.missing() }
+/// "Expeditionary Forces Count For", and the measure. `default`: `manpower`.
+pub const COUNT_FOR: str = "countFor"
+pub const MEASURE: str = "measure"
+pub fn count_for_option() -> Offer { sys.missing() }
+pub fn army_measure_option(default: str) -> Offer { sys.missing() }
+/// `land.army` as these options ask for it. `split`: with the parts of the measure.
+pub fn army_dataset(options: Options, split: bool) -> facts.all.Dataset { sys.missing() }
+/// What is said where a measure has no parts.
+pub const NO_BREAKDOWN: str = "No Breakdown"

@@ -1,0 +1,42 @@
+/// Designs that are named long after they were recorded: logs, and sums over a whole campaign, still show a design that the game has
+/// forgotten. What its name and picture follow from is kept with the row, and the name is made when somebody looks at it.
+///
+/// A dataset of one hour does not need this: `Designs.design` names a design that is there.
+namespace facts.shared
+
+pub enum DesignQuery {
+    /// The recording did not name it, and why.
+    Missing(str)
+    Read { name: DesignNameQuery, picture: DesignPictureQuery }
+}
+/// `append`: the suffix is written behind the name, as the game does for a design's later variants.
+pub enum DesignNameQuery { Failed(str), Made { base: DesignBase, append: bool, suffix: str } }
+/// A name of its own, or that of its type as the country in `tag` calls it.
+pub enum DesignBase { Own(str), Localised { tag: Option<str>, token: str } }
+/// Everything that the choice of a picture rests on, or why nobody could ask for one.
+pub enum DesignPictureQuery {
+    Asked(Box<facts.kit.DesignPicture>)
+    Unasked { why: str, entry: facts.kit.RecordedPicture }
+    Unpictured { why: str, entry: facts.kit.RecordedPicture, equipment: str, capital: bool }
+}
+
+/// What is recorded of a design at the hour of the tables. It asks the game's content nothing, so a finding can call it.
+///
+///     let query = designs.query(past.tables, holding, variant)
+///     book.keep(row, query.spelled())
+///
+/// A look at some rows for each design: call it when a row begins, not in every hour of a sweep.
+pub fn Designs.query(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> DesignQuery { sys.missing() }
+/// The design as `Designs.design` would have told it then. In a frame: nothing for a row that was named before.
+pub fn DesignQuery.design(query: DesignQuery) -> Design needs { facts.kit.Content } { sys.missing() }
+/// The bytes by which a finding keeps it, and back; nothing for bytes that are none. Equal queries have equal bytes, so a finding can
+/// keep each once.
+pub fn DesignQuery.spelled(query: DesignQuery) -> Vec<u8> { sys.missing() }
+pub fn DesignQuery.read(bytes: [u8]) -> Option<DesignQuery> { sys.missing() }
+
+/// The name of a design alone, for a text that shows no picture of it.
+pub fn Designs.design_name(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, variant: u64) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The slot of a country by its number in the game, or the words for one that is not known.
+pub fn country_slot(tables: facts.kit.Tables, country: u32) -> Result<u32, str> { sys.missing() }
+/// A bit of `VariantDefinitions.classifier_flags`: the design is a convoy.
+pub const CONVOY_FLAG: i64 = 1

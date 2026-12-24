@@ -1,0 +1,89 @@
+/// What the datasets of a page need besides their own tables: who holds which tag, the designs, the words of the game, the modifiers,
+/// the resources. It is worked out once an hour for all of them, and kept for as long as nothing changes that it rests on.
+///
+/// A dataset says which parts it needs (`Dataset.desk_parts`) and gets the desk to read from:
+///
+///     pub fn stockpile(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+///         let answer = facts.kit.Answer.new(at, DECIMALS)
+///         for slot in desk.holding().slots() { .. }
+///
+/// Its columns come with the parts: a dataset lists its own columns and calls `desk_reads` for the rest, so no list of columns is
+/// copied, and none is too short.
+///
+/// In a frame: a part that still holds costs one comparison. One that does not is made anew from its tables, and only that one.
+namespace facts.shared
+
+@derive(Copy, Eq, Ord)
+pub enum DeskPart {
+    /// `Holding`: which country holds which tag and slot.
+    Holding
+    /// The slots that are only kept free for a country (`facts.kit.vacant_slots`). Needs `Holding`.
+    Vacant
+    /// `Designs`: what the names and pictures of designs rest on.
+    Designs
+    /// `Words`: from a word of the game to its number. Only for whoever starts from the word; a number is looked up with `spelled`.
+    Words
+    Modifiers
+    Resources
+    /// `FactionNames`: the factions of the hour with what their names are made from.
+    Factions
+}
+/// Everything that these parts read, with what they need of each other. Each column once.
+pub fn desk_reads(parts: [DeskPart]) -> Vec<facts.kit.Field> { sys.missing() }
+
+/// Without a part it is empty. A desk belongs to the tables of one hour of a page, as `facts.all.Answers` keeps them.
+pub struct Desk {
+    at: record.file.RunHour
+    holding: Option<Laid<facts.kit.Holding>>
+    vacant: Option<Laid<Vec<u32>>>
+    designs: Option<Laid<Designs>>
+    words: Option<Laid<Words>>
+    modifiers: Option<Laid<ModifierBook>>
+    resources: Option<Laid<Resources>>
+    factions: Option<Laid<FactionNames>>
+}
+/// A part, and the hours of the desk's run in which it is right.
+struct Laid<T> { of: T, held: record.hour.Held }
+
+pub fn Desk.empty() -> Desk { Desk { at: record.file.RunHour { run: 0, hour: 0 }, holding: .None, vacant: .None, designs: .None, words: .None, modifiers: .None, resources: .None, factions: .None } }
+/// Makes these parts ready for the hour of the tables, which must hold the columns of `desk_reads(parts)`. What was there for another
+/// run is dropped, what still holds is kept.
+pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) { sys.missing() }
+/// A desk for one question, for whoever has none to keep.
+pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) -> Desk { sys.missing() }
+/// The hours in which these parts stay what they are: they belong into the `held` of every answer and all names made from them.
+pub fn Desk.held(desk: Desk, parts: [DeskPart]) -> record.hour.Held { sys.missing() }
+
+// Each stops the program when the part was not laid out: the dataset did not say that it needs it.
+pub fn Desk.holding(desk: Desk) -> view facts.kit.Holding { sys.missing() }
+pub fn Desk.vacant(desk: Desk) -> [u32] from { desk } { sys.missing() }
+pub fn Desk.designs(desk: Desk) -> view Designs { sys.missing() }
+pub fn Desk.words(desk: Desk) -> view Words { sys.missing() }
+pub fn Desk.modifiers(desk: Desk) -> view ModifierBook { sys.missing() }
+pub fn Desk.resources(desk: Desk) -> view Resources { sys.missing() }
+pub fn Desk.factions(desk: Desk) -> view FactionNames { sys.missing() }
+
+/// The slot of the country with this number in the game, when somebody holds it and it is not only kept free: the rule by which nearly
+/// every table by country places its rows. `Err` says why there is none; count such a row in `Answer.population.unplaced`.
+///
+/// Rust: `standing_slot` and its copies in the families. Needs `Holding` and `Vacant`, and `facts.kit.COUNTRY_READS`.
+pub fn Desk.standing_slot(desk: Desk, tables: facts.kit.Tables, country: u32) -> Option<u32> { sys.missing() }
+/// The same for all rows of a table: `country` is its column with the number. Rows come by slot and then in the table's order, and
+/// those without a place are counted in the answer, with the reason that people read. `what`: "production lines".
+///
+/// In a frame: a pass over the table's rows. Ask it once and keep the list for the rest of the answer.
+pub fn Desk.place_rows(desk: Desk, tables: facts.kit.Tables, table: facts.kit.Table, country: facts.kit.Field, what: str, mut answer: facts.kit.Answer) -> Vec<(u32, u32)> { sys.missing() }
+
+/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. Making it is a pass over the whole table of
+/// words, so it is made again only when that table has changed.
+pub struct Words { spellings: game.values.lexicon.Spellings, refused: Option<str> }
+/// The number of a word, or nothing when the recording does not have it. Fails when words were not recorded at this hour, or when two
+/// words are spelled alike.
+pub fn Words.number(words: Words, spelling: str) -> Option<u32> fails { game.Refused } { sys.missing() }
+/// For `facts.kit.Content.faction_template` and its like.
+pub fn Words.spellings(words: Words) -> view game.values.lexicon.Spellings { sys.missing() }
+/// A word that the app knows by its number: that number, once the recording has shown that it still is this word.
+pub fn fixed_word(tables: facts.kit.Tables, token: game.values.fixed_tokens.FixedToken) -> Result<u32, str> { sys.missing() }
+/// The spelling of a word, or nothing where it is not recorded or empty. `spelled` is the same for a type of equipment, whose absence is an
+/// error with words of its own.
+pub fn spelling(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> { sys.missing() }
