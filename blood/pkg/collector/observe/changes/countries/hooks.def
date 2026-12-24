@@ -78,7 +78,7 @@ HOOK(set_cosmetic_tag, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x7593e0
 HOOK(copy_country_colors, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x7593b0, u64, 4, (u64, u64, u64, u64))
 HOOK(resolve_graphical_culture, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x75a3e0, u64, 4, (u64, u64, u64, u64))
 HOOK(resolve_graphical_culture_2d, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x75a380, u64, 4, (u64, u64, u64, u64))
-HOOK(rebuild_localized_name, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x75e6d0, u64, 4, (u64, u64, u64, u64))
+HOOK(rebuild_localized_name, country_input_changes, NO_MARKS, WRITES, BOTH, 0x75e6d0, u64, 4, (u64, u64, u64, u64))
 HOOK(rebuild_subjects, country_input_changes, NO_MARKS, WRITES, BOTH, 0xdabf10, u64, 4, (u64, u64, u64, u64))
 HOOK(add_army, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x71ab10, u64, 4, (u64, u64, u64, u64))
 HOOK(remove_army, country_input_changes, NO_MARKS, WRITES, BEFORE, 0x747880, u64, 4, (u64, u64, u64, u64))

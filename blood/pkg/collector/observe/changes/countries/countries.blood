@@ -87,8 +87,10 @@ priv fn changes(receiver: engine.events.CountryInputMutationsReceiver, tables: u
 
 /// What hooks of other subjects say. Each is Rust's `Forward` of the same name.
 ///
-/// A country is made anew (`reset_country_appearance`, politics). It loses all that is kept of it.
+/// A country is made anew (`reset_country_appearance`, politics). It loses all that is kept of it. `country_was_reset` is for after the game's function.
+pub fn country_was_reset() needs { collector.slots.Native } { names_end() }
 pub fn country_reset(country: u64) needs { collector.observe.changes.Naming } {
+    names_begin()
     changed(.Country, IN_ALL, country, 0)
     let number = engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset))
     collector.observe.changes.touch_row(COUNTRY_RESETS, number)
@@ -295,7 +297,23 @@ pub fn set_cosmetic_tag_before(mut call: collector.core.Call) -> bool needs { co
 pub fn copy_country_colors_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
 pub fn resolve_graphical_culture_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
 pub fn resolve_graphical_culture_2d_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
-pub fn rebuild_localized_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { COUNTRY_NAMES.touch_also(ONLY); changes(.Country, IN_APPEARANCE, call); true }
+/// While a country's names are written nobody can read them, and the feed of events does so within hooks (`EventFeedNameWriters`, `EventFeedNameChanges`).
+priv fn names_begin() needs { collector.slots.Native } {
+    let _ = collector.slots.Slot.EventFeedNameWriters.add(1)
+    let _ = collector.slots.Slot.EventFeedNameChanges.add(1)
+}
+priv fn names_end() needs { collector.slots.Native } { let _ = collector.slots.Slot.EventFeedNameWriters.subtract(1) }
+pub fn rebuild_localized_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    names_begin()
+    COUNTRY_NAMES.touch_also(ONLY)
+    changes(.Country, IN_APPEARANCE, call)
+    true
+}
+pub fn rebuild_localized_name_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let _ = call
+    names_end()
+    true
+}
 pub fn rebuild_subjects_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Subjects, IN_APPEARANCE, call); true }
 pub fn rebuild_subjects_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Subjects, IN_APPEARANCE, call); true }
 pub fn add_army_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }

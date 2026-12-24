@@ -44,8 +44,23 @@ pub fn insert_border_conflict_before(mut call: collector.core.Call) -> bool need
 pub fn erase_border_conflict_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { state_changed(call.arguments[0], false, true); true }
 pub fn rebuild_owner_areas_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCES.touch_every(); true }
 pub fn initialize_provinces_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCES.touch_every(); true }
-pub fn set_state_owner_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { state_changed(call.arguments[0], true, true); collector.observe.changes.occupation.state_changed(call.arguments[0]); collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1]); true }
-pub fn set_state_owner_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1]); true }
+/// Whom it belonged to and why it goes is also an event.
+pub fn set_state_owner_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    state_changed(call.arguments[0], true, true)
+    collector.observe.changes.occupation.state_changed(call.arguments[0])
+    collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_begins(mut call) } }
+    }
+    true
+}
+pub fn set_state_owner_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.countries.state_owner_changed(call.arguments[0], call.arguments[1])
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { collector.observe.changes.causes.state_owner_ends(call) } }
+    }
+    true
+}
 pub fn set_state_controller_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { state_changed(call.arguments[0], true, false); collector.observe.changes.occupation.state_changed(call.arguments[0]); collector.observe.changes.countries.state_controller_changed(call.arguments[0], call.arguments[1]); true }
 pub fn set_state_controller_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.countries.state_controller_changed(call.arguments[0], call.arguments[1]); true }
 pub fn reset_state_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { state_changed(call.arguments[0], true, true); collector.observe.changes.occupation.state_changed(call.arguments[0]); collector.observe.changes.countries.state_reset(); true }
