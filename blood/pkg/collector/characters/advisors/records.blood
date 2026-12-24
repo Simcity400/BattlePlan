@@ -1,0 +1,124 @@
+/// Who is in office, who serves each country and who has served it (Rust: `appointed.rs`, `records.rs`). What was read stands as long as no hook tells of any character, any country's characters or the roster, and the game's lists of
+/// countries are the same: then neither the tables nor the game's records are looked at.
+namespace collector.characters.advisors
+
+priv const HIRED: record.tables.Table = .HiredAdvisors
+priv const SERVING: record.tables.Table = .CountryCharacters
+priv const RETIRED: record.tables.Table = .CountryRetiredCharacters
+/// What vouches for a table that was told of rows which stand.
+const VOUCHED: [u64; 1] = [1]
+
+/// Whether nobody at all was touched since a look. 0 is no look.
+priv fn is_untouched(watch: collector.timing.Watch, since: u32) -> bool needs { collector.timing.Marking } {
+    let touched: Vec<u64> = []
+    since != 0 && watch.touched(since, mut touched) && touched.is_empty()
+}
+
+struct Records {
+    /// The game's lists of countries, as they were when what follows was read.
+    priv lists: [engine.memory.List; 2]
+    /// The look as of which the advisers in office are right, and that for the other two. 0: they aren't.
+    priv looked: [u32; 2]
+    /// Whether they were right before this hour looked.
+    priv stands: [bool; 2]
+    /// What was read last, and how it ended: in office, serving, retired.
+    priv hired: Vec<engine.politics.CountryCharactersRow>
+    priv texts: Vec<u8>
+    priv serving: Vec<engine.politics.ActiveRow>
+    priv retired: Vec<engine.politics.ActiveRow>
+    priv outcomes: [engine.memory.Outcome; 3]
+    /// What was told last. The note of an adviser in office is his character, and its record has the two texts.
+    priv told_hired: collector.projection.Held<u32>
+    priv told_serving: collector.projection.Rows<record.tables.domains.intelligence.CountryCharacterRow>
+    priv told_retired: collector.projection.Rows<record.tables.domains.intelligence.CountryCharacterRow>
+}
+
+fn Records.new() -> Records {
+    Records {
+        lists: [engine.memory.List {}, engine.memory.List {}], looked: [0, 0], stands: [false, false], hired: [], texts: [], serving: [], retired: [], outcomes: [.Unavailable(NOT_READ), .Unavailable(NOT_READ), .Unavailable(NOT_READ)]
+        told_hired: collector.projection.Held.new(), told_serving: collector.projection.Rows.new(), told_retired: collector.projection.Rows.new()
+    }
+}
+
+/// Behind the closed gate.
+fn Records.walk(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(HIRED) { mut _times =>
+        records.look(at, mut withheld)
+        if !records.stands[0] { records.read_hired(at, mut withheld) }
+    }
+    times.timed(SERVING) { mut _times => if !records.stands[1] { records.read_others(at, mut withheld) } }
+}
+/// Asks who vouches for what is known.
+priv fn Records.look(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let lists = withheld.reading(HIRED, { => lists_of(at.game) })
+    if lists != .Some(records.lists) { records.looked = [0, 0] }
+    if lists is .Some(now) { records.lists = now }
+    for part in 0u64..2 {
+        let since = records.looked[part]
+        let is_right = is_untouched(collector.observe.changes.advisor_pools.ADVISOR_POOLS, since) && is_untouched(collector.observe.changes.characters.CHARACTERS, since) && collector.observe.changes.rosters.CHARACTER_ROSTER.is_same(collector.observe.changes.ONLY, since)
+        records.stands[part] = is_right
+        // What is right now is right as of this look.
+        records.looked[part] = if is_right { at.look } else { 0 }
+    }
+}
+/// `.None` when they can't be read. Then the walk says why.
+priv fn lists_of(game: u64) -> Option<[engine.memory.List; 2]> needs { engine.memory.Game } {
+    let countries = (try engine.country.CountryReader.new(game)).ok()?
+    .Some(countries.arrays())
+}
+priv fn Records.read_hired(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    records.hired.clear()
+    records.texts.clear()
+    let read = withheld.reading(HIRED, { => try engine.politics.CountryCharacters.walk(at.game, mut records.hired, mut records.texts) })
+    if read is .Ok(_) { records.looked[0] = at.look }
+    records.outcomes[0] = engine.memory.Outcome.of(read, mut records.hired, 0)
+}
+/// The two lists of records lie side by side, so they are read together.
+priv fn Records.read_others(mut records: Records, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    records.serving.clear()
+    records.retired.clear()
+    let ended = withheld.reading(SERVING, { => engine.politics.CountryCharacters.walk_records(at.game, mut records.serving, mut records.retired) })
+    if ended[0] is .Rows(_) && ended[1] is .Rows(_) { records.looked[1] = at.look }
+    records.outcomes[1] = ended[0].clone()
+    records.outcomes[2] = ended[1].clone()
+}
+
+fn Records.tell_hired(mut records: Records, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.HiredAdvisorRow> {
+    if records.stands[0] { if records.told_hired.carried(moment, VOUCHED) is .Some(on) { return .Same { on } } }
+    let told = tell_hired_rows(mut records.told_hired, moment, records.outcomes[0], records.hired, records.texts)
+    records.told_hired.vouch(VOUCHED)
+    told
+}
+priv fn tell_hired_rows(mut held: collector.projection.Held<u32>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.politics.CountryCharactersRow], texts: [u8]) -> collector.projection.Told<record.tables.domains.intelligence.HiredAdvisorRow> {
+    held.tell_noted(moment, outcome, rows, { row, mut record =>
+        record.text(texts[row.idea_start..row.idea_start + row.idea_len])
+        record.text(texts[row.slot_start..row.slot_start + row.slot_len])
+        (key_of(row.country, row.ordinal), .Some(row.character))
+    }, { row => record.tables.domains.intelligence.HiredAdvisorRow {
+        country: row.country
+        ordinal: row.ordinal
+        character: row.character
+        idea: texts[row.idea_start..row.idea_start + row.idea_len].to_vec()
+        slot: texts[row.slot_start..row.slot_start + row.slot_len].to_vec()
+    } })
+}
+priv fn key_of(country: u32, ordinal: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64() << 32 | ordinal.to_u64()) }
+
+fn Records.tell_serving(mut records: Records, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow> {
+    tell_records(mut records.told_serving, moment, records.stands[1], records.outcomes[1], records.serving)
+}
+fn Records.tell_retired(mut records: Records, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow> {
+    tell_records(mut records.told_retired, moment, records.stands[1], records.outcomes[2], records.retired)
+}
+priv fn tell_records(
+    mut kept: collector.projection.Rows<record.tables.domains.intelligence.CountryCharacterRow>, moment: collector.projection.Moment, stands: bool, outcome: engine.memory.Outcome, found: [engine.politics.ActiveRow]
+) -> collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow> {
+    if stands { if kept.carried(moment, VOUCHED) is .Some(on) { return .Same { on } } }
+    let told = kept.tell(moment, outcome, [record.tables.domains.intelligence.CountryCharacterRow { country: one.country, ordinal: one.ordinal, character: one.character } for one in found])
+    kept.vouch(VOUCHED)
+    told
+}
+
+fn Records.miss_hired(mut records: Records, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.intelligence.HiredAdvisorRow> { records.told_hired.missed(HIRED, moment, is_forced, why) }
+fn Records.miss_serving(mut records: Records, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow> { records.told_serving.missed(SERVING, moment, is_forced, why) }
+fn Records.miss_retired(mut records: Records, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow> { records.told_retired.missed(RETIRED, moment, is_forced, why) }

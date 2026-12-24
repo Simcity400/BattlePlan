@@ -64,8 +64,8 @@ priv fn read_paths(game: u64, leaders: [(u64, u64)], mut rows: Vec<engine.army.P
     engine.memory.Outcome.of(read, mut rows, 0)
 }
 
-/// Once the gate is open, after `walk` in the same hour.
-pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { collector.core.Reading } {
+/// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
+pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { std.sys.Clock } {
     let outcomes = std.mem.replace(mut headquarters.outcomes, [.Unavailable(NOT_READ), .Unavailable(NOT_READ)])
     let leader_portraits = times.timed(PORTRAITS) { mut _times => tell_portraits(mut headquarters.told_portraits, stretch.at(PORTRAITS, at.hour), outcomes[0], headquarters.portraits) }
     let leader_portrait_paths = times.timed(PATHS) { mut _times => tell_paths(mut headquarters.told_paths, stretch.at(PATHS, at.hour), outcomes[1], headquarters.paths) }
