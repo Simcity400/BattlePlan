@@ -54,7 +54,7 @@ priv fn refuse(site: engine.events.SiteId, why: str, army: u64, division: u64, n
 
 priv fn doing() -> u64 needs { collector.slots.Native } { collector.slots.Local.LossDoing.load() }
 priv fn starts(what: u64) needs { collector.slots.Native } { collector.slots.Local.LossDoing.store(doing() | what) }
-priv fn stops(what: u64) needs { collector.slots.Native } { collector.slots.Local.LossDoing.store(doing() & !what) }
+priv fn stops(what: u64) needs { collector.slots.Native } { collector.slots.Local.LossDoing.store(doing() & ~what) }
 /// Why a pool can't be looked at now.
 priv fn hindrance() -> Option<str> needs { collector.slots.Native } {
     if doing() & LOOKING != 0 { .Some(OVERLAP) } else if doing() >= ONE_DISCARD { .Some(IN_DESTRUCTOR) } else { .None }
@@ -62,7 +62,7 @@ priv fn hindrance() -> Option<str> needs { collector.slots.Native } {
 /// The marks of the deletion under way, if it is this division's.
 priv fn deletion_of(army: u64) -> Option<u64> needs { collector.slots.Native } {
     let now = collector.slots.Local.LossDeletion.load()
-    if now != 0 && now & !MARKS == army { .Some(now & MARKS) } else { .None }
+    if now != 0 && now & ~MARKS == army { .Some(now & MARKS) } else { .None }
 }
 priv fn is_ignored(army: u64) -> bool needs { collector.slots.Native } { (deletion_of(army) ?? 0) & IGNORED != 0 }
 
@@ -180,7 +180,7 @@ priv fn pool_into(mut note: collector.observe.events.notes.Note, site: engine.ev
     print
 }
 priv fn pool_ends(mut call: collector.core.Call, site: engine.events.SiteId, cause: game.values.equipment_destruction.Cause) -> bool needs { collector.observe.changes.Seeing } {
-    let text = call.kept[0] & !FALLING
+    let text = call.kept[0] & ~FALLING
     if text == 0 { return true }
     stops(LOOKING)
     let .Ok(writer) = try writer_of(site, call.arguments[0]) else { return true }
@@ -392,7 +392,7 @@ priv fn merge_ends(mut call: collector.core.Call) -> bool needs { collector.obse
     if call.kept[0] & OUTERMOST != 0 { stops(MERGING) }
     if call.kept[0] & LOOKED_AT == 0 { return true }
     stops(LOOKING)
-    let stocks = [call.kept[0] & !(LOOKED_AT | OUTERMOST), call.kept[1]]
+    let stocks = [call.kept[0] & ~(LOOKED_AT | OUTERMOST), call.kept[1]]
     let note = collector.observe.events.notes.Note.new()
     let read = try {
         let survivor = engine.memory.read<u64>(call.arguments[0]) ?? 0
@@ -515,7 +515,7 @@ priv fn discard_begins(mut call: collector.core.Call) -> bool needs { collector.
 priv fn discard_ends(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
     // What was seen of the deletion around it stays seen.
     let now = collector.slots.Local.LossDeletion.load()
-    collector.slots.Local.LossDeletion.store(if call.kept[0] & !MARKS == now & !MARKS { now } else { call.kept[0] })
+    collector.slots.Local.LossDeletion.store(if call.kept[0] & ~MARKS == now & ~MARKS { now } else { call.kept[0] })
     collector.slots.Local.LossDoing.store(doing() - ONE_DISCARD)
     if call.kept[1] != 0 { tell([head(DISCARDED, .DivisionFree), call.arguments[0], 0, 0, 0, 0]) }
     true
@@ -615,7 +615,7 @@ priv fn tell_strike(site: engine.events.SiteId, first: u64, text: u64) needs { e
 }
 /// The game's function is over. This comes before the pool's own event, which hands the note over.
 priv fn strike_looks(call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.core.Hooked } {
-    let text = call.kept[0] & !FALLING
+    let text = call.kept[0] & ~FALLING
     if call.kept[0] & FALLING == 0 || text == 0 { return true }
     provide { engine.memory.Known.Nothing } {
         let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { tell_strike(site, call.arguments[0], text) } }

@@ -98,14 +98,10 @@ test "divisions that become one lose only what is nowhere afterwards" {
 
 test "two threads that write into one stockpile leave nobody to say who took what" {
     let ledger = seasoned()
-    let basis = [
-        Item.ReturnBasis { site: .HqReturn, army: ARMY, division: DIVISION, owner: 3, rows: [row(7, 50)], reserves: Stock { pool: STOCK, owner: 3, rows: [] } }
-        Item.ReturnBasis { site: .HqReturn, army: OTHER, division: SECOND, owner: 3, rows: [row(7, 5)], reserves: Stock { pool: STOCK, owner: 3, rows: [] } }
-    ]
     let number: u64 = 0
-    for thread in [1u32, 2] {
+    for (thread, army, division) in [(1u32, ARMY, DIVISION), (2, OTHER, SECOND)] {
         ledger.play(number + 1, thread, .Begins(.HqReturn))
-        ledger.play(number + 2, thread, basis[thread.to_u64() - 1].clone())
+        ledger.play(number + 2, thread, .ReturnBasis { site: .HqReturn, army, division, owner: 3, rows: [row(7, 50)], reserves: Stock { pool: STOCK, owner: 3, rows: [] } })
         number += 2
     }
     ledger.play(5, 1, .ReturnEnds { site: .HqReturn, division: DIVISION, rows: [row(7, 55)] })

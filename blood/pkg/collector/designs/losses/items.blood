@@ -99,7 +99,7 @@ fn item_of(fields: [u64; 6], mut texts: Vec<u64>) -> Item needs { collector.memo
         }
         7 => .Delete { army: fields[1], division: fields[2], owner: low(fields[3]), lender: high(fields[3]), reason: if fields[0] >> 16 & 0xff != 0 { .Some(reason_in(fields[0])) } else { .None } }
         8 => .ScopeEnds { army: fields[1], has_scope: fields[0] >> 16 & 0xff != 0 }
-        9 => discard(fields, mut texts)
+        9 => discard_in(fields, mut texts)
         10 => .Discarded(fields[1])
         11 => .Queue { army: fields[1], division: fields[2], reason: reason_in(fields[0]) }
         12 => .Transfer { site, division: fields[2], owner: low(fields[3]), lender: high(fields[3]), disposition: std.arena.Ordinal.of(fields[0] >> 32 & 0xff) }
@@ -132,7 +132,7 @@ priv fn merge_basis(mut written: collector.observe.events.notes.Written) -> Item
     let main = written.long()
     .MergeBasis { survivor, division, owner, armies: move armies, deliveries: move deliveries, main, stocks: take_stocks(mut written) }
 }
-priv fn discard(fields: [u64; 6], mut texts: Vec<u64>) -> Item needs { collector.memory.Keeping } {
+priv fn discard_in(fields: [u64; 6], mut texts: Vec<u64>) -> Item needs { collector.memory.Keeping } {
     let flags = fields[0] >> 16 & 0xff
     let rows: Option<Result<Vec<engine.equipment.EquipmentEntryRow>, str>> = .None
     if flags & HAS_ROWS != 0 {

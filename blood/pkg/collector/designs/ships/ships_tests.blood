@@ -82,18 +82,20 @@ priv fn changed(told: collector.projection.Told<record.tables.domains.presentati
 }
 priv fn organisation_of(row: record.tables.domains.presentation.ShipModelRow) -> i64 { if row.counter is .Some(own) { own.maximum_organisation } else { -1 } }
 
+/// Whether this is the second ship with everything that `world` gives it.
+priv fn is_first_look(row: record.tables.domains.presentation.ShipModelRow) -> bool {
+    if row.ship != handle(1) || row.variant != DESIGN_HANDLE || row.hull_sprite != std.bytes.of_str("HULL") || row.fallback_sprite != std.bytes.of_str("destroyer") || organisation_of(row) != 10_000_000 { return false }
+    if row.subunit_index != .Value(.Some(2)) || row.has_criticals != .Value(.Some(0)) || row.air_capacity_kind != .Value(.None) { return false }
+    let .Value(.Some(hull)) = row.hull_variant else { return false }
+    hull.definition_index == .Some(1) && hull.version == .Some(0)
+}
+
 /// Some hours of the game, for the test of `collector.designs`. The watches of designs and of modifiers belong to others and aren't open, so both are looked at in every hour. The touches are there in case another test has opened them.
 fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let made = world()
     let unit = Ships.new()
     let told = play(mut unit, 20, 2, made)
-    assert told is .Whole(rows) && rows.len() == 2 && rows[1].ship == handle(1)
-    if told is .Whole(rows) {
-        let row: view record.tables.domains.presentation.ShipModelRow = rows[1]
-        assert row.variant == DESIGN_HANDLE && row.hull_sprite == std.bytes.of_str("HULL") && row.fallback_sprite == std.bytes.of_str("destroyer") && organisation_of(row) == 10_000_000
-        assert row.subunit_index == .Value(.Some(2)) && row.has_criticals == .Value(.Some(0)) && row.air_capacity_kind == .Value(.None)
-        assert row.hull_variant is .Value(.Some(hull)) && hull.definition_index == .Some(1) && hull.version == .Some(0)
-    }
+    assert told is .Whole(rows) && rows.len() == 2 && is_first_look(rows[1])
     assert play(mut unit, 21, 2, made) == .Same { on: 20 }
 
     // Nobody says that the first ship looks different now, and then somebody does.
