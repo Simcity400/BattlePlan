@@ -321,6 +321,22 @@ fn ship(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, (at, held): (usize,
             }
         });
     }
+    for (name, value) in &held.medal_bonuses {
+        let label = format!("Medals: {}", desk.catalogue.label(name));
+        m.labelled_part(&label, |m| {
+            let id = id.with(("medal bonus", name.as_str()));
+            if let Some(to) = super::advanced::typed(m, id, &label, *value) {
+                group(desk, None, &|group| {
+                    group.medal_bonuses.insert(name.clone(), to);
+                });
+            }
+            if m.icon_button(id.with("remove"), Icon::Close, &format!("Remove {label}"), false, Availability::Open).clicked() {
+                group(desk, None, &|group| {
+                    group.medal_bonuses.remove(name);
+                });
+            }
+        });
+    }
     let medals: Vec<(Option<String>, String)> =
         desk.catalogue.medals.iter().filter(|medal| !held.medals.contains(&medal.key)).map(|medal| (Some(medal.key.clone()), medal.name.clone())).collect();
     if !medals.is_empty() {
@@ -376,7 +392,7 @@ fn add(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, id: Id) {
                 Some(group) => group.count += 1,
                 None => {
                     let experience = force.ships.first().map_or(naval_setup::setup::TRAINED, |group| group.experience);
-                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, crew: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default(), harm: None });
+                    force.ships.push(Group::fresh(design, 1, experience));
                 }
             });
         }

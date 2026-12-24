@@ -422,6 +422,7 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
             notes.add("The recording does not hold how long some ships took to line up, so they join at once.");
         }
         ship.harm = sources.harm(seen, ship.id);
+        ship.medals = sources.medals(seen, ship.id);
         (ship.joins, ship.lines_up) = (member.joins, Some(member.waits.and_then(|hours| u32::try_from(hours).ok()).unwrap_or(0)));
         ships.push(ship);
     }

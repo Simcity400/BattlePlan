@@ -34,6 +34,7 @@ pub struct Afloat {
     pride: bool,
     damaged: bool,
     pub harm: Option<Harm>,
+    pub medals: BTreeMap<String, i64>,
 }
 
 fn share(part: i64, whole: i64) -> i64 {
@@ -73,6 +74,7 @@ impl Afloat {
             pride: countries.iter().any(|row| row.pride_of_the_fleet == ship.id),
             damaged: model.and_then(|model| recorded(&model.has_criticals)).is_some_and(|held| held != 0),
             harm: None,
+            medals: BTreeMap::new(),
         })
     }
 }
@@ -136,14 +138,14 @@ fn groups(ships: &[&Afloat], designs: &Designs, most: Option<i64>, notes: &mut N
             notes.add("Some ships have critical damage, but the recording holds the damaged parts only for ships in a battle, so none are marked.");
         }
         let experience = most.map_or(TRAINED, |most| share(ship.experience, most));
-        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, ship.crew, experience)), ship.harm.clone());
+        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, ship.crew, experience)), ship.harm.clone(), ship.medals.clone());
         groups.entry(key).or_default().push(ship.name.clone());
     }
-    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, crew, experience)), harm), names)| {
+    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, crew, experience)), harm, medal_bonuses), names)| {
         let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
         let mut names: Vec<String> = names.into_iter().flatten().collect();
         names.sort();
-        Group { design, count, strength, organisation, crew, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new(), harm }
+        Group { strength, organisation, crew, names, pride, medal_bonuses, harm, ..Group::fresh(design, count, experience) }
     });
     made.collect()
 }

@@ -4,7 +4,6 @@ use content_reader_key_names::equipment::ModuleXpRules;
 use content_reader_script::equipment_stats::{BUILD_COST_IC_STAT, stat_index};
 use naval_loadout::assemble::{applies, nation_bonuses};
 use naval_loadout::design::compose;
-use game_base::fixed5::SCALE;
 use game_naval::dice::Dice;
 use naval_setup::catalogue::{Catalogue, Role, Slot};
 use naval_setup::search::{Change, Found, Goal, Limits, Point, Progress, Request, Score};
@@ -314,19 +313,7 @@ impl<'a> Search<'a> {
             nation.designs.len() - 1
         };
         let experience = nation.forces[force].ships.first().map_or(20_000, |group| group.experience);
-        nation.forces[force].ships.push(Group {
-            design,
-            count: 1 + u32::try_from(chance.below(4)).unwrap_or(0),
-            strength: SCALE,
-            organisation: SCALE,
-            crew: SCALE,
-            experience,
-            names: Vec::new(),
-            damage: Default::default(),
-            pride: false,
-            medals: Default::default(),
-            harm: None,
-        });
+        nation.forces[force].ships.push(Group::fresh(design, 1 + u32::try_from(chance.below(4)).unwrap_or(0), experience));
     }
 
     fn reorder(&self, side: &mut Side, chance: &mut Chance) {
