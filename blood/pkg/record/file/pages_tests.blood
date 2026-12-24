@@ -66,6 +66,7 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
         for column in table.columns {
             let years = column.years.len()
             let before: Option<EpochEntry> = .None
+            let seen: u64 = 0
             for year in 0..years + 1 {
                 let list = container.epochs_written(column, year, years, mut unpacker)?
                 for entry in list.entries {
@@ -77,9 +78,17 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
                         }
                     }
                     before = .Some(entry)
+                    seen += 1
                 }
             }
             assert before is .Some(last) && (last.closed || !directory.finished)
+            for year in 0..year_of(directory.first, directory.through) + 1 {
+                for entry in container.epochs_of_year(column, directory.first, year, mut unpacker)?.entries {
+                    assert year_of(directory.first, entry.first) == year
+                    seen -= 1
+                }
+            }
+            assert seen == 0
         }
     }
     shared
