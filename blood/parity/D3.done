@@ -1,10 +1,11 @@
 Unit D3: pkg/draw/shapes and pkg/glyph/hint, and what they needed in pkg/glyph (faces, text, outline, fill, shape)
-commit       97a6c6cb64 on blood/D3, with t3/rewrite-repo-in-blood-1 at 9410a25958 merged last. Behind it only this file changed.
+commit       f54f6fda8f on blood/D3, with t3/rewrite-repo-in-blood-1 at 074dbab837 merged last. Behind it only this file changed.
 reference    19f46a0997 with apps/parity/D3/oracle (epaint 0.36.2, skrifa 0.44.0, harfrust 0.12.0, egui-wgpu 0.36.2, wgpu 30.0.1). Built anew after the
              first review: it asks each window's own egui context for its fonts, style and text options.
 compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
 card         NVIDIA GeForce RTX 5090, Vulkan, Windows. No other card and no Linux.
-programs     built from an empty store at 9abd5bc02e. Between it and the last commit only a comment and a test changed.
+programs     built from an empty store at 9abd5bc02e. Between it and the last commit only a comment, a test and other units' folders changed. A
+             program of f54f6fda8f repeated the six places, made-up:1, texts:1, installed:7 and the pictures of fields, map and made-up:1: 0 differ.
 reader       one; what they found is repaired (below). The repair has not been read yet.
 
 COMPARED (compare.py, commands in D3.toml)
