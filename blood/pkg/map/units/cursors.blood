@@ -1,0 +1,108 @@
+/// The game's own pointers over the map (Rust: viewer-playback-support/cursors.rs).
+namespace map.units
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum MapCursor { Normal, DragSelect, NoMove, AttackMove, AssignAir, PingOffensive, PingDefensive, FriendlyMove, MoveToEnemyProvince, AddUnits, ChainMove, ChainMoveNaval }
+priv const CURSOR_COUNT: u64 = 12
+
+pub fn MapCursor.action(cursor: MapCursor) -> exe.cursors.CursorAction {
+    match cursor {
+        .Normal => .Normal
+        .DragSelect => .DragSelect
+        .NoMove => .NoMove
+        .AttackMove => .AttackMove
+        .AssignAir => .AssignAir
+        .PingOffensive => .PingOffensive
+        .PingDefensive => .PingDefensive
+        .FriendlyMove => .FriendlyMove
+        .MoveToEnemyProvince => .MoveToEnemyProvince
+        .AddUnits => .AddUnits
+        .ChainMove => .ChainMove
+        .ChainMoveNaval => .ChainMoveNaval
+    }
+}
+
+/// A pointer's pictures, which of them follow one another, and for how many seconds each.
+priv struct MovingCursor {
+    frames: Vec<content.image.Cursor>
+    steps: Vec<(u32, f64)>
+    period: f64
+}
+/// All twelve, each with its pictures or the reason why it has none.
+pub struct Cursors {
+    /// By `MapCursor`. One without a picture has no steps.
+    held: Vec<MovingCursor>
+    /// By `MapCursor` why it has none, or empty.
+    whys: Vec<str>
+}
+
+/// A sixtieth of a second, in which the files count.
+priv const JIFFY: f64 = 1.0 / 60.0
+
+priv fn decode_pointer(path: str, bytes: [u8]) -> MovingCursor fails { content.Failure } {
+    let ending = ""
+    if std.text.rfind(path, ".") is .Some(dot) { ending = path[dot + 1..] }
+    let frames: Vec<content.image.Cursor> = []
+    let steps: Vec<(u32, f64)> = []
+    if std.text.eq_ignore_ascii_case(ending, "ani") {
+        let animated = content.image.decode_animated_cursor(bytes)?
+        for (frame, jiffies) in animated.steps { steps.push((frame, jiffies.to_f64() * JIFFY)) }
+        frames = move animated.frames
+    } else if std.text.eq_ignore_ascii_case(ending, "cur") {
+        frames.push(content.image.decode_cursor(bytes)?)
+        steps.push((0, std.f64.INFINITY))
+    } else { fail content.Failure.invalid("unsupported cursor file format") }
+    let period: f64 = 0.0
+    for (_, seconds) in steps { period += seconds }
+    MovingCursor { frames, steps, period }
+}
+
+priv fn read_pointer(layers: content.layers.Layers, table: Option<view exe.cursors.CursorTable>, why: str, action: exe.cursors.CursorAction) -> Result<MovingCursor, str> needs { content.Reading } {
+    let .Some(table) = table else { return .Err("${action.name()}: $why") }
+    let path = match (try table.path_for(action)) { .Ok(path) => path, .Err(refusal) => return .Err(refusal.why) }
+    let bytes = match (try layers.read(path)) { .Ok(bytes) => bytes, .Err(failure) => return .Err("${action.name()} ($path): ${failure.why}") }
+    match (try decode_pointer(path, bytes)) { .Ok(pointer) => .Ok(pointer), .Err(failure) => .Err("${action.name()} ($path): ${failure.why}") }
+}
+
+/// `table` is the list of the recording's own program. Without one `why` says so for all.
+pub fn Cursors.read(layers: content.layers.Layers, table: Option<view exe.cursors.CursorTable>, why: str) -> Cursors needs { content.Reading } {
+    let made = Cursors { held: [], whys: [] }
+    for at in 0..CURSOR_COUNT {
+        let cursor: MapCursor = std.arena.Ordinal.of(at)
+        let read = read_pointer(layers, table, why, cursor.action())
+        match move read {
+            .Ok(own) => {
+                made.held.push(own)
+                made.whys.push("")
+            }
+            .Err(reason) => {
+                made.held.push(MovingCursor { frames: [], steps: [], period: 0.0 })
+                made.whys.push(reason)
+            }
+        }
+    }
+    made
+}
+
+/// Which picture of a pointer is shown at a time, and in how many seconds the next one is due. None: it never changes.
+@derive(Copy, Eq)
+pub struct CursorNow { pub picture: u32, pub next: Option<f64> }
+pub fn Cursors.at(cursors: Cursors, cursor: MapCursor, seconds: f64) -> CursorNow fails { content.Refused } {
+    let at = std.arena.Ordinal.index(cursor)
+    let own: view MovingCursor = cursors.held[at]
+    if own.steps.is_empty() { fail content.Refused { why: cursors.whys[at].clone() } }
+    if own.steps.len() == 1 { return CursorNow { picture: own.steps[0].0, next: .None } }
+    let into = seconds.max(0.0).rem_euclid(own.period)
+    for (picture, length) in own.steps {
+        if into < length { return CursorNow { picture, next: .Some(length - into) } }
+        into -= length
+    }
+    let (picture, length) = own.steps[own.steps.len() - 1]
+    CursorNow { picture, next: .Some(length) }
+}
+
+/// Ask with what `Cursors.at` has answered for the same pointer.
+pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } { cursors.held[std.arena.Ordinal.index(cursor)].frames[picture.to_u64()] }
+
+/// Why pointers are missing, in the app's words.
+pub fn Cursors.refusals(cursors: Cursors) -> Vec<str> { [why.clone() for why in cursors.whys if !why.is_empty()] }

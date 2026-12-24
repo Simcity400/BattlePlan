@@ -1,0 +1,816 @@
+/// The lines of trade of the country that looks at the map, and the convoys on them.
+namespace map.units
+
+/// A stretch of a list.
+@derive(Copy, Eq)
+pub struct Span { pub first: u32, pub count: u32 }
+fn Span.range(span: Span) -> (u64, u64) { (span.first.to_u64(), span.first.to_u64() + span.count.to_u64()) }
+
+/// Counts a reason once more.
+pub fn tally(mut counts: std.BTreeMap<str, u64>, reason: str, more: u64) {
+    let before = counts.get_cloned(reason) ?? 0
+    counts.insert(reason.clone(), before + more)
+}
+
+/// Why a line is drawn, in the order of Rust's `trade_routes::Layer`.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Trade { Production, SupplyTransfer, Export, Import, LendLeaseGiven, LendLeaseReceived, MarketBought, MarketSold }
+priv const TRADES: u64 = 8
+/// As the app's lines name it.
+pub fn Trade.name(trade: Trade) -> str {
+    match trade {
+        .Production => "production"
+        .SupplyTransfer => "supply transfer"
+        .Export => "export"
+        .Import => "import"
+        .LendLeaseGiven => "lend-lease given"
+        .LendLeaseReceived => "lend-lease received"
+        .MarketBought => "market bought"
+        .MarketSold => "market sold"
+    }
+}
+priv fn Trade.color_define(trade: Trade) -> str {
+    match trade {
+        .Production => "TRADE_ROUTE_PRODUCTION_TRANSFER_COLOR"
+        .SupplyTransfer => "TRADE_ROUTE_SUPPLIES_TRANSFER_COLOR"
+        .Export => "TRADE_ROUTE_RESOURCE_EXPORT_COLOR"
+        .Import => "TRADE_ROUTE_RESOURCE_IMPORT_COLOR"
+        .LendLeaseGiven => "TRADE_ROUTE_LEND_LEASE_EXPORT_COLOR"
+        .LendLeaseReceived => "TRADE_ROUTE_LEND_LEASE_IMPORT_COLOR"
+        .MarketBought | .MarketSold => "TRADE_ROUTE_INTERNATIONAL_MARKET_COLOR"
+    }
+}
+/// Whether such a line is drawn for a route of this kind.
+priv fn Trade.admits(trade: Trade, kind: u8) -> bool {
+    match trade {
+        .Production | .LendLeaseGiven | .LendLeaseReceived => kind == NAVAL_ROUTE
+        .SupplyTransfer => true
+        .Export | .Import | .MarketBought | .MarketSold => kind == LAND_ROUTE || kind == NAVAL_ROUTE
+    }
+}
+/// Contracts of the market are drawn once for all that go the same way, and nobody counts their convoys.
+priv fn Trade.is_market(trade: Trade) -> bool { trade == .MarketBought || trade == .MarketSold }
+/// Which lines are drawn first.
+priv fn Trade.rank(trade: Trade) -> u32 {
+    match trade {
+        .Production => 0
+        .Import => 1
+        .Export => 2
+        .LendLeaseReceived => 3
+        .LendLeaseGiven => 4
+        .MarketBought => 5
+        .MarketSold => 6
+        .SupplyTransfer => 7
+    }
+}
+
+/// How lines and convoys are drawn (NDefines.NGraphics).
+@derive(Copy, Eq)
+pub struct TradeRouteDefines {
+    /// By `Trade`.
+    pub colors: [[f32; 4]; 8]
+    pub bad_color: [f32; 4]
+    pub hotspot_color: [f32; 4]
+    pub regional_threshold: i64
+    pub smoothness: i64
+    pub smoothing_passes: u32
+    pub line_offset: f32
+    pub most_lines: u32
+    pub intersect_distance: f32
+    pub convoys: ConvoyDefines
+}
+@derive(Copy, Eq)
+pub struct ConvoyDefines {
+    pub scale_factor: f32
+    pub most: i32
+    pub speed: f32
+    pub sleep: f32
+    pub route_offset: f32
+    /// UNITS_DISTANCE_CUTOFF
+    pub cutoff: f32
+}
+priv const GRAPHICS: str = "NGraphics"
+
+/// A number of the game's settings as the card takes it.
+fn finite_define(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } {
+    let value = defines.number(GRAPHICS, name)?.to_f32()
+    if !value.is_finite() { fail content.Failure.invalid("NDefines.$GRAPHICS.$name is not finite") }
+    value
+}
+/// A colour that stands there as hue, saturation and brightness or as four parts, for the card.
+priv fn trade_color(defines: content.defines_values.Defines, name: str) -> [f32; 4] needs { sys.maths.C } fails { content.Failure } {
+    let values = defines.numbers(GRAPHICS, name)?
+    let color: [f32; 4] = [0.0; 4]
+    if values.len() == 3 {
+        let own = map.base.hsv_to_rgb([values[0].to_f32(), values[1].to_f32(), values[2].to_f32()])
+        color = [own[0], own[1], own[2], 1.0f32]
+    } else if values.len() >= 4 {
+        color = [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), values[3].to_f32()]
+    } else {
+        fail content.Failure.invalid("NDefines.$GRAPHICS.$name requires three HSV or four RGBA components")
+    }
+    for channel in 0u64..3 { color[channel] = sys.maths.C.pow(color[channel], 2.2f32) }
+    for channel in color { if !channel.is_finite() { fail content.Failure.invalid("NDefines.$GRAPHICS.$name produces nonfinite RGBA") } }
+    color
+}
+pub fn TradeRouteDefines.read(defines: content.defines_values.Defines) -> TradeRouteDefines needs { sys.maths.C } fails { content.Failure } {
+    let colors: [[f32; 4]; 8] = [[0.0f32; 4]; 8]
+    for at in 0..TRADES {
+        let trade: Trade = std.arena.Ordinal.of(at)
+        colors[at] = trade_color(defines, trade.color_define())?
+    }
+    let passes = defines.int32(GRAPHICS, "TRADEROUTE_SMOOTHEN_PASSES")?
+    if passes < 0 { fail content.Failure.invalid("NDefines.NGraphics.TRADEROUTE_SMOOTHEN_PASSES is negative") }
+    let most_lines = defines.int32(GRAPHICS, "TRADE_ROUTE_MAX_LINES")?
+    if most_lines <= 0 { fail content.Failure.invalid("NDefines.NGraphics.TRADE_ROUTE_MAX_LINES is not positive") }
+    let bad_color = trade_color(defines, "TRADE_ROUTE_BAD_EFFICIENCY_ROUTE_COLOR")?
+    let hotspot_color = trade_color(defines, "TRADE_ROUTE_BAD_EFFICIENCY_HOTSPOT_COLOR")?
+    let regional_threshold = defines.fixed5(GRAPHICS, "TRADE_ROUTE_REGIONAL_BAD_EFFICIENCY_THRESHOLD")?
+    let smoothness = defines.fixed5(GRAPHICS, "TRADEROUTE_SMOOTHNESS")?
+    let line_offset = finite_define(defines, "TRADE_ROUTE_LINE_OFFSET")?
+    let convoys = ConvoyDefines {
+        scale_factor: finite_define(defines, "TRADE_ROUTE_NUM_CONVOYS_SCALE_FACTOR")?
+        most: defines.int32(GRAPHICS, "TRADE_ROUTE_MAX_NUM_CONVOYS")?
+        speed: finite_define(defines, "TRADE_ROUTE_CONVOY_SPEED")?
+        sleep: finite_define(defines, "TRADE_ROUTE_CONVOY_SLEEP_TIME")?
+        route_offset: finite_define(defines, "TRADE_ROUTE_CONVOY_ROUTE_OFFSET")?
+        cutoff: finite_define(defines, "UNITS_DISTANCE_CUTOFF")?
+    }
+    let intersect_distance = finite_define(defines, "TRADE_ROUTE_INTERSECT_DISTANCE_MULT")?
+    TradeRouteDefines { colors, bad_color, hotspot_color, regional_threshold, smoothness, smoothing_passes: passes.to_u32(), line_offset, most_lines: most_lines.to_u32(), intersect_distance, convoys }
+}
+
+/// The route of a line as the recording names it: country, class and the other end.
+@derive(Copy, Eq, Ord, Hash)
+pub struct RouteKey { pub country: u32, pub class: u8, pub other: u32 }
+/// As TradeRoutes holds it.
+pub fn RouteKey.key(key: RouteKey) -> record.file.Key { record.file.Key { high: key.country.to_u64() >> 24, low: key.country.to_u64() << 40 | key.class.to_u64() << 32 | key.other.to_u64() } }
+
+/// What a line is, for the card that a pointer brings up (M18). By place it goes with `TradeRoutes.ribbons.rows`.
+@derive(Copy, Eq)
+pub struct TradeLine { pub trade: Trade, pub route: RouteKey, pub client: u32 }
+
+/// A point at which a pointer finds a line, and how near it must come.
+@derive(Copy, Eq)
+pub struct TradeSample { pub at: [f32; 3], pub reach: f32, pub line: u32 }
+
+/// Convoys that sail along a line.
+@derive(Copy, Eq)
+pub struct ConvoyLine { pub seed: u32, pub count: u32, pub points: Span }
+
+pub struct TradeRoutes {
+    /// The lines, already in the order in which they are drawn.
+    pub ribbons: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    pub lines: Vec<TradeLine> = []
+    pub samples: Vec<TradeSample> = []
+    pub convoys: Vec<ConvoyLine> = []
+    /// What the points of `convoys` are a stretch of.
+    pub points: Vec<[f32; 2]> = []
+    /// The ship of all its convoys, by the culture of the country.
+    pub convoy: Option<EntityId> = .None
+    /// Lines that are not drawn, each reason with how often, and why there are none at all.
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    pub unavailable: Option<str> = .None
+    priv ways: WayStore = WayStore.new()
+    priv shapes: LineStore = LineStore.new()
+    priv provinces: TradeProvinces = TradeProvinces {}
+    priv room: TradeRoom = TradeRoom.new()
+    /// The regions or states of the route that is looked at.
+    priv steps: Vec<u32> = []
+}
+
+/// Which state each province has at the hour, and which sea lies before its port.
+priv struct TradeProvinces {
+    state_of: Vec<u32> = []
+    ports: Vec<u32> = []
+    states_mark: [u64; 2] = [0u64, 0u64]
+    fresh: Vec<u32> = []
+    rows: Vec<u32> = []
+    a: Vec<i64> = []
+    b: Vec<i64> = []
+}
+
+/// The memory in which an hour is worked out.
+priv struct TradeRoom {
+    rows: Vec<u32>
+    some: Vec<u32>
+    a: Vec<i64>
+    b: Vec<i64>
+    c: Vec<i64>
+    d: Vec<i64>
+    e: Vec<i64>
+    f: Vec<i64>
+    g: Vec<i64>
+    h: Vec<i64>
+    i: Vec<i64>
+    j: Vec<i64>
+    origins: Vec<OriginRow>
+    clients: Vec<ClientRow>
+    /// By `Trade` the clients of its lines, in the order of the recording.
+    by_trade: [Vec<u32>; 8]
+    groups: Vec<MarketGroup>
+    lines: Vec<LineRow>
+    exchanges: Vec<ExchangeRow>
+    efficiency: Vec<(u32, i64)>
+    /// By province how many lines run over it already, and which provinces have a number.
+    uses: Vec<u8>
+    used: Vec<u32>
+    marks: Vec<WayMark>
+    path: Vec<u8>
+}
+priv fn TradeRoom.new() -> TradeRoom {
+    TradeRoom {
+        rows: [], some: [], a: [], b: [], c: [], d: [], e: [], f: [], g: [], h: [], i: [], j: [], origins: [], clients: []
+        by_trade: [[], [], [], [], [], [], [], []], groups: [], lines: [], exchanges: [], efficiency: [], uses: [], used: [], marks: [], path: []
+    }
+}
+@derive(Copy)
+priv struct OriginRow { country: u32, state: u32, ordinal: u32, is_bad: bool, assigned: i32 }
+@derive(Copy)
+priv struct ClientRow { handle: u32, category: u8, owner: u32, other: u32, route: RouteKey, is_bad: bool, assigned: i32, owner_ordinal: Option<u32>, other_ordinal: Option<u32> }
+/// Contracts that go the same way: kind of route and the states at its ends.
+@derive(Copy)
+priv struct MarketGroup { kind: u8, source: u32, destination: u32, route: RouteKey, is_bad: bool }
+/// A line before its way is known. `row` is its route's row at the hour.
+@derive(Copy)
+priv struct LineRow { trade: Trade, row: u64, route: RouteKey, kind: u8, is_bad: bool, reverse: bool, assigned: i32, client: u32, order: (u32, u32) }
+@derive(Copy, Eq, Ord)
+priv struct ExchangeRow { client: u32, resource: u32, import_ordinal: u32, export_ordinal: u32 }
+
+priv const ORIGIN_LIST: map.hour.NumberColumn = map.hour.number(.ResourceOrigins, "list")
+priv const ORIGIN_BAD: map.hour.NumberColumn = map.hour.number(.ResourceOrigins, "bad")
+priv const ORIGIN_ASSIGNED: map.hour.NumberColumn = map.hour.number(.ResourceOrigins, "convoys_assigned")
+priv const ORIGIN_ORDINAL: map.hour.NumberColumn = map.hour.number(.ResourceOrigins, "ordinal")
+priv const CLIENT_CATEGORY: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "category")
+priv const CLIENT_OWNER: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "owner")
+priv const CLIENT_OTHER: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "other")
+priv const CLIENT_CLASS: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "route_class")
+priv const CLIENT_COUNTRY: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "route_country")
+priv const CLIENT_FAR: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "route_other")
+priv const CLIENT_BAD: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "bad")
+priv const CLIENT_ASSIGNED: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "convoys_assigned")
+priv const CLIENT_OWNER_ORDINAL: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "owner_ordinal")
+priv const CLIENT_OTHER_ORDINAL: map.hour.NumberColumn = map.hour.number(.ConvoyClients, "other_ordinal")
+priv const ROUTE_KIND: map.hour.NumberColumn = map.hour.number(.TradeRoutes, "kind")
+priv const ROUTE_FROM: map.hour.NumberColumn = map.hour.number(.TradeRoutes, "from")
+priv const ROUTE_TO: map.hour.NumberColumn = map.hour.number(.TradeRoutes, "to")
+priv const ROUTE_PATH: map.hour.ByteColumn = map.hour.bytes(.TradeRoutes, "path")
+priv const ROUTE_SOURCE: map.hour.NumberColumn = map.hour.number(.TradeRoutes, "source_state")
+priv const ROUTE_DESTINATION: map.hour.NumberColumn = map.hour.number(.TradeRoutes, "destination_state")
+priv const EFFICIENCY: map.hour.NumberColumn = map.hour.number(.RegionalConvoyEfficiency, "efficiency")
+priv const EXCHANGE_RESOURCE: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "resource")
+priv const EXCHANGE_IMPORT: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "import_ordinal")
+priv const EXCHANGE_EXPORT: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "export_ordinal")
+priv const CULTURE: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "graphical_culture")
+priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const PROVINCE_PORT: map.hour.NumberColumn = map.hour.number(.Provinces, "port_sea")
+
+/// The recorded kinds of lines and clients.
+priv const OWN_ORIGINS: i64 = 0
+priv const ORIGIN_CLASS: u8 = 0
+priv const SUPPLY_TRANSFER: u8 = 1
+priv const IMPORT: u8 = 2
+priv const LEND_LEASE: u8 = 4
+priv const MARKET: u8 = 6
+/// What a region lets through that nobody disturbs.
+priv const FULL_EFFICIENCY: i64 = 100000
+
+/// Whether a number of the recording means the country that looks (Rust: `Countries::viewed`). Fails when nobody knows whom it means.
+priv fn is_viewed(viewer: map.reads.Viewer, country: u32) -> bool fails { content.Refused } {
+    if country == 0 { return false }
+    let .Some(slot) = viewer.slot(country) else { fail content.Refused { why: "country $country has no CountryLinks row" } }
+    slot == viewer.ours
+}
+/// Whether two numbers mean the same country (Rust: `Countries::same`).
+priv fn is_same(viewer: map.reads.Viewer, a: u32, b: u32) -> bool fails { content.Refused } {
+    let slots: [Option<u32>; 2] = [.None, .None]
+    for at in 0u64..2 {
+        let country = if at == 0 { a } else { b }
+        if country == 0 {
+            if at == 0 { return false }
+            continue
+        }
+        let .Some(slot) = viewer.slot(country) else { fail content.Refused { why: "country $country has no CountryLinks row" } }
+        slots[at] = .Some(slot)
+    }
+    slots[0] == slots[1]
+}
+
+pub fn TradeRoutes.clear(mut routes: TradeRoutes) {
+    routes.ribbons.clear()
+    routes.lines.clear()
+    routes.samples.clear()
+    routes.convoys.clear()
+    routes.points.clear()
+    routes.convoy = .None
+    if !routes.refused.is_empty() { routes.refused = std.BTreeMap.new() }
+    routes.unavailable = .None
+}
+
+/// Makes the lines of an hour from the start (Rust: `build_lines`). The search for a way over the map is the dear part, 0.1 to 2 ms each: what
+/// it found stays in `routes` under the row and the provinces that it was made of, so an hour with the same routes searches nothing. Rust's
+/// `KeptStops`, the ribbons kept in the convoys layer and `sailed` (other convoys on the same lines) are all this. Limit for an hour with known
+/// ways: 0.3 ms.
+///
+/// `topology` as M4's part has it, or why not. `types` are those of `given.world.arrows()?.types`. `place` is `basis.stacks.at`. Columns: those
+/// of the convoys layer.
+pub fn TradeRoutes.read(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, topology: Result<TradeTopology, str>, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    routes.clear()
+    if topology is .Err(why) {
+        routes.unavailable = .Some("the content's province graph is unavailable: $why")
+        return
+    }
+    if (try routes.provinces.read(hour)) is .Err(withheld) {
+        routes.unavailable = .Some(withheld.why.clone())
+        return
+    }
+    let defines = match figures.routes {
+        .Ok(own) => own
+        .Err(why) => {
+            routes.unavailable = .Some("the trade-route defines cannot be read: $why")
+            return
+        }
+    }
+    let .Some(arrow) = types.find(map.view.ribbons.TRADE_ROUTE) else {
+        routes.unavailable = .Some("${map.view.ribbons.FILE} declares no arrowType ${map.view.ribbons.TRADE_ROUTE}")
+        return
+    }
+    if (try routes.room.read_rows(hour, viewer, mut routes.refused)) is .Err(withheld) {
+        routes.unavailable = .Some(withheld.why.clone())
+        return
+    }
+    if (try routes.room.make_lines(hour, viewer, mut routes.refused)) is .Err(withheld) {
+        routes.unavailable = .Some(withheld.why.clone())
+        return
+    }
+    if routes.room.lines.is_empty() { return }
+    routes.room.read_efficiency(hour, viewer, mut routes.refused)?
+    let .Ok(ground) = topology else { return }
+    routes.draw(hour, viewer, figures, basis, ground, defines, arrow, types, place)?
+    routes.shapes.let_go()
+}
+
+/// Which state and which port each province has, and by what the states are known.
+priv fn TradeProvinces.read(mut room: TradeProvinces, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let provinces = hour.whole(.Provinces)?
+    let rows = provinces.there(mut room.rows)
+    let states = provinces.numbers(PROVINCE_STATE)?.of_rows(rows, 0, mut room.a)
+    let ports = provinces.numbers(PROVINCE_PORT)?.of_rows(rows, 0, mut room.b)
+    let most: u64 = 0
+    for row in rows { most = std.num.max(most, provinces.key(row.to_u64()).low.to_u32().to_u64() + 1) }
+    // Numbers of provinces are small; one that is not has no place on the map.
+    if most > MOST_PROVINCES { most = MOST_PROVINCES }
+    room.fresh.clear()
+    while room.fresh.len() < most { room.fresh.push(NO_PLACE) }
+    room.ports.clear()
+    while room.ports.len() < most { room.ports.push(NO_PLACE) }
+    for at in 0..rows.len() {
+        let province = provinces.key(rows[at].to_u64()).low.to_u32().to_u64()
+        if province >= most { continue }
+        room.fresh[province] = states[at].to_u32()
+        if ports[at].to_i32() > 0 { room.ports[province] = ports[at].to_u32() }
+    }
+    if room.fresh == room.state_of { return }
+    std.mem.swap(mut room.fresh, mut room.state_of)
+    let mark: [u64; 2] = [1, 2]
+    for state in room.state_of { for at in 0u64..2 { mark[at] = mixed_in(mark[at] + at, state.to_u64()) } }
+    room.states_mark = mark
+}
+/// The game holds provinces in sixteen bits.
+priv const MOST_PROVINCES: u64 = 65536
+
+/// The rows of the hour that have to do with the country that looks, or of which nobody knows that.
+priv fn TradeRoom.read_rows(mut room: TradeRoom, hour: map.hour.Hour, viewer: map.reads.Viewer, mut refused: std.BTreeMap<str, u64>) fails { map.hour.Withheld } {
+    let origins = hour.whole(.ResourceOrigins)?
+    let clients = hour.whole(.ConvoyClients)?
+    let _ = hour.whole(.TradeRoutes)?
+    let _ = hour.whole(.RegionalConvoyEfficiency)?
+    room.origins.clear()
+    room.some.clear()
+    let rows = origins.there(mut room.rows)
+    let lists = origins.numbers(ORIGIN_LIST)?.of_rows(rows, 0, mut room.a)
+    for at in 0..rows.len() { if lists[at] == OWN_ORIGINS {
+        let country = origins.key(rows[at].to_u64()).low.to_u32()
+        let viewed = try is_viewed(viewer, country)
+        if viewed is .Err(why) { tally(mut refused, "a resource origin's country: ${why.why}", 1) }
+        if viewed == .Ok(true) { room.some.push(rows[at]) }
+    } }
+    let bad = origins.numbers(ORIGIN_BAD)?.of_rows(room.some, 0, mut room.b)
+    let assigned = origins.numbers(ORIGIN_ASSIGNED)?.of_rows(room.some, 0, mut room.c)
+    let ordinals = origins.numbers(ORIGIN_ORDINAL)?.of_rows(room.some, 0, mut room.d)
+    for at in 0..room.some.len() {
+        let key = origins.key(room.some[at].to_u64()).low
+        room.origins.push(OriginRow { country: key.to_u32(), state: (key >> 32).to_u32(), ordinal: ordinals[at].to_u32(), is_bad: bad[at] != 0, assigned: assigned[at].to_i32() })
+    }
+    room.origins.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    for at in 1..std.num.max(room.origins.len(), 1) { if room.origins[at].ordinal == room.origins[at - 1].ordinal {
+        tally(mut refused, "production native origin list positions are duplicated", 1)
+        room.origins.clear()
+        break
+    } }
+    room.read_clients(clients, viewer, mut refused)?
+}
+
+/// For which lines a client counts (Rust: `client_layers`): that of its owner, and that of the other side.
+priv fn sides_of(category: u8) -> Option<(Trade, Option<Trade>)> {
+    if category == SUPPLY_TRANSFER { return .Some((.SupplyTransfer, .None)) }
+    if category == IMPORT { return .Some((.Import, .Some(.Export))) }
+    if category == LEND_LEASE { return .Some((.LendLeaseGiven, .Some(.LendLeaseReceived))) }
+    if category == MARKET { return .Some((.MarketSold, .Some(.MarketBought))) }
+    .None
+}
+
+priv fn TradeRoom.read_clients(mut room: TradeRoom, clients: map.hour.TableAt, viewer: map.reads.Viewer, mut refused: std.BTreeMap<str, u64>) fails { map.hour.Withheld } {
+    room.clients.clear()
+    for at in 0..TRADES { room.by_trade[at].clear() }
+    room.some.clear()
+    let rows = clients.there(mut room.rows)
+    let categories = clients.numbers(CLIENT_CATEGORY)?.of_rows(rows, 0, mut room.a)
+    let owners = clients.numbers(CLIENT_OWNER)?.of_rows(rows, 0, mut room.b)
+    let others = clients.numbers(CLIENT_OTHER)?.of_rows(rows, 0, mut room.c)
+    for at in 0..rows.len() {
+        let .Some((own, far)) = sides_of(categories[at].to_u8()) else {
+            tally(mut refused, "a convoy client: convoy client category ${categories[at].to_u8()} has no layer", 1)
+            continue
+        }
+        // When one of the two is unknown the client counts for neither.
+        let is_own = try is_viewed(viewer, owners[at].to_u32())
+        if is_own is .Err(why) {
+            tally(mut refused, "a convoy client: ${why.why}", 1)
+            continue
+        }
+        let is_far = false
+        if far is .Some(_) {
+            let asked = try is_viewed(viewer, others[at].to_u32())
+            if asked is .Err(why) {
+                tally(mut refused, "a convoy client: ${why.why}", 1)
+                continue
+            }
+            is_far = asked == .Ok(true)
+        }
+        if is_own != .Ok(true) && !is_far { continue }
+        let place = room.some.len().to_u32()
+        room.some.push(rows[at])
+        room.clients.push(ClientRow {
+            handle: clients.key(rows[at].to_u64()).low.to_u32(), category: categories[at].to_u8(), owner: owners[at].to_u32(), other: others[at].to_u32()
+            route: RouteKey { country: 0, class: 0, other: 0 }, is_bad: false, assigned: 0, owner_ordinal: .None, other_ordinal: .None
+        })
+        if is_own == .Ok(true) { room.by_trade[std.arena.Ordinal.index(own)].push(place) }
+        if is_far && far is .Some(trade) { room.by_trade[std.arena.Ordinal.index(trade)].push(place) }
+    }
+    let classes = clients.numbers(CLIENT_CLASS)?.of_rows(room.some, 0, mut room.d)
+    let countries = clients.numbers(CLIENT_COUNTRY)?.of_rows(room.some, 0, mut room.e)
+    let ends = clients.numbers(CLIENT_FAR)?.of_rows(room.some, 0, mut room.f)
+    let bad = clients.numbers(CLIENT_BAD)?.of_rows(room.some, 0, mut room.g)
+    let assigned = clients.numbers(CLIENT_ASSIGNED)?.of_rows(room.some, 0, mut room.h)
+    let owner_ordinals = clients.numbers(CLIENT_OWNER_ORDINAL)?.of_rows(room.some, -1, mut room.i)
+    let other_ordinals = clients.numbers(CLIENT_OTHER_ORDINAL)?.of_rows(room.some, -1, mut room.j)
+    for at in 0..room.some.len() {
+        room.clients[at].route = RouteKey { country: countries[at].to_u32(), class: classes[at].to_u8(), other: ends[at].to_u32() }
+        room.clients[at].is_bad = bad[at] != 0
+        room.clients[at].assigned = assigned[at].to_i32()
+        room.clients[at].owner_ordinal = if owner_ordinals[at] >= 0 { .Some(owner_ordinals[at].to_u32()) } else { .None }
+        room.clients[at].other_ordinal = if other_ordinals[at] >= 0 { .Some(other_ordinals[at].to_u32()) } else { .None }
+    }
+}
+
+/// The routes of the hour, as far as a line asks for them.
+@derive(Copy)
+priv struct RouteRows { table: view map.hour.TableAt, kinds: map.hour.Numbers, sources: map.hour.Numbers, destinations: map.hour.Numbers }
+priv fn RouteRows.find(routes: RouteRows, key: RouteKey) -> Option<(u64, u8)> {
+    let .Some(row) = routes.table.find(key.key()) else { return .None }
+    .Some((row, (routes.kinds.value(row) ?? 0).to_u8()))
+}
+
+priv fn no_route_told(trade: Trade) -> str { "a ${trade.name()} line whose route has no TradeRoutes row" }
+
+/// Puts the lines together that have a route, in the order in which they are drawn (Rust: `lines`, and the head of `build_lines`).
+priv fn TradeRoom.make_lines(mut room: TradeRoom, hour: map.hour.Hour, viewer: map.reads.Viewer, mut refused: std.BTreeMap<str, u64>) fails { map.hour.Withheld } {
+    let table = hour.whole(.TradeRoutes)?
+    let routes = RouteRows { table, kinds: table.numbers(ROUTE_KIND)?, sources: table.numbers(ROUTE_SOURCE)?, destinations: table.numbers(ROUTE_DESTINATION)? }
+    room.lines.clear()
+    for at in 0..room.origins.len() {
+        let own = room.origins[at]
+        room.add_line(routes, .Production, RouteKey { country: own.country, class: ORIGIN_CLASS, other: own.state }, own.is_bad, false, own.assigned, 0, mut refused)
+    }
+    for at in 1..TRADES {
+        let trade: Trade = std.arena.Ordinal.of(at)
+        if trade != .Import && trade != .Export && !room.put_in_order(trade, mut refused) { continue }
+        if trade.is_market() {
+            room.group_contracts(trade, routes, mut refused)
+            continue
+        }
+        for turn in 0..room.by_trade[at].len() {
+            let own = room.clients[room.by_trade[at][turn].to_u64()]
+            let reverse = false
+            if own.category == IMPORT || own.category == LEND_LEASE {
+                let same = try is_same(viewer, if own.category == LEND_LEASE { own.other } else { own.owner }, own.route.country)
+                if same is .Err(why) {
+                    tally(mut refused, "a ${trade.name()} line's direction: ${why.why}", 1)
+                    continue
+                }
+                reverse = same == .Ok(true)
+            }
+            room.add_line(routes, trade, own.route, own.is_bad, reverse, own.assigned, own.handle, mut refused)
+        }
+    }
+    room.order_lines(hour, mut refused)
+}
+
+priv fn TradeRoom.add_line(mut room: TradeRoom, routes: RouteRows, trade: Trade, route: RouteKey, is_bad: bool, reverse: bool, assigned: i32, client: u32, mut refused: std.BTreeMap<str, u64>) {
+    let .Some((row, kind)) = routes.find(route) else {
+        tally(mut refused, no_route_told(trade), 1)
+        return
+    }
+    if !trade.admits(kind) { return }
+    room.lines.push(LineRow { trade, row, route, kind, is_bad, reverse, assigned, client, order: (0, 0) })
+}
+
+priv fn ClientRow.position(client: ClientRow, trade: Trade) -> Option<u32> { if trade == .LendLeaseReceived || trade == .MarketBought { client.other_ordinal } else { client.owner_ordinal } }
+
+/// Sorts the clients of a kind of line by their places in the game's own list. No when two have one place: then none is drawn.
+priv fn TradeRoom.put_in_order(mut room: TradeRoom, trade: Trade, mut refused: std.BTreeMap<str, u64>) -> bool {
+    let at = std.arena.Ordinal.index(trade)
+    let known: Vec<u32> = []
+    for place in room.by_trade[at] { if room.clients[place.to_u64()].position(trade) is .Some(_) { known.push(place) } else { tally(mut refused, "a ${trade.name()} line's native directional list position unavailable", 1) } }
+    let clients: view Vec<ClientRow> = room.clients
+    known.sort_by { a, b => (clients[a.to_u64()].position(trade) ?? 0).cmp(clients[b.to_u64()].position(trade) ?? 0) }
+    let is_double = false
+    for next in 1..std.num.max(known.len(), 1) { if clients[known[next].to_u64()].position(trade) == clients[known[next - 1].to_u64()].position(trade) { is_double = true } }
+    room.by_trade[at] = known
+    if is_double { tally(mut refused, "${trade.name()} native directional list positions are duplicated", 1) }
+    !is_double
+}
+
+/// One line for all contracts of the market between the same states.
+priv fn TradeRoom.group_contracts(mut room: TradeRoom, trade: Trade, routes: RouteRows, mut refused: std.BTreeMap<str, u64>) {
+    room.groups.clear()
+    for place in room.by_trade[std.arena.Ordinal.index(trade)] {
+        let own = room.clients[place.to_u64()]
+        let .Some((row, kind)) = routes.find(own.route) else {
+            tally(mut refused, no_route_told(trade), 1)
+            continue
+        }
+        if !trade.admits(kind) { continue }
+        let (.Some(source), .Some(destination)) = (routes.sources.value(row), routes.destinations.value(row)) else {
+            tally(mut refused, "a ${trade.name()} line's native endpoint states unavailable", 1)
+            continue
+        }
+        let same = room.groups.find_index({ held => held.kind == kind && held.source == source.to_u32() && held.destination == destination.to_u32() })
+        if same is .Some(at) {
+            if own.is_bad { room.groups[at].is_bad = true }
+        } else {
+            room.groups.push(MarketGroup { kind, source: source.to_u32(), destination: destination.to_u32(), route: own.route, is_bad: own.is_bad })
+        }
+    }
+    for at in 0..room.groups.len() {
+        let group = room.groups[at]
+        room.add_line(routes, trade, group.route, group.is_bad, false, 0, 0, mut refused)
+    }
+}
+
+/// Drops exports and imports whose place in the game's list is not recorded, and sorts all lines as the game draws them.
+priv fn TradeRoom.order_lines(mut room: TradeRoom, hour: map.hour.Hour, mut refused: std.BTreeMap<str, u64>) {
+    // A table that is not whole tells nothing, as in the Rust app.
+    if (try room.read_exchanges(hour)) is .Err(_) { room.exchanges.clear() }
+    let kept: u64 = 0
+    for at in 0..room.lines.len() {
+        let line = room.lines[at]
+        if line.trade == .Import || line.trade == .Export {
+            let client = line.client
+            let behind = room.exchanges.view_of().partition_point({ row => row.client <= client })
+            if behind == 0 || room.exchanges[behind - 1].client != client {
+                tally(mut refused, "a ${line.trade.name()} line's native exchange order: ResourceExchanges client $client unavailable", 1)
+                continue
+            }
+            let own = room.exchanges[behind - 1]
+            line.order = if line.trade == .Import { (0, own.import_ordinal) } else { (own.resource, own.export_ordinal) }
+        }
+        room.lines[kept] = line
+        kept += 1
+    }
+    room.lines.truncate(kept)
+    room.lines.sort_by { a, b => a.trade.rank().cmp(b.trade.rank()).then(a.order.cmp(b.order)) }
+}
+priv fn TradeRoom.read_exchanges(mut room: TradeRoom, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    room.exchanges.clear()
+    let table = hour.whole(.ResourceExchanges)?
+    let rows = table.there(mut room.rows)
+    let resources = table.numbers(EXCHANGE_RESOURCE)?.of_rows(rows, 0, mut room.a)
+    let imports = table.numbers(EXCHANGE_IMPORT)?.of_rows(rows, 0, mut room.b)
+    let exports = table.numbers(EXCHANGE_EXPORT)?.of_rows(rows, 0, mut room.c)
+    for at in 0..rows.len() {
+        room.exchanges.push(ExchangeRow { client: (table.key(rows[at].to_u64()).low >> 32).to_u32(), resource: resources[at].to_u32(), import_ordinal: imports[at].to_u32(), export_ordinal: exports[at].to_u32() })
+    }
+    // The rows come by key, so of several for one client the last one counts.
+    room.exchanges.sort_by { a, b => a.client.cmp(b.client) }
+}
+
+/// How well convoys come through each region, for the country that looks.
+priv fn TradeRoom.read_efficiency(mut room: TradeRoom, hour: map.hour.Hour, viewer: map.reads.Viewer, mut refused: std.BTreeMap<str, u64>) fails { map.hour.Withheld } {
+    room.efficiency.clear()
+    let table = hour.whole(.RegionalConvoyEfficiency)?
+    let values = table.numbers(EFFICIENCY)?
+    for row in table.there(mut room.rows) {
+        let key = table.key(row.to_u64()).low
+        let viewed = try is_viewed(viewer, (key >> 32).to_u32())
+        if viewed is .Err(why) { tally(mut refused, "a regional convoy efficiency's country: ${why.why}", 1) }
+        if viewed == .Ok(true) { room.efficiency.push((key.to_u32(), values.value(row.to_u64()) ?? 0)) }
+    }
+    // Several numbers of the recording may mean this country: the first row counts.
+    room.efficiency.sort_by { a, b => a.0.cmp(b.0) }
+}
+priv fn TradeRoom.efficiency_of(room: TradeRoom, area: u32) -> i64 {
+    let at = room.efficiency.view_of().partition_point({ row => row.0 < area })
+    if at < room.efficiency.len() && room.efficiency[at].0 == area { room.efficiency[at].1 } else { FULL_EFFICIENCY }
+}
+
+/// A line as it lies on the ground, with all that it was made of.
+priv struct LaidLine {
+    way: u32
+    marks: Vec<WayMark>
+    /// Its points on the ground: here a pointer finds it and convoys sail.
+    world: Vec<[f32; 3]>
+    /// The same points, 100,000 to a pixel. Whoever draws them smooths them once more, as for every ribbon.
+    drawn: Vec<[i64; 2]>
+    variants: Vec<u8>
+    refused: Option<str>
+    is_used: bool
+}
+/// The lines of this hour and the last ones.
+priv struct LineStore { lines: Vec<LaidLine>, points: Vec<[f32; 3]>, room: Vec<u8> }
+priv fn LineStore.new() -> LineStore { LineStore { lines: [], points: [], room: [] } }
+priv fn LineStore.find(store: LineStore, way: u32, marks: [WayMark]) -> Option<u64> { store.lines.find_index({ line => line.way == way && line.marks.view_of() == marks }) }
+/// Lets the lines go that the hour did not ask for, once they are more than those that it did.
+priv fn LineStore.let_go(mut store: LineStore) {
+    let used: u64 = 0
+    for line in store.lines { if line.is_used { used += 1 } }
+    if store.lines.len() > used * 2 + 64 { store.lines.retain({ line => line.is_used }) }
+    for line in mut store.lines { line.is_used = false }
+}
+
+/// Lays the lines and their convoys down, one after the other: where several run over one province they lie side by side.
+priv fn TradeRoutes.draw(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, topology: TradeTopology, defines: TradeRouteDefines, arrow: u32, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let table = hour.whole(.TradeRoutes)?
+    let (froms, tos, paths) = (table.numbers(ROUTE_FROM)?, table.numbers(ROUTE_TO)?, table.bytes(ROUTE_PATH)?)
+    let heights = basis.heights()
+    let movement = try basis.movement()
+    let crossing_of: Option<view content.map.movement.MovementMap> = if movement is .Ok(own) { .Some(own.map) } else { .None }
+    let ship: Option<Result<EntityId, str>> = .None
+    for province in routes.room.used { routes.room.uses[province.to_u64()] = 0 }
+    routes.room.used.clear()
+    let kind_of: view map.view.ribbons.ArrowType = types.rows[arrow.to_u64()]
+    for turn in 0..routes.room.lines.len() {
+        let line = routes.room.lines[turn]
+        routes.steps.clear()
+        if paths.value(line.row, mut routes.room.path) is .Some(bytes) { for at in 0..bytes.len() / 4 { routes.steps.push(std.bytes.load_u32_le(bytes, at * 4)) } }
+        let ground = WayGround { topology, regions: basis.regions, states: basis.states, pixels: basis.geometry, state_of: routes.provinces.state_of, ports: routes.provinces.ports, states_mark: routes.provinces.states_mark }
+        let way = routes.ways.find(WayAsk { kind: line.kind, from_: (froms.value(line.row) ?? 0).to_u32(), to: (tos.value(line.row) ?? 0).to_u32(), reverse: line.reverse, path: routes.steps }, ground)
+        match routes.ways.answer(way) {
+            .Err(why) => {
+                tally(mut routes.refused, "a ${line.trade.name()} line's route: $why", 1)
+                continue
+            }
+            .Ok(stops) => {
+                let .Some(own) = stops else { continue }
+                routes.room.mark_way(own, line, ground, defines.regional_threshold)
+            }
+        }
+        let known = routes.shapes.find(way, routes.room.marks)
+        if known is .None {
+            let made = routes.shapes.lay(way, routes.ways.answer(way), routes.room.marks, defines, heights, place, { from_, to => if crossing_of is .Some(own) { own.neighbour_crossing(from_, to) } else { .None } })
+            known = .Some(routes.shapes.lines.len())
+            routes.shapes.lines.push(move made)
+        }
+        let at = known ?? 0
+        routes.shapes.lines[at].is_used = true
+        if routes.shapes.lines[at].refused is .Some(why) {
+            tally(mut routes.refused, "a ${line.trade.name()} line's route: $why", 1)
+            continue
+        }
+        if !routes.put_ribbon(at, line, arrow, kind_of, types, defines) { continue }
+        if line.trade.is_market() { continue }
+        let count = convoy_count(line.assigned, defines.convoys)
+        if count == 0 { continue }
+        if ship is .None { ship = .Some(convoy_of(hour, viewer, figures)) }
+        match ship {
+            .Some(.Ok(entity)) => {
+                routes.convoy = .Some(entity)
+                let points = Span { first: routes.points.len().to_u32(), count: routes.shapes.lines[at].world.len().to_u32() }
+                for point in routes.shapes.lines[at].world { routes.points.push([point[0], point[2]]) }
+                routes.convoys.push(ConvoyLine { seed: routes.convoys.len().to_u32(), count, points })
+            }
+            .Some(.Err(why)) => tally(mut routes.refused, "convoys of a ${line.trade.name()} line: $why", 1)
+            .None => {}
+        }
+    }
+}
+
+/// Notes for each province of the way what decides where the line lies there. Each line counts for those that come behind it.
+priv fn TradeRoom.mark_way(mut room: TradeRoom, stops: Stops, line: LineRow, ground: WayGround, threshold: i64) {
+    room.marks.clear()
+    for at in 0..stops.provinces.len() {
+        let province = stops.provinces[at]
+        while room.uses.len() <= province.to_u64() { room.uses.push(0) }
+        let used = room.uses[province.to_u64()]
+        if used == 0 { room.used.push(province) }
+        room.uses[province.to_u64()] = used.wrapping_add(1)
+        let through = if at < stops.areas.len() { room.efficiency_of(stops.areas[at]) } else { FULL_EFFICIENCY }
+        room.marks.push(WayMark { used, in_port: ground.port(province) != NO_PLACE && ground.is_land(province), is_bad: line.is_bad && line.kind == NAVAL_ROUTE && through < threshold })
+    }
+}
+
+/// Lays a line on the ground.
+priv fn LineStore.lay(mut store: LineStore, way: u32, answer: view Result<Option<Stops>, str>, marks: [WayMark], defines: TradeRouteDefines, heights: map.base.HeightField, place: (u32, u32) -> Option<[f32; 3]>, crossing: (u32, u32) -> Option<[i32; 2]>) -> LaidLine {
+    let made = LaidLine { way, marks: marks.to_vec(), world: [], drawn: [], variants: [], refused: .None, is_used: true }
+    let .Ok(.Some(stops)) = answer else { return made }
+    if (try line_points(stops.provinces, marks, defines, heights.width.to_f32(), place, crossing, mut store.points)) is .Err(why) {
+        made.refused = .Some(why.why.clone())
+        return made
+    }
+    for point in store.points { made.drawn.push(map.view.ribbons.from_place(point)) }
+    line_variants(marks, mut made.variants)
+    shape_line(map.view.ribbons.Smoothing { smoothness: defines.smoothness, passes: defines.smoothing_passes }, mut made.drawn, mut made.variants, mut store.room)
+    for point in made.drawn {
+        let at = map.view.ribbons.to_world(point)
+        made.world.push([at[0], map.view.ribbons.ribbon_height(heights, at[0], at[1]), at[1]])
+    }
+    made
+}
+
+/// Adds a line that was laid down to those that are drawn, with the points at which a pointer finds it. No for one without a length.
+priv fn TradeRoutes.put_ribbon(mut routes: TradeRoutes, at: u64, line: LineRow, arrow: u32, kind: map.view.ribbons.ArrowType, types: map.view.ribbons.ArrowTypes, defines: TradeRouteDefines) -> bool {
+    let first = routes.ribbons.points.len()
+    routes.ribbons.points.append_copy(routes.shapes.lines[at].drawn)
+    let color = if line.is_bad { defines.bad_color } else { defines.colors[std.arena.Ordinal.index(line.trade)] }
+    let size = kind.size_of(routes.shapes.lines[at].drawn.len())
+    let ribbon = map.view.ribbons.Ribbon.plain(arrow, .TradeRoute, size, color)
+    ribbon.second = defines.hotspot_color
+    if routes.ribbons.add(types, first, ribbon) is .None { return false }
+    routes.ribbons.variants.append_copy(routes.shapes.lines[at].variants)
+    let place = routes.lines.len().to_u32()
+    routes.lines.push(TradeLine { trade: line.trade, route: line.route, client: line.client })
+    let reach = kind.width[0] * size * kind.reach * defines.intersect_distance
+    for point in routes.shapes.lines[at].world { routes.samples.push(TradeSample { at: point, reach, line: place }) }
+    true
+}
+
+/// How many ships are shown for so many convoys.
+fn convoy_count(assigned: i32, defines: ConvoyDefines) -> u32 {
+    if assigned == 0 { return 0 }
+    let scaled = (assigned.to_f32() * defines.scale_factor).round().to_i64()
+    let count = std.num.min(std.num.max(scaled, 1), defines.most.to_i64())
+    if count < 0 { 0 } else { count.to_u32() }
+}
+
+/// The ship of the convoys of the country that looks, by its culture.
+priv fn convoy_of(hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures) -> Result<EntityId, str> {
+    let culture = match (try viewed_culture(hour, viewer)) { .Ok(own) => own, .Err(withheld) => return .Err(withheld.why.clone()) }
+    let own = "${culture}_traderoute_convoy"
+    if figures.entity(own) is .Some(entity) { return .Ok(entity) }
+    if figures.entity(ANY_CONVOY) is .Some(entity) { return .Ok(entity) }
+    .Err("neither $own nor $ANY_CONVOY is a declared entity")
+}
+priv const ANY_CONVOY: str = "westerngfx_traderoute_convoy"
+
+priv fn viewed_culture(hour: map.hour.Hour, viewer: map.reads.Viewer) -> str fails { map.hour.Withheld } {
+    let table = hour.whole(.CountryAppearance)?
+    let cultures = table.bytes(CULTURE)?
+    let own: Option<u64> = .None
+    for row in 0..table.count {
+        if !table.holds(row) || (try is_viewed(viewer, table.key(row).low.to_u32())) != .Ok(true) { continue }
+        if own is .Some(held) && table.key(held) <= table.key(row) { continue }
+        own = .Some(row)
+    }
+    let .Some(row) = own else { fail map.hour.Withheld { why: "the viewed country has no CountryAppearance row" } }
+    let room: Vec<u8> = []
+    let bytes: [u8] = cultures.value(row, mut room) ?? []
+    let text = try std.bytes.to_str(bytes)
+    match text { .Ok(own_text) => own_text.clone(), .Err(_) => fail map.hour.Withheld { why: "the viewed country's graphical culture is not text" } }
+}
+
+/// The app's lines about what is not drawn.
+pub fn TradeRoutes.told(routes: TradeRoutes) -> Vec<str> {
+    let out: Vec<str> = []
+    if routes.unavailable is .Some(why) { out.push("Trade-route lines are not drawn: $why.") }
+    routes.refused.for_each { what, count => out.push("Trade-route lines: $count refused, $what.") }
+    out
+}
+
+/// The lines under the pointer, by their places in `lines`, rising (Rust: `trade_route_hit`). `width` is the map's. Only when the pointer
+/// moves: 20 us for 5,000 samples.
+pub fn TradeRoutes.under(routes: TradeRoutes, eye: [f32; 3], ray: [f32; 3], width: f32, mut found: Vec<u32>) {
+    found.clear()
+    for sample in routes.samples {
+        let point: [f32; 3] = [map.view.ribbons.beside(sample.at[0], eye[0], width), sample.at[1], sample.at[2]]
+        let (away, beside): (f32, f32) = (0.0, 0.0)
+        for axis in 0u64..3 { away += (point[axis] - eye[axis]) * (point[axis] - eye[axis]) }
+        let distance = away.sqrt()
+        for axis in 0u64..3 {
+            let off = point[axis] - (eye[axis] + ray[axis] * distance)
+            beside += off * off
+        }
+        // The samples of a line stand behind one another, and the lines rise.
+        if beside <= sample.reach * sample.reach && (found.is_empty() || found[found.len() - 1] != sample.line) { found.push(sample.line) }
+    }
+}
