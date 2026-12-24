@@ -2,6 +2,8 @@ namespace content.politics.names
 
 @derive(Eq)
 pub struct NameLists {
+    priv default: CountryNames
+    priv countries: std.BTreeMap<Vec<u8>, CountryNames>
     pub unknown: Vec<str>
 }
 
@@ -17,5 +19,105 @@ pub struct Pool {
     pub surnames: Vec<Vec<u8>>
 }
 
-pub fn read(layers: content.layers.Layers) -> NameLists needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn NameLists.draw(name_lists: NameLists, names: CountryNames, seed: i32) -> Option<([u8], [u8])> from { name_lists, names } { sys.missing() }
+priv fn CountryNames.has_names(names: CountryNames) -> bool { names.male.names.len() + names.female.names.len() != 0 && names.male.surnames.len() + names.female.surnames.len() != 0 }
+
+@derive(Copy)
+priv enum Node { Top, Names, Pool, Operation, Ace }
+
+priv fn pool_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "names" | "surnames" | "callsigns" | "first" | "second" => .List
+        "operation" => .Object(Node.Operation)
+        "prefix" | "offensive_operation_suffix" | "defensive_operation_suffix" | "naval_operation_suffix" | "use_geographical_default_operation_names" => .One
+        _ => .Skip
+    }
+}
+priv fn read_file(words: content.script.Vocabulary, input: [u8]) -> content.script.native.Read {
+    content.script.native.read<Node>(words, input, .SkipMark, .File(.Top), .None, { node, field =>
+        match node {
+            .Top => .Object(Node.Names)
+            .Names => match field.word() {
+                "male" | "female" => .Object(Node.Pool)
+                "ace" => .Object(Node.Ace)
+                _ => pool_field(field)
+            }
+            .Pool => pool_field(field)
+            .Operation => .List
+            .Ace => match field.word() {
+                "name" | "type" | "surname" | "callsign" | "is_female" => .One
+                _ => .Skip
+            }
+        }
+    })
+}
+priv fn append_strings(mut list: Vec<Vec<u8>>, items: [content.parser.Item], key: str) {
+    for item in items {
+        if item.keyword_is(key) && item.value.items() is .Some(inside) { for entry in inside { if entry.value.read_string() is .Some(text) { list.push(text) } } }
+    }
+}
+priv fn Pool.take(mut pool: Pool, value: content.parser.Value) {
+    if value.items() is .Some(items) {
+        append_strings(mut pool.names, items, "names")
+        append_strings(mut pool.surnames, items, "surnames")
+    }
+}
+priv fn CountryNames.take(mut names: CountryNames, value: content.parser.Value) {
+    if value.items() is .Some(fields) {
+        for field in fields { if field.keyword_is("male") { names.male.take(field.value) } else if field.keyword_is("female") { names.female.take(field.value) } }
+    }
+}
+
+pub fn read(layers: content.layers.Layers) -> NameLists needs { content.Reading } fails { content.Failure } {
+    let lists = NameLists { default: CountryNames.default(), countries: std.BTreeMap.new(), unknown: [] }
+    for path in content.politics.text_files(layers, "common/names/")? {
+        let bytes = layers.read(path)?
+        let read = read_file(layers.words(), bytes)
+        for item in read.items {
+            if item.keyword_is("default") {
+                lists.default.take(item.value)
+            } else if item.key is .Some(key) {
+                let names = CountryNames.default()
+                names.take(item.value)
+                lists.countries.insert(key.clone(), names)
+            }
+        }
+        if read.unsettled is .Some(cause) { lists.unknown.push("${content.politics.shown(path)}: ${cause.text()}") }
+    }
+    lists
+}
+
+pub fn NameLists.for_cosmetic(name_lists: NameLists, cosmetic_tag: str) -> Option<view CountryNames> from { name_lists } {
+    if cosmetic_tag.is_empty() { .None } else { name_lists.countries.get_view(std.bytes.of_str(cosmetic_tag)) }
+}
+pub fn NameLists.for_country(name_lists: NameLists, cosmetic_tag: str, tag: str) -> view CountryNames from { name_lists } {
+    if name_lists.for_cosmetic(cosmetic_tag) is .Some(names) { return names }
+    if name_lists.countries.get_view(std.bytes.of_str(tag)) is .Some(names) { return names }
+    name_lists.default
+}
+/// The first name and the surname that the game's random numbers give for a seed.
+pub fn NameLists.draw(name_lists: NameLists, names: CountryNames, seed: i32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let own = names.has_names()
+    if !own && !name_lists.default.has_names() { return .None }
+    let pool: view Pool = if own { names.male } else { name_lists.default.male }
+    if pool.names.is_empty() || pool.surnames.is_empty() { return .None }
+    let (first, second) = steps(seed.to_u32())
+    .Some((pool.names[drawn(first, second, pool.names.len())].clone(), pool.surnames[drawn(first, second.wrapping_add(1), pool.surnames.len())].clone()))
+}
+@overflow(wrap)
+priv fn steps(seed: u32) -> (u32, u32) {
+    let a = seed * 0x7EB8_DA44
+    let h1 = (a ^ (a >> 8)) + 0x10D8_365E
+    h1 = ((h1 << 8) ^ h1) * 0x6D22_F31B
+    let b = seed * 0x205A_D647
+    let h2 = ((b >> 8) ^ b) + 0xB4F3_C315
+    h2 = ((h2 << 8) ^ h2) * 0x387A_9F3A
+    ((h1 >> 8) ^ h1, (h2 >> 8) ^ h2)
+}
+@overflow(wrap)
+priv fn drawn(h1: u32, step: u32, count: u64) -> u64 {
+    let u = h1 + step * 0xB529_7A4D
+    u = ((u >> 8) ^ u) + 0x68E3_1DA4
+    u = ((u << 8) ^ u) * 0x1B56_C4E9
+    u = ((u >> 8) ^ u) * 0x92D6_8CA2
+    (((u >> 8) ^ u) & 0x7FFF_FFFF).to_u64() % count
+}
