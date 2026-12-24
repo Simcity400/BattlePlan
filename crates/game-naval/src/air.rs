@@ -140,6 +140,7 @@ struct Flight {
     wings: Vec<usize>,
     carrier: Option<usize>,
     joined: Option<i32>,
+    entered: Option<i32>,
     places: i32,
     readiness: i64,
     let_in: i64,
@@ -154,7 +155,7 @@ fn flights(wings: &[Wing]) -> Vec<Flight> {
         };
         match flights.iter_mut().find(together) {
             Some(flight) => flight.wings.push(at),
-            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, places: i32::MAX, readiness: 0, let_in: wing.let_in }),
+            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, entered: None, places: i32::MAX, readiness: 0, let_in: wing.let_in }),
         }
     }
     flights
@@ -339,6 +340,9 @@ impl<'a> Air<'a> {
         for at in 0..self.flights[side].len() {
             let Some(carrier) = self.flights[side][at].carrier else { continue };
             let member = &members[carrier];
+            if member.phase != Phase::Away {
+                self.flights[side][at].entered.get_or_insert(self.hours);
+            }
             if !member.phase.fighting() {
                 self.flights[side][at].readiness = 0;
                 continue;
@@ -351,6 +355,19 @@ impl<'a> Air<'a> {
             flights += 1;
         }
         (planes, if flights > 0 { ratio(fill, flights * SCALE) } else { 0 })
+    }
+
+    fn by_entry(&self, side: usize) -> Vec<usize> {
+        let flights = &self.flights[side];
+        let entered = |at: &usize| {
+            let flight = &flights[*at];
+            let ashore = flight.carrier.is_none();
+            let hour = if ashore { flight.joined.or(self.wings.sides[side][flight.wings[0]].joins) } else { flight.entered };
+            (hour.unwrap_or(i32::MAX), ashore)
+        };
+        let mut order: Vec<usize> = (0..flights.len()).collect();
+        order.sort_by_key(entered);
+        order
     }
 
     pub(crate) fn sorties(&self, side: usize, ship: usize) -> i64 {
@@ -703,7 +720,7 @@ impl Battle<'_> {
             .map(|(member, _)| member.hull.strength)
             .sum();
         let mut struck = false;
-        for at in 0..self.air.flights[side].len() {
+        for at in self.air.by_entry(side) {
             let flying = self.air.flying(side, at);
             let strikers = self.air.strikers(side, at, room);
             let armed = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &strikers, value) > 0;
