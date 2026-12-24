@@ -19,8 +19,10 @@ impl widget.core.Rows for Rows {
 
 /// Folds or opens what is below a heading.
 pub fn toggle_fold(mut folds: Vec<value.RowKey>, key: value.RowKey) { if folds.contains(key) { folds.retain { own => own != key } } else { folds.push(key.clone()) } }
-/// Obeys an input. What it asks of the page is answered; the page keeps `folds`.
+/// Obeys an input. What it asks of the page is answered; the page keeps `folds`. `given`: what `laid` was made of;
+/// with other rows nothing happens.
 pub fn obey_meters(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    if laid.stamp != given.stamp { return [] }
     let rows = Rows { given, laid }
     let event = w.obey(input, rows, f)
     let .Some(own) = event else { return [] }
@@ -50,6 +52,7 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
 /// The hover card of a row, if it says more than the row does or a click does something. `at`: where the row is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
 pub fn meter_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if l.stamp != given.stamp { return .None }
     let .Some(i) = row_at(Rows { given, laid: l }, key) else { return .None }
     let .Some(tip) = card_of(given, l, i) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }

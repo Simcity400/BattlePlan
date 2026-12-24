@@ -25,7 +25,7 @@ impl widget.core.Rows for Rows {
 
 /// Obeys an input. What it asks of the page is answered; the page keeps whose others are opened and whether the legend is.
 pub fn obey_flow(mut w: widget.core.Widget, mut opened: Option<(Side, u16)>, mut is_legend_open: bool, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
-    if input is .Wheel { .. } { return [] }
+    if input is .Wheel { .. } || laid.stamp != given.stamp { return [] }
     let rows = Rows { laid }
     let before = w.list.focus
     let event = w.obey(input, rows, f)
@@ -67,6 +67,7 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
 /// The hover card of a place, if it says more than the body does or a click does something. `at`: where the place is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
 pub fn flow_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met } {
+    if l.stamp != given.stamp { return .None }
     let .Some(target) = (Rows { laid: l }).target(key) else { return .None }
     let stops: Vec<(str, draw.marks.Rect)> = []
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = flow_legend_stops(l, cx) }

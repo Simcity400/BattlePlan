@@ -59,8 +59,10 @@ impl widget.core.Rows for Rows {
 }
 
 /// Obeys an input. What it asks of the page is answered; `given` tells how the bars are sorted now and whether the legend is
-/// open, and gets another stamp when that changed.
+/// open, and gets another stamp when that changed. It is the one that `laid` was made of: an input that comes when there are
+/// other rows already, but no layout of them, does nothing, and neither is there a hover card.
 pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direction)>, mut is_legend_open: bool, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    if laid.stamp != given.stamp { return [] }
     let rows = Rows { given, laid }
     let before = w.list.focus
     let event = w.obey(input, rows, f)
@@ -146,6 +148,7 @@ priv fn seen_facts(p: Placed, title: str, rank: Option<i64>, readout: Option<str
 /// The hover card of a place, if it says more than the row does or a click does something. `at`: where the place is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
 pub fn bars_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    if l.stamp != given.stamp { return .None }
     let .Some(target) = (Rows { given, laid: l }).target(key) else { return .None }
     let stops: Vec<(str, draw.marks.Rect)> = []
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = layout_legend_stops(l, cx) }

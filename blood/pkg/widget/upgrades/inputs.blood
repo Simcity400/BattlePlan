@@ -33,6 +33,7 @@ pub fn drawn_facts(now: Upgrades) -> Vec<widget.family.Drawn> needs { value.miss
 
 /// The hover card of a place, if it says more than the widget does. `at`: where the place is now.
 pub fn upgrades_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if l.stamp != given.stamp { return .None }
     let .Some(place) = l.stops.find_index({ own => own.target.key() == key }) else { return .None }
     let .Some(tip) = tip_of(given.now, l, l.stops[place].target) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }

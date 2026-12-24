@@ -14,6 +14,7 @@ impl widget.family.Keyed for Row {
 }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
 pub struct Layout {
+    priv stamp: draw.marks.Stamp
     priv spec: Spec
     priv shape: draw.marks.Stamp
     priv folds: Vec<value.RowKey>
@@ -281,6 +282,7 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
     }
     let is_folding = !held.is_empty() && held[0].folds != given.folds
     let l = Layout {
+        stamp: given.stamp
         spec: if old.is_steady { std.mem.replace(mut held[0].spec, Spec { label: "" }) } else { spec.clone() }, shape, folds: given.folds.clone(), body, lane, columns, tops, starts, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding
         hits, slots, turn, is_open: given.is_expanded, form: meters.form, rows: [], next_rows: [], next_form: .None, facts: all, lines, widths: each, measured, widest: widths, base
     }

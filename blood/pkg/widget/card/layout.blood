@@ -14,6 +14,7 @@ impl widget.family.Keyed for Row {
 }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
 pub struct Layout {
+    priv stamp: draw.marks.Stamp
     priv folds: Vec<value.RowKey>
     pub body: draw.marks.Rect
     priv g: CardGeo
@@ -406,6 +407,7 @@ pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     }
     let is_folding = !held.is_empty() && held[0].folds != given.folds
     let l = Layout {
+        stamp: given.stamp
         folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding, hits, row_slots
         turn, is_open: given.is_expanded, spec: card.spec.clone(), around: given.around.clone(), form: card.meters.form, rows: [], next_rows: [], next_form: .None, shared, plain, widths, heights, shown
     }
