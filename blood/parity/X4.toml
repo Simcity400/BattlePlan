@@ -61,6 +61,37 @@ name = "card"
 kind = "passes"
 what = "ours alone: `parity_x4 card` makes the pipelines of every technique in six forms on a card, each asked for twice, which has to give one, the cube for a slot without a picture, and which pictures a pass filters by hand; with OWN_SPIRV=0 and on Direct3D 12 the graphics library reads our words again itself, which holds them to its rules"
 
+[[case]]
+name = "cost"
+kind = "times"
+what = "`parity_x4 cost` and `x4 cost` (examples/x4/cost.rs), in turn on one machine: the table below"
+
+[cost]
+how = """
+25 December 2026, one Boat machine (Wine 9) with other work on it, both programs in turn, six runs of seven rounds each. The input is made.py's
+techniques, no text of the game. Wine counts no cycles of a thread, so these are the cycles that went by, of the best round of each run:
+the middle of the six runs, and Rust's divided by ours with the smallest and the largest run. Thousands of cycles, ours and Rust's."""
+table = [
+    "a technique at a start with a filled cache file: 450, 1001, 2.3 times as fast (2.1 to 3.1)",
+    "the same technique asked again of its effect (Store.compiled): 32, 43 for a hit in Rust's Cache.get, 1.4 times (1.2 to 1.5)",
+    "words for a plain pass: 115, 1095, 9.5 times (6.3 to 10.9); by rows: 185, 5139, 28 times (20 to 31); many sprites: 271, 6097, 23 times (20 to 25)",
+    "Compiled.settles, which a frame asks for each sprite: about 0.05 each, alike",
+    "streams of 6 vertices: 0.2, 0.7, 3.0 times; 600: 3.6, 13.9, 3.9 times; 60000: 1222, 2122, 1.7 times; without gaps: 865, 2105, 2.4 times; written in 60000 pieces: 2462, 5921, 2.4 times",
+    "vertices of a line of text, 6: 0.3, 0.5, 1.8 times; 600: 21.5, 42.4, 1.9 times; 60000: 2412, 4281, 1.8 times",
+]
+under_ten = """
+A start: of 450 about 115 are the stage's texts and their key, 130 reading and checking the answer, and the rest what is known of a stage,
+of which the clock's analysis is the largest part. The Rust app keeps all that in its file; ours keeps only what DXC wrote, as decided, so
+that a new version of the app compiles nothing. Opening the many small files was the largest part and is gone. Large meshes: most of it is
+memory that is touched for the first time. A frame asks nothing of this package but `joins`, `settles` and `Passes.ready`; 600 vertices of
+text cost about 6 microseconds."""
+reuse = """
+Rust's Cache.entries and Effect.compiled: Store.answers and Store.kept. Effect.variants: Store.variants. Effect.written: the same effect
+without edits, kept beside it. The shared pipelines of a card and the empty cube: Passes. Library.sources and Library.effects: Store.effect reads
+a file anew at each call; the map's basis (M1) keeps the effects it loaded. Not here: gpu.rs keeps the shader modules of a technique for passes that differ only in
+blending, depth or targets (`prepared`). Ours writes the words anew for each such pass, about 115 thousand cycles while a map loads, where
+Rust's second pass costs none and its first one 1095."""
+
 [[allowed]]
 part = "clock"
 approved = true
