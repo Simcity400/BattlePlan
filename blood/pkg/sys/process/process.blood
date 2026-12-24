@@ -2,17 +2,13 @@
 namespace sys.process
 
 pub shareable extern service Native {
-    /// Linux keeps a thread's level at 0: lowering it needs no right, but raising it again would.
     fn level() -> i32 = "sys_thread_level"
-    fn set_level(level: i32) -> i32 = "sys_thread_set_level"
-    /// The processors the thread may run on, as bits, and their group.
-    fn processors(mut mask: u64, mut group: u32) -> i32 = "sys_thread_processors"
-    fn set_processors(mask: u64, group: u32) -> i32 = "sys_thread_set_processors"
-    /// Those of the whole process. Where Windows has more than one group of them, as many bits as there are processors.
+    /// 0 when it was accepted, or the system's number for why not. Linux accepts all of them and stays at 0: lowering a
+    /// thread needs no right there, but raising it again would.
+    fn set_level(level: i32) -> u32 = "sys_thread_set_level"
+    /// The processors the process may run on, as bits. Where Windows has more than one group of them, as many bits as
+    /// there are processors.
     fn process_processors() -> u64 = "sys_process_processors"
-    fn one_group() -> i32 = "sys_one_group"
-    /// The processors of each core of a group, one word a core. Answers how many cores there are.
-    fn cores(group: u32, mut masks: [u64]) -> u64 = "sys_cores"
     /// Private bytes, their peak, the working set and its private part. Process 0 is this one. An older Windows does not
     /// know the private part; then it is the whole.
     fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
