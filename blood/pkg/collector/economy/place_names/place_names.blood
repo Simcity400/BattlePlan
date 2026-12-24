@@ -28,8 +28,9 @@ pub fn PlaceNames.read(mut names: PlaceNames, at: collector.observe.events.marke
     names.is_new = true
 }
 priv fn read_all(mut found: collector.economy.Found<engine.world.NameRow>, mut bytes: Vec<u8>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
     bytes.clear()
-    found.read(.ProvinceNames, mut times, mut withheld) { mut found => let read = try walk(game, mut found.rows, mut bytes); found.ends(read) }
+    times.timed(.ProvinceNames) { mut _inner => withheld.reading(.ProvinceNames, { => let read = try walk(game, mut found.rows, mut bytes); found.ends(read) }) }
 }
 priv fn walk(game: u64, mut rows: Vec<engine.world.NameRow>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if engine.world.Province.walk_names(game, mut rows, mut bytes).outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }

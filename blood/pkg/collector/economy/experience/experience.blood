@@ -37,7 +37,11 @@ pub fn Experience.read(mut experience: Experience, at: collector.observe.events.
     experience.pages.begin(events, .ExperienceGains)
     read_gains(mut experience.gains, mut experience.census, game, events, hour, mut times, mut experience.withheld)
     if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return }
-    experience.countries.read(.CountryExperience, mut times, mut experience.withheld) { mut found => let read = try engine.events.CountryExperienceStatus.walk(game, mut found.rows); found.ends(read) }
+    read_statuses(mut experience.countries, game, mut times, mut experience.withheld)
+}
+priv fn read_statuses(mut found: collector.economy.Found<engine.events.CountryExperienceStatusRow>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.CountryExperience) { mut _inner => withheld.reading(.CountryExperience, { => let read = try engine.events.CountryExperienceStatus.walk(game, mut found.rows); found.ends(read) }) }
 }
 
 /// What a tap has told. There may be thousands of them in an hour in which half the world trains.
@@ -46,7 +50,8 @@ priv struct Gain { owner: engine.events.ExperienceGainSitesOwner, branch: u64, a
 priv const GAIN: u64 = 1
 
 priv fn read_gains(mut found: collector.economy.Found<record.tables.domains.politics.CountryExperienceGainRow>, mut census: Census, game: u64, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    found.read(.CountryExperienceGains, mut times, mut withheld) { mut found => let read = try push_gains(game, events, hour, mut census, mut found.rows); found.ends(read) }
+    found.rows.clear()
+    times.timed(.CountryExperienceGains) { mut _inner => withheld.reading(.CountryExperienceGains, { => let read = try push_gains(game, events, hour, mut census, mut found.rows); found.ends(read) }) }
 }
 /// In an hour that doesn't follow the last one nobody can say what a country was given: its rows have no gains and aren't complete. An hour in which a gain couldn't be read has no rows; the countries are looked at all the same, so that the next one is
 /// complete.

@@ -1,0 +1,247 @@
+/// Who asks for fuel: the divisions, fleets and air bases of every country, and the armies that its divisions belong to, up to the last army group (Rust: `collector-economy/src/fuel_demand.rs`).
+///
+/// **What is kept as in Rust:** the wings over a region share the sums of its weather, one part reads the countries of its share with one look at the registry. **What is better:** the parts aren't joined into one list first. What belongs to a
+/// country is taken right out of the part that read it.
+namespace collector.economy.fuel
+
+priv enum Part { Countries(u32, u32), Navy, Topology }
+priv struct Errand { game: u64, part: Part }
+priv enum Captured {
+    Countries(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
+    Navy(Result<engine.fuel.FuelDemandNavy, engine.memory.Refused>)
+    Topology(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
+}
+priv struct Share { captured: Captured, withheld: collector.memory.Withheld }
+
+/// What this hour has read of it. Rust gives this room back after the hour, and so does whoever tells it.
+struct Asked {
+    countries: Vec<engine.fuel.FuelDemandCountries>
+    navy: Option<engine.fuel.FuelDemandNavy>
+    /// Without it the countries stand without their armies, and say why.
+    topology: Option<engine.fuel.FuelDemandTopology>
+    group_why: Option<str>
+    /// Why nobody's demand is known.
+    why: Option<str>
+}
+fn Asked.nothing() -> Asked { Asked { countries: [], navy: .None, topology: .None, group_why: .None, why: .None } }
+
+/// Behind the closed gate. The countries in up to eight shares, the fleets, and the chain of command, if there are threads to share them.
+fn Asked.capture(game: u64, mut withheld: collector.memory.Withheld) -> Asked needs { collector.core.Reading, collector.workers.Crews } {
+    let asked = Asked.nothing()
+    let countries = try engine.country.CountryReader.new(game)
+    let .Ok(reader) = countries else {
+        if countries is .Err(refused) { asked.why = .Some(refused.why.clone()) }
+        return asked
+    }
+    let is_helped = collector.economy.is_helped()
+    let parts = shares(reader.count(), if is_helped { 8 } else { 1 })
+    if is_helped {
+        let errands: Vec<Errand> = [Errand { game, part: move part } for part in move parts]
+        // One that trapped has ended the recording, and this capture is given up.
+        if collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for one in move done { asked.add(move one, mut withheld) } }
+        else { asked.why = .Some("fuel demand workers unavailable") }
+        return asked
+    }
+    for part in parts { asked.add(share_of(game, part), mut withheld) }
+    asked
+}
+priv fn shares(count: u32, most: u32) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let width = (count.saturating_sub(1) + most - 1) / most
+    for i in 0..most {
+        let from = 1 + i * width
+        if from < count { parts.push(.Countries(from, std.num.min(from + width, count))) }
+    }
+    parts.push(.Navy)
+    parts.push(.Topology)
+    parts
+}
+@c_fn("collector_fuel_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Share>(job, { move errand => share_of(errand.game, errand.part) }) } } ?? 0
+    }
+}
+priv fn share_of(game: u64, part: Part) -> Share needs { engine.memory.Game } {
+    let withheld = collector.memory.Withheld.nothing()
+    let captured = withheld.reading(.CountryFuel, { => capture_part(game, part) })
+    Share { captured: move captured, withheld: move withheld }
+}
+priv fn capture_part(game: u64, part: Part) -> Captured needs { engine.memory.Game } {
+    match part {
+        .Countries(from, to) => .Countries(try engine.fuel.FuelDemandCountries.capture(game, [slot for slot in from..to]))
+        .Navy => .Navy(try engine.fuel.FuelDemandNavy.capture(game))
+        .Topology => .Topology(try engine.fuel.FuelDemandTopology.capture(game))
+    }
+}
+/// A share that couldn't be read at all leaves nobody's demand, but for the chain of command.
+priv fn Asked.add(mut asked: Asked, move share: Share, mut all: collector.memory.Withheld) {
+    let Share { captured, withheld } = move share
+    all.add(withheld)
+    match move captured {
+        .Countries(.Ok(part)) => asked.countries.push(move part)
+        .Navy(.Ok(part)) => asked.navy = .Some(move part)
+        .Topology(.Ok(part)) => {
+            asked.group_why = part.owner_reason.clone()
+            asked.topology = .Some(move part)
+        }
+        .Topology(.Err(refused)) => asked.group_why = .Some(refused.why.clone())
+        .Countries(.Err(refused)) | .Navy(.Err(refused)) => if asked.why.is_none() { asked.why = .Some(refused.why.clone()) }
+    }
+}
+
+/// Where the rows of a country or an army stand, as pairs that are sorted. The rows of one keep their order.
+struct Index { countries: Vec<(u32, (u64, u64))>, fleets: Vec<(u32, u64)>, task_forces: Vec<(u32, u64)>, groups: Vec<(u32, u64)>, handles: Vec<(u64, u64)>, members: Vec<(u64, u64)>, children: Vec<(u64, u64)> }
+priv fn sorted<K: std.Ord + std.Clone, V: std.Ord + std.Clone>(move pairs: Vec<(K, V)>) -> Vec<(K, V)> {
+    pairs.sort()
+    pairs
+}
+priv fn of<K: std.Ord, V>(pairs: [(K, V)], key: K) -> [(K, V)] from { pairs } {
+    pairs[pairs.partition_point { one => one.0 < key }..pairs.partition_point { one => one.0 <= key }]
+}
+fn Asked.index(asked: Asked) -> Index {
+    let index = Index { countries: [], fleets: [], task_forces: [], groups: [], handles: [], members: [], children: [] }
+    if asked.why.is_some() { return index }
+    for part in 0..asked.countries.len() { for i in 0..asked.countries[part].countries.len() { index.countries.push((asked.countries[part].countries[i].country, (part, i))) } }
+    index.countries = sorted(std.mem.take(mut index.countries))
+    if asked.navy is .Some(navy) {
+        index.fleets = sorted([(navy.fleets[i].country, i) for i in 0..navy.fleets.len()])
+        index.task_forces = sorted([(navy.task_forces[i].country, i) for i in 0..navy.task_forces.len()])
+    }
+    if asked.topology is .Some(topology) {
+        let battle = topology.battle
+        for i in 0..battle.groups.len() { if topology.group_countries[i] is .Some(country) { index.groups.push((country, i)) } }
+        index.groups = sorted(std.mem.take(mut index.groups))
+        index.handles = sorted([(battle.groups[i].handle, i) for i in 0..battle.groups.len()])
+        index.members = sorted([(battle.members[i].group, i) for i in 0..battle.members.len()])
+        index.children = sorted([(battle.children[i].group, i) for i in 0..battle.children.len()])
+    }
+    index
+}
+
+/// What a country asks for. `instance` is which of its lives the stock was read of, for a country that isn't among them.
+fn Asked.read_of(asked: Asked, index: Index, country: u32, instance: Option<u32>) -> record.tables.domains.economy.FuelDemandRead {
+    let read: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+    let places = of(index.countries, country)
+    if places.is_empty() {
+        read.country_instance = instance
+        read.reason = std.bytes.of_str(asked.why ?? "fuel current demand country was not captured")
+        return read
+    }
+    let (_, (part, place)) = places[0]
+    let found = asked.countries[part]
+    let own = found.countries[place]
+    read.country_instance = own.instance
+    read.army_reason = words(own.army_reason)
+    read.air_reason = words(own.air_reason)
+    read.group_reason = words(asked.group_why)
+    read.divisions = [division_of(one, found.names) for one in found.divisions[own.divisions.start..own.divisions.start + own.divisions.length]]
+    if asked.navy is .Some(navy) {
+        read.navy_reason = words(navy.reason)
+        read.fleets = [fleet_of(navy.fleets[i], navy.names) for (_, i) in of(index.fleets, country)]
+        read.task_forces = [task_force_of(navy.task_forces[i], navy.names) for (_, i) in of(index.task_forces, country)]
+    }
+    if asked.topology is .Some(topology) {
+        let is_missing = false
+        let chosen = groups_for(topology, index, country, read.divisions, mut is_missing)
+        if is_missing && read.group_reason.is_empty() { read.group_reason = std.bytes.of_str("fuel demand referenced command or ancestor was not captured") }
+        read.groups = [group_of(topology, index, i) for i in chosen]
+    }
+    push_sites(found, own, mut read)
+    read
+}
+priv fn words(reason: Option<str>) -> Vec<u8> { if reason is .Some(why) { std.bytes.of_str(why) } else { [] } }
+priv fn name_of(name: Result<engine.memory.Span, engine.memory.Refused>, names: [u8]) -> (Option<Vec<u8>>, Vec<u8>) {
+    match name {
+        .Ok(span) => (.Some(span.of(names).to_vec()), [])
+        .Err(refused) => (.None, std.bytes.of_str(refused.why))
+    }
+}
+/// A value, or why there is none.
+priv fn known<T: std.Clone>(result: Result<T, engine.memory.Refused>) -> (Option<T>, Vec<u8>) {
+    match result {
+        .Ok(value) => (.Some(value.clone()), [])
+        .Err(refused) => (.None, std.bytes.of_str(refused.why))
+    }
+}
+priv fn division_of(one: engine.fuel.FuelDemandDivision, names: [u8]) -> record.tables.domains.economy.FuelDemandUnit {
+    let (rate_raw, reason) = known(one.rate)
+    let (name, name_reason) = name_of(one.name, names)
+    let (group, group_reason) = known(one.group)
+    record.tables.domains.economy.FuelDemandUnit { reference: one.reference, parent: 0, ordinal: one.ordinal, owners: one.owners, rate_raw, reason, name, name_reason, group, group_reason }
+}
+priv fn task_force_of(one: engine.fuel.FuelDemandTaskForce, names: [u8]) -> record.tables.domains.economy.FuelDemandUnit {
+    let (rate_raw, reason) = known(one.rate)
+    let (name, name_reason) = name_of(one.name, names)
+    record.tables.domains.economy.FuelDemandUnit { reference: one.reference, parent: one.fleet, ordinal: one.ordinal, owners: one.owners, rate_raw, reason, name, name_reason, group: .None, group_reason: [] }
+}
+priv fn fleet_of(one: engine.fuel.FuelDemandFleet, names: [u8]) -> record.tables.domains.economy.FuelDemandFleet {
+    let (name, name_reason) = name_of(one.name, names)
+    record.tables.domains.economy.FuelDemandFleet { reference: one.reference, name, name_reason }
+}
+
+/// The armies of a country, those that its divisions follow, and all above them, in the order of the walk. `is_missing` becomes true when one of them wasn't found.
+priv fn groups_for(topology: engine.fuel.FuelDemandTopology, index: Index, country: u32, divisions: [record.tables.domains.economy.FuelDemandUnit], mut is_missing: bool) -> Vec<u64> {
+    let battle = topology.battle
+    let wanted: Vec<u64> = [battle.groups[i].handle for (_, i) in of(index.groups, country)]
+    for division in divisions { if division.group is .Some(reference) { wanted.push(reference) } }
+    let seen: Set<u64> = Set.new()
+    let chosen: Vec<u64> = []
+    let next: u64 = 0
+    while next < wanted.len() {
+        let reference = wanted[next]
+        next += 1
+        if reference == 0 || !seen.insert(reference) { continue }
+        let places = of(index.handles, reference)
+        if places.is_empty() {
+            is_missing = true
+            continue
+        }
+        let place = places[0].1
+        chosen.push(place)
+        wanted.push(battle.groups[place].parent)
+    }
+    chosen.sort()
+    chosen
+}
+priv fn group_of(topology: engine.fuel.FuelDemandTopology, index: Index, place: u64) -> record.tables.domains.economy.FuelDemandGroup {
+    let battle = topology.battle
+    let group = battle.groups[place]
+    let (name, name_reason) = name_of(topology.group_names[place], topology.names)
+    record.tables.domains.economy.FuelDemandGroup {
+        reference: group.handle, country: group.country, parent: group.parent, army_group: group.is_army_group, name, name_reason
+        members: [battle.members[i].unit for (_, i) in of(index.members, group.handle)], children: [battle.children[i].child for (_, i) in of(index.children, group.handle)]
+    }
+}
+
+/// The air bases with their wings, and the regions over which these fly, each once and in the order in which they are met.
+priv fn push_sites(found: engine.fuel.FuelDemandCountries, own: engine.fuel.FuelDemandCountry, mut read: record.tables.domains.economy.FuelDemandRead) {
+    let numbers: Map<u64, u32> = Map.new()
+    for site in found.sites[own.sites.start..own.sites.start + own.sites.length] {
+        let wings: Vec<record.tables.domains.economy.FuelDemandWing> = []
+        for wing in found.wings[site.wings.start..site.wings.start + site.wings.length] {
+            let context: Option<u32> = .None
+            if wing.context is .Some(place) {
+                context = numbers.lookup(place)
+                if context.is_none() {
+                    context = .Some(read.contexts.len().to_u32())
+                    let _ = numbers.insert(place, read.contexts.len().to_u32())
+                    read.contexts.push(record.tables.domains.economy.FuelDemandContext { area: found.contexts[place].area, sums: found.contexts[place].sums })
+                }
+            }
+            wings.push(wing_of(wing, context, found.names))
+        }
+        read.sites.push(record.tables.domains.economy.FuelDemandSite {
+            list: site.list, ordinal: site.ordinal, base: site.base, container_owner: site.container_owner, capacity_raw: site.capacity, demilitarized: site.demilitarized, wings, reason: words(site.reason)
+        })
+    }
+}
+priv fn wing_of(one: engine.fuel.FuelDemandWing, context: Option<u32>, names: [u8]) -> record.tables.domains.economy.FuelDemandWing {
+    let (name, name_reason) = name_of(one.name, names)
+    let (owner, owner_reason) = known(one.owner)
+    let (inputs, reason) = known(one.inputs)
+    record.tables.domains.economy.FuelDemandWing {
+        reference: one.reference, owner: if owner is .Some((country, _)) { .Some(country) } else { .None }, country_override: if owner is .Some((_, overridden)) { .Some(overridden) } else { .None }, owner_reason
+        pool_ordinal: one.pool_ordinal, wing_ordinal: one.wing_ordinal, name, name_reason, inputs, context, reason
+    }
+}

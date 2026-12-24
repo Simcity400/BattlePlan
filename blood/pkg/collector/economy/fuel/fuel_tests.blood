@@ -1,0 +1,254 @@
+namespace collector.economy.fuel
+
+priv const GAME: u64 = 0x10000
+priv const COUNTRIES: u64 = 0x20000
+priv const LINKS: u64 = 0x21000
+priv const COUNTRY: u64 = 0x30000
+priv const STATUS: u64 = 0x40000
+priv const CONSUMERS: u64 = 0x41000
+priv const HISTORY: u64 = 0x42000
+
+/// Country 3 with its fuel. In this hour it got 7 from its states, and as much as `gained` altogether.
+priv fn world(gained: i64) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, GAME)
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, COUNTRIES, [0, COUNTRY])
+    made.put_64(GAME + engine.world.GameState.COUNTRY_LINKS.offset, LINKS)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 8, 4)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 12, 4)
+    for number in 0u64..4 { made.put_32(LINKS + number * 4, 0) }
+    made.put_32(LINKS + 4, 1)
+    made.put_32(LINKS + 12, 1)
+    made.put_64(COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    made.put_32(COUNTRY + engine.country.Country.ID.offset, 3)
+    made.put_32(COUNTRY + engine.country.Country.SURRENDER_TARGET.offset, 21)
+    made.put_64(COUNTRY + engine.country.Country.FUEL_STATUS.offset, STATUS)
+    for word in 0u64..0x1d { made.put_64(STATUS + word * 8, 0) }
+    made.put_64(STATUS, engine.fuel.CountryFuelStatus.VTABLE_RVA.at)
+    made.put_64(STATUS + 0x08, 500)
+    made.put_64(STATUS + 0x20, 7)
+    made.put_64(STATUS + 0x68, gained.to_u64())
+    made.put_64(STATUS + 0xe0, COUNTRY)
+    for (place, data, count) in [(0x48u64, CONSUMERS, 3u32), (0xb0, HISTORY, 24)] {
+        made.put_64(STATUS + place, data)
+        made.put_32(STATUS + place + 8, count)
+        made.put_32(STATUS + place + 12, count)
+    }
+    for word in 0u64..9 { made.put_64(CONSUMERS + word * 8, 0) }
+    for word in 0u64..240 { made.put_64(HISTORY + word * 8, 0) }
+    made
+}
+priv bundle Tested = { collector.slots.Native, collector.memory.Keeping }
+
+priv fn event_of(fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.FuelTurnEnds).to_u32(), thread: 1, fields, world: 1 } }
+priv fn receiver(kind: u32, reference: u64) -> engine.fuel.FuelAwardsRecipient { engine.fuel.FuelAwardsRecipient { kind, reference, owner: 7, host: 0 } }
+priv fn begun(country: u32, status: u64) -> engine.fuel.FuelAwardsStarted {
+    engine.fuel.FuelAwardsStarted { status, country, country_instance: country * 7, pending_gain: 0, pending_consumed: 0, pending_other: 0, base: 0, states: 0, cost: 0, lend_lease_in: 0, history_index: 0, remaining_hours: 0 }
+}
+priv fn give(kind: u32, reference: u64, name: str, amount: i64) needs { Tested } {
+    let page: [u8; 256] = [0; 256]
+    let text = std.bytes.of_str(name)
+    for i in 0..text.len() { page[48 + i] = text[i] }
+    assert keep_award(if kind == 1 { NAMELESS } else { NAMED }, amount, receiver(kind, reference), text.len(), mut page)
+}
+/// The turn of a country in which these got something: kind, reference, name and amount. `short` is what the game has given out besides.
+priv fn turn(country: u32, status: u64, awards: [(u32, u64, str, i64)], short: i64) -> collector.core.Event needs { Tested } {
+    let received: [i64; 3] = [short, 0, 0]
+    for (kind, reference, name, amount) in awards {
+        give(kind, reference, name, amount)
+        received[kind.to_u64()] = received[kind.to_u64()] + amount
+    }
+    let settled = engine.fuel.FuelAwardsSettled { gains: [100, 20, 3, 0], own_gain: 100_000, transfers: [1, 2, 3, 5], consumed: 9, received, current: 0 }
+    let text = keep_turn(begun(country, status), .Some(settled), true)
+    collector.slots.Local.FuelAwarded.store(0)
+    assert text is .Some(_)
+    event_of([TURN, text ?? 0, 0, 0, 0, 0])
+}
+priv fn about(is_unbroken: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: 1, is_unbroken, is_hooked: true } }
+/// Plays an hour and lets go of what came with it, as after a frame that was staged.
+priv fn play(mut days: Days, hour: i32, events: [collector.core.Event]) needs { Tested } {
+    let pages: Vec<u64> = []
+    days.play(hour, events, about(true), mut pages)
+    for page in pages { collector.memory.let_go(page) }
+}
+priv fn why(days: Days, country: u32, hour: i32) -> str { std.text.from_utf8_lossy(days.day_of(country, hour).reason) }
+
+test "a day is whole after 24 hours that follow one another, and adds up by who got something" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        let days = Days.new()
+        play(mut days, 100, [turn(3, 0x500, [(0u32, 5u64, "Alpha", 10i64)], 0)])
+        assert why(days, 3, 100) == "fuel award branch or writer boundary has no prior sample"
+        for hour in 101i32..=124 {
+            assert days.day_of(3, hour - 1).recipients.is_empty()
+            let awards: Vec<(u32, u64, str, i64)> = [(0, 5, if hour < 120 { "Alpha" } else { "Beta" }, 10), (1, 8, "", 3), (1, 8, "", 4)]
+            if hour == 110 { awards.push((2, 9, "Fleet", 1)) }
+            play(mut days, hour, [turn(3, 0x500, awards, 0)])
+        }
+        assert why(days, 3, 123) == "fuel applied window lacks 24 consecutive updates of this country identity"
+        let day = days.day_of(3, 124)
+        assert day.reason.is_empty() && day.country_instance == 21 && day.continuity_start_hour == .Some(101) && day.last_hour == .Host
+        assert day.gains_raw == [2400, 480, 72, 0] && day.own_gain_raw == 2_400_000 && day.own_gain_quantity_raw == 24 * 0x8000 && day.transfers_raw == [24, 48, 72, 120] && day.consumed_raw == 216 && day.received_raw == [240, 168, 1]
+        let told = [(one.kind, one.reference, one.name ?? [], one.first_hour, one.last_hour, one.amount_raw) for one in day.recipients]
+        // Whoever has another name is somebody else, and what a base got for each of its wings is one amount.
+        assert told == [(0u32, 5u64, std.bytes.of_str("Alpha"), 101i32, 119i32, 190i64), (0, 5, std.bytes.of_str("Beta"), 120, 124, 50), (1, 8, [], 101, 124, 168), (2, 9, std.bytes.of_str("Fleet"), 110, 110, 1)]
+        assert day.recipients[2].name.is_none() && day.recipients[2].name_reason.is_empty()
+        // The next hour takes the place of the oldest one.
+        play(mut days, 125, [turn(3, 0x500, [], 0)])
+        assert days.day_of(3, 125).recipients[0].first_hour == 102 && days.day_of(3, 125).recipients[0].amount_raw == 180
+        assert why(days, 4, 125) == "fuel applied window lacks 24 consecutive updates of this country identity"
+    }
+}
+
+test "a country begins anew when anything about its turns isn't sure" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        let nothing: Vec<(u32, u64, str, i64)> = []
+        for what in 0u32..6 {
+            let days = Days.new()
+            play(mut days, 100, [])
+            for hour in 101i32..=124 { play(mut days, hour, [turn(3, 0x500, nothing, 0), turn(4, 0x600, nothing, 0)]) }
+            assert why(days, 3, 124) == "" && why(days, 4, 124) == ""
+            let events: Vec<collector.core.Event> = match what {
+                // Twice in an hour, more given out than was heard of, and not at all.
+                0 => [turn(3, 0x500, nothing, 0), turn(3, 0x500, nothing, 0)]
+                1 => [turn(3, 0x500, nothing, 1)]
+                2 => []
+                // Its fuel lies elsewhere now, belongs to another country, or was set back.
+                3 => [turn(3, 0x700, nothing, 0)]
+                4 => [turn(3, 0x500, nothing, 0), turn(4, 0x500, nothing, 0)]
+                _ => [event_of([RESET, 0x500, 0, 0, 0, 0])]
+            }
+            if what != 4 { events.push(turn(4, 0x600, nothing, 0)) }
+            play(mut days, 125, events)
+            assert why(days, 3, 125) != "" && (why(days, 4, 125) == "") == (what != 4)
+            play(mut days, 126, [turn(3, 0x500, nothing, 0)])
+            assert days.day_of(3, 126).continuity_start_hour == .Some(126)
+        }
+        // Whose fuel was set back can't be told: then nobody has a day.
+        let days = Days.new()
+        play(mut days, 1, [])
+        play(mut days, 2, [turn(3, 0x500, nothing, 0)])
+        play(mut days, 3, [turn(3, 0x500, nothing, 0), event_of([RESET, 0, 0, 0, 0, 0])])
+        assert days.day_of(3, 3).continuity_start_hour.is_none() && why(days, 3, 3) == "fuel award branch or writer boundary has no prior sample"
+    }
+}
+
+test "more for the same one is added to him, and a long name or the reason for none comes out of its note" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        give(1, 8, "", 5)
+        assert keep_more(6) && keep_more(-2)
+        for is_long in [true, false] {
+            let note = collector.observe.events.notes.Note.new()
+            if is_long {
+                note.byte(1)
+                note.words("a name")
+            } else { note.refusal("no name") }
+            let page: [u8; 256] = [0; 256]
+            std.bytes.store_u64_le_slice(mut page, 48, note.close() ?? 0)
+            assert keep_award(NOTED, 1, receiver(0, if is_long { 2 } else { 3 }), 8, mut page)
+        }
+        let update = Update.nothing()
+        let pages: Vec<u64> = []
+        let scratch: Vec<u8> = []
+        update.read_awards(collector.slots.Local.FuelAwarded.load(), mut scratch, mut pages)
+        collector.slots.Local.FuelAwarded.store(0)
+        assert [(one.reference, one.amount, one.is_named, std.text.from_utf8_lossy(one.text.of(update.texts))) for one in update.awards] == [(3u64, 1i64, false, "no name"), (2, 1, true, "a name"), (8, 9, false, "")]
+        assert update.received() == [2, 9, 0] && pages.len() == 7
+        for page in pages { collector.memory.let_go(page) }
+    }
+}
+
+test "the hooks tell a turn when it ends, and that it can't be trusted when something of it couldn't be read" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        assert open()
+        for what in 0u32..4 {
+            provide { engine.memory.Memory.Recorded(world(10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                assert begins(STATUS) && collector.slots.Local.FuelTurn.load() != 0
+                if what == 1 { assert was_given(Given { kind: 0, pointer: 0x99, container: 0, amount: 4 }) }
+                if what == 2 { assert begins(STATUS) }
+                if what == 3 { assert was_reset(STATUS) }
+            }
+            // Afterwards it has gained 15 altogether, 7 of it from its states, so 8 from its oil.
+            provide { engine.memory.Memory.Recorded(world(25).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ends(STATUS) && collector.slots.Local.FuelTurn.load() == 0 }
+            let told = collector.observe.events.notes.Told.taken()
+            if what == 3 { assert told.len() == 2 && told[0] == [RESET, STATUS, 0, 0, 0, 0] } else { assert told.len() == 1 }
+            let last = told[told.len() - 1]
+            assert last[0] == TURN
+            let update = Update.nothing()
+            let pages: Vec<u64> = []
+            let scratch: Vec<u8> = []
+            update.read(last[1], mut scratch, mut pages)
+            assert update.turn == Turn { status: STATUS, country: 3, instance: 21, is_good: what == 0, gains: [0, 7, 8, 0], own_gain: 15, transfers: [0, 0, 0, 0], consumed: 0, received: [0, 0, 0] }
+            for page in pages { collector.memory.let_go(page) }
+        }
+        close()
+    }
+}
+
+test "a country asks with all armies above its divisions, and each region over which its wings fly once" {
+    provide { engine.memory.Memory.Recorded(world(0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let part = engine.fuel.FuelDemandCountries.capture(GAME, [])?
+        part.names = std.bytes.of_str("Guards")
+        part.countries = [
+            engine.fuel.FuelDemandCountry { slot: 1, country: 9, instance: .None, divisions: engine.memory.Span { start: 0, length: 0 }, army_reason: .Some("no roster"), sites: engine.memory.Span { start: 0, length: 0 }, air_reason: .None }
+            engine.fuel.FuelDemandCountry { slot: 2, country: 3, instance: .Some(21), divisions: engine.memory.Span { start: 0, length: 1 }, army_reason: .None, sites: engine.memory.Span { start: 0, length: 1 }, air_reason: .None }
+        ]
+        part.divisions = [engine.fuel.FuelDemandDivision { country: 3, reference: 5, ordinal: 0, owners: .Some([3, 0, 3]), rate: .Ok(40), name: .Ok(engine.memory.Span { start: 0, length: 6 }), group: .Ok(50) }]
+        part.contexts = [engine.fuel.FuelDemandContext { area: 70, pointer: 1, sums: [1; 24] }, engine.fuel.FuelDemandContext { area: 71, pointer: 2, sums: [2; 24] }]
+        part.wings = [engine.fuel.FuelDemandWing { reference: 80 + i, owner: if i == 0 { .Ok((3, 0)) } else { .Err(engine.memory.Refused { why: "no owner" }) }, pool_ordinal: 0, wing_ordinal: i.to_u32(), name: .Err(engine.memory.Refused { why: "no name" }), inputs: .Err(engine.memory.Refused { why: "no inputs" }), context: .Some(1) } for i in 0u64..2]
+        part.sites = [engine.fuel.FuelDemandSite { list: 1, ordinal: 4, base: 90, wings: engine.memory.Span { start: 0, length: 2 } }]
+        // Army 50 stands below front 60, and army 61 is another country's.
+        let group = engine.army.GroupRow { handle: 50, country: 3, is_army_group: 0, motorization_level: 0, theatre: 0, theatre_ordinal: .None, theater_group: 0, parent: 60, leader: 0, hq_provider: 0, pointer: 0, name: .None }
+        let topology = engine.fuel.FuelDemandTopology {
+            battle: engine.army.OrderOfBattle {
+                groups: [engine.army.GroupRow { handle: 60, country: 9, is_army_group: 1, parent: 0, ..group }, group, engine.army.GroupRow { handle: 61, country: 9, parent: 99, ..group }]
+                members: [engine.army.MemberRow { group: 50, ordinal: 0, unit: 5 }, engine.army.MemberRow { group: 61, ordinal: 0, unit: 6 }], children: [engine.army.ChildRow { group: 60, ordinal: 0, child: 50 }], roster: []
+            }
+            group_names: [.Ok(engine.memory.Span { start: 0, length: 5 }), .Err(engine.memory.Refused { why: "no name" }), .Err(engine.memory.Refused { why: "no name" })]
+            group_countries: [.Some(9), .None, .Some(9)], owner_reason: .None, names: std.bytes.of_str("Front")
+        }
+        let navy = engine.fuel.FuelDemandNavy {
+            fleets: [engine.fuel.FuelDemandFleet { country: 9, reference: 30, name: .Ok(engine.memory.Span { start: 0, length: 0 }) }, engine.fuel.FuelDemandFleet { country: 3, reference: 31, name: .Ok(engine.memory.Span { start: 0, length: 4 }) }]
+            task_forces: [engine.fuel.FuelDemandTaskForce { country: 3, reference: 41, fleet: 31, ordinal: 0, owners: .None, rate: .Err(engine.memory.Refused { why: "no rate" }), name: .Ok(engine.memory.Span { start: 0, length: 4 }) }]
+            names: std.bytes.of_str("Home"), reason: .None
+        }
+        let asked = Asked { countries: [move part], navy: .Some(move navy), topology: .Some(move topology), group_why: .None, why: .None }
+        let read = asked.read_of(asked.index(), 3, .None)
+        assert read.reason.is_empty() && read.country_instance == .Some(21) && read.divisions.len() == 1 && read.divisions[0].name == .Some(std.bytes.of_str("Guards")) && read.divisions[0].rate_raw == .Some(40)
+        assert [one.reference for one in read.groups] == [60u64, 50] && read.group_reason.is_empty() && read.groups[0].name == .Some(std.bytes.of_str("Front")) && read.groups[0].children == [50] && read.groups[1].members == [5]
+        assert [one.reference for one in read.fleets] == [31u64] && read.task_forces[0].parent == 31 && read.task_forces[0].rate_raw.is_none() && read.task_forces[0].reason == std.bytes.of_str("no rate")
+        assert read.contexts.len() == 1 && read.contexts[0].area == 71 && read.sites.len() == 1 && read.sites[0].wings[1].context == .Some(0)
+        assert read.sites[0].wings[0].owner == .Some(3) && read.sites[0].wings[0].country_override == .Some(0) && read.sites[0].wings[1].owner.is_none() && read.sites[0].wings[1].owner_reason == std.bytes.of_str("no owner")
+        let other = asked.read_of(asked.index(), 9, .None)
+        assert other.army_reason == std.bytes.of_str("no roster") && [one.reference for one in other.groups] == [60u64, 61] && other.group_reason == std.bytes.of_str("fuel demand referenced command or ancestor was not captured")
+        let nobody = asked.read_of(asked.index(), 12, .Some(4))
+        assert nobody.country_instance == .Some(4) && nobody.reason == std.bytes.of_str("fuel current demand country was not captured")
+        asked.why = .Some("no countries")
+        assert asked.read_of(asked.index(), 3, .None).reason == std.bytes.of_str("no countries")
+    }
+}
+
+priv fn hour(mut fuel: Fuel, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> FuelTables needs { Tested, collector.timing.Marking, std.sys.Clock, collector.workers.Crews } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        fuel.read(at, [], about(true), mut times)
+        let told = fuel.tell(at, stretch, mut times)
+        fuel.settled()
+        told
+    }
+}
+test "the stocks are told at 17 o'clock with who asked and who got something, and the rest falls with them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let fuel = Fuel.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        assert hour(mut fuel, world(0).image(), 16, stretch).countries == .NotRead
+        let read = hour(mut fuel, world(0).image(), 17, stretch)
+        assert read.countries is .Whole(rows) && rows.len() == 1 && rows[0].country == 3 && rows[0].current_raw == 500 && rows[0].country_instance == .Value(.Some(21)) && rows[0].demand is .Value(asked) && !asked.army_reason.is_empty()
+        assert read.countries is .Whole(rows) && rows[0].award_day is .Value(day) && day.reason == std.bytes.of_str("fuel applied window lacks 24 consecutive updates of this country identity")
+        assert read.consumers is .Whole(rows) && rows.len() == 3 && read.demand is .Whole(_) && read.recipients == .Whole([])
+        let broken = world(0)
+        broken.put_64(STATUS + 0xe0, 0)
+        let lost = hour(mut fuel, broken.image(), 41, stretch)
+        assert lost.countries == .Unavailable("fuel status country mismatch") && lost.demand == .Unavailable("fuel status country mismatch") && lost.recipients == .Unavailable("fuel status country mismatch")
+    }
+}

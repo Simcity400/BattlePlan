@@ -1,0 +1,228 @@
+/// The last 24 updates of every country's fuel, and the day they add up to (Rust: `Windows` of `tables.rs`).
+///
+/// **What is kept as in Rust:** the room of an update is used again 24 hours later. **What is better:** Rust sorts all awards of a day, up to 24 for whoever gets some, to find those that belong together; here each looks first at the place
+/// behind the one before it, where it stood in the hour before, and only those that were found are sorted.
+namespace collector.economy.fuel
+
+priv const HOURS: i32 = 24
+priv const UNHOOKED: str = "fuel award handover unavailable"
+priv const NO_SAMPLE: str = "fuel award branch or writer boundary has no prior sample"
+priv const NOT_WHOLE: str = "fuel applied window lacks 24 consecutive updates of this country identity"
+priv const TOO_LARGE: str = "fuel applied day sum exceeds its native i64"
+
+/// A country. An update stands at the place of its hour modulo 24, so when they follow one another each takes the place of one that is a day old.
+priv struct Day {
+    country: u32
+    /// Which life of the country this is, and where its fuel lies. `.None` when nobody knows.
+    life: Option<(u32, u64)>
+    /// The first update of those that follow one another, and the last. `.None` when there is none.
+    since: Option<i32>
+    last: i32
+    /// The hour in which its last turn ended. A country has one turn an hour; with two nobody knows what belongs to which.
+    turned: Option<i32>
+    updates: Vec<Update>
+}
+priv fn Day.new(country: u32) -> Day { Day { country, life: .None, since: .None, last: 0, turned: .None, updates: [Update.nothing() for _ in 0..HOURS] } }
+priv fn place_in_day(hour: i32) -> u64 { game.number.rem_euclid_i32(hour, HOURS).to_u64() }
+
+struct Days {
+    priv hour: Option<i32>
+    priv all: Vec<Day>
+    priv places: Map<u32, u64>
+    /// Whose fuel lies at an address.
+    priv owners: Map<u64, u32>
+    /// Why no country has a whole day in this hour.
+    priv why: Option<str>
+    priv spare: Update
+    priv scratch: Vec<u8>
+}
+fn Days.new() -> Days { Days { hour: .None, all: [], places: Map.new(), owners: Map.new(), why: .None, spare: Update.nothing(), scratch: [] } }
+/// Everything begins anew. The room stays.
+fn Days.clear(mut days: Days) {
+    days.hour = .None
+    days.owners = Map.new()
+    for i in 0..days.all.len() {
+        days.all[i].life = .None
+        days.all[i].since = .None
+        days.all[i].turned = .None
+    }
+}
+priv fn Days.place(mut days: Days, country: u32) -> u64 {
+    if days.places.lookup(country) is .Some(place) { return place }
+    let place = days.all.len()
+    days.all.push(Day.new(country))
+    let _ = days.places.insert(country, place)
+    place
+}
+
+/// Plays what the hooks have told in an hour. An hour that doesn't follow the last one, or in which a hook couldn't say whose fuel was set back, begins all days anew, and nothing of it is taken: its first turns may be missing.
+///
+/// `pages` gets everything that is to be let go of once the frame is staged, also of an hour or a world that isn't taken.
+fn Days.play(mut days: Days, hour: i32, events: [collector.core.Event], about: collector.observe.changes.HourOfEvents, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    let follows = about.is_unbroken && days.hour is .Some(last) && last.wrapping_add(1) == hour
+    for event in events { if event.fields[0] == RESET && event.fields[1] == 0 { follows = false } }
+    days.why = if !about.is_hooked { .Some(UNHOOKED.clone()) } else if !follows { .Some(NO_SAMPLE.clone()) } else { .None }
+    if days.why.is_some() { days.clear() } else { days.let_go(hour) }
+    if about.is_hooked { days.hour = .Some(hour) }
+    for event in events {
+        let counts = days.why.is_none() && event.world == about.world
+        if event.fields[0] == TURN { days.turn_ended(event.fields[1], hour, counts, mut pages) }
+        else if event.fields[0] == DROPPED { days.spare.read_awards(event.fields[1], mut days.scratch, mut pages) }
+        else if counts { days.begin_anew(event.fields[1]) }
+    }
+}
+/// A country whose last update is a day old or was thrown away is known no more.
+priv fn Days.let_go(mut days: Days, hour: i32) {
+    for i in 0..days.all.len() {
+        if days.all[i].since.is_some() && hour.to_i64() - days.all[i].last.to_i64() >= HOURS.to_i64() { days.all[i].since = .None }
+        if days.all[i].since.is_none() { days.forget_life(i) }
+    }
+}
+priv fn Days.forget_life(mut days: Days, place: u64) {
+    if days.all[place].life is .Some((_, status)) { if days.owners.lookup(status) == .Some(days.all[place].country) { let _ = days.owners.remove(status) } }
+    days.all[place].life = .None
+}
+/// The game has set the fuel at this address back.
+priv fn Days.begin_anew(mut days: Days, status: u64) {
+    let .Some(country) = days.owners.lookup(status) else { return }
+    let place = days.place(country)
+    days.all[place].since = .None
+    days.forget_life(place)
+}
+priv fn Days.turn_ended(mut days: Days, kept: u64, hour: i32, counts: bool, mut pages: Vec<u64>) needs { collector.memory.Keeping } {
+    days.spare.read(kept, mut days.scratch, mut pages)
+    if !counts { return }
+    let turn = days.spare.turn
+    let place = days.place(turn.country)
+    let is_first = days.all[place].turned != .Some(hour)
+    days.all[place].turned = .Some(hour)
+    if !is_first || !turn.is_good || days.spare.received() != turn.received {
+        days.all[place].since = .None
+        return
+    }
+    let is_same = days.all[place].life is .Some((_, status)) && status == turn.status
+    if !is_same {
+        if days.all[place].life is .Some((_, status)) { let _ = days.owners.remove(status) }
+        days.all[place].since = .None
+    }
+    days.all[place].life = .Some((turn.instance, turn.status))
+    if days.owners.lookup(turn.status) is .Some(other) {
+        if other != turn.country {
+            let before = days.place(other)
+            days.all[before].since = .None
+            days.all[before].life = .None
+        }
+    }
+    let _ = days.owners.insert(turn.status, turn.country)
+    let follows = days.all[place].since.is_some() && days.all[place].last.wrapping_add(1) == hour
+    if !follows { days.all[place].since = .Some(hour) }
+    days.all[place].last = hour
+    std.mem.swap(mut days.spare, mut days.all[place].updates[place_in_day(hour)])
+}
+
+/// The day of a country that ends with this hour, or why it has none.
+fn Days.day_of(days: Days, country: u32, hour: i32) -> record.tables.domains.economy.FuelAwardDay {
+    let told: record.tables.domains.economy.FuelAwardDay = record.rows.Value.zero()
+    let why = if days.why is .Some(words) { words.clone() } else { NOT_WHOLE.clone() }
+    let .Some(place) = days.places.lookup(country) else {
+        told.reason = std.bytes.of_str(why)
+        return told
+    }
+    let day = days.all[place]
+    if day.since is .Some(since) && day.last == hour && hour.to_i64() - since.to_i64() >= HOURS.to_i64() - 1 {
+        match (try day.sum(hour)) {
+            .Ok(whole) => {
+                told = whole
+                why = ""
+            }
+            .Err(_) => why = TOO_LARGE.clone()
+        }
+    }
+    told.country_instance = if day.life is .Some((instance, _)) { instance } else { 0 }
+    told.continuity_start_hour = day.since
+    told.reason = std.bytes.of_str(why)
+    told
+}
+/// All 24 updates are there, one for each hour up to this one.
+priv fn Day.sum(day: Day, hour: i32) -> record.tables.domains.economy.FuelAwardDay fails { std.Overflow } {
+    let sums: [game.number.Wide; 14] = [game.number.Wide.ZERO; 14]
+    for update in day.updates {
+        let turn = update.turn
+        let numbers: [i64; 14] = [
+            turn.gains[0], turn.gains[1], turn.gains[2], turn.gains[3], turn.own_gain, engine.fuel.FuelAwards.quantity(turn.own_gain), turn.transfers[0], turn.transfers[1], turn.transfers[2], turn.transfers[3]
+            turn.consumed, turn.received[0], turn.received[1], turn.received[2]
+        ]
+        for i in 0u64..14 { sums[i] = sums[i].wrapping_add(game.number.Wide.from_i64(numbers[i])) }
+    }
+    let recipients: Vec<record.tables.domains.economy.FuelAwardDayRecipient> = []
+    for one in day.receivers(hour) {
+        let update = day.updates[one.update]
+        let award = update.awards[one.award]
+        let text = award.text.of(update.texts).to_vec()
+        recipients.push(record.tables.domains.economy.FuelAwardDayRecipient {
+            kind: award.kind, reference: award.reference, owner: award.owner, host: award.host, name: if award.is_named { .Some(text.clone()) } else { .None }, name_reason: if award.is_named { [] } else { text }
+            first_hour: one.first, last_hour: one.last, amount_raw: one.amount.to_i64()?
+        })
+    }
+    record.tables.domains.economy.FuelAwardDay {
+        country_instance: 0, continuity_start_hour: .None, last_hour: .Host
+        gains_raw: [sums[0].to_i64()?, sums[1].to_i64()?, sums[2].to_i64()?, sums[3].to_i64()?], own_gain_raw: sums[4].to_i64()?, own_gain_quantity_raw: sums[5].to_i64()?
+        transfers_raw: [sums[6].to_i64()?, sums[7].to_i64()?, sums[8].to_i64()?, sums[9].to_i64()?], consumed_raw: sums[10].to_i64()?, received_raw: [sums[11].to_i64()?, sums[12].to_i64()?, sums[13].to_i64()?]
+        recipients, reason: []
+    }
+}
+
+/// Whoever got some in a day: where his first award stands, what all came to, and in which hours he got the first and the last. `next` is another one of the same kind and reference, who has another owner or name.
+priv struct Receiver { update: u64, award: u64, amount: game.number.Wide, first: i32, last: i32, next: Option<u64> }
+
+/// Everybody of the day, sorted by who they are.
+priv fn Day.receivers(day: Day, hour: i32) -> Vec<Receiver> {
+    let found: Vec<Receiver> = []
+    let known: Map<(u32, u64), u64> = Map.new()
+    for back in 0i32..HOURS {
+        let now = hour - (HOURS - 1) + back
+        let update = place_in_day(now)
+        // They are kept in the order in which they were met, and the game goes through them in the same order every hour.
+        let guess: u64 = 0
+        for i in 0..day.updates[update].awards.len() {
+            let award = day.updates[update].awards[i]
+            let place = day.look_up(found, known, guess, update, i)
+            if place is .Some(at) {
+                found[at].amount = found[at].amount.wrapping_add(game.number.Wide.from_i64(award.amount))
+                found[at].last = now
+                guess = at + 1
+                continue
+            }
+            let key = (award.kind, award.reference)
+            let next = known.lookup(key)
+            let _ = known.insert(key, found.len())
+            found.push(Receiver { update, award: i, amount: game.number.Wide.from_i64(award.amount), first: now, last: now, next })
+            guess = found.len()
+        }
+    }
+    found.sort_by { a, b => day.order(a, b) }
+    found
+}
+priv fn Day.look_up(day: Day, found: [Receiver], known: Map<(u32, u64), u64>, guess: u64, update: u64, award: u64) -> Option<u64> {
+    if guess < found.len() && day.is_same(found[guess], update, award) { return .Some(guess) }
+    let one = day.updates[update].awards[award]
+    let next = known.lookup((one.kind, one.reference))
+    while next is .Some(at) {
+        if day.is_same(found[at], update, award) { return .Some(at) }
+        next = found[at].next
+    }
+    .None
+}
+priv fn Day.is_same(day: Day, one: Receiver, update: u64, award: u64) -> bool {
+    let a = day.updates[one.update].awards[one.award]
+    let b = day.updates[update].awards[award]
+    a.reference == b.reference && a.kind == b.kind && a.owner == b.owner && a.host == b.host && a.is_named == b.is_named && a.text.of(day.updates[one.update].texts) == b.text.of(day.updates[update].texts)
+}
+/// By kind, reference, owner, host and name. Who has none stands before those that have one, by the reason.
+priv fn Day.order(day: Day, one: Receiver, other: Receiver) -> Ordering {
+    let a = day.updates[one.update].awards[one.award]
+    let b = day.updates[other.update].awards[other.award]
+    let by_number = a.kind.cmp(b.kind).then(a.reference.cmp(b.reference)).then(a.owner.cmp(b.owner)).then(a.host.cmp(b.host)).then((if a.is_named { 1u8 } else { 0 }).cmp(if b.is_named { 1u8 } else { 0 }))
+    if by_number != .Equal { return by_number }
+    std.slice.cmp(a.text.of(day.updates[one.update].texts), b.text.of(day.updates[other.update].texts))
+}

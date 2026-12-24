@@ -45,9 +45,17 @@ pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At, m
     let game = at.game
     copy_provinces(mut supply.log, game, mut times, mut supply.withheld)
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return }
-    supply.hubs.read(.HubMotorization, mut times, mut supply.withheld) { mut found => let read = try engine.world.CountrySupplySystem.walk(game, mut found.rows); found.ends(read) }
-    supply.disrupted.read(.DisruptedSupply, mut times, mut supply.withheld) { mut found => let read = try engine.production.DisruptedSupplyBucket.walk(game, mut found.rows); found.ends(read) }
+    read_hubs(mut supply.hubs, game, mut times, mut supply.withheld)
+    read_disrupted(mut supply.disrupted, game, mut times, mut supply.withheld)
     read_homebases(mut supply.homebases, mut supply.sources, game, mut times, mut supply.withheld)
+}
+priv fn read_hubs(mut found: collector.economy.Found<engine.world.CountrySupplySystemRow>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.HubMotorization) { mut _inner => withheld.reading(.HubMotorization, { => let read = try engine.world.CountrySupplySystem.walk(game, mut found.rows); found.ends(read) }) }
+}
+priv fn read_disrupted(mut found: collector.economy.Found<engine.production.DisruptedSupplyBucketRow>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.DisruptedSupply) { mut _inner => withheld.reading(.DisruptedSupply, { => let read = try engine.production.DisruptedSupplyBucket.walk(game, mut found.rows); found.ends(read) }) }
 }
 priv fn copy_provinces(mut log: collector.raw.Log, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     log.start()
@@ -67,8 +75,9 @@ priv fn list_of(game: u64) -> Option<engine.memory.List> needs { engine.memory.G
     if root is .Ok(pointer) { engine.memory.List.read(pointer.wrapping_add(engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset), engine.production.ProvinceSupplyData.STRIDE) } else { .None }
 }
 priv fn read_homebases(mut found: collector.economy.Found<engine.raids.ForeignHomebaseNodeRow>, mut sources: Vec<u8>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.rows.clear()
     sources.clear()
-    found.read(.ForeignHomebases, mut times, mut withheld) { mut found => let read = try engine.raids.ForeignHomebaseNode.walk(game, mut found.rows, mut sources); found.ends(read) }
+    times.timed(.ForeignHomebases) { mut _inner => withheld.reading(.ForeignHomebases, { => let read = try engine.raids.ForeignHomebaseNode.walk(game, mut found.rows, mut sources); found.ends(read) }) }
 }
 
 /// The provinces are read out of the copy. A row is made for each and told when it differs from the hour before.

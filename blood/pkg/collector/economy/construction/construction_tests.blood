@@ -60,7 +60,10 @@ test "it is read at three o'clock and at no other hour, and each part fails for 
 }
 
 test "the rows take their words, routes and lists out of what lies beside them" {
-    let line = engine.production.RailwayProductionLineRow { id: 9, route_start: 1, route_len: 2, completed: 1 }
+    let line = engine.production.RailwayProductionLineRow.default()
+    line.route_start = 1
+    line.route_len = 2
+    line.completed = 1
     let railway = railway_row(line, [4, 5, 6, 7])
     assert railway.route == [5, 6] && railway.cancelled == 1
     let found = engine.projects.OccupationTables.new()
