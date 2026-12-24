@@ -68,13 +68,6 @@ fn Spirv.count_uses(spirv: Spirv, first: u64) -> Vec<u32> {
     uses
 }
 
-/// The first instruction of the functions, or the number of all when there is none.
-fn Spirv.first_function(spirv: Spirv) -> u64 {
-    let first: u64 = 0
-    while first < spirv.count() && spirv.opcode(first) != FUNCTION { first += 1 }
-    first
-}
-
 priv fn ends_block(opcode: u32) -> bool { opcode >= 249 && opcode <= 255 }
 
 /// What stays at its own place: reading memory and pictures, slopes, and places in memory.
@@ -86,7 +79,7 @@ priv fn stays(opcode: u32) -> bool {
 }
 
 fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
-    let first = spirv.first_function()
+    let first = spirv.code
     if first == spirv.count() { fail ShaderFault { why: "The compiled shader holds no function" } }
     let order = Order { uses: spirv.count_uses(first), ids: [], given: [], done: Vec.filled(spirv.makers.len(), false), out: Vec.with_capacity(spirv.words.len() + 256), next: spirv.words[3], handed: Map.new(), last: Set.new(), renamed: Map.new() }
     for own in spirv.last { let _ = order.last.insert(own.1) }

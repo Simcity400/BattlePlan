@@ -42,6 +42,15 @@ test "arithmetic on constants is done, but not on a value with a name" {
     assert spirv.made_by(22) == MULTIPLY && spirv.made_by(23) == DIVIDE
 }
 
+test "arithmetic on a zero that nobody wrote down is done as well" {
+    // The compiler gives a struct that is set to nothing constants without a value: 50 is one float, 51 four, 52 a whole number.
+    let edit = Edit.of(Spirv.read(module_with([(ADD, [1, 20, 13, 50, 0, 0], 4), (127, [1, 21, 50, 0, 0, 0], 3), (ADD, [1, 22, 20, 21, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)]))?)
+    for (ty, id) in [(1u32, 50u32), (2u32, 51u32), (6u32, 52u32)] { put(mut edit.declared, NULL, [ty, id]) }
+    let spirv = edit.finish()?
+    assert spirv.floats_of(50) == .Some([0.0f32].to_vec()) && spirv.floats_of(51) == .Some([0.0f32, 0.0, 0.0, 0.0].to_vec()) && spirv.floats_of(52) is .None
+    assert spirv.for_driver(Places { groups: [[3], [1], [1]] })?.making(22).to_vec() == [4u32 << 16 | CONSTANT, 1, 22, (2.0f32).to_bits()]
+}
+
 test "a remainder of whole numbers with a sign is worked out without the card's own" {
     let places = Places { groups: [[3], [1], [1]] }
     let made = Spirv.read(module_with([(SIGNED_REMAINDER, [6, 20, 10, 11, 0, 0], 4), (FROM_SIGNED, [1, 21, 20, 0, 0, 0], 3), (STORE, [19, 21, 0, 0, 0, 0], 2)]))?.for_driver(places)?

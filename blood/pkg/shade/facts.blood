@@ -110,7 +110,7 @@ priv fn Spirv.check_abilities(spirv: Spirv, stage: Stage) fails { ShaderFault } 
 /// loop's step. An NVIDIA driver ended the program over such a one, and the graphics library refuses the other, so both fall back.
 priv fn Spirv.check_functions(spirv: Spirv, stage: Stage) fails { ShaderFault } {
     let functions: u64 = 0
-    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
+    for i in spirv.code..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
     if functions != 1 { fail ShaderFault { why: "${stage.name()}: keeps a function of its own beside main" } }
 }
 
@@ -118,16 +118,16 @@ fn Spirv.facts(spirv: Spirv, stage: Stage, declared: Declared) -> Facts fails { 
     spirv.check_abilities(stage)?
     spirv.check_functions(stage)?
     let out = Facts { independent: spirv.is_independent() }
-    let globals = spirv.globals()
-    let readers = spirv.readers()
-    for global in globals {
+    let blocks: Vec<Global> = []
+    for global in spirv.globals() {
         if global.storage != IN_UNIFORM && global.storage != IN_CONSTANTS { continue }
         let (set, binding) = (spirv.decorated(global.id, SET) ?? 0, spirv.decorated(global.id, BINDING) ?? NOWHERE)
         let known = if set == 0 { declared.blocks.contains(binding) } else { declared.samplers.contains(binding) }
         if !known { fail ShaderFault { why: "${stage.name()}: ${game.text.quoted(spirv.name(global.id))} uses a register no PdxShader declaration binds (group $set, binding $binding)" } }
         let opcode = spirv.made_by(global.ty)
         if set == 0 && opcode == TYPE_STRUCT && global.storage == IN_UNIFORM && spirv.decorated(global.ty, IS_BLOCK) is .Some(_) {
-            out.blocks.push(Block { binding, size: spirv.size(global.ty), reads: spirv.block_reads(readers, global) })
+            out.blocks.push(Block { binding, size: spirv.size(global.ty), reads: [] })
+            blocks.push(global)
         } else if set == 1 && opcode == TYPE_IMAGE && spirv.picture_kind(global.ty) is .Some(kind) {
             out.textures.push(TextureSlot { binding, kind })
         } else if set == 2 && opcode == TYPE_SAMPLER {
@@ -136,8 +136,9 @@ fn Spirv.facts(spirv: Spirv, stage: Stage, declared: Declared) -> Facts fails { 
             fail ShaderFault { why: "${stage.name()}: unsupported resource ${game.text.quoted(spirv.name(global.id))} at group $set, binding $binding" }
         }
     }
+    if blocks.len() > 0 { spirv.read_blocks(blocks, mut out.blocks) }
     out.pairs = spirv.pairs()?
-    if stage == .Vertex { out.inputs = spirv.vertex_inputs(globals)? }
+    if stage == .Vertex { out.inputs = spirv.vertex_inputs()? }
     out
 }
 
@@ -172,7 +173,7 @@ fn Spirv.joined(spirv: Spirv, sampled: u32) -> Option<Pair> {
 
 priv fn Spirv.pairs(spirv: Spirv) -> Vec<Pair> fails { ShaderFault } {
     let out: Vec<Pair> = []
-    for i in 0..spirv.count() {
+    for i in spirv.code..spirv.count() {
         let words = spirv.at(i)
         if words[0] & 0xffff != SAMPLED_IMAGE { continue }
         let .Some(pair) = spirv.joined(words[2]) else { fail ShaderFault { why: "sampled image has no physical binding" } }
@@ -188,9 +189,9 @@ priv fn last_word(name: str) -> str {
     parts[parts.len() - 1].clone()
 }
 
-priv fn Spirv.vertex_inputs(spirv: Spirv, globals: Vec<Global>) -> Vec<VertexInput> fails { ShaderFault } {
+priv fn Spirv.vertex_inputs(spirv: Spirv) -> Vec<VertexInput> fails { ShaderFault } {
     let out: Vec<VertexInput> = []
-    for global in globals {
+    for global in spirv.globals() {
         if global.storage != IN_INPUT { continue }
         let .Some(location) = spirv.decorated(global.id, LOCATION) else { continue }
         let name = spirv.name(global.id)
@@ -241,11 +242,11 @@ priv struct Readers {
 
 priv fn Spirv.readers(spirv: Spirv) -> Readers {
     let from: Vec<u32> = Vec.filled(spirv.makers.len() + 1, 0u32)
-    for i in 0..spirv.count() { spirv.each_read(i) { id => if id.to_u64() + 1 < from.len() { from[id.to_u64() + 1] += 1 } } }
+    for i in spirv.code..spirv.count() { spirv.each_read(i) { id => if id.to_u64() + 1 < from.len() { from[id.to_u64() + 1] += 1 } } }
     for at in 1..from.len() { from[at] += from[at - 1] }
     let by: Vec<u32> = Vec.filled(from[from.len() - 1].to_u64(), 0u32)
     let next = from.clone()
-    for i in 0..spirv.count() { spirv.each_read(i) { id =>
+    for i in spirv.code..spirv.count() { spirv.each_read(i) { id =>
         if id.to_u64() + 1 < from.len() {
             by[next[id.to_u64()].to_u64()] = i.to_u32()
             next[id.to_u64()] += 1
@@ -293,33 +294,26 @@ priv fn Spirv.add_all(spirv: Spirv, spot: Spot, mut out: Vec<ByteRange>) {
     for i in 0..spirv.parts(spot.ty) { spirv.add_all(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, i)), ty: spirv.part(spot.ty, i) }, mut out) }
 }
 
-/// The bytes a stage can read of one constant block.
-priv fn Spirv.block_reads(spirv: Spirv, readers: Readers, block: Global) -> Vec<ByteRange> {
-    let out: Vec<ByteRange> = []
-    for i in 0..spirv.count() {
+/// Notes in `out` the bytes that a stage can read of each of its constant blocks, which stand at the same places in `blocks`.
+priv fn Spirv.read_blocks(spirv: Spirv, blocks: Vec<Global>, mut out: Vec<Block>) {
+    let readers = spirv.readers()
+    for i in spirv.code..spirv.count() {
+        if spirv.opcode(i) != LOAD { continue }
         let words = spirv.at(i)
-        let opcode = words[0] & 0xffff
-        // A function that takes a place in a block could read anything.
-        if opcode == PARAMETER && spirv.made_by(words[1]) == TYPE_POINTER && spirv.making(words[1])[2] == IN_UNIFORM {
-            out.push(ByteRange { start: 0, end: spirv.size(block.ty) })
-        }
-        if opcode != LOAD { continue }
         let path = spirv.path(words[3])
-        if path.root != block.id { continue }
-        let spots = spirv.spots(path, block.ty)
-        let ty = words[1]
-        let picks: Option<Vec<u32>> = if spirv.made_by(ty) == TYPE_VECTOR { spirv.components_read(readers, words[2]) } else { .None }
-        for spot in spots {
+        let .Some(at) = std.slice.find_index(blocks, { own => own.id == path.root }) else { continue }
+        let picks: Option<Vec<u32>> = if spirv.made_by(words[1]) == TYPE_VECTOR { spirv.components_read(readers, words[2]) } else { .None }
+        for spot in spirv.spots(path, blocks[at].ty) {
             if picks is .Some(components) && spirv.made_by(spot.ty) == TYPE_VECTOR {
                 for component in components {
-                    if component.to_u64() < spirv.parts(spot.ty) { spirv.add_all(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, component.to_u64())), ty: spirv.part(spot.ty, 0) }, mut out) }
+                    if component.to_u64() < spirv.parts(spot.ty) { spirv.add_all(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, component.to_u64())), ty: spirv.part(spot.ty, 0) }, mut out[at].reads) }
                 }
             } else if !readers.of(words[2]).is_empty() {
-                spirv.add_all(spot, mut out)
+                spirv.add_all(spot, mut out[at].reads)
             }
         }
     }
-    merged(move out)
+    for block in mut out { block.reads = merged(block.reads.clone()) }
 }
 
 /// The ranges in order, those that touch as one.

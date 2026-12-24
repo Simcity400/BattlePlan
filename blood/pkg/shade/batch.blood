@@ -58,7 +58,7 @@ priv fn Edit.of_record(mut edit: Edit, own: Sprites, member: u32, place: u32) ->
 /// Has every picture be one with layers, and every reading of it take the sprite's own layer.
 priv fn Edit.by_layers(mut edit: Edit, own: Sprites) fails { ShaderFault } {
     let layered: Map<u32, u32> = Map.new()
-    for global in edit.from.globals() {
+    for global in edit.from.globals().to_vec() {
         if global.storage != IN_CONSTANTS || edit.from.made_by(global.ty) != TYPE_IMAGE { continue }
         let image = edit.from.making(global.ty).to_vec()
         if image[3] != 1 || image[5] != 0 { fail ShaderFault { why: "batch textures must be two-dimensional" } }
@@ -102,12 +102,13 @@ priv fn Edit.by_layers(mut edit: Edit, own: Sprites) fails { ShaderFault } {
     }
 }
 
-/// The place in a picture with the sprite's layer behind it, as a float where the picture is sampled.
+/// The place in a picture with the sprite's layer behind it, as a number of the same kind: a float where the picture is sampled, and a
+/// whole one with or without a sign where a texel is loaded.
 priv fn Edit.layer_behind(mut edit: Edit, i: u64, words: Vec<u32>, own: Sprites, texture: u32, real: bool) {
     let signed = edit.signed_type()
-    let layer = edit.of_record(own, 1, texture)
-    let whole = edit.make(BITCAST, signed, [layer])
-    let part = if real { edit.real_type() } else { signed }
+    let whole = edit.of_record(own, 1, texture)
+    let part = if real { edit.real_type() } else { edit.from.part(edit.from.type_of(words[4]), 0) }
+    if part != edit.whole_type() { whole = edit.make(BITCAST, signed, [whole]) }
     if real { whole = edit.make(FROM_SIGNED, part, [whole]) }
     let three = edit.vector(part, 3)
     let place = edit.make(CONSTRUCT, three, [words[4], whole])
@@ -121,7 +122,7 @@ priv fn Edit.layer_behind(mut edit: Edit, i: u64, words: Vec<u32>, own: Sprites,
 priv fn Edit.by_records(mut edit: Edit, own: Sprites) -> Vec<RowBlock> fails { ShaderFault } {
     let rows: Vec<RowBlock> = []
     let blocks: Vec<(Global, u32, u32)> = []
-    for global in edit.from.globals() {
+    for global in edit.from.globals().to_vec() {
         if global.storage != IN_UNIFORM || edit.from.decorated(global.id, SET) != .Some(0) { continue }
         let binding = edit.from.decorated(global.id, BINDING) ?? NOWHERE
         if binding >= SPRITES_BINDING { fail ShaderFault { why: "a constant binding stands where the sprites' records are read" } }

@@ -173,7 +173,7 @@ priv fn blocks_before(next: Map<u32, Vec<u32>>, head: u32, out: u32) -> Set<u32>
 /// where it stands when it has a name in the text.
 priv fn HandingOut.write_at_ends(mut own: HandingOut) {
     let numbers = own.edit.from.makers.len()
-    let (uses, near): (Vec<u32>, Vec<u32>) = (own.edit.from.count_uses(own.edit.from.first_function()), Vec.filled(numbers, 0u32))
+    let (uses, near): (Vec<u32>, Vec<u32>) = (own.edit.from.count_uses(own.edit.from.code), Vec.filled(numbers, 0u32))
     let (far, seen): (Vec<u32>, Set<u32>) = ([], Set.new())
     for i in 0..own.edit.from.count() {
         if own.blocks.place[i] == 0 { continue }
