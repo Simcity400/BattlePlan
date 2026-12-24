@@ -8,8 +8,6 @@ namespace map.hour
 priv struct Block {
     /// The first hour it answers for.
     first: i32
-    /// The hour of the last change before that, as far as the era knows.
-    since: i32
     rows: u32
     state: u32
     from: u32
@@ -67,7 +65,7 @@ pub struct Era {
 
 /// The bytes it takes in memory.
 pub fn Era.memory(era: Era) -> u64 {
-    20 * era.blocks.len() + era.narrow.len() + 2 * era.wide.len() + 2 * era.moves.len() + era.book.memory()
+    16 * era.blocks.len() + era.narrow.len() + 2 * era.wide.len() + 2 * era.moves.len() + era.book.memory()
         + 4 * era.by_row.from.len() + era.by_row.steps.len() + 4 * era.by_row.hours.len()
 }
 
@@ -304,15 +302,14 @@ priv fn shape_for(codes: u64, rows: u64) -> Shape {
 /// last one weigh `share` states, which bounds both the memory and what one hour reads, on any computer.
 priv fn Era.lay_out(mut era: Era, mut now: Vec<u16>, rows: [u32], codes: [u16], ends: [u32], share: u64) {
     let width: u64 = if era.book.len() <= 256 { 1 } else { 2 }
-    let since = era.first
-    era.open_block(era.first, since, now)
+    era.open_block(era.first, now)
     let (opened, first) = (0u64, 0u32)
     let from: u64 = 0
     for hour in 0..(ends.len() - 1).to_u32() {
         let to = ends[hour.to_u64()].to_u64()
         if to == from { continue }
         if 2 * (era.moves.len() - opened) >= share * std.num.max(now.len() * width, LEAST_STATE) || hour - first > MOST_IN_A_WORD {
-            era.open_block(era.first + hour.to_i32(), since, now)
+            era.open_block(era.first + hour.to_i32(), now)
             opened = era.moves.len()
             first = hour
         }
@@ -331,7 +328,6 @@ priv fn Era.lay_out(mut era: Era, mut now: Vec<u16>, rows: [u32], codes: [u16], 
             }
             from = group
         }
-        since = era.first + hour.to_i32()
     }
     // Exactly as much memory as it needs.
     era.moves = era.moves.clone()
@@ -340,10 +336,10 @@ priv fn Era.lay_out(mut era: Era, mut now: Vec<u16>, rows: [u32], codes: [u16], 
 }
 
 /// Begins with the cells as they stood just before `first`.
-priv fn Era.open_block(mut era: Era, first: i32, since: i32, now: [u16]) {
+priv fn Era.open_block(mut era: Era, first: i32, now: [u16]) {
     let narrow = era.book.len() <= 256
     let state = if narrow { era.narrow.len() } else { era.wide.len() }
-    era.blocks.push(Block { first, since, rows: now.len().to_u32(), state: state.to_u32(), from: era.moves.len().to_u32() })
+    era.blocks.push(Block { first, rows: now.len().to_u32(), state: state.to_u32(), from: era.moves.len().to_u32() })
     if narrow {
         for code in now { era.narrow.push(code.to_u8()) }
     } else {
@@ -401,7 +397,8 @@ fn Era.read(era: Era, hour: i32, at: u64, mut cells: [u16]) -> i32 {
         .Triples => replay_triples(moves, due, mut cells)
         .ByRow => std.u32.MAX
     }
-    if after == std.u32.MAX { block.since } else { block.first + after.to_i32() }
+    // Every block but the first begins in an hour with a change.
+    if after == std.u32.MAX { era.first } else { block.first + after.to_i32() }
 }
 
 priv fn widen(state: [u8], mut cells: [u16]) {

@@ -58,13 +58,23 @@ test "a scripted mode refuses the country colours in the app's words" {
     assert set.refused[at] is .Some(_)
     assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "The political layer is refused: scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
     for token in ["default", "strategic_air", "raids", "scripted:mine"] { assert (map.modes.MapMode.parse(token) ?? .Stock(.States)).token() == token }
+    let named = [
+        (map.modes.Stock.Default, "default"), (map.modes.Stock.StrategicAir, "strategic_air"), (map.modes.Stock.StrategicNavy, "strategic_navy"), (map.modes.Stock.Operatives, "operatives")
+        (map.modes.Stock.States, "states"), (map.modes.Stock.Supply, "supply"), (map.modes.Stock.Resistance, "resistance"), (map.modes.Stock.Compliance, "compliance")
+        (map.modes.Stock.Resources, "resources"), (map.modes.Stock.Diplomacy, "diplomacy"), (map.modes.Stock.Factions, "factions"), (map.modes.Stock.Players, "players")
+        (map.modes.Stock.Infrastructure, "infrastructure"), (map.modes.Stock.Manpower, "manpower"), (map.modes.Stock.Ideology, "ideology"), (map.modes.Stock.Terrain, "terrain"), (map.modes.Stock.Raids, "raids")
+    ]
+    for (stock, token) in named { assert stock.token() == token && map.modes.MapMode.parse(token) is .Some(mode) && mode.is(stock) }
     assert map.modes.MapMode.parse("scripted:") is .None && map.modes.MapMode.parse("nothing") is .None
 }
 
 /// Builds nothing but tells what it was asked: a layer that needs others asks for the first of them.
 priv fn pretend(given: LayerGiven, layer: Layer) -> () fails { map.hour.Withheld } {
     if layer == .Radar { fail map.hour.Withheld { why: "no rings today" } }
-    if layer == .Naval { let _ = given.viewer()? }
+    if layer == .Naval {
+        let _ = given.viewer()?
+        if given.options.sound { fail map.hour.Withheld { why: "no seas today" } }
+    }
     if layer == .Political { let _ = given.naval()? }
 }
 
@@ -132,6 +142,12 @@ test "a layer is built when something it reads has changed, and a failure takes 
         // Other options build everything anew.
         assert steps[4] == "viewer 2, political 4, radar 2: no rings today, naval 4"
         assert layers.refusals() == [(Layer.Radar, "no rings today")]
+        // Whoever reads a refused layer is refused with it, and says why.
+        chosen_options.sound = true
+        layers.pretend_all(Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice: 7 })
+        assert told(layers) == "viewer 3, political 5: The political layer is refused: the naval layer it reads is refused, radar 3: no rings today, naval 5: no seas today"
+        chosen_options.sound = false
+        layers.pretend_all(Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice: 8 })
         let (facts, missing) = row_facts(shown.look(history))
         assert facts.ship_counters is .None && missing.len() == 7
         assert missing[0] == "Map limitations: not given at the playback head: Field Naval base access lists: not read by the map's layers here"
@@ -143,6 +159,6 @@ test "a layer is built when something it reads has changed, and a failure takes 
         layers.adopt(set, shown)
         let scene = Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice: 3 }
         for part in [Part.Front, Part.Beside, Part.Every] { layers.build(scene, part) }
-        assert told(layers) == "viewer 2: a, political 4: b, radar 2: c, naval 4: d"
+        assert told(layers) == "viewer 4: a, political 6: b, radar 4: c, naval 6: d"
     }
 }

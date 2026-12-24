@@ -102,6 +102,8 @@ test "a history follows a recording that is being written" {
             assert history.unheld.is_empty()
             let made = compare(on, history, wanted, 1_500)
             assert made.found.is_empty() && made.cells > 0
+            // It holds as much as one that is filled anew: what it lacked would be read from the file, and nobody would see it.
+            assert compare(on, History.fill(on, wanted, wanted, FAR_SHARE), wanted, 1_500).left == made.left
         }
         // What was finished before is not read again.
         assert taken > 2 * filled && filled > 0

@@ -406,7 +406,7 @@ priv fn History.check_joints(mut history: History) needs { std.tasks.Tasks } {
 }
 
 /// Whether two eras tell the same cells for the hour in which the second one opens. Often the first one does not reach it.
-priv fn joins(before: Era, after: Era) -> bool {
+fn joins(before: Era, after: Era) -> bool {
     if after.first > before.last { return true }
     let (left, right) = (before.codes_at(after.first), after.codes_at(after.first))
     let rows = std.num.max(left.len(), right.len())

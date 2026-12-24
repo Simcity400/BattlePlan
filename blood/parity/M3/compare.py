@@ -60,12 +60,14 @@ def cells(program, recording, hours, rust, *part):
         left = {table(head) for head in theirs} - mine
         print(f"{way}: {same} lines equal, {len(bad)} differ, {withheld} withheld with the same standing, {len(extra)} that only ours has, {len(mine)} tables"
               + ("" if part else f", {len(left)} left out"))
-        for note in [line for line in told if not line.startswith("run ")][:8]:
+        notes = [line for line in told if not line.startswith("run ")]
+        for note in notes[:8]:
             print("  ", note)
         for line, got in bad[:6]:
             print("   rust:", line)
             print("   ours:", got)
-        failed |= bool(bad or extra or not same or (left and not part))
+        # A history that leaves its work to the file proves nothing about itself.
+        failed |= bool(bad or extra or not same or (left and not part) or any("left to the file" in note or "not held" in note for note in notes))
     return failed
 
 

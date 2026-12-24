@@ -136,6 +136,29 @@ test "more values than two bytes can name are cut apart, or held row by row" {
     let _ = check_twin(crowded, held)
 }
 
+test "a state that the changes before it do not lead to is noticed" {
+    let made = twin(9, 50, 20, 4, 30)
+    let before = made.traced.eras(origin(), 1)[0].clone()
+    // The next epoch opens in the last hour of this one, with the same cells or with one that is different.
+    let opened = Traced.new(.Number, 119, 130)
+    for code in made.hours[19] {
+        let held = code.to_u64()
+        let own = if made.traced.coder.states[held] == .Value { opened.coder.number(made.traced.coder.numbers[held]) } else { opened.coder.empty(made.traced.coder.states[held], made.traced.coder.numbers[held]) }
+        opened.start.push(own)
+    }
+    assert joins(before, opened.eras(origin(), 1)[0])
+    // A row that is only told anew as not there is no difference.
+    opened.start.push(0)
+    assert joins(before, opened.eras(origin(), 1)[0])
+    let other = opened.coder.number(77)
+    opened.start[7] = other
+    assert !joins(before, opened.eras(origin(), 1)[0])
+    // Behind each other they have no hour in common.
+    let later = opened.eras(origin(), 1)[0].clone()
+    later.first = 120
+    assert joins(before, later)
+}
+
 test "a number has one code, whatever cells came before it" {
     let coder = Coder.new(.Number)
     let one = coder.number(5_000_000)
