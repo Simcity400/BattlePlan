@@ -450,18 +450,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             25 => play.floor = play.writer().facts_floor(),
             26 => {
                 let file = RecordingFile::open(Arc::new(play.writer().sink().all()) as Arc<dyn ReadAt + Send + Sync>)?;
-                let mut out = FileWriter::create(empty())?;
-                out.set_parallel_compression(false);
-                let mut go = || true;
-                let caller = recording_writer::caller_state(&file)?;
-                recording_writer::copy_all_but_runs(&file, &mut out, caller.as_deref())?;
-                let mut tightener = recording_format::writer::tighten::Tightener::new(&mut go)?;
-                for held in file.runs() {
-                    out.append_tightened_run(&file, &file.run_dir(held.run)?, &mut tightener)?;
-                }
-                out.mark_tight(file.identity())?;
-                out.finish_rebuilt()?;
-                play.writer = Some(out);
+                play.writer = Some(tightened(&file)?);
             }
             other => return Err(format!("unknown op {other} at {}", read.at).into()),
         }
@@ -470,6 +459,21 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
         println!("memory {:?}", play.writer().memory_bytes());
     }
     Ok(play.writer.take().map(|writer| writer.into_sink().all()).unwrap_or_default())
+}
+
+fn tightened(file: &RecordingFile) -> Res<FileWriter<Shared>> {
+    let mut out = FileWriter::create(empty())?;
+    out.set_parallel_compression(false);
+    let mut go = || true;
+    let caller = recording_writer::caller_state(file)?;
+    recording_writer::copy_all_but_runs(file, &mut out, caller.as_deref())?;
+    let mut tightener = recording_format::writer::tighten::Tightener::new(&mut go)?;
+    for held in file.runs() {
+        out.append_tightened_run(file, &file.run_dir(held.run)?, &mut tightener)?;
+    }
+    out.mark_tight(file.identity())?;
+    out.finish_rebuilt()?;
+    Ok(out)
 }
 
 fn entry(state: &[u8]) -> Vec<u8> {
@@ -999,6 +1003,14 @@ fn main() -> Res<()> {
             }
         }
         "hours" => hours::seeds(number(1, 0) as u64, number(2, 10) as u64, &args[3], number(4, 300) as i32)?,
+        "tighten" => {
+            let file = RecordingFile::open(Arc::new(std::fs::read(&args[1])?) as Arc<dyn ReadAt + Send + Sync>)?;
+            std::fs::write(&args[2], tightened(&file)?.into_sink().all())?;
+        }
+        "same" => {
+            let open = |path: &str| -> Res<RecordingFile> { Ok(RecordingFile::open(Arc::new(std::fs::read(path)?) as Arc<dyn ReadAt + Send + Sync>)?) };
+            open(&args[1])?.holds_the_same(&open(&args[2])?, &mut || true)?;
+        }
         "take-up" => hours::take_up(&args[1], &args[2])?,
         other => return Err(format!("unknown command {other}").into()),
     }
