@@ -3,6 +3,11 @@ namespace parity.w3
 
 priv fn read_meters(mut g: Given) -> widget.meter.Meters {
     let hour = g.int().to_i32()
+    let s = read_meter_spec(mut g)
+    let rows = g.all(read_meter)
+    widget.meter.Meters.of(hour, s, rows) catch { widget.meter.MetersRefused { .. } => widget.meter.Meters.of(hour, widget.meter.MeterSpec { label: "refused" }, []) catch { widget.meter.MetersRefused { .. } => return read_meters(mut g) } }
+}
+priv fn read_meter_spec(mut g: Given) -> widget.meter.MeterSpec {
     let label = g.word()
     let s = widget.meter.MeterSpec { label, format: g.format() }
     s.max_label = g.word()
@@ -14,21 +19,20 @@ priv fn read_meters(mut g: Given) -> widget.meter.Meters {
     s.has_ends = g.flag()
     s.collapsed = [value.RowKey.of(key) for key in g.words()]
     if g.maybe_word() is .Some(words) { s.empty = .Some(value.body.Empty { label: words }) }
-    let rows: Vec<widget.meter.MeterRow> = []
-    for _ in 0..g.number() {
-        let key = value.RowKey.of(g.word())
-        let name = g.name()
-        let who = widget.meter.Who { name, art: g.maybe_art() }
-        let row = widget.meter.MeterRow { key, who, of: read_kind(mut g) }
-        if g.maybe_name() is .Some(other) { row.pair = .Some(widget.meter.Who { name: other, art: g.maybe_art() }) }
-        row.sub = g.maybe_name()
-        row.note = g.maybe_name()
-        row.short_note = g.maybe_name()
-        row.detail = g.maybe_word()
-        for _ in 0..g.number() { let fact = g.word(); row.facts.push((fact, g.name())) }
-        rows.push(row)
-    }
-    widget.meter.Meters.of(hour, s, rows) catch { widget.meter.MetersRefused { .. } => widget.meter.Meters.of(hour, widget.meter.MeterSpec { label: "refused" }, []) catch { widget.meter.MetersRefused { .. } => return read_meters(mut g) } }
+    s
+}
+priv fn read_meter(mut g: Given) -> widget.meter.MeterRow {
+    let key = value.RowKey.of(g.word())
+    let name = g.name()
+    let who = widget.meter.Who { name, art: g.maybe_art() }
+    let row = widget.meter.MeterRow { key, who, of: read_kind(mut g) }
+    if g.maybe_name() is .Some(other) { row.pair = .Some(widget.meter.Who { name: other, art: g.maybe_art() }) }
+    row.sub = g.maybe_name()
+    row.note = g.maybe_name()
+    row.short_note = g.maybe_name()
+    row.detail = g.maybe_word()
+    for _ in 0..g.number() { let fact = g.word(); row.facts.push((fact, g.name())) }
+    row
 }
 priv fn read_kind(mut g: Given) -> widget.meter.MeterOf {
     let kind = g.word()

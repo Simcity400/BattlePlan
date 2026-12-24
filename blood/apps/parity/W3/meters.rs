@@ -10,9 +10,13 @@ use widget_core::{Art, Format, TextValue, Value};
 use widget_models::meter::{Figure, Height, Media, MeterBuilder, MeterModel, Who, col};
 
 pub fn put_model(m: &MeterModel, g: &mut Given) {
+    g.int(m.hour);
+    put_spec(m, g);
+    g.all(0..m.rows.len(), |g, i| put_row(m, g, i));
+}
+pub fn put_spec(m: &MeterModel, g: &mut Given) {
     let (s, t) = (&m.spec.0, &m.rows);
     let column = |key: &str| t.column(key).map(|c| &t.columns()[c]);
-    g.int(m.hour);
     g.word(&column(col::VALUE).unwrap().label);
     g.format(&column(col::VALUE).unwrap().format);
     g.word(&column(col::MAX).unwrap().label);
@@ -24,30 +28,31 @@ pub fn put_model(m: &MeterModel, g: &mut Given) {
     g.flag(s.ends);
     g.all(s.collapsed.iter(), |g, k| g.word(k.as_str()));
     g.text_of(s.empty.as_ref().map(|e| e.label()));
+}
+pub fn put_row(m: &MeterModel, g: &mut Given, i: usize) {
+    let t = &m.rows;
     let facts: Vec<usize> = (0..).map_while(|k| t.column(&col::fact(k))).collect();
-    g.all(0..t.len(), |g, i| {
-        let at = |key: &str| cell(t, i, key);
-        g.word(t.rows()[i].key.as_str());
-        g.name(at(col::NAME).text().unwrap());
-        g.maybe(at(col::ART).art(), Given::art);
-        if !matches!(at(col::SECTION), Cell::Empty) {
-            g.word("heading");
-            for key in [col::COUNT, col::CAPTION] { g.maybe(at(key).text(), Given::name) }
-        } else if let Some(line) = at(col::LINE).key() {
-            g.word("chip");
-            g.word(line.as_str());
-            g.name(at("chip").text().unwrap());
-        } else {
-            g.word("meter");
-            g.value(at(col::VALUE).value().unwrap());
-            g.value(at(col::MAX).value().unwrap());
-            g.all((0..).map_while(|k| Some((at(&col::tick(k)).value()?.clone(), at(&col::tick_label(k)).text().cloned()))), |g, (v, label)| { g.value(&v); g.maybe(label.as_ref(), Given::name) });
-        }
-        g.maybe(at(col::PAIR).text(), |g, x| { g.name(x); g.maybe(at("pair.art").art(), Given::art) });
-        for key in [col::SUB, "note", "note:short"] { g.maybe(at(key).text(), Given::name) }
-        g.text_of(at(col::ACTION).text().and_then(TextValue::text).map(|x| x.as_str()));
-        g.all(facts.iter().filter_map(|&c| Some((&t.columns()[c].label, t.cell(i, c).text()?))), |g, (label, x)| { g.word(label); g.name(x) });
-    });
+    let at = |key: &str| cell(t, i, key);
+    g.word(t.rows()[i].key.as_str());
+    g.name(at(col::NAME).text().unwrap());
+    g.maybe(at(col::ART).art(), Given::art);
+    if !matches!(at(col::SECTION), Cell::Empty) {
+        g.word("heading");
+        for key in [col::COUNT, col::CAPTION] { g.maybe(at(key).text(), Given::name) }
+    } else if let Some(line) = at(col::LINE).key() {
+        g.word("chip");
+        g.word(line.as_str());
+        g.name(at("chip").text().unwrap());
+    } else {
+        g.word("meter");
+        g.value(at(col::VALUE).value().unwrap());
+        g.value(at(col::MAX).value().unwrap());
+        g.all((0..).map_while(|k| Some((at(&col::tick(k)).value()?.clone(), at(&col::tick_label(k)).text().cloned()))), |g, (v, label)| { g.value(&v); g.maybe(label.as_ref(), Given::name) });
+    }
+    g.maybe(at(col::PAIR).text(), |g, x| { g.name(x); g.maybe(at("pair.art").art(), Given::art) });
+    for key in [col::SUB, "note", "note:short"] { g.maybe(at(key).text(), Given::name) }
+    g.text_of(at(col::ACTION).text().and_then(TextValue::text).map(|x| x.as_str()));
+    g.all(facts.iter().filter_map(|&c| Some((&t.columns()[c].label, t.cell(i, c).text()?))), |g, (label, x)| { g.word(label); g.name(x) });
 }
 impl Made for Meters {
     fn put(model: &MeterModel, given: &mut Given) {
