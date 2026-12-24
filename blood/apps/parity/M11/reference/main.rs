@@ -32,10 +32,14 @@ fn run(args: &[String]) -> io::Result<()> {
     let registry = Arc::new(resources::Registry::load(&shown)?);
     let texts = localisation::read(&layers, "english")?;
     let viewports = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
+    if show.first().is_some_and(|own| own == "cost") {
+        cost::opened("windows", || native::read_layers_kept_at(&shown, viewports[1]).unwrap());
+        cost::opened("sprites", || resources::Registry::load_object_layers_kept(&shown).unwrap());
+    }
     let guis = [0, 1, 2].map(|v| native::read_layers_kept_at(&shown, viewports[v]).unwrap());
 
-    let mut names = BTreeSet::new();
-    for path in shown.paths()?.filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = shown.read_path(path) { for own in native::read_at(&bytes, viewports[1]).templates() { names.insert(own.name_bytes().to_ascii_lowercase()); } } }
+    let (mut names, mut boxes) = (BTreeSet::new(), BTreeSet::new());
+    for path in shown.paths()?.filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = shown.read_path(path) { for own in native::read_at(&bytes, viewports[1]).templates() { names.insert(own.name_bytes().to_ascii_lowercase()); boxes.extend(dump::elements(own).into_iter().filter(|own| own.kind == native::Kind::TextSprite).map(|own| own.name_bytes().to_vec())); } } }
     let all: Vec<Vec<u8>> = names.into_iter().filter(|name| guis[1].template(name).is_some()).collect();
     let costs = show.first().is_some_and(|own| own == "cost");
     let own: Vec<&Vec<u8>> = if costs { all.iter().filter(|name| cost::WINDOWS.iter().any(|own| own.as_bytes().eq_ignore_ascii_case(name))).collect() } else { all.iter().skip(at).step_by(of).collect() };
@@ -52,6 +56,7 @@ fn run(args: &[String]) -> io::Result<()> {
     }
     let sprites: Vec<Vec<u8>> = kinds.into_values().flat_map(|names| { let step = names.len().div_ceil(12); names.into_iter().skip(at % step).step_by(step).cloned().collect::<Vec<_>>() }).collect();
 
+    let boxes: Vec<Vec<u8>> = boxes.into_iter().filter(|name| !name.is_empty() && registry.sprite(name).is_none()).collect();
     let mut assets = Assets::default();
     for guis in &guis {
         let map = windows::NativeWindows::of(Arc::clone(guis))?;
@@ -83,7 +88,7 @@ fn run(args: &[String]) -> io::Result<()> {
     for v in 0..SCALES.len() {
         let told = told(v);
         let items: Vec<Vec<u8>> = items.iter().filter(|name| guis[v].template(name).is_some_and(|root| Instance::construct(root, viewports[v], &told).is_ok())).cloned().collect();
-        let mut play = Play::new(&told, &guis[v], &effects, viewports[v], v, &items, &sprites, steps.parse().unwrap(), show);
+        let mut play = Play::new(&told, &guis[v], &effects, viewports[v], v, &items, &sprites, &boxes, steps.parse().unwrap(), show);
         for name in &own { play.window(name) }
         play.tooltips();
         if at == 0 { play.numbers() }

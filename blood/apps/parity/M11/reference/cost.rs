@@ -13,8 +13,22 @@ unsafe impl GlobalAlloc for Counting {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn GetProcessTimes(process: *mut std::ffi::c_void, made: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     fn GetCurrentThread() -> *mut std::ffi::c_void;
     fn QueryThreadCycleTime(thread: *mut std::ffi::c_void, cycles: *mut u64) -> i32;
+}
+pub fn process_us() -> u64 {
+    let mut times = [0u64; 4];
+    let at = times.as_mut_ptr();
+    unsafe { GetProcessTimes(GetCurrentProcess(), at, at.add(1), at.add(2), at.add(3)); }
+    (times[2] + times[3]) / 10
+}
+pub fn opened<T>(what: &str, work: impl FnOnce() -> T) -> T {
+    let (begun, spent) = (std::time::Instant::now(), process_us());
+    let done = work();
+    println!("open {what} {} us, {} us of all threads", begun.elapsed().as_micros(), process_us() - spent);
+    done
 }
 fn cycles() -> u64 { let mut now = 0; unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut now); } now }
 

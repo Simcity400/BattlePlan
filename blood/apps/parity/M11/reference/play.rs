@@ -24,6 +24,7 @@ pub struct Play<'a> {
     pub v: usize,
     pub items: &'a [Vec<u8>],
     pub sprites: &'a [Vec<u8>],
+    pub boxes: &'a [Vec<u8>],
     pub steps: usize,
     pub show: Option<&'a str>,
     pub script: Bytes,
@@ -42,8 +43,8 @@ fn control_text(dice: &mut Dice) -> String {
 
 impl<'a> Play<'a> {
     #[expect(clippy::too_many_arguments, reason = "one call")]
-    pub fn new(told: &'a Told<'a>, guis: &'a native::Guis, effects: &'a Effects, viewport: [i32; 2], v: usize, items: &'a [Vec<u8>], sprites: &'a [Vec<u8>], steps: usize, show: Option<&'a str>) -> Self {
-        Self { told, guis, effects, viewport, v, items, sprites, steps, show, script: Bytes::default(), out: String::new(), label: String::new(), step: 0, dice: Dice(1) }
+    pub fn new(told: &'a Told<'a>, guis: &'a native::Guis, effects: &'a Effects, viewport: [i32; 2], v: usize, items: &'a [Vec<u8>], sprites: &'a [Vec<u8>], boxes: &'a [Vec<u8>], steps: usize, show: Option<&'a str>) -> Self {
+        Self { told, guis, effects, viewport, v, items, sprites, boxes, steps, show, script: Bytes::default(), out: String::new(), label: String::new(), step: 0, dice: Dice(1) }
     }
     fn line(&mut self, what: &str, dump: String) {
         let head = format!("{}|{} {what}", self.label, self.step);
@@ -191,7 +192,7 @@ impl<'a> Play<'a> {
             7..=11 => self.control(game, instance, kinds, any),
             12 | 13 => {
                 let at = drawn(&mut self.dice);
-                let name = if self.dice.odds(8) { b"GFX_no_such_sprite".to_vec() } else { self.dice.of(self.sprites).clone() };
+                let name = match self.dice.below(16) { 0 => b"GFX_no_such_sprite".to_vec(), 1 if !self.boxes.is_empty() => self.dice.of(self.boxes).clone(), _ => self.dice.of(self.sprites).clone() };
                 let setter = self.dice.below(3);
                 let own = [SpriteSetter::Button, SpriteSetter::ButtonStandard, SpriteSetter::Icon][setter];
                 attempt!(b'i', at, |next: &mut Instance| next.set_sprite(root, game.all[at], &name, own), |b: &mut Bytes| { b.t(&name); b.u8(setter as u8) });
@@ -411,11 +412,12 @@ impl<'a> Play<'a> {
             if let Ok(placer) = GridPositioner::new(grid, own.content, set) { self.say("placer", |d| { d.is(&placer.origin()); d.is(&placer.place_slot([2, 1], [7, -7])) }) } else { self.say("placer", |d| d.raw("!")) }
         }
         for &at in lists.iter().chain(smooth) {
-            let sizes: Vec<[i32; 2]> = (0..self.dice.below(30)).map(|_| [self.dice.between(1, 300), self.dice.between(0, 60)]).collect();
+            let tall = if self.dice.odds(3) { 900 } else { 60 };
+            let sizes: Vec<[i32; 2]> = (0..self.dice.below(30)).map(|_| [self.dice.between(1, 300), self.dice.between(0, tall)]).collect();
             let (regions, time) = (self.dice.odds(2), self.dice.unit());
             let current = self.dice.odds(2).then(|| self.dice.unit() * 700.0 - 20.0);
             let (count, first, last) = (self.dice.below(60), self.dice.below(40), self.dice.below(60));
-            let size = [self.dice.between(1, 300), self.dice.between(0, 60)];
+            let size = [self.dice.between(1, 300), self.dice.between(0, tall)];
             self.script.u8(b'R'); self.script.n(at); self.script.n(sizes.len()); for own in &sizes { self.script.i(own) } self.script.b(regions); self.script.f(&[time]); self.script.o(current, |b, own| b.f(&[own])); self.script.n(count); self.script.n(first); self.script.n(last); self.script.i(&size);
             let own = bindings(self, regions, time);
             let put = |d: &mut Dump<'_>, own: &widgets::ListBoxRows| {

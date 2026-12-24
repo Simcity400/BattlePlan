@@ -791,7 +791,8 @@ pub fn Instance.tick<P: Pictures>(mut instance: Instance, given: Given<P>, windo
 pub fn Instance.tick_clocks<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, tick: Tick) {
     assert instance.number == window.number
     instance.idle_tick = instance.idle(window)
-    instance.active_known = .None
+    // What rests goes on resting while the clock runs forward, so nobody has to look at its elements again in every picture.
+    instance.active_known = if instance.idle_tick && tick.time >= instance.time { .Some(false) } else { .None }
     instance.time = tick.time
     instance.dt = tick.dt
     instance.phase = .Clocked
@@ -853,7 +854,6 @@ priv fn Instance.run_clock<P: Pictures>(mut instance: Instance, given: Given<P>,
     } else { instance.nodes[at].runtime.pulse = .None }
 }
 pub fn Instance.tick_transitions(mut instance: Instance, window: Window) needs { sys.maths.C, sys.maths.C64 } {
-    instance.active_known = .None
     let settle = std.mem.replace(mut instance.settle, false)
     assert instance.phase == .Clocked
     instance.phase = .Moved
@@ -863,6 +863,7 @@ pub fn Instance.tick_transitions(mut instance: Instance, window: Window) needs {
         if own.fade != 0 || !own.done || own.mode != 0 { still = false }
     }
     if still { return }
+    instance.active_known = .None
     instance.revision += 1
     let dt = if settle { std.f32.INFINITY } else { instance.dt }
     for index in 0..instance.registered.len() {
@@ -947,10 +948,10 @@ priv fn Instance.reaches(instance: Instance, window: Window, at: u64) -> bool {
 }
 
 pub fn Instance.tick_draws<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, mut walk: Walk) {
-    instance.active_known = .None
     assert instance.phase == .Moved
     instance.phase = .Drawn
     if instance.idle_tick && !instance.written { return }
+    instance.active_known = .None
     instance.revision += 1
     instance.ticked = true
     instance.written = false

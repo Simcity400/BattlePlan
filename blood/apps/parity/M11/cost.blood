@@ -24,6 +24,7 @@ priv fn measure(mut out: std.bytes.Bytes, window: str, what: str, work: (u64) ->
     }
     out.push_str("$window $what $least $most $asked\n")
 }
+priv fn check(made: bool) { assert made }
 priv fn frame(mut own: map.gui.files.Instance, given: map.gui.files.Given<Art>, window: map.gui.files.Window, mut time: f32, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
     time += 0.0069
     own.tick(given, window, map.gui.files.Tick { time, dt: 0.0069 }, mut walk)
@@ -52,9 +53,9 @@ fn cost(given: map.gui.files.Given<Art>, viewport: [i32; 2], mut out: std.bytes.
         let own = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { .. } => continue }
         measure(mut out, name, "make", { _ => {
             let made = try map.gui.files.Window.new(given, std.bytes.of_str(name))
-            if made is .Ok(first) { let _ = try map.gui.files.Instance.new(given, first, viewport, mut walk) }
+            if made is .Ok(first) { check((try map.gui.files.Instance.new(given, first, viewport, mut walk)) is .Ok(_)) }
         } })
-        measure(mut out, name, "again", { _ => { let _ = try map.gui.files.Instance.new(given, window, viewport, mut walk) } })
+        measure(mut out, name, "again", { _ => check((try map.gui.files.Instance.new(given, window, viewport, mut walk)) is .Ok(_)) })
         own.gui_show(window, window.root())
         own.settle_transitions()
         let time: f32 = 1.0
