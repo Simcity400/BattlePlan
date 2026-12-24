@@ -1,0 +1,373 @@
+/// How the countries of a line are named: from the looks that the recorder wrote down, the game's texts, and for texts that follow from the
+/// state of the world the world of each hour in which such a look stands.
+namespace campaign.content
+
+const NO_NAME: str = "The recording holds no name for this country at this hour"
+const NO_COLOUR: str = "no recorded map colour"
+const NO_LOOK: str = "A look span names no look"
+
+const LOOK: facts.kit.Field = facts.kit.LOOK_FACTS.field("look")
+const TAG_OF_NUMBER: facts.kit.Field = facts.kit.TAG_NAMES.field("tag")
+const FIRST_DYNAMIC: facts.kit.Field = facts.kit.RESERVED_COUNTRY_NAMING.field("dynamic_tag_boundary")
+
+// What a run recorded
+
+/// The holder with this number had this look. `slot`: the look's, -1 for a look that is not there.
+@derive(Copy, Eq, Ord)
+struct LookTime { number: u32, slot: i64, first: i32, last: i32, look: u32 }
+struct HeldLook { raw: Vec<u8>, look: record.derive.names.Look }
+/// `boundary`: the first slot that the game keeps free for countries that come into being.
+struct RunLooks { run: u32, first: i32, last: i32, times: Vec<LookTime>, unknown: Vec<(i32, i32)>, looks: std.BTreeMap<u32, HeldLook>, tags: std.BTreeMap<u32, str>, boundary: Option<u32> }
+
+priv fn looks_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Vec<RunLooks> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let lived = lifetimes(on, kept, line, facts.kit.LOOK_SPANS)?
+    if lived.is_empty() { return [] }
+    let wishes = [wish_for(LOOK), wish_for(TAG_OF_NUMBER), wish_for(FIRST_DYNAMIC)]
+    let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: own.run, hour: own.last } for own in lived]
+    let planes = record.hour.read(on, kept, wishes, hours)
+    let places: Vec<u64> = [at for at in 0..lived.len()]
+    let read = std.tasks.par_map_dynamic(places, 1) { at => try run_looks(on, kept, lived[at], planes.view_of()[3 * at..3 * at + 3]) }
+    let runs: Vec<RunLooks> = Vec.with_capacity(lived.len())
+    for one in move read { runs.push((move one)?) }
+    runs
+}
+fn wish_for(field: facts.kit.Field) -> record.hour.Wish { record.hour.Wish { table: .Recorded(field.table), fields: [.Value(field.column)], rows: .All } }
+
+priv fn run_looks(on: record.file.Recording, kept: record.hour.Kept, lived: Lived, planes: [record.hour.Planes]) -> RunLooks needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let run = RunLooks { run: lived.run, first: lived.first, last: lived.last, times: [], unknown: lived.unknown.clone(), looks: std.BTreeMap.new(), tags: std.BTreeMap.new(), boundary: .None }
+    for (key, place) in shown_rows(on, kept, planes[0], facts.kit.LOOK_FACTS)? {
+        if planes[0].columns[0].state(place) != .Value { continue }
+        let raw = planes[0].columns[0].bytes(place).to_vec()
+        let look = record.derive.names.Look.decode(raw) catch { record.Invalid { why } => fail refusal("a recorded look cannot be read: $why") }
+        run.looks.insert(key.to_u32(), HeldLook { raw, look })
+    }
+    for (key, place) in shown_rows(on, kept, planes[1], facts.kit.TAG_NAMES)? {
+        if planes[1].columns[0].state(place) == .Value { run.tags.insert(key.to_u32(), std.text.from_utf8_lossy(planes[1].columns[0].bytes(place))) }
+    }
+    for (_, place) in shown_rows(on, kept, planes[2], facts.kit.RESERVED_COUNTRY_NAMING)? {
+        let is_there = run.boundary is .None && planes[2].columns[0].state(place) == .Value
+        let slot = if is_there { planes[2].columns[0].numbers[place] } else { -1i64 }
+        if slot >= 0 && slot <= std.u32.MAX.to_i64() { run.boundary = .Some(slot.to_u32()) }
+    }
+    for life in lived.lives {
+        let number = life.key.high.to_u32()
+        if number == record.tables.derived.TagHolderRow.UNKNOWN {
+            run.unknown.push((life.first, life.last))
+            continue
+        }
+        let look = (life.key.low >> 32).to_u32()
+        let slot = if run.looks.get_view(look) is .Some(held) { held.look.slot.to_i64() } else { -1i64 }
+        run.times.push(LookTime { number, slot, first: life.first, last: life.last, look })
+    }
+    let times = std.mem.replace(mut run.times, [])
+    run.times = one_look_each(move times, run.looks)
+    run
+}
+
+/// A holder has one look at an hour. Where two are told of, as when its number changed, the one of the lower number counts.
+fn one_look_each(move times: Vec<LookTime>, looks: std.BTreeMap<u32, HeldLook>) -> Vec<LookTime> {
+    times.sort()
+    let out: Vec<LookTime> = Vec.with_capacity(times.len())
+    let at: u64 = 0
+    while at < times.len() {
+        let end = at + 1
+        let overlaps = false
+        while end < times.len() && times[end].number == times[at].number && times[end].slot == times[at].slot {
+            if times[end - 1].last >= times[end].first { overlaps = true }
+            end += 1
+        }
+        if overlaps { cut_apart(times.view_of()[at..end], looks, mut out) } else { for one in at..end { out.push(times[one]) } }
+        at = end
+    }
+    out
+}
+priv fn cut_apart(held: [LookTime], looks: std.BTreeMap<u32, HeldLook>, mut out: Vec<LookTime>) {
+    let edges: Vec<i64> = []
+    for time in held {
+        edges.push(time.first.to_i64())
+        edges.push(time.last.to_i64() + 1)
+    }
+    edges.sort()
+    edges.dedup()
+    for at in 1..edges.len() {
+        let (from_, until) = (edges[at - 1], edges[at])
+        let best: Option<(u32, LookTime)> = .None
+        for time in held {
+            if time.first.to_i64() > from_ || from_ > time.last.to_i64() { continue }
+            let id = if looks.get_view(time.look) is .Some(own) { own.look.id } else { std.u32.MAX }
+            if best is .None || best is .Some(before) && id < before.0 { best = .Some((id, time)) }
+        }
+        let .Some((_, shown)) = best else { continue }
+        let count = out.len()
+        if count > 0 && out[count - 1].number == shown.number && out[count - 1].look == shown.look && out[count - 1].last.to_i64() + 1 == from_ {
+            out[count - 1].last = (until - 1).to_i32()
+        } else { out.push(LookTime { first: from_.to_i32(), last: (until - 1).to_i32(), ..shown }) }
+    }
+}
+/// Whether the look is that of a place that no country has taken yet.
+priv fn RunLooks.is_vacant(run: RunLooks, look: record.derive.names.Look) -> bool {
+    let .Some(boundary) = run.boundary else { return false }
+    if look.slot < boundary { return false }
+    look.flag.appearance is .Some(appearance) && appearance.reference is .Value(.Some(reference)) && reference <= 0
+}
+/// Adds the hours of the run of which its countries are told.
+fn add_known(first: i32, last: i32, unknown: [(i32, i32)], mut known: Vec<(i32, i32)>) {
+    let dark: Vec<(i32, i32)> = [(std.num.max(hours.0, first), std.num.min(hours.1, last)) for hours in unknown if std.num.max(hours.0, first) <= std.num.min(hours.1, last)]
+    dark.sort()
+    let next = first.to_i64()
+    for (a, b) in dark {
+        if a.to_i64() > next { known.push((next.to_i32(), a - 1)) }
+        next = std.num.max(next, b.to_i64() + 1)
+    }
+    if next <= last.to_i64() { known.push((next.to_i32(), last)) }
+}
+/// Puts hours that touch together.
+fn settled(move spans: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    spans.sort()
+    let out: Vec<(i32, i32)> = Vec.with_capacity(spans.len())
+    for (first, last) in spans {
+        let count = out.len()
+        if count > 0 && out[count - 1].1.to_i64() + 1 >= first.to_i64() { out[count - 1].1 = std.num.max(out[count - 1].1, last) } else { out.push((first, last)) }
+    }
+    out
+}
+
+// The names
+
+/// How a look is named before anybody looks at the world.
+enum Naming { Vacant, Named(str), Scripted { key: str, text: str }, Unnamed(str) }
+/// `flag`: all names under which the game looks for the flag. `colour`: nothing where the recording has none.
+struct Made { tag: str, slot: u32, naming: Naming, colour: Option<[u8; 3]>, flag: Option<str> }
+
+/// What was worked out for the countries of a campaign. Keep it while a recording goes on: then only what is new in it is worked out.
+pub struct NameBook { made: Map<Vec<u8>, Made>, told: Map<str, Vec<Stood>> }
+pub fn NameBook.new() -> NameBook { NameBook { made: Map.new(), told: Map.new() } }
+
+priv fn key_of(tag: str, is_vacant: bool, raw: [u8]) -> Vec<u8> {
+    let key: Vec<u8> = Vec.with_capacity(tag.len() + 2 + raw.len())
+    key.push_str(tag)
+    key.push_byte(0)
+    key.push_byte(if is_vacant { 1 } else { 0 })
+    key.push_bytes(raw)
+    key
+}
+fn made_of(texts: Result<view content.texts.localisation.Localisation, str>, tag: str, is_vacant: bool, look: record.derive.names.Look) -> Made {
+    let made = Made { tag: tag.clone(), slot: look.slot, naming: .Vacant, colour: look.colour, flag: .None }
+    if is_vacant { return made }
+    if look.id.to_i32() > 0 { made.flag = look.flag.chain(look.id, std.bytes.of_str(tag)).art_key() }
+    made.naming = match texts { .Ok(own) => naming_of(own, look), .Err(why) => .Unnamed(why.clone()) }
+    made
+}
+priv fn naming_of(texts: content.texts.localisation.Localisation, look: record.derive.names.Look) -> Naming {
+    let operands = record.derive.names.NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: look.built }
+    for link in look.chain { operands.by_slot.insert(link.slot, link.operands.clone()) }
+    match (try operands.resolve_name(texts, look.slot)) {
+        .Ok(name) => match name {
+            .Plain(raw) => match (try content.texts.localisation.plain_text(raw)) { .Ok(plain) => .Named(plain.clone()), .Err(refused) => .Unnamed("its name holds ${refused.why}") }
+            .Scripted { key, text } => .Scripted { key: key.clone(), text: text.clone() }
+        }
+        .Err(refused) => .Unnamed(refused.why.clone())
+    }
+}
+/// As it is shown. `unnamed`: why there is no name.
+fn Made.identity(made: Made, name: Option<str>, unnamed: Option<str>) -> facts.rules.Identity {
+    let why = if unnamed is .Some(reason) { if made.colour is .None { "$reason; $NO_COLOUR" } else { reason.clone() } } else if made.colour is .None { NO_COLOUR.clone() } else { NO_NAME.clone() }
+    let paint: Option<facts.kit.Rgb> = if made.colour is .Some(rgb) { .Some(facts.kit.Rgb { red: rgb[0], green: rgb[1], blue: rgb[2] }) } else { .None }
+    let art: Option<facts.kit.Art> = if made.flag is .Some(handle) { .Some(facts.kit.Art { handle: handle.clone(), short: made.tag.clone() }) } else { .None }
+    facts.rules.Identity { name: value.text_or(name, value.Reason.of(why)), paint, art }
+}
+
+// Over the line
+
+/// A country's look over some hours: `holder` is the number of its tag above its slot, `made` the place of its look.
+@derive(Copy, Eq, Ord)
+priv struct Shown { holder: u64, first: i32, last: i32, run: u64, made: u32 }
+@derive(Copy, Eq, Ord)
+struct Segment { holder: u64, first: i32, last: i32, behind: Behind }
+
+/// Every look once.
+priv struct LookList { all: Vec<facts.rules.Identity>, seen: Map<SeenLook, u32> }
+@derive(Eq, Hash)
+priv struct SeenLook { name: str, why: str, colour: i64, flag: str, tag: str }
+priv fn LookList.number(mut list: LookList, made: Made, name: Option<str>, unnamed: Option<str>) -> Behind {
+    let look = made.identity(name, unnamed)
+    let seen = SeenLook { name: "", why: "", colour: if look.paint is .Some(rgb) { rgb.red.to_i64() << 16 | rgb.green.to_i64() << 8 | rgb.blue.to_i64() } else { -1i64 }, flag: made.flag.clone() ?? "", tag: made.tag.clone() }
+    match look.name { .Known(text) => { seen.name = text.text().to_owned() }, .Part { reason, .. } => { seen.why = reason.text().to_owned() }, .Absent { reason, .. } => { seen.why = reason.text().to_owned() } }
+    if list.seen.get_cloned(seen) is .Some(number) { return .Country(number) }
+    let number = list.all.len().to_u32()
+    list.all.push(look)
+    list.seen.insert(seen, number)
+    .Country(number)
+}
+
+/// The countries of a line. It reads the parts that names need, `.Texts` always and `.Scripts` where a name follows from the state of the
+/// world. Such names are worked out once for all hours in which nothing changes that they look at, all others once. Not in a frame.
+///
+/// Fails only when `stop` was asked for or a file changed meanwhile. What the recording can't tell stands in `why`.
+///
+///     let book = campaign.content.NameBook.new()
+///     let countries = campaign.content.Countries.read(mut own, files, mut book, recording, kept, line, stop)?
+pub fn Countries.read(mut own: Content, files: Files, mut book: NameBook, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, stop: content.layers.Stop) -> Countries needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
+    own.read(files, [.Texts], stop)?
+    let runs = looks_of(on, kept, line) catch { content.Refused { why } => return Countries.unknown("Country identities are not known: $why") }
+    let known: Vec<(i32, i32)> = []
+    let shown: Vec<Shown> = []
+    let asked = AskedLooks { all: [], places: Map.new(), tags: Map.new() }
+    for at in 0..runs.len() {
+        add_known(runs[at].first, runs[at].last, runs[at].unknown, mut known)
+        if !asked.add(runs[at], at, mut shown) { return Countries.unknown("Country identities are not known: $NO_LOOK") }
+    }
+    stop.check()?
+    let made = own.make_looks(mut book, asked.all)
+    let list = LookList { all: [], seen: Map.new() }
+    let segments: Vec<Segment> = Vec.with_capacity(shown.len())
+    let walks: Vec<Walk> = []
+    // The behind of every look whose name does not follow from the world.
+    let fixed: Vec<Option<Behind>> = []
+    for one in made {
+        fixed.push(match one.naming {
+            .Vacant => .Some(.Vacant)
+            .Named(name) => .Some(list.number(one, .Some(name.clone()), .None))
+            .Unnamed(why) => .Some(list.number(one, .None, .Some(why.clone())))
+            .Scripted { .. } => .None
+        })
+    }
+    for time in shown {
+        if fixed[time.made.to_u64()] is .Some(behind) { segments.push(Segment { holder: time.holder, first: time.first, last: time.last, behind }) } else { walks.push(Walk { shown: time, hour: time.first, since: time.first, behind: .Ended }) }
+    }
+    if !walks.is_empty() {
+        own.read(files, [.Scripts], stop)?
+        own.walk_names(files, mut book, on, kept, line, made, move walks, mut list, mut segments, stop)?
+    }
+    let LookList { all, .. } = move list
+    laid_out(move all, asked.tags.keys(), move segments, settled(move known))
+}
+
+/// A look that has to be named.
+priv struct AskedLook { key: Vec<u8>, look: record.derive.names.Look, tag: str, is_vacant: bool }
+priv struct AskedLooks { all: Vec<AskedLook>, places: Map<Vec<u8>, u32>, tags: Map<str, u32> }
+/// False when a span names a look that is not there.
+priv fn AskedLooks.add(mut asked: AskedLooks, run: RunLooks, number: u64, mut shown: Vec<Shown>) -> bool {
+    for time in run.times {
+        let .Some(tag) = run.tags.get_view(time.number) else { continue }
+        let .Some(held) = run.looks.get_view(time.look) else { return false }
+        let is_vacant = run.is_vacant(held.look)
+        let key = key_of(tag, is_vacant, held.raw)
+        let made: u32 = if asked.places.get_cloned(key) is .Some(place) { place } else {
+            let place = asked.all.len().to_u32()
+            asked.all.push(AskedLook { key: key.clone(), look: held.look.clone(), tag: tag.to_owned(), is_vacant })
+            asked.places.insert(key, place)
+            place
+        }
+        let tag_number: u32 = if asked.tags.get_cloned(tag) is .Some(place) { place } else {
+            let place = asked.tags.len().to_u32()
+            asked.tags.insert(tag.to_owned(), place)
+            place
+        }
+        shown.push(Shown { holder: tag_number.to_u64() << 32 | held.look.slot.to_u64(), first: time.first, last: time.last, run: number, made })
+    }
+    true
+}
+/// Names the looks that the book does not have, side by side, and gives all of them in the order in which they were asked for.
+priv fn Content.make_looks(own: Content, mut book: NameBook, asked: [AskedLook]) -> Vec<Made> needs { std.tasks.Tasks } {
+    let due: Vec<u64> = [at for at in 0..asked.len() if !book.made.contains(asked[at].key)]
+    let named = try own.with_texts({ texts => make_due(.Ok(texts), asked, due) })
+    // Without texts nothing is kept: they may come later.
+    let is_final = named is .Ok(_)
+    let made: Vec<Made> = match move named { .Ok(all) => all, .Err(refused) => make_due(.Err("Country names show tags: ${refused.why}"), asked, due) }
+    if is_final { for at in 0..due.len() { book.made.insert(asked[due[at]].key.clone(), made[at].clone()) } }
+    let all: Vec<Made> = Vec.with_capacity(asked.len())
+    let next: u64 = 0
+    for at in 0..asked.len() {
+        if next < due.len() && due[next] == at {
+            all.push(made[next].clone())
+            next += 1
+        } else if book.made.get_view(asked[at].key) is .Some(held) { all.push(held.to_owned()) }
+    }
+    all
+}
+priv fn make_due(texts: Result<view content.texts.localisation.Localisation, str>, asked: [AskedLook], due: [u64]) -> Vec<Made> needs { std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(due, 32) { at => made_of(texts, asked[at].tag, asked[at].is_vacant, asked[at].look) }
+}
+
+/// A name that follows from the world, on its way through the hours of its look. `since`: from when on it reads as in `behind`.
+@derive(Copy)
+priv struct Walk { shown: Shown, hour: i32, since: i32, behind: Behind }
+priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, made: [Made], move walks: Vec<Walk>, mut list: LookList, mut segments: Vec<Segment>, stop: content.layers.Stop) needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
+    let telling = Telling.new()
+    defer telling.close()
+    // By hour, so that the world goes through a run once for all names.
+    let queue: std.BTreeSet<(u64, i32, u64)> = std.BTreeSet.new()
+    for at in 0..walks.len() { let _ = queue.insert((walks[at].shown.run, walks[at].hour, at)) }
+    let lacked = Lacked.nothing()
+    while queue.pop_first() is .Some(next) {
+        stop.check()?
+        let walk = walks[next.2]
+        let look: view Made = made[walk.shown.made.to_u64()]
+        let .Scripted { key, text } = look.naming else { continue }
+        let place = Place { on, kept, line }
+        let stood = own.name_at(telling, mut book, place, look.slot, walk.hour, key, text)
+        if !stood.held.holds(walk.hour) {
+            let news = own.surprises()
+            if !news.is_empty() && news != lacked {
+                own.read_lacked(files, news, stop)?
+                lacked = news
+                stood = own.name_at(telling, mut book, place, look.slot, walk.hour, key, text)
+            }
+        }
+        let behind = match stood.answer { .Ok(name) => list.number(look, .Some(name.clone()), .None), .Err(why) => list.number(look, .None, .Some(why.clone())) }
+        if behind != walk.behind {
+            if walk.hour > walk.since { segments.push(Segment { holder: walk.shown.holder, first: walk.since, last: walk.hour - 1, behind: walk.behind }) }
+            walk.since = walk.hour
+            walk.behind = behind
+        }
+        let until = if stood.held.holds(walk.hour) { stood.held.until.to_i64() } else { walk.hour.to_i64() + 1 }
+        if until > walk.shown.last.to_i64() {
+            segments.push(Segment { holder: walk.shown.holder, first: walk.since, last: walk.shown.last, behind })
+            continue
+        }
+        walk.hour = until.to_i32()
+        walks[next.2] = walk
+        let _ = queue.insert((walk.shown.run, walk.hour, next.2))
+    }
+}
+/// A name at an hour, from the book where it has it.
+priv fn Content.name_at(own: Content, telling: Telling, mut book: NameBook, place: Place, slot: u32, hour: i32, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
+    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: .NEVER } }
+    let asked: Asked = .About(.Country(slot))
+    let name = asked.key(at, floor, key, text)
+    if book.told.get_view(name) is .Some(answers) { for one in answers { if one.held.holds(hour) { return one.clone() } } }
+    let stood = own.tell_for(telling, place, hour, asked, key, text)
+    if stood.held.holds(hour) { book.told.push_entry(name, stood.clone()) }
+    stood
+}
+
+/// Puts the looks of each country in the order of the hours. After one that no other follows at once nobody knows what the tag stands for.
+fn laid_out(move looks: Vec<facts.rules.Identity>, tags: [str], move segments: Vec<Segment>, move known: Vec<(i32, i32)>) -> Countries {
+    let countries = Countries { why: .None, looks, tags: Map.new(), known, edges: [] }
+    for (first, last) in countries.known {
+        countries.edges.push(first)
+        if last < std.i32.MAX { countries.edges.push(last + 1) }
+    }
+    segments.sort()
+    let at: u64 = 0
+    while at < segments.len() {
+        let holder = segments[at].holder
+        let history = History { slot: holder.to_u32(), turns: [] }
+        while at < segments.len() && segments[at].holder == holder {
+            let own = segments[at]
+            at += 1
+            history.turn_to(own.first, own.behind)
+            if own.last < std.i32.MAX && (at == segments.len() || segments[at].holder != holder || segments[at].first > own.last + 1) { history.turn_to(own.last + 1, .Ended) }
+        }
+        for turn in history.turns { countries.edges.push(turn.since) }
+        countries.tags.push_entry(tags[holder >> 32].clone(), history)
+    }
+    countries.edges.sort()
+    countries.edges.dedup()
+    countries
+}
+priv fn History.turn_to(mut history: History, since: i32, behind: Behind) {
+    let count = history.turns.len()
+    if count == 0 || history.turns[count - 1].behind != behind { history.turns.push(Turn { since, behind }) }
+}

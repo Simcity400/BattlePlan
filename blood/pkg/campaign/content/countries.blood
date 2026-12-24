@@ -1,45 +1,230 @@
-/// Countries over the hours of a line: who held which tag, what each was called, its colour and its flag. Worked out once for a line from
-/// the tables that say when a look began and ended; an hour is then a search in a sorted list.
+/// Countries over the hours of a line: what each was called, its colour and its flag. Worked out once for a line from the tables that say when
+/// a look began and ended; an hour is then a search in a sorted list.
 namespace campaign.content
+
+const NOT_COVERED: str = "The recording holds no country identities at this hour"
+const NO_TAG: str = "The recording holds no identity for this country"
+const NOT_THEN: str = "The recording holds no identity for this country at this hour"
+const VACANT: str = "This country did not exist at this hour"
+const AMBIGUOUS: str = "Several countries held this tag at this hour"
+
+/// What a tag stood for: a country, by the number of its look, a place that the game keeps free, or nothing that anybody knows.
+@derive(Copy, Eq, Ord)
+enum Behind { Country(u32), Vacant, Ended }
+@derive(Copy, Eq)
+struct Turn { since: i32, behind: Behind }
+/// What stood behind a tag in one slot, by hour.
+struct History { slot: u32, turns: Vec<Turn> }
+/// The place of the turn that holds at an hour, or nothing before the first.
+priv fn History.turn(history: History, hour: i32) -> Option<u64> {
+    let after = history.turns.view_of().partition_point({ turn => turn.since <= hour })
+    if after == 0 { .None } else { .Some(after - 1) }
+}
 
 /// The names, colours and flags of all countries of a line.
 pub struct Countries {
     /// Why there are none.
     pub why: Option<str>
+    /// Each look once.
+    looks: Vec<facts.rules.Identity>
+    /// By slot, rising.
+    tags: Map<str, Vec<History>>
+    /// The hours of which the recording tells, rising and apart.
+    known: Vec<(i32, i32)>
+    /// The hours in which anything changes, rising.
+    edges: Vec<i32>
 }
-/// Names that follow from the state of the world are worked out for every hour in which such a look stands; all others once. It wants
-/// the parts `.Texts` and `.Countries`, and `.Scripts` where such a name occurs.
-pub fn Countries.read(own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Countries needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
-/// The same line after the recorder has added hours: runs that ended before stay as they are. `before` is a copy that the worker kept.
-pub fn Countries.after(before: Countries, own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Countries needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+fn Countries.unknown(why: str) -> Countries { Countries { why: .Some(why.clone()), looks: [], tags: Map.new(), known: [], edges: [] } }
+
+priv fn Countries.histories(countries: Countries, tag: str, slot: Option<u32>) -> [History] from { countries } {
+    let .Some(all) = countries.tags.get_view(tag) else { return [] }
+    let .Some(wanted) = slot else { return all.view_of() }
+    let .Some(at) = all.find_index({ history => history.slot == wanted }) else { return [] }
+    all.view_of()[at..at + 1]
+}
+priv fn Countries.covers(countries: Countries, hour: i32) -> bool {
+    let at = countries.known.view_of().partition_point({ span => span.1 < hour })
+    at < countries.known.len() && countries.known[at].0 <= hour
+}
 
 /// The country under a tag. `slot`: which one, where a civil war left two under it. Without it two are `Several countries held this tag
 /// at this hour`.
 ///
 ///     countries.at("SPR", .None, hour).name       // Known("Nationalist Spain")
-pub fn Countries.at(countries: Countries, tag: str, slot: Option<u32>, hour: i32) -> facts.kit.Country { sys.missing() }
-/// The hours around this one in which no country changes its look.
-pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held { sys.missing() }
-/// The first hour behind `after`, up to `through`, in which one does.
-pub fn Countries.next_change(countries: Countries, after: i32, through: i32) -> Option<i32> { sys.missing() }
-/// The first hour from `first` to `last` in which a country stands behind the tag. A tag that nobody knows stands at once, as in the Rust app.
-pub fn Countries.first_stood(countries: Countries, tag: str, slot: Option<u32>, first: i32, last: i32) -> Option<i32> { sys.missing() }
-/// When the slot is next left empty, and when a country next appears in it.
-pub fn Countries.vacancy_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
-pub fn Countries.appearance_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
-/// How many tags were ever held.
-pub fn Countries.len(countries: Countries) -> u64 { sys.missing() }
-
-/// Which slots held which tags, over a line.
-pub struct Tenures {
-    /// By their first hour, then slot, tag and last hour.
-    pub list: Vec<facts.kit.Tenure>
-    pub why: Option<str>
+pub fn Countries.at(countries: Countries, tag: str, slot: Option<u32>, hour: i32) -> facts.rules.Identity {
+    match countries.behind(tag, slot, hour) {
+        .Ok(look) => countries.looks[look.to_u64()].clone()
+        .Err(why) => if why == VACANT { nobody() } else { facts.rules.Identity.unknown(tag, why) }
+    }
 }
-pub fn Tenures.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Tenures needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+priv fn nobody() -> facts.rules.Identity { facts.rules.Identity { name: value.not_recorded(value.Reason.of(VACANT)), paint: .None, art: .None } }
+/// The number of its look, or why there is none.
+priv fn Countries.behind(countries: Countries, tag: str, slot: Option<u32>, hour: i32) -> Result<u32, str> {
+    if countries.why is .Some(why) { return .Err(why.clone()) }
+    if !countries.covers(hour) { return .Err(NOT_COVERED.clone()) }
+    let found: Option<u32> = .None
+    let missing = NO_TAG
+    let is_vacant = false
+    for history in countries.histories(tag, slot) {
+        let behind: Behind = if history.turn(hour) is .Some(at) { history.turns[at].behind } else { .Ended }
+        match behind {
+            .Country(look) => {
+                if found is .Some(_) { return .Err(AMBIGUOUS.clone()) }
+                found = .Some(look)
+            }
+            .Vacant => { is_vacant = true }
+            .Ended => { missing = NOT_THEN }
+        }
+    }
+    if found is .Some(look) { return .Ok(look) }
+    .Err(if is_vacant { VACANT.clone() } else { missing.clone() })
+}
+/// The hours around this one in which no country changes its look.
+pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held {
+    let after = countries.edges.view_of().partition_point({ edge => edge <= hour })
+    record.hour.Held { from: if after == 0 { std.i32.MIN } else { countries.edges[after - 1] }, until: if after == countries.edges.len() { std.i32.MAX } else { countries.edges[after] } }
+}
+/// The first hour behind `after`, up to `through`, in which one does.
+pub fn Countries.next_change(countries: Countries, after: i32, through: i32) -> Option<i32> {
+    if after >= through { return .None }
+    let at = countries.edges.view_of().partition_point({ edge => edge <= after })
+    if at < countries.edges.len() && countries.edges[at] <= through { .Some(countries.edges[at]) } else { .None }
+}
+/// The first hour from `first` to `last` in which a country stands behind the tag. A tag that nobody knows stands at once, as in the Rust app.
+pub fn Countries.first_stood(countries: Countries, tag: str, slot: Option<u32>, first: i32, last: i32) -> Option<i32> {
+    let histories = countries.histories(tag, slot)
+    if histories.is_empty() { return .Some(first) }
+    let earliest: Option<i32> = .None
+    for history in histories {
+        let .Some(from_) = history.turn(first) else { return .Some(first) }
+        for at in from_..history.turns.len() {
+            let turn = history.turns[at]
+            if turn.since > last { break }
+            if turn.behind == .Vacant { continue }
+            let hour = std.num.max(turn.since, first)
+            if earliest is .None || earliest is .Some(before) && hour < before { earliest = .Some(hour) }
+            break
+        }
+    }
+    earliest
+}
+/// When the slot is next left empty.
+pub fn Countries.vacancy_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> {
+    let histories = countries.histories(tag, .Some(slot))
+    if histories.is_empty() { return .None }
+    let turns = histories[0].turns.view_of()
+    for at in turns.partition_point({ turn => turn.since <= hour })..turns.len() {
+        if turns[at].since > through { break }
+        if turns[at].behind == .Vacant { return .Some(turns[at].since) }
+    }
+    .None
+}
+/// When the country in the slot next looks another way, or stops or begins to be told of.
+pub fn Countries.appearance_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> {
+    let at = countries.known.view_of().partition_point({ span => span.1 < hour })
+    if at == countries.known.len() { return .None }
+    let (first, last) = countries.known[at]
+    if hour < first { return if first <= through { .Some(first) } else { .None } }
+    let next: Option<i32> = if last == std.i32.MAX { .None } else { .Some(last + 1) }
+    let histories = countries.histories(tag, .Some(slot))
+    if !histories.is_empty() {
+        let turns = histories[0].turns.view_of()
+        let after = turns.partition_point({ turn => turn.since <= hour })
+        if after < turns.len() && turns[after].since <= last { next = .Some(turns[after].since) }
+    }
+    if next is .Some(found) && found <= through { .Some(found) } else { .None }
+}
+/// How many tags were ever held.
+pub fn Countries.len(countries: Countries) -> u64 { countries.tags.len() }
+
+// For the header
+
+/// A country in its slot for as long as it looks the same. `goes_on`: it is the country of the span before, under whatever name.
+@derive(Eq)
+pub struct LookSpan { pub slot: u32, pub tag: str, pub first: i32, pub last: i32, pub goes_on: bool, pub look: facts.rules.Identity }
+/// By slot, then hours. Not in a frame: once for a line.
+pub fn Countries.spans(countries: Countries, tenures: facts.shared.Tenures) -> Vec<LookSpan> {
+    let held: Vec<facts.shared.Tenure> = countries.without_vacancies(tenures.list())
+    held.sort_by { a, b => a.slot.cmp(b.slot) }
+    let spans: Vec<LookSpan> = []
+    for tenure in held {
+        let cuts = countries.cuts_within(tenure)
+        for at in 0..cuts.len() {
+            let (first, last) = (cuts[at], if at + 1 < cuts.len() { cuts[at + 1] - 1 } else { tenure.last })
+            let look = countries.at(tenure.tag, .Some(tenure.slot), first)
+            let count = spans.len()
+            if at > 0 && spans[count - 1].look == look {
+                spans[count - 1].last = last
+                continue
+            }
+            let goes_on = count > 0 && spans[count - 1].slot == tenure.slot && countries.is_same_country(spans[count - 1], tenure.tag, first)
+            spans.push(LookSpan { slot: tenure.slot, tag: tenure.tag.clone(), first, last, goes_on, look })
+        }
+    }
+    spans
+}
+priv fn Countries.is_same_country(countries: Countries, before: LookSpan, tag: str, first: i32) -> bool {
+    if first <= before.last.saturating_add(1) { return true }
+    before.tag == tag && countries.vacancy_after(tag, before.slot, before.last, first) is .None
+}
+/// The first hour, and every later one in which the country may look another way.
+priv fn Countries.cuts_within(countries: Countries, tenure: facts.shared.Tenure) -> Vec<i32> {
+    let cuts: Vec<i32> = [tenure.first]
+    let hour = tenure.first
+    while countries.appearance_after(tenure.tag, tenure.slot, hour, tenure.last) is .Some(next) {
+        cuts.push(next)
+        hour = next
+    }
+    cuts
+}
+/// The tenures without the hours in which nobody was in the slot, by first hour, slot, tag and last hour.
+fn Countries.without_vacancies(countries: Countries, tenures: [facts.shared.Tenure]) -> Vec<facts.shared.Tenure> {
+    let held: Vec<facts.shared.Tenure> = Vec.with_capacity(tenures.len())
+    for tenure in tenures {
+        let first = countries.first_stood(tenure.tag, .Some(tenure.slot), tenure.first, tenure.last)
+        while first is .Some(start) {
+            let next = countries.vacancy_after(tenure.tag, tenure.slot, start, tenure.last)
+            held.push(facts.shared.Tenure { first: start, last: if next is .Some(hour) { hour - 1 } else { tenure.last }, ..tenure.clone() })
+            first = if next is .Some(hour) { countries.first_stood(tenure.tag, .Some(tenure.slot), hour, tenure.last) } else { .None }
+        }
+    }
+    held.sort_by { a, b => a.first.cmp(b.first).then(a.slot.cmp(b.slot)).then(a.tag.cmp(b.tag)).then(a.last.cmp(b.last)) }
+    held
+}
+
 /// The pairs of slot and tag at an hour, in the order of the list.
-pub fn Tenures.at(tenures: Tenures, hour: i32) -> Result<Vec<(u32, str)>, str> { sys.missing() }
-/// Nothing when the tenures are not known.
-pub fn Tenures.holds(tenures: Tenures, slot: u32, tag: str, hour: i32) -> Option<bool> { sys.missing() }
+pub fn at(tenures: facts.shared.Tenures, hour: i32) -> Result<Vec<(u32, str)>, str> {
+    if tenures.refused() is .Some(why) { return .Err(why.to_owned()) }
+    .Ok([(tenure.slot, tenure.tag.clone()) for tenure in tenures.list() if tenure.first <= hour && hour <= tenure.last])
+}
+
+const OWNED_STATES: facts.kit.Field = facts.kit.TERRITORY_TOTALS.field("owned_states")
 /// The hours in which a slot owned no state, both ends in them. The header leaves such countries out of its list.
-pub fn without_states(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> std.BTreeMap<u32, Vec<(i32, i32)>> needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn without_states(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> std.BTreeMap<u32, Vec<(i32, i32)>> needs { record.file.Reading, std.tasks.Tasks } {
+    let stretches: Vec<record.hour.Stretch> = [stretch for stretch in line.stretches if stretch.first <= stretch.last]
+    let found = std.tasks.par_map_dynamic(stretches, 1) { stretch => stateless_in(on, kept, stretch) }
+    let periods: std.BTreeMap<u32, Vec<(i32, i32)>> = std.BTreeMap.new()
+    for lives in found {
+        for life in lives {
+            if life.key.high != 0 || life.key.low >= record.tables.derived.TerritoryTotalRow.WORLD.to_u64() { continue }
+            let slot = life.key.low.to_u32()
+            let spans = periods.remove(slot) ?? []
+            let count = spans.len()
+            if count > 0 && spans[count - 1].1.to_i64() + 1 == life.first.to_i64() { spans[count - 1].1 = life.last } else { spans.push((life.first, life.last)) }
+            periods.insert(slot, spans)
+        }
+    }
+    periods
+}
+priv fn stateless_in(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch) -> Vec<Life> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(stretch.run) else { return [] }
+    let .Some(directory) = run.directory.table(.Recorded(facts.kit.TERRITORY_TOTALS.id)) else { return [] }
+    let keys = on.keys_of(kept, directory) catch { _ => return [] }
+    let lives: Vec<Life> = []
+    for part in stood_parts(directory, stretch.first, stretch.last) {
+        if !part.whole { continue }
+        let .Some(open) = zero_hours(on, kept, OWNED_STATES, facts.kit.TERRITORY_TOTALS, stretch.run, part) else { continue }
+        for row in 0..std.num.min(open.spans.len(), keys.len()) { for (first, last) in open.spans[row] { lives.push(Life { key: keys[row], first, last }) } }
+    }
+    lives
+}

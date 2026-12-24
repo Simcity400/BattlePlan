@@ -3,6 +3,10 @@ namespace campaign.content
 
 pub const GROUP_UNAVAILABLE: str = "This group is unavailable in this campaign."
 pub const UNNAMED_FACTION: str = "Unnamed faction"
+const UNRECORDED_HOUR: str = "Group membership is unavailable at this time."
+const UNRECORDED_EVER: str = "Group membership was not recorded at this time."
+const NO_MEMBERS_HOUR: str = "This group has no members at this moment."
+const NO_MEMBERS_YET: str = "This group has no members yet."
 
 /// `War` names a country by its tag, or by `TAG#SLOT` where several held it.
 @derive(Eq)
@@ -11,32 +15,354 @@ pub enum GroupOf { Humans, Faction(u64), War(str) }
 @derive(Copy, Eq)
 pub enum Counted { AtHour, Ever }
 
+/// What a faction was called over some hours, or that nobody knows it.
+struct CalledFaction { first: i32, last: i32, name: Option<str> }
+struct FactionLife { faction: u64, names: Vec<CalledFaction>, members: Vec<facts.shared.Tenure>, leaders: Vec<facts.shared.Tenure>, incomplete: Vec<(i32, i32)> }
+/// Two countries at war with each other, for the same hours.
+struct WarLife { one: facts.shared.Tenure, other: facts.shared.Tenure }
+
 /// Who was in which group, over a line.
 pub struct Memberships {
     /// Why there are no groups.
     pub why: Option<str>
+    humans: Vec<facts.shared.Tenure>
+    /// By their number, rising.
+    lives: Vec<FactionLife>
+    wars: Vec<WarLife>
+    unseen_humans: Vec<(i32, i32)>
+    unseen_factions: Vec<(i32, i32)>
+    unseen_wars: Vec<(i32, i32)>
+    /// Who held each slot.
+    holders: std.BTreeMap<u32, Vec<facts.shared.Tenure>>
+    /// The hours in which several slots had the tag.
+    overlaps: std.BTreeMap<str, Vec<(i32, i32)>>
 }
-pub fn Memberships.read(own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, tenures: Tenures) -> Memberships needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
-/// Who led each faction: spans of the history that tells it, with the faction as lane and the slot as key.
-pub fn Memberships.add_leader(mut groups: Memberships, faction: u64, slot: u32, first: i32, last: i32) { sys.missing() }
+fn Memberships.none(why: Option<str>) -> Memberships { Memberships { why, humans: [], lives: [], wars: [], unseen_humans: [], unseen_factions: [], unseen_wars: [], holders: std.BTreeMap.new(), overlaps: std.BTreeMap.new() } }
+
+/// What one run tells of groups. `factions` and `names`: by the numbers that its spans use.
+struct GroupRun { first: i32, last: i32, spans: Vec<Life>, factions: std.BTreeMap<u32, u64>, names: std.BTreeMap<u32, Option<str>> }
+
+const FACTION_OF: facts.kit.Field = facts.kit.GROUPS.field("faction")
+const NAME_LITERAL: facts.kit.Field = facts.kit.GROUP_NAMES.field("literal")
+const NAME_SPELLING: facts.kit.Field = facts.kit.GROUP_NAMES.field("spelling")
+const WORD: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+
+/// Reads the groups of a line once; not in a frame. It reads the part `.FactionTemplates` when a faction is named by one. Leaders come
+/// afterwards, with `add_leader`. Fails only when `stop` was asked for or a file changed meanwhile.
+pub fn Memberships.read(mut own: Content, files: Files, countries: Countries, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, tenures: facts.shared.Tenures, stop: content.layers.Stop) -> Memberships needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Failure } {
+    let raw = group_runs(on, kept, line) catch { content.Refused { why } => return Memberships.none(.Some("Country groups could not be read: $why")) }
+    if raw.any({ run => run.names.any({ name => name.literal.is_empty() && !name.spelling.is_empty() }) }) { own.read(files, [.FactionTemplates, .Texts], stop)? }
+    let runs = [GroupRun { first: run.lived.first, last: run.lived.last, spans: run.lived.lives.clone(), factions: run.factions.clone(), names: run.named(own) } for run in raw]
+    if tenures.refused() is .Some(why) { return Memberships.none(.Some("Country groups are not known: $why")) }
+    Memberships.of(runs, countries.without_vacancies(tenures.list()))
+}
+
+priv struct RawName { number: u32, literal: Vec<u8>, spelling: Vec<u8> }
+priv struct RawGroups { lived: Lived, factions: std.BTreeMap<u32, u64>, names: Vec<RawName>, words: game.values.lexicon.Spellings }
+priv fn group_runs(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Vec<RawGroups> needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let lived = lifetimes(on, kept, line, facts.kit.GROUP_SPANS)?
+    if lived.is_empty() { return [] }
+    let names = record.hour.Wish { table: .Recorded(facts.kit.GROUP_NAMES.id), fields: [.Value(NAME_LITERAL.column), .Value(NAME_SPELLING.column)], rows: .All }
+    let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: own.run, hour: own.last } for own in lived]
+    let planes = record.hour.read(on, kept, [wish_for(FACTION_OF), names, wish_for(WORD)], hours)
+    let runs: Vec<RawGroups> = Vec.with_capacity(lived.len())
+    let at: u64 = 0
+    for own in move lived {
+        runs.push(raw_groups(on, kept, move own, planes.view_of()[at..at + 3])?)
+        at += 3
+    }
+    runs
+}
+priv fn raw_groups(on: record.file.Recording, kept: record.hour.Kept, move lived: Lived, planes: [record.hour.Planes]) -> RawGroups needs { record.file.Reading, std.tasks.Tasks } fails { content.Refused } {
+    let raw = RawGroups { lived, factions: std.BTreeMap.new(), names: [], words: game.values.lexicon.Spellings.new() }
+    for (key, place) in shown_rows(on, kept, planes[0], facts.kit.GROUPS)? {
+        if planes[0].columns[0].state(place) == .Value && planes[0].columns[0].numbers[place] >= 0 { raw.factions.insert(key.to_u32(), planes[0].columns[0].numbers[place].to_u64()) }
+    }
+    let is_spelled = false
+    for (key, place) in shown_rows(on, kept, planes[1], facts.kit.GROUP_NAMES)? {
+        let (literals, spellings): (view record.file.Plane, view record.file.Plane) = (planes[1].columns[0], planes[1].columns[1])
+        if literals.state(place) != .Value && spellings.state(place) != .Value { continue }
+        let name = RawName { number: key.to_u32(), literal: if literals.state(place) == .Value { literals.bytes(place).to_vec() } else { [] }, spelling: if spellings.state(place) == .Value { spellings.bytes(place).to_vec() } else { [] } }
+        if name.literal.is_empty() && !name.spelling.is_empty() { is_spelled = true }
+        raw.names.push(name)
+    }
+    let words = shown_rows(on, kept, planes[2], facts.kit.LEXICAL_TOKENS)?
+    // The word list has many thousand words, and most recordings spell no name with them.
+    if is_spelled { for (key, place) in words { if planes[2].columns[0].state(place) == .Value { raw.words.add(key.to_u32(), planes[2].columns[0].bytes(place)) } } }
+    raw
+}
+priv fn RawGroups.named(raw: RawGroups, own: Content) -> std.BTreeMap<u32, Option<str>> {
+    let names: std.BTreeMap<u32, Option<str>> = std.BTreeMap.new()
+    for name in raw.names {
+        let shown: Option<str> = if !name.literal.is_empty() { (try std.text.from_utf8_slice(name.literal)).ok() } else {
+            match (try std.text.from_utf8_slice(name.spelling)) { .Ok(spelling) => if spelling.is_empty() { .None } else { (try own.faction_template(spelling, raw.words)).ok() ?? .None }, .Err(_) => .None }
+        }
+        names.insert(name.number, shown)
+    }
+    names
+}
+
+// Putting it together
+
+/// Those who held the slot in these hours, each for its part of them.
+priv fn Memberships.held_in(groups: Memberships, slot: u32, first: i32, last: i32) -> Vec<facts.shared.Tenure> {
+    let .Some(all) = groups.holders.get_view(slot) else { return [] }
+    let held: Vec<facts.shared.Tenure> = []
+    for one in all {
+        let (from_, to) = (std.num.max(first, one.first), std.num.min(last, one.last))
+        if from_ <= to { held.push(facts.shared.Tenure { slot, tag: one.tag.clone(), first: from_, last: to }) }
+    }
+    held
+}
+/// Puts stretches of a country that touch together. By first hour, then tag.
+fn joined(move runs: Vec<facts.shared.Tenure>) -> Vec<facts.shared.Tenure> {
+    runs.sort_by { a, b => a.tag.cmp(b.tag).then(a.slot.cmp(b.slot)).then(a.first.cmp(b.first)) }
+    let out: Vec<facts.shared.Tenure> = Vec.with_capacity(runs.len())
+    for run in runs {
+        let count = out.len()
+        if count > 0 && out[count - 1].slot == run.slot && out[count - 1].tag == run.tag && out[count - 1].last.to_i64() + 1 >= run.first.to_i64() { out[count - 1].last = std.num.max(out[count - 1].last, run.last) } else { out.push(run.clone()) }
+    }
+    out.sort_by { a, b => a.first.cmp(b.first).then(a.tag.cmp(b.tag)) }
+    out
+}
+/// The place of a faction, which is made when nobody has named it yet.
+priv fn place_of(mut lives: Vec<FactionLife>, faction: u64) -> u64 {
+    let at = lives.view_of().partition_point({ life => life.faction < faction })
+    if at == lives.len() || lives[at].faction != faction { lives.insert(at, FactionLife { faction, names: [], members: [], leaders: [], incomplete: [] }) catch { std.NotFound {} => () } }
+    at
+}
+/// `tenures`: by first hour, without the hours in which a slot was empty.
+fn Memberships.of(runs: [GroupRun], tenures: [facts.shared.Tenure]) -> Memberships {
+    let out = Memberships.none(.None)
+    out.hold(tenures)
+    let humans: Vec<facts.shared.Tenure> = []
+    for at in 0..runs.len() {
+        let run = runs[at]
+        if at + 1 < runs.len() && run.last.to_i64() + 1 < runs[at + 1].first.to_i64() {
+            let gap = (run.last + 1, runs[at + 1].first - 1)
+            out.unseen_humans.push(gap)
+            out.unseen_factions.push(gap)
+            out.unseen_wars.push(gap)
+        }
+        for span in run.spans { out.take(run, span, mut humans) }
+    }
+    out.humans = joined(move humans)
+    for life in mut out.lives {
+        let members = std.mem.replace(mut life.members, [])
+        life.members = joined(move members)
+        life.names.sort_by { a, b => a.first.cmp(b.first) }
+        let incomplete = std.mem.replace(mut life.incomplete, [])
+        life.incomplete = settled(move incomplete)
+    }
+    let (seen, factions, wars) = (std.mem.replace(mut out.unseen_humans, []), std.mem.replace(mut out.unseen_factions, []), std.mem.replace(mut out.unseen_wars, []))
+    out.unseen_humans = settled(move seen)
+    out.unseen_factions = settled(move factions)
+    out.unseen_wars = settled(move wars)
+    out
+}
+/// Who held each slot, and when several had one tag.
+priv fn Memberships.hold(mut groups: Memberships, tenures: [facts.shared.Tenure]) {
+    // By tag, the tenure that lasts longest so far.
+    let furthest: Map<str, u64> = Map.new()
+    for at in 0..tenures.len() {
+        let tenure = tenures[at]
+        let before = furthest.get_cloned(tenure.tag) ?? at
+        if tenures[before].slot != tenure.slot && tenures[before].last >= tenure.first {
+            let spans = groups.overlaps.remove(tenure.tag) ?? []
+            spans.push((tenure.first, std.num.min(tenures[before].last, tenure.last)))
+            groups.overlaps.insert(tenure.tag.clone(), spans)
+        }
+        furthest.insert(tenure.tag.clone(), if tenure.last > tenures[before].last { at } else { before })
+        let held = groups.holders.remove(tenure.slot) ?? []
+        held.push(tenure.clone())
+        groups.holders.insert(tenure.slot, held)
+    }
+    for tag in groups.overlaps.keys_cloned() {
+        let .Some(spans) = groups.overlaps.remove(tag) else { continue }
+        groups.overlaps.insert(tag, settled(move spans))
+    }
+}
+priv fn Memberships.take(mut groups: Memberships, run: GroupRun, span: Life, mut humans: Vec<facts.shared.Tenure>) {
+    let kind = (span.key.high >> 32).to_u8()
+    let (group, number) = (span.key.high.to_u32(), (span.key.low >> 32).to_u32())
+    let (first, last) = (std.num.max(span.first, run.first), std.num.min(span.last, run.last))
+    if first > last { return }
+    if group == record.tables.derived.GroupSpanRow.HUMANS && (kind == record.tables.derived.GroupSpanRow.MEMBER || kind == record.tables.derived.GroupSpanRow.LEADER) {
+        for one in groups.held_in(number, first, last) { humans.push(one) }
+        return
+    }
+    if kind == record.tables.derived.GroupSpanRow.WAR {
+        for one in groups.held_in(group, first, last) {
+            for other in groups.held_in(number, one.first, one.last) {
+                let (from_, to) = (std.num.max(one.first, other.first), std.num.min(one.last, other.last))
+                groups.wars.push(WarLife { one: facts.shared.Tenure { first: from_, last: to, ..one.clone() }, other: facts.shared.Tenure { first: from_, last: to, ..other.clone() } })
+            }
+        }
+        return
+    }
+    if kind == record.tables.derived.GroupSpanRow.UNOBSERVED {
+        if group == record.tables.derived.GroupSpanRow.HUMANS { groups.unseen_humans.push((first, last)) } else if group == record.tables.derived.GroupSpanRow.FACTIONS { groups.unseen_factions.push((first, last)) } else { groups.unseen_wars.push((first, last)) }
+        return
+    }
+    let .Some(faction) = run.factions.get_cloned(group) else { return }
+    if kind == record.tables.derived.GroupSpanRow.MEMBER {
+        let held = groups.held_in(number, first, last)
+        let at = place_of(mut groups.lives, faction)
+        groups.lives[at].members.append_cloned(held)
+    } else if kind == record.tables.derived.GroupSpanRow.PRESENT { let _ = place_of(mut groups.lives, faction) } else if kind == record.tables.derived.GroupSpanRow.NAME {
+        let at = place_of(mut groups.lives, faction)
+        groups.lives[at].names.push(CalledFaction { first, last, name: run.names.get_cloned(number) ?? .None })
+    } else if kind == record.tables.derived.GroupSpanRow.INCOMPLETE {
+        let at = place_of(mut groups.lives, faction)
+        groups.lives[at].incomplete.push((first, last))
+    }
+}
+priv fn Memberships.life(groups: Memberships, faction: u64) -> Option<view FactionLife> from { groups } {
+    let at = groups.lives.view_of().partition_point({ life => life.faction < faction })
+    if at < groups.lives.len() && groups.lives[at].faction == faction { groups.lives.get_view(at) } else { .None }
+}
+
+/// Who led a faction in these hours, `last` the last there is where he still does: a span of the history that tells it, with the faction as
+/// lane and the slot as key.
+pub fn Memberships.add_leader(mut groups: Memberships, faction: u64, slot: u32, first: i32, last: i32) {
+    if groups.life(faction) is .None { return }
+    let held = groups.held_in(slot, first, last)
+    let at = place_of(mut groups.lives, faction)
+    groups.lives[at].leaders.append_cloned(held)
+}
+
+// Asking
+
+fn covers(spans: [(i32, i32)], hour: i32) -> bool { std.slice.any(spans, { span => span.0 <= hour && hour <= span.1 }) }
+/// Whether the tag alone says too little.
+priv fn Memberships.is_shared(groups: Memberships, tag: str, counted: Counted, hour: i32) -> bool {
+    let .Some(spans) = groups.overlaps.get_view(tag) else { return false }
+    if counted == .AtHour { covers(spans, hour) } else { spans.len() > 0 && spans[0].0 <= hour }
+}
 
 /// The members' tags, `TAG#SLOT` where a tag alone says too little, or why there are none.
 ///
 ///     groups.members(.Faction(id), .AtHour, hour)       // Ok(["GER", "ITA"]) or Err("This group has no members at this moment.")
-pub fn Memberships.members(groups: Memberships, of: GroupOf, counted: Counted, hour: i32) -> Result<Vec<str>, str> { sys.missing() }
-pub fn Memberships.factions(groups: Memberships) -> Vec<u64> { sys.missing() }
-pub fn Memberships.faction_name(groups: Memberships, faction: u64, hour: i32) -> str { sys.missing() }
-/// Nothing when several countries led it.
-pub fn Memberships.faction_leader(groups: Memberships, faction: u64, hour: i32) -> Option<str> { sys.missing() }
-/// The hours around this one in which all of these answers stay the same.
-pub fn Memberships.held(groups: Memberships, hour: i32) -> record.hour.Held { sys.missing() }
+pub fn Memberships.members(groups: Memberships, of: GroupOf, counted: Counted, hour: i32) -> Result<Vec<str>, str> {
+    if groups.why is .Some(why) { return .Err(why.clone()) }
+    match of {
+        .Humans => groups.listed(groups.humans, groups.unseen_humans, counted, hour)
+        .Faction(faction) => {
+            let .Some(life) = groups.life(faction) else { return .Err(GROUP_UNAVAILABLE.clone()) }
+            if life.incomplete.is_empty() { return groups.listed(life.members, groups.unseen_factions, counted, hour) }
+            let unseen = groups.unseen_factions.clone()
+            unseen.append_copy(life.incomplete)
+            groups.listed(life.members, settled(move unseen), counted, hour)
+        }
+        .War(name) => match groups.war_choice(name, hour) {
+            .Err(why) => .Err(why.clone())
+            .Ok((tag, slot)) => groups.listed(groups.enemies(tag, slot), groups.unseen_wars, counted, hour)
+        }
+    }
+}
+priv fn Memberships.listed(groups: Memberships, runs: [facts.shared.Tenure], unseen: [(i32, i32)], counted: Counted, hour: i32) -> Result<Vec<str>, str> {
+    if counted == .AtHour && covers(unseen, hour) { return .Err(UNRECORDED_HOUR.clone()) }
+    if counted == .Ever && std.slice.any(unseen, { span => span.0 <= hour }) { return .Err(UNRECORDED_EVER.clone()) }
+    let out: Vec<str> = []
+    // A tag alone has no `#`, so what is shown tells two members apart.
+    let seen: Set<str> = Set.new()
+    for run in runs {
+        if run.first > hour || counted == .AtHour && hour > run.last { continue }
+        let tag = groups.tag_at(run, hour)
+        let shown = if groups.is_shared(tag, counted, hour) { "$tag#${run.slot}" } else { tag }
+        if seen.insert(shown.clone()) { out.push(shown) }
+    }
+    if out.is_empty() { .Err(if counted == .AtHour { NO_MEMBERS_HOUR.clone() } else { NO_MEMBERS_YET.clone() }) } else { .Ok(out) }
+}
+/// What a member that has left since is called at the hour: the tag of the country that went on in its slot without a break.
+priv fn Memberships.tag_at(groups: Memberships, run: facts.shared.Tenure, hour: i32) -> str {
+    if hour <= run.last { return run.tag.clone() }
+    let .Some(all) = groups.holders.get_view(run.slot) else { return run.tag.clone() }
+    let through = run.last
+    let current: Option<str> = .None
+    for held in all {
+        if held.first > hour || held.first > through.saturating_add(1) { break }
+        through = std.num.max(through, held.last)
+        if held.first <= hour && hour <= held.last {
+            if current is .Some(_) { return run.tag.clone() }
+            current = .Some(held.tag.clone())
+        }
+    }
+    current ?? run.tag.clone()
+}
+priv fn Memberships.war_choice(groups: Memberships, name: str, hour: i32) -> Result<(str, Option<u32>), str> {
+    let bytes: [u8] = name
+    let mark = bytes.len()
+    for at in 0..bytes.len() { if bytes[at] == '#' { mark = at } }
+    if mark < bytes.len() {
+        let slot: u32 = std.num.parse_u32(name[mark + 1..]) catch { _ => return .Err(GROUP_UNAVAILABLE.clone()) }
+        return .Ok((name[..mark].to_owned(), .Some(slot)))
+    }
+    if !groups.is_shared(name, .Ever, hour) { return .Ok((name.clone(), .None)) }
+    let found: Vec<u32> = []
+    groups.holders.for_each { slot, all => for held in all { if held.tag == name && held.first <= hour && hour <= held.last { found.push(slot) } } }
+    if found.len() == 1 { .Ok((name.clone(), .Some(found[0]))) } else { .Err("Several countries have held $name. Choose a country by its slot.") }
+}
+priv fn Memberships.enemies(groups: Memberships, tag: str, slot: Option<u32>) -> Vec<facts.shared.Tenure> {
+    let enemies: Vec<facts.shared.Tenure> = []
+    for war in groups.wars { if is_chosen(war.one, tag, slot) { enemies.push(war.other.clone()) } else if is_chosen(war.other, tag, slot) { enemies.push(war.one.clone()) } }
+    joined(move enemies)
+}
+priv fn is_chosen(held: facts.shared.Tenure, tag: str, slot: Option<u32>) -> bool { held.tag == tag && (slot is .None || slot is .Some(wanted) && held.slot == wanted) }
 
-/// Where the country of a player's orders stood.
-@derive(Eq)
-pub enum Placement { Placed(u32), Unplaced(str) }
-/// For each country by its number in the game: from which hour on it stood where.
-pub struct Placements { pub countries: Vec<(u32, Vec<(i32, Placement)>)> }
-/// `countries`: the numbers that the orders name. What R6's index of a line's orders needs besides itself.
-pub fn placements(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, countries: [u32]) -> Placements needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
-/// Only between two hours, both in it.
-pub fn placements_between(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, countries: [u32], first: i32, last: i32) -> Placements needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn Memberships.factions(groups: Memberships) -> Vec<u64> { [life.faction for life in groups.lives] }
+/// The name it had at the hour, or the last one before, or its first.
+pub fn Memberships.faction_name(groups: Memberships, faction: u64, hour: i32) -> str {
+    let .Some(life) = groups.life(faction) else { return UNNAMED_FACTION.clone() }
+    let (then, before, first): (Option<str>, Option<str>, Option<str>) = (.None, .None, .None)
+    for called in life.names {
+        let .Some(name) = called.name else { continue }
+        if then is .None && called.first <= hour && hour <= called.last { then = .Some(name.clone()) }
+        if called.first <= hour { before = .Some(name.clone()) }
+        if first is .None { first = .Some(name.clone()) }
+    }
+    then ?? before ?? first ?? UNNAMED_FACTION.clone()
+}
+/// Nothing when several countries led it.
+pub fn Memberships.faction_leader(groups: Memberships, faction: u64, hour: i32) -> Option<str> {
+    let .Some(life) = groups.life(faction) else { return .None }
+    let leader: Option<view facts.shared.Tenure> = .None
+    for run in life.leaders {
+        if run.first > hour || hour > run.last { continue }
+        if leader is .Some(other) && (other.slot != run.slot || other.tag != run.tag) { return .None }
+        if leader is .None { leader = .Some(run) }
+    }
+    let .Some(own) = leader else { return .None }
+    .Some(if groups.is_shared(own.tag, .AtHour, hour) { "${own.tag}#${own.slot}" } else { own.tag.clone() })
+}
+
+/// The hours around this one in which all of these answers stay the same.
+pub fn Memberships.held(groups: Memberships, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    narrow_to(groups.humans, hour, mut held)
+    for life in groups.lives {
+        for called in life.names { narrow(called.first, called.last, hour, mut held) }
+        narrow_to(life.members, hour, mut held)
+        narrow_to(life.leaders, hour, mut held)
+        for (first, last) in life.incomplete { narrow(first, last, hour, mut held) }
+    }
+    for war in groups.wars {
+        narrow(war.one.first, war.one.last, hour, mut held)
+        narrow(war.other.first, war.other.last, hour, mut held)
+    }
+    for (first, last) in groups.unseen_humans { narrow(first, last, hour, mut held) }
+    for (first, last) in groups.unseen_factions { narrow(first, last, hour, mut held) }
+    for (first, last) in groups.unseen_wars { narrow(first, last, hour, mut held) }
+    groups.holders.for_each { _, all => narrow_to(all, hour, mut held) }
+    groups.overlaps.for_each { _, spans => for span in spans { narrow(span.0, span.1, hour, mut held) } }
+    held
+}
+priv fn narrow_to(runs: [facts.shared.Tenure], hour: i32, mut held: record.hour.Held) { for run in runs { narrow(run.first, run.last, hour, mut held) } }
+priv fn narrow(first: i32, last: i32, hour: i32, mut held: record.hour.Held) {
+    let after = last.saturating_add(1)
+    if hour < first { held.until = std.num.min(held.until, first) } else if hour > last { held.from = std.num.max(held.from, after) } else {
+        held.from = std.num.max(held.from, first)
+        // What lasts to the end of all hours never ends.
+        if last < std.i32.MAX { held.until = std.num.min(held.until, after) }
+    }
+}
