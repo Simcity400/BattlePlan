@@ -732,7 +732,7 @@ fn theatres<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
 
         let (mut areas, mut area_provinces, mut units): (Vec<ccontroller_area::Row>, _, _) = (Vec::new(), Vec::new(), Vec::new());
         let walk = ctheatre::walk_stationed(memory, base, state, ctheatre::StationedBuffers { areas_active: detailed, areas: &mut areas, area_provinces: &mut area_provinces, units: &mut units });
-        line!(out, "stationed", walk.areas, walk.units, walk.provinces_len, walk.required_provinces);
+        line!(out, "stationed", walk.areas, walk.units, matches!(walk.areas, Outcome::Rows { .. }).then_some((walk.provinces_len, walk.required_provinces)));
         for r in &areas[..count_of(walk.areas)] { line!(out, "stationed area", r.theatre, r.ordinal, r.representative, Every(&area_provinces[r.provinces_start..r.provinces_start + r.provinces_len])) }
         for r in &units[..count_of(walk.units)] { line!(out, "stationed unit", r.theatre, r.ordinal, r.unit) }
     }
@@ -1552,7 +1552,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate };
             let made = Made::new(&whole, base, state).ok_or("the trace lacks what the changed memory is made from")?;
             let mut file = format!("base\n{}", made.changes.lines(&unchanged));
-            for (name, steps) in made.cases(&whole, base, state) {
+            let cases = made.cases(&whole, base, state);
+            for (name, steps) in &cases {
                 file.push_str("case\n");
                 let mut kept = Kept::new()?;
                 for (nth, changes) in steps.iter().enumerate() {
@@ -1560,9 +1561,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     file.push_str(&changes.lines(&made.changes));
                     let mut text = String::new();
                     let changed = Damaged { inner: &memory, changes, seed: 0, rate };
-                    if name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
+                    if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                     write(format!("case {name} step {nth}\n"), text)?;
                 }
+            }
+            for seed in 1..=seeds {
+                let (name, steps) = &cases[seed as usize % cases.len()];
+                let changed = Damaged { inner: &memory, changes: &steps[steps.len() - 1], seed, rate };
+                let (mut kept, mut text) = (Kept::new()?, String::new());
+                if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
+                write(format!("case {name} seed {seed}\n"), text)?;
+                memory.told.borrow_mut().holes.clear();
             }
             memory.told.borrow_mut().holes.clear();
             std::fs::write(std::path::Path::new(out).with_file_name("changes.rust"), file)?;
