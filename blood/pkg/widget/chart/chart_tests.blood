@@ -108,7 +108,7 @@ test "an axis ends where it would without the steps that were kept" {
 /// How many steps are kept, and how many rows of them.
 priv fn kept_steps(l: ChartLayout) -> (u64, u64) {
     let n: u64 = 0
-    for own in l.ends.asked { n += own.until() - own.from() }
+    for own in l.ends.asked { n += own.on.each.len() + own.back.each.len() }
     (n, l.ends.asked.len())
 }
 test "a drag works out the steps that come into sight and no others, whichever way it goes" {
@@ -127,8 +127,8 @@ test "a drag works out the steps that come into sight and no others, whichever w
             // Two steps later at most and six earlier, in each row of steps.
             assert kept_steps(l) == (before.0 + 8 * before.1, before.1)
             // The hour that comes next stands on the same steps.
-            let next = ChartGiven { next: .Some(uneven_chart(105_000, spec)), ..given }
-            l = laid(next, shown(40_000, 49_000), 900.0, .Some(move l), kit)
+            given.next = .Some(uneven_chart(105_000, spec))
+            l = laid(given, shown(40_000, 49_000), 900.0, .Some(move l), kit)
             assert kept_steps(l) == (before.0 + 8 * before.1, before.1)
             // Somewhere else the steps begin anew, so that none is worked out that nobody sees.
             l = laid(given, shown(90_000, 99_000), 900.0, .Some(move l), kit)
