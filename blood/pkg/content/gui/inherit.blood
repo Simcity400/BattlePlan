@@ -1,0 +1,328 @@
+/// After all files are read, buttons, scrollbars and windows take from their parents what they do not say.
+namespace content.gui.native
+
+/// For each axis the numbers that an extent of the screen was compared with, and whether they were equal.
+@derive(Eq, Default)
+struct Comparisons { across: std.BTreeMap<i32, bool>, down: std.BTreeMap<i32, bool> }
+fn Comparisons.matches(comparisons: Comparisons, viewport: [i32; 2]) -> bool {
+    let same = true
+    comparisons.across.for_each { less, zero => if (viewport[0] == less) != zero { same = false } }
+    comparisons.down.for_each { less, zero => if (viewport[1] == less) != zero { same = false } }
+    same
+}
+struct Viewport {
+    size: Option<[i32; 2]>
+    comparisons: Comparisons
+    /// Whether anything depended on the size.
+    needed: bool
+}
+fn Viewport.new(size: Option<[i32; 2]>) -> Viewport { Viewport { size, comparisons: Comparisons { across: std.BTreeMap.new(), down: std.BTreeMap.new() }, needed: false } }
+
+/// An element: its file, the template there, and the steps from it through `nested`.
+struct Place { file: u64, template: u64, steps: Vec<u64> }
+priv fn Place.step(place: Place, step: u64) -> Place {
+    let steps = place.steps.clone()
+    steps.push(step)
+    Place { file: place.file, template: place.template, steps }
+}
+priv fn Place.key(place: Place) -> str { "${place.file} ${place.template} ${std.text.join(["$own" for own in place.steps], " ")}" }
+
+enum Edit {
+    Sprite(Vec<u8>)
+    Orientation(Orientation)
+    Scrollbar(Scrollbar)
+    Window(Window)
+    Refuse { key: str, reason: str, cause: Cause }
+}
+/// Where a parent is looked for: among the children of one element, or in the registry of all files.
+struct Scope {
+    files: [(str, Gui)]
+    global: view std.BTreeMap<Vec<u8>, (u64, u64)>
+    /// The element whose children they are, where it lies, and whether the last child of a name counts.
+    within: Option<(view Element, Place, bool)>
+}
+priv fn Scope.find(scope: Scope, name: [u8]) -> Option<(view Element, Place)> from { scope } {
+    if scope.within is .Some(own) {
+        let element: view Element = own.0
+        let .Some(at) = place_of(element.children, own.2, name) else { return .None }
+        return .Some((element.children[at], own.1.step(element.parts().len() + at)))
+    }
+    let .Some(place) = scope.global.get_cloned(content.parser.lower(name)) else { return .None }
+    .Some((template_at(scope.files, place.0, place.1), Place { file: place.0, template: place.1, steps: [] }))
+}
+
+/// Finishes the first `count` files, which see each other's names.
+fn inherit(mut files: Vec<(str, Gui)>, count: u64, mut viewport: Viewport) {
+    let edits = worked_out(files.view_of()[..count], mut viewport)
+    for (place, edit) in move edits { files[place.file].1.templates[place.template].change(place.steps, 0, edit) }
+}
+priv fn worked_out(files: [(str, Gui)], mut viewport: Viewport) -> Vec<(Place, Edit)> {
+    let edits: Vec<(Place, Edit)> = []
+    let global = registry(files)
+    let places: Vec<(u64, u64)> = []
+    global.for_each { _, at => places.push(at) }
+    let scope = Scope { files, global, within: .None }
+    for at in places { visit(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut edits) }
+    let passed: Map<str, Window> = Map.new()
+    for at in places { window_pass(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut viewport, mut passed, mut edits) }
+    edits
+}
+priv fn change_part(mut part: Option<Box<Element>>, steps: Vec<u64>, at: u64, move edit: Edit) {
+    if std.mem.replace(mut part, .None) is .Some(held) {
+        let own = std.Box.take(mut held)
+        own.change(steps, at, edit)
+        part = .Some(Box.new(own))
+    }
+}
+/// Changes the element at the end of the steps.
+priv fn Element.change(mut element: Element, steps: Vec<u64>, at: u64, move edit: Edit) {
+    if at == steps.len() {
+        element.apply(edit)
+        return
+    }
+    let parts = element.parts().len()
+    if steps[at] >= parts {
+        element.children[steps[at] - parts].change(steps, at + 1, edit)
+        return
+    }
+    element.fields = match std.mem.replace(mut element.fields, .Other) {
+        .ExtendedScrollbar(held) => {
+            let own = std.Box.take(mut held)
+            // The parts that are there, in their order.
+            let left = steps[at]
+            for which in 0..5 {
+                let there = match which { 0 => own.background is .Some(_), 1 => own.track is .Some(_), 2 => own.slider is .Some(_), 3 => own.increase_button is .Some(_), _ => own.decrease_button is .Some(_) }
+                if !there { continue }
+                if left > 0 {
+                    left -= 1
+                    continue
+                }
+                match which {
+                    0 => change_part(mut own.background, steps, at + 1, edit)
+                    1 => change_part(mut own.track, steps, at + 1, edit)
+                    2 => change_part(mut own.slider, steps, at + 1, edit)
+                    3 => change_part(mut own.increase_button, steps, at + 1, edit)
+                    _ => change_part(mut own.decrease_button, steps, at + 1, edit)
+                }
+                break
+            }
+            .ExtendedScrollbar(Box.new(own))
+        }
+        .DropDown(held) => {
+            let own = std.Box.take(mut held)
+            let left = steps[at]
+            if own.expand_button is .Some(_) && left == 0 { change_part(mut own.expand_button, steps, at + 1, edit) } else {
+                if own.expand_button is .Some(_) { left -= 1 }
+                if own.expanded_window is .Some(_) && left == 0 { change_part(mut own.expanded_window, steps, at + 1, edit) } else {
+                    let inner = std.Box.take(mut own.inner)
+                    inner.change(steps, at + 1, edit)
+                    own.inner = Box.new(inner)
+                }
+            }
+            .DropDown(Box.new(own))
+        }
+        // Nobody inherits for the backgrounds of containers and grids.
+        other => other
+    }
+}
+priv fn Element.apply(mut element: Element, move edit: Edit) {
+    match move edit {
+        .Sprite(sprite) => if std.mem.replace(mut element.fields, .Other) is .Button(held) {
+            let own = std.Box.take(mut held)
+            own.sprite = sprite
+            element.fields = .Button(Box.new(own))
+        }
+        .Orientation(orientation) => if std.mem.replace(mut element.fields, .Other) is .Button(held) {
+            let own = std.Box.take(mut held)
+            own.orientation = .Some(orientation)
+            element.fields = .Button(Box.new(own))
+        }
+        .Scrollbar(own) => { element.fields = .Scrollbar(Box.new(own)) }
+        .Window(own) => { element.fields = .Window(Box.new(own)) }
+        .Refuse { key, reason, cause } => keep_refusal(mut element.refused, Refusal { path: element.path.clone(), key, reason, cause, node: element.node })
+    }
+}
+priv fn refuse(mut edits: Vec<(Place, Edit)>, place: Place, key: str, move reason: str) { edits.push((place.clone(), .Refuse { key: key.clone(), reason, cause: .Unread })) }
+
+priv fn visit(element: Element, scope: Scope, place: Place, mut edits: Vec<(Place, Edit)>) {
+    match element.fields {
+        .Button(own) => button(element, own.view(), scope, place, mut edits)
+        .Scrollbar(own) => {
+            visit_children(element, scope, place, true, mut edits)
+            scrollbar(element, own.view(), scope, place, mut edits)
+        }
+        .ListBox(own) => if !own.view().parent.is_empty() { refuse(mut edits, place, "parent", "is set, and list box post-load pass reads `step` as unset forever, so its walk ends only in a null read or never: the game crashes or hangs") }
+        .Container(_) => visit_children(element, scope, place, false, mut edits)
+        .Window(_) => visit_children(element, scope, place, true, mut edits)
+        .DropDown(_) | .ExtendedScrollbar(_) => {
+            let parts = element.parts()
+            for at in 0..parts.len() { visit(parts[at], scope, place.step(at), mut edits) }
+        }
+        _ => {}
+    }
+}
+priv fn visit_children(element: Element, scope: Scope, place: Place, last: bool, mut edits: Vec<(Place, Edit)>) {
+    let inner = Scope { files: scope.files, global: scope.global, within: .Some((element, place.clone(), last)) }
+    let first = element.parts().len()
+    for at in 0..element.children.len() { visit(element.children[at], inner, place.step(first + at), mut edits) }
+}
+
+priv fn button(element: Element, own: Button, scope: Scope, place: Place, mut edits: Vec<(Place, Edit)>) {
+    if !own.parent.is_empty() && own.sprite.is_empty() {
+        let sprite = try inherited_sprite(element, own.parent, scope)
+        match sprite {
+            .Ok(text) => edits.push((place.clone(), .Sprite(text.clone())))
+            .Err(refused) => {
+                refuse(mut edits, place, "parent", refused.why.clone())
+                return
+            }
+        }
+    }
+    edits.push((place.clone(), .Orientation(Orientation.parse(own.orientation_text))))
+}
+priv fn quoted(name: [u8]) -> str { game.text.quoted(std.text.from_utf8_lossy(name)) }
+priv fn inherited_sprite(element: Element, parent: [u8], scope: Scope) -> Vec<u8> fails { content.Refused } {
+    let seen: Set<Vec<u8>> = Set.new()
+    let next = parent.to_vec()
+    loop {
+        let .Some(found) = scope.find(next) else { fail content.Refused { why: "names ${quoted(next)}, which the lookup does not find: button sprite inheritance reads the missing parent's sprite through null and the game crashes" } }
+        let .Some(fields) = found.0.button() else { fail content.Refused { why: "names ${found.0.path}, a ${found.0.kind.lookup()}, whose button sprite inheritance reads as a button's sprite string: a type-confused read" } }
+        if !fields.sprite.is_empty() { return fields.sprite.clone() }
+        if fields.parent.is_empty() || fields.parent == element.named || !seen.insert(next.clone()) { fail content.Refused { why: "takes its sprite from a chain of parents that ends without one or turns back, which the button post-load pass walks forever: the game hangs" } }
+        next = fields.parent.clone()
+    }
+}
+
+/// The numbers under which the scrollbar's reader lists the fields that a parent may give.
+priv const LISTED: [u32; 12] = [0x8b, 0x8a, 0x89, 0x88, 0x4c, 0x8d, 0x2f, 0x86, 0x96, 0x95, 0x97, 0x98]
+priv fn lists_min_value(listed: u64) -> bool { listed >= 10 }
+priv fn scrollbar(element: Element, own: Scrollbar, scope: Scope, place: Place, mut edits: Vec<(Place, Edit)>) {
+    let listed: u64 = 12
+    if own.listed >= 0 && own.listed <= 12 { listed = own.listed.to_u64() } else if own.listed != 13 || !own.parent.is_empty() {
+        refuse(mut edits, place, "slider_pos_shift", "wrote the listed field ids' count as ${own.listed}, and scrollbar unset-field test walks that many ids from a block of thirteen (the thirteenth never written; a negative count never ends): an invalid read")
+        return
+    }
+    if own.parent.is_empty() { return }
+    if !own.min_value_set && lists_min_value(listed) {
+        refuse(mut edits, place, "minValue", "is not set, and scrollbar unset-field test reads the field the constructor leaves uninitialised to decide the parent copy: an undefined read")
+        return
+    }
+    let result = own.clone()
+    if all_set(result, listed) { return }
+    let seen: Set<Vec<u8>> = Set.new()
+    let next = own.parent.clone()
+    loop {
+        let .Some(found) = scope.find(next) else {
+            refuse(mut edits, place, "parent", "names ${quoted(next)}, which the lookup does not find: scrollbar field inheritance reads the missing parent through null and the game crashes")
+            return
+        }
+        let .Some(above) = found.0.scrollbar() else {
+            refuse(mut edits, place, "parent", "names ${found.0.path}, a ${found.0.kind.lookup()}, which the scrollbar field inheritance reads as a scrollbar: a type-confused read")
+            return
+        }
+        if lists_min_value(listed) && !above.min_value_set && result.min_value() is .Some(value) && value == 0.0 {
+            refuse(mut edits, place, "minValue", "is copied from ${found.0.path}, whose minValue the constructor leaves uninitialised: an undefined read")
+            return
+        }
+        for at in 0..listed { if !is_set(result, LISTED[at]) { copy_field(mut result, above, LISTED[at]) } }
+        if all_set(result, listed) {
+            edits.push((place.clone(), .Scrollbar(result)))
+            return
+        }
+        if above.parent.is_empty() || above.parent == element.named || !seen.insert(next.clone()) {
+            refuse(mut edits, place, "parent", "leaves a listed field unset along a chain of parents that ends or turns back, which the scrollbar post-load pass walks forever or reads through null: the game hangs or crashes")
+            return
+        }
+        next = above.parent.clone()
+    }
+}
+priv fn is_set(bar: Scrollbar, id: u32) -> bool {
+    match id {
+        0x8b => !bar.track.is_empty()
+        0x8a => !bar.slider.is_empty()
+        0x89 => !bar.right_button.is_empty()
+        0x88 => !bar.left_button.is_empty()
+        0x4c => bar.position[0] != 0 && bar.position[1] != 0
+        0x2f => bar.size[0] != 0 && bar.size[1] != 0
+        0x86 => bar.border_size[0] != 0 && bar.border_size[1] != 0
+        _ => std.f32.from_bits(bar.slots[slot_of(id)]) != 0.0
+    }
+}
+priv fn slot_of(id: u32) -> u64 { match id { 0x8d => 6, 0x96 => 2, 0x95 => 3, 0x97 => 4, _ => 5 } }
+priv fn all_set(bar: Scrollbar, listed: u64) -> bool {
+    for at in 0..listed { if !is_set(bar, LISTED[at]) { return false } }
+    true
+}
+priv fn copy_field(mut bar: Scrollbar, above: Scrollbar, id: u32) {
+    match id {
+        0x8b => { bar.track = above.track.clone() }
+        0x8a => { bar.slider = above.slider.clone() }
+        0x89 => { bar.right_button = above.right_button.clone() }
+        0x88 => { bar.left_button = above.left_button.clone() }
+        0x4c => { bar.position = above.position }
+        0x2f => { bar.size = above.size }
+        0x86 => { bar.border_size = above.border_size }
+        _ => { bar.slots[slot_of(id)] = above.slots[slot_of(id)] }
+    }
+}
+
+/// Windows take their fields after those they hold, and from parents as they are by then.
+priv fn window_pass(element: Element, scope: Scope, place: Place, mut viewport: Viewport, mut passed: Map<str, Window>, mut edits: Vec<(Place, Edit)>) {
+    let .Some(own) = element.window() else { return }
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for child in element.children { let _ = names.insert(content.parser.lower(child.named)) }
+    let inner = Scope { files: scope.files, global: scope.global, within: .Some((element, place.clone(), true)) }
+    let first = element.parts().len()
+    names.for_each { name => if place_of(element.children, true, name) is .Some(at) { window_pass(element.children[at], inner, place.step(first + at), mut viewport, mut passed, mut edits) } }
+    let result = try window_fields(element, own, scope, mut viewport, passed)
+    match result {
+        .Ok(window) => if window is .Some(changed) {
+            passed.insert(place.key(), changed.clone())
+            edits.push((place.clone(), .Window(changed.clone())))
+        }
+        .Err(unfinished) => edits.push((place.clone(), .Refuse { key: unfinished.key.clone(), reason: unfinished.reason.clone(), cause: unfinished.cause }))
+    }
+}
+struct Unfinished { key: str, reason: str, cause: Cause }
+priv fn unset_point(point: [i32; 2]) -> bool { point[0] == 0 || point[1] == 0 }
+priv fn any_unset(window: Window, mut viewport: Viewport) -> bool fails { Unfinished } {
+    let size = size_unset(window, mut viewport)?
+    size || unset_point(window.position) || window.background.is_empty() || window.vertical_border.is_empty() || window.horizontal_border.is_empty()
+}
+priv fn size_unset(window: Window, mut viewport: Viewport) -> bool fails { Unfinished } {
+    if window.size[0] is .Pixels(_) && window.size[1] is .Pixels(_) { return window.size[0] is .Pixels(0) || window.size[1] is .Pixels(0) }
+    viewport.needed = true
+    let .Some(size) = viewport.size else {
+        fail Unfinished { key: "size", reason: "was read with no load-time GUI viewport given (read_layers_at, read_at): window post-load pass tests whether size is set (a zero axis is unset) while an axis of it is max_resolution, the GUI root's extent (graphics context's render size) when the file was read less a number", cause: .Unrecorded }
+    }
+    // The second axis is looked at only if the first is set.
+    for axis in 0u64..2 {
+        let unset = match window.size[axis] { .Pixels(value) => value == 0, .MaxResolution { less } => size[axis] == less }
+        if window.size[axis] is .MaxResolution { less } { if axis == 0 { viewport.comparisons.across.insert(less, unset) } else { viewport.comparisons.down.insert(less, unset) } }
+        if unset { return true }
+    }
+    false
+}
+/// The window with what its parents give it, or nothing if that changes nothing.
+priv fn window_fields(element: Element, read: Window, scope: Scope, mut viewport: Viewport, passed: Map<str, Window>) -> Option<Window> fails { Unfinished } {
+    let own = read.clone()
+    if !own.parent.is_empty() && any_unset(own, mut viewport)? {
+        let seen: Set<Vec<u8>> = Set.new()
+        let next = own.parent.clone()
+        loop {
+            let .Some(found) = scope.find(next) else { fail Unfinished { key: "parent", reason: "names ${quoted(next)}, which the lookup does not find: window post-load pass copies each unset key through the null pointer it gets (window field inheritance reads the parent's size through null) and the game crashes", cause: .Unread } }
+            let .Some(declared) = found.0.window() else { fail Unfinished { key: "parent", reason: "names ${found.0.path}, a ${found.0.kind.lookup()}, whose window post-load pass reads as a windowType's size, position, background and borders: a type-confused read", cause: .Unread } }
+            let above: Window = if passed.get_view(found.1.key()) is .Some(done) { done.to_owned() } else { declared.to_owned() }
+            if size_unset(own, mut viewport)? { own.size = above.size }
+            if unset_point(own.position) { own.position = above.position }
+            if own.background.is_empty() { own.background = above.background.clone() }
+            if own.vertical_border.is_empty() { own.vertical_border = above.vertical_border.clone() }
+            if own.horizontal_border.is_empty() { own.horizontal_border = above.horizontal_border.clone() }
+            if !any_unset(own, mut viewport)? { break }
+            if above.parent == element.named || !seen.insert(content.parser.lower(next)) { fail Unfinished { key: "parent", reason: "leaves a listed key unset along a chain of parents that turns back, which the window post-load pass walks forever: the game hangs", cause: .Unread } }
+            next = above.parent.clone()
+        }
+    }
+    if own.full_screen { own.size = [.MaxResolution { less: 0 }, .MaxResolution { less: 0 }] }
+    if own == read { .None } else { .Some(own) }
+}

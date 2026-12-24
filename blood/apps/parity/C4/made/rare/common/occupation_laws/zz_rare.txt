@@ -1,0 +1,3 @@
+zz_law = { icon = "GFX_zz:4" tooltip = zz state_modifier = { local_factories = 0.1 } suppressed_state_modifier = { local_factories = -0.1 } visible = { always = yes } available = { always = no } }
+zz_law_two = { icon = 7 }
+zz_law_three = { icon = "GFX_zz" }

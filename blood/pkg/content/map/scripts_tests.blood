@@ -1,0 +1,86 @@
+/// The rules of the map's script files, each on a line or two.
+namespace content.map
+
+test "cities: the building for a distance, the first group of a colour, and no city at all after one fault" {
+    let words = content.script.sample_words()
+    let all = content.map.cities.parse(words, "types_source = \"a.bmp\" pixel_step_x = 3 city_group = { color_index = 260 density = 0.5 building = { distance = 1 mesh = { \"one\" \"two\" } } building = { distance = 4 mesh = { \"far\" } } } city_group = { color_index = 4 }")?
+    assert all.pixel_step_x == 3 && all.pixel_step_y == 1 && all.groups.len() == 2 && all.group_for(5) is .None
+    // The colour keeps its last eight bits.
+    let .Some(group) = all.group_for(4) else { fail content.Failure.content("no group") }
+    assert group.buildings.len() == 2 && group.building_for(0) is .None && group.building_for(3) is .Some(near) && near.meshes == ["one", "two"] && group.building_for(99) is .Some(far) && far.meshes == ["far"]
+    // A distance at which a building begins is its own.
+    assert group.building_for(1) is .Some(first) && first.meshes == ["one", "two"] && group.building_for(4) is .Some(next) && next.meshes == ["far"]
+    for (text, why) in [
+        ("types_source = a pixel_step_x = 0", "map/cities.txt has a zero pixel step"), ("types_source = a pixel_step_y = -2", "cities pixel_step_y: negative step -2")
+        ("types_source = a pixel_step_x = x", "pixel_step_x = x does not scan as an integer: city settings contain a reader error; no city sprawl is built"), ("types_source = a city_group = { density = nan }", "city_group density: nonfinite value")
+    ] { assert failed(try content.map.cities.parse(words, text)) == "Content: $why" }
+}
+test "the names of the continents, in small letters and each once" {
+    let words = content.script.sample_words()
+    assert content.map.continents.names(words, "continents = { Europe asia } other = 1 continents = { \"Africa\" }")? == ["europe", "asia", "africa"]
+    assert failed(try content.map.continents.names(words, "continents = { asia ASIA }")) == "Content: the continent file has an empty or duplicate continent"
+    assert failed(try content.map.continents.names(words, "other = 1")) == "Content: the continent file has no continents list"
+}
+test "strategic locations: which of them name a building" {
+    let all = content.map.strategic_locations.parse(content.script.sample_words(), "harbour = { port = 1 Fort = 2 } hill = { fort = 1 }", content.script.sample_names())?
+    let names: Vec<str> = [std.text.from_utf8_lossy(name) for name in all.naming("FORT")?]
+    assert names == ["harbour", "hill"] && all.naming("nothing")?.is_empty()
+    let lost = content.map.strategic_locations.Locations { locations: [], gap: .Some("a.txt: cut") }
+    let read = try lost.naming("fort")
+    assert read is .Err(refused) && refused.why == "strategic location definitions uncertain: a.txt: cut"
+}
+test "ambient objects: what is left out has the game's defaults" {
+    let words = content.script.sample_words()
+    let (types, refused) = content.map.ambient.parse(words, "type = { type = wind always_visible = yes object = { name = one position = { 1.5 2 } } } type = { type = water scale = 10 use_animation = no max_visible = 3 dlc_allowed = { always = yes } object = { name = two rotation = { 0 1 0 } } }", content.script.sample_names())?
+    assert types.len() == 2 && refused.is_empty() && types[0].scale == 1.0 && types[0].use_animation && types[0].max_visible == -1 && types[0].dlc is .None && types[0].objects[0].position == [1.5, 2.0, 0.0] && types[0].objects[0].always_queued
+    assert types[1].scale == 10.0 && !types[1].use_animation && types[1].max_visible == 3 && types[1].dlc is .Some(_) && types[1].objects[0].rotation == [0.0, 1.0, 0.0] && !types[1].objects[0].always_queued
+    assert failed(try content.map.ambient.parse(words, "type = { scale = 1 }", content.script.sample_names())) == "Content: an ambient object type names no entity"
+}
+test "strategic regions: periods of the year, provinces that exist, and numbers the game deletes" {
+    let read = content.map.regions.parse_file(content.script.sample_words(), "strategic_region = { id = 3 name = \"THREE\" provinces = { 5 6 5 7 } naval_terrain = ocean static_modifiers = { cold = 1 } weather = { period = { between = { 0.0 30.0 } temperature = { -6 12.5 } } period = { between = { 0.1 27.1 } temperature = { 0 1 } } } } strategic_region = { name = none }")?
+    assert read.len() == 2 && read[0].0 == 3 && read[1].0 == -1
+    let own = read[0].1.clone()
+    assert own.name_key == "THREE" && own.naval_terrain == .Some("ocean") && own.static_modifiers && own.static_modifier_names == ["cold"] && own.periods.len() == 2 && own.periods[0].minimum == -600_000 && own.periods[0].maximum == 1_250_000 && own.periods[0].start < own.periods[0].end && own.periods[1].start > own.periods[0].end
+    assert own.native_provinces({ province => province != 6 }) == [5, 7]
+    // Days that are not two are passed over, and the period keeps the one day it begins with.
+    let three = content.map.regions.parse_file(content.script.sample_words(), "strategic_region = { id = 3 name = THREE weather = { period = { between = { 0.0 30.0 1.0 } temperature = { 1 2 3 } } } }")?
+    assert three[0].1.periods.len() == 1 && three[0].1.periods[0].start == three[0].1.periods[0].end && three[0].1.periods[0].maximum == 200_000
+    for (text, why) in [("provinces = { 0 }", "strategic region provinces: unsupported province ID 0"), ("weather = { period = { temperature = { 1 } } }", "strategic region weather temperature: native range reads uninitialized values with fewer than two entries")] {
+        assert failed(try content.map.regions.parse_file(content.script.sample_words(), "strategic_region = { id = 1 $text }")) == "Content: $why"
+    }
+}
+test "rules of canals: who may pass, and what a rule that cannot be read lets through" {
+    let words = content.script.sample_words()
+    let names = content.script.sample_names()
+    let rules = content.map.adjacency_rules.parse(words, MADE_RULES, .Some(names))?
+    let .Some(canal) = content.map.adjacency_rules.find(rules, "MADE_CANAL") else { fail content.Failure.content("no rule") }
+    let passes: Vec<bool> = [canal.permits(.Some(.Enemy), bit) for bit in [content.map.adjacency_rules.ARMY, content.map.adjacency_rules.NAVY, content.map.adjacency_rules.SUBMARINE, content.map.adjacency_rules.TRADE]]
+    // What a standing does not say is allowed; nobody with no standing passes.
+    assert passes == [false, false, true, true] && canal.permits(.Some(.Contested), content.map.adjacency_rules.TRADE) == false && canal.permits(.Some(.Friend), content.map.adjacency_rules.ARMY) && !canal.permits(.None, content.map.adjacency_rules.ARMY)
+    assert canal.required_provinces == [2, 4] && canal.unsupported is .None && canal.icon is .Ok(.Some(icon)) && icon.province == 2 && icon.offset == [1.0, 2.0, 3.5]
+    let odd = content.map.adjacency_rules.parse(words, "adjacency_rule = { name = ODD enemy = { train = yes } is_disabled = { has_war = yes tooltip = why } }", .Some(names))?
+    assert odd[0].unsupported is .Some(why) && why.contains("has unknown permission train") && !odd[0].permits(.Some(.Friend), content.map.adjacency_rules.ARMY)
+    let shut = content.map.adjacency_rules.parse(words, "adjacency_rule = { name = SHUT is_disabled = { has_war = yes tooltip = why } }", .Some(names))?
+    assert shut[0].disabled_reason == .Ok(b"why_NOT") && shut[0].is_disabled.len() == 1
+    assert failed(try content.map.adjacency_rules.parse(words, "adjacency_rule = 5", .Some(names))).starts_with("Content: ")
+}
+
+priv fn particle_of(folder: str, files: [(str, str)], name: str) -> str needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    let catalog = content.map.particles.Catalog.read(mount.layers())?
+    let read = try catalog.resolve(name)
+    match read { .Ok(own) => "${std.text.from_utf8_lossy(own.path)} ${own.name} ${own.scale} ${own.registration}", .Err(failure) => failure.why }
+}
+test "a particle: the object that names it, its size, and the file that describes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-particles")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let objects = ("gfx/a.gfx", "objectTypes = { pdxparticle = { name = \"smoke\" type = \"grey\" scale = 2.5 } pdxparticle = { name = \"none\" type = \"gone\" } pdxparticle = { name = \"flat\" type = \"grey\" scale = 0 } pdxparticle = { name = \"many\" type = \"crowd\" } }")
+        let files = [objects, ("gfx/particles/grey.asset", "particle = { name = \"grey\" subsystem = { max_amount = 5 } }"), ("gfx/particles/crowd.asset", "particle = { name = \"crowd\" subsystem = { max_amount = 2000000000 subsystem = { max_amount = 1 } } }")]
+        assert particle_of(folder.join("a")?, files, "smoke")? == "gfx/particles/grey.asset grey 2.5 0" && particle_of(folder.join("b")?, files, "nothing")? == "no pdxparticle nothing"
+        assert particle_of(folder.join("c")?, files, "none")? == "pdxparticle none names missing particle gone" && particle_of(folder.join("d")?, files, "flat")? == "gfx/a.gfx: pdxparticle flat: pdxparticle flat has scale 0"
+        // A particle and what it carries together may show no more than 2^31 - 1.
+        assert particle_of(folder.join("e")?, files, "many")? == "pdxparticle many: gfx/particles/crowd.asset: particle crowd: particle capacity exceeds native int32"
+    }
+}

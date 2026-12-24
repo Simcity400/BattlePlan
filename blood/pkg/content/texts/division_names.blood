@@ -1,7 +1,17 @@
+/// The lists that divisions, ships, operatives' codenames and railway guns take their names from.
 namespace content.texts.division_names
 
 @derive(Eq)
-pub struct Database {}
+pub struct Database {
+    /// By the group's key in small letters.
+    priv groups: std.BTreeMap<Vec<u8>, Group>
+    /// Groups that a file declares or may declare that could not be read to its end.
+    priv refused: std.BTreeSet<Vec<u8>>
+    /// Groups that only railway guns have, with the key as it is written.
+    priv railway_only: std.BTreeMap<Vec<u8>, Vec<u8>>
+}
+@derive(Eq)
+priv struct Group { table: Table, ordered: std.BTreeMap<i32, Vec<u8>>, unordered: Vec<Vec<u8>>, fallback: Option<Vec<u8>>, prefix: Option<Vec<u8>> }
 
 @derive(Eq)
 pub enum Unresolved {
@@ -24,7 +34,246 @@ pub enum Table {
     RailwayGun
 }
 
-pub fn read<N>(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Database, Vec<N>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_directories<N>(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> (Database, Vec<N>) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { sys.missing() }
-pub fn Database.refused(database: Database) -> Vec<[u8]> from { database } { sys.missing() }
+/// The folders of the four kinds of lists, in the order the game reads them.
+pub const DIRECTORIES: [str; 4] = ["common/units/names_divisions/", "common/units/names_ships/", "common/units/codenames_operatives/", "common/units/names_railway_guns/"]
+
+priv fn Table.keyword(table: Table) -> str { match table { .Army => "army", .Ship => "ship", .Codename => "codename", .RailwayGun => "railway_gun" } }
+pub fn Unresolved.why(unresolved: Unresolved) -> str {
+    match unresolved {
+        .NoGroup => "it has neither a name group nor a stored name, so the game builds a legacy name from the template, which is not reproduced"
+        .EmptyKey => "its recorded name group key is empty, which a null name group and the group a name file declares with an empty name both give"
+        .GroupAbsent => "no name file that was read declares its recorded name group"
+        .NotArmy(table) => "its name group is first declared with type ${table.keyword()}, so it is not in the army table a division's group comes from"
+        .GroupRefused => "a name file that declares or could declare its name group was refused"
+        .RailwayGunNamesUnavailable(key) => "Name group ${content.escape_ascii(key)}: railway_gun name groups are unsupported"
+        .UnassignedOrder => "its ordered name is not yet assigned (order 0 asks the simulation's allocator)"
+        .NoFallback => "its group has neither the selected entry nor a non-empty fallback_name, so the game builds a legacy name from the template, which is not reproduced"
+        .NotText => "its selected name is not UTF-8"
+    }
+}
+
+priv fn Database.new() -> Database { Database { groups: std.BTreeMap.new(), refused: std.BTreeSet.new(), railway_only: std.BTreeMap.new() } }
+priv fn Group.new(table: Table) -> Group { Group { table, ordered: std.BTreeMap.new(), unordered: [], fallback: .None, prefix: .None } }
+
+/// The name of a division with this number in its group.
+pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, true)? }
+/// As `resolve`, for a group of any kind.
+pub fn Database.resolve_any(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, false)? }
+priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ordered: bool, army: bool) -> str fails { Unresolved } {
+    let key = content.parser.lower(group_key)
+    if key.is_empty() {
+        if database.refused.contains(key) || database.groups.contains(key) || database.railway_only.contains(key) { fail .EmptyKey }
+        fail .NoGroup
+    }
+    if database.refused.contains(key) { fail .GroupRefused }
+    if database.railway_only.contains(key) { fail Unresolved.RailwayGunNamesUnavailable(group_key.to_vec()) }
+    let .Some(group) = database.groups.get_view(key) else { fail .GroupAbsent }
+    if army && group.table != .Army { fail Unresolved.NotArmy(group.table) }
+    if ordered && order == 0 { fail .UnassignedOrder }
+    let name: Vec<u8> = []
+    if ordered && group.ordered.get_view(order) is .Some(own) {
+        name = format_number(own.view_of(), order.to_u32())
+    } else if !ordered && order >= 0 && order.to_u64() < group.unordered.len() {
+        name = group.unordered[order.to_u64()].clone()
+    } else {
+        let fallback: Vec<u8> = group.fallback.clone() ?? []
+        if fallback.is_empty() { fail .NoFallback }
+        // The first name without a number of its own is number 1.
+        name = format_number(fallback, std.num.max(if ordered { order } else { order.wrapping_add(1) }, 1).to_u32())
+    }
+    std.text.from_utf8_slice(name) catch { std.Malformed {} => fail .NotText }
+}
+pub fn Database.refused(database: Database) -> Vec<Vec<u8>> { database.refused.to_vec_cloned() }
+
+/// Puts a number where the pattern says: in Roman digits for `%s`, else in ours for `%d`.
+priv fn format_number(pattern: [u8], number: u32) -> Vec<u8> {
+    for at in 1..pattern.len() { if pattern[at - 1] == '%' && pattern[at] == 's' { return replace(pattern, 's', roman(number)) } }
+    replace(pattern, 'd', "$number")
+}
+priv fn replace(text: [u8], letter: u8, with: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        if text[at] == '%' && at + 1 < text.len() && text[at + 1] == letter {
+            out.push_str(with)
+            at += 2
+        } else {
+            out.push(text[at])
+            at += 1
+        }
+    }
+    out
+}
+priv fn roman(number: u32) -> str {
+    let out = ""
+    let left = number
+    for (value, digits) in [(1000u32, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+        while left >= value {
+            out.push(digits)
+            left -= value
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv enum Node { Top, Group, Ordered, Unordered }
+priv fn shape(node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .Top => .Object(.Group)
+        .Group => match field.word() {
+            "name" | "prefix" | "fallback_name" => .One
+            "unique" | "division_types" | "link_numbering_with" | "for_countries" | "ship_types" => .List
+            "ordered" => .Object(.Ordered)
+            "unordered" => .Object(.Unordered)
+            "can_use" => .Trigger
+            _ => .Skip
+        }
+        .Ordered => if content.parser.decimal_i32(field.key.text) < 1 { .Break } else { .List }
+        .Unordered => .List
+    }
+}
+
+priv fn key_of(item: content.parser.Item) -> Vec<u8> { if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] } }
+priv fn note(mut notes: Vec<content.parser.Diagnostic>, kind: content.parser.DiagnosticKind, move text: str) { notes.push(content.parser.Diagnostic { kind, text }) }
+/// The one value of an entry, or nothing and a note where a block stands.
+priv fn stored(item: content.parser.Item, place: str, mut notes: Vec<content.parser.Diagnostic>) -> Option<Vec<u8>> {
+    let text = item.value.read_string()
+    if text is .None {
+        let name = if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "entry" }
+        note(mut notes, .Unsupported, "$place: $name is a block where the reader consumes one value, so it is not read")
+    }
+    text
+}
+priv fn first_of(item: content.parser.Item, place: str, mut notes: Vec<content.parser.Diagnostic>) -> Option<Vec<u8>> {
+    let .Some(list) = item.value.items() else { return .None }
+    if list.is_empty() { .None } else { stored(list[0], place, mut notes) }
+}
+/// What stands in a field that has no meaning, as a person should read it.
+priv fn shown(field: content.parser.Item) -> str {
+    let .Some(text) = field.value.scalar() else { return "a block" }
+    let escaped = content.escape_ascii(text)
+    if field.kind == .End { "the end of the file (text `$escaped`)" } else if field.quoted() { "\"$escaped\"" } else { "`$escaped`" }
+}
+
+priv fn read_group(key: [u8], fields: [content.parser.Item], mut notes: Vec<content.parser.Diagnostic>) -> Group {
+    let place = "group ${std.text.from_utf8_lossy(key)}"
+    let group = Group.new(.Army)
+    for field in fields {
+        let word: str = if field.keyword() is .Some(keyword) { content.script.native.fold_word(keyword) } else { "" }
+        match word {
+            "fallback_name" => {
+                let text = stored(field, place, mut notes)
+                if text is .Some(_) { group.fallback = text }
+            }
+            "prefix" => {
+                let text = stored(field, place, mut notes)
+                if text is .Some(_) { group.prefix = text }
+            }
+            "ordered" => {
+                let .Some(entries) = field.value.items() else { continue }
+                for entry in entries {
+                    let number = content.parser.decimal_i32(key_of(entry))
+                    if number < 1 || entry.value.items() is .None { continue }
+                    if first_of(entry, place, mut notes) is .Some(name) { group.ordered.insert(number, name.clone()) }
+                }
+            }
+            "unordered" => {
+                let .Some(entries) = field.value.items() else { continue }
+                for entry in entries { if first_of(entry, place, mut notes) is .Some(name) { group.unordered.push(name.clone()) } }
+            }
+            "unique" => {
+                let .Some(entries) = field.value.items() else { continue }
+                for entry in entries { if stored(entry, place, mut notes) is .Some(name) { group.unordered.push(name.clone()) } }
+            }
+            "type" => match field.value_keyword() ?? "" {
+                "army" => group.table = .Army
+                "ship" => group.table = .Ship
+                "codename" => group.table = .Codename
+                "railway_gun" => group.table = .RailwayGun
+                _ => note(mut notes, .Logged, "$place: type ${shown(field)} is not army, ship, codename or railway_gun; the game logs the invalid value and keeps the type it had")
+            }
+            "name" | "can_use" | "division_types" | "link_numbering_with" | "for_countries" | "ship_types" => {}
+            _ => {
+                let name = if field.key is .Some(own) { std.text.from_utf8_lossy(own) } else { "" }
+                note(mut notes, .Logged, "$place: ${if field.key_quoted { "quoted " } else { "" }}field $name is not a division-name field; the game rejects it and skips its block")
+            }
+        }
+    }
+    group
+}
+
+/// Adds a declaration to its group. The prefix goes before every name the group has by then, also before
+/// those of earlier files: so the game does it.
+priv fn Database.declare(mut database: Database, key: [u8], move definition: Group) {
+    let folded = content.parser.lower(key)
+    let group = Group.new(definition.table)
+    if database.groups.remove(folded) is .Some(own) { group = own.clone() } else {
+        if definition.table == .RailwayGun {
+            if !database.railway_only.contains(folded) { database.railway_only.insert(folded, key.to_vec()) }
+            return
+        }
+        let _ = database.railway_only.remove(folded)
+    }
+    definition.ordered.for_each { number, name => group.ordered.insert(number, name.clone()) }
+    for name in definition.unordered { group.unordered.push(name.clone()) }
+    if definition.fallback is .Some(_) { group.fallback = definition.fallback.clone() }
+    if definition.prefix is .Some(_) { group.prefix = definition.prefix.clone() }
+    if group.prefix is .Some(prefix) && !prefix.is_empty() {
+        let ordered: std.BTreeMap<i32, Vec<u8>> = std.BTreeMap.new()
+        group.ordered.for_each { number, name => ordered.insert(number, joined(prefix, name)) }
+        let unordered = [joined(prefix, name) for name in group.unordered]
+        group = Group { table: group.table, ordered, unordered, fallback: group.fallback.clone(), prefix: .Some(prefix.clone()) }
+    }
+    database.groups.insert(folded, group)
+}
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+/// Reads a file into the database: the notes, and why the rest of the file is not known, if so.
+priv fn Database.apply(mut database: Database, words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> (Vec<content.parser.Diagnostic>, Option<str>) {
+    let read = content.script.native.read(words, bytes, .SkipMark, .File(Node.Top), .Some(names), { node, field => shape(node, field) })
+    let notes = [content.parser.Diagnostic { kind: misread.kind, text: misread.text() } for misread in read.misreads]
+    let complete = read.items.len().saturating_sub(if read.unsettled is .Some(_) { 1 } else { 0 })
+    for at in 0..complete {
+        let key = key_of(read.items[at])
+        let none: Vec<content.parser.Item> = []
+        let group = if read.items[at].value.items() is .Some(fields) { read_group(key, fields, mut notes) } else { read_group(key, none, mut notes) }
+        database.declare(key, group)
+    }
+    let .Some(cause) = read.unsettled else { return (notes, .None) }
+    // Every word from there on may be the name of a group.
+    let lost: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for token in content.script.native.lex(bytes, .SkipMark).tokens {
+        if token.line < cause.line || token.kind == .End && ends_file(token.text) { continue }
+        let _ = lost.insert(content.parser.lower(content.parser.c_string(token.text)))
+    }
+    if read.items.len() > 0 { let _ = lost.insert(content.parser.lower(key_of(read.items[read.items.len() - 1]))) }
+    let shown: Vec<str> = []
+    lost.for_each { name =>
+        shown.push(content.escape_ascii(name))
+        let _ = database.refused.insert(name.clone())
+    }
+    (notes, .Some("${cause.text()}; the rest of the file is unknown, so the group being read and every group a token of that rest could name are refused (${shown.len()}): ${std.text.join(shown, ", ")}"))
+}
+priv fn ends_file(text: [u8]) -> bool { text.is_empty() || text.len() == 1 && text[0] is '?' | '!' | '#' | ';' }
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { read_directories(layers, DIRECTORIES, names)? }
+pub fn read_directories(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> (Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let files: Vec<Vec<u8>> = []
+    for directory in directories { for file in content.layers.script_files(layers, directory, ".txt")? { files.push(file.clone()) } }
+    let database = Database.new()
+    let warnings: Vec<content.parser.Diagnostic> = []
+    for file in files {
+        let path = std.text.from_utf8_lossy(file)
+        let bytes = layers.read(file)?
+        let (notes, refusal) = database.apply(layers.words(), bytes, names)
+        for own in notes { note(mut warnings, own.kind, "Name groups in $path: ${own.text}.") }
+        if refusal is .Some(why) { note(mut warnings, .Unsettled, "Name groups refused in $path: $why") }
+    }
+    database.railway_only.for_each { _, key => note(mut warnings, .Refused, Unresolved.RailwayGunNamesUnavailable(key.clone()).why()) }
+    (database, warnings)
+}
