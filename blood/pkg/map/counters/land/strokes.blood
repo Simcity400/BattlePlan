@@ -83,7 +83,10 @@ fn bar_length(sheet: map.gui.sprites.Sheet, scale: f32) -> f32 {
     let frame = sheet.frame_size()
     if frame[1] > frame[0] { frame[1] * scale } else { frame[0] * scale }
 }
-fn bar_shift(frame: [f32; 2], scale: f32, fill: f32) -> f32 { if frame[1] > frame[0] { map.reads.counters.bar_step(fill, (frame[1] * scale).trunc()).to_f32() } else { 0.0f32 } }
+fn bar_shift(frame: [f32; 2], scale: f32, fill: f32) -> f32 { if frame[1] > frame[0] { half_filled(fill, (frame[1] * scale).trunc()) } else { 0.0f32 } }
+/// Half of the pixels that are filled (`bar_step` of counter_inputs.rs), for a fill from 0 to 1. With half the fill and twice the length `bar_pixels`
+/// works out the same sum, and the end of the bar does not cut it.
+fn half_filled(fill: f32, length: f32) -> f32 { map.reads.counters.bar_pixels(fill * 0.5f32, length * 2.0f32) * 0.5f32 - 1.0f32 }
 
 priv fn put_bar(mut out: Vec<Stroke>, child: Child, part: Part, sheet: Option<map.gui.sprites.Sheet>, fill: f32) {
     let .Some(own) = sheet else { return }

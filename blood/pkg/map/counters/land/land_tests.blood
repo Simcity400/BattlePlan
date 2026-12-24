@@ -289,6 +289,12 @@ test "places of counters under the pointer are used again" {
     assert hits.counters().len() == 1 && hits.counters()[0].unit.members.is_empty() && hits.counters()[0].is_coarse && !hits.counters()[0].unit.ours
 }
 
+test "how far an upright bar stands aside" {
+    // (1 + 0.5 * length * fill * 100,000 - 0.5) / 100,000, cut to a whole number.
+    assert half_filled(0.0f32, 20.0f32) == 0.0f32 && half_filled(0.5f32, 20.0f32) == 5.0f32 && half_filled(1.0f32, 20.0f32) == 10.0f32 && half_filled(1.0f32, 21.0f32) == 10.0f32
+    assert bar_shift([4.0f32, 20.0f32], 1.0f32, 1.0f32) == 10.0f32 && bar_shift([20.0f32, 4.0f32], 1.0f32, 1.0f32) == 0.0f32
+}
+
 test "why the sign of an action is not drawn" {
     let lack: ActionLack = .TooFew { frame: 4, frames: 4 }
     assert lack.reason("unit_counter", b"GFX_x") == "unit_counter.onmap_action_icon frame 5 exceeds GFX_x's 4 frames" && ActionLack.Missing.reason("unit_counter", b"GFX_x") == "unit_counter.onmap_action_icon sprite GFX_x missing"

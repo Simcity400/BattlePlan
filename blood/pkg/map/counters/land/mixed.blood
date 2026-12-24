@@ -20,5 +20,7 @@ fn Mixed.add_colour(mut mixed: Mixed, colour: [f32; 4]) {
     mixed.add_two(colour[2].to_bits(), colour[3].to_bits())
 }
 fn Mixed.add_text(mut mixed: Mixed, text: str) { mixed.add(std.hash.xxh64(text, 0)) }
+/// The pixels that a bar shows, and how far an upright one stands aside for them.
+fn Mixed.add_bar(mut mixed: Mixed, fill: f32, length: f32) { mixed.add_two(map.reads.counters.bar_pixels(fill, length).to_bits(), half_filled(fill, length.trunc()).to_bits()) }
 /// 0 for nothing, 1 for no and 2 for yes.
 fn answer_of(told: Option<bool>) -> u32 { if told is .Some(yes) { if yes { 2 } else { 1 } } else { 0 } }

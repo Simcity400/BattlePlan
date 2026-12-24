@@ -321,9 +321,9 @@ priv fn PlateGiven.version_of(given: PlateGiven, own: Counter, abilities: [Abili
         .Unreadable(_) => mixed.add(1)
         .Colour(colour) => mixed.add_colour(colour)
     }
-    if own.kind == .Gun { mixed.add(map.reads.counters.bar_step(own.strength, given.bar_lengths[2]).to_u64()) } else {
-        mixed.add(map.reads.counters.bar_step(own.organisation, given.bar_lengths[0]).to_u64())
-        mixed.add(map.reads.counters.bar_step(own.strength, given.bar_lengths[1]).to_u64())
+    if own.kind == .Gun { mixed.add_bar(own.strength, given.bar_lengths[2]) } else {
+        mixed.add_bar(own.organisation, given.bar_lengths[0])
+        mixed.add_bar(own.strength, given.bar_lengths[1])
     }
     if own.kind_shown is .Some(pick) { mixed.add_two(pick.cell ?? MISSING, if pick.is_declared { 1 } else { 0 }) }
     for at in own.first_ability.to_u64()..(own.first_ability + own.abilities).to_u64() { mixed.add(if abilities[at].sprite is .Some(sprite) { sprite.at.to_u64() } else { MISSING.to_u64() }) }
