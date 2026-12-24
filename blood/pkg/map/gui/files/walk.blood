@@ -64,6 +64,7 @@ priv fn Sight.once<P: Pictures>(sight: Sight<P>, mut walk: Walk, frame: Option<F
 
 priv fn inside(rect: [f32; 4], at: [f32; 2]) -> bool { at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3] }
 /// The last button and every check box under the pointer.
+@overflow(wrap)
 priv fn Sight.pointer_targets<P: Pictures>(sight: Sight<P>, walk: Walk, pointer: Pointer, mut hovered: Option<Spot>, mut boxes: Vec<Spot>) -> Option<Target> fails { Refusals } {
     let target: Option<Target> = .None
     let clip_at = pointer.clip_at ?? pointer.at
