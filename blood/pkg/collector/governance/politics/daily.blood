@@ -1,0 +1,129 @@
+/// What is read whole once a day: decisions with the numbers drawn for them at 6 o'clock, the tactic that each country prefers at 18.
+namespace collector.governance.politics
+
+priv const DECISIONS: record.tables.Table = .Decisions
+priv const TACTICS: record.tables.Table = .PreferredTactics
+
+struct Daily {
+    counts: collector.projection.Rows<record.tables.domains.politics.DecisionCountsRow>
+    decisions: collector.projection.Rows<record.tables.domains.politics.DecisionRow>
+    items: collector.projection.Rows<record.tables.domains.politics.DecisionRandomItemRow>
+    tactics: collector.projection.Rows<record.tables.domains.land.PreferredTacticRow>
+    /// `.None` in an hour in which they aren't due.
+    decided: Option<DecisionsRead>
+    preferred: Option<TacticsRead>
+}
+fn Daily.new() -> Daily { Daily { counts: collector.projection.Rows.new(), decisions: collector.projection.Rows.new(), items: collector.projection.Rows.new(), tactics: collector.projection.Rows.new(), decided: .None, preferred: .None } }
+
+struct DecisionsRead {
+    counts: Vec<(u32, engine.events.DecisionStatusCounts)>
+    rows: Vec<engine.events.DecisionStatusRow>
+    /// Each country, and the place behind its last row.
+    owners: Vec<(u32, u64)>
+    tokens: Vec<u8>
+    items: Vec<engine.events.RandomItemRow>
+    item_tokens: Vec<u8>
+    counts_why: Option<str>
+    rows_why: Option<str>
+    items_why: Option<str>
+}
+struct TacticsRead { rows: Vec<engine.army.CombatTacticRow>, tokens: Vec<u8>, why: Option<str> }
+
+/// Behind the closed gate. `why`: the list of the countries couldn't be read.
+fn Daily.read(mut own: Daily, at: collector.observe.events.market.At, countries: [engine.memory.Country], why: Option<str>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    own.decided = .None
+    own.preferred = .None
+    if DECISIONS.should_walk(at.hour, at.is_forced) { own.decided = .Some(read_decisions(at.game, countries, why, mut withheld, mut times)) }
+    if TACTICS.should_walk(at.hour, at.is_forced) {
+        let read = TacticsRead { rows: [], tokens: [], why: why.clone() }
+        if why is .None { times.timed(.PreferredTactics) { mut _times => push_tactics(countries, mut read, mut withheld) } }
+        own.preferred = .Some(move read)
+    }
+}
+
+priv fn read_decisions(game: u64, countries: [engine.memory.Country], why: Option<str>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> DecisionsRead needs { engine.memory.Game, std.sys.Clock } {
+    let read = DecisionsRead { counts: [], rows: [], owners: [], tokens: [], items: [], item_tokens: [], counts_why: why.clone(), rows_why: why.clone(), items_why: .None }
+    // Which decisions a border conflict would remove, for their texts can depend on a number that was drawn.
+    let demand = times.timed(.Decisions) { mut _times => withheld.reading(.Decisions, { => try engine.events.BorderEffectDemand.read(game) }) }
+    if why is .None { times.timed(.DecisionCounts) { mut _times => push_decisions(game, countries, demand, mut read, mut withheld) } }
+    // Rust says this one, whatever else went wrong.
+    if demand is .Err(refused) { read.rows_why = .Some(refused.why.clone()) }
+    let items = times.timed(.DecisionRandomItems) { mut _times => withheld.reading(.DecisionRandomItems, { => try engine.events.DecisionStatus.walk_random_items(game, mut read.items, mut read.item_tokens) }) }
+    if items is .Err(refused) { read.items_why = .Some(refused.why.clone()) }
+    read
+}
+priv fn push_decisions(game: u64, countries: [engine.memory.Country], demand: Result<engine.events.BorderEffectDemand, engine.memory.Refused>, mut read: DecisionsRead, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    for country in countries {
+        let first = read.rows.len()
+        let (outcome, counts) = withheld.reading(.DecisionCounts, { =>
+            if demand is .Ok(wanted) { engine.events.DecisionStatus.walk_with_description_demand(game, country.pointer, wanted, mut read.rows, mut read.tokens) }
+            else { engine.events.DecisionStatus.walk(country.pointer, mut read.rows, mut read.tokens) }
+        })
+        if counts is .Some(lengths) { read.counts.push((country.id, lengths)) } else { collector.governance.refuse_first(mut read.counts_why, "decision source counts unavailable") }
+        if outcome is .Unavailable(refusal) { collector.governance.refuse_first(mut read.rows_why, refusal) }
+        if read.rows.len() > first {
+            let last = read.rows.len()
+            read.owners.push((country.id, last))
+        }
+    }
+}
+priv fn push_tactics(countries: [engine.memory.Country], mut read: TacticsRead, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    for country in countries {
+        let found = withheld.reading(.PreferredTactics, { => engine.army.CombatTactic.preferred(country.pointer, country.id, mut read.tokens) })
+        if found.outcome is .Unavailable(refusal) { collector.governance.refuse_first(mut read.why, refusal) } else { read.rows.push(found.row) }
+    }
+}
+
+/// The three tables of decisions, once the game goes on.
+fn Daily.tell_decisions(mut own: Daily, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.DecisionCountsRow>, collector.projection.Told<record.tables.domains.politics.DecisionRow>, collector.projection.Told<record.tables.domains.politics.DecisionRandomItemRow>) {
+    let .Some(read) = std.mem.replace(mut own.decided, .None) else { return (.NotRead, .NotRead, .NotRead) }
+    let counts: Vec<record.tables.domains.politics.DecisionCountsRow> = []
+    for (country, lengths) in read.counts { counts.push(counts_row(country, lengths)) }
+    let decisions: Vec<record.tables.domains.politics.DecisionRow> = []
+    let first: u64 = 0
+    for (country, last) in read.owners {
+        for row in read.rows[first..last] { decisions.push(decision_row(country, row, read.tokens)) }
+        first = last
+    }
+    let items: Vec<record.tables.domains.politics.DecisionRandomItemRow> = []
+    for row in read.items {
+        items.push(record.tables.domains.politics.DecisionRandomItemRow {
+            country: row.country, ordinal: row.ordinal, token: read.item_tokens[row.token_start..row.token_start + row.token_len].to_vec(), count: row.count, target: row.target.to_u32()
+        })
+    }
+    let told_counts = collector.governance.whole_or_missed(mut own.counts, .DecisionCounts, stretch.at(.DecisionCounts, at.hour), at.is_forced, read.counts_why, move counts)
+    let told_decisions = collector.governance.whole_or_missed(mut own.decisions, .Decisions, stretch.at(.Decisions, at.hour), at.is_forced, read.rows_why, move decisions)
+    let told_items = collector.governance.whole_or_missed(mut own.items, .DecisionRandomItems, stretch.at(.DecisionRandomItems, at.hour), at.is_forced, read.items_why, move items)
+    (told_counts, told_decisions, told_items)
+}
+fn Daily.tell_tactics(mut own: Daily, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.land.PreferredTacticRow> {
+    let .Some(read) = std.mem.replace(mut own.preferred, .None) else { return .NotRead }
+    let rows: Vec<record.tables.domains.land.PreferredTacticRow> = []
+    let first: u64 = 0
+    // A name that couldn't be read leaves no row, and then the table isn't told at all.
+    for row in read.rows {
+        if read.why is .Some(_) { break }
+        rows.push(record.tables.domains.land.PreferredTacticRow { country: row.country, tactic_id: row.tactic_id, token: read.tokens[first..first + row.token_len].to_vec() })
+        first += row.token_len
+    }
+    collector.governance.whole_or_missed(mut own.tactics, .PreferredTactics, stretch.at(.PreferredTactics, at.hour), at.is_forced, read.why, move rows)
+}
+
+priv fn counts_row(country: u32, lengths: engine.events.DecisionStatusCounts) -> record.tables.domains.politics.DecisionCountsRow {
+    record.tables.domains.politics.DecisionCountsRow { country, taken: lengths.taken, re_enable: lengths.re_enable, remove: lengths.remove, timed: lengths.timed, targeted_timed: lengths.targeted_timed, targeted: lengths.targeted }
+}
+priv fn decision_row(country: u32, row: engine.events.DecisionStatusRow, tokens: [u8]) -> record.tables.domains.politics.DecisionRow {
+    record.tables.domains.politics.DecisionRow {
+        country
+        container: std.arena.Ordinal.index(row.container).to_u8()
+        ordinal: row.ordinal
+        token: tokens[row.token_start..row.token_start + row.token_len].to_vec()
+        days: row.days
+        lifecycle: row.lifecycle
+        target_kind: std.arena.Ordinal.index(row.target_kind).to_u8()
+        country_target: row.country_target
+        numeric_target: row.numeric_target
+        ignore: row.ignore
+        description_seed: .Value(row.description_seed)
+    }
+}

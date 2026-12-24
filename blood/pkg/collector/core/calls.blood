@@ -51,7 +51,7 @@ pub struct Call {
 pub fn Call.made(hook: collector.timing.Hook, caller: u64, arguments: [u64; 8]) -> Call {
     let number = std.arena.Ordinal.index(hook).to_u32()
     let event = Event { number: 0, hook: number, thread: 0, fields: [0; 6], world: 0 }
-    Call { caller, arguments, result: 0, kept: [0; 2], row: EVERY_ROW, has_event: 0, hook: number, event, thread: 0, depth: 0, watched: 0, counted: 0, timed: 0, begun: 0, original: 0 }
+    Call { caller, stack: 0, arguments, result: 0, kept: [0; 2], row: EVERY_ROW, has_event: 0, hook: number, event, thread: 0, depth: 0, watched: 0, counted: 0, timed: 0, begun: 0, original: 0 }
 }
 /// What the callback has answered with `report`, for the same two.
 pub fn Call.reported(call: Call) -> Option<[u64; 6]> { if call.has_event != 0 { .Some(call.event.fields) } else { .None } }

@@ -1,0 +1,77 @@
+/// The dynamic modifiers of each country. They stand until a hook names the country; the daily update that counts their days down is hooked as well.
+namespace collector.governance.politics
+
+struct Modifiers {
+    rows: collector.governance.Owned<record.tables.domains.politics.DynamicModifierRow>
+    /// The countries of the last hour, in the order of their slots.
+    known: Vec<engine.memory.Country>
+    /// Those who couldn't be read then, and whether nobody could.
+    lost: Vec<u32>
+    is_lost: bool
+    read: ModifiersRead
+}
+fn Modifiers.new() -> Modifiers { Modifiers { rows: collector.governance.Owned.new(), known: [], lost: [], is_lost: false, read: ModifiersRead.new() } }
+
+struct ModifiersRead {
+    rows: Vec<engine.world.DynamicModifierContainerRow>
+    tokens: Vec<u8>
+    values: Vec<i64>
+    found: Vec<ModifiersFound>
+    gone: Vec<u32>
+    why: Option<str>
+}
+/// Where a country's rows lie, and where its tokens and values begin.
+@derive(Copy)
+struct ModifiersFound { country: u32, first: u64, last: u64, token: u64, value: u64 }
+fn ModifiersRead.new() -> ModifiersRead { ModifiersRead { rows: [], tokens: [], values: [], found: [], gone: [], why: .None } }
+
+/// Behind the closed gate. `look` is the one whose values stand.
+fn Modifiers.read(mut own: Modifiers, at: collector.observe.events.market.At, countries: [engine.memory.Country], look: Option<u32>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    own.read = ModifiersRead.new()
+    let touched = collector.governance.Touches.since(collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, look)
+    let is_same_roster = std.slice.eq(own.known, countries)
+    let is_anew = at.is_forced || own.is_lost
+    if !is_anew && is_same_roster && touched.is_quiet() && own.lost.is_empty() { return }
+    let lost = std.mem.take(mut own.lost)
+    own.is_lost = false
+    for country in countries {
+        let is_known = is_same_roster || own.known.contains(country)
+        if !is_anew && is_known && !touched.has(country.pointer) && !lost.contains(country.id) { continue }
+        let (first, token, value) = (own.read.rows.len(), own.read.tokens.len(), own.read.values.len())
+        let walk = withheld.reading(.DynamicModifiers, { => engine.world.DynamicModifierContainer.walk(country.pointer, country.id, mut own.read.rows, first, mut own.read.tokens, token, mut own.read.values, value) })
+        if walk.outcome is .Unavailable(why) {
+            collector.governance.refuse_first(mut own.read.why, why)
+            own.lost.push(country.id)
+        } else { own.read.found.push(ModifiersFound { country: country.id, first, last: own.read.rows.len(), token, value }) }
+    }
+    if !is_same_roster {
+        for before in own.known { if !countries.any({ country => country.id == before.id }) { own.read.gone.push(before.id) } }
+        own.known = countries.to_vec()
+    }
+}
+/// The list of the countries couldn't be read.
+fn Modifiers.refuse(mut own: Modifiers, why: str) {
+    own.read = ModifiersRead.new()
+    own.read.why = .Some(why.clone())
+    own.is_lost = true
+}
+
+/// The table, once the game goes on.
+fn Modifiers.tell(mut own: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.politics.DynamicModifierRow> {
+    let read = std.mem.replace(mut own.read, ModifiersRead.new())
+    own.rows.drop(read.gone)
+    for one in read.found { own.rows.put(one.country, [modifier_row(row, read.tokens[one.token..], read.values[one.value..]) for row in read.rows[one.first..one.last]]) }
+    own.rows.tell_or_miss(.DynamicModifiers, stretch.at(.DynamicModifiers, at.hour), at.is_forced, read.why)
+}
+priv fn modifier_row(row: engine.world.DynamicModifierContainerRow, tokens: [u8], values: [i64]) -> record.tables.domains.politics.DynamicModifierRow {
+    record.tables.domains.politics.DynamicModifierRow {
+        country: row.country
+        ordinal: row.ordinal
+        scope_country: row.scope_country
+        scope_state: row.scope_state
+        days_remaining: row.days_remaining
+        enabled: row.enabled
+        token: tokens[row.token_start..row.token_start + row.token_len].to_vec()
+        values: values[row.value_start..row.value_start + row.value_len].to_vec()
+    }
+}

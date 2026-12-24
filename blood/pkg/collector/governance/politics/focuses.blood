@@ -1,0 +1,141 @@
+/// What each country's focus is and which it has completed. A country is read when a hook has named it, and in the first hour of a day when it owns land, for then its
+/// progress runs on.
+namespace collector.governance.politics
+
+/// Kept from hour to hour.
+struct Focuses {
+    prints: collector.workers.owners.Prints
+    certificate: collector.workers.owners.Certificate
+    /// Who was read in the hour at hand.
+    selection: collector.workers.owners.Selection
+    /// Those who couldn't be read whole the last time.
+    lost: Vec<u32>
+    found: Vec<FocusesFound>
+    why: Option<str>
+    rows: collector.governance.Owned<record.tables.domains.politics.FocusRow>
+    completed: collector.governance.Owned<record.tables.domains.politics.CompletedFocusRow>
+}
+fn Focuses.new() -> Focuses {
+    Focuses {
+        prints: collector.workers.owners.Prints.new(), certificate: collector.workers.owners.Certificate.none(), selection: collector.workers.owners.Selection.daily(0, false)
+        lost: [], found: [], why: .None, rows: collector.governance.Owned.new(), completed: collector.governance.Owned.new()
+    }
+}
+
+/// What a stretch of the countries came to.
+struct FocusesFound {
+    countries: Vec<FocusedCountry>
+    rows: Vec<engine.events.NationalFocusProgressRow>
+    completed: Vec<engine.events.CompletedRow>
+    names: Vec<u8>
+    /// The first refusal of the two tables.
+    whys: [Option<str>; 2]
+    withheld: collector.memory.Withheld
+}
+/// `completed` is the place behind his last row in the list. `.None`, and no row: it couldn't be read.
+@derive(Copy)
+struct FocusedCountry { id: u32, has_row: bool, completed: Option<u64> }
+
+/// Behind the closed gate. False when a thread that helps has trapped.
+fn Focuses.read(mut own: Focuses, at: collector.observe.events.market.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    own.found.clear()
+    own.why = .None
+    own.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
+    let changed = own.certificate.look_at(collector.observe.changes.countries.FOCUSES, 0)
+    own.selection.mark_changed(changed)
+    for owner in own.lost { own.selection.select(owner) }
+    let due: Vec<engine.memory.Country> = []
+    for country in countries {
+        own.selection.scan_lazily(mut own.prints, country.id, { => collector.observe.changes.countries.drifts(country.pointer) })
+        if own.selection.contains(country.id) { due.push(country) }
+    }
+    own.selection.finish(mut own.prints, true)
+    if due.is_empty() { return true }
+    let parts = collector.governance.parts_for(due.len())
+    if parts == 1 {
+        own.found.push(read_focuses(due))
+    } else {
+        let done = collector.workers.Crew.Readers.map<Vec<engine.memory.Country>, Option<FocusesFound>>(collector.workers.Crews.focus_part(), collector.governance.stretches(due, parts))
+        let .Some(all) = move done else { return false }
+        for one in move all { if move one is .Some(found) { own.found.push(move found) } else { return false } }
+    }
+    for part in own.found { withheld.add(part.withheld) }
+    true
+}
+/// The list of the countries couldn't be read.
+fn Focuses.refuse(mut own: Focuses, at: collector.observe.events.market.At, why: str) {
+    own.found.clear()
+    own.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
+    own.selection.finish(mut own.prints, false)
+    own.certificate.forget()
+    own.why = .Some(why.clone())
+}
+
+/// One job of the readers' crew: a stretch of the countries.
+@c_fn("collector_focus_part")
+fn focus_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Vec<engine.memory.Country>, Option<FocusesFound>>(job, { move countries =>
+            collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { read_focuses(countries) } }
+        })
+    }
+}
+fn read_focuses(countries: [engine.memory.Country]) -> FocusesFound needs { engine.memory.Game } {
+    let withheld = collector.memory.Withheld.nothing()
+    let found = FocusesFound { countries: [], rows: [], completed: [], names: [], whys: [.None, .None], withheld: collector.memory.Withheld.nothing() }
+    for country in countries {
+        let (row, completed) = withheld.reading(.Focus, { => engine.events.NationalFocusProgress.walk(country.pointer, country.id, mut found.rows, mut found.completed, mut found.names) })
+        if row is .Unavailable(why) { collector.governance.refuse_first(mut found.whys[0], why) }
+        if completed is .Unavailable(why) { collector.governance.refuse_first(mut found.whys[1], why) }
+        let last: Option<u64> = if completed is .Unavailable(_) { .None } else { .Some(found.completed.len()) }
+        found.countries.push(FocusedCountry { id: country.id, has_row: !(row is .Unavailable(_)), completed: last })
+    }
+    found.withheld = move withheld
+    found
+}
+
+/// The two tables, once the game goes on.
+fn Focuses.tell(mut own: Focuses, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.FocusRow>, collector.projection.Told<record.tables.domains.politics.CompletedFocusRow>) {
+    let found = std.mem.take(mut own.found)
+    let whys: [Option<str>; 2] = [own.why.clone(), own.why.clone()]
+    if own.why is .None {
+        own.lost.clear()
+        for table in 0u64..2 { for part in found { if part.whys[table] is .Some(why) { collector.governance.refuse_first(mut whys[table], why) } } }
+        let gone = own.rows.strangers({ owner => own.selection.is_there(owner) })
+        own.rows.drop(gone)
+        gone = own.completed.strangers({ owner => own.selection.is_there(owner) })
+        own.completed.drop(gone)
+    }
+    for part in found {
+        let (row, first): (u64, u64) = (0, 0)
+        for country in part.countries {
+            if country.has_row {
+                own.rows.put(country.id, [focus_row(part.rows[row], part.names)])
+                row += 1
+            }
+            if country.completed is .Some(last) {
+                own.completed.put(country.id, [record.tables.domains.politics.CompletedFocusRow { country: one.country, ordinal: one.ordinal, token: one.token.of(part.names).to_vec() } for one in part.completed[first..last]])
+                first = last
+            }
+            if !country.has_row || country.completed is .None { own.lost.push(country.id) }
+        }
+    }
+    let rows = own.rows.tell_or_miss(.Focus, stretch.at(.Focus, at.hour), at.is_forced, whys[0])
+    let completed = own.completed.tell_or_miss(.CompletedFocuses, stretch.at(.CompletedFocuses, at.hour), at.is_forced, whys[1])
+    (rows, completed)
+}
+priv fn focus_row(row: engine.events.NationalFocusProgressRow, names: [u8]) -> record.tables.domains.politics.FocusRow {
+    record.tables.domains.politics.FocusRow {
+        country: row.country
+        tree: name_in(row.tree, names)
+        current: name_in(row.current, names)
+        continuous: name_in(row.continuous, names)
+        progress: row.progress
+        paused: row.paused
+        completed_count: row.completed_count
+    }
+}
+priv fn name_in(span: Option<engine.memory.Span>, names: [u8]) -> Option<Vec<u8>> { if span is .Some(place) { .Some(place.of(names).to_vec()) } else { .None } }
+
+/// The frame is staged: whoever was read stands until a hook names him.
+fn Focuses.settled(mut own: Focuses, look: u32) { if own.why is .None { own.certificate.stands(look, 0) } }
