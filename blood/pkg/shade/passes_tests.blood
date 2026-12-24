@@ -10,7 +10,7 @@ test "passes that ask for the same are equal, and each difference counts" {
     for changed in [
         PassAsk { rows: 5, ..ask.clone() }, PassAsk { by_hand: 1, ..ask.clone() }, PassAsk { sprites: true, ..ask.clone() }, PassAsk { stream_by_rows: true, ..ask.clone() }
         PassAsk { tint: .Some(3), ..ask.clone() }, PassAsk { samples: 4, ..ask.clone() }, PassAsk { cull: .Back, ..ask.clone() }, PassAsk { front_face: .Cw, ..ask.clone() }
-        PassAsk { topology: .TriangleStrip, ..ask.clone() }, PassAsk { strip_index: .Uint16, ..ask.clone() }, PassAsk { streams: [other.clone()], ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }
+        PassAsk { topology: .TriangleStrip, ..ask.clone() }, PassAsk { strip_index: .Uint16, ..ask.clone() }, PassAsk { streams: [other], ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }
         PassAsk { targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], ..ask.clone() }, PassAsk { depth: .Some(wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .Less }), ..ask.clone() }
     ] { assert changed != ask }
 }
