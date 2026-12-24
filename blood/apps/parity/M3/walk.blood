@@ -10,7 +10,15 @@ struct Walked {
     gaps: u64
     differs: u64
     ticking: u64
+    /// Tables that say of two hours that nothing changed between them.
+    still: u64
     wrong: Vec<str>
+}
+
+/// The columns of one table.
+priv struct Single {
+    table: record.file.TableId
+    chosen: map.hour.Chosen
 }
 
 /// All state tables of the map's layers and more: every eighth table of the recording, another eighth for each seed.
@@ -36,8 +44,10 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     ground.fill(on, near)
     let pair = map.hour.Pair.of(history, both)
     let chosen = pair.shown.choose(both)
+    let singles: Vec<Single> = []
+    for table in both.tables { singles.push(Single { table: table.table, chosen: pair.shown.choose(map.hour.Wanted { tables: [table.clone()] }) }) }
     let random = Random { state: seed }
-    let met = Walked { steps: 0, cells: 0, joins: 0, gaps: 0, differs: 0, ticking: 0, wrong: [] }
+    let met = Walked { steps: 0, cells: 0, joins: 0, gaps: 0, differs: 0, ticking: 0, still: 0, wrong: [] }
     let out = std.bytes.Bytes.new()
     for branch in histories.branches([]) {
         let line = histories.line(branch.id, []) catch { refused => fail Failed { message: refused.text() } }
@@ -54,15 +64,15 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
             hours.push(hour)
         }
         let differs: Vec<map.hour.Differs> = []
-        for hour in hours { step_to(on, history, ground, line, hour, chosen, both, mut pair, mut differs, mut met) }
+        for hour in hours { step_to(on, history, ground, line, hour, chosen, singles, both, mut pair, mut differs, mut met) }
     }
-    out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.wrong.len()} wrong\n")
+    out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.still} times a table without a change; ${met.wrong.len()} wrong\n")
     for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }
     if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
     out
 }
 
-priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.hour.Near, line: record.hour.Line, hour: i32, chosen: map.hour.Chosen, wanted: map.hour.Wanted, mut pair: map.hour.Pair, mut differs: Vec<map.hour.Differs>, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.hour.Near, line: record.hour.Line, hour: i32, chosen: map.hour.Chosen, singles: [Single], wanted: map.hour.Wanted, mut pair: map.hour.Pair, mut differs: Vec<map.hour.Differs>, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
     let before = pair.shown.moment()
     let gone = try pair.go(on, history, near, line, hour, chosen, mut differs)
     let place = line.place(hour)
@@ -74,6 +84,8 @@ priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.
     if !expected { met.wrong.push("hour $hour did not come out as its line says") }
     let .Some(now) = pair.shown.moment() else {
         met.gaps += 1
+        // Every table that had values has none now, and that is told of each of its columns.
+        if before is .Some(_) { check_gone(pair.spare.look(history), wanted, differs, mut met) }
         return
     }
     if gone is .Err(_) { return }
@@ -81,7 +93,26 @@ priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.
     for wrong in move pair.shown.differences(history, on, chosen, mut met.cells) { met.wrong.push(wrong) }
     let .Some(old) = before else { return }
     if old.at.run != now.at.run { met.joins += 1 }
+    for one in singles {
+        // By these a layer knows that it need not be built.
+        let (first, second) = (pair.spare.look(history).last_change(one.chosen), pair.shown.look(history).last_change(one.chosen))
+        if first is .None || first != second { continue }
+        met.still += 1
+        if differs.any({ held => held.column.table == one.table }) { met.wrong.push("a table says at hour $hour that nothing changed, and something did") }
+    }
     check_differs(pair.spare.look(history), pair.shown.look(history), wanted, differs, mut met)
+}
+
+/// Nothing is left of the hour before a gap.
+priv fn check_gone(before: map.hour.Hour, wanted: map.hour.Wanted, differs: [map.hour.Differs], mut met: Walked) {
+    for table in wanted.tables {
+        let old = try before.table_of(table.table)
+        if old is .Err(_) { continue }
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if !differs.any({ held => held.column == column && held.everything }) { met.wrong.push("${label_of(column)} went into a gap without a sign") }
+        }
+    }
 }
 
 /// Every row that the list names differs, and every other row does not.

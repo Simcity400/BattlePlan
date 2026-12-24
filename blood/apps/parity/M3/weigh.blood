@@ -37,8 +37,9 @@ fn weigh(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.
 }
 
 /// The ways to a table's numbers beside each other: a value by its row, with and without asking whether the row is there; all of them in
-/// one go; and the bare codes with their book, which is the least that anybody can do. Each round takes them in another order, and the
-/// ratios are those of the same round. All of them must come to the same sum.
+/// one go, once the rows that are there are known, which is asked once a table; and the bare codes with their book, which is the least
+/// that anybody can do. Each round takes them in another order, and the ratios are those of the same round. All of them must come to
+/// the same sum.
 fn loops(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -55,8 +56,19 @@ fn loops(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record
     history.at(chosen, mut shown)
     let look = shown.look(history)
     let out = std.bytes.Bytes.new()
-    let (room, cells): (Vec<u32>, Vec<i64>) = ([], [])
+    let cells: Vec<i64> = []
     for table in wanted.tables {
+        let room: Vec<u32> = []
+        let known = look.table_of(table.table) catch { why => fail Failed { message: why.why } }
+        let asking: Vec<u64> = []
+        for _ in 0..rounds {
+            let from = std.perf.now_ns()
+            let _ = known.there(mut room).len()
+            asking.push(std.perf.now_ns() - from)
+        }
+        asking.sort()
+        out.push_str("${name_of(table.table)}: which of ${known.count} rows are there in ${rate(asking[rounds / 2], known.count)} nanoseconds a row\n")
+        let rows = known.there(mut room)
         for field in table.fields {
             let held = look.table_of(table.table) catch { why => fail Failed { message: why.why } }
             let numbers = held.cells(record.file.Column { table: table.table, field }) catch { why => fail Failed { message: why.why } }
@@ -70,7 +82,7 @@ fn loops(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record
                     match way {
                         0 => for row in 0..held.count { if held.holds(row) { sum = sum.wrapping_add(numbers.value(row) ?? 0) } }
                         1 => for row in 0..held.count { sum = sum.wrapping_add(numbers.value(row) ?? 0) }
-                        2 => for number in numbers.of_rows(held.there(mut room), 0, mut cells) { sum = sum.wrapping_add(number) }
+                        2 => for number in numbers.of_rows(rows, 0, mut cells) { sum = sum.wrapping_add(number) }
                         _ => for code in coded.codes { if coded.book.state(code.to_u64()) == .Value { sum = sum.wrapping_add(coded.book.number(code.to_u64())) } }
                     }
                     times[way].push(std.perf.now_ns() - from)
@@ -90,6 +102,8 @@ fn loops(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record
     }
     out
 }
+
+priv fn name_of(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "another table" } }
 
 priv fn rate(time: u64, rows: u64) -> str { std.text.fmt_f64_fixed(time.to_f64() / std.num.max(rows, 1).to_f64(), 2) }
 
