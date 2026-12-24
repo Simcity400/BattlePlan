@@ -20,6 +20,9 @@ pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
 pub const Feature.TIMES: u32 = 0x09
 pub const Feature.TIMES_BETWEEN_PASSES: u32 = 0x0003_0024
 
+/// Finished SPIR-V goes to the driver as it is. Only Vulkan has it.
+pub const Feature.OWN_SPIRV: u32 = 0x0003_0036
+
 const WANTED: [u32; 6] = [
     Feature.TEXTURE_COMPRESSION_BC, Feature.FLOAT32_FILTERABLE, Feature.DUAL_SOURCE_BLENDING
     Feature.ADAPTER_FORMATS, Feature.CLAMP_TO_BORDER, Feature.PIPELINE_CACHE
@@ -131,6 +134,7 @@ priv fn store_of(device: CDevice, features: Vec<u32>, held: [u8]) -> PipelineCac
 priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
     let features: Vec<u32> = []
     for feature in WANTED { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } }
+    if ask.own_spirv && found.about.backend == .Vulkan && Calls.adapter_has(found.adapter, Feature.OWN_SPIRV) != 0 { features.push(Feature.OWN_SPIRV) }
     if ask.timed { for feature in FOR_TIMES { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } } }
     let device = open_device(found.adapter, features)?
     errdefer Calls.release_device(device)

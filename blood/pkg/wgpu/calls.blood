@@ -211,6 +211,13 @@ priv struct CShaderSourceSpirv {
 }
 
 @repr(C) @derive(Copy)
+priv struct COwnSpirv {
+    label: CText
+    word_count: u32
+    words: u64
+}
+
+@repr(C) @derive(Copy)
 priv struct CBufferDescriptor {
     next: u64
     label: CText
@@ -643,6 +650,7 @@ pub shareable extern service Calls {
     priv fn free_offers(move offer: CSurfaceCapabilities) = "wgpuSurfaceCapabilitiesFreeMembers";
 
     priv fn create_shader(device: CDevice, descriptor: CNamed) -> ShaderModule = "wgpuDeviceCreateShaderModule";
+    priv fn create_own_shader(device: CDevice, descriptor: COwnSpirv) -> ShaderModule = "wgpuDeviceCreateShaderModuleSpirV";
     priv fn release_shader(module: ShaderModule) = "wgpuShaderModuleRelease";
     priv fn create_buffer(device: CDevice, descriptor: CBufferDescriptor) -> Buffer = "wgpuDeviceCreateBuffer";
     priv fn release_buffer(buffer: Buffer) = "wgpuBufferRelease";

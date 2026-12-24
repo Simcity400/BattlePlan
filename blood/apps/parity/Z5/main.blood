@@ -163,21 +163,21 @@ priv fn shot_from(camera: str) -> Shot fails { UnknownWord } {
 
 /// One stage of the terrain's shader, ready for the card.
 priv fn terrain_spirv(game: str, library: str, stage: shade.Stage) -> Vec<u8> needs { shade.Compiling, std.sys.Fs } fails { shade.ShaderFault } {
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
-    let hlsl = effect.hlsl(effect.technique(TERRAIN_TECHNIQUE)?, stage, shade.map_defines([5632, 2048]))?
-    shade.direct3d_numbers(shade.ShaderCompiler.open(library)?.compile(hlsl, shade.compiler_words(effect, stage))?)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
+    let hlsl = effect.hlsl(effect.technique(TERRAIN_TECHNIQUE)?, stage, map_defines([5632, 2048]))?
+    shade.direct3d_numbers(shade.ShaderCompiler.open(library)?.compile(hlsl, effect_words(effect, stage))?)?
 }
 
 /// The two stages of the terrain's shader, from the game's files to the SPIR-V that comes out of the compiler.
 priv fn shaders(folder: str, game: str, library: str) -> bool needs { shade.Compiling, std.sys.Stdio, std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError } {
     let compiler = shade.ShaderCompiler.open(library)?
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
     let technique = effect.technique(TERRAIN_TECHNIQUE)?
     let same = true
     for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
         let name = "$TERRAIN_TECHNIQUE-${if stage is .Vertex { "Vertex" } else { "Pixel" }}"
-        let hlsl = effect.hlsl(technique, stage, shade.map_defines([5632, 2048]))?
-        let words = shade.compiler_words(effect, stage)
+        let hlsl = effect.hlsl(technique, stage, map_defines([5632, 2048]))?
+        let words = effect_words(effect, stage)
         same = same_bytes("$name HLSL", hlsl, std.sys.Fs.read(std.path.join(folder, "$name.hlsl"))?)? && same
         same = same_bytes("$name compiler words", std.text.join(words, "\n"), std.sys.Fs.read(std.path.join(folder, "$name.args"))?)? && same
         let spirv = compiler.compile(hlsl, words)?

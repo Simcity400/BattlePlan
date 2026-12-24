@@ -1,0 +1,283 @@
+/// The pipeline of one pass: both stages with everything the pass asks of them, and what must be bound where.
+namespace shade
+
+pub struct PassAsk {
+    pub streams: Vec<wgpu.VertexStream> = []
+    pub topology: wgpu.PrimitiveTopology = .TriangleList
+    pub strip_index: wgpu.IndexFormat = .Undefined
+    pub front_face: wgpu.FrontFace = .Ccw
+    pub cull: wgpu.CullMode = .None
+    pub depth: Option<wgpu.DepthStencil> = .None
+    pub samples: u32 = 1
+    pub targets: Vec<wgpu.ColorTarget>
+    /// Bit n: the constant block at binding n is read by the number of the instance.
+    pub rows: u32 = 0
+    /// The last of `streams` is read by the number of the instance too, as words of a buffer.
+    pub stream_by_rows: bool = false
+    /// A colour that every vertex brings at this location and that the pixel's colour is multiplied with.
+    pub tint: Option<u32> = .None
+    /// Bit n: the picture at binding n has a format that the card won't filter.
+    pub by_hand: u32 = 0
+}
+
+/// A constant block of a pass. `place` is its number in the group.
+@derive(Eq)
+pub struct PassBlock {
+    pub binding: u32
+    pub place: u32
+    pub size: u32
+    pub reads: Vec<ByteRange>
+    /// The bytes from one row to the next, when it is read by rows. Then it takes no offset at `set_group`.
+    pub stride: Option<u32>
+}
+
+@derive(Copy, Eq)
+pub struct PassTexture {
+    pub binding: u32
+    pub place: u32
+    pub kind: TextureKind
+    /// Whether it is ever filtered, so that its format has to allow that.
+    pub filtered: bool
+}
+
+/// The words of both stages for one pass, and where everything has its place.
+pub struct PassWords {
+    pub vertex: Vec<u8>
+    pub pixel: Vec<u8>
+    pub places: Places
+    pub blocks: Vec<PassBlock>
+    pub textures: Vec<PassTexture>
+    pub samplers: Vec<u32>
+    /// Whether the block with the first rows is bound, as the last one that takes an offset.
+    pub has_rows: bool
+    pub has_stream: bool
+}
+
+/// A colour of each vertex that the picture is multiplied with, handed from stage to stage at `carried`.
+priv fn Spirv.tinted(move spirv: Spirv, stage: Stage, location: u32, carried: u32) -> Spirv fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let real = edit.real_type()
+    let four = edit.vector(real, 4)
+    let given = edit.variable(IN_INPUT, four)
+    edit.decorate(given, LOCATION, [if stage == .Vertex { location } else { carried }])
+    let color = edit.make(LOAD, four, [given])
+    if stage == .Vertex {
+        let out = edit.variable(IN_OUTPUT, four)
+        edit.decorate(out, LOCATION, [carried])
+        put(mut edit.code, STORE, [out, color])
+        edit.first = edit.take()
+        return edit.finish()?
+    }
+    edit.first = edit.take()
+    let target: Option<u32> = .None
+    for global in edit.from.globals() { if global.storage == IN_OUTPUT && edit.from.decorated(global.id, LOCATION) == .Some(0) && global.ty == four { target = .Some(global.id) } }
+    let .Some(out) = target else { fail ShaderFault { why: "tint pixel output lacks a colour of four numbers at location 0" } }
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        if words[0] & 0xffff == STORE && words[1] == out {
+            let product = edit.make(MULTIPLY, four, [words[2], color])
+            put(mut edit.code, STORE, [out, product])
+            edit.keep(i)
+        } else if words[0] & 0xffff != NAME && words[0] & 0xffff != DECORATE && words[0] & 0xffff != ENTRY_POINT && edit.from.reads(i, out) {
+            fail ShaderFault { why: "the tinted colour is written in parts" }
+        }
+    }
+    edit.finish()?
+}
+
+/// The final words of both stages. Nothing here needs a card.
+pub fn Compiled.words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
+    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, ask.by_hand)?
+    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, ask.by_hand)?
+    if ask.tint is .Some(location) {
+        let carried = std.num.max(vertex.free_location(IN_OUTPUT), pixel.free_location(IN_INPUT))
+        vertex = vertex.tinted(.Vertex, location, carried)?
+        pixel = pixel.tinted(.Pixel, location, carried)?
+    }
+    let rows: Vec<RowBlock> = []
+    let stream: Option<wgpu.VertexStream> = if ask.stream_by_rows && ask.streams.len() > 0 { .Some(ask.streams[ask.streams.len() - 1].clone()) } else { .None }
+    let (in_vertex, in_pixel) = (compiled.vertex.facts.reads_any(ask.rows), compiled.pixel.facts.reads_any(ask.rows))
+    let has_stream = stream is .Some(_)
+    if in_vertex || in_pixel || has_stream {
+        if vertex.reads_own_instance() { fail ShaderFault { why: "the program reads the instance index of its own draw" } }
+        for block in compiled.vertex.facts.blocks { if block.binding >= ROWS_BINDING { fail ShaderFault { why: "a constant binding stands where the instanced rows are read" } } }
+        for block in compiled.pixel.facts.blocks { if block.binding >= ROWS_BINDING { fail ShaderFault { why: "a constant binding stands where the instanced rows are read" } } }
+        let carried: Option<u32> = if in_pixel { .Some(vertex.free_location(IN_OUTPUT)) } else { .None }
+        let first = vertex.by_instance(.Vertex, ask.rows, stream, carried)?
+        vertex = first.spirv.clone()
+        for row in first.rows { rows.push(row) }
+        if in_pixel {
+            let second = pixel.by_instance(.Pixel, ask.rows, .None, carried)?
+            pixel = second.spirv.clone()
+            for row in second.rows { rows.push(row) }
+        }
+    }
+    let has_rows = rows.len() > 0 || has_stream
+    let places = compiled.places(has_rows, has_stream)
+    PassWords {
+        vertex: vertex.for_driver(places)?.to_bytes(), pixel: pixel.for_driver(places)?.to_bytes()
+        blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places, has_rows, has_stream
+    }
+}
+
+priv fn Facts.reads_any(facts: Facts, mask: u32) -> bool { std.slice.any(facts.blocks, { block => block.binding < 32 && mask >> block.binding & 1 != 0 }) }
+
+priv fn in_order(move a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    for own in b { if !a.contains(own) { a.push(own) } }
+    a.sort()
+    a
+}
+
+priv fn Compiled.places(compiled: Compiled, has_rows: bool, has_stream: bool) -> Places {
+    let (vertex, pixel): (view Facts, view Facts) = (compiled.vertex.facts, compiled.pixel.facts)
+    let blocks = in_order([block.binding for block in vertex.blocks], [block.binding for block in pixel.blocks])
+    if has_rows { blocks.push(ROWS_BINDING) }
+    if has_stream {
+        blocks.push(STREAM_BINDING)
+        blocks.push(STREAM_BASE_BINDING)
+    }
+    Places { groups: [blocks, in_order([slot.binding for slot in vertex.textures], [slot.binding for slot in pixel.textures]), in_order(vertex.samplers.clone(), pixel.samplers)] }
+}
+
+priv fn Compiled.pass_blocks(compiled: Compiled, places: Places, rows: Vec<RowBlock>) -> Vec<PassBlock> {
+    let out: Vec<PassBlock> = []
+    for stage in [Stage.Vertex, Stage.Pixel] {
+        for block in compiled.half(stage).facts.blocks {
+            let stride: Option<u32> = if std.slice.find_index(rows, { row => row.binding == block.binding }) is .Some(at) { .Some(rows[at].stride) } else { .None }
+            out.push(PassBlock { binding: block.binding, place: places.place_of(0, block.binding) ?? 0, size: block.size, reads: block.reads.clone(), stride })
+        }
+    }
+    out.sort_by { a, b => a.binding.cmp(b.binding) }
+    out
+}
+
+priv fn State.filters(state: State, binding: u32) -> bool {
+    if std.slice.find_index(state.samplers, { own => own.binding == binding }) is .Some(at) {
+        let own: view content.gui.pdxshader.program.Sampler = state.samplers[at].sampler
+        return own.mag != .Point || own.min != .Point || own.mip != .Point
+    }
+    false
+}
+
+priv fn Compiled.pass_textures(compiled: Compiled, places: Places, state: State) -> Vec<PassTexture> {
+    let out: Vec<PassTexture> = []
+    for stage in [Stage.Vertex, Stage.Pixel] {
+        let facts: view Facts = compiled.half(stage).facts
+        for slot in facts.textures {
+            let filtered = std.slice.any(facts.pairs, { pair => pair.texture == slot.binding && state.filters(pair.sampler) })
+            out.push(PassTexture { binding: slot.binding, place: places.place_of(1, slot.binding) ?? 0, kind: slot.kind, filtered })
+        }
+    }
+    out.sort_by { a, b => a.binding.cmp(b.binding) }
+    out
+}
+
+/// A pass on a card: its pipeline, the layouts of its groups, and its samplers, which never change.
+pub struct Pass {
+    pub pipeline: wgpu.RenderPipeline
+    /// Constant blocks, pictures and samplers.
+    pub layouts: [wgpu.BindGroupLayout; 3]
+    pub samplers: wgpu.BindGroup
+    pub blocks: Vec<PassBlock>
+    pub textures: Vec<PassTexture>
+    pub has_rows: bool
+    pub has_stream: bool
+    /// Where the block with the first rows, the stream and its bases stand in the first group.
+    pub rows_place: u32
+    priv held: Vec<wgpu.Sampler>
+}
+
+pub fn Pass.release(pass: Pass) needs { wgpu.Gpu } {
+    pass.pipeline.release()
+    pass.samplers.release()
+    for layout in pass.layouts { layout.release() }
+    for sampler in pass.held { sampler.release() }
+}
+
+/// Samplers whose pictures begin white where the game's own have nothing: these two say how much light there is.
+priv fn is_light(name: str) -> bool { std.text.ascii_lower_str(name) is "shadowmap" | "lightindexmap" }
+
+priv fn address_of(mode: content.gui.pdxshader.Address, card: wgpu.Card) -> wgpu.AddressMode fails { ShaderFault } {
+    match mode {
+        .Wrap => .Repeat
+        .Mirror => .MirrorRepeat
+        .Clamp | .MirrorOnce => .ClampToEdge
+        .Border => if card.has(wgpu.Feature.CLAMP_TO_BORDER) { .ClampToBorder } else { fail ShaderFault { why: "adapter has no clamp-to-border sampler support" } }
+    }
+}
+
+/// The sampler of the card for one of the game's.
+pub fn sampler_ask(sampler: content.gui.pdxshader.program.Sampler, card: wgpu.Card) -> wgpu.SamplerAsk fails { ShaderFault } {
+    let anisotropic = sampler.mag == .Anisotropic || sampler.min == .Anisotropic || sampler.mip == .Anisotropic
+    let mag: wgpu.FilterMode = if anisotropic || sampler.mag == .Linear { .Linear } else { .Nearest }
+    let min: wgpu.FilterMode = if anisotropic || sampler.min == .Linear { .Linear } else { .Nearest }
+    let mip: wgpu.FilterMode = if anisotropic || sampler.mip == .Linear { .Linear } else { .Nearest }
+    wgpu.SamplerAsk {
+        address: [address_of(sampler.u, card)?, address_of(sampler.v, card)?, address_of(sampler.w, card)?], mag, min, mip
+        lod_min: std.num.max(sampler.min_lod, 0).to_f32(), lod_max: std.num.max(sampler.max_lod, 0).to_f32()
+        anisotropy: if anisotropic { 16 } else { 1 }, border: if is_light(sampler.name) { .OpaqueWhite } else { .TransparentBlack }
+    }
+}
+
+priv fn let_go_of(samplers: Vec<wgpu.Sampler>) needs { wgpu.Gpu } { for sampler in samplers { sampler.release() } }
+
+priv fn seen_by(binding: u32) -> u64 { if binding % 2 == 0 { wgpu.ShaderStage.VERTEX } else { wgpu.ShaderStage.FRAGMENT } }
+
+priv fn view_of(kind: TextureKind) -> wgpu.TextureViewDimension {
+    match kind {
+        .D2 => .D2
+        .Cube => .Cube
+        .D3 => .D3
+    }
+}
+
+priv fn PassWords.block_slots(words: PassWords) -> Vec<wgpu.Slot> {
+    let out: Vec<wgpu.Slot> = []
+    for block in words.blocks {
+        let reads: wgpu.Reads = if block.stride is .Some(stride) { .Storage { size: stride.to_u64(), moves: false } } else { .Uniform { size: block.size.to_u64(), moves: true } }
+        out.push(wgpu.Slot { binding: block.place, visibility: seen_by(block.binding), reads })
+    }
+    let next = out.len().to_u32()
+    if words.has_rows { out.push(wgpu.Slot { binding: next, visibility: wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, reads: .Uniform { size: ROWS_BYTES, moves: true } }) }
+    if words.has_stream { for k in 1u32..3 { out.push(wgpu.Slot { binding: next + k, visibility: wgpu.ShaderStage.VERTEX, reads: .Storage { size: 4, moves: false } }) } }
+    out
+}
+
+/// Makes the pass on a card.
+pub fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask: PassAsk) -> Pass needs { wgpu.Gpu } fails { ShaderFault, wgpu.CardFault } {
+    let samplers = [wgpu.Slot { binding: words.places.place_of(2, binding) ?? 0, visibility: seen_by(binding), reads: .Sampler(if state.filters(binding) { .Filtering } else { .NonFiltering }) } for binding in words.samplers]
+    let textures = [wgpu.Slot { binding: slot.place, visibility: seen_by(slot.binding), reads: .Texture { sample: if slot.filtered && !(slot.binding < 32 && ask.by_hand >> slot.binding & 1 != 0) { .Float } else { .UnfilterableFloat }, dimension: view_of(slot.kind), multisampled: false } } for slot in words.textures]
+    let constants = card.new_group_layout(words.block_slots())?
+    errdefer constants.release()
+    let pictures = card.new_group_layout(textures)?
+    errdefer pictures.release()
+    let filters = card.new_group_layout(samplers)?
+    errdefer filters.release()
+    let held: Vec<wgpu.Sampler> = []
+    errdefer let_go_of(held)
+    let entries: Vec<wgpu.Entry> = []
+    for binding in words.samplers {
+        let .Some(at) = std.slice.find_index(state.samplers, { own => own.binding == binding }) else { fail ShaderFault { why: "sampler binding $binding has no native bound state" } }
+        let sampler = card.new_sampler(sampler_ask(state.samplers[at].sampler, card)?)?
+        held.push(sampler)
+        entries.push(wgpu.Entry { binding: words.places.place_of(2, binding) ?? 0, bound: .Sampler(sampler) })
+    }
+    let group = card.new_group(filters, entries)?
+    errdefer group.release()
+    let layout = card.new_layout([constants, pictures, filters])?
+    defer layout.release()
+    let vertex = card.new_spirv("$label, vertices", words.vertex)?
+    defer vertex.release()
+    let pixel = card.new_spirv("$label, pixels", words.pixel)?
+    defer pixel.release()
+    let streams = ask.streams.clone()
+    if words.has_stream { streams.truncate(streams.len() - 1) }
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        label: label.clone(), layout, vertex: wgpu.Stage { module: vertex, entry: "main" }, streams, fragment: .Some(wgpu.Stage { module: pixel, entry: "main" }), targets: ask.targets.clone()
+        topology: ask.topology, strip_index: ask.strip_index, front_face: ask.front_face, cull: ask.cull, depth: ask.depth, samples: ask.samples
+    })?
+    Pass {
+        pipeline, layouts: [constants, pictures, filters], samplers: group, blocks: words.blocks.clone(), textures: words.textures.clone()
+        has_rows: words.has_rows, has_stream: words.has_stream, rows_place: words.blocks.len().to_u32(), held
+    }
+}

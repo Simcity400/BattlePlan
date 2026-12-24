@@ -1,9 +1,6 @@
-/// The game's own shader files (`gfx/FX/*.shader` and `*.fxh`): what they declare, and the HLSL text of
-/// one technique, put together in the order the game does.
-namespace shade
-
-/// Why a shader can't be had.
-pub struct ShaderFault { pub why: str }
+/// The terrain's shader file read without the rest of the game's content, so that this program stands on the graphics base alone.
+/// The app itself reads shader files with `content.gui.pdxshader`.
+namespace z5
 
 pub struct EffectSampler {
     name: str
@@ -235,15 +232,15 @@ priv fn read_technique(mut reader: Reader) -> Technique {
 
 const FOLDER: str = "gfx/FX/"
 
-priv fn read_part(game: str, path: str) -> str needs { std.sys.Fs } fails { ShaderFault } {
+priv fn read_part(game: str, path: str) -> str needs { std.sys.Fs } fails { shade.ShaderFault } {
     std.sys.Fs.read_text(std.path.join(game, path)) catch {
-        std.sys.IoError { .. } => fail ShaderFault { why: "$path could not be read" }
-        std.Malformed { at } => fail ShaderFault { why: "$path is not text at byte $at" }
+        std.sys.IoError { .. } => fail shade.ShaderFault { why: "$path could not be read" }
+        std.Malformed { at } => fail shade.ShaderFault { why: "$path is not text at byte $at" }
     }
 }
 
 /// Reads a file after the files it includes, each once.
-priv fn read_file(game: str, name: str, mut seen: Set<str>, mut effect: Effect) needs { std.sys.Fs } fails { ShaderFault } {
+priv fn read_file(game: str, name: str, mut seen: Set<str>, mut effect: Effect) needs { std.sys.Fs } fails { shade.ShaderFault } {
     let path = "$FOLDER$name"
     if !seen.insert(path.clone()) { return }
     let reader = Reader { text: read_part(game, path)? }
@@ -279,7 +276,7 @@ priv fn EffectStage.append(mut stage: EffectStage, move more: EffectStage) {
     stage.entries.append_move(move entries)
 }
 
-pub fn Effect.load(game: str, name: str) -> Effect needs { std.sys.Fs } fails { ShaderFault } {
+pub fn Effect.load(game: str, name: str) -> Effect needs { std.sys.Fs } fails { shade.ShaderFault } {
     let header = "${FOLDER}defines_hlsl_dx11.fxh"
     let effect = Effect {
         both: EffectStage {}, vertex: EffectStage {}, pixel: EffectStage {}, techniques: []
@@ -290,21 +287,15 @@ pub fn Effect.load(game: str, name: str) -> Effect needs { std.sys.Fs } fails { 
     effect
 }
 
-pub fn Effect.technique(effect: Effect, name: str) -> Technique fails { ShaderFault } {
+pub fn Effect.technique(effect: Effect, name: str) -> Technique fails { shade.ShaderFault } {
     for technique in effect.techniques { if technique.name == name { return technique.clone() } }
-    fail ShaderFault { why: "The shader has no part called $name" }
+    fail shade.ShaderFault { why: "The shader has no part called $name" }
 }
 
-@derive(Copy, Eq)
-pub enum Stage {
-    Vertex
-    Pixel
-}
-
-pub fn Effect.stage(effect: Effect, stage: Stage) -> view EffectStage { if stage is .Vertex { effect.vertex } else { effect.pixel } }
+pub fn Effect.stage(effect: Effect, stage: shade.Stage) -> view EffectStage { if stage == .Vertex { effect.vertex } else { effect.pixel } }
 
 /// The constant blocks a stage can read, shared ones first.
-pub fn Effect.block_slots(effect: Effect, stage: Stage) -> Vec<u32> {
+pub fn Effect.block_slots(effect: Effect, stage: shade.Stage) -> Vec<u32> {
     let slots: Vec<u32> = []
     for block in effect.both.blocks { slots.push(block.slot) }
     for block in effect.stage(stage).blocks { slots.push(block.slot) }
@@ -333,10 +324,10 @@ priv fn push_structs(mut out: str, structs: Vec<Named>) { for shape in structs {
 const NO_FILES: str = "#undef __has_include\n#undef __has_include_next\n#line 1\n"
 
 /// The text the shader compiler gets. `defines` hold for every shader of the map.
-pub fn Effect.hlsl(effect: Effect, technique: Technique, stage: Stage, defines: Vec<str>) -> str fails { ShaderFault } {
+pub fn Effect.hlsl(effect: Effect, technique: Technique, stage: shade.Stage, defines: Vec<str>) -> str fails { shade.ShaderFault } {
     let own: view EffectStage = effect.stage(stage)
-    let entry = if stage is .Vertex { technique.vertex } else { technique.pixel }
-    let out = "$NO_FILES#define ${if stage is .Vertex { "VERTEX_SHADER" } else { "PIXEL_SHADER" }}\n"
+    let entry = if stage == .Vertex { technique.vertex } else { technique.pixel }
+    let out = "$NO_FILES#define ${if stage == .Vertex { "VERTEX_SHADER" } else { "PIXEL_SHADER" }}\n"
     for define in defines { out.push("#define $define\n") }
     for define in technique.defines { out.push("#define $define\n") }
     push_snippet(mut out, effect.header)
@@ -348,14 +339,14 @@ pub fn Effect.hlsl(effect: Effect, technique: Technique, stage: Stage, defines: 
     for snippet in effect.both.shared { push_snippet(mut out, snippet) }
     for snippet in own.shared { push_snippet(mut out, snippet) }
     push_snippet(mut out, entry_of(effect.both, own, entry)?)
-    if out.contains("#include") || out.contains("\0") { fail ShaderFault { why: "${effect.header.path} includes a file by itself" } }
+    if out.contains("#include") || out.contains("\0") { fail shade.ShaderFault { why: "${effect.header.path} includes a file by itself" } }
     out
 }
 
-priv fn entry_of(both: EffectStage, own: EffectStage, name: str) -> Snippet fails { ShaderFault } {
+priv fn entry_of(both: EffectStage, own: EffectStage, name: str) -> Snippet fails { shade.ShaderFault } {
     for snippet in both.entries { if snippet.name == name { return snippet.clone() } }
     for snippet in own.entries { if snippet.name == name { return snippet.clone() } }
-    fail ShaderFault { why: "The shader has no part called $name" }
+    fail shade.ShaderFault { why: "The shader has no part called $name" }
 }
 
 /// What the viewer defines for a map of this size: three decimals, and no padding to powers of two.
@@ -363,5 +354,17 @@ pub fn map_defines(map: [u32; 2]) -> Vec<str> {
     ["MAP_SIZE_X ${map[0]}.000", "MAP_SIZE_Y ${map[1]}.000", "GRADIENT_BORDERS", "MAP_POW2_X 1.000", "MAP_POW2_Y 1.000", "FOW_POW2_X 1.000", "FOW_POW2_Y 1.000"]
 }
 
-/// Vertex shaders bind slot n at 2n, pixel shaders at 2n + 1.
-pub fn binding_of(slot: u32, stage: Stage) -> u32 { if stage is .Vertex { slot * 2 } else { slot * 2 + 1 } }
+/// The words that make DXC lay shaders out as the viewer does.
+pub fn effect_words(effect: Effect, stage: shade.Stage) -> Vec<str> {
+    let words = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-HV", "2016", "-E", "main", "-T", if stage == .Vertex { "vs_6_0" } else { "ps_6_0" }, "effect.hlsl"].to_vec()
+    for block in effect.block_slots(stage) { bind(mut words, "b", block, stage, 0) }
+    for sampler in effect.stage(stage).samplers {
+        bind(mut words, "t", sampler.slot, stage, 1)
+        bind(mut words, "s", sampler.slot, stage, 2)
+    }
+    words
+}
+
+priv fn bind(mut words: Vec<str>, register: str, slot: u32, stage: shade.Stage, group: u32) {
+    for word in ["-fvk-bind-register", "$register$slot", "0", "${shade.binding_of(slot, stage)}", "$group"] { words.push(word.clone()) }
+}

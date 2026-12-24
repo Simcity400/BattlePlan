@@ -1,0 +1,261 @@
+/// What pkg/shade makes of every technique, line by line as the Rust side writes it.
+namespace parity_x4
+
+const CHOICES: [[str; 3]; 13] = [
+    ["", "", ""], ["PDX_MESH_UV1", "", ""], ["LUMINANCE_SAMPLE_ALPHA", "", ""], ["HDR", "COLOR_LUT", ""], ["MASKING", "", ""]
+    ["ANIMATED", "NUM_ANIMATIONS_1", ""], ["ANIMATED", "NUM_ANIMATIONS_2", ""], ["ANIMATED", "NUM_ANIMATIONS_3", ""], ["ANIMATED", "NUM_ANIMATIONS_4", ""]
+    ["MASKING", "ANIMATED", "NUM_ANIMATIONS_1"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_2"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_3"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_4"]
+]
+
+type Program = content.gui.pdxshader.program.Program
+
+struct Job {
+    line: str
+    id: u64
+    program: u64
+    technique: u64
+    defines: Vec<str>
+}
+
+/// The lines of the answer: written ones, and places for what a job gives.
+enum Line {
+    Written(str)
+    Of(u64)
+}
+
+fn files_of(work: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } { [line for line in read_text("$work/files.txt")?.split("\n") if !line.is_empty()] }
+
+fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+    let programs: Vec<Program> = []
+    let jobs: Vec<Job> = []
+    let lines: Vec<Line> = []
+    let seen: Map<str, u64> = Map.new()
+    for name in files_of(work)? {
+        let shown = content.escape_ascii(name)
+        let read = try content.gui.pdxshader.program.read(layers, name)
+        match read {
+            .Err(refused) => lines.push(.Written("program $shown !${one_line(refused.why)}\n"))
+            .Ok(own) => {
+                lines.push(.Written("program $shown ${own.techniques.len()} techniques\n"))
+                for t in 0..own.techniques.len() {
+                    add_technique(shown, own, t, "own", mut programs, mut jobs, mut lines, mut seen)
+                    if shade.without_zero_work(own, own.techniques[t].name) is .Edited(edited) { add_technique(shown, edited.view(), t, "edited", mut programs, mut jobs, mut lines, mut seen) }
+                }
+            }
+        }
+    }
+    let store = shade.Store.open(library, .None)
+    let texts: Vec<shade.StageText> = []
+    for job in jobs {
+        for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+            let made = try shade.stage_text(programs[job.program], programs[job.program].techniques[job.technique], stage, job.defines)
+            if made is .Ok(text) { texts.push(text.clone()) }
+        }
+    }
+    store.prepare(texts)
+    let told = std.tasks.par_map(jobs) { job => told_job(store, programs[job.program], job, words) }
+    let did = store.told()
+    std.sys.Stdio.eprintln("${texts.len()} texts, ${did.compiled} compiled, ${did.bytes} bytes; warnings: ${did.warnings.len()}")
+    shade.Store.close(move store)
+    for line in lines {
+        match line {
+            .Written(text) => out.push_str(text)
+            .Of(id) => if std.slice.find_index(jobs, { job => job.id == id }) is .Some(at) { out.push_str(told[at]) }
+        }
+    }
+}
+
+priv fn add_technique(shown: str, own: Program, t: u64, form: str, mut programs: Vec<Program>, mut jobs: Vec<Job>, mut lines: Vec<Line>, mut seen: Map<str, u64>) {
+    let at = programs.len()
+    for c in 0u64..13 {
+        let defines = shade.map_defines([5632, 2048], false)
+        for word in CHOICES[c] { if !word.is_empty() { defines.push(word.clone()) } }
+        let line = "technique $shown ${own.techniques[t].name} $form $c"
+        let both = ""
+        for stage in [content.gui.pdxshader.program.Stage.Vertex, .Pixel] {
+            let text = try own.hlsl(own.techniques[t], stage, defines)
+            match text {
+                .Ok(text) => {
+                    let guarded = try shade.without_host_files(text)
+                    line.push(" ${text.len()} ${sha(text)} ${match guarded { .Ok(made) => sha(made), .Err(fault) => "!${fault.why}" }}")
+                    both.push(sha(text))
+                }
+                .Err(refused) => {
+                    line.push(" !${one_line(refused.why)}")
+                    both.push(refused.why)
+                }
+            }
+        }
+        let next = jobs.len()
+        let id = seen.lookup(both) ?? next
+        lines.push(.Written("$line = $id\n"))
+        if id == next {
+            seen.insert(both, id)
+            jobs.push(Job { line: "$shown ${own.techniques[t].name}", id, program: at, technique: t, defines })
+            lines.push(.Of(id))
+        }
+    }
+    programs.push(own.clone())
+}
+
+priv fn told_job(store: shade.Store, program: Program, job: Job, words: Option<str>) -> str needs { shade.Compiling, std.sys.Fs, sys.maths.C } {
+    let out = "compiled ${job.id} ${job.line}\n"
+    let technique: view content.gui.pdxshader.program.Technique = program.techniques[job.technique]
+    let made = try store.technique(program, technique, job.defines)
+    match made {
+        .Err(fault) => out.push("refused ${one_line(fault.why)}\n")
+        .Ok(compiled) => {
+            tell_half(mut out, "vertex", compiled.vertex)
+            tell_half(mut out, "pixel", compiled.pixel)
+            tell_state(mut out, program, technique)
+            tell_forms(mut out, compiled, program, technique, words, job.id)
+        }
+    }
+    out
+}
+
+priv fn kind_name(kind: shade.NumberKind) -> str { match kind { .Real => "Float", .Signed => "Sint", .Unsigned => "Uint" } }
+
+priv fn tell_half(mut out: str, name: str, half: shade.Half) {
+    let facts: view shade.Facts = half.facts
+    out.push("$name raw ${half.raw_words().len()} ${sha(half.raw_words())}\n")
+    let numbers = half.words().to_bytes()
+    out.push("$name numbers ${numbers.len()} ${sha(numbers)}\n")
+    let blocks: Vec<str> = []
+    for block in facts.blocks { blocks.push("${block.binding}:${block.size}:${std.text.join(["${read.start}-${read.end}" for read in block.reads], "+")}") }
+    blocks.sort()
+    out.push("$name buffers ${std.text.join(blocks, " ")}\n")
+    let textures = ["${slot.binding}:${match slot.kind { .D2 => "D2", .Cube => "Cube", .D3 => "D3" }}" for slot in facts.textures]
+    textures.sort()
+    out.push("$name textures ${std.text.join(textures, " ")}\n")
+    let samplers = facts.samplers.clone()
+    samplers.sort()
+    out.push("$name samplers [${std.text.join(["$own" for own in samplers], ", ")}] pairs [${std.text.join(["(${pair.texture}, ${pair.sampler})" for pair in facts.pairs], ", ")}]\n")
+    out.push("$name inputs ${std.text.join(["${input.location}:${input.semantic}:${input.components}:${kind_name(input.kind)}" for input in facts.inputs], " ")}\n")
+    out.push("$name independent ${facts.independent} own index ${half.words().reads_own_instance()} strip safe ${name != "vertex" || half.words().is_strip_safe()}\n")
+    for slot in facts.textures { out.push("$name texel ${slot.binding} ${half.words().by_texel(slot.binding, "page") ?? ""}\n") }
+}
+
+priv fn hex32(value: u32) -> str {
+    let out = ""
+    for shift in [24u32, 16, 8, 0] { content.push_hex_byte(mut out, (value >> shift & 255).to_u8()) }
+    out
+}
+
+priv fn debug_real(value: f32) -> str {
+    let out = ""
+    game.text.push_debug_f32(mut out, value)
+    out
+}
+
+priv fn address_name(own: content.gui.pdxshader.Address) -> str { match own { .Wrap => "Wrap", .Mirror => "Mirror", .Clamp => "Clamp", .Border => "Border", .MirrorOnce => "MirrorOnce" } }
+priv fn filter_name(own: content.gui.pdxshader.program.Filter) -> str { match own { .Point => "Point", .Linear => "Linear", .Anisotropic => "Anisotropic" } }
+
+priv const FACTOR_NAMES: [str; 18] = ["", "Zero", "One", "Src", "OneMinusSrc", "SrcAlpha", "OneMinusSrcAlpha", "Dst", "OneMinusDst", "DstAlpha", "OneMinusDstAlpha", "SrcAlphaSaturated", "Constant", "OneMinusConstant", "Src1", "OneMinusSrc1", "Src1Alpha", "OneMinusSrc1Alpha"]
+priv const OPERATION_NAMES: [str; 6] = ["", "Add", "Subtract", "ReverseSubtract", "Min", "Max"]
+priv const COMPARE_NAMES: [str; 9] = ["", "Never", "Less", "Equal", "LessEqual", "Greater", "NotEqual", "GreaterEqual", "Always"]
+priv const STENCIL_NAMES: [str; 9] = ["", "Keep", "Zero", "Replace", "Invert", "IncrementClamp", "DecrementClamp", "IncrementWrap", "DecrementWrap"]
+
+priv fn blend_part(part: wgpu.BlendPart) -> str {
+    "BlendComponent { src_factor: ${FACTOR_NAMES[part.source.to_u32().to_u64()]}, dst_factor: ${FACTOR_NAMES[part.destination.to_u32().to_u64()]}, operation: ${OPERATION_NAMES[part.operation.to_u32().to_u64()]} }"
+}
+
+priv fn mask_name(mask: u64) -> str {
+    if mask == 15 { return "ColorWrites(RED | GREEN | BLUE | ALPHA | COLOR | ALL)" }
+    if mask == 0 { return "ColorWrites(0x0)" }
+    let names: Vec<str> = []
+    if mask & 1 != 0 { names.push("RED") }
+    if mask & 2 != 0 { names.push("GREEN") }
+    if mask & 4 != 0 { names.push("BLUE") }
+    if mask & 8 != 0 { names.push("ALPHA") }
+    if mask & 7 == 7 { names.push("COLOR") }
+    "ColorWrites(${std.text.join(names, " | ")})"
+}
+
+priv fn face_text(face: wgpu.StencilFace) -> str {
+    "StencilFaceState { compare: ${COMPARE_NAMES[face.compare.to_u32().to_u64()]}, fail_op: ${STENCIL_NAMES[face.fail_step.to_u32().to_u64()]}, depth_fail_op: ${STENCIL_NAMES[face.depth_fail.to_u32().to_u64()]}, pass_op: ${STENCIL_NAMES[face.pass.to_u32().to_u64()]} }"
+}
+
+priv fn tell_state(mut out: str, program: Program, technique: content.gui.pdxshader.program.Technique) {
+    let made = try shade.State.of(program, technique)
+    match made {
+        .Err(fault) => out.push("state !${fault.why}\n")
+        .Ok(state) => {
+            let blend = if state.blend is .Some(own) { "Some(BlendState { color: ${blend_part(own.color)}, alpha: ${blend_part(own.alpha)} })" } else { "None" }
+            let samplers = ["${own.binding}=${own.sampler.name}:${filter_name(own.sampler.mag)}/${filter_name(own.sampler.min)}/${filter_name(own.sampler.mip)}:${address_name(own.sampler.u)}/${address_name(own.sampler.v)}/${address_name(own.sampler.w)}:${hex32(own.sampler.lod_bias.to_bits())}:${own.sampler.min_lod}-${own.sampler.max_lod}:${own.sampler.cube}" for own in state.samplers]
+            out.push("state $blend ${mask_name(state.mask)} ${std.text.join(samplers, " ")}\n")
+        }
+    }
+    let raster = program.rasterizer(technique)
+    let (depth, reference) = shade.depth_of(program.depth_stencil(technique), raster, .Depth24PlusStencil8)
+    out.push("depth DepthStencilState { format: Depth24PlusStencil8, depth_write_enabled: Some(${depth.write}), depth_compare: Some(${COMPARE_NAMES[depth.compare.to_u32().to_u64()]}), stencil: StencilState { front: ${face_text(depth.front)}, back: ${face_text(depth.back)}, read_mask: ${depth.read_mask}, write_mask: ${depth.write_mask} }, bias: DepthBiasState { constant: ${depth.bias}, slope_scale: ${debug_real(depth.bias_slope)}, clamp: ${debug_real(depth.bias_clamp)} } } $reference\n")
+    let (front, cull) = shade.faces_of(raster)
+    out.push("primitive front ${if front == .Ccw { "Ccw" } else { "Cw" }} cull ${match cull { .Front => "Some(Front)", .Back => "Some(Back)", _ => "None" }} filled ${raster.fill_mode == 2} scissor ${raster.scissor}\n")
+}
+
+/// Every form of a program that some pass of the map asks for.
+priv fn tell_forms(mut out: str, compiled: shade.Compiled, program: Program, technique: content.gui.pdxshader.program.Technique, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
+    let made = try shade.State.of(program, technique)
+    let .Ok(state) = made else { return }
+    for (form, by_hand) in [("plain", 0u32), ("manual", 0xffff_ffffu32)] {
+        let plain = shade.PassAsk { targets: [], by_hand }
+        if tell_form(mut out, compiled, state, plain, form, words, id) {
+            let stream = compiled.vertex.facts.packed_stream()
+            for (kind, rows) in [("rows-vertex", 0x5555_5555u32), ("rows-all", 0xffff_ffffu32), ("rows-one", 12u32)] {
+                for by_rows in [false, true] {
+                    let ask = shade.PassAsk { targets: [], by_hand, rows, stream_by_rows: by_rows, streams: [stream.clone()] }
+                    let _ = tell_form(mut out, compiled, state, ask, "$form-$kind${if by_rows { "-stream" } else { "" }}", words, id)
+                }
+            }
+            let _ = tell_form(mut out, compiled, state, shade.PassAsk { targets: [], by_hand, tint: .Some(7) }, "$form-tint", words, id)
+        }
+    }
+}
+
+priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, ask: shade.PassAsk, form: str, words: Option<str>, id: u64) -> bool needs { std.sys.Fs, sys.maths.C } {
+    let made = try compiled.words(state, ask)
+    match made {
+        .Err(fault) => {
+            out.push("$form !${one_line(fault.why)}\n")
+            false
+        }
+        .Ok(own) => {
+            let rows = ["(${block.binding}, ${block.stride ?? 0})" for block in own.blocks if block.stride is .Some(_)]
+            out.push("$form ok${if own.has_rows { " [${std.text.join(rows, ", ")}]" } else { "" }}\n")
+            if words is .Some(folder) {
+                let _ = try std.sys.Fs.make_dir_all(folder)
+                let _ = try std.sys.Fs.write("$folder/$id.$form.vs.spv", own.vertex)
+                let _ = try std.sys.Fs.write("$folder/$id.$form.ps.spv", own.pixel)
+                let _ = try std.sys.Fs.write("$folder/$id.$form.places", "${std.text.join(["$own" for own in own.places.groups[0]], " ")}|${std.text.join(["$own" for own in own.places.groups[1]], " ")}|${std.text.join(["$own" for own in own.places.groups[2]], " ")}")
+            }
+            true
+        }
+    }
+}
+
+/// What a first load has to compile: the texts nobody holds yet, with how much text each has.
+fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+    let store = shade.Store.open(library, .Some("$work/shaders"))
+    let (texts, names): (Vec<shade.StageText>, Vec<str>) = ([], [])
+    for name in files_of(work)? {
+        let read = try content.gui.pdxshader.program.read(layers, name)
+        let .Ok(own) = read else { continue }
+        for technique in own.techniques {
+            for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+                let made = try shade.stage_text(own, technique, stage, shade.map_defines([5632, 2048], false))
+                if made is .Ok(text) {
+                    texts.push(text.clone())
+                    names.push("$name ${technique.name} ${stage.name()}")
+                }
+            }
+        }
+    }
+    let waiting = store.waiting(texts)
+    out.push_str("${texts.len()} texts, ${waiting.len()} waiting\n")
+    for one in waiting { out.push_str("${one.weight} ${texts[one.at].hlsl.len()} ${names[one.at]}\n") }
+    store.prepare(texts)
+    let told = store.told()
+    out.push_str("compiled ${told.compiled}, from files ${told.from_files}, waiting now ${store.waiting(texts).len()}, warnings ${told.warnings.len()}\n")
+    for why in told.warnings { out.push_str("$why\n") }
+    shade.Store.close(move store)
+}
