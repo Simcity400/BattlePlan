@@ -258,7 +258,7 @@ priv fn WeatherShown.choose(mut shown: WeatherShown, weather: Weather) {
     }
 }
 
-fn first_seed(since: i32, r#region: u32) -> u64 { since.to_i64().to_u64().wrapping_mul(0x1_0000_01b3) ^ r#region.to_u64() << 32 }
+fn first_seed(since: i32, r#region: u32) -> u64 { since.to_i64().to_u64().wrapping_mul(0x100_0000_01b3) ^ r#region.to_u64() << 32 }
 
 /// The cameras that see things on the map and its copies, found anew when the camera moved.
 priv fn WeatherShown.look_from(mut shown: WeatherShown, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } {

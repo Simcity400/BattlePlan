@@ -99,7 +99,7 @@ struct Land {
 }
 
 /// The squares of each step stand behind one another, those with a step of one first.
-priv fn patch_number(map: [u32; 2], origin: [u32; 2], power: u32) -> u32 {
+fn patch_number(map: [u32; 2], origin: [u32; 2], power: u32) -> u32 {
     let first: u32 = 0
     for finer in 0u32..power { first += squares_across(map[0], finer) * squares_across(map[1], finer) }
     first + (origin[1] / SIDE >> power) * squares_across(map[0], power) + (origin[0] / SIDE >> power)

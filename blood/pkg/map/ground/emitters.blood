@@ -47,7 +47,7 @@ struct Emitter {
     any_local: bool
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 enum ForceKind { Planar, Point, Vortex, Friction, Turbulence, Spin }
 
 @derive(Copy)

@@ -2,11 +2,11 @@
 namespace map.ground
 
 /// What a curve does to a value.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 enum CurveWay { Add, Multiply, Replace }
 
 /// Which time a curve runs over.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 enum CurveTime {
     /// The age of the whole system when a particle begins.
     Spawn

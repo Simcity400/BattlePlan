@@ -1,0 +1,168 @@
+/// What the ground's parts hold and work out, as words and lines, for the comparison with the Rust app.
+namespace map.ground
+
+fn put_floats(mut out: Vec<u32>, numbers: [f32]) { for number in numbers { out.push(number.to_bits()) } }
+
+fn mark(is_so: bool) -> u32 { if is_so { 1 } else { 0 } }
+
+/// Brings a copy of the heights on the card up to what `writes` will write there.
+priv fn follow_heights(land: Land, writes: Writes, mut held: Vec<u32>) {
+    if land.heights.held.is_empty() { return }
+    let buffer = land.heights.buffer()
+    let size = land.heights.room / 4
+    while held.len() < size { held.push(0) }
+    for copy in writes.copies {
+        if copy.to != buffer { continue }
+        for at in copy.start..copy.end { held[copy.at / 4 + at - copy.start] = writes.words[at] }
+    }
+}
+
+/// The squares of land of the last picture, between `prepare` and `Writes.record`: for each copy of the map where it lies and how many
+/// squares it shows, then of each the west and south end, the step, the edges that follow their neighbours, whose heights it has (0 its
+/// own, 1 with the coast put right, 2 with a changed rim, 256 more when the sea bed needs it) and a sum over them.
+pub fn GroundView.told_land(view_: GroundView, writes: Writes, mut held: Vec<u32>, mut out: Vec<u32>) {
+    let land: view Land = view_.land
+    follow_heights(land, writes, mut held)
+    for copy in 0..land.copies.len() {
+        out.push(land.copies[copy].to_bits())
+        let count = out.len()
+        out.push(0)
+        for own in land.drawn {
+            if own.square.copy.to_u64() != copy { continue }
+            out[count] += 1
+            let number = patch_number(land.map, own.square.origin, power_of(own.square.step))
+            let kind: u32 = if own.rimmed { 2 } else if land.own[number.to_u64()].measured.capped { 1 } else { 0 }
+            let sum: u64 = 0xcbf2_9ce4_8422_2325
+            let first = own.slot.to_u64() * VERTICES
+            for word in held[first..first + VERTICES] { sum = (sum ^ word.to_u64()).wrapping_mul(0x100_0000_01b3) }
+            for word in [own.square.origin[0], own.square.origin[1], own.square.step, own.square.snap, kind + mark(!own.dry) * 256, sum.to_u32(), (sum >> 32).to_u32()] { out.push(word) }
+        }
+    }
+}
+
+/// The trees of each copy in the last picture: how many draws, then the leaves, the triangles and the trees of each.
+pub fn TreesView.told(view_: TreesView, mut out: Vec<u32>) {
+    for copy in 0..view_.copies.len() {
+        out.push(view_.batches[copy].len().to_u32())
+        for own in view_.batches[copy] { for word in [own.slot, own.first, own.count, own.first_tree, own.trees] { out.push(word) } }
+    }
+}
+
+/// The forms of all kinds of trees: vertices, triangles, and a line for each kind with the distances and the triangles of its forms.
+pub fn told_forms(basis: map.world.Basis, mut vertices: Vec<u8>, mut triangles: Vec<u32>, mut lines: Vec<str>) needs { map.world.Loading } fails { content.Failure } {
+    let layers = basis.layers()
+    let palettes = plant(basis.bitmaps.trees, basis.heights())?.palettes
+    let gathered = gather_kinds(palettes, read_kinds(basis, layers, read_roster(layers)?, palettes)?)
+    vertices.push_bytes(gathered.vertices)
+    for corner in gathered.triangles { triangles.push(corner) }
+    for kind in gathered.kinds {
+        let distances = [distance.to_bits() for distance in kind.distances]
+        lines.push("${kind.palette} $distances ${std.text.join([if form.count == 0 { "0+0" } else { "${form.first}+${form.count}" } for form in kind.forms], " ")}")
+    }
+}
+
+/// The numbers that lights shine with: the grid, how many got a place, which stand in which cell, and the two rows of each.
+pub fn LightTiles.told(tiles: LightTiles, mut out: Vec<u32>) {
+    put_floats(mut out, tiles.grid)
+    out.push(tiles.count.to_u32())
+    for cell in tiles.cells { out.push(cell) }
+    for word in tiles.numbers[0..tiles.count * 8] { out.push(word) }
+}
+
+/// The names that `Weather.particle` and `Weather.light` know.
+pub fn Weather.told_names(weather: Weather) -> (Vec<str>, Vec<str>) {
+    let lights = [own.name.clone() for own in weather.lights.own]
+    lights.sort_by { a, b => a.cmp(b) }
+    (weather.names.clone(), lights)
+}
+
+/// All that the weather's files say, piece by piece.
+pub fn Weather.told(weather: Weather) -> Vec<(str, Vec<u32>)> {
+    let out: Vec<(str, Vec<u32>)> = []
+    let d = weather.defines
+    let numbers: Vec<u32> = []
+    put_floats(mut numbers, [d.distance_cutoff, d.distance_fade_length, d.zoom_in_cutoff, d.zoom_in_fade_length, d.zoom_in_fade_factor, d.playback_rate, d.playback_rate_cutoff, d.playback_rate_length])
+    out.push(("weather defines", numbers))
+    let places: Vec<u32> = []
+    for own in weather.anchors {
+        places.push(weather.regions[own.r#region.to_u64()])
+        put_floats(mut places, own.position)
+        places.push(mark(own.small))
+    }
+    out.push(("weather places", places))
+    for bank in 0..weather.pairs.len() {
+        for at in 0..weather.pairs[bank].len() {
+            let words: Vec<u32> = []
+            for member in 0..2 {
+                words.push(if weather.pairs[bank][at].radii[member] is .Some(radius) { radius.to_bits() } else { 7 })
+                for sound in weather.pairs[bank][at].sounds[member] {
+                    put_text(mut words, sound.effect)
+                    words.push(sound.time.to_bits())
+                }
+                let count = words.len()
+                words.push(0)
+                for system in weather.pairs[bank][at].members[member] {
+                    words[count] += system.emitters.len().to_u32()
+                    for emitter in system.emitters { put_emitter(mut words, emitter, system.curves) }
+                }
+            }
+            out.push(("weather ${bank / 2} ${bank % 2 == 1} $at", words))
+        }
+    }
+    for at in 0..weather.names.len() {
+        let words: Vec<u32> = []
+        for emitter in weather.hanging[at].emitters { put_emitter(mut words, emitter, weather.hanging[at].curves) }
+        out.push(("hanging ${weather.names[at]}", words))
+    }
+    out
+}
+
+priv fn put_text(mut out: Vec<u32>, text: str) { for byte in std.bytes.of_str(text) { out.push(byte.to_u32()) } }
+
+priv fn put_emitter(mut out: Vec<u32>, emitter: Emitter, curves: [Curve]) {
+    for word in [emitter.scale.to_bits(), emitter.registration.to_u32(), emitter.actor, emitter.delay.to_bits(), emitter.page] { out.push(word) }
+    for own in [emitter.radius, emitter.sphere_pitch, emitter.sphere_yaw, emitter.emitter_yaw, emitter.emitter_pitch, emitter.position[0], emitter.position[1], emitter.position[2], emitter.velocity, emitter.pitch, emitter.yaw, emitter.life, emitter.mass, emitter.start, emitter.duration, emitter.size,
+        emitter.rotation[0], emitter.rotation[1], emitter.rotation[2], emitter.spin[0], emitter.spin[1], emitter.spin[2], emitter.color[0], emitter.color[1], emitter.color[2], emitter.color[3], emitter.emission] { put_parameter(mut out, own, curves) }
+    out.push(emitter.most.to_u32())
+    out.push(emitter.forces.len().to_u32())
+    for own in emitter.forces {
+        out.push(std.arena.Ordinal.index(own.kind).to_u32())
+        put_parameter(mut out, own.amount, curves)
+        put_floats(mut out, own.position)
+        put_floats(mut out, own.direction)
+        put_floats(mut out, own.yaw)
+        out.push(mark(own.is_local))
+    }
+    out.push(emitter.noise_divisions.len().to_u32())
+    for own in emitter.noise_divisions { out.push(own.to_u32()) }
+    out.push(mark(emitter.leads))
+    out.push(mark(emitter.any_local))
+    put_text(mut out, emitter.render.technique())
+    put_text(mut out, emitter.render.texture)
+    let render: view content.map.particles.RenderDescriptor = emitter.render
+    for word in [render.tiles[0].to_u32(), render.tiles[1].to_u32(), mark(render.trail), mark(render.billboard), mark(render.local_space), sort_number(render.sort), mark(render.invert)] { out.push(word) }
+}
+
+priv fn sort_number(sort: content.map.particles.Sort) -> u32 { match sort { .None => 0, .Depth => 1, .Distance => 2, .Age => 3 } }
+
+priv fn put_parameter(mut out: Vec<u32>, own: Parameter, curves: [Curve]) {
+    out.push(own.base.to_bits())
+    out.push(own.spread.to_bits())
+    out.push(mark(own.curve != NO_CURVE))
+    if own.curve == NO_CURVE { return }
+    let curve: view Curve = curves[own.curve.to_u64()]
+    put_floats(mut out, curve.samples)
+    for word in [curve.start.to_bits(), curve.duration.to_bits(), std.arena.Ordinal.index(curve.way).to_u32(), std.arena.Ordinal.index(curve.time).to_u32(), mark(curve.repeats)] { out.push(word) }
+}
+
+/// The particles of the last picture in the order in which they are drawn.
+pub fn WeatherShown.told(shown: WeatherShown, mut out: Vec<u32>) {
+    for own in shown.packets {
+        if own.count == 0 { continue }
+        for word in [own.page, own.registration.to_u32(), own.actor[0], own.actor[1], own.actor[2], own.actor[3], own.first_view, mark(own.trail)] { out.push(word) }
+        for row in own.world { put_floats(mut out, row) }
+        put_floats(mut out, own.scale)
+        for word in [own.tiles[0].to_u32(), own.tiles[1].to_u32(), own.time.to_bits(), own.count] { out.push(word) }
+        for word in shown.instances[own.first..own.first + own.count.to_u64() * INSTANCE_WORDS] { out.push(word) }
+    }
+}

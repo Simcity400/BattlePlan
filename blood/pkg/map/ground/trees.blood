@@ -19,7 +19,7 @@ pub struct Trees {
     pub warnings: Vec<str>
 }
 
-priv struct TreeKind {
+struct TreeKind {
     palette: u8
     /// From which distance on each form is drawn.
     distances: Vec<f32>
@@ -28,7 +28,7 @@ priv struct TreeKind {
 
 /// One form of a kind, finer or coarser. Without a slot it has nothing to draw.
 @derive(Copy)
-priv struct TreeForm {
+struct TreeForm {
     slot: Option<u32> = .None
     first: u32 = 0
     count: u32 = 0
@@ -54,44 +54,24 @@ pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> 
     let warnings: Vec<str> = []
     let roster = read_roster(layers)?
     if !roster.unreadable.is_empty() { warnings.push("Tree descriptor roster has ${roster.unreadable.len()} unreadable files: ${std.text.join(roster.unreadable, ", ")}") }
-    let read = read_kinds(basis, layers, roster, field.palettes)?
-    let trees = Trees { effect, leaves: [], pictures: [], buffers: [], buckets: [], kinds: [], warnings: [] }
+    let gathered = gather_kinds(field.palettes, read_kinds(basis, layers, roster, field.palettes)?)
+    let trees = Trees { effect, leaves: [], pictures: [], buffers: [], buckets: [], kinds: gathered.kinds.clone(), warnings: [] }
     errdefer trees.release()
-    let missing: Vec<str> = []
-    let (vertices, triangles): (Vec<u8>, Vec<u32>) = ([], [])
-    for at in 0..read.len() {
-        let palette = field.palettes[at]
-        match read[at] {
-            .Err(failure) => missing.push("index $palette (${failure.why})")
-            .Ok(own) => {
-                let kind = TreeKind { palette, distances: own.distances.clone(), forms: [] }
-                for form in own.forms {
-                    let first = triangles.len()
-                    if form.picture.len() == 2 {
-                        let diffuse = uploads.picture(given.card, "${own.name} diffuse", form.picture[0], .Srgb)?
-                        let normal = uploads.picture(given.card, "${own.name} normal", form.picture[1], .Linear) catch {
-                            content.Failure { cause, why } => {
-                                diffuse.release()
-                                fail content.Failure { cause, why }
-                            }
-                            wgpu.CardFault { why, lost } => {
-                                diffuse.release()
-                                fail wgpu.CardFault { why, lost }
-                            }
-                        }
-                        trees.leaves.push([diffuse, normal])
-                        let base = (vertices.len() / TREE_VERTEX).to_u32()
-                        vertices.push_bytes(form.vertices)
-                        for corner in form.triangles { triangles.push(base.wrapping_add(corner)) }
-                        kind.forms.push(TreeForm { slot: .Some((trees.leaves.len() - 1).to_u32()), first: first.to_u32(), count: (triangles.len() - first).to_u32() })
-                    } else {
-                        kind.forms.push(TreeForm {})
-                    }
-                }
-                trees.kinds.push(kind)
+    for own in gathered.leaves {
+        let diffuse = uploads.picture(given.card, "${own.name} diffuse", own.pictures[0], .Srgb)?
+        let normal = uploads.picture(given.card, "${own.name} normal", own.pictures[1], .Linear) catch {
+            content.Failure { cause, why } => {
+                diffuse.release()
+                fail content.Failure { cause, why }
+            }
+            wgpu.CardFault { why, lost } => {
+                diffuse.release()
+                fail wgpu.CardFault { why, lost }
             }
         }
+        trees.leaves.push([diffuse, normal])
     }
+    let missing: view Vec<str> = gathered.missing
     if !missing.is_empty() { warnings.push("${missing.len()} tree kinds unresolved for map/trees.bmp palette ${std.text.join(missing, ", ")}; trees of those kinds are not drawn.") }
     let season = read_plain_shown(layers, "map/terrain/Tree_season.bmp", basis.decode)?
     if season.width != 8 { warnings.push("map/terrain/Tree_season.bmp is ${season.width} columns wide, not the 8 the                  engine indexes by season; the tree season tint may be taken from the wrong                  column.") }
@@ -103,12 +83,53 @@ pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> 
     for at in 0..mask.texels.len() { wide[at * 4 + 3] = mask.texels[at] }
     trees.pictures.push(uploads.texels(given.card, "TreeMaskTexture (map/rivers.bmp)", mask.size, .Rgba8Unorm, 0, wide)?)
     trees.warnings = warnings
-    if triangles.is_empty() || field.trees.is_empty() { return trees }
-    trees.buffers.push(uploads.buffer(given.card, "tree canopy vertices", vertices, wgpu.BufferUsage.VERTEX)?)
-    trees.buffers.push(uploads.buffer(given.card, "tree canopy indices", bytes_of_words(triangles), wgpu.BufferUsage.INDEX)?)
+    if gathered.triangles.is_empty() || field.trees.is_empty() { return trees }
+    trees.buffers.push(uploads.buffer(given.card, "tree canopy vertices", gathered.vertices, wgpu.BufferUsage.VERTEX)?)
+    trees.buffers.push(uploads.buffer(given.card, "tree canopy indices", bytes_of_words(gathered.triangles), wgpu.BufferUsage.INDEX)?)
     trees.buffers.push(uploads.buffer(given.card, "tree instances", bytes_of_floats(field.trees), wgpu.BufferUsage.VERTEX)?)
     trees.buckets = field.buckets.clone()
     trees
+}
+
+/// All kinds behind one another, as they go to the card.
+struct GatheredKinds {
+    kinds: Vec<TreeKind> = []
+    /// By slot.
+    leaves: Vec<GatheredLeaves> = []
+    vertices: Vec<u8> = []
+    triangles: Vec<u32> = []
+    missing: Vec<str> = []
+}
+
+struct GatheredLeaves {
+    name: str
+    pictures: Vec<content.image.Texture>
+}
+
+fn gather_kinds(palettes: [u8], read: Vec<Result<ReadKind, content.Failure>>) -> GatheredKinds {
+    let out = GatheredKinds {}
+    for at in 0..read.len() {
+        match read[at] {
+            .Err(failure) => out.missing.push("index ${palettes[at]} (${failure.why})")
+            .Ok(own) => {
+                let kind = TreeKind { palette: palettes[at], distances: own.distances.clone(), forms: [] }
+                for form in own.forms {
+                    if form.pictures.is_empty() {
+                        kind.forms.push(TreeForm {})
+                        continue
+                    }
+                    let first = out.triangles.len()
+                    let base = (out.vertices.len() / TREE_VERTEX).to_u32()
+                    out.vertices.push_bytes(form.vertices)
+                    for corner in form.triangles { out.triangles.push(base.wrapping_add(corner)) }
+                    kind.forms.push(TreeForm { slot: .Some(out.leaves.len().to_u32()), first: first.to_u32(), count: (out.triangles.len() - first).to_u32() })
+                    out.leaves.push(GatheredLeaves { name: own.name.clone(), pictures: form.pictures.clone() })
+                }
+                out.kinds.push(kind)
+            }
+        }
+    }
+    out
 }
 
 /// Gives back what it holds on the card.
@@ -150,7 +171,7 @@ struct ReadKind {
 
 /// The leaves with their slopes, and what is drawn with them; empty for a form without anything to draw.
 struct ReadForm {
-    picture: Vec<content.image.Texture> = []
+    pictures: Vec<content.image.Texture> = []
     vertices: Vec<u8> = []
     triangles: Vec<u32> = []
 }
@@ -183,7 +204,7 @@ priv fn read_kind(basis: map.world.Basis, layers: content.layers.Layers, roster:
             let part: view content.map.mesh.SubMesh = mesh.shapes[shape].meshes[at]
             let material = definition.material(mesh.shapes[shape].name, part)
             let vertices = tree_vertices(part, definition.scale) catch { shade.ShaderFault { why } => fail content.Failure.invalid("$path: $why") }
-            form = ReadForm { picture: [leaf_picture(basis, layers, index, path, directory, material.diffuse)?, leaf_picture(basis, layers, index, path, directory, material.normal)?], vertices, triangles: part.indices.clone() }
+            form = ReadForm { pictures: [leaf_picture(basis, layers, index, path, directory, material.diffuse)?, leaf_picture(basis, layers, index, path, directory, material.normal)?], vertices, triangles: part.indices.clone() }
         }
         out.forms.push(form)
     }
