@@ -1,0 +1,113 @@
+/// The file around the packed pictures, as `WebPAnimEncoderAdd` counts its times and `WebPMuxAssemble` writes it.
+namespace codec.webp
+
+/// A picture in the file. `alpha` is the body of an `ALPH` chunk, or nothing, and `image` that of a `VP8 ` chunk.
+struct Shot { patch: Patch, clears_after: bool, lasts_ms: u32, alpha: Vec<u8>, image: Vec<u8> }
+
+struct File { width: u64, height: u64, shots: Vec<Shot> }
+
+/// A picture's time has 24 bits.
+const MOST_MS: u32 = 1 << 24
+/// So has a side of the canvas.
+priv const MOST_SIDE: u64 = 1 << 24
+
+/// Where libwebp puts a picture of one pixel when it has nothing better to store.
+const DOT: Rect = Rect { x: 0, y: 0, width: 1, height: 1 }
+/// Such a picture that nothing shows of.
+priv const DOT_ALPHA: [u8; 2] = [0, 0]
+priv const DOT_IMAGE: [u8; 24] = [0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00, 0x34, 0x25, 0xa4, 0x00, 0x03, 0x70, 0x00, 0xfe, 0xfb, 0xfd, 0x50, 0x00]
+
+/// Lets the last picture stay `ms` longer, less than `MOST_MS` (`IncreasePreviousDuration`). True if its 24 bits don't hold that: then a
+/// pixel that nothing shows of takes the new time, and is the picture before from now on.
+fn File.stay(mut f: File, ms: u32) -> bool {
+    let last = f.shots.len() - 1
+    if f.shots[last].lasts_ms + ms < MOST_MS {
+        f.shots[last].lasts_ms += ms
+        return false
+    }
+    f.shots.push(Shot { patch: Patch { at: DOT, blend: true, clears: false }, clears_after: false, lasts_ms: ms, alpha: DOT_ALPHA.to_vec(), image: DOT_IMAGE.to_vec() })
+    true
+}
+
+/// Takes in the next picture, whose bytes may come later, and gives its number.
+fn File.begin_shot(mut f: File, patch: Patch) -> u64 {
+    let index = f.shots.len()
+    if patch.clears { f.shots[index - 1].clears_after = true }
+    f.shots.push(Shot { patch, clears_after: false, lasts_ms: 0, alpha: [], image: [] })
+    index
+}
+
+/// One picture is left, and it covers the canvas. It needs nothing of a film.
+priv fn File.is_still(f: File) -> bool { f.shots.len() == 1 && f.shots[0].patch.at == Rect { x: 0, y: 0, width: f.width, height: f.height } }
+
+/// One picture is left that doesn't cover the canvas.
+fn File.may_be_still(f: File) -> bool { f.shots.len() == 1 && !f.is_still() }
+
+priv fn File.is_sheer(f: File) -> bool {
+    for shot in f.shots { if !shot.alpha.is_empty() { return true } }
+    false
+}
+
+/// What a chunk takes in the file: its name, its size, and a zero after an odd body, which the size leaves out.
+priv fn chunk_bytes(body: u64) -> u64 { 8 + body + (body & 1) }
+
+priv fn Shot.bytes(shot: Shot) -> u64 { chunk_bytes(shot.image.len()) + (if shot.alpha.is_empty() { 0 } else { chunk_bytes(shot.alpha.len()) }) }
+
+/// The size of the whole file.
+fn File.bytes(f: File) -> u64 {
+    let still = f.is_still()
+    let sum: u64 = 12
+    if !still || f.is_sheer() { sum += chunk_bytes(10) }
+    if !still { sum += chunk_bytes(6) }
+    for shot in f.shots { sum += shot.bytes() + (if still { 0 } else { chunk_bytes(16) }) }
+    sum
+}
+
+/// The whole file. Fails where its size or a side of the canvas doesn't fit into it.
+fn File.assemble(f: File) -> Vec<u8> fails { codec.Refused } {
+    let size = f.bytes()
+    if size > std.u32.MAX.to_u64() || f.width > MOST_SIDE || f.height > MOST_SIDE { fail codec.Refused { why: "EncoderAssmebleFailed" } }
+    let still = f.is_still()
+    let sheer = f.is_sheer()
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str("RIFF")
+    out.push_u32_le((size - 8).to_u32())
+    out.push_str("WEBP")
+    if !still || sheer {
+        out.push_str("VP8X")
+        out.push_u32_le(10)
+        out.push_u32_le((if still { 0u32 } else { 2 }) | (if sheer { 16u32 } else { 0 }))
+        push_u24(mut out, f.width - 1)
+        push_u24(mut out, f.height - 1)
+    }
+    // A white background, which players don't use, and no end.
+    if !still { push_chunk(mut out, "ANIM", [255u8, 255, 255, 255, 0, 0]) }
+    for shot in f.shots {
+        if !still {
+            let at = shot.patch.at
+            out.push_str("ANMF")
+            out.push_u32_le((16 + shot.bytes()).to_u32())
+            push_u24(mut out, at.x / 2)
+            push_u24(mut out, at.y / 2)
+            push_u24(mut out, at.width - 1)
+            push_u24(mut out, at.height - 1)
+            push_u24(mut out, shot.lasts_ms.to_u64())
+            out.push_byte((if shot.patch.blend { 0u8 } else { 2 }) | (if shot.clears_after { 1u8 } else { 0 }))
+        }
+        if !shot.alpha.is_empty() { push_chunk(mut out, "ALPH", shot.alpha) }
+        push_chunk(mut out, "VP8 ", shot.image)
+    }
+    out.into_vec()
+}
+
+priv fn push_chunk(mut out: std.bytes.Bytes, name: str, body: [u8]) {
+    out.push_str(name)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body)
+    if body.len() & 1 == 1 { out.push_byte(0) }
+}
+
+priv fn push_u24(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u16_le(v.to_u16())
+    out.push_byte((v >> 16).to_u8())
+}
