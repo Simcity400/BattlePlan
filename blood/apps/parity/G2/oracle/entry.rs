@@ -20,7 +20,8 @@ fn main() {
         "folders" => oracle_agent::folders(word(1), &words[2..]),
         "place" => oracle_agent::place(),
         "update" => oracle_update::cases(word(1), word(2)),
-        "updates" => oracle_update::updates(word(1), &words[2..]),
+        "updates" => oracle_update::updates(word(1), &words[2..], false),
+        "polls" => oracle_update::updates(word(1), &words[2..], true),
         "texts" => oracle_update::texts(),
         #[cfg(windows)]
         "stage" => oracle_update::stage(word(1), word(2), word(3)),

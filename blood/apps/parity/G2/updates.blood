@@ -5,7 +5,7 @@ const MADE: update.Made = update.Made { version: "0.1.1-nightly.20261220.5000", 
 
 /// Reads its orders from files in the folder where the program was started, and says what it is asked. `exact`: with the number of
 /// each state. Every percent of a download is a state, and how many there are depends on how the bytes come in.
-layer Told(exact: bool): update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+layer Told(exact: bool): update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, sys.errors.Native } {
     let last: Mutex<Last> = Mutex.new<Last>(nothing_yet())
 
     fn install_blocked() -> Option<str> { order("blocked") }
@@ -21,7 +21,7 @@ layer Told(exact: bool): update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.
     fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { update.Refused } {
         say("host: write ${bytes.len()} bytes")
         if order("unwritable") is .Some(why) { fail update.Refused { why } }
-        let _ = try std.sys.Fs.write(path, bytes.to_vec())
+        std.sys.Fs.write(path, bytes.to_vec()) catch { error => fail update.Refused { why: update.file_error(error) } }
         order("warning")
     }
     fn publish(state: update.State) {
@@ -54,25 +54,46 @@ fn shown_state(state: update.State, exact: bool) -> str {
 fn said(answer: Result<str, str>) -> str { match answer { .Ok(text) => "Ok(${game.text.quoted(text)})", .Err(why) => "Err(${game.text.quoted(why)})" } }
 fn of_state(answer: Result<update.State, update.Refused>, exact: bool) -> str { match answer { .Ok(state) => said(.Ok(shown_state(state, exact))), .Err(update.Refused { why }) => said(.Err(why.clone())) } }
 
-fn run_updates(steps: Vec<str>, exact: bool) needs { update.Updates, std.sys.Fs, std.sys.Stdio } {
+fn run_updates(steps: Vec<str>, exact: bool) needs { update.Updates, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
     say("begins ${shown_state(update.Updates.state(), exact)}")
-    for step in steps {
-        let words = step.split(" ")
-        let answer = match words[0] {
-            "check" => of_state(try update.Updates.check(), exact)
-            "download" => of_state(try update.Updates.download(), exact)
-            "install" => match (try update.Updates.install()) { .Ok(_) => said(.Ok("installed")), .Err(update.Refused { why }) => said(.Err(why.clone())) }
-            "channel" => of_state(try update.Updates.set_channel(if words[1] == "nightly" { .Nightly } else { .Stable }), exact)
-            "file" => {
-                if words.len() > 2 {
-                    let text = std.text.join(words.slice(2, words.len()), " ")
-                    let _ = try std.sys.write_text(words[1], text)
-                    said(.Ok("written"))
-                } else { let _ = try std.sys.Fs.remove(words[1]); said(.Ok("gone")) }
-            }
-            _ => said(.Ok(shown_state(update.Updates.state(), exact)))
+    for step in steps { say("$step: ${act(step, exact)}") }
+}
+/// The same with the checks that come by themselves.
+fn run_polled(steps: Vec<str>, exact: bool) needs { update.Updates, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    scope {
+        let polling = fork { update.Updates.poll() }
+        run_updates(steps, exact)
+        update.Updates.stop()
+        std.tasks.Task.join_ok(move polling)
+    }
+}
+priv fn act(step: str, exact: bool) -> str needs { update.Updates, std.tasks.Tasks, std.sys.Fs } { if step.starts_with("beside ") { act_beside("${step["beside ".len()..]}".split("|"), exact) } else { act_alone(step, exact) } }
+/// Two steps at once, the second a little later.
+priv fn act_beside(both: Vec<str>, exact: bool) -> str needs { update.Updates, std.tasks.Tasks, std.sys.Fs } {
+    let (one, other) = (both[0].clone(), both[1].clone())
+    scope {
+        let first = fork { act_alone(one, exact) }
+        let _ = try std.tasks.sleep(std.time.millis(700))
+        let second = act_alone(other, exact)
+        said(.Ok("$second beside ${std.tasks.Task.join_ok(move first)}"))
+    }
+}
+priv fn act_alone(step: str, exact: bool) -> str needs { update.Updates, std.tasks.Tasks, std.sys.Fs } {
+    let words = step.split(" ")
+    match words[0] {
+        "check" => of_state(try update.Updates.check(), exact)
+        "download" => of_state(try update.Updates.download(), exact)
+        "install" => match (try update.Updates.install()) { .Ok(_) => said(.Ok("installed")), .Err(update.Refused { why }) => said(.Err(why.clone())) }
+        "channel" => of_state(try update.Updates.set_channel(if words[1] == "nightly" { .Nightly } else { .Stable }), exact)
+        "file" => {
+            if words.len() > 2 {
+                let text = std.text.join(words.slice(2, words.len()), " ")
+                let _ = try std.sys.write_text(words[1], text)
+                said(.Ok("written"))
+            } else { let _ = try std.sys.Fs.remove(words[1]); said(.Ok("gone")) }
         }
-        say("$step: $answer")
+        "wait" => { let _ = try std.tasks.sleep(std.time.millis((std.num.parse_i64(words[1]) ?? 0) * 1000)); said(.Ok("waited")) }
+        _ => said(.Ok(shown_state(update.Updates.state(), exact)))
     }
 }
 

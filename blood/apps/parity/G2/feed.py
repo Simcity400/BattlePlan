@@ -107,7 +107,17 @@ def run(program, words, folder, public=None, base=None, input=None):
     return text.replace("\r\n", "\n").split("\n") + [f"exit {ran.returncode}"]
 
 
-def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, PACKAGE), before=None, **given):
+def slow(body):
+    def write(handler):
+        time.sleep(2)
+        handler.send_response(200)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+    return write
+
+
+def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, PACKAGE), before=None, polls=False, **given):
     ok = lambda body: body if body is None or callable(body) or isinstance(body, tuple) else (200, {}, body)
     name = "latest.json" if os.name == "nt" else "latest-linux.json"
     Server.answers = {path: answer for path, answer in {f"/download/stable/{name}": ok(stable), f"/download/nightly/{name}": ok(nightly), "/package": package, **(files or {})}.items() if answer}
@@ -116,8 +126,10 @@ def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, P
         folder = work / re.sub(r"\W+", "-", what)[:60] / side
         folder.mkdir(parents=True)
         for file, text in (before or {}).items():
-            (folder / file).write_text(text, encoding="utf-8")
-        told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["updates", str(folder), *steps], folder, **given)]
+            (folder / file).write_text(text, encoding="utf-8") if text is not None else (folder / file).mkdir()
+        told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["polls" if polls else "updates", str(folder), *steps], folder, **given)]
+        if polls:
+            told[side].sort()
     differ(what, told["rust"], told["blood"])
     return told["rust"]
 
@@ -163,6 +175,7 @@ both("to stable, before the native setup", ["channel stable", "check"], stable=f
 both("to stable, none", ["channel stable", "check", "channel nightly", "check"], nightly=good)
 both("the other app changes the channel", ["check", 'file updates.json {"channel":"stable"}', "download", "check", "download", 'file updates.json {"channel":"nightly"}', "install", "check", "download", "install"], stable=newer, nightly=good)
 both("a broken choice", ["check", "download", 'file updates.json {"channel":"beta"}', "check", "download", "install", "channel nightly", "check", "install"], nightly=good, before={"updates.json": "{"})
+both("a choice that is a folder", ["check", "download", "channel stable", "state"], nightly=good, before={"updates.json": None})
 both("chosen before", all_steps, stable=newer, nightly=good, before={"updates.json": '{"channel":"stable"}'})
 both("can't be written", ["channel stable", "file unwritable", "file warning kept a copy", "channel stable", "channel stable"], stable=newer, nightly=good, before={"unwritable": "the disk is full"})
 both("blocked", ["check", "download", "install", "file blocked", "install"], nightly=good, before={"blocked": "A campaign is being recorded."})
@@ -173,6 +186,14 @@ both("no key", ["check"], nightly=good, public=" ")
 both("a wrong key", all_steps, nightly=good, public="x")
 both("another base", ["check"], nightly=good, base=f"http://localhost:{port}")
 both("nobody there", ["check"], base="http://127.0.0.1:9")
+both("at once", ["beside check|check", "beside check|download", "beside check|channel stable", "state", "beside check|channel nightly", "check"], stable=slow(newer), nightly=slow(good), package=slow(PACKAGE))
+both("beside a download", ["check", "beside download|channel stable", "file updates.json {", "check", "file updates.json", "beside check|install", "install"], nightly=good, package=slow(PACKAGE))
+both("two downloads", ["check", "beside download|download"], nightly=good, package=slow(PACKAGE))
+both("a check beside a download", ["check", "beside download|check"], nightly=good, package=slow(PACKAGE))
+both("an install beside a download", ["check", "beside download|install", "install", "download"], nightly=good, package=slow(PACKAGE))
+both("by itself", ["wait 18", "state"], nightly=good, polls=True)
+both("by itself, blocked and free again", ["wait 18", "download", "file blocked Not now.", "wait 8", "state", "file blocked", "wait 8", "state", 'file updates.json {"channel":"stable"}', "install", "wait 3", "state"], stable=newer, nightly=good, polls=True)
+both("by itself, where updates are off", ["wait 18", "state"], nightly=good, base=f"http://localhost:{port}", polls=True)
 seen = {entry for entry in Server.agents if entry[2] == "/package"}
 differ("what the server is told", ["battleplan/0.1.1-nightly.20261220.5000 application/octet-stream"], sorted({f"{agent} {accept}" for agent, accept, _ in seen}))
 texts = {side: run(program, ["texts"], work) for side, program in sides.items()}
@@ -197,6 +218,15 @@ if os.name == "nt":
     kernel.CreateFileW.restype = ctypes.c_void_p
     kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    for what in ("update-stage", "update-stage/stage.lock"):
+        told = {}
+        for side, program in sides.items():
+            folder = work / f"no-stage-{side}"
+            shutil.rmtree(folder, ignore_errors=True)
+            (folder / what).parent.mkdir(parents=True)
+            (folder / what).write_text("") if what == "update-stage" else (folder / what).mkdir()
+            told[side] = run(program, ["stage", str(folder), "1.2.3", str(work / "package")], folder)
+        differ(f"stage where {what} is something else", told["rust"], told["blood"])
     held = {}
     for side, program in sides.items():
         folder = work / f"stage-{side}"

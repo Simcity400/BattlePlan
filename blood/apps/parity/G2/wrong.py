@@ -23,7 +23,7 @@ VALUES = [
     ("pkg/game/json/read.blood", "const DEEPEST: u64 = 128", "const DEEPEST: u64 = 127", "cases", r"'read': [1-9]"),
     ("pkg/game/text/paths.blood", "let bare_drive = named == base.len() && is_drive(base)", "let bare_drive = false && is_drive(base)", "cases", r'rust .*"C:[a-zA-Z0-9].*\n     blood .*"C:\\\\'),
     ("pkg/game/text/utf16.blood", "0xdc00 + (above & 0x3ff)", "0xdc00 + (above & 0x1ff)", "feed", r"got .*3dd800dc"),
-    ("pkg/sys/errors/errors.blood", 'narrow(room.view_of()[..length])} (os error $code)"', 'narrow(room.view_of()[..length])} (error $code)"', "update", r"'missing': [1-9]"),
+    ("pkg/sys/errors/errors.blood", 'narrow(room.view_of()[..length])} (os error $code)"', 'narrow(room.view_of()[..length])} (error $code)"', "feed", r"DIFFERS: a choice that is a folder\n(.*\n)*?.*got .*\(error 5\)"),
     ("pkg/update/version/version.blood", "if first != second { return if first { .Less } else { .Greater } }", "if first != second { return if first { .Greater } else { .Less } }", "update", r"'order': [1-9]"),
     ("pkg/update/feed/feed.blood", 'url.starts_with("http://[::1]:")', 'url.starts_with("http://[::2]:")', "update", r"'allowed': [1-9]"),
     ("pkg/update/verify/verify.blood", '"The signature verification failed"', '"The signature verification has failed"', "update", r"'verify': [1-9]"),

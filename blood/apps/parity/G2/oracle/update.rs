@@ -132,7 +132,7 @@ impl crate::Host for Told {
 
 fn shown(state: &crate::UpdateState) -> String {
     let mut value = serde_json::to_value(state).unwrap();
-    if std::env::args().any(|word| word == "download") {
+    if std::env::args().any(|word| word.contains("download")) {
         value["revision"] = Value::Null;
     }
     value["checkedAt"] = json!(state.checked_at.is_some());
@@ -140,35 +140,51 @@ fn shown(state: &crate::UpdateState) -> String {
     value.to_string()
 }
 
-pub fn updates(folder: &str, steps: &[String]) {
+fn act(updates: &std::sync::Arc<crate::Updates>, folder: &std::path::Path, step: &str) -> Result<String, String> {
+    let mut words = step.splitn(3, ' ');
+    match (words.next().unwrap(), words.next(), words.next()) {
+        ("check", ..) => updates.check().map(|state| shown(&state)),
+        ("download", ..) => updates.download().map(|state| shown(&state)),
+        ("install", ..) => updates.install().map(|()| "installed".into()),
+        ("channel", Some(name), _) => updates.set_channel(if name == "nightly" { crate::Channel::Nightly } else { crate::Channel::Stable }).map(|state| shown(&state)),
+        ("file", Some(name), Some(text)) => std::fs::write(folder.join(name), text).map(|()| "written".into()).map_err(|error| error.to_string()),
+        ("file", Some(name), None) => std::fs::remove_file(folder.join(name)).map(|()| "gone".into()).map_err(|error| error.to_string()),
+        ("wait", Some(seconds), None) => {
+            std::thread::sleep(std::time::Duration::from_secs(seconds.parse().unwrap()));
+            Ok("waited".into())
+        }
+        ("beside", ..) => {
+            let (one, other) = step["beside ".len()..].split_once('|').unwrap();
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| act(updates, folder, one));
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                let second = act(updates, folder, other);
+                Ok(format!("{second:?} beside {:?}", first.join().unwrap()))
+            })
+        }
+        _ => Ok(shown(&updates.state())),
+    }
+}
+
+pub fn updates(folder: &str, steps: &[String], polls: bool) {
     let folder = std::path::Path::new(folder);
     println!("disabled {:?}", crate::Build::current().disabled());
     let last = std::sync::Mutex::new((String::new(), 0));
     let service = crate::prepare_unserved(crate::Role::Dashboard, std::sync::Arc::new(Told(folder.to_owned())), folder.to_owned());
-    let updates = service
-        .start_manual(move |state| {
-            let mut last = last.lock().unwrap();
-            assert!(state.revision > last.1);
-            last.1 = state.revision;
-            let line = shown(&state);
-            if line != last.0 {
-                println!("told {line}");
-                last.0 = line;
-            }
-        })
-        .unwrap();
+    let publish = move |state: crate::UpdateState| {
+        let mut last = last.lock().unwrap();
+        assert!(state.revision > last.1);
+        last.1 = state.revision;
+        let line = shown(&state);
+        if line != last.0 {
+            println!("told {line}");
+            last.0 = line;
+        }
+    };
+    let updates = if polls { service.start(publish) } else { service.start_manual(publish) }.unwrap();
     println!("begins {}", shown(&updates.state()));
     for step in steps {
-        let mut words = step.splitn(3, ' ');
-        let said = match (words.next().unwrap(), words.next(), words.next()) {
-            ("check", ..) => updates.check().map(|state| shown(&state)),
-            ("download", ..) => updates.download().map(|state| shown(&state)),
-            ("install", ..) => updates.install().map(|()| "installed".into()),
-            ("channel", Some(name), _) => updates.set_channel(if name == "nightly" { crate::Channel::Nightly } else { crate::Channel::Stable }).map(|state| shown(&state)),
-            ("file", Some(name), Some(text)) => std::fs::write(folder.join(name), text).map(|()| "written".into()).map_err(|error| error.to_string()),
-            ("file", Some(name), None) => std::fs::remove_file(folder.join(name)).map(|()| "gone".into()).map_err(|error| error.to_string()),
-            _ => Ok(shown(&updates.state())),
-        };
+        let said = act(&updates, folder, step);
         println!("{step}: {said:?}");
     }
 }
