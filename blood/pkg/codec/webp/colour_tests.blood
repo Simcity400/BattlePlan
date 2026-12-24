@@ -1,0 +1,42 @@
+namespace codec.webp
+
+test "rows give what single pixels do, for every length" {
+    for width in [1u64, 2, 7, 8, 9, 15, 16, 17, 33] {
+        let (top, low) = (row(width, 5), row(width, 77))
+        // One colour for a stretch, which is done at once.
+        for i in 0..width / 2 { for at in [i * 4, i * 4 + 1, i * 4 + 2] { if at < 64 { top[at] = 9; low[at] = 9 } } }
+        let y = Vec.zeroed_u8(width)
+        let u = Vec.zeroed_u8((width + 1) / 2)
+        let v = Vec.zeroed_u8((width + 1) / 2)
+        luma_row(top, mut y)
+        chroma_rows(top, low, width, mut u, mut v)
+        for i in 0..width { assert y[i] == luma_of(std.bytes.load_u32_le(top, i * 4)) }
+        for i in 0..(width + 1) / 2 {
+            let at = [i * 8, std.num.min(i * 2 + 1, width - 1) * 4]
+            let both = chroma_weighed(std.bytes.load_u32_le(top, at[0]), std.bytes.load_u32_le(top, at[1]), std.bytes.load_u32_le(low, at[0]), std.bytes.load_u32_le(low, at[1]))
+            assert u[i].to_u32() | v[i].to_u32() << 8 == both
+        }
+    }
+}
+
+priv fn row(width: u64, seed: u64) -> Vec<u8> { Vec.from_fn(width * 4) { i => if i % 4 == 3 { 255 } else { (i * seed + i * i * 31).to_u8() } } }
+
+test "colours come out as libwebp rounds them" {
+    assert luma_of(0xff00_0000) == 16 && luma_of(0xffff_ffff) == 235 && luma_of(0xff00_00ff) == 82 && luma_of(0xffff_0000) == 41
+    // Grey has no chroma.
+    for grey in [0u32, 1, 127, 254, 255] { assert chroma_alone(grey * 0x0101_0101) == 0x8080 }
+    assert chroma_alone(0x0000_00ff) == 0xf05a && chroma_alone(0x00ff_0000) == 0x6ef0
+}
+
+test "the way back from linear light is the library's table with lines between" {
+    for i in 0..32u64 { assert gamma_of((i * 512).to_u32()) == 4 * GAMMA[i].to_u32() }
+    assert gamma_of(256) == 6 && gamma_of(16_380) == 1020
+}
+
+test "what shows more counts more" {
+    let (red, blue) = (0x0000_00ffu32, 0x00ff_0000u32)
+    let only_red = chroma_alone(red)
+    assert chroma_weighed(red | 0xff00_0000, blue, blue, blue) == only_red
+    assert chroma_weighed(red, red, red, red) == only_red
+    assert chroma_weighed(red | 0x8000_0000, red | 0x8000_0000, blue | 0x0100_0000, blue) != chroma_weighed(red, red, blue, blue)
+}

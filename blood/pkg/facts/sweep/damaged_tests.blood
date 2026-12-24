@@ -8,6 +8,9 @@ const STOCK_NAME: facts.kit.Field = facts.kit.Field { table: 200, column: 2, let
 const LATER: facts.kit.Field = facts.kit.Field { table: 201, column: 0, letter: 'n' }
 const READ: [facts.kit.Field; 3] = [STOCK, STOCK_NAME, LATER]
 
+/// Every row counts as one that the table has a key for.
+const EVERY_ROW: Looks = Looks { count: std.u32.MAX.to_u64(), named: [] }
+
 /// How the tables stand, and every cell of those that are whole.
 priv fn told(tables: facts.kit.Tables) -> str {
     let told: str = ""
@@ -130,7 +133,7 @@ test "the epoch that answers a question about an hour is the one that a sweep ta
             let list = on.container.epochs_of_year(column, run.first, 0, mut unpacker)?
             let extents: Vec<record.file.Extent> = []
             for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
-            let heard = hear(on.container.sections(move extents, mut unpacker), column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(column.kind, 0))?
+            let heard = hear(on.container.sections(move extents, mut unpacker), column.kind, list, EVERY_ROW.clone(), record.file.Plane.with_capacity(column.kind, 0))?
             for at in 0..list.entries.len() {
                 if at > 0 && list.entries[at].first == list.entries[at - 1].last { shared += 1 }
                 for hour in [heard.spans[at].0, heard.spans[at].1] {
@@ -170,11 +173,11 @@ test "of a part that breaks off in the middle nothing is kept, and everything of
                 let parts = list.parts_of(entry)
                 if parts.len() < 2 || parts[1].changes < 4 || parts[1].section.slot is .Some(_) { continue }
                 let sections = on.container.sections(extents.clone(), mut unpacker)
-                let good = hear(sections, column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(.Number, 0))?
+                let good = hear(sections, column.kind, list, EVERY_ROW.clone(), record.file.Plane.with_capacity(.Number, 0))?
                 let .Some(place) = offsets.find_index({ offset => offset == parts[1].section.extent.offset }) else { assert false; return }
                 let raw = sections.replace(place, []) ?? []
                 let _ = sections.replace(place, raw.slice(0, raw.len() - 1))
-                let broken = hear(sections, column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(.Number, 0))?
+                let broken = hear(sections, column.kind, list, EVERY_ROW.clone(), record.file.Plane.with_capacity(.Number, 0))?
                 let after = parts[1].after
                 assert broken.spans[at].1 == after
                 assert [change.number for change in broken.changes.list if change.hour <= after] == [change.number for change in good.changes.list if change.hour <= after]

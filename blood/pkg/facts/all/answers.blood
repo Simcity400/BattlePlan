@@ -98,7 +98,8 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         // A log is asked for its pages (`pages`).
-        .EventChoices => return not_ready(ask)
+        .EventChoices | .Decisions => return not_ready(ask)
+        .OccupationReserve => drawn_rows(tables, ask)
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -108,6 +109,12 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
 priv fn column_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {
     let scale: value.number.Scale = if ask.dataset.descriptor().columns.is_empty() { .Decimal(0) } else { ask.dataset.descriptor().columns[0].scale() }
     if ask.dataset.columns() is .Some(lines) { facts.kit.column_rows(tables, lines, scale, ask.at) } else { facts.kit.Answer.new(ask.at, []) }
+}
+/// The same for lines that are drawn hour by hour: this hour is drawn alone.
+priv fn drawn_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {
+    let columns = ask.dataset.descriptor().columns
+    let scales: Vec<value.number.Scale> = [if columns.is_empty() { .Decimal(0) } else { columns[0].scale() }]
+    if ask.dataset.over_time() is .Drawn(drawing) { let own = drawing; facts.sweep.rows_of(tables, mut own, scales, ask.at) } else { facts.kit.Answer.with_scales(ask.at, scales) }
 }
 /// `#5` or `#5:1`: the slot and the part.
 priv fn slot_key(answer: facts.kit.Answer, row: u64) -> str {
@@ -152,8 +159,8 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
             .PowerSpending { .. } => sys.missing()
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
-            .EventChoices => sys.missing()
-            .PoliticalPower | .Score | .Fuel => facts.kit.Names.of(0, 0)
+            .EventChoices | .Decisions => sys.missing()
+            .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -175,8 +182,8 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
         }
-        .PoliticalPower | .Score | .Fuel => [slot_key(answer, row.to_u64()) for row in rows]
-        .EventChoices => []
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
+        .EventChoices | .Decisions => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

@@ -1,0 +1,102 @@
+namespace codec.webp
+
+/// A film of 40 x 24 pixels that begins with one opaque colour, the first picture already stored.
+priv fn begun(planes: Planes) -> (Canvas, Vec<u8>) {
+    let grey = Vec.filled(40 * 24 * 4, 100u8)
+    for i in 0..40 * 24u64 { grey[i * 4 + 3] = 255 }
+    let canvas = Canvas.new(40, 24, 75.0f32)
+    let room = planes.clone()
+    assert store(mut canvas, grey, mut room) == .Some(Patch { at: canvas.whole(), blend: false, clears: false })
+    (move canvas, move grey)
+}
+
+priv fn store(mut canvas: Canvas, rgba: [u8], mut planes: Planes) -> Option<Patch> {
+    let patch = canvas.look(rgba)
+    if patch is .Some(patch) { canvas.fill(rgba, patch, mut planes) }
+    patch
+}
+
+priv fn paint(mut rgba: [u8], x: u64, y: u64, colour: u32) { std.bytes.store_u32_le_slice(mut rgba, (y * 40 + x) * 4, colour) }
+
+test "a picture that looks the same is not stored, also when small changes add up" {
+    let planes = Planes.new()
+    let (canvas, picture) = begun(planes)
+    // At quality 75 five steps can't be seen. They count from the picture that was stored.
+    for step in [103u8, 105, 105] {
+        picture[(5 * 40 + 7) * 4] = step
+        assert store(mut canvas, picture, mut planes) is .None
+    }
+    picture[(5 * 40 + 7) * 4] = 106
+    assert store(mut canvas, picture, mut planes) == .Some(Patch { at: Rect { x: 6, y: 4, width: 2, height: 2 }, blend: true, clears: false })
+}
+
+test "blocks inside a patch that look the same are left out, never the first one" {
+    let planes = Planes.new()
+    let (canvas, picture) = begun(planes)
+    for (x, y) in [(0u64, 0u64), (39, 23)] { paint(mut picture, x, y, 0xff00_00ff) }
+    // Too little to be seen: the block that is left out keeps the mean colour of the picture before.
+    paint(mut picture, 17, 9, 0xff64_6465)
+    assert store(mut canvas, picture, mut planes).is_some()
+    assert planes.sheer && planes.width == 40 && planes.height == 24
+    let shows = [planes.a[i / 5 * 8 * 40 + i % 5 * 8] == 255 for i in 0..15u64]
+    // The first row and the first column are never left out, and the last block changed.
+    assert shows == [true, true, true, true, true, true, false, false, false, false, true, false, false, false, true]
+    assert planes.y[9 * 40 + 17] == luma_of(0x0064_6464) && planes.a[9 * 40 + 17] == 0
+    assert canvas.shown[(9 * 40 + 17) * 4] == 101
+}
+
+test "the rectangle before is cleared when that makes the next one smaller" {
+    let planes = Planes.new()
+    let canvas = Canvas.new(40, 24, 75.0f32)
+    let picture = Vec.zeroed_u8(40 * 24 * 4)
+    for y in 0..16u64 { for x in 0..32u64 { paint(mut picture, x, y, 0xff20_4060) } }
+    assert store(mut canvas, picture, mut planes) == .Some(Patch { at: Rect { x: 0, y: 0, width: 32, height: 16 }, blend: false, clears: false })
+    let next = Vec.zeroed_u8(40 * 24 * 4)
+    paint(mut next, 3, 3, 0xff20_4060)
+    assert store(mut canvas, next, mut planes) == .Some(Patch { at: Rect { x: 2, y: 2, width: 2, height: 2 }, blend: true, clears: true })
+}
+
+test "a first picture that nothing shows of is one pixel" {
+    let planes = Planes.new()
+    let canvas = Canvas.new(40, 24, 75.0f32)
+    assert store(mut canvas, Vec.zeroed_u8(40 * 24 * 4), mut planes) == .Some(Patch { at: DOT, blend: false, clears: false })
+    assert planes.sheer && planes.a[0] == 0
+}
+
+/// Every opaque film can also go the exact way.
+test "the quick way and the exact one give the same patches and planes" {
+    let (planes, exact_planes) = (Planes.new(), Planes.new())
+    let (canvas, picture) = begun(planes)
+    let exact = canvas.clone()
+    let seed: u64 = 11
+    for _ in 0..60u64 {
+        for _ in 0..3u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005) + 1_442_695
+            let x = (seed >> 33) % 40
+            let y = (seed >> 45) % 24
+            for column in x..std.num.min(x + (seed >> 20) % 9, 40) { paint(mut picture, column, y, (seed >> 8).to_u32() | 0xff00_0000) }
+        }
+        let patch = store(mut canvas, picture, mut planes)
+        // One opaque film more, of which the canvas thinks that it isn't.
+        exact.opaque = false
+        assert store(mut exact, picture, mut exact_planes) == patch
+        if patch is .None { continue }
+        assert planes.sheer == exact_planes.sheer
+        let size = planes.width * planes.height
+        let quarter = (planes.width + 1) / 2 * ((planes.height + 1) / 2)
+        assert planes.y[..size] == exact_planes.y[..size] && planes.u[..quarter] == exact_planes.u[..quarter] && planes.v[..quarter] == exact_planes.v[..quarter]
+        if planes.sheer { assert planes.a[..size] == exact_planes.a[..size] }
+    }
+}
+
+test "transparent pixels take the luma of what shows beside them" {
+    let canvas = Canvas.new(12, 4, 75.0f32)
+    let planes = Planes.new()
+    let picture = Vec.zeroed_u8(12 * 4 * 4)
+    for i in 0..4u64 { std.bytes.store_u32_le_slice(mut picture, (i * 12 + 10) * 4, 0xffff_ffff) }
+    std.bytes.store_u32_le_slice(mut picture, 0, 0x01ff_ffff)
+    assert store(mut canvas, picture, mut planes).is_some()
+    // White is 235, black 16. The second block is cut off, but it is smoothed as well.
+    assert planes.y[..12] == [235u8, 235, 235, 235, 235, 235, 235, 235, 235, 235, 235, 235]
+    assert planes.a[..12] == [1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0]
+}

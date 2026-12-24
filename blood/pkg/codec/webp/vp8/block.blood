@@ -1,0 +1,25 @@
+/// The lossy half of the encoder: VP8 as libwebp 1.5.0 writes it with the app's settings (method 4, one segment, one partition).
+namespace codec.webp.vp8
+
+/// What was chosen for one macroblock: all that the bits of the file are made of. `Chooser` fills it, `pack` writes it down.
+/// Levels stand in the order of the file (zigzag).
+struct Block {
+    /// The luma goes block by block with sixteen modes; otherwise as a whole with the mode in `luma_modes[0]`.
+    pub by_fours: bool
+    pub luma_modes: [u8; 16]
+    pub chroma_mode: u8
+    /// The first coefficients of the sixteen luma blocks, transformed once more. Nothing when `by_fours`.
+    pub first: [i16; 16]
+    /// Sixteen levels for each of the sixteen luma blocks, row by row. Without `by_fours` place 0 of each is nothing.
+    pub luma: [i16; 256]
+    /// Four blocks of U, then four of V.
+    pub chroma: [i16; 128]
+    /// libwebp's `VP8ModeScore.nz`: which blocks hold a level. Bit 24 is `first`.
+    pub filled: u32
+    /// The bits of the modes in units of 1/256 bit, `VP8ModeScore.H`.
+    pub mode_bits: u32
+}
+
+fn Block.new() -> Block {
+    Block { by_fours: false, luma_modes: [0; 16], chroma_mode: 0, first: [0; 16], luma: [0; 256], chroma: [0; 128], filled: 0, mode_bits: 0 }
+}

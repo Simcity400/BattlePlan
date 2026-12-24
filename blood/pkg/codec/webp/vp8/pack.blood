@@ -1,0 +1,167 @@
+namespace codec.webp.vp8
+
+/// What one thread needs to pack pictures one after another.
+struct Room { pub chooser: Chooser, desk: Desk }
+
+fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
+
+/// The body of a `VP8 ` chunk. libwebp makes its length even with a zero that counts as part of it. With `frame_bytes` up to six passes look
+/// for a quality that comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
+/// is set: another thread may do that at any time.
+fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
+    let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, stop, mut room.chooser)?
+    room.desk.coder.written().to_vec()
+}
+
+/// The same, and what a decoder will see.
+fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } {
+    let filter_level = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: true }, stop, mut room.chooser)?
+    let kept = room.chooser.kept()
+    kept.filter_level = filter_level
+    (room.desk.coder.written().to_vec(), move kept)
+}
+
+@derive(Copy)
+struct Wish { quality: f32, frame_bytes: Option<u64>, filter_strength: u32, keep: bool }
+
+/// Everything of a picture but the choice of its blocks, `VP8EncTokenLoop` and `VP8EncWrite`.
+struct Desk { tokens: Tokens, modes: Modes, odds: Odds, weights: Weights, head: Head, coder: Coder }
+
+fn Desk.new() -> Desk {
+    Desk { tokens: Tokens.new(), modes: Modes.new(), odds: Odds.new(), weights: Weights.new(), head: Head.new(), coder: Coder.new() }
+}
+
+/// The room for the modes in the first partition, less 2 KB for what stands before them, in 1/256 bits (`PARTITION0_SIZE_LIMIT`).
+priv const MOST_MODES: u64 = ((1 << 19) - 2048) << 11
+priv const MOST_FIRST_PARTITION: u64 = 1 << 19
+/// The bytes of a file around the partitions, which count for a wished size (`HEADER_SIZE_ESTIMATE`).
+priv const AROUND: u64 = 12 + 8 + 10
+
+/// Leaves the chunk's body in `coder` and answers the level of its loop filter.
+fn Desk.pack(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, stop: std.sync.Atomic<bool>, mut chooser: Chooser) -> u32 fails { codec.Refused } {
+    let across = (planes.width + 15) / 16
+    let down = (planes.height + 15) / 16
+    let search = Search.new(wish.quality, wish.frame_bytes)
+    let passes: u32 = if wish.frame_bytes.is_some() { 6 } else { 1 }
+    // `max_i4_header_bits_`, sixteen bits for each block of 4 x 4 pixels.
+    let most_mode_bits: u32 = 256 * 16 * 16
+    let costs_too = true
+    desk.odds.clear()
+    let settings = loop {
+        passes -= 1
+        let last = search.is_near() || passes == 0 || most_mode_bits == 0
+        let settings = Settings.new(search.quality, wish.filter_strength)
+        settings.spreads_errors = wish.frame_bytes.is_some() || wish.quality <= 98.0f32
+        chooser.begin(planes, settings, wish.keep && last)
+        chooser.reprice(desk.odds.now, costs_too)
+        // The passes of a search add up what they count; only the last one begins anew.
+        if last { desk.odds.forget() }
+        let mode_bits = desk.pass(planes, across, down, most_mode_bits, stop, mut chooser)?
+        costs_too = false
+        if search.wanted is .Some(_) {
+            let (told, unusual) = desk.odds.settle()
+            costs_too = unusual
+            desk.weights.take(desk.odds.now)
+            search.found = (((told.to_u64() + desk.tokens.cost(desk.weights) + mode_bits + 1024) >> 11) + AROUND).to_f64()
+        }
+        if most_mode_bits > 0 && mode_bits > MOST_MODES {
+            // The modes don't fit into the first partition: once more, with half as much for each macroblock.
+            most_mode_bits /= 2
+            passes += 1
+            continue
+        }
+        if last { break settings }
+        if search.wanted is .Some(_) { search.next() }
+    }
+    if search.wanted is .None {
+        let _ = desk.odds.settle()
+        desk.weights.take(desk.odds.now)
+    }
+    let filter_level = settings.filter_level_for(chooser.sharpest())
+    desk.write(planes, settings.index, filter_level, wish.filter_strength > 0)?
+    filter_level
+}
+
+/// One pass over the picture. Answers what its modes cost, in 1/256 bits.
+priv fn Desk.pass(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, stop: std.sync.Atomic<bool>, mut chooser: Chooser) -> u64 fails { codec.Refused } {
+    desk.tokens.begin(across)
+    desk.modes.begin(across)
+    // The odds are worked out anew about eight times a pass: before macroblock `wait`, and then every `wait + 1`, because the library
+    // doesn't count the macroblock that it stops before.
+    let wait = std.num.max(across * down / 8, 96)
+    let left = wait
+    let mode_bits: u64 = 0
+    for _ in 0..down {
+        if stop.load(.Relaxed) { fail codec.Refused { why: "stopped" } }
+        for x in 0..across {
+            if left == 0 {
+                desk.tokens.count(mut desk.odds)
+                let (_, unusual) = desk.odds.settle()
+                chooser.reprice(desk.odds.now, unusual)
+                left = wait + 1
+            }
+            left -= 1
+            chooser.next(planes, most_mode_bits)
+            desk.tokens.add(x, chooser.block)
+            desk.modes.add(x, chooser.block)
+            mode_bits += chooser.block.mode_bits.to_u64()
+        }
+        desk.tokens.count(mut desk.odds)
+    }
+    mode_bits
+}
+
+/// `VP8EncWrite`
+priv fn Desk.write(mut desk: Desk, planes: codec.webp.Planes, quantiser: u32, filter_level: u32, filtered: bool) fails { codec.Refused } {
+    desk.head.fill(quantiser, filter_level, desk.odds)
+    desk.coder.clear()
+    desk.coder.skip(10)
+    desk.coder.write(desk.head.tokens, desk.weights)
+    desk.coder.write(desk.modes.tokens, desk.weights)
+    desk.coder.finish(desk.weights)
+    let first_partition = desk.coder.at - 10
+    if first_partition >= MOST_FIRST_PARTITION { fail codec.Refused { why: "the modes of the picture don't fit into their partition" } }
+    sys.bytes.copy(mut desk.coder.out.slice_mut(0, 10), frame_header(planes.width, planes.height, filtered, first_partition))
+    desk.coder.write(desk.tokens.all, desk.weights)
+    desk.coder.finish(desk.weights)
+    if desk.coder.at % 2 == 1 { desk.coder.push(0) }
+}
+
+/// The search for the quality that gives a size, `PassStats` and `ComputeNextQ`, in the C library's mixture of f32 and f64.
+@derive(Copy)
+struct Search {
+    /// The wished size in bytes. None at all if it is 0: then all passes keep the quality.
+    wanted: Option<f64>
+    found: f64
+    found_before: f64
+    quality: f32
+    quality_before: f32
+    step: f32
+    first: bool
+}
+
+fn Search.new(quality: f32, frame_bytes: Option<u64>) -> Search {
+    let bytes = frame_bytes ?? 0
+    let start = clamped(quality, 0.0f32, 100.0f32)
+    Search { wanted: if bytes > 0 { .Some(bytes.to_f64()) } else { .None }, found: 0.0, found_before: 0.0, quality: start, quality_before: start, step: 10.0f32, first: true }
+}
+
+/// Whether another step is not worth a pass.
+fn Search.is_near(s: Search) -> bool { s.step.to_f64().abs() <= 0.4 }
+
+fn Search.next(mut s: Search) {
+    let wanted = s.wanted ?? 0.0
+    let step = if s.first {
+        if s.found > wanted { -s.step } else { s.step }
+    } else if s.found != s.found_before {
+        let slope = (wanted - s.found) / (s.found_before - s.found)
+        (slope * (s.quality_before - s.quality).to_f64()).to_f32()
+    } else { 0.0f32 }
+    s.first = false
+    s.step = clamped(step, -30.0f32, 30.0f32)
+    s.quality_before = s.quality
+    s.found_before = s.found
+    s.quality = clamped(s.quality + s.step, 0.0f32, 100.0f32)
+}
+
+priv fn clamped(x: f32, least: f32, most: f32) -> f32 { if x < least { least } else if x > most { most } else { x } }

@@ -48,7 +48,7 @@ priv fn draw(on: record.file.Recording, kept: record.hour.Kept, line: record.hou
     match dataset.over_time() {
         .Never => ()
         .Columns(lines) => facts.kit.draw_columns(on, kept, hours, lines.view(), mut points)?
-        .Drawn(_) => sys.missing()
+        .Drawn(drawing) => { let own = drawing; facts.sweep.draw_hours(on, kept, hours, mut own, mut points)? }
     }
 }
 

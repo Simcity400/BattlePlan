@@ -27,6 +27,8 @@ pub struct TableAt {
     is_current: bool
     /// Of a log, the rows that came in the hour, from the first to the one behind the last. All others are held only for other hours.
     came: Option<(u32, u32)> = .None
+    /// The rows that somebody said to look at, if not all. The others never show, so asking for one stops the program.
+    only: Vec<KeyRange> = []
 }
 const NOWHERE: u16 = 65_535
 
@@ -34,6 +36,10 @@ const NOWHERE: u16 = 65_535
 /// that the file has and that could not be read, which stand as not available.
 pub struct Tables { pub hour: i32, held: Vec<TableAt>, start: Option<i32> = .None, unread: Vec<u16> = [], run: u32 = NO_RUN }
 const NO_RUN: u32 = 4_294_967_295
+
+/// The tables themselves, for whoever leads them through the hours after this one.
+pub fn Tables.into_held(move tables: Tables) -> Vec<TableAt> { let Tables { held, .. } = move tables; held }
+pub fn Tables.held_copy(tables: Tables) -> Vec<TableAt> { [table.clone() for table in tables.held if table.is_current] }
 
 /// Whether one of the columns' tables could not be read. What rests on them may be known the next time somebody looks.
 pub fn Tables.lacks(tables: Tables, fields: [Field]) -> bool { !tables.unread.is_empty() && fields.any({ field => tables.unread.contains(field.table) }) }
@@ -67,6 +73,7 @@ pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
         came.sort_by { a, b => table.key(a).cmp(table.key(b)).then(a.cmp(b)) }
         return came
     }
+    assert table.only.is_empty()
     let rows: Vec<u32> = Vec.with_capacity(table.by_key.len())
     for row in table.by_key { if table.holds(row) { rows.push(row) } }
     rows
@@ -79,6 +86,7 @@ pub fn TableAt.key(table: TableAt, row: u32) -> record.file.Key { table.keys[row
 /// The row with this key, if it is there.
 pub fn TableAt.find(table: TableAt, high: u64, low: u64) -> Option<u32> {
     if table.came is .Some(hour) { return first_with(table, hour, record.file.Key { high, low }) }
+    assert table.looks_at(record.file.Key { high, low }, record.file.Key { high, low })
     let at = table.first_from(high, low)
     if at == table.by_key.len() { return .None }
     let row = table.by_key[at]
@@ -101,6 +109,7 @@ priv fn TableAt.first_from(table: TableAt, high: u64, low: u64) -> u64 {
 /// Every row this run ever has whose key lies between the two, both included, by key. A log is not asked so.
 pub fn TableAt.between(table: TableAt, first: record.file.Key, last: record.file.Key) -> [u32] from { table } {
     assert table.came is .None
+    assert table.looks_at(first, last)
     let from = table.first_from(first.high, first.low)
     let to = from
     while to < table.by_key.len() && !(last < table.keys[table.by_key[to].to_u64()]) { to += 1 }
@@ -147,6 +156,16 @@ pub fn TableAt.bytes(table: TableAt, field: Field, row: u32) -> Option<[u8]> fro
         _ => .None
     }
 }
+
+/// Rows of a table by their keys, both ends included.
+@derive(Copy, Eq)
+pub struct KeyRange { pub table: u16, pub first: record.file.Key, pub last: record.file.Key }
+/// The rows of a table from one key to another, for whoever looks at no others (`facts.sweep.Sweep.only`).
+pub fn Table.between(table: Table, first: record.file.Key, last: record.file.Key) -> KeyRange { KeyRange { table: table.id, first, last } }
+fn KeyRange.holds(range: KeyRange, key: record.file.Key) -> bool { !(key < range.first) && !(range.last < key) }
+/// Whether all rows from one key to another are among those that somebody said to look at.
+@inline
+priv fn TableAt.looks_at(table: TableAt, first: record.file.Key, last: record.file.Key) -> bool { table.only.is_empty() || table.only.any({ range => range.holds(first) && range.holds(last) }) }
 
 /// The fields of one table that somebody reads, each once, by column.
 pub struct Wanted { pub table: u16, pub fields: Vec<Field> }

@@ -1,0 +1,102 @@
+/// `politics.decisions`: every decision and mission that a country took in a run, with its steps below it.
+///
+/// What a row is called, its category, picture, place and price are the game's content: `decision_token`, `decision_look` and `decision_aim`
+/// say what they are made from.
+namespace facts.politics
+
+const DECISION_COUNTRY: u8 = 8
+/// The ids of a row: the decision's word, the step's (nothing for the decision itself), the words of its status and why they are not all
+/// or not there, what its name depends on (the run times 2^32 and the place in its finding), the country it is aimed at and the state.
+const DECISION_IDS: u64 = 7
+const NOT_HELD_AIM: u64 = 0xffff_ffff
+
+pub const NO_TIMER: str = "The decision has no timer"
+pub const NO_TARGET: str = "The decision has no target country"
+/// The price is what the game's files say, which no finding knows.
+pub const PRICE_NOT_ASKED: str = "The price of a decision is not looked up yet"
+
+priv fn FoundCost.figure(cost: FoundCost, texts: [Vec<u8>]) -> facts.kit.Figure {
+    let why = std.text.from_utf8_lossy(texts[cost.why.to_u64()])
+    if cost.state == 0 { return .Known(cost.units) }
+    if cost.state == 1 { return .Incomplete { units: cost.units, remark: .Partial, why } }
+    if cost.state == 2 { return facts.kit.Figure.missing(why) }
+    if why.is_empty() { does_not_apply(game.model.decisions.NO_SELECTION_COST, true) } else { does_not_apply(why, false) }
+}
+
+/// Puts a row and its steps into an answer as they are after some changes, and returns how many rows these are.
+pub fn put_decision(found: FoundDecisions, run: u32, at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let row = found.rows[at.row.to_u64()]
+    let said = row.said
+    let steps: Vec<(u32, u32)> = [(said.first, said.last)]
+    for change in at.changes {
+        said = found.changes[change.at.to_u64()]
+        steps.push((said.first, said.last))
+    }
+    let key = (run.to_u64() << 32) | at.row.to_u64()
+    answer.keys.push(facts.kit.RowKey { high: key, low: 0 })
+    answer.push(0, .Known(row.hour.to_i64()))
+    answer.push(1, side_figure(row.actor, NO_COUNTRY))
+    answer.push(2, if row.target.state == NOBODY_NAMED { does_not_apply(NO_TARGET, false) } else { side_figure(row.target, NO_TARGET) })
+    answer.push(3, if said.timer is .Some(days) { .Known(days) } else { does_not_apply(NO_TIMER, false) })
+    answer.push(4, if said.timer is .Some(_) { .Known(said.timer_from.to_i64()) } else { .Nothing })
+    answer.push(5, .Nothing)
+    answer.push(6, said.political.figure(found.texts))
+    answer.push(7, said.command.figure(found.texts))
+    answer.push(8, facts.kit.Figure.missing(PRICE_NOT_ASKED))
+    push_text(mut answer, found.texts, row.token)
+    answer.ids.push(.Nothing)
+    push_status(mut answer, found.texts, said.status)
+    answer.ids.push(if row.look is .Some(look) { .Number((run.to_u64() << 32) | look.to_u64()) } else { .Nothing })
+    answer.ids.push(if row.aimed is .Some(side) { .Number(if side.state == NAMED { side.slot.to_u64() } else { NOT_HELD_AIM }) } else { .Nothing })
+    answer.ids.push(if row.state is .Some(state) { .Number(if state > 0 { state.to_u64() } else { 0 }) } else { .Nothing })
+    let count: u32 = 1
+    for (first, last) in steps {
+        for place in first..last {
+            let step = found.steps[place.to_u64()]
+            answer.keys.push(facts.kit.RowKey { high: key, low: count.to_u64() })
+            answer.push(0, .Known(step.hour.to_i64()))
+            for figure in [1u64, 2, 4] { answer.push(figure, does_not_apply(NOT_AN_OCCURRENCE, false)) }
+            answer.push(3, if step.days is .Some(days) { .Known(days) } else { does_not_apply(NOT_AN_OCCURRENCE, false) })
+            answer.push(5, .Nothing)
+            answer.push(6, step.political.figure(found.texts))
+            answer.push(7, step.command.figure(found.texts))
+            answer.push(8, .Nothing)
+            answer.ids.push(.Nothing)
+            push_text(mut answer, found.texts, .Some(step.what))
+            push_status(mut answer, found.texts, step.status)
+            for _ in 0..3u64 { answer.ids.push(.Nothing) }
+            count += 1
+        }
+    }
+    count
+}
+priv fn push_text(mut answer: facts.kit.Answer, texts: [Vec<u8>], text: Option<u32>) {
+    let id: facts.kit.NameId = if text is .Some(place) { answer.word(std.text.from_utf8_lossy(texts[place.to_u64()])) } else { .Nothing }
+    answer.ids.push(id)
+}
+priv fn push_status(mut answer: facts.kit.Answer, texts: [Vec<u8>], status: FoundText) {
+    push_text(mut answer, texts, if status.state == 2 { .None } else { .Some(status.text) })
+    let why: facts.kit.NameId = if status.state == 0 { .Nothing } else { .Said(answer.say(if status.state == 1 { .Partial } else { .NotRecorded }, value.Reason.of(std.text.from_utf8_lossy(texts[status.why.to_u64()])))) }
+    answer.ids.push(why)
+}
+
+/// The decision's word, or nothing when none was recorded or the row is a step.
+pub fn decision_token(answer: facts.kit.Answer, row: u64) -> Option<str> { word_in(answer, row * DECISION_IDS) }
+/// What a step is called, or nothing for the row of the decision itself.
+pub fn decision_step(answer: facts.kit.Answer, row: u64) -> Option<str> { word_in(answer, row * DECISION_IDS + 1) }
+/// How the decision stood.
+pub fn decision_status(answer: facts.kit.Answer, row: u64) -> value.Value<value.Text> {
+    let word = word_in(answer, row * DECISION_IDS + 2)
+    let why: value.Reason = if answer.ids[row * DECISION_IDS + 3] is .Said(place) { answer.sayings[place.to_u64() - 1].reason.clone() } else { value.Reason.of("") }
+    let .Some(own) = word else { return value.not_recorded(why) }
+    let .Ok(text) = try value.Text.of(own) else { return value.not_recorded(why) }
+    if answer.ids[row * DECISION_IDS + 3] is .Said(_) { .Part { value: text, reason: why, bound: .Partial } } else { .Known(text) }
+}
+/// On what its name depends, as the finding of the run in the upper half has it.
+pub fn decision_look(answer: facts.kit.Answer, row: u64) -> Option<(u32, u32)> { if answer.ids[row * DECISION_IDS + 4] is .Number(place) { .Some(((place >> 32).to_u32(), place.to_u32())) } else { .None } }
+/// The slot of the country that its script names, where the inner nothing is one that held no slot, and the number of the state, where 0
+/// is one that was not recorded.
+pub fn decision_aim(answer: facts.kit.Answer, row: u64) -> (Option<Option<u32>>, Option<u32>) {
+    let country: Option<Option<u32>> = if answer.ids[row * DECISION_IDS + 5] is .Number(slot) { .Some(if slot == NOT_HELD_AIM { .None } else { .Some(slot.to_u32()) }) } else { .None }
+    (country, if answer.ids[row * DECISION_IDS + 6] is .Number(state) { .Some(state.to_u32()) } else { .None })
+}

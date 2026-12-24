@@ -123,6 +123,7 @@ impl facts.sweep.Sweep for LossSweep {
         for field in LOGGING_READS { fields.push(field) }
         fields
     }
+    fn only(sweep: LossSweep) -> Vec<facts.kit.KeyRange> { let _ = sweep.wake; [equipment_read_keys()] }
     fn hour(mut sweep: LossSweep, mut past: facts.sweep.Past) {
         let hour = past.hour
         if past.whole { sweep.first = hour }

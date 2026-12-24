@@ -44,6 +44,8 @@ fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
     Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, stands: [], stands_done: 0, logs: [] }
 }
+/// Of the tables that are named, no other rows are looked at.
+fn Past.look_only_at(mut past: Past, only: [facts.kit.KeyRange]) { for table in mut past.tables.held { table.only = [range for range in only if range.table == table.table] } }
 pub fn Past.at(past: Past, table: facts.kit.Table) -> view facts.kit.TableAt from { past } { past.tables.at(table) }
 pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.tables.place(table.id)] }
 /// Whether a row of a table came, went or changed in this hour, or everything is new.

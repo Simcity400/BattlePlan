@@ -2,9 +2,10 @@
 namespace parity_f1
 
 struct Failed { message: str }
-struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool }
+struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool, branch: u64, rounds: u64, far: bool }
 
-const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]"
+const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]
+logs FOLDER --out DIR\ncost RECORDING --only DATASET[+REACH],.. --branch N --rounds N [--far on]"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -14,6 +15,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         provide { std.tasks.PoolTasks, codec.zstd.Library, NoGame } {
             match args[0] {
                 "charts" => charts(asked)?
+                "logs" => logs(asked)?
+                "cost" => cost(asked)?
                 _ => fail Failed { message: USAGE }
             }
         }
@@ -25,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     0
 }
 priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
-    let asked = Asked { recording: args[1].clone(), hours: "", only: "", out: "", full: false, fresh: false }
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", out: "", full: false, fresh: false, branch: 0, rounds: 0, far: false }
     let at: u64 = 2
     while at + 1 < args.len() {
         let word = args[at + 1].clone()
@@ -35,6 +38,9 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
             "--out" => asked.out = word
             "--full" => asked.full = word == "on"
             "--fresh" => asked.fresh = word == "on"
+            "--far" => asked.far = word == "on"
+            "--branch" => asked.branch = std.num.parse_u64(word) ?? 0
+            "--rounds" => asked.rounds = std.num.parse_u64(word) ?? 0
             _ => fail Failed { message: "${args[at]} is no option" }
         }
         at += 2
