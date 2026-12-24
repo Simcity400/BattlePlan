@@ -184,7 +184,9 @@ priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surf
     }
     let told = std.text.join(answers, ", ")
     let after = show(mut card, mut surface, plain)?
-    marks.mark(told == "success, outdated, success, outdated, success, outdated, success, outdated" && after == 3, "a size that is refused behind a failed frame leaves the window to be set up again: $told, then $after of 3 pictures")?
+    // bgpu looks at the size before it gives the kept picture to the driver, so the window still has it.
+    let (wanted, rule) = if wgpu.version().contains("bgpu") { ("success", "leaves the window as it was") } else { ("outdated", "leaves the window to be set up again") }
+    marks.mark(told == std.text.join(["success, $wanted" for _ in 0..4], ", ") && after == 3, "a size that is refused behind a failed frame $rule: $told, then $after of 3 pictures")?
 }
 
 /// With Direct3D 12 the program waits before it draws until the window has a turn for it, and not only when it shows what it drew: else

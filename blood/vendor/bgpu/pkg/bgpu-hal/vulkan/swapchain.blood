@@ -7,6 +7,8 @@ linear struct Swapchain {
     functor: bgpu_vk.KhrSwapchainDevice
     raw: bgpu_vk.SwapchainKHR
     images: Vec<bgpu_vk.Image>
+    /// What the last frame waited for before it was shown.
+    present_waits: Vec<bgpu_vk.Semaphore> = []
     /// Signaled when the image that was acquired is ready. Only used on Windows and with vertical synchronization: there
     /// the driver may use DXGI below, and frames pace badly without it. See https://github.com/gfx-rs/wgpu/issues/8310,
     /// https://github.com/gfx-rs/wgpu/issues/8354 and https://github.com/gfx-rs/wgpu/issues/9559
@@ -88,14 +90,12 @@ priv fn SurfaceSync.use_image(mut s: SurfaceSync, c: Context, image: u64, value:
     signal.push(s.present[image].all[k], .None, bgpu_vk.PipelineStageFlags.TOP_OF_PIPE)
 }
 
-/// Makes the semaphores of an image ready for its next turn, and gives those that presenting it waits for.
-priv fn SurfaceSync.finish_image(mut s: SurfaceSync, image: u64) -> Vec<bgpu_vk.Semaphore> {
-    let out: Vec<bgpu_vk.Semaphore> = []
-    if image >= s.present.len() { return out }
+/// Makes the semaphores of an image ready for its next turn, and puts those in `out` that presenting it waits for.
+priv fn SurfaceSync.finish_image(mut s: SurfaceSync, image: u64, mut out: Vec<bgpu_vk.Semaphore>) {
+    if image >= s.present.len() { return }
     for k in 0..s.present[image].used { out.push(s.present[image].all[k]) }
     s.present[image].used = 0
     s.acquire[s.acquired_with[image].to_u64()].must_wait = true
-    out
 }
 
 @cold priv fn device_lost(e: bgpu_vk.Error) -> bgpu_hal.SurfaceError needs { std.Log } { .Device(lost_error(e)) }
@@ -247,17 +247,18 @@ priv fn Swapchain.acquire_next(s: Swapchain, nanoseconds: u64, semaphore: bgpu_v
 
 fn Swapchain.present(mut s: Swapchain, q: Queue, texture: bgpu_hal.SurfaceTexture, damage_rects: [bgpu_types.Rect]) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
     // They are made ready for the next frame first, so that they are even if this fails.
-    let wait = std.sync.Shared.with_mutex(s.refs.sync, |mut t: Sync| -> Vec<bgpu_vk.Semaphore> {
+    let wait = std.mem.take(mut s.present_waits)
+    wait.clear()
+    std.sync.Shared.with_mutex(s.refs.sync, |mut t: Sync| {
         let x = t.take_surface(texture.sync)
-        let out = x.finish_image(texture.index.to_u64())
+        x.finish_image(texture.index.to_u64(), mut wait)
         t.put_surface(texture.sync, move x)
-        out
     })
-    defer bgpu_vk.keep(wait)
+    s.present_waits = move wait
     let swapchains: [bgpu_vk.SwapchainKHR; 1] = [s.raw]
     let indices: [u32; 1] = [texture.index]
     let info = bgpu_vk.PresentInfoKHR {
-        wait_semaphore_count: wait.len().to_u32(), p_wait_semaphores: bgpu_vk.At.semaphore_slice(wait),
+        wait_semaphore_count: s.present_waits.len().to_u32(), p_wait_semaphores: bgpu_vk.At.semaphore_slice(s.present_waits),
         swapchain_count: 1, p_swapchains: bgpu_vk.At.swapchain_khr_slice(swapchains), p_image_indices: bgpu_vk.At.u32_slice(indices),
     }
     let times: [bgpu_vk.PresentTimeGOOGLE; 1] = [s.next_time ?? bgpu_vk.PresentTimeGOOGLE {}]

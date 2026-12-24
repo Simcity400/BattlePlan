@@ -52,6 +52,10 @@ pub linear struct Card {
     priv features: Vec<u32>
     /// What its driver made of the shaders. Every pipeline goes through it, where the card keeps one.
     priv store: Option<bgpu_core.PipelineCacheId>
+    /// Where the passes of its encoders wait.
+    priv places: std.sync.Shared<std.sync.Mutex<Places>>
+    /// What is being sent. It is empty in between, and keeps its memory.
+    priv ids: Vec<bgpu_core.CommandBufferId> = []
 }
 
 /// The largest things a card takes.
@@ -120,7 +124,7 @@ priv fn card_of(move found: Found, ask: CardAsk) -> (Card, Vec<bgpu_core.Surface
     let store = store_of(device, features, [])?
     let limits = Limits { texture_side: most.max_texture_dimension_2d, buffer_bytes: most.max_buffer_size, storage_bytes: most.max_storage_buffer_binding_size }
     let number = Cards.enter(device.share())
-    (move Card { instance: move instance, adapter: move adapter, device: move device, number, about: move about, limits, features: move features, store }, move surfaces)
+    (move Card { instance: move instance, adapter: move adapter, device: move device, number, about: move about, limits, features: move features, store, places: new_places() }, move surfaces)
 }
 
 pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
@@ -150,13 +154,14 @@ pub fn Card.again(card: Card) -> Card needs { Gpu } {
     if card.store is .Some(id) { card.device.keep_pipeline_cache(id) }
     Card {
         instance: card.instance.share(), adapter: card.adapter.share(), device: card.device.share(), number: card.number, about: card.about.clone()
-        limits: card.limits, features: card.features.clone(), store: card.store
+        limits: card.limits, features: card.features.clone(), store: card.store, places: card.places.share()
     }
 }
 
 /// Waits for the card to finish what it has, unless there is another hand on it. Objects that were not released go with the last.
 pub fn Card.close(move card: Card) needs { Gpu } {
-    let Card { instance, adapter, device, number, store, .. } = move card
+    let Card { instance, adapter, device, number, store, places, .. } = move card
+    close_places(move places)
     if store is .Some(id) { device.drop_pipeline_cache(id) }
     match move Cards.leave(number) {
         .Some(other) => bgpu_core.Device.close(move other)
@@ -308,14 +313,17 @@ fn let_go_of_writes(device: bgpu_core.Device) needs { Gpu } {
 /// Sends `work` in its order, behind everything written since the last send. The list is empty afterwards, also where the card
 /// refuses the work, and keeps its memory for the next.
 pub fn Card.send(mut card: Card, mut work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
-    let ids: Vec<bgpu_core.CommandBufferId> = []
+    let ids = std.mem.take(mut card.ids)
     while true {
         let commands = work.pop_linear() catch { std.NotFound {} => break }
         let CommandBuffer { id, .. } = move commands
         ids.push(id)
     }
     ids.reverse()
-    card.submit(ids)?
+    let sent = try card.submit(ids)
+    ids.clear()
+    card.ids = move ids
+    (move sent)?
 }
 
 priv fn Card.submit(mut card: Card, ids: [bgpu_core.CommandBufferId]) -> Sent needs { Gpu } fails { CardFault } {

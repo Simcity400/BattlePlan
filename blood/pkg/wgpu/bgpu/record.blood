@@ -28,6 +28,30 @@ priv linear struct Ended {
     wrong: str
 }
 
+/// Those places that no encoder has now, for the next.
+priv linear struct Places { free: Vec<std.sync.Shared<std.sync.Mutex<Ended>>> }
+
+fn new_places() -> std.sync.Shared<std.sync.Mutex<Places>> { std.sync.Shared.new_mutex(move Places { free: Vec.new_linear() }) }
+
+fn close_places(move places: std.sync.Shared<std.sync.Mutex<Places>>) needs { Gpu } {
+    std.sync.Shared.release_mutex_with(move places, |move p: Places| {
+        let Places { free } = move p
+        free.drain_with(|move ended: std.sync.Shared<std.sync.Mutex<Ended>>| { close_ended(move ended) })
+    })
+}
+
+priv fn new_ended() -> std.sync.Shared<std.sync.Mutex<Ended>> { std.sync.Shared.new_mutex(move Ended { render: Vec.new_linear<bgpu_core.RenderPass>(), compute: Vec.new_linear<bgpu_core.ComputePass>(), wrong: "" }) }
+
+/// Takes back the place of an encoder that is through, unless one of its passes is still open.
+priv fn take_back(places: std.sync.Shared<std.sync.Mutex<Places>>, move ended: std.sync.Shared<std.sync.Mutex<Ended>>) needs { Gpu } {
+    if ended.strong_count() > 1 {
+        close_ended(move ended)
+        return
+    }
+    std.sync.Shared.with_mutex(ended, |mut e: Ended| { e.wrong = "" })
+    std.sync.Shared.with_mutex(places, |mut p: Places| { p.free.push_linear(move ended) })
+}
+
 priv fn close_ended(move ended: std.sync.Shared<std.sync.Mutex<Ended>>) needs { Gpu } {
     std.sync.Shared.release_mutex_with(move ended, |move e: Ended| {
         let Ended { render, compute, .. } = move e
@@ -42,42 +66,56 @@ pub linear struct Encoder {
     priv device: bgpu_core.Device
     priv card: u32
     priv ended: std.sync.Shared<std.sync.Mutex<Ended>>
+    priv places: std.sync.Shared<std.sync.Mutex<Places>>
     /// Whether a pass was begun since the last look at `ended`.
     priv behind: bool = false
 }
 
 pub fn Card.encoder(card: Card) -> Encoder needs { Gpu } {
-    let ended = std.sync.Shared.new_mutex(move Ended { render: Vec.new_linear<bgpu_core.RenderPass>(), compute: Vec.new_linear<bgpu_core.ComputePass>(), wrong: "" })
-    Encoder { core: card.device.create_command_encoder(""), device: card.device.share(), card: card.number, ended: move ended }
+    let ended = std.sync.Shared.with_mutex(card.places, |mut p: Places| -> std.sync.Shared<std.sync.Mutex<Ended>> { p.free.pop_linear() catch { std.NotFound {} => new_ended() } })
+    Encoder { core: card.device.create_command_encoder(""), device: card.device.share(), card: card.number, ended: move ended, places: card.places.share() }
 }
 
 /// Takes in the pass that ended last, before anything else is recorded.
 priv fn Encoder.catch_up(mut encoder: Encoder) needs { Gpu } {
     if !encoder.behind { return }
     encoder.behind = false
-    let (render, compute) = (Vec.new_linear<bgpu_core.RenderPass>(), Vec.new_linear<bgpu_core.ComputePass>())
-    std.sync.Shared.with_mutex(encoder.ended, |mut e: Ended| {
-        std.mem.replace(mut e.render, Vec.new_linear<bgpu_core.RenderPass>()).drain_with(|move pass: bgpu_core.RenderPass| { render.push_linear(move pass) })
-        std.mem.replace(mut e.compute, Vec.new_linear<bgpu_core.ComputePass>()).drain_with(|move pass: bgpu_core.ComputePass| { compute.push_linear(move pass) })
-    })
-    render.drain_with(|move pass: bgpu_core.RenderPass| {
+    while true {
+        let pass = encoder.next_render() catch { std.NotFound {} => break }
         pass.end(mut encoder.core)
         bgpu_core.RenderPass.close(move pass)
-    })
-    compute.drain_with(|move pass: bgpu_core.ComputePass| {
+    }
+    while true {
+        let pass = encoder.next_compute() catch { std.NotFound {} => break }
         pass.end(mut encoder.core)
         bgpu_core.ComputePass.close(move pass)
+    }
+}
+
+/// The one that ended first. The list keeps its memory.
+priv fn Encoder.next_render(encoder: Encoder) -> bgpu_core.RenderPass fails { std.NotFound } {
+    std.sync.Shared.with_mutex(encoder.ended, |mut e: Ended| -> bgpu_core.RenderPass {
+        for i in 1..e.render.len_linear() { e.render.swap(i - 1, i) }
+        e.render.pop_linear()?
+    })
+}
+
+priv fn Encoder.next_compute(encoder: Encoder) -> bgpu_core.ComputePass fails { std.NotFound } {
+    std.sync.Shared.with_mutex(encoder.ended, |mut e: Ended| -> bgpu_core.ComputePass {
+        for i in 1..e.compute.len_linear() { e.compute.swap(i - 1, i) }
+        e.compute.pop_linear()?
     })
 }
 
 pub fn Encoder.finish(move encoder: Encoder) -> CommandBuffer needs { Gpu } fails { CardFault } {
     encoder.catch_up()
-    let Encoder { core, device, card, ended, .. } = move encoder
+    let Encoder { core, device, card, ended, places, .. } = move encoder
     defer bgpu_core.Device.close(move device)
     let commands = CommandBuffer { id: core.finish(""), card }
     bgpu_core.CommandEncoder.close(move core)
     let wrong = std.sync.Shared.with_mutex(ended, |mut e: Ended| -> str { e.wrong.clone() })
-    close_ended(move ended)
+    take_back(places, move ended)
+    close_places(move places)
     let found = fault_of(device)
     if found is .None && !wrong.is_empty() { found = .Some(CardFault { why: wrong }) }
     if found is .Some(fault) {
@@ -194,12 +232,25 @@ pub fn Encoder.render_counted(mut encoder: Encoder, label: str, colors: [ColorAt
 
 priv fn Encoder.begin(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, counted: Option<bgpu_core.QuerySetId>) -> RenderPass needs { Gpu } {
     encoder.catch_up()
-    let raws: Vec<Option<bgpu_core.RenderPassColorAttachment>> = Vec.with_capacity(colors.len())
-    for color in colors {
-        let load: bgpu_types.LoadOp<bgpu_types.Color> = if color.load == .Clear { .Clear(bgpu_types.Color { r: color.clear.r, g: color.clear.g, b: color.clear.b, a: color.clear.a }) } else { .Load }
-        let resolve: Option<bgpu_core.TextureViewId> = if color.resolve is .Some(view) { .Some(view.id) } else { .None }
-        raws.push(.Some(bgpu_core.RenderPassColorAttachment { view: color.view.id, resolve_target: resolve, load, store: color.store.raw() }))
+    if colors.len() > MOST_COLORS {
+        let many: Vec<Option<bgpu_core.RenderPassColorAttachment>> = [.Some(color.raw()) for color in colors]
+        return Encoder.begin_with(mut encoder, many, label, colors, depth, counted)
     }
+    let raws: [Option<bgpu_core.RenderPassColorAttachment>; 8] = [.None; 8]
+    for i in 0..colors.len() { raws[i] = .Some(colors[i].raw()) }
+    Encoder.begin_with(mut encoder, raws[..colors.len()], label, colors, depth, counted)
+}
+
+/// What a pass draws on at most. A longer list is bgpu's to refuse.
+priv const MOST_COLORS: u64 = 8
+
+priv fn ColorAttachment.raw(color: ColorAttachment) -> bgpu_core.RenderPassColorAttachment {
+    let load: bgpu_types.LoadOp<bgpu_types.Color> = if color.load == .Clear { .Clear(bgpu_types.Color { r: color.clear.r, g: color.clear.g, b: color.clear.b, a: color.clear.a }) } else { .Load }
+    let resolve: Option<bgpu_core.TextureViewId> = if color.resolve is .Some(view) { .Some(view.id) } else { .None }
+    bgpu_core.RenderPassColorAttachment { view: color.view.id, resolve_target: resolve, load, store: color.store.raw() }
+}
+
+priv fn Encoder.begin_with(mut encoder: Encoder, raws: [Option<bgpu_core.RenderPassColorAttachment>], label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, counted: Option<bgpu_core.QuerySetId>) -> RenderPass needs { Gpu } {
     let raw_depth: Option<bgpu_core.RenderPassDepthStencilAttachment> = if depth is .Some(d) { .Some(d.raw()) } else { .None }
     let core = encoder.core.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: raws, depth_stencil_attachment: raw_depth, occlusion_query_set: counted })
     encoder.behind = true

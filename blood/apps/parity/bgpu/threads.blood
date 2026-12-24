@@ -114,6 +114,55 @@ priv fn forgetful(card: wgpu.Card) -> wgpu.CommandBuffer needs { wgpu.Gpu } fail
     encoder.finish()?
 }
 
+/// A frame in a window: a picture is taken, cleared and shown, or given back unseen as when the frame has failed.
+priv fn show_one(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat, fails_: bool) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Ready { texture, .. } = surface.acquire(card)? else { return false }
+    defer texture.release()
+    let picture = card.new_view(texture, wgpu.ViewAsk { format })?
+    defer picture.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: picture, load: .Clear }], .None)
+    pass.end()
+    let commands = encoder.finish()?
+    if fails_ {
+        commands.discard()
+        return true
+    }
+    let sent = card.send_one(move commands)?
+    surface.present(card)?
+    card.wait(sent)?
+    true
+}
+
+/// What a frame in a window takes from Blood's heap once the first ones are drawn.
+fn shown() -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let instance = Windows.module(0)
+        let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
+        defer { let _ = Windows.destroy(window) }
+        shown_in(.Windows { instance, window })?
+    } else { true }
+}
+
+priv fn shown_in(place: wgpu.Window) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let offer = surface.offer(card)?
+    let format = offer.format() ?? .Bgra8Unorm
+    surface.configure(card, wgpu.SurfaceAsk { width: 320, height: 200, format, present: offer.present(false) })?
+    let missed: u64 = 0
+    for turn in 0u64..20 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
+    let before = std.perf.heap_allocs()
+    for turn in 0u64..100 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
+    let took = std.perf.heap_allocs() - before
+    // For each picture that is shown the device makes a record, which takes three.
+    let good = missed == 0 && (took < 75 * 3 + FEW || !counts())
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} shown: a hundred frames of a window after the first twenty, every fourth given up, take $took pieces of Blood's heap; $missed had no picture\n")?
+    good
+}
+
 /// Lists are finished and dropped on many tasks, their objects given back before they are finished, while one task sets a
 /// window up again and again, takes pictures and gives them back, and in the end loses the card if `lose`.
 fn storm(tasks: u64, turns: u64, lose: bool) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
