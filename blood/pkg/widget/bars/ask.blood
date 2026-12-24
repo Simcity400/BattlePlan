@@ -14,7 +14,7 @@ pub struct BarsAsk {
     pub top: Option<u32> = .None
     pub only: Option<Vec<value.RowKey>> = .None
     pub follows: Option<value.RowKey> = .None
-    pub followed_name: Option<Name> = .None
+    pub followed_name: Option<value.Value<value.Text>> = .None
     pub followed_paint: Option<widget.core.Paint> = .None
     pub followed_art: Option<value.Art> = .None
     pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None
@@ -38,10 +38,10 @@ pub fn top_by(n: u32, measure: str) -> widget.core.Phrase { .Ranked { lead: .Som
 pub fn ranked_by(is_chosen: bool, measure: str) -> widget.core.Phrase { .Ranked { lead: if is_chosen { .Some(.Chosen) } else { .None }, by: .Some(measure.clone()) } }
 
 /// A row that was asked for: one of the dataset, or one that it lacks, with what is said instead of its figures.
-priv enum Asked { Row(u64), Lacking { key: value.RowKey, figure: Figure } }
+priv enum Asked { Row(u64), Lacking { key: value.RowKey, figure: value.Value<value.number.Fixed> } }
 priv struct Choice { asked: Vec<Asked>, followed: Option<value.RowKey> }
 
-priv fn known(figure: Option<Figure>) -> Figure { if figure is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(NOT_A_FIGURE)) } }
+priv fn known(figure: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> { if figure is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(NOT_A_FIGURE)) } }
 /// The rows of a country that is there under several names, `TAG#1` and `TAG#2`.
 priv fn holders(rows: [BarRow], key: value.RowKey) -> Vec<u64> {
     let named: Vec<u64> = []
@@ -55,7 +55,7 @@ priv fn tag_of(key: str) -> Option<view str> {
     for at in 0..key.len() { if key.byte(at) == '#' { return .Some(key[..at]) } }
     .None
 }
-priv fn ambiguous(rows: [BarRow], key: value.RowKey, held: [u64]) -> Figure {
+priv fn ambiguous(rows: [BarRow], key: value.RowKey, held: [u64]) -> value.Value<value.number.Fixed> {
     let names = std.text.join([rows[i].key.text.clone() for i in held], ", ")
     value.not_applicable(value.Reason.of("${key.text} is held by ${held.len()} countries at this hour ($names); choose one of them."))
 }
@@ -89,9 +89,9 @@ priv fn choose_rows(rows: [BarRow], ask: BarsAsk) -> Choice {
 }
 priv fn key_of(rows: [BarRow], asked: Asked) -> value.RowKey { match asked { .Row(i) => rows[i].key.clone(), .Lacking { key, .. } => key.clone() } }
 
-priv struct Weighed { asked: Asked, key: value.RowKey, name: str, shown: Vec<Figure> }
+priv struct Weighed { asked: Asked, key: value.RowKey, name: str, shown: Vec<value.Value<value.number.Fixed>> }
 /// By which figures rows are ranked, one after the other.
-priv fn figures_of(form: Form, needs: bool, row: BarRow) -> Vec<Option<Figure>> {
+priv fn figures_of(form: Form, needs: bool, row: BarRow) -> Vec<Option<value.Value<value.number.Fixed>>> {
     match form {
         .Race => if needs { [row.figure.clone(), row.need.clone()] } else { [row.figure.clone()] }
         .Shares | .Stacked => [row.figure.clone()]
@@ -99,7 +99,7 @@ priv fn figures_of(form: Form, needs: bool, row: BarRow) -> Vec<Option<Figure>> 
         .StackedPair => [row.right.clone(), row.left.clone()]
         .Net => [row.figure.clone(), row.inflow.clone(), row.outflow.clone()]
         .Split => {
-            let theirs: Option<Figure> = if row.opponent is .Some(own) { .Some(own.figure.clone()) } else { .None }
+            let theirs: Option<value.Value<value.number.Fixed>> = if row.opponent is .Some(own) { .Some(own.figure.clone()) } else { .None }
             [row.figure.clone(), theirs]
         }
     }
@@ -111,11 +111,11 @@ priv fn place_rows(rows: [BarRow], form: Form, move chosen: Choice, ask: BarsAsk
     let count: u64 = match form { .Race => if ask.needs { 2 } else { 1 }, .Shares | .Stacked => 1, .Net => 3, _ => 2 }
     let weighed: Vec<Weighed> = []
     for asked in chosen.asked {
-        let (name, shown): (str, Vec<Figure>) = ("", [])
+        let (name, shown): (str, Vec<value.Value<value.number.Fixed>>) = ("", [])
         match asked {
             .Row(i) => {
                 name = "${plain_name(rows[i].name)}"
-                for own in figures_of(form, ask.needs, rows[i]) { shown.push(own ?? missing.clone()) }
+                for own in figures_of(form, ask.needs, rows[i]) { shown.push(known_or(own, missing)) }
             }
             .Lacking { key, figure } => {
                 name = key.text.clone()
@@ -160,22 +160,22 @@ priv fn paint_parts(mut parts: Vec<BarPart>) {
         before = .Some(own)
     }
 }
-priv fn below_zero(figure: Figure) -> Option<value.number.Fixed> { if figure.figure() is .Some(x) { if x.is_negative() { return .Some(x) } }; .None }
+priv fn below_zero(figure: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> { if figure.figure() is .Some(x) { if x.is_negative() { return .Some(x) } }; .None }
 /// The parts of a row, or for each why they are not shown.
-priv fn breakdown(row: BarRow, parts: [BarPart]) -> Vec<Option<Figure>> {
+priv fn breakdown(row: BarRow, parts: [BarPart]) -> Vec<Option<value.Value<value.number.Fixed>>> {
     for i in 0..row.parts.len() {
         if row.parts[i] is .Some(own) { if below_zero(own) is .Some(n) {
-            let why: Figure = value.not_applicable(value.Reason.of("${parts[i].label} is below zero here ($n), so this row's breakdown is not shown."))
+            let why: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of("${parts[i].label} is below zero here ($n), so this row's breakdown is not shown."))
             return all_as(why, parts.len())
         } }
     }
     [.Some(known(if i < row.parts.len() { row.parts[i].clone() } else { .None })) for i in 0..parts.len()]
 }
-priv fn all_as(figure: Figure, count: u64) -> Vec<Option<Figure>> { Vec.filled(count, .Some(figure)) }
+priv fn all_as(figure: value.Value<value.number.Fixed>, count: u64) -> Vec<Option<value.Value<value.number.Fixed>>> { Vec.filled(count, .Some(figure.clone())) }
 
 /// The rows without the parts that are hidden, and the names of the parts that have entries of their own.
-priv fn without_hidden(rows: [BarRow], spec: BarsSpec, ask: BarsAsk) -> Option<(Vec<BarRow>, Vec<str>)> {
-    if spec.hidden.is_empty() || !(spec.form is .Race | .Shares | .Stacked) || spec.parts.is_empty() { return .None }
+priv fn without_hidden(rows: [BarRow], spec: BarsSpec, ask: BarsAsk) -> (Vec<BarRow>, Vec<str>) {
+    if spec.hidden.is_empty() || !(spec.form is .Race | .Shares | .Stacked) || spec.parts.is_empty() { return (rows.to_vec(), []) }
     let named: Vec<str> = []
     let columns = [i for i in 0..spec.parts.len()]
     if !spec.own_parts && columns.len() > PARTS_SHOWN + 1 {
@@ -188,7 +188,7 @@ priv fn without_hidden(rows: [BarRow], spec: BarsSpec, ask: BarsAsk) -> Option<(
         named = [spec.parts[i].key.clone() for i in largest_parts(rows, at, columns)]
     }
     let hidden = [i for i in columns if is_hidden_part(spec.hidden, named, spec.parts[i].key)]
-    if hidden.is_empty() { return .None }
+    if hidden.is_empty() { return (rows.to_vec(), []) }
     let out: Vec<BarRow> = []
     for row in rows {
         let left = known(row.figure)
@@ -200,14 +200,13 @@ priv fn without_hidden(rows: [BarRow], spec: BarsSpec, ask: BarsAsk) -> Option<(
         own.figure = .Some(left)
         out.push(own)
     }
-    .Some((out, named))
+    (out, named)
 }
 
 /// Makes the bars that were asked for. `given`: every row of the dataset.
 pub fn Bars.asked(hour: i32, move spec: BarsSpec, given: [BarRow], ask: BarsAsk) -> Bars fails { BarsRefused } {
     let form = spec.form
-    let shown = without_hidden(given, spec, ask)
-    let rows = if shown is .Some(own) { own.0.view_of() } else { given }
+    let (rows, named) = without_hidden(given, spec, ask)
     paint_parts(mut spec.parts)
     let chosen = choose_rows(rows, ask)
     let followed = chosen.followed.clone()
@@ -219,7 +218,7 @@ pub fn Bars.asked(hour: i32, move spec: BarsSpec, given: [BarRow], ask: BarsAsk)
     }
     if form is .Race {
         spec.empty = .Some(value.body.Empty { label: "No ${spec.label}" })
-        let (unread, figures): (u64, Vec<Figure>) = (0, [])
+        let (unread, figures): (u64, Vec<value.Value<value.number.Fixed>>) = (0, [])
         for asked in chosen.asked {
             match asked {
                 .Row(i) => {
@@ -264,7 +263,7 @@ pub fn Bars.asked(hour: i32, move spec: BarsSpec, given: [BarRow], ask: BarsAsk)
     let bars = Bars.of(hour, move spec, out, sort)?
     bars.spec.hidden = hidden
     bars.spec.top = top
-    if shown is .Some(own) { bars.spec.named_parts = own.1.clone() }
+    if !named.is_empty() { bars.spec.named_parts = named }
     if ask.is_summed { bars.spec.total = summed(bars.spec, rows) }
     bars
 }
@@ -298,9 +297,10 @@ priv fn country_of(tag: str) -> Option<str> {
     if game.text.trim(own).is_empty() { .None } else { .Some(own) }
 }
 /// A row that the dataset lacks: every figure of it says why.
-priv fn lacking_row(key: value.RowKey, figure: Figure, spec: BarsSpec, ask: BarsAsk) -> BarRow {
+priv fn lacking_row(key: value.RowKey, figure: value.Value<value.number.Fixed>, spec: BarsSpec, ask: BarsAsk) -> BarRow {
     let is_followed = ask.follows is .Some(own) && own == key && ask.followed_name is .Some(_)
-    let row = BarRow { key: key.clone(), name: if is_followed { ask.followed_name ?? value.text_or(.Some(key.text), value.Reason.of(NO_ROW)) } else { value.text_or(.Some(key.text), value.Reason.of(NO_ROW)) } }
+    let row = BarRow { key: key.clone(), name: value.text_or(.Some(key.text.clone()), value.Reason.of(NO_ROW)) }
+    if ask.followed_name is .Some(own) && is_followed { row.name = own.clone() }
     if is_followed {
         row.paint = ask.followed_paint
         row.art = ask.followed_art.clone()

@@ -1,0 +1,97 @@
+/// Which parts are drawn on their own, which are one together, and in which colours, so that no two that stand side by side
+/// look the same.
+namespace widget.bars
+
+/// `parts` and `other`: numbers of parts, in their order. `alike`: parts whose recorded colour is too close to that of one
+/// before them; they are striped.
+priv struct Deal {
+    parts: Vec<u64>
+    other: Vec<u64> = []
+    other_paint: Option<widget.core.Paint> = .None
+    series: widget.core.Dealt<str>
+    rows: widget.core.Dealt<value.RowKey>
+    alike: Vec<str> = []
+}
+priv fn no_deal<K: std.Ord + std.Eq + std.Clone>(tokens: draw.style.Tokens) -> widget.core.Dealt<K> needs { sys.maths.C64 } {
+    let nobody: Vec<(K, widget.core.Paint)> = []
+    let book = widget.core.SeriesColours.new()
+    book.deal(nobody, tokens)
+}
+/// `rows`: those that are drawn. `is_keyed`: the parts have a legend.
+priv fn deal_of(bars: Bars, rows: [u64], is_keyed: bool, tokens: draw.style.Tokens, other_paint: widget.core.Paint) -> Deal needs { sys.maths.C64 } {
+    let spec = bars.spec
+    let deal = Deal { parts: [i for i in 0..spec.parts.len()], series: no_deal(tokens), rows: no_deal(tokens) }
+    if is_keyed && spec.parts.len() > PARTS_SHOWN + 1 {
+        let every = deal.parts.clone()
+        let kept = if spec.named_parts.is_empty() { largest_parts(bars.rows, rows, every) } else { [i for i in every if spec.named_parts.contains(spec.parts[i].key)] }
+        deal.parts = [i for i in every if kept.contains(i)]
+        deal.other = [i for i in every if !kept.contains(i)]
+        deal.other_paint = .Some(other_paint)
+    }
+    let marked = [i for i in deal.parts if spec.parts[i].is_hatched]
+    let solid = [i for i in deal.parts if !spec.parts[i].is_hatched]
+    let book = widget.core.SeriesColours.new()
+    let wanted: Vec<(str, widget.core.Paint)> = []
+    for i in solid { if spec.parts[i].paint is .Some(own) { wanted.push((spec.parts[i].key.clone(), own)) } }
+    deal.series = book.deal(wanted, tokens)
+    // A hatched part follows the plain one of its colour.
+    let lone: Vec<(str, widget.core.Paint)> = []
+    for i in marked {
+        let .Some(own) = spec.parts[i].paint else { continue }
+        let twin = solid.find_index { s => spec.parts[s].paint == .Some(own) }
+        let is_following = false
+        if twin is .Some(at) { is_following = deal.series.follow(spec.parts[i].key, spec.parts[solid[at]].key) }
+        if !is_following { lone.push((spec.parts[i].key.clone(), own)) }
+    }
+    let more = book.deal(lone, tokens)
+    deal.series.extend(more)
+    // Parts for which no colour is left are drawn with the small ones.
+    let folded = [i for i in deal.parts if spec.parts[i].paint is .Some(_) && deal_part_paint(deal, spec, i) is .None]
+    if !folded.is_empty() {
+        let kept = [i for i in deal.parts if !folded.contains(i)]
+        deal.parts = kept
+        for i in folded { deal.other.push(i) }
+        deal.other.sort()
+        deal.other_paint = .Some(other_paint)
+    }
+    let seen: Vec<draw.style.Seen> = []
+    let alike: Vec<str> = []
+    for i in deal.parts {
+        if spec.parts[i].is_hatched { continue }
+        let .Some(paint) = deal_part_paint(deal, spec, i) else { continue }
+        let colour = paint.colour(tokens)
+        let own = draw.style.Seen.of(draw.style.Srgb8 { r: colour.r(), g: colour.g(), b: colour.b() })
+        let is_close = false
+        if paint is .Recorded(_) { for held in seen { if !held.apart(own) { is_close = true } } }
+        if is_close { alike.push(spec.parts[i].key.clone()) } else { seen.push(own) }
+    }
+    deal.alike = alike
+    let names: Vec<(value.RowKey, widget.core.Paint)> = []
+    for row in bars.rows { if row.paint is .Some(own) { names.push((row.key.clone(), own)) } }
+    for row in bars.rows { if row.opponent is .Some(them) { if them.paint is .Some(own) { names.push((them.key.clone(), own)) } } }
+    let lanes = widget.core.SeriesColours.new()
+    deal.rows = lanes.deal(names, tokens)
+    deal
+}
+priv fn deal_part_paint(deal: Deal, spec: BarsSpec, at: u64) -> Option<widget.core.Paint> { if spec.parts[at].paint is .Some(own) { deal.series.paint(spec.parts[at].key, own) } else { .None } }
+priv fn deal_pattern(deal: Deal, spec: BarsSpec, key: str) -> widget.core.Pattern {
+    for part in spec.parts { if part.is_hatched && part.key == key { return .Hatched } }
+    if deal.alike.contains(key) { .Striped } else { .Solid }
+}
+priv fn deal_row_paint(deal: Deal, row: BarRow, other: widget.core.Paint) -> Option<widget.core.Paint> { if row.paint is .Some(own) { .Some(deal.rows.paint(row.key, own) ?? other) } else { .None } }
+priv fn deal_opponent_paint(deal: Deal, them: Opponent, other: widget.core.Paint) -> Option<widget.core.Paint> { if them.paint is .Some(own) { .Some(deal.rows.paint(them.key, own) ?? other) } else { .None } }
+/// The same split for the bars of another hour, which may have other parts.
+priv fn deal_mapped(deal: Deal, from: BarsSpec, to: BarsSpec) -> Deal {
+    let out = deal.clone()
+    if from.parts == to.parts { return out }
+    let every = [i for i in 0..to.parts.len()]
+    if deal.other.is_empty() {
+        out.parts = every
+        out.other_paint = .None
+        return out
+    }
+    let kept = [from.parts[i].key.clone() for i in deal.parts]
+    out.parts = [i for i in every if kept.contains(to.parts[i].key)]
+    out.other = [i for i in every if !kept.contains(to.parts[i].key)]
+    out
+}

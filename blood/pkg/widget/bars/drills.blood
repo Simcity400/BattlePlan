@@ -1,0 +1,144 @@
+/// A part that is opened spreads over the whole bar and then splits into what it is made of; one that is closed again gathers
+/// its pieces first. This works out from where each part of a row comes and which go.
+namespace widget.bars
+
+/// First to `via`, then to its place. `is_closing`: it gathers and then takes its place.
+@derive(Copy, Eq)
+priv struct Opening { from: draw.marks.Rect, via: draw.marks.Rect, tint: [f32; 3], is_closing: bool }
+priv const UNTINTED: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+/// Where a part of a row was drawn the last time, in the units of its axis.
+priv struct WasThere { row: value.RowKey, part: str, rect: draw.marks.Rect, origin: f32, per_unit: f32, colour: draw.marks.Rgba, is_gone: bool, opening: Option<Opening> }
+/// The parts of the last layout, and the part that was opened since, or the one that was left.
+priv struct Before { spans: Vec<WasThere> = [], into: Option<str> = .None, out_of: Option<str> = .None }
+priv fn step_between(from: widget.core.Drillable, to: widget.core.Drillable) -> Option<str> {
+    if to.trail.is_empty() { return .None }
+    let last = to.trail[to.trail.len() - 1]
+    for part in from.parts { if part.1.ids == last.ids { return .Some(part.0.clone()) } }
+    .None
+}
+priv fn before_of(laid: BarsLayout, given: BarsGiven) -> Before {
+    let before = Before { spans: parts_drawn(laid, laid.stamp == given.stamp) }
+    if laid.drill is .Some(was) { if given.now.spec.drill is .Some(now) {
+        before.into = step_between(was, now)
+        before.out_of = step_between(now, was)
+    } }
+    before
+}
+/// `is_same`: the same rows are laid out again, so what is on its way goes on.
+priv fn parts_drawn(laid: BarsLayout, is_same: bool) -> Vec<WasThere> {
+    let out: Vec<WasThere> = []
+    let (origin, per_unit): (f32, f32) = (0.0, 1.0)
+    if !laid.axes.is_empty() {
+        origin = laid.axes[0].origin
+        per_unit = laid.axes[0].sign * axis_scale(laid.axes[0])
+    }
+    for placed in laid.visible {
+        for run in placed.runs {
+            let .Some(own) = run.owner else { continue }
+            let .Part(_, part) = own else { continue }
+            for mark in run.marks {
+                let (rect, colour) = match mark {
+                    .Bar { axis: 0, rect, colour, .. } => (rect.from, colour)
+                    .Hatched { axis: 0, rect, hatch } => (rect.from, hatch.line)
+                    _ => continue
+                }
+                let now = WasThere { row: placed.key.clone(), part: part.clone(), rect, origin, per_unit, colour, is_gone: run.is_leaving, opening: if is_same { run.opening } else { .None } }
+                // The last mark of a part counts.
+                let at = out.find_index { was => was.row == now.row && was.part == now.part }
+                if at is .Some(i) { out[i] = now } else { out.push(now) }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a part belongs to another, as `land/tanks` to `land`.
+priv fn is_under(part: str, of: str) -> bool { part.len() > of.len() && part.starts_with(of) && part.byte(of.len()) == '/' }
+priv fn is_named(part: str, drill: Option<str>) -> bool { if drill is .Some(own) { part == own || part.starts_with(PART) && part[PART.len()..] == own } else { false } }
+priv fn around(rects: [draw.marks.Rect]) -> Option<draw.marks.Rect> {
+    if rects.is_empty() { return .None }
+    let all = rects[0]
+    for own in rects { all = draw.marks.Rect.of(all.x0.min(own.x0), all.y0.min(own.y0), all.x1.max(own.x1), all.y1.max(own.y1)) }
+    .Some(all)
+}
+priv fn WasThere.moved(was: WasThere, rect: draw.marks.Rect, origin: f32) -> draw.marks.Rect {
+    let (a, b) = (rect.x0, rect.x1)
+    if was.per_unit == 0.0 {
+        a = was.origin
+        b = was.origin
+    } else if was.origin != origin {
+        let shift = (was.origin - origin) / was.per_unit
+        a += shift
+        b += shift
+    }
+    draw.marks.Rect.of(a.min(b), rect.y0, a.max(b), rect.y1)
+}
+
+/// A part as it is drawn now.
+priv struct DrawnPart { part: str, rect: draw.marks.Rect, colour: draw.marks.Rgba }
+priv struct Going { part: str, rect: draw.marks.Rect, opening: Option<Opening>, colour: draw.marks.Rgba }
+priv fn edge_of(whole: draw.marks.Rect, rect: draw.marks.Rect, right: bool) -> draw.marks.Rect {
+    let x = if right { whole.x1 } else { whole.x0 }
+    draw.marks.Rect.of(x, rect.y0, x, rect.y1)
+}
+/// From where the parts of a row come, and which leave.
+priv fn openings(before: Before, row: value.RowKey, now: [DrawnPart], origin: f32) -> (Vec<Option<Opening>>, Vec<Going>) {
+    let own: Vec<Option<Opening>> = Vec.filled(now.len(), .None)
+    let going: Vec<Going> = []
+    let rects = [part.rect for part in now]
+    let .Some(whole) = around(rects) else { return (own, going) }
+    let all: Vec<WasThere> = []
+    for was in before.spans {
+        if was.row != row { continue }
+        let here = was.clone()
+        here.rect = was.moved(was.rect, origin)
+        if was.opening is .Some(o) { here.opening = .Some(Opening { from: was.moved(o.from, origin), via: was.moved(o.via, origin), ..o }) }
+        all.push(here)
+    }
+    let old = [was.clone() for was in all if !was.is_gone]
+    let widened: Option<draw.marks.Rect> = .None
+    let closed: Option<u64> = .None
+    for at in 0..now.len() {
+        let part = now[at].part
+        if old.find_index({ was => was.part == part }) is .Some(i) {
+            own[at] = old[i].opening
+            continue
+        }
+        // The nearest one it belongs to, or the one that was opened.
+        let parent: Option<u64> = .None
+        for i in 0..old.len() { if is_under(part, old[i].part) { if !(parent is .Some(held) && old[held].part.len() > old[i].part.len()) { parent = .Some(i) } } }
+        if parent is .None { parent = old.find_index({ was => is_named(was.part, before.into) }) }
+        if parent is .Some(i) {
+            own[at] = .Some(Opening { from: old[i].rect, via: whole, tint: old[i].colour.tint_over(now[at].colour), is_closing: false })
+            if widened is .None { widened = .Some(old[i].rect) }
+            continue
+        }
+        let is_closing = is_named(part, before.out_of)
+        let below = [i for i in 0..old.len() if is_under(old[i].part, part) || is_closing && !(now.find_index({ other => other.part == old[i].part }) is .Some(_))]
+        let gathered = [old[i].rect for i in below]
+        if around(gathered) is .Some(rect) {
+            let widest = below[0]
+            for i in below { if !(game.number.total_cmp_f32(old[i].rect.width(), old[widest].rect.width()) is .Less) { widest = i } }
+            own[at] = .Some(Opening { from: rect, via: rect, tint: old[widest].colour.tint_over(now[at].colour), is_closing: true })
+            if closed is .None { closed = .Some(at) }
+        }
+    }
+    if closed is .Some(p) {
+        for at in 0..now.len() {
+            if own[at] is .Some(_) || old.find_index({ was => was.part == now[at].part }) is .Some(_) { continue }
+            let from = edge_of(whole, now[at].rect, at > p)
+            own[at] = .Some(Opening { from, via: from, tint: UNTINTED, is_closing: true })
+        }
+    }
+    for was in all { if was.is_gone && !(now.find_index({ part => part.part == was.part }) is .Some(_)) { going.push(Going { part: was.part.clone(), rect: was.rect, opening: was.opening, colour: was.colour }) } }
+    if widened is .Some(opened) {
+        for was in old {
+            let is_kept = is_named(was.part, before.into) || now.find_index({ part => part.part == was.part || is_under(part.part, was.part) || is_under(was.part, part.part) }) is .Some(_)
+            if is_kept { continue }
+            let squeezed = edge_of(whole, was.rect, was.rect.x0 >= opened.x1)
+            going.push(Going { part: was.part.clone(), rect: squeezed, opening: .Some(Opening { from: was.rect, via: squeezed, tint: UNTINTED, is_closing: false }), colour: was.colour })
+        }
+    }
+    going.sort_by({ a, b => game.number.total_cmp_f32(a.rect.x0, b.rect.x0) })
+    (own, going)
+}

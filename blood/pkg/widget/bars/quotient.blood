@@ -7,7 +7,7 @@ priv const TOO_LARGE: str = "The figures are too large to divide."
 /// `Undivided`: there is nothing to divide by.
 @derive(Eq)
 pub enum Quotient { Is(value.number.Ratio), AtLeast { ratio: value.number.Ratio, reason: value.Reason }, Undivided, Unknown(value.Reason) }
-pub fn Quotient.of(left: Figure, right: Figure) -> Quotient {
+pub fn Quotient.of(left: value.Value<value.number.Fixed>, right: value.Value<value.number.Fixed>) -> Quotient {
     if left.is_below_zero() { return .Undivided }
     let ratio = value.ratio(right, left) catch { std.Overflow {} => return .Unknown(value.Reason.of(TOO_LARGE)) }
     match ratio {

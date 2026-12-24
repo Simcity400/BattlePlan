@@ -1,0 +1,246 @@
+/// The bars as a list that is pointed at, clicked and walked, and their hover cards.
+namespace widget.bars
+
+/// The rows of a layout.
+@derive(Copy)
+pub struct BarRows { pub given: view BarsGiven, pub laid: view BarsLayout }
+/// What a key of the body stands for, whether it is drawn at this moment or not.
+pub fn BarRows.target(rows: BarRows, key: draw.marks.Key) -> Option<BarTarget> {
+    let l = rows.laid
+    for own in l.heads { if own.head is .Some(head) { if BarTarget.Head(head).key() == key { return .Some(.Head(head)) } } }
+    for entry in l.entries { if entry.id is .Some(id) { if legend_key(id) == key { return .Some(.Legend(id.clone())) } } }
+    if BarTarget.Caption.key() == key { return .Some(.Caption) }
+    for i in l.drawn { let row = rows.given.now.rows[i]; if !row.is_section { if row_target(rows.given, row, key) is .Some(target) { return .Some(target) } } }
+    .None
+}
+/// Whether the place is still there, and in which row of the list.
+priv fn BarRows.slot(rows: BarRows, target: BarTarget) -> Option<u64> {
+    let (l, given) = (rows.laid, rows.given)
+    match target {
+        .Head(_) => return .Some(0)
+        .Legend(_) => return if l.legend is .Some(_) { .Some(0) } else { .None }
+        .Caption => return if l.caption_lines is .Some(own) && own.is_cut { .Some(0) } else { .None }
+        _ => {}
+    }
+    let .Some(key) = target.row() else { return .None }
+    let .Some(i) = given.now.position(key) else { return .None }
+    let .Some(slot) = layout_slot_of(l, i) else { return .None }
+    let row = given.now.rows[i]
+    if row.is_section { return .None }
+    let form = given.now.spec.form
+    let is_there = match target {
+        .Row(_) => !(form is .Split) || row.figure is .Some(_)
+        .Part(_, part) => {
+            let is_drawn = part == OTHER_PART && !l.deal.other.is_empty()
+            for c in l.deal.parts { if given.now.spec.parts[c].key == part { is_drawn = true } }
+            for p in l.visible { if p.key == key { for own in p.entering { if own.0 == part { is_drawn = true } } } }
+            is_drawn && form is .Shares | .Stacked | .Race
+        }
+        .Side(_, _) => form is .Paired
+        .Opponent(_, facing) => form is .Split && row.opponent is .Some(them) && facing == .Some(them.key.clone())
+        _ => false
+    }
+    if is_there { .Some(slot) } else { .None }
+}
+impl widget.core.Rows for BarRows {
+    fn row_count(rows: BarRows) -> u64 { rows.laid.tops.len() }
+    fn key(rows: BarRows, at: u64) -> draw.marks.Key {
+        let row = rows.given.now.rows[layout_row_at(rows.laid, at)]
+        if rows.given.now.spec.form is .Split && row.figure is .None { if row.opponent is .Some(them) { return BarTarget.Opponent(row.key.clone(), .Some(them.key.clone())).key() } }
+        BarTarget.Row(row.key.clone()).key()
+    }
+    fn place(rows: BarRows, key: draw.marks.Key) -> Option<u64> { if rows.target(key) is .Some(target) { rows.slot(target) } else { .None } }
+    fn is_heading(rows: BarRows, at: u64) -> bool { rows.given.now.rows[layout_row_at(rows.laid, at)].is_section }
+    fn span(rows: BarRows, at: u64) -> (f32, f32) { rows.laid.tops[at] }
+    fn name(rows: BarRows, at: u64) -> str { "${plain_name(rows.given.now.rows[layout_row_at(rows.laid, at)].name)}" }
+    fn track(rows: BarRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+}
+
+/// Obeys an input. What it asks of the page is answered; `given` tells how the bars are sorted now and whether the legend is
+/// open, and gets another stamp when that changed.
+pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direction)>, mut is_legend_open: bool, given: BarsGiven, laid: BarsLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let rows = BarRows { given, laid }
+    let before = w.list.focus
+    let event = w.obey(input, rows, f)
+    // The focus stays on rows.
+    if w.list.focus is .Some(key) { if rows.target(key) is .Some(target) { if target.row() is .None { w.list.focus = before } } }
+    let .Some(own) = event else { return [] }
+    let .Activate(key) = own else { return [.Menu] }
+    let .Some(target) = rows.target(key) else { return [] }
+    let spec = given.now.spec
+    match target {
+        .Head(head) => { sort = sort_after_click(spec, sort, head); return [] }
+        .Legend(id) => {
+            if id == widget.core.MORE_ID { is_legend_open = !is_legend_open; return [] }
+            return [widget.family.toggle_entry(spec.hidden, id)]
+        }
+        .Part(_, part) => if drill_of(spec, part) is .Some(into) { return [.Drill(into)] }
+        _ => {}
+    }
+    let .Some(name) = target.row() else { return [] }
+    let .Some(i) = given.now.position(name) else { return [] }
+    let .Some(click) = given_click(given, i) else { return [] }
+    let row = given.now.rows[i]
+    match click {
+        .Drill(into) => [.Drill(into.clone())]
+        .Detail(detail) => {
+            let subject = name.text.clone()
+            if target is .Opponent(_, facing) { if facing is .Some(them) { subject = them.text.clone() } }
+            [.OpenDetail(widget.family.Open { window: detail.clone(), subject })]
+        }
+        .History { view, option, tag } => {
+            let named = "${plain_name(row.name)}"
+            if row.name.measured() is .None { named = tag.clone() }
+            [.Drill(widget.core.Into { ids: ["$COUNTRY$tag"], name: named.clone(), title: named, sibling: .Some(widget.core.Sibling { view: view.clone(), options: [(option.clone(), tag.clone())] }) })]
+        }
+    }
+}
+/// What the id of a drill-down into a country begins with.
+priv const COUNTRY: str = "t:"
+
+/// The words above the rows, which the header need not say again.
+pub fn Bars.heading(bars: Bars) -> Option<str> { if bars.spec.caption is .Some(own) { if own.measured() is .Some(text) { return .Some("${text.text()}") } }; .None }
+/// What is drawn, for scripts.
+pub fn BarsLayout.drawn_facts(l: BarsLayout) -> Vec<widget.family.Drawn> {
+    let out: Vec<widget.family.Drawn> = []
+    for p in l.visible { for own in p.shows { out.push(own.clone()) } }
+    if l.caption is .Some(_) { if l.spec.caption is .Some(name) { out.push(widget.family.Drawn { subject: "", fact: "caption", shown: match name { .Absent { gap, .. } => if gap is .NotApplicable { .Withheld } else { .Missing }, _ => .Exact } }) } }
+    out
+}
+
+priv fn is_cut(p: Placed) -> bool {
+    for list in [p.head.view_of(), p.plain.view_of()] { for mark in list { if mark is .Words { line, .. } { if line.truncated { return true } } } }
+    for run in p.runs { for mark in run.marks { if mark is .Label { line, .. } { if line.truncated { return true } } } }
+    false
+}
+/// What stands on the row already.
+priv fn seen_facts(p: Placed, title: str, rank: Option<i64>, readout: Option<str>, hour: i32) -> widget.core.Seen {
+    let seen = widget.core.Seen.new()
+    let is_whole = !is_cut(p)
+    let (has_share, has_name, has_rank, has_readout) = (false, false, false, false)
+    for own in p.shows {
+        if own.fact.ends_with(" share") { has_share = true }
+        if !(own.shown is .Exact) { continue }
+        if own.fact == "name" { has_name = true }
+        if own.fact == RANK { has_rank = true }
+        if own.fact == READOUT { has_readout = true }
+    }
+    if is_whole && !has_share { seen.extend(p.printed_facts) }
+    seen.extend(p.seen)
+    if is_whole && has_name { seen.shows(widget.core.Of.name(), title) }
+    if has_rank { if rank is .Some(n) {
+        seen.shows(fact_of(RANK), "$n")
+        seen.shows(fact_of(RANK), "=$n")
+    } }
+    if is_whole && has_readout { if readout is .Some(own) { seen.shows(fact_of(READOUT), own) } }
+    seen.hour = .Some(hour)
+    seen
+}
+
+/// The hover card of a place. `at`: where that is now.
+pub fn bars_card(given: BarsGiven, l: BarsLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let .Some(target) = (BarRows { given, laid: l }).target(key) else { return .None }
+    let stops: Vec<(str, draw.marks.Rect)> = []
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = layout_legend_stops(l, cx) }
+    let .Some(tip) = card_of(given, l, target, stops) else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    .Some(tip)
+}
+priv fn card_of(given: BarsGiven, l: BarsLayout, target: BarTarget, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let bars = given.now
+    let spec = bars.spec
+    match target {
+        .Legend(id) => {
+            let .Some(rect) = l.legend else { return .None }
+            for stop in stops { if stop.0 == id { return widget.core.legend_tip(l.entries, id, stop.1) } }
+            return widget.core.legend_tip(l.entries, id, rect)
+        }
+        .Head(head) => {
+            for own in l.heads { if own.head == .Some(head) && !own.is_whole { return .Some(widget.core.Tooltip { title: own.name.clone(), hour: .None, rows: [], anchor: own.rect }) } }
+            return .None
+        }
+        .Caption => {
+            let .Some(rect) = l.caption else { return .None }
+            if !(l.caption_lines is .Some(own) && own.is_cut) { return .None }
+            return .Some(widget.core.Tooltip { title: if spec.caption is .Some(name) { widget.family.name_text(name).drawn } else { "" }, hour: .Some(bars.hour), rows: [], anchor: rect, sub: spec.caption_right.clone() })
+        }
+        _ => {}
+    }
+    let .Some(name) = target.row() else { return .None }
+    let .Some(i) = bars.position(name) else { return .None }
+    let row = bars.rows[i]
+    if row.is_section { return .None }
+    let facts = compose(bars, l.deal, i)
+    let placed: Option<u64> = l.visible.find_index { p => p.key == name }
+    let is_opponent = target is .Opponent(_, _)
+    let active: Option<str> = match target { .Row(_) => facts_leading_part(facts), .Part(_, part) => .Some(part.clone()), _ => .None }
+    let rows: Vec<widget.core.TipRow> = []
+    for own in facts_tip_rows(facts, is_opponent, spec.readout_header ?? "", spec.balance) { rows.push(dressed(own, l, placed, facts, active, target)) }
+    // A part that only begins at the next hour has no figure yet.
+    if target is .Part(_, part) { if !rows.any({ own => own.strong }) { if placed is .Some(at) { for own in l.visible[at].entering { if own.0 == part { rows.push(widget.core.TipRow { label: own.1.clone(), tip: .NotRecorded, strong: true }); break } } } } }
+    let details = fact_rows(row, spec.balance)
+    for k in 0..details.len() {
+        let detail = details[k].clone()
+        if spec.balance && k == 0 {
+            detail.divider = true
+            rows.push(detail)
+            continue
+        }
+        let is_attached = false
+        if spec.sample is .Some(sample) { for own in mut rows { if !is_attached && own.of is .Some(of) { if of.field == VALUE || of.field == LEFT || of.field == RIGHT { is_attached = own.attach_count(detail, sample.label, sample.one, sample.many) } } } }
+        if !is_attached { rows.push(detail) }
+    }
+    let shown = if is_opponent && facts.theirs is .Some(own) { own.0.clone() } else { row.name.clone() }
+    if row.status is .Some(status) { rows = put_first(rows, words_row(spec.status_label, status)) }
+    if shown is .Absent { gap: .Pending, .. } { rows = put_first(rows, widget.core.TipRow { label: "Name", tip: .Pending }) }
+    let title = widget.family.name_text(shown).drawn
+    let seen = widget.core.Seen.new()
+    seen.hour = .Some(bars.hour)
+    if placed is .Some(at) { seen = seen_facts(l.visible[at], title, row.rank, readout_printed(facts.readout), bars.hour) }
+    let art = if is_opponent { bar_row_other_art(row) } else { row.art.clone() }
+    let pair: Option<value.Art> = if !is_opponent && spec.form is .Race { row.pair_art.clone() } else { .None }
+    let anchor = l.body
+    if layout_slot_of(l, i) is .Some(slot) { anchor = row_rect(l, slot) }
+    .Some((widget.core.Tooltip { title, hour: .Some(bars.hour), rows, anchor, art: flag_or_none(art), pair_art: flag_or_none(pair) }).beyond(seen))
+}
+priv fn put_first(move rows: Vec<widget.core.TipRow>, move first: widget.core.TipRow) -> Vec<widget.core.TipRow> {
+    let out = Vec.filled(1, first)
+    for row in rows { out.push(row.clone()) }
+    out
+}
+priv fn flag_or_none(art: Option<value.Art>) -> Option<value.Art> { if art is .Some(own) { if own.is_flag() { return art.clone() } }; .None }
+priv fn row_rect(l: BarsLayout, slot: u64) -> draw.marks.Rect {
+    let (top, height) = l.tops[slot]
+    for p in l.visible { if p.slot == slot { top = p.top; height = p.height } }
+    let y = l.rows_top + top - l.scroll
+    l.body.with_y(y, y + height)
+}
+/// A row of the card with the sample of what it speaks of, and strong if that is under the pointer.
+priv fn dressed(own: AboutRow, l: BarsLayout, placed: Option<u64>, facts: RowFacts, active: Option<str>, target: BarTarget) -> widget.core.TipRow {
+    let row = own.row.clone()
+    match own.about {
+        .Part(key) => {
+            row.strong = active == .Some(key.clone())
+            let art: Option<value.Art> = .None
+            for held in l.spec.part_art { if held.0 == key && art is .None { art = .Some(held.1.clone()) } }
+            let paint: Option<widget.core.Paint> = if facts_part(facts, key) is .Some(part) { part.paint } else { .None }
+            if paint is .Some(held) {
+                row.swatch = .Some(.Paint(held, deal_pattern(l.deal, l.spec, key)))
+                art = flag_or_none(art)
+            }
+            row.art = art
+        }
+        .Side(side) => {
+            row.strong = target is .Side(_, held) && held == side
+            if l.spec.form is .Paired { row.swatch = .Some(.Paint(if side is .Left { SIDE_LEFT } else { SIDE_RIGHT }, .Solid)) } else if placed is .Some(at) {
+                if bar_colour(l.visible[at]) is .Some(colour) { row.swatch = .Some(.Legend(colour, if side is .Left { .Outlined } else { .Solid })) }
+            }
+        }
+        .Row => {}
+    }
+    row
+}
+priv fn bar_colour(p: Placed) -> Option<draw.marks.Rgba> {
+    for run in p.runs { for mark in run.marks { match mark { .Bar { colour, .. } => return .Some(colour), .Outline { colour, .. } => return .Some(colour), _ => {} } } }
+    .None
+}

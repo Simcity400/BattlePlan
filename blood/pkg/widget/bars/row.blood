@@ -1,0 +1,918 @@
+/// One row laid out: its bars in the units of their axis, its words, its places, and what a hover card and a screen reader say
+/// of it.
+namespace widget.bars
+
+/// Where the zero of an axis is, to which side it grows, over how many pixels, and which figure they end at. `data`: the
+/// largest figure now and at the next hour.
+@derive(Copy, Eq)
+priv struct AxisPlace { origin: f32, sign: f32, span: f32, target: f32, data: draw.marks.Tween<f32> }
+priv fn axis_scale(a: AxisPlace) -> f32 {
+    let shown = a.target.max(a.data.from).max(a.data.to)
+    if shown > 0.0 { a.span / shown } else { 0.0 }
+}
+priv fn AxisPlace.px(a: AxisPlace, x: f32) -> f32 { a.origin + a.sign * x * axis_scale(a) }
+/// The figure that is this many pixels long.
+priv fn AxisPlace.worth(a: AxisPlace, px: f32) -> f32 {
+    let scale = axis_scale(a)
+    if scale > 0.0 { px / scale } else { 0.0 }
+}
+
+/// Of a bar that crosses nothing until the next hour only one side is drawn in each colour.
+@derive(Copy, Eq)
+priv enum Half { Both, Above, Below }
+/// A mark on an axis; its places along it are figures, not pixels.
+priv enum BarMark {
+    Bar { axis: u64, rect: draw.marks.Tween<draw.marks.Rect>, colour: draw.marks.Rgba, corners: draw.marks.Corners, radius: f32, half: Half }
+    Hatched { axis: u64, rect: draw.marks.Tween<draw.marks.Rect>, hatch: draw.marks.Hatch }
+    Outline { axis: u64, rect: draw.marks.Tween<draw.marks.Rect>, colour: draw.marks.Rgba, width: f32, radius: f32 }
+    Tick { axis: u64, x: draw.marks.Tween<f32>, y0: f32, y1: f32, width: f32, colour: draw.marks.Rgba }
+    Label { axis: u64, x: draw.marks.Tween<f32>, y: f32, line: draw.text.Line, ink: draw.marks.Rgba }
+}
+priv fn bar_mark_axis(mark: BarMark) -> u64 { match mark { .Bar { axis, .. } => axis, .Hatched { axis, .. } => axis, .Outline { axis, .. } => axis, .Tick { axis, .. } => axis, .Label { axis, .. } => axis } }
+/// A mark that stays where it is.
+priv enum PlainMark {
+    Focus(draw.marks.Rect)
+    Rule { rect: draw.marks.Rect, role: draw.style.ColourRole }
+    Picture { rect: draw.marks.Rect, art: value.Art, is_alone: bool }
+    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+}
+/// Marks that can be pointed at as one, or that belong to nobody.
+priv struct Run { owner: Option<BarTarget>, is_leaving: bool = false, opening: Option<Opening> = .None, marks: Vec<BarMark> = [] }
+
+/// A place that can be pointed at.
+@derive(Eq)
+pub enum BarTarget { Row(value.RowKey), Side(value.RowKey, Side), Part(value.RowKey, str), Opponent(value.RowKey, Option<value.RowKey>), Head(Head), Legend(str), Caption }
+/// The row it belongs to.
+pub fn BarTarget.row(target: BarTarget) -> Option<value.RowKey> { match target { .Row(key) => .Some(key.clone()), .Side(key, _) => .Some(key.clone()), .Part(key, _) => .Some(key.clone()), .Opponent(key, _) => .Some(key.clone()), .Head(_) | .Legend(_) | .Caption => .None } }
+pub fn BarTarget.key(target: BarTarget) -> draw.marks.Key {
+    match target {
+        .Row(key) => { let d = widget.family.place_digest(0); d.text(key.text); widget.family.finish_place(d) }
+        .Side(key, side) => { let d = widget.family.place_digest(1); d.text(key.text); d.u64(if side is .Left { 0 } else { 1 }); widget.family.finish_place(d) }
+        .Part(key, part) => { let d = widget.family.place_digest(2); d.text(key.text); d.text(part); widget.family.finish_place(d) }
+        .Opponent(key, facing) => {
+            let d = widget.family.place_digest(3)
+            d.text(key.text)
+            if facing is .Some(own) { d.u64(1); d.text(own.text) } else { d.u64(0) }
+            widget.family.finish_place(d)
+        }
+        .Head(head) => { let d = widget.family.place_digest(4); d.u64(match head { .Name => 0, .Left => 1, .Right => 2, .Ratio => 3 }); widget.family.finish_place(d) }
+        .Legend(id) => legend_key(id)
+        .Caption => widget.family.finish_place(widget.family.place_digest(6))
+    }
+}
+priv fn legend_key(id: str) -> draw.marks.Key {
+    let d = widget.family.place_digest(5)
+    d.text(id)
+    widget.family.finish_place(d)
+}
+
+/// `index`: its place in the rows it came from. `slot`: its place in the list. `is_held`: it is kept in sight and does not
+/// scroll. `head`: rank, flags and name; `head_count`: from which number on the marks after it are counted.
+priv struct Placed {
+    index: u64
+    slot: u64
+    key: value.RowKey
+    top: f32
+    height: f32
+    is_held: bool = false
+    is_section: bool = false
+    head: Vec<PlainMark>
+    head_count: u64 = 0
+    plain: Vec<PlainMark> = []
+    runs: Vec<Run> = []
+    /// The line between ranked rows and one that is shown besides them.
+    gap: Option<draw.marks.Rect> = .None
+    areas: Vec<(BarTarget, draw.marks.Rect)> = []
+    /// Parts that begin at the next hour, with their labels.
+    entering: Vec<(str, str)> = []
+    name: str = ""
+    printed: str = ""
+    spoken: str = ""
+    shows: Vec<widget.family.Drawn> = []
+    seen: widget.core.Seen
+    printed_facts: widget.core.Seen
+    selected: Option<draw.marks.Rect> = .None
+    lit: Option<draw.marks.Rect> = .None
+}
+priv fn placed_slot_key(p: Placed) -> draw.marks.Key { draw.marks.Key.of(("bars", "row", p.key.text.clone())) }
+priv fn placed_bar_key(p: Placed, axis: u64) -> draw.marks.Key { draw.marks.Key.of(("bars", "bar", p.key.text.clone())).child(axis) }
+
+/// All that placing a row reads.
+@derive(Copy)
+priv struct RowCx {
+    given: view BarsGiven
+    deal: view Deal
+    /// The split of the next hour.
+    later: view Deal
+    g: view Geo
+    axes: [AxisPlace]
+    before: view Before
+    bar_h: f32
+    body: draw.marks.Rect
+    list: view widget.core.ListState
+}
+/// A row on its way. `count`: how many marks and facts there are so far.
+priv struct Draft { height: f32, mid: f32, key: value.RowKey, plain: Vec<PlainMark>, runs: Vec<Run>, areas: Vec<(BarTarget, draw.marks.Rect)>, entering: Vec<(str, str)>, shows: Vec<widget.family.Drawn>, seen: widget.core.Seen, count: u64, is_sound: bool, is_open: bool }
+priv fn Draft.new(key: value.RowKey, height: f32) -> Draft { Draft { height, mid: draw.marks.midpoint(height, 0.0), key: key.clone(), plain: [], runs: [], areas: [], entering: [], shows: [], seen: widget.core.Seen.new(), count: 0, is_sound: true, is_open: false } }
+priv fn Draft.push_plain(mut r: Draft, move mark: PlainMark) {
+    let is_sound = match mark { .Focus(rect) => rect.is_finite(), .Rule { rect, .. } => rect.is_finite(), .Picture { rect, .. } => rect.is_finite(), .Words { at, .. } => at.x.is_finite() && at.y.is_finite() }
+    if !is_sound { r.is_sound = false }
+    r.plain.push(move mark)
+    r.count += 1
+}
+priv fn is_drawable(t: draw.marks.Tween<draw.marks.Rect>) -> bool { t.from.is_finite() && t.to.is_finite() }
+priv fn Draft.push(mut r: Draft, move mark: BarMark) {
+    let is_sound = match mark { .Bar { rect, .. } => is_drawable(rect), .Hatched { rect, .. } => is_drawable(rect), .Outline { rect, .. } => is_drawable(rect), .Tick { x, y0, y1, .. } => x.from.is_finite() && x.to.is_finite() && y0.is_finite() && y1.is_finite(), .Label { x, y, .. } => x.from.is_finite() && x.to.is_finite() && y.is_finite() }
+    if !is_sound { r.is_sound = false }
+    if !r.is_open { r.begin(.None, .None) }
+    r.runs[r.runs.len() - 1].marks.push(move mark)
+}
+/// What follows belongs to this place, until `finish`.
+priv fn Draft.begin(mut r: Draft, move owner: Option<BarTarget>, opening: Option<Opening>) {
+    if opening is .Some(own) { if !own.from.is_finite() { r.is_sound = false } }
+    r.runs.push(Run { owner, opening })
+    r.is_open = true
+}
+priv fn Draft.finish(mut r: Draft) { r.is_open = false }
+priv fn Draft.shows_as(mut r: Draft, fact: str, shown: widget.family.Shown) {
+    r.shows.push(widget.family.Drawn { subject: r.key.text.clone(), fact: fact.clone(), shown })
+    r.count += 1
+}
+priv fn Draft.show(mut r: Draft, fact: str, text: value.format.Formatted) { r.shows_as(fact, widget.family.Shown.of(text.look)) }
+/// A text that stands still, in the middle of the row.
+priv fn Draft.words(mut r: Draft, x: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
+    let y = widget.core.baseline(0.0, r.height, line)
+    r.push_plain(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink })
+}
+/// A text beside the end of a bar.
+priv fn Draft.label(mut r: Draft, axis: u64, x: draw.marks.Tween<f32>, move line: draw.text.Line, ink: draw.marks.Rgba) {
+    let y = widget.core.baseline(0.0, r.height, line)
+    r.push(.Label { axis, x, y, line, ink })
+}
+/// Several lines around the middle, each at `left` or ending at `right`.
+priv fn Draft.stack(mut r: Draft, move lines: Vec<draw.text.Line>, left: Option<f32>, right: f32, pitch: f32, ink: draw.marks.Rgba) {
+    let top = r.mid - draw.marks.midpoint(pitch * lines.len().to_f32(), 0.0)
+    for i in 0..lines.len() {
+        let y = widget.core.baseline(top + pitch * i.to_f32(), pitch, lines[i])
+        r.push_plain(.Words { at: draw.marks.Point { x: (left ?? right - lines[i].width).round(), y }, line: lines[i].clone(), ink })
+    }
+}
+priv fn Draft.bar_y(r: Draft, bar_h: f32) -> f32 { (r.mid - draw.marks.midpoint(bar_h, 0.0)).round() }
+/// The word for a figure that is not there, in place of its bar.
+priv fn Draft.missing(mut r: Draft, slot: draw.marks.Rect, text: value.format.Formatted, right: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some(slot.width().max(0.0)))
+    let x = if right { slot.x1 - line.width } else { slot.x0 }
+    r.words(x, line, cx.ink(cx.styles.missing.not_applicable_ink))
+}
+priv fn span_of(x0: f32, x1: f32, y: f32, height: f32) -> draw.marks.Rect { draw.marks.Rect.of(x0, y, x1, y + height) }
+/// A bar from nothing to these figures, now and at the next hour.
+priv fn lengths(now: f32, later: f32, y: f32, height: f32) -> draw.marks.Tween<draw.marks.Rect> { draw.marks.Tween { from: span_of(0.0, now, y, height), to: span_of(0.0, later, y, height) } }
+/// Even the smallest figure above nothing can be seen.
+priv fn no_less(x: f32, least: f32) -> f32 { if x > 0.0 { x.max(least) } else { 0.0 } }
+
+priv fn plot_slot(c: RowCx, height: f32) -> draw.marks.Rect { draw.marks.Rect.of(c.g.plot_left, 0.0, c.g.plot_right, height) }
+priv fn ink_or_missing(text: value.format.Formatted, own: draw.marks.Rgba, cx: widget.core.Cx) -> draw.marks.Rgba { if text.look.is_missing() { cx.ink(cx.styles.bars.missing_ink) } else { own } }
+
+/// Everything besides the bars that a race reads out: a shortfall, a note, and before them the figure.
+priv fn Draft.race_readout(mut r: Draft, said: Readout, g: Geo, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    let x = g.readout_x + g.readout_w
+    if said.shortfall is .Some(own) {
+        let text = words_text(own)
+        let line = cx.shape(text.drawn, .Data, .None)
+        x -= line.width
+        r.words(x, line, ink_or_missing(text, cx.ink(st.negative_ink), cx))
+        x -= st.readout_shortfall_gap
+    }
+    if said.note is .Some(own) {
+        let text = words_text(own)
+        let line = cx.shape(text.drawn, .Body, .None)
+        x -= line.width
+        r.words(x, line, ink_or_missing(text, cx.ink(st.secondary_ink), cx))
+        x -= st.readout_part_gap
+    }
+    if said.primary is .Some(own) {
+        let text = words_text(own)
+        let line = cx.shape(text.drawn, .Data, .Some((x - g.readout_x).max(0.0)))
+        r.words((x - line.width).round(), line, ink_or_missing(text, cx.ink(st.primary_ink), cx))
+    }
+}
+/// What is read out beside shares or two bars below each other.
+priv fn Draft.side_readout(mut r: Draft, said: Readout, g: Geo, ink: draw.marks.Rgba, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let .Some(own) = said.primary else { return }
+    let text = words_text(own)
+    r.words(g.readout_x, cx.fit_joined(text.drawn, .Data, g.readout_w.max(0.0)), ink_or_missing(text, ink, cx))
+    r.shows_as(READOUT, readout_shown(said))
+}
+
+/// A piece of a bar, as a part of its length from 0 to 1, or nothing where it is not known.
+priv struct Piece { key: str, paint: Option<widget.core.Paint>, fraction: Option<f64> }
+/// `index`: its part of this hour. `then`: that of the next.
+@derive(Copy)
+priv struct Span { index: Option<u64>, then: Option<u64>, paint: Option<widget.core.Paint>, from: (f64, f64), to: (f64, f64) }
+priv fn Span.rect(s: Span, y: f32, height: f32, gap: f64) -> draw.marks.Tween<draw.marks.Rect> {
+    draw.marks.Tween { from: span_of(s.from.0.to_f32(), (s.from.1 - gap).max(s.from.0).to_f32(), y, height), to: span_of(s.to.0.to_f32(), (s.to.1 - gap).max(s.to.0).to_f32(), y, height) }
+}
+/// Small pieces are drawn as long as can be seen, at the cost of the others.
+priv fn floored(fractions: [Option<f64>], least: f64) -> Vec<Option<f64>> {
+    let total: f64 = -0.0
+    for f in fractions { if f is .Some(x) { total += x } }
+    let lifted = [f is .Some(x) && x > 0.0 && x < least for f in fractions]
+    loop {
+        let count: f64 = 0.0
+        let rest: f64 = -0.0
+        for i in 0..fractions.len() { if lifted[i] { count += 1.0 } else if fractions[i] is .Some(x) { rest += x } }
+        let raised = count * least
+        if count == 0.0 || raised >= total || rest <= 0.0 { return fractions.to_vec() }
+        let scale = (total - raised) / rest
+        let more = false
+        for i in 0..fractions.len() {
+            if !lifted[i] && fractions[i] is .Some(x) { if x > 0.0 && x * scale < least { lifted[i] = true; more = true } }
+        }
+        if !more {
+            let out: Vec<Option<f64>> = []
+            for i in 0..fractions.len() { out.push(if fractions[i] is .Some(x) { .Some(if lifted[i] { least } else { x * scale }) } else { .None }) }
+            return out
+        }
+    }
+}
+priv fn held_pieces(pieces: [Piece], length: f64, least: f64) -> Vec<Option<f64>> {
+    let fractions = [piece.fraction for piece in pieces]
+    floored(fractions, if length > 0.0 { least / length } else { 0.0 })
+}
+/// Lays the pieces one after the other, for this hour and the next. Answers where they end, and whether one is not known.
+priv fn lay_pieces(now: [Piece], length: f64, next: Option<(Vec<Piece>, f64)>, least: f64) -> (Vec<Span>, (f64, f64), bool) {
+    let widths = held_pieces(now, length, least)
+    let (later, later_length): (Vec<Piece>, f64) = if next is .Some(own) { (own.0.clone(), own.1) } else { ([], length) }
+    let later_widths = held_pieces(later, later_length, least)
+    let order: Vec<(Option<u64>, Option<u64>)> = []
+    let unread = false
+    for k in 0..now.len() {
+        order.push((.Some(k), later.find_index { piece => piece.key == now[k].key }))
+        if now[k].fraction is .None { unread = true }
+    }
+    for k in 0..later.len() { if now.find_index({ piece => piece.key == later[k].key }) is .None { order.push((.None, .Some(k))) } }
+    let (at, at_later): (f64, f64) = (0.0, 0.0)
+    let out: Vec<Span> = []
+    for own in order {
+        let (width, is_known): (f64, bool) = if own.0 is .Some(k) { (widths[k] ?? 0.0, now[k].fraction is .Some(_)) } else { (0.0, true) }
+        let width_later = width
+        if next is .Some(_) {
+            width_later = 0.0
+            if own.1 is .Some(k) { width_later = if is_known { later_widths[k] ?? width } else { width } }
+        }
+        let (end, end_later) = ((at + width).min(1.0), (at_later + width_later).min(1.0))
+        if width > 0.0 || width_later > 0.0 {
+            let paint: Option<widget.core.Paint> = if own.0 is .Some(k) { now[k].paint } else { .None }
+            if paint is .None { if own.1 is .Some(k) { paint = later[k].paint } }
+            out.push(Span { index: own.0, then: own.1, paint, from: (at * length, end * length), to: (at_later * later_length, end_later * later_length) })
+        }
+        at = end
+        at_later = end_later
+    }
+    (out, (at * length, at_later * later_length), unread)
+}
+/// The parts that go out of this row, drawn where they shrink to.
+priv fn Draft.leave(mut r: Draft, going: [Going], radius: f32) {
+    for own in going {
+        r.begin(.Some(.Part(r.key.clone(), own.part.clone())), own.opening)
+        r.runs[r.runs.len() - 1].is_leaving = true
+        r.push(.Bar { axis: 0, rect: draw.marks.still(own.rect), colour: own.colour, corners: .Square, radius, half: .Both })
+        r.finish()
+    }
+}
+priv fn colour_of(paint: Option<widget.core.Paint>, own: draw.marks.Rgba, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } { if paint is .Some(held) { held.colour(cx.tokens) } else { own } }
+priv fn drawn_parts(spans: [Span], parts: [PartFact], y: f32, height: f32, colour: draw.marks.Rgba, cx: widget.core.Cx) -> Vec<DrawnPart> needs { sys.maths.C64 } {
+    let out: Vec<DrawnPart> = []
+    for s in spans { if s.index is .Some(k) { out.push(DrawnPart { part: parts[k].key.clone(), rect: s.rect(y, height, 0.0).from, colour: colour_of(s.paint, colour, cx) }) } }
+    out
+}
+priv fn rest_mark(from: (f64, f64), to: (f64, f64), y: f32, height: f32, radius: f32, cx: widget.core.Cx) -> BarMark {
+    let rect = draw.marks.Tween { from: span_of(from.0.to_f32(), from.1.to_f32(), y, height), to: span_of(to.0.to_f32(), to.1.to_f32(), y, height) }
+    .Hatched { axis: 0, rect, hatch: cx.hatch(cx.ink(cx.styles.bars.missing_mark), radius) }
+}
+
+/// The bar of a race split into its parts. `lengths`: of the whole bar now and later.
+priv fn Draft.race_parts(mut r: Draft, c: RowCx, facts: RowFacts, next: Option<RowFacts>, now: f64, then: f64, whole: (f64, f64), y: f32, radius: f32, colour: draw.marks.Rgba, cx: widget.core.Cx) needs { sys.maths.C64 } {
+    let st = cx.styles.bars
+    let a = c.axes[0]
+    let pieces = [race_piece(part, now) for part in facts.parts]
+    let ends: Option<(Vec<Piece>, f64)> = .None
+    if next is .Some(own) { if own.figure is .Some(figure) { if figure.amount() is .Some(_) { ends = .Some(([race_piece(part, then) for part in own.parts], whole.1)) } } }
+    let has_ends = ends is .Some(_)
+    let (spans, end, unread) = lay_pieces(pieces, whole.0, ends, a.worth(st.min_bar + st.segment_gap).to_f64())
+    let ends_at = (whole.0, if has_ends { whole.1 } else { whole.0 })
+    let has_reason = facts.figure is .Some(figure) && figure.figure.reason() is .Some(_)
+    let has_rest = (unread || has_reason) && (end.0 < ends_at.0 || end.1 < ends_at.1)
+    let gap = a.worth(st.segment_gap).to_f64()
+    let drawn = drawn_parts(spans, facts.parts, y, c.bar_h, colour, cx)
+    let (opened, going) = openings(c.before, r.key, drawn, a.origin)
+    r.leave(going, radius)
+    let at: u64 = 0
+    for k in 0..spans.len() {
+        let s = spans[k]
+        let is_last = k + 1 == spans.len() && !has_rest
+        let own_colour = colour_of(s.paint, colour, cx)
+        let rect = s.rect(y, c.bar_h, if is_last { 0.0 } else { gap })
+        let pattern: widget.core.Pattern = .Solid
+        if s.index is .Some(i) {
+            r.begin(.Some(.Part(r.key.clone(), facts.parts[i].key.clone())), opened[at])
+            at += 1
+            pattern = deal_pattern(c.deal, c.given.now.spec, facts.parts[i].key)
+        } else { r.begin(.None, .None) }
+        if pattern is .Hatched { r.push(.Hatched { axis: 0, rect, hatch: cx.hatch(own_colour, radius) }) } else {
+            r.push(.Bar { axis: 0, rect, colour: own_colour, corners: if is_last { .RoundRight } else { .Square }, radius, half: .Both })
+            if pattern is .Striped { r.push(.Hatched { axis: 0, rect, hatch: cx.stripes(radius) }) }
+        }
+        r.finish()
+        if s.index is .Some(i) { r.show(facts.parts[i].key, facts.parts[i].count.text) }
+    }
+    if has_rest {
+        r.push(rest_mark((end.0, ends_at.0), (end.1, ends_at.1.max(end.1)), y, c.bar_h, radius, cx))
+        r.finish()
+        for part in facts.parts { if part.count.amount() is .None { r.show(part.key, part.count.text) } }
+    }
+}
+priv fn race_piece(part: PartFact, total: f64) -> Piece {
+    let fraction: Option<f64> = .None
+    if part.count.amount() is .Some(x) { fraction = .Some(if total > 0.0 { (x.max(0.0) / total).clamp(0.0, 1.0) } else { 0.0 }) }
+    Piece { key: part.key.clone(), paint: part.paint, fraction }
+}
+priv fn amount_or(fact: Option<widget.family.Fact>, other: f64) -> f64 { if fact is .Some(own) { own.amount() ?? other } else { other } }
+
+priv fn Draft.race(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, bar_colour: draw.marks.Rgba, colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let (g, a) = (c.g, c.axes[0])
+    let spec = c.given.now.spec
+    let ink = cx.ink(st.primary_ink)
+    let .Some(figure) = facts.figure else { return }
+    let text = figure.text
+    let next = later.clone()
+    if !facts.parts.is_empty() { if later is .Some(own) { if !(facts_splits(facts) && facts_splits(own)) { next = .None } } }
+    if text.look.is_missing() {
+        r.missing(plot_slot(c, height), text, false, cx)
+        r.show(VALUE, text)
+        return
+    }
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let now = amount_or(facts.figure, 0.0).max(0.0)
+    let then = (if next is .Some(own) { amount_or(own.figure, now) } else { now }).max(0.0)
+    let least = a.worth(st.min_bar).to_f64()
+    let length: f64 = if now > 0.0 { now.max(least) } else { 0.0 }
+    let length_later: f64 = if then > 0.0 { then.max(least) } else { 0.0 }
+    let y = r.bar_y(c.bar_h)
+    if spec.tracks { r.push(.Bar { axis: 0, rect: draw.marks.still(span_of(0.0, a.target, y, c.bar_h)), colour: cx.ink(st.track_ground), corners: .Round, radius, half: .Both }) }
+    r.finish()
+    if !facts.parts.is_empty() && facts.withheld is .None { r.race_parts(c, facts, next, now, then, (length, length_later), y, radius, colour, cx) } else {
+        r.begin(if spec.ranks { .Some(.Row(r.key.clone())) } else { .None }, .None)
+        r.push(.Bar { axis: 0, rect: lengths(length.to_f32(), length_later.to_f32(), y, c.bar_h), colour: bar_colour, corners: .RoundRight, radius, half: .Both })
+        r.finish()
+        if facts.withheld is .Some(_) { r.shows_as("composition", .Withheld) }
+        if facts.unsplit is .Some(_) { r.shows_as("composition", .Missing) }
+    }
+    let end = draw.marks.Tween { from: length.to_f32(), to: length_later.to_f32() }
+    let in_shortage = false
+    if facts.target is .Some(need) { if need.amount() is .Some(n) { if n > 0.0 {
+        let n_then = n
+        if next is .Some(own) { n_then = amount_or(own.target, n) }
+        let x = draw.marks.Tween { from: n.to_f32(), to: n_then.to_f32() }
+        if n > length || n_then > length_later {
+            in_shortage = n > length
+            let opening = draw.marks.Tween { from: span_of(length.to_f32(), n.max(length).to_f32(), y, c.bar_h), to: span_of(length_later.to_f32(), n_then.max(length_later).to_f32(), y, c.bar_h) }
+            r.push(.Bar { axis: 0, rect: opening, colour: cx.ink(st.need_tint).with_alpha(st.need_fill_opacity), corners: .RoundRight, radius, half: .Both })
+            r.push(.Outline { axis: 0, rect: opening, colour: cx.ink(st.negative_mark), width: st.paired_outline, radius })
+            r.push(.Tick { axis: 0, x, y0: y + radius, y1: y + c.bar_h - radius, width: st.target_tick, colour: cx.ink(st.negative_mark) })
+            if facts.lack is .Some(own) { r.show("shortfall", own.text) }
+        } else { r.push(.Tick { axis: 0, x, y0: y - st.target_overhang, y1: y + c.bar_h + st.target_overhang, width: st.target_tick, colour: ink }) }
+        r.show("target", need.text)
+        end = draw.marks.Tween { from: end.from.max(x.from), to: end.to.max(x.to) }
+    } } }
+    if g.show_readout && readout_is_there(facts.readout) {
+        r.race_readout(facts.readout, g, cx)
+        r.shows_as(READOUT, readout_shown(facts.readout))
+    } else {
+        let line = cx.shape(geo_figure(g, figure.figure, figure.format).drawn, st.value_font, .None)
+        let width = line.width
+        let tip = a.px(end.from)
+        let fits_inside = tip - g.plot_left >= width + st.value_inside_pad + st.value_inside_pad
+        let is_outside = match st.value_placement { .Auto => tip + st.value_gap + width <= g.right || !fits_inside, .Outside => true, .Inside => !fits_inside }
+        if is_outside { r.label(0, end, widget.family.shifted(line, st.value_gap), if text.look is .Zero { cx.ink(st.secondary_ink) } else { ink }) } else {
+            let on = if in_shortage { ink } else { widget.core.readable_on(bar_colour, cx.ink(.FillInkLight), cx.ink(.FillInkDark)) }
+            r.label(0, end, widget.family.shifted(line, -(width + st.value_inside_pad)), on)
+        }
+    }
+    r.finish()
+    r.show(VALUE, text)
+}
+
+/// All shares as whole numbers of percent that add up to 100, if each is one.
+priv fn whole_shares(parts: [PartFact]) -> Option<Vec<u32>> {
+    let fractions: Vec<f64> = []
+    for part in parts {
+        let .Some(share) = part.share else { return .None }
+        if !share.prints_whole() { return .None }
+        let .Some(own) = share.fraction() else { return .None }
+        fractions.push(own)
+    }
+    value.format.whole_percents(fractions)
+}
+priv fn share_words(share: widget.family.Share, whole: Option<Vec<u32>>, at: u64) -> str {
+    if whole is .Some(all) { if at < all.len() { return value.format.percent_text(all[at]) } }
+    share.text.drawn.clone()
+}
+/// The largest shares in one line, as many as fit.
+priv fn leading_shares(parts: [PartFact], whole: Option<Vec<u32>>, width: f32, cx: widget.core.Cx) -> Option<str> needs { draw.text.Measure } {
+    let sizes = [if part.share is .Some(share) { share.fraction() ?? 0.0 } else { 0.0 } for part in parts]
+    let order = [i for i in 0..parts.len() if sizes[i] > 0.0]
+    order.sort_by({ a, b => game.number.total_cmp(sizes[b], sizes[a]) })
+    let out = ""
+    for i in order {
+        let .Some(share) = parts[i].share else { continue }
+        let label = "${parts[i].count.label} ${share_words(share, whole, i)}"
+        let next = if out.is_empty() { label } else { "$out  ·  $label" }
+        if !out.is_empty() && cx.width(next, .Label) > width { break }
+        out = next
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+priv fn share_piece(part: PartFact) -> Piece { Piece { key: part.key.clone(), paint: part.paint, fraction: if part.share is .Some(share) { share.fraction() } else { .None } } }
+
+priv fn Draft.shares(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let (g, a) = (c.g, c.axes[0])
+    let spec = c.given.now.spec
+    let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
+    let .Some(whole) = facts.figure else { return }
+    let is_held = facts.withheld is .Some(_) || facts.unsplit is .Some(_)
+    let percents = whole_shares(facts.parts)
+    if g.share_detail {
+        let summary: Option<str> = if is_held { .None } else { leading_shares(facts.parts, percents, g.right - g.name_x, cx) }
+        if summary is .None { if facts.readout.primary is .Some(said) { summary = .Some(words_text(said).drawn) } }
+        if summary is .Some(words) {
+            let line = widget.family.clip_label(words, .Label, (g.right - g.name_x).max(0.0), cx)
+            let y = widget.core.baseline(0.0, r.height, line) + draw.marks.midpoint(height, 0.0)
+            r.push_plain(.Words { at: draw.marks.Point { x: g.name_x, y }, line, ink: muted })
+        }
+    }
+    let y = r.bar_y(c.bar_h)
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let plot = span_of(g.plot_left, g.plot_right, y, c.bar_h)
+    r.areas.push((.Row(r.key.clone()), draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)))
+    let amount: Option<f64> = .None
+    if whole.amount() is .Some(x) { if x > 0.0 { amount = .Some(x) } }
+    let is_missing = whole.text.look.is_missing()
+    let tip: Option<draw.marks.Tween<f32>> = .None
+    if is_missing || is_held {
+        if is_missing || amount is .Some(_) { r.push(.Bar { axis: 0, rect: draw.marks.still(span_of(0.0, a.target, y, c.bar_h)), colour: cx.ink(st.track_ground), corners: .Round, radius, half: .Both }) }
+        r.finish()
+        if !is_missing || !g.show_readout || facts.readout.primary is .None {
+            // Why a missing whole cannot be split is said in the hover card alone.
+            let line = cx.shape(if is_missing && is_held { value.missing.BLANK } else { whole.text.drawn }, .Label, .Some(plot.width()))
+            r.words(plot.centre().x - draw.marks.midpoint(line.width, 0.0), line, if is_missing { cx.ink(st.missing_ink) } else { ink })
+        }
+        if facts.withheld is .Some(_) { r.shows_as("composition", .Withheld) }
+        if facts.unsplit is .Some(_) { r.shows_as("composition", .Missing) }
+        if !is_missing || !is_held { r.show(WHOLE, whole.text) }
+    } else if amount is .Some(size) { tip = r.share_parts(c, facts, later, percents, size, y, radius, colour, cx) } else {
+        r.show(WHOLE, whole.text)
+        if !g.show_readout && !g.share_detail { r.words(plot.x0 + st.name_gap, cx.shape(whole.text.drawn, st.share_total_font, .Some(plot.width())), muted) }
+    }
+    if !g.show_readout { return }
+    if facts.readout.primary is .Some(_) { r.side_readout(facts.readout, g, ink, cx); return }
+    let line = cx.shape(geo_figure(g, whole.figure, whole.format).drawn, st.share_total_font, .Some(g.readout_w.max(0.0)))
+    let total_ink = ink_or_missing(whole.text, ink, cx)
+    if tip is .Some(end) {
+        r.label(0, end, widget.family.shifted(line, st.name_gap), total_ink)
+        r.finish()
+    } else { r.words(g.readout_x, line, total_ink) }
+}
+/// Answers where the bar ends if its whole is written there.
+priv fn Draft.share_parts(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, percents: Option<Vec<u32>>, amount: f64, y: f32, radius: f32, colour: draw.marks.Rgba, cx: widget.core.Cx) -> Option<draw.marks.Tween<f32>> needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let (g, a) = (c.g, c.axes[0])
+    let spec = c.given.now.spec
+    let next: Option<RowFacts> = .None
+    if later is .Some(own) { if facts_splits(facts) && facts_splits(own) { next = later.clone() } }
+    let length: f64 = if spec.counts { amount } else { 1.0 }
+    let length_later: f64 = if !spec.counts { 1.0 } else if next is .Some(own) { amount_or(own.figure, length) } else { length }
+    let pieces = [share_piece(part) for part in facts.parts]
+    let ends: Option<(Vec<Piece>, f64)> = if next is .Some(own) { .Some(([share_piece(part) for part in own.parts], length_later)) } else { .None }
+    let (spans, end, unread) = lay_pieces(pieces, length, ends, a.worth(st.min_bar + st.segment_gap).to_f64())
+    let has_reason = facts.figure is .Some(whole) && whole.figure.reason() is .Some(_)
+    let has_rest = (unread || has_reason) && (end.0 < length || end.1 < length_later)
+    let gap = a.worth(st.segment_gap).to_f64()
+    let (opened, going) = openings(c.before, r.key, drawn_parts(spans, facts.parts, y, c.bar_h, colour, cx), a.origin)
+    r.leave(going, radius)
+    let at: u64 = 0
+    for k in 0..spans.len() {
+        let s = spans[k]
+        let (is_first, is_last) = (k == 0, k + 1 == spans.len() && !has_rest)
+        let own_colour = colour_of(s.paint, colour, cx)
+        if !spec.counts && spec.readout_header is .Some(_) && spans.len() == 1 && !has_rest { own_colour = widget.core.mix(own_colour, cx.ink(st.track_ground), st.single_share_track_opacity) }
+        let corners: draw.marks.Corners = if is_first && is_last { .Round } else if is_first { .RoundLeft } else if is_last { .RoundRight } else { .Square }
+        let rect = s.rect(y, c.bar_h, if is_last { 0.0 } else { gap })
+        let .Some(i) = s.index else {
+            let owner: Option<BarTarget> = .None
+            if next is .Some(own) { if s.then is .Some(n) {
+                r.entering.push((own.parts[n].key.clone(), own.parts[n].count.label.clone()))
+                owner = .Some(.Part(r.key.clone(), own.parts[n].key.clone()))
+            } }
+            r.begin(owner, .None)
+            r.push(.Bar { axis: 0, rect, colour: own_colour, corners, radius, half: .Both })
+            r.finish()
+            continue
+        }
+        let part = facts.parts[i]
+        r.begin(.Some(.Part(r.key.clone(), part.key.clone())), opened[at])
+        at += 1
+        let pattern = deal_pattern(c.deal, spec, part.key)
+        if pattern is .Hatched { r.push(.Hatched { axis: 0, rect, hatch: cx.hatch(own_colour, radius) }) } else { r.push(.Bar { axis: 0, rect, colour: own_colour, corners, radius, half: .Both }) }
+        let (x0, x1) = (s.from.0.to_f32(), s.from.1.to_f32())
+        let px = a.px(x1) - a.px(x0) - st.segment_gap
+        let label: Option<draw.text.Line> = .None
+        if part.share is .Some(share) { if !g.share_detail && spec.segment_labels && px >= st.segment_label_min {
+            let line = cx.shape(share_words(share, percents, i), st.segment_label_font, .None)
+            if line.width <= px - st.segment_label_pad - st.segment_label_pad { label = .Some(line) }
+        } }
+        let middle = draw.marks.Tween { from: midpoint64(s.from.0, s.from.1).to_f32(), to: midpoint64(s.to.0, s.to.1).to_f32() }
+        if pattern is .Striped {
+            // The stripes leave out the label.
+            if label is .Some(line) {
+                let per_px: f32 = if a.px(x1) > a.px(x0) { (x1 - x0) / (a.px(x1) - a.px(x0)) } else { 0.0 }
+                let half = (draw.marks.midpoint(line.width, 0.0) + st.segment_label_pad) * per_px
+                r.push(.Hatched { axis: 0, rect: draw.marks.Tween { from: left_of(rect.from, middle.from - half), to: left_of(rect.to, middle.to - half) }, hatch: cx.stripes(radius) })
+                r.push(.Hatched { axis: 0, rect: draw.marks.Tween { from: right_of(rect.from, middle.from + half), to: right_of(rect.to, middle.to + half) }, hatch: cx.stripes(radius) })
+            } else { r.push(.Hatched { axis: 0, rect, hatch: cx.stripes(radius) }) }
+        }
+        if part.share is .Some(share) {
+            if label is .Some(line) {
+                r.seen.shows(fact_of_part(SHARE, part.key), share.text.drawn)
+                let width = line.width
+                r.label(0, middle, widget.family.shifted(line, -draw.marks.midpoint(width, 0.0)), widget.core.readable_on(own_colour, cx.ink(.FillInkLight), cx.ink(.FillInkDark)))
+            }
+            r.show("${part.key} share", share.text)
+        }
+        r.finish()
+    }
+    if has_rest {
+        r.push(rest_mark((end.0, length), (end.1, length_later), y, c.bar_h, radius, cx))
+        r.finish()
+        for part in facts.parts { if share_piece(part).fraction is .None { r.show(part.key, part.count.text) } }
+    }
+    if facts.figure is .Some(whole) { r.show(WHOLE, whole.text) }
+    if spec.counts && g.tips { .Some(draw.marks.Tween { from: length.to_f32(), to: length_later.to_f32() }) } else { .None }
+}
+priv fn midpoint64(a: f64, b: f64) -> f64 { (a + b) / 2.0 }
+priv fn left_of(rect: draw.marks.Rect, x: f32) -> draw.marks.Rect { rect.with_x(rect.x0, x.clamp(rect.x0, rect.x1)) }
+priv fn right_of(rect: draw.marks.Rect, x: f32) -> draw.marks.Rect { rect.with_x(x.clamp(rect.x0, rect.x1), rect.x1) }
+
+priv fn plot_amount(fact: Option<widget.family.Fact>, other: f32) -> f32 { if fact is .Some(own) { length_of(own, other) } else { other } }
+/// How long a figure is drawn: nothing below zero, and `other` where it is not known.
+priv fn length_of(fact: widget.family.Fact, other: f32) -> f32 { if fact.amount() is .Some(x) { x.max(0.0).to_f32() } else { other } }
+priv const SIDE_LEFT: widget.core.Paint = .Series(1)
+priv const SIDE_RIGHT: widget.core.Paint = .Series(0)
+priv fn Draft.paired(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let g = c.g
+    let y = r.bar_y(c.bar_h)
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let muted = cx.ink(st.secondary_ink)
+    for axis in 0..2u64 {
+        let is_right = axis == 1
+        let .Some(fact) = (if is_right { facts.right.clone() } else { facts.left.clone() }) else { continue }
+        let now = length_of(fact, 0.0)
+        let then = now
+        if later is .Some(own) { then = plot_amount(if is_right { own.right } else { own.left }, now) }
+        let text = geo_figure(g, fact.figure, fact.format)
+        let least = c.axes[axis].worth(st.min_bar)
+        let is_drawn = !text.look.is_missing() && (now > 0.0 || then > 0.0)
+        if is_drawn { r.push(.Bar { axis, rect: lengths(no_less(now, least), no_less(then, least), y, c.bar_h), colour: (if is_right { SIDE_RIGHT } else { SIDE_LEFT }).colour(cx.tokens), corners: if is_right { .RoundRight } else { .RoundLeft }, radius, half: .Both }) }
+        if !g.show_pair { continue }
+        let line = cx.shape(if text.drawn.is_empty() { "–" } else { text.drawn }, st.value_font, .None)
+        let end = if is_drawn { draw.marks.Tween { from: no_less(now, least), to: no_less(then, least) } } else { draw.marks.still(0.0f32) }
+        let by = if is_right { g.gap } else { -(line.width + g.gap) }
+        r.label(axis, end, widget.family.shifted(line, by), ink_or_missing(text, muted, cx))
+        r.show(if is_right { RIGHT } else { LEFT }, text)
+        if !text.look.is_missing() { r.seen.shows(fact_of(if is_right { RIGHT } else { LEFT }), text.drawn) }
+    }
+    r.finish()
+    if g.show_readout && facts.ratio is .Some(ratio) {
+        let said = ratio.0.text(ratio.1)
+        let is_unknown = ratio.0 is .Unknown(_)
+        r.words(g.readout_x, cx.shape(if said.is_empty() { "–" } else { said }, .Data, .None), if is_unknown { cx.ink(st.missing_ink) } else if ratio.0 is .Undivided { muted } else { cx.ink(st.primary_ink) })
+        r.shows_as(RATIO_FACT, if is_unknown { .Missing } else { .Exact })
+        if !is_unknown { r.seen.shows(fact_of(RATIO_FACT), said) }
+    }
+    r.areas.push((.Side(r.key.clone(), .Left), draw.marks.Rect.of(c.body.x0, 0.0, g.centre, height)))
+    r.areas.push((.Side(r.key.clone(), .Right), draw.marks.Rect.of(g.centre, 0.0, c.body.x1, height)))
+}
+priv fn Draft.stacked_pair(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, bar_colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    let (g, a) = (c.g, c.axes[0])
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let .Some(left) = facts.left else { return }
+    let .Some(right) = facts.right else { return }
+    if left.text.look.is_missing() && right.text.look.is_missing() {
+        r.missing(plot_slot(c, height), right.text, false, cx)
+        r.show(RIGHT, right.text)
+        r.show(LEFT, left.text)
+    } else {
+        let least = a.worth(st.min_bar)
+        for is_solid in [true, false] {
+            let fact = if is_solid { right } else { left }
+            let field = if is_solid { RIGHT } else { LEFT }
+            let y = if is_solid { (r.mid - c.bar_h - st.stacked_pair_gap).round() } else { (r.mid + st.stacked_pair_gap).round() }
+            if fact.text.look.is_missing() {
+                r.push_plain(.Rule { rect: draw.marks.Rect.from_size(g.plot_left, y, cx.styles.table.partial_tab_h, c.bar_h), role: st.missing_mark })
+                r.show(field, fact.text)
+                continue
+            }
+            let now = length_of(fact, 0.0)
+            let then = now
+            if later is .Some(own) { then = plot_amount(if is_solid { own.right } else { own.left }, now) }
+            if now > 0.0 || then > 0.0 {
+                let rect = lengths(no_less(now, least), no_less(then, least), y, c.bar_h)
+                if is_solid { r.push(.Bar { axis: 0, rect, colour: bar_colour, corners: .RoundRight, radius, half: .Both }) } else { r.push(.Outline { axis: 0, rect, colour: bar_colour, width: st.stacked_pair_outline, radius }) }
+            }
+            r.show(field, fact.text)
+        }
+    }
+    r.finish()
+    r.areas.push((.Row(r.key.clone()), draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)))
+    if g.show_readout { r.side_readout(facts.readout, g, cx.ink(st.primary_ink), cx) }
+}
+
+priv fn Draft.split(mut r: Draft, c: RowCx, row: BarRow, facts: RowFacts, later: Option<RowFacts>, is_same: bool, bar_colour: draw.marks.Rgba, colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.bars
+    let g = c.g
+    let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let y = r.bar_y(c.bar_h)
+    if facts.figure is .Some(own) {
+        if own.text.look.is_missing() {
+            r.missing(plot_slot(c, height), own.text, true, cx)
+            r.show("ours", own.text)
+        } else {
+            let now = length_of(own, 0.0)
+            let then = if later is .Some(next) { plot_amount(next.figure, now) } else { now }
+            r.push(.Bar { axis: 0, rect: lengths(now, then, y, c.bar_h), colour: bar_colour, corners: .RoundLeft, radius, half: .Both })
+            let line = cx.shape(own.text.drawn, st.value_font, .None)
+            r.words((g.centre - st.split_value_inset - line.width).round(), line, if own.text.look is .Zero { muted } else { ink })
+            r.show("ours", own.text)
+            r.seen.shows(fact_of("ours"), own.text.drawn)
+        }
+        r.areas.push((.Row(r.key.clone()), draw.marks.Rect.of(c.body.x0, 0.0, g.centre, height)))
+    }
+    r.finish()
+    let .Some(theirs) = facts.theirs else { return }
+    let .Some(them) = row.opponent else { return }
+    let fact = theirs.1
+    if fact.text.look.is_missing() {
+        r.missing(draw.marks.Rect.of(g.right_plot_left, 0.0, g.right_plot_right, height), fact.text, false, cx)
+        r.show("theirs", fact.text)
+    } else {
+        let now = length_of(fact, 0.0)
+        let then = now
+        if later is .Some(next) { if is_same { if next.theirs is .Some(own) { then = length_of(own.1, now) } } }
+        r.push(.Bar { axis: 1, rect: lengths(now, then, y, c.bar_h), colour: colour_of(deal_opponent_paint(c.deal, them, .Role(st.other_part_mark)), colour, cx), corners: .RoundRight, radius, half: .Both })
+        r.finish()
+        r.words((g.centre + st.split_value_inset).round(), cx.shape(fact.text.drawn, st.value_font, .None), if fact.text.look is .Zero { muted } else { ink })
+        r.show("theirs", fact.text)
+        r.seen.shows(fact_of("theirs"), fact.text.drawn)
+    }
+    let name = widget.family.name_text(theirs.0)
+    let is_flag = them.art is .Some(art) && art.is_flag()
+    let pitch = cx.letters(st.name_font).line_height
+    let name_ink = if name.look.is_missing() { muted } else { ink }
+    let lines = wrap_beside(name.drawn, st.name_font, g.right_name_w, (height / pitch).floor().to_u64(), is_flag, g.names, cx)
+    let is_named = !lines.is_empty()
+    let end = g.right_name_x + g.right_name_w
+    if is_named { r.stack(lines, .None, end, pitch, name_ink) } else if cx.fit_beside(name.drawn, st.name_font, g.right_name_w, is_flag, g.names) is .Some(line) {
+        r.words(end - line.width, line, name_ink)
+        is_named = true
+    }
+    if them.art is .Some(art) {
+        r.push_plain(.Picture { rect: draw.marks.Rect.from_size(g.right - g.media_w, (r.mid - draw.marks.midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h), art: art.clone(), is_alone: !is_named })
+        if widget.core.unshown(art) is .Some(_) { r.shows_as("opponent art", .Missing) }
+    }
+    r.areas.push((.Opponent(r.key.clone(), .Some(them.key.clone())), draw.marks.Rect.of(g.centre, 0.0, c.body.x1, height)))
+}
+/// A name in several lines beside its flag, unless flags stand alone.
+priv fn wrap_beside(text: str, role: draw.style.TypeRole, width: f32, most: u64, is_flag: bool, set: widget.core.FlagSet, cx: widget.core.Cx) -> Vec<draw.text.Line> needs { draw.text.Measure } { if is_flag && set is .Bare { [] } else { cx.wrap_within(text, role, width, most) } }
+
+priv fn Draft.net(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, bar_colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    let (g, a) = (c.g, c.axes[0])
+    let spec = c.given.now.spec
+    let muted = cx.ink(st.secondary_ink)
+    let radius = cx.radius(st.bar_radius).min(c.bar_h * st.bar_radius_cap_ratio)
+    let .Some(own) = facts.figure else { return }
+    let text = geo_figure(g, own.figure, own.format)
+    let (rising, falling) = if spec.balance { (cx.ink(st.surplus_mark), cx.ink(st.shortage_mark)) } else { (bar_colour, cx.ink(st.negative_mark)) }
+    if text.look.is_missing() { r.missing(plot_slot(c, height), text, false, cx) } else {
+        let now = amount_or(facts.figure, 0.0).to_f32()
+        let then = now
+        if later is .Some(next) { if next.figure is .Some(figure) { if figure.amount() is .Some(x) { then = x.to_f32() } } }
+        let least = a.worth(st.min_bar)
+        let rect = lengths(signed_length(now, least), signed_length(then, least), r.bar_y(c.bar_h), c.bar_h)
+        if now * then < 0.0 {
+            r.push(.Bar { axis: 0, rect, colour: rising, corners: .RoundRight, radius, half: .Above })
+            r.push(.Bar { axis: 0, rect, colour: falling, corners: .RoundLeft, radius, half: .Below })
+        } else if now != 0.0 || then != 0.0 {
+            let is_below = if now != 0.0 { now < 0.0 } else { then < 0.0 }
+            r.push(.Bar { axis: 0, rect, colour: if is_below { falling } else { rising }, corners: if is_below { .RoundLeft } else { .RoundRight }, radius, half: .Both })
+        }
+    }
+    r.finish()
+    let tone = cx.ink(st.primary_ink)
+    if text.look.is_missing() { tone = cx.ink(st.missing_ink) } else if own.amount() is .Some(x) { if x < 0.0 { tone = cx.ink(st.negative_ink) } else if x == 0.0 { tone = muted } else if spec.balance { tone = cx.ink(st.positive_ink) } }
+    r.words(g.readout_x, cx.shape(text.drawn, .Data, .None), tone)
+    r.show(VALUE, text)
+    if g.show_pair {
+        let width = draw.marks.midpoint(g.pair_w - st.net_gap, 0.0)
+        for is_out in [false, true] {
+            let .Some(fact) = (if is_out { facts.outflow.clone() } else { facts.inflow.clone() }) else { continue }
+            let shown = geo_figure(g, fact.figure, fact.format)
+            let end = if is_out { g.pair_x + g.pair_w } else { g.pair_x + width }
+            r.words(end - width, cx.shape(shown.drawn, .Data, .None), if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted })
+            r.show(if is_out { "out" } else { "in" }, shown)
+            if !shown.look.is_missing() { r.seen.shows(fact_of(if is_out { "outflow" } else { "inflow" }), shown.drawn) }
+        }
+    }
+    r.areas.push((.Row(r.key.clone()), draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)))
+}
+priv fn signed_length(x: f32, least: f32) -> f32 { if x == 0.0 { 0.0 } else if x > 0.0 { x.max(least) } else { -((-x).max(least)) } }
+
+priv const UNDRAWABLE: str = "This row's figures are too large or too small to draw."
+/// The name of a row about two countries, with the first one cut so that both can be read.
+priv fn pair_within(name: str, role: draw.style.TypeRole, room: f32, cx: widget.core.Cx) -> Option<draw.text.Line> needs { draw.text.Measure } {
+    let join = " → "
+    let at = std.text.find(name, join) catch { std.NotFound {} => return .None }
+    if cx.width(name, role) <= room { return .None }
+    let (from, to) = ("${name[..at]}", "${name[at + join.len()..]}")
+    let words = std.text.split(from, " ")
+    let kept = words.len()
+    while kept > 1 {
+        kept -= 1
+        let text = "${std.text.join(words.view_of()[..kept].to_vec(), " ")}…$join$to"
+        if cx.width(text, role) <= room { return .Some(cx.shape(text, role, .None)) }
+    }
+    .None
+}
+/// Rank, flags and name. Answers the name for a screen reader and whether it is missing.
+priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, cx: widget.core.Cx) -> (str, bool) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.bars
+    let g = c.g
+    let spec = c.given.now.spec
+    let row = c.given.now.rows[i]
+    let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
+    if c.list.keyboard && c.list.focus is .Some(key) { if holds_key(c.given, row, key) { r.push_plain(.Focus(draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height))) } }
+    if st.show_row_rules && spec.form is .Net | .Paired && !is_last { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
+    if given_click(c.given, i) is .Some(_) {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        r.words(g.right + cx.drill_cue_width() - cue.width, cue, cx.ink(cx.styles.legend.hidden_ink))
+    }
+    let name = value.format.name_or_tag(widget.family.name_text(row.name), tag_beside(row))
+    let is_missing = name.look.is_missing()
+    if row.rank is .Some(place) {
+        r.words(g.rank_x, cx.shape(rank_text((place, is_tied(c.given.now.rows, i))), st.rank_font, .None), cx.ink(st.rank_ink))
+        r.shows_as(RANK, .Exact)
+    } else if spec.ranks && spec.unranked is .Some(_) {
+        if g.ranked { r.words(g.rank_x, cx.shape(value.missing.BLANK, st.rank_font, .None), cx.ink(st.rank_ink)) }
+        r.shows_as(RANK, .Withheld)
+    }
+    let is_alone = g.name_w <= 0.0
+    if row.art is .Some(art) {
+        let (w, h) = if spec.form is .Net { (st.net_art_size, st.net_art_size) } else { (st.flag_w, st.flag_h) }
+        r.push_plain(.Picture { rect: draw.marks.Rect.from_size(g.media_x, (r.mid - draw.marks.midpoint(h, 0.0)).round(), w, h), art: art.clone(), is_alone: is_alone || art.is_flag() && g.names is .Bare })
+        if widget.core.unshown(art) is .Some(_) { r.shows_as("art", .Missing) }
+    }
+    if spec.form is .Race { if row.pair_art is .Some(art) {
+        let arrow = cx.shape(PAIRED, st.name_font, .None)
+        let x = g.media_x + st.flag_w + st.pair_gap
+        let rect = draw.marks.Rect.from_size(x + arrow.width + st.pair_gap, (r.mid - draw.marks.midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h)
+        r.words(x, arrow, muted)
+        r.push_plain(.Picture { rect, art: art.clone(), is_alone: is_alone || art.is_flag() && g.names is .Bare })
+    } }
+    let is_flag = !spec.require_names && row.art is .Some(art) && art.is_flag()
+    let pitch = cx.letters(st.name_font).line_height
+    let own_ink = if is_missing { muted } else { ink }
+    let lines: Vec<draw.text.Line> = []
+    if is_flag && g.names is .Named { if pair_within(name.drawn, st.name_font, g.name_w, cx) is .Some(line) { lines.push(line) } }
+    if lines.is_empty() && g.name_w > 0.0 { lines = wrap_beside(name.drawn, st.name_font, g.name_w, (r.height / pitch).floor().to_u64(), is_flag, g.names, cx) }
+    if !lines.is_empty() {
+        r.stack(lines, .Some(g.name_x), 0.0, pitch, own_ink)
+        r.show("name", name)
+    } else if g.name_w > 0.0 {
+        let line: Option<draw.text.Line> = if is_flag { cx.fit_beside(name.drawn, st.name_font, g.name_w, true, g.names) } else { .Some(cx.fit_words(name.drawn, st.name_font, g.name_w) ?? widget.family.clip_label(name.drawn, st.name_font, g.name_w, cx)) }
+        if line is .Some(own) {
+            r.words(g.name_x, own, own_ink)
+            r.show("name", name)
+        }
+    }
+    (name.spoken, is_missing)
+}
+/// Whether a place that can be pointed at is in this row.
+priv fn holds_key(given: BarsGiven, row: BarRow, key: draw.marks.Key) -> bool { row_target(given, row, key) is .Some(_) }
+priv fn row_target(given: BarsGiven, row: BarRow, key: draw.marks.Key) -> Option<BarTarget> {
+    let own: Vec<BarTarget> = [.Row(row.key.clone())]
+    match given.now.spec.form {
+        .Paired => { own.push(.Side(row.key.clone(), .Left)); own.push(.Side(row.key.clone(), .Right)) }
+        .Split => own.push(.Opponent(row.key.clone(), if row.opponent is .Some(them) { .Some(them.key.clone()) } else { .None }))
+        _ => {}
+    }
+    for target in own { if target.key() == key { return .Some(target.clone()) } }
+    if !(given.now.spec.form is .Race | .Shares | .Stacked) { return .None }
+    for part in given.now.spec.parts { if BarTarget.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } }
+    if BarTarget.Part(row.key.clone(), OTHER_PART.clone()).key() == key { return .Some(.Part(row.key.clone(), OTHER_PART.clone())) }
+    if given.next is .Some(next) { for part in next.spec.parts { if BarTarget.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } } }
+    .None
+}
+
+priv fn place_section(c: RowCx, i: u64, slot: u64, top: f32, height: f32, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    let g = c.g
+    let row = c.given.now.rows[i]
+    let label = widget.family.name_text(row.name).drawn
+    let r = Draft.new(row.key, height)
+    let x = g.left
+    let is_heading = c.given.is_expanded && row.art is .Some(_)
+    if row.art is .Some(art) {
+        let edge = (if is_heading { cx.styles.table.media_art_w } else { st.net_art_size }).min(height)
+        let rect = draw.marks.Rect.from_size(x, draw.marks.midpoint(height, -edge).round(), edge, edge)
+        r.push_plain(.Picture { rect, art: art.clone(), is_alone: false })
+        x = rect.x1 + st.flag_gap
+    }
+    let line = cx.shape(label, if is_heading { .Title } else { .LabelStrong }, .Some((g.right - x).max(0.0)))
+    let from = x + line.width + st.flag_gap + st.flag_gap
+    if is_heading && from < g.right {
+        let y = draw.marks.midpoint(height, 0.0).round()
+        r.push_plain(.Rule { rect: draw.marks.Rect.of(from, y, g.right, y + cx.hairline()), role: cx.styles.table.divider })
+    }
+    r.words(x, line, cx.ink(st.primary_ink))
+    Placed { index: i, slot, key: row.key.clone(), top, height, is_section: true, head: [], plain: r.plain, name: label, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new() }
+}
+/// Lays a row out. `i`: its number in the rows of this hour.
+priv fn place_row(c: RowCx, i: u64, slot: u64, is_last: bool, top: f32, height: f32, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let bars = c.given.now
+    let spec = bars.spec
+    let row = bars.rows[i]
+    if row.is_section { return place_section(c, i, slot, top, height, cx) }
+    let st = cx.styles.bars
+    let r = Draft.new(row.key, if c.g.share_detail { (height - st.row_height).max(0.0) } else { height })
+    let (name, is_nameless) = r.head(c, i, is_last, height, cx)
+    let head = std.mem.replace(mut r.plain, [])
+    let head_count = r.count
+    let head_shows = r.shows.len()
+    r.is_sound = true
+    let colour = cx.ink(st.missing_mark)
+    if deal_row_paint(c.deal, row, .Role(st.other_part_mark)) is .Some(paint) { colour = paint.colour(cx.tokens) }
+    let bar_colour = if is_nameless { cx.ink(st.missing_mark) } else { colour }
+    let facts = compose(bars, c.deal, i)
+    let later: Option<RowFacts> = .None
+    let is_same = false
+    if c.given.next is .Some(next) { if next.spec.form == spec.form { if bars_row_of(next, i, row.key) is .Some(j) {
+        later = .Some(compose(next, c.later, j))
+        is_same = opponent_of(row) == opponent_of(next.rows[j])
+    } } }
+    match spec.form {
+        .Race => {
+            r.race(c, facts, later, bar_colour, colour, height, cx)
+            r.areas.push((.Row(row.key.clone()), draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)))
+        }
+        .Shares | .Stacked => r.shares(c, facts, later, colour, height, cx)
+        .Paired => r.paired(c, facts, later, height, cx)
+        .StackedPair => r.stacked_pair(c, facts, later, bar_colour, height, cx)
+        .Split => r.split(c, row, facts, later, is_same, bar_colour, colour, height, cx)
+        .Net => r.net(c, facts, later, bar_colour, height, cx)
+    }
+    for area in r.areas { if !area.1.is_finite() { r.is_sound = false } }
+    if !r.is_sound {
+        r.plain = []
+        r.runs = []
+        r.areas = [area.clone() for area in r.areas if area.1.is_finite()]
+        r.shows.truncate(head_shows)
+        r.missing(plot_slot(c, height), value.format.printed(value.not_applicable(value.Reason.of(UNDRAWABLE)), .Integer), false, cx)
+        r.shows_as("composition", .Withheld)
+    }
+    // Figures do not roll under the pointer.
+    let is_hovered = c.list.hover is .Some(key) && holds_key(c.given, row, key)
+    if is_hovered || c.list.keyboard && c.list.focus is .Some(key) && holds_key(c.given, row, key) { stop_numbers(mut r) }
+    let band = draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)
+    let selected: Option<draw.marks.Rect> = if spec.emphasis && spec.followed is .Some(key) && key == row.key { .Some(band) } else { .None }
+    Placed {
+        index: i, slot, key: row.key.clone(), top, height, head, head_count, plain: r.plain, runs: r.runs, areas: r.areas, entering: r.entering, name, printed: facts_printed(facts, c.g.show_readout), spoken: facts_speech(facts), shows: r.shows, seen: r.seen
+        printed_facts: facts_printed_facts(facts, c.g.show_readout), selected, lit: if selected is .None && is_hovered { .Some(band) } else { .None }
+    }
+}
+priv fn opponent_of(row: BarRow) -> Option<value.RowKey> { if row.opponent is .Some(own) { .Some(own.key.clone()) } else { .None } }
+priv fn stop_numbers(mut r: Draft) {
+    let plain: Vec<PlainMark> = []
+    for mark in std.mem.replace(mut r.plain, []) { plain.push(match mark { .Words { at, line, ink } => .Words { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, _ => mark.clone() }) }
+    r.plain = plain
+    for run in mut r.runs {
+        let marks: Vec<BarMark> = []
+        for mark in std.mem.replace(mut run.marks, []) { marks.push(match mark { .Label { axis, x, y, line, ink } => .Label { axis, x, y, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, _ => mark.clone() }) }
+        run.marks = marks
+    }
+}
