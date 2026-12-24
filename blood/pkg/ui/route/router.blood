@@ -303,7 +303,8 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     if r.is_pressed {
         if r.clicking is .None && hits.click is .Some(p) {
             r.clicking = .Some(p.key)
-            if p.sense.types && p.sense.drags { r.focus(layers, .Some(p.key), mut told) }
+            // Where there are fingers a field gets it from the click: a press may be meant to move the page.
+            if p.sense.types && p.sense.drags && !r.has_touch { r.focus(layers, .Some(p.key), mut told) }
         }
         if r.dragging is .None && hits.drag is .Some(p) { r.dragging = .Some(p.key) }
         for event in events { if event is .Button { button, pressed, mods, .. } { if pressed { told.push(.Pressed { key: if r.clicking is .Some(_) { r.clicking } else { r.dragging }, button, at, mods }) } } }

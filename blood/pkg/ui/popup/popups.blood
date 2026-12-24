@@ -69,6 +69,16 @@ priv fn Popups.fade_out(mut p: Popups, i: u64) {
     p.all[i].is_closing = true
     p.all[i].is_fresh = true
 }
+/// Whether it was opened from the popup `key`, or from one that was.
+priv fn Popups.hangs_on(p: Popups, i: u64, key: draw.marks.Key) -> bool {
+    let up = p.all[i].within
+    for _ in 0..p.all.len() {
+        let .Some(holder) = up else { return false }
+        if holder == key { return true }
+        up = if p.place(holder) is .Some(at) { p.all[at].within } else { .None }
+    }
+    false
+}
 /// Where it lies in the window, and what it hangs on: a press on either does not close it.
 pub fn Popups.lies(mut p: Popups, key: draw.marks.Key, rect: draw.marks.Rect, anchor: draw.marks.Rect) {
     let .Some(i) = p.place(key) else { return }
@@ -77,12 +87,14 @@ pub fn Popups.lies(mut p: Popups, key: draw.marks.Key, rect: draw.marks.Rect, an
 }
 pub fn Popups.hold_escape(mut p: Popups, key: draw.marks.Key, on: bool) { if p.place(key) is .Some(i) { p.all[i].holds_escape = on } }
 
-/// Closes it. The keyboard goes back to where it came from if it was used last and nothing else was pressed.
+/// Closes it, and with it whatever was opened from it. The keyboard goes back to where it came from if it was used last and nothing else
+/// was pressed.
 pub fn Popups.close(mut p: Popups, key: draw.marks.Key, reason: Reason, mut router: ui.route.Router, layers: [ui.route.Layer], mut told: Vec<ui.route.Told>) {
     let .Some(i) = p.place(key) else { return }
     if p.all[i].is_closing { return }
     p.fade_out(i)
     if reason is .Toggled { p.all[i].is_fresh = false }
+    for k in 0..p.all.len() { if p.hangs_on(k, key) { p.fade_out(k) } }
     if (reason is .Escape || reason is .Asked || reason is .Toggled) && router.is_led_by_keys && p.all[i].opener is .Some(_) { router.focus(layers, p.all[i].opener, mut told) }
 }
 /// What closes by what was done in this turn, the highest first. It is asked before anything opens by the same turn.

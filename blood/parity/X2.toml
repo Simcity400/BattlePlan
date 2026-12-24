@@ -71,7 +71,7 @@ what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs,
 [[case]]
 kind = "scripts"
 part = "popups"
-what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is"
+what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips, pressed with every button and with a finger that also rests: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is"
 
 [[case]]
 kind = "vectors"
@@ -86,7 +86,7 @@ what = "ui.field: 300 texts for each seed that are written in: letters of many s
 [[case]]
 kind = "vectors"
 part = "spoken"
-what = "ui.spoken: the nodes of every kind of control and of made-up widgets, their order, places, values, actions and what holds what"
+what = "ui.spoken: the nodes of every kind of control and of made-up widgets in windows of 100, 125, 150 and 200 percent, their order, places, values, actions and what holds what. The marks are given as their sheet has them, in pixels"
 
 [[case]]
 kind = "marks"
@@ -128,6 +128,12 @@ approved = true
 case = "popups"
 line = "a tip goes a turn later; a menu in a panel that still moves; pressed on the edge of a menu that moves"
 reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves; a list in a panel that still comes in follows it one frame earlier, and a press within three points of an edge that moves can fall on the other side of it"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "a chooser that was open when its panel closed"
+reason = "When a panel or a dialog closes while a chooser in it is open, by Tab or by a key on another button, the Rust app keeps in mind that the chooser is open, and shows it at once when the panel opens the next time, although nobody asked for it. Ours closes it with the panel"
 
 [[allowed]]
 approved = true

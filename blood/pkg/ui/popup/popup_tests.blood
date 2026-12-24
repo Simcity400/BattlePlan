@@ -41,6 +41,23 @@ test "one menu at a time, the one below stays, and Escape goes to the highest th
         assert count == 1
     }
 }
+test "what was opened from a popup closes with it, and nothing else does" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        let (p, router) = (Popups.new(), ui.route.Router.new())
+        let told: Vec<ui.route.Told> = []
+        p.open_dialog(key("dialog"), .None, motions, false)
+        p.open_menu(key("panel"), .None, .None, motions, false)
+        p.open_menu(key("chooser"), .None, .Some(key("panel")), motions, false)
+        p.open_menu(key("more"), .None, .Some(key("chooser")), motions, false)
+        p.close(key("panel"), .TabbedAway, mut router, [], mut told)
+        assert p.is_open(key("dialog")) && !p.is_open(key("panel")) && !p.is_open(key("chooser")) && !p.is_open(key("more"))
+        // Opened again it stands there alone.
+        p.open_menu(key("panel"), .None, .None, motions, false)
+        assert p.is_open(key("panel")) && !p.is_open(key("chooser"))
+    }
+}
 test "a popup that opens gets the keyboard only when somebody uses it" {
     let router = ui.route.Router.new()
     let layers = [layer("b", 0.0)]

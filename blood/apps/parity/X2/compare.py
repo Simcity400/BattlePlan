@@ -324,7 +324,7 @@ def popups(given, answer):
             else:
                 said["open"] = set(re.findall(r"[ABD](?: menu)?", line[1:]))
 
-    last, left, settled, late, tips = [], set(), set(), set(), lambda own: [key for key in own if key[:3] != "tip"]
+    last, left, settled, late, orphans, tips = [], set(), set(), set(), set(), lambda own: [key for key in own if key[:3] != "tip"]
 
     def is_at_edge(want):
         presses = [(f32(e.split()[2]), f32(e.split()[3])) for e in want["e"] if "button" in e]
@@ -370,8 +370,18 @@ def popups(given, answer):
             if last and "menu" in "".join(last[-1]["ours"] - got["open"]) and is_at_edge(want):
                 out.allowed["pressed on the edge of a menu that moves"] += 1
                 left.add(want["page"])
+            for side in "BD":
+                if side + " menu" in got["open"] and side not in got["open"]:
+                    out.tell("left over", "page", want["page"], want["e"], got["open"])
+                    left.add(want["page"])
+                if last and side in last[-1]["open"] and side not in want["open"] and side + " menu" in last[-1]["S"]:
+                    orphans.add((want["page"], side + " menu"))
             for key in sorted(want["S"].keys() | got["S"].keys()):
                 a, b = want["S"].get(key), got["S"].get(key)
+                if a and (want["page"], key) in orphans and key not in got["open"] and key[0] not in last[-1]["S"]:
+                    out.allowed["a chooser that was open when its panel closed"] += 1
+                    left.add(want["page"])
+                    break
                 if key == "tip1" and "B" in want["open"]:
                     continue
                 if key[:3] == "tip" and (want["closes"] or any(one["closes"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:])):
