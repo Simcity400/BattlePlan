@@ -1,0 +1,92 @@
+unit = "M12"
+folders = ["pkg/map/gui/sprites"]
+compare = "python blood/apps/parity/M12/compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK [--raw] [STACK:]KIND[:PART] .."
+rust = "the example m12 of crates/viewer-window-host out of blood/apps/parity/M12/reference (python blood/apps/parity/M12/reference.py TREE OUT)"
+build = "python tools/blood.py build apps/parity/M12 -o OURS"
+wrong = "python blood/apps/parity/M12/wrong.py"
+inputs = """
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look and shader
+are made by compare.py, whose head says what is broken in them. The Rust program lays windows out, loads what they need and writes down
+what it had and what it made of it; ours reads what it had. pictures and load need a graphics card. Our program is compared on Windows:
+under Wine 9 it takes longer than a command on Boat may, and hypotf gives another last bit there. The reference calls the app's own
+functions but in one place: the countries of the case flags stand in for the hour's, as viewer-counter-kit's WindowFlags would give them."""
+
+[[case]]
+name = "made"
+kind = "texts"
+what = "467 made-up windows with parts of every kind, over a choice of sprites of each kind and of fonts: plain, animated, tiled, cornered, masked, progress, round, flags on shields, letters, pictures in texts, texts on sprites. Told are vertices, constants, pictures, shader with its defines, technique, place, clip, colour and refusals in the app's words"
+
+[[case]]
+name = "quads"
+kind = "texts"
+what = "every window that the interface files declare, shown at 1280 by 720 and laid out by the Rust app, painted: the same facts for each draw, and the box around all. PART AT/OF takes each OFth window"
+
+[[case]]
+name = "info"
+kind = "texts"
+what = "every sprite and font that the files declare, as it is loaded: sizes, frames, anchors, shader, animations, hit masks, letters, what is missing and why, what the recording does not vouch for"
+
+[[case]]
+name = "texts"
+kind = "texts"
+what = "20,237 texts with marks, dashes, letters no font has and rooms too narrow, laid out with every font and measured; colour runs, words without marks; which font names, counters and arrows take and what is said of it"
+
+[[case]]
+name = "flags"
+kind = "texts"
+what = "the flags of three sizes, 1,207 of each asked for one after the other in any capitals, with names that are longer than a flag's; the pages' texels, the medium ones under their frame; what windows show of a country in a shield and in a text"
+
+[[case]]
+name = "moves"
+kind = "texts"
+what = "160 made-up scenes of icons, some on their way, under 800 cameras that move, change their height, turn or fly: how far each is pushed, when icons have to be laid out again, how a free camera shows them behind hills, what lies under the pointer; 3,000 steps of tooltips; the hour that a picture shows over 2,000 frames"
+
+[[case]]
+name = "views"
+kind = "texts"
+what = "18 views of map icons through nine pictures each: who has a window, where it begins, what it draws (painted anew, or taken over from the last picture and moved, as the app's Painted does), notes, what runs by itself; 267 tooltips; the places of every element under the pointer; authored words, orders of ports"
+
+[[case]]
+name = "pictures"
+kind = "pixels"
+what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out"
+
+[[case]]
+name = "load"
+kind = "lines"
+what = "ours alone: Sprites.load with the basis of a map, as the app opens it: every sprite and font of the map's windows is on the card; a sprite that was looked for in vain and flags that were asked for come with the next arrival; portraits stay while somebody looks at them and go after eight pictures. A line with WRONG says what is not so"
+
+[[case]]
+name = "drag"
+kind = "counts"
+what = "ours alone: ten frames of a drag over the pictures, and how often the last asks for memory"
+
+[[case]]
+name = "pace"
+kind = "costs"
+what = "both programs in turn on one machine: the table below"
+
+[[allowed]]
+part = "rest"
+approved = false
+reason = """
+The clock of a shader that has come to rest. When an icon's window is written again with the same words, the Rust app starts the clock of
+its shader anew and lays the window out again; ours sees that nothing changed. A shader at rest shows the same at any clock. compare.py
+takes such a line only where the clock is the one of the last writing."""
+
+[[allowed]]
+part = "nan"
+approved = false
+reason = "The place of a letter on a page without a size is no number on both sides, with another sign. Nothing is drawn there."
+
+[[allowed]]
+part = "capitals"
+approved = false
+reason = "A flag that is asked for in two spellings has one cell, and is told in capitals. The Rust app loads it once for each spelling."
+
+[[allowed]]
+part = "recorded-font"
+approved = false
+reason = """
+Where a visual mod breaks a font, the texts over the map take the whole font of the recording, as the windows do. The Rust app reads the
+fonts of the two apart, and mixes the mod's files with the recording's for the texts over the map."""
