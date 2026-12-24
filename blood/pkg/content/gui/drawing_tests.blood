@@ -64,6 +64,7 @@ ConstantBuffer( 2, 0 )
 {
 	float4 Tint;
 	float Steps[3];
+	float Lone[1];
 };
 BlendState Blend { BlendEnable = yes SourceBlend = \"src_alpha\" DestBlend = \"inv_src_alpha\" }
 Effect One { VertexShader = \"MakeVertex\" PixelShader = \"MakePixel\" BlendState = \"Blend\" Defines = { \"WIDE\" } }
@@ -88,11 +89,11 @@ test "an effect: its includes first, its states by name, and the whole text for 
         let paths: Vec<str> = [std.text.from_utf8_lossy(path) for path in own.dependencies]
         assert paths == ["gfx/FX/made.fxh", "gfx/FX/made.shader", "gfx/FX/defines_hlsl_dx11.fxh"] && own.warnings == ["shader include \"gfx/FX/gone.fxh\" not loaded"]
         let .Some(one) = own.technique("ONE") else { fail content.Refused { why: "no technique" } }
-        assert own.blend(one).enable && own.blend(one).source != 1 && own.depth_stencil(one).depth_enable && own.sampler(1) is .Some(sampler) && sampler.name == "Colour" && own.sampler(0) is .None
+        assert own.blend(one).enable && own.blend(one).source != 1 && own.depth_stencil(one).depth_enable && own.rasterizer(one).fill_mode == 2 && own.rasterizer(one).cull_mode == 2 && own.sampler(1) is .Some(sampler) && sampler.name == "Colour" && own.sampler(0) is .None
         assert or_refused(try own.static_float("Half", [])) == "0.5" && or_refused(try own.static_float("Half", ["Half=1"])) == "gfx/FX/made.lua: Half is defined for the compiler" && or_refused(try own.static_float("Tint", [])) == "gfx/FX/made.lua declares no static const float Tint"
         let text = own.hlsl(one, .Pixel, ["DEEP"]) ?? ""
         let at: u64 = 0
-        for part in ["#define PIXEL_SHADER\n#define DEEP\n#define WIDE\n", "#line 1 \"gfx/FX/defines_hlsl_dx11.fxh\"", "Texture2D Colour_Texture : register(t1);", "cbuffer dx11_cb2 : register(b2) {\nfloat4 Tint;\nfloat Steps[3];\n\n}", "struct VS_IN {\nfloat2 Place : POSITION;\n", "static const float Half", "return Half;"] {
+        for part in ["#define PIXEL_SHADER\n#define DEEP\n#define WIDE\n", "#line 1 \"gfx/FX/defines_hlsl_dx11.fxh\"", "Texture2D Colour_Texture : register(t1);", "cbuffer dx11_cb2 : register(b2) {\nfloat4 Tint;\nfloat Steps[3];\nfloat Lone[1];\n\n}", "struct VS_IN {\nfloat2 Place : POSITION;\n", "static const float Half", "return Half;"] {
             let found = text[at..].find(part) catch { std.NotFound {} => std.u64.MAX }
             assert (if found == std.u64.MAX { "$part is not behind ${text[at..]}" } else { "" }) == ""
             at += found

@@ -99,6 +99,9 @@ test "the registry: the last sprite of a name, those laid over it, and the font 
     over.name = b"GFX_low"
     let all = content.gui.native.resources.Registry.from_files([("a.gfx", file)])
     assert all.names().len() == 4 && all.sprite("GFX_one") is .Some(own) && own.kind.plain() is .Some(plain) && plain.frames == 1 && all.sprite("gfx_one") is .None && all.sprite_file("GFX_one") == .Some("a.gfx")
+    // What is known of a sprite without its picture: one with less than no frames is not drawn from its plain form.
+    assert all.sprite_summary("GFX_one") is .Some(short) && short.lazy_plain_base && short.has_texture && !short.leader_portrait && short.lazy_effect == .Some(b"gfx/FX/buttonstate.lua")
+    assert all.sprite_summary("GFX_low") is .Some(short) && !short.lazy_plain_base && all.sprite_summary("GFX_bar") is .Some(other) && !other.has_texture && all.sprite_summary("nothing") is .None
     let .Some(font) = all.fonts.get("made_18") else { fail content.Refused { why: "no font" } }
     assert font.families.len() == 2 && font.family("l_russian").files == [b"gfx/fonts/ru"] && font.family("l_english").files.len() == 2 && all.fonts.get("other") is .None && all.fonts.get_or_fallback("other") is .Some(_)
     let laid = content.gui.native.resources.Registry.with_sprites(all, "mine", [over])
@@ -110,4 +113,25 @@ test "glyphs: the first page says how high a line is, and a space has no height"
     assert set.line_height == .Some(20) && set.base == .Some(15) && set.pages == [b"a.tga", b"gone.tga"] && set.missing == ["gone.fnt"] && set.glyphs.len() == 2
     assert set.glyphs.get_view(32) is .Some(space) && space.height == 0 && space.xadvance == 7
     assert set.glyphs.get_view(65) is .Some(letter) && letter.x == 10 && letter.height == 40 && letter.xoffset == -1 && letter.kernings.get_cloned(32) == .Some(-2)
+}
+
+priv fn extents(gui: Gui, name: str) -> str {
+    let .Some(element) = gui.template(name) else { return "none" }
+    let .Some(window) = element.window() else { return "no window" }
+    "${std.text.join([match extent { .Pixels(value) => "$value", .MaxResolution { less } => "screen-$less" } for extent in window.size], " ")} ${std.text.from_utf8_lossy(window.background)}"
+}
+test "windows and buttons take from their parents what they do not say" {
+    let text = "guiTypes = { windowType = { name = above size = { x = 30 y = 40 } position = { x = 1 y = 2 } background = GFX_back verticalBorder = v horizontalBorder = h } windowType = { name = below parent = above position = { x = 5 y = 6 } }
+windowType = { name = whole fullscreen = yes } windowType = { name = wide parent = above position = { x = 7 y = 8 } size = { x = max_resolution y = 9 } } windowType = { name = lost parent = nothing }
+windowType = { name = holder guiButtonType = { name = one quadTextureSprite = GFX_one } guiButtonType = { name = two parent = one } guiButtonType = { name = three parent = gone } } }"
+    let plain = read_at(content.gui.sample_words(), text, [800, 600])
+    assert extents(plain, "below") == "30 40 GFX_back" && extents(plain, "whole") == "screen-0 screen-0 " && extents(plain, "wide") == "screen-7 9 GFX_back"
+    // On a screen of seven pixels nothing is left of the width, so the parent's size counts.
+    assert extents(read_at(content.gui.sample_words(), text, [7, 600]), "wide") == "30 40 GFX_back"
+    let .Some(holder) = plain.template("holder") else { fail content.Refused { why: "no holder" } }
+    assert sprite_of(holder.child_named("one")) == "GFX_one" && sprite_of(holder.child_named("two")) == "GFX_one"
+    let told: Vec<str> = [refusal.text() for refusal in holder.subtree_refusals()]
+    assert told.len() == 1 && told[0].contains("names \"gone\", which the lookup does not find")
+    let .Some(lost) = plain.template("lost") else { fail content.Refused { why: "no window" } }
+    assert lost.refusals().len() == 1 && lost.refusals()[0].key == "parent"
 }
