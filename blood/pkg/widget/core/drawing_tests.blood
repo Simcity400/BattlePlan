@@ -251,3 +251,47 @@ test "a kept sheet holds as long as all it shows" {
     })
     assert !kept.is_stale(7, 6) && kept.is_stale(8, 6) && kept.is_stale(7, 12) && kept.sheet.mark_count() == 1 && kept.next_frame() == .Some(2.0)
 }
+test "a press counts where it is let go, as long as what it was on is there" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = WidgetGiven { body: .Failed { failure: value.body.Failure { reason: .None, detail: "x" }, retry: .Render }, ..live_given() }
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        assert !w.actions.is_empty()
+        let f = kit.styles.frame
+        let again = action_key(w.actions[0])
+        let .Some(place) = w.kept.sheet.extent(again) else { assert false; return }
+        let p = Pointing.new()
+        assert p.press(mut w, mut given, place.centre(), .Primary, f) is .Nothing && p.is_quiet()
+        assert p.release(mut w, mut given, place.centre(), .Primary) is .Action(_)
+        // Let go beside it, or over it after it was gone for a while, it does nothing.
+        let _ = p.press(mut w, mut given, place.centre(), .Primary, f)
+        assert p.release(mut w, mut given, draw.marks.Point { x: 1.0, y: 1.0 }, .Primary) is .Body(.None)
+        let _ = p.press(mut w, mut given, place.centre(), .Primary, f)
+        build_box(mut w, WidgetGiven { body: .Picture, ..given.clone() }, kit, false)
+        p.check(mut w)
+        build_box(mut w, given, kit, false)
+        p.check(mut w)
+        assert p.release(mut w, mut given, place.centre(), .Primary) is .Body(.None)
+    }
+}
+test "a choice is walked to with the keyboard and chosen" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let rows: Vec<value.body.PickRow> = []
+        for i in 0..20 { rows.push(value.body.PickRow { pick: value.body.Pick { option: "row", set: .Choice("c$i"), label: "Row $i" }, flags: (.None, .None), detail: "", active: false }) }
+        let given = WidgetGiven { body: .Blocked { block: .Choose, ask: value.body.Ask { title: .None, control: .None, rows } }, ..live_given() }
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        let f = kit.styles.frame
+        let p = Pointing.new()
+        assert p.key(mut w, mut given, .End, Mods {}, 0, .None, f) is .Nothing && w.is_due && w.choosing.scroll.target() > 0.0
+        let chosen = p.key(mut w, mut given, .Activate, Mods {}, 0, .None, f)
+        assert chosen is .Action(.Pick(_))
+        if chosen is .Action(action) { assert action.label() == "Row 19" }
+        // Another body forgets how far the list was walked.
+        given.body = .Picture
+        build_box(mut w, given, kit, false)
+        assert w.choices is .None && w.choosing.scroll.target() == 0.0 && w.choosing.focus is .None
+    }
+}

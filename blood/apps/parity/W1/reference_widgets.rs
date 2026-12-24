@@ -12,7 +12,7 @@ use widget_core::frame::{Foot, KeyStop};
 use widget_core::natural::{Natural, Plate, Room};
 use widget_core::out::{Moving, Target, hit_key};
 use widget_core::panel::PanelView;
-use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Hit, Input, Intent, Mods, Nav, Out, Panel, Previous, Refusal, TimeChip, Tooltip, Valid, ViewDrawn};
+use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Hit, Input, Intent, Mods, Nav, Out, Panel, Previous, Refusal, Step, TimeChip, Tooltip, Valid, ViewDrawn};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Model {
@@ -251,8 +251,9 @@ fn intent_text(intent: &Intent) -> String {
     }
 }
 const PRESSED: [FrameControl; 6] = [FrameControl::Icon, FrameControl::Back, FrameControl::Crumb(0), FrameControl::Expand, FrameControl::Menu, FrameControl::Scope];
-fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, is_choice: bool) {
-    let (what, wide, high) = (d.below(13), size.0 as u64, size.1 as u64);
+fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, now: &mut u64) {
+    let (what, wide, high) = (d.below(15), size.0 as u64, size.1 as u64);
+    *now += d.below(700);
     let room = panel.picture_rect().unwrap();
     let mut at = match d.below(4) {
         0 => Point::new(d.below(wide) as f32, d.below(40) as f32),
@@ -267,14 +268,15 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
     let button = if d.one_in(4) { Button::Secondary } else { Button::Primary };
     let number = d.below(40) as usize;
     let on = d.one_in(2);
+    let far = d.below(120) as f32 - 40.0;
     let done = match what {
         0..=2 => panel.pointer_move(cx, at),
         3 => panel.pointer_leave(cx),
-        _ if is_choice => Vec::new(),
         4 | 5 => panel.press(cx, at, button),
         6..=8 => panel.release(cx, at, button),
-        9 | 10 => panel.key(cx, [Nav::Activate, Nav::Activate, Nav::Escape, Nav::Down][number % 4], Mods { shift: false, ctrl: number > 34, alt: false }, 5),
+        9 | 10 => panel.key(cx, [Nav::Activate, Nav::Activate, Nav::Escape, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up][number % 8], Mods { shift: false, ctrl: number > 34, alt: false }, *now),
         11 => panel.focus(cx, on),
+        13 | 14 => panel.wheel(cx, at, Point::new(0.0, far), Step::Free),
         _ => {
             let nodes = panel.scene_mut().semantics();
             let key = if on || nodes.is_empty() { hit_key::<u64>(&Target::Frame(PRESSED[number % 6])) } else { nodes[number % nodes.len()].key };
@@ -307,6 +309,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
     let mut last = Point::new(0.0, 0.0);
     let (mut names, mut footers) = (true, true);
     let playing = d.one_in(2);
+    let mut now = 0;
     for step in 0..7 {
         if d.one_in(4) {
             size = AREAS[d.below(4) as usize];
@@ -376,9 +379,8 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
             let went = panel.tab(back);
             writeln!(out, "tab {went} {}", keyed_text(panel.keyed())).unwrap();
         }
-        let is_choice = matches!(panel.body(), Body::Blocked { ask, .. } if !ask.rows.is_empty());
         for _ in 0..d.below(5) {
-            act(d, out, &mut panel, cx, size, &mut last, is_choice);
+            act(d, out, &mut panel, cx, size, &mut last, &mut now);
         }
         state = panel.state().clone();
         for frame in 0..=d.below(3) {
