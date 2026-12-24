@@ -37,7 +37,11 @@ pub struct LandPartHit {
 }
 pub fn LandPartHit.contains(hit: LandPartHit, point: [f32; 2]) -> bool { map.base.rect_holds(hit.rect, point) }
 /// The words of the game's file for this element. None for one without any. For a card, never in the loop of a picture.
-pub fn LandPartHit.authored(hit: LandPartHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> { sys.missing() }
+pub fn LandPartHit.authored(hit: LandPartHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> {
+    let left = hit.spot.at
+    let element = element_at(interface.window(hit.spot.window), mut left)?
+    map.gui.sprites.AuthoredTip.read(element.path, element.common, false)
+}
 
 /// All of a picture. Empty without `Picture.wants_hits`: nobody needs it while the time is dragged.
 ///
@@ -59,3 +63,26 @@ pub fn LandHits.nothing() -> LandHits { LandHits { held: [], count: 0, parts: []
 pub fn LandHits.counters(hits: LandHits) -> [LandHit] from { hits } { hits.held[0..hits.count] }
 /// The parts of all counters, counter behind counter.
 pub fn LandHits.all_parts(hits: LandHits) -> [LandPartHit] from { hits } { hits.parts }
+
+fn LandHits.clear(mut hits: LandHits) {
+    hits.count = 0
+    hits.parts.clear()
+}
+/// Adds a counter without its units: `add_member` gives them one by one.
+fn LandHits.add(mut hits: LandHits, kind: map.gui.sprites.UnitKind, ours: bool, rect: [f32; 4], plate: Option<[f32; 4]>, layer: u64, is_coarse: bool, is_hidden: bool) {
+    let at = hits.count
+    if at == hits.held.len() { hits.held.push(LandHit { unit: map.gui.sprites.UnitHit { ours, port: false, rect, kind, members: [], layer, plate }, is_coarse, is_hidden }) } else {
+        hits.held[at].unit.ours = ours
+        hits.held[at].unit.rect = rect
+        hits.held[at].unit.kind = kind
+        hits.held[at].unit.members.clear()
+        hits.held[at].unit.layer = layer
+        hits.held[at].unit.plate = plate
+        hits.held[at].is_coarse = is_coarse
+        hits.held[at].is_hidden = is_hidden
+    }
+    hits.count += 1
+}
+fn LandHits.add_member(mut hits: LandHits, unit: u64) { hits.held[hits.count - 1].unit.members.push(unit) }
+/// A part of the counter that was added last.
+fn LandHits.add_part(mut hits: LandHits, control: LandControl, rect: [f32; 4], spot: map.gui.files.Spot) { hits.parts.push(LandPartHit { counter: (hits.count - 1).to_u32(), control, rect, spot }) }

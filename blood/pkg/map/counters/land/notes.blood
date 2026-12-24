@@ -4,16 +4,16 @@ namespace map.counters.land
 /// The lines in the order of the app's list, together with M17's `map.counters.naval.NoteGroup`:
 ///
 /// ```
-/// Tokens, Grouping, Sides, (M15: pins), PortFlags, GunPlaces, Sharing, Forces, MapIcons, KeptWindows, BattleGrids, Counters, Windows,
+/// Tokens, Grouping, Sides, (M15: pins), PortFlags, GunPlaces, Sharing, Forces, MapIcons (both), KeptWindows, BattleGrids, Counters, Windows,
 /// Plates, Actions, Flags, Results, Missions
 /// ```
-/// `Battles` stands in the list of battles, before M17's.
+/// `Battles` stands in the list of battles, before M17's. `BattleWindows.notes` has `Battles` and `MapIcons`, `StackWindows.notes` the rest.
 @derive(Copy, Eq, std.arena.Ordinal)
-pub enum LandNoteGroup { Tokens, Grouping, Sides, GunPlaces, Sharing, Plates, Actions, Flags, Battles }
-priv const LAND_NOTE_GROUPS: u64 = 9
+pub enum LandNoteGroup { Tokens, Grouping, Sides, GunPlaces, Sharing, MapIcons, Plates, Actions, Flags, Battles }
+priv const LAND_NOTE_GROUPS: u64 = 10
 
 /// How many counters of each kind the picture has, and how many lack something, as `app map --report` tells them. Ships in the same columns are
-/// counted by M17.
+/// counted by M17, but for `without_side`, because the app has one line for all.
 @derive(Copy, Eq, Default)
 pub struct LandCounts {
     /// Counters of divisions and guns, and how many of them are guns.
@@ -36,16 +36,126 @@ pub struct LandCounts {
     pub hidden_battles: u64
 }
 
-/// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`.
+/// Whoever shows no list pays for no line: `counts` are always there, everything else is gathered only while `MapOptions.report` is set.
 pub struct LandNotes {
     pub counts: LandCounts
     /// How far counters are put together at this height. None for a free camera, for which each column decides by itself.
     pub level: Option<Level>
     /// One for each `LandNoteGroup`: the line without its count, and the count.
     held: Vec<std.BTreeMap<str, u64>>
+    /// Causes that only the hour has words for, by the slot of a country: of whom nobody knows whether it fights beside another one, and whose
+    /// colour is not known.
+    friends: Vec<(u32, u64)>
+    colours: Vec<(u32, u64)>
+    /// Counters without a picture of their kind, and counters with a unit that may belong to another one, because nobody knows whether a country
+    /// sees what we see; and one such country.
+    without_kind: u64
+    undecided_joins: u64
+    doubted: Option<u32>
+    /// Why an icon of a battle lacks something, with the battles.
+    battles: std.BTreeMap<str, Vec<u64>>
+    /// Whether railway guns were looked at.
+    has_guns: bool
 }
-pub fn LandNotes.nothing() -> LandNotes { LandNotes { counts: LandCounts.default(), level: .None, held: Vec.from_fn(LAND_NOTE_GROUPS) { _ => std.BTreeMap.new() } } }
+pub fn LandNotes.nothing() -> LandNotes {
+    LandNotes {
+        counts: LandCounts.default(), level: .None, held: Vec.from_fn(LAND_NOTE_GROUPS) { _ => std.BTreeMap.new() }, friends: [], colours: [], without_kind: 0, undecided_joins: 0, doubted: .None
+        battles: std.BTreeMap.new(), has_guns: false
+    }
+}
+fn LandNotes.clear(mut notes: LandNotes) {
+    notes.counts = LandCounts.default()
+    notes.level = .None
+    for lines in mut notes.held { if !lines.is_empty() { lines = std.BTreeMap.new() } }
+    notes.friends.clear()
+    notes.colours.clear()
+    notes.without_kind = 0
+    notes.undecided_joins = 0
+    notes.doubted = .None
+    if !notes.battles.is_empty() { notes.battles = std.BTreeMap.new() }
+    notes.has_guns = false
+}
+fn LandNotes.tell(mut notes: LandNotes, group: LandNoteGroup, why: str) { map.gui.sprites.count_note(mut notes.held[std.arena.Ordinal.index(group)], why, 1) }
+fn LandNotes.tell_battle(mut notes: LandNotes, why: str, battle: u64) {
+    let battles = notes.battles.remove(why) ?? []
+    if !battles.contains(battle) { battles.push(battle) }
+    notes.battles.insert(why.clone(), battles)
+}
+fn count_country(mut counted: Vec<(u32, u64)>, country: u32) {
+    for at in 0..counted.len() { if counted[at].0 == country {
+        counted[at].1 += 1
+        return
+    } }
+    counted.push((country, 1))
+}
 
 /// Adds the finished lines of a group, in the app's words and order. `made` and `hour` are those of the last picture: why a colour or a friend is not
 /// known is said by the hour. It makes texts: for the report only.
-pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, made: map.layers.counters.Made, hour: map.hour.Hour, mut lines: Vec<str>) { sys.missing() }
+pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, made: map.layers.counters.Made, hour: map.hour.Hour, mut lines: Vec<str>) {
+    let all: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    notes.held[std.arena.Ordinal.index(group)].for_each { why, count => all.insert(why.clone(), count) }
+    match group {
+        .Tokens => {
+            if !notes.has_guns { return }
+            let .Some(guns) = made.guns else { return }
+            if !guns.is_complete { return }
+            for reason in guns.refusals() { all.insert(reason, 1) }
+            all.for_each { reason, _ => lines.push("Counters: refused token: $reason.") }
+        }
+        .Grouping => {
+            if made.countries is .Some(countries) { for (country, count) in notes.friends { map.gui.sprites.count_note(mut all, countries.beside_gap(country, hour), count) } }
+            all.for_each { why, count => lines.push("Counter grouping: $count comparisons unknown; groups kept separate: $why.") }
+        }
+        .Sides => {
+            if notes.counts.without_side == 0 { return }
+            let problem = if made.relations is .Some(relations) { relations.problem() } else { "" }
+            lines.push("Counters: ${notes.counts.without_side} counters lack a relation input ($problem); type icons withheld, plates not our own drawn as other.")
+        }
+        .GunPlaces => if notes.counts.unlocated_guns != 0 { lines.push("Counters: ${notes.counts.unlocated_guns} railway-gun location warnings undecided: current raw railway pair count or cooldown unavailable.") }
+        .Sharing => {
+            let clause = sharing_clause(made, notes.doubted)
+            if notes.without_kind != 0 { lines.push("Counters: ${notes.without_kind} land counter type icons omitted (the custom glyph follows the owner's disclosure): $clause.") }
+            if notes.undecided_joins != 0 { lines.push("Counters: ${notes.undecided_joins} land counters with a member whose plate join the hour cannot decide (two sharing owners stay apart); the member did not join: $clause.") }
+        }
+        .MapIcons => all.for_each { why, count => lines.push("Map icons: $count x $why.") }
+        .Plates => {
+            if made.countries is .Some(countries) { for (country, count) in notes.colours { map.gui.sprites.count_note(mut all, colour_gap(countries, country, hour), count) } }
+            all.for_each { why, count => lines.push("Land counters: $count not drawn: $why.") }
+        }
+        .Actions => all.for_each { why, count => lines.push("Land counter actions: $count not drawn: $why.") }
+        .Flags => all.for_each { why, count => lines.push("Counter flags: $count not drawn: $why.") }
+        .Battles => notes.put_battles(made, hour, mut lines)
+    }
+}
+
+/// Why nobody knows whether a country sees what we see.
+priv fn sharing_clause(made: map.layers.counters.Made, country: Option<u32>) -> str {
+    let (.Some(vision), .Some(slot)) = (made.vision, country) else { return "" }
+    let told = try vision.seen.shares_vision_proven(slot)
+    if told is .Err(unknown) { unknown.clause() } else { "" }
+}
+priv fn colour_gap(countries: map.layers.counters.Countries, country: u32, hour: map.hour.Hour) -> str {
+    let told = try countries.ui_colour(country)
+    if told is .Err(unknown) { unknown.reason(countries, hour) } else { "" }
+}
+
+/// What icons lack, then what they show from less than the game knew.
+priv fn LandNotes.put_battles(notes: LandNotes, made: map.layers.counters.Made, hour: map.hour.Hour, mut lines: Vec<str>) {
+    let .Some(markers) = made.land_markers else { return }
+    let gaps: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    notes.battles.for_each { why, battles => gaps.insert(why.clone(), battles.clone()) }
+    for (why, more) in markers.told_gaps(hour) {
+        let battles = gaps.remove(why) ?? []
+        for battle in more { if !battles.contains(battle) { battles.push(battle) } }
+        gaps.insert(why.clone(), battles)
+    }
+    gaps.for_each { why, battles => lines.push("Land combat icons: ${battles.len()} undecided: $why; combats ${numbers_of(battles)}") }
+    for (limit, battles) in markers.told_limits(hour) { lines.push("Land combats: ${battles.len()} $limit; combats ${numbers_of(battles)}") }
+}
+priv fn numbers_of(battles: [u64]) -> str {
+    let rising = battles.to_vec()
+    rising.sort()
+    let all: Vec<str> = []
+    for battle in rising { all.push("$battle") }
+    std.text.join(all, ", ")
+}

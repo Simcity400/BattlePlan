@@ -1,0 +1,208 @@
+/// The pictures of leaders on the counters of headquarters, and those of operatives (counter_portraits.rs). A recording names one by a sprite or by a
+/// file. Files are read when a counter first shows them, beside the drawing, and let go when nobody has shown them for a while.
+namespace map.counters.land
+
+/// A picture that a name may stand for, and into how many frames its file is cut.
+struct PictureRef { path: str, frames: u32, name: Vec<u8> }
+
+/// What was found for a name, and whether a counter has looked for it in vain.
+struct NamedPictures { pictures: Vec<PictureRef>, is_asked: std.sync.Atomic<u32> }
+
+struct Portraits {
+    shelf: map.gui.sprites.Shelf
+    /// The army pictures of characters, by the character's name or, where the files leave a choice, by the picture's.
+    tokens: Vec<PictureRef>
+    /// Which of `tokens` have a file, by its path in small letters.
+    aliases: Map<str, Vec<u32>>
+    /// The sprites that may not be shown, because an unproven layer may have changed them.
+    refused: std.BTreeSet<str>
+    /// The names that recordings had so far.
+    known: Map<Vec<u8>, NamedPictures>
+    /// Another number whenever a picture has come or a name was looked up.
+    version: u64
+}
+
+/// What a name stands for now: `at` is the place among its pictures of the one that is shown.
+@derive(Copy)
+enum PortraitShown {
+    Sheet { sheet: map.gui.sprites.Sheet, at: u64 }
+    Pending
+    Nothing
+}
+
+/// A path with single slashes, however the files write it.
+fn asset_path(path: str) -> str {
+    let parts: Vec<str> = []
+    for piece in path.split("/") { for own in piece.split("\\") { if !own.is_empty() { parts.push(own.clone()) } } }
+    std.text.join(parts, "/")
+}
+priv fn is_sprite_name(name: str) -> bool { name.starts_with("GFX_") }
+
+/// Which picture a name in a character's file stands for: its path and its frames, or why there is none.
+priv fn source_of(sprites: content.graphics.gfx.SpriteSet, name: str) -> (str, u32) fails { content.Refused } {
+    let found = try sprites.lookup(name)
+    if found is .Ok(sprite) {
+        let .Some(path) = sprite.texture else { fail content.Refused { why: "$name has no texture" } }
+        return (asset_path(path), sprite.frames)
+    }
+    if sprites.refusal(name) is .Some(why) { fail content.Refused { why } }
+    if is_sprite_name(name) { fail content.Refused { why: "undeclared sprite $name" } }
+    (asset_path(name), 1)
+}
+
+priv fn read_file(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames) -> (std.BTreeMap<str, content.names.characters.Authored>, Option<str>) needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    content.names.characters.portraits(layers.words(), bytes, names, "army", "large")
+}
+
+/// Reads which picture every character has. Hundreds of files, side by side.
+fn Portraits.load(basis: map.world.Basis, layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, mut notes: Vec<str>) -> Portraits needs { map.world.Loading } fails { content.Failure } {
+    let paths = content.names.characters.paths(layers)?
+    let names: view content.script.key_names.KeyNames = basis.names.names
+    let characters: std.BTreeMap<str, content.names.characters.Authored> = std.BTreeMap.new()
+    let coverage = content.parser.Coverage.default()
+    let files = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }
+    for at in 0..paths.len() {
+        let path = content.layers.display(paths[at])
+        coverage.next_file()
+        if files[at] is .Err(failure) { fail content.Failure { cause: failure.cause, why: "$path: ${failure.why}" } }
+        if files[at] is .Ok((found, stop)) {
+            found.for_each { token, picture =>
+                coverage.add(token)
+                let own = characters.remove(token) ?? picture.clone()
+                own.agree(picture)
+                characters.insert(token.clone(), own)
+            }
+            if stop is .Some(cause) { coverage.gap(path, cause.clone()) }
+        }
+    }
+    let out = Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), tokens: [], aliases: Map.new(), refused: std.BTreeSet.new(), known: Map.new(), version: 0 }
+    out.take_characters(characters, coverage, sprites, mut notes)
+    for (name, _) in sprites.refused_names() { let _ = out.refused.insert(name.clone()) }
+    out
+}
+
+/// Gives every character that has one its picture, and tells what is wrong with the others.
+fn Portraits.take_characters(mut out: Portraits, characters: std.BTreeMap<str, content.names.characters.Authored>, coverage: content.parser.Coverage, sprites: content.graphics.gfx.SpriteSet, mut notes: Vec<str>) {
+    let (entries, ambiguous, unknown, rejected): (Vec<(str, str)>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    characters.for_each { token, picture =>
+        if coverage.unknown(token) is .Some(gap) { unknown.push("$token: ${gap.text()}") } else {
+            match picture {
+                .Missing => {}
+                .Asset(name) => entries.push((token.clone(), name.clone()))
+                .Ambiguous(all) => {
+                    ambiguous.push(token.clone())
+                    all.for_each { name => entries.push((name.clone(), name.clone())) }
+                }
+                .Unknown(cause) => unknown.push("$token: $cause")
+            }
+        }
+    }
+    let tokens: std.BTreeMap<str, PictureRef> = std.BTreeMap.new()
+    let files: std.BTreeSet<str> = std.BTreeSet.new()
+    let listed: Vec<(str, str)> = []
+    for (token, name) in entries {
+        let found = try source_of(sprites, name)
+        match found {
+            .Err(refused) => rejected.push("$token: ${refused.why}")
+            .Ok((path, frames)) => {
+                if !is_sprite_name(name) { listed.push((std.text.ascii_lower_str(asset_path(name)), token.clone())) }
+                if frames == 1 { listed.push((std.text.ascii_lower_str(path), token.clone())) }
+                let _ = files.insert(path.clone())
+                tokens.insert(token.clone(), PictureRef { path, frames, name: std.bytes.of_str(name) })
+            }
+        }
+    }
+    // By token, as the aliases name them.
+    let places: Map<str, u32> = Map.new()
+    tokens.for_each { token, picture =>
+        places.insert(token.clone(), out.tokens.len().to_u32())
+        out.tokens.push(PictureRef { path: picture.path.clone(), frames: picture.frames, name: picture.name.clone() })
+    }
+    for (key, token) in listed {
+        let .Some(place) = places.get_cloned(token) else { continue }
+        let all = out.aliases.get_cloned(key) ?? []
+        if !all.contains(place) { all.push(place) }
+        out.aliases.insert(key.clone(), all)
+    }
+    notes.push("HQ portraits: ${out.tokens.len()} character tokens, ${files.len()} distinct authored textures, decoded when a counter first draws them and kept while drawn; a texture that cannot be decoded is not drawn. Portrait textures outside the content coverage roots remain unverified. Formats before 23 draw the authored token and do not preserve runtime character portrait overrides or non-character portrait strings; format 23 resolves a recorded sprite identity against every declared sprite and a recorded texture path against this authored set only.")
+    for (_, gap) in coverage.gaps() { notes.push("HQ portraits: ${gap.text()}; any character it could define draws no token portrait.") }
+    if !unknown.is_empty() { notes.push("HQ portraits: ${unknown.len()} character tokens are unknown, so no token draws from them (${map.base.examples(unknown)}).") }
+    if !ambiguous.is_empty() { notes.push("HQ portraits: ${ambiguous.len()} character tokens have ambiguous or incomplete army.large alternatives, so no token draws from them (${map.base.examples(ambiguous)}); instance/DLC triggers are not guessed, but a recorded identity still resolves each alternative's own sprite.") }
+    if !rejected.is_empty() { notes.push("HQ portraits: ${rejected.len()} asset declarations could not be loaded (${map.base.examples(rejected)}).") }
+}
+
+/// Finds out once what a name stands for. It reads no file.
+fn Portraits.know(mut portraits: Portraits, name: Vec<u8>, interface: map.gui.files.Interface) {
+    if portraits.known.contains(name) { return }
+    let pictures: Vec<PictureRef> = []
+    let read = try std.text.from_utf8_slice(name)
+    if read is .Ok(text) && text != map.reads.counters.UNKNOWN_LEADER {
+        if is_sprite_name(text) {
+            let is_refused = portraits.refused.contains(text) || portraits.refused.contains(std.text.ascii_lower_str(text))
+            if !is_refused && interface.registry.sprite(name) is .Some(facts) && (try content.gui.native.sprites.usable(facts)) is .Ok((_, .Some(path), frames)) { pictures.push(PictureRef { path: asset_path(path), frames, name: name.clone() }) }
+        } else if portraits.aliases.get_view(std.text.ascii_lower_str(asset_path(text))) is .Some(places) {
+            for place in places {
+                let own: view PictureRef = portraits.tokens[place.to_u64()]
+                pictures.push(PictureRef { path: own.path.clone(), frames: own.frames, name: own.name.clone() })
+            }
+        }
+    }
+    portraits.known.insert(name.clone(), NamedPictures { pictures, is_asked: std.sync.Atomic.new(0u32) })
+    portraits.version += 1
+}
+
+/// The picture of a name if it is here. One that is not is asked for. From any thread, and in every picture: two or three looks into lists.
+fn Portraits.look(portraits: Portraits, name: Vec<u8>) -> PortraitShown {
+    // Nobody has looked yet what it stands for: that comes with `want_portraits`.
+    let .Some(own) = portraits.known.get_view(name) else { return .Pending }
+    for at in 0..own.pictures.len() {
+        let frames = own.pictures[at].frames
+        match portraits.shelf.look(own.pictures[at].path) {
+            .Pending => {
+                ask_once(own.is_asked)
+                return .Pending
+            }
+            .Failed => {}
+            .Loaded { picture, size } => if frames != 0 && size[0] >= frames { return .Sheet { sheet: map.gui.sprites.Sheet { picture, frames, size }, at } }
+        }
+    }
+    .Nothing
+}
+priv fn ask_once(cell: std.sync.Atomic<u32>) { cell.store(1u32, .Relaxed) }
+fn take_ask(cell: std.sync.Atomic<u32>) -> bool { cell.swap(0u32, .Relaxed) != 0 }
+
+/// By which name the recording has it. None for one of which nobody knows what the game shows.
+fn name_in(own: map.reads.counters.Portrait) -> Option<view Vec<u8>> from { own } {
+    match own {
+        .Sprite { name, .. } => .Some(name)
+        .File { path, .. } => .Some(path)
+        .Unrecorded(_) => .None
+    }
+}
+priv fn has_stand_in(own: map.reads.counters.Portrait) -> bool { match own { .Sprite { may_fail, .. } | .File { may_fail, .. } => may_fail, .Unrecorded(_) => false } }
+
+/// The portrait of a headquarters. The picture of an unknown leader stands in where the game shows it.
+fn Portraits.portrait(portraits: Portraits, art: map.gui.sprites.Art, own: map.reads.counters.Portrait) -> Option<map.gui.sprites.Sheet> {
+    let name = name_in(own)?
+    let unknown: [u8] = map.reads.counters.UNKNOWN_LEADER
+    if name.view_of() != unknown {
+        match portraits.look(name) {
+            .Sheet { sheet, .. } => return .Some(sheet)
+            .Pending => return .None
+            .Nothing => if !has_stand_in(own) { return .None }
+        }
+    }
+    let id = art.find(unknown)?
+    art.sheet(id)
+}
+/// By which name the files have the picture that `portrait` answers. It makes a text: for whoever points at it.
+fn Portraits.shown_name(portraits: Portraits, own: map.reads.counters.Portrait) -> Vec<u8> {
+    let unknown: [u8] = map.reads.counters.UNKNOWN_LEADER
+    if name_in(own) is .Some(name) && name.view_of() != unknown && portraits.look(name) is .Sheet { at, .. } && portraits.known.get_view(name) is .Some(found) { return found.pictures[at].name.clone() }
+    unknown.to_vec()
+}
+
+/// Pictures that have to be read, for any thread.
+pub struct PortraitsAsked { shelf: map.gui.sprites.Shelf }
+pub fn PortraitsAsked.is_empty(asked: PortraitsAsked) -> bool { !asked.shelf.is_waiting() }

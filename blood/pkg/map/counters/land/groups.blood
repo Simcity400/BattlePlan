@@ -1,0 +1,265 @@
+/// Which places share a column (counter_groups.rs), and how large states and strategic regions are, which decides it (geography.rs).
+namespace map.counters.land
+
+/// Lists of numbers that grow side by side. In the end each is laid behind the one before it.
+struct Chains { lists: Vec<Chain>, links: Vec<[u32; 2]> }
+@derive(Copy)
+struct Chain { first: u32, last: u32, count: u32 }
+priv const END: u32 = 0xffff_ffff
+
+fn Chains.new() -> Chains { Chains { lists: [], links: [] } }
+fn Chains.clear(mut own: Chains) {
+    own.lists.clear()
+    own.links.clear()
+}
+fn Chains.len(own: Chains) -> u64 { own.lists.len() }
+/// Begins a list with its first number, and answers which one it is.
+fn Chains.begin(mut own: Chains, item: u32) -> u64 {
+    let link = own.links.len().to_u32()
+    own.links.push([item, END])
+    own.lists.push(Chain { first: link, last: link, count: 1 })
+    own.lists.len() - 1
+}
+fn Chains.add(mut own: Chains, list: u64, item: u32) {
+    let link = own.links.len().to_u32()
+    let before = own.lists[list].last.to_u64()
+    own.links.push([item, END])
+    own.links[before][1] = link
+    own.lists[list].last = link
+    own.lists[list].count += 1
+}
+fn Chains.first_of(own: Chains, list: u64) -> u32 { own.links[own.lists[list].first.to_u64()][0] }
+fn Chains.count_of(own: Chains, list: u64) -> u32 { own.lists[list].count }
+/// Puts a list behind what `out` holds.
+fn Chains.put(own: Chains, list: u64, mut out: Vec<u32>) {
+    let at = own.lists[list].first
+    while at != END {
+        out.push(own.links[at.to_u64()][0])
+        at = own.links[at.to_u64()][1]
+    }
+}
+
+/// How far a state or a region reaches from west to east or from south to north, whichever is farther, and its middle.
+@derive(Copy)
+struct AreaSize { number: u32, extent: f32, middle: [f32; 3] }
+
+/// All of them, by number, rising. The states are measured again when the layer of the states has another version, the regions once.
+struct Areas {
+    states: Vec<AreaSize>
+    regions: Vec<AreaSize>
+    /// Which version of the states was measured.
+    made_of: Option<u64>
+    provinces: Vec<u32>
+    boxes: Vec<(u32, [f32; 4])>
+}
+fn Areas.new() -> Areas { Areas { states: [], regions: [], made_of: .None, provinces: [], boxes: [] } }
+
+/// One millisecond when a province has come to another state, which is hardly ever, and else nothing.
+fn Areas.measure(mut areas: Areas, still: map.counters.base.Counters, basis: map.world.Basis, states: [u32], version: u64) {
+    if areas.made_of == .Some(version) { return }
+    if areas.made_of is .None {
+        let provinces: Vec<u32> = []
+        basis.provinces.definitions.for_each { province, _ => provinces.push(province) }
+        areas.provinces = move provinces
+        areas.boxes.clear()
+        for province in areas.provinces { if still.region(province) is .Some(area) && basis.box_of(province) is .Some(box_) { areas.boxes.push((area, box_)) } }
+        measure_boxes(mut areas.boxes, mut areas.regions)
+    }
+    areas.boxes.clear()
+    for province in areas.provinces {
+        let state = if province.to_u64() < states.len() { states[province.to_u64()] } else { 0 }
+        if state != 0 && basis.box_of(province) is .Some(box_) { areas.boxes.push((state, box_)) }
+    }
+    measure_boxes(mut areas.boxes, mut areas.states)
+    areas.made_of = .Some(version)
+}
+
+/// West, south, east and north end of each province come to one box for each number.
+fn measure_boxes(mut boxes: Vec<(u32, [f32; 4])>, mut out: Vec<AreaSize>) {
+    out.clear()
+    boxes.sort_by { a, b => a.0.cmp(b.0) }
+    let at: u64 = 0
+    while at < boxes.len() {
+        let (number, whole) = boxes[at]
+        at += 1
+        while at < boxes.len() && boxes[at].0 == number {
+            let own = boxes[at].1
+            whole = [whole[0].min(own[0]), whole[1].min(own[1]), whole[2].max(own[2]), whole[3].max(own[3])]
+            at += 1
+        }
+        out.push(AreaSize { number, extent: (whole[2] - whole[0]).max(whole[3] - whole[1]), middle: [(whole[0] + whole[2]) / 2.0f32, 0.0f32, (whole[1] + whole[3]) / 2.0f32] })
+    }
+}
+
+fn size_of(sizes: [AreaSize], number: u32) -> Option<AreaSize> {
+    let at = std.slice.partition_point(sizes, { own => own.number < number })
+    if at < sizes.len() && sizes[at].number == number { .Some(sizes[at]) } else { .None }
+}
+
+/// A place where units stand, as it takes part in columns: all units of a province that stand alike.
+@derive(Copy)
+struct Stand {
+    /// Whether the last of its units is a ship. Ships and others never share a column by their places.
+    is_sea: bool
+    /// The slot of the country that leads its first unit.
+    owner: u32
+    province: u32
+    /// Which of the places for stacks it takes.
+    kind: u32
+    /// 0 for none, and whether it is too large for one column. The same for the strategic region.
+    state: u32
+    is_state_huge: bool
+    area: Option<u32>
+    is_area_huge: bool
+    /// The middle of the region, where a column of all of it stands. None for one that is too large.
+    middle: Option<[f32; 3]>
+    /// Where it stands now.
+    at: [f32; 3]
+    /// Its units among all, in their order.
+    first: u32
+    count: u32
+}
+fn Stand.end(stand: Stand) -> u64 { stand.first.to_u64() + stand.count.to_u64() }
+
+priv fn share_place(first: Stand, other: Stand, at: Level) -> bool {
+    let is_strategic = if first.state != 0 && other.state != 0 { at == .Strategic } else { first.state == 0 && other.state == 0 }
+    let was_huge = false
+    if is_strategic && first.area is .Some(_) && first.area == other.area {
+        if !first.is_area_huge { return true }
+        was_huge = true
+    }
+    if (at == .State || was_huge) && first.state != 0 && first.state == other.state && !first.is_state_huge { return true }
+    first.province == other.province
+}
+
+/// Whether a place may stand in the column that `first` began. `beside` says whether the second country fights beside the first one.
+fn may_share(first: Stand, other: Stand, at: Level, beside: (u32, u32) -> bool) -> bool {
+    if at == .None || first.is_sea != other.is_sea || first.owner == 0 { return false }
+    share_place(first, other, at) && (at == .Strategic || first.owner == other.owner || beside(first.owner, other.owner))
+}
+
+/// A column: its places among `GroupRoom.members`, rising, and where it stands.
+@derive(Copy)
+struct Group { first: u32, count: u32, at: [f32; 3] }
+fn Group.end(group: Group) -> u64 { group.first.to_u64() + group.count.to_u64() }
+
+struct GroupRoom {
+    groups: Vec<Group>
+    /// Places among the stands. One may be in several columns.
+    members: Vec<u32>
+    chains: Chains
+    /// The lowest level of the members of each column.
+    lowest: Vec<Level>
+    /// The columns that were begun in a province, a state and a region: the last one of each, and before each column the one that was begun there
+    /// earlier.
+    heads: Map<u64, u32>
+    earlier: Vec<[u32; 3]>
+    candidates: Vec<u32>
+}
+fn GroupRoom.new() -> GroupRoom { GroupRoom { groups: [], members: [], chains: Chains.new(), lowest: [], heads: Map.new(), earlier: [], candidates: [] } }
+
+priv fn begun_in(which: u64, is_sea: bool, number: u32) -> u64 { which << 40 | (if is_sea { 1u64 } else { 0u64 }) << 32 | number.to_u64() }
+
+/// Puts places into columns. Each has a level of its own, because a free camera has a height for each. A place stands in every column that takes it.
+fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], beside: (u32, u32) -> bool) {
+    room.groups.clear()
+    room.members.clear()
+    let is_apart = true
+    for level in levels { if level != .None { is_apart = false } }
+    if is_apart {
+        for at in 0..stands.len() {
+            room.groups.push(Group { first: at.to_u32(), count: 1, at: [0.0f32, 0.0f32, 0.0f32] })
+            room.members.push(at.to_u32())
+        }
+        return
+    }
+    room.chains.clear()
+    room.lowest.clear()
+    room.heads.clear()
+    room.earlier.clear()
+    for at in 0..stands.len() { room.take(stands, at, levels[at], beside) }
+    for list in 0..room.chains.len() {
+        room.groups.push(Group { first: room.members.len().to_u32(), count: room.chains.count_of(list), at: [0.0f32, 0.0f32, 0.0f32] })
+        room.chains.put(list, mut room.members)
+    }
+}
+
+/// Which columns may take a place: those that were begun near it.
+priv fn GroupRoom.gather(mut room: GroupRoom, own: Stand, level: Level) {
+    room.candidates.clear()
+    list_begun(room.heads, room.earlier, 0, begun_in(0, own.is_sea, own.province), mut room.candidates)
+    if (level == .State || level == .Strategic && own.is_area_huge) && own.state != 0 && !own.is_state_huge { list_begun(room.heads, room.earlier, 1, begun_in(1, own.is_sea, own.state), mut room.candidates) }
+    if (level == .Strategic || own.state == 0) && !own.is_area_huge && own.area is .Some(area) { list_begun(room.heads, room.earlier, 2, begun_in(2, own.is_sea, area), mut room.candidates) }
+    room.candidates.sort()
+    room.candidates.dedup()
+}
+priv fn list_begun(heads: Map<u64, u32>, earlier: [[u32; 3]], which: u64, key: u64, mut out: Vec<u32>) {
+    let at = heads.get_cloned(key) ?? END
+    while at != END {
+        out.push(at)
+        at = earlier[at.to_u64()][which]
+    }
+}
+
+priv fn GroupRoom.take(mut room: GroupRoom, stands: [Stand], at: u64, level: Level, beside: (u32, u32) -> bool) {
+    let own = stands[at]
+    room.gather(own, level)
+    let has_joined = false
+    for one in 0..room.candidates.len() {
+        let group = room.candidates[one].to_u64()
+        let first = stands[room.chains.first_of(group).to_u64()]
+        let lowest = room.lowest[group]
+        let shared = if level < lowest { level } else { lowest }
+        if !may_share(first, own, shared, beside) { continue }
+        // Nearer to the ground the others are looked at again: what brought them together may not hold there.
+        if shared != lowest && !room.all_may_share(stands, group, shared, beside) { continue }
+        room.chains.add(group, at.to_u32())
+        room.lowest[group] = shared
+        has_joined = true
+    }
+    if has_joined { return }
+    let group = room.chains.begin(at.to_u32()).to_u32()
+    room.lowest.push(level)
+    let before: [u32; 3] = [END, END, END]
+    let state: Option<u32> = if own.state != 0 { .Some(own.state) } else { .None }
+    let numbers: [Option<u32>; 3] = [.Some(own.province), state, own.area]
+    for which in 0u64..3 {
+        let .Some(place) = numbers[which] else { continue }
+        let key = begun_in(which, own.is_sea, place)
+        before[which] = room.heads.get_cloned(key) ?? END
+        room.heads.insert(key, group)
+    }
+    room.earlier.push(before)
+}
+priv fn GroupRoom.all_may_share(room: GroupRoom, stands: [Stand], group: u64, at: Level, beside: (u32, u32) -> bool) -> bool {
+    let first = stands[room.chains.first_of(group).to_u64()]
+    let link = room.chains.links[room.chains.lists[group].first.to_u64()][1]
+    while link != END {
+        if !may_share(first, stands[room.chains.links[link.to_u64()][0].to_u64()], at, beside) { return false }
+        link = room.chains.links[link.to_u64()][1]
+    }
+    true
+}
+
+/// Where a place counts as standing: seen from high up, in the middle of its region.
+fn Stand.counts_at(stand: Stand, level: Level) -> [f32; 3] { if level == .Strategic && stand.middle is .Some(middle) { middle } else { stand.at } }
+
+/// Puts every column in the middle of its places, also over the seam of the map.
+fn GroupRoom.settle(mut room: GroupRoom, stands: [Stand], levels: [Level], width: f32) {
+    for at in 0..room.groups.len() {
+        let group = room.groups[at]
+        let first = room.members[group.first.to_u64()].to_u64()
+        let reference = stands[first].counts_at(levels[first])[0]
+        let sum: [f64; 3] = [0.0, 0.0, 0.0]
+        for place in group.first.to_u64()..group.end() {
+            let member = room.members[place].to_u64()
+            let own = stands[member].counts_at(levels[member])
+            own[0] = map.gui.sprites.unwrap_x(width, reference, own[0])
+            for axis in 0u64..3 { sum[axis] = sum[axis] + own[axis].to_f64() }
+        }
+        let count = group.count.to_f64()
+        let middle: [f32; 3] = [(sum[0] / count).to_f32(), (sum[1] / count).to_f32(), (sum[2] / count).to_f32()]
+        middle[0] = middle[0].rem_euclid(width)
+        room.groups[at].at = middle
+    }
+}

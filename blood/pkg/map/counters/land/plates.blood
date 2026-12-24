@@ -1,0 +1,331 @@
+/// What each counter shows of its units (land.rs: `land_stack`, `stack_style`, `counter_plate_color`, `glyph_disclosure`, `update_abilities`). It is
+/// worked out when the units, the choices or the height of the camera are others, and not for every picture.
+namespace map.counters.land
+
+@derive(Copy, Eq)
+enum CounterKind { Division, Gun, Ships }
+
+/// Why nobody can say whether a counter shows the sign for little supply.
+@derive(Copy, Eq)
+enum SupplyGap { None, NotRecorded, Straddles, Transfer }
+fn SupplyGap.reason(gap: SupplyGap) -> str {
+    match gap {
+        .None => ""
+        .NotRecorded => "low_supply is undecided: the stack's supply ratio (DivisionStatus) is not recorded"
+        .Straddles => "low_supply is undecided: the stack's supply ratio (DivisionStatus) is recorded only at its display step and straddles a supply threshold"
+        .Transfer => "low_supply is undecided: whether a stack member is in naval transfer (DivisionMovement) is not recorded"
+    }
+}
+/// The last member that no ship carries decides. `members` stand in the order of the counter.
+fn supply_gap(members: [map.reads.counters.Member], limits: map.reads.counters.SupplyThresholds) -> SupplyGap {
+    let straddles = false
+    for at in 0..members.len() {
+        let member = members[members.len() - 1 - at]
+        if member.naval_transfer == .Some(true) { continue }
+        if member.supply_ratio == .Missing { return .NotRecorded }
+        if map.reads.counters.supply_frame_for(member.supply_ratio, limits) == .Uncertain { straddles = true }
+        if member.naval_transfer == .Some(false) { break }
+    }
+    if straddles { .Straddles } else { .Transfer }
+}
+
+/// The small picture of a kind of unit, as it was found in the files.
+@derive(Copy, Eq)
+struct TypePick {
+    /// Whether it is one that a player chose.
+    is_custom: bool
+    /// Whether the files have a sprite of its name, and where that lies on the sheet.
+    is_declared: bool
+    cell: Option<u32>
+}
+
+/// What was looked up in the files by a name. The files do not change while a view lives.
+struct Memo { kinds: Map<u64, TypePick>, abilities: Map<u64, Option<map.gui.files.SpriteId>> }
+fn Memo.new() -> Memo { Memo { kinds: Map.new(), abilities: Map.new() } }
+
+fn Memo.kind(mut memo: Memo, types: map.base.TypeAtlas, name: str, custom: i32, nato: bool) -> TypePick {
+    let key = Mixed.new()
+    key.add_text(name)
+    key.add_two(custom.to_u32(), if nato { 1 } else { 0 })
+    if memo.kinds.get_cloned(key.own) is .Some(known) { return known }
+    let icon = map.base.type_icon(name, custom, nato, { own => types.declares(own) })
+    let plain = map.base.type_icon(name, -1, nato, { own => types.declares(own) })
+    let found = TypePick { is_custom: icon != plain, is_declared: types.declares(icon.sprite), cell: types.cell(icon) }
+    memo.kinds.insert(key.own, found)
+    found
+}
+fn Memo.ability(mut memo: Memo, art: map.gui.sprites.Art, sprites: content.units.abilities.AbilitySprites, token: [u8]) -> Option<map.gui.files.SpriteId> {
+    let key = std.hash.xxh64(token, 0)
+    if memo.abilities.get_cloned(key) is .Some(known) { return known }
+    let found: Option<map.gui.files.SpriteId> = if sprites.sprite(token) is .Some(name) { art.find(name) } else { .None }
+    memo.abilities.insert(key, found)
+    found
+}
+
+/// A running ability on a counter.
+@derive(Copy)
+struct AbilityShown { number: u32, ordinal: u32, sprite: Option<map.gui.files.SpriteId> }
+
+/// A counter with all that it shows.
+@derive(Copy)
+struct Counter {
+    kind: CounterKind
+    /// Its units, among `PlateRoom.members`.
+    first: u32
+    count: u32
+    /// For ships the number that M17 gave the counter.
+    flotilla: u32
+    /// The slots of the country that leads it and of the one whose flag it shows.
+    owner: u32
+    is_own: bool
+    flag_owner: u32
+    is_selected: bool
+    is_coarse: bool
+    /// Whether it shows no more than that somebody is there.
+    is_hidden: bool
+    is_hq: bool
+    /// The place of the leader's picture among `StackLooks.portraits`.
+    portrait: Option<u32>
+    is_leader_on_way: bool
+    /// The colour of its plate. None where the colours of countries are shown and this one's is not known: then it is not drawn.
+    colour: Option<[f32; 4]>
+    /// The country whose colour is not known. None when the recording does not even have the country.
+    colourless: Option<u32>
+    side: Option<map.layers.counters.Side>
+    /// How many units are seen whole.
+    number: u32
+    has_bars: bool
+    organisation: f32
+    strength: f32
+    glyphs: map.reads.counters.Glyphs
+    supply_gap: SupplyGap
+    is_defending: bool
+    /// The sign of what it does, or why nobody knows.
+    action: Option<u8>
+    action_gap: Option<map.reads.counters.ActionGap>
+    marker: MarkerColour
+    kind_shown: Option<TypePick>
+    /// Whether its kind is left out because nobody knows whether its country sees what we see.
+    lacks_kind: bool
+    /// Whether one of its units may belong to another counter.
+    is_undecided: bool
+    is_moving: bool
+    /// Its abilities among `PlateRoom.abilities`.
+    first_ability: u32
+    abilities: u32
+    /// Another number whenever it is painted otherwise. Portraits, flags that arrive and the opacity of a map mode are added when it is painted.
+    version: u64
+}
+
+/// What counters are worked out from.
+@derive(Copy)
+struct PlateGiven {
+    made: map.layers.counters.Made
+    countries: view map.layers.counters.Countries
+    part: view LandCounters
+    art: view map.gui.sprites.Art
+    settings: CounterSettings
+    /// The slot of the country that looks.
+    ours: u32
+    /// How long the bars of divisions are, and that of guns: a bar that ends at the same pixel is painted alike.
+    bar_lengths: [f32; 3]
+}
+
+/// The lists of all counters of a picture.
+struct PlateRoom {
+    /// Places among the units, counter behind counter.
+    members: Vec<u32>
+    abilities: Vec<AbilityShown>
+    /// Of one counter at a time.
+    signs: Vec<map.reads.counters.Member>
+}
+fn PlateRoom.new() -> PlateRoom { PlateRoom { members: [], abilities: [], signs: [] } }
+fn PlateRoom.clear(mut room: PlateRoom) {
+    room.members.clear()
+    room.abilities.clear()
+}
+
+priv const NO_GLYPHS: map.reads.counters.Glyphs = map.reads.counters.Glyphs { supply: .Hidden, digin: .None, attrition: false, training: .None, no_orders: .None, invalid_orders: .None }
+
+priv fn blank(kind: CounterKind, first: u32, count: u32, is_coarse: bool) -> Counter {
+    Counter {
+        kind, first, count, flotilla: 0, owner: 0, is_own: false, flag_owner: 0, is_selected: false, is_coarse, is_hidden: false, is_hq: false, portrait: .None, is_leader_on_way: false, colour: .None, colourless: .None, side: .None
+        number: 0, has_bars: true, organisation: 0.0f32, strength: 0.0f32, glyphs: NO_GLYPHS, supply_gap: .None, is_defending: false, action: .None, action_gap: .None, marker: .Without, kind_shown: .None, lacks_kind: false
+        is_undecided: false, is_moving: false, first_ability: 0, abilities: 0, version: 0
+    }
+}
+/// A counter of ships, of which only the place in the column is known here.
+fn counter_of_ships(flotilla: u32, first: u32, count: u32, is_coarse: bool) -> Counter { Counter { flotilla, ..blank(.Ships, first, count, is_coarse) } }
+
+/// The counter of divisions whose places among `units` are `PlateRoom.members[first..first + count]`. `undecided` says of each unit whether nobody could
+/// tell if it joins a counter.
+fn PlateGiven.of_divisions(given: PlateGiven, counters: map.layers.counters.Counters, units: [StackUnit], undecided: [bool], first: u32, count: u32, is_coarse: bool, mut room: PlateRoom, mut memo: Memo) -> Counter {
+    let out = blank(.Division, first, count, is_coarse)
+    let lead = units[room.members[first.to_u64()].to_u64()]
+    let head: map.layers.counters.Member = counters.members_of(counters.stacks[lead.stack.to_u64()])[lead.at.to_u64()]
+    let looks: view StackLooks = counters.looks
+    out.owner = head.owner
+    out.is_own = head.owner == given.ours
+    out.flag_owner = if is_coarse { head.owner } else { head.flag_owner }
+    out.is_selected = lead.is_selected
+    out.side = head.side
+    out.portrait = looks.portrait_place(head.id)
+    let action = map.reads.counters.StackAction.of(try head.action())
+    let (organisation, strength) = (map.reads.counters.Mean.default(), map.reads.counters.Mean.default())
+    let is_status_known = true
+    let running: Option<[AbilityLook]> = .Some(looks.abilities[0..0])
+    room.signs.clear()
+    for place in 0..count.to_u64() {
+        let at = room.members[first.to_u64() + place].to_u64()
+        let unit = units[at]
+        let stack = counters.stacks[unit.stack.to_u64()]
+        let own: map.layers.counters.Member = counters.members_of(stack)[unit.at.to_u64()]
+        if undecided[at] { out.is_undecided = true }
+        if place > 0 && own.sight == .Full { action.add(try own.action()) }
+        if own.orders_group != 0 { out.is_defending = own.defending_area ?? false }
+        if own.hq && own.sight == .Full {
+            out.is_hq = true
+            out.portrait = looks.portrait_place(own.id)
+            if own.withdrawing == .Some(true) { out.is_leader_on_way = true }
+        }
+        if own.sight == .Partial {
+            out.is_hidden = true
+            continue
+        }
+        if own.sight == .Full {
+            match own.commander {
+                .Some(.Some(leader)) => running = looks.abilities_of(head.owner, leader)
+                .Some(.None) => {}
+                .None => running = .None
+            }
+        }
+        strength.add(own.hp)
+        organisation.add(own.org)
+        if !own.bars { out.has_bars = false }
+        if !own.status_recorded { is_status_known = false }
+        room.signs.push(counters.signs_of(stack)[unit.at.to_u64()])
+    }
+    out.number = room.signs.len().to_u32()
+    out.organisation = organisation.fill()
+    out.strength = strength.fill()
+    let limits = given.part.defines.supply
+    out.glyphs = if is_status_known { map.reads.counters.glyphs(room.signs, .Some(limits)) } else {
+        map.reads.counters.Glyphs { supply: map.reads.counters.stack_supply_frame(room.signs, limits), training: map.reads.counters.stack_training(room.signs), ..NO_GLYPHS }
+    }
+    if out.glyphs.supply == .Uncertain { out.supply_gap = supply_gap(room.signs, limits) }
+    out.take_action(try action.result())
+    if out.is_own { out.marker = looks.marker(head.orders_group, head.group_parent, head.parent_branch) }
+    out.is_moving = counters.route_of(head) is .Some(route) && !route.shown_path().is_empty()
+    out.first_ability = room.abilities.len().to_u32()
+    if running is .Some(all) { for own in all { room.abilities.push(AbilityShown { number: own.number, ordinal: own.ordinal, sprite: memo.ability(given.art, given.part.abilities, looks.tokens[own.token.to_u64()]) }) } }
+    out.abilities = room.abilities.len().to_u32() - out.first_ability
+    given.show_kind(mut out, lead, looks, mut memo)
+    given.colour(mut out, head.logical)
+    out.version = given.version_of(out, room.abilities)
+    out
+}
+
+/// Which picture of its kind a counter of divisions shows.
+priv fn PlateGiven.show_kind(given: PlateGiven, mut out: Counter, lead: StackUnit, looks: StackLooks, mut memo: Memo) {
+    let nato = given.settings.nato
+    if out.is_hidden {
+        let icon = map.base.no_intel_icon(nato)
+        out.kind_shown = .Some(TypePick { is_custom: false, is_declared: given.part.types.declares(icon.sprite), cell: given.part.types.cell(icon) })
+        return
+    }
+    // Without the template whose picture it shows there is none, whoever sees what.
+    let .Some(plain) = lead.alternate_look else { return }
+    let name = looks.name_of(plain.name)
+    let of_name = memo.kind(given.part.types, name, -1, nato)
+    if lead.shares == .Some(false) {
+        out.kind_shown = .Some(of_name)
+        return
+    }
+    let chosen: Option<TypePick> = if lead.look is .Some(own) { .Some(memo.kind(given.part.types, name, map.base.counter_custom_icon(own.custom_icon, own.custom_icon_nato, nato), nato)) } else { .None }
+    if lead.shares is .Some(_) { out.kind_shown = chosen } else if chosen is .Some(pick) && !pick.is_custom { out.kind_shown = .Some(of_name) } else { out.lacks_kind = true }
+}
+
+/// The same for railway guns.
+fn PlateGiven.of_guns(given: PlateGiven, guns: map.layers.counters.GunCounters, units: [StackUnit], first: u32, count: u32, is_coarse: bool, mut room: PlateRoom, mut memo: Memo) -> Counter {
+    let out = blank(.Gun, first, count, is_coarse)
+    let lead = units[room.members[first.to_u64()].to_u64()]
+    let head = guns.guns[lead.at.to_u64()]
+    out.owner = head.owner
+    out.is_own = head.owner == given.ours
+    out.flag_owner = if is_coarse { head.owner } else { head.flag_owner }
+    out.is_selected = lead.is_selected
+    out.side = head.side
+    let action = map.reads.counters.StackAction.of(try head.action())
+    let strength = map.reads.counters.Mean.default()
+    let is_misplaced: Option<bool> = .None
+    room.signs.clear()
+    for place in 0..count.to_u64() {
+        let own = guns.guns[units[room.members[first.to_u64() + place].to_u64()].at.to_u64()]
+        if place > 0 { action.add(try own.action()) }
+        is_misplaced = own.is_misplaced
+        if own.sight == .Partial {
+            out.is_hidden = true
+            continue
+        }
+        strength.add(own.hp)
+        room.signs.push(map.reads.counters.Member { supply_ratio: .Exact(own.supply_ratio), naval_transfer: .Some(own.naval_transfer), own: own.own, ..map.reads.counters.Member.plain() })
+    }
+    out.number = room.signs.len().to_u32()
+    out.strength = strength.fill()
+    out.glyphs = map.reads.counters.Glyphs { supply: map.reads.counters.stack_supply_frame(room.signs, given.part.defines.supply), no_orders: is_misplaced, ..NO_GLYPHS }
+    out.take_action(try action.result())
+    out.is_moving = head.placed_kind is .Some(_) && !guns.route_of(head).shown_path().is_empty()
+    out.first_ability = room.abilities.len().to_u32()
+    if out.is_hidden {
+        let icon = map.base.no_intel_icon(given.settings.nato)
+        out.kind_shown = .Some(TypePick { is_custom: false, is_declared: given.part.types.declares(icon.sprite), cell: given.part.types.cell(icon) })
+    } else { out.kind_shown = .Some(memo.kind(given.part.types, guns.name_of(head), -1, given.settings.nato)) }
+    given.colour(mut out, head.logical)
+    out.version = given.version_of(out, room.abilities)
+    out
+}
+
+priv fn Counter.take_action(mut out: Counter, result: Result<u8, map.reads.counters.ActionGap>) {
+    match result {
+        .Ok(sign) => out.action = .Some(sign)
+        .Err(gap) => out.action_gap = .Some(gap)
+    }
+}
+
+/// The colour of the plate: that of the country it belongs to, or how it stands to us.
+priv fn PlateGiven.colour(given: PlateGiven, mut out: Counter, logical: Option<u32>) {
+    if !given.settings.by_country {
+        out.colour = .Some(given.part.defines.tints.of(map.layers.counters.plate_of(out.is_own, out.side)))
+        return
+    }
+    let .Some(country) = logical else { return }
+    let read = try given.countries.ui_colour(country)
+    if read is .Ok(colour) { out.colour = .Some(colour) } else { out.colourless = .Some(country) }
+}
+
+/// All that is painted of a counter, but for what is looked up when it is painted.
+priv fn PlateGiven.version_of(given: PlateGiven, own: Counter, abilities: [AbilityShown]) -> u64 {
+    let mixed = Mixed.new()
+    mixed.add_flags([
+        own.kind == .Gun, own.is_coarse, own.is_selected, own.is_hidden, own.is_hq, own.is_leader_on_way, own.has_bars, own.is_defending, own.is_own, own.glyphs.attrition, own.kind_shown is .Some(_), own.colour is .Some(_)
+        own.glyphs.digin is .Some(_), own.action is .Some(_)
+    ])
+    mixed.add_colour(own.colour ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32])
+    mixed.add(given.countries.look(own.flag_owner))
+    mixed.add_two(own.number, (if own.side is .Some(side) { match side { .Friend => 1u32, .Enemy => 2u32, .Neutral => 3u32 } } else { 0u32 }))
+    let supply: u32 = match own.glyphs.supply { .Hidden => 0, .Uncertain => 1, .Frame(frame) => 2 + frame }
+    mixed.add_two(supply, own.glyphs.digin ?? 0)
+    mixed.add_two(answer_of(own.glyphs.training) << 8 | answer_of(own.glyphs.no_orders) << 4 | answer_of(own.glyphs.invalid_orders), (own.action ?? 0).to_u32())
+    match own.marker {
+        .Without => mixed.add(0)
+        .Unreadable(_) => mixed.add(1)
+        .Colour(colour) => mixed.add_colour(colour)
+    }
+    if own.kind == .Gun { mixed.add(map.reads.counters.bar_step(own.strength, given.bar_lengths[2]).to_u64()) } else {
+        mixed.add(map.reads.counters.bar_step(own.organisation, given.bar_lengths[0]).to_u64())
+        mixed.add(map.reads.counters.bar_step(own.strength, given.bar_lengths[1]).to_u64())
+    }
+    if own.kind_shown is .Some(pick) { mixed.add_two(pick.cell ?? MISSING, if pick.is_declared { 1 } else { 0 }) }
+    for at in own.first_ability.to_u64()..(own.first_ability + own.abilities).to_u64() { mixed.add(if abilities[at].sprite is .Some(sprite) { sprite.at.to_u64() } else { MISSING.to_u64() }) }
+    mixed.own
+}

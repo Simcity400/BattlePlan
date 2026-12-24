@@ -1,0 +1,24 @@
+/// One number for many: by it a picture knows whether a counter shows the same as before.
+namespace map.counters.land
+
+@derive(Copy, Eq)
+struct Mixed { own: u64 }
+fn Mixed.new() -> Mixed { Mixed { own: 0x9e37_79b9_7f4a_7c15 } }
+/// The order counts.
+fn Mixed.add(mut mixed: Mixed, value: u64) {
+    let next = (mixed.own ^ value).wrapping_mul(0xff51_afd7_ed55_8ccd)
+    mixed.own = next ^ (next >> 32)
+}
+fn Mixed.add_two(mut mixed: Mixed, a: u32, b: u32) { mixed.add(a.to_u64() << 32 | b.to_u64()) }
+fn Mixed.add_flags(mut mixed: Mixed, flags: [bool]) {
+    let bits: u64 = 1
+    for flag in flags { bits = bits << 1 | (if flag { 1u64 } else { 0u64 }) }
+    mixed.add(bits)
+}
+fn Mixed.add_colour(mut mixed: Mixed, colour: [f32; 4]) {
+    mixed.add_two(colour[0].to_bits(), colour[1].to_bits())
+    mixed.add_two(colour[2].to_bits(), colour[3].to_bits())
+}
+fn Mixed.add_text(mut mixed: Mixed, text: str) { mixed.add(std.hash.xxh64(text, 0)) }
+/// 0 for nothing, 1 for no and 2 for yes.
+fn answer_of(told: Option<bool>) -> u32 { if told is .Some(yes) { if yes { 2 } else { 1 } } else { 0 } }

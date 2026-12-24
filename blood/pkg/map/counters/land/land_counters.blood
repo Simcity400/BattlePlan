@@ -10,6 +10,11 @@
 /// canvas.begin(battles.count())                                       // M17 counts on from there
 /// stacks.present(picture, StackGiven { .. }, mut glides, mut batch, mut canvas.walk)
 /// sea.present(picture, hour, stacks.sea_plates(), mut batch, mut canvas)
+/// // between two pictures (M23): once at the start, then whenever `Counters.looks.version` is another or a portrait was looked for
+/// land.want_portraits(looks, basis.interface)
+/// let asked = land.take_asked()
+/// let read = asked.read(basis)                                        // on any thread, beside the drawing
+/// land.arrive(read, card, mut uploads, mut sprites.art)?              // between two pictures again
 /// ```
 ///
 /// `picture` is M17's `map.counters.naval.Picture`: land and sea are drawn with the same one.
@@ -28,10 +33,36 @@ pub struct LandCounters {
     portraits: Portraits
 }
 
-/// Which picture each leader and each name of a portrait has, and those that were read.
-struct Portraits { shelf: map.gui.sprites.Shelf }
+priv const MAPICONS_GUI: str = "interface/mapicons.gui"
 
-pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { LandCounters.read(given.basis, mut notes)? }
+
+/// The same for whoever has no card.
+fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure } {
+    let mounted = basis.layers()
+    let layers = mounted.presentation()
+    let defines = CounterDefines.read(basis.rules_for(layers))?
+    let layouts = Layouts.read(basis.interface.guis())
+    for child in layouts.missing { notes.push("$MAPICONS_GUI declares no $child; it is not drawn.") }
+    for reason in layouts.unsupported { notes.push("$MAPICONS_GUI $reason; it is not drawn.") }
+    let sprites = content.graphics.gfx.read(layers)?
+    let map.base.TypeAtlasRead { atlas, picture, warnings } = map.base.TypeAtlas.read(layers, sprites, basis.decode)
+    for line in warnings { notes.push(line.clone()) }
+    let portraits = Portraits.load(basis, layers, sprites, mut notes)?
+    let abilities = content.units.abilities.AbilitySprites.default()
+    // Without a row for them no counter shows any.
+    if layouts.abilities is .Some(_) {
+        let read = try content.units.abilities.read(layers, basis.names.names)
+        match move read {
+            .Ok(own) => {
+                for warning in own.warnings { notes.push(warning.text.clone()) }
+                abilities = own
+            }
+            .Err(failure) => notes.push("common/abilities cannot be read (${failure.why}); the counter ability grid is not drawn")
+        }
+    }
+    LandCounters { defines, types: atlas, types_waiting: .Some(picture), types_picture: .None, abilities, portraits }
+}
 
 /// The interface's shaders draw it.
 pub fn LandCounters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
@@ -39,24 +70,90 @@ pub fn LandCounters.programs(given: map.world.LoadGiven) -> Vec<map.world.Progra
 /// It holds nothing on the card itself: its pictures belong to the interface's.
 pub fn LandCounters.release(part: LandCounters) needs { wgpu.Gpu } {}
 
-/// The sprites that counters draw by name and that no window of the map shows: plates, bars, signs, the empty plate of headquarters and the pictures
-/// of abilities. M12's `wanted_at_first` calls it, as soon as it has a body.
-pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.sprites.Wanted) { sys.missing() }
+/// The sprites that counters draw by name and that no window of the map shows: plates, bars, signs, the empty plate of headquarters, the pictures
+/// of abilities, and the grounds of battles. M12's `wanted_at_first` calls it.
+pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.sprites.Wanted) {
+    let guis = interface.guis()
+    Layouts.read(guis).sprites().for_each { name => let _ = wanted.sprites.insert(name.clone()) }
+    let _ = wanted.sprites.insert(std.bytes.of_str(map.reads.counters.UNKNOWN_LEADER))
+    let ground: Vec<u8> = []
+    if guis.template(map.gui.files.LAND_COMBAT_WINDOW) is .Some(root) && root.find(.Button, "bg_btn") is .Some(own) && own.button() is .Some(button) && !button.sprite.is_empty() {
+        ground = button.sprite.clone()
+        ground.push_str("_")
+    }
+    interface.registry.names().for_each { name =>
+        let is_ability = std.bytes.starts_with(name, b"GFX_ability_") && std.bytes.ends_with(name, b"_animated")
+        if is_ability || !ground.is_empty() && std.bytes.starts_with(name, ground) { let _ = wanted.sprites.insert(name.clone()) }
+    }
+}
 
-/// Asks for the portraits that an hour's headquarters show and that were not read yet. Between two pictures, after an hour with other leaders:
-/// a look for each headquarters. Until a portrait is there its counter is drawn without one, as in the app.
-pub fn LandCounters.want_portraits(mut part: LandCounters, looks: StackLooks) { sys.missing() }
+/// The font of the numbers on counters, as the game's file names it. For M12's `DeclaredFonts.counter`.
+pub fn counter_font(interface: map.gui.files.Interface) -> Option<str> {
+    let layouts = Layouts.read(interface.guis())
+    if layouts.of(false) is .Some(layout) { layout.count.font.clone() } else { .None }
+}
 
-/// Reads what was asked for since the last time. On any thread, one at a time, beside `Sprites.read_asked`. Milliseconds for each portrait.
-pub fn LandCounters.read_asked(mut part: LandCounters, basis: map.world.Basis) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+/// Finds out what the portraits of an hour's headquarters are: once for each name, then a look for each headquarters. Between two pictures, after an
+/// hour with other leaders. Until it was called a counter shows none. It reads no file: that is asked for by the first counter that shows it.
+pub fn LandCounters.want_portraits(mut part: LandCounters, looks: StackLooks, interface: map.gui.files.Interface) {
+    for own in looks.portraits { if name_in(own.1) is .Some(name) { part.portraits.know(name, interface) } }
+}
+/// The same for the portrait of an operative, by the name that a recording has for it. Nobody has to have shown it before.
+pub fn LandCounters.want_portrait(mut part: LandCounters, name: [u8], interface: map.gui.files.Interface) {
+    let own = name.to_vec()
+    part.portraits.know(own, interface)
+    if part.portraits.known.get_view(own) is .Some(found) { ask_for(found) }
+}
+priv fn ask_for(found: NamedPictures) { found.is_asked.store(1u32, .Relaxed) }
 
-/// Puts that among the interface's pictures, and the first time the small pictures of divisions as well. Between two pictures, beside
-/// `Sprites.arrive`; the uploads go to the card before the next one.
-pub fn LandCounters.arrive(mut part: LandCounters, move read: map.gui.sprites.ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+/// What counters looked for in vain since the last time. Between two pictures: a look at each name that was ever shown.
+pub fn LandCounters.take_asked(mut part: LandCounters) -> PortraitsAsked {
+    part.portraits.shelf.next_frame()
+    let out = PortraitsAsked { shelf: map.gui.sprites.Shelf.new("HQ portrait") }
+    for name in part.portraits.known.keys_view() {
+        let .Some(own) = part.portraits.known.get_view(name) else { continue }
+        if !take_ask(own.is_asked) { continue }
+        // The first picture that can be drawn counts; the others are read only when it cannot.
+        for picture in own.pictures { if part.portraits.shelf.look(picture.path) == .Pending {
+            out.shelf.want(picture.path)
+            break
+        } }
+    }
+    out
+}
+/// Reads them. On any thread, one at a time, beside `Sprites.read_asked`. Milliseconds for each portrait.
+pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } {
+    let mounted = basis.layers()
+    let PortraitsAsked { shelf } = move asked
+    shelf.read(mounted.presentation(), basis.decode)
+}
+
+/// Puts that among the interface's pictures, and the first time the small pictures of divisions as well: before that no counter shows its kind, so
+/// it is called once before the first picture. Between two pictures, beside `Sprites.arrive`; the uploads go to the card before the next one.
+pub fn LandCounters.arrive(mut part: LandCounters, move read: map.gui.sprites.ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    if part.types_picture is .None && part.types_waiting is .Some(sheet) {
+        part.types_picture = .Some(art.add_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: sheet.width, height: sheet.height, faces: 1, mips: [[content.image.MipLevel { width: sheet.width, height: sheet.height, data: sheet.pixels.clone() }]] })?)
+        part.types_waiting = .None
+    }
+    part.portraits.version += 1
+    part.portraits.shelf.take(move read, card, mut uploads, mut art)?
+}
 
 /// The portrait of an operative by the name that a recording has for it (M18, M21). None until it was read, and for a name without a picture.
-pub fn LandCounters.operative_portrait(part: LandCounters, name: [u8]) -> Option<map.gui.files.Texture> { sys.missing() }
+pub fn LandCounters.operative_portrait(part: LandCounters, name: [u8]) -> Option<map.gui.files.Texture> {
+    let .Sheet { sheet, .. } = part.portraits.look(name.to_vec()) else { return .None }
+    let frames = std.num.max(sheet.frames, 1)
+    .Some(map.gui.files.Texture { picture: sheet.picture, uv: [0.0f32, 0.0f32, 1.0f32 / frames.to_f32(), 1.0f32], size: [(sheet.size[0] / frames).to_i32(), sheet.size[1].to_i32()] })
+}
 
 /// What is heard when the pointer comes onto the counter of a unit and when it is clicked: at sea too, whose window is another one. At a click,
 /// never in a picture.
-pub fn plate_sounds(interface: map.gui.files.Interface, unit: map.base.Unit) -> content.gui.native.ButtonSounds fails { content.Refused } { sys.missing() }
+pub fn plate_sounds(interface: map.gui.files.Interface, unit: map.base.Unit) -> content.gui.native.ButtonSounds fails { content.Refused } {
+    let window: str = match unit { .Division(_) => LAND_WINDOW, .RailwayGun(_) => GUN_WINDOW, .TaskForce(_) => map.gui.files.NAVY_WINDOW }
+    let guis = interface.guis()
+    let .Some(root) = guis.template(window) else { fail content.Refused { why: "$window is not declared" } }
+    let .Some(element) = root.find(.Button, "count_bg") else { fail content.Refused { why: "$window has no count_bg button" } }
+    let .Some(button) = element.button() else { fail content.Refused { why: "$window has no count_bg button" } }
+    let click: Vec<u8> = if interface.registry.sprite(button.sprite) is .Some(facts) { facts.kind.click_sound() } else { [] }
+    button.sounds(click, guis.default_sounds())
+}

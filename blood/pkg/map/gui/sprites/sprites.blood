@@ -28,6 +28,7 @@ priv fn wanted_at_first(basis: map.world.Basis, declared: DeclaredFonts) -> Want
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
     let out = Wanted { sprites, fonts, textures }
     declared.want(basis.interface.registry, mut out)
+    map.counters.land.want_sprites(basis.interface, mut out)
     out
 }
 
@@ -52,7 +53,7 @@ pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let mounted = basis.layers()
     let layers = mounted.presentation()
     let from = ArtGiven.of(basis, layers, given.shaders)
-    let declared = DeclaredFonts { counter: .None, arrow: arrow_font(layers)? }
+    let declared = DeclaredFonts { counter: map.counters.land.counter_font(basis.interface), arrow: arrow_font(layers)? }
     let art = Art.begin(from)
     errdefer art.release()
     art.light(given.card, mut uploads)?

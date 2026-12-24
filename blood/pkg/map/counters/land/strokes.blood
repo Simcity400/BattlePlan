@@ -1,0 +1,458 @@
+/// How a counter is painted, and where the pointer finds its parts (land.rs: `draw_land_children`, `draw_gun_children`, `draw_glyphs`,
+/// `draw_type_icon`; `ActionContent`, `bar_placement`, `draw_coarse_counter` of the kit; hovers.rs). Both go by one list of what the counter has.
+namespace map.counters.land
+
+/// The third frame of a plate stands for a whole country.
+const COARSE_FRAME: u32 = 2
+priv const PLAIN: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+/// A leader who is on his way: the shader takes the colours out of a picture with an alpha below 0.
+priv const COLOURLESS: [f32; 4] = [1.0, 1.0, 1.0, -1.0]
+priv const ATTRITION: [f32; 4] = [1.0f32, 0.3f32, 0.3f32, 1.0f32]
+
+/// What counters are painted with.
+@derive(Copy)
+struct Brush {
+    sprites: view map.gui.sprites.Sprites
+    layouts: view Layouts
+    part: view LandCounters
+    countries: view map.layers.counters.Countries
+    empty_plate: Option<map.gui.files.SpriteId>
+}
+
+@derive(Copy, Eq)
+enum Painted { Child(Part), Count, Ability(u32) }
+@derive(Copy)
+enum What {
+    Frame { sheet: map.gui.sprites.Sheet, frame: u32, size: [f32; 2], colour: [f32; 4] }
+    Bar { sheet: map.gui.sprites.Sheet, size: [f32; 2], pixels: f32, rotation: f32 }
+    Cell { picture: map.gui.files.PictureId, uv: [f32; 4], size: [f32; 2], colour: [f32; 4] }
+    Number
+}
+/// One thing that is painted: `at` counts from the corner of the window, `order` is the element's place there, `rank` its layer.
+@derive(Copy)
+struct Stroke { part: Painted, order: u32, rank: u32, at: [f32; 2], what: What }
+
+/// Why the sign of what a counter does is not drawn.
+@derive(Copy, Eq)
+enum ActionLack { None, Gap(map.reads.counters.ActionGap), Missing, Centred, Rotated, Unavailable, TooFew { frame: u32, frames: u32 } }
+fn ActionLack.reason(lack: ActionLack, window: str, sprite: [u8]) -> str {
+    let name = std.text.from_utf8_lossy(sprite)
+    match lack {
+        .None => ""
+        .Gap(gap) => gap.reason()
+        .Missing => "$window.onmap_action_icon sprite $name missing"
+        .Centred => "$window.onmap_action_icon sprite $name centerPosition unsupported"
+        .Rotated => "$window.onmap_action_icon sprite $name rotation unsupported"
+        .Unavailable => "$window.onmap_action_icon sprite $name unavailable"
+        .TooFew { frame, frames } => "$window.onmap_action_icon frame ${frame + 1} exceeds $name's $frames frames"
+    }
+}
+
+fn window_of(is_gun: bool) -> str { if is_gun { GUN_WINDOW } else { LAND_WINDOW } }
+
+fn Brush.sheet(brush: Brush, child: Child) -> Option<map.gui.sprites.Sheet> { if child.id is .Some(id) { brush.sprites.art.sheet(id) } else { .None } }
+
+/// The sign that our own counters have, with its frame.
+fn Brush.action_of(brush: Brush, own: Counter, layout: CounterLayout) -> (Option<(map.gui.sprites.Sheet, u32)>, ActionLack) {
+    if !own.is_own || own.is_coarse { return (.None, .None) }
+    if own.action_gap is .Some(gap) { return (.None, .Gap(gap)) }
+    let .Some(frame) = map.reads.counters.action_frame(own.action ?? 0, true) else { return (.None, .None) }
+    let child = layout.child(.Action)
+    if child.sprite.is_empty() { return (.None, .Missing) }
+    if child.is_centred { return (.None, .Centred) }
+    if child.rotation != 0.0f32 { return (.None, .Rotated) }
+    let .Some(sheet) = brush.sheet(child) else { return (.None, .Unavailable) }
+    if frame >= sheet.frames { return (.None, .TooFew { frame, frames: sheet.frames }) }
+    (.Some((sheet, frame)), .None)
+}
+
+fn Brush.flag(brush: Brush, country: u32, is_medium: bool) -> Option<map.gui.files.Texture> {
+    let slots: view Vec<Option<map.gui.sprites.CountryFlag>> = brush.countries.flags.slots
+    if country.to_u64() >= slots.len() { return .None }
+    if slots[country.to_u64()] is .Some(own) { if is_medium { brush.sprites.medium_flags.texture(own.keys) } else { brush.sprites.small_flags.texture(own.keys) } } else { .None }
+}
+
+priv fn put_frame(mut out: Vec<Stroke>, child: Child, part: Part, sheet: Option<map.gui.sprites.Sheet>, frame: u32, colour: [f32; 4], shift: f32) {
+    let .Some(own) = sheet else { return }
+    let size = own.frame_size()
+    out.push(Stroke { part: .Child(part), order: child.order, rank: child.rank, at: [child.at[0] + shift, child.at[1]], what: .Frame { sheet: own, frame, size: [size[0] * child.scale, size[1] * child.scale], colour } })
+}
+
+/// How far a bar goes when it is full, and where a standing one begins: it grows from its middle.
+fn bar_length(sheet: map.gui.sprites.Sheet, scale: f32) -> f32 {
+    let frame = sheet.frame_size()
+    if frame[1] > frame[0] { frame[1] * scale } else { frame[0] * scale }
+}
+fn bar_shift(frame: [f32; 2], scale: f32, fill: f32) -> f32 { if frame[1] > frame[0] { map.reads.counters.bar_step(fill, (frame[1] * scale).trunc()).to_f32() } else { 0.0f32 } }
+
+priv fn put_bar(mut out: Vec<Stroke>, child: Child, part: Part, sheet: Option<map.gui.sprites.Sheet>, fill: f32) {
+    let .Some(own) = sheet else { return }
+    let frame = own.frame_size()
+    out.push(Stroke {
+        part: .Child(part), order: child.order, rank: child.rank, at: [child.at[0] + bar_shift(frame, child.scale, fill), child.at[1]]
+        what: .Bar { sheet: own, size: [frame[0] * child.scale, frame[1] * child.scale], pixels: map.reads.counters.bar_pixels(fill, bar_length(own, child.scale)), rotation: child.rotation }
+    })
+}
+
+/// Everything that a counter has, in the app's order. `portrait` is the leader's picture, once it was read. Without its plate, for one that the
+/// pointer lights: that is a button of the interface then.
+fn Brush.list(brush: Brush, own: Counter, abilities: [AbilityShown], portrait: Option<map.gui.sprites.Sheet>, has_plate: bool, mut out: Vec<Stroke>) {
+    out.clear()
+    let is_gun = own.kind == .Gun
+    let (.Some(layout), .Some(colour)) = (brush.layouts.of(is_gun), own.colour) else { return }
+    let art: view map.gui.sprites.Art = brush.sprites.art
+    let plate = layout.child(.Plate)
+    let supply = layout.child(.Supply)
+    let selected = layout.child(.Selected)
+    if has_plate {
+        let is_empty = own.is_hq && !is_gun && !own.is_coarse
+        let sheet = if is_empty { if brush.empty_plate is .Some(id) { art.sheet(id) } else { .None } } else { brush.sheet(plate) }
+        put_frame(mut out, plate, .Plate, sheet, if own.is_coarse { COARSE_FRAME } else { plate.frame_or(0) }, colour, 0.0f32)
+    }
+    if (is_gun || !own.is_hidden) && own.glyphs.supply is .Frame(frame) { put_frame(mut out, supply, .Supply, brush.sheet(supply), frame, PLAIN, 0.0f32) }
+    if own.is_selected && (own.is_coarse || own.number > 0) { put_frame(mut out, selected, .Selected, brush.sheet(selected), selected.frame_or(0), PLAIN, 0.0f32) }
+    out.push(Stroke { part: .Count, order: layout.count.order, rank: layout.count.rank, at: layout.count.at, what: .Number })
+    let (flag_part, flags): (Part, view map.gui.sprites.Flags) = if own.is_coarse { (.LargeFlag, brush.sprites.medium_flags) } else { (.Flag, brush.sprites.small_flags) }
+    if brush.flag(own.flag_owner, own.is_coarse) is .Some(flag) {
+        let (child, cell) = (layout.child(flag_part), flags.cell_size())
+        out.push(Stroke { part: .Child(flag_part), order: child.order, rank: child.rank, at: child.at, what: .Cell { picture: flag.picture, uv: flag.uv, size: [cell[0].to_f32() * child.scale, cell[1].to_f32() * child.scale], colour: PLAIN } })
+    }
+    if own.is_coarse { return }
+    if own.marker is .Colour(tint) { put_frame(mut out, layout.child(.GroupMarker), .GroupMarker, brush.sheet(layout.child(.GroupMarker)), 0, tint, 0.0f32) }
+    put_frame(mut out, layout.child(.Overlay), .Overlay, brush.sheet(layout.child(.Overlay)), 0, PLAIN, 0.0f32)
+    if own.number > 0 && own.has_bars {
+        if !is_gun { put_bar(mut out, layout.child(.BarOrg), .BarOrg, brush.sheet(layout.child(.BarOrg)), own.organisation) }
+        put_bar(mut out, layout.child(.BarStr), .BarStr, brush.sheet(layout.child(.BarStr)), own.strength)
+    }
+    brush.put_kind(mut out, own, layout.child(.TypeIcon))
+    if brush.action_of(own, layout).0 is .Some((sheet, frame)) { put_frame(mut out, layout.child(.Action), .Action, .Some(sheet), frame, PLAIN, 0.0f32) }
+    if is_gun {
+        if own.glyphs.no_orders == .Some(true) { put_frame(mut out, layout.child(.NoOrders), .NoOrders, brush.sheet(layout.child(.NoOrders)), 0, PLAIN, 0.0f32) }
+        return
+    }
+    if !own.is_hidden { brush.put_signs(mut out, own, layout) }
+    if own.is_hq {
+        put_frame(mut out, layout.child(.Portrait), .Portrait, portrait, 0, if own.is_leader_on_way { COLOURLESS } else { PLAIN }, 0.0f32)
+        let badge: Part = if own.is_leader_on_way { .LeaderEnroute } else { .HqBadge }
+        put_frame(mut out, layout.child(badge), badge, brush.sheet(layout.child(badge)), 0, PLAIN, 0.0f32)
+    }
+    let .Some(row) = brush.layouts.abilities else { return }
+    for at in 0..abilities.len() {
+        let .Some(sprite) = abilities[at].sprite else { continue }
+        let .Some(sheet) = art.sheet(sprite) else { continue }
+        let place = row.place(sheet, at)
+        out.push(Stroke { part: .Ability(at.to_u32()), order: row.order, rank: row.rank, at: [place[0], place[1]], what: .Frame { sheet, frame: 0, size: [place[2], place[3]], colour: PLAIN } })
+    }
+}
+
+/// The small picture of its kind, in the colour of its side.
+priv fn Brush.put_kind(brush: Brush, mut out: Vec<Stroke>, own: Counter, child: Child) {
+    let (.Some(pick), .Some(side), .Some(picture)) = (own.kind_shown, own.side, brush.part.types_picture) else { return }
+    let .Some(cell) = pick.cell else { return }
+    if !pick.is_declared { return }
+    let size = brush.part.types.frame_size(cell)
+    out.push(Stroke {
+        part: .Child(.TypeIcon), order: child.order, rank: child.rank, at: child.at
+        what: .Cell { picture, uv: brush.part.types.uv(cell), size: [size[0] * child.scale, size[1] * child.scale], colour: brush.part.defines.type_colours.of(side) }
+    })
+}
+
+/// The signs of what a counter lacks or does. Three of them stand aside for the leader's picture.
+priv fn Brush.put_signs(brush: Brush, mut out: Vec<Stroke>, own: Counter, layout: CounterLayout) {
+    let shift = if own.is_hq { layout.hq_shift } else { 0.0f32 }
+    if own.glyphs.attrition { put_frame(mut out, layout.child(.Attrition), .Attrition, brush.sheet(layout.child(.Attrition)), 0, ATTRITION, 0.0f32) }
+    if own.glyphs.no_orders == .Some(true) { put_frame(mut out, layout.child(.NoOrders), .NoOrders, brush.sheet(layout.child(.NoOrders)), 0, PLAIN, shift) }
+    if own.is_defending { put_frame(mut out, layout.child(.DefendingArea), .DefendingArea, brush.sheet(layout.child(.DefendingArea)), 0, PLAIN, shift) }
+    if own.glyphs.invalid_orders == .Some(true) { put_frame(mut out, layout.child(.InvalidOrders), .InvalidOrders, brush.sheet(layout.child(.InvalidOrders)), 0, PLAIN, shift) }
+    if own.glyphs.digin is .Some(frame) { put_frame(mut out, layout.child(.DigIn), .DigIn, brush.sheet(layout.child(.DigIn)), frame, PLAIN, 0.0f32) }
+    if own.glyphs.training == .Some(true) { put_frame(mut out, layout.child(.Training), .Training, brush.sheet(layout.child(.Training)), 0, PLAIN, 0.0f32) }
+}
+
+priv fn half(value: f32) -> f32 { (value * 0.5f32).floor() }
+/// Left, top, width and height of the ability at a place in the row, from the corner of the window.
+fn AbilityRow.place(row: AbilityRow, sheet: map.gui.sprites.Sheet, at: u64) -> [f32; 4] {
+    let frame = sheet.frame_size()
+    let size: [f32; 2] = [frame[0] * row.scale, frame[1] * row.scale]
+    let (x, y) = (row.at[0] + at.to_f32() * row.slot[0] + row.icon_at[0], row.at[1] + row.icon_at[1])
+    if row.from_centre {
+        x += half(row.item_size[0])
+        y += half(row.item_size[1])
+    }
+    if row.is_centred {
+        x -= half(size[0])
+        y -= half(size[1])
+    }
+    [x, y, size[0], size[1]]
+}
+
+/// Whether an ability is on the screen although its counter is not.
+fn Brush.shows_ability(brush: Brush, abilities: [AbilityShown], origin: [f32; 2], extent: [f32; 2]) -> bool {
+    let .Some(row) = brush.layouts.abilities else { return false }
+    for at in 0..abilities.len() {
+        let .Some(sprite) = abilities[at].sprite else { continue }
+        let .Some(sheet) = brush.sprites.art.sheet(sprite) else { continue }
+        let place = row.place(sheet, at)
+        if map.gui.sprites.admitted([origin[0] + place[0], origin[1] + place[1]], [place[2], place[3]], extent) { return true }
+    }
+    false
+}
+
+/// Lists for the letters of a number.
+struct NumberRoom { label: map.gui.sprites.LabelRoom, glyphs: Vec<map.gui.sprites.TextGlyph>, text: str }
+fn NumberRoom.new() -> NumberRoom { NumberRoom { label: map.gui.sprites.LabelRoom.new(), glyphs: [], text: "" } }
+
+/// Paints a list of strokes with the corner of the window at `origin`, from the layer `base` on. Afterwards the batch is at `base` again.
+fn Brush.paint(brush: Brush, own: Counter, strokes: [Stroke], origin: [f32; 2], base: u64, opacity: f32, mut room: NumberRoom, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    for stroke in strokes {
+        batch.at_layer(base + stroke.rank.to_u64())
+        let at: [f32; 2] = [origin[0] + stroke.at[0], origin[1] + stroke.at[1]]
+        match stroke.what {
+            .Frame { sheet, frame, size, colour } => batch.scaled(sheet, frame, at, size, faded(colour, opacity))
+            .Bar { sheet, size, pixels, rotation } => batch.bar(sheet, at, size, pixels, rotation, faded(PLAIN, opacity))
+            .Cell { picture, uv, size, colour } => batch.cell(picture, at, size, uv, faded(colour, opacity))
+            .Number => brush.paint_number(own, at, opacity, mut room, mut batch)
+        }
+    }
+    batch.at_layer(base)
+}
+priv fn faded(colour: [f32; 4], opacity: f32) -> [f32; 4] { [colour[0], colour[1], colour[2], colour[3] * opacity] }
+
+priv fn Brush.paint_number(brush: Brush, own: Counter, at: [f32; 2], opacity: f32, mut room: NumberRoom, mut batch: map.gui.sprites.Batch) {
+    let (.Some(id), .Some(layout)) = (brush.sprites.fonts.counter, brush.layouts.of(own.kind == .Gun)) else { return }
+    let count: view CountText = layout.count
+    if count.max_width <= 0.0f32 { return }
+    let art: view map.gui.sprites.Art = brush.sprites.art
+    let font = art.font(id)
+    room.text = if own.is_hidden { "?" } else { "${own.number}" }
+    map.gui.sprites.lay_label(font, art.text_colors(), room.text, at, count.align, .Some(count.max_width), count.truncate, faded(map.gui.sprites.font_color(font), opacity), mut room.label, mut room.glyphs)
+    batch.text(room.glyphs)
+}
+
+/// Which card an element has.
+priv fn control_of(part: Part, is_gun: bool) -> LandControl {
+    match part {
+        .NoOrders => .NoOrders
+        .Supply => .Supply
+        .Action => .Action
+        .InvalidOrders => if is_gun { .Normal } else { .InvalidOrders }
+        .Attrition => if is_gun { .Normal } else { .Attrition }
+        .DefendingArea => if is_gun { .Normal } else { .DefendingArea }
+        .DigIn => if is_gun { .Normal } else { .DigIn }
+        .LeaderEnroute => if is_gun { .Normal } else { .LeaderEnroute }
+        _ => .Normal
+    }
+}
+
+/// Where a sprite is hit, by what is known of it once it is loaded, or else by its declaration.
+fn hit_of_sprite(sprites: map.gui.sprites.Sprites, registry: content.gui.native.resources.Registry, name: [u8]) -> Option<map.gui.files.Hit> {
+    if sprites.art.find(name) is .Some(id) && sprites.art.sprite(id) is .Some(info) { return .Some(info.hit) }
+    let facts = registry.sprite(name)?
+    let plain = facts.kind.plain()?
+    .Some(if plain.always_transparent { .Through } else if plain.transparence_check { .Alpha } else { .Frame })
+}
+
+/// Where the plate takes the pointer.
+@derive(Copy, Eq)
+enum PlateHit { None, Alpha, Rect([f32; 4]) }
+fn Brush.plate_hit(brush: Brush, registry: content.gui.native.resources.Registry, is_gun: bool, is_empty: bool) -> PlateHit {
+    let .Some(layout) = brush.layouts.of(is_gun) else { return .None }
+    if !layout.takes_pointer { return .None }
+    let child = layout.child(.Plate)
+    let empty = std.bytes.of_str(EMPTY_PLATE)
+    let name: [u8] = if is_empty { empty } else { child.sprite }
+    if registry.sprite(name) is .Some(facts) && facts.kind.plain() is .Some(plain) {
+        if plain.always_transparent { return .None }
+        if plain.transparence_check { return .Alpha }
+    }
+    let .Some(id) = brush.sprites.art.find(name) else { return .None }
+    let .Some(sheet) = brush.sprites.art.sheet(id) else { return .None }
+    let size = sheet.frame_size()
+    .Rect([child.at[0], child.at[1], size[0] * child.scale, size[1] * child.scale])
+}
+
+/// What the pointer finds on a counter needs besides its strokes.
+@derive(Copy)
+struct PartGiven {
+    interface: view map.gui.files.Interface
+    is_gun: bool
+    /// The numbers of the window's children.
+    spots: [map.gui.files.Spot]
+    ability_spot: Option<map.gui.files.Spot>
+    /// The names of the sprites that no layout has: of the kind of unit, and of the leader's picture.
+    kind_name: view str
+    portrait_name: [u8]
+}
+
+/// Adds the parts of the counter that was added last. `told` gets what cannot be hit, in the app's words. Not in a drag: only where somebody points.
+fn Brush.add_parts(brush: Brush, given: PartGiven, own: Counter, abilities: [AbilityShown], mut strokes: Vec<Stroke>, origin: [f32; 2], mut hits: LandHits, mut told: Vec<str>) {
+    let window = window_of(given.is_gun)
+    let .Some(root) = given.interface.guis().template(window) else { return }
+    let .Some(container) = root.container() else { return }
+    strokes.sort_by { a, b => a.order.cmp(b.order) }
+    let has_row = false
+    for stroke in strokes {
+        if stroke.order.to_u64() >= root.children.len() { continue }
+        let element: view content.gui.native.Element = root.children[stroke.order.to_u64()]
+        if element.hide || element.icon() is .Some(icon) && icon.always_transparent || element.button() is .Some(button) && button.always_transparent || element.text_box() is .Some(text) && text.always_transparent { continue }
+        let rect: [f32; 4] = [origin[0] + stroke.at[0], origin[1] + stroke.at[1], 0.0f32, 0.0f32]
+        let control: LandControl = .Normal
+        match stroke.part {
+            .Ability(_) => {
+                if !has_row { brush.add_abilities(given, root, abilities, origin, mut hits, mut told) }
+                has_row = true
+                continue
+            }
+            .Count => {
+                let (.Some(layout), .Some(text)) = (brush.layouts.of(given.is_gun), element.text_box()) else { continue }
+                rect = [
+                    (origin[0] + layout.count.at[0]).trunc() + 1.0f32, (origin[1] + layout.count.at[1]).trunc() + 1.0f32, (layout.count.max_width - 1.0f32) * container.scale
+                    (if text.max_height == 0 { 199.0f32 } else { text.max_height.to_i32().to_f32() - 1.0f32 }) * container.scale
+                ]
+            }
+            .Child(part) => {
+                control = control_of(part, given.is_gun)
+                let found = try brush.frame_hit(given, stroke, part)
+                let .Ok(frame) = found else {
+                    if found is .Err(refused) { told.push("$window.${element.name()} ${refused.why}") }
+                    continue
+                }
+                if frame.hit == .Through { continue }
+                if frame.hit == .Alpha {
+                    told.push("$window.${element.name()} hover needs native texture alpha")
+                    continue
+                }
+                let scale = container.scale
+                if element.icon() is .Some(icon) {
+                    scale = icon.scale * container.scale
+                    if part is .BarOrg | .BarStr {
+                        let placed = try bar_corner(root, icon, container.scale, frame, if part == .BarOrg { own.organisation } else { own.strength }, scale, origin)
+                        match placed {
+                            .Ok(corner) => rect = [corner[0], corner[1], 0.0f32, 0.0f32]
+                            .Err(refused) => {
+                                told.push("$window.${element.name()} hover placement unavailable: ${refused.why}")
+                                continue
+                            }
+                        }
+                    } else if icon.rotation != 0.0f32 {
+                        told.push("$window.${element.name()} rotated hover placement unavailable")
+                        continue
+                    }
+                } else if element.button() is .Some(button) { scale = button.scale * container.scale }
+                rect[2] = frame.texture[0] * scale * (1.0f32 / frame.grid[0].to_f32())
+                rect[3] = frame.texture[1] * scale * (1.0f32 / frame.grid[1].to_f32())
+            }
+        }
+        let cut = try clipped(root, origin, rect)
+        match cut {
+            .Ok(own_rect) => rect = own_rect
+            .Err(refused) => {
+                told.push("$window.${element.name()} hover clip unavailable: ${refused.why}")
+                continue
+            }
+        }
+        if !(rect[2] > 0.0f32 && rect[3] > 0.0f32) { continue }
+        if element.button() is .Some(button) && !button.enabled {
+            told.push("$window.${element.name()} disabled counter batch control is not admitted")
+            continue
+        }
+        if stroke.order.to_u64() < given.spots.len() { hits.add_part(control, rect, given.spots[stroke.order.to_u64()]) }
+    }
+}
+
+/// The picture of an element as the pointer sees it: where it is hit, its whole size, and into how many frames it is cut.
+@derive(Copy)
+priv struct HitFrame { hit: map.gui.files.Hit, texture: [f32; 2], grid: [i32; 2] }
+
+priv fn Brush.frame_hit(brush: Brush, given: PartGiven, stroke: Stroke, part: Part) -> HitFrame fails { content.Refused } {
+    let registry: view content.gui.native.resources.Registry = given.interface.registry
+    if part == .TypeIcon {
+        let .Some(sheet) = brush.part.types.sheet(given.kind_name) else { fail content.Refused { why: "hover type source dimensions unavailable" } }
+        let .Some(hit) = hit_of_sprite(brush.sprites, registry, given.kind_name) else { fail content.Refused { why: "hover sprite metadata unavailable" } }
+        return HitFrame { hit, texture: [sheet.texture[0].to_f32(), sheet.texture[1].to_f32()], grid: sheet.grid }
+    }
+    // A flag lies on a sheet of its own and not in the picture that the element names.
+    if part is .Flag | .LargeFlag {
+        let .Some(layout) = brush.layouts.of(given.is_gun) else { fail content.Refused { why: "hover sprite drawable unavailable" } }
+        fail content.Refused { why: if brush.sheet(layout.child(part)) is .Some(_) { "hover sprite binding differs from drawable" } else { "hover sprite drawable unavailable" } }
+    }
+    let sheet = match stroke.what {
+        .Frame { sheet: own, .. } => own
+        .Bar { sheet: own, .. } => own
+        _ => fail content.Refused { why: "unsupported child hover kind" }
+    }
+    let name: [u8] = given.portrait_name
+    let empty = std.bytes.of_str(EMPTY_PLATE)
+    if part != .Portrait {
+        let .Some(layout) = brush.layouts.of(given.is_gun) else { fail content.Refused { why: "hover sprite drawable unavailable" } }
+        name = layout.child(part).sprite
+        if part == .Plate && brush.empty_plate is .Some(id) && brush.sprites.art.sheet(id) == .Some(sheet) { name = empty }
+    }
+    let .Some(hit) = hit_of_sprite(brush.sprites, registry, name) else { fail content.Refused { why: "hover sprite metadata unavailable" } }
+    HitFrame { hit, texture: [sheet.size[0].to_f32(), sheet.size[1].to_f32()], grid: [std.num.max(sheet.frames, 1).to_i32(), 1] }
+}
+
+/// A bar is found by where the game puts it, not by how far it is filled.
+priv fn bar_corner(root: content.gui.native.Element, icon: content.gui.native.Icon, window_scale: f32, frame: HitFrame, fill: f32, scale: f32, origin: [f32; 2]) -> [f32; 2] fails { map.gui.files.NoParent } {
+    let .Some(container) = root.container() else { return origin }
+    let own = map.gui.files.container_frame(container, .None, root.path)?
+    let anchor = map.gui.files.control_anchor(icon.orientation, own.content_size)
+    let size: [f32; 2] = [frame.texture[0] / frame.grid[0].to_f32(), frame.texture[1] / frame.grid[1].to_f32()]
+    let x = origin[0] + own.content_at[0].to_f32() + window_scale * (icon.position[0] + anchor[0].to_f32())
+    [x + bar_shift(size, scale, fill), origin[1] + own.content_at[1].to_f32() + window_scale * (icon.position[1] + anchor[1].to_f32())]
+}
+
+/// A window that cuts off what lies outside of it.
+priv fn clipped(root: content.gui.native.Element, origin: [f32; 2], rect: [f32; 4]) -> [f32; 4] fails { map.gui.files.NoParent } {
+    let .Some(container) = root.container() else { return rect }
+    if !(container.clipping ?? !container.backgrounds.is_empty()) { return rect }
+    let frame = map.gui.files.container_frame(container, .None, root.path)?
+    let (left, top) = (origin[0] + frame.content_at[0].to_f32(), origin[1] + frame.content_at[1].to_f32())
+    let right = (rect[0] + rect[2]).min(left + frame.content_size[0].to_f32() * container.scale)
+    let bottom = (rect[1] + rect[3]).min(top + frame.content_size[1].to_f32() * container.scale)
+    let (x, y) = (rect[0].max(left), rect[1].max(top))
+    [x, y, right - x, bottom - y]
+}
+
+priv fn Brush.add_abilities(brush: Brush, given: PartGiven, root: content.gui.native.Element, abilities: [AbilityShown], origin: [f32; 2], mut hits: LandHits, mut told: Vec<str>) {
+    let (.Some(row), .Some(item)) = (brush.layouts.abilities, given.interface.guis().template(ABILITY_WINDOW)) else { return }
+    let .Some(place) = child_place(item, .Icon, "active_ability") else { return }
+    let element: view content.gui.native.Element = item.children[place]
+    let (.Some(icon), .Some(container)) = (element.icon(), item.container()) else { return }
+    if element.hide || icon.always_transparent { return }
+    let frame = try map.gui.files.container_frame(container, .None, item.path)
+    let is_plain = if frame is .Ok(own) { own.content_at == [0, 0] } else { false }
+    if icon.rotation != 0.0f32 || item.children.len() != 1 || !is_plain {
+        told.push("$LAND_WINDOW.active_abilities unsupported item hover layout")
+        return
+    }
+    for at in 0..abilities.len() {
+        let .Some(sprite) = abilities[at].sprite else { continue }
+        let .Some(sheet) = brush.sprites.art.sheet(sprite) else { continue }
+        let .Some(hit) = hit_of_sprite(brush.sprites, given.interface.registry, brush.sprites.art.name(sprite)) else {
+            told.push("$ABILITY_WINDOW.active_ability hover sprite metadata unavailable")
+            continue
+        }
+        if hit == .Through { continue }
+        if hit == .Alpha {
+            told.push("$ABILITY_WINDOW.active_ability hover needs native texture alpha")
+            continue
+        }
+        let own = row.place(sheet, at)
+        let frames = std.num.max(sheet.frames, 1).to_f32()
+        let rect: [f32; 4] = [origin[0] + own[0], origin[1] + own[1], sheet.size[0].to_f32() * row.scale * (1.0f32 / frames), sheet.size[1].to_f32() * row.scale]
+        let corner: [f32; 2] = [origin[0] + row.at[0] + at.to_f32() * row.slot[0], origin[1] + row.at[1]]
+        let within = try clipped(item, corner, rect)
+        if within is .Err(refused) {
+            told.push("$ABILITY_WINDOW.active_ability hover clip unavailable: ${refused.why}")
+            continue
+        }
+        if within is .Ok(inner) { rect = inner }
+        let cut = try clipped(root, origin, rect)
+        if cut is .Err(refused) {
+            told.push("$ABILITY_WINDOW.active_ability hover clip unavailable: ${refused.why}")
+            continue
+        }
+        if cut is .Ok(inner) { rect = inner }
+        if rect[2] > 0.0f32 && rect[3] > 0.0f32 && given.ability_spot is .Some(spot) { hits.add_part(.Ability { country: abilities[at].number, ordinal: abilities[at].ordinal }, rect, spot) }
+    }
+}
