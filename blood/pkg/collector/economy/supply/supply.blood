@@ -45,8 +45,8 @@ pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At, m
     let game = at.game
     copy_provinces(mut supply.log, game, mut times, mut supply.withheld)
     if !record.tables.Table.HubMotorization.should_walk(at.hour, at.is_forced) { return }
-    supply.hubs.read(.HubMotorization, mut times, mut supply.withheld) { mut rows => engine.world.CountrySupplySystem.walk(game, mut rows)? }
-    supply.disrupted.read(.DisruptedSupply, mut times, mut supply.withheld) { mut rows => engine.production.DisruptedSupplyBucket.walk(game, mut rows)? }
+    supply.hubs.read(.HubMotorization, mut times, mut supply.withheld) { mut rows => try engine.world.CountrySupplySystem.walk(game, mut rows) }
+    supply.disrupted.read(.DisruptedSupply, mut times, mut supply.withheld) { mut rows => try engine.production.DisruptedSupplyBucket.walk(game, mut rows) }
     read_homebases(mut supply.homebases, mut supply.sources, game, mut times, mut supply.withheld)
 }
 priv fn copy_provinces(mut log: collector.raw.Log, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
@@ -68,11 +68,11 @@ priv fn list_of(game: u64) -> Option<engine.memory.List> needs { engine.memory.G
 }
 priv fn read_homebases(mut found: collector.economy.Found<engine.raids.ForeignHomebaseNodeRow>, mut sources: Vec<u8>, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     sources.clear()
-    found.read(.ForeignHomebases, mut times, mut withheld) { mut rows => engine.raids.ForeignHomebaseNode.walk(game, mut rows, mut sources)? }
+    found.read(.ForeignHomebases, mut times, mut withheld) { mut rows => try engine.raids.ForeignHomebaseNode.walk(game, mut rows, mut sources) }
 }
 
 /// The provinces are read out of the copy. A row is made for each and told when it differs from the hour before.
-pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.core.Reading } {
+pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> SupplyTables needs { collector.economy.Afterwards } {
     supply.log.prepare()
     decode_provinces(mut supply.provinces, supply.log, at.game, mut supply.withheld)
     let provinces = collector.economy.tell_found(mut supply.held_provinces, stretch.at(.ProvinceSupply, at.hour), supply.provinces) { one =>
@@ -92,10 +92,12 @@ pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, s
         homebases: tell_homebases(mut supply.held_homebases, stretch.at(.ForeignHomebases, at.hour), supply.homebases, supply.sources)
     }
 }
-priv fn decode_provinces(mut found: collector.economy.Found<engine.production.ProvinceSupplyDataRow>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+priv fn decode_provinces(mut found: collector.economy.Found<engine.production.ProvinceSupplyDataRow>, log: collector.raw.Log, game: u64, mut withheld: collector.memory.Withheld) needs { collector.economy.Afterwards } {
     found.rows.clear()
-    let read = withheld.reading(.ProvinceSupply, { => provide { engine.memory.Memory.Kept(log) } { try engine.production.ProvinceSupplyData.walk(game, mut found.rows) } })
-    found.end = engine.memory.Outcome.of(read, mut found.rows, 0)
+    withheld.reading(.ProvinceSupply, { =>
+        let read = provide { engine.memory.Memory.Kept(log) } { try engine.production.ProvinceSupplyData.walk(game, mut found.rows) }
+        found.end = engine.memory.Outcome.of(read, mut found.rows, 0)
+    })
 }
 priv fn tell_homebases(mut held: collector.projection.Held<HomebaseNote>, moment: collector.projection.Moment, found: collector.economy.Found<engine.raids.ForeignHomebaseNodeRow>, sources: [u8]) -> collector.projection.Told<record.tables.domains.land.ForeignHomebaseRow> {
     held.tell_noted(moment, found.end, found.rows, { one, mut note =>

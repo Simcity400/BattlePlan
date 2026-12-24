@@ -5,6 +5,8 @@
 namespace collector.economy.experience
 
 pub const TABLES: [record.tables.Table; 2] = [.CountryExperience, .CountryExperienceGains]
+/// The families whose events are played here.
+pub const HEARS: [collector.timing.Family; 1] = [.ExperienceGains]
 pub struct ExperienceTables {
     pub countries: collector.projection.Told<record.tables.domains.politics.CountryExperienceRow>
     pub gains: collector.projection.Told<record.tables.domains.politics.CountryExperienceGainRow>
@@ -35,7 +37,7 @@ pub fn Experience.read(mut experience: Experience, at: collector.observe.events.
     experience.pages.begin(events, .ExperienceGains)
     read_gains(mut experience.gains, mut experience.census, game, events, hour, mut times, mut experience.withheld)
     if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return }
-    experience.countries.read(.CountryExperience, mut times, mut experience.withheld) { mut rows => engine.events.CountryExperienceStatus.walk(game, mut rows)? }
+    experience.countries.read(.CountryExperience, mut times, mut experience.withheld) { mut rows => try engine.events.CountryExperienceStatus.walk(game, mut rows) }
 }
 
 /// What a tap has told. There may be thousands of them in an hour in which half the world trains.
@@ -44,7 +46,7 @@ priv struct Gain { owner: engine.events.ExperienceGainSitesOwner, branch: u64, a
 priv const GAIN: u64 = 1
 
 priv fn read_gains(mut found: collector.economy.Found<record.tables.domains.politics.CountryExperienceGainRow>, mut census: Census, game: u64, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    found.read(.CountryExperienceGains, mut times, mut withheld) { mut rows => push_gains(game, events, hour, mut census, mut rows)? }
+    found.read(.CountryExperienceGains, mut times, mut withheld) { mut rows => try push_gains(game, events, hour, mut census, mut rows) }
 }
 /// In an hour that doesn't follow the last one nobody can say what a country was given: its rows have no gains and aren't complete. An hour in which a gain couldn't be read has no rows; the countries are looked at all the same, so that the next one is
 /// complete.
@@ -104,7 +106,7 @@ priv fn Census.walk(mut census: Census, game: u64, gains: Gains, mut rows: Vec<r
 }
 
 /// An hour without its events, or with one that couldn't be read, has no gains, and says why.
-pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.core.Reading } {
+pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.economy.Afterwards } {
     let gains = collector.economy.tell_found(mut experience.held_gains, stretch.at(.CountryExperienceGains, at.hour), experience.gains) { one => one }
     if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return ExperienceTables { countries: .NotRead, gains } }
     let countries = collector.economy.tell_found(mut experience.held_countries, stretch.at(.CountryExperience, at.hour), experience.countries) { one =>

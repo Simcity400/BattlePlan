@@ -147,7 +147,7 @@ test "each table of the economy is told by one folder" {
         assert !all[i].is_retired()
         for j in 0..i { assert all[i] != all[j] }
     }
-    // The bodies aren't there yet, so the hour is compiled and not played.
+    // It is compiled and not played: the tests of each folder play it.
     if all.is_empty() {
         let given = Given { at: collector.observe.events.market.At { game: 0x10000, world: 1, hour: 17, look: 1, is_forced: true }, events: [], orders: no_orders(), parts: [], seeds: [], census: .Rows(0) }
         let subjects = Subjects.new()

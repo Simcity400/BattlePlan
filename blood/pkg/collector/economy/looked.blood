@@ -17,14 +17,21 @@ fn Looked.begin(mut looked: Looked, at: collector.observe.events.market.At) { lo
 fn Looked.since(looked: Looked) -> u32 { looked.staged }
 fn Looked.settled(mut looked: Looked) { looked.staged = looked.at_hand }
 
+/// Whether there are threads that help to read. Without them a reader does all of it itself and never goes through a door, for behind a door lies the running game: a test and a comparison have another memory.
+fn is_helped() -> bool needs { collector.workers.Crews } { collector.workers.Crew.Readers.report().threads > 0 }
+
 /// What a reader has found this hour: its rows, and how it ended. It keeps its room from hour to hour.
 struct Found<T> { rows: Vec<T>, end: engine.memory.Outcome }
 fn Found.nothing<T>() -> Found<T> { Found { rows: [], end: .Rows(0) } }
 /// Runs the reader of a table behind the closed gate. Its time counts for the table, and so does what this build of the game withholds from it.
-fn Found.read<T>(mut found: Found<T>, table: record.tables.Table, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> () from {} fails engine.memory.Refused) needs { exe.sites.Sites, std.sys.Clock } {
+fn Found.read<T>(mut found: Found<T>, table: record.tables.Table, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> Result<(), engine.memory.Refused> from {}) needs { exe.sites.Sites, std.sys.Clock } {
     found.rows.clear()
-    let read = times.timed(table) { mut _inner => withheld.reading(table, { => try walk(mut found.rows) }) }
-    found.end = engine.memory.Outcome.of(read, mut found.rows, 0)
+    times.timed(table) { mut _inner =>
+        withheld.reading(table, { =>
+            let read = walk(mut found.rows)
+            found.end = engine.memory.Outcome.of(read, mut found.rows, 0)
+        })
+    }
 }
 /// The reader could not even begin.
 fn Found.refuse<T>(mut found: Found<T>, why: str) {

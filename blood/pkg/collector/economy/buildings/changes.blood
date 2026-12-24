@@ -1,0 +1,87 @@
+/// Who tells that a building changes (Rust: `building_changes.rs`). Each hook touches the status that the building belongs to, and the watches of other units that hang on it: the state or province, railways, raids.
+namespace collector.economy.buildings
+
+/// The buildings of a state or a province, by the address of their status.
+pub const BUILDINGS: collector.timing.Watch = collector.timing.Watch.of(.Buildings)
+/// Only for whether the hook in the step of a damage stands, see `sees_all`. It is touched by nobody.
+priv const STEPS: collector.timing.Watch = collector.timing.Watch.of(.BuildingSteps)
+
+fn open_watches() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    BUILDINGS.open(4096)?
+    STEPS.open(16)?
+}
+fn close_watches() needs { collector.timing.Marking } {
+    BUILDINGS.close()
+    STEPS.close()
+}
+
+/// Whether every function that changes a building is watched. If not, everything counts as touched, for the readers of other units too.
+///
+/// **The step of a damage** is a function of its own up to 1.20.1 and has a family of its own for that. In 1.20.2 the compiler has put it into the function that `building_bombing` watches, and its place is withheld; that callback says it then. So this family has to
+/// stand on the older builds alone. No MARKS line can say that, and therefore the reader does.
+///
+/// **Once the map was edited** (`enter_nudge_mode`) buildings change in ways that nobody sees, until the game ends.
+fn sees_all(look: u32) -> bool needs { exe.sites.Sites, collector.timing.Marking, collector.slots.Native } {
+    let none: Vec<u64> = []
+    // The answer is about the family. What was touched since the look before this one doesn't matter.
+    let has_step = exe.sites.Sites.is_postern_1_20_2() || STEPS.touched(look.saturating_sub(1), mut none)
+    if has_step && collector.slots.Slot.MapWasEdited.load() == 0 { return true }
+    any_building_changes()
+    false
+}
+priv fn any_building_changes() needs { collector.timing.Marking } {
+    BUILDINGS.touch_every()
+    collector.observe.changes.territory.any_building_changed()
+    collector.observe.changes.railways.any_building_changed()
+    collector.observe.changes.raids.any_building_changed()
+}
+
+/// A function of the game is about to change this building. For a callback whose place would be one of ours as well: in 1.20.2 the step of a damage lies in the function that
+/// `collector.observe.changes.bombing` has its hook in, so `apply_building_damage_before` says it there.
+///
+///     collector.economy.buildings.building_changes(call.arguments[0])
+///
+/// It touches the building's status and whatever hangs on it (territory, railways, raids), or everything when it can't be told whose the building is. Two reads and a few touches, no memory.
+pub fn building_changes(building: u64) needs { collector.observe.changes.Touching } {
+    let status = engine.memory.read<u64>(building.wrapping_add(engine.world.Building.BUILDING_STATUS.offset)) ?? 0
+    if status == 0 { any_building_changes() } else { status_changes(status) }
+}
+/// The same for all buildings of a status.
+priv fn status_changes(status: u64) needs { collector.observe.changes.Touching } {
+    BUILDINGS.touch_also(status)
+    // The flags say whether it belongs to a state or a province, and the number behind them to which.
+    if engine.memory.read<u64>(status.wrapping_add(engine.world.ProvinceBuildings.FLAGS.offset)) is .Some(both) {
+        let flags = both.to_u32()
+        let location = (both >> 32).to_u32()
+        collector.observe.changes.territory.building_changed(flags, location)
+        collector.observe.changes.railways.building_changed(flags, location)
+        collector.observe.changes.raids.building_changed(flags, location)
+    } else {
+        collector.observe.changes.territory.any_building_changed()
+        collector.observe.changes.railways.any_building_changed()
+        collector.observe.changes.raids.any_building_changed()
+    }
+}
+
+pub fn set_building_level_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { building_changes(call.arguments[0]); true }
+pub fn apply_damage_step_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { building_changes(call.arguments[0]); true }
+pub fn advance_building_repair_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { building_changes(call.arguments[0]); true }
+/// A nuclear strike destroys with it. Its fifth argument says where from.
+pub fn destroy_healthy_levels_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    building_changes(call.arguments[0])
+    collector.observe.changes.strikes.building_begins(call.arguments[0], call.arguments[4], mut call.kept[0])
+}
+pub fn destroy_healthy_levels_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.observe.changes.strikes.building_ends(call.kept[0]) }
+pub fn get_or_create_building_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
+pub fn read_building_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
+pub fn clear_building_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
+/// The map is going to be edited. From here on nothing that is built on it stands for longer than an hour.
+pub fn enter_nudge_mode_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    BUILDINGS.touch_every()
+    collector.observe.changes.territory.map_is_edited()
+    collector.observe.changes.world_inputs.map_is_edited()
+    collector.observe.changes.railways.any_building_changed()
+    collector.observe.changes.raids.any_building_changed()
+    collector.observe.changes.air_bases.any_base_changed()
+    true
+}

@@ -92,6 +92,6 @@ test "a conference that can't be read is a row that says why" {
     let rows = shelf.rows()
     assert rows.len() == 2
     // What was read before the fault stands.
-    assert rows[0].winners == [3] && rows[0].failure == .Some(std.bytes.of_str("peace history size mismatch").to_vec())
-    assert rows[1].hour == .None && rows[1].failure == .Some(std.bytes.of_str("peace finalizer hour unreadable").to_vec())
+    assert rows[0].winners == [3] && rows[0].failure == .Some(std.bytes.of_str("peace history size mismatch"))
+    assert rows[1].hour == .None && rows[1].failure == .Some(std.bytes.of_str("peace finalizer hour unreadable"))
 }

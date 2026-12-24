@@ -71,7 +71,7 @@ priv fn walk(game: u64) -> Read needs { engine.memory.Game } fails { engine.memo
     Read { world: reader.manager(), sources, reasons, sources_end, countries, countries_end }
 }
 
-pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.core.Reading } {
+pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.economy.Afterwards } {
     let is_new = std.mem.replace(mut tension.is_new, false)
     tell_all(mut tension.held, tension.read, is_new, at, stretch)
 }

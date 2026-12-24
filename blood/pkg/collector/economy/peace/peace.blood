@@ -5,6 +5,8 @@
 namespace collector.economy.peace
 
 pub const TABLES: [record.tables.Table; 2] = [.PeaceSettlements, .PeaceBids]
+/// The families whose events are played here. The hook puts the conference on a shelf and tells no event; the name is there so that one is never called unheard.
+pub const HEARS: [collector.timing.Family; 1] = [.PeaceSettlements]
 /// Both have the same kind of row. A settlement that couldn't be read is a row that says why.
 pub struct PeaceTables {
     pub settlements: collector.projection.Told<record.tables.domains.wars.PeaceSettlementRow>
@@ -135,7 +137,7 @@ priv fn ask_all(mut asked: Shelf, at: collector.observe.events.market.At) needs 
 }
 
 /// Settlements out of an hour that isn't recorded are told as missing (`.Partial`), not left out.
-pub fn Peace.tell(mut peace: Peace, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.core.Reading } {
+pub fn Peace.tell(mut peace: Peace, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.economy.Afterwards } {
     PeaceTables {
         settlements: peace.held_settled.tell(stretch.at(.PeaceSettlements, at.hour), peace.settled_end, peace.settled.rows())
         bids: peace.held_asked.tell(stretch.at(.PeaceBids, at.hour), peace.asked_end, peace.asked.rows())
@@ -160,7 +162,7 @@ priv fn row_of(conference: Conference, ends: Starts, parts: engine.events.PeaceS
         actions: [action_of(one, parts.name_bytes) for one in parts.actions[starts.actions..ends.actions]]
         transfers: [record.tables.domains.wars.SettledPeaceTransfer { state: one.state, taker: one.taker, automatic: one.automatic } for one in parts.transfers[starts.transfers..ends.transfers]]
         subjects: [record.tables.domains.wars.SettledPeaceSubject { overlord: one.overlord, subject: one.subject } for one in parts.subjects[starts.subjects..ends.subjects]]
-        failure: if conference.failure is .Some(why) { .Some(std.bytes.of_str(why).to_vec()) } else { .None }
+        failure: if conference.failure is .Some(why) { .Some(std.bytes.of_str(why)) } else { .None }
         omitted: 0
     }
 }

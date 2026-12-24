@@ -33,10 +33,12 @@ priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collect
 
 /// What the hook tells when a country is given an amount at this place.
 priv fn gain(made: collector.observe.changes.Made, slot: u64, place: u64) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping } {
+    let told: Vec<[u64; 6]> = []
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
         assert gained(place, STATUS + slot * 0x100, AMOUNT)
-        [collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ExperienceGainArmy).to_u32(), thread: 1, fields, world: 1 } for fields in collector.observe.events.notes.Told.taken()]
+        told = collector.observe.events.notes.Told.taken()
     }
+    [collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ExperienceGainArmy).to_u32(), thread: 1, fields, world: 1 } for fields in told]
 }
 priv fn hour(mut experience: Experience, move image: engine.memory.Image, hour: i32, events: [collector.core.Event], is_unbroken: bool, stretch: collector.projection.Stretch) -> ExperienceTables needs { Tested } {
     let times = collector.timing.TableTimes.new()

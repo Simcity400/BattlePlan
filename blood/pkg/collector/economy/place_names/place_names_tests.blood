@@ -28,7 +28,7 @@ priv fn hour(mut names: PlaceNames, move image: engine.memory.Image, hour: i32, 
         told
     }
 }
-priv fn row(name: str) -> record.tables.domains.presentation.ProvinceNameRow { record.tables.domains.presentation.ProvinceNameRow { province: 1, name: std.bytes.of_str(name).to_vec() } }
+priv fn row(name: str) -> record.tables.domains.presentation.ProvinceNameRow { record.tables.domains.presentation.ProvinceNameRow { province: 1, name: std.bytes.of_str(name) } }
 
 test "names are read when somebody was renamed, and stand otherwise" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {

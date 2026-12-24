@@ -36,7 +36,7 @@ priv fn put_source(mut made: collector.observe.changes.Made, at: u64, current: i
     made.put_64(text + engine.memory.Text.CAPACITY.offset, 15)
 }
 priv fn source(ordinal: u32, current_raw: i64, reason: str) -> record.tables.domains.politics.ThreatSourceRow {
-    record.tables.domains.politics.ThreatSourceRow { ordinal, country: std.u32.MAX, second_country: 7, current_raw, final_raw: std.i64.MAX, daily_raw: -1, date: std.i32.MIN, reason: std.bytes.of_str(reason).to_vec() }
+    record.tables.domains.politics.ThreatSourceRow { ordinal, country: std.u32.MAX, second_country: 7, current_raw, final_raw: std.i64.MAX, daily_raw: -1, date: std.i32.MIN, reason: std.bytes.of_str(reason) }
 }
 priv fn world_row(total_raw: i64) -> record.tables.domains.politics.WorldTensionRow { record.tables.domains.politics.WorldTensionRow { total_raw, source_count: 2, country_aggregate_count: 2 } }
 

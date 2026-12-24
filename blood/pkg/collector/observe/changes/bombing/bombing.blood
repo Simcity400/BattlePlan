@@ -95,6 +95,7 @@ pub fn read(events: [collector.core.Event], hour: collector.observe.changes.Hour
 }
 
 pub fn apply_building_damage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.economy.buildings.building_changes(call.arguments[0])
     let is_seen = false
     let is_told = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
         collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { begins(call.arguments, call.caller, mut is_seen) } }
