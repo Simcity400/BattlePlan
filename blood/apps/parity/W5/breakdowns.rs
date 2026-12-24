@@ -22,6 +22,14 @@ fn put_cell(c: &DetailCell, g: &mut Given) {
         DetailCell::Efficiency(x) => { g.word("Efficiency"); g.value(x) }
     }
 }
+pub fn put_empty(x: &Empty, g: &mut Given) {
+    g.word(x.label());
+    g.maybe(x.pick(), |g, pick| {
+        g.word(&pick.option);
+        g.word(match &pick.set { Set::Choice(x) => x, _ => "every" });
+        g.word(&pick.label);
+    });
+}
 pub fn put_model(m: &BreakdownModel, g: &mut Given) {
     let (s, t) = (&m.spec.0, &m.rows);
     g.int(m.hour);
@@ -37,14 +45,7 @@ pub fn put_model(m: &BreakdownModel, g: &mut Given) {
     g.word(&s.basis);
     g.text_of(s.count_label.as_deref());
     g.text_of(s.per_unit.as_deref());
-    g.maybe(s.empty.as_ref(), |g, x| {
-        g.word(x.label());
-        g.maybe(x.pick(), |g, pick| {
-            g.word(&pick.option);
-            g.word(match &pick.set { Set::Choice(x) => x, _ => "every" });
-            g.word(&pick.label);
-        });
-    });
+    g.maybe(s.empty.as_ref(), |g, x| put_empty(x, g));
     g.all(s.outside.iter(), |g, x| { g.word(&x.name); g.value(&x.value); g.word(&x.unit) });
     g.all(s.details.iter(), |g, (key, x)| {
         g.word(key.as_str());

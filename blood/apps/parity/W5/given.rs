@@ -108,3 +108,14 @@ pub fn arc(s: &str) -> Arc<str> {
 pub fn reason(s: &str) -> Reason {
     Reason::new(s).unwrap()
 }
+impl Given {
+    fn opened(&mut self, i: &widget_core::drill::Into) {
+        self.all(i.ids.iter(), |g, x| g.word(x));
+        self.word(&i.name);
+        self.word(&i.title);
+    }
+    pub fn drill(&mut self, x: &widget_core::drill::Drillable) {
+        self.all(x.trail.iter(), Given::opened);
+        self.all(x.parts.iter(), |g, (k, i)| { g.word(k); g.opened(i) });
+    }
+}

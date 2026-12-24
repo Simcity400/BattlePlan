@@ -2,22 +2,22 @@
 namespace parity.w5
 
 @derive(Copy)
-priv enum Family { Breakdowns }
+priv enum Family { Breakdowns, Lanes, Matrices }
 /// What a page holds for one widget. Of the families only one is there.
-priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, models: u64, offers: bool, family: Family, breakdown: BreakdownHeld }
+priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, models: u64, offers: bool, family: Family, breakdown: BreakdownHeld, lanes: LanesHeld, matrix: MatrixHeld }
 
 /// Answers whether it was built.
 priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    match s.family { .Breakdowns => s.breakdown.ready(mut s.w, mut s.given, cx) }
+    match s.family { .Breakdowns => s.breakdown.ready(mut s.w, mut s.given, cx), .Lanes => s.lanes.ready(mut s.given), .Matrices => s.matrix.ready(mut s.w, mut s.given, cx) }
     if s.w.keep(s.given, s.hour, cx) { return false }
-    match s.family { .Breakdowns => s.breakdown.build(mut s.w, s.given, fades, cx, design) }
+    match s.family { .Breakdowns => s.breakdown.build(mut s.w, s.given, fades, cx, design), .Lanes => s.lanes.build(mut s.w, s.given, fades, cx, design), .Matrices => s.matrix.build(mut s.w, s.given, fades, cx, design) }
     true
 }
 priv fn tell(mut s: Shown, input: widget.core.Input, mut done: Vec<str>, cx: widget.core.Cx) {
-    let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input, cx.styles.frame) }
+    let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input, cx.styles.frame), .Lanes => s.lanes.obey(mut s.w, input, cx), .Matrices => s.matrix.obey(mut s.w, input, cx.styles.frame) }
     for own in asked { done.push(intent_text(own)) }
 }
-priv fn card_of(mut s: Shown) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let stop: Option<u64> = .None
     match s.w.card(s.given, .None) {
         .Nothing => return .None
@@ -25,18 +25,18 @@ priv fn card_of(mut s: Shown) -> Option<widget.core.Tooltip> needs { draw.text.P
         .Stop(n) => stop = .Some(n)
         .Pointed => {}
     }
-    let found: Option<(draw.marks.Key, bool)> = match s.family { .Breakdowns => s.breakdown.card(s.w, stop) }
+    let found: Option<(draw.marks.Key, bool)> = match s.family { .Breakdowns => s.breakdown.card(s.w, stop), .Lanes => s.lanes.card(s.w, stop), .Matrices => s.matrix.card(s.w, stop) }
     let .Some(own) = found else { return .None }
     let at: Option<draw.marks.Rect> = if stop is .Some(n) { .Some(s.w.stops[n]) } else { s.w.place_of(own.0) }
-    let tip = match s.family { .Breakdowns => s.breakdown.tip(own.0, at, own.1) }
+    let tip = match s.family { .Breakdowns => s.breakdown.tip(own.0, at, own.1), .Lanes => s.lanes.tip(own.0, own.1, cx), .Matrices => s.matrix.tip(own.0, at, own.1) }
     // At a stop of the keyboard a card has to say something.
     if stop is .Some(_) { if tip is .Some(held) { if !held.adds() { return .None } } }
     tip
 }
-priv fn facts_of(s: Shown) -> Vec<widget.family.Drawn> { match s.family { .Breakdowns => if s.breakdown.laid is .Some(laid) { laid.drawn_facts() } else { [] } } }
-priv fn view_of(s: Shown, cx: widget.core.Cx) -> str needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match s.family { .Breakdowns => s.breakdown.view_text(s.w, s.given, s.offers, cx) } }
-priv fn way_of(s: Shown) -> str needs { value.missing.Met } { match s.family { .Breakdowns => s.breakdown.way_text() } }
-priv fn go_back(mut s: Shown) { match s.family { .Breakdowns => s.breakdown.leave(mut s.w) } }
+priv fn facts_of(s: Shown) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } { match s.family { .Breakdowns => if s.breakdown.laid is .Some(laid) { laid.drawn_facts() } else { [] }, .Lanes => if s.lanes.laid is .Some(laid) { laid.drawn_facts() } else { [] }, .Matrices => s.matrix.facts() } }
+priv fn view_of(s: Shown, cx: widget.core.Cx) -> str needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match s.family { .Breakdowns => s.breakdown.view_text(s.w, s.given, s.offers, cx), .Lanes => "- ${p(s.w.view.shown)} |  | -", .Matrices => "- ${p(s.w.view.shown)} |  | ${s.matrix.rows_text(s.w, s.given, cx.styles.frame)}" } }
+priv fn way_of(s: Shown) -> str needs { value.missing.Met } { match s.family { .Breakdowns => s.breakdown.way_text(), .Lanes => s.lanes.way_text(), .Matrices => s.matrix.way_text() } }
+priv fn go_back(mut s: Shown) { match s.family { .Breakdowns => s.breakdown.leave(mut s.w), .Lanes => s.lanes.leave(.None), .Matrices => s.matrix.leave(mut s.w) } }
 
 /// Others and what is left are named in another way than in the Rust app.
 priv fn part_name(part: str) -> str { if part.starts_with("~") { "~" } else { part.clone() } }
@@ -86,7 +86,7 @@ priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs
     let facts = facts_of(s)
     facts.sort()
     for own in facts { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
-    if is_told { out.push(" tip ${tip_text(card_of(mut s))}\n") }
+    if is_told { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
     let clips = [four(clip) for clip in s.w.kept.sheet.clips()]
     out.push(" c ${std.text.join(clips, " ")}\n")
     let keys: Vec<u64> = []
@@ -131,7 +131,7 @@ priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, cx: wid
         .Nothing | .Used => {}
         .Control(control) => match control {
             .Back => go_back(mut s)
-            .Crumb(depth) => if s.given.frame.back is .Some(drill) { for _ in depth.to_u64()..std.num.max(drill.path.len(), depth.to_u64()) { go_back(mut s) } }
+            .Crumb(depth) => if s.family is .Lanes { s.lanes.leave(.Some(depth.to_u64())) } else if s.given.frame.back is .Some(drill) { for _ in depth.to_u64()..std.num.max(drill.path.len(), depth.to_u64()) { go_back(mut s) } }
             _ => done.push(control_text(control))
         }
         .IconMenu(_) => done.push("icon")
@@ -191,7 +191,7 @@ priv fn act(mut s: Shown, mut g: Given, mut out: str, cx: widget.core.Cx) needs 
 
 priv fn read_model(mut s: Shown, mut g: Given) {
     s.models += 1
-    s.hour = match s.family { .Breakdowns => BreakdownHeld.read(mut s.breakdown, mut g, s.models) }
+    s.hour = match s.family { .Breakdowns => BreakdownHeld.read(mut s.breakdown, mut g, s.models), .Lanes => LanesHeld.read(mut s.lanes, mut g, s.models), .Matrices => MatrixHeld.read(mut s.matrix, mut g, s.models) }
 }
 /// Makes one widget and goes through all that is written for it.
 priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -202,7 +202,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let height = g.float()
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
     let given = widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }
-    let s = Shown { w: widget.core.Widget.new(), given, hour: 0, models: 0, offers: g.flag(), family, breakdown: BreakdownHeld.new() }
+    let s = Shown { w: widget.core.Widget.new(), given, hour: 0, models: 0, offers: g.flag(), family, breakdown: BreakdownHeld.new(), lanes: LanesHeld.new(), matrix: MatrixHeld.new() }
     let step: u64 = 0
     loop {
         let word = g.word()
@@ -227,7 +227,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 s.given.height = g.float()
             }
             "model" => read_model(mut s, mut g)
-            "root" | "hold" => { let saved = g.words(); s.breakdown.page(mut s.w, word, saved) }
+            "root" | "hold" => { let saved = g.words(); match s.family { .Breakdowns => s.breakdown.page(mut s.w, word, saved), .Lanes => s.lanes.page(word, saved), .Matrices => s.matrix.page(saved) } }
             "zoom" => s.given.zoom = g.float()
             "names" => s.given.names = g.flag()
             "build" => {

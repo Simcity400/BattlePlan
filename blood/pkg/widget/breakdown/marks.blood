@@ -28,7 +28,7 @@ priv fn words_mark(key: draw.marks.Key, x: f32, top: f32, height: f32, move line
 priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "list")) }
 
 priv fn feed_corners(corners: draw.marks.Corners, mut d: draw.marks.Digest) { d.u8(match corners { .Round => 0, .Square => 1, .RoundRight => 2, .RoundLeft => 3, .RoundTop => 4 }) }
-priv fn feed_piece(piece: Piece, mut d: draw.marks.Digest) { d.text(piece.id()) }
+priv fn feed_piece(piece: Piece, mut d: draw.marks.Digest) { d.u64(piece.place(false).bits) }
 /// All that can be seen of a mark, clicked or heard, for the stamp of its part.
 priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
     match mark {
@@ -45,13 +45,14 @@ priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
         .Area { piece, rect } => { draw.marks.Keyed.feed((10u8, rect), mut d); feed_piece(piece, mut d) }
         .Said { key, rect, name, spoken, amount } => draw.marks.Keyed.feed((11u8, key, rect, (name.clone(), spoken.clone(), amount.clone())), mut d)
         .Toggle { key, rect, name, id, hidden } => { draw.marks.Keyed.feed((12u8, key, rect, (name.clone(), id.clone())), mut d); draw.marks.Keyed.feed(hidden, mut d) }
-        .Whether { .. } => {}
+        .Whether { subject, is_missing } => draw.marks.Keyed.feed((13u8, subject.clone(), is_missing), mut d)
     }
 }
 /// The stamp of marks that are drawn with this look.
-priv fn marks_stamp(marks: [Mark], is_cell: bool, cx: widget.core.Cx) -> draw.marks.Stamp {
+priv fn marks_stamp(marks: [Mark], height: f32, l: BreakdownLayout, cx: widget.core.Cx) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, (cx.hairline(), is_cell)), mut d)
+    d.f32(height)
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, (cx.hairline(), l.is_cell)), mut d)
     for mark in marks { feed_mark(mark, mut d) }
     d.stamp()
 }

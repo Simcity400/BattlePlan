@@ -90,3 +90,34 @@ pub fn Given.maybe_figure(mut g: Given) -> Option<value.Value<value.number.Fixed
 pub fn Given.maybe_number(mut g: Given) -> Option<u32> { if g.flag() { .Some(g.int().to_u32()) } else { .None } }
 pub fn Given.paint(mut g: Given) -> widget.core.Paint { if g.word() == "R" { .Recorded(draw.marks.Rgba { bits: g.int().to_u32() }) } else { .Series(g.int().to_u8()) } }
 pub fn Given.maybe_paint(mut g: Given) -> Option<widget.core.Paint> { if g.flag() { .Some(g.paint()) } else { .None } }
+priv fn Given.opened(mut g: Given) -> widget.core.Into {
+    let ids = g.words()
+    let name = g.word()
+    widget.core.Into { ids, name, title: g.word() }
+}
+pub fn Given.maybe_drill(mut g: Given) -> Option<widget.core.Drillable> {
+    if !g.flag() { return .None }
+    let trail = g.all({ mut g => g.opened() })
+    let parts: Vec<(str, widget.core.Into)> = []
+    for _ in 0..g.number() { let key = g.word(); parts.push((key, g.opened())) }
+    .Some(widget.core.Drillable { trail, parts, share: .None, held: [], moved: .None })
+}
+priv fn ramp_of(name: str) -> widget.heat.Ramp { match name { "Sequential" => .Sequential, "Diverging" => .Diverging, _ => .Status } }
+pub fn Given.scale(mut g: Given) -> widget.heat.Scale {
+    let ramp = ramp_of(g.word())
+    let range: widget.heat.Range = .Data
+    if g.flag() { let low = g.fixed(); range = .Fixed { low, high: g.fixed() } }
+    let midpoint = g.fixed()
+    let format = g.format()
+    let unit = g.maybe_word()
+    widget.heat.Scale { ramp, range, midpoint, format, unit, reversed: g.flag() }
+}
+pub fn Given.category(mut g: Given) -> widget.heat.Category {
+    let key = g.word()
+    let own = widget.heat.Category { key, label: g.word() }
+    own.paint = g.maybe_paint()
+    if g.flag() { let ramp = ramp_of(g.word()); own.on = .Some((ramp, g.fixed())) }
+    own.short = g.maybe_word()
+    own.art = g.maybe_art()
+    own
+}

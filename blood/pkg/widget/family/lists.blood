@@ -1,0 +1,14 @@
+/// A list that begins anew when something is opened.
+namespace widget.family
+
+/// Forgets what the list of the widget had: its place, what it pointed at and the keyboard's row. The core shows a build at once
+/// when its own list scrolls, but does not see a place that is thrown away here; so that is told with its columns, which stay
+/// where they are.
+pub fn start_list(mut w: widget.core.Widget) {
+    let is_scrolled = w.list.scroll.at() != 0.0 || w.list.scroll.target() != 0.0
+    w.list = widget.core.ListState {}
+    if !is_scrolled { return }
+    let across = w.across
+    w.scroll_across(across + 1.0, across + 1.0)
+    w.scroll_across(across, across)
+}

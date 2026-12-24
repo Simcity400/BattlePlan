@@ -98,7 +98,7 @@ pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Brea
     }
     if drill_to(given.now, l, opened, piece) is .Some(path) {
         opened.path = path
-        w.list = widget.core.ListState {}
+        widget.family.start_list(mut w)
     }
     []
 }

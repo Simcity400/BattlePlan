@@ -95,7 +95,7 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: MatrixState, given: Mat
         leave_cell(mut state)
         state.opened = .Some((row.clone(), column.clone()))
         state.drag = .None
-        w.list = widget.core.ListState {}
+        widget.family.start_list(mut w)
     } }
     if target is .Legend(id) { if id == widget.core.MORE_ID { state.is_legend_open = !state.is_legend_open } else { asked.push(widget.family.toggle_entry(own.spec.hidden, id)) } }
     asked

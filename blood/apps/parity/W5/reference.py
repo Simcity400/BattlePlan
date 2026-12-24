@@ -9,7 +9,7 @@
 
 Three faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
 gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing to show keep their size when the widget is zoomed. And while something that fades out lies under
-the pointer the widget is built after every step, which shows all that moves at its goal for one frame.
+the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -30,7 +30,23 @@ REPAIRED = [
         state.clone()
     }
 
+    fn hovered(state: &Self::State) -> Option<Self::Target> {
+        Self::list(&mut state.clone()).and_then(|list| list.hover.clone())
+    }
+
     fn settle(model: &Self::Model,"""),
+    ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",
+     """    fn hovered(state: &MatrixState) -> Option<MatrixTarget> {
+        if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() }
+    }
+
+    fn rest(_: &MatrixModel,"""),
+    ("widget-core/src/panel.rs", "    rested: Option<Rested>,\n", "    rested: Option<Rested>,\n    stranger: Option<F::Target>,\n"),
+    ("widget-core/src/panel.rs", "            rested: None,\n", "            rested: None,\n            stranger: None,\n"),
+    ("widget-core/src/panel.rs", "        let settled = F::settle(model, &layout, &self.state);\n",
+     """        let settled = F::settle(model, &layout, &self.state);
+        self.stranger = F::hovered(&self.state).filter(|_| F::hovered(&settled).is_none());
+"""),
     ("widget-core/src/panel.rs", "        self.dirty = false;\n        self.rested = None;\n",
      """        self.dirty = false;
         self.rested = None;
@@ -52,7 +68,8 @@ REPAIRED = [
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {
-            if F::settle(model, &laid.layout, &self.state) == before { self.state = before } else { self.dirty = true }
+            let over = F::hovered(&self.state);
+            if over.is_some() && over == self.stranger { self.state = before } else { self.dirty = true }
         }
 """),
 ]

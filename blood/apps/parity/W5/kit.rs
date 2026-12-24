@@ -1,4 +1,4 @@
-use crate::given::{arc, reason};
+use crate::given::{Given, arc, reason};
 use crate::p::Draws;
 use widget_core::model::{Cell, Paint, Table};
 use widget_core::value::Text;
@@ -47,4 +47,23 @@ pub fn a_format(d: &mut Draws) -> Format {
 pub fn cell<'a>(t: &'a Table, i: usize, key: &str) -> &'a Cell {
     static EMPTY: Cell = Cell::Empty;
     t.column(key).map_or(&EMPTY, |c| t.cell(i, c))
+}
+pub fn put_scale(x: &widget_heat::Scale, g: &mut Given) {
+    g.word(&format!("{:?}", x.ramp));
+    match x.range {
+        widget_heat::Range::Data => g.flag(false),
+        widget_heat::Range::Fixed { low, high } => { g.flag(true); g.fixed(low); g.fixed(high) }
+    }
+    g.fixed(x.midpoint);
+    g.format(&x.format);
+    g.text_of(x.unit.as_deref());
+    g.flag(x.reversed);
+}
+pub fn put_category(x: &widget_heat::Category, g: &mut Given) {
+    g.word(&x.key);
+    g.word(&x.label);
+    g.maybe(x.paint, Given::paint);
+    g.maybe(x.ramp.as_ref(), |g, on| { g.word(&format!("{:?}", on.0)); g.fixed(on.1) });
+    g.text_of(x.short.as_deref());
+    g.maybe(x.art.as_ref(), Given::art);
 }
