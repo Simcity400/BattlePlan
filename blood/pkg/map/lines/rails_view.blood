@@ -1,0 +1,26 @@
+/// The railways as one view draws them. `LinesView` calls all of it in the right order; `open` and `bridges` are for others.
+namespace map.lines
+
+pub struct RailsView {
+    /// The bridges, for `ModelsView.add` with `Rails.library` and `Rails.art` (kind `.Unchanged`).
+    pub bridges: map.models.Crowd = map.models.Crowd {}
+    /// Why the pass is left out, in the Rust app's words.
+    pub refusals: Vec<map.base.Refusal> = []
+    pub notes: Vec<str> = []
+}
+
+/// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
+pub fn RailsView.open(rails: Rails, relief: map.world.Relief, opening: map.ground.Opening) -> RailsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn RailsView.release(mut view_: RailsView) needs { wgpu.Gpu } { sys.missing() }
+
+/// Takes another hour's strips, and gives those provinces another place among the vertices whose strips differ.
+fn RailsView.take(mut view_: RailsView, rails: Rails, strips: RailStrips) -> bool { sys.missing() }
+
+fn RailsView.prepare(mut view_: RailsView, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+
+fn RailsView.bind(mut view_: RailsView, rails: Rails, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+fn RailsView.draw(view_: RailsView, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+fn RailsView.lost(mut view_: RailsView) { sys.missing() }
