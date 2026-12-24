@@ -1,6 +1,89 @@
+/// How many missiles a state can hold: the level of its rocket site.
 namespace engine.raids
 
 @derive(Copy)
 pub struct MapAirRocketSlots {}
 
-pub fn MapAirRocketSlots.state_rocket_slots(air_base: u64) -> Option<i16> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const MISSILE_SLOT_WEIGHT: engine.memory.Field<engine.parts.BuildingTemplate, i32> = engine.memory.Field { offset: 0x310 }
+
+/// Something that raises the level of a building.
+@derive(Copy)
+priv struct LevelShare {}
+priv const SHARE_LEVEL: engine.memory.Field<LevelShare, i16> = engine.memory.Field { offset: 0x48 }
+priv const SHARE_FLAG: engine.memory.Field<LevelShare, u8> = engine.memory.Field { offset: 0x8c }
+
+priv fn check_rocket(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, "rocket vtable address overflow")?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused("rocket object vtable unreadable or invalid")? }
+}
+
+/// The missiles for a rocket base. A base on a ship has no number of its own.
+pub fn MapAirRocketSlots.state_rocket_slots(air_base: u64) -> Option<i16> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(air_base)
+    check_rocket(air_base, engine.parts.AirBase.VTABLE_RVA)?
+    let handle = base.expect(engine.parts.AirBase.HANDLE, "rocket base handle unreadable")?
+    if handle == 0 || handle.to_u32() != engine.parts.AirBase.TYPE { return refused("rocket base handle invalid")? }
+    if base.expect(engine.parts.AirBase.KIND, "rocket base kind unreadable")? != 1 { return refused("rocket slot reader requires kind-one base")? }
+    let state = object<engine.world.State>(base.expect(engine.parts.AirBase.STATE, "rocket base state unreadable")?)
+    if state.address == 0 {
+        if base.expect(engine.parts.AirBase.HOST_REFERENCE, "rocket host reference unreadable")? == 0 { return refused("stateless rocket base has no host reference")? }
+        return .None
+    }
+    check_rocket(state.address, engine.world.State.VTABLE_RVA)?
+    let id = state.expect(engine.world.State.ID, "rocket base state id unreadable")?
+    let status = object<engine.world.ProvinceBuildings>(plus(state.address, engine.world.State.BUILDING_STATUS.offset, "rocket state building-status address overflow")?)
+    check_rocket(status.address, engine.world.ProvinceBuildings.VTABLE_RVA)?
+    let status_id = status.expect(engine.world.ProvinceBuildings.ID, "rocket building-status id unreadable")?
+    let flags = status.expect(engine.world.ProvinceBuildings.FLAGS, "rocket building-status flags unreadable")?
+    if status_id != id || flags & game.values.native.province_buildings.STATE_FLAG == 0 { return refused("rocket building-status state identity mismatch")? }
+    let buildings = some(status.list(engine.world.ProvinceBuildings.ACTIVE_BUILDINGS, 8), "rocket building vector unreadable or invalid")?
+    let no_building = "rocket building pointer unreadable"
+    for index in 0..buildings.count {
+        let building = object<engine.world.Building>(some(engine.memory.read<u64>(some(buildings.element(index, 8), no_building)?), no_building)?)
+        if building.address == 0 { return refused("rocket building vector contains null")? }
+        if holds_missiles(building, status.address)? { return .Some(building_level(building)?) }
+    }
+    .Some(0)
+}
+
+priv fn holds_missiles(building: engine.memory.Object<engine.world.Building>, status: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_rocket(building.address, engine.world.Building.VTABLE_RVA)?
+    if building.expect(engine.world.Building.BUILDING_STATUS, "rocket building status backlink unreadable")? != status { return refused("rocket building belongs to another status")? }
+    let template = object<engine.parts.BuildingTemplate>(building.expect(engine.world.Building.TEMPLATE, "rocket building template unreadable")?)
+    if template.address == 0 { return refused("rocket building has null template")? }
+    check_rocket(template.address, engine.parts.BuildingTemplate.VTABLE_RVA)?
+    let kind = building.expect(engine.world.Building.TYPE_ID, "rocket building token unreadable")?
+    if template.expect(engine.parts.BuildingTemplate.TYPE_ID, "rocket template token unreadable")? != kind { return refused("rocket building template token mismatch")? }
+    template.expect(MISSILE_SLOT_WEIGHT, "rocket missile-slot weight unreadable")? > 0
+}
+
+/// The words for a list of shares: when it is none, and when one of its pointers cannot be read.
+priv struct ShareWords { list: str, pointer: str }
+
+/// The level that the game reckons with: what is built, the best share of each of two kinds, and all others together.
+/// The game's own sums of 16 bits wrap.
+@overflow(wrap)
+priv fn building_level(building: engine.memory.Object<engine.world.Building>) -> i16 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let flagged: i16 = 0
+    let ordinary: i16 = 0
+    let added: i16 = 0
+    let first = shares(building, engine.world.Building.PRIMARY_CONSTRUCTION_LINES, ShareWords { list: "rocket primary contributions unreadable or invalid", pointer: "rocket primary contribution pointer unreadable" })?
+    for (is_flagged, level) in first {
+        if is_flagged { flagged = std.num.max(flagged, level) } else { ordinary = std.num.max(ordinary, level) }
+    }
+    let second = shares(building, engine.world.Building.SECONDARY_CONSTRUCTION_LINES, ShareWords { list: "rocket secondary contributions unreadable or invalid", pointer: "rocket secondary contribution pointer unreadable" })?
+    for (is_flagged, level) in second { if !is_flagged { added = added + level } }
+    let built = building.expect(engine.world.Building.LEVEL, "rocket built level unreadable")?
+    ordinary + added + built + flagged
+}
+priv fn shares(building: engine.memory.Object<engine.world.Building>, place: engine.memory.Field<engine.world.Building, engine.memory.Place>, words: ShareWords) -> Vec<(bool, i16)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = list_at(building, place, 8, words.list)?
+    let found: Vec<(bool, i16)> = []
+    list.pointers(words.pointer) { _, pointer =>
+        if pointer == 0 { return refused("rocket contribution vector contains null")? }
+        let share = object<LevelShare>(pointer)
+        let flag = share.expect(SHARE_FLAG, "rocket contribution flag unreadable")?
+        found.push((flag != 0, share.expect(SHARE_LEVEL, "rocket contribution level unreadable")?))
+    }?
+    found
+}

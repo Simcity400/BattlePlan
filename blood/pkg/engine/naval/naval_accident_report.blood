@@ -1,12 +1,30 @@
+/// What a navy remembers of accidents and of ships that ran into mines, `CNavalAccidentReport`.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalAccidentReport {}
 
+/// Where the game changes the reports: an accident, the end of all of them, their time running out, and a mine.
 pub const NavalAccidentReport.WRITERS: [exe.Rva; 4] = [exe.Rva { at: 0xf1e5f0 }, exe.Rva { at: 0xf160a0 }, exe.Rva { at: 0xf17510 }, exe.Rva { at: 0xf1e6e0 }]
+pub const NavalAccidentReport.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da718 }
+pub const NavalAccidentReport.MINE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da768 }
+priv const REPORTS: engine.memory.Field<engine.ship.StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+priv const MINE_REPORTS: engine.memory.Field<engine.ship.StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
+
+priv const NavalAccidentReport.AREA: engine.memory.Field<NavalAccidentReport, u64> = engine.memory.Field { offset: 0x08 }
+priv const NavalAccidentReport.EQUIPMENT: engine.memory.Field<NavalAccidentReport, u64> = engine.memory.Field { offset: 0x10 }
+priv const NavalAccidentReport.DAMAGE: engine.memory.Field<NavalAccidentReport, i64> = engine.memory.Field { offset: 0x18 }
+priv const NavalAccidentReport.SUNK: engine.memory.Field<NavalAccidentReport, u8> = engine.memory.Field { offset: 0x20 }
+priv const NavalAccidentReport.SHIP: engine.memory.Field<NavalAccidentReport, u64> = engine.memory.Field { offset: 0x24 }
+priv const NavalAccidentReport.OWNER: engine.memory.Field<NavalAccidentReport, u32> = engine.memory.Field { offset: 0x2c }
+priv const NavalAccidentReport.EXPIRE_HOUR: engine.memory.Field<NavalAccidentReport, i32> = engine.memory.Field { offset: 0x38 }
+/// Only the report of a mine has it.
+priv const NavalAccidentReport.MINE_OWNER: engine.memory.Field<NavalAccidentReport, u32> = engine.memory.Field { offset: 0x48 }
+priv const REPORT_BYTES: u64 = 0x3c
 
 @derive(Copy, Eq)
 pub struct NavalAccidentReportRecord {
+    /// 0 for an accident, 1 for a mine.
     pub kind: u8
     pub ordinal: u32
     pub mine_owner: u32
@@ -19,4 +37,34 @@ pub struct NavalAccidentReportRecord {
     pub expire_hour: i32
 }
 
-pub fn NavalAccidentReport.capture(navy: u64, mut output: Vec<NavalAccidentReportRecord>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The accidents of a navy and then its mines, each in the game's order.
+pub fn NavalAccidentReport.capture(navy: u64, mut output: Vec<NavalAccidentReportRecord>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for kind in 0u8..2 {
+        let place = if kind == 0 { REPORTS } else { MINE_REPORTS }
+        let at = plus(navy, place.offset, "naval accident vector address overflow")?
+        let reports = some(engine.memory.List.read(at, 8), "naval accident vector unreadable or invalid")?
+        let expected = site(if kind == 0 { NavalAccidentReport.VTABLE_RVA } else { NavalAccidentReport.MINE_VTABLE_RVA }, "naval accident identity overflow")?
+        for ordinal in 0..reports.count { output.push(read_report(reports, ordinal, kind, expected)?) }
+    }
+}
+
+priv fn read_report(reports: engine.memory.List, ordinal: u32, kind: u8, expected: u64) -> NavalAccidentReportRecord needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = some(reports.element(ordinal, 8), "naval accident occurrence address overflow")?
+    let pointer = engine.memory.read<u64>(at) ?? 0
+    if pointer == 0 { return refused("naval accident occurrence null or unreadable")? }
+    let _ = plus(pointer, REPORT_BYTES, "naval accident record address overflow")?
+    let report = object<NavalAccidentReport>(pointer)
+    let bytes = bytes_at(pointer, REPORT_BYTES, "naval accident record unreadable")?
+    if u64_in(bytes, 0) != expected { return refused("naval accident report identity mismatch")? }
+    let area = some(engine.world.StrategicRegion.id(u64_in(bytes, NavalAccidentReport.AREA.offset))?, "naval accident region null")?
+    NavalAccidentReportRecord {
+        kind, ordinal, area
+        mine_owner: if kind == 1 { report.expect(NavalAccidentReport.MINE_OWNER, "naval mine report owner unreadable")? } else { 0 }
+        equipment: u64_in(bytes, NavalAccidentReport.EQUIPMENT.offset)
+        damage: i64_in(bytes, NavalAccidentReport.DAMAGE.offset)
+        sunk: bytes[NavalAccidentReport.SUNK.offset]
+        ship: u64_in(bytes, NavalAccidentReport.SHIP.offset)
+        owner: u32_in(bytes, NavalAccidentReport.OWNER.offset)
+        expire_hour: i32_in(bytes, NavalAccidentReport.EXPIRE_HOUR.offset)
+    }
+}

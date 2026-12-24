@@ -1,23 +1,243 @@
+/// Which decisions the effects of the border conflicts of this hour would remove. The game shows such an effect with the
+/// name of the decision, and that name can depend on a random number of the decision.
 namespace engine.events
 
-pub struct BorderEffectDemand { pub names: Vec<BorderEffectDemandName>, pub bytes: Vec<u8> }
+/// The names of the decisions, one behind the other in `bytes`.
+pub struct BorderEffectDemand { pub names: Vec<engine.memory.Span>, pub bytes: Vec<u8> }
 
-pub struct BorderEffectDemandFrame {}
+/// The methods of a `remove_targeted_decision`, and of an `if`.
+priv const REMOVE_EFFECT_RVA: exe.Rva = exe.Rva { at: 0x27f1ff0 }
+priv const IF_EFFECT_RVA: exe.Rva = exe.Rva { at: 0x28527b0 }
+/// The effects that the game describes by those inside them. It says nothing of what lies in any other.
+priv const DESCRIBED_EFFECTS: [exe.Rva; 28] = [
+    exe.Rva { at: 0x28526e0 }, IF_EFFECT_RVA, REMOVE_EFFECT_RVA, exe.Rva { at: 0x27e5b28 }, exe.Rva { at: 0x27ed8e8 }, exe.Rva { at: 0x27ec728 }, exe.Rva { at: 0x27ec8f8 }
+    exe.Rva { at: 0x27e7128 }, exe.Rva { at: 0x27e6d28 }, exe.Rva { at: 0x27f3e00 }, exe.Rva { at: 0x27ecac8 }, exe.Rva { at: 0x27ea6a0 }, exe.Rva { at: 0x2846368 }, exe.Rva { at: 0x284faa0 }
+    exe.Rva { at: 0x27cf708 }, exe.Rva { at: 0x27e5750 }, exe.Rva { at: 0x27e9f80 }, exe.Rva { at: 0x27f4b88 }, exe.Rva { at: 0x27f3098 }, exe.Rva { at: 0x27e9cf8 }, exe.Rva { at: 0x27e9ea8 }
+    exe.Rva { at: 0x27cb558 }, exe.Rva { at: 0x27edcb8 }, exe.Rva { at: 0x2a31830 }, exe.Rva { at: 0x27eb218 }, exe.Rva { at: 0x2a31d78 }, exe.Rva { at: 0x2a31e48 }, exe.Rva { at: 0x2a31fe8 }
+]
+priv const EVENT_KIND: u32 = 0x32
 
-@derive(Copy, Eq)
-pub struct BorderEffectDemandName { pub start: u64, pub len: u64 }
+/// The part of an event's name before the dot, as the game keeps it: where all of them are, and how one looks.
+priv const NAMESPACES_RVA: exe.Rva = exe.Rva { at: 0x33dd7b8 }
+priv const NAMESPACE_STRIDE: u64 = 0x28
+priv const NAMESPACE_HASH_AT: u64 = 0x20
+/// The number of an event is the number behind the dot, and its namespace's place, ten further on, times this.
+priv const NAMESPACE_SPAN: u32 = 100_000
+priv const FIRST_NAMESPACE: u32 = 10
 
-@derive(Copy, Eq)
-pub struct BorderEffectDemandToken { pub address: u64, pub len: u64 }
+priv const BORDER_BEHIND: str = "border demand address overflow"
+priv const BORDER_FIELD: str = "border demand field unreadable"
+priv const BORDER_WITHHELD: str = "border demand vtable withheld"
+priv const BORDER_UNENDED: str = "border demand string terminator invalid"
+priv const BORDER_TEXT: TextWords = TextWords { lost: "border demand string header unreadable", invalid: "border demand string header invalid", null: BORDER_UNENDED, behind: BORDER_BEHIND, unended: BORDER_UNENDED }
 
-@derive(Eq)
-pub struct BorderEffectDemandWalk {
-    pub outcome: engine.memory.Outcome
-    pub len: u64
-    pub required_rows: u64
-    pub required_stack: u64
-    pub required_events: u64
+/// Reads the names of all these decisions. One can be there more than once.
+pub fn BorderEffectDemand.read(game_state: u64) -> BorderEffectDemand needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let places: Vec<engine.memory.Part> = []
+    let events: Vec<u32> = []
+    let combats = border_list(plus(game_state, engine.world.GameState.COMBATS.offset + 8, BORDER_BEHIND)?)?
+    for ordinal in 0..combats.count {
+        let combat = border_pointer(combats, ordinal)?
+        if border_class(combat, [engine.army.LandCombat.VTABLE_RVA, engine.ship.NavalCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA])? != .Some(engine.parts.LandBorderWarCombat.VTABLE_RVA) { continue }
+        push_conflict(combat, mut events, mut places)?
+    }
+    let demand = BorderEffectDemand { names: [], bytes: [] }
+    for place in places {
+        let name = push_place(place, mut demand.bytes, "border demand token bytes unreadable")?
+        demand.names.push(name)
+    }
+    demand
 }
 
-pub fn BorderEffectDemand.copy_names(tokens: [BorderEffectDemandToken], mut names: [BorderEffectDemandName], mut bytes: [u8]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BorderEffectDemand.walk(game_state: u64, mut output: Vec<BorderEffectDemandToken>, mut stack: Vec<BorderEffectDemandFrame>, mut events: Vec<u32>) -> BorderEffectDemandWalk needs { engine.memory.Game } { sys.missing() }
+priv fn border_list(address: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.List.read(address, 8), "border demand array unreadable or invalid")? }
+priv fn border_pointer(list: engine.memory.List, ordinal: u32) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = need(engine.memory.read<u64>(list.element(ordinal, 8) ?? 0), "border demand pointer unreadable")?
+    if pointer == 0 { return refused("border demand pointer invalid")? }
+    pointer
+}
+/// Which of these classes an object is of. Fails for one whose methods do not lie in the program.
+priv fn border_class(address: u64, classes: [exe.Rva]) -> Option<exe.Rva> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(engine.memory.read<u64>(address), "border demand vtable unreadable")?
+    if !is_behind_program_start(table) { return refused("border demand vtable invalid")? }
+    exe.sites.Sites.classify(table, classes) catch { exe.Withheld { .. } => refused(BORDER_WITHHELD)? }
+}
+priv fn check_border_class(address: u64, class: exe.Rva, other: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(engine.memory.read<u64>(address), "border demand vtable unreadable")?
+    if !is_behind_program_start(table) { return refused("border demand vtable invalid")? }
+    if table != site(class, BORDER_WITHHELD)? { return refused(other)? }
+}
+/// Whether an address can lie in the program. Where the program begins follows from a site near its start: newer builds have
+/// moved that one by less than the 64 kilobytes at whose multiples Windows loads a program.
+priv fn is_behind_program_start(address: u64) -> bool needs { exe.sites.Sites } {
+    let site = WorldLifetimeSites.CONSTRUCT
+    let .Ok(known) = try exe.sites.Sites.resolve(site) else { return true }
+    address >= known.saturating_sub(site.at) & ~0xffffu64
+}
+
+/// The decisions that the four events of a border conflict remove: two for each side.
+priv fn push_conflict(combat: u64, mut events: Vec<u32>, mut places: Vec<engine.memory.Part>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let conflict = object<engine.army.LandCombat>(combat)
+    let body = take(conflict, engine.army.LandCombat.BODY, BORDER_BEHIND, BORDER_FIELD)?
+    let handle = take(conflict, engine.army.LandCombat.HANDLE, BORDER_BEHIND, BORDER_FIELD)?
+    if body != site(engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA, BORDER_WITHHELD)? || handle == 0 { return refused("border demand combat identity invalid")? }
+    let attacker = take(conflict, engine.army.LandCombat.ATTACKER, BORDER_BEHIND, BORDER_FIELD)?
+    let defender = take(conflict, engine.army.LandCombat.DEFENDER, BORDER_BEHIND, BORDER_FIELD)?
+    if attacker == defender { return refused("border demand combat sides coincide")? }
+    for (address, is_attacker) in [(attacker, 1u8), (defender, 0u8)] {
+        let other = "border demand side identity invalid"
+        check_border_class(address, engine.parts.LandBorderWarCombatant.VTABLE_RVA, other)?
+        let side = object<engine.army.LandCombatant>(address)
+        if take(side, engine.army.LandCombatant.COMBAT, BORDER_BEHIND, BORDER_FIELD)? != combat { return refused(other)? }
+        if take(side, engine.army.LandCombatant.IS_ATTACKER, BORDER_BEHIND, BORDER_FIELD)? != is_attacker { return refused(other)? }
+        for event in [engine.parts.LandBorderWarCombatant.WIN_EVENT, engine.parts.LandBorderWarCombatant.LOSE_EVENT] {
+            let name = find_text(plus(address, event.offset, BORDER_BEHIND)?, BORDER_TEXT)?
+            if name.length != 0 { push_event(name, mut events, mut places)? }
+        }
+    }
+}
+
+/// What an event removes, if the game would show its effects in the description: it has at most one option and is not
+/// drawn as one of the operatives' events.
+priv fn push_event(name: engine.memory.Part, mut events: Vec<u32>, mut places: Vec<engine.memory.Part>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(id) = event_number(name)? else { return }
+    for known in events { if known == id { return } }
+    events.push(id)
+    let handle = (id.to_u64() << 32) | EVENT_KIND.to_u64()
+    let .Some(found) = engine.equipment.ReferenceRegistry.resolve(handle)? else { return }
+    check_border_class(found, Event.VTABLE_RVA, "border demand event class invalid")?
+    let event = object<Event>(found)
+    if take(event, Event.REFERENCE, BORDER_BEHIND, BORDER_FIELD)? != handle { return refused("border demand event identity invalid")? }
+    if take(event, Event.OPERATIVE_CHROME, BORDER_BEHIND, BORDER_FIELD)? != 0 { return }
+    let options = border_list(plus(found, Event.OPTIONS.offset, BORDER_BEHIND)?)?
+    if options.count >= 2 { return }
+    let immediate = plus(found, Event.IMMEDIATE.offset, BORDER_BEHIND)?
+    check_border_class(immediate, EventOption.VTABLE_RVA, "border demand immediate class invalid")?
+    push_effects(plus(immediate, EventOption.EFFECT.offset, BORDER_BEHIND)?, mut places)?
+    if options.count == 1 {
+        let option = border_pointer(options, 0)?
+        check_border_class(option, EventOption.VTABLE_RVA, "border demand option class invalid")?
+        push_effects(plus(option, EventOption.EFFECT.offset, BORDER_BEHIND)?, mut places)?
+    }
+}
+
+/// An effect under way: which of its children comes next, and the other branch that comes behind them.
+@derive(Copy)
+priv struct EffectFrame { effect: u64, children: engine.memory.List, next: u32, other: u64 }
+
+/// The names in an effect and in all that is inside it.
+priv fn push_effects(root: u64, mut places: Vec<engine.memory.Part>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let frames: Vec<EffectFrame> = []
+    enter_effect(root, mut frames, mut places)?
+    while frames.len() > 0 {
+        let top = frames.len() - 1
+        let frame = frames[top]
+        if frame.next < frame.children.count {
+            frames[top].next += 1
+            enter_effect(border_pointer(frame.children, frame.next)?, mut frames, mut places)?
+        } else if frame.other != 0 {
+            frames[top].other = 0
+            enter_effect(frame.other, mut frames, mut places)?
+        } else {
+            frames.truncate(top)
+        }
+    }
+}
+priv fn enter_effect(address: u64, mut frames: Vec<EffectFrame>, mut places: Vec<engine.memory.Part>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for frame in frames { if frame.effect == address { return refused("border demand effect cycle")? } }
+    let .Some(class) = border_class(address, DESCRIBED_EFFECTS)? else { return }
+    let effect = object<ScriptEffect>(address)
+    if class == REMOVE_EFFECT_RVA { places.push(find_text(plus(address, ScriptEffect.DECISION_NAME.offset, BORDER_BEHIND)?, BORDER_TEXT)?) }
+    let children = border_list(plus(address, ScriptEffect.CHILDREN.offset, BORDER_BEHIND)?)?
+    let other: u64 = 0
+    if class == IF_EFFECT_RVA { other = take(effect, ScriptEffect.ELSE, BORDER_BEHIND, BORDER_FIELD)? }
+    frames.push(EffectFrame { effect: address, children, next: 0, other })
+}
+
+/// The number of the event that a script names, worked out as the game does. Nothing when it has no such namespace.
+priv fn event_number(name: engine.memory.Part) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(name.from, name.length, mut bytes, "border demand event identifier unreadable")?
+    let dot: u64 = 0
+    for i in 0..bytes.len() { if bytes[i] == '.' { dot = i } }
+    if dot == 0 { return .None }
+    if bytes.len() - dot - 1 > std.i32.MAX.to_u64() { return refused("border demand suffix length invalid")? }
+    let prefix = bytes[..dot]
+    for byte in prefix { if byte >= 0x80 { return refused("border demand namespace comparison locale unavailable")? } }
+    let namespaces = need(engine.memory.List.read(site(NAMESPACES_RVA, BORDER_BEHIND)?, NAMESPACE_STRIDE), "border demand namespace array unreadable or invalid")?
+    let hash = name_hash(prefix)
+    for ordinal in 0..namespaces.count {
+        let row = namespaces.data + ordinal.to_u64() * NAMESPACE_STRIDE
+        if value_at<u32>(row, NAMESPACE_HASH_AT, BORDER_BEHIND, BORDER_FIELD)? != hash { continue }
+        let registered = find_text(row, BORDER_TEXT)?
+        if registered.length != dot || !is_text_there(registered.from, prefix)? { continue }
+        return number_in(ordinal, bytes[dot + 1..])
+    }
+    .None
+}
+/// The game's hash of a name without regard to case. It wraps on purpose.
+@overflow(wrap)
+priv fn name_hash(name: [u8]) -> u32 {
+    let hash: u32 = 0x811c9dc5
+    for byte in name { hash = (hash ^ lower_letter(byte).to_u32()) * 0x0100_0193 }
+    hash
+}
+/// The game does not check that the part behind the dot is a number, and lets it wrap.
+@overflow(wrap)
+priv fn number_in(namespace_ordinal: u32, digits: [u8]) -> Option<u32> {
+    let first = ((namespace_ordinal + FIRST_NAMESPACE) * NAMESPACE_SPAN).to_i32()
+    if first < 0 { return .None }
+    let number: i32 = 0
+    for digit in digits { number = number * 10 + digit.to_i8().to_i32() - 0x30 }
+    .Some((first + number).to_u32())
+}
+
+@inline
+priv fn lower_letter(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 0x20 } else { byte } }
+/// How much of a name is read and compared at once.
+priv const NAME_PIECE: u64 = 128
+
+/// Whether `wanted` stands at an address, without regard to case.
+priv fn is_text_there(address: u64, wanted: [u8]) -> bool needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let piece: [u8; 128] = [0; 128]
+    let first: u64 = 0
+    while first < wanted.len() {
+        let count = std.num.min(wanted.len() - first, NAME_PIECE)
+        fill(plus(address, first, BORDER_BEHIND)?, mut piece[..count], "border demand namespace bytes unreadable")?
+        for i in 0..count { if lower_letter(piece[i]) != lower_letter(wanted[first + i]) { return false } }
+        first += count
+    }
+    true
+}
+
+/// Whether the game takes two names for the same: without regard to case, and only up to the first zero. What it makes of
+/// letters beyond ASCII hangs on the computer's language, so such a name is refused.
+fn is_same_name(name: [u8], wanted: [u8]) -> bool fails { engine.memory.Refused } {
+    let compared = NameComparison { at: 0, is_same: .None }
+    compared.go_on(name, wanted)?
+    if compared.is_same.is_none() { compared.go_on([0], wanted)? }
+    compared.is_same ?? true
+}
+/// The same for a name that lies in the game. It is read only as far as the two agree.
+fn is_name_there(name: engine.memory.Part, wanted: [u8]) -> bool needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let compared = NameComparison { at: 0, is_same: .None }
+    let piece: [u8; 128] = [0; 128]
+    while compared.is_same.is_none() {
+        if compared.at > name.length { return refused("border demand name extent overflow")? }
+        let count = std.num.min(name.length + 1 - compared.at, NAME_PIECE)
+        fill(plus(name.from, compared.at, BORDER_BEHIND)?, mut piece[..count], "border demand token bytes unreadable")?
+        compared.go_on(piece[..count], wanted)?
+    }
+    compared.is_same ?? true
+}
+@derive(Copy)
+priv struct NameComparison { at: u64, is_same: Option<bool> }
+priv fn NameComparison.go_on(mut compared: NameComparison, piece: [u8], wanted: [u8]) fails { engine.memory.Refused } {
+    for one in piece {
+        let two: u8 = if compared.at < wanted.len() { wanted[compared.at] } else { 0 }
+        compared.at += 1
+        if one >= 0x80 || two >= 0x80 { return refused("border demand name comparison locale unavailable")? }
+        if lower_letter(one) != lower_letter(two) { compared.is_same = .Some(false) }
+        else if one == 0 { compared.is_same = .Some(true) }
+        if compared.is_same.is_some() { return }
+    }
+}

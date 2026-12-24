@@ -1,11 +1,35 @@
+/// How many convoys a country sank of another in a month, `CSunkConvoyInfo`.
 namespace engine.naval
 
 @derive(Copy)
 pub struct SunkConvoyInfo {}
 
+pub const SunkConvoyInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f0218 }
+priv const SunkConvoyInfo.MONTH: engine.memory.Field<SunkConvoyInfo, i32> = engine.memory.Field { offset: 0x08 }
+priv const SunkConvoyInfo.CONVOYS: engine.memory.Field<SunkConvoyInfo, i32> = engine.memory.Field { offset: 0x0c }
+priv const SunkConvoyInfo.KILLER_COUNTRY: engine.memory.Field<SunkConvoyInfo, u32> = engine.memory.Field { offset: 0x10 }
+priv const SunkConvoyInfo.OWNER_COUNTRY: engine.memory.Field<SunkConvoyInfo, u32> = engine.memory.Field { offset: 0x14 }
+priv const CONVOY_RECORD_BYTES: u64 = 0x18
+
 @derive(Copy, Eq)
 pub struct SunkConvoyInfoRow { pub month: i32, pub killer_country: u32, pub owner_country: u32, pub convoys: i32, pub ordinal: u32 }
+pub fn SunkConvoyInfoRow.key(row: SunkConvoyInfoRow) -> uint.U128 { uint.U128.from_halves(row.month.to_u32().to_u64(), (row.killer_country.to_u64() << 32) | row.owner_country.to_u64()) }
 
-pub fn SunkConvoyInfo.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SunkConvoyInfo.walk(game_state: u64, mut output: Vec<SunkConvoyInfoRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SunkConvoyInfoRow.key(row: SunkConvoyInfoRow) -> u64 { sys.missing() }
+pub fn SunkConvoyInfo.walk(game_state: u64, mut output: Vec<SunkConvoyInfoRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<engine.world.GameState>(game_state).address_of(engine.world.GameState.SUNK_CONVOY_HISTORY)
+    let records = some(engine.memory.List.read(at, 8), "sunk convoy history vector unreadable or invalid")?
+    let expected = site(SunkConvoyInfo.VTABLE_RVA, "module address overflow")?
+    let no_pointer = "sunk convoy history pointer unreadable or null"
+    records.pointers(no_pointer) { ordinal, pointer =>
+        if pointer == 0 { return refused(no_pointer)? }
+        let bytes = bytes_at(pointer, CONVOY_RECORD_BYTES, "sunk convoy history record unreadable")?
+        if u64_in(bytes, 0) != expected { return refused("sunk convoy history vtable mismatch")? }
+        output.push(SunkConvoyInfoRow {
+            ordinal
+            month: i32_in(bytes, SunkConvoyInfo.MONTH.offset)
+            convoys: i32_in(bytes, SunkConvoyInfo.CONVOYS.offset)
+            killer_country: u32_in(bytes, SunkConvoyInfo.KILLER_COUNTRY.offset)
+            owner_country: u32_in(bytes, SunkConvoyInfo.OWNER_COUNTRY.offset)
+        })
+    }?
+}

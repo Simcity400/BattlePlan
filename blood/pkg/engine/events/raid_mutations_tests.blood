@@ -1,0 +1,23 @@
+namespace engine.events
+
+test "who sends or gets the goods of a route is read from the route, a number or the origin" {
+    let made = engine.country.Made.new(0x1000, 0x800)
+    let route: u64 = 0x1100
+    let origin: u64 = 0x1400
+    made.put_32(route + engine.parts.ResourceMap.ROUTE_LINKS[0].offset, 9)
+    made.put_32(route + engine.parts.ResourceMap.ROUTE_LINKS[1].offset, 5)
+    made.put_32(0x1300, 7)
+    made.put_32(origin + ORIGIN_OWNER_AT, 11)
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        assert RaidMutations.route_country(.Route, route, 0)? == .Some(9)
+        assert RaidMutations.route_country(.RouteSender, 0, 0x1300)? == .Some(7)
+        assert RaidMutations.route_country(.RouteSender, 0, 0x1380)? == .None
+        assert (try RaidMutations.route_country(.Route, 0x10, 0)).is_err()
+        assert (try RaidMutations.route_country(.EveryRoute, route, 0x1300)).is_err()
+        assert RaidMutations.route_country(.OriginRoute, origin, 0)? == .Some(11)
+        assert RaidMutations.origin_route_kind(origin) == .Some(0)
+        assert RaidMutations.origin_route_kind(std.u64.MAX) == .None
+    }
+    let sites = RaidMutations.mutations()
+    for i in RaidMutations.FIRST_ROUTE_SITE..sites.len() { assert sites[i].1 == .Route || sites[i].1 == .RouteSender || sites[i].1 == .OriginRoute || sites[i].1 == .EveryRoute }
+}

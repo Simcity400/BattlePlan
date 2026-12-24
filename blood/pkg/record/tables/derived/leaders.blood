@@ -1,0 +1,111 @@
+/// What leaders fought, learned and commanded. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.derived.check_leader_battle)
+pub struct LeaderBattleRow {
+    @record.rows.Row(key_shift: 64) pub leader: u64
+    @record.rows.Row(key_shift: 32) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub entry: u8
+    pub kind: u8
+    pub combat: u64
+    pub sides: u8
+    pub start_hour: i32
+    pub start_unknown: bool
+    pub winners: record.rows.Recorded<u8>
+    pub result_hour: record.rows.Recorded<i32>
+    pub outcome: record.rows.Recorded<u8>
+}
+
+pub const LeaderBattleRow.PARTICIPATION: u8 = 0
+pub const LeaderBattleRow.RESULT: u8 = 1
+pub const LeaderBattleRow.LAND: u8 = 1
+pub const LeaderBattleRow.NAVAL: u8 = 2
+pub const LeaderBattleRow.WON: u8 = 1
+pub const LeaderBattleRow.LOST: u8 = 2
+
+priv fn check_leader_battle(row: LeaderBattleRow) fails { record.Invalid } {
+    if row.entry > LeaderBattleRow.RESULT || (row.kind != LeaderBattleRow.LAND && row.kind != LeaderBattleRow.NAVAL) { fail record.Invalid { why: "a leader battle's entry or kind is unknown" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LeaderBattleTotalRow {
+    @record.rows.Row(key_shift: 0) pub leader: u64
+    pub fought: u32
+    pub won: u32
+    pub lost: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.derived.check_leader_trait_gain)
+pub struct LeaderTraitGainRow {
+    @record.rows.Row(key_shift: 64) pub leader: u64
+    @record.rows.Row(key_shift: 32) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub token: u32
+    pub class: u8
+    pub spelling: Vec<u8>
+}
+
+pub const LeaderTraitGainRow.HELD_BEFORE: u8 = 0
+pub const LeaderTraitGainRow.GAINED: u8 = 1
+pub const LeaderTraitGainRow.FIRST_OBSERVED: u8 = 2
+
+priv fn check_leader_trait_gain(row: LeaderTraitGainRow) fails { record.Invalid } {
+    if row.class > LeaderTraitGainRow.FIRST_OBSERVED { fail record.Invalid { why: "a trait gain's class is past first observed" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.derived.check_leader_trait_date)
+pub struct LeaderTraitDateRow {
+    @record.rows.Row(key_shift: 32) pub leader: u64
+    @record.rows.Row(key_shift: 0) pub token: u32
+    pub first_hour: i32
+    pub first_class: u8
+    pub gained_hour: Option<i32>
+    pub spelling: Vec<u8>
+}
+
+priv fn check_leader_trait_date(row: LeaderTraitDateRow) fails { record.Invalid } {
+    if row.first_class > LeaderTraitGainRow.FIRST_OBSERVED { fail record.Invalid { why: "a trait date's class is past first observed" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.derived.check_leader_command)
+pub struct LeaderCommandRow {
+    @record.rows.Row(key_shift: 64) pub leader: u64
+    @record.rows.Row(key_shift: 32) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub source: u8
+    pub formation: u64
+    pub kind: u8
+    pub first_hour: i32
+    pub last_hour: i32
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+}
+
+pub const LeaderCommandRow.ORDERS_GROUP: u8 = 0
+pub const LeaderCommandRow.FLEET: u8 = 1
+pub const LeaderCommandRow.ARMY: u8 = 0
+pub const LeaderCommandRow.ARMY_GROUP: u8 = 1
+pub const LeaderCommandRow.NAVY: u8 = 2
+
+priv fn check_leader_command(row: LeaderCommandRow) fails { record.Invalid } {
+    if row.source > LeaderCommandRow.FLEET || row.kind > LeaderCommandRow.NAVY { fail record.Invalid { why: "a command's source or kind is past the last" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.derived.check_leader_command_span)
+pub struct LeaderCommandSpanRow {
+    @record.rows.Row(key_shift: 64) pub source: u8
+    @record.rows.Row(key_shift: 0) pub formation: u64
+    pub leader: u64
+    pub first_hour: i32
+    pub kind: u8
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+}
+
+priv fn check_leader_command_span(row: LeaderCommandSpanRow) fails { record.Invalid } {
+    if row.source > LeaderCommandRow.FLEET || row.kind > LeaderCommandRow.NAVY { fail record.Invalid { why: "a command span's source or kind is past the last" } }
+}

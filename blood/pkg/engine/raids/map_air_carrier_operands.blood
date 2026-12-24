@@ -1,14 +1,84 @@
+/// What a ship with planes adds to their sorties: its stance, its admiral, and whether its task force fights.
 namespace engine.raids
 
 @derive(Copy)
 pub struct MapAirCarrierOperands {}
 
+priv const CARRIER_STANCE: engine.memory.Field<engine.ship.TaskForce, i32> = engine.memory.Field { offset: 0x4ec }
+/// An admiral adds nothing while this counts down.
+priv const LEADER_MODIFIER_COOLDOWN: engine.memory.Field<engine.parts.NavyLeader, i32> = engine.memory.Field { offset: 0xe84 }
+priv const LEADER_MODIFIERS: engine.memory.Field<engine.parts.NavyLeader, engine.memory.Place> = engine.memory.Field { offset: 0x418 }
+
 @derive(Copy, Eq)
 pub struct MapAirCarrierOperandsRow {
-    pub carrier_stance: Option<i32>
-    pub leader_modifier: engine.memory.ModifierValue
-    pub task_force_combats: Option<i32>
-    pub task_force_region: Option<u32>
+    pub carrier_stance: Option<i32> = .None
+    pub leader_modifier: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
+    pub task_force_combats: Option<i32> = .None
+    pub task_force_region: Option<u32> = .None
 }
 
-pub fn MapAirCarrierOperands.read(air_base: u64, air_base_handle: u64) -> Option<MapAirCarrierOperandsRow> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_CARRIER_FIELD: str = "map air carrier field unreadable"
+priv const CARRIER_CLASS: ClassWords = ClassWords { withheld: "map air carrier address overflow", mismatch: "map air carrier object identity mismatch" }
+/// The same as `check_class`, but an object whose table cannot be read is told apart.
+priv fn check_carrier(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(CARRIER_CLASS.mismatch)? }
+    if some(engine.memory.read<u64>(pointer), NO_CARRIER_FIELD)? != site(table, CARRIER_CLASS.withheld)? { return refused(CARRIER_CLASS.mismatch)? }
+}
+
+/// `.None` when the base should have a ship and that is gone. A base on land has nothing of all this.
+pub fn MapAirCarrierOperands.read(air_base: u64, air_base_handle: u64) -> Option<MapAirCarrierOperandsRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(air_base)
+    check_carrier(air_base, engine.parts.AirBase.VTABLE_RVA)?
+    let no_handle = "map air base handle mismatch"
+    if air_base_handle == 0 || air_base_handle.to_u32() != engine.parts.AirBase.TYPE { return refused(no_handle)? }
+    if base.expect(engine.parts.AirBase.HANDLE, NO_CARRIER_FIELD)? != air_base_handle { return refused(no_handle)? }
+    if base.expect(engine.parts.AirBase.STATE, NO_CARRIER_FIELD)? != 0 { return .Some(MapAirCarrierOperandsRow {}) }
+    let is_carrier = base.expect(engine.parts.AirBase.KIND, NO_CARRIER_FIELD)? != 1
+    let ship_handle = base.expect(engine.parts.AirBase.HOST_REFERENCE, NO_CARRIER_FIELD)?
+    if ship_handle == 0 { return .None }
+    if ship_handle.to_u32() != engine.ship.Ship.HANDLE_TYPE { return refused("map air carrier host handle invalid")? }
+    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(ship_handle)? else { return .None }
+    let ship = object<engine.ship.Ship>(pointer)
+    check_carrier(pointer, engine.ship.Ship.VTABLE_RVA)?
+    let no_backlink = "map air carrier ship backlink mismatch"
+    if ship.expect(engine.ship.Ship.HANDLE, NO_CARRIER_FIELD)? != ship_handle { return refused(no_backlink)? }
+    if is_carrier { if ship.expect(engine.ship.Ship.CARRIER_AIR_BASE.now(), NO_CARRIER_FIELD)? != air_base { return refused(no_backlink)? } }
+    let force = object<engine.ship.TaskForce>(ship.expect(engine.ship.Ship.TASK_FORCE.now(), NO_CARRIER_FIELD)?)
+    if force.address == 0 { return .Some(MapAirCarrierOperandsRow {}) }
+    check_carrier(force.address, engine.ship.TaskForce.VTABLE_RVA)?
+    if force.expect(engine.ship.TaskForce.SECONDARY_BASE, NO_CARRIER_FIELD)? != site(engine.ship.TaskForce.SECONDARY_VTABLE_RVA, CARRIER_CLASS.withheld)? { return refused("map air carrier task secondary identity mismatch")? }
+    let unit = object<engine.army.Unit>(force.address)
+    if unit.expect(engine.army.Unit.HANDLE, NO_CARRIER_FIELD)? == 0 { return refused("map air carrier task handle absent")? }
+    let row = MapAirCarrierOperandsRow {}
+    if is_carrier { row.carrier_stance = .Some(force.expect(CARRIER_STANCE, NO_CARRIER_FIELD)?) }
+    let combats = unit.expect(engine.army.Unit.COMBAT_REFERENCE_COUNT, NO_CARRIER_FIELD)?
+    row.task_force_combats = .Some(combats)
+    if combats > 0 { row.task_force_region = area_of_unit(unit)? }
+    let fleet = force.expect(engine.ship.TaskForce.FLEET, NO_CARRIER_FIELD)?
+    if fleet != 0 { row.leader_modifier = admiral_modifier(object(fleet))? }
+    .Some(row)
+}
+
+priv fn admiral_modifier(fleet: engine.memory.Object<engine.ship.Fleet>) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let nothing = engine.memory.ModifierValue { raw: 0, present: false }
+    check_carrier(fleet.address, engine.ship.Fleet.VTABLE_RVA)?
+    let handle = fleet.expect(engine.ship.Fleet.HANDLE, NO_CARRIER_FIELD)?
+    if handle == 0 || handle.to_u32() != engine.ship.Fleet.HANDLE_TYPE { return refused("map air carrier fleet handle invalid")? }
+    let reference = fleet.expect(engine.ship.Fleet.LEADER, NO_CARRIER_FIELD)?
+    if reference == 0 { return nothing }
+    let .Some(leader) = engine.equipment.ReferenceRegistry.resolve(reference)? else { return nothing }
+    check_carrier(leader, engine.parts.NavyLeader.VTABLE_RVA)?
+    if engine.army.UnitLeader.handle(leader)? != reference { return refused("map air carrier leader handle mismatch")? }
+    if object<engine.parts.NavyLeader>(leader).expect(LEADER_MODIFIER_COOLDOWN, NO_CARRIER_FIELD)? != 0 { return nothing }
+    engine.world.ModifierAccumulator.lookup_at(plus(leader, LEADER_MODIFIERS.offset, CARRIER_CLASS.withheld)?, SORTIE_KEY)?
+}
+
+/// The strategic region that a unit is in.
+priv fn area_of_unit(unit: engine.memory.Object<engine.army.Unit>) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = object<engine.world.Province>(unit.expect(engine.army.Unit.LOCATION, NO_CARRIER_FIELD)?)
+    check_carrier(place.address, engine.world.Province.VTABLE_RVA)?
+    let area = object<engine.world.StrategicRegion>(place.expect(engine.world.Province.STRATEGIC_REGION, NO_CARRIER_FIELD)?)
+    if area.address == 0 { return .None }
+    check_carrier(area.address, engine.world.StrategicRegion.VTABLE_RVA)?
+    .Some(area.expect(engine.world.StrategicRegion.ID, NO_CARRIER_FIELD)?)
+}
