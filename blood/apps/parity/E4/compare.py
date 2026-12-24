@@ -6,7 +6,7 @@
 `tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs.
 
 A TRACE is a recorded run, or one of the two that small.py makes out of it: `--from 24 --seeds 3000 OUT/small.trace`, and
-`--asks --seeds 0 OUT/asks.trace`. In the end it says which types of the folder's fields are not proven in E1's fields.tsv.
+`--asks --seeds 0 OUT/asks*.trace`. In the end it says which types of the folder's fields are not proven in E1's fields.tsv.
 """
 import argparse
 import os
