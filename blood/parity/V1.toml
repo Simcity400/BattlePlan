@@ -26,6 +26,17 @@ inputs = "seeds from 1000: besides, cells take the value of another row of their
 compares = "as `plain`: what the writers make of tables that don't fit together, and with which words they stop"
 
 [[case]]
+kind = "rows"
+part = "extreme"
+inputs = "seeds from 2000: besides, 32-bit and 64-bit numbers become the smallest, the largest, half of these, -1 or 0"
+compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses"
+
+[[case]]
+kind = "refusals"
+inputs = "at every resume the saved state of all writers, 40 times with one byte changed"
+compares = "whether the writers take it, and else the words with which they refuse it"
+
+[[case]]
 kind = "definitions"
 inputs = "the facts of the game that a recording carries"
 compares = "the numbers of the defines that writers ask for, the area of every province, the strategic region of every province, what sub-units need, the weather content of every province and region"

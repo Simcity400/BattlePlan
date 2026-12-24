@@ -234,6 +234,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
             RESUME if !failed => {
                 let bytes = writers.save()?;
                 saved(&writers, store.hour(), &mut out)?;
+                damaged(&make, &bytes, store.hour(), &mut out);
                 let hour = store.hour();
                 store.thaw_all();
                 store = resumed(&store, &mut texts);
@@ -249,6 +250,24 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
     }
     println!("rust: {hours} hours, {} lines", out.lines().count());
     std::fs::write(path, out)
+}
+
+fn damaged(make: &dyn Fn() -> Writers, saved: &[u8], hour: i32, out: &mut String) {
+    let mut random = u64::from(hour as u32).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    for number in 0..40 {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        let mut bytes = saved.to_vec();
+        let place = ((random >> 8) % bytes.len() as u64) as usize;
+        bytes[place] = if number % 4 == 0 { bytes[place] ^ 0x80 } else { random as u8 };
+        let mut writers = make();
+        writers.start_run();
+        let mut store = new_store();
+        store.begin_run(hour);
+        let told = writers.load(&bytes, &mut store).map_or_else(|why| why.to_string(), |()| "taken".to_owned());
+        writeln!(out, "{hour} damaged{number} {place} {told}").unwrap();
+    }
 }
 
 fn saved(writers: &Writers, hour: i32, out: &mut String) -> io::Result<()> {

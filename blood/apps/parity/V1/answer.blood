@@ -180,6 +180,7 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
         if kind == 3 {
             put_saved(mut out, writers, store.hour)
             let saved = writers.save()
+            put_damaged(mut out, names, definitions, saved, store.hour)
             store = resumed(store, texts)?
             writers = chosen(names, definitions)
             writers.start_run()
@@ -255,6 +256,26 @@ priv fn put_saved(mut out: std.bytes.Bytes, writers: derived.kit.Writers<derived
     out.push_str("$hour saved ${bytes.len()} ${hex16(digest(bytes))}\n$hour blobs")
     for (name, size) in writers.saved_sizes() { out.push_str(" $name=$size") }
     out.push_str("\n")
+}
+
+/// What the writers say to their own state with bytes of it changed, at places that follow from the hour.
+priv fn put_damaged(mut out: std.bytes.Bytes, names: Vec<str>, definitions: derived.kit.Definitions, saved: [u8], hour: i32) {
+    let random = hour.to_u32().to_u64().wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
+    for number in 0u32..40 {
+        random = random ^ (random << 13)
+        random = random ^ (random >> 7)
+        random = random ^ (random << 17)
+        let bytes = saved.to_vec()
+        let place = (random >> 8) % bytes.len()
+        bytes[place] = if number % 4 == 0 { bytes[place] ^ 0x80 } else { random.to_u8() }
+        let writers = chosen(names, definitions)
+        writers.start_run()
+        let store = new_store()
+        store.begin_run(hour)
+        let told: str = "taken"
+        writers.load(bytes, mut store) catch { record.Invalid { why } => told = why.clone() }
+        out.push_str("$hour damaged$number $place $told\n")
+    }
 }
 
 fn digest(bytes: [u8]) -> u64 {
