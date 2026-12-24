@@ -91,7 +91,6 @@ fn places_in(holders: facts.kit.TableAt) -> Vec<FoundPlace> {
     places
 }
 
-const OBSERVED_SINCE: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("observation_since")
 /// For both datasets, and for the sweep.
 const MONTH_READS: [facts.kit.Field; 8] = [DESIGN_FLAGS, TOTAL_SPENT, TOTAL_REASON, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON, REPAIR_RATE]
 pub fn months_reads() -> Vec<facts.kit.Field> {

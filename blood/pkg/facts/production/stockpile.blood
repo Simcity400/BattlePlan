@@ -116,11 +116,14 @@ priv fn StockRules.convoy_types(rules: StockRules, tables: facts.kit.Tables, wor
             let lexical: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
             if !lexical.complete() { return .Unknown("$POOL_UNCLASSIFIED: ${lexical.refusal().why}") }
             let tokens: Vec<u32> = []
-            for name in names { match try words.number(name) {
-                .Ok(.Some(token)) => tokens.push(token)
-                .Ok(.None) => ()
-                .Err(why) => return .Unknown("$POOL_UNCLASSIFIED: ${why.why}")
-            } }
+            for name in names {
+                let number: Result<Option<u32>, game.Refused> = try words.number(name)
+                match number {
+                    .Ok(.Some(token)) => tokens.push(token)
+                    .Ok(.None) => ()
+                    .Err(why) => return .Unknown("$POOL_UNCLASSIFIED: ${why.why}")
+                }
+            }
             tokens.sort()
             .Known(tokens)
         }

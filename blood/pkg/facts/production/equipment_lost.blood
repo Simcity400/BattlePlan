@@ -14,7 +14,6 @@ const LOST_TOTAL: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("total
 const LOST_INCOMPLETE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("incomplete_from")
 const TOTAL_UNITS: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("units")
 const TOTAL_INEXACT: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("inexact_rows")
-const UNITS_UNKNOWN_FROM: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from")
 const LOST_READS: [facts.kit.Field; 10] = [LOST_TOTAL, LOST_INCOMPLETE, DESIGN_FLAGS, ARCHETYPE, facts.kit.CAMPAIGN_START, TOTAL_UNITS, TOTAL_INEXACT, TOTAL_SPENT, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM]
 pub fn lost_reads() -> Vec<facts.kit.Field> { with_holders(LOST_READS) }
 pub fn lost_name_reads() -> Vec<facts.kit.Field> { let fields = design_and_type_reads(); fields.push(DESIGN_FLAGS); fields }
@@ -221,7 +220,7 @@ priv fn LostPrices.told(prices: LostPrices, made: [i64; 4], mut whys: Whys) -> L
     let partial: u16 = if made[2] > 0 { whys.of(COST_UNPRICED) } else if made[3] > 0 { whys.of(COST_INEXACT) } else if prices.missed != 0 { prices.missed } else { prices.in_part }
     LostPrice { units: made[0], spent: made[1], partial, missing: 0 }
 }
-priv fn made_by(tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, design: u32) -> [i64; 4] {
+priv fn made_so_far(tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, design: u32) -> [i64; 4] {
     let made = made_in_run(tables.at(facts.kit.PRODUCTION_TOTALS), found, design)
     for count in 0..4u64 { made[count] = before.made.total(design, count, made[count]) }
     made
@@ -235,7 +234,7 @@ priv fn first_cost(found: ShipsLost, before: LostTotals, design: u32, hour: i32)
 priv fn LostPrices.of_design(mut prices: LostPrices, tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, design: u32, mut whys: Whys) -> LostPrice {
     if prices.unread != 0 { return LostPrice { units: 0, spent: 0, partial: 0, missing: prices.unread } }
     if prices.known.get_cloned(design) is .Some(held) { return held }
-    let made = made_by(tables, found, before, design)
+    let made = made_so_far(tables, found, before, design)
     let own: LostPrice = if made[0] > 0 { prices.told(made, mut whys) } else if first_cost(found, before, design, tables.hour) is .Some(cost) { LostPrice { units: 1, spent: cost, partial: 0, missing: 0 } } else { LostPrice { units: 0, spent: 0, partial: 0, missing: whys.of(NO_COST) } }
     prices.known.insert(design, own)
     own
@@ -248,7 +247,7 @@ priv fn LostPrices.of_convoys(mut prices: LostPrices, tables: facts.kit.Tables, 
     for (hour, design) in found.convoys {
         if hour > tables.hour { break }
         any = true
-        let own = made_by(tables, found, before, design)
+        let own = made_so_far(tables, found, before, design)
         for count in 0..4u64 { made[count] = made[count].saturating_add(own[count]) }
         if first_cost(found, before, design, tables.hour) is .Some(cost) { first = (first.0 + 1, first.1.saturating_add(cost)) }
     }
