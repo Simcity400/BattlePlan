@@ -88,6 +88,16 @@ pub fn Chosen.of_reader(move chosen: Chosen, who: str, sampled: Option<record.ta
     chosen
 }
 
+/// Lists without anything in them, lent for a column that is not held by code.
+struct NoBook {
+    codes: Vec<u16>
+    states: Vec<record.file.State>
+    small: Vec<i32>
+    large: Vec<i64>
+}
+
+fn NoBook.new() -> NoBook { NoBook { codes: [], states: [], small: [], large: [] } }
+
 fn HourColumns.nothing() -> HourColumns { HourColumns { made_for: 0, lanes: 0, shown: .Nothing, tables: [], columns: [], no_book: NoBook.new() } }
 
 /// Room for all columns of `wanted`. The room of the held ones is there from the start, so that no hour has to make any.
@@ -237,11 +247,11 @@ priv fn History.read_column(history: History, run: u64, moment: Moment, table: T
     let era = place.era.to_u64()
     if eras[era].is_by_row() {
         out.form = .Rows { run: run.to_u32(), lane: lane.to_u32(), era: place.era, hour: moment.at.hour }
-        out.since = eras[era].row_since(moment.at.hour)
+        out.since = eras[era].quiet_by_row(moment.at.hour).0
         return
     }
     out.form = .Codes { run: run.to_u32(), lane: lane.to_u32(), era: place.era }
-    out.since = eras[era].read(moment.at.hour, place.block.to_u64(), mut out.codes.view_of_mut())
+    out.since = eras[era].read(moment.at.hour, place.block.to_u64(), mut out.codes.view_of_mut()).0
 }
 
 /// The chosen columns that nobody has read for the begun hour yet.

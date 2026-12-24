@@ -2,15 +2,6 @@
 /// without waiting for a file.
 namespace map.hour
 
-/// Where an epoch lies in the file. As long as that is the same, what was made of it is still true.
-@derive(Copy, Eq)
-struct Origin {
-    first: i32
-    last: i32
-    changes: u32
-    section: record.file.SectionRef
-}
-
 /// A column that is held, or one that says which rows of its table are there or were read.
 @derive(Copy)
 struct Lane {
@@ -65,7 +56,7 @@ struct RunHistory {
     /// Where the file has the run. As long as that is the same, nothing in it is new.
     place: Option<record.file.RunRef>
     /// The eras of each lane, in the order of their hours.
-    lanes: Vec<Vec<Era>>
+    lanes: Vec<Vec<record.held.Era>>
     /// For every 256th hour a mark for each lane.
     marks: Vec<Mark>
     tables: Vec<RunTable>
@@ -251,28 +242,9 @@ priv struct RunNews {
     stay: Vec<u64>
 }
 
-/// An epoch that has to be read.
-priv struct Use {
-    run: u64
-    lane: u64
-    share: u64
-    /// Which of the lane's epochs it is.
-    order: u64
-    place: record.file.EpochPlace
-}
-
-/// The epochs whose first parts lie in one section, which is unpacked once for all of them.
-priv struct Job {
-    uses: Vec<Use>
-    weight: u64
-}
-
-priv struct Made {
-    run: u64
-    lane: u64
-    order: u64
-    eras: Result<Vec<Era>, str>
-}
+/// Where the eras of an epoch belong that has to be read.
+@derive(Copy)
+priv struct Use { run: u64, lane: u64 }
 
 /// The lane of a run: what epochs it has there.
 @derive(Copy)
@@ -308,34 +280,38 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     }
     let lanes: view Vec<Lane> = history.lanes
     let found = std.tasks.par_map_dynamic(asked, 16) { one => epochs_of(on, on.runs[one.run], lanes[one.lane].column) }
-    let made: Vec<Made> = []
-    let uses: Vec<Use> = []
+    let (uses, wanted): (Vec<Use>, Vec<record.held.Wanted>) = ([], [])
     let next: u64 = 0
     for epochs in move found {
         let LaneOfRun { run, lane } = asked[next]
         next += 1
         match move epochs {
-            .Err(why) => made.push(Made { run, lane, order: 0, eras: .Err(why) })
+            .Err(why) => news.give_up(history, run, history.lanes[lane].table, why)
             .Ok(places) => {
                 let (eras, epochs) = if news.runs[run].before is .Some(held) { history.runs[held].same_epochs(history.lanes[lane].table, lane, places) } else { (0u64, 0u64) }
                 news.runs[run].stay[lane] = eras
                 let order: u64 = 0
                 for place in move places {
-                    if order >= epochs { uses.push(Use { run, lane, share: history.lanes[lane].share, order, place }) }
+                    if order >= epochs {
+                        uses.push(Use { run, lane })
+                        wanted.push(record.held.Wanted { place, share: history.lanes[lane].share })
+                    }
                     order += 1
                 }
             }
         }
     }
     news.epochs = uses.len()
-    let jobs = jobs_of(move uses)
-    let next_job = std.sync.Atomic.new(0u64)
-    let filled = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => fill_jobs(on, jobs, next_job) }
-    let _ = std.sync.Atomic.into_inner(move next_job)
-    for one in move filled {
-        for eras in move one { made.push(eras) }
+    let at: u64 = 0
+    for eras in move record.held.eras_of(on, wanted) {
+        let Use { run, lane } = uses[at]
+        at += 1
+        match move eras {
+            // The table is read from the file.
+            .Err(why) => news.give_up(history, run, history.lanes[lane].table, why.text())
+            .Ok(own) => news.runs[run].now.lanes[lane].append_move(own)
+        }
     }
-    news.take_eras(history, move made)
     news.check_joints(history)
     news
 }
@@ -396,7 +372,7 @@ priv fn RunHistory.same_epochs(run: RunHistory, table: u64, lane: u64, places: [
     if run.tables[table].source != .Held { return (0, 0) }
     let eras = run.lanes[lane].view_of()
     let (at, epochs) = (0u64, 0u64)
-    while epochs < places.len() && at < eras.len() && eras[at].origin == origin_of(places[epochs]) {
+    while epochs < places.len() && at < eras.len() && eras[at].origin == record.held.Origin.of(places[epochs]) {
         let origin = eras[at].origin
         while at < eras.len() && eras[at].origin == origin { at += 1 }
         epochs += 1
@@ -411,26 +387,10 @@ fn History.name_lanes(mut history: History, held: Wanted, share: u64) {
         for field in wanted.fields { fields.push(field) }
         for field in fields {
             history.lanes.push(Lane { column: record.file.Column { table: wanted.table, field }, table: history.tables.len(), rows: 0, share })
-            history.stamp = stamped(history.stamp, number_of(wanted.table, field))
+            history.stamp = stamped(history.stamp, record.file.Column { table: wanted.table, field }.number())
         }
         history.tables.push(wanted.table)
     }
-}
-
-/// A number of its own for each column.
-priv fn number_of(table: record.file.TableId, field: record.file.Field) -> u64 {
-    let (kind, id) = match table {
-        .Recorded(id) => (0u64, id)
-        .Form(id) => (1u64, id)
-        .Carry(id) => (2u64, id)
-    }
-    let column: u64 = match field {
-        .Alive => 0
-        .Read => 1
-        .Slot => 2
-        .Value(at) => at.to_u64() + 3
-    }
-    (kind << 60 | id.to_u64() << 32 | column) + 1
 }
 
 @overflow(wrap)
@@ -482,81 +442,10 @@ priv fn epochs_of(on: record.file.Recording, run: record.file.Run, column: recor
     let .Some(held) = table.column(column.field) else { return .Ok([]) }
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    let found: Vec<record.file.EpochPlace> = []
-    for year in 0..held.years.len() {
-        if year < held.held.len() && held.held[year] is .Some(page) {
-            match page {
-                .Epochs(list) => add_epochs(list, mut found)
-                .Refused(refused) => return .Err(refused.text())
-            }
-            continue
-        }
-        let page = on.container.epochs_written(held, year, std.u64.MAX, mut unpacker) catch { refused => return .Err(refused.text()) }
-        add_epochs(page, mut found)
-    }
-    add_epochs(held.recent, mut found)
-    .Ok(found)
-}
-
-priv fn add_epochs(list: record.file.EpochList, mut found: Vec<record.file.EpochPlace>) {
-    for entry in list.entries { found.push(record.file.EpochPlace { entry, parts: list.parts_of(entry).to_vec() }) }
-}
-
-priv fn origin_of(place: record.file.EpochPlace) -> Origin { Origin { first: place.entry.first, last: place.entry.last, changes: place.entry.changes, section: place.parts[0].section } }
-
-/// Puts together what lies in one section, the longest jobs first, so that no thread is left with one at the end.
-priv fn jobs_of(move uses: Vec<Use>) -> Vec<Job> {
-    uses.sort_by { a, b => a.place.parts[0].section.extent.offset.cmp(b.place.parts[0].section.extent.offset).then(a.run.cmp(b.run)).then(a.lane.cmp(b.lane)) }
-    let jobs: Vec<Job> = []
-    let offset: Option<u64> = .None
-    for one in move uses {
-        let at = one.place.parts[0].section.extent.offset
-        if offset != .Some(at) {
-            offset = .Some(at)
-            jobs.push(Job { uses: [], weight: 0 })
-        }
-        let last = jobs.len() - 1
-        jobs[last].weight += one.place.entry.changes.to_u64() + one.place.entry.keys.to_u64()
-        jobs[last].uses.push(one)
-    }
-    jobs.sort_by { a, b => b.weight.cmp(a.weight) }
-    jobs
-}
-
-/// Takes one job after the other until none is left. A thread keeps its room, so the fill needs little more memory than it leaves.
-priv fn fill_jobs(on: record.file.Recording, jobs: Vec<Job>, next: std.sync.Atomic<u64>) -> Vec<Made> needs { record.file.Reading } {
-    let walker = on.container.walker()
-    defer walker.close()
-    let press = Press.new()
-    let made: Vec<Made> = []
-    let largest: u64 = 0
-    loop {
-        let at = next.fetch_add(1, .Relaxed)
-        if at >= jobs.len() { return made }
-        // The jobs grow smaller and the eras more: what larger jobs asked for goes back before there are the most of them.
-        if 4 * jobs[at].weight < largest {
-            largest = 0
-            walker.let_go()
-            press = Press.new()
-        }
-        largest = std.num.max(largest, jobs[at].weight)
-        for one in jobs[at].uses {
-            let walked = try walker.walk(on.container, one.place, record.file.EVERY_CHUNK)
-            let eras: Result<Vec<Era>, str> = if walked is .Err(refused) { .Err(refused.text()) } else { .Ok(press.eras(walker.trace, origin_of(one.place), one.share)) }
-            made.push(Made { run: one.run, lane: one.lane, order: one.order, eras })
-        }
-    }
-}
-
-/// Puts the new eras in their places. A table of which one could not be made is read from the file.
-priv fn Followed.take_eras(mut news: Followed, history: History, move made: Vec<Made>) {
-    made.sort_by { a, b => a.run.cmp(b.run).then(a.lane.cmp(b.lane)).then(a.order.cmp(b.order)) }
-    for one in move made {
-        let Made { run, lane, eras, .. } = move one
-        match move eras {
-            .Err(why) => news.give_up(history, run, history.lanes[lane].table, why)
-            .Ok(eras) => news.runs[run].now.lanes[lane].append_move(eras)
-        }
+    let places = try on.container.every_epoch(held, mut unpacker)
+    match move places {
+        .Ok(all) => .Ok(all)
+        .Err(why) => .Err(why.text())
     }
 }
 
@@ -597,30 +486,13 @@ priv fn Followed.check_joints(mut news: Followed, history: History) needs { std.
 priv fn RunNews.agrees(news: RunNews, history: History, joint: Joint) -> Option<i32> {
     let eras = news.now.lanes[joint.lane].view_of()
     let joined = if joint.after > 0 {
-        joins(eras[joint.after - 1], eras[joint.after])
+        record.held.joins(eras[joint.after - 1], eras[joint.after])
     } else {
         let .Some(before) = news.before else { return .None }
         let lanes = history.runs[before].lanes.view_of()
-        joins(lanes[joint.lane][news.stay[joint.lane] - 1], eras[0])
+        record.held.joins(lanes[joint.lane][news.stay[joint.lane] - 1], eras[0])
     }
     if joined { .None } else { .Some(eras[joint.after].first) }
-}
-
-/// Whether two eras tell the same cells for the hour in which the second one opens. Often the first one does not reach it.
-fn joins(before: Era, after: Era) -> bool {
-    if after.first > before.last { return true }
-    let (left, right) = (before.codes_at(after.first), after.codes_at(after.first))
-    let rows = std.num.max(left.len(), right.len())
-    // Most cells of a column share few values, so a pair of codes that was the same once need not be compared again.
-    let matched = Vec.filled(before.book.len(), std.u32.MAX)
-    for row in 0..rows {
-        let one = if row < left.len() { left[row].to_u64() } else { 0 }
-        let other = if row < right.len() { right[row] } else { 0 }
-        if matched[one] == other { continue }
-        if !before.book.same(one, after.book, other.to_u64()) { return false }
-        matched[one] = other
-    }
-    true
 }
 
 /// How many hours of the run have marks.
@@ -644,7 +516,7 @@ fn RunHistory.mark(mut run: RunHistory, good: [u64]) {
 
 /// The last era that starts before `hour`, or the first one, looked for from `mark` on, and its block for the hour.
 @inline
-priv fn started_before(eras: [Era], mark: Mark, hour: i32) -> Mark {
+priv fn started_before(eras: [record.held.Era], mark: Mark, hour: i32) -> Mark {
     let (era, block) = (mark.era, mark.block)
     while era.to_u64() + 1 < eras.len() && eras[era.to_u64() + 1].first < hour {
         era += 1
@@ -655,7 +527,7 @@ priv fn started_before(eras: [Era], mark: Mark, hour: i32) -> Mark {
 
 /// The era and the block that answer for `hour`, by the rule of the file: the last era that starts before it, as far as that
 /// reaches, and else the one that opens in it. There may be none.
-fn answering(eras: [Era], mark: Mark, hour: i32) -> Option<Mark> {
+fn answering(eras: [record.held.Era], mark: Mark, hour: i32) -> Option<Mark> {
     let found = started_before(eras, mark, hour)
     let era = found.era.to_u64()
     if eras[era].first <= hour && hour <= eras[era].last { return .Some(found) }
@@ -665,7 +537,7 @@ fn answering(eras: [Era], mark: Mark, hour: i32) -> Option<Mark> {
 
 fn History.run_place(history: History, run: u32) -> Option<u64> { history.runs.find_index({ held => held.run == run }) }
 
-fn History.era(history: History, run: u32, lane: u32, era: u32) -> view Era from { history } {
+fn History.era(history: History, run: u32, lane: u32, era: u32) -> view record.held.Era from { history } {
     let lanes = history.runs[run.to_u64()].lanes.view_of()
     let eras = lanes[lane.to_u64()].view_of()
     eras[era.to_u64()]

@@ -334,7 +334,7 @@ priv enum CellForm {
 @derive(Copy)
 pub struct Coded {
     pub codes: [u16]
-    pub book: view Book
+    pub book: view record.held.Book
     pub run: u32
     pub era: u32
 }
@@ -342,7 +342,7 @@ pub struct Coded {
 /// An era that is held row by row, at an hour.
 @derive(Copy)
 struct EraAt {
-    era: view Era
+    era: view record.held.Era
     hour: i32
 }
 
@@ -350,11 +350,11 @@ struct EraAt {
 @derive(Copy)
 priv enum Found {
     Nowhere
-    Code(view Book, u64)
+    Code(view record.held.Book, u64)
     Row(view record.file.Plane)
 }
 
-fn Era.lend_book(era: Era) -> view Book from { era } { era.book }
+fn lend_book(era: record.held.Era) -> view record.held.Book from { era } { era.book }
 
 fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane from { columns } { columns.columns[at].plane }
 
@@ -366,7 +366,7 @@ fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } {
     match columns.columns[at].form {
         .Undeclared => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Undeclared }
         .Codes { run, lane, era } => {
-            let (codes, book) = (columns.codes(at), history.era(run, lane, era).lend_book())
+            let (codes, book) = (columns.codes(at), lend_book(history.era(run, lane, era)))
             let (small, large) = book.numbers()
             Numbers { codes, states: book.states, small, large, form: .Coded(Coded { codes, book, run, era }) }
         }
@@ -384,7 +384,7 @@ priv fn Numbers.found(numbers: Numbers, row: u64) -> Found from { numbers } {
     match numbers.form {
         .Undeclared => .Nowhere
         .Coded(coded) => .Code(coded.book, if row < coded.codes.len() { coded.codes[row].to_u64() } else { 0 })
-        .Rows(at) => .Code(at.era.lend_book(), at.era.code_at(row, at.hour))
+        .Rows(at) => .Code(lend_book(at.era), at.era.code_at(row, at.hour))
         .Plane(plane) => .Row(plane)
     }
 }
