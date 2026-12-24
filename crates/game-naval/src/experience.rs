@@ -21,6 +21,10 @@ const fn five(value: i64) -> i64 {
     ((((value - whole * FIFTEEN) * SCALE) + FIFTEEN / 2) >> 15) + whole * SCALE
 }
 
+pub(crate) fn reached(rules: &Rules, points: i64) -> i64 {
+    level(rules, ratio(points, rules.learning.most))
+}
+
 pub fn level(rules: &Rules, experience: i64) -> i64 {
     rules.learning.levels.iter().take_while(|&&needed| needed <= experience).count().try_into().unwrap_or(i64::MAX)
 }
@@ -52,7 +56,7 @@ fn learnt(rules: &Rules, share: i64, own: &Factors) -> Gain {
     let hour = (fifteen(learning.scale) * fifteen(learning.hourly)) >> 15;
     let gained = (hour * share) >> 15;
     let points = five(((gained + fifteen(own[Factor::ExperienceGain])) * fifteen(own[Factor::ExperienceGainFactor] + SCALE)) >> 15);
-    Gain { crew: ratio(points, learning.most), admiral: five(gained) }
+    Gain { crew: points, admiral: five(gained) }
 }
 
 pub fn fired(rules: &Rules, (ours, theirs): (usize, usize), at_convoy: bool, own: &Factors) -> Gain {

@@ -375,7 +375,7 @@ fn add(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, id: Id) {
                 Some(group) => group.count += 1,
                 None => {
                     let experience = force.ships.first().map_or(naval_setup::setup::TRAINED, |group| group.experience);
-                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default() });
+                    force.ships.push(Group { design, count: 1, strength: SCALE, organisation: SCALE, experience, names: Vec::new(), damage: Default::default(), pride: false, medals: Default::default(), harm: None });
                 }
             });
         }

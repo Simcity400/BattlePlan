@@ -14,7 +14,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::{GatherOptions, executable, gather};
 use engine_executable::executable_tables::{self, Tables};
 use game_naval::factors::Factor;
-use naval_loadout::assemble::nation_bonuses;
+use naval_loadout::assemble::{damaged, nation_bonuses};
 use naval_loadout::content::Content;
 use naval_loadout::design::apart;
 use naval_setup::setup::{OWN_BONUSES, Setup, Side};
@@ -71,6 +71,11 @@ impl Lab {
                     let drawn = std::mem::take(&mut design.drawn);
                     let held = bonuses.of_design(&self.content, design).and_then(|held| apart(&self.content, design, &held, &drawn));
                     design.apart = held.unwrap_or_default();
+                }
+                for group in nation.forces.iter_mut().flat_map(|force| &mut force.ships) {
+                    if let (Some(harm), Some(design)) = (group.harm.take(), nation.designs.get(group.design)) {
+                        group.damage = damaged(&self.content, &bonuses, design, &harm).unwrap_or_default();
+                    }
                 }
                 let Some(recorded) = recorded.get(&nation.tag) else { continue };
                 let known = bonuses.total();

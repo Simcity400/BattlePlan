@@ -134,7 +134,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Ordered Out After"), ordered_out.map_or_else(|| "Never".into(), |hours| format!("{hours} hours"))),
         (format!("{name}: Repair Priority"), format!("{repair:?}")),
     ];
-    for Group { design, count, strength, organisation, experience, names: _, damage, pride, medals } in ships {
+    for Group { design, count, strength, organisation, experience, names: _, damage, pride, medals, harm: _ } in ships {
         let ship = format!("{name}: {}", designs.get(*design).map_or(NONE, |design| design.name.as_str()));
         out.push((format!("{ship} Strength"), share(*strength)));
         out.push((format!("{ship} Organisation"), share(*organisation)));
