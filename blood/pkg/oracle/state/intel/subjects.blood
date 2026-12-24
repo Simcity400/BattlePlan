@@ -172,7 +172,7 @@ fn compare_surrender(captured: oracle.Captured, saved: content.save.construction
 }
 priv fn compare_weights(recorded: [record.rows.Recorded<Option<i32>>; 4], expected: [i32; 4], name: str, mut report: oracle.Report) {
     for at in 0..WEIGHTS.len() {
-        let field: view str = WEIGHTS[at]
+        let field = WEIGHTS[at].clone()
         let .Some(cell) = report.recorded(recorded[at], field, { => "$name.$field" }) else { continue }
         if cell.to_owned() is .Some(actual) {
             report.equal({ => "$name.$field" }, actual, expected[at])

@@ -172,7 +172,7 @@ priv fn content_word(token: Option<u32>, kind: str, label: str, tokens: oracle.T
     let .Some(word) = tokens.word(id) else { fail oracle.invalid("$label $kind token $id has no recorded lexical spelling") }
     if word.contains(0) { fail oracle.invalid("$label $kind token $id contains NUL") }
     let text = std.text.from_utf8_slice(word.view_of()) catch { std.Malformed { .. } => fail oracle.invalid("$label $kind token $id is not UTF-8; content identity refused") }
-    text.to_owned()
+    text.clone()
 }
 /// Whether each upgrade belongs to the branch that the game's files give it, and to which branch it goes when the save is loaded.
 fn compare_upgrade_identities(kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, mut report: oracle.Report) fails { record.Invalid } {

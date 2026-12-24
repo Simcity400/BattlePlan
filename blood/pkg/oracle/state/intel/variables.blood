@@ -140,7 +140,7 @@ priv fn compare_scope(read: Variables, place: Option<u64>, saved: Option<view co
     for index in 0..count {
         let name = if is_inline { row.entries[index].name.view_of() } else { read.names[read.name_places[own.from + index]].name.view_of() }
         let raw = if is_inline { row.entries[index].value_raw } else { read.values[own.from + index].value_raw }
-        if name.contains(0) {
+        if content.parser.c_string(name).len() < name.len() {
             has_unknown = true
             report.limitation("variable-name formatter receives a C-string pointer, but its concrete stream behavior for interior NUL is unproved; this full native key and value remain unverified", "$label entry $index")
         } else if name == b"random" {

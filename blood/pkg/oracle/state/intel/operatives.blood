@@ -196,8 +196,9 @@ priv fn compare_operative(row: record.tables.domains.intelligence.OperativeMembe
     if report.recorded(row.operation, "OperativeMemberships.operation", { => label.clone() }) is .Some(operation) { report.equal({ => "$label.operation" }, operation.to_owned(), saved.operation) }
     if known.words.has_name {
         if report.recorded(row.name, "OperativeMemberships.name", { => label.clone() }) is .Some(name) {
+            let own = name.to_owned()
             let written = saved.name.clone() ?? []
-            report.equal({ => "$label.name" }, name.view_of(), written.view_of())
+            report.equal({ => "$label.name" }, own, written)
         }
     } else { report.limitation("operative name token 0x1B has no exact LexicalTokens entry", label.clone()) }
     compare_target(row, saved, label, known, countries, mut report)?

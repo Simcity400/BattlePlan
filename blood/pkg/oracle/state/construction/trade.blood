@@ -60,14 +60,9 @@ priv fn is_bad(own: i64, lost: i64, threshold: i64) -> bool {
 /// "present" or "absent".
 priv fn presence(is_there: bool) -> str { if is_there { "present" } else { "absent" } }
 /// Compares an operand of the convoys. Answers false when this recording is too old to have it.
-priv fn compare_operand<T: Eq + std.Clone + oracle.Debug>(actual: record.rows.Recorded<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
-    let .Some(own) = read_of(actual) else { return false }
-    if saved is .Some(expected) {
-        let recorded: Option<T> = .Some(own.clone())
-        if own != expected { report.difference(label(), recorded, saved) }
-    } else {
-        report.limitation("convoy operand absent from the save, which writes it for every client: not certified", label())
-    }
+priv fn compare_operand<T: Eq + oracle.Debug>(actual: Option<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
+    if actual.is_none() { return false }
+    if saved.is_none() { report.limitation("convoy operand absent from the save, which writes it for every client: not certified", label()) } else { report.equal({ => label() }, actual, saved) }
     true
 }
 
@@ -115,7 +110,8 @@ priv fn compare_origin(row: record.tables.domains.economy.ResourceOriginRow, ord
     report.equal({ => "$subject.bad" }, bad, bad_of(saved, threshold))
     report.equal({ => "$subject.convoys_assigned" }, row.convoys_assigned, saved.convoys.assigned)
     report.equal({ => "$subject.convoys_required" }, row.convoys_required, saved.convoys.required)
-    compare_operand(row.convoys_base, saved.request, { => "$subject.convoys_base" }, mut report)
+    let base: Option<i32> = if row.convoys_base is .Value(read) { .Some(read) } else { .None }
+    compare_operand(base, saved.request, { => "$subject.convoys_base" }, mut report)
 }
 priv fn bad_of(origin: content.save.construction.SavedOrigin, threshold: i64) -> Option<bool> {
     let .Some(own) = oracle.raw(origin.client_efficiency[0]) else { return .None }
@@ -422,9 +418,12 @@ priv fn compare_client(row: record.tables.domains.economy.ConvoyClientRow, saved
     report.equal({ => "$subject.bad" }, row.bad, is_bad(saved.own, saved.lost, threshold))
     report.equal({ => "$subject.convoys_assigned" }, row.convoys_assigned, saved.convoys.assigned)
     report.equal({ => "$subject.convoys_required" }, row.convoys_required, saved.convoys.required)
-    let has_own = compare_operand(row.efficiency_a, .Some(saved.own), { => "$subject.efficiency_a" }, mut report)
-    let has_lost = compare_operand(row.efficiency_b, .Some(saved.lost), { => "$subject.efficiency_b" }, mut report)
-    let has_base = compare_operand(row.convoys_base, saved.request, { => "$subject.convoys_base" }, mut report)
+    let recorded_own: Option<i64> = if row.efficiency_a is .Value(read) { .Some(read) } else { .None }
+    let recorded_lost: Option<i64> = if row.efficiency_b is .Value(read) { .Some(read) } else { .None }
+    let recorded_base: Option<i32> = if row.convoys_base is .Value(read) { .Some(read) } else { .None }
+    let has_own = compare_operand(recorded_own, .Some(saved.own), { => "$subject.efficiency_a" }, mut report)
+    let has_lost = compare_operand(recorded_lost, .Some(saved.lost), { => "$subject.efficiency_b" }, mut report)
+    let has_base = compare_operand(recorded_base, saved.request, { => "$subject.convoys_base" }, mut report)
     has_own && has_lost && has_base
 }
 /// Whether each client has a place of his own in the lists of both countries, where the game keeps such a list.
@@ -458,8 +457,8 @@ test "a way without an end is drawn as nothing" {
 }
 test "an operand that is not recorded is told by the answer" {
     let report = oracle.Report.new(.None)
-    let old: record.rows.Recorded<i32> = .NotRecorded
-    let own: record.rows.Recorded<i32> = .Value(5)
+    let old: Option<i32> = .None
+    let own: Option<i32> = .Some(5)
     assert !compare_operand(old, .Some(5), { => "a" }, mut report) && compare_operand(own, .Some(5), { => "a" }, mut report) && report.differences.is_empty()
     assert compare_operand(own, .Some(6), { => "a" }, mut report) && compare_operand(own, .None, { => "b" }, mut report)
     assert report.differences == ["a: replay Some(5), save Some(6)"] && report.limitations.len() == 1

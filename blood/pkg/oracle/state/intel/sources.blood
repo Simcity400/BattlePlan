@@ -179,10 +179,10 @@ priv fn is_reserved(save: content.save.Save, tag: Vec<u8>) -> bool {
 /// Refuses rows of a country without a root.
 priv fn check_roots(read: Recorded, roots: [u32], countries: oracle.Countries) fails { record.Invalid } {
     let is_whole = true
-    for own in read.contribution_owners { if !roots.contains(own.parent.to_u32()) { is_whole = false } }
+    for own in read.contribution_owners { if !roots.any({ root => root.to_u64() == own.parent }) { is_whole = false } }
     for own in read.source_owners {
         let owner = own.parent.to_u32()
-        if roots.contains(owner) { continue }
+        if roots.any({ root => root == owner }) { continue }
         let is_known = roots.any({ root => is_same_country(owner, root, countries) })
         for at in own.from..own.to { if !is_known || read.sources[at].pool != NOWHERE || read.sources[at].source != OF_NETWORK { is_whole = false } }
     }
@@ -212,13 +212,14 @@ priv fn compare_country(read: Recorded, owner: u32, save: content.save.intel.Pac
         add_source(mut statics, row)
     }
     for at in read.of_networks { if read.sources[at].owner != owner && is_same_country(read.sources[at].owner, owner, countries) { references.push(reference_of(read.sources[at], owner, countries)?) } }
-    references.sort_by { a, b => a.0.cmp(b.0) }
+    references.sort_by { a, b => compare_places(a.0, b.0) }
     check_keys(references, "duplicate held intel source reference")?
     check_keys(statics, "duplicate static intel source occurrence")?
     compare_keyed("$label.statics", statics, wanted_statics, mut report)
     let held = expected_references(owner, save, country, saved, references, label, countries)?
     compare_keyed("$label.references", references, held, mut report)
 }
+priv fn compare_places(a: (u32, u32), b: (u32, u32)) -> std.Ordering { a.0.cmp(b.0).then(a.1.cmp(b.1)) }
 /// A reference with the tag of its country in place of the number.
 priv fn reference_of(row: record.tables.domains.intelligence.IntelSourceRow, owner: u32, countries: oracle.Countries) -> ((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>)) fails { record.Invalid } {
     let tag: Option<Vec<u8>> = .None

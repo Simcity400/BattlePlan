@@ -64,6 +64,7 @@ priv fn shown_value(value: (i16, i32, i16)) -> (i16, i32, Option<i16>) {
     let days: Option<i16> = if value.2 > 0 { .Some(value.2) } else { .None }
     (value.0, value.1, days)
 }
+priv fn compare_shown(a: (i16, i32, i16), b: (i16, i32, i16)) -> std.Ordering { a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
 /// All flags of one name of an owner, by their places on both sides. Answers how many each side has at least.
 priv fn compare_values(rows: [record.tables.domains.politics.ScriptFlagRow], own: [u64], flags: [content.save.intel.Flag], saved: [u64], is_unresolved: bool, label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
     if own.len() > 1 || saved.len() > 1 {
@@ -82,7 +83,7 @@ priv fn compare_values(rows: [record.tables.domains.politics.ScriptFlagRow], own
     if is_unresolved && recorded.len() < expected.len() {
         let is_taken: Vec<bool> = Vec.filled(expected.len(), false)
         for value in recorded {
-            let place = expected.view_of().partition_point({ one => one.cmp(value) == .Less })
+            let place = expected.view_of().partition_point({ one => compare_shown(one, value) == .Less })
             while place < expected.len() && expected[place] == value && is_taken[place] { place += 1 }
             if place < expected.len() && expected[place] == value { is_taken[place] = true } else { report.difference(label, shown_value(value), "no matching saved flag occurrence") }
         }
