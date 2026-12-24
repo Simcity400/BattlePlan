@@ -1,0 +1,158 @@
+namespace record.journal
+
+priv const FIRST_HOUR: i32 = 60_000
+priv const LAST_PROVINCE: u32 = 60
+
+/// What the recorder does with the journal's hours.
+priv struct Taking { store: record.columnar.store.Store, intake: record.columnar.store.Intake, columns: Vec<u64> }
+
+priv fn Taking.new() -> Taking {
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    let columns: Vec<u64> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let named = table.columns()
+        columns.push(named.len())
+        shapes.push(record.columnar.store.TableShape { name: table.name(), columns: [column.name.clone() for column in named], kinds: [column.kind for column in named], is_log: false, keeps_last: false, freezes: false })
+    }
+    let store = record.columnar.store.Store.new(shapes)
+    store.begin_run(FIRST_HOUR)
+    Taking { store, intake: record.columnar.store.Intake.new(record.tables.TABLE_COUNT, []), columns }
+}
+
+priv fn Taking.take(mut taking: Taking, ready: HourReady) needs { codec.zstd.Library } fails { record.Invalid } {
+    let manifest = record.columnar.section.Manifest.read(ready.manifest.view_of(), taking.columns)?
+    assert manifest.hour == ready.hour && manifest.branch == ready.branch
+    taking.intake.begin_hour(mut taking.store, manifest)?
+    let at: u64 = 0
+    for section in manifest.sections {
+        taking.intake.take(mut taking.store, section, ready.sections.view_of()[at..at + section.bytes])?
+        at += section.bytes
+    }
+    assert at == ready.sections.len()
+    taking.intake.finish_sections(mut taking.store)?
+    taking.store.end_hour()?
+}
+
+priv fn provinces(hour: i32) -> Vec<record.tables.domains.world.ProvinceRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ProvinceRow> = []
+    for id in 1..LAST_PROVINCE {
+        if (id + hour.to_u32()) % 13 == 0 { continue }
+        let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        row.owner = if id % 5 == hour.to_u32() % 5 { hour.to_u32() } else { id }
+        row.controller_area = .Value(.None)
+        rows.push(row)
+    }
+    rows
+}
+
+priv fn a_campaign(hour: i32) -> record.tables.TableRows fails { record.Invalid } {
+    let row: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+    // A new text now and then.
+    row.id = std.bytes.of_str("campaign ${(hour - FIRST_HOUR) / 7}").to_vec()
+    row.start = .Value(.Some(FIRST_HOUR))
+    .Campaign([row])
+}
+
+priv fn PROVINCES() -> u64 { std.arena.Ordinal.index(record.tables.Table.Provinces) }
+
+priv fn an_hour(hour: i32) -> record.frame.HourGiven fails { record.Invalid } {
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    let given = record.frame.HourGiven { branch: 7, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] = .Rows(.Clock([clock]))
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Campaign)] = .Rows(a_campaign(hour)?)
+    for id in 0..2u64 { given.metrics.table_ns[id] = 5 }
+    given
+}
+
+priv const WAYS: i32 = 7
+
+/// The provinces of an hour, told in one of seven ways. `keeps_rows` says whether the encoder has the rows of the hour before.
+priv fn told_in(way: i32, hour: i32, since: record.frame.Baseline) -> record.frame.TableGiven fails { record.Invalid } {
+    let rows = provinces(hour)?
+    let slice = record.frame.TableSlice.of_keys([], .Provinces([]))
+    match way {
+        1 => slice.keys = [uint.U128.from_u32(id) for id in 1..LAST_PROVINCE]
+        2 => slice.owners = [id for id in 1..LAST_PROVINCE]
+        3 => slice.ranges = [record.rows.KeyRange { from: uint.U128.ZERO, until: uint.U128.from_u32(20) }, record.rows.KeyRange { from: uint.U128.from_u32(20), until: uint.U128.from_u32(LAST_PROVINCE) }]
+        4 => {
+            // Each row leaves out the columns that are as they were.
+            let old = provinces(hour - 1)?
+            slice.keys = [uint.U128.from_u32(id) for id in 1..LAST_PROVINCE]
+            for row in rows {
+                let before = record.rows.find_row(old, record.rows.Row.key(row))
+                slice.kept.push(if before is .Ok(at) { ~record.rows.Row.differing(row, old[at]) & record.rows.all_columns<record.tables.domains.world.ProvinceRow>() } else { 0 })
+            }
+        }
+        5 => return .Truncated { rows: .Provinces(rows), missing: 3 }
+        _ => return .Rows(.Provinces(rows))
+    }
+    slice.rows = .Provinces(rows)
+    .Part { since, slice, fill: .None }
+}
+
+/// Plays hours through the encoder, the run and the recorder's store, and compares the rows after each.
+priv fn play(keeps: record.frame.Keeps, spools: bool) -> u64 needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    spooled[PROVINCES()] = spools
+    let encoder = record.frame.FrameEncoder.new(3, spooled)
+    let writer = RunWriter.new()
+    let taking = Taking.new()
+    let parts: u64 = 0
+    for hour in FIRST_HOUR..FIRST_HOUR + 90 {
+        let given = an_hour(hour)?
+        let way = (hour - FIRST_HOUR) % WAYS
+        let baseline = encoder.baseline(.Provinces, 7, hour, false)
+        given.tables[PROVINCES()] = if baseline is .Some(since) { told_in(way, hour, since)? } else { .Rows(.Provinces(provinces(hour)?)) }
+        if given.tables[PROVINCES()] is .Part { .. } {
+            // The spool takes no row that leaves columns out.
+            if spools && way == 4 { given.tables[PROVINCES()] = .Rows(.Provinces(provinces(hour)?)) } else { parts += 1 }
+        }
+        let made = encoder.prepare(move given, false, []) { table, why => "${table.name()} $why" }?
+        assert !(made.given.tables[PROVINCES()] is .Unavailable { .. })
+        let ready = writer.prepare(made, encoder)?
+        let _ = encoder.commit(move made) { table => if table == .Provinces { keeps } else { .Rows } }?
+        writer.commit(ready)?
+        taking.take(ready)?
+        let expected = provinces(hour)?
+        let held = rows_of(.Provinces, taking.store.rows(PROVINCES()), writer.texts)?
+        if way != 5 || baseline.is_none() {
+            assert held is .Provinces(rows) && rows == expected
+            assert writer.rows(.Provinces)? is .Some(.Provinces(rows)) && rows == expected
+        } else {
+            assert taking.store.tables[PROVINCES()].status == .Truncated { missing: 3 } && writer.rows(.Provinces)?.is_none()
+        }
+        assert rows_of(.Campaign, taking.store.rows(1), writer.texts)? == a_campaign(hour)?
+    }
+    parts
+}
+
+test "the hours of a run reach the recorder as they were given, whatever the encoder kept" {
+    provide { codec.zstd.Library } {
+        assert play(.Rows, true)? > 20
+        assert play(.Rows, false)? > 30
+        assert play(.Name, false)? > 30
+        // Nothing to build on, so every hour gives the table whole.
+        assert play(.Nothing, false)? == 0
+    }
+}
+
+test "a run refuses a table in part that it does not hold" {
+    provide { codec.zstd.Library } {
+        let encoder = record.frame.FrameEncoder.new(3, Vec.filled(record.tables.TABLE_COUNT, false))
+        let first = an_hour(FIRST_HOUR)?
+        first.tables[PROVINCES()] = .Rows(.Provinces(provinces(FIRST_HOUR)?))
+        let made = encoder.prepare(move first, false, []) { _, why => why.clone() }?
+        let _ = encoder.commit(move made) { _ => .Rows }?
+        let .Some(since) = encoder.baseline(.Provinces, 7, FIRST_HOUR + 1, false) else { assert false; return }
+        let next = an_hour(FIRST_HOUR + 1)?
+        next.tables[PROVINCES()] = .Same(since)
+        let later = encoder.prepare(move next, false, []) { _, why => why.clone() }?
+        // The run begins here, after a failed one: it knows no row of the hour before.
+        let writer = RunWriter.new()
+        assert (try writer.prepare(later, encoder)) is .Err(record.Invalid { why }) && why == "Provinces: a table that this run does not hold whole is given as unchanged"
+        assert (try writer.prepare(later, encoder)) is .Err(record.Invalid { why }) && why == "A failed hour ended this columnar run"
+    }
+}

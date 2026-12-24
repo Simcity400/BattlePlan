@@ -1,0 +1,462 @@
+use replay::campaign::recorded::Recorded;
+use replay_capture_spool::spool::{FileBackend, Record, Recovered, Recovery, SealedRecord, SegmentedSpool, Tail, encode_record};
+use replay_columnar::{envelope, manifest::Status};
+use replay_data::{cadence, format::FormatVersion, rows::{DeltaRow, TABLE_COUNT, TableId, TableRows}, sliced::SliceUpdate};
+use replay_frame::frame::{BaselineRetention, FrameDecoder, FrameEncoder, FrameInput, Metrics, TableInput, TableView};
+use replay_journal::{capture::{Capture, Stop}, columnar_journal::{Journal, JournalWriter, Record as Written, Source, Witness, segments}, native_frame::{FrameWriter, OneThread, RowFrame}, schema::schema};
+use replay_recording::{control::ControlRecord, identity::IdentityCodec};
+use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc};
+
+const ALWAYS: [TableId; 12] = [
+    TableId::Clock, TableId::Campaign, TableId::Players, TableId::LocalPlayer, TableId::LexicalTokens, TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance,
+    TableId::Politics, TableId::PoliticalParties, TableId::Autonomy, TableId::ReservedCountryNaming,
+];
+
+fn spooled(table: TableId) -> bool {
+    ALWAYS.contains(&table) || table.index() % 5 == 3
+}
+
+fn retention(table: TableId) -> BaselineRetention {
+    match table.index() % 3 {
+        _ if spooled(table) => BaselineRetention::Full,
+        0 => BaselineRetention::Full,
+        1 => BaselineRetention::Meta,
+        _ => BaselineRetention::Drop,
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, most: u64) -> u64 {
+        self.next() % most
+    }
+}
+
+fn field(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn put_rows(out: &mut Vec<u8>, rows: &TableRows) -> io::Result<()> {
+    out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+    let mut bytes = Vec::new();
+    rows.encode_rows(&mut bytes)?;
+    field(out, &bytes);
+    Ok(())
+}
+
+fn tells_all(rows: &TableRows) -> bool {
+    rows.iter().all(|row| row.not_recorded_fields() == 0) && rows.encode_rows(&mut Vec::new()).is_ok()
+}
+
+fn keys(rows: &TableRows) -> Vec<u128> {
+    rows.capture(|held| (0..held.len()).map(|at| held.key(at)).collect())
+}
+
+fn only(rows: &TableRows, wanted: impl Fn(u128) -> bool) -> io::Result<TableRows> {
+    let gone: Vec<u128> = keys(rows).into_iter().filter(|&key| !wanted(key)).collect();
+    let none: &[DeltaRow] = &[];
+    rows.try_clone()?.apply_delta_validated(none, &gone)
+}
+
+fn differing(rows: &TableRows, last: &TableRows) -> Vec<u128> {
+    let (now, before) = (keys(rows), keys(last));
+    let changed = rows.capture_pair(last, |held| {
+        now.iter().enumerate().filter(|&(at, key)| before.binary_search(key).map_or(true, |old| held.differing(at, old) != 0)).map(|(_, &key)| key).collect::<Vec<_>>()
+    }).expect("one table");
+    let mut all: BTreeSet<u128> = changed.into_iter().collect();
+    all.extend(before.iter().filter(|key| now.binary_search(key).is_err()));
+    all.into_iter().collect()
+}
+
+fn slice(r: &mut Random, table: TableId, rows: &TableRows, last: &TableRows, may_keep: bool, may_range: bool) -> io::Result<SliceUpdate> {
+    let mut named = differing(rows, last);
+    for key in keys(rows) {
+        if r.below(9) == 0 {
+            named.push(key);
+        }
+    }
+    named.sort_unstable();
+    named.dedup();
+    let shift = table.key_bits().saturating_sub(32);
+    let owner = |key: u128| (key >> shift) as u32;
+    match r.below(4) {
+        0 => {
+            let mut owners: Vec<u32> = named.iter().map(|&key| owner(key)).collect();
+            owners.dedup();
+            let fresh = only(rows, |key| owners.binary_search(&owner(key)).is_ok())?;
+            Ok(SliceUpdate { ranges: Vec::new(), owners, keys: Vec::new(), kept_masks: Vec::new(), rows: fresh })
+        }
+        1 if may_range && !named.is_empty() && *named.last().unwrap() < u128::MAX => {
+            let middle = named[named.len() / 2];
+            let mut ranges = vec![named[0]..middle, middle..*named.last().unwrap() + 1];
+            ranges.retain(|range| range.start < range.end);
+            let fresh = only(rows, |key| ranges.iter().any(|range| range.contains(&key)))?;
+            Ok(SliceUpdate::ranged(ranges, fresh))
+        }
+        2 if may_keep => {
+            let fresh = only(rows, |key| named.binary_search(&key).is_ok())?;
+            let before = keys(last);
+            let kept = fresh.capture_pair(last, |held| (0..held.len()).map(|at| before.binary_search(&held.key(at)).map_or(0, |old| !held.differing(at, old) & table.full_mask())).collect()).expect("one table");
+            Ok(SliceUpdate::keyed_masked(named, fresh, kept))
+        }
+        _ => {
+            let fresh = only(rows, |key| named.binary_search(&key).is_ok())?;
+            Ok(SliceUpdate::keyed(named, fresh))
+        }
+    }
+}
+
+fn put_slice(out: &mut Vec<u8>, update: &SliceUpdate) -> io::Result<()> {
+    let count = |out: &mut Vec<u8>, count: usize| out.extend_from_slice(&(count as u32).to_le_bytes());
+    count(out, update.owners.len());
+    update.owners.iter().for_each(|owner| out.extend_from_slice(&owner.to_le_bytes()));
+    count(out, update.ranges.len());
+    update.ranges.iter().for_each(|range| [range.start, range.end].iter().for_each(|key| out.extend_from_slice(&key.to_le_bytes())));
+    count(out, update.keys.len());
+    update.keys.iter().for_each(|key| out.extend_from_slice(&key.to_le_bytes()));
+    count(out, update.kept_masks.len());
+    update.kept_masks.iter().for_each(|mask| out.extend_from_slice(&mask.to_le_bytes()));
+    put_rows(out, &update.rows)
+}
+
+#[derive(Default)]
+struct Forms([u64; 9]);
+
+fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<()> {
+    let recorded = Recorded::open_newest(Path::new(recording))?;
+    let folder = Path::new(folder);
+    let rust = folder.join("rust");
+    fs::create_dir_all(&rust)?;
+    let r = &mut Random(seed);
+    let (mut given, mut forms, mut refused) = (b"R6GIVEN1".to_vec(), Forms::default(), 0_u64);
+    let session = recorded.sessions[0].clone();
+    let mut content = Vec::new();
+    session.identity.encode(&mut content)?;
+    let identity = envelope::Identity { schema: envelope::schema_digest(&schema()?), campaign: recorded.campaign_id.clone(), content: content.clone(), capture_mode: session.capture_mode.byte() };
+    let mut encoded = Vec::new();
+    session.encode(&mut encoded)?;
+    let capture = Capture {
+        campaign_id: recorded.campaign_id.clone(), content, capture_mode: session.capture_mode.byte(), sessions: vec![encoded], run_sessions: Vec::new(), stop: None,
+        format: FormatVersion::CURRENT.version(), journaled: 0, controls: Vec::new(),
+    };
+    field(&mut given, &identity.chain_bytes()?);
+    field(&mut given, &capture.write_with(&[])?);
+    field(&mut given, &encode_record(&Record::SessionStart(session.clone()))?);
+    for table in TableId::ALL {
+        given.push(u8::from(spooled(table)));
+        given.push(match retention(table) { BaselineRetention::Drop => 0, BaselineRetention::Meta => 1, BaselineRetention::Full => 2 });
+    }
+    let mut journal = JournalWriter::create(&rust, 0, &identity.chain_bytes()?, &capture)?;
+    let mut spool = SegmentedSpool::new(FileBackend::ordered(&rust)?);
+    let mut encoder = FrameEncoder::new();
+    encoder.set_unencoded_filter(Some(|table| !spooled(table)));
+    let mut writer = FrameWriter::new()?;
+    let mut last: Vec<Option<Arc<TableRows>>> = vec![None; TABLE_COUNT];
+    let (mut done, mut ordinal, mut before) = (0, 0_u32, None);
+    'all: for span in &recorded.index {
+        let mut start = recorded.branches.iter().find(|branch| branch.id == span.branch).expect("a run's branch").clone();
+        start.session = session.id;
+        let told = encode_record(&Record::BranchStart(start.clone()))?;
+        for hour in span.first_hour..=span.last_hour {
+            if done == limit {
+                break 'all;
+            }
+            done += 1;
+            let frame = recorded.frame(span, hour, &TableId::ALL)?;
+            let follows = before == Some((span.branch, hour - 1));
+            let restarts = !follows || r.below(150) == 0;
+            let witness = (r.below(8) != 0).then(|| Witness { qpc: r.next(), load_signal: (r.below(2) == 0).then(|| r.next() as i64) });
+            given.push(1);
+            given.push(u8::from(restarts));
+            field(&mut given, &told);
+            given.extend_from_slice(&hour.to_le_bytes());
+            given.push(match witness { None => 0, Some(Witness { load_signal: None, .. }) => 1, _ => 2 });
+            given.extend_from_slice(&witness.map_or(0, |witness| witness.qpc).to_le_bytes());
+            given.extend_from_slice(&witness.and_then(|witness| witness.load_signal).unwrap_or(0).to_le_bytes());
+            let mut metrics = Metrics { total_ns: r.below(1 << 40), pool_bytes: r.below(1 << 30), dropped_frames: r.below(3), ..Metrics::default() };
+            [metrics.total_ns, metrics.pool_bytes, metrics.dropped_frames].iter().for_each(|number| given.extend_from_slice(&number.to_le_bytes()));
+            let mut tables = Vec::with_capacity(TABLE_COUNT);
+            for table in TableId::ALL {
+                let at = table.index();
+                let kept_time = !table.retired() && replay_data::scope::records(session.capture_mode, table) && r.below(4) != 0;
+                metrics.table_ns[at] = if kept_time { 1 + r.below(1 << 20) } else { 0 };
+                given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
+                let input: TableInput = match &*frame.tables[at] {
+                    TableView::Complete(rows) => {
+                        let mut rows = rows.try_clone()?;
+                        rows.round_to_display();
+                        let same = encoder.republish_token(table, span.branch, hour, restarts).map(|(token, _)| token);
+                        let part = encoder.slice_meta(table, span.branch, hour, restarts).map(|(token, _)| token);
+                        let holds = writer.tables()[at].status() == Status::Complete;
+                        let untracked = encoder.untracked_slice_token(table, span.branch, hour, restarts).filter(|_| holds && !spooled(table) && part.is_none() && same.is_none());
+                        let known = last[at].clone().filter(|_| holds);
+                        let is_same = known.as_ref().is_some_and(|known| **known == rows);
+                        let chance = r.below(10);
+                        if let (Some(token), true, 0..7) = (same, is_same, chance) {
+                            given.push(2);
+                            forms.0[2] += 1;
+                            TableInput::ComparedEqual(token)
+                        } else if is_same && chance == 7 && cadence::is_staggered(table) && encoder.can_carry(table, span.branch, hour, restarts) {
+                            given.push(5);
+                            field(&mut given, cadence::SKIPPED_REASON.as_bytes());
+                            forms.0[5] += 1;
+                            TableView::Unavailable { reason: cadence::SKIPPED_REASON.to_owned() }.into()
+                        } else if chance == 9 && r.below(12) == 0 && rows.len() > 2 && tells_all(&rows) {
+                            rows.truncate(rows.len() / 2);
+                            given.push(4);
+                            given.extend_from_slice(&7_u32.to_le_bytes());
+                            put_rows(&mut given, &rows)?;
+                            forms.0[4] += 1;
+                            TableView::Truncated { rows, missing: 7 }.into()
+                        } else {
+                            let update = match (part.or(untracked), &known) {
+                                (Some(token), Some(known)) if chance < 8 && table.key_bits() > 0 && tells_all(&rows) => {
+                                    let update = slice(r, table, &rows, known, !spooled(table) && retention(table) != BaselineRetention::Full, !token.is_untracked())?;
+                                    let fits = match encoder.shared_baseline(table) { Some(held) => update.fits(held), None => update.fits_meta(table) };
+                                    (fits && !update.rows.is_empty()).then_some((token, update))
+                                }
+                                _ => None,
+                            };
+                            last[at] = Some(Arc::new(rows.try_clone()?));
+                            if let Some((token, update)) = update {
+                                given.push(3);
+                                given.push(u8::from(!token.is_untracked()));
+                                put_slice(&mut given, &update)?;
+                                forms.0[3] += 1;
+                                if !update.kept_masks.is_empty() { forms.0[7] += 1 }
+                                if token.is_untracked() { forms.0[8] += 1 }
+                                TableInput::SliceUpdate { token, update: Arc::new(update) }
+                            } else if tells_all(&rows) {
+                                given.push(1);
+                                put_rows(&mut given, &rows)?;
+                                forms.0[1] += 1;
+                                TableInput::SharedComplete(Arc::new(rows))
+                            } else {
+                                given.push(5);
+                                field(&mut given, b"some columns are not recorded");
+                                forms.0[6] += 1;
+                                TableView::Unavailable { reason: "some columns are not recorded".to_owned() }.into()
+                            }
+                        }
+                    }
+                    TableView::Truncated { .. } | TableView::NotRecorded { .. } if table.retired() || !replay_data::scope::records(session.capture_mode, table) => {
+                        given.push(0);
+                        forms.0[0] += 1;
+                        TableView::NotRecorded { mode: session.capture_mode }.into()
+                    }
+                    TableView::NotRecorded { .. } | TableView::Truncated { .. } => {
+                        given.push(5);
+                        field(&mut given, b"not in this recording");
+                        forms.0[5] += 1;
+                        TableView::Unavailable { reason: "not in this recording".to_owned() }.into()
+                    }
+                    TableView::Unavailable { reason } => {
+                        given.push(5);
+                        field(&mut given, reason.as_bytes());
+                        forms.0[5] += 1;
+                        TableView::Unavailable { reason: reason.clone() }.into()
+                    }
+                };
+                tables.push(input);
+            }
+            let tables: Box<[TableInput; TABLE_COUNT]> = tables.into_boxed_slice().try_into().expect("every table");
+            let input = FrameInput { branch: span.branch, hour, tables: *tables, metrics };
+            let mut prepared = encoder.prepare_contained_keeping(input, restarts, &mut std::array::from_fn(|_| None), spooled, |_, error| {
+                refused += 1;
+                Ok(format!("refused: {error}"))
+            })?;
+            if restarts {
+                writer = FrameWriter::new()?;
+            }
+            let ready = writer.hour_on(prepared.input(), &[], Some(RowFrame { baselines: Some(&encoder), keyframe: prepared.frame().keyframe(), changed: prepared.changed_rows() }), &OneThread)?;
+            let encoded = prepared.take_frame_keeping(spooled)?;
+            let rotates = restarts || encoded.keyframe();
+            let mut records = Vec::new();
+            if rotates {
+                records.push(SealedRecord::context(Record::SessionStart(session.clone()))?);
+                records.push(SealedRecord::context(Record::BranchStart(start.clone()))?);
+            }
+            if let Some(witness) = witness {
+                records.push(SealedRecord::context(Record::Control(ControlRecord::ClockWitness { session: session.id, qpc: witness.qpc, hour, load_signal: witness.load_signal }))?);
+            }
+            records.push(SealedRecord::frame(encoded)?);
+            if rotates {
+                spool.finish_segment()?;
+                spool.start_sealed_segment(records)?;
+            } else {
+                records.into_iter().try_for_each(|record| spool.append_sealed(record))?;
+            }
+            encoder.commit_retiring_mode(prepared, retention)?;
+            if restarts {
+                let _ = journal.next_segment()?;
+                journal.run(span.branch, if follows { envelope::epoch::WRITE_FAILURE } else { envelope::epoch::GAP }, hour)?;
+                ordinal = 0;
+            }
+            let sections: Vec<u8> = ready.sections().flat_map(|(_, section)| section.iter().copied()).collect();
+            journal.hour(witness, &ready.manifest, &[&sections])?;
+            writer.commit(ready)?;
+            ordinal += 1;
+            if ordinal % envelope::UNIT_ORDINALS == 0 {
+                let _ = journal.next_segment()?;
+            }
+            before = Some((span.branch, hour));
+        }
+    }
+    let detach = Record::Control(ControlRecord::Detach { session: session.id, last_hour: before.map(|(_, hour)| hour) });
+    given.push(0);
+    field(&mut given, &encode_record(&detach)?);
+    spool.append_sealed(SealedRecord::context(detach.clone())?)?;
+    spool.finish_segment()?;
+    journal.controls(&[encode_record(&detach)?])?;
+    journal.finish(Some(&Stop { branch: 7, last_hour: Some(-4), reason: "the end".to_owned() }))?;
+    fs::write(folder.join("given"), &given)?;
+    let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone"];
+    println!("{done} hours, {refused} tables refused");
+    names.iter().zip(forms.0).for_each(|(name, count)| println!("  {name}: {count}"));
+    Ok(())
+}
+
+fn tell(recovery: &Recovery<Recovered>) -> io::Result<String> {
+    let mut out = format!("good {} records {} damage {}\n", recovery.valid_bytes, recovery.records.len(), recovery.damage.as_deref().unwrap_or("-"));
+    let mut clock = FrameDecoder::for_tables(&[TableId::Clock]);
+    for record in &recovery.records {
+        let line = match record {
+            Recovered::Frame(frame) => {
+                let signal = match &*clock.advance(&frame.frame()?)?.tables[0] {
+                    TableView::Complete(TableRows::Clock(rows)) => rows.first().map(|row| row.play_session_started_at),
+                    _ => None,
+                };
+                format!("frame {} {} {} {} {}", frame.branch, frame.hour, u8::from(frame.keyframe), frame.placement.offset, signal.map_or("-".to_owned(), |signal| signal.to_string()))
+            }
+            other => {
+                if matches!(other, Recovered::SessionStart(_) | Recovered::BranchStart(_)) {
+                    clock = FrameDecoder::for_tables(&[TableId::Clock]);
+                }
+                let again = match other {
+                    Recovered::SessionStart(session) => Record::SessionStart(session.clone()),
+                    Recovered::BranchStart(start) => Record::BranchStart(start.clone()),
+                    Recovered::Gap(gap) => Record::Gap(gap.clone()),
+                    Recovered::Control(control) => Record::Control(control.clone()),
+                    Recovered::Frame(_) => unreachable!(),
+                };
+                format!("record {:08x}", crc32fast::hash(&encode_record(&again)?))
+            }
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn spool_told(bytes: &[u8]) -> io::Result<String> {
+    let tail: Tail<Recovered> = Tail::default();
+    let found = tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before");
+    tell(&found)
+}
+
+fn journal_told(folder: &Path) -> String {
+    let mut journal = Journal::open_read_only(folder, 0);
+    let mut out = String::new();
+    let mut read = || -> io::Result<()> {
+        journal.start(0)?;
+        while let Some(record) = journal.record()? {
+            let line = match record {
+                Written::Begin { identity, capture } => format!("begin {:08x} {:08x} {}", crc32fast::hash(identity), crc32fast::hash(capture), Capture::read(capture)?.sessions.len()),
+                Written::Run { branch, epoch, first_hour } => format!("run {branch} {epoch} {first_hour}"),
+                Written::Hour { witness, manifest, mut sections } => {
+                    let mut all = Vec::new();
+                    sections.read_all(&mut all)?;
+                    format!("hour {} {:08x} {} {:08x}", witness.map_or("-".to_owned(), |seen| format!("{} {}", seen.qpc, seen.load_signal.map_or("-".to_owned(), |signal| signal.to_string()))), crc32fast::hash(manifest), all.len(), crc32fast::hash(&all))
+                }
+                Written::Controls(records) => format!("controls {}", records.iter().map(|record| format!("{:08x}", crc32fast::hash(record))).collect::<Vec<_>>().join(" ")),
+                Written::Next => "next".to_owned(),
+                Written::Finish { stop } => stop.map_or("finish".to_owned(), |stop| format!("finish {} {} {}", stop.branch, stop.last_hour.unwrap_or(0), stop.reason)),
+            };
+            out.push_str(&line);
+            out.push('\n');
+            journal.advance();
+        }
+        if let Some((segment, good)) = journal.damage()? {
+            out.push_str(&format!("damage {segment} {good}\n"));
+        }
+        Ok(())
+    };
+    if let Err(error) = read() {
+        out.push_str(&format!("refused: {error}\n"));
+    }
+    out
+}
+
+fn damaged(folder: &str, seed: u64, count: u64) -> io::Result<()> {
+    let folder = Path::new(folder);
+    let rust = folder.join("rust");
+    let mut names: Vec<String> = fs::read_dir(&rust)?.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?;
+    names.sort();
+    let (spools, _): (Vec<_>, Vec<_>) = names.iter().partition(|name| name.starts_with("spool."));
+    let r = &mut Random(seed);
+    let (mut cases, mut told) = (String::new(), String::new());
+    let work = folder.join("damaged-rust");
+    for case in 0..count {
+        let in_spool = r.below(2) == 0;
+        let journals = segments(&rust)?;
+        let name = if in_spool { spools[r.below(spools.len() as u64) as usize].clone() } else { journals[r.below(journals.len() as u64) as usize].2.file_name().unwrap().to_string_lossy().into_owned() };
+        let mut bytes = fs::read(rust.join(&name))?;
+        let near = if r.below(3) == 0 { r.below((bytes.len() as u64).min(64)) } else { r.below(bytes.len() as u64) };
+        let flips = r.below(2) == 0;
+        let by = 1 + r.below(255) as u8;
+        if flips { bytes[near as usize] ^= by } else { bytes.truncate(near as usize) }
+        cases.push_str(&format!("{name} {near} {}\n", if flips { by } else { 0 }));
+        told.push_str(&format!("case {case} {name} {near}\n"));
+        if in_spool {
+            told.push_str(&spool_told(&bytes)?);
+        } else {
+            let _ = fs::remove_dir_all(&work);
+            fs::create_dir_all(&work)?;
+            for (_, _, path) in &journals { fs::hard_link(path, work.join(path.file_name().unwrap())).or_else(|_| fs::copy(path, work.join(path.file_name().unwrap())).map(drop))?; }
+            fs::remove_file(work.join(&name))?;
+            fs::write(work.join(&name), &bytes)?;
+            told.push_str(&journal_told(&work));
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+    fs::write(folder.join("cases"), cases)?;
+    fs::write(folder.join("damaged.rust"), &told)?;
+    println!("{count} cases, {} lines", told.lines().count());
+    Ok(())
+}
+
+fn read(folder: &str, out: &str) -> io::Result<()> {
+    let folder = Path::new(folder);
+    let mut told = journal_told(folder);
+    let mut names: Vec<_> = fs::read_dir(folder)?.map(|entry| Ok(entry?.path())).collect::<io::Result<_>>()?;
+    names.sort();
+    for path in names.iter().filter(|path| path.extension().is_some_and(|ending| ending == "h4s")) {
+        told.push_str(&spool_told(&fs::read(path)?)?);
+    }
+    fs::write(out, told)
+}
+
+fn run() -> io::Result<()> {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let number = |word: &str| word.parse::<u64>().map_err(io::Error::other);
+    match words.as_slice() {
+        ["hours", recording, folder, seed, limit] => hours(recording, folder, number(seed)?, number(limit)? as usize),
+        ["damaged", folder, seed, count] => damaged(folder, number(seed)?, number(count)?),
+        ["read", folder, out] => read(folder, out),
+        _ => Err(io::Error::other("hours RECORDING FOLDER SEED HOURS | damaged FOLDER SEED COUNT | read FOLDER OUT")),
+    }
+}
+
+fn main() -> io::Result<()> {
+    std::thread::Builder::new().stack_size(512 << 20).spawn(run)?.join().expect("the work ends")
+}

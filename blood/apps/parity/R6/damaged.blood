@@ -1,0 +1,108 @@
+/// Reads journals and spools that were cut off or damaged, and compares what is still told of them.
+namespace parity_r6
+
+fn compare_damaged(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let from = std.path.join(folder, "rust")
+    let cases = std.text.from_utf8_lossy(read_whole(std.path.join(folder, "cases"))?)
+    let theirs = std.text.from_utf8_lossy(read_whole(std.path.join(folder, "damaged.rust"))?)
+    let names = names_in(from)?
+    let files: Vec<Vec<u8>> = []
+    for name in names { files.push(read_whole(std.path.join(from, name))?) }
+    let ours = provide { std.sys.MemFs } { try tell_cases(cases, names, files) }
+    let told = ours?
+    let our_lines = game_lines(told)
+    let their_lines = game_lines(theirs)
+    for i in 0..std.num.min(our_lines.len(), their_lines.len()) {
+        if our_lines[i] != their_lines[i] { fail Differs { why: "line ${i + 1}: ours\n    ${our_lines[i]}\nand Rust's\n    ${their_lines[i]}" } }
+    }
+    if our_lines.len() != their_lines.len() { fail Differs { why: "ours has ${our_lines.len()} lines and Rust's ${their_lines.len()}" } }
+    "${game_lines(cases).len()} damaged files, ${our_lines.len()} lines"
+}
+
+priv fn game_lines(text: str) -> Vec<str> { [line.clone() for line in std.text.split(text, "\n") if line != ""] }
+
+priv const WORK: str = "/damaged"
+
+priv fn tell_cases(cases: str, names: [str], files: [Vec<u8>]) -> str needs { std.sys.Fs } fails { Differs } {
+    let out = ""
+    std.sys.Fs.make_dir_all(WORK) catch { std.sys.IoError { .. } => fail differs("no folder in memory") }
+    for i in 0..names.len() { if names[i].starts_with("columnar.") { put(names[i], files[i])? } }
+    let number: u64 = 0
+    for line in game_lines(cases) {
+        let words = std.text.split(line, " ")
+        let .Some(at) = names.find_index({ name => name == words[0] }) else { fail Differs { why: "a case names ${words[0]}" } }
+        let (place, by) = (std.num.parse_u64(words[1]) ?? 0, (std.num.parse_u64(words[2]) ?? 0).to_u8())
+        let bytes = files[at].clone()
+        if by == 0 { bytes.truncate(place) } else { bytes[place] ^= by }
+        out.push("case $number ${words[0]} $place\n")
+        if names[at].starts_with("spool.") { tell_spool(bytes, mut out)? } else {
+            put(names[at], bytes)?
+            tell_journal(mut out)
+            put(names[at], files[at])?
+        }
+        number += 1
+    }
+    out
+}
+
+priv fn put(name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Differs } { std.sys.Fs.write(std.path.join(WORK, name), bytes) catch { std.sys.IoError { .. } => fail differs("no file in memory") } }
+
+/// A number as eight letters.
+priv fn hex(value: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(value.to_u64(), 8, .Lower)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn sum(bytes: [u8]) -> str { hex(std.hash.crc32(bytes)) }
+
+priv fn tell_spool(bytes: [u8], mut out: str) fails { Differs } {
+    let recovery = record.spool.recover(bytes)
+    out.push("good ${recovery.valid_bytes} records ${recovery.found.len()} damage ${recovery.damage ?? "-"}\n")
+    for found in recovery.found {
+        match found {
+            .Frame(frame) => {
+                let signal = if frame.load_signal is .Some(signal) { "$signal" } else { "-" }
+                out.push("frame ${frame.head.branch} ${frame.head.hour} ${if frame.head.is_keyframe { 1 } else { 0 }} ${frame.place.offset} $signal\n")
+            }
+            .Record(held) => {
+                let again = provide { codec.zstd.Library } { held.encode() catch { record.Invalid { why } => fail Differs { why } } }
+                out.push("record ${sum(again)}\n")
+            }
+        }
+    }
+}
+
+priv fn tell_journal(mut out: str) needs { std.sys.Fs } {
+    let journal = record.journal.Journal.open(WORK, 0, true)
+    if (try tell_records(mut journal, mut out)) is .Err(why) { out.push("refused: ${why.text()}\n") }
+    journal.close()
+}
+
+priv fn tell_records(mut journal: record.journal.Journal, mut out: str) needs { std.sys.Fs } fails { record.journal.Failed } {
+    journal.start(0)?
+    loop {
+        let .Some(next) = journal.record()? else { break }
+        match next {
+            .Begin { identity, capture } => {
+                let read = record.journal.Capture.read(capture) catch { record.Invalid { why } => fail .Wrong { why } }
+                out.push("begin ${sum(identity)} ${sum(capture)} ${read.sessions.len()}\n")
+            }
+            .Run { branch, why, first_hour } => out.push("run $branch $why $first_hour\n")
+            .Hour { witness, manifest } => {
+                let sections = journal.section(journal.sections_left())?.to_vec()
+                let seen = if witness is .Some(held) { "${held.qpc} ${if held.load_signal is .Some(signal) { "$signal" } else { "-" }}" } else { "-" }
+                out.push("hour $seen ${sum(manifest)} ${sections.len()} ${sum(sections)}\n")
+            }
+            .Controls(controls) => {
+                out.push("controls")
+                for control in controls { out.push(" ${sum(control)}") }
+                out.push("\n")
+            }
+            .Next => out.push("next\n")
+            .Finish { stop } => out.push(if stop is .Some(stop) { "finish ${stop.branch} ${stop.last_hour ?? 0} ${stop.reason}\n" } else { "finish\n" })
+        }
+        journal.advance()
+    }
+    if journal.damage()? is .Some((segment, good)) { out.push("damage $segment $good\n") }
+}

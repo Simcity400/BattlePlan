@@ -59,7 +59,6 @@ test "frames read back as the hours they were made from" {
             let given = nothing_recorded(hour)?
             let rows = provinces(hour)?
             let way = (hour - HOUR) % 6
-            if hour == HOUR + 30 { assert encoder.pack(.Provinces) || encoder.rows(.Provinces).is_some() }
             given.tables[PROVINCES()] = match way {
                 0 => .Rows(.Provinces(rows))
                 5 => .Unavailable { reason: "a reason" }
@@ -166,5 +165,38 @@ test "damaged frames are refused or read, and never end the program" {
             }
         }
         assert refused_count > 100
+    }
+}
+
+test "packed rows are at hand again when an hour needs them" {
+    provide { codec.zstd.Library } {
+        let encoder = an_encoder(true)
+        let rows: Vec<record.tables.domains.world.ProvinceRow> = []
+        for id in 1..12_000u32 {
+            let row: record.tables.domains.world.ProvinceRow = blank(id.to_u64())?
+            row.owner = id % 90
+            row.controller_area = .Value(.None)
+            rows.push(row)
+        }
+        let decoder = FrameDecoder.new(.None)
+        let first = nothing_recorded(HOUR)?
+        first.tables[PROVINCES()] = .Rows(.Provinces(rows.clone()))
+        decoder.advance(write(mut encoder, move first, false)?.view_of()[PREFIX..])?
+        assert encoder.pack(.Provinces) && encoder.rows(.Provinces).is_none() && encoder.since(.Provinces) == .Some(HOUR)
+        // An hour in which nothing changes leaves them packed.
+        let .Some(since) = encoder.baseline(.Provinces, 7, HOUR + 1, false) else { assert false; return }
+        let quiet = nothing_recorded(HOUR + 1)?
+        quiet.tables[PROVINCES()] = .Same(since)
+        decoder.advance(write(mut encoder, move quiet, false)?.view_of()[PREFIX..])?
+        assert encoder.rows(.Provinces).is_none() && encoder.since(.Provinces) == .Some(HOUR + 1)
+        let .Some(later) = encoder.baseline(.Provinces, 7, HOUR + 2, false) else { assert false; return }
+        rows[70].owner = 5_000
+        let part = nothing_recorded(HOUR + 2)?
+        part.tables[PROVINCES()] = .Part { since: later, slice: TableSlice.of_keys([uint.U128.from_u32(71)], .Provinces([rows[70].clone()])), fill: .None }
+        let bytes = write(mut encoder, move part, false)?
+        assert bytes.len() < 6_000
+        decoder.advance(bytes.view_of()[PREFIX..])?
+        assert decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == rows
+        assert encoder.rows(.Provinces) is .Some(.Provinces(held)) && held == rows
     }
 }

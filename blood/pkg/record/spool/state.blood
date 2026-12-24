@@ -1,0 +1,110 @@
+/// The order in which records may stand in a segment.
+namespace record.spool
+
+struct SegmentState {
+    records: u64
+    session: Option<u64>
+    branch: Option<u64>
+    branches: Vec<u64>
+    first_hour: Option<i32>
+    last_hour: Option<i32>
+    needs_keyframe: bool
+    gap_before_keyframe: bool
+    detached: bool
+    partial: bool
+    /// Nothing but the session was told, and what belongs to no hour.
+    only_context: bool
+}
+
+fn SegmentState.new() -> SegmentState {
+    SegmentState {
+        records: 0, session: .None, branch: .None, branches: [], first_hour: .None, last_hour: .None, needs_keyframe: false, gap_before_keyframe: false, detached: false, partial: false
+        only_context: false
+    }
+}
+
+priv const NO_CONTEXT: str = "segment does not begin with session or branch context"
+
+priv fn SegmentState.check_session(state: SegmentState, session: u64) fails { record.Invalid } {
+    if state.session is .Some(expected) && expected != session { fail invalid("record belongs to another session") }
+}
+
+fn SegmentState.accept(mut state: SegmentState, record_: SpoolRecord) fails { record.Invalid } {
+    if state.detached { fail invalid("record after detach") }
+    if state.records == 0 && !(record_ is .SessionStart(_) | .BranchStart(_)) { fail invalid(NO_CONTEXT) }
+    match record_ {
+        .SessionStart(session) => {
+            if state.records != 0 { fail invalid("session start occurs inside a segment") }
+            state.session = .Some(session.id)
+            state.needs_keyframe = true
+            state.only_context = true
+        }
+        .BranchStart(start) => {
+            if state.branch.is_some() && state.needs_keyframe && !state.gap_before_keyframe { fail invalid("branch has no initial keyframe or explicit gap") }
+            state.check_session(start.session)?
+            if state.branches.contains(start.id) { fail invalid("repeated branch start inside a segment") }
+            state.branches.push(start.id)
+            state.session = .Some(start.session)
+            state.branch = .Some(start.id)
+            state.first_hour = .Some(start.first_hour)
+            state.last_hour = .None
+            state.needs_keyframe = true
+            state.gap_before_keyframe = false
+        }
+        .Gap(gap) => {
+            if state.branch != .Some(gap.branch) { fail invalid("gap lacks matching branch context") }
+            if gap.first_hour > gap.last_hour || gap.reason == "" { fail invalid("invalid gap range or empty reason") }
+            if state.first_hour is .Some(first) && gap.first_hour < first { fail invalid("gap precedes declared first branch hour") }
+            if state.needs_keyframe { state.gap_before_keyframe = true }
+        }
+        .Control(control) => state.accept_control(control)?
+    }
+    state.records += 1
+}
+
+priv fn SegmentState.accept_control(mut state: SegmentState, control: record.records.Control) fails { record.Invalid } {
+    state.check_session(control.session())?
+    match control {
+        .PlayerCommands { session, packet } => {
+            if packet.head.world == 0 { fail invalid("player commands lack world context") }
+            if packet.phase is .Some(phase) {
+                phase.check()?
+                if phase.start.session != session || phase.start.id != packet.head.branch { fail invalid("command phase has another branch or session") }
+            }
+        }
+        .Partial { reason, .. } => {
+            if state.partial || game.text.trim(reason) == "" { fail invalid("duplicate or invalid partial capture") }
+            state.partial = true
+        }
+        .EventLoss { branch, after_hour, hour, .. } => {
+            if state.branch != .Some(branch) { fail invalid("event loss lacks matching branch context") }
+            if after_hour >= hour { fail invalid("event loss must end after it begins") }
+        }
+        .Detach { last_hour, .. } => {
+            if state.needs_keyframe && !state.partial { fail invalid("detach before initial keyframe") }
+            if last_hour.is_some() && last_hour != state.last_hour { fail invalid("detach hour differs from last recorded frame") }
+            state.detached = true
+        }
+        .ClockWitness { .. } | .GapSummary { .. } => ()
+    }
+}
+
+fn SegmentState.accept_frame(mut state: SegmentState, head: record.frame.FrameHead) fails { record.Invalid } {
+    if state.detached || state.partial { fail invalid("record after detach") }
+    if state.records == 0 { fail invalid(NO_CONTEXT) }
+    if state.branch != .Some(head.branch) { fail invalid("frame lacks matching branch context") }
+    if state.needs_keyframe && !head.is_keyframe { fail invalid("branch or segment does not start with a keyframe") }
+    if state.first_hour is .Some(first) && head.hour < first { fail invalid("frame precedes declared first branch hour") }
+    if state.last_hour is .Some(last) && head.hour <= last { fail invalid("frame hours do not increase within branch") }
+    state.last_hour = .Some(head.hour)
+    state.needs_keyframe = false
+    state.only_context = false
+    state.records += 1
+}
+
+priv const NO_KEYFRAME: str = "segment ended before initial keyframe"
+
+/// Whether a segment may end here.
+fn SegmentState.check_end(state: SegmentState) fails { record.Invalid } {
+    if state.needs_keyframe && !state.partial && !state.gap_before_keyframe && !state.only_context { fail invalid(NO_KEYFRAME) }
+}

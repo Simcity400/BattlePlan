@@ -87,6 +87,18 @@ pub fn Table.next(table: Table, from: u64) -> u64 { table.live.next(from) }
 @inline
 pub fn Table.key(table: Table, slot: u64) -> uint.U128 { table.keys.at(slot) }
 
+/// The keys of all rows, rising.
+pub fn Table.keys_in_order(table: Table) -> Vec<uint.U128> {
+    let keys: Vec<uint.U128> = Vec.with_capacity(table.rows)
+    let slot = table.next(0)
+    while slot != NONE {
+        keys.push(table.key(slot))
+        slot = table.next(slot + 1)
+    }
+    keys.sort_unstable()
+    keys
+}
+
 /// The slot of a key, or `NONE`. Without `index_keys` it looks at every row.
 pub fn Table.find(table: Table, key: uint.U128) -> u64 {
     if table.index.is_there() { return table.index.find(table.keys, key) }

@@ -1,0 +1,7 @@
+/// Compares the collector's journal and spool with those that the Rust app wrote from the same hours.
+Package {
+    name: "parity_r6"
+    entry: "parity_r6.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+}

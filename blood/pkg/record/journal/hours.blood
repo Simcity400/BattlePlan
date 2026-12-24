@@ -1,0 +1,374 @@
+/// Turns the hours of a run into what the journal holds of them: which cells changed in each table, and how each was read.
+namespace record.journal
+
+/// So many tables are packed in one hour at most, so that no hour takes much longer than the others.
+priv const PACKED_AT_ONCE: u64 = 8
+/// After so many hours without a change a table is packed, one that never changes in play sooner.
+priv const QUIET_HOURS: u32 = 32
+priv const QUIET_HOURS_STATIC: u32 = 4
+/// A table of which most rows changed is not compared row by row again for so long.
+priv const DENSE_HOURS: i32 = 24
+
+/// One table of the run.
+priv struct Lane {
+    writer: record.columnar.writer.TableWriter
+    /// Its keys in order, once a part of it was given by owners or by ranges.
+    keys: Vec<uint.U128>
+    has_keys: bool
+    dense_until: i32
+    /// How many hours it has not changed, whether packing was tried since, and how often it was unpacked again.
+    quiet: u32
+    is_tried: bool
+    unpacked: u32
+}
+
+pub struct RunWriter {
+    lanes: Vec<Lane>
+    texts: record.columnar.texts.Texts
+    /// How many texts the hours before have told.
+    told: u64
+    /// Whether no hour of the run was committed yet.
+    starting: bool
+    /// An hour failed. The run ends there, and the next one gives every table whole.
+    broken: bool
+    waits: bool
+    last: Option<(u64, i32)>
+}
+
+/// What becomes of a table in an hour.
+priv enum Staged {
+    Same
+    Rows { batch: record.columnar.writer.Batch, coverage: record.columnar.writer.Coverage, status: record.columnar.section.Status }
+    Unavailable { reason: str }
+    NotRecorded
+}
+
+priv struct Ready {
+    prepared: Option<record.columnar.writer.Prepared>
+    status: record.columnar.section.Status
+    was_read: bool
+    sample: record.columnar.writer.Sample
+    /// The keys that come and go, for a lane that has its keys in order. Otherwise the lane forgets them when rows change.
+    added: Vec<uint.U128>
+    removed: Vec<uint.U128>
+    knows_keys: bool
+}
+
+/// An hour that is ready for `JournalWriter.hour`. `RunWriter.commit` makes it the last one.
+pub struct HourReady {
+    pub branch: u64
+    pub hour: i32
+    pub manifest: std.bytes.Bytes
+    /// The sections of all tables, one behind the other.
+    pub sections: std.bytes.Bytes
+    tables: Vec<Ready>
+}
+
+/// Begins a run, which knows nothing of the one before.
+pub fn RunWriter.new() -> RunWriter {
+    let lanes: Vec<Lane> = Vec.with_capacity(record.tables.TABLE_COUNT)
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+        lanes.push(Lane { writer: record.columnar.writer.TableWriter.new(kinds), keys: [], has_keys: false, dense_until: std.i32.MIN, quiet: 0, is_tried: false, unpacked: 0 })
+    }
+    RunWriter { lanes, texts: record.columnar.texts.Texts.new(), told: 0, starting: true, broken: false, waits: false, last: .None }
+}
+
+pub fn RunWriter.last(writer: RunWriter) -> Option<(u64, i32)> { writer.last }
+
+/// Whether the run holds a table whole, so that an hour may give only what changed in it.
+pub fn RunWriter.has_whole(writer: RunWriter, table: record.tables.Table) -> bool { !writer.starting && !writer.broken && writer.lanes[std.arena.Ordinal.index(table)].writer.status() == .Complete }
+
+fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+/// What the lanes need to know of the hour.
+@derive(Copy)
+priv struct HourFacts { hour: i32, mode: record.file.CaptureMode, starting: bool, keyframe: bool }
+
+/// Works out what an hour changed. `made` is the hour's frame before `encoder` commits it. After a refusal the run is over.
+pub fn RunWriter.prepare(mut writer: RunWriter, made: record.frame.FrameMade, encoder: record.frame.FrameEncoder) -> HourReady needs { codec.zstd.Library } fails { record.Invalid } {
+    if writer.broken { fail invalid("A failed hour ended this columnar run") }
+    if writer.waits {
+        writer.broken = true
+        fail invalid("A prepared hour commits before the next")
+    }
+    // Only a whole hour clears it.
+    writer.broken = true
+    let ready = writer.prepare_tables(made, encoder)?
+    writer.broken = false
+    writer.waits = true
+    ready
+}
+
+priv fn RunWriter.prepare_tables(mut writer: RunWriter, made: record.frame.FrameMade, encoder: record.frame.FrameEncoder) -> HourReady needs { codec.zstd.Library } fails { record.Invalid } {
+    let (branch, hour) = (made.given.branch, made.given.hour)
+    let facts = HourFacts { hour, mode: made.given.mode, starting: writer.starting, keyframe: made.is_keyframe() }
+    // The encoder's rows are those of the hour before only if both wrote it.
+    let follows = writer.last is .Some((last_branch, last_hour)) && last_branch == branch && last_hour != std.i32.MAX && last_hour + 1 == hour && encoder.last() == writer.last
+    let manifest = record.columnar.section.Manifest {
+        branch, hour, flags: 0, total_ns: made.given.metrics.total_ns, pool_bytes: made.given.metrics.pool_bytes, dropped_frames: made.given.metrics.dropped_frames
+        appends: [], statuses: [], read: Vec.filled((record.tables.TABLE_COUNT + 63) / 64, 0), samples: [], sections: []
+    }
+    let sections = std.bytes.Bytes.new()
+    let tables: Vec<Ready> = Vec.with_capacity(record.tables.TABLE_COUNT)
+    let counts: Vec<u64> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let was_read = record.frame.is_stored(table, facts.mode) && made.given.metrics.table_ns[id] != 0
+        if was_read { manifest.read[id / 64] |= 1u64 << (id % 64) }
+        let is_known = follows && writer.lanes[id].writer.status() == .Complete
+        let staged = writer.lanes[id].stage(facts, table, made, if is_known { encoder.rows(table) } else { .None }) catch { record.Invalid { why } => fail invalid("${table.name()}: $why") }
+        let ready = writer.settle(id, move staged, facts, was_read) catch { record.Invalid { why } => fail invalid("${table.name()}: $why") }
+        counts.push(writer.lanes[id].writer.kinds().len())
+        manifest.statuses.push(ready.status)
+        if ready.sample is .Reset { manifest.samples.push(record.columnar.section.Sample { table: id, hour: .None }) }
+        if ready.sample is .At { hour: at } { manifest.samples.push(record.columnar.section.Sample { table: id, hour: .Some(at) }) }
+        if ready.prepared is .Some(prepared) && prepared.section is .Some(section) {
+            manifest.sections.push(record.columnar.section.Section { table: id, bytes: section.len(), columns: prepared.columns.clone(), ops: prepared.ops })
+            sections.push_bytes(section.view_of())
+        }
+        tables.push(move ready)
+    }
+    if !manifest.samples.is_empty() { manifest.flags = record.columnar.section.SAMPLES }
+    for id in writer.told..writer.texts.len() { manifest.appends.push(writer.texts.at(id)) }
+    let out = std.bytes.Bytes.new()
+    manifest.put(counts, mut out)?
+    if sections.len() > std.u32.MAX.to_u64() { fail invalid("Journal hour sections exceed 32-bit length") }
+    HourReady { branch, hour, manifest: out, sections, tables }
+}
+
+/// Compares what was staged with the table, and says how the table was read.
+priv fn RunWriter.settle(mut writer: RunWriter, id: u64, move staged: Staged, facts: HourFacts, was_read: bool) -> Ready needs { codec.zstd.Library } fails { record.Invalid } {
+    let ready = Ready { prepared: .None, status: .Complete, was_read, sample: .AsRead, added: [], removed: [], knows_keys: false }
+    match move staged {
+        .Same => ready.knows_keys = true
+        .Unavailable { reason } => ready.status = .Unavailable { reason: writer.texts.intern(std.bytes.of_str(reason))? }
+        .NotRecorded => ready.status = .NotRecorded
+        .Rows { batch, coverage, status } => {
+            ready.status = status
+            if writer.lanes[id].has_keys && coverage is .Changes { removed } {
+                for key in batch.keys_given() { if !record.frame.lists_key(writer.lanes[id].keys, key) { ready.added.push(key) } }
+                ready.added.sort_unstable()
+                ready.removed = removed.clone()
+                ready.removed.sort_unstable()
+                ready.knows_keys = true
+            }
+            ready.prepared = .Some(writer.lanes[id].writer.prepare(mut writer.texts, coverage, batch)?)
+        }
+    }
+    let changed = if ready.prepared is .Some(prepared) { prepared.section.is_some() } else { false }
+    let implied: Option<i32> = if was_read { .Some(facts.hour) } else { writer.lanes[id].writer.last_read() }
+    let sampled: Option<i32> = if ready.status == .Complete && (was_read || !changed) { implied } else { .None }
+    if sampled != implied { ready.sample = if sampled is .Some(hour) { .At { hour } } else { .Reset } }
+    ready
+}
+
+/// Rows of which each says every column.
+priv fn whole_rows(lane: Lane, rows: record.tables.TableRows) -> record.columnar.writer.Batch fails { record.Invalid } {
+    let batch = record.columnar.writer.Batch.new(lane.writer.kinds(), false)
+    let all = record.rows.full_mask(lane.writer.kinds().len())
+    let cells = record.rows.Cells.new()
+    for row in 0..rows.len() { push_row(mut batch, rows, row, all, mut cells)? }
+    batch
+}
+
+priv fn push_row(mut batch: record.columnar.writer.Batch, rows: record.tables.TableRows, row: u64, columns: u64, mut cells: record.rows.Cells) fails { record.Invalid } {
+    cells.clear()
+    let key = rows.put_cells(row, columns, mut cells)?
+    batch.push(key, cells)?
+}
+
+/// Rows of which each says only the columns that differ. The Rust app numbers the texts of such rows column by column.
+priv fn changed_rows(lane: Lane, rows: record.tables.TableRows, found: record.rows.RowChanges, fill: Option<record.frame.ColumnFill>) -> Staged fails { record.Invalid } {
+    if found.changed.is_empty() && found.gone.is_empty() && fill.is_none() { return .Same }
+    let batch = record.columnar.writer.Batch.new(lane.writer.kinds(), true)
+    let filled: u64 = 0
+    if fill is .Some(fill) {
+        batch.fill(fill.column, fill.value)?
+        filled = 1u64 << fill.column
+    }
+    let cells = record.rows.Cells.new()
+    for change in found.changed { push_row(mut batch, rows, change.row, if change.before.is_some() { change.columns & ~filled } else { change.columns }, mut cells)? }
+    .Rows { batch, coverage: .Changes { removed: found.gone.clone() }, status: .Complete }
+}
+
+/// Says what the hour gives of a table. `old` is its rows in the hour before, when they are known and this run holds the same.
+priv fn Lane.stage(mut lane: Lane, facts: HourFacts, table: record.tables.Table, made: record.frame.FrameMade, old: Option<view record.tables.TableRows>) -> Staged needs { codec.zstd.Library } fails { record.Invalid } {
+    if table.retired_refusal() is .Some(reason) { return .Unavailable { reason } }
+    if !table.is_recorded_in(facts.mode) { return .NotRecorded }
+    let is_whole = !facts.starting && lane.writer.status() == .Complete
+    match made.given.tables[std.arena.Ordinal.index(table)] {
+        .Same(_) => {
+            if !is_whole { fail invalid("a table that this run does not hold whole is given as unchanged") }
+            .Same
+        }
+        .Rows(rows) => {
+            if old is .Some(before) { if made.changes(table) is .Some(found) { changed_rows(lane, rows, found, .None)? } else { lane.compare(facts.hour, rows, before)? } } else {
+                .Rows { batch: whole_rows(lane, rows)?, coverage: .Complete, status: .Complete }
+            }
+        }
+        .Part { slice, fill, .. } => {
+            if !is_whole { fail invalid("a table that this run does not hold whole is given in part") }
+            lane.stage_part(table, slice, fill, made, old)?
+        }
+        .Truncated { rows, missing } => {
+            if facts.keyframe { return .Unavailable { reason: record.frame.truncated_reason(missing) } }
+            .Rows { batch: whole_rows(lane, rows)?, coverage: .Partial, status: .Truncated { missing } }
+        }
+        .Unavailable { reason } => if is_whole && reason == record.tables.SKIPPED_REASON && table.is_staggered() { .Same } else { .Unavailable { reason: reason.clone() } }
+        .NotRecorded => .NotRecorded
+    }
+}
+
+/// Finds what differs in a table that was read whole.
+priv fn Lane.compare(mut lane: Lane, hour: i32, rows: record.tables.TableRows, old: record.tables.TableRows) -> Staged fails { record.Invalid } {
+    let is_dense = hour < lane.dense_until
+    let found = rows.changes(old, [(0, old.len())])?
+    if !is_dense {
+        if found.changed.len() + found.gone.len() <= std.num.max(rows.len(), old.len()) / 4 * 3 { return changed_rows(lane, rows, found, .None)? }
+        lane.dense_until = hour.saturating_add(DENSE_HOURS)
+    }
+    // With the same rows as before each still says only what differs in it.
+    let has_same_keys = rows.len() == old.len() && found.gone.is_empty()
+    if !has_same_keys { return .Rows { batch: whole_rows(lane, rows)?, coverage: .Complete, status: .Complete } }
+    let batch = record.columnar.writer.Batch.new(lane.writer.kinds(), true)
+    let cells = record.rows.Cells.new()
+    let next: u64 = 0
+    for row in 0..rows.len() {
+        let differs = next < found.changed.len() && found.changed[next].row == row
+        push_row(mut batch, rows, row, if differs { found.changed[next].columns } else { 0 }, mut cells)?
+        if differs { next += 1 }
+    }
+    .Rows { batch, coverage: .Complete, status: .Complete }
+}
+
+priv fn Lane.stage_part(mut lane: Lane, table: record.tables.Table, slice: record.frame.TableSlice, fill: Option<record.frame.ColumnFill>, made: record.frame.FrameMade, old: Option<view record.tables.TableRows>) -> Staged needs { codec.zstd.Library } fails { record.Invalid } {
+    if slice.is_empty() && fill.is_none() { return .Same }
+    if slice.kept.is_empty() && old is .Some(before) {
+        if made.changes(table) is .Some(found) { return changed_rows(lane, slice.rows, found, .None)? }
+        let found = slice.rows.changes(before, slice.places(table.key_bits(), before.len()) { at => before.key(at) })?
+        return changed_rows(lane, slice.rows, found, fill)?
+    }
+    let removed = lane.gone_from(table, slice)
+    if slice.kept.is_empty() && fill.is_none() {
+        if slice.rows.len() == 0 && removed.is_empty() { return .Same }
+        return .Rows { batch: whole_rows(lane, slice.rows)?, coverage: .Changes { removed }, status: .Complete }
+    }
+    let all = record.rows.full_mask(lane.writer.kinds().len())
+    let batch = record.columnar.writer.Batch.new(lane.writer.kinds(), true)
+    if fill is .Some(fill) { batch.fill(fill.column, fill.value)? }
+    let cells = record.rows.Cells.new()
+    for row in 0..slice.rows.len() { push_row(mut batch, slice.rows, row, if slice.kept.is_empty() { all } else { all & ~slice.kept[row] }, mut cells)? }
+    if slice.rows.len() == 0 && removed.is_empty() && fill.is_none() { return .Same }
+    .Rows { batch, coverage: .Changes { removed }, status: .Complete }
+}
+
+/// The keys of the part that the table has and the slice doesn't.
+priv fn Lane.gone_from(mut lane: Lane, table: record.tables.Table, slice: record.frame.TableSlice) -> Vec<uint.U128> needs { codec.zstd.Library } {
+    let given: Vec<uint.U128> = [slice.rows.key(row) for row in 0..slice.rows.len()]
+    lane.writer.thaw()
+    if slice.owners.is_empty() && slice.ranges.is_empty() {
+        return [key for key in slice.keys if !record.frame.lists_key(given, key) && lane.writer.table().find(key) != record.columnar.table.NONE]
+    }
+    if !lane.has_keys {
+        lane.keys = lane.writer.table().keys_in_order()
+        lane.has_keys = true
+    }
+    let gone: Vec<uint.U128> = []
+    let places = slice.places(table.key_bits(), lane.keys.len()) { at => lane.keys[at] }
+    for (from, until) in places {
+        for at in from..until { if !record.frame.lists_key(given, lane.keys[at]) { gone.push(lane.keys[at]) } }
+    }
+    gone
+}
+
+/// Makes a prepared hour the last one. After a refusal the run is over.
+pub fn RunWriter.commit(mut writer: RunWriter, ready: HourReady) needs { codec.zstd.Library } fails { record.Invalid } {
+    if writer.broken { fail invalid("A failed hour ended this columnar run") }
+    if !writer.waits || ready.tables.len() != writer.lanes.len() { fail invalid("An hour is prepared before it commits") }
+    writer.broken = true
+    let packs = PACKED_AT_ONCE
+    for id in 0..ready.tables.len() { writer.lanes[id].commit(std.arena.Ordinal.of(id), ready.tables[id], ready.hour, mut packs)? }
+    writer.told = writer.texts.len()
+    writer.last = .Some((ready.branch, ready.hour))
+    writer.starting = false
+    writer.waits = false
+    writer.broken = false
+}
+
+priv fn Lane.commit(mut lane: Lane, table: record.tables.Table, ready: Ready, hour: i32, mut packs: u64) needs { codec.zstd.Library } fails { record.Invalid } {
+    let was_packed = lane.writer.is_frozen()
+    lane.writer.commit(ready.prepared, ready.status, ready.was_read, ready.sample, hour)?
+    if lane.has_keys {
+        if ready.knows_keys { lane.keys = merged_keys(lane.keys, ready.added, ready.removed) } else {
+            lane.keys = []
+            lane.has_keys = false
+        }
+    }
+    if ready.prepared.is_some() || ready.status != .Complete {
+        if was_packed || lane.is_tried { lane.unpacked = lane.unpacked.saturating_add(1) }
+        lane.quiet = 0
+        lane.is_tried = false
+        return
+    }
+    lane.quiet = lane.quiet.saturating_add(1)
+    // Whoever is changed again soon after it was packed waits longer the next time.
+    let wait = (if table.cadence() is .Static { QUIET_HOURS_STATIC } else { QUIET_HOURS }) << std.num.min(lane.unpacked, 4)
+    if lane.is_tried || lane.quiet < wait || packs == 0 { return }
+    lane.is_tried = true
+    if lane.writer.freeze() { packs -= 1 }
+}
+
+/// Rising keys without `removed` and with `added`, which rise as well.
+fn merged_keys(keys: [uint.U128], added: [uint.U128], removed: [uint.U128]) -> Vec<uint.U128> {
+    let merged: Vec<uint.U128> = Vec.with_capacity(keys.len() + added.len())
+    let (next, gone) = (0u64, 0u64)
+    for key in keys {
+        while next < added.len() && added[next].lt(key) {
+            merged.push(added[next])
+            next += 1
+        }
+        while gone < removed.len() && removed[gone].lt(key) { gone += 1 }
+        if gone < removed.len() && removed[gone] == key { continue }
+        merged.push(key)
+    }
+    while next < added.len() {
+        merged.push(added[next])
+        next += 1
+    }
+    merged
+}
+
+/// The rows of a table as the run holds them, or nothing when it doesn't hold it whole.
+pub fn RunWriter.rows(writer: RunWriter, table: record.tables.Table) -> Option<record.tables.TableRows> needs { codec.zstd.Library } fails { record.Invalid } {
+    if !writer.has_whole(table) { return .None }
+    let texts = writer.texts
+    let rows = writer.lanes[std.arena.Ordinal.index(table)].writer.look { held => rows_of(table, held, texts)? }?
+    .Some(rows)
+}
+
+priv fn rows_of(table: record.tables.Table, held: record.columnar.table.Table, texts: record.columnar.texts.Texts) -> record.tables.TableRows fails { record.Invalid } {
+    let rows = record.tables.TableRows.empty(table)
+    let kinds = held.kinds()
+    let all = record.rows.full_mask(kinds.len())
+    let cells = record.rows.Cells.new()
+    for key in held.keys_in_order() {
+        cells.clear()
+        let slot = held.find(key)
+        for column in 0..kinds.len() {
+            match held.value(slot, column) {
+                .Unrecorded => cells.push(.Unrecorded, 0)
+                .Missing => cells.push(.Missing, 0)
+                .Number(number) => cells.push_number(number)
+                .List(bytes) => cells.push_bytes(bytes)
+                .Text(id) => {
+                    let .Some(text) = texts.get(id) else { fail invalid("A text cell names a string not in the dictionary") }
+                    cells.push_bytes(text)
+                }
+            }
+        }
+        rows = record.tables.TableRows.push_from_cells(move rows, key, all, cells)?
+    }
+    rows
+}

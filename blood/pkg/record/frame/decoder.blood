@@ -44,6 +44,17 @@ fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
     std.bytes.load_u64_le(eight, 0)
 }
 
+/// What a frame says before its tables.
+pub fn FrameHead.read(bytes: [u8]) -> FrameHead fails { record.Invalid } {
+    let at: u64 = 0
+    take_head(bytes, mut at)?
+}
+
+/// The game's mark of the load that the hour follows, if the frame's clock tells it. The clock must be asked for.
+pub fn FrameDecoder.load_signal(decoder: FrameDecoder) -> Option<i64> {
+    if decoder.view(.Clock) is .Rows(.Clock(clock)) && !clock.is_empty() { .Some(clock[0].play_session_started_at) } else { .None }
+}
+
 fn take_head(bytes: [u8], mut at: u64) -> FrameHead fails { record.Invalid } {
     let branch = take_u64(bytes, mut at)?
     let hour = record.codec.take_u32_le(bytes, mut at)?.to_i32()
@@ -70,7 +81,6 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
     metrics.pool_bytes = take_u64(bytes, mut at)?
     metrics.dropped_frames = take_u64(bytes, mut at)?
     let before = decoder.head
-    if before is .Some(last) && last.branch == head.branch && last.hour >= head.hour { fail record.Invalid { why: "frame hour did not advance on its branch" } }
     let since: Option<i32> = if before is .Some(last) && !head.is_keyframe && last.branch == head.branch { .Some(last.hour) } else { .None }
     for id in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
@@ -82,6 +92,7 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
         decoder.tables[id] = if decoder.asked[id] { next } else { .NotAsked }
     }
     record.codec.finish(bytes, at)?
+    if before is .Some(last) && last.branch == head.branch && last.hour >= head.hour { fail record.Invalid { why: "frame hour did not advance on its branch" } }
     decoder.head = .Some(head)
     decoder.metrics = metrics
 }

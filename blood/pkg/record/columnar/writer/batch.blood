@@ -61,6 +61,8 @@ pub fn Batch.clear(mut batch: Batch) {
 }
 
 pub fn Batch.len(batch: Batch) -> u64 { batch.keys.len() }
+/// The keys of its rows, in the order in which they were given.
+pub fn Batch.keys_given(batch: Batch) -> [uint.U128] from { batch } { batch.keys.view_of() }
 
 /// Every row's number in this column becomes `value`, also of rows that the batch does not name. Rows that are new give it
 /// themselves.

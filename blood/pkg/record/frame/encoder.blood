@@ -34,15 +34,26 @@ pub enum Keeps {
     Rows
 }
 
-enum KeptRows {
-    Rows(record.tables.TableRows)
-    /// The same packed, for a table that nobody reads for a while.
-    Packed { bytes: Vec<u8>, raw: u64, count: u64 }
-    /// They were let go. The recording knows them.
+@derive(Copy, Eq)
+enum RowsAre {
+    Here
+    /// Packed, for a table that nobody reads for a while.
+    Packed { raw: u64, count: u64 }
+    /// Let go. The recording knows them.
     Gone
 }
 
-struct Kept { since: i32, rows: KeptRows }
+/// What is known of a table after the last frame.
+struct Kept {
+    /// The hour it was last written in, or nothing when the next hour can't build on it.
+    since: Option<i32>
+    are: RowsAre
+    /// Empty unless they are here.
+    rows: record.tables.TableRows
+    packed: Vec<u8>
+}
+
+fn Kept.nothing(table: record.tables.Table) -> Kept { Kept { since: .None, are: .Gone, rows: record.tables.TableRows.empty(table), packed: [] } }
 
 pub struct FrameEncoder {
     /// Tells the encoders of a collector apart.
@@ -51,7 +62,7 @@ pub struct FrameEncoder {
     branch: Option<u64>
     last_hour: Option<i32>
     keyframe_hour: Option<i32>
-    tables: Vec<Option<Kept>>
+    tables: Vec<Kept>
     /// The tables whose rows go into the frames. Of the others a frame says that they are left out.
     spooled: Vec<bool>
 }
@@ -59,7 +70,7 @@ pub struct FrameEncoder {
 /// `number` is another one for every encoder of a collector. `spooled` says of each table whether frames hold it.
 pub fn FrameEncoder.new(number: u64, move spooled: Vec<bool>) -> FrameEncoder {
     assert spooled.len() == record.tables.TABLE_COUNT
-    FrameEncoder { number, revision: 0, branch: .None, last_hour: .None, keyframe_hour: .None, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => Option<Kept>.None }, spooled }
+    FrameEncoder { number, revision: 0, branch: .None, last_hour: .None, keyframe_hour: .None, tables: Vec.from_fn(record.tables.TABLE_COUNT) { id => Kept.nothing(std.arena.Ordinal.of(id)) }, spooled }
 }
 
 /// The branch and the hour of the last frame.
@@ -84,19 +95,14 @@ priv fn FrameEncoder.follows(encoder: FrameEncoder, hour: i32) -> bool { encoder
 
 /// The rows of a table after the last frame, if they are kept and not packed.
 pub fn FrameEncoder.rows(encoder: FrameEncoder, table: record.tables.Table) -> Option<view record.tables.TableRows> from { encoder } {
-    let .Some(kept) = encoder.tables[std.arena.Ordinal.index(table)] else { return .None }
-    if kept.rows is .Rows(rows) { .Some(rows) } else { .None }
+    let id = std.arena.Ordinal.index(table)
+    if encoder.tables[id].are == .Here { .Some(encoder.tables[id].rows) } else { .None }
 }
 
-priv fn FrameEncoder.has_rows(encoder: FrameEncoder, table: record.tables.Table) -> bool {
-    let .Some(kept) = encoder.tables[std.arena.Ordinal.index(table)] else { return false }
-    !(kept.rows is .Gone)
-}
+priv fn FrameEncoder.has_rows(encoder: FrameEncoder, table: record.tables.Table) -> bool { encoder.tables[std.arena.Ordinal.index(table)].are != .Gone }
 
 /// The hour in which a table was last written.
-pub fn FrameEncoder.since(encoder: FrameEncoder, table: record.tables.Table) -> Option<i32> {
-    if encoder.tables[std.arena.Ordinal.index(table)] is .Some(kept) { .Some(kept.since) } else { .None }
-}
+pub fn FrameEncoder.since(encoder: FrameEncoder, table: record.tables.Table) -> Option<i32> { encoder.tables[std.arena.Ordinal.index(table)].since }
 
 /// What an hour of the collector may build on, or nothing when it must read the whole table.
 pub fn FrameEncoder.baseline(encoder: FrameEncoder, table: record.tables.Table, branch: u64, hour: i32, restarts: bool) -> Option<Baseline> {
@@ -145,7 +151,9 @@ pub struct TableMade {
     /// Nothing changed since the last frame.
     is_same: bool
     /// What changed, of a table in the spool that has rows to compare with.
-    changes: Option<record.rows.RowChanges>
+    changes: record.rows.RowChanges
+    /// Whether it was compared at all.
+    is_compared: bool
 }
 
 /// An hour that is ready to be written.
@@ -155,15 +163,20 @@ pub struct FrameMade {
     /// Room for the envelope, and the frame.
     pub bytes: std.bytes.Bytes
     same: Vec<bool>
-    changes: Vec<Option<record.rows.RowChanges>>
+    changes: Vec<record.rows.RowChanges>
+    compared: Vec<bool>
 }
 
 pub fn FrameMade.is_keyframe(made: FrameMade) -> bool { made.context.keyframe }
 /// Whether nothing changed in a table.
 pub fn FrameMade.is_same(made: FrameMade, table: record.tables.Table) -> bool { made.same[std.arena.Ordinal.index(table)] }
+/// What changed in a table that was compared with its rows of the last frame.
 pub fn FrameMade.changes(made: FrameMade, table: record.tables.Table) -> Option<view record.rows.RowChanges> from { made } {
-    if made.changes[std.arena.Ordinal.index(table)] is .Some(changes) { .Some(changes) } else { .None }
+    let id = std.arena.Ordinal.index(table)
+    if made.compared[id] { .Some(made.changes[id]) } else { .None }
 }
+
+priv fn no_changes() -> record.rows.RowChanges { record.rows.RowChanges { changed: [], gone: [] } }
 
 /// Refuses what doesn't build on the rows as they are now.
 priv fn FrameEncoder.check_since(encoder: FrameEncoder, context: FrameContext, since: Baseline, table: record.tables.Table) fails { Refused } {
@@ -204,7 +217,7 @@ fn put_reason(mut out: std.bytes.Bytes, reason: str) {
 pub fn FrameEncoder.make(encoder: FrameEncoder, context: FrameContext, table: record.tables.Table, given: TableGiven) -> TableMade fails { record.Invalid, Refused } {
     if context.encoder != encoder.number || context.revision != encoder.revision { fail refused("segment context does not name this encoder state") }
     let is_spooled = encoder.is_spooled(table)
-    let made = TableMade { context, bytes: std.bytes.Bytes.new(), is_same: false, changes: .None }
+    let made = TableMade { context, bytes: std.bytes.Bytes.new(), is_same: false, changes: no_changes(), is_compared: false }
     match given {
         .Rows(rows) => {
             check_whole(table, rows, context.hour)?
@@ -280,7 +293,8 @@ priv fn FrameEncoder.make_rows(encoder: FrameEncoder, mut made: TableMade, table
         put_same(mut made.bytes, since)
         made.is_same = true
     }
-    made.changes = .Some(found)
+    made.changes = found
+    made.is_compared = true
 }
 
 /// The one column that is filled without its rows is the hour a railway chose its repairs in.
@@ -307,7 +321,8 @@ pub fn FrameEncoder.prepare(mut encoder: FrameEncoder, move given: HourGiven, re
     out.push_u64_le(given.metrics.pool_bytes)
     out.push_u64_le(given.metrics.dropped_frames)
     let same: Vec<bool> = Vec.filled(record.tables.TABLE_COUNT, false)
-    let changes: Vec<Option<record.rows.RowChanges>> = Vec.from_fn(record.tables.TABLE_COUNT) { _ => Option<record.rows.RowChanges>.None }
+    let changes: Vec<record.rows.RowChanges> = Vec.from_fn(record.tables.TABLE_COUNT) { _ => no_changes() }
+    let compared: Vec<bool> = Vec.filled(record.tables.TABLE_COUNT, false)
     for id in 0..record.tables.TABLE_COUNT {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
         if !is_stored(table, given.mode) {
@@ -331,12 +346,13 @@ pub fn FrameEncoder.prepare(mut encoder: FrameEncoder, move given: HourGiven, re
                 Refused { why } => fail refused("${table.name()}: $why")
             }
         }
-        let TableMade { bytes, is_same, changes: found, .. } = move made
+        let TableMade { bytes, is_same, changes: found, is_compared, .. } = move made
         out.push_bytes(bytes)
         same[id] = is_same
         changes[id] = move found
+        compared[id] = is_compared
     }
-    FrameMade { given, context, bytes: out, same, changes }
+    FrameMade { given, context, bytes: out, same, changes, compared }
 }
 
 /// Unpacks the rows that this hour compares with.
@@ -353,13 +369,13 @@ pub fn FrameEncoder.pack(mut encoder: FrameEncoder, table: record.tables.Table) 
     let .Some(rows) = encoder.rows(table) else { return false }
     let raw = std.bytes.Bytes.new()
     if (try rows.put(mut raw)) is .Err(_) || raw.len() < WORTH_PACKING { return false }
-    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: -3 }) catch { _ => return false }
+    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: -3, window_log: 0, long_distance: false }) catch { _ => return false }
     let bytes: Vec<u8> = []
     let done = try packer.pack(raw.view_of(), mut bytes)
     packer.close()
     if done is .Err(_) || bytes.len() * 4 >= raw.len() * 3 { return false }
-    let since = encoder.since(table) ?? 0
-    encoder.tables[id] = .Some(Kept { since, rows: .Packed { bytes, raw: raw.len(), count: rows.len() } })
+    let are: RowsAre = .Packed { raw: raw.len(), count: rows.len() }
+    encoder.tables[id] = Kept { since: encoder.tables[id].since, are, rows: record.tables.TableRows.empty(table), packed: bytes }
     true
 }
 
@@ -368,23 +384,22 @@ priv const WORTH_PACKING: u64 = 131_072
 /// Has the rows of a table at hand again.
 pub fn FrameEncoder.unpack(mut encoder: FrameEncoder, table: record.tables.Table) needs { codec.zstd.Library } {
     let id = std.arena.Ordinal.index(table)
-    let .Some(kept) = encoder.tables[id] else { return }
-    let .Packed { bytes, raw, count } = kept.rows else { return }
-    let since = kept.since
+    let .Packed { raw, count } = encoder.tables[id].are else { return }
     let whole: Vec<u8> = Vec.filled(raw, 0)
     let unpacker = codec.zstd.Unpacker.open()
-    let done = try unpacker.unpack(bytes, mut whole[..])
+    let done = try unpacker.unpack(encoder.tables[id].packed, mut whole[..])
     unpacker.close()
-    let at: u64 = 0
-    let rows = try record.tables.TableRows.take(table, count, whole, mut at)
     // What this program packed itself can only be damaged by damaged memory.
-    assert done == .Ok(raw) && at == raw
-    if move rows is .Ok(rows) { encoder.tables[id] = .Some(Kept { since, rows: .Rows(rows) }) } else { assert false }
+    assert done is .Ok(length) && length == raw
+    let at: u64 = 0
+    let taken = try record.tables.TableRows.take(table, count, whole, mut at)
+    assert taken.is_ok() && at == raw
+    if move taken is .Ok(rows) { encoder.tables[id] = Kept { since: encoder.tables[id].since, are: .Here, rows, packed: [] } }
 }
 
 /// Makes the hour the last one. `keeps` says what stays of each table. Returns rows that nobody needs any more, for a thread that
 /// has the time to free them.
-pub fn FrameEncoder.commit(mut encoder: FrameEncoder, move made: FrameMade, keeps: record.tables.Table -> Keeps) -> Vec<record.tables.TableRows> needs { codec.zstd.Library } fails { Refused } {
+pub fn FrameEncoder.commit(mut encoder: FrameEncoder, move made: FrameMade, keeps: record.tables.Table -> Keeps) -> Vec<record.tables.TableRows> fails { Refused } {
     if made.context.encoder != encoder.number || made.context.revision != encoder.revision { fail refused("prepared frame no longer names the encoder baseline") }
     let FrameMade { given, context, same, .. } = move made
     let HourGiven { tables, hour, branch, .. } = move given
@@ -401,50 +416,48 @@ pub fn FrameEncoder.commit(mut encoder: FrameEncoder, move made: FrameMade, keep
     gone
 }
 
-priv fn FrameEncoder.commit_table(mut encoder: FrameEncoder, id: u64, move given: TableGiven, is_same: bool, keeps: Keeps, hour: i32, mut gone: Vec<record.tables.TableRows>) needs { codec.zstd.Library } fails { Refused } {
-    let before = std.mem.replace(mut encoder.tables[id], .None)
-    let had = before.is_some()
-    let old: Option<KeptRows> = if move before is .Some(kept) { .Some(kept.rows) } else { .None }
-    if keeps == .Nothing { return release(move old, move given, mut gone) }
-    if is_same && had {
-        let rows: KeptRows = if move old is .Some(rows) { rows } else { .Gone }
-        if keeps == .Name && !(rows is .Gone) {
-            release(.Some(rows), move given, mut gone)
-            encoder.tables[id] = .Some(Kept { since: hour, rows: .Gone })
-        } else {
-            release(.None, move given, mut gone)
-            encoder.tables[id] = .Some(Kept { since: hour, rows })
-        }
+priv fn FrameEncoder.commit_table(mut encoder: FrameEncoder, id: u64, move given: TableGiven, is_same: bool, keeps: Keeps, hour: i32, mut gone: Vec<record.tables.TableRows>) fails { Refused } {
+    let table: record.tables.Table = std.arena.Ordinal.of(id)
+    let before = std.mem.replace(mut encoder.tables[id], Kept.nothing(table))
+    let is_known = before.since.is_some()
+    let Kept { are, rows: old, packed, .. } = move before
+    if is_same && is_known && keeps != .Nothing {
+        gone.push(rows_in(table, move given))
+        encoder.tables[id] = if keeps == .Rows { Kept { since: .Some(hour), are, rows: old, packed } } else { Kept { since: .Some(hour), ..Kept.nothing(table) } }
         return
     }
-    let next: Option<KeptRows> = match move given {
-        .Rows(rows) => {
-            release(move old, .NotRecorded, mut gone)
-            if keeps == .Name {
-                gone.push(move rows)
-                .Some(.Gone)
-            } else { .Some(.Rows(rows)) }
-        }
-        .Part { slice, fill, .. } => {
-            if keeps == .Rows && move old is .Some(.Rows(rows)) {
-                let places = slice.stretches(rows)
-                let TableSlice { rows: fresh, .. } = move slice
-                let merged = record.tables.TableRows.replaced(move rows, places, move fresh) catch { record.Invalid { why } => fail refused(why) }
-                if fill is .Some(fill) { merged = filled(move merged, fill.value) }
-                .Some(.Rows(merged))
-            } else { .Some(.Gone) }
-        }
-        _ => .None
+    if keeps == .Rows && are == .Here && given is .Part { .. } {
+        let .Part { slice, fill, .. } = move given else { return }
+        let places = slice.stretches(old)
+        let TableSlice { rows: fresh, .. } = move slice
+        let merged = record.tables.TableRows.replaced(move old, places, move fresh) catch { record.Invalid { why } => fail refused(why) }
+        if fill is .Some(fill) { merged = filled(move merged, fill.value) }
+        encoder.tables[id] = Kept { since: .Some(hour), are: .Here, rows: merged, packed: [] }
+        return
     }
-    if move next is .Some(rows) { encoder.tables[id] = .Some(Kept { since: hour, rows }) }
+    gone.push(move old)
+    // Later hours can build on a table that was given whole, or whose change the recording takes.
+    let can_follow = keeps != .Nothing && (given is .Rows(_) | .Part { .. })
+    let is_whole = given is .Rows(_)
+    let rows = rows_in(table, move given)
+    if can_follow && is_whole && keeps == .Rows {
+        encoder.tables[id] = Kept { since: .Some(hour), are: .Here, rows, packed: [] }
+        return
+    }
+    gone.push(move rows)
+    if can_follow { encoder.tables[id].since = .Some(hour) }
 }
 
-priv fn release(move old: Option<KeptRows>, move given: TableGiven, mut gone: Vec<record.tables.TableRows>) {
-    if move old is .Some(.Rows(rows)) { gone.push(rows) }
+/// The rows that were given, or none.
+priv fn rows_in(table: record.tables.Table, move given: TableGiven) -> record.tables.TableRows {
     match move given {
-        .Rows(rows) => gone.push(rows)
-        .Truncated { rows, .. } => gone.push(rows)
-        _ => ()
+        .Rows(rows) => rows
+        .Truncated { rows, .. } => rows
+        .Part { slice, .. } => {
+            let TableSlice { rows, .. } = move slice
+            rows
+        }
+        _ => record.tables.TableRows.empty(table)
     }
 }
 

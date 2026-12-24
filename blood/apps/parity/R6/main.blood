@@ -1,0 +1,41 @@
+/// `parity_r6 COMMAND FOLDER ..`: the collector's journal and spool against what spool.rs wrote with the Rust app's own code.
+namespace parity_r6
+
+const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust"
+
+struct Differs { why: str }
+
+fn differs(why: str) -> Differs { Differs { why: why.clone() } }
+
+/// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 || !(args[0] == "hours" || args[0] == "damaged") {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let good = true
+    for folder in args.slice(1, args.len()) {
+        let said = provide { codec.zstd.Library } { if args[0] == "hours" { try compare_hours(folder) } else { try compare_damaged(folder) } }
+        match said {
+            .Ok(told) => out.push_str("$folder: $told, 0 differ\n")
+            .Err(Differs { why }) => {
+                good = false
+                out.push_str("$folder: DIFFERS: $why\n")
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    if good { 0 } else { 1 }
+}
+
+fn read_whole(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Differs } { std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Differs { why: "cannot read $path" } } }
+
+/// The names of the files in a folder, in order.
+fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Differs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => fail Differs { why: "cannot list $folder" } }
+    let names: Vec<str> = [entry.name.clone() for entry in entries]
+    names.sort()
+    names
+}

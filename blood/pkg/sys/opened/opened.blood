@@ -36,11 +36,7 @@ pub enum How {
 /// Opens a file for reading and writing, as its only writer. Others may read it, rename it and delete it meanwhile. The Rust app's
 /// writers are kept out by Windows, because they share nothing with a writer, and ours by the mark.
 pub fn write_alone(path: str, how: How) -> std.os.Fd needs { Native, std.sys.Fs } fails { Refused } {
-    if how != .New && (try std.sys.Fs.open(path, .Read)) is .Ok(looked) {
-        let is_written = number_of(looked) { number => Native.by_a_writer(number).to_u64() } != 0
-        std.sys.Fs.close_quiet(move looked)
-        if is_written { fail .Busy { path: path.clone() } }
-    }
+    if how != .New && has_writer(path) { fail .Busy { path: path.clone() } }
     let file = std.sys.Fs.open(path, match how { .Existing => .ReadWrite, .New => .ReadWriteCreateNew, .Either => .ReadWriteCreate }) catch { error => fail .File(error) }
     // Whoever renamed or replaced it between the two steps may write it as well.
     let is_ours = number_of(file) { number => Native.claim(number).to_u64() } != 0
@@ -51,14 +47,31 @@ pub fn write_alone(path: str, how: How) -> std.os.Fd needs { Native, std.sys.Fs 
     file
 }
 
+/// Whether another program writes the file, as far as the system can tell.
+priv fn has_writer(path: str) -> bool needs { Native, std.sys.Fs } {
+    let looked = try std.sys.Fs.open(path, .Read)
+    match move looked {
+        .Ok(file) => {
+            let is_written = number_of(file) { number => Native.by_a_writer(number).to_u64() } != 0
+            std.sys.Fs.close_quiet(move file)
+            is_written
+        }
+        .Err(_) => false
+    }
+}
+
 /// The same open file once more, for reading, whatever its name is by now. None when it has no name any more.
 pub fn read_again(file: std.os.Fd) -> Option<std.os.Fd> needs { Native, std.sys.Fs } {
     // It may get another name between asking for it and opening it, but not again and again.
     for _ in 0..3u8 {
         let .Some(path) = path_of(file) else { return .None }
-        if (try std.sys.Fs.open(path, .Read)) is .Ok(again) {
-            if are_same(file, again) { return .Some(move again) }
-            std.sys.Fs.close_quiet(move again)
+        let opened = try std.sys.Fs.open(path, .Read)
+        match move opened {
+            .Ok(again) => {
+                if are_same(file, again) { return .Some(move again) }
+                std.sys.Fs.close_quiet(move again)
+            }
+            .Err(_) => ()
         }
     }
     .None

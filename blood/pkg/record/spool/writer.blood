@@ -1,0 +1,160 @@
+/// Writes the spool. Every record is with the system when its call returns, so nothing is lost when the program ends. Against a
+/// power cut the file also has to reach the disk: at the first frame of a segment, when the collector lets go of the game, and every
+/// few seconds, which the caller does on a thread of its own because it can take long.
+namespace record.spool
+
+/// How often a segment is brought to the disk while it grows.
+pub const SYNC_EVERY_NS: u64 = 5_000_000_000
+
+/// Why the spool was not written on.
+pub enum Failed {
+    Wrong { why: str }
+    File(std.sys.IoError)
+}
+
+pub fn Failed.text(failed: Failed) -> str {
+    match failed {
+        .Wrong { why } => why.clone()
+        .File(error) => std.text.show(error)
+    }
+}
+
+/// A record that is ready to be written. Making one takes no file, so another thread may do it.
+pub struct Sealed {
+    bytes: Vec<u8>
+    of: SealedOf
+}
+
+priv enum SealedOf { Frame(record.frame.FrameHead), Record(SpoolRecord) }
+
+pub fn Sealed.record(record_: SpoolRecord) -> Sealed needs { codec.zstd.Library } fails { record.Invalid } { Sealed { bytes: record_.encode()?, of: .Record(record_.clone()) } }
+
+/// Takes the bytes of a frame out of the hour that was made.
+pub fn Sealed.frame(mut made: record.frame.FrameMade) -> Sealed fails { record.Invalid } {
+    let head = record.frame.FrameHead { branch: made.given.branch, hour: made.given.hour, is_keyframe: made.is_keyframe(), mode: made.given.mode }
+    seal_frame(mut made.bytes)?
+    Sealed { bytes: std.mem.replace(mut made.bytes, std.bytes.Bytes.new()).into_vec(), of: .Frame(head) }
+}
+
+/// The hours that a gap says are missing.
+pub fn Sealed.gap(sealed: Sealed) -> Option<record.records.Gap> { if sealed.of is .Record(.Gap(gap)) { .Some(gap.clone()) } else { .None } }
+
+pub fn Sealed.len(sealed: Sealed) -> u64 { sealed.bytes.len() }
+
+priv fn Sealed.accept(sealed: Sealed, mut state: SegmentState) fails { record.Invalid } {
+    match sealed.of {
+        .Frame(head) => state.accept_frame(head)?
+        .Record(held) => state.accept(held)?
+    }
+}
+
+/// How far the spool is with the system: the segment, and how much of it.
+@derive(Copy, Eq)
+pub struct Watermark { pub segment: u32, pub bytes: u64, pub frames: u64 }
+
+pub linear struct SpoolWriter {
+    folder: str
+    file: Option<std.os.Fd>
+    state: SegmentState
+    /// The number of the next segment.
+    next: u32
+    at: u64
+    synced_at: u64
+    mark: Option<Watermark>
+}
+
+/// Writes segments from `next` on into a folder that is there.
+pub fn SpoolWriter.new(folder: str, next: u32) -> SpoolWriter { SpoolWriter { folder: folder.clone(), file: .None, state: SegmentState.new(), next, at: 0, synced_at: 0, mark: .None } }
+
+pub fn SpoolWriter.is_open(writer: SpoolWriter) -> bool { writer.file.is_some() }
+pub fn SpoolWriter.mark(writer: SpoolWriter) -> Option<Watermark> { writer.mark }
+
+fn wrong(why: str) -> Failed { .Wrong { why: why.clone() } }
+
+/// Begins a segment. `records` tell its session or branch, and with `has_frame` the last one is a frame that needs no other, which is
+/// on the disk when this returns. `now` is a clock in nanoseconds. After a failure no segment is open.
+pub fn SpoolWriter.start(mut writer: SpoolWriter, records: [Sealed], has_frame: bool, now: u64) needs { std.sys.Fs } fails { Failed } {
+    let context = if has_frame { records.len().saturating_sub(1) } else { records.len() }
+    let ends_right = !has_frame || (context > 0 && records[context].of is .Frame(head) && head.is_keyframe)
+    if writer.is_open() || records.is_empty() || !ends_right { fail wrong("segment start needs closed output and valid context") }
+    let state = SegmentState.new()
+    for i in 0..records.len() {
+        let may_not_begin = records[i].of is .Frame(_) | .Record(.Control(.Detach { .. } | .Partial { .. }))
+        if i < context && may_not_begin { fail wrong("segment context contains frame or detach") }
+        records[i].accept(mut state) catch { record.Invalid { why } => fail .Wrong { why } }
+    }
+    if writer.next == std.u32.MAX { fail wrong("segment index exhausted") }
+    let number = writer.next
+    writer.next += 1
+    let file = std.sys.Fs.open(std.path.join(writer.folder, segment_name(number)), .CreateNew) catch { error => fail .File(error) }
+    if std.mem.replace(mut writer.file, .Some(move file)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+    writer.at = 0
+    let frames: u64 = if writer.mark is .Some(mark) { mark.frames } else { 0 }
+    for sealed in records { writer.write(number, sealed, mut frames)? }
+    if has_frame { writer.sync(now)? }
+    writer.state = state
+}
+
+/// Adds a record to the open segment.
+pub fn SpoolWriter.append(mut writer: SpoolWriter, sealed: Sealed, now: u64) needs { std.sys.Fs } fails { Failed } {
+    if !writer.is_open() { fail wrong("no writable segment; restart with context and a keyframe") }
+    let must_last = sealed.of is .Record(.Control(.Detach { .. })) || (writer.state.needs_keyframe && sealed.of is .Frame(_))
+    sealed.accept(mut writer.state) catch { record.Invalid { why } => fail .Wrong { why } }
+    let frames: u64 = if writer.mark is .Some(mark) { mark.frames } else { 0 }
+    writer.write(writer.next - 1, sealed, mut frames)?
+    if must_last { writer.sync(now)? }
+}
+
+priv fn SpoolWriter.write(mut writer: SpoolWriter, segment: u32, sealed: Sealed, mut frames: u64) needs { std.sys.Fs } fails { Failed } {
+    let done = if writer.file is .Some(file) { try std.sys.Fs.write_at(file, writer.at, sealed.bytes) } else { return }
+    if done is .Err(error) {
+        writer.let_go()
+        fail .File(error)
+    }
+    writer.at += sealed.bytes.len()
+    if sealed.of is .Frame(_) { frames += 1 }
+    writer.mark = .Some(Watermark { segment, bytes: writer.at, frames })
+}
+
+/// Has the open segment on the disk when it returns.
+pub fn SpoolWriter.sync(mut writer: SpoolWriter, now: u64) needs { std.sys.Fs } fails { Failed } {
+    let done = if writer.file is .Some(file) { try std.sys.Fs.sync(file, .Ordered) } else { return }
+    if done is .Err(error) {
+        writer.let_go()
+        fail .File(error)
+    }
+    writer.synced_at = now
+}
+
+/// Whether the segment should reach the disk by now. The caller then syncs `file_to_sync` on another thread, and tells `sync_failed`
+/// when that didn't work.
+pub fn SpoolWriter.is_sync_due(mut writer: SpoolWriter, now: u64) -> bool {
+    if !writer.is_open() || now.saturating_sub(writer.synced_at) < SYNC_EVERY_NS { return false }
+    writer.synced_at = now
+    true
+}
+
+/// The open segment once more, for a thread that brings it to the disk while this one writes on.
+pub fn SpoolWriter.file_to_sync(writer: SpoolWriter) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
+    if !writer.is_open() { fail wrong("no writable segment") }
+    std.sys.Fs.open(std.path.join(writer.folder, segment_name(writer.next - 1)), .WriteOnly) catch { error => fail .File(error) }
+}
+
+/// The disk took no more. The segment ends where it is, and the next record needs a new one.
+pub fn SpoolWriter.sync_failed(mut writer: SpoolWriter) needs { std.sys.Fs } { writer.let_go() }
+
+/// Ends the segment, with all of it on the disk.
+pub fn SpoolWriter.finish(mut writer: SpoolWriter, now: u64) needs { std.sys.Fs } fails { Failed } {
+    writer.sync(now)?
+    writer.let_go()
+}
+
+priv fn SpoolWriter.let_go(mut writer: SpoolWriter) needs { std.sys.Fs } {
+    if std.mem.replace(mut writer.file, .None) is .Some(file) { std.sys.Fs.close_quiet(move file) }
+    writer.state = SegmentState.new()
+}
+
+pub fn SpoolWriter.close(move writer: SpoolWriter) needs { std.sys.Fs } {
+    let SpoolWriter { file, .. } = move writer
+    if move file is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}

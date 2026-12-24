@@ -86,33 +86,37 @@ fn TableSlice.check(slice: TableSlice, table: record.tables.Table) fails { recor
 }
 
 /// The places of the rows of `old` that the slice covers, as stretches in order.
-fn TableSlice.stretches(slice: TableSlice, old: record.tables.TableRows) -> Vec<(u64, u64)> {
-    let bits = old.table().key_bits()
+fn TableSlice.stretches(slice: TableSlice, old: record.tables.TableRows) -> Vec<(u64, u64)> { slice.places(old.table().key_bits(), old.len()) { at => old.key(at) } }
+
+/// The same for `count` keys that rise.
+pub fn TableSlice.places(slice: TableSlice, bits: u64, count: u64, key_at: u64 -> uint.U128) -> Vec<(u64, u64)> {
     let found: Vec<(u64, u64)> = []
-    for range in slice.ranges { found.push((place_in_rows(old, range.from), place_in_rows(old, range.until))) }
+    for range in slice.ranges {
+        let from = first_from(count, range.from, key_at)
+        found.push((from, first_from(count, range.until, key_at)))
+    }
     let next: u64 = 0
     for owner in slice.owners {
-        let from = uint.U128.from_u32(owner).shl(bits.saturating_sub(32))
-        while next < slice.keys.len() && slice.keys[next].lt(from) {
-            push_place(mut found, old, slice.keys[next])
+        let first = uint.U128.from_u32(owner).shl(bits.saturating_sub(32))
+        while next < slice.keys.len() && slice.keys[next].lt(first) {
+            push_place(mut found, count, slice.keys[next], key_at)
             next += 1
         }
+        let from = first_from(count, first, key_at)
         // The owner behind the last one has no key: its first would not fit.
-        let until = if owner == std.u32.MAX { old.len() } else { place_in_rows(old, uint.U128.from_u64(owner.to_u64() + 1).shl(bits.saturating_sub(32))) }
-        found.push((place_in_rows(old, from), until))
+        let until = if owner == std.u32.MAX { count } else { first_from(count, uint.U128.from_u64(owner.to_u64() + 1).shl(bits.saturating_sub(32)), key_at) }
+        found.push((from, until))
     }
     while next < slice.keys.len() {
-        push_place(mut found, old, slice.keys[next])
+        push_place(mut found, count, slice.keys[next], key_at)
         next += 1
     }
     found
 }
 
-priv fn place_in_rows(rows: record.tables.TableRows, key: uint.U128) -> u64 { first_from(rows.len(), key) { at => rows.key(at) } }
-
-priv fn push_place(mut found: Vec<(u64, u64)>, old: record.tables.TableRows, key: uint.U128) {
-    let at = place_in_rows(old, key)
-    if at < old.len() && old.key(at) == key { found.push((at, at + 1)) }
+priv fn push_place(mut found: Vec<(u64, u64)>, count: u64, key: uint.U128, key_at: u64 -> uint.U128) {
+    let at = first_from(count, key, key_at)
+    if at < count && key_at(at) == key { found.push((at, at + 1)) }
 }
 
 /// One number that every row of a column gets, also those that the slice doesn't name.
