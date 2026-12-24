@@ -74,6 +74,7 @@ REST = 600
 SWINGING = 16
 CREEPING = 2000
 TRIES = 6
+SETTLED = 120
 PIECE = 0.5
 NO_TIME = 1e-6
 BETWEEN_TURNS = 0.1
@@ -108,6 +109,15 @@ def without_threads(value):
     if isinstance(value, dict):
         return {name: "(masked)" if name == "side" and "waiting" in value else without_threads(part) for name, part in value.items()}
     return [without_threads(part) for part in value] if isinstance(value, list) else value
+
+
+def written(data, texts):
+    """Whether all of `texts` stand in the JSON files below `data`. A file that is just being replaced can't be read: not yet."""
+    try:
+        whole = "".join(path.read_text(encoding="utf-8") for path in data.rglob("*.json"))
+    except OSError:
+        return False
+    return all(text in whole for text in texts)
 
 
 class App:
@@ -191,15 +201,21 @@ class App:
 
     def profile(self):
         """Settings that name the content stack, for the session to start with: made by a short session before it. Without
-        them, and whatever is set later, a session reads the game that is installed on this computer."""
+        them, and whatever is set later, a session reads the game that is installed on this computer. The app writes them a
+        moment after it has answered, so the session is only stopped when they stand in its files."""
         if not self.stack:
             return []
         first = self.told(["session", "start", "profile", "--keep"], keep=False)
         folders = [word for part, folder in self.stack.items() for word in ("--set", f"folders.{part}={folder}")]
         self.told(["app", "settings", *folders, "--session", "profile"], keep=False)
+        data, named, end = Path(first["folder"]) / "data", [json.dumps(str(folder))[1:-1] for folder in self.stack.values()], time.monotonic() + SETTLED
+        while not written(data, named):
+            if time.monotonic() > end:
+                raise Refused(f"the app has not written {' and '.join(named)} into its settings within {SETTLED} seconds")
+            time.sleep(BETWEEN_TURNS)
         self.told(["session", "stop", "profile"], keep=False)
-        for path in (Path(first["folder"]) / "data").rglob("*.json"):
-            target = self.data / path.relative_to(Path(first["folder"]) / "data")
+        for path in data.rglob("*.json"):
+            target = self.data / path.relative_to(data)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
         return ["--from-profile"]
