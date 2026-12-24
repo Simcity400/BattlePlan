@@ -1,10 +1,10 @@
 Unit X8: pkg/codec/webp, animated WebP without libwebp
-commit     3d4f5388ce on blood/webp, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged into it. Behind it only parity/X8.toml and this file.
+commit     3d4f5388ce on blood/webp, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged into it. Behind it only wording and merges.
 reference  libwebp 1.5.0 as webp-animation 0.10.0 calls it (libs/libwebp.toml), built by apps/parity/X8/build.py
 compiler   the pin of blood/toolchain/pin.toml; the patched one checks and tests the package, and its program went through the whole set
 readers    four agents that wrote none of it read 3cdbe6f853 (bytes, safety, speed, readability): no wrong file, no crash. A fifth read the
-           repairs, 7dd4ac2afe. What the fifth found is repaired in 6 places (tests, film_bytes, logarithm, two constants, two functions that
-           stand alone, one derive); those lines were compared and tested as below but had no reader of their own.
+           repairs, 7dd4ac2afe, and a sixth what was repaired after that, up to 9c4a8766be: "holds", with four remarks on wording that are
+           followed since.
 
 COMPARED   python compare.py REFERENCE X8 FOLDER --watched WATCHED        whole files on 1 and on 4 threads, then the planes
     set      3,297 cases of 2,772 made films, 39 of them refusals         0 differ      also with the patched compiler's program

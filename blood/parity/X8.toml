@@ -32,8 +32,8 @@ Are the kernels still in one piece? Ask this of every program that holds the enc
 Is it faster? Ten minutes on a busy computer.
   python times.py WORK/build/X8.exe FRAMES --raw WORK/times.tsv
   python times.py WORK/build/X8.exe FRAMES --slowed 30 --settings 75 --threads 1 4        does this see a difference of 3 percent?
-On 25 December 2026, on a Ryzen 7 9800X3D of which other programs took 92 percent, 152 of 162 rows said faster and 10 not shown, all ten films of
-the small sizes on four cores, six pairs each. Asked again with 24 pairs they all said faster. Blood took this share of C, at quality 75 and with a
+On 25 December 2026, on a Ryzen 7 9800X3D of which other programs took 92 percent, 152 of 162 rows said faster and 10 not shown, all ten with
+films of the small sizes on four cores, six pairs each. Asked again with 24 pairs they all said faster. Blood took this share of C, at quality 75 and with a
 wished size, from the best film to the worst:
                                                     1920x1080       960x540         480x270
   one thread, cycles                                0.18 to 0.34    0.24 to 0.35    0.31 to 0.42

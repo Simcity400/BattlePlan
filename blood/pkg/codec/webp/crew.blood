@@ -34,8 +34,8 @@ pub struct Crew {
     pub stop: view std.sync.Atomic<bool>
 }
 
-/// The memory that a film of the app takes while it is written, measured on its pages and maps and rounded up. The finished file comes on top,
-/// twice at the end. Pictures of pure noise can take four times as much. When there is no more memory the program ends, so ask before.
+/// The memory that a film of the app takes while it is written, measured on a map with a moving camera and rounded up. The finished file comes
+/// on top, twice at the end. Pictures of pure noise can take four times as much. When there is no more memory the program ends, so ask before.
 pub fn film_bytes(width: u64, height: u64, threads: u64) -> u64 {
     let others = threads.saturating_sub(1)
     width * height * (40 + 17 * others) + others * (3 << 20)
