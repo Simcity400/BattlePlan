@@ -172,6 +172,8 @@ pub fn view(app: &App, at: usize) -> String {
     let mut say = |name: &str, text: String| out.push(format!("{name}: {text}"));
     say("place", format!("{} {} {}", j(&app.page()), app.reviewing_folders(), app.changes()));
     let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed());
+    let speed = app.playback().speed();
+    say("clock", format!("{} {} {} {} {}", app.playback().can_play(), j(&app.playback().replays_from()), speed.is_preset(), j(&app.slot_mode(1)), j(&app.map_borrowed())));
     say("speed", format!("{} {} {} {:?} {}", surface.speed_name(), scale.spoken(chosen), scale.hover((at % 5 + 1) as u8), scale.level_of(chosen), scale.missing().unwrap_or("-")));
     let (tag, slot) = app.map_observer();
     say("observer", format!("{} {}", j(&tag), j(&slot)));
@@ -204,21 +206,35 @@ pub fn view(app: &App, at: usize) -> String {
     say("placements", j(pages.placements()));
     let key = Key::EVERY[at % Key::EVERY.len()];
     let overriding: Vec<String> = pages.overriding(key).iter().map(|held| format!("{} {} {} {}", held.page.0, held.layout.0, held.placement.0, j(&held.option))).collect();
-    say("overriding", format!("{} {}", key.id(), overriding.join(",")));
+    let widgets = app.settings().value().widgets.clone();
+    say("overriding", format!("{} {} {} {} {}", key.id(), overriding.join(","), key.switched(), key.value_label(widgets.token(key)), j(&widgets.table_ranks())));
+    if let Some(first) = pages.placements().first() {
+        let room = app.page_room();
+        let cell = app_state::layout::Cell { y: first.cell.y + 3, x: app_state::share::Share::new(at as u32 % 4, 4), ..first.cell };
+        let seen = pages.fitted(room);
+        say("moved", j(&pages.preview(room, &seen, first.id, cell)));
+    }
     for placement in pages.placements() {
         let player = (at % 2 == 0).then_some("GER");
         let resolved = app.resolve_country(placement, player).map_or_else(|| "-".to_owned(), |resolved| format!("{} {}", resolved.option, bound(&resolved.bound)));
         let catalogue = pages.catalogue();
         let header = app.followed(app.role_for(placement.reads));
         let named = catalogue.named_title(placement).map_or_else(|| "-".to_owned(), |title| title.into_owned());
-        say("widget", format!("{} {resolved} {} {} {} {named}", placement.id.0, catalogue.follows_header(placement), j(&catalogue.unavailable(placement)), j(&catalogue.effective_options(placement, header, player))));
+        let own: Vec<bool> = catalogue.view(&placement.view).map(|entry| entry.options.iter().map(|option| app_state::layout::Catalogue::overridden(placement, option)).collect()).unwrap_or_default();
+        say("widget", format!("{} {resolved} {} {} {} {} {} {named}", placement.id.0, j(&own), j(&placement.stacked()), catalogue.follows_header(placement), j(&catalogue.unavailable(placement)), j(&catalogue.effective_options(placement, header, player))));
     }
     let export = app.export();
     say("export", format!("{} {} {} {} {}", export.behind(), j(&export.selected()), export.can_undo(), export.can_redo(), exporting(export.state())));
+    if let Exporting::Configuring { job: held, .. } = export.state() {
+        let shift = at as f32 % 7.0 / 10.0;
+        let crop = app_state::export::Crop { x: shift, y: 0.1, width: 0.5, height: 0.6 };
+        say("framing", j(&held.fixed_framing(crop, app_state::map::Place { x: 1.0, z: 2.0, height: 300.0 }, 1.5)));
+    }
     let theme = app.theme();
     say("theme", format!("{} {} {}", j(&theme.unsaved()), j(&theme.draft()), j(&theme.half())));
     let details = app.details();
     say("details", format!("{} {} {} {} {}", details.kind(), j(details.windows()), details.leased(), j(&details.viewport()), j(&details.shown())));
+    say("top", format!("{} {}", j(&details.top().map(|window| window.id)), extent(app.timeline_span())));
     let prompt = app.prompt().map_or_else(|| "-".to_owned(), |prompt| format!("{} | {} | {} | {} | {} {}", prompt.title, prompt.detail, prompt.discard, prompt.keep, prompt.save, prompt.loses));
     say("leaving", format!("{} {prompt}", j(&app.leaving().due())));
     say("files", j(&app.files().job()));
@@ -240,7 +256,7 @@ pub fn view(app: &App, at: usize) -> String {
         let Some((recording, _)) = Slot::shown(slot) else { continue };
         let to: Vec<String> = recording.branches.iter().map(|branch| j(&app.history_destination(branch))).collect();
         let colour = app.notes().value().colour(&recording.id, "axis").map(|rgb| [rgb.0, rgb.1, rgb.2]);
-        say("histories", format!("{} {} {} {}", to.join(","), app.notes().value().name(recording), j(&colour), j(&app.edits().flag(&recording.id))));
+        say("histories", format!("{} {} {} {} {}", to.join(","), j(&app.notes().value().country_colours(&recording.id)), app.notes().value().name(recording), j(&colour), j(&app.edits().flag(&recording.id))));
     }
     say("resolving", app.header_resolving().to_string());
     out.join("\n")

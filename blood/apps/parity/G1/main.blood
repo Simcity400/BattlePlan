@@ -34,10 +34,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    try { run(args)?; 0u8 } catch {
-        Failed { message } => {
-            std.sys.Stdio.eprintln(message)
-            1u8
+    provide { sys.maths.C64 } {
+        try { run(args)?; 0u8 } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln(message)
+                1u8
+            }
         }
     }
 }
@@ -46,7 +48,7 @@ priv fn behind(options: Vec<str>, word: str) -> Option<str> {
     if at is .Some(i) && i + 1 < options.len() { .Some(options[i + 1].clone()) } else { .None }
 }
 priv fn whole(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no number" } } }
-priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C64 } fails { Failed } {
     let sheet = Sheet { out: std.bytes.Bytes.new(), only: behind(options, "--only"), full: options.contains("--full"), count: 0, part: 0, parts: 1 }
     if behind(options, "--part") is .Some(part) {
         let pair = part.split("/")
@@ -79,7 +81,8 @@ fn unread(what: str, refused: game.json.Unread) -> Failed { Failed { message: "$
 /// JSON of a value, short for the many places that tell one.
 fn j<T: game.json.Serde>(x: T) -> str { game.json.to_text<T>(x) }
 
-fn tell_listed(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
+priv fn mode_text(mode: draw.style.Mode) -> str { if mode is .Dark { "Dark" } else { "Light" } }
+fn tell_listed(folder: str, mut sheet: Sheet) needs { std.sys.Fs, sys.maths.C64 } fails { Failed } {
     let all: Vec<settings.choices.Settings> = [settings.choices.Settings.new()]
     for name in files(folder, "settings-")? {
         let held = settings.machine.restored<settings.choices.Settings>(read_file("$folder/$name")?)
@@ -90,6 +93,22 @@ fn tell_listed(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Faile
                 own.folders.recordings = .Some(settings.paths.Path.of("D:\\campaigns"))
             }
             all.push(own)
+        }
+    }
+    let design = draw.style.Design.built_in()
+    for at in 0..all.len() {
+        let own = all[at]
+        let image = "0123456789abcdef0123456789abcdef.png"
+        let shown = "${mode_text(own.shown_mode(.Dark))} ${mode_text(own.shown_mode(.Light))}"
+        sheet.tell("listed $at rest", "${own.uses_image(image)} ${own.without_backdrop(image).backdrops.len()} ${own.map.choices.overrides()} ${j(own.appearance.saturation())} $shown ${j(settings.look.dim_share((at % 256).to_u8()))}")
+        for mode in [draw.style.Mode.Dark, .Light] {
+            let drawn = try own.drawn(design, mode)
+            let text = ""
+            match drawn {
+                .Ok(theme) => for role in draw.style.ColourRole.ALL { text = if text.is_empty() { settings.look.colour_text(theme.colour.get(role)) } else { "$text ${settings.look.colour_text(theme.colour.get(role))}" } }
+                .Err(refused) => text = refused.why.clone()
+            }
+            sheet.tell("listed $at drawn ${mode_text(mode)}", text)
         }
     }
     for at in 0..all.len() { for entry in all[at].listed() { sheet.tell("listed $at ${entry.name}", "{\"choices\":${j(entry.choices)},\"name\":${j(entry.name)},\"value\":${j(entry.value)}}") } }

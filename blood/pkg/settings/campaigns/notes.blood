@@ -5,6 +5,7 @@ namespace settings.campaigns
 pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
 impl game.json.Serde for Rgb {
     fn read(mut r: game.json.Reader, bytes: [u8]) -> Rgb fails { game.json.Unread } {
+        if r.begin(bytes)? != '[' { fail r.unexpected(bytes, "tuple struct Rgb") }
         let x: Vec<u8> = game.json.read_items<u8>(mut r, bytes, 3, "tuple struct Rgb with 3 elements")?
         Rgb { r: x[0], g: x[1], b: x[2] }
     }

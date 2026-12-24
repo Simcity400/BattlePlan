@@ -50,7 +50,7 @@ impl game.json.Serde for Speed {
         if (try game.json.from_value<u8>(form)) is .Ok(index) {
             return Speed.at(index.to_u64()) ?? fail game.json.Unread { why: "There is no speed $index; the speeds are 0 to ${SPEEDS.len() - 1}." }
         }
-        if (try game.json.from_value<Custom>(form)) is .Ok(custom) {
+        if form is .Object { .. } && (try game.json.from_value<Custom>(form)) is .Ok(custom) {
             return Speed.custom(custom.hours_per_second.hours) catch { undone => fail game.json.Unread { why: if undone is .Refused { why } { why.clone() } else { "" } } }
         }
         fail game.json.Unread { why: "data did not match any variant of untagged enum SpeedForm" }

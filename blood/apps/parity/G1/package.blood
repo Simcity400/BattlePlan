@@ -3,5 +3,5 @@ Package {
     name: "parity_g1"
     entry: "parity_g1.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
-    deps: [Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }]
+    deps: [Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }]
 }

@@ -178,6 +178,8 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     let out: Vec<str> = []
     out.push("place: ${j(app.page())} ${app.is_reviewing_folders()} ${app.changes()}")
     let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed())
+    let speed = app.playback().speed()
+    out.push("clock: ${app.playback().can_play()} ${j(app.playback().replays_from())} ${speed.is_preset()} ${j(app.slot_mode(1))} ${j(app.map_borrowed())}")
     out.push("speed: ${surface.speed_name()} ${scale.spoken(chosen)} ${scale.hover((at % 5 + 1).to_u8())} ${level_text(scale.level_of(chosen))} ${or_dash(scale.missing())}")
     let (tag, slot) = app.map_observer()
     out.push("observer: ${j(tag)} ${j(slot)}")
@@ -200,21 +202,38 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     out.push("placements: ${j(pages.placements())}")
     let key = settings.widgets.Key.EVERY[at % settings.widgets.Key.EVERY.len()]
     let overriding: Vec<str> = ["${held.page.text} ${held.layout.number} ${held.placement.number} ${j(held.option)}" for held in pages.overriding(key)]
-    out.push("overriding: ${key.id()} ${std.text.join(overriding, ",")}")
+    let widgets = app.settings().value().widgets
+    out.push("overriding: ${key.id()} ${std.text.join(overriding, ",")} ${key.is_switch()} ${key.value_label(widgets.token(key))} ${j(widgets.table_ranks())}")
+    let placements = pages.placements()
+    if placements.len() > 0 {
+        let first = placements[0]
+        let room = app.page_room()
+        let cell = settings.pages.Cell { y: first.cell.y + 3, x: settings.pages.Share.new((at % 4).to_u32(), 4), ..first.cell }
+        out.push("moved: ${j(pages.preview(room, pages.fitted(room), first.id, cell))}")
+    }
     let player: Option<str> = if at % 2 == 0 { .Some("GER") } else { .None }
     for placement in pages.placements() {
         let resolved = if app.resolve_country(placement, player) is .Some(own) { "${own.option} ${bound_text(own.bound)}" } else { "-" }
         let catalogue = pages.catalogue()
         let header = app.followed(app.role_for(placement.reads))
-        out.push("widget: ${placement.id.number} $resolved ${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}")
+        let own: Vec<bool> = []
+        if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { own.push(settings.pages.Catalogue.is_overridden(placement, option)) } }
+        out.push("widget: ${placement.id.number} $resolved ${j(own)} ${j(placement.stacked())} ${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}")
     }
     let exported = app.export()
     out.push("export: ${exported.is_behind()} ${j(exported.selected())} ${exported.can_undo()} ${exported.can_redo()} ${exporting_text(exported.state())}")
+    if exported.configuring() is .Some(held) {
+        let shift = at.to_f32() % 7.0f32 / 10.0f32
+        let crop = settings.export.Crop { x: shift, y: 0.1f32, width: 0.5f32, height: 0.6f32 }
+        out.push("framing: ${j(held.job.fixed_framing(crop, settings.map.Place { x: 1.0f32, z: 2.0f32, height: 300.0f32 }, 1.5f32))}")
+    }
     let theme = app.theme()
     out.push("theme: ${j(theme.unsaved())} ${j(theme.draft())} ${j(theme.half())}")
     let details = app.details()
     let windows: Vec<settings.details.Window> = [window.clone() for window in details.windows()]
     out.push("details: ${details.kind()} ${j(windows)} ${details.is_holding()} ${j(details.viewport())} ${j(details.shown())}")
+    let top: Option<settings.details.DetailId> = if details.top() is .Some(window) { .Some(window.id) } else { .None }
+    out.push("top: ${j(top)} ${extent_text(app.timeline_span())}")
     let prompt = if app.prompt() is .Some(own) { "${own.title} | ${own.detail} | ${own.discard} | ${own.keep} | ${own.save} ${own.loses}" } else { "-" }
     out.push("leaving: ${j(app.leaving().due())} $prompt")
     out.push("files: ${j(app.files().job())}")
@@ -238,7 +257,8 @@ fn view_text(app: settings.app.App, at: u64) -> str {
         let .Some(shown) = held.shown() else { continue }
         let to: Vec<str> = [j(app.history_destination(branch)) for branch in shown.recording.branches]
         let colour: Option<Vec<u8>> = if app.notes().value().colour(shown.recording.id, "axis") is .Some(rgb) { .Some([rgb.r, rgb.g, rgb.b]) } else { .None }
-        out.push("histories: ${std.text.join(to, ",")} ${app.notes().value().name_of(shown.recording)} ${j(colour)} ${j(app.edits().flag(shown.recording.id))}")
+        let colours: Option<std.BTreeMap<str, [u8; 3]>> = if app.notes().value().country_colours(shown.recording.id) is .Some(held_colours) { .Some(held_colours.to_owned()) } else { .None }
+        out.push("histories: ${std.text.join(to, ",")} ${j(colours)} ${app.notes().value().name_of(shown.recording)} ${j(colour)} ${j(app.edits().flag(shown.recording.id))}")
     }
     out.push("resolving: ${app.is_resolving_header()}")
     std.text.join(out, "\n")

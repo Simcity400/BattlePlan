@@ -70,7 +70,7 @@ fn rooms(rng: &Random) -> String {
 fn shares(rng: &Random) -> String {
     let wide = |rng: &Random| Share::new(rng.next() as u32, rng.next() as u32);
     let (a, b) = if rng.chance(50) { (share(rng), share(rng)) } else { (wide(rng), wide(rng)) };
-    format!("{} {} {} {} {} {} {} {:?}", j(&a), j(&b), j(&a.plus(b)), j(&a.minus(b)), j(&a.times(rng.below(40) as u32)), j(&a.of(1234.5)), a.is_zero(), a.cmp(&b))
+    format!("{} {} {} {} {} {} {} {} {:?}", a.numerator(), j(&a), j(&b), j(&a.plus(b)), j(&a.minus(b)), j(&a.times(rng.below(40) as u32)), j(&a.of(1234.5)), a.is_zero(), a.cmp(&b))
 }
 
 fn text(rng: &Random) -> String {
@@ -145,8 +145,18 @@ fn configs(rng: &Random) -> String {
         format!("{} {} {} {}", one.interface.label(), j(&export::auto_scale(size)), j(&export::stamp_scale(size, one.interface)), j(&export::map_interface_scale(size, one.interface))),
         j(&export::interface_held(size, one.interface, true)),
         format!("{} {}", j(&export::reading(size)), one.output.extension()),
+        framings(rng),
     ]
     .join("\n")
+}
+
+fn framings(rng: &Random) -> String {
+    let mut camera = export::CameraSpec::default();
+    let added: Vec<bool> = (0..5).map(|_| camera.add_framing(export::KeyFraming { hour: rng.below(6) as i32, place: app_state::map::Place { x: rng.between(0.0, 9.0), z: 0.5, height: 7.0 } })).collect();
+    camera.mode = *rng.pick(&[export::CameraMode::Fixed, export::CameraMode::Follow]);
+    camera.follow = *rng.pick(&[export::FollowTarget::Front, export::FollowTarget::Unit]);
+    camera.choose_country(rng.chance(50).then(|| "GER".to_owned()), None);
+    format!("{} {} {}", j(&added), j(&camera), j(&camera.refusal()))
 }
 
 fn laid(laid: &Laid) -> String {
@@ -240,6 +250,7 @@ fn keys(rng: &Random) -> String {
         out.push(j(&app_state::keys::moved(&overrides, &game, &keymap, one, vec![chord], other, chord)));
         out.push(format!("{:?}", app_state::keys::matched_part(chord, rng.pick(&["ctrl", "k", "f1", ""]))));
     }
+    out.push(format!("{} {}", app_state::keys::Keymap::winner(one, other).id(), app_state::keys::expand_key(&keymap, rng.chance(50)).map_or_else(|| "-".to_owned(), |chord| chord.to_string())));
     out.push(j(&app_state::keys::reset(&overrides, one)));
     let query = *rng.pick(&["speed", "Pan", "ctrl+k", "", "fog", "PgUp"]);
     out.push(ACTIONS.iter().filter(|action| app_state::keys::matches(**action, query, &keymap)).map(|action| action.id()).collect::<Vec<_>>().join(","));

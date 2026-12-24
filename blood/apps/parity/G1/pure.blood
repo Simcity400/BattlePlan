@@ -76,7 +76,7 @@ priv fn shares(mut rng: Random) -> str {
     let is_small = rng.chance(50)
     let a = if is_small { some_share(mut rng) } else { wide_share(mut rng) }
     let b = if is_small { some_share(mut rng) } else { wide_share(mut rng) }
-    "${j(a)} ${j(b)} ${j(a.plus(b))} ${j(a.minus(b))} ${j(a.times(rng.below(40).to_u32()))} ${j(a.of(1234.5f32))} ${a.is_zero()} ${order_text(std.Ord.cmp(a, b))}"
+    "${a.numerator()} ${j(a)} ${j(b)} ${j(a.plus(b))} ${j(a.minus(b))} ${j(a.times(rng.below(40).to_u32()))} ${j(a.of(1234.5f32))} ${a.is_zero()} ${order_text(std.Ord.cmp(a, b))}"
 }
 priv fn some_text(mut rng: Random) -> str {
     let letters = "0123456789.:dhDH e-+"
@@ -145,9 +145,22 @@ priv fn configs(mut rng: Random) -> str {
     out.push("${one.interface.label()} ${j(settings.export.auto_scale(size))} ${j(settings.export.stamp_scale(size, one.interface))} ${j(settings.export.map_interface_scale(size, one.interface))}")
     out.push(j(settings.export.interface_held(size, one.interface, true)))
     out.push("${j(settings.export.reading(size))} ${one.output.extension()}")
+    out.push(framings(mut rng))
     std.text.join(out, "\n")
 }
 
+priv fn framings(mut rng: Random) -> str {
+    let camera = settings.export.CameraSpec.new()
+    let added: Vec<bool> = []
+    for _ in 0..5 {
+        let hour = rng.below(6).to_i32()
+        added.push(camera.add_framing(settings.export.KeyFraming { hour, place: settings.map.Place { x: rng.between(0.0, 9.0), z: 0.5f32, height: 7.0f32 } }))
+    }
+    camera.mode = if rng.below(2) == 0 { .Fixed } else { .Follow }
+    camera.follow = if rng.below(2) == 0 { .Front } else { .Unit }
+    camera.choose_country(if rng.chance(50) { .Some("GER") } else { .None }, .None)
+    "${j(added)} ${j(camera)} ${j(camera.refusal())}"
+}
 priv fn laid_text(laid: settings.export.Laid) -> str {
     let widgets: Vec<str> = ["${item.0.number} ${j(item.1)}" for item in laid.widgets]
     "${if laid.map is .Some(rect) { j(rect) } else { "-" }} | ${std.text.join(widgets, ", ")} | ${j(laid.scale)} ${laid.stamp_left}"
@@ -254,6 +267,7 @@ priv fn keys(mut rng: Random) -> str {
         let matched: Vec<str> = ["$part" for part in settings.keys.matched_parts(chord, rng.pick<str>(["ctrl", "k", "f1", ""]))]
         out.push("[${std.text.join(matched, ", ")}]")
     }
+    out.push("${settings.keys.winner(one, other).id()} ${if settings.keys.expand_key(keymap, rng.chance(50)) is .Some(chord) { chord.text() } else { "-" }}")
     out.push(j(settings.keys.reset(overrides, one)))
     let query = rng.pick<str>(["speed", "Pan", "ctrl+k", "", "fog", "PgUp"])
     let matching: Vec<str> = [action.id() for action in actions if settings.keys.matches(action, query, keymap)]
