@@ -105,6 +105,7 @@ fn main() {
     w!("engine.fuel.CountryFuelStatus.MAX_CONSUMERS", engine_fuel::ccountry_fuel_status::MAX_CONSUMERS);
     w!("engine.fuel.FuelAwards.AIR", engine_fuel::fuel_awards::AIR.0);
     w!("engine.fuel.FuelAwards.BEGIN", engine_fuel::fuel_awards::BEGIN.0);
+    w!("engine.fuel.FuelAwards.EAGER_NAME_BYTES", engine_fuel::fuel_awards::EAGER_NAME_BYTES);
     w!("engine.fuel.FuelAwards.END", engine_fuel::fuel_awards::END.0);
     for v in engine_fuel::fuel_awards::LAND { w!("engine.fuel.FuelAwards.LAND", v.0); }
     w!("engine.fuel.FuelAwards.NAVAL", engine_fuel::fuel_awards::NAVAL.0);
