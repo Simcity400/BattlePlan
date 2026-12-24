@@ -1,9 +1,10 @@
 """Runs two forms of a compiled stage side by side on the same made-up inputs, in 32-bit floats, and compares every output: its
 bits, and the expression that made it. The operands keep their order, also those of sums and products, because a card may answer
 another number for another order. Constants are named by where they lie in memory, so layouts count and numbers of values don't.
-What both work out has to come in the same order too, because a driver joins a product with a sum by it. The translator counts its
-way through every loop, which ours leaves out.
-The side of a picture is the same number with a sign and without one, and a written number plus nothing is that number.
+What both work out has to come in the same order too, because a driver joins a product with a sum by it: the arithmetic on floats,
+and not in a form that filters its pictures itself, whose text the Rust app writes by hand with a name for every step.
+The side of a picture is the same number with a sign and without one. A written number plus nothing is that number, and so is the
+least or the largest of written numbers: no driver can round there.
 A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
 
     python walk.py OURS THEIRS PIXELS [PART PARTS]
@@ -47,6 +48,7 @@ CALC = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b
         "pow": real(math.pow), "exp": real(math.exp), "log": real(math.log), "exp2": real(lambda x: 2.0 ** x), "log2": real(math.log2), "sqrt": np.sqrt, "isqrt": lambda a: F(1) / np.sqrt(a), "min": least, "max": most, "umin": lambda a, b: signed(min(bits(a), bits(b))), "smin": min, "umax": lambda a, b: signed(max(bits(a), bits(b))), "smax": max,
         "clamp": lambda x, a, b: least(most(x, a), b), "sclamp": lambda x, a, b: min(max(x, a), b), "uclamp": lambda x, a, b: signed(min(max(bits(x), bits(a)), bits(b))), "mix": lambda a, b, t: a * (F(1) - t) + b * t, "step": lambda e, x: F(1) if x >= e else F(0),
         "smoothstep": lambda a, b, x: (lambda t: t * t * (F(3) - F(2) * t))(least(most((x - a) / (b - a), F(0)), F(1)))}
+WHOLE = {name for name in CALC if name[0] in "iu" and name != "isqrt" or name in ("shl", "bor", "bxor", "band", "bnot", "sshr", "sdiv", "srem", "smod")}
 nodes, texts, work = {}, [], []
 
 
@@ -59,7 +61,9 @@ def const(v): return (v, node("c", struct.pack("<f", v).hex() if isinstance(v, n
 
 
 def apply(name, *a):
-    if name == "add" and all(texts[x[1]][0] == "c" and str(x[0]) != "-0.0" for x in a) and a[1][0] == 0: return a[0]
+    if name in ("add", "min", "max") and all(texts[x[1]][0] == "c" and str(x[0]) != "-0.0" for x in a):
+        if name != "add": return const(CALC[name](a[0][0], a[1][0]))
+        if a[0][0] == 0 or a[1][0] == 0: return a[0] if a[1][0] == 0 else a[1]
     v = CALC[name](*(x[0] for x in a))
     if isinstance(v, (float, np.float64)): v = F(v)
     if isinstance(v, np.bool_): v = bool(v)
@@ -336,7 +340,7 @@ def main():
                 work.clear(); x = run(p, rnd); order = work[:]; work.clear(); y = run(q, rnd)
             except RuntimeError as why: tally["stopped: " + str(why)] += 1; continue
             if x.keys() != y.keys(): tally["DIFFERENT outputs"] += 1; print("outputs", name, sorted(set(x) ^ set(y))[:6]); break
-            both = set(order) & set(work)
+            both = {n for n in set(order) & set(work) if texts[n][0] not in WHOLE} if not form.startswith("manual") else ()
             order, theirs_order = ([n for n in one if n in both] for one in (order, work))
             if order != theirs_order:
                 tally["DIFFERENT order of work"] += 1

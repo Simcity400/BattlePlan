@@ -170,12 +170,11 @@ priv fn Spirv.batched_vertex(move spirv: Spirv, number_at: u32, carried: u32) ->
     edit.decorate(clip, LOCATION, [carried + 1])
     for i in 0..edit.from.count() {
         let words = edit.from.at(i).to_vec()
-        if words[0] & 0xffff != STORE { continue }
-        if words[1] == place.id {
-            edit.changed.insert(i, [words[0], words[1], words[2], words[0], clip, words[2]])
-        } else if edit.from.path(words[1]).root == place.id {
-            fail ShaderFault { why: "a batched vertex stage writes its position in parts" }
-        }
+        if words[0] & 0xffff != RETURN { continue }
+        let position = edit.make(LOAD, place.ty, [place.id])
+        put(mut edit.code, STORE, [clip, position])
+        put(mut edit.code, RETURN, [])
+        edit.keep(i)
     }
     let done = edit.finish()?
     ByInstance { spirv: done, rows }

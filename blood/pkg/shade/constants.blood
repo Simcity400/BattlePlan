@@ -54,8 +54,6 @@ priv fn answer_of(words: [u32], given: Vec<Vec<f32>>) -> Option<Vec<f32>> {
                 let length = length_of(a)
                 for value in a { out.push(value / length) }
             }
-            MIN => for k in 0..a.len() { out.push(std.num.min(a[k], given[1][k])) }
-            MAX => for k in 0..a.len() { out.push(std.num.max(a[k], given[1][k])) }
             _ => return .None
         }
         _ => return .None

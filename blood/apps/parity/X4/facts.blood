@@ -294,7 +294,7 @@ priv fn tell_ask(mut out: str, own: shade.SamplerFact, borders: bool) {
                 .OpaqueWhite => "OpaqueWhite"
                 _ => "another"
             }
-            out.push("asks ${own.binding} ${mode_name(ask.address[0])}/${mode_name(ask.address[1])}/${mode_name(ask.address[2])} ${near_name(ask.mag)}/${near_name(ask.min)}/${near_name(ask.mip)} ${ask.lod_min}-${ask.lod_max} ${ask.anisotropy} $border\n")
+            out.push("asks ${own.binding} ${mode_name(ask.address[0])}/${mode_name(ask.address[1])}/${mode_name(ask.address[2])} ${near_name(ask.mag)}/${near_name(ask.min)}/${near_name(ask.mip)} ${ask.lod_min.to_i32()}-${ask.lod_max.to_i32()} ${ask.anisotropy} $border\n")
         }
     }
 }
