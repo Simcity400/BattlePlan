@@ -4,7 +4,7 @@ namespace codec.webp.mask
 
 /// A symbol that occurs, and how many bits follow it.
 @derive(Copy)
-priv struct Symbol { of: u16, extra: u16 }
+priv struct Used { symbol: u16, extra: u16 }
 
 /// What is known of a tile, or of tiles that were put together. Its counts are the row `row` of the table.
 @derive(Copy)
@@ -31,9 +31,9 @@ priv struct Queue { pairs: [Pair; 17], count: u64 }
 struct Clusters {
     /// The symbols that occur in the image. Counts are kept for these alone, some ten instead of more than a thousand: first those of the
     /// main code, then those for distances, then the second channel.
-    main: Vec<Symbol>
-    far: Vec<Symbol>
-    high: Vec<Symbol>
+    main: Vec<Used>
+    far: Vec<Used>
+    high: Vec<Used>
     main_size: u64
     /// The counts of the tiles, one row for each, and then those of the clusters.
     counts: Vec<u32>
@@ -109,19 +109,19 @@ priv fn Clusters.count(mut c: Clusters, im: Image, tokens: Vec<Token>, cache_bit
     let width: u32 = 0
     for symbol in 0..c.main_size {
         if seen.main[symbol] == 0 { continue }
-        c.main.push(Symbol { of: symbol.to_u16(), extra: if symbol >= LENGTHS && symbol < CACHE { extra_of(symbol - LENGTHS).to_u16() } else { 0 } })
+        c.main.push(Used { symbol: symbol.to_u16(), extra: if symbol >= LENGTHS && symbol < CACHE { extra_of(symbol - LENGTHS).to_u16() } else { 0 } })
         seen.main[symbol] = width
         width += 1
     }
     for symbol in 0..FAR {
         if seen.far[symbol] == 0 { continue }
-        c.far.push(Symbol { of: symbol.to_u16(), extra: extra_of(symbol).to_u16() })
+        c.far.push(Used { symbol: symbol.to_u16(), extra: extra_of(symbol).to_u16() })
         seen.far[symbol] = width
         width += 1
     }
     for symbol in 0..16u64 {
         if seen.high[symbol] == 0 { continue }
-        c.high.push(Symbol { of: symbol.to_u16(), extra: 0 })
+        c.high.push(Used { symbol: symbol.to_u16(), extra: 0 })
         seen.high[symbol] = width
         width += 1
     }
@@ -163,7 +163,7 @@ priv fn Clusters.weigh(c: Clusters, row: u64) -> Cluster needs { sys.maths.C64 }
     let channel = MIXED
     for k in 0..c.high.len() {
         if c.counts[row + c.main.len() + c.far.len() + k] == 0 { continue }
-        channel = if pixels { MIXED } else { c.high[k].of.to_u32() }
+        channel = if pixels { MIXED } else { c.high[k].symbol.to_u32() }
         pixels = true
     }
     let main_cost = c.part_cost(c.main, 0, c.main_size, row, .None)
@@ -173,7 +173,7 @@ priv fn Clusters.weigh(c: Clusters, row: u64) -> Cluster needs { sys.maths.C64 }
 
 /// The cost of one code for the counts of a row, or of two rows together.
 @inline(never) @overflow(wrap)
-priv fn Clusters.part_cost(c: Clusters, symbols: Vec<Symbol>, first: u64, size: u64, row: u64, other: Option<u64>) -> u64 needs { sys.maths.C64 } {
+priv fn Clusters.part_cost(c: Clusters, symbols: Vec<Used>, first: u64, size: u64, row: u64, other: Option<u64>) -> u64 needs { sys.maths.C64 } {
     let tally = Tally {}
     let extra: u32 = 0
     let a = c.counts.view_of()[row + first..row + first + symbols.len()]
@@ -181,7 +181,7 @@ priv fn Clusters.part_cost(c: Clusters, symbols: Vec<Symbol>, first: u64, size: 
     let both = other.is_some()
     for k in 0..symbols.len() {
         let count = if both { a[k] + b[k] } else { a[k] }
-        tally.add(symbols[k].of.to_u64(), count)
+        tally.add(symbols[k].symbol.to_u64(), count)
         extra += symbols[k].extra.to_u32() * count
     }
     tally.end(size) + extra.to_u64() * BIT
@@ -190,7 +190,7 @@ priv fn Clusters.part_cost(c: Clusters, symbols: Vec<Symbol>, first: u64, size: 
 /// The cost of the codes for red, blue and alpha.
 @inline @overflow(wrap)
 priv fn Clusters.high_cost(c: Clusters, row: u64, other: Option<u64>, pixels: bool) -> u64 needs { sys.maths.C64 } {
-    if c.high.len() == 1 && c.high[0].of == 0 { return 3 * single_cost(pixels) }
+    if c.high.len() == 1 && c.high[0].symbol == 0 { return 3 * single_cost(pixels) }
     2 * single_cost(pixels) + c.part_cost(c.high, c.main.len() + c.far.len(), 256, row, other)
 }
 
@@ -425,10 +425,10 @@ priv fn Clusters.add_up(mut c: Clusters, cache_bits: u32) {
         if c.numbers[tile] == NO_TILE { continue }
         let row = c.tiles[c.numbers[tile].to_u64()].row
         let to = c.chosen[tile].to_u64()
-        for k in 0..c.main.len() { c.sums[to].main[c.main[k].of.to_u64()] += c.counts[row + k] }
+        for k in 0..c.main.len() { c.sums[to].main[c.main[k].symbol.to_u64()] += c.counts[row + k] }
         row += c.main.len()
-        for k in 0..c.far.len() { c.sums[to].far[c.far[k].of.to_u64()] += c.counts[row + k] }
+        for k in 0..c.far.len() { c.sums[to].far[c.far[k].symbol.to_u64()] += c.counts[row + k] }
         row += c.far.len()
-        for k in 0..c.high.len() { c.sums[to].high[c.high[k].of.to_u64()] += c.counts[row + k] }
+        for k in 0..c.high.len() { c.sums[to].high[c.high[k].symbol.to_u64()] += c.counts[row + k] }
     }
 }

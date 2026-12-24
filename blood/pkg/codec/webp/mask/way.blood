@@ -135,9 +135,9 @@ priv fn Way.set_prices(mut w: Way, im: Image, counts: Counts, cache_bits: u32) -
 }
 
 priv fn Way.begin(mut w: Way, count: u64) {
-    if w.costs.len() < count + 16 {
-        w.costs = Vec.filled(count + 16, 0i64)
-        w.lengths = Vec.filled(count + 16, 0u16)
+    if w.costs.len() < count {
+        w.costs = Vec.filled(count, 0i64)
+        w.lengths = Vec.filled(count, 0u16)
     }
     w.stretches.clear()
     w.ready = 0

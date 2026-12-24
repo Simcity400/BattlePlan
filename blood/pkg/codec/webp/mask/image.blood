@@ -1,5 +1,3 @@
-/// The alpha plane of a picture, packed as libwebp's lossless coder packs it (method 4, quality 32): byte for byte the same, but the work
-/// goes with the stretches of equal pixels and with the matches between them, not with the pixels.
 namespace codec.webp.mask
 
 /// `MAX_LENGTH`: the longest copy that the format can tell.
@@ -29,7 +27,7 @@ struct Image {
     values: Vec<u16>
 }
 
-/// One more than the greatest value: `high` is 0 or 1 for alpha, and for red at most 10, because no image has more than 2,600 tiles.
+/// More than any value: `high` is 0 or 1 for alpha, and for red at most 10, because no image has more than 2,600 tiles.
 const VALUES: u64 = 4096
 
 fn Image.new() -> Image {
