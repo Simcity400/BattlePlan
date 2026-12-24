@@ -1,6 +1,10 @@
 /// The other end, in the Windows recorder: whether BattlePlan on Linux started it in a prefix, and with which folders.
 namespace recorder.proton
 
+/// The names under which the folders are handed over, as Windows writes them.
+const RECORDINGS_VARIABLE: str = "BATTLEPLAN_PROTON_RECORDINGS"
+const USER_VARIABLE: str = "BATTLEPLAN_PROTON_USER"
+
 /// What BattlePlan on Linux gave to this recorder.
 @derive(Eq)
 pub struct FromLinux {
@@ -13,11 +17,21 @@ pub struct FromLinux {
 ///
 /// While it is there the recorder does not start with Windows and offers no such switch, does not look for updates, and changes no folder,
 /// neither from its window nor for `record settings`: all three belong to BattlePlan on Linux.
-pub fn from_linux() -> Option<FromLinux> needs { std.sys.Env } { sys.missing() }
+pub fn from_linux() -> Option<FromLinux> needs { std.sys.Env } {
+    let recordings = std.sys.Env.var(RECORDINGS_VARIABLE)?
+    if !game.text.is_absolute_path(recordings) { return .None }
+    let user = std.sys.Env.var(USER_VARIABLE)
+    let is_full = if user is .Some(folder) { game.text.is_absolute_path(folder) } else { false }
+    .Some(FromLinux { recordings, user: if is_full { user } else { .None } })
+}
 
 /// Puts the given folders over those that were read in the prefix. `default` is where recordings go when nobody chose, and becomes the given
 /// one; what `folders` says of recordings is dropped, and the player's folder stays when none was given.
 ///
 ///     let read = store.read(exit)?
 ///     if given is .Some(linux) { linux.lay_over(mut read.folders, mut store.default_recordings) }
-pub fn FromLinux.lay_over(given: FromLinux, mut folders: record.settings.SharedFolders, mut default: str) { sys.missing() }
+pub fn FromLinux.lay_over(given: FromLinux, mut folders: record.settings.SharedFolders, mut default: str) {
+    folders.recordings = .None
+    default = given.recordings.clone()
+    if given.user is .Some(folder) { folders.user = .Some(folder.clone()) }
+}
