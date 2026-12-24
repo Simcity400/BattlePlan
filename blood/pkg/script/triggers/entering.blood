@@ -1,0 +1,405 @@
+/// From a word of a script to the scope, country or state it means.
+namespace script.triggers
+
+/// Reads the name of a scope. `asked` gets a reason for every question that nobody could answer.
+fn Evaluator.parse_scope(mut e: Evaluator, given: Given, text: str, quoted: bool, mut asked: Vec<Failure>) -> content.script.scopes.Scope {
+    let scope = content.script.scopes.parse(text, quoted, { tag => e.asks_country(given, tag, mut asked) }, { token => given.facts.is_character(token) }, { word => is_prefix(word) })
+    if given.facts.roles.why is .Some(why) { for token in character_questions(text, quoted) { asked.push(e.notes.refuse("whether $token names a character template is unknown: $why")) } }
+    scope
+}
+/// Words that may stand before a colon.
+fn is_prefix(word: str) -> bool { content.parser.fold_token(word) is "mio" | "sp" | "scope" | "global_event_target" }
+
+/// Which parts of a name `content.script.scopes.parse` takes for the name of a character, if none is one.
+priv fn character_questions(text: str, quoted: bool) -> Vec<str> {
+    let asked: Vec<str> = []
+    let part = text.clone()
+    let whole = quoted
+    loop () {
+        if content.parser.decimal_i32(part) != 0 || part.starts_with("var:") { return asked }
+        if part.len() != 3 { asked.push(part.clone()) }
+        if content.parser.number_token(part, whole) || (!whole && content.script.scopes.Keyword.named(part) is .Some(_)) { return asked }
+        let dot = content.script.scopes.find_byte(part, '.')
+        if !part.starts_with("event_target:") {
+            if content.script.scopes.find_byte(part, ':') is .Some(at) && is_prefix("${part[..at]}") { return asked }
+            if !(dot is .Some(at) && content.script.scopes.Keyword.named(part[..at]) is .Some(_)) { return asked }
+        }
+        let .Some(at) = dot else { return asked }
+        part = "${part[at + 1..]}"
+        whole = false
+        continue()
+    }
+}
+
+/// Whether a tag names a country.
+priv fn Evaluator.asks_country(mut e: Evaluator, given: Given, tag: str, mut asked: Vec<Failure>) -> bool {
+    if given.world.country(mut e.notes, tag) is .Some(_) { return true }
+    if (try given.world.roster(mut e.notes)) is .Err(why) {
+        asked.push(why.clone().told("whether $tag names a country tag is unknown because Countries is incomplete: ${why.message}"))
+        return false
+    }
+    if given.world.is_country(given.facts, mut e.notes, tag) { return true }
+    match (try given.facts.declares_tag(mut e.notes, tag)) {
+        .Ok(declared) => declared
+        .Err(why) => {
+            asked.push(why.clone().told("whether $tag names a country tag the game holds no country for at this hour is unknown: ${why.message}"))
+            false
+        }
+    }
+}
+
+/// The scopes inside a block that names a scope. Nothing: the name leads nowhere.
+pub fn Evaluator.enter_scope(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scopes> fails { Failure } {
+    if scopes.cursor is .Some(_) { return e.enter_graph(given, parsed, scopes)? }
+    let .EventTarget { name, then } = parsed else {
+        let .Some(this) = e.enter(given, parsed, scopes)? else { return .None }
+        return .Some(scopes.entered(parsed, this))
+    }
+    let .Some(entered) = e.saved_scope(given, name, .Context, scopes)? else { return .None }
+    let .Some(rest) = then else { return .Some(entered) }
+    let .Some(this) = e.enter(given, rest.view(), entered)? else { return .None }
+    let result = scopes.entered(parsed, this)
+    if rest.view() is .Keyword(.This) { result.bare = entered.bare }
+    .Some(result)
+}
+/// Whom the name means.
+pub fn Evaluator.enter(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    if scopes.cursor is .Some(_) && e.graph is .Some(_) { return if e.enter_scope(given, parsed, scopes)? is .Some(entered) { .Some(entered.this) } else { .None } }
+    e.enter_flat(given, parsed, scopes)?
+}
+
+fn Evaluator.enter_flat(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    let here = scopes
+    let (heads, last) = parts_of(parsed)
+    for head in heads {
+        let first = content.script.scopes.Scope.Keyword(head)
+        let .Some(this) = e.enter_part(given, first, here)? else { return .None }
+        here = here.entered(first, this)
+    }
+    e.enter_part(given, last, here)?
+}
+/// One part of a dotted name.
+priv fn Evaluator.enter_part(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    match parsed {
+        .Prefixed { prefix, value } => if prefix is "mio" | "sp" { return e.enter_carrier(given, parsed, prefix, value, scopes)? }
+        .EventTarget { .. } => return if e.enter_scope(given, parsed, scopes)? is .Some(entered) { .Some(entered.this) } else { .None }
+        .Character(_) => return e.enter_character(given, parsed, scopes)?
+        .Country(tag) => return if e.resolve_tag(given, tag, scopes)? is .Some(slot) { .Some(.Country(slot)) } else { .None }
+        .Variable(name) => return e.scoped_scope(given, "var:$name", scopes)?
+        .State(id) => {
+            let known = id >= 0 && given.world.state_row(mut e.notes, id.to_u32()) is .Some(_)
+            let gap = given.world.gap(mut e.notes, .States)
+            if known { return .Some(.State(id.to_u32())) }
+            if gap is .Some(why) { fail why.clone().within("state $id has no recorded States row") }
+            return .None
+        }
+        .Keyword(keyword) => {
+            match keyword {
+                .This => return .Some(scopes.this)
+                .Root | .Prev | .From => return scopes.link(keyword, mut e.notes)?
+                .Owner | .Controller => { if e.enter_owner(given, keyword, scopes.this)? is .Some(found) { return found } }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+    let context: Context = match parsed {
+        .Keyword(.FactionLeader) => {
+            let this: Target = match scopes.this {
+                .Country(slot) => .Country(slot)
+                .CountryLeader { country, .. } => .Country(country)
+                .Province(province) => fail e.notes.refuse("faction_leader: province $province's carried country/faction is not reproduced")
+                _ => .State(NULL_STATE)
+            }
+            Context { this: .Some(this), ..Context.default() }
+        }
+        .Keyword(_) => e.context(given, scopes)?
+        _ => Context.default()
+    }
+    match (try given.world.resolve(given.facts, mut e.notes, parsed, context)) {
+        .Ok(.Country(slot)) => .Some(.Country(slot))
+        .Ok(.State(id)) => .Some(.State(id))
+        .Ok(.Character(id)) => .Some(.Character(id))
+        .Err(.Nothing(_)) => .None
+        .Err(.Missing(why)) => fail why.clone()
+    }
+}
+
+/// `mio:name` and `sp:name`: an organisation or project of the country. A scope without a country stays what it is.
+priv fn Evaluator.enter_carrier(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, prefix: str, value: str, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    let country = match scopes.this {
+        .Country(slot) => slot
+        .CountryLeader { country, .. } => country
+        .Combat => e.battle_country(given)?
+        .Province(_) => fail e.notes.refuse("${parsed.text()}: province scope country is not known")
+        _ => return .Some(scopes.this)
+    }
+    let .Some(raw) = given.world.raw_country(mut e.notes, country) else { fail e.notes.refuse("${parsed.text()}: Countries lacks THIS country $country") }
+    if raw.to_i32() < 1 { return .Some(scopes.this) }
+    .Some(given.world.named_carrier(mut e.notes, prefix, value, country)? ?? .State(NULL_STATE))
+}
+
+/// The owner or controller of what `this` is. Outer nothing: this program looks it up by name.
+priv fn Evaluator.enter_owner(mut e: Evaluator, given: Given, keyword: content.script.scopes.Keyword, this: Scope) -> Option<Option<Scope>> fails { Failure } {
+    if keyword == .Owner {
+        let raw: Option<u32> = match this {
+            .IndustrialOrganisation(reference) => .Some(given.world.organisation(mut e.notes, reference)?.owner)
+            .Project { owner, id } => .Some(given.world.project(mut e.notes, owner, id)?.owner)
+            .Unit(reference) => .Some(given.world.unit(mut e.notes, reference)?.logical_owner)
+            _ => .None
+        }
+        if raw is .Some(own) {
+            if own == 0 { return .Some(.Some(.Country(0))) }
+            if given.world.slot(mut e.notes, own) is .Some(slot) { return .Some(.Some(.Country(slot))) }
+            fail e.notes.refuse("country links lacks scope owner $own")
+        }
+        if this == .Combat { return .Some(.Some(.Country(e.battle_country(given)?))) }
+    }
+    let row: Option<(u32, u32)> = match this {
+        .State(state) => {
+            e.core(given)?
+            given.world.state_row(mut e.notes, state)
+        }
+        .Province(province) => {
+            e.core(given)?
+            given.world.province_row(mut e.notes, province)
+        }
+        _ => return .None
+    }
+    let .Some(held) = row else { return .Some(.None) }
+    let slot = given.world.slot(mut e.notes, if keyword == .Owner { held.0 } else { held.1 })
+    .Some(if slot is .Some(own) { .Some(.Country(own)) } else { .None })
+}
+
+/// A character by name: he has to be in the country's service.
+priv fn Evaluator.enter_character(mut e: Evaluator, given: Given, parsed: content.script.scopes.Scope, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    match scopes.this {
+        .Country(_) | .CountryLeader { .. } | .Combat => ()
+        .Province(province) => fail e.notes.refuse("${parsed.text()}: whether province $province's scope holds a country, which the character lookup needs, is not reproduced")
+        _ => return .Some(scopes.this)
+    }
+    let context = e.context(given, scopes)?
+    match (try given.world.resolve(given.facts, mut e.notes, parsed, context)) {
+        .Ok(.Character(id)) => .Some(.Character(id))
+        .Ok(other) => {
+            let who = given.world.describe(mut e.notes, other)
+            fail e.notes.refuse("${parsed.text()} resolved to $who, not a character")
+        }
+        .Err(.Nothing(_)) => .Some(.State(NULL_STATE))
+        .Err(.Missing(why)) => fail why.clone()
+    }
+}
+priv fn Evaluator.context(mut e: Evaluator, given: Given, scopes: Scopes) -> Context fails { Failure } {
+    let this: Target = match scopes.this {
+        .Country(slot) => .Country(slot)
+        .CountryLeader { country, .. } => .Country(country)
+        .Combat => .Country(e.battle_country(given)?)
+        .State(id) => .State(id)
+        .Character(id) => .Character(id)
+        _ => {
+            let who = e.describe(given, scopes.this)
+            fail e.notes.refuse("a scope keyword read from a $who is not reproduced")
+        }
+    }
+    Context { this: .Some(this), ..Context.default() }
+}
+
+/// Words that an operand can be instead of a tag.
+@derive(Copy, Eq)
+enum Selector { This, Root, Prev, From, StateOwner, StateController, StateOccupier, Nobody }
+priv const SELECTORS: [(str, Selector); 9] = [
+    ("this", .This), ("root", .Root), ("prev", .Prev), ("from", .From), ("owner", .StateOwner), ("controller", .StateController), ("occupied", .StateOccupier), ("capital", .Nobody), ("random", .Nobody)
+]
+/// Whatever the case of its letters.
+fn Selector.named(word: [u8]) -> Option<Selector> {
+    for own in SELECTORS { if own.0.len() == word.len() && content.parser.same_word(word, own.0) { return .Some(own.1) } }
+    .None
+}
+@derive(Eq)
+enum Selected { Keyword(Selector), EventTarget(Vec<u8>) }
+priv const EVENT_TARGET: str = "event_target:"
+fn Given.selected(given: Given, place: Place) -> Option<Selected> {
+    let .Some(bytes) = given.scalar(place) else { return .None }
+    if given.kind(place) == .Bare && Selector.named(content.parser.c_string(bytes)) is .Some(selector) { return .Some(.Keyword(selector)) }
+    if std.bytes.starts_with(bytes, EVENT_TARGET) { .Some(.EventTarget(bytes[EVENT_TARGET.len()..].to_vec())) } else { .None }
+}
+
+/// `yes` or `no`. Anything else counts as no, except for a selector, which the game reads in a way of its own.
+fn Evaluator.boolean(mut e: Evaluator, given: Given, place: Place) -> bool fails { Failure } {
+    if given.selected(place) is .Some(selected) {
+        let what = if selected is .Keyword(_) { "a scope selector keyword" } else { "an event target" }
+        fail e.notes.refuse("the operand ${given.shown(place)} is $what, which the trigger's reader takes instead of yes or no; what the trigger then tests is not reproduced")
+    }
+    said_yes(given, place)
+}
+fn said_yes(given: Given, place: Place) -> bool { if given.scalar(place) is .Some(bytes) { content.parser.read_bool(bytes) ?? false } else { false } }
+
+/// Compares as the game does: `=` between two fixed numbers means more than.
+fn compare(actual: i64, required: i64, comparison: content.parser.Operator, fixed: bool) -> bool {
+    match comparison {
+        .Less => actual < required
+        .Greater => actual > required
+        .Equals => if fixed { actual > required } else { actual == required }
+    }
+}
+
+/// The number that a trigger compares with. `fixed`: with decimals.
+fn Evaluator.required(mut e: Evaluator, given: Given, bytes: [u8], quoted: bool, fixed: bool, scopes: Scopes) -> i64 fails { Failure } {
+    match content.parser.int_operand(bytes, quoted || fixed) {
+        .Integer(value) => value.to_i64() * ONE
+        .Constant(value) => whole_unless(value, fixed)
+        .Unreadable => fail e.notes.refuse("the operand is a number `%i` cannot scan")
+        .Empty => fail e.notes.refuse("the operand is empty: the scoped-variable reader logs it and sets nothing")
+        .Scoped => whole_unless(e.scoped_value(given, bytes, scopes)?, fixed)
+    }
+}
+priv fn whole_unless(value: i64, fixed: bool) -> i64 { if fixed { value } else { (value / ONE).to_i32().to_i64() * ONE } }
+fn Evaluator.required_at(mut e: Evaluator, given: Given, place: Place, fixed: bool, scopes: Scopes) -> i64 fails { Failure } { e.required(given, given.bytes(place), given.quoted(place), fixed, scopes)? }
+
+/// The country that an operand names. Nothing: nobody.
+fn Evaluator.country_operand(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> Option<u32> fails { Failure } {
+    let bytes = given.bytes(place)
+    if given.selected(place) is .Some(selected) {
+        match selected {
+            .Keyword(selector) => return e.selected_country(given, selector, lossy(bytes), scopes)?
+            .EventTarget(name) => {
+                let .Some(saved) = e.saved_scope(given, name, .CountrySelector, scopes)? else { return .None }
+                return match saved.this { .Country(slot) => .Some(slot), .CountryLeader { country, .. } => .Some(country), _ => .None }
+            }
+        }
+    }
+    if given.scalar(place) is .Some(whole) && (try std.text.from_utf8_slice(content.parser.c_string(whole))) is .Ok(tag) {
+        if given.world.country(mut e.notes, tag) is .Some(slot) { return .Some(given.world.settled(mut e.notes, slot)?) }
+        if given.world.alias(given.facts, mut e.notes, tag) is .Some(_) { return e.resolve_tag(given, tag, scopes)? }
+    }
+    if given.world.gap(mut e.notes, .Countries) is .Some(gap) { fail gap.within("whether ${lossy(bytes)} is a country tag is unknown") }
+    e.scoped_country(given, bytes, scopes)?
+}
+
+priv fn Evaluator.selected_country(mut e: Evaluator, given: Given, selector: Selector, name: str, scopes: Scopes) -> Option<u32> fails { Failure } {
+    let keyword: content.script.scopes.Keyword = match selector {
+        .This => .This
+        .Root => .Root
+        .Prev => .Prev
+        .From => .From
+        .StateOwner | .StateController | .StateOccupier => return e.state_country(given, selector, name, scopes.this)?
+        .Nobody => return .None
+    }
+    if scopes.cursor is .Some(_) {
+        let .Some(entered) = e.enter_scope(given, .Keyword(keyword), scopes)? else { return .None }
+        return match entered.this {
+            .Country(slot) => .Some(slot)
+            .CountryLeader { country, .. } => .Some(country)
+            .Combat => .Some(e.battle_country(given)?)
+            .State(id) => {
+                if id == NULL_STATE { return .None }
+                e.core(given)?
+                if given.world.state_row(mut e.notes, id) is .Some(row) { given.world.slot(mut e.notes, row.0) } else { .None }
+            }
+            _ => .None
+        }
+    }
+    let here: Option<Scope> = if selector == .This { .Some(scopes.this) } else { scopes.link(keyword, mut e.notes)? }
+    let .Some(scope) = here else { return .None }
+    match scope {
+        .Combat => .Some(e.battle_country(given)?)
+        .Country(slot) => .Some(slot)
+        .CountryLeader { country, .. } => .Some(country)
+        .Province(province) => fail e.notes.refuse("the operand is the scope selector $name in province $province's scope, which is not reproduced")
+        .State(id) => {
+            if id == NULL_STATE { return .None }
+            e.core(given)?
+            let .Some(row) = given.world.state_row(mut e.notes, id) else { return .None }
+            if row.0 == 0 { return .None }
+            if given.world.slot(mut e.notes, row.0) is .Some(slot) { return .Some(slot) }
+            fail e.notes.refuse("the operand is the scope selector $name, and the owner link ${row.0} of state $id has no country links row")
+        }
+        _ => .None
+    }
+}
+priv fn Evaluator.state_country(mut e: Evaluator, given: Given, selector: Selector, name: str, this: Scope) -> Option<u32> fails { Failure } {
+    let state = match this {
+        .State(id) => id
+        .Province(province) => fail e.notes.refuse("the operand is the scope selector $name in province $province's scope, which is not reproduced")
+        _ => return .None
+    }
+    if state == NULL_STATE { return .None }
+    if selector == .StateOccupier { fail e.notes.refuse("the operand is the scope selector $name: the occupier of state $state is not read") }
+    e.core(given)?
+    let .Some(row) = given.world.state_row(mut e.notes, state) else { return .None }
+    let link = if selector == .StateOwner { row.0 } else { row.1 }
+    if link == 0 { return .None }
+    if given.world.slot(mut e.notes, link) is .Some(slot) { return .Some(slot) }
+    fail e.notes.refuse("the operand is the scope selector $name, and state $state's link $link has no country links row")
+}
+
+/// Who reads a saved event target. Each of them takes something else from it.
+@derive(Copy, Eq)
+pub enum Reader { CountrySelector, Context, Variable, Text }
+/// What a saved target gives its reader.
+@derive(Eq)
+pub enum SavedAs {
+    Missing
+    State(i32)
+    Country(i32)
+    Leader(u64)
+    Character(u32)
+    /// It names something that makes the game keep the scope it was asked in.
+    Caller
+    Unsupported(str)
+}
+priv const VARIABLE_KINDS: [u16; 5] = [0x10, 0x20, 0x40, 0x80, 0x100]
+priv const TEXT_KINDS: [u16; 6] = [0x400, 2, 4, 0x10, 0x20, 0x80]
+priv const CONTEXT_KINDS: [u16; 7] = [2, 0x200, 0x400, 4, 8, 0x10, 0x80]
+pub fn read_saved(row: record.tables.domains.politics.GlobalSavedEventTargetRow, reader: Reader) -> SavedAs {
+    if !is_valid_target(row) { return .Missing }
+    if reader == .CountrySelector { return if row.country > 0 { .Country(row.country) } else { .Missing } }
+    let variable = reader == .Variable
+    if row.state != 0 { return if variable && row.state < 0 { .Unsupported("negative state with a null native variable store") } else { .State(row.state) } }
+    if row.country > 0 { return .Country(row.country) }
+    if row.live & record.tables.domains.politics.GlobalSavedEventTargetRow.CHARACTER != 0 {
+        if variable { return .Character(row.character) }
+        return match row.character_leader {
+            .None => .Character(row.character)
+            .Some(reference) => if reference == 0 { .Unsupported("unit leader with null identity") } else { .Leader(reference) }
+        }
+    }
+    let kinds: [u16] = match reader { .Variable => VARIABLE_KINDS, .Text => TEXT_KINDS, _ => CONTEXT_KINDS }
+    for kind in kinds { if row.live & kind != 0 { return .Unsupported(record.tables.domains.politics.GlobalSavedEventTargetRow.kind_name(kind)) } }
+    if variable { .Missing } else { .Caller }
+}
+priv fn Reader.refusal(reader: Reader, name: [u8], kind: str) -> str {
+    let what = match reader { .Variable => "variable storage", .Text => "scripted-text object", _ => "scope" }
+    let reference: Option<str> = match kind { "unit" => .Some("unit"), "industrial_organisation" => .Some("organisation"), "raid_instance" => .Some("raid"), "project" => .Some("project"), _ => .None }
+    if reference is .Some(own) { return "saved event target ${lossy(name)}: $kind $what needs the full $own reference; global saved event targets records liveness only" }
+    "saved event target ${lossy(name)}: $kind $what is not reproduced"
+}
+
+/// The scope of a saved event target: one of the event itself, or one saved for everybody.
+fn Evaluator.saved_scope(mut e: Evaluator, given: Given, name: [u8], reader: Reader, scopes: Scopes) -> Option<Scopes> fails { Failure } {
+    if e.graph_saved(name, reader, scopes)? is .Some(found) {
+        let this = found
+        if reader == .CountrySelector {
+            if found is .CountryLeader { country, .. } { this = .Country(country) } else if !(found is .Country(_)) { return .None }
+        }
+        if reader == .Variable && found is .Leader(reference) { this = .Character(given.world.character_of_leader(mut e.notes, reference, "saved target unit leader is not recorded")?) }
+        return .Some(e.with_this(scopes, this)?)
+    }
+    let selected: SavedAs = if given.world.saved_target(mut e.notes, name)? is .Some(row) { read_saved(row, reader) } else { .Missing }
+    let this: Scope = match selected {
+        .Missing => return .None
+        .State(id) => .State(id.to_u32())
+        .Country(raw) => {
+            if raw <= 0 { return .None }
+            let .Some(slot) = given.world.slot(mut e.notes, raw.to_u32()) else { fail e.notes.refuse("saved event target ${lossy(name)}: country reference $raw is not in country links") }
+            .Country(slot)
+        }
+        .Leader(reference) => .Leader(reference)
+        .Character(id) => .Character(id)
+        .Caller => scopes.this
+        .Unsupported(kind) => fail e.notes.refuse(reader.refusal(name, kind))
+    }
+    let entered = e.with_this(scopes, this)?
+    if selected is .Caller { entered.bare = scopes.bare }
+    .Some(entered)
+}
