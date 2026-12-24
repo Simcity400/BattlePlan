@@ -30,11 +30,20 @@ priv fn fraction(numerator: i64, denominator: i64) -> i64 {
 @derive(Eq)
 pub struct ProvinceClock { priv vectors: [[i64; 3]; 24], priv phase: i64 }
 
-pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> ProvinceClock {
+pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> ProvinceClock { ProvinceClock.at(ProvinceClock.place(centroid, map, defines)) }
+
+/// Where a province lies on the globe: how far round, which begins at 100,000, and how far up. That is all a clock needs, so a battle can be kept without its map.
+pub fn ProvinceClock.place(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> [i64; 2] {
     let column = centroid[0].wrapping_sub(defines.gmt_offset).to_i64()
     let phase = fraction(column.wrapping_mul(SCALE), map[0].to_i64().wrapping_mul(SCALE)).wrapping_add(SCALE)
     let height = fraction(centroid[1].to_i64().wrapping_mul(SCALE), map[1].to_i64().wrapping_mul(SCALE))
-    let latitude = (defines.north_pole_offset.wrapping_sub(defines.south_pole_offset).wrapping_mul(height) / SCALE).wrapping_add(defines.south_pole_offset)
+    [phase, (defines.north_pole_offset.wrapping_sub(defines.south_pole_offset).wrapping_mul(height) / SCALE).wrapping_add(defines.south_pole_offset)]
+}
+
+/// The clock of such a place. It takes any two numbers, also out of a file.
+pub fn ProvinceClock.at(place: [i64; 2]) -> ProvinceClock {
+    let phase = place[0]
+    let latitude = place[1]
     let vertical = (0i64).wrapping_sub(cosine(latitude.wrapping_mul(314_159) / SCALE))
     let horizontal = SCALE.wrapping_sub(if vertical < 0 { (0i64).wrapping_sub(vertical) } else { vertical })
     let vectors: [[i64; 3]; 24] = [[0, 0, 0]; 24]
@@ -44,11 +53,6 @@ pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) ->
     }
     ProvinceClock { vectors, phase }
 }
-
-/// Where a province lies on the globe: how far round, which begins at 100,000, and how far up. That is all a clock needs, so a battle can be kept without its map.
-pub fn ProvinceClock.place(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> [i64; 2] { sys.missing() }
-/// The clock of such a place: `new` is `at(place(..))`.
-pub fn ProvinceClock.at(place: [i64; 2]) -> ProvinceClock { sys.missing() }
 
 pub fn ProvinceClock.update(clock: ProvinceClock, hour: HourOperands) -> Clock {
     let vector = clock.vectors[hour.index]

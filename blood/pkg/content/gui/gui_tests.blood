@@ -73,6 +73,13 @@ test "what a window says of its buttons and icons" {
     assert or_why(try content.gui.native.windows.window_icon_sprite(guis, "nothing", "i", mut warnings), { own => own.clone() }) == "!no interface file declares a nothing window"
     assert or_why(try content.gui.native.windows.window_icon_sprite(guis, "old", "i", mut warnings), { own => own.clone() }) == "!old is windowType, not the containerWindowType the game opens"
 }
+test "a button is looked for in the window itself, then in the containers in it" {
+    let guis = Guis.new([("a.gui", read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = w containerWindowType = { name = in buttonType = { name = b pdx_tooltip = INNER } containerWindowType = { name = lowest buttonType = { name = deep pdx_tooltip = DEEP } } } buttonType = { name = b pdx_tooltip = OWN } } }"))])
+    let warnings: Vec<str> = []
+    let told: Vec<str> = []
+    for button in ["b", "Deep", "gone"] { told.push(or_why(try content.gui.native.windows.window_button_tooltip(guis, "w", button, mut warnings), { own => own.clone() })) }
+    assert told == ["OWN", "DEEP", "!w has no gone button"] && warnings.is_empty()
+}
 
 const SPRITES: str = "spriteTypes = {
 	spriteType = { name = \"GFX_one\" texturefile = \"gfx//interface\\one.dds\" noOfFrames = 4 clicksound = tick }

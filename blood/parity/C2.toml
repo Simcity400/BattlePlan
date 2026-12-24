@@ -47,3 +47,10 @@ inputs = "vanilla; 6,000 of the made texts; two visual mods with defines; the ga
 compares = """what nothing else asks for: defines under a visual mod, effects read for a kind of scope, triggers whose names come later, the
 reader walked by hand, scripted keys, conditions on DLC, scopes, categories by token, places of buildings, groups, the needs of
 sub-units that recordings carry"""
+
+[[allowed]]
+where = "names: default modules and validity of equipment with a default module `inherit`, against a reference built without pull request #2060"
+why = """#2060 passes over such an entry and takes the module of the parent or the archetype; the app before it took `inherit` for a module's name and refused.
+Ours does what #2060 does (NS2). Against a reference built from #2060's crates nothing may differ here."""
+approved = true
+agreed = "2026-12-25, 09:31"

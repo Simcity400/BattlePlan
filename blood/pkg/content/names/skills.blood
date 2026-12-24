@@ -42,6 +42,8 @@ pub struct Skills {
     priv costs: std.BTreeMap<(i32, i32), i32>
     /// By component, kind of commander and level.
     priv components: std.BTreeMap<(Component, i32, i32), content.script.modifiers.Modifiers>
+    /// The same levels, for a commander in a headquarters.
+    priv headquarters: std.BTreeMap<(Component, i32, i32), content.script.modifiers.Modifiers>
     priv unavailable: bool
     conditions: Vec<content.names.unit_leader.Conditional>
     component_conditions: Vec<content.names.unit_leader.Conditional>
@@ -57,7 +59,10 @@ pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i
     skills.components.get_view((component, category, level))
 }
 /// What a commander with this level gives from a headquarters (`building_module_modifier`). None where the content has no such level or the table could not be read.
-pub fn Skills.headquarters_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } { sys.missing() }
+pub fn Skills.headquarters_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } {
+    if skills.unavailable { return .None }
+    skills.headquarters.get_view((component, category, level))
+}
 /// Every level of every component: component, kind of commander, level and what it gives.
 pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } {
     if skills.unavailable { fail content.Refused { why: "the component skill table is unavailable" } }
@@ -90,6 +95,7 @@ priv fn Skills.read_level(mut skills: Skills, fields: [content.parser.Item], pat
     let cost: i32 = 0
     let category: i32 = 4
     let modifiers = content.script.modifiers.Modifiers.default()
+    let headquarters = content.script.modifiers.Modifiers.default()
     for field in fields {
         let value: Vec<u8> = if field.value.scalar() is .Some(value) { value.to_vec() } else { [] }
         let word = if field.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" }
@@ -104,11 +110,17 @@ priv fn Skills.read_level(mut skills: Skills, fields: [content.parser.Item], pat
                 skills.note("$path: $place type ${content.script.native.lossy(value)}$mark is not a leader-category keyword; the game reports it and the level keeps its category")
             }
             "modifier" => if component is .Some(_) && field.value.items() is .Some(items) { modifiers.read_all(items) }
+            "building_module_modifier" => if component is .Some(_) && field.value.items() is .Some(items) { headquarters.read_all(items) }
             _ => {}
         }
     }
     if category == 4 { return }
-    if component is .Some(component) { skills.components.insert((component, category, level), modifiers) } else { skills.costs.insert((category, level), cost) }
+    if component is .Some(component) {
+        skills.components.insert((component, category, level), modifiers)
+        skills.headquarters.insert((component, category, level), headquarters)
+    } else {
+        skills.costs.insert((category, level), cost)
+    }
 }
 priv fn Skills.note(mut skills: Skills, what: str) { skills.warn("Commander skill levels: $what.") }
 priv fn Skills.warn(mut skills: Skills, move warning: str) { if !skills.warnings.contains(warning) { skills.warnings.push(warning) } }

@@ -203,6 +203,25 @@ test "a dynamic modifier keeps what the game knows and names the rest" {
         assert why_not(try left.find("first")).ends_with("unread definitions may replace earlier exact names") && left.find("second")? is .Some(_) && why_not(try left.find("nowhere")).starts_with("dynamic modifier nowhere: ")
     }
 }
+priv const SCRIPTED: str = "@made = 0.2
+made_dynamic = { icon = GFX_made enable = { always = yes } attacker_modifier = yes custom_modifier_tooltip = MADE_TIP fixed_bonus = 0.5 Made_Mod = my_variable nothing = other_variable other_mod = @made }
+twice = { made_mod = first_variable } twice = { other_mod = second_variable nothing = third_variable } plain = { made_mod = 1 }"
+test "a dynamic modifier lists the keys that a script sets, in the order in which their numbers are recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // The game closes what is still open at the end of a file.
+        let mount = made_game(folder.path(), [("common/dynamic_modifiers/a.txt", SCRIPTED), ("common/dynamic_modifiers/b.txt", "open_dynamic = { made_mod = my_variable\n")])?
+        defer content.script.close_sample(move mount)
+        let database = content.politics.dynamic_modifiers.read(mount.layers(), made_names())?
+        let own = seen(database.find("made_dynamic")?)?.clone()
+        assert own.scripted == ["made_mod", "nothing", "other_mod"]
+        // The game's reader has the number of `@made` already, and drops what is no modifier.
+        assert own.scoped_modifiers == [("made_mod", word_of("my_variable"))] && amounts(own.modifiers) == "fixed_bonus=50000 other_mod=20000" && own.unsupported_keys.to_vec_cloned() == ["nothing"]
+        // The last definition counts, with its own keys.
+        assert seen(database.find("twice")?)?.scripted == ["other_mod", "nothing"] && seen(database.find("plain")?)?.scripted.is_empty() && seen(database.find("open_dynamic")?)?.scripted == ["made_mod"]
+    }
+}
 
 priv const TEMPLATES: str = "made_template = { name = made_name icon = GFX_first icon = GFX_second goals = { made_goal inner_goal = { category = long_term } } } other_template = { name = { localization_key = MADE_KEY WHO = who_key COUNT = token:always } goals = { inner_goal = { } } }"
 test "goals of factions, their own files first and then the templates" {
