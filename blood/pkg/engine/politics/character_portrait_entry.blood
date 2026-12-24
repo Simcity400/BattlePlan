@@ -1,9 +1,28 @@
+/// A portrait of a character: for which role, how large, and which picture.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CharacterPortraitEntry {}
 
-pub const CharacterPortraitEntry.IDENTITY: engine.memory.Field<CharacterPortraitEntry, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const CharacterPortraitEntry.IDENTITY: engine.memory.Field<CharacterPortraitEntry, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
 pub const CharacterPortraitEntry.STRIDE: u64 = 0x38
 
+@derive(Eq)
 pub struct CharacterPortraitEntryRow { pub category: u32, pub size: u32, pub is_set: u8, pub kind: u32, pub identity: Vec<u8> }
+
+pub fn CharacterPortraitEntry.read(pointer: u64) -> CharacterPortraitEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "naval field unreadable")?
+    let identity = object<CharacterPortraitEntry>(pointer).text(CharacterPortraitEntry.IDENTITY) catch { engine.memory.Refused { .. } => refused("portrait identity invalid")? }
+    entry_of(head, move identity)
+}
+
+priv fn entry_of(head: [u8; 16], move identity: Vec<u8>) -> CharacterPortraitEntryRow {
+    CharacterPortraitEntryRow {
+        category: std.bytes.load_u32_le(head, 0)
+        size: std.bytes.load_u32_le(head, 4)
+        is_set: head[8]
+        kind: std.bytes.load_u32_le(head, 12)
+        identity: move identity
+    }
+}

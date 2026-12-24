@@ -1,9 +1,40 @@
+/// The functions of the game that change where a country's knowledge comes from.
 namespace engine.intel
 
 @derive(Copy)
 pub struct IntelSourceSites {}
 
+/// The pool of a player who sees everything.
 pub const IntelSourceSites.CHEAT_POOL: u32 = 5
-pub fn IntelSourceSites.sites() -> [IntelSourceSitesSite; 24] { sys.missing() }
 
 pub struct IntelSourceSitesSite { pub name: str, pub rva: exe.Rva }
+priv fn source_site(name: str, at: u64) -> IntelSourceSitesSite { IntelSourceSitesSite { name: name.clone(), rva: exe.Rva { at } } }
+
+pub fn IntelSourceSites.sites() -> [IntelSourceSitesSite; 24] {
+    [
+        source_site("reset", 0xd648a0)
+        source_site("replace allied contributions", 0xd67d70)
+        source_site("replace cryptology contributions", 0xd67dd0)
+        source_site("replace source contributions", 0xd67fe0)
+        source_site("rotate prior day", 0xd64130)
+        source_site("create source context", 0xd64d10)
+        source_site("cheat source context", 0xd65470)
+        source_site("set source context", 0xd67e90)
+        source_site("retire source context", 0xd67500)
+        source_site("pending contribution context", 0xd63eb0)
+        source_site("dynamic aggregation context", 0xd68960)
+        source_site("dynamic decay context", 0xd64d80)
+        source_site("prune sources", 0xd64e00)
+        source_site("clear static pool", 0xd64b90)
+        source_site("clear dynamic pool", 0xd64ab0)
+        source_site("set source lanes", 0x123bf70)
+        source_site("mark source removed", 0x123b150)
+        source_site("create static source", 0x123b160)
+        source_site("add pending contribution", 0x1a10e80)
+        source_site("aggregate dynamic pool", 0x1a10fe0)
+        source_site("decay dynamic pool", 0x1a11300)
+        source_site("move source reference", 0x1a11910)
+        source_site("reset source reference", 0x1a11940)
+        source_site("clear allied contributions", 0xd64b80)
+    ]
+}
