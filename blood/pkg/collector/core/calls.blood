@@ -87,9 +87,9 @@ pub bundle Reading = { engine.memory.Game, collector.slots.Native, collector.tim
 pub bundle Afterwards = { exe.sites.Sites, engine.memory.Known, collector.slots.Native, collector.memory.Keeping, std.sys.Clock }
 /// What `collector.capture` may use besides: it begins the look, takes the events and hands the frame over, and gives the readers what they
 /// need of that as values. Only the DLL has it.
-pub bundle Capturing = { Reading, Core, Rehearsal }
+pub bundle Capturing = { Reading, Core, Words, Rehearsal }
 /// What there is before anybody has looked where the game's parts lie.
-bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, Core, Rehearsal }
+bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, Core, Words, Rehearsal }
 
 /// What a callback may say to C, and ask of it.
 pub shareable extern service Words {

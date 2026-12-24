@@ -443,6 +443,7 @@ def standin(names):
 
 
 def main(words):
+    sys.stdout.reconfigure(errors="replace")
     verb, names = (words[0], words[1:]) if words else ("all", [])
     if verb == "stage":
         stage(names[0], Path(names[1]))
