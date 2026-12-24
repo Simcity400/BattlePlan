@@ -100,8 +100,9 @@ def install(manifest, folders):
 def stand_in():
     """The graphics library for Linux when this is Windows: every function ends the program. Tests that draw nothing link with
     it on Boat; it never leaves this computer in a program of ours."""
-    out = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.a"
-    calls = "".join(path.read_text(encoding="utf-8") for path in sorted((TREE / "pkg" / "wgpu").glob("*.blood")))
+    package = TREE / "pkg" / "wgpu" / "native"
+    out = package / "lib" / "libwgpu_native.a"
+    calls = "".join(path.read_text(encoding="utf-8") for path in sorted(package.glob("*.blood")))
     names = sorted(set(re.findall(r'"(wgpu[A-Z]\w+)"', calls)))
     text = "".join(f"void {name}(void) {{ __builtin_trap(); }}\n" for name in names)
     mark = out.with_suffix(".names")

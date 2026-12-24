@@ -117,6 +117,13 @@ priv fn test_device(i: bgpu_hal.Instance, timeline: bool) -> Option<(Device, Que
     }
 }
 
+/// Waits as whoever holds no lock does.
+priv fn waited(device: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    let waiter = device.waiter()
+    defer Waiter.close(move waiter)
+    waiter.wait(fence, value, timeout)?
+}
+
 /// Submits nothing 100 times, with waits in between. Gives what the fence has reached.
 priv fn count_on(device: Device, queue: Queue, timeline: bool) -> u64 needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let fence = device.create_fence()?
@@ -125,9 +132,9 @@ priv fn count_on(device: Device, queue: Queue, timeline: bool) -> u64 needs { bg
     let textures: [bgpu_hal.SurfaceTexture; 0] = []
     for value in 1u64..101 {
         queue.submit(commands, textures, fence, value)?
-        if value % 7 == 0 { assert device.wait(fence, value - 3, .None)? }
+        if value % 7 == 0 { assert waited(device, fence, value - 3, .None)? }
     }
-    assert device.wait(fence, 100, .None)? && device.wait(fence, 1, .Some(std.time.nanos(0)))?
+    assert waited(device, fence, 100, .None)? && waited(device, fence, 1, .Some(std.time.nanos(0)))?
     let reached = device.get_fence_value(fence)?
     queue.wait_for_idle()?
     device.destroy_fence(fence)

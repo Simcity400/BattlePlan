@@ -308,7 +308,8 @@ def config(arguments):
 
 def packages(tests=False):
     """The folders of the workspace's packages, or of those that have tests."""
-    found = sorted(path.parent for part in ("pkg", "apps") for path in (TREE / part).rglob("package.blood"))
+    named = re.findall(r'"([^"]+)"', (TREE / "workspace.blood").read_text(encoding="utf-8").partition("members:")[2])
+    found = sorted({path.parent for member in named for path in TREE.glob(f"{member}/package.blood")})
     return [path.relative_to(TREE).as_posix() for path in found if not tests or any(path.rglob("*_tests.blood"))]
 
 
