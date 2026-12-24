@@ -60,8 +60,9 @@ def missed(name, found):
     wrong = out / "pkg" / "wrong"
     wrong.mkdir()
     deps = [dep(*other) for other in dict.fromkeys([*packages[name], (name, "")])]
+    ffi = "    ffi: Ffi { symbols: [] }\n" if "    ffi: Ffi {" in manifest(name) else ""
     (out / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n', encoding="utf-8", newline="\n")
-    (wrong / "package.blood").write_text(f'Package {{\n    name: "wrong"\n    deps: [{", ".join(deps)}]\n}}\n', encoding="utf-8", newline="\n")
+    (wrong / "package.blood").write_text(f'Package {{\n    name: "wrong"\n{ffi}    deps: [{", ".join(deps)}]\n}}\n', encoding="utf-8", newline="\n")
     if (TREE / "package.lock").is_file():
         shutil.copy(TREE / "package.lock", out)
     for at, (_, text, _) in enumerate(found):
