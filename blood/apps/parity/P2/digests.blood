@@ -57,35 +57,38 @@ priv fn cells_of(trace: record.file.Trace, words: [u64]) -> Vec<u64> {
     out
 }
 
-/// What one epoch adds to its column. The cells it opens with are compared with those that the one before closed with.
-priv struct Walked { column: u64, order: u64, opens: Vec<u64>, closes: Vec<u64>, digest: u64, moves: u64, changes: u64, first: i32, last: i32 }
+/// A column as far as its epochs were walked.
+priv struct Told { epochs: u64, held: Vec<u64>, digest: u64, moves: u64, changes: u64, jumps: u64, stretches: Vec<(i32, i32)> }
 
-@overflow(wrap)
-priv fn walk_one(one: Use, trace: record.file.Trace, words: [u64], keys: [u64], wrong: u64) -> Walked {
+@inline @overflow(wrap)
+priv fn Told.put(mut told: Told, keys: [u64], row: u64, hour: i32, cell: u64) -> bool {
+    while told.held.len() <= row { told.held.push(tagged(ABSENT_CELL, 0)) }
+    if told.held[row] == cell { return false }
+    told.held[row] = cell
+    told.digest += event(if row < keys.len() { keys[row] } else { row }, hour, cell)
+    told.moves += 1
+    true
+}
+
+priv fn Told.add(mut told: Told, trace: record.file.Trace, words: [u64], keys: [u64], wrong: u64) {
     let cells = cells_of(trace, words)
-    let absent = tagged(ABSENT_CELL, 0)
-    let opens: Vec<u64> = [cells[cell.to_u64()] for cell in trace.start]
-    let now = opens.clone()
-    let out = Walked { column: one.column, order: one.order, opens: move opens, closes: [], digest: 0, moves: 0, changes: 0, first: trace.first, last: trace.last }
+    for row in 0..std.num.max(trace.start.len(), told.held.len()) {
+        let jumped = told.put(keys, row, trace.first, cells[if row < trace.start.len() { trace.start[row].to_u64() } else { 0 }])
+        if jumped && told.epochs > 0 { told.jumps += 1 }
+    }
     let changes = trace.changes()
     let at: u64 = 0
     for run in trace.runs {
-        let row = run.row.to_u64()
-        while now.len() <= row { now.push(absent) }
-        let place = if row < keys.len() { keys[row] } else { row }
         for _ in 0..run.changes {
-            let cell = cells[changes[at] & 0xffff_ffff]
             let hour = trace.first + (changes[at] >> 32).to_i32() + (if wrong == 1 && at == 0 { 1 } else { 0 })
+            let _moved = told.put(keys, run.row.to_u64(), hour, cells[changes[at] & 0xffff_ffff])
             at += 1
-            if now[row] == cell { continue }
-            now[row] = cell
-            out.digest += event(place, hour, cell)
-            out.moves += 1
         }
     }
-    out.changes = changes.len()
-    out.closes = move now
-    out
+    told.epochs += 1
+    told.changes += changes.len()
+    let count = told.stretches.len()
+    if count > 0 && trace.first.to_i64() <= told.stretches[count - 1].1.to_i64() + 1 { told.stretches[count - 1].1 = std.num.max(told.stretches[count - 1].1, trace.last) } else { told.stretches.push((trace.first, trace.last)) }
 }
 
 priv fn hex(digest: u64) -> str { std.text.fmt_hex_u64(digest, 16) }
@@ -136,54 +139,25 @@ priv fn told_table(container: record.file.Container, runs: Vec<record.file.Run>,
     let keys = keys_of(container, table)?
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let jobs = jobs_of(container, runs, .Some(at), mut unpacker)?
+    let uses = uses_of(container, runs, .Some(at), mut unpacker)?
+    // The columns of a bundle open at the same hour, and the epochs of a column come in their order.
+    uses.sort_by { a, b => a.place.entry.first.cmp(b.place.entry.first).then(a.place.parts[0].section.extent.offset.cmp(b.place.parts[0].section.extent.offset)).then(a.column.cmp(b.column)).then(a.order.cmp(b.order)) }
     let walker = container.walker()
     defer walker.close()
-    let walked: Vec<Walked> = []
-    for job in jobs {
-        for one in job.uses {
-            walker.walk(container, one.place, record.file.EVERY_CHUNK)?
-            walked.push(walk_one(one, walker.trace, words, keys, wrong))
-        }
+    let columns: Vec<Told> = [Told { epochs: 0, held: [], digest: 0, moves: 0, changes: 0, jumps: 0, stretches: [] } for _ in table.columns]
+    for one in uses {
+        walker.walk(container, one.place, record.file.EVERY_CHUNK)?
+        columns[one.column].add(walker.trace, words, keys, wrong)
     }
-    walked.sort_by { a, b => a.column.cmp(b.column).then(a.order.cmp(b.order)) }
-    let next: u64 = 0
-    for column in 0..table.columns.len() {
-        let begins = next
-        while next < walked.len() && walked[next].column == column { next += 1 }
-        out.push_str("run ${runs[at.0].directory.run} ${label_of(container.root, table.table)} column ${field_text(table.columns[column].field)} ")
-        push_column(walked.view_of()[begins..next], keys, mut out)
+    for i in 0..columns.len() {
+        let one: view Told = columns[i]
+        let (hours, stretched): (i64, u64) = (0, 0)
+        for (first, last) in one.stretches {
+            hours += last.to_i64() - first.to_i64() + 1
+            stretched = chained(chained(stretched, first.to_i64().to_u64()), last.to_i64().to_u64())
+        }
+        out.push_str("run ${runs[at.0].directory.run} ${label_of(container.root, table.table)} column ${field_text(table.columns[i].field)} epochs ${one.epochs} ")
+        out.push_str("changes ${one.changes} jumps ${one.jumps} moves ${one.moves} digest ${hex(one.digest)} hours $hours in ${one.stretches.len()} digest ${hex(stretched)}\n")
     }
     out
-}
-
-/// Joins the epochs of a column and tells its line.
-@overflow(wrap)
-priv fn push_column(epochs: [Walked], keys: [u64], mut out: std.bytes.Bytes) {
-    let absent = tagged(ABSENT_CELL, 0)
-    let (digest, moves, changes, jumps): (u64, u64, u64, u64) = (0, 0, 0, 0)
-    let held: [u64] = []
-    let stretches: Vec<(i32, i32)> = []
-    for at in 0..epochs.len() {
-        let epoch: view Walked = epochs[at]
-        digest += epoch.digest
-        moves += epoch.moves
-        changes += epoch.changes
-        for row in 0..std.num.max(epoch.opens.len(), held.len()) {
-            let (before, cell) = (if row < held.len() { held[row] } else { absent }, if row < epoch.opens.len() { epoch.opens[row] } else { absent })
-            if before == cell { continue }
-            digest += event(if row < keys.len() { keys[row] } else { row }, epoch.first, cell)
-            moves += 1
-            if at > 0 { jumps += 1 }
-        }
-        held = epoch.closes
-        let count = stretches.len()
-        if count > 0 && epoch.first.to_i64() <= stretches[count - 1].1.to_i64() + 1 { stretches[count - 1].1 = std.num.max(stretches[count - 1].1, epoch.last) } else { stretches.push((epoch.first, epoch.last)) }
-    }
-    let (hours, told): (i64, u64) = (0, 0)
-    for (first, last) in stretches {
-        hours += last.to_i64() - first.to_i64() + 1
-        told = chained(chained(told, first.to_i64().to_u64()), last.to_i64().to_u64())
-    }
-    out.push_str("epochs ${epochs.len()} changes $changes jumps $jumps moves $moves digest ${hex(digest)} hours $hours in ${stretches.len()} digest ${hex(told)}\n")
 }

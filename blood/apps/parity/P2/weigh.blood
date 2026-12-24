@@ -8,7 +8,7 @@ pub fn weigh(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Read
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
     defer on.close()
-    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let jobs = jobs_of(on.container, on.runs, mut unpacker)?
     let done = std.tasks.par_map_dynamic(jobs, 1) { job => try weigh_job(on.container, on.runs, job) }
     let sum = Weight { by_row: 0, told: 0, by_row_changes: 0, told_changes: 0, most_changes: 0, most_texts: 0, texts: [], spans: 0 }
     for result in move done {

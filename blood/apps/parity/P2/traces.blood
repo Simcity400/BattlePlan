@@ -114,7 +114,7 @@ pub fn compare_traces(path: str, wrong: u64, mut out: std.bytes.Bytes) -> u8 nee
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
     defer on.close()
-    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let jobs = jobs_of(on.container, on.runs, mut unpacker)?
     let done = std.tasks.par_map_dynamic(jobs, 1) { job =>
         let walker = on.container.walker()
         defer walker.close()
@@ -140,27 +140,28 @@ pub fn compare_damaged(path: str, seed: u64, rounds: u64, mut out: std.bytes.Byt
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
     defer on.close()
-    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let jobs = jobs_of(on.container, on.runs, mut unpacker)?
     let done = std.tasks.par_map_dynamic(jobs, 1) { job =>
         let walker = on.container.walker()
         defer walker.close()
         let random = std.rand.seeded(seed ^ job.uses[0].place.parts[0].section.extent.offset)
-        let sum = Damaged { read: 0, refused: 0, differ: [] }
+        let sum = Damaged { read: 0, refused: 0, passed_over: 0, differ: [] }
         for one in job.uses { damage_one(on.container, one, name_of(on.runs, one), chunks_of(on.runs, one), rounds, mut random, mut walker, mut sum) }
         sum
     }
-    let total = Damaged { read: 0, refused: 0, differ: [] }
+    let total = Damaged { read: 0, refused: 0, passed_over: 0, differ: [] }
     for one in move done {
         total.read += one.read
         total.refused += one.refused
+        total.passed_over += one.passed_over
         for line in one.differ { total.differ.push(line.clone()) }
     }
     for at in 0..std.num.min(total.differ.len(), 20) { out.push_str("${total.differ[at]}\n") }
-    out.push_str("${total.read} damaged epochs read by both, ${total.refused} refused by both in the same words: ${total.differ.len()} differ\n")
+    out.push_str("${total.read} damaged epochs read by both, ${total.refused} refused by both in the same words, ${total.passed_over} passed over: ${total.differ.len()} differ\n")
     if total.differ.is_empty() { 0 } else { 1 }
 }
 
-priv struct Damaged { read: u64, refused: u64, differ: Vec<str> }
+priv struct Damaged { read: u64, refused: u64, passed_over: u64, differ: Vec<str> }
 
 priv fn damage_one(container: record.file.Container, one: Use, name: str, wanted: record.file.Chunks, rounds: u64, mut random: std.rand.Rng, mut walker: record.file.Walker, mut sum: Damaged) needs { record.file.Reading } {
     let unpacker = container.unpacker()
@@ -169,6 +170,14 @@ priv fn damage_one(container: record.file.Container, one: Use, name: str, wanted
     for _ in 0..rounds {
         let at = random.below(one.place.parts.len())
         let extent = one.place.parts[at].section.extent
+        // The walker keeps one section of later parts. It has to come upon the damaged one before any other, or it would read the whole one from the file.
+        let later = [part.section.extent for part in one.place.parts.view_of()[1..]]
+        let run: u64 = 0
+        while run < later.len() && later[run] == extent { run += 1 }
+        if later.view_of()[run..].any({ other => other == extent }) {
+            sum.passed_over += 1
+            continue
+        }
         // The sections lie there in the order of the file.
         let place: u64 = 0
         for i in 0..one.place.parts.len() { if one.place.parts[i].section.extent.offset < extent.offset { place += 1 } }
@@ -178,7 +187,8 @@ priv fn damage_one(container: record.file.Container, one: Use, name: str, wanted
         let expected = Heard { cells: [], rows: [], hours: [], kinds: [] }
         let read = try sections.watch(one.place.entry, one.place.parts, one.place.entry.last, wanted, mut expected)
         walker.let_go()
-        walker.replace(extent, at == 0, move wrong)
+        if one.place.parts[0].section.extent == extent { walker.replace(extent, true, wrong.clone()) }
+        if run > 0 { walker.replace(extent, false, move wrong) }
         let walked = try walker.walk(container, one.place, wanted)
         let _wrong = sections.replace(place, move whole)
         let same = match walked {
@@ -187,10 +197,12 @@ priv fn damage_one(container: record.file.Container, one: Use, name: str, wanted
         }
         sum.read += 1
         if walked is .Err(_) { sum.refused += 1 }
-        if !same { sum.differ.push(name.clone()) }
+        if !same { sum.differ.push("$name: ours ${verdict(walked)}, the reader ${verdict(read)}") }
     }
     walker.let_go()
 }
+
+priv fn verdict<T>(told: Result<T, record.file.Refused>) -> str { if told is .Err(why) { why.text() } else { "reads it" } }
 
 /// A copy with one to four bytes changed behind its kind, or cut short.
 priv fn damaged(raw: [u8], mut random: std.rand.Rng) -> Vec<u8> {
