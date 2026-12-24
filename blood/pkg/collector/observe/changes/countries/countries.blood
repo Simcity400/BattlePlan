@@ -159,7 +159,14 @@ priv const NO_STORE: u64 = 1
 /// The callbacks of hooks.def. What is particular about one stands at it.
 ///
 /// Support for the war also belongs to a nuclear strike that is under way.
-pub fn add_war_support_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
+pub fn add_war_support_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    changes(.Country, IN_STABILITY, call)
+    let kept: [u64; 2] = [0, 0]
+    let can_go_on = collector.observe.changes.strikes.war_support_begins(call.arguments[0], mut kept)
+    call.kept = kept
+    can_go_on
+}
+pub fn add_war_support_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.observe.changes.strikes.war_support_ends(call.arguments[0], call.kept) }
 pub fn replace_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
     let status = call.arguments[0]
     collector.observe.changes.relations.OPINIONS.touch_also(status)

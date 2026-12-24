@@ -113,6 +113,14 @@ priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.world_inputs.GAME_FOG, 1024)
 ] }
 /// Once, from `collector.capture.open`.
-pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { for (watch, room) in watches() { watch.open(room)? } }
+pub fn open() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native } fails { collector.core.Failure } {
+    for (watch, room) in watches() { watch.open(room)? }
+    if !air_losses.open() || !bombing.open() || !strikes.open() { fail collector.core.Failure { why: "no memory for the hooks of losses" } }
+}
 /// Once, from `collector.capture.close`.
-pub fn close() needs { collector.timing.Marking } { for (watch, _) in watches() { watch.close() } }
+pub fn close() needs { collector.timing.Marking, collector.slots.Native } {
+    for (watch, _) in watches() { watch.close() }
+    air_losses.close()
+    bombing.close()
+    strikes.close()
+}
