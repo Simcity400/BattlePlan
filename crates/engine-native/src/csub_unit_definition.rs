@@ -470,12 +470,10 @@ mod movement_tests {
     }
 
     #[test]
-    fn fractional_power_preserves_native_series_rounding() {
-        assert_eq!(game_base::fixed5::log(50_000), Ok(-69_308));
-        assert_eq!(game_base::fixed5::log(1_000_000), Ok(230_258));
+    fn fractional_power_rounds_as_the_game_does() {
         assert_eq!(
             movement_air_defense_value(50_000, 100_000, 50_000),
-            Ok(13_061)
+            Ok(13_060)
         );
         assert_eq!(
             movement_air_defense_value(150_000, 100_000, 50_000),

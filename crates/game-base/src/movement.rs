@@ -3,7 +3,7 @@ pub fn air_defense_value(defense: i64, denominator: i64, reduction: i64) -> Resu
     if defense == 0 {
         return Ok(0);
     }
-    let power = crate::fixed5::power(defense, 150_000)?;
+    let power = crate::fixed5::power(defense, 150_000);
     let ratio = crate::fixed5::fraction(power, power.wrapping_add(denominator))?;
     Ok(ratio.wrapping_mul(reduction) / crate::fixed5::SCALE)
 }

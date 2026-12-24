@@ -309,8 +309,7 @@ pub(super) fn text(
                         let divisor =
                             game_base::fixed5::power(200_000, count.wrapping_mul(100_000));
                         *count = count.wrapping_add(1);
-                        let scale = divisor
-                            .and_then(|divisor| game_base::fixed5::fraction(100_000, divisor))
+                        let scale = game_base::fixed5::fraction(100_000, divisor)
                             .map(|fraction| mul(fraction, entry.multiplier));
                         match scale
                             .map_err(str::to_owned)

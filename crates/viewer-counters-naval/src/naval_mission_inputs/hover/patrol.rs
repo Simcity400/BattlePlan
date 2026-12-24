@@ -48,7 +48,7 @@ fn saturate(density: i64, maximum: i64) -> Fact<i64> {
     } else {
         ONE.wrapping_sub(divide(
             ONE,
-            derive::power(200_000, density).map_err(str::to_owned)?,
+            derive::power(200_000, density),
         )?)
     };
     Ok(mul(fraction, maximum))

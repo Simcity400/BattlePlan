@@ -72,7 +72,7 @@ fn deployment_days(memory: &impl Memory, base: usize, manpower: i32) -> Result<i
         .wrapping_mul(10_000_000_000)
         .checked_div(reference)
         .ok_or("HQ cooldown manpower division traps")?;
-    let factor = fixed5::power(ratio, define(memory, base, MANPOWER_EXPONENT_RVA)?)?;
+    let factor = fixed5::power(ratio, define(memory, base, MANPOWER_EXPONENT_RVA)?);
     let value = i64::from(days).wrapping_mul(factor);
     let rounded = value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / fixed5::SCALE;
     Ok((rounded as i32).max(minimum))
