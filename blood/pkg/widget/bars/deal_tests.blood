@@ -1,0 +1,56 @@
+/// Which parts are drawn on their own, and in which colours.
+namespace widget.bars
+
+priv fn tinted(key: str, paint: widget.core.Paint) -> BarPart { BarPart { paint: .Some(paint), ..part_named(key) } }
+priv fn many_parts(sizes: [i64], named: [str]) -> Bars {
+    let parts = [tinted("${i + 1}", .Series(i.to_u8())) for i in 0..sizes.len()]
+    Bars { hour: 1, spec: Spec { form: .Shares, parts, named_parts: named.to_vec() }, rows: [BarRow { parts: counts(sizes), ..entry("a", 45) }] }
+}
+test "of more than eight parts with a legend seven are drawn on their own" {
+    provide { sys.maths.C64 } {
+        let kit = widget.family.Kit.new()
+        let cx = kit.cx()
+        let deal = deal_of(many_parts([1, 2, 3, 4, 5, 6, 7, 8, 9], []), [0], true, cx.tokens, .Series(0))
+        assert deal.parts == [2, 3, 4, 5, 6, 7, 8] && deal.other == [0, 1] && deal.other_paint == .Some(.Series(0))
+        assert deal_of(many_parts([1, 2, 3, 4, 5, 6, 7, 8], []), [0], true, cx.tokens, .Series(0)).parts.len() == 8
+        // Those that have entries already keep them, whatever their size.
+        let named = deal_of(many_parts([1, 2, 3, 4, 5, 6, 7, 8, 9], ["${PART}1", "${PART}9"]), [0], true, cx.tokens, .Series(0))
+        assert named.parts == [0, 8] && named.other.len() == 7
+    }
+}
+test "a hatched part follows the plain one of its colour" {
+    provide { sys.maths.C64 } {
+        let kit = widget.family.Kit.new()
+        let cx = kit.cx()
+        let parts: Vec<BarPart> = [tinted("p", .Series(4)), tinted("q", .Series(4)), BarPart { is_hatched: true, ..tinted("r", .Series(4)) }]
+        let bars = Bars { hour: 1, spec: Spec { form: .Shares, parts }, rows: [] }
+        let deal = deal_of(bars, [], true, cx.tokens, .Series(0))
+        let paints = [deal_part_paint(deal, bars.spec, i) for i in 0..3u64]
+        assert paints[0] is .Some(_) && paints[0] == paints[2] && paints[0] != paints[1]
+        assert deal_pattern(deal, bars.spec, "${PART}r") is .Hatched && deal_pattern(deal, bars.spec, "${PART}p") is .Solid
+    }
+}
+test "recorded colours too close to one before them are striped" {
+    provide { sys.maths.C64 } {
+        let kit = widget.family.Kit.new()
+        let cx = kit.cx()
+        let parts: Vec<BarPart> = [tinted("p", widget.core.Paint.rgb(200, 30, 30)), tinted("q", widget.core.Paint.rgb(202, 30, 30)), tinted("r", widget.core.Paint.rgb(30, 60, 220))]
+        let bars = Bars { hour: 1, spec: Spec { form: .Shares, parts }, rows: [] }
+        let deal = deal_of(bars, [], true, cx.tokens, .Series(0))
+        assert deal.alike == ["${PART}q"] && deal_pattern(deal, bars.spec, "${PART}q") is .Striped && deal_pattern(deal, bars.spec, "${PART}r") is .Solid
+    }
+}
+test "the next hour keeps the split, and its new parts are among the others" {
+    provide { sys.maths.C64 } {
+        let kit = widget.family.Kit.new()
+        let cx = kit.cx()
+        let from = many_parts([1, 2, 3, 4, 5, 6, 7, 8, 9], [])
+        let to = Spec { form: .Shares, parts: [part_named("9"), part_named("new"), part_named("1"), part_named("5")] }
+        let deal = deal_mapped(deal_of(from, [0], true, cx.tokens, .Series(0)), from.spec, to)
+        assert deal.parts == [0, 3] && deal.other == [1, 2]
+        // Without others every part is drawn on its own.
+        let few = many_parts([1, 2], [])
+        let grown = deal_mapped(deal_of(few, [0], true, cx.tokens, .Series(0)), few.spec, to)
+        assert grown.parts == [0, 1, 2, 3] && grown.other.is_empty() && grown.other_paint is .None
+    }
+}
