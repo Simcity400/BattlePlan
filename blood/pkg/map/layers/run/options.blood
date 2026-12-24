@@ -54,6 +54,30 @@ pub struct MapOptions {
     pub report: bool = false
 }
 
+/// What a layer can ask of the options, one question for each part.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Choice { Mode, Country, Fog, Graphics, Sound, Audio, Overlay, PlayerCounters, Selected }
+
+/// Several of them.
+@derive(Copy, Eq)
+struct Choices { bits: u32 }
+
+fn Choice.bit(choice: Choice) -> u32 { 1u32 << std.arena.Ordinal.index(choice).to_u32() }
+
+fn Choices.meet(choices: Choices, others: Choices) -> bool { (choices.bits & others.bits) != 0 }
+
+/// The parts in which two options are not the same. Whether somebody looks at the report is none of them: it says which layers are
+/// shown and what is read, and no layer can ask for it.
+fn MapOptions.others(options: MapOptions, before: MapOptions) -> Choices {
+    let bits: u32 = 0
+    for (choice, same) in [
+        (Choice.Mode, options.mode == before.mode), (Choice.Country, options.country == before.country), (Choice.Fog, options.fog == before.fog)
+        (Choice.Graphics, options.graphics == before.graphics), (Choice.Sound, options.sound == before.sound), (Choice.Audio, options.audio == before.audio)
+        (Choice.Overlay, options.overlay == before.overlay), (Choice.PlayerCounters, options.player_counters == before.player_counters), (Choice.Selected, options.selected == before.selected)
+    ] { if !same { bits = bits | choice.bit() } }
+    Choices { bits }
+}
+
 /// The height of the camera's eye, and of the place it glides to.
 @derive(Copy, Eq)
 pub struct Heights {

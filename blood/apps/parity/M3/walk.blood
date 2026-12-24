@@ -21,7 +21,7 @@ priv struct Single {
     chosen: map.hour.Chosen
 }
 
-/// All state tables of the map's layers and more: every eighth table of the recording, another eighth for each seed.
+/// Every eighth table of the recording, logs included, another eighth for each seed.
 fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -31,7 +31,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let histories = record.hour.Histories.of(on, mut unpacker)
     let wanted = map.hour.Wanted.nothing()
     let near = map.hour.Wanted.nothing()
-    let every = every_table(on, false)
+    let every = every_table(on, true)
     for i in 0..every.len() {
         // Some tables are read from the file, as those of a camera near the ground are.
         if i % 8 == seed % 8 { if i % 24 == seed % 24 { near.add_all(every[i]) } else { wanted.add_all(every[i]) } }
@@ -64,7 +64,8 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
             hours.push(hour)
         }
         let differs: Vec<map.hour.Differs> = []
-        for hour in hours { step_to(on, history, ground, line, hour, chosen, singles, both, mut pair, mut differs, mut met) }
+        // Each of them with the hour before and back again, as a hand on the timeline does it: the view has shown the last one already.
+        for there in hours { for hour in [there, there - 1, there] { step_to(on, history, ground, line, hour, chosen, singles, both, mut pair, mut differs, mut met) } }
     }
     out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.still} times a table without a change; ${met.wrong.len()} wrong\n")
     for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }

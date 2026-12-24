@@ -443,8 +443,6 @@ test "two runs that changed last in the same hour are compared all the same" {
         assert found.is_empty()
         // Two runs of a recording overlap, so theirs says nothing.
         now.shown = .At(moment(2, 1_500))
-        for one in mut now.tables { one.moment = .Some(moment(2, 1_500)) }
-        for column in mut now.columns { column.moment = .Some(moment(2, 1_500)) }
         differ(before.look(history), now.look(history), every, mut found)
         assert [made.rows.len() + made.ticking.len() for made in found] == rows
     }
