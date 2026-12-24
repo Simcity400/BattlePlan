@@ -451,6 +451,11 @@ priv fn surrender_in(made: engine.country.Made, is_proven: bool) -> SurrenderInp
 
 // ---- propaganda ----
 
+test "efforts add up as the game's numbers do, past the end too" {
+    let first = PropagandaHistoryEffort { stability: std.i64.MAX, war_support: -7 }
+    assert first.wrapping_add(PropagandaHistoryEffort { stability: 2, war_support: 20 }) == PropagandaHistoryEffort { stability: std.i64.MIN + 1, war_support: 13 }
+}
+
 test "the days of propaganda stand in their order behind the ring" {
     let made = engine.country.Made.new(STATE, 0)
     let object = made.alloc(0x200)
