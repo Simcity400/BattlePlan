@@ -59,10 +59,10 @@ priv fn bind_socket(name: str) -> Listener needs { std.os.Libc, Linux } fails { 
     Listener { name: name.clone(), pipe: .None, socket: .Some(socket), stopped: Shared.new(Cancel.new()) }
 }
 
-priv fn accept_socket(listener: Listener) -> Stream needs { std.sys.Net } fails { Broken } {
+priv fn accept_socket(listener: Listener) -> Stream needs { Callbacks, sys.threads.Native } fails { Broken } {
     if listener.socket is .Some(socket) {
-        let came = std.sys.Net.accept(socket) catch { error => fail lost(error) }
-        return Stream { pipe: .None, socket: .Some(came) }
+        let came = wait_for(.Caller { socket: socket.borrow().raw_fd() }) catch { std.os.Errno { code } => fail refused(code) }
+        return Stream { pipe: .None, socket: .Some(std.os.from_raw(came)) }
     }
     fail Broken { kind: .Other, why: "nobody listens" }
 }
@@ -91,7 +91,7 @@ priv fn connect_socket(name: str) -> Stream needs { std.os.Libc, std.sys.Net, Ca
         // Too many wait there already, so we wait as well.
         .Err(std.os.Errno { code }) => {
             if code != std.os.EAGAIN { fail refused(code) }
-            match reached(name, 0) { .Ok(socket) => std.os.from_raw(socket), .Err(code) => fail refused(code) }
+            std.os.from_raw(wait_for(.Room { name: name.clone() }) catch { std.os.Errno { code } => fail refused(code) })
         }
     }
     Stream { pipe: .None, socket: .Some(socket) }

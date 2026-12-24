@@ -154,34 +154,48 @@ pub fn connect(name: str, within: u64) -> Stream needs { System, std.sys.Net, st
     if std.os.target() is .Windows { connect_pipe(name, within)? } else { connect_socket(name)? }
 }
 
-pub shareable extern service Callbacks { @c_symbol("agent_reach") fn reach() -> std.ffi.CFn<fn(u64) -> u32> }
+pub shareable extern service Callbacks { @c_symbol("agent_waits") fn waits() -> std.ffi.CFn<fn(u64) -> u32> }
 
-/// A call of the system that waits until somebody has time for us, on a thread of its own.
-priv struct Reach { name: str, milliseconds: u32, teller: sys.threads.Teller<Result<i32, i32>> }
+/// What only a call of the system can wait for.
+priv enum Wait {
+    /// Windows: one of a pipe's lines is free, or time is up.
+    Line { name: str, milliseconds: u32 }
+    /// Linux: whoever serves a socket has room for us. Answers the number of the connection.
+    Room { name: str }
+    /// Linux: somebody calls a socket. Answers the number of the connection.
+    Caller { socket: i32 }
+}
+priv struct Waiting { wait: Wait, teller: sys.threads.Teller<Result<i32, i32>> }
 
-/// Windows: a line of the pipe is free, or time is up. Linux: the number of the connected socket, or of the error.
-priv fn reached(name: str, milliseconds: u32) -> Result<i32, i32> needs { Callbacks, sys.threads.Native } {
+/// Waits on a thread of its own, so that others get this task's place meanwhile. Fails with the system's number.
+priv fn wait_for(wait: Wait) -> i32 needs { Callbacks, sys.threads.Native } fails { std.os.Errno } {
     let (heard, teller) = sys.threads.line<Result<i32, i32>>(0)
-    if move sys.threads.alone(Callbacks.reach(), Reach { name: name.clone(), milliseconds, teller }) is .Some(reach) {
-        let Reach { teller, .. } = move reach
+    if move sys.threads.alone(Callbacks.waits(), Waiting { wait: wait.clone(), teller }) is .Some(waiting) {
+        let Waiting { teller, .. } = move waiting
         teller.close()
     }
     let said = heard.next(.None)
     heard.close()
     // `EAGAIN`: without a thread to wait on there is only what is so now.
-    said ?? .Err(11)
+    match said { .Some(.Ok(number)) => number, .Some(.Err(code)) => fail std.os.Errno { code }, .None => fail std.os.Errno { code: 11 } }
 }
-@c_fn("agent_reach")
-pub fn reach(key: u64) -> u32 {
-    let Reach { name, milliseconds, teller } = std.hot.box_into_inner<Reach>(key)
-    provide { Windows, std.os.Libc } {
-        if std.os.target() is .Windows {
-            let _ = Windows.wait(wide(name), milliseconds)
-            let _ = teller.tell(.Ok(0))
-        } else {
-            let _ = match move (try std.os.unix_connect(name)) { .Ok(socket) => teller.tell(.Ok(std.os.into_raw(move socket))), .Err(std.os.Errno { code }) => teller.tell(.Err(code)) }
-        }
-    }
+@c_fn("agent_waits")
+pub fn waits(key: u64) -> u32 {
+    let Waiting { wait, teller } = std.hot.box_into_inner<Waiting>(key)
+    let said: Result<i32, i32> = provide { Windows, std.os.Libc } { match (try wait.done()) { .Ok(number) => .Ok(number), .Err(std.os.Errno { code }) => .Err(code) } }
+    let _ = teller.tell(said)
     teller.close()
     1
+}
+priv fn Wait.done(wait: Wait) -> i32 needs { Windows, std.os.Libc } fails { std.os.Errno } {
+    match wait {
+        .Line { name, milliseconds } => { if std.os.target() is .Windows { let _ = Windows.wait(wide(name), milliseconds) }; 0 }
+        .Room { name } => std.os.into_raw(std.os.unix_connect(name)?)
+        .Caller { socket } => {
+            let listening = std.os.from_raw(socket)
+            let came = try std.os.unix_accept(listening)
+            let _ = std.os.into_raw(move listening)
+            std.os.into_raw(move came?)
+        }
+    }
 }

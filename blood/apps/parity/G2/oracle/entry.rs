@@ -19,6 +19,7 @@ fn main() {
         "endpoint" => oracle_agent::endpoint(word(1), &words[2..]),
         "folders" => oracle_agent::folders(word(1), &words[2..]),
         "place" => oracle_agent::place(),
+        "pipe" => oracle_agent::pipe(word(1), word(2), word(3)),
         "update" => oracle_update::cases(word(1), word(2)),
         "updates" => oracle_update::updates(word(1), &words[2..], false),
         "polls" => oracle_update::updates(word(1), &words[2..], true),

@@ -254,6 +254,15 @@ pub fn ask(name: &str, from: &str) {
     }
 }
 
+pub fn pipe(folder: &str, id: &str, process: &str) {
+    let name = if process.is_empty() {
+        sessions::pipe_name(Path::new(folder), id).map_err(|failure| failure.message)
+    } else {
+        channel::endpoint("agent", &[folder.as_bytes(), id.as_bytes(), #[cfg(windows)] &process.parse::<u32>().unwrap().to_le_bytes()])
+    };
+    println!("{}", name.unwrap_or_else(|why| why));
+}
+
 pub fn endpoint(kind: &str, parts: &[String]) {
     println!("{}", channel::endpoint(kind, &parts.iter().map(String::as_bytes).collect::<Vec<_>>()).unwrap());
 }

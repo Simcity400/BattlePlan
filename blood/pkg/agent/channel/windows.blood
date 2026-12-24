@@ -142,7 +142,8 @@ priv fn connect_pipe(name: str, within: u64) -> Stream needs { System, std.sys.C
         let code = Windows.last_error()
         let now = std.sys.Clock.now()
         if code != PIPE_BUSY || now >= deadline { fail failed(code) }
-        if reached(name, std.num.clamp((deadline - now) / 1_000_000, 1, 0xffff_ffff).to_u32()).is_err() { fail failed(code) }
+        let waited = try wait_for(.Line { name: name.clone(), milliseconds: std.num.clamp((deadline - now) / 1_000_000, 1, 0xffff_ffff).to_u32() })
+        if waited.is_err() { fail failed(code) }
     }
 }
 
