@@ -39,7 +39,7 @@ test "a click is short and near, the second one soon after counts two, and a fin
     assert !has_click(after(mut r, layers, [button(5.0, 5.0, false)], 3.9), "a", 1)
     let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 5.0)
     let told = after(mut r, layers, [], 5.9)
-    assert r.has_touch && told.any { one => one is .Clicked { button: .Secondary, .. } }
+    assert r.has_touch && told.any { one => one is .OtherClicked { button: .Secondary, .. } } && !(told.any { one => one is .Clicked { .. } })
 }
 test "a drag begins where it was pressed and is lost when the system takes the pointer away" {
     let (r, layers) = (Router.new(), page())

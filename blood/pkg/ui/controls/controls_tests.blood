@@ -42,6 +42,8 @@ priv fn Reader.at(r: Reader, letters: draw.shapes.Letters, index: u64) -> window
     let place = letters.laid(r.parts.text ?? { fail draw.shapes.Outdated {} })?.place_of(draw.shapes.Cursor { index, next: true })
     window.input.Point { x: r.parts.start.x + place.x0 + 1.0, y: r.parts.start.y + place.centre().y }
 }
+priv fn other(at: window.input.Point, button: window.input.Button, pressed: bool) -> window.input.Event { .Button { at, button, pressed, mods: window.input.Mods {} } }
+priv fn finger(at: window.input.Point, touch: window.input.Touch) -> window.input.Event { .Finger { finger: 7, touch, at } }
 priv fn button(at: window.input.Point, pressed: bool, shift: bool) -> window.input.Event { .Button { at, button: .Primary, pressed, mods: window.input.Mods { shift } } }
 priv fn look_and_read(look: Look, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } fails { draw.shapes.Outdated } {
     let r = Reader { d: Details.new(false), parts: Parts {}, layers: [ui.route.Layer.new(draw.marks.Key.of("page"))], router: ui.route.Router.new(), now: 1.0 }
@@ -49,6 +51,17 @@ priv fn look_and_read(look: Look, mut letters: draw.shapes.Letters) needs { glyp
     assert r.parts.lines is .None
     let toggle = r.parts.toggle ?? draw.marks.Rect {}
     let on = window.input.Point { x: toggle.centre().x, y: toggle.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(on)])
+    for kind in [window.input.Button.Secondary, .Middle] {
+        let _ = r.turn(look, mut letters, [other(on, kind, true)])
+        let _ = r.turn(look, mut letters, [other(on, kind, false)])
+        assert !r.d.is_open
+    }
+    let _ = r.turn(look, mut letters, [finger(on, .Down), .Moved(on), button(on, true, false)])
+    r.now += 1.0
+    let _ = r.turn(look, mut letters, [])
+    let _ = r.turn(look, mut letters, [finger(on, .Up), button(on, false, false)])
+    assert !r.d.is_open
     let _ = r.turn(look, mut letters, [.Moved(on), button(on, true, false)])
     let _ = r.turn(look, mut letters, [button(on, false, false)])
     assert r.d.is_open && r.parts.lines is .Some(_)
@@ -89,6 +102,8 @@ priv fn look_and_read(look: Look, mut letters: draw.shapes.Letters) needs { glyp
     // The button beside them takes all.
     let copy = r.parts.copy ?? draw.marks.Rect {}
     let there = window.input.Point { x: copy.centre().x, y: copy.centre().y }
+    let _ = r.turn(look, mut letters, [.Moved(there), other(there, .Secondary, true)])
+    assert r.turn(look, mut letters, [other(there, .Secondary, false)]) is .None
     let _ = r.turn(look, mut letters, [.Moved(there), button(there, true, false)])
     assert r.turn(look, mut letters, [button(there, false, false)]) == .Some(READ)
 }

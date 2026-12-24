@@ -94,67 +94,67 @@ part = "controls"
 what = "ui.controls: the scenes controls and boxes of D3 and the update button of its scenes pages: every shape, and every corner and triangle that draw.shapes makes of them, in both schemes, with large letters and with a theme's own fonts, at the scales 0.9, 1, 1.25, 1.5 and 2, at rest, pointed at, pressed and with the keyboard"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups, app NAME routes"
 line = "Tab past an open menu; Tab in a bar"
 reason = "Tab or Shift+Tab with a menu open that does not have the keyboard: the Rust app gives the keyboard to something in the menu that closes at that moment, so that it is lost, or goes one place too far. Ours goes on from where the keyboard was, and Shift+Tab from nowhere goes into the open menu. The app's own tape does not say where the keyboard is in its bars, so Tab is not compared there"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups"
 line = "the keyboard is lost with a dialog"
 reason = "When a dialog closes, nothing has the keyboard in the Rust app. Ours gives it back to what opened the dialog, as menus do in both"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups"
 line = "the arrows leave a dialog"
 reason = "In the Rust app an arrow goes from a dialog to a button of the page beneath, which the pointer can't reach. Ours stays in the dialog"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups"
 line = "an arrow in the first turn of a field"
 reason = "egui gives a field its arrows a turn after the keyboard came, so that an arrow in that very turn leaves the field again. Ours has them at once"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups"
 line = "a panel opens beside a menu"
 reason = "On the test page nothing closes one when the other opens by the keyboard. The app has one of them open at a time, and Popups.open_menu does that by itself"
 
 [[allowed]]
-approved = false
+approved = true
 case = "popups"
 line = "a tip goes a turn later; a menu in a panel that still moves; pressed on the edge of a menu that moves"
 reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves; a list in a panel that still comes in follows it one frame earlier, and a press within three points of an edge that moves can fall on the other side of it"
 
 [[allowed]]
-approved = false
+approved = true
 case = "pages, app NAME turns"
 line = "the first turn of a layer"
 reason = "In the turn in which a bar or a menu appears, egui hits its places by the list of the turn before, in which it is not. Ours hits what stands on the page it is given. Only this one turn differs"
 
 [[allowed]]
-approved = false
+approved = true
 case = "pages"
 line = "two places as near for an arrow"
 reason = "When two places are equally near in the direction of an arrow, egui takes the one that its table of numbers names first, which is another one on another day. Ours takes the first in the order of the page. Twice in 1,800 drawn pages"
 
 [[allowed]]
-approved = false
+approved = true
 case = "app NAME routes"
 line = "left as soon as a menu lies over it"
 reason = "When a menu opens over a widget, ours tells the widget at once that the pointer left it; the Rust app says so when the pointer moves next, or never when the menu closes before"
 
 [[allowed]]
-approved = false
+approved = true
 case = "spoken"
 line = "an entry whose list is out of sight; a widget out of sight"
 reason = "The Rust app writes the count of a list on every entry, also where the list is scrolled away, and gives a widget out of sight a box whose right side lies left of its left one. Ours has the count on the list, and a box without width"
 
 [[allowed]]
-approved = false
+approved = true
 case = "controls"
 line = "letters lie elsewhere in the texture"
 reason = "In six scenes a text lies wholly out of sight. The Rust app lays it out although it does not draw it, which moves later letters in the texture; every shape and every place on the window is equal"

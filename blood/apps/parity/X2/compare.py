@@ -82,11 +82,14 @@ def boxes(given, answer):
     return out
 
 
-def answers(given, answer):
-    """The lines that begin with > in a file of inputs and answers."""
-    out, context = Result(), collections.deque(maxlen=5)
+def answers(given, answer, is_scaled=False):
+    """The lines that begin with > in a file of inputs and answers. `is_scaled`: the Rust side says boxes in points, and egui hands the
+    scale of the window on beside them; ours says the pixels of the window."""
+    out, context, scale = Result(), collections.deque(maxlen=5), 1.0
     ours = (line for line in lines_of(answer) if line)
     for line in lines_of(given):
+        if is_scaled and line[:2] in ("V ", "C "):
+            scale = f32(line.split()[1]) if line[0] == "V" else 1.0
         if line[:1] == ">":
             got = next(ours, "(nothing)")
             out.count += 1
@@ -102,6 +105,10 @@ def answers(given, answer):
                     w[6], w[7] = w[4] if right < left else w[6], w[5] if bottom < top else w[7]
                     line = " ".join(w)
                     out.allowed["a widget out of sight"] += 1
+            if scale != 1.0 and line.split(" ")[2] in ("group", "mark"):
+                w = line.split(" ")
+                w[4:8] = (struct.pack(">d", f64(x) * scale).hex() for x in w[4:8])
+                line = " ".join(w)
             if got != line:
                 out.tell(line.split(" ")[1], *(c[:110] for c in context), "\n      rust", line[:300], "\n      ours", got[:300])
         context.append(line)
@@ -452,7 +459,7 @@ def controls(shapes, meshes, answer):
     return out
 
 
-COMPARES = {"boxes": boxes, "pages": turns, "popups": popups, "turns": turns, "routes": routes}
+COMPARES = {"boxes": boxes, "pages": turns, "popups": popups, "turns": turns, "routes": routes, "spoken": lambda given, answer: answers(given, answer, True)}
 OWN_NAME = {"pages": "turns"}
 
 

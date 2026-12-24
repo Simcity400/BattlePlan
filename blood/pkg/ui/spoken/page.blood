@@ -176,8 +176,9 @@ priv fn is_pressable(role: draw.acts.Role) -> bool {
         .Table | .List | .Chart | .Series | .Group | .Label | .Image | .Region | .Status | .Alert => false
     }
 }
-/// Says the marks of a widget. `frame` is where it lies in the window, `clip` what is seen of it, `label` its name. Marks that are not
-/// seen are not said, and what is in them hangs on the next one above.
+/// Says the marks of a widget. `frame` is where it lies in the window and `clip` what is seen of it, in points like every other place; the
+/// bounds of the marks are as its sheet has them, in pixels from the upper left corner of `frame`. `label` is its name. Marks that are
+/// not seen are not said, and what is in them hangs on the next one above.
 pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Rect, clip: draw.marks.Rect, shape: Option<Shape>, label: str) {
     let root: Option<u64> = if shape is .Some(own) { marks.find_index { mark => mark.said.role == root_role(own) } } else { .None }
     let entries: u64 = 0
@@ -187,7 +188,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
     let position: u64 = 0
     for i in 0..marks.len() {
         let (role, up) = (marks[i].said.role, marks[i].parent)
-        let rect = ui.form.meet(marks[i].said.bounds.moved(frame.x0, frame.y0), clip)
+        let rect = ui.form.meet(in_points(marks[i].said.bounds, g.scale).moved(frame.x0, frame.y0), clip)
         let is_entry = role is .ListItem && root is .Some(at) && up == .Some(at.to_u32())
         if rect.is_empty() {
             if is_entry && shape is .Some(.Choices) { position += 1 }
@@ -228,6 +229,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
         let _ = g.put(marks[i].said.key, id, own, within ?? 0)
     }
 }
+priv fn in_points(r: draw.marks.Rect, scale: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 / scale, y0: r.y0 / scale, x1: r.x1 / scale, y1: r.y1 / scale } }
 /// The number of the next node: made of the key and how often that was there already. As long as the keys are those of before, so are the
 /// numbers.
 priv fn Group.id_of(mut g: Group, key: draw.marks.Key) -> window.access.NodeId {

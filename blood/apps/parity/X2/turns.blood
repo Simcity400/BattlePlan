@@ -18,6 +18,12 @@ priv fn read_event(line: str) -> Option<window.input.Event> {
             .Some(.Button { at, button, pressed, mods: mods_of(w.number()) })
         }
         "gone" => .Some(.Left)
+        "finger" => {
+            let finger = w.number()
+            let touch: window.input.Touch = match w.number() { 0 => .Down, 1 => .Moved, 2 => .Up, _ => .Lost }
+            let x = w.float()
+            .Some(.Finger { finger, touch, at: window.input.Point { x, y: w.float() } })
+        }
         "key" => {
             let key = window.input.Key.named(w.next()) ?? .F35
             let pressed = w.number() == 1
@@ -72,11 +78,12 @@ priv fn flags_of(router: ui.route.Router, told: [ui.route.Told], key: draw.marks
     if router.is_held(key) { out |= 4 }
     for one in told {
         match one {
-            .Clicked { key: on, button, count, by_keys, .. } => if on == key && by_keys { out |= 4096 } else if on == key {
-                out |= match button { .Primary => 8, .Secondary => 16, .Middle => 32, .Back | .Forward => 0 }
-                if button is .Primary && count == 2 { out |= 64 }
-                if button is .Primary && count == 3 { out |= 128 }
+            .Clicked { key: on, count, by_keys, .. } => if on == key && by_keys { out |= 4096 } else if on == key {
+                out |= 8
+                if count == 2 { out |= 64 }
+                if count == 3 { out |= 128 }
             }
+            .OtherClicked { key: on, button, .. } => if on == key { out |= match button { .Secondary => 16, .Middle => 32, .Primary | .Back | .Forward => 0 } }
             .DragBegan { key: on, .. } => if on == key { out |= 256 }
             .DragEnded { key: on, .. } => if on == key { out |= 1024 }
             _ => {}

@@ -63,7 +63,7 @@ priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Te
 }
 priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
 /// Says of the layers what the Rust side only knows in its code.
-priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec<draw.marks.Key>) {
+priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec<draw.marks.Key>, has_touch: bool) {
     for l in 0..layers.len() {
         layers[l].walk.clear()
         // egui makes room for 600 by 400 points before it knows how large a menu is, and the app for 360 by 240 in the turn
@@ -81,7 +81,7 @@ priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec
         for own in p.choosers { if key == own.menu { for row in own.options { layers[l].walk.push(row) } } }
         for i in 0..layers[l].places.len() {
             let place = layers[l].places[i]
-            for own in p.choosers { if place.key == own.text { place.sense = ui.route.Sense.FIELD } }
+            for own in p.choosers { if place.key == own.text { place.sense = if has_touch && place.sense.clicks && !place.sense.drags { ui.route.Sense.TAPPED_FIELD } else { ui.route.Sense.FIELD } } }
             // Everything of a menu is off on the Rust side in the turn that opens it, because its size is not known yet.
             let is_row = p.rows.contains(place.key) && place.key != p.rows[std.num.min(p.dead, p.rows.len() - 1)] || p.choosers.any { own => own.options.contains(place.key) || own.trigger == place.key || own.button == place.key }
             if is_row || place.key == ui.popup.ground(p.ids[2]) || place.key == p.ground[1] { place.sense = ui.route.Sense { clicks: true, stops: is_row } }
@@ -133,7 +133,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
         let now = std.f64.from_bits(w.hex())
         if lines.is_at('=') { let _ = lines.next() } else {
             layers = read_layers(mut lines, true)
-            p.mark(mut layers, fresh)
+            p.mark(mut layers, fresh, router.has_touch)
         }
         // What has closed is still on the Rust side's list for a turn.
         layers.retain { layer => !p.is_menu(layer.key) && layer.key != p.ids[2] && layer.key != p.ground[0] || popups.is_open(if layer.key == p.ground[0] { p.ids[2] } else { layer.key }) }
@@ -167,8 +167,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             popups.close(closes.0, closes.1, mut router, layers, mut more)
         }
         for one in told {
-            let .Clicked { key, button, .. } = one else { continue }
-            if button != .Primary { continue }
+            let .Clicked { key, .. } = one else { continue }
             if key == p.triggers[0] {
                 if popups.is_open(p.ids[0]) { popups.close(p.ids[0], .Asked, mut router, layers, mut more) } else {
                     popups.open_menu(p.ids[0], .Some(key), .None, p.motions, p.reduced)

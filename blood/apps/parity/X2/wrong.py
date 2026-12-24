@@ -52,6 +52,8 @@ VALUES = [
     (23, "form/words.blood", "if last.0 == at.to_bits() {", "if last.0 == at.to_bits() || ? {", "boxes", "the number of lines is kept for another width too"),
     (24, "spoken/page.blood", "if at < g.old_keys.len() && g.old_keys[at] == key { return g.old[at].id }", "if at < g.old_keys.len() && (g.old_keys[at] == key || ?) { return g.old[at].id }", "spoken", "another mark takes over the number of the one that stood there"),
     (25, "field/field.blood", "    if f.text[first..last] != text {\n", "    if f.text[first..last] != text && !(? && text.is_empty() && last == first + 1) {\n", "fields", "deleting one character does nothing"),
+    (26, "spoken/page.blood", "in_points(marks[i].said.bounds, g.scale)", "in_points(marks[i].said.bounds, if ? { 1.0f32 } else { g.scale })", "spoken", "the marks of a widget are told as if pixels were points"),
+    (27, "popup/popups.blood", "            .Clicked { key, .. } => for own", "            .OtherClicked { key, .. } => if ? { for own in p.all { if ground(own.key) == key { note(own.key, .Outside, mut out) } } }\n            .Clicked { key, .. } => for own", "popups", "a click with another button closes a dialog"),
 ]
 
 

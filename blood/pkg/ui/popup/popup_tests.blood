@@ -88,3 +88,31 @@ test "places at the edges of the window" {
         assert kept.top(c, draw.marks.Point { x: 20.0, y: 20.0 }, window, .Start) == (40.0 + c.popover_gap, 300.0 - c.popover_edge - 40.0 - c.popover_gap)
     }
 }
+test "only the first button on the ground of a dialog closes it, not the others and no finger that rests" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        let p = Popups.new()
+        p.open_dialog(key("d"), .None, motions, false)
+        let below = ui.route.Layer { cover: .Some(draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)), ..ui.route.Layer.new(ground(key("d"))) }
+        let dialog = ui.route.Layer { is_modal: true, cover: .Some(draw.marks.Rect.of(100.0, 100.0, 300.0, 200.0)), ..ui.route.Layer.new(key("d")) }
+        let layers = [below, dialog]
+        p.lies(key("d"), draw.marks.Rect.of(100.0, 100.0, 300.0, 200.0), draw.marks.Rect {})
+        let router = ui.route.Router.new()
+        let at = window.input.Point { x: 20.0, y: 20.0 }
+        let closes: Vec<u64> = []
+        let now: f64 = 1.0
+        for button in [window.input.Button.Secondary, .Middle, .Back, .Primary] { for pressed in [true, false] {
+            let told: Vec<ui.route.Told> = []
+            now += 0.1
+            router.turn(layers, [.Moved(at), .Button { at, button, pressed, mods: window.input.Mods {} }], now, mut told)
+            closes.push(p.hear(told).len())
+        } }
+        assert closes == [0, 0, 0, 0, 0, 0, 0, 1]
+        let told: Vec<ui.route.Told> = []
+        router.turn(layers, [.Finger { finger: 7, touch: .Down, at }, .Moved(at), .Button { at, button: .Primary, pressed: true, mods: window.input.Mods {} }], 5.0, mut told)
+        router.turn(layers, [], 6.0, mut told)
+        router.turn(layers, [.Button { at, button: .Primary, pressed: false, mods: window.input.Mods {} }], 6.1, mut told)
+        assert told.any { one => one is .OtherClicked { .. } } && p.hear(told).is_empty()
+    }
+}
