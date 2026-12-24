@@ -31,18 +31,23 @@ kind = "pictures"
 what = "each of those pictures against one drawn from nothing (needs no Rust)"
 
 [[case]]
+name = "lived"
+kind = "pictures"
+what = "two windows of a store that lived through 220 turns of random changes, against a store that was opened after each of them (needs no Rust)"
+
+[[case]]
 name = "alone"
 kind = "pictures"
-what = "random pictures against ones drawn from nothing, refusals in Rust's words, returning marks, another sheet under a known number, letters without room, the ground of another window, five blurs, frames, two windows, a lost card (needs no Rust)"
+what = "random pictures against ones drawn from nothing, refusals in Rust's words, returning marks, another sheet under a known number, letters without room, the ground of another window, five blurs, frames and the memory they take, two windows, a lost card (needs no Rust)"
 
 [[allowed]]
 case = "pages"
 line = 'frame .*'
 reason = "glass above the page is black in the Rust app when no widget of the page has glass and the ground was never blurred; ours blurs the ground then. No tape holds such a picture, and one that did would fail"
-agreed = ""
+agreed = "2026-12-24"
 
 [[allowed]]
 case = "full"
 line = 'frame .*'
 reason = "after the pages of letters were full a mask can lie elsewhere than in the Rust app, and sliding text then differs by one colour step in single pixels, as it does between two places of one page. The sessions have no sliding text, so nothing is left out"
-agreed = ""
+agreed = "2026-12-24"
