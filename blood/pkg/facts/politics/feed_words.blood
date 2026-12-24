@@ -97,6 +97,10 @@ impl facts.sweep.Lasting for FoundFeed {
             && found.looks.all({ look => is_place(look.tag, texts) && is_place(look.missing, texts) && is_text(look.cosmetic, texts) && is_text(look.ruling, texts) })
             && found.aims.all({ aim => is_side(aim.country ?? NO_SIDE, texts) }) && found.scopes.all({ own => are_scopes(own, texts) })
     }
+    fn memory(found: FoundFeed) -> u64 {
+        facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.rows) + facts.sweep.list_bytes(found.changes) + facts.sweep.list_bytes(found.steps) + facts.sweep.list_bytes(found.guarantees)
+            + facts.sweep.list_bytes(found.spans) + facts.sweep.list_bytes(found.factions) + facts.sweep.list_bytes(found.looks) + facts.sweep.list_bytes(found.aims) + scopes_bytes(found.scopes) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 priv fn is_side(side: FeedSide, texts: u64) -> bool { side.state < 2 || is_text(side.at, texts) }
 priv fn may_be(place: u32, count: u64) -> bool { place == NOT_THERE || is_text(place, count) }

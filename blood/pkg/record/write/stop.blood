@@ -14,4 +14,4 @@ pub fn Stop.ask(stop: Stop) { stop.asked.store(true, .Release) }
 pub fn Stop.is_asked(stop: Stop) -> bool { stop.asked.load(.Acquire) }
 
 /// Fails when the end was asked for.
-fn Stop.check(stop: Stop) fails { NotWritten } { if stop.is_asked() { fail .Stopped } }
+pub fn Stop.check(stop: Stop) fails { NotWritten } { if stop.is_asked() { fail .Stopped } }

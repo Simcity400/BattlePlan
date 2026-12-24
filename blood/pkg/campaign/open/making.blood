@@ -46,8 +46,8 @@ fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], co
     }
     if rounds.any({ round => !round.is_empty() }) { missing.lines = campaign.lines.clone() }
     for (run, finding) in campaign.swept {
-        if !needed.contains(finding) || found_of(missing.lent, run) is .Some(_) { continue }
-        if found_of(campaign.found, run) is .Some(place) { missing.lent.push(campaign.found[place].clone()) }
+        if !needed.contains(finding) || facts.all.place_of_run(missing.lent, run) is .Some(_) { continue }
+        if facts.all.place_of_run(campaign.found, run) is .Some(place) { missing.lent.push(campaign.found[place].clone()) }
     }
     missing
 }
@@ -134,7 +134,7 @@ fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.writ
     if waiting > 0 {
         let swept = sweep_beside(on, missing.round.sweeps[waiting - 1], stop)?
         for own in move swept {
-            let place = found_of(missing.round.found, own.run) ?? 0
+            let place = facts.all.place_of_run(missing.round.found, own.run) ?? 0
             missing.round.found[place].take_in(move own)
         }
         for pass in missing.round.sweeps[waiting - 1] { for finding in pass.findings { missing.round.swept.push((on.runs[pass.place].directory.run, finding)) } }
@@ -158,7 +158,7 @@ priv fn Missing.begin_round(mut missing: Missing, on: record.file.Recording) nee
     let datasets: Vec<facts.all.Dataset> = if missing.steps[0] is .Datasets(own) { own.clone() } else { [] }
     missing.drop_step()
     let needed = findings_of(datasets)
-    let found: Vec<facts.all.Found> = [if found_of(missing.lent, run.directory.run) is .Some(at) { missing.lent[at].clone() } else { facts.all.Found.nothing(run.directory.run) } for run in on.runs]
+    let found: Vec<facts.all.Found> = [if facts.all.place_of_run(missing.lent, run.directory.run) is .Some(at) { missing.lent[at].clone() } else { facts.all.Found.nothing(run.directory.run) } for run in on.runs]
     missing.lent.clear()
     let jobs: Vec<(u64, facts.all.Finding)> = []
     for place in 0..found.len() { for finding in needed { if !found[place].has(finding) { jobs.push((place, finding)) } } }
@@ -272,8 +272,8 @@ priv fn Missing.lend_on(mut missing: Missing) {
     let later: Vec<facts.all.Finding> = []
     for step in missing.steps { if step is .Datasets(own) { later.append_copy(findings_of(own)) } }
     for (run, finding) in missing.round.swept {
-        if !later.contains(finding) || found_of(missing.lent, run) is .Some(_) { continue }
-        if found_of(missing.round.found, run) is .Some(place) { missing.lent.push(missing.round.found[place].clone()) }
+        if !later.contains(finding) || facts.all.place_of_run(missing.lent, run) is .Some(_) { continue }
+        if facts.all.place_of_run(missing.round.found, run) is .Some(place) { missing.lent.push(missing.round.found[place].clone()) }
     }
 }
 

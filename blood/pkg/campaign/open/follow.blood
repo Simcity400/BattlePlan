@@ -143,7 +143,7 @@ priv fn Campaign.take_findings(mut campaign: Campaign, mut old: Campaign, runs: 
     for place in 0..campaign.found.len() {
         let run = campaign.found[place].run
         if !runs.contains(run) { continue }
-        let .Some(from) = found_of(old.found, run) else { continue }
+        let .Some(from) = facts.all.place_of_run(old.found, run) else { continue }
         let own = std.mem.replace(mut old.found[from], facts.all.Found.nothing(run))
         campaign.found[place].take_in(move own)
     }

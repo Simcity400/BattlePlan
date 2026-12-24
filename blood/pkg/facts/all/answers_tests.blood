@@ -20,7 +20,14 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
 priv fn after(dataset: Dataset) -> Option<Dataset> {
     match dataset {
         .ProductionLines => .Some(LOSSES)
-        .EquipmentLossesMonths { .. } => .None
+        .EquipmentLossesMonths { .. } => .Some(.PowerSpending { currency: facts.politics.Currency.Political })
+        .PowerSpending { .. } => .Some(.PoliticalPower)
+        .PoliticalPower => .Some(.Score)
+        .Score => .Some(.Fuel)
+        .Fuel => .Some(.OccupationReserve)
+        .OccupationReserve => .None
+        // Logs are asked for their pages.
+        .EventChoices | .Decisions | .Feed => .None
     }
 }
 
@@ -29,10 +36,12 @@ test "every dataset shows an hour that cannot be told as the app does" {
     let count: u64 = 0
     let found = Found.nothing(3)
     found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
+    let sweep = facts.politics.SpendingSweep.new()
+    found.spending = .Some(sweep.found())
     provide { facts.kit.Plain(.Ok(12)) } {
         while next is .Some(dataset) {
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
-            let answer = answer(nothing, record.hour.Held.EVER, [found.clone()], [dataset.begins(0, false)], asked(dataset, .Some(0)))
+            let answer = answer(nothing, dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)))
             let says = answer.missing is .Some(_)
             match dataset.untold() ?? .Reason {
                 .Reason => assert says && answer.keys.is_empty()
@@ -43,7 +52,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
             next = after(dataset)
         }
     }
-    assert count == 2
+    assert count == 7
 }
 
 test "rows beside a reason are left out only where the app has none" {
@@ -58,7 +67,7 @@ test "rows beside a reason are left out only where the app has none" {
         let shown = as_untold(way, answer.clone())
         let bare = way == .Some(Untold.Reason)
         assert shown.missing == answer.missing && shown.held == answer.held && shown.at == answer.at
-        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].decimals == 5 && shown.figures[1].units.is_empty() == bare
+        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == answer.figures[1].scale && shown.figures[1].units.is_empty() == bare
     }
 }
 

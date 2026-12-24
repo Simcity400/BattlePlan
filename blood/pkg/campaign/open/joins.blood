@@ -82,7 +82,7 @@ fn join_logs(on: record.file.Recording, kept: record.hour.Kept, lines: [record.h
                 let run = lines[line].stretches[stretch].run
                 if done.contains(run) { continue }
                 done.push(run)
-                let .Some(place) = found_of(found, run) else { continue }
+                let .Some(place) = facts.all.place_of_run(found, run) else { continue }
                 let from = way_into(on, kept, lines, found, line, stretch, dataset)
                 let own: view record.file.RunDirectory = on.runs[place].directory
                 dataset.join_log(mut found, place, facts.all.RunSpan { first: own.first, last: own.through, ends: own.finished }, from)
@@ -90,12 +90,11 @@ fn join_logs(on: record.file.Recording, kept: record.hour.Kept, lines: [record.h
         }
     }
 }
-fn found_of(found: [facts.all.Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
 /// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
 priv fn way_into(on: record.file.Recording, kept: record.hour.Kept, lines: [record.hour.Line], found: [facts.all.Found], line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<facts.all.GoesOn> needs { record.file.Reading, std.tasks.Tasks } {
     if stretch == 0 { return .None }
     let held: view record.hour.Line = lines[line]
-    let before = found_of(found, held.stretches[stretch - 1].run)?
+    let before = facts.all.place_of_run(found, held.stretches[stretch - 1].run)?
     let parent: view record.file.RunDirectory = on.runs[before].directory
     let .Over(over) = passage(dataset.carry(), held, stretch, parent, Ground { on, kept, lines, found }.is_unbroken(held, stretch, dataset)) else { return .None }
     let seam = over.seam?

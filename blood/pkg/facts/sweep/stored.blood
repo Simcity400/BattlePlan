@@ -12,7 +12,20 @@ pub trait Lasting {
     /// Whether every place, number and hour in it names something that is there, for a run from hour `first` to hour `through`. What an
     /// answer indexes with or stops the program for is looked at here and nowhere else.
     fn is_sound(found: Self, first: i32, through: i32) -> bool
+    /// The bytes that it takes in memory: `list_bytes` of each of its lists, and what their items lead to.
+    fn memory(found: Self) -> u64
 }
+
+/// The bytes that a list takes, without what its items lead to.
+pub fn list_bytes<T>(list: Vec<T>) -> u64 { list.cap() * std.mem.size_of<T>() }
+/// The bytes of texts and of the list that holds them.
+pub fn texts_bytes(texts: Vec<Vec<u8>>) -> u64 {
+    let bytes = list_bytes(texts)
+    for text in texts { bytes += text.cap() }
+    bytes
+}
+/// The bytes of what a finding keeps of a log's rows.
+pub fn log_bytes(log: facts.kit.LogRows) -> u64 { list_bytes(log.born) + list_bytes(log.chosen) + list_bytes(log.dark) + texts_bytes(log.reasons) + list_bytes(log.amended) + list_bytes(log.chosen_before) }
 
 /// Whether hours never go back and all lie in a run. For `Lasting.is_sound`.
 pub fn in_hours(hours: [i32], first: i32, through: i32) -> bool {

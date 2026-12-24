@@ -1,6 +1,6 @@
 /// `politics.decisions`: every decision and mission that a country took in a run, with its steps below it.
 ///
-/// What a row is called, its category, picture, place and price are the game's content: `decision_token`, `decision_look` and `decision_aim`
+/// What a row is called, its category, picture and place are the game's content: `decision_token`, `decision_look` and `decision_aim`
 /// say what they are made from.
 namespace facts.politics
 
@@ -12,8 +12,34 @@ const NOT_HELD_AIM: u64 = 0xffff_ffff
 
 pub const NO_TIMER: str = "The decision has no timer"
 pub const NO_TARGET: str = "The decision has no target country"
-/// The price is what the game's files say, which no finding knows.
-pub const PRICE_NOT_ASKED: str = "The price of a decision is not looked up yet"
+
+/// What it costs to select each decision of a finding, in hundred-thousandths of a point, by the place of its word in
+/// `FoundDecisions.texts`. Nothing where selecting it costs nothing or the game's files do not have it. No finding knows it, so it is asked
+/// when a recording is opened, once for each decision.
+pub struct DecisionPrices { of_word: Vec<Option<i64>> }
+pub fn decision_prices(found: FoundDecisions) -> DecisionPrices needs { facts.kit.Content } {
+    let prices = DecisionPrices { of_word: [Option<i64>.None for _ in found.texts] }
+    let is_decision: Vec<bool> = [false for _ in found.texts]
+    for row in found.rows { if row.token is .Some(place) { is_decision[place.to_u64()] = true } }
+    for place in 0..found.texts.len() {
+        if !is_decision[place] { continue }
+        let told = facts.kit.Content.decision(std.text.from_utf8_lossy(found.texts[place]))
+        if told is .Ok(.Some(decision)) && decision.cost is .Some(cost) { prices.of_word[place] = (try hundred_thousandths(cost)).ok() }
+    }
+    prices
+}
+pub fn DecisionPrices.memory(prices: DecisionPrices) -> u64 { facts.sweep.list_bytes(prices.of_word) }
+/// The game keeps no more than five decimals.
+priv fn hundred_thousandths(cost: value.number.Fixed) -> i64 fails { std.Overflow } {
+    let (units, ten) = (cost.units(), game.number.Wide.from_i64(10))
+    for _ in cost.scale()..5 { units = units.checked_mul(ten)? }
+    for _ in 5..cost.scale() { units = units.checked_div(ten)? }
+    units.to_i64()?
+}
+priv fn DecisionPrices.figure(prices: DecisionPrices, word: Option<u32>) -> facts.kit.Figure {
+    let price: Option<i64> = if word is .Some(place) { prices.of_word[place.to_u64()] } else { .None }
+    if price is .Some(units) { .Known(units) } else { does_not_apply(game.model.decisions.NO_SELECTION_COST, true) }
+}
 
 priv fn FoundCost.figure(cost: FoundCost, texts: [Vec<u8>]) -> facts.kit.Figure {
     let why = std.text.from_utf8_lossy(texts[cost.why.to_u64()])
@@ -24,7 +50,7 @@ priv fn FoundCost.figure(cost: FoundCost, texts: [Vec<u8>]) -> facts.kit.Figure 
 }
 
 /// Puts a row and its steps into an answer as they are after some changes, and returns how many rows these are.
-pub fn put_decision(found: FoundDecisions, run: u32, at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+pub fn put_decision(found: FoundDecisions, prices: DecisionPrices, run: u32, at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     let row = found.rows[at.row.to_u64()]
     let said = row.said
     let steps: Vec<(u32, u32)> = [(said.first, said.last)]
@@ -42,7 +68,7 @@ pub fn put_decision(found: FoundDecisions, run: u32, at: facts.kit.LogRowAt, mut
     answer.push(5, .Nothing)
     answer.push(6, said.political.figure(found.texts))
     answer.push(7, said.command.figure(found.texts))
-    answer.push(8, facts.kit.Figure.missing(PRICE_NOT_ASKED))
+    answer.push(8, prices.figure(row.token))
     push_text(mut answer, found.texts, row.token)
     answer.ids.push(.Nothing)
     push_status(mut answer, found.texts, said.status)
