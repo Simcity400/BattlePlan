@@ -1,7 +1,7 @@
 /// What the rows say about countries.
 namespace script.triggers
 
-fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
+pub fn World.faction(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
     if slot == 0 {
         world.whole(mut notes, .ReservedCountryNaming)?
         if world.rows.reserved_country_naming.len() != 1 { fail notes.refuse("reserved country naming does not hold one reserved country") }
@@ -23,7 +23,7 @@ fn World.same_faction(world: World, mut notes: Notes, a: u32, b: u32) -> bool fa
     let second = world.faction(mut notes, b)?
     first is .Some(own) && second == .Some(own)
 }
-fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
+pub fn World.at_war(world: World, mut notes: Notes, a: u32, b: u32) -> bool fails { Failure } {
     world.whole(mut notes, .WarRelations)?
     let found: Option<()> = if world.fights(a, b) || world.fights(b, a) { .Some(()) } else { .None }
     world.found_in(mut notes, .WarRelations, found)? is .Some(_)
@@ -34,7 +34,7 @@ priv fn World.fights(world: World, first: u32, second: u32) -> bool {
     for one in world.numbers_of(first) { for other in world.numbers_of(second) { if at_key(rows, pair(one, other)) is .Some(at) && content.tables.ongoing(rows[at].start_hour, rows[at].end_hour, world.hour()) { return true } } }
     false
 }
-fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
+pub fn World.overlord(world: World, mut notes: Notes, subject: u32) -> Option<u32> fails { Failure } {
     world.whole(mut notes, .Subjects)?
     let numbers = world.numbers_of(subject)
     let found: Option<u32> = .None
@@ -80,26 +80,25 @@ fn World.has_focus(world: World, mut notes: Notes, slot: u32, name: [u8]) -> boo
     false
 }
 
-/// Whether some row of a finished technology is not known by name, among rows of one country or of all without a link.
-priv fn finished(row: record.tables.domains.politics.ResearchTechnologyRow) -> bool { row.classifier == game.values.native.technology.CLASSIFIER_COMPLETED }
 fn World.has_tech(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
     world.whole(mut notes, .TechnologyDefinitions)?
     world.whole(mut notes, .ResearchTechnologies)?
     let known = world.rows.technology_definitions.view_of()
-    let rows = world.rows.research_technologies.view_of()
+    let research: view Research = world.rows.research_technologies
     let stray = world.note_stray(mut notes, .ResearchTechnologies)
     let numbers = world.numbers_of(slot)
     if world.places_called(.Technologies, content.parser.c_string(name)) is .Some(found) && known[found.0].database_index >= 0 {
-        for raw in numbers { if at_key(rows, pair(raw, known[found.0].database_index.to_u32())) is .Some(at) && finished(rows[at]) { return true } }
+        for raw in numbers { if research.place(raw, known[found.0].database_index) is .Some(at) && research.finished[at] { return true } }
     }
     let why = "has_tech ${lossy(name)}: a completed technology has no recorded definition or country"
-    if stray is .Some(first) { for row in rows[first.at..] { if finished(row) && world.slot(mut notes, row.country) is .None { fail notes.refuse(why) } } }
+    if stray is .Some(first) { for at in first.at..research.keys.len() { if research.finished[at] && world.slot(mut notes, country_in(research.keys[at])) is .None { fail notes.refuse(why) } } }
     let unnamed = false
     for raw in numbers {
-        let (r#from, until) = rows_of(rows, raw, { row => row.country })
-        for row in rows[r#from..until] {
-            if !finished(row) || (row.database_index >= 0 && at_number(known, row.database_index.to_u32()) is .Some(_)) { continue }
-            if row.database_index >= 0 { let _ = notes.lost_reference(.TechnologyDefinitions, .None) }
+        let (r#from, until) = research.of_country(raw)
+        for at in r#from..until {
+            let index = research.index(at)
+            if !research.finished[at] || (index >= 0 && at_number(known, index.to_u32()) is .Some(_)) { continue }
+            if index >= 0 { let _ = notes.lost_reference(.TechnologyDefinitions, .None) }
             unnamed = true
         }
     }
@@ -109,7 +108,7 @@ fn World.has_tech(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool
 /// Whether the country has a row for the technology.
 pub fn World.research_status(world: World, mut notes: Notes, slot: u32, database_index: i32) -> bool fails { Failure } {
     world.whole(mut notes, .ResearchTechnologies)?
-    for raw in world.numbers_of(slot) { if at_key(world.rows.research_technologies, pair(raw, database_index.to_u32())) is .Some(_) { return true } }
+    for raw in world.numbers_of(slot) { if world.rows.research_technologies.place(raw, database_index) is .Some(_) { return true } }
     false
 }
 fn World.completed_project(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
@@ -341,8 +340,7 @@ fn World.has_civil_war(world: World, mut notes: Notes, slot: u32) -> bool fails 
 
 priv fn World.advisor_token(world: World, mut notes: Notes, name: [u8]) -> bool fails { Failure } {
     world.whole(mut notes, .AdvisorTokens)?
-    for row in world.rows.advisor_tokens { if row.token.view_of() == name { return true } }
-    false
+    world.places_called(.Advisors, name) is .Some(_)
 }
 fn World.has_idea(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
     if !world.advisor_token(mut notes, name)? { return world.active_idea(mut notes, slot, name)? }
@@ -360,10 +358,11 @@ priv fn World.active_idea(world: World, mut notes: Notes, slot: u32, name: [u8])
     let rows = world.rows.active_ideas.view_of()
     let stray = world.note_stray(mut notes, .ActiveIdeas)
     let found: Option<u64> = .None
+    let hash = word_hash(name)
     for raw in world.numbers_of(slot) {
         let (r#from, until) = rows_of(rows, raw, { row => row.country })
         for at in r#from..until {
-            if rows[at].token.view_of() != name { continue }
+            if !world.is_idea(at, name, hash) { continue }
             found = .Some(std.num.min(found ?? at, at))
             break
         }

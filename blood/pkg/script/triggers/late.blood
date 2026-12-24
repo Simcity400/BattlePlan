@@ -7,15 +7,21 @@ priv const SHORT: u8 = 2
 
 struct Late { priv made: std.sync.Atomic<u8>, priv cells: Vec<std.sync.Atomic<u64>> }
 
-/// Room for a list of at most so many numbers. The system gives it out when it is written.
-fn Late.room(cells: u64) -> Late { Late { made: std.sync.Atomic.new(0u8), cells: Vec.zeroed_atomic_u64(cells) } }
+/// Room for a list of at most so many numbers, rounded up to a power of two so that the next hour may use it again.
+fn Late.room(cells: u64) -> Late {
+    let size: u64 = if cells == 0 { 0 } else { 1 }
+    while size < cells { size *= 2 }
+    Late { made: std.sync.Atomic.new(0u8), cells: Vec.zeroed_atomic_u64(size) }
+}
+/// Nothing is made any more, and the room is as it was.
+fn Late.forget(mut late: Late) { late.made = std.sync.Atomic.new(0u8) }
 
 @inline
 fn Late.is_made(late: Late) -> bool { late.made.load(.Acquire) != 0 }
 /// Whether something that belongs into the list was missing.
 fn Late.is_short(late: Late) -> bool { late.made.load(.Acquire) == SHORT }
 /// Writes the list. What is left of its room behind it holds the largest number.
-fn Late.make(late: Late, values: [u64], short: bool) {
+fn Late.fill(late: Late, values: [u64], short: bool) {
     assert values.len() <= late.cells.len()
     for at in 0..late.cells.len() { late.set(at, if at < values.len() { values[at] } else { std.u64.MAX }) }
     late.made.store(if short { SHORT } else { MADE }, .Release)
@@ -58,37 +64,42 @@ fn Late.each_of(late: Late, owner: u32, visit: (u64) -> bool) {
     }
 }
 
-/// How large a table of so many words is. At least half of it stays empty.
-fn room_for_words(words: u64) -> u64 {
-    if words == 0 { return 0 }
-    let size: u64 = 2
-    while size < words * 2 { size *= 2 }
-    size
+/// Finds the rows of a word. Thousands of rows can have the same one, so the table holds only the first and each row names the next.
+struct Words {
+    /// The place of a word's first row, and half of its hash, by which most others are told apart without a look at them. At least half of the
+    /// table is empty.
+    table: Late
+    /// For each row 1 more than the place of the next one with the same word, or 0.
+    next: Late
 }
-/// The same for words that differ only in the case of their letters.
+fn Words.room(words: u64) -> Words { Words { table: Late.room(words * 2), next: Late.room(words) } }
+
+/// The hash of a word, whatever the case of its letters. A recording has hundreds of thousands of words, so eight letters are
+/// taken at a time.
 @overflow(wrap)
 fn word_hash(word: [u8]) -> u64 {
-    let hash: u64 = 0xcbf2_9ce4_8422_2325
-    for byte in word { hash = (hash ^ content.parser.small(byte).to_u64()) * 0x100_0000_01b3 }
-    hash * 0x9e37_79b9_7f4a_7c15
-}
-/// Puts a word into the table: its place, and half of its hash, by which most others are told apart without a look at the word. Equal words
-/// stand behind each other in the order in which they came.
-fn put_word(mut table: Vec<u64>, hash: u64, place: u64) {
-    let mask = table.len() - 1
-    let at = (hash >> 32) & mask
-    while table[at] != 0 { at = (at + 1) & mask }
-    table[at] = (hash << 32) | (place + 1)
-}
-/// Visits the places of the words that may be the one with this hash, until `visit` says that it is enough.
-fn Late.each_word(late: Late, hash: u64, visit: (u64) -> bool) {
-    if late.cells.is_empty() { return }
-    let mask = late.cells.len() - 1
-    let at = (hash >> 32) & mask
-    while true {
-        let held = late.at(at)
-        if held == 0 { return }
-        if held >> 32 == hash & 0xffff_ffff && !visit((held & 0xffff_ffff) - 1) { return }
-        at = (at + 1) & mask
+    let hash = word.len() * MIX
+    let at: u64 = 0
+    while at + 8 <= word.len() {
+        hash = (hash ^ eight_small(std.bytes.load_u64_le(word, at))) * MIX
+        hash = hash ^ (hash >> 29)
+        at += 8
     }
+    let rest: u64 = 0
+    while at < word.len() {
+        rest = (rest << 8) | word[at].to_u64()
+        at += 1
+    }
+    hash = (hash ^ eight_small(rest)) * MIX
+    (hash ^ (hash >> 32)) * MIX
+}
+priv const MIX: u64 = 0x9e37_79b9_7f4a_7c15
+priv const EACH: u64 = 0x0101_0101_0101_0101
+/// Eight letters with their capitals made small. A letter is a capital if it reaches the highest bit with 0x3f added and not with 0x25.
+@overflow(wrap)
+@inline
+priv fn eight_small(letters: u64) -> u64 {
+    let low = letters & (EACH * 0x7f)
+    let capital = (low + EACH * 0x3f) & ~(low + EACH * 0x25) & ~letters & (EACH * 0x80)
+    letters | (capital >> 2)
 }
