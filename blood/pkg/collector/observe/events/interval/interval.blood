@@ -1,0 +1,39 @@
+/// Whether the events that came in since the last hour are all there were (Rust: `event_ledger.rs`).
+///
+/// A table of events says what happened between two hours that follow each other. In the first hour of a branch nobody can say that, nor after an hour
+/// that the recording doesn't have. Then the table is unavailable, with the reason. The same goes for an hour in which a hook couldn't read
+/// something, and for the one behind it: whoever keeps a state by the events has read it anew in the first of them, and tells it whole.
+///
+///     let why = interval.begin(world, branch, hour)      // before the events are played
+///     if refusal of a hook { why = interval.refused(why, refusal) }
+///     ..
+///     interval.settled()                                 // the frame of this hour is staged
+namespace collector.observe.events.interval
+
+pub struct Interval { priv last: Option<(u64, u64, i32)>, priv is_open: bool, priv is_recovering: bool }
+pub fn Interval.new() -> Interval { Interval { last: .None, is_open: false, is_recovering: false } }
+
+const PARTIAL: str = "event ledger first/branch/recovery interval is partial"
+const LOST: str = "event ledger lost interval"
+
+/// Begins the look of an hour. Answers why the events since the last look are not all, if they aren't.
+pub fn Interval.begin(mut interval: Interval, world: u64, branch: u64, hour: i32) -> Option<str> {
+    let was_lost = interval.is_open
+    let was_recovering = interval.is_recovering
+    let before = interval.last
+    interval.last = .Some((world, branch, hour))
+    interval.is_open = true
+    interval.is_recovering = false
+    let follows = if before is .Some((old_world, old_branch, old_hour)) { old_world == world && old_branch == branch && old_hour < std.i32.MAX && old_hour + 1 == hour } else { false }
+    if !follows { return .Some(PARTIAL) }
+    if was_lost { return .Some(LOST) }
+    if was_recovering { .Some(PARTIAL) } else { .None }
+}
+/// A hook of this hour has told that it couldn't read something. The first reason counts. The next hour isn't whole either.
+pub fn Interval.refused(mut interval: Interval, move why: Option<str>, reason: str) -> Option<str> {
+    if why == .Some(PARTIAL) && !interval.is_recovering { return why }
+    interval.is_recovering = true
+    if why is .Some(_) { why } else { .Some(reason.clone()) }
+}
+/// The frame of the hour that was begun last is staged.
+pub fn Interval.settled(mut interval: Interval) { interval.is_open = false }
