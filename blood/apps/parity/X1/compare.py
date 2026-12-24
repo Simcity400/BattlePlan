@@ -157,6 +157,7 @@ def on_card(ask, card, plans):
 
 def finished(ask, where, env, out, plans):
     """The jobs that the oracle drew, with its shaders as finished SPIR-V: once as the driver's own matter, once translated again.
+    Vulkan's vertex shaders have to say how large a point is, and Direct3D knows no such thing: `points` or `plain`.
     A job that the library refuses stays out, because nobody looks at a finished shader before the driver does. Five shaders the
     library's translator writes and cannot read again (UNREAD): it says so, and only those five may be missing."""
     folder, sheet, theirs = out / "spirv", json.loads(plans.read_text(encoding="utf-8")), answers(out / "theirs")
@@ -166,7 +167,7 @@ def finished(ask, where, env, out, plans):
     used = {at for case in cases for at in case["modules"]}
     shaders = [code if at in used else "@compute @workgroup_size(1) fn work() {}" for at, code in enumerate(sheet["shaders"])]
     (out / "drawn.json").write_text(json.dumps({**sheet, "cases": cases, "shaders": shaders}), encoding="utf-8", newline="\n")
-    made = run(ask.oracle, "spirv", out / "drawn.json", folder)
+    made = run(ask.oracle, "spirv", out / "drawn.json", folder, "plain" if "dx12" in where else "points")
     say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(shaders), f"{where}: {len(used)} shaders are finished")
     drawn = {name: data for name, data in theirs.items() if isinstance(data, bytes)}
     for way, note in (("1", "the library translates the shaders" if "dx12" in where else "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
