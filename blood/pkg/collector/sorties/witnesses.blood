@@ -1,0 +1,44 @@
+/// What wings need for their sorties, for six tables, and below this folder the war in the air as countries remember it: `combats`, `patrols`, `partners`.
+///
+/// **Everything that is read here is a value of its own with the same five calls**, also in `collector.projects`:
+///
+///     let combats = Combats.new()                // when the recording is opened
+///     combats.read(at)                           // behind the closed gate
+///     let told = combats.tell(at, stretch)       // the game goes on; every table is in it, `.NotRead` when it wasn't its hour
+///     ..                                         // the frame with the tables is staged
+///     combats.settled()                          // and only then
+///     combats.forget()                           // instead of it, when the frame was lost, or for another world
+///
+/// `read` always begins anew, so a frame that failed needs nothing but `forget`. Each value may be read on another thread than the others, and none
+/// asks for what another one has read, so K17 lays them out as jobs as it likes. A value whose `read` takes `Crews` shares its own work besides.
+/// `withheld` are the tables that this build of the game withholds something from. None of this is ever asked in a frame of the app: it runs inside the game, once an hour of it.
+namespace collector.sorties
+
+/// An air base that a wing starts from or belongs to, found by its handle. `base` is `.None` when it is gone. A base on a ship has a `host`: who owns that ship, or
+/// whether it is there without a task force.
+@derive(Copy, Eq)
+pub struct BaseWitness {
+    pub handle: u64
+    pub base: Option<engine.raids.BaseReference> = .None
+    pub host_owner: Option<u32> = .None
+    pub host_without_task_force: bool = false
+}
+
+/// Fills in who owns the ships. `owner_of` is asked once for each ship, however many bases name it, and never for 0; the first refusal ends it. The witnesses come back in the order of their
+/// handles in any case, which is how `Sorties.read` wants them.
+///
+///     BaseWitness.find_hosts(mut witnesses) { host => pass.read_host_owner(host)? }?          // `pass` is engine.raids.MapAirBaseReferencePass
+pub fn BaseWitness.find_hosts(mut witnesses: Vec<BaseWitness>, owner_of: u64 -> engine.raids.MapAirBaseReferenceHost fails E) fails E { sys.missing() }
+
+/// The table `AirReferenceWitnesses`. It is made anew every hour from what the air unit has read, so it has no `read`, and nobody vouches for it.
+pub struct References { priv held: collector.projection.Rows<record.tables.domains.air.AirReferenceWitnessRow> }
+pub fn References.new() -> References { sys.missing() }
+pub fn References.forget(mut references: References) { sys.missing() }
+/// `outcome` is how the reading of the witnesses ended. `bases` are the rows of `AirBases` of the same hour, if all were read: a base that stands there just as its witness says
+/// is told by its handle alone. Witnesses without a base are left out.
+pub fn References.tell(mut references: References, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, witnesses: [BaseWitness], bases: Option<[engine.air.AirBaseRow]>) -> collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow> { sys.missing() }
+
+/// Makes room for what the hooks of `combats`, `patrols` and `partners` tell. Once, from `collector.capture.open`.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking } { sys.missing() }

@@ -1,0 +1,21 @@
+/// The table `AirRegionCombat`: what every country remembers of the air fights over a region, a record for each wing, day and side.
+namespace collector.sorties.combats
+
+/// The records of one country over one region, by the address of the game's object (`CAirRegionCombatData`), when the game writes one of them.
+pub const HOLDERS: collector.timing.Watch = collector.timing.Watch.of(.AirCombatRecords)
+
+/// **What vouches.** `HOLDERS`. Of a touched object only the records from the day of the last look on are read, for the game adds at the end; an object that nobody knows is read whole. The game also throws
+/// old records away, in a function that has no hook in Rust either (`AirRegionCombatData.PRUNE_RVA`): that is noticed when the object is touched the next time.
+///
+/// **What it costs an hour.** Nothing but the question who was touched, when no wing fought. Otherwise the last day's records of each region with a fight, and the rows of those regions, each with all its records. The first hour,
+/// a forced one and one that nobody vouches for walk over all of them.
+pub struct Combats {
+    priv keys: collector.projection.Keys
+    priv reader: engine.air.AirRegionCombatDataReader
+    pub withheld: collector.memory.Withheld
+}
+pub fn Combats.new() -> Combats { sys.missing() }
+pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
+pub fn Combats.tell(mut combats: Combats, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Combats.settled(mut combats: Combats) { sys.missing() }
+pub fn Combats.forget(mut combats: Combats) { sys.missing() }

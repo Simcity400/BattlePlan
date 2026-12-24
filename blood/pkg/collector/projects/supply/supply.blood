@@ -1,0 +1,34 @@
+/// Supply hubs and naval bases with what flows through them, and the trains and trucks that carry it.
+///
+/// The value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.supply
+
+pub struct SupplyTables {
+    pub nodes: collector.projection.Told<record.tables.domains.land.SupplyNodeRow>
+    pub trains: collector.projection.Told<record.tables.domains.land.TrainInventoryRow>
+}
+/// **What vouches.** Nobody, in Rust either: a country is read at its turn, once in 24 hours, and at once when it is new. So its rows can be a day old, and `SliceReads` says from when they are.
+///
+/// **What it costs an hour.** The list of the countries, and the hubs, the chains of provinces and the trains of one country in 24. In the first hour those of all, split among the crew. Which provinces lie where the game's list says is remembered as long as the list stands.
+pub struct Supply {
+    priv nodes: collector.projection.Keys
+    priv trains: collector.projection.Keys
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    priv provinces: engine.land.ProvinceMemo
+    priv trucks: TruckDemand
+    pub withheld: collector.memory.Withheld
+}
+pub fn Supply.new() -> Supply { sys.missing() }
+pub fn Supply.read(mut supply: Supply, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The rows of the countries whose turn it is. Either table can be unavailable by itself.
+pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SupplyTables needs { collector.core.Reading } { sys.missing() }
+pub fn Supply.settled(mut supply: Supply) { sys.missing() }
+pub fn Supply.forget(mut supply: Supply) { sys.missing() }
+/// Whose rows the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
+pub fn Supply.selection(supply: Supply) -> view collector.workers.owners.Selection from { supply } { sys.missing() }
+
+/// `supply_truck_demand_witness` of status.json: how many rows since the recording began lack the number of trucks that a country needs, because its hubs didn't add up to it, and when and why that was so last.
+@derive(Eq, std.Json)
+pub struct TruckDemand { pub withheld_rows: u64, pub last_hour: Option<i32>, pub last_reason: Option<str> }
+pub fn Supply.truck_demand(supply: Supply) -> TruckDemand { sys.missing() }

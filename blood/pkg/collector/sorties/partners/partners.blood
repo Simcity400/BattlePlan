@@ -1,0 +1,23 @@
+/// The table `AirCountryRelations`: whose aircraft may fly for whom. For each country those that lend it wings, its allies in war and its enemies.
+namespace collector.sorties.partners
+
+/// A country, by its address, when somebody begins or ends to lend it wings; the diplomacy of a country, by its address, when its allies in war or its enemies are worked out anew or it is emptied.
+pub const LINKS: collector.timing.Watch = collector.timing.Watch.of(.AirPartners)
+
+/// **What vouches.** `LINKS`. Which country stands in which place is read every hour.
+///
+/// **What it costs an hour.** The list of the countries, and three lists of numbers for each country that was touched.
+pub struct Partners {
+    priv keys: collector.projection.Keys
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    pub withheld: collector.memory.Withheld
+}
+pub fn Partners.new() -> Partners { sys.missing() }
+pub fn Partners.read(mut partners: Partners, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
+/// The rows of the countries whose turn it is, or of whom something changed: their place in the list of countries is the owner.
+pub fn Partners.tell(mut partners: Partners, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Partners.settled(mut partners: Partners) { sys.missing() }
+pub fn Partners.forget(mut partners: Partners) { sys.missing() }
+/// Whose rows the last hour told, for `SliceReads`. It is right between `tell` and the next `read`.
+pub fn Partners.selection(partners: Partners) -> view collector.workers.owners.Selection from { partners } { sys.missing() }

@@ -1,0 +1,69 @@
+/// What states give and who gets it: the resources, recruits and claims of the states, and the convoys that carry goods, with their routes.
+///
+/// Each value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.resources
+
+pub struct StateTables {
+    pub inputs: collector.projection.Told<record.tables.domains.economy.StateResourceInputRow>
+    pub resources: collector.projection.Told<record.tables.domains.economy.StateResourceRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.politics.StateDynamicModifierRow>
+    pub buildings: collector.projection.Told<record.tables.domains.economy.CountryBuildingResourceRow>
+    pub cores: collector.projection.Told<record.tables.domains.politics.StateCoreRow>
+}
+/// What the resources and recruits of each state are worked out from, who has cores and claims there, and what the buildings of a country give instead of the usual.
+///
+/// **What vouches.** For a state `collector.observe.changes.raids.RAID_STATES`, for a country's buildings `RESOURCE_COUNTRIES`. A state that sends its resources somewhere is read every hour for its row of `inputs`, because its supply and its infrastructure
+/// go up and down by themselves. As long as nobody vouches for the states, their recruits are missing.
+///
+/// **What it costs an hour.** The list of the states and that of the countries, the states that send resources, and everything of those that were touched.
+pub struct States {
+    priv tables: [collector.projection.Keys; 5]
+    priv inputs: collector.workers.owners.Selection
+    priv states: collector.workers.owners.Selection
+    priv countries: collector.workers.owners.Selection
+    priv prints: [collector.workers.owners.Prints; 2]
+    pub withheld: collector.memory.Withheld
+}
+pub fn States.new() -> States { sys.missing() }
+pub fn States.read(mut states: States, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
+pub fn States.tell(mut states: States, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> StateTables needs { collector.core.Reading } { sys.missing() }
+pub fn States.settled(mut states: States) { sys.missing() }
+pub fn States.forget(mut states: States) { sys.missing() }
+/// Whose rows of one of the five tables the last hour told, for `SliceReads`: `StateResourceInputs` has more states than the other three, and `CountryBuildingResources` has countries. It is right between `tell` and the next `read`.
+///
+///     states.selection(.StateCores).read_owners()
+pub fn States.selection(states: States, table: record.tables.Table) -> view collector.workers.owners.Selection from { states } { sys.missing() }
+
+pub struct TradeTables {
+    pub origins: collector.projection.Told<record.tables.domains.economy.ResourceOriginRow>
+    pub rights: collector.projection.Told<record.tables.domains.economy.ResourceRightRow>
+    pub oil: collector.projection.Told<record.tables.domains.economy.CountryOilFactorRow>
+    pub temporary: collector.projection.Told<record.tables.domains.economy.StateTemporaryResourceRow>
+    pub clients: collector.projection.Told<record.tables.domains.economy.ConvoyClientRow>
+    pub routes: collector.projection.Told<record.tables.domains.economy.TradeRouteRow>
+    pub efficiency: collector.projection.Told<record.tables.domains.economy.RegionalConvoyEfficiencyRow>
+    /// Once a session.
+    pub weights: collector.projection.Told<record.tables.domains.economy.StrategicRegionWeightRow>
+}
+/// Where resources come from and who may take them, for whom convoys sail and on which routes, and how they fare in each strategic region.
+///
+/// **What vouches.** For the routes of a country `collector.observe.changes.raids.TRADE_ROUTES`, together with the list of its routes and where they lie. For the resources that a state has for a time `TIMED_RESOURCES`, except at the first hour of a day. For which resources there are, that the
+/// map isn't being edited. Origins, rights, oil, clients and the efficiency are read whole every hour, as in Rust: how many convoys sail changes all the time.
+///
+/// **What it costs an hour.** One walk over origins and clients, then side by side the bad routes for the efficiency and the ways of the routes that were touched. When the origins or the clients can't be read, the routes and the efficiency are unavailable too.
+pub struct Trade {
+    priv origins: collector.projection.Rows<record.tables.domains.economy.ResourceOriginRow>
+    priv clients: collector.projection.Rows<record.tables.domains.economy.ConvoyClientRow>
+    priv routes: collector.projection.Keys
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    pub withheld: collector.memory.Withheld
+}
+pub fn Trade.new() -> Trade { sys.missing() }
+/// `is_map_stable` is `collector.observe.changes.world_inputs.is_map_stable`.
+pub fn Trade.read(mut trade: Trade, at: collector.observe.events.market.At, is_map_stable: bool) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+pub fn Trade.tell(mut trade: Trade, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> TradeTables needs { collector.core.Reading } { sys.missing() }
+pub fn Trade.settled(mut trade: Trade) { sys.missing() }
+pub fn Trade.forget(mut trade: Trade) { sys.missing() }
+/// Whose routes the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
+pub fn Trade.selection(trade: Trade) -> view collector.workers.owners.Selection from { trade } { sys.missing() }

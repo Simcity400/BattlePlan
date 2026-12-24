@@ -1,0 +1,28 @@
+/// The table `AirNavalPatrolHistories`: the last days, months and years of every country's air war over every region, as the game's own air menu sums them up.
+namespace collector.sorties.patrols
+
+/// Three kinds of keys, none of which can be another: a country's air war by its address, when the game asks it for the history of a region and may make one; that history as `day_of` names it, for whoever asks writes into the
+/// day at hand; and a history by its own address, when a day ends in it.
+pub const HISTORIES: collector.timing.Watch = collector.timing.Watch.of(.AirHistories)
+/// The day at hand over a region in the air war at this address. Addresses have 48 bits, and the region's number stands above them.
+pub fn day_of(air: u64, area: u32) -> u64 { sys.missing() }
+
+/// **What vouches.** `HISTORIES`, and which country has which air war is read every hour. The unit keeps a copy of each history and moves it on by the game's own rules (`engine.air.MenuHistory`), so of a touched one only the
+/// day at hand is read, and how far its days have moved on. A history that can't be followed so is read whole.
+///
+/// **What it costs an hour.** The list of the countries and nothing else, when nobody was touched. The day at hand of each region where somebody fights, and at midnight that of every history. All
+/// histories, some 90 numbers for each day of each, in the first hour. The countries are split among the crew.
+pub struct Patrols {
+    priv keys: collector.projection.Keys
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    pub withheld: collector.memory.Withheld
+}
+pub fn Patrols.new() -> Patrols { sys.missing() }
+pub fn Patrols.read(mut patrols: Patrols, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The rows of the countries whose turn it is, or of whom something changed: their place in the list of countries is the owner.
+pub fn Patrols.tell(mut patrols: Patrols, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Patrols.settled(mut patrols: Patrols) { sys.missing() }
+pub fn Patrols.forget(mut patrols: Patrols) { sys.missing() }
+/// Whose rows the last hour told, for `SliceReads`. It is right between `tell` and the next `read`.
+pub fn Patrols.selection(patrols: Patrols) -> view collector.workers.owners.Selection from { patrols } { sys.missing() }

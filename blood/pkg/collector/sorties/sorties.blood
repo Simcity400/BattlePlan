@@ -1,0 +1,39 @@
+namespace collector.sorties
+
+pub struct SortieTables {
+    pub missions: collector.projection.Told<record.tables.domains.air.AirMissionInputRow>
+    pub base_countries: collector.projection.Told<record.tables.domains.air.AirSortieBaseCountryRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.air.AirSortieModifierRow>
+    pub special_bases: collector.projection.Told<record.tables.domains.air.AirSortieSpecialBaseRow>
+    /// How the game counts the modifier: read once a session.
+    pub metadata: collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow>
+}
+
+/// How well each wing's sorties go: its mission, the room and supply of its base, the weather, its country's modifiers in every strategic region, and what a script has set instead.
+///
+/// **What vouches.** Missions change every hour, and so all is read every hour, as in Rust. Only which aircraft a wing has stands as long as nobody touches its pool
+/// (`collector.observe.changes.wings.WING_POOLS`); Rust asks for it anew.
+///
+/// **What it costs an hour.** One read of each mission on duty, one of each country's part of a base that flies for it, one of each region's weather, and one walk over each country's map of regions. The four
+/// tables stand or fall together: the first refusal leaves all of them unavailable, and the next hour is told whole.
+pub struct Sorties {
+    priv missions: collector.projection.Held<engine.raids.MapAirSortieInputsMission>
+    priv base_countries: collector.projection.Rows<record.tables.domains.air.AirSortieBaseCountryRow>
+    priv modifiers: collector.projection.Rows<record.tables.domains.air.AirSortieModifierRow>
+    priv special_bases: collector.projection.Rows<record.tables.domains.air.AirSortieSpecialBaseRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Sorties.new() -> Sorties { sys.missing() }
+
+/// `registered` are the places in `wings` of those that are on duty in a region, in any order. `witnesses` are the bases of all of them, by their handles (`BaseWitness.find_hosts`).
+/// `sees_detection`: the hook stands that tells of a script changing how well a country sees aircraft (missions, K12). Without it the table says that those numbers aren't known.
+///
+/// `seen` hears what each country has over each region that is looked at, by the addresses of both: whoever wants to know of ground crews needn't look for it again.
+///
+///     sorties.read(at, wings, on_duty, witnesses, true) { country, area, modifiers => flags.keep(country, area, modifiers) }
+pub fn Sorties.read(mut sorties: Sorties, at: collector.observe.events.market.At, wings: [engine.air.WingIdentity], registered: [u32], witnesses: [BaseWitness], sees_detection: bool, seen: (u64, u64, Option<engine.raids.MapAirCountryRegionModifierRegion>) -> ()) needs { collector.core.Reading } { sys.missing() }
+/// In place of `read`, when the wings, their missions or their bases couldn't be read. The tables are unavailable for this reason.
+pub fn Sorties.missed(mut sorties: Sorties, why: str) { sys.missing() }
+pub fn Sorties.tell(mut sorties: Sorties, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> SortieTables needs { collector.core.Reading } { sys.missing() }
+pub fn Sorties.settled(mut sorties: Sorties) { sys.missing() }
+pub fn Sorties.forget(mut sorties: Sorties) { sys.missing() }

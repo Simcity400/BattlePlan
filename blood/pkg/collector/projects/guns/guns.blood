@@ -1,0 +1,28 @@
+/// Railway guns, and how fast their owners' transports carry them over sea.
+///
+/// The value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.guns
+
+pub struct GunTables {
+    pub guns: collector.projection.Told<record.tables.domains.presentation.RailwayGunCounterInputRow>
+    /// For each owner of a gun, the strategic regions in which it stands or through which it goes.
+    pub transports: collector.projection.Told<record.tables.domains.world.OwnerTransportSpeedRow>
+}
+/// **What vouches.** Nobody, in Rust either: a gun moves every hour. Whether the game's word for the top speed is the one we take it for is asked once a session, and what several guns share (their battles, the supply of their armies, a region's weather, an owner's
+/// enemies at sea) once an hour.
+///
+/// **What it costs an hour.** One walk over the guns of all countries, of which there are few, and the speed of the transports in each region on their ways. Which speeds come out is worked out once the game goes on.
+pub struct Guns {
+    priv guns: collector.projection.Held<engine.production.RailwayGunCounterInputsRow>
+    priv transports: collector.projection.Rows<record.tables.domains.world.OwnerTransportSpeedRow>
+    priv speed_word: engine.production.SpeedWord
+    priv speeds: engine.ship.SpeedCache
+    pub withheld: collector.memory.Withheld
+}
+pub fn Guns.new() -> Guns { sys.missing() }
+/// `words` are the game program's own (`exe.keywords.KeywordTables.decode`), read once a session.
+pub fn Guns.read(mut guns: Guns, at: collector.observe.events.market.At, words: exe.keywords.KeywordTables) needs { collector.core.Reading } { sys.missing() }
+/// A gun that stands in two lists, or a way that lies outside of what was read, costs the table this hour. When the guns can't be read, the transports are unavailable for the same reason.
+pub fn Guns.tell(mut guns: Guns, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> GunTables needs { collector.core.Reading } { sys.missing() }
+pub fn Guns.settled(mut guns: Guns) { sys.missing() }
+pub fn Guns.forget(mut guns: Guns) { sys.missing() }
