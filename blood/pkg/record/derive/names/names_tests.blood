@@ -1,0 +1,179 @@
+namespace record.derive.names
+
+priv fn bytes_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+priv struct Texts { texts: Vec<(str, str)> }
+priv fn Texts.found(texts: Texts, key: str) -> Option<str> {
+    for text in texts.texts { if text.0 == key { return .Some(text.1.clone()) } }
+    .None
+}
+impl game.values.localisation.Lookup for Texts {
+    fn defines(texts: Texts, key: str) -> bool { texts.found(key).is_some() }
+    fn withheld(texts: Texts, key: str) -> Option<str> { if key == "held" { .Some("held back") } else { .None } }
+    fn is_empty(texts: Texts) -> bool { texts.texts.is_empty() }
+    fn localise(texts: Texts, key: [u8]) -> str fails { game.Refused } {
+        let .Some(text) = texts.found(std.text.from_utf8_lossy(key)) else { fail game.Refused { why: "no text" } }
+        text
+    }
+    fn localise_texts(texts: Texts, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let text = texts.found(std.text.from_utf8_lossy(key)) ?? ""
+        for one in arguments { text = text.replace("{${one.name}}", one.text) }
+        for at in 0..deferred.len() { if text.contains("{${deferred[at]}}") { return .Deferred(at) } }
+        .Done(text)
+    }
+}
+
+priv fn country(id: u32, tag: str) -> record.tables.domains.world.CountryRow fails { record.Invalid } {
+    let row: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.canonical_slot = id
+    row.tag = bytes_of(tag)
+    row
+}
+priv fn look_of(id: u32, overlord: i32, origin: i32, original: str) -> record.tables.domains.presentation.CountryAppearanceRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.CountryAppearanceRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.overlord = overlord
+    row.original_tag_reference = .Value(.Some(origin))
+    row.original_tag = .Value(.Some(bytes_of(original)))
+    row.graphical_culture = bytes_of("culture_$id")
+    row
+}
+priv fn ruled(id: u32, capital: i32, original_capital: i32) -> record.tables.domains.politics.PoliticsRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.PoliticsRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.ruling_party = .Some(4)
+    row.capital = capital
+    row.original_capital = original_capital
+    row
+}
+priv fn party(id: u32, token: str) -> record.tables.domains.politics.PoliticalPartyRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.PoliticalPartyRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64() << 32 | 4))?
+    row.token = bytes_of(token)
+    row.is_ruling = 1
+    row
+}
+/// Germany, and Austria under it. The country without a number is a puppet of Germany too and has only its plain name.
+priv fn world() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, READS)
+    for read in MODEL_READS { if frame.table(read.table) is .None { frame.put(record.derive.Held.without(read.table, .Complete)) } }
+    frame.put(record.derive.Held.of_rows([country(1, "GER")?, country(2, "AUS")?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 2, canonical_slot: 2 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([look_of(1, 0, 2, "OLD")?, look_of(2, 1, 0, "")?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([ruled(1, 10, 0)?, ruled(2, 11, 12)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([party(1, "fascism")?, party(2, "fascism")?], .Complete, .None)?)
+    let autonomy: record.tables.domains.politics.AutonomyRow = record.rows.blank_row(uint.U128.from_u64(2))?
+    autonomy.state = bytes_of("puppet")
+    frame.put(record.derive.Held.of_rows([autonomy], .Complete, .None)?)
+    let nobody: record.tables.domains.presentation.ReservedCountryNamingRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    nobody.tag = bytes_of("---")
+    nobody.overlord = 1
+    nobody.autonomy = .Some(bytes_of("puppet"))
+    nobody.group = .Some(bytes_of("neutrality"))
+    nobody.built = 1
+    nobody.original_tag_reference = .Value(.Some(0))
+    frame.put(record.derive.Held.of_rows([nobody], .Complete, .None)?)
+    frame
+}
+priv fn why_of<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+priv fn texts() -> Texts { Texts { texts: [("GER_fascism", "German Reich"), ("GER_ADJ", "German"), ("COUNTRY_GER_puppet", "{OVERLORDADJ} land of {NONIDEOLOGY}"), ("AUS", "Austria"), ("AUS_def", "the Ostmark")] } }
+
+test "a subject's name is made with its overlord's" {
+    let naming = NamingOperands.read(world()?)?
+    assert naming.name(texts(), 1)? == "German Reich" && naming.name(texts(), 2)? == "German land of Austria"
+    // The suffix is tried in small letters too.
+    assert naming.name_with(texts(), 2, "_DEF")? == "the Ostmark"
+    assert naming.ruling_group(1)? == .Some("fascism") && why_of(try naming.name(texts(), 9)) == "country slot 9 has no naming operands"
+    assert why_of(try naming.name(Texts { texts: [] }, 1)) == "no localisation key names GER"
+    let scripted = Texts { texts: [("GER", "[GetName]")] }
+    assert naming.resolve_name(scripted, 1)? == .Scripted { key: "GER", text: "[GetName]" } && why_of(try naming.name(scripted, 1)) == "localisation GER uses unsupported scripted text"
+}
+
+test "the country without a number is named like any other, as far as the game has built its names" {
+    let naming = NamingOperands.read(world()?)?
+    let .Some(.Ok(own)) = naming.by_slot.get_view(0) else { assert false }
+    assert own.overlord == .Some(1) && own.overlord_suffix == "_GER" && own.autonomy_suffix == "_puppet" && own.group_suffix == "_neutrality" && own.tag == "---"
+    let nowhere = Texts { texts: [("COUNTRY_puppet", "Rebels")] }
+    assert naming.name(nowhere, 0)? == "Rebels" && naming.name_with(nowhere, 0, "_DEF")? == ""
+}
+
+test "names of some countries bring everybody above them" {
+    let naming = NamingOperands.selected(world()?, [2])?
+    assert naming.by_slot.contains(2) && naming.by_slot.contains(1) && !naming.by_slot.contains(0) && naming.reserved_built is .None
+}
+
+test "keys are tried from the most to the least particular" {
+    let own = Operands { tag: "AUS", cosmetic: "OST", overlord: .Some(1), overlord_suffix: "_GER", subtype_suffix: "_nazism", group_suffix: "_fascism", autonomy_suffix: "_puppet" }
+    let asked: Vec<str> = []
+    let none = own.name_key("", { key =>
+        asked.push(key.clone())
+        false
+    })
+    assert none is .None && asked[0] == "OST_GER_nazism_puppet" && asked[5] == "COUNTRY_GER_puppet" && asked[16] == "OST" && asked[17] == "AUS_GER_nazism_puppet" && asked.len() == 34
+}
+
+test "a country that began as another keeps that tag for its flag" {
+    let frame = world()?
+    assert original_or_own_tag(frame, 1)? == "OLD" && original_or_own_reference(frame, 1)? == 2
+    assert original_or_own_tag(frame, 2)? == "AUS" && original_or_own_reference(frame, 2)? == 2
+    assert original_or_own_tag(frame, 0)? == "---" && original_or_own_reference(frame, 0)? == 0 && reserved_tag(frame)? == "---"
+    assert why_of(try original_or_own_tag(frame, 5)) == "country slot 5 has no Countries row"
+}
+
+test "a flag is looked for by its cosmetic tag first, with the ideology first" {
+    let appearance = FlagAppearance { cosmetic: bytes_of("REICH"), reference: .Value(.Some(0)), original: .NotRecorded }
+    let inputs = FlagInputs { appearance: .Some(appearance), ruling: .Some(.Some(4)), group: .Some(bytes_of("fascism")) }
+    let chain = inputs.chain(1, bytes_of("GER"))
+    assert chain.candidates == ["REICH_fascism", "REICH", "GER_fascism", "GER"] && chain.refusal is .None
+    let .Some(key) = chain.art_key() else { assert false }
+    assert FlagChain.from_art_key(key) is .Some(back) && back == chain && FlagChain.from_art_key("flag-chain/1/a;;b") is .None
+    assert (FlagChain { candidates: ["a;b"], refusal: .None }).art_key() is .None
+    inputs.ruling = .Some(.None)
+    assert inputs.chain(1, bytes_of("GER")) == FlagChain { candidates: [], refusal: .Some("country 1 flag has a null ruling-party pointer") }
+}
+
+test "a look comes back as it was written, and a cut one is refused" {
+    let own = Operands { tag: "AUS", cosmetic: "", overlord: .Some(0), overlord_suffix: "_GER", subtype_suffix: "", group_suffix: "_fascism", autonomy_suffix: "_puppet" }
+    let flag = FlagInputs { appearance: .Some(FlagAppearance { cosmetic: [], reference: .Value(.Some(-3)), original: .Value(.None) }), ruling: .Some(.Some(4)), group: .None }
+    let look = Look { slot: 300, id: 7, colour: .Some([200, 0, 1]), chain: [ChainLink { slot: 2, operands: .Ok(own) }, ChainLink { slot: 1, operands: .Err(record.Invalid { why: "gone" }) }], built: .Some(0), flag }
+    let bytes = look.encode()
+    let back = Look.decode(bytes)?
+    assert back.encode() == bytes && back.slot == 300 && back.colour == .Some([200, 0, 1]) && back.built == .Some(0) && back.flag == look.flag && back.chain.len() == 2
+    for end in 0..bytes.len() { assert why_of(try Look.decode(bytes[..end])) == "A look ends early" }
+}
+
+test "models go by tag, culture and who rules" {
+    let frame = world()?
+    let models = model_countries(frame)?
+    assert models.len() == 2 && models[0].tag == "GER" && models[0].graphical_culture == .Some("culture_1") && models[0].ruling_ideology == .Some(.Some("fascism"))
+    let renamed = look_of(2, 1, 0, "")?
+    renamed.name_tag = bytes_of("GER")
+    frame.put(record.derive.Held.of_rows([look_of(1, 0, 2, "OLD")?, renamed], .Complete, .None)?)
+    assert model_countries(frame)?[1].original_tag == .Some("GER") && model_countries(frame)?[1].original_graphical_culture == .Some("culture_1")
+}
+
+test "a country's capital is the one it began with, and its faction is told in order" {
+    let frame = world()?
+    let faction: record.tables.domains.world.FactionRow = record.rows.blank_row(uint.U128.from_u64(9))?
+    frame.put(record.derive.Held.of_rows([faction], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.FactionMemberRow { country: 1, faction: 9, ordinal: 1 }, record.tables.domains.world.FactionMemberRow { country: 2, faction: 9, ordinal: 0 }], .Complete, .None)?)
+    let states: Vec<record.tables.domains.world.StateRow> = []
+    for number in [10u64, 11, 12] {
+        let state: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u64(number))?
+        state.continent = if number == 12 { .NotRecorded } else { .Value(.Some(50)) }
+        states.push(move state)
+    }
+    frame.put(record.derive.Held.of_rows(states, .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.politics.LexicalTokenRow { token: 50, literal: bytes_of("Europe") }], .Complete, .None)?)
+    let contexts = CountryContexts.read(frame, { state => .Ok(.Some("from the files $state")) })?
+    let .Some(first) = contexts.context(1)? else { assert false }
+    assert first.faction_tags == ["AUS", "GER"] && first.capital_continent is .Ok(.Some(name)) && name == "europe" && contexts.capital_state(1) == .Some(10)
+    let .Some(second) = contexts.context(2)? else { assert false }
+    assert contexts.capital_state(2) == .Some(12) && second.capital_continent is .Ok(.Some(other)) && other == "from the files 12"
+    assert contexts.context(0)? is .None && why_of(try contexts.context(7)) == "country reference 7 has no CountryLinks row"
+}
+
+test "a frame without a column of the lists has no names" {
+    let frame = world()?
+    let rows = record.derive.Held.of_rows([ruled(1, 10, 0)?, ruled(2, 11, 12)?], .Complete, .None)?
+    rows.mask = record.derive.mask_of(record.derive.Reads { table: .Politics, columns: "capital" })
+    frame.put(move rows)
+    assert why_of(try NamingOperands.read(frame)) == "hour 100 Politics is unavailable: its column ruling_party was not selected" && why_of(try original_or_own_tag(frame, 1)) == "hour 100 Politics is unavailable: its column ruling_party was not selected"
+    assert why_of(try model_countries(frame)) == "hour 100 Politics is unavailable: its column original_capital was not selected"
+}

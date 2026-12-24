@@ -1,0 +1,75 @@
+namespace content.texts.localisation
+
+@derive(Eq)
+pub struct Localisation {
+    pub language: str
+    pub logged: Vec<str>
+    pub refused: Vec<str>
+    pub duplicates: Vec<str>
+}
+
+@derive(Eq)
+pub enum Argument {
+    Text(str)
+    Int32(i32)
+    Float32(u32)
+    Fixed5(i64)
+}
+
+@derive(Eq)
+pub struct Unlocalised {
+    pub key: str
+    pub cause: Cause
+}
+
+@derive(Eq)
+pub enum Cause {
+    CutInsideCharacter
+    NotText
+    Float32Precision { precision: u8 }
+    Withheld(str)
+}
+
+@derive(Eq)
+pub enum Piece {
+    Text(str)
+    Colour(u32)
+    Flag(str)
+    Icon(str)
+    Control14
+    Control1A(str)
+}
+
+@derive(Copy, Eq)
+pub enum View {
+    Plain
+    Scripted
+}
+
+pub const WITHHELD_TEXT: str = "\u{2039}withheld\u{203a}"
+
+pub fn format_scripted_variable(value: i64, format: Option<Vec<u8>>) -> str { sys.missing() }
+pub fn argument_format(template: str, name: str) -> Option<view str> from { template, name } { sys.missing() }
+pub fn crt_case_text(text: str, upper: bool, first_only: bool) -> str { sys.missing() }
+pub fn scripted(text: str, r#view: View, offline: bool) -> (str, Option<view str>) from { text } fails { content.Refused } { sys.missing() }
+pub fn localised(localisation: Localisation, key: str, r#view: View) -> str fails { content.Refused } { sys.missing() }
+pub fn plain_text(text: str) -> str fails { content.Refused } { sys.missing() }
+pub fn display_text(bytes: [u8]) -> str fails { content.Refused } { sys.missing() }
+pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn observe_files(layers: content.layers.Layers, language: str) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn icon_lookup(name: str) -> ([Vec<u8>; 2], Option<i32>) from { name } { sys.missing() }
+pub fn Localisation.packed(move localisation: Localisation) -> Localisation fails { content.Failure } { sys.missing() }
+pub fn Localisation.get(localisation: Localisation, key: str) -> Option<view str> from { localisation, key } { sys.missing() }
+pub fn Localisation.withholds_any(localisation: Localisation) -> bool { sys.missing() }
+pub fn Localisation.defines(localisation: Localisation, key: str) -> bool { sys.missing() }
+pub fn Localisation.reaches_withheld(localisation: Localisation, key: str) -> bool { sys.missing() }
+pub fn Localisation.withheld(localisation: Localisation, key: str) -> Option<view str> from { localisation, key } { sys.missing() }
+pub fn Localisation.len(localisation: Localisation) -> u64 { sys.missing() }
+pub fn Localisation.is_empty(localisation: Localisation) -> bool { sys.missing() }
+pub fn Localisation.iter(localisation: Localisation) -> Vec<(view str, view str)> from { localisation } { sys.missing() }
+pub fn Localisation.keep(localisation: Localisation, mut out: Vec<u8>) { sys.missing() }
+pub fn Localisation.localise(localisation: Localisation, key: [u8]) -> str fails { Unlocalised } { sys.missing() }
+pub fn Localisation.localise_with(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> str fails { Unlocalised } { sys.missing() }
+pub fn Localisation.localise_with_fallbacks(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> (Result<str, Unlocalised>, Vec<str>) { sys.missing() }
+pub fn Localisation.localise_bytes(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> Vec<u8> fails { Unlocalised } { sys.missing() }
+pub fn Piece.describe(piece: Piece) -> str { sys.missing() }

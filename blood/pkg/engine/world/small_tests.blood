@@ -305,6 +305,28 @@ test "a container that is not this country's is unavailable even when it is empt
     }
 }
 
+test "the name of a definition that would end past the last address is called that" {
+    let name = 0x2900 + DynamicModifier.ID.offset
+    for (at, reason) in [(std.u64.MAX, "definition token end overflow"), (std.u64.MAX - 1, "definition token end overflow"), (std.u64.MAX - 2, "definition token terminator unreadable or invalid"), (0, "definition token pointer invalid")] {
+        let made = dynamic_modifiers()
+        made.put_u64(name, at)
+        made.put_u64(name + 24, 31)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try DynamicModifier.token(0x2900)) == reason }
+    }
+}
+
+test "the values of a modifier that would end past the last address are called that" {
+    let past = "dynamic modifier value array overflow"
+    let invalid = "dynamic modifier value array invalid"
+    // Two values take 16 bytes.
+    for (at, capacity, reason) in [(std.u64.MAX, 2u32, past.clone()), (std.u64.MAX - 15, 2, past), (std.u64.MAX - 16, 2, ""), (std.u64.MAX, 1, invalid.clone()), (std.u64.MAX, 0x8000_0000, invalid.clone()), (0, 2, invalid)] {
+        let made = dynamic_modifiers()
+        made.put_u64(0x2828, at)
+        made.put_u32(0x2830, capacity)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try DynamicModifierEntry.header(0x2800)) == reason }
+    }
+}
+
 test "a region is told by its number, and the null pointer by nothing" {
     let made = Made.new(0x1000, 0x100)
     made.put_u64(0x1000, StrategicRegion.VTABLE_RVA.at)

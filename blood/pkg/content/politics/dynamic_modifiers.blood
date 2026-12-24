@@ -1,0 +1,20 @@
+namespace content.politics.dynamic_modifiers
+
+pub struct Database {
+    pub definitions: std.BTreeMap<str, Dynamic>
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub struct Dynamic {
+    pub name: str
+    pub modifiers: content.script.modifiers.Modifiers
+    pub scoped_modifiers: Vec<(str, Vec<u8>)>
+    pub icon: Vec<u8>
+    pub unsupported_keys: std.BTreeSet<str>
+    pub literal_candidates: std.BTreeSet<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.find(database: Database, name: str) -> Option<view Dynamic> from { database, name } fails { content.Refused } { sys.missing() }
+pub fn Dynamic.check_description(dynamic: Dynamic, recorded: ([u8]) -> bool fails E) fails { content.Refused, E } { sys.missing() }

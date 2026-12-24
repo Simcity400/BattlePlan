@@ -1,0 +1,33 @@
+namespace content.map.mesh.animation
+
+@derive(Eq)
+pub struct Animation {
+    pub fps: f32
+    pub samples: u32
+    pub joints: Vec<AnimationJoint>
+}
+
+@derive(Eq)
+pub struct AnimationJoint {
+    pub name: str
+    pub channels: str
+    pub translation: [f32; 3]
+    pub rotation: [f32; 4]
+    pub scale: f32
+}
+
+@derive(Copy, Eq)
+pub struct JointPose {
+    pub translation: [f32; 3]
+    pub rotation: [f32; 4]
+    pub scale: f32
+}
+
+pub fn Animation.frame(animation: Animation, frame: u32) -> Vec<content.map.mesh.Transform> { sys.missing() }
+pub fn Animation.frame_trs(animation: Animation, frame: u32) -> Vec<JointPose> { sys.missing() }
+pub fn Animation.frame_trs_iter(animation: Animation, frame: u32) -> Vec<JointPose> { sys.missing() }
+pub fn Animation.duration(animation: Animation) -> f32 { sys.missing() }
+pub fn Animation.sample(animation: Animation, seconds: f32, looping: bool) -> Vec<JointPose> { sys.missing() }
+pub fn Animation.sample_into(animation: Animation, seconds: f32, looping: bool, mut out: Vec<JointPose>) { sys.missing() }
+pub fn JointPose.transform(joint_pose: JointPose) -> content.map.mesh.Transform { sys.missing() }
+pub fn JointPose.blend(move joint_pose: JointPose, other: JointPose, t: f32) -> JointPose { sys.missing() }

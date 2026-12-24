@@ -1,0 +1,64 @@
+/// Names as the game registers them, and which files may have changed what a name means.
+namespace content.parser
+
+/// The name of something in the game's tables. A name that begins with a digit or a dash is none.
+@derive(Eq, Ord, Hash)
+pub enum Token {
+    Rejected
+    Name(Vec<u8>)
+}
+
+pub fn Token.register(name: [u8]) -> Token {
+    if name.len() == 0 || name[0] >= '0' && name[0] <= '9' || name[0] == '-' { .Rejected } else { .Name(lower(name)) }
+}
+pub fn Token.c_str(text: [u8]) -> Token { Token.register(c_string(text)) }
+/// The name if it is registered already.
+pub fn Token.existing(name: [u8], registered: [Token]) -> Option<Token> {
+    let token = Token.c_str(name)
+    if token.is_rejected() { return .Some(token) }
+    for own in registered { if own == token { return .Some(token) } }
+    .None
+}
+pub fn Token.is_rejected(token: Token) -> bool { token is .Rejected }
+pub fn Token.key(token: Token) -> str {
+    match token { .Rejected => "\0", .Name(name) => std.text.from_utf8_lossy(name) }
+}
+
+/// A file that could not be read, or a part of one, and why.
+@derive(Eq)
+pub struct Gap { pub path: str, pub cause: str }
+pub fn Gap.text(gap: Gap) -> str { "${gap.path} is unknown from ${gap.cause}, so what it defines there is unknown" }
+
+/// Which names are known although some files of a folder could not be read. Files count in the order
+/// the game loads them.
+@derive(Eq, Default)
+pub struct Coverage { priv at: u64, priv defined: Map<str, u64>, priv gaps: Vec<(u64, Gap)> }
+
+pub fn Coverage.next_file(mut coverage: Coverage) { coverage.at += 1 }
+pub fn Coverage.replace(mut coverage: Coverage, token: str) { coverage.defined.insert(token.clone(), coverage.at) }
+pub fn Coverage.add(mut coverage: Coverage, token: str) { if !coverage.defined.contains(token) { coverage.defined.insert(token.clone(), coverage.at) } }
+pub fn Coverage.gap(mut coverage: Coverage, path: str, move cause: str) { coverage.gaps.push((coverage.at, Gap { path: path.clone(), cause })) }
+
+priv fn Coverage.first(coverage: Coverage, token: str) -> Option<u64> { coverage.defined.get_cloned(token) }
+/// The last gap of the files `low..=high`.
+priv fn Coverage.last(coverage: Coverage, low: u64, high: u64) -> Option<view Gap> from { coverage } {
+    let at = coverage.gaps.len()
+    while at > 0 {
+        at -= 1
+        if coverage.gaps[at].0 >= low && coverage.gaps[at].0 <= high { return .Some(coverage.gaps[at].1) }
+    }
+    .None
+}
+
+/// The last gap that may hide a newer definition of the name.
+pub fn Coverage.unknown(coverage: Coverage, token: str) -> Option<view Gap> from { coverage } { coverage.last(coverage.first(token) ?? 0, std.u64.MAX) }
+pub fn Coverage.before_first(coverage: Coverage, token: str) -> Option<view Gap> from { coverage } {
+    let from = coverage.first(token) ?? std.u64.MAX
+    if from == 0 { return .None }
+    coverage.last(0, if from == std.u64.MAX { from } else { from - 1 })
+}
+pub fn Coverage.through_first(coverage: Coverage, token: str) -> Option<view Gap> from { coverage } { coverage.last(0, coverage.first(token) ?? std.u64.MAX) }
+pub fn Coverage.file(coverage: Coverage) -> u64 { coverage.at }
+pub fn Coverage.gap_before(coverage: Coverage, file: u64) -> Option<view Gap> from { coverage } { if file == 0 { .None } else { coverage.last(0, file - 1) } }
+pub fn Coverage.any_gap(coverage: Coverage) -> Option<view Gap> from { coverage } { coverage.last(0, std.u64.MAX) }
+pub fn Coverage.gaps(coverage: Coverage) -> [(u64, Gap)] from { coverage } { coverage.gaps }
