@@ -96,17 +96,19 @@ def our_answers(folder):
     return found
 
 
-def memory_of_31(told, mine):
+def memory_of_31(told, mine, is_one_kind):
     """What bgpu may hold beside wgpu 30's `told`. wgpu 31 keeps what it says of a texture from outside in a buffer of 256 bytes with
     Vulkan, wgpu 30 in one of 208. A piece is told with the gap behind it, which ends where the card wants the next one to begin, so the
-    whole grows by those 48 bytes or by nothing, and single pieces differ by less than 256. Answers `mine` if that is all."""
+    whole changes by those 48 bytes or by nothing, and single pieces differ by less than 256. What is soon given back has blocks of its own
+    in wgpu 31, the first of 4 MiB: one more where the card's and the computer's memory are one kind, as with a software driver
+    (`is_one_kind`), and none where wgpu 30 had one for the computer's kind as well. Answers `mine` if that is all."""
     def read(text):
         first, second = text.splitlines()[:2]
         held, _, most = first.removeprefix("memory ").split()
-        return int(held), most, sorted((name, int(size)) for name, _, size in (piece.rpartition(" ") for piece in second.removeprefix("pieces ").split(", ")))
+        return int(held), int(most), sorted((name, int(size)) for name, _, size in (piece.rpartition(" ") for piece in second.removeprefix("pieces ").split(", ")))
     (held, most, pieces), (ours, our_most, our_pieces) = read(told), read(mine)
     alike = [name for name, _ in pieces] == [name for name, _ in our_pieces] and all(abs(a - b) < 256 for (_, a), (_, b) in zip(pieces, our_pieces))
-    return mine if ours - held in (0, 48) and most == our_most and alike else told
+    return mine if abs(ours - held) in (0, 48) and our_most - most == (4 << 20 if is_one_kind else 0) and alike else told
 
 
 def asked_of_rust(ask, env, folder):
@@ -174,7 +176,7 @@ def on_card(ask, card, plans):
     its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
     mine = run(ask.program, "memory", **env)
     if ON_BGPU and "dx12" not in card:
-        its.stdout = memory_of_31(its.stdout, mine.stdout)
+        its.stdout = memory_of_31(its.stdout, mine.stdout, "llvmpipe" in card)
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, mine)))
     named = out / "named" / ask.oracle.name
     named.parent.mkdir(exist_ok=True)
