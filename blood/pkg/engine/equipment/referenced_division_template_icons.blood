@@ -354,7 +354,7 @@ priv fn read_icon(records: engine.memory.Gathered<ReferencedDivisionTemplate>, r
     if has_details {
         push_forbidden(image, mut row, mut variants)
         push_names_group(image, mut row, mut bytes)
-    }
+    } else { row.forbidden_equipment = ReferencedDivisionTemplateSpan { start: variants.len(), len: 0 } }
     push_display_names(at, image, mut row, mut names)
     row
 }

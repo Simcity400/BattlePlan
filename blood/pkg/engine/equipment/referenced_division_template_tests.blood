@@ -404,3 +404,17 @@ test "a template that was kept is put behind the others as if it had been read" 
         assert lost.walk.outcome == .Unavailable("template held row unavailable") && lost.rows.is_empty() && lost.bytes.is_empty() && lost.counts.is_empty() && lost.variants.is_empty() && lost.names.is_empty()
     }
 }
+
+test "without its details a template's forbidden equipment is an empty place behind its excluded designs" {
+    provide { engine.memory.Memory.Recorded(three_made().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<IconRow> = []
+        let bytes: Vec<u8> = []
+        let counts: Vec<SubunitCount> = []
+        let variants: Vec<u64> = []
+        let names: Vec<u8> = []
+        let bare = EveryTemplate { details: false }
+        let walk = ReferencedDivisionTemplate.walk_icons_with_selected_details(MADE_STATE, mut rows, mut bytes, mut counts, mut variants, mut names, { _country => () }, mut bare)
+        assert walk.outcome == .Rows(3) && variants.len() == 5
+        for (i, end) in [(0u64, 1u64), (1, 3), (2, 5)] { assert !rows[i].details_fresh && rows[i].excluded_variants.start + rows[i].excluded_variants.len == end && rows[i].forbidden_equipment == span(end, 0) }
+    }
+}

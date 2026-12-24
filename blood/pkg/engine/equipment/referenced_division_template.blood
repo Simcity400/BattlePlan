@@ -63,13 +63,6 @@ pub struct ReferencedDivisionTemplateRow {
 @derive(Eq)
 pub struct ReferencedDivisionTemplateWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64, pub required_name_bytes: u64 }
 
-/// How many templates there are, and how many bytes their names have.
-pub fn ReferencedDivisionTemplate.count(state: u64) -> ReferencedDivisionTemplateWalk needs { engine.memory.Game } {
-    let rows: Vec<ReferencedDivisionTemplateRow> = []
-    let bytes: Vec<u8> = []
-    ReferencedDivisionTemplate.walk(state, mut rows, mut bytes)
-}
-
 /// Pushes every template, and onto `bytes` its names.
 pub fn ReferencedDivisionTemplate.walk(state: u64, mut rows: Vec<ReferencedDivisionTemplateRow>, mut bytes: Vec<u8>) -> ReferencedDivisionTemplateWalk needs { engine.memory.Game } {
     let rows_before = rows.len()

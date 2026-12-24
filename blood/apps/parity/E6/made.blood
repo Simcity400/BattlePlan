@@ -1,5 +1,5 @@
 /// The objects of the made-up games: operations, pools, projects, the registry, parties, what factions share, names, war goals,
-/// figures of air wings, and designs with the named bonuses of their countries. `made.rs` makes them and writes the same lines.
+/// figures of air wings, designs with the named bonuses of their countries, and what countries produce and which templates they have. `made.rs` makes them and writes the same lines.
 namespace parity_e6
 
 /// The words of the program that the readers rely on by their number.
@@ -75,7 +75,10 @@ fn push_objects(places: [u64], mut out: str) needs { engine.memory.Game } {
         for kind in places[10..14] { for mask in [1u64, 0xf0, std.u64.MAX] { say(mut out, "category", try classes.classify(kind, mask)) } }
     }
     push_handles(places[14..19], mut out)
-    push_made_designs(places[14..19], places[22..], mut out)
+    push_made_designs(places[14..19], places[23..], mut out)
+    let kept = Kept.new()
+    push_production(places[22], mut kept, mut out)
+    push_templates(places[22], mut out)
     for name in places[19..22] {
         push_name(mut out, "name", try engine.equipment.StoredString.read(name))
         push_name(mut out, "whole name", try engine.equipment.StoredString.read_whole(name))
