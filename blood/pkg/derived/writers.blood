@@ -7,7 +7,9 @@ pub enum AnyWriter {
     StabilityParts(Box<derived.politics.StabilityParts>)
     GameScore(Box<derived.politics.GameScore>)
     Threats(Box<derived.politics.Threats>)
+    Research(Box<derived.politics.Research>)
     FactionAccounts(Box<derived.politics.FactionAccounts>)
+    Peace(Box<derived.politics.Peace>)
     ThreatTotals(Box<derived.politics.ThreatTotals>)
     FactionTotals(Box<derived.politics.FactionTotals>)
 }
@@ -18,7 +20,9 @@ pub fn every_writer() -> Vec<AnyWriter> {
         .StabilityParts(Box.new(derived.politics.StabilityParts.new()))
         .GameScore(Box.new(derived.politics.GameScore.new()))
         .Threats(Box.new(derived.politics.Threats.new()))
+        .Research(Box.new(derived.politics.Research.new()))
         .FactionAccounts(Box.new(derived.politics.FactionAccounts.new()))
+        .Peace(Box.new(derived.politics.Peace.new()))
         .ThreatTotals(Box.new(derived.politics.ThreatTotals.new()))
         .FactionTotals(Box.new(derived.politics.FactionTotals.new()))
     ]

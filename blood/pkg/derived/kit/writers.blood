@@ -312,12 +312,13 @@ pub fn Writers.saved_sizes<W: Writer>(writers: Writers<W>) -> Vec<(str, u64)> {
     sizes
 }
 
-fn put_framed(mut out: std.bytes.Bytes, bytes: [u8]) {
+/// Bytes behind their length, as saved states hold them.
+pub fn put_framed(mut out: std.bytes.Bytes, bytes: [u8]) {
     record.codec.push_varint_u64(mut out, bytes.len())
     out.push_bytes(bytes)
 }
 
-fn take_framed(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+pub fn take_framed(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
     let length = record.columnar.leaf.take_varint(bytes, mut at)?
     record.columnar.leaf.take(bytes, mut at, length)?
 }

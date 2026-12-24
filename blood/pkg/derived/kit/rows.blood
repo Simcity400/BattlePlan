@@ -119,7 +119,8 @@ pub fn Rows.set(mut out: Rows, table: record.tables.Table, key: uint.U128, cells
 /// The same for a row in the type of its table.
 pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
     let cells = std.mem.replace(mut out.cells, record.rows.Cells.new())
-    let values = out.values_of(table, row, mut cells)
+    let texts = out.take_row(table, row, mut cells)
+    let values = values_of(cells, texts)
     out.set(table, record.rows.Row.key(row), values)
     out.cells = move cells
 }
@@ -127,24 +128,44 @@ pub fn Rows.put<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, r
 /// Appends a row to a log.
 pub fn Rows.append<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T) {
     let cells = std.mem.replace(mut out.cells, record.rows.Cells.new())
-    let values = out.values_of(table, row, mut cells)
+    let texts = out.take_row(table, row, mut cells)
+    let values = values_of(cells, texts)
     out.append_cells(table, record.rows.Row.key(row), values)
     out.cells = move cells
 }
 
-/// The cells of a row as the store takes them. Texts get their numbers here. Nothing for a table that isn't the writer's.
-priv fn Rows.values_of<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, mut cells: record.rows.Cells) -> Vec<record.columnar.table.Value> from { cells } {
+/// What stands for a column that holds no text.
+priv const NUMBER: u32 = 0xffff_ffff
+priv const LIST: u32 = 0xffff_fffe
+
+/// Takes the cells of a row and gives its texts their numbers: for each column the number, `NUMBER` or `LIST`.
+priv fn Rows.take_row<T: record.rows.Row>(mut out: Rows, table: record.tables.Table, row: T, mut cells: record.rows.Cells) -> Vec<u32> {
     cells.clear()
     record.rows.put_row_cells(row, record.rows.all_columns<T>(), mut cells) catch { record.Invalid { why } => { if out.fault.is_none() { out.fault = .Some(why) } } }
-    let values: Vec<record.columnar.table.Value> = Vec.with_capacity(cells.len())
+    let texts: Vec<u32> = Vec.with_capacity(cells.len())
     let place = if out.lent_at(table) is .Some(at) { at } else if out.log_at(table) is .Some(at) { out.lent.len() + at } else { NONE }
-    if place == NONE || cells.len() != out.kinds[place].len() { return values }
+    if place == NONE || cells.len() != out.kinds[place].len() { return texts }
     for column in 0..cells.len() {
         let kind = out.kinds[place][column]
+        let number = if kind.is_number() { NUMBER } else { LIST }
+        if kind == .Bytes && cells.states[column] == .Value && out.text(cells.bytes(column)) is .Text(id) { number = id }
+        texts.push(number)
+    }
+    texts
+}
+
+/// The cells as the store takes them. There are none when the row is not of the table.
+priv fn values_of(cells: record.rows.Cells, texts: [u32]) -> Vec<record.columnar.table.Value> from { cells } {
+    let values: Vec<record.columnar.table.Value> = Vec.with_capacity(texts.len())
+    for column in 0..texts.len() {
         values.push(match cells.states[column] {
             .Unrecorded | .Absent => .Unrecorded
             .Missing => .Missing
-            .Value => if kind.is_number() { .Number(cells.numbers[column]) } else if kind == .Bytes { out.text(cells.bytes(column)) } else { .List(cells.bytes(column)) }
+            .Value => match texts[column] {
+                NUMBER => .Number(cells.numbers[column])
+                LIST => .List(cells.bytes(column))
+                id => .Text(id)
+            }
         })
     }
     values

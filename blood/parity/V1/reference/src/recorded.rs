@@ -138,7 +138,7 @@ impl Recorded {
             let keys = match at {
                 Some(at) => {
                     let map = file.keys(&dir.tables[at]).map_err(other)?;
-                    (0..dir.tables[at].rows() as u32).map(|ordinal| map.key(ordinal).expect("a key")).collect()
+                    (0..dir.tables[at].keys).map(|ordinal| map.key(ordinal).expect("a key")).collect()
                 }
                 None => Vec::new(),
             };
