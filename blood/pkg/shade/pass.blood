@@ -56,6 +56,9 @@ pub struct PassWords {
 /// A colour of each vertex that the picture is multiplied with, handed from stage to stage at `carried`.
 priv fn Spirv.tinted(move spirv: Spirv, stage: Stage, location: u32, carried: u32) -> Spirv fails { ShaderFault } {
     let edit = Edit.of(move spirv)
+    if stage == .Vertex {
+        for global in edit.from.globals() { if global.storage == IN_INPUT && edit.from.decorated(global.id, LOCATION) == .Some(location) { fail ShaderFault { why: "a vertex input stands at the tint's location $location" } } }
+    }
     let real = edit.real_type()
     let four = edit.vector(real, 4)
     let given = edit.variable(IN_INPUT, four)
@@ -128,7 +131,7 @@ priv fn in_order(move a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
     a
 }
 
-priv fn Compiled.places(compiled: Compiled, has_rows: bool, has_stream: bool) -> Places {
+fn Compiled.places(compiled: Compiled, has_rows: bool, has_stream: bool) -> Places {
     let (vertex, pixel): (view Facts, view Facts) = (compiled.vertex.facts, compiled.pixel.facts)
     let blocks = in_order([block.binding for block in vertex.blocks], [block.binding for block in pixel.blocks])
     if has_rows { blocks.push(ROWS_BINDING) }
@@ -159,7 +162,7 @@ priv fn State.filters(state: State, binding: u32) -> bool {
     false
 }
 
-priv fn Compiled.pass_textures(compiled: Compiled, places: Places, state: State) -> Vec<PassTexture> {
+fn Compiled.pass_textures(compiled: Compiled, places: Places, state: State) -> Vec<PassTexture> {
     let out: Vec<PassTexture> = []
     for stage in [Stage.Vertex, Stage.Pixel] {
         let facts: view Facts = compiled.half(stage).facts

@@ -82,7 +82,7 @@ priv fn Edit.rows_block(mut edit: Edit) -> u32 {
 }
 
 /// A buffer that is only read, of `part` after `part`, each `stride` bytes long.
-priv fn Edit.buffer(mut edit: Edit, part: u32, stride: u32, binding: u32) -> u32 {
+fn Edit.buffer(mut edit: Edit, part: u32, stride: u32, binding: u32) -> u32 {
     let (list, block) = (edit.id(), edit.id())
     put(mut edit.declared, TYPE_RUNTIME_ARRAY, [list, part])
     put(mut edit.declared, TYPE_STRUCT, [block, list])
@@ -107,7 +107,7 @@ priv fn Edit.row(mut edit: Edit, source: RowSource, place: u32) -> u32 {
 }
 
 /// Has every access to the constant block `block` go to a row of a buffer. `row` is that row's number.
-priv fn Edit.by_rows(mut edit: Edit, block: Global, binding: u32, stride: u32, row: u32) fails { ShaderFault } {
+fn Edit.by_rows(mut edit: Edit, block: Global, binding: u32, stride: u32, row: u32) fails { ShaderFault } {
     // The type stays the same one, only that it is a part of a buffer now and no block by itself.
     for i in 0..edit.from.count() {
         let words = edit.from.at(i).to_vec()

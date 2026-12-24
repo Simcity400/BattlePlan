@@ -309,7 +309,8 @@ def main():
     for name in names:
         if int(hashlib.sha256(name.split(".")[0].encode()).hexdigest(), 16) % parts != part: continue
         identity, form, stage, _ = name.split(".")
-        if form.endswith("-batch"): continue
+        if not all((theirs / f"{identity}.{form}.{one}.spv").exists() for one in ("vs", "ps")):
+            continue  # The other stage was refused, and with it the pass.
         own = ours / name
         if not own.exists(): lost += 1; print("missing", name); continue
         a, b = own.read_bytes(), (theirs / name).read_bytes()

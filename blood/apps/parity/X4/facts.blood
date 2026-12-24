@@ -315,6 +315,7 @@ priv fn tell_forms(mut out: str, compiled: shade.Compiled, program: content.gui.
                 }
             }
             let _ = tell_form(mut out, compiled, state, shade.PassAsk { targets: [], by_hand, tint: .Some(7) }, "$form-tint", words, id)
+            tell_batch(mut out, compiled, state, by_hand, form, words, id)
         }
     }
 }
@@ -329,16 +330,29 @@ priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, as
         .Ok(own) => {
             let rows = ["(${block.binding}, ${block.stride ?? 0})" for block in own.blocks if block.stride is .Some(_)]
             out.push("$form ok${if own.has_rows { " [${std.text.join(rows, ", ")}]" } else { "" }}\n")
-            if words is .Some(folder) {
-                let _ = try std.sys.Fs.make_dir_all(folder)
-                let _ = try std.sys.Fs.write("$folder/$id.$form.vs.spv", own.vertex)
-                let _ = try std.sys.Fs.write("$folder/$id.$form.ps.spv", own.pixel)
-                let places = std.text.join([std.text.join(["$one" for one in group], " ") for group in own.places.groups], "|")
-                let _ = try std.sys.Fs.write("$folder/$id.$form.places", std.bytes.of_str(places))
-            }
+            if words is .Some(folder) { keep_words(folder, "$id.$form", own.vertex, own.pixel, own.places) }
             true
         }
     }
+}
+
+priv fn tell_batch(mut out: str, compiled: shade.Compiled, state: shade.State, by_hand: u32, form: str, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
+    let made = try compiled.batch_words(state, by_hand)
+    match made {
+        .Err(_) => out.push("$form-batch !\n")
+        .Ok(own) => {
+            out.push("$form-batch [${std.text.join(["(${row.binding}, ${row.stride})" for row in own.rows], ", ")}] input ${own.number_at}\n")
+            if words is .Some(folder) { keep_words(folder, "$id.$form-batch", own.vertex, own.pixel, own.places) }
+        }
+    }
+}
+
+priv fn keep_words(folder: str, name: str, vertex: Vec<u8>, pixel: Vec<u8>, places: shade.Places) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let _ = try std.sys.Fs.write("$folder/$name.vs.spv", vertex)
+    let _ = try std.sys.Fs.write("$folder/$name.ps.spv", pixel)
+    let text = std.text.join([std.text.join(["$one" for one in group], " ") for group in places.groups], "|")
+    let _ = try std.sys.Fs.write("$folder/$name.places", std.bytes.of_str(text))
 }
 
 /// What a first load has to compile: the texts nobody holds yet, with how much text each has.

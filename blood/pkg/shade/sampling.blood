@@ -231,7 +231,7 @@ priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader
     let last = edit.make(130, hand.signed, [n, one])
     match mode {
         .Border => i
-        .Clamp => edit.glsl_make(45, hand.signed, [i, zero, last])
+        .Clamp => edit.between(hand.signed, i, zero, last)
         .Wrap => {
             let rest = edit.rest(hand, i, n)
             let up = edit.make(ADD_WHOLE, hand.signed, [rest, n])
@@ -239,7 +239,7 @@ priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader
         }
         .MirrorOnce => {
             let turned = edit.turned(hand, i)
-            edit.glsl_make(45, hand.signed, [turned, zero, last])
+            edit.between(hand.signed, turned, zero, last)
         }
         .Mirror => {
             let turned = edit.turned(hand, i)
@@ -281,7 +281,7 @@ priv fn Edit.texel(mut edit: Edit, hand: ByHand, level: u32, sides: u32, at: u32
     // The texel is read inside the picture in any case and then left out.
     let (first, one) = (edit.signed(hand.count, 0), edit.signed(hand.count, 1))
     let last = edit.make(130, hand.signeds, [sides, one])
-    let inside = edit.glsl_make(45, hand.signeds, [place, first, last])
+    let inside = edit.between(hand.signeds, place, first, last)
     let read = edit.make(FETCH, hand.texel, [hand.picture, inside, LEVEL, level])
     let truths = edit.vector(hand.truth, 4)
     let all = edit.make(CONSTRUCT, truths, [beyond, beyond, beyond, beyond])
@@ -330,11 +330,13 @@ priv fn Edit.nearest(mut edit: Edit, hand: ByHand, place: u32, offset: u32, leve
     edit.texel(hand, level, sides, at)
 }
 
-/// A float as a whole number, held to what fits one.
-priv fn Edit.to_signed(mut edit: Edit, hand: ByHand, value: u32) -> u32 {
-    let (least, most) = (edit.real(hand.count, SIGNED_LEAST), edit.real(hand.count, SIGNED_MOST))
-    let fitted = edit.glsl_make(CLAMP, hand.reals, [value, least, most])
-    edit.make(TO_SIGNED, hand.signeds, [fitted])
+/// A float as a whole number. `for_driver` holds it to what fits one.
+priv fn Edit.to_signed(mut edit: Edit, hand: ByHand, value: u32) -> u32 { edit.make(TO_SIGNED, hand.signeds, [value]) }
+
+/// A whole number held between two others.
+priv fn Edit.between(mut edit: Edit, ty: u32, value: u32, least: u32, most: u32) -> u32 {
+    let above = edit.glsl_make(42, ty, [value, least])
+    edit.glsl_make(39, ty, [above, most])
 }
 
 /// Both ways side by side, and the one that `magnified` and the sampler choose.
@@ -397,7 +399,7 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
     if sampler.mip == .Linear {
         let floor = edit.glsl_make(FLOOR, hand.real, [clamped])
         let whole = edit.to_signed(single, floor)
-        let base = edit.glsl_make(45, hand.signed, [whole, zero, top])
+        let base = edit.between(hand.signed, whole, zero, top)
         let up = edit.make(ADD_WHOLE, hand.signed, [base, last])
         let next = edit.glsl_make(39, hand.signed, [up, top])
         let (above, further) = (edit.make(186, hand.truth, [clamped, nothing]), edit.make(173, hand.truth, [next, base]))
@@ -414,7 +416,7 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
         let up = edit.make(ADD, hand.real, [clamped, half])
         let floor = edit.glsl_make(FLOOR, hand.real, [up])
         let whole = edit.to_signed(single, floor)
-        let at = edit.glsl_make(45, hand.signed, [whole, zero, top])
+        let at = edit.between(hand.signed, whole, zero, top)
         answer = edit.filtered(hand, place, offset, at, smooth)
     }
     put(mut edit.code, COPY, [words[1], words[2], answer])

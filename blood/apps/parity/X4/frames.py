@@ -72,6 +72,10 @@ def main():
             print(f"FAIL {folder.name}: no choice of defines binds what pipeline {at} binds")
             bad += 1
         picks, fine = {at: 0 for at in kept}, False
+        # The step that begins the measuring of light looks at the alpha as well, and it is the first of its kind in a frame.
+        first = next((at for at in sorted(kept) if kept[at][0][1].endswith(":LuminanceDownsample") and len(kept[at]) > 1), None)
+        if first is not None:
+            picks[first] = 1
         while True:
             lines = []
             for at, found in sorted(kept.items()):

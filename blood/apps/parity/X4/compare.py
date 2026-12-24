@@ -44,8 +44,11 @@ def lines_of(path):
 def in_common(under, line):
     """A line of the Rust side in the words both sides use, or nothing for one that ours has no word for."""
     head = line.split(" ")[0]
-    if head in ("bounds", "flag") or head.endswith("-batch") or " batch " in line[:13]:
+    if head in ("bounds", "flag"):
         return None
+    if head in OURS and line.split(" ")[1] == "batch":
+        rest = line.split(" ", 2)[2]
+        return f"{head}-batch " + ("!" if rest.startswith("!") else rest.split(" varying")[0])
     if head.startswith(OURS):
         # Names of a form, then what became rows. Ours refuses in its own words, so only the fact of it counts.
         rest = line[len(head) + 1:]
@@ -67,6 +70,9 @@ def told(path, rust):
             if line is None:
                 continue
             head = line.split(" ")
+            if head[0].endswith("-batch"):
+                out[under, line] += 1
+                continue
             if head[0] in OURS and head[1] in ("vs", "ps"):
                 pair[under, head[0]] = pair.get((under, head[0]), True) and head[2] == "ok"
                 if head[1] == "ps":
