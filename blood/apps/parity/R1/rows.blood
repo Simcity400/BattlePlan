@@ -109,7 +109,7 @@ priv fn whole(table: record.tables.Table, count: u64, stored: [u8], what: str) -
         rebuilt = rebuilt.push_from_cells(key, std.u64.MAX, cells)?
     }
     written.clear()
-    rebuilt.round()?.put(mut written)?
+    rebuilt.round().put(mut written)?
     if written.view_of() != stored { fail Differs { why: "$what differ after their cells" } }
     rows
 }

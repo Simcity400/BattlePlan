@@ -22,6 +22,15 @@ impl<T: Value> Value for Recorded<T> {
     fn take(bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } { .Value(Value.take(bytes, mut at)?) }
     fn least() -> u64 { Value.least<T>() }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: Recorded<T>) {
+        x = match move x {
+            .Value(value) => {
+                Value.round(mut value)
+                .Value(move value)
+            }
+            .NotRecorded => .NotRecorded
+        }
+    }
     fn is_restored() -> bool { Value.is_restored<T>() }
     fn is_lacking(x: Recorded<T>) -> bool { x is .NotRecorded }
     fn lacking() -> Recorded<T> fails { record.Invalid } { .NotRecorded }
@@ -42,7 +51,14 @@ impl<T: Cell> Cell for Recorded<T> {
 impl<T: Stepped> Stepped for Recorded<T> {
     fn units(x: Recorded<T>, step: Step) -> Recorded<T> { if x is .Value(value) { .Value(Stepped.units(value, step)) } else { .NotRecorded } }
     fn value(units: Recorded<T>, step: Step) -> Recorded<T> fails { record.Invalid } { if units is .Value(value) { .Value(Stepped.value(value, step)?) } else { .NotRecorded } }
+    fn round(x: Recorded<T>, step: Step) -> Recorded<T> { if x is .Value(value) { .Value(Stepped.round(value, step)) } else { .NotRecorded } }
 }
+
+/// The bit of a column that this row can't tell. The row derive asks these two for each column that is `Recorded`.
+pub fn unrecorded_bit<T>(x: Recorded<T>, bit: u64) -> u64 { if x is .NotRecorded { bit } else { 0 } }
+
+/// A value of a restored kind is written as no bytes when it is not recorded, so its column can always be told.
+pub fn unrecorded_nested_bit<T: Value>(x: Recorded<T>, bit: u64) -> u64 { if Value.is_restored<T>() { 0 } else { unrecorded_bit(x, bit) } }
 
 /// A column that nobody fills any more. It is written and read as before, so old rows keep their bytes; new rows leave
 /// the blank value in it.
@@ -107,5 +123,6 @@ impl<T: Value> Value for Witnessed<T> {
     }
     fn least() -> u64 { 0 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: Witnessed<T>) { Value.round(mut x.value) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }

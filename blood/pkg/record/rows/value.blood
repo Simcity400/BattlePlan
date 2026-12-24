@@ -25,6 +25,8 @@ pub trait Value {
     fn least() -> u64 { 1 }
     /// Whether something inside is stored in steps.
     fn has_steps() -> bool { false }
+    /// Brings what is stored in steps to them. Asked only where `has_steps` says that there is something.
+    fn round(mut x: Self) {}
     /// A kind that older recordings hold no bytes for, where newer ones hold a value.
     fn is_restored() -> bool { false }
     /// `Recorded.NotRecorded`, which no other type can say.
@@ -141,6 +143,15 @@ impl<T: Value> Value for Option<T> {
         }
     }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: Option<T>) {
+        x = match move x {
+            .Some(value) => {
+                Value.round(mut value)
+                .Some(move value)
+            }
+            .None => .None
+        }
+    }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -161,6 +172,7 @@ impl<T: Value> Value for Vec<T> {
         items
     }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: Vec<T>) { for item in mut x { Value.round(mut item) } }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
