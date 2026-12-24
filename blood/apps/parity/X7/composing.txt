@@ -44,4 +44,5 @@ method writes -|한|0|0
 method holds 한|-||0
 method ends
 method writes 한|-||0
+method writes -|-||0
 key d press

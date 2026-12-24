@@ -140,6 +140,7 @@ test "an input method on Windows and the part it changes" {
     reader.method_holds("한", [], 0, mut more)
     reader.method_ends(.Some("한"), mut more)
     reader.method_is_done("한", mut more)
+    reader.method_clears(mut more)
     reader.method_begins()
     reader.method_holds("하", [], 0, mut more)
     reader.method_ends(.None, mut more)

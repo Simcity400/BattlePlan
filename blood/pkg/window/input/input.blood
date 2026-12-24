@@ -211,7 +211,7 @@ pub fn Reader.key(mut reader: Reader, press: Press, mut out: Vec<Event>) -> Want
 pub fn Reader.typed(mut reader: Reader, text: str, mut out: Vec<Event>) {
     if !reader.windows && reader.method is .Writing {
         reader.method = .Away
-        reader.done(text, mut out)
+        done(text, mut out)
         return
     }
     if text.is_empty() || reader.mods.ctrl { return }
@@ -219,8 +219,8 @@ pub fn Reader.typed(mut reader: Reader, text: str, mut out: Vec<Event>) {
     out.push(.Text(text.clone()))
 }
 
-priv fn Reader.done(reader: Reader, text: str, mut out: Vec<Event>) {
-    reader.method_clears(mut out)
+priv fn done(text: str, mut out: Vec<Event>) {
+    out.push(.Composing { text: "", active: .None })
     out.push(.Composed(text.clone()))
 }
 
@@ -239,13 +239,13 @@ pub fn Reader.composing(mut reader: Reader, text: str, start: i32, length: i32, 
 /// The rest is what Windows says of an input method, one function for each thing it can say.
 pub fn Reader.method_begins(mut reader: Reader) { reader.method = .Ready }
 
-pub fn Reader.method_clears(reader: Reader, mut out: Vec<Event>) { out.push(.Composing { text: "", active: .None }) }
+pub fn Reader.method_clears(reader: Reader, mut out: Vec<Event>) { if !(reader.method is .Away) { out.push(.Composing { text: "", active: .None }) } }
 
 /// This text is written. The Korean one says so after its end, which `method_ends` has told by then.
 pub fn Reader.method_is_done(mut reader: Reader, text: str, mut out: Vec<Event>) {
     if reader.method is .Away { return }
     reader.method = .Ready
-    reader.done(text, mut out)
+    done(text, mut out)
 }
 
 /// This text is being written. `marks` says of each UTF-16 unit what it is: 1 and 3 are the part that is being changed. Without
@@ -270,7 +270,7 @@ pub fn Reader.method_holds(mut reader: Reader, text: str, marks: [u8], caret: i3
 
 /// `last` is what it wrote in the end, if it was still writing: an empty text when the person took it all back.
 pub fn Reader.method_ends(mut reader: Reader, last: Option<str>, mut out: Vec<Event>) {
-    if reader.method is .Writing && last is .Some(text) { reader.done(text, mut out) }
+    if reader.method is .Writing && last is .Some(text) { done(text, mut out) }
     reader.method = .Away
 }
 
