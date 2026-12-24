@@ -17,10 +17,12 @@ pub shareable extern service Look {
     /// `ClipCursor` reaches the pointer of the person at the computer from any desktop, so functions of ours stand in for it and
     /// for `GetClipCursor`. The answer is how many of the three were found.
     fn away_from_the_person() -> u32 = "parity_x7_away"
-    /// No program can play a finger or a pen without giving it to the whole computer. So for the test SDL asks functions of ours
+    /// No program can play a finger or a pen without giving it to the whole computer. So for the test functions of ours say
     /// what the messages of touch screens and pens mean (oracle/src/hand.c, which the Rust program has as well), and `drive.py`
-    /// sends the messages. The same file drops a file on the window as the file manager would, and says
-    /// what an input method writes. The answer is how many of its imports were found.
+    /// sends the messages. Like Windows it makes the mouse of a finger or a pen whose message a window leaves to Windows, and of
+    /// every finger on a window that is registered for touch. And the pointer leaves the window only when `drive.py` says so:
+    /// Windows would say it at once, because the real one is on the desktop of the person. The same file drops a file on the window as the file manager
+    /// would, and says what an input method writes. The answer is how many of its imports were found, in SDL and in this program.
     fn play_a_hand(@ptr module: [u16]) -> u32 = "parity_x7_hand"
     /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
     fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"

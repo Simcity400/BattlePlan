@@ -15,6 +15,36 @@ finger 3 down 639 399
 finger 4 down 0 0
 finger 4 up 0 0
 finger 3 up 639 399
+say two at once, twice in one message, and one that rests
+finger 5 down 100 100
+finger 6 down 200 100
+frame 2
+finger 5 moved 90.25 100
+finger 6 moved 210.75 101
+finger 5 moved 80.5 99
+finger 6 moved 220.5 102
+frame end
+frame 2
+finger 5 rests 80.5 99
+finger 6 up 220.5 102
+frame end
+finger 5 up 80.5 99
+say a tap, another one at the same place, and the mouse after them
+finger 7 down 50 60
+finger 7 up 50 60
+finger 8 down 50 60
+finger 8 up 50 60
+move 50 60
+button left down 50 60
+button left up 50 60
+move 51 60
+say a finger and the mouse at the same time
+finger 9 down 70 80
+move 300 200
+finger 9 moved 75 85
+wheel 120 300 200
+finger 9 up 75 85
+leave
 say a pen
 pen moved 200 100
 pen moved 210 110

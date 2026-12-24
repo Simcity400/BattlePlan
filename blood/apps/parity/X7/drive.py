@@ -7,10 +7,12 @@ reaches it as the messages Windows itself would send, so both programs of the co
     state NAME down|up           the same without a message, as when it is pressed over another window
     lock NUMLOCK|CAPITAL on|off
     away / back                  another window gets the keyboard, and this one again
-    move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
+    move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y
+    leave                        the pointer is gone; for a program with hand.c only then
     swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
-    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which makes WM_TOUCH of 0xBE40 and so on: Windows posts no finger that it doesn't know
+    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which turns 0xBE40 and 0xBE41 into what Windows sends: Windows posts no finger that it doesn't know
     pen down|moved|up X Y        a pen, which is over the window before it is down
+    frame N .. frame end         the fingers between come in one message, N at a time, the oldest first; one that `rests` has not changed
     drop X Y NAME                a new file of this name is dropped on the window, by a program with hand.c; its folder prints as FOLDER
     method begins|ends           an input method starts or stops writing, for a program with hand.c and an open text field
     method writes DONE|TEXT|MARKS|CARET    it finished a text, holds one; `-` is none; a mark for each unit: 1 and 3 are being changed
@@ -44,8 +46,8 @@ NAMED = {
 }
 EXTENDED = {"LEFT", "UP", "RIGHT", "DOWN", "INSERT", "DELETE", "HOME", "END", "PRIOR", "NEXT", "APPS", "DIVIDE", "LWIN", "RCTRL", "RALT", "PADENTER", "BROWSER_BACK"}
 SIDES = {"SHIFT": 0xA0, "RSHIFT": 0xA1, "CTRL": 0xA2, "RCTRL": 0xA3, "ALT": 0xA4, "RALT": 0xA5}
-TOUCHED = {"moved": 1, "down": 2, "up": 4}
-WRITTEN = {"moved": 0xBE45, "down": 0xBE46, "up": 0xBE47}
+TOUCHED = {"moved": 0, "down": 1, "up": 2, "rests": 3}
+PEN = 0x120
 BUTTONS = {"left": (0x201, 1, 0), "right": (0x204, 2, 0), "middle": (0x207, 16, 0), "back": (0x20B, 32, 1), "forward": (0x20B, 64, 2)}
 
 user32.FindWindowW.restype, user32.FindWindowW.argtypes = wintypes.HWND, [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -147,7 +149,7 @@ def told_everything(window, out):
 
 
 def play(window, script, folder, out, tells):
-    keyboard, held, pen = Keyboard(window), 0, None
+    keyboard, held, across = Keyboard(window), 0, None
     other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
     for line in script.read_text(encoding="utf-8").splitlines():
@@ -181,15 +183,16 @@ def play(window, script, folder, out, tells):
             at = wintypes.POINT(int(rest[1]), int(rest[2]))
             user32.ClientToScreen(window, ctypes.byref(at))
             user32.PostMessageW(window, 0x20A if what == "wheel" else 0x20E, (int(rest[0]) & 0xFFFF) << 16 | held, place(at.x, at.y))
-        elif what == "finger":
-            x, y = (round(at * 100) for at in on_screen(window, *rest[2:]))
-            apart.made(user32.PostMessageW(window, 0xBE40, 1, TOUCHED[rest[1]] | int(rest[0]) << 8 | x << 16 | y << 40), line)
-        elif what == "pen":
-            at = place(*on_screen(window, *rest[1:]))
-            if pen is None:
-                user32.PostMessageW(window, 0xBE49, 0x2_0007, at)
-            pen = rest[0] == "down" or rest[0] == "moved" and bool(pen)
-            apart.made(user32.PostMessageW(window, WRITTEN[rest[0]], 0x16_0007 if pen else 0x2_0007, at), line)
+        elif what in ("finger", "pen"):
+            number, how, *at = rest if what == "finger" else [PEN, *rest]
+            x, y = (round(part * 100) for part in on_screen(window, *at))
+            apart.made(user32.PostMessageW(window, 0xBE40, int(number) | TOUCHED[how] << 16, y << 32 | x), line)
+            if across is None:
+                apart.made(user32.PostMessageW(window, 0xBE41, 1, 0), line)
+        elif what == "frame":
+            if rest[0] == "end":
+                apart.made(user32.PostMessageW(window, 0xBE41, across, 0), line)
+            across = None if rest[0] == "end" else int(rest[0])
         elif what == "drop":
             file = folder / " ".join(rest[2:])
             file.write_text("a")

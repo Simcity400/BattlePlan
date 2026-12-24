@@ -225,9 +225,9 @@ priv fn done(text: str, mut out: Vec<Event>) {
 }
 
 /// What an input method on Linux holds, as SDL says it. `start` and `length` count characters, and are negative when the input
-/// method does not say.
+/// method does not say. What SDL says of one on Windows counts for nothing: Windows is asked itself.
 pub fn Reader.composing(mut reader: Reader, text: str, start: i32, length: i32, mut out: Vec<Event>) {
-    if text.is_empty() && !(reader.method is .Writing) { return }
+    if reader.windows || (text.is_empty() && !(reader.method is .Writing)) { return }
     reader.method = if text.is_empty() { .Away } else { .Writing }
     let count: i64 = 0
     for _ in text.chars() { count += 1 }
@@ -249,16 +249,18 @@ pub fn Reader.method_is_done(mut reader: Reader, text: str, mut out: Vec<Event>)
 }
 
 /// This text is being written. `marks` says of each UTF-16 unit what it is: 1 and 3 are the part that is being changed. Without
-/// one it is the caret, which is below 0 when there is none.
+/// one it is the caret, which is below 0 when there is none. Where the marks end before the text, the part goes on to its end.
 pub fn Reader.method_holds(mut reader: Reader, text: str, marks: [u8], caret: i32, mut out: Vec<Event>) {
     if reader.method is .Away { return }
     reader.method = .Writing
     let (first, last): (Option<u32>, Option<u32>) = (.None, .None)
     let (count, unit): (u32, u64) = (0, 0)
     for c in text.chars() {
-        let changed = unit < marks.len() && (marks[unit] == 1 || marks[unit] == 3)
-        if first.is_none() && changed { first = .Some(count) }
-        if first.is_some() && last.is_none() && !changed { last = .Some(count) }
+        if unit < marks.len() {
+            let changed = marks[unit] == 1 || marks[unit] == 3
+            if first.is_none() && changed { first = .Some(count) }
+            if first.is_some() && last.is_none() && !changed { last = .Some(count) }
+        }
         count += 1
         unit += if c >= 0x10000 { 2 } else { 1 }
     }

@@ -87,6 +87,17 @@ pub struct KeyInput {
     pub more: u64 = 0, pub rest: u64 = 0
 }
 
+/// `POINTER_INFO`: what became of a finger or a pen.
+@repr(C) @derive(Copy)
+pub struct PointerInfo {
+    pub kind: u32 = 0, pub number: u32 = 0, pub frame: u32 = 0, pub flags: u32 = 0, pub device: u64 = 0, pub window: u64 = 0
+    pub at: Point = Point {}
+    /// In the device's own units, which are finer than pixels.
+    pub fine: Point = Point {}
+    pub raw_at: Point = Point {}, pub raw_fine: Point = Point {}, pub time: u32 = 0, pub count: u32 = 0, pub data: i32 = 0
+    pub keys: u32 = 0, pub counter: u64 = 0, pub button: i32 = 0
+}
+
 pub shareable extern service Win32 {
     fn last_error() -> u32 = "GetLastError"
     fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
@@ -125,7 +136,17 @@ pub shareable extern service Win32 {
     fn placement(window: u64, mut placement: Placement) -> i32 = "GetWindowPlacement"
     fn monitor_of(mut area: Rect, otherwise: u32) -> u64 = "MonitorFromRect"
     fn monitor(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    fn screen_to_client(window: u64, mut point: Point) -> i32 = "ScreenToClient"
     fn pointer(mut point: Point) -> i32 = "GetCursorPos"
+    /// Fingers come as `WM_POINTER..` from here on, not as `WM_TOUCH`.
+    fn no_touch(window: u64) -> i32 = "UnregisterTouchWindow"
+    /// With no address, how many times and how many pointers there are.
+    fn count_seen(pointer: u32, mut times: u32, mut pointers: u32, to: u64) -> i32 = "GetPointerFrameInfoHistory"
+    fn seen(pointer: u32, mut times: u32, mut pointers: u32, @ptr mut to: [PointerInfo]) -> i32 = "GetPointerFrameInfoHistory"
+    /// The messages of the other pointers that `seen` has told of already do not come any more.
+    fn skip_frame(pointer: u32) -> i32 = "SkipPointerFrameMessages"
+    /// The whole area of the device in its own units, and the part of the screens in pixels that it stands for.
+    fn device_areas(device: u64, mut own: Rect, mut screen: Rect) -> i32 = "GetPointerDeviceRects"
     fn release_capture() -> i32 = "ReleaseCapture"
     fn set_affinity(window: u64, affinity: u32) -> i32 = "SetWindowDisplayAffinity"
     fn update_layered(window: u64, mut update: LayeredUpdate) -> i32 = "UpdateLayeredWindowIndirect"
@@ -177,6 +198,30 @@ pub shareable extern service Win32 {
     fn composition_marks(context: u64, what: u32, @ptr mut marks: [u8], room: u32) -> i32 = "ImmGetCompositionStringW"
     fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
     fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut size: u32) -> i32 = "RegGetValueW"
+}
+
+/// What became of this pointer and of all that changed together with it since the last message, the newest first. Empty when
+/// Windows knows nothing of it.
+pub fn seen_with(pointer: u32) -> Vec<PointerInfo> needs { Win32 } {
+    let (times, pointers): (u32, u32) = (0, 0)
+    if Win32.count_seen(pointer, mut times, mut pointers, 0) == 0 { return [] }
+    let seen: Vec<PointerInfo> = [PointerInfo {} for _ in 0..times.to_u64() * pointers.to_u64()]
+    if Win32.seen(pointer, mut times, mut pointers, mut seen) == 0 { return [] }
+    seen
+}
+
+/// Where in the window it is, in pixels and parts of one. Worked out as winit does, which is a pixel off on a screen to the left
+/// of the main one or above it.
+pub fn place_in(window: u64, one: PointerInfo) -> Option<(f32, f32)> needs { Win32 } {
+    let (own, screen) = (Rect {}, Rect {})
+    if Win32.device_areas(one.device, mut own, mut screen) == 0 { return .None }
+    let across = (screen.right - screen.left).to_f64() / (own.right - own.left).to_f64()
+    let down = (screen.bottom - screen.top).to_f64() / (own.bottom - own.top).to_f64()
+    let x = screen.left.to_f64() + one.fine.x.to_f64() * across
+    let y = screen.top.to_f64() + one.fine.y.to_f64() * down
+    let whole = Point { x: x.floor().to_i32(), y: y.floor().to_i32() }
+    if Win32.screen_to_client(window, mut whole) == 0 { return .None }
+    .Some(((whole.x.to_f64() + (x - x.trunc())).to_f32(), (whole.y.to_f64() + (y - y.trunc())).to_f32()))
 }
 
 /// UTF-16 with the zero that ends it. A zero inside the text would end it early, so it is left out.

@@ -49,12 +49,12 @@ what = "Windows: 134 settings of ProxyEnable, ProxyServer and ProxyOverride and 
 [[case]]
 name = "keys"
 kind = "vectors"
-what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; Alt; on Linux dead keys; on Windows the right Alt key, keys that went down without a message (as when a touchpad pinches), the window's own menu by Alt with Space, and the keyboard that goes and comes"
+what = "every event of a script of keys, locks, pointer, all five buttons, wheel and clipboard commands; Alt; on Linux dead keys; on Windows the right Alt key, keys that went down without a message (as when a touchpad pinches), the window's own menu by Alt with Space, and the keyboard that goes and comes"
 
 [[case]]
 name = "fingers"
 kind = "vectors"
-what = "fingers and a pen, alone and together, as the messages of Windows tell of them, and files dropped on the window; on Linux under Wayland fingers alone, at two scales"
+what = "fingers and a pen, alone, together and in one message, as Windows tells of them: it makes the mouse of each one that a window leaves to it, and of all of them on a window that is registered for touch; taps, the mouse after and between them; files dropped on the window; on Linux under Wayland fingers alone, at two scales"
 
 [[case]]
 name = "composing"
@@ -79,7 +79,7 @@ what = "Linux: the name of the picture for each of 14 looks of the pointer on X1
 [[case]]
 name = "shapes"
 kind = "vectors"
-what = "what the system holds of the window after each of 13 steps from open to full screen and back"
+what = "what the system holds of the window after each of 13 steps from open to full screen and back, and whether the program is told that it fills the screen"
 
 [[case]]
 name = "popout"
@@ -184,7 +184,8 @@ agreed = "2026-12-24"
 [[allowed]]
 case = "keys"
 line = "when Alt and Space go up that opened the window's own menu"
-reason = "The menu takes the keys. SDL lets go of them when it opens; winit tells of Alt when it is shut and never of Space, which then counts as held. For the lead to agree to."
+reason = "The menu takes the keys. SDL lets go of them when it opens; winit tells of Alt when it is shut and never of Space, which then counts as held."
+agreed = "2026-12-24"
 
 [[allowed]]
 case = "keys"

@@ -11,7 +11,6 @@ test "records are as large as SDL's" {
     assert std.mem.size_of<ButtonEvent>() == 40
     assert std.mem.size_of<WheelEvent>() == 56
     assert std.mem.size_of<FingerEvent>() == 56
-    assert std.mem.size_of<PenEvent>() == 40
     assert std.mem.size_of<DropEvent>() == 48
     assert std.mem.size_of<UserEvent>() == 40
     assert std.mem.size_of<Rect>() == 16

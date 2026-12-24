@@ -14,3 +14,21 @@ test "Windows opens the window's menu and no screen saver comes over a full scre
     assert answers(0xf142, 0, true) == .Nobody && answers(0xf140, 0, true) == .Nobody
     assert answers(0xf140, 0, false) == .Sdl
 }
+
+priv fn a_window(number: u32, full_screen: bool) -> Heard {
+    let shape = window.Shape {
+        size: window.Size { width: 8, height: 8 }, scale: 1.0, at: window.Place { x: 0, y: 0 }, minimised: false, maximised: false
+        full_screen, covered: false, focused: true, screen: .None, placeable: true
+    }
+    Heard {
+        id: window.Id { number }, number: 0, handle: window.sdl.Window.none(), native: 100 + number.to_u64(), surface: 0
+        reader: window.input.Reader.new(true), shape, cursor: .Default, held: .Free, mouse: Mouse {}, reader_at: 0
+    }
+}
+
+test "the window that Windows asks about is the one that is looked at" {
+    let windows: Vec<Heard> = [a_window(1, false), a_window(2, true), a_window(3, false)]
+    assert !full_screen_among(windows, 101) && full_screen_among(windows, 102) && !full_screen_among(windows, 103)
+    // One that is not ours, or closed by now.
+    assert !full_screen_among(windows, 104) && !full_screen_among([], 102)
+}

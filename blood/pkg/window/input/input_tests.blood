@@ -88,8 +88,8 @@ test "every finger is told and the first one is the pointer" {
 test "a pen moves the pointer before it is down" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []
-    reader.touch(0, .Moved, 5.0, 6.0, 1.0, mut out)
-    assert out == [finger(0, .Moved, 5.0, 6.0), Event.Moved(Point { x: 5.0, y: 6.0 })]
+    reader.touch(7, .Moved, 5.0, 6.0, 1.0, mut out)
+    assert out == [finger(7, .Moved, 5.0, 6.0), Event.Moved(Point { x: 5.0, y: 6.0 })]
 }
 
 priv fn holds(text: str, active: Option<(u32, u32)>) -> Event { .Composing { text: text.clone(), active } }
@@ -123,6 +123,10 @@ test "an input method on Windows and the part it changes" {
     reader.method_holds("にほん", [0, 0, 0], 3, mut out)
     reader.method_holds("😀日本語", [2, 2, 1, 1, 2], 0, mut out)
     reader.method_holds("日本", [2, 3], 0, mut out)
+    reader.method_holds("日本語", [2, 1], 0, mut out)
+    // SDL's word on it: nothing of it counts.
+    reader.composing("x", 0, 1, mut out)
+    reader.composing("", 0, 0, mut out)
     reader.method_holds("日本", [], 9, mut out)
     reader.method_holds("日本", [], 0, mut out)
     reader.method_holds("日本", [], -1, mut out)
@@ -131,7 +135,8 @@ test "an input method on Windows and the part it changes" {
     reader.typed("a", mut out)
     reader.method_ends(.Some(""), mut out)
     assert out == [
-        holds("にほん", .Some((3, 3))), holds("😀日本語", .Some((1, 3))), holds("日本", .Some((1, 2))), holds("日本", .Some((2, 2)))
+        holds("にほん", .Some((3, 3))), holds("😀日本語", .Some((1, 3))), holds("日本", .Some((1, 2))), holds("日本語", .Some((1, 3)))
+        holds("日本", .Some((2, 2)))
         holds("日本", .None), holds("日本", .None), holds("", .None), Event.Composed("日本"), Event.Text("a")
     ]
     // The Korean one ends first and says then what it wrote.

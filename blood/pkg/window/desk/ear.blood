@@ -174,7 +174,7 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 let editing = std.ffi.Ptr.from_raw<window.sdl.EditingEvent>(event.raw()).read()
                 ear.windows[at].reader.composing(window.sdl.text_at(editing.text), editing.start, editing.length, mut events)
             }
-            // On Windows the mouse is read from the window's own messages (`pointed`).
+            // On Windows the mouse is read from the window's own messages (`pointed`), and so are fingers and pens.
             window.sdl.MOUSE_MOTION => {
                 let motion = std.ffi.Ptr.from_raw<window.sdl.MotionEvent>(event.raw()).read()
                 if !(std.os.target() is .Windows) {
@@ -214,12 +214,6 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 let (x, y) = ear.place_of(at, finger)
                 ear.windows[at].reader.touch(finger.finger, touch, x, y, ear.windows[at].shape.scale, mut events)
             }
-            window.sdl.PEN_DOWN | window.sdl.PEN_UP | window.sdl.PEN_MOTION => {
-                // SDL numbers fingers from 1.
-                let pen = std.ffi.Ptr.from_raw<window.sdl.PenEvent>(event.raw()).read()
-                let touch: window.input.Touch = match kind { window.sdl.PEN_DOWN => .Down, window.sdl.PEN_UP => .Up, _ => .Moved }
-                if std.os.target() is .Windows { ear.windows[at].reader.touch(0, touch, pen.x, pen.y, ear.windows[at].shape.scale, mut events) }
-            }
             window.sdl.DROP_FILE => {
                 let drop = std.ffi.Ptr.from_raw<window.sdl.DropEvent>(event.raw()).read()
                 ear.tell(.Dropped { window: id, path: window.sdl.text_at(drop.data) })
@@ -248,12 +242,10 @@ priv fn Ear.tell_readers(ear: Ear, at: u64, focused: bool) needs { window.access
     if !(std.os.target() is .Windows) && ear.windows[at].reader_at != 0 { window.access.Kit.focus_linux(ear.windows[at].reader_at, focused) }
 }
 
-/// Where a finger is, in pixels. SDL says how far it is on the way to the window's last pixel, on Windows to the last hundredth
-/// of one, and on Wayland, once the finger moves, to the edge behind it.
+/// Where a finger is on Linux, in pixels. SDL says how far it is on the way to the window's last pixel, and on Wayland, once
+/// the finger moves, to the edge behind it.
 priv fn Ear.place_of(ear: Ear, at: u64, finger: window.sdl.FingerEvent) -> (f32, f32) needs { window.sdl.Sdl } {
-    let short: f32 = if std.os.target() is .Windows { 0.01 }
-        else if finger.kind == window.sdl.FINGER_MOTION && wayland() { 0.0 }
-        else { window.sdl.Sdl.density(ear.windows[at].handle) }
+    let short: f32 = if finger.kind == window.sdl.FINGER_MOTION && wayland() { 0.0 } else { window.sdl.Sdl.density(ear.windows[at].handle) }
     let size = ear.windows[at].shape.size
     (finger.x * (size.width.to_f32() - short), finger.y * (size.height.to_f32() - short))
 }

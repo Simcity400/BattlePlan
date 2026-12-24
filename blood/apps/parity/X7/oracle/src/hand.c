@@ -29,7 +29,9 @@ uint32_t parity_x7_instead(void *module, void *asked, void *ours) {
 
 static FARPROC(WINAPI *volatile find)(HMODULE, LPCSTR);
 static WNDPROC before;
-static struct { UINT message; WPARAM wide; LPARAM at; } pen;
+static LRESULT(WINAPI *volatile answer)(HWND, UINT, WPARAM, LPARAM);
+static struct { int count, across; POINTER_INFO all[16]; } seen_now;
+static UINT32 mouse_of, over;
 
 static struct { int caret, has[3]; wchar_t part[3][256]; } writes;
 
@@ -81,6 +83,94 @@ static void drop(HWND window, ATOM name, POINTL at) {
     IShellItem_Release(item);
 }
 
+static void remember(WPARAM what, LPARAM at) {
+    static const POINTER_FLAGS flags[] = {POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, POINTER_FLAG_UP, POINTER_FLAG_INRANGE};
+    LONG x = (LONG)(int32_t)at, y = (LONG)(at >> 32);
+    BOOL pen = what >> 8 & 1;
+    if (seen_now.count == 16) return;
+    POINTER_INFO *one = &seen_now.all[seen_now.count++];
+    memset(one, 0, sizeof *one);
+    one->pointerType = pen ? PT_PEN : PT_TOUCH;
+    one->pointerId = what & 0xff;
+    one->pointerFlags = flags[what >> 16 & 3];
+    one->sourceDevice = (HANDLE)(intptr_t)(pen ? 2 : 1);
+    one->ptPixelLocation = one->ptPixelLocationRaw = (POINT){x / 100, y / 100};
+    one->ptHimetricLocation = one->ptHimetricLocationRaw = pen ? (POINT){(x - 20000) / 2, (y - 10000) / 4} : (POINT){x, y};
+}
+static BOOL WINAPI areas(HANDLE device, RECT *own, RECT *screen) {
+    BOOL pen = device == (HANDLE)(intptr_t)2;
+    *own = pen ? (RECT){0, 0, 50000, 25000} : (RECT){0, 0, 100000, 100000};
+    *screen = pen ? (RECT){200, 100, 1200, 1100} : (RECT){0, 0, 1000, 1000};
+    return device != NULL;
+}
+static BOOL WINAPI history(UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_INFO *out) {
+    int rows = seen_now.across ? seen_now.count / seen_now.across : 0;
+    *entries = (UINT32)rows, *pointers = (UINT32)seen_now.across;
+    for (int row = 0; out && row < rows; row++) {
+        memcpy(out + row * seen_now.across, seen_now.all + (rows - 1 - row) * seen_now.across, seen_now.across * sizeof *out);
+    }
+    return id != 0 && rows != 0;
+}
+static BOOL WINAPI kind_of(UINT32 id, POINTER_INPUT_TYPE *kind) {
+    for (int i = 0; i < seen_now.count; i++) {
+        if (seen_now.all[i].pointerId == id) *kind = seen_now.all[i].pointerType;
+    }
+    return id != 0;
+}
+static BOOL WINAPI skip(UINT32 id) { return id != 0; }
+static BOOL WINAPI touched(HTOUCHINPUT handle, UINT count, PTOUCHINPUT out, int size) {
+    if (!handle || count != (UINT)seen_now.count || size != sizeof *out) return FALSE;
+    memset(out, 0, count * sizeof *out);
+    for (UINT i = 0; i < count; i++) {
+        const POINTER_INFO *one = &seen_now.all[i];
+        out[i].hSource = (HANDLE)1;
+        out[i].dwID = one->pointerId;
+        out[i].dwFlags = one->pointerFlags & POINTER_FLAG_DOWN ? TOUCHEVENTF_DOWN : one->pointerFlags & POINTER_FLAG_UP ? TOUCHEVENTF_UP : TOUCHEVENTF_MOVE;
+        out[i].x = one->ptHimetricLocation.x, out[i].y = one->ptHimetricLocation.y;
+    }
+    return TRUE;
+}
+static BOOL WINAPI put_away(HTOUCHINPUT handle) { return handle != NULL; }
+
+static void as_the_mouse(HWND window) {
+    for (int i = 0; i < seen_now.count; i++) {
+        const POINTER_INFO *one = &seen_now.all[i];
+        POINT at = one->ptPixelLocation;
+        if (!mouse_of && one->pointerFlags & POINTER_FLAG_DOWN) mouse_of = one->pointerId;
+        if (one->pointerType == PT_TOUCH && one->pointerId != mouse_of) continue;
+        ScreenToClient(window, &at);
+        SetMessageExtraInfo((LPARAM)(0xff515700u | (one->pointerType == PT_TOUCH ? 0x80u : 0u)));
+        SendMessageW(window, WM_MOUSEMOVE, one->pointerFlags & POINTER_FLAG_INCONTACT ? MK_LBUTTON : 0, MAKELPARAM(at.x, at.y));
+        if (one->pointerFlags & POINTER_FLAG_DOWN) SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(at.x, at.y));
+        if (one->pointerFlags & POINTER_FLAG_UP) SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+        SetMessageExtraInfo(0);
+        if (one->pointerFlags & POINTER_FLAG_UP) mouse_of = 0;
+    }
+}
+static LRESULT WINAPI unanswered(HWND window, UINT message, WPARAM wide, LPARAM at) {
+    if (message >= WM_POINTERUPDATE && message <= WM_POINTERUP) {
+        as_the_mouse(window);
+        return 0;
+    }
+    return answer(window, message, wide, at);
+}
+static void play(HWND window, int across) {
+    seen_now.across = across;
+    if (!seen_now.count) return;
+    const POINTER_INFO *last = &seen_now.all[seen_now.count - 1];
+    WPARAM wide = last->pointerId | (WPARAM)(last->pointerFlags & 0xffff) << 16;
+    LPARAM at = MAKELPARAM(last->ptPixelLocation.x, last->ptPixelLocation.y);
+    if (last->pointerType == PT_TOUCH && IsTouchWindow(window, NULL)) {
+        CallWindowProcW(before, window, WM_TOUCH, (WPARAM)seen_now.count, 1);
+        as_the_mouse(window);
+    } else {
+        if (over != last->pointerId) CallWindowProcW(before, window, WM_POINTERENTER, wide, at);
+        over = last->pointerId;
+        CallWindowProcW(before, window, last->pointerFlags & POINTER_FLAG_DOWN ? WM_POINTERDOWN : last->pointerFlags & POINTER_FLAG_UP ? WM_POINTERUP : WM_POINTERUPDATE, wide, at);
+    }
+    seen_now.count = 0;
+}
+
 static LRESULT CALLBACK told(HWND window, UINT message, WPARAM wide, LPARAM at) {
     if (message == 0xbe50) {
         drop(window, (ATOM)wide, (POINTL){LOWORD(at), HIWORD(at)});
@@ -90,11 +180,13 @@ static LRESULT CALLBACK told(HWND window, UINT message, WPARAM wide, LPARAM at) 
         hold((ATOM)wide);
         return 0;
     }
-    if (message >= 0xbe40 && message <= 0xbe4f) message += WM_TOUCH - 0xbe40;
-    if (message >= WM_POINTERUPDATE && message <= WM_POINTERUP) {
-        pen.message = message;
-        pen.wide = wide;
-        pen.at = at;
+    if (message == 0xbe40) {
+        remember(wide, at);
+        return 0;
+    }
+    if (message == 0xbe41) {
+        play(window, (int)wide);
+        return 0;
     }
     return CallWindowProcW(before, window, message, wide, at);
 }
@@ -106,52 +198,10 @@ static LRESULT CALLBACK seen(int code, WPARAM wide, LPARAM at) {
     return CallNextHookEx(NULL, code, wide, at);
 }
 
-static BOOL WINAPI touched(HTOUCHINPUT handle, UINT count, PTOUCHINPUT out, int size) {
-    uint64_t told = (uint64_t)(uintptr_t)handle;
-    if (count != 1 || size != sizeof *out) return FALSE;
-    memset(out, 0, sizeof *out);
-    out->hSource = (HANDLE)1;
-    out->dwFlags = told & 0xff;
-    out->dwID = told >> 8 & 0xff;
-    out->x = (LONG)(told >> 16 & 0xffffff);
-    out->y = (LONG)(told >> 40);
-    return TRUE;
-}
-static BOOL WINAPI put_away(HTOUCHINPUT handle) { return handle != NULL; }
-
-static void pointer(POINTER_INFO *out) {
-    static const POINTER_FLAGS flags[] = {POINTER_FLAG_UPDATE, POINTER_FLAG_DOWN, POINTER_FLAG_UP};
-    memset(out, 0, sizeof *out);
-    out->pointerType = PT_PEN;
-    out->pointerId = LOWORD(pen.wide);
-    out->sourceDevice = (HANDLE)1;
-    out->pointerFlags = flags[pen.message - WM_POINTERUPDATE];
-    out->ptHimetricLocation.x = out->ptHimetricLocationRaw.x = LOWORD(pen.at) * 100;
-    out->ptHimetricLocation.y = out->ptHimetricLocationRaw.y = HIWORD(pen.at) * 100;
-}
-static BOOL WINAPI kind_of(UINT32 id, POINTER_INPUT_TYPE *kind) {
-    *kind = PT_PEN;
-    return id != 0;
-}
-static BOOL WINAPI pen_of(UINT32 id, POINTER_PEN_INFO *out) {
-    memset(out, 0, sizeof *out);
-    pointer(&out->pointerInfo);
-    return id != 0;
-}
-static BOOL WINAPI history(UINT32 id, UINT32 *entries, UINT32 *pointers, POINTER_INFO *out) {
-    *entries = *pointers = 1;
-    if (out) pointer(out);
-    return id != 0;
-}
-static BOOL WINAPI skip(UINT32 id) { return id != 0; }
-static BOOL WINAPI areas(HANDLE device, RECT *tablet, RECT *screen) {
-    *tablet = (RECT){0, 0, 100000, 100000};
-    *screen = (RECT){0, 0, 1000, 1000};
-    return device != NULL;
-}
+static BOOL WINAPI wait_for_leave(TRACKMOUSEEVENT *asked) { return asked != NULL; }
 
 static const struct { const char *name; void *ours; } instead_of[] = {
-    {"GetTouchInputInfo", touched}, {"CloseTouchInputHandle", put_away}, {"GetPointerType", kind_of}, {"GetPointerPenInfo", pen_of},
+    {"GetTouchInputInfo", touched}, {"CloseTouchInputHandle", put_away}, {"GetPointerType", kind_of}, {"DefWindowProcW", unanswered}, {"TrackMouseEvent", wait_for_leave},
     {"GetPointerFrameInfoHistory", history}, {"SkipPointerFrameMessages", skip}, {"GetPointerDeviceRects", areas},
     {"ImmGetCompositionStringW", composition},
 };
@@ -166,6 +216,7 @@ uint32_t parity_x7_hand(const wchar_t *module) {
     HMODULE user = GetModuleHandleW(L"user32.dll"), method = GetModuleHandleW(L"imm32.dll"), kernel = GetModuleHandleW(L"kernel32.dll");
     HMODULE asks = GetModuleHandleW(module), ours = GetModuleHandleW(NULL);
     find = GetProcAddress;
+    answer = (LRESULT(WINAPI *)(HWND, UINT, WPARAM, LPARAM))(void *)find(user, "DefWindowProcW");
     uint32_t count = parity_x7_instead(asks, (void *)find(kernel, "GetProcAddress"), (void *)found);
     for (size_t i = 0; i < sizeof instead_of / sizeof *instead_of; i++) {
         void *asked = (void *)find(user, instead_of[i].name);

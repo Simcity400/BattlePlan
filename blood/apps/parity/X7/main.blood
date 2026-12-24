@@ -42,7 +42,7 @@ pub fn main() -> u8 {
         if what == "themes" && Look.own_settings(window.win32.wide(given[1])) == 0 { say("no settings of our own"); return 2 }
         if std.os.target() is .Windows {
             if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
-            if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 3 { say("SDL finds no fingers of ours"); return 2 }
+            if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 9 { say("somebody finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -105,12 +105,23 @@ priv fn work_of(
 /// Takes everything until what was asked before is done and nothing came for a while. Asks are carried out in order, so one
 /// that has to be refused says when it is its turn.
 priv fn settle(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, loud: bool) needs { window.System, std.sys.Stdio } {
+    let _ = settled(asks, told, bell, loud, false)
+}
+
+/// The same. The answer is whether the program was told last that its window fills the screen; `before` when nothing came.
+priv fn settled(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, loud: bool, before: bool) -> bool needs { window.System, std.sys.Stdio } {
+    let full = before
     bell.ask(asks, .CopyFile("the mark"))
     while (try told.recv()).ok() is .Some(next) {
         if next is .Refused { why: "the mark could not be opened", .. } { break }
+        if next is .Shaped { shape, .. } { full = shape.full_screen }
         if loud { say(told_text(next)) }
     }
-    while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
+    while (told.recv_timeout(300_000_000)).ok() is .Some(next) {
+        if next is .Shaped { shape, .. } { full = shape.full_screen }
+        if loud { say(told_text(next)) }
+    }
+    full
 }
 
 /// Waits until the window is open. Its handle on Windows.
@@ -131,8 +142,8 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }), shadow }
     bell.ask(asks, .Open { window: MAIN, wish })
     let handle = opened(told, loud)
-    settle(asks, told, bell, loud)
-    if std.os.target() is .Windows { say(facts(handle)) }
+    let full = settled(asks, told, bell, loud, false)
+    if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") }
     for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
         say("-- $step")
         match step {
@@ -147,8 +158,8 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
             "window again" | "maximised again" => bell.ask(asks, .FullScreen { window: MAIN, on: false })
             _ => {}
         }
-        settle(asks, told, bell, loud)
-        if std.os.target() is .Windows { say(facts(handle)) } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
+        full = settled(asks, told, bell, loud, full)
+        if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
     }
 }
 

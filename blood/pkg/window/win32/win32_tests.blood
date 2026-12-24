@@ -13,6 +13,7 @@ test "records are as large as Windows'" {
     assert std.mem.size_of<LayeredUpdate>() == 80
     assert std.mem.size_of<DropFiles>() == 20
     assert std.mem.size_of<KeyInput>() == 40
+    assert std.mem.size_of<PointerInfo>() == 96
 }
 
 test "texts go to Windows and back" {

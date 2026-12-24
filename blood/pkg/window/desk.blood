@@ -26,7 +26,7 @@ pub fn Desk.open(about: About, asks: std.sync.Channel<Ask>, told: std.sync.Chann
 
 /// How SDL is to behave: as the Rust app's window library did.
 priv fn set_hints() needs { window.sdl.Sdl } {
-    let hints: [(std.ffi.CStr, std.ffi.CStr); 15] = [
+    let hints: [(std.ffi.CStr, std.ffi.CStr); 14] = [
         (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0")
         (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1")
         (c"SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", c"0")
@@ -38,10 +38,9 @@ priv fn set_hints() needs { window.sdl.Sdl } {
         // `window.input` makes a pointer of the first finger itself.
         (c"SDL_TOUCH_MOUSE_EVENTS", c"0")
         (c"SDL_MOUSE_TOUCH_EVENTS", c"0")
-        // SDL makes a mouse and a finger of a pen at the same time. On Windows it is a finger, and the ear makes one of it; on
-        // Linux winit knew it only as the mouse.
+        // SDL makes a mouse and a finger of a pen at the same time. On Linux winit knew it only as the mouse; on Windows SDL
+        // hears of none.
         (c"SDL_PEN_TOUCH_EVENTS", c"0")
-        (c"SDL_PEN_MOUSE_EVENTS", if std.os.target() is .Windows { c"0" } else { c"1" })
         // We draw the text that an input method holds; the list to choose from stays the system's.
         (c"SDL_IME_IMPLEMENTED_UI", c"composition")
         (c"SDL_WINDOWS_ERASE_BACKGROUND_MODE", c"never")
