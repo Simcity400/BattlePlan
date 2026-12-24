@@ -1,0 +1,47 @@
+/// `cost RECORDING --only DATASET[+REACH],.. --branch N --rounds N [--far on] [--image DIR]`: the work of a page's questions, for a
+/// program outside to time, by the same hours as `reference cost`. A dataset without a reach is asked for its rows, for the 40
+/// first rows by its first figure with their names and keys, and for the widest name when `--widest on` is given.
+namespace parity_f1
+
+priv fn hour_at(first: i32, last: i32, far: bool, round: u64, at: u64) -> i32 {
+    let span = (last.to_i64() - first.to_i64() + 1).to_u64()
+    let place = if far { (round * 1_000 + at + 1) * 829_318_151 % span } else { (span / 2 + round * 150 + at) % span }
+    first + place.to_i32()
+}
+const SHOWN: u64 = 40
+
+fn cost(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets: Vec<facts.all.Dataset> = []
+    let reaches: Vec<Option<u64>> = []
+    for word in std.text.split(asked.only, ",") {
+        let at = std.bytes.find_byte(word, 0, word.len(), '+')
+        datasets.push(dataset_of(word[..at]) ?? { fail Failed { message: "no dataset is called $word" } })
+        reaches.push(if at == word.len() { .None } else { REACHES.find_index({ name => name == word[at + 1..] }) })
+    }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    let line = opened.lines.find_index({ held => held.branch.id == asked.branch }) ?? 0
+    let (first, last) = (opened.lines[line].stretches[0].first, opened.lines[line].through())
+    let given = facts.all.Answers.nothing()
+    let seen: u64 = 0
+    // The first question is not part of a round.
+    for round in 0..asked.rounds + 1 {
+        for at in 0..if round == 0 { 1u64 } else { 100 } {
+            let hour = if round == 0 { hour_at(first, last, asked.far, 0, 0) - 1 } else { hour_at(first, last, asked.far, round - 1, at) }
+            let questions = facts.all.Questions {}
+            for own in 0..datasets.len() { if reaches[own] is .Some(reach) { questions.lines.push(facts.all.LinesQuestion { dataset: datasets[own], reach: reach_of(reach, hour) }) } else { questions.rows.push(facts.all.Question { dataset: datasets[own] }) } }
+            opened.answers(line, hour, questions, mut given) catch { _ => continue }
+            for own in given.charts { seen += own.lines.steps + own.lines.open.len() }
+            for place in 0..given.of.len() {
+                seen += given.of[place].answer.keys.len()
+                let rows = opened.sorted(line, mut given, place, facts.kit.Sort { by: [.Figure(0)], direction: .Descending, ties: .AsGiven }, 0, SHOWN) catch { why => fail Failed { message: why.text() } }
+                let _ = opened.names(line, mut given, place, rows.rows) catch { why => fail Failed { message: why.text() } }
+                let _ = opened.keys(line, mut given, place, rows.rows) catch { why => fail Failed { message: why.text() } }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("${asked.rounds} rounds, $seen rows, ${std.perf.heap_allocs()} pieces of memory")
+}

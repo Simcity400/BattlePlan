@@ -1,0 +1,367 @@
+namespace campaign.open
+
+priv fn directory(run: u32, first: i32, through: i32) -> record.file.RunDirectory {
+    let start = record.file.RunStart.nowhere()
+    start.first = first
+    let made = record.file.RunDirectory.starting(run, start)
+    made.through = through
+    made
+}
+priv fn join(hour: i32, rereads: bool) -> record.hour.Join { record.hour.Join { hour, parent: 0, child: 1, carried: true, rereads } }
+
+test "a run that read its parent's last hour again takes over that hour, unless the dataset leaves it to the run" {
+    assert seam_of(directory(0, 0, 100), 100, join(100, true), true) == facts.kit.Seam { last: 100, first: 100, handed: 100 }
+    assert seam_of(directory(0, 0, 100), 100, join(100, true), false) == facts.kit.Seam { last: 100, first: 100, handed: 99 }
+}
+
+test "a run from an older save takes over the hour before it, wherever its parent went on to" {
+    assert seam_of(directory(0, 0, 500), 100, join(100, false), true) == facts.kit.Seam { last: 500, first: 100, handed: 99 }
+    assert seam_of(directory(0, 0, 80), 100, join(100, false), true) == facts.kit.Seam { last: 80, first: 100, handed: 80 }
+}
+
+priv fn line(stretches: Vec<(u32, i32, i32)>) -> record.hour.Line {
+    let joins: Vec<record.hour.Join> = [record.hour.Join { hour: stretches[at].1, parent: stretches[at - 1].0, child: stretches[at].0, carried: true, rereads: false } for at in 1..stretches.len()]
+    let tip = stretches[stretches.len() - 1].0
+    record.hour.Line {
+        id: tip.to_u64(), branch: record.hour.Branch { id: tip.to_u64(), tip }, joins, gaps: [], live: false
+        stretches: [record.hour.Stretch { run: held.0, first: held.1, last: held.2, read_from: held.1, began: held.1 } for held in stretches]
+    }
+}
+
+test "two lines share what they bring into a run only when they came the same way" {
+    let short = line([(0, 0, 99), (1, 100, 150)])
+    let long = line([(0, 0, 99), (1, 100, 120), (2, 121, 300)])
+    let other = line([(0, 0, 89), (1, 90, 150)])
+    assert came_the_same_way(short, long, 0) && came_the_same_way(short, long, 1)
+    assert !came_the_same_way(short, other, 1) && !came_the_same_way(short, long, 2)
+    // The run begins at the same hour, but the one before it was left earlier.
+    assert !came_the_same_way(short, line([(0, 0, 80), (1, 100, 150)]), 1)
+    let all = [other, short, long]
+    assert twin_of(all, 2, 1) == .Some(1) && twin_of(all, 1, 1) is .None
+}
+
+test "a run goes on only from the one before it, and only if it says so" {
+    let held = line([(0, 0, 99), (1, 100, 150)])
+    assert join_into(held, 1) == .Some(held.joins[0])
+    held.joins[0].carried = false
+    assert join_into(held, 1) is .None
+    held.joins[0].carried = true
+    held.joins[0].parent = 7
+    assert join_into(held, 1) is .None
+}
+
+test "a parent hands over only an hour that it has, and the one before the load too" {
+    let hands = [(directory(0, 0, 100), true), (directory(0, 100, 200), false), (directory(0, 101, 200), false)]
+    for (parent, able) in hands {
+        let again = join(100, true)
+        assert can_hand_over(parent, seam_of(parent, 100, again, true), again) == able
+    }
+    let load = join(100, false)
+    assert can_hand_over(directory(0, 99, 200), seam_of(directory(0, 99, 200), 100, load, true), load)
+    assert !can_hand_over(directory(0, 100, 200), seam_of(directory(0, 100, 200), 100, load, true), load)
+}
+
+/// Nothing, counted, carried with the hour of a load and without it, and shown.
+const WAYS: [facts.all.Carry; 5] = [facts.all.Carry.Nothing, facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }, facts.all.Carry.Shown]
+/// A line from run 0, whose last recorded hour is 100, into run 1, which begins at an hour and joins it at another.
+priv fn into_the_next(began: i32, at: i32, rereads: bool, carried: bool) -> record.hour.Line {
+    let made = line([(0, 0, if rereads { at } else { std.num.min(100, at - 1) }), (1, if rereads { began + 1 } else { began }, 200)])
+    made.stretches[1].began = began
+    made.joins[0] = record.hour.Join { hour: at, parent: 0, child: 1, carried, rereads }
+    made
+}
+/// How each of the ways passes: `anew` or `lost`, or the hour that is handed over, the first that counts on top, whether they
+/// join, and the seam. In the order of `WAYS`.
+priv fn passages(held: record.hour.Line) -> str {
+    let told: Vec<str> = []
+    for way in WAYS {
+        let one: str = match passage(way, held, 1, directory(0, 0, 100)) {
+            .Anew { lost } => if lost { "lost" } else { "anew" }
+            .Over(over) => {
+                assert over.whole && over.at.run == 0
+                let seam: str = if over.seam is .Some(seam) { "${seam.last} ${seam.first} ${seam.handed}" } else { "no seam" }
+                "${over.at.hour} then ${over.from}${if over.joined { "" } else { " with a gap" }}, $seam"
+            }
+        }
+        told.push(one)
+    }
+    std.text.join(told, "; ")
+}
+
+test "an hour that the next run read again is taken over, and nothing is missed" {
+    let taken = "100 then 101, 100 100 100"
+    // A dataset that does not take it counts it as the new run read it.
+    assert passages(into_the_next(100, 100, true, true)) == "anew; $taken; $taken; 99 then 100, 100 100 99; $taken"
+}
+
+test "a run that goes on at the next hour or from an older save misses nothing either" {
+    let (next, older) = ("100 then 101, 100 101 100", "59 then 60, 100 60 59")
+    assert passages(into_the_next(101, 101, false, true)) == "anew; $next; $next; $next; $next"
+    assert passages(into_the_next(60, 60, false, true)) == "anew; $older; $older; $older; $older"
+}
+
+test "hours that no run read are told as missed, whichever way a dataset is carried" {
+    let missed = "100 then 104 with a gap, 100 104 100"
+    assert passages(into_the_next(104, 101, false, true)) == "anew; $missed; $missed; $missed; $missed"
+}
+
+test "what a parent cannot hand over is lost for the runs after it as well" {
+    // The parent began with the hour that the load asks for, so it lacks the one before.
+    for way in [facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }] {
+        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200)) is .Anew { lost } && lost
+    }
+}
+
+test "into a run that does not say it goes on passes only what was shown" {
+    assert passages(into_the_next(101, 101, false, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
+    assert passages(into_the_next(100, 100, true, false)) == "anew; anew; lost; lost; 100 then 101, no seam"
+    assert passages(into_the_next(104, 104, false, false)) == "anew; anew; lost; lost; 100 then 104 with a gap, no seam"
+    // A run whose state is carried tells all of itself then, also the hour that the line has from the run before.
+    let here = into_the_next(100, 100, true, false).stretches[1]
+    assert [own_from(way, here) for way in WAYS] == [101i32, 101, 100, 100, 101]
+}
+
+test "a run follows when it reads the parent's last hour again or the next one" {
+    assert follows(100, 100) && follows(100, 101) && !follows(100, 102)
+}
+
+test "an answer holds only while the line asks the same run" {
+    let held = line([(0, 0, 99), (1, 100, 150)])
+    assert answered_by(held, 0) == (record.hour.Held { from: 0, until: 100 }) && answered_by(held, 1) == (record.hour.Held { from: 100, until: 151 })
+}
+
+/// A made-up recording that has none of the tables that these datasets read.
+test "a dataset answers once it was made ready, whichever page asks first" {
+    let losses = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [losses], mut unpacker)?
+        defer opened.close()
+        assert opened.lines.len() == 1 && opened.lines[0].stretches.len() == 1
+        let line = opened.lines.len() - 1
+        let hour = opened.lines[line].through()
+        let given = facts.all.Answers.nothing()
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
+        assert given.of[0].answer.missing is .Some(lacks) && lacks.why == "This was not available at this hour"
+        assert given.of[1].answer.missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
+        // The second page: the lines are worked out, and what was there stays.
+        let before = opened.entries.len()
+        opened.show([.ProductionLines, losses, .ProductionLines])?
+        assert opened.entries.len() > before && opened.is_ready(.ProductionLines) && opened.is_ready(losses)
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
+        assert given.of[1].answer.missing is .Some(told) && told.why == "Countries are not available at this hour"
+        // Making ready what is ready adds nothing.
+        let count = opened.entries.len()
+        opened.prepare([losses, .ProductionLines])?
+        assert opened.entries.len() == count
+        assert opened.keys(line, mut given, 0, [])?.spelled.is_empty()
+        assert opened.names(line, mut given, 0, [])?.held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+        // Another question at the same place is never answered with what stood there, and has a version of its own, even when
+        // both show nothing for the same reason.
+        opened.answers(line, hour, facts.all.Questions.of([.ProductionLines, losses]), mut given)?
+        assert given.of[0].answer.missing is .Some(lines) && lines.why == "Countries are not available at this hour" && given.of[0].dataset == .ProductionLines
+        let other = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Attrition, stack: facts.land.Stack.Type }
+        let version = given.of[1].answer.version
+        opened.prepare([other])?
+        opened.answers(line, hour, facts.all.Questions.of([.ProductionLines, other]), mut given)?
+        assert given.of[1].dataset == other && given.of[1].answer.version > version
+        let second = given.of[1].answer.version
+        opened.answers(line, hour, facts.all.Questions.of([other]), mut given)?
+        assert given.of.len() == 1 && given.of[0].dataset == other
+        // The same question again changes nothing, and a place that is taken again does not begin to count anew.
+        let same = given.of[0].answer.version
+        opened.answers(line, hour, facts.all.Questions.of([other, losses]), mut given)?
+        assert given.of[0].answer.version == same && given.of[1].answer.version > second
+    }
+}
+
+/// A run that has every table of the lines. The one that holds their count is whole up to an hour, the others up to 40.
+priv fn with_tables(through: i32, counted: i32) -> record.file.RunDirectory {
+    let made = directory(0, 0, through)
+    let lines = facts.all.Dataset.ProductionLines
+    for fields in [lines.reads(), lines.name_reads()] {
+        for table in facts.kit.wanted(fields) {
+            let whole: i32 = if table.table == facts.kit.PRODUCTION_LINE_OUTPUT.id { counted } else { 40 }
+            made.tables.push(record.file.TableDirectory {
+                table: .Recorded(table.table), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: []
+                standings: [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: whole + 1, standing: .Unavailable { reason: 0 } }]
+                columns: [], log_blocks: [], amendments: []
+            })
+        }
+    }
+    made
+}
+
+test "a count that could not be told in the hour of the join is taken from the last hour in which it could, and one that was lost stays lost" {
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 90 }, from: 91, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 90, first: 91, handed: 90 }) }
+    let earlier = from_earlier(over, 60)
+    assert earlier.at.hour == 60 && earlier.from == 91 && !earlier.whole && !earlier.joined && earlier.seam == over.seam
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [], mut unpacker)?
+        defer opened.close()
+        let lines = facts.all.Dataset.ProductionLines
+        let before = lines.begins(0, false)
+        // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
+        for parent in [with_tables(90, 60), directory(0, 0, 90)] {
+            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
+            assert opened.handed_on(lines, over, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
+            let hours: Vec<i32> = [held.0.hour for held in leaving.read]
+            assert hours == (if parent.tables.is_empty() { [90] } else { [90, 60] })
+        }
+        // The run goes on from itself here; only what is brought along matters.
+        let run = opened.recording.runs[0].directory
+        let made = line([(run.run, run.first, run.first), (run.run, run.first + 1, run.through)])
+        made.joins[0] = record.hour.Join { hour: run.first + 1, parent: run.run, child: run.run, carried: true, rereads: false }
+        opened.lines = [made.clone()]
+        for lost in [false, true] {
+            opened.entries.push(lines.begins(0, lost))
+            opened.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, opened.entries.len() - 1)
+            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
+            assert opened.entry_made(0, 1, lines, mut leaving)?.lost == lost
+        }
+    }
+}
+
+/// A recording whose table of stock stands for the one of a field, the only one of the datasets' tables that it has: 9,100 hours
+/// of a run, and a second run.
+priv fn opened_with(field: facts.kit.Field, mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let on = record.file.Recording.open_newest("r", mut unpacker) catch { why => fail NotOpened.File(why) }
+    for run in mut on.runs {
+        for table in mut run.directory.tables {
+            if table.table != .Recorded(200) { continue }
+            table.table = .Recorded(field.table)
+            for column in mut table.columns {
+                if column.field == .Value(field.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(field.column) }
+            }
+        }
+    }
+    Campaign.of(move on, mut unpacker)?
+}
+/// Writes other bytes into the file that is open.
+priv fn write_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let again = std.sys.Fs.open("r", .Truncate)?
+    defer std.sys.Fs.close_quiet(move again)
+    std.sys.Fs.write_all(again, bytes)?
+}
+/// The file with one bit changed in every part of that table.
+priv fn damaged(opened: Campaign, number: u16, file: [u8]) -> Vec<u8> {
+    let extents: Vec<record.file.Extent> = []
+    for run in opened.recording.runs {
+        let .Some(table) = run.directory.table(.Recorded(number)) else { continue }
+        for column in table.columns { column.sections(mut extents) }
+    }
+    let places: Vec<u64> = [extent.offset for extent in extents]
+    places.sort()
+    places.dedup()
+    let bytes = file.to_vec()
+    for place in places { bytes[place] = bytes[place] ^ 1 }
+    bytes
+}
+const LOSSES: facts.all.Dataset = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+
+test "a page keeps what it shows while the recorder writes the recording anew, and goes on when that is opened" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines])?
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
+        let version = given.of[0].answer.version
+        let count = opened.entries.len()
+        for other in [rewritten.view_of(), []] {
+            write_over(other)?
+            // The next question has to read the file, 9,000 hours into the run, and so has the next page.
+            assert (try opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, .ProductionLines]), mut given)) is .Err(NoAnswer.Rewritten(why)) && why.text().contains("open its newest revision")
+            assert given.of.len() == 1 && given.of[0].answer.version == version && given.of[0].answer.at.hour == 10_000
+            assert (try opened.show([.ProductionLines, LOSSES])) is .Err(why) && why.is_rewritten()
+            assert opened.is_ready(.ProductionLines) && !opened.is_ready(LOSSES) && opened.entries.len() == count && opened.unsure.is_empty()
+        }
+        write_over(rewritten)?
+        let next = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer next.close()
+        next.show([.ProductionLines, LOSSES])?
+        let fresh = facts.all.Answers.nothing()
+        next.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut fresh)?
+        assert fresh.of.len() == 2 && fresh.of[0].answer.held.holds(9_999)
+        // And the first one goes on, once the file is as it was.
+        write_over(file)?
+        opened.show([.ProductionLines, LOSSES])?
+        opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
+        assert given.of.len() == 2 && given.of[1].answer.at.hour == 9_999
+    }
+}
+
+test "what rests on a damaged table is told and looked at again, and the rest of the page answers" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        // The first run goes on from itself here, so that a line has a join to come over.
+        let run = opened.recording.runs[0].directory
+        let made = line([(run.run, run.first, 5_000), (run.run, 5_001, run.through)])
+        made.joins[0] = record.hour.Join { hour: 5_001, parent: run.run, child: run.run, carried: true, rereads: false }
+        opened.lines = [made.clone()]
+        // Written anew just when the join is worked out: nothing half made stays behind.
+        write_over([])?
+        assert (try opened.prepare([.ProductionLines])) is .Err(why) && why.is_rewritten()
+        assert !opened.is_ready(.ProductionLines) && opened.entry(made.id, 0, .ProductionLines) is .None && opened.entry(made.id, 1, .ProductionLines) is .None
+        write_over(damaged(opened, facts.kit.CAMPAIGN.id, file))?
+        opened.show([.ProductionLines, LOSSES])?
+        assert opened.unsure == [facts.all.Dataset.ProductionLines, LOSSES] && !opened.is_ready(.ProductionLines)
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
+        for one in given.of { assert one.answer.missing is .Some(_) && !one.answer.held.holds(10_000) }
+        let places: Vec<Option<u64>> = [opened.entry(made.id, 1, dataset) for dataset in [facts.all.Dataset.ProductionLines, LOSSES]]
+        write_over(file)?
+        // The very next question reads the file again, also what the page keeps unpacked and could not read when it was shown.
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
+        for one in given.of { assert one.answer.held.holds(10_000) }
+        opened.show([.ProductionLines, LOSSES])?
+        assert opened.unsure.is_empty() && opened.is_ready(.ProductionLines) && opened.is_ready(LOSSES)
+        // Nothing that rested on the old entries can seem to hold.
+        for at in 0..2u64 { assert opened.entry(made.id, 1, if at == 0 { .ProductionLines } else { LOSSES }) != places[at] }
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
+        for one in given.of { assert one.answer.held.holds(10_000) }
+        let count = opened.entries.len()
+        opened.show([.ProductionLines, LOSSES])?
+        assert opened.entries.len() == count
+    }
+}
+
+test "a count is taken over from the last hour in which its own table is whole, and the hours since are told" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.PRODUCTION_LINE_OUTPUT.field("units"), mut unpacker)?
+        defer opened.close()
+        let lines = facts.all.Dataset.ProductionLines
+        let nothing = lines.begins(0, false).brought
+        // The table is not there from hour 7,000 to 7,009, and the first hour of the new run is not whole either. In no hour of the run is any other that the lines need. The parent
+        // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time.
+        for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours")] {
+            if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
+            let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
+            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
+            let brought = opened.handed_on(lines, over, opened.recording.runs[0].directory, nothing, mut leaving)?
+            assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
+            assert brought is .Some(.Lines(totals)) && totals.view().not_counted() is .Some(why) && why.starts_with(said)
+        }
+    }
+}

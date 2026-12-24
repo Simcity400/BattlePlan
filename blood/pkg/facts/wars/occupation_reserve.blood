@@ -1,0 +1,88 @@
+/// `wars.occupation-reserve`: foreign manpower that a country holds in reserve for its garrisons, by the country it comes from.
+///
+/// A line's key is the holder's slot times 2^32 and the slot of the source. Three sources stand for something else.
+namespace facts.wars
+
+const SOURCE: facts.kit.Field = facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER.field("source_country")
+const AMOUNT: facts.kit.Field = facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER.field("amount")
+const LAW: facts.kit.Field = facts.kit.OCCUPATION_SETTINGS.field("default_law_present")
+const OWNED: facts.kit.Field = facts.kit.COUNTRY_COUNTER_INPUTS.field("owned_state_count")
+const CANONICAL: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+pub const RESERVE_READS: [facts.kit.Field; 5] = [SOURCE, AMOUNT, LAW, OWNED, CANONICAL]
+
+/// A source that is not known, all amounts below nothing, and all that is held.
+const UNLINKED_SOURCE: u32 = 4_294_967_295
+const NEGATIVE: u32 = 4_294_967_294
+pub const TOTAL: u32 = 4_294_967_293
+const UNRECORDED_ENTRY: str = "An occupation reserve manpower entry was not recorded at this hour"
+const UNKNOWN_SOURCE: str = "A source country is not known at this hour"
+const OVERFLOW: str = "The occupation reserve manpower total does not fit a number the chart can show"
+
+/// What is known of an amount while it is added up.
+@derive(Copy)
+priv enum Held { Units(i64), Not(u8) }
+priv const REASONS: [str; 3] = [UNRECORDED_ENTRY, UNKNOWN_SOURCE, OVERFLOW]
+priv fn Held.and(held: Held, amount: i64) -> Held {
+    if held is .Units(units) { if (try units.checked_add(amount)) is .Ok(sum) { .Units(sum) } else { .Not(2) } } else { held }
+}
+
+pub struct ReserveDrawing {}
+impl facts.sweep.Drawing for ReserveDrawing {
+    fn looks_at(_drawing: ReserveDrawing) -> Vec<facts.kit.Field> { [field for field in RESERVE_READS] }
+    fn put_lines(mut _drawing: ReserveDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let tables = [facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER, facts.kit.OCCUPATION_SETTINGS, facts.kit.COUNTRY_COUNTER_INPUTS, facts.kit.COUNTRY_LINKS]
+        for table in tables { if !past.at(table).complete() { out.blind(past.at(table).refusal().why); return } }
+        let anew = out.lit()
+        if !anew && !tables.any({ table => past.moved(table) }) { return }
+        out.start_over()
+        let totals = totals_at(past.tables)
+        for key in totals.keys_view() {
+            let .Some(held) = totals.get_cloned(key) else { continue }
+            out.put(key, match held {
+                .Units(units) => .Value(units)
+                .Not(why) => .Missing(out.why(REASONS[why.to_u64()]))
+            })
+        }
+    }
+}
+/// The amount of each line at an hour in which all tables are whole.
+priv fn totals_at(tables: facts.kit.Tables) -> Map<u64, Held> {
+    let reserve: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER)
+    let counter: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_COUNTER_INPUTS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let totals: Map<u64, Held> = Map.new()
+    for row in reserve.rows() {
+        let holder = (reserve.key(row).low >> 32).to_u32()
+        if counter.find(0, holder.to_u64()) is .Some(own) { if (counter.number(OWNED, own) ?? 1) <= 0 { continue } }
+        let .Some(slot) = facts.kit.slot_of(links, holder) else { continue }
+        let total = part(slot, TOTAL)
+        if !totals.contains(total) { totals.insert(total, .Units(0)) }
+        let amount = reserve.number(AMOUNT, row)
+        let source = reserve.number(SOURCE, row)
+        if amount is .None || source is .None || (source ?? 0) < 0 || (source ?? 0) > std.u32.MAX.to_i64() {
+            miss(mut totals, slot, 0)
+            continue
+        }
+        let units = amount ?? 0
+        let .Some(from) = facts.kit.slot_of(links, (source ?? 0).to_u32()) else { miss(mut totals, slot, 1); continue }
+        if units > 0 {
+            add(mut totals, total, units)
+            add(mut totals, part(slot, from), units)
+        } else if units < 0 { add(mut totals, part(slot, NEGATIVE), units) }
+    }
+    for row in counter.rows() {
+        if (counter.number(OWNED, row) ?? 0) <= 0 { continue }
+        if facts.kit.slot_of(links, counter.key(row).low.to_u32()) is .Some(slot) { if !totals.contains(part(slot, TOTAL)) { totals.insert(part(slot, TOTAL), .Units(0)) } }
+    }
+    totals
+}
+priv fn part(slot: u32, source: u32) -> u64 { (slot.to_u64() << 32) | source.to_u64() }
+priv fn add(mut totals: Map<u64, Held>, key: u64, units: i64) {
+    let held = totals.get_cloned(key) ?? .Units(0)
+    totals.insert(key, held.and(units))
+}
+/// An entry that is not known makes the whole sum unknown, and stands as a source of its own.
+priv fn miss(mut totals: Map<u64, Held>, slot: u32, why: u8) {
+    totals.insert(part(slot, TOTAL), .Not(why))
+    if !totals.contains(part(slot, UNLINKED_SOURCE)) { totals.insert(part(slot, UNLINKED_SOURCE), .Not(why)) }
+}
