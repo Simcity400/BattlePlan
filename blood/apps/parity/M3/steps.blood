@@ -118,7 +118,8 @@ fn turns(path: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading,
     let chosen = pair.shown.choose(wanted)
     let layers = map.layers.run.Layers.nothing()
     layers.adopt(set, pair.shown)
-    let world = map.world.World {}
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
     let (still, moving, adopting): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
     let allocated: u64 = 0

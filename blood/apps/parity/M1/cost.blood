@@ -26,6 +26,8 @@ priv fn once(mut lines: Vec<str>, name: str, work: () -> ()) needs { sys.process
 /// The files, and each reader of the basis by itself, before anything was read.
 fn opening(args: Vec<str>, look: Option<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
     let lines: Vec<str> = []
+    // The mount reads the program's tables too; how long they take by themselves is told apart from it.
+    once(mut lines, "mount: tables of the game's program", { => { let _ = try exe.tables.Tables.from_game(args[1]) } })
     let (begun, before) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns())
     let mount = mounted(args, look, stop)?
     lines.push("mount|${sys.process.Native.cycle_counter() - begun}|${(sys.process.Native.process_ns() - before) / 1000}|0")
@@ -51,14 +53,14 @@ fn looks(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
     for height in [2400.0f32, 700.0, 150.0] {
         let camera = map.base.Camera { center: [2900.0, 1400.0], height, map: map.base.MapSize.of(basis.provinces), defines: basis.camera, pose: .Map }
         let slack = map.base.Slack { pad: 24.0, turn: 0.0 }
-        taken(mut lines, "view of a picture, $height", { => camera.frustum_planes(viewport).len() + (if camera.inverse(viewport) is .Some(_) { 1 } else { 0 }) })
-        taken(mut lines, "ground in sight, $height", { => (if camera.visible_ground(viewport, 8.0) is .Some(_) { 1u64 } else { 0 }) + (if camera.held_ground(viewport, 8.0, slack) is .Some(_) { 1 } else { 0 }) })
-        taken(mut lines, "sixteen picks, $height", { =>
+        taken(mut lines, "view of a picture, ${height.to_u32()}", { => camera.frustum_planes(viewport).len() + (if camera.inverse(viewport) is .Some(_) { 1 } else { 0 }) })
+        taken(mut lines, "ground in sight, ${height.to_u32()}", { => (if camera.visible_ground(viewport, 8.0) is .Some(_) { 1u64 } else { 0 }) + (if camera.held_ground(viewport, 8.0, slack) is .Some(_) { 1 } else { 0 }) })
+        taken(mut lines, "sixteen picks, ${height.to_u32()}", { =>
             let sum: u64 = 0
             for at in 0u64..16 { sum += ((map.base.pick(camera, [50.0 + at.to_f32() * 100.0, 30.0 + at.to_f32() * 55.0], viewport, land) catch { content.Refused { .. } => .None }) ?? 0).to_u64() }
             sum
         })
-        taken(mut lines, "ten thousand boxes, $height", { =>
+        taken(mut lines, "ten thousand boxes, ${height.to_u32()}", { =>
             let admission = map.base.Admission.held(camera, viewport, slack)
             let sum: u64 = 0
             for at in 0u64..10_000 {
@@ -68,7 +70,7 @@ fn looks(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
             sum
         })
         let hold = map.base.Hold.new()
-        taken(mut lines, "held camera, $height", { => {
+        taken(mut lines, "held camera, ${height.to_u32()}", { => {
             let (chosen, _) = hold.at(camera, viewport)
             if chosen.height == height { 1 } else { 0 }
         } })
