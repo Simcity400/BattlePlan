@@ -1,9 +1,9 @@
 unit = "E10"
 folders = ["pkg/engine/naval", "pkg/engine/raids", "pkg/engine/fuel"]
-rust = "readers trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | readers made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE GRAFTS_FILE OUT | readers battles GAMES SEEDS RATE OUT"
-blood = "parity_e10 trace .. | parity_e10 made .. | parity_e10 battles .., with the same words behind it"
-compare = "python blood/apps/parity/E10/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR --seeds N --rate N --grafts N --graft-seeds N --graft-rate N --games N --battle-rate N"
-inputs = "Z6's recorded run of a day in August 1939, build 1.20.2.1; blood/apps/parity/E10/compare.py runs both sides and says how the Rust side is built"
+rust = "naval battles GAMES SEEDS RATE OUT | naval trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | naval made GAME_FILE TRACE CAPTURES FIRST-LAST SEEDS RATE GRAFTS_FILE OUT"
+blood = "parity_e10 battles .. | parity_e10 trace .. | parity_e10 made .., with the same words behind it"
+compare = "python blood/apps/parity/E10/compare.py OUT PART INPUT.. --rust PROGRAM --blood PROGRAM for each part, then compare.py OUT --cells for all of them"
+inputs = "Z6's recorded run of a day in August 1939, build 1.20.2.1; blood/apps/parity/E10/compare.py says how both programs are built"
 
 [[case]]
 kind = "trace"
@@ -11,21 +11,34 @@ what = "every reader of the three folders at each of 26 hours: naval bases, navi
 
 [[case]]
 kind = "trace"
-what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null or unreadable; rows or the words of the refusal"
+what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null, unreadable, or a list that says it has over a million elements; rows or the words of the refusal"
 
 [[case]]
 kind = "trace"
-what = "the same memory with what that day has not: missions of every kind, mines, sunk ships and convoys, results, raids and their targets, projects, agents, overridden numbers and orders; each game again with damage"
+what = "the same memory with what that day has not: missions of every kind, mines, sunk ships and convoys, results, raids and their targets, projects, agents, aces, light by the hour, overridden numbers and orders; each game again with damage"
+
+[[case]]
+kind = "trace"
+what = "two lists of each kind that those games hold, one after the other, saying that they have over a million elements: the same lines, and no reader of ours asks for more memory than in the sound game"
 
 [[case]]
 kind = "vectors"
-what = "made-up sea battles with transports, results, ships and planes in them; each game again with damage"
+what = "made-up sea battles with transports, results, ships and planes in them, in the layout before 1.20.2 and in the one since; each game again with damage"
 
 [[case]]
 kind = "vectors"
 what = "the places in the game that only hooks use, the lines `site`, `birth` and `slice`"
 
+[[case]]
+kind = "vectors"
+what = "that every kind of line had values and every value changed somewhere: what never did stands in REFUSED and SAME of compare.py with the reason"
+
 [[allowed]]
-where = "the lines `influences`: NavalCombatResultSide.capture_influences over an officer with two faults at once"
-why = "Both sides refuse, and each names another of the two faults. Rust reads the terms of each of an officer's four sources before it looks at the next source; NavalShipModifierInputs.capture_influence of engine.ship (unit E5) collects the four sources first. It happens only in broken memory. compare.py counts these places by themselves; REASONS in it becomes empty again once E5's reader has Rust's order."
+where = "a country's list of air bases (`demand country`, `demand site`) that says it has far more bases than there are"
+why = "Rust has a row for each of a million bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. The Rust side of the comparison (`torn_sites` in bases.rs) leaves out the same rows and names the same reason. It happens only while the list is torn."
+approved = false
+
+[[allowed]]
+where = "the game's list of navies (`navies told`) that says it has far more places than there are"
+why = "The same: ours ends the walk after a page of 64 places that were all refused and answers how many were told; Rust goes on to the end of the count. The Rust side (`navy` in fleets.rs) stops telling at the same place."
 approved = false
