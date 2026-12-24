@@ -1,0 +1,29 @@
+namespace engine.country
+
+pub struct RelationStatusBaseline {}
+
+@derive(Copy, Eq)
+pub struct RelationStatusBaselineCounts {
+    pub full_walks: u64
+    pub incremental_walks: u64
+    pub reused_owners: u64
+    pub read_owners: u64
+    pub marks: u64
+    pub refused_observations: u64
+    pub invalidated_owners: u64
+}
+
+@derive(Copy, Eq)
+pub struct RelationStatusBaselineMark { pub status: u64, pub diplomacy: u64 }
+
+pub struct RelationStatusBaselineObservation { pub token: (u64, u64), pub marks: Option<Vec<RelationStatusBaselineMark>> }
+
+pub fn RelationStatusBaseline.record(mut baseline: RelationStatusBaseline, slot: u32, target: u32, opinion: i32) { sys.missing() }
+pub fn RelationStatusBaseline.reserve_marks(mut baseline: RelationStatusBaseline, marks: u64) { sys.missing() }
+pub fn RelationStatusBaseline.clear(mut baseline: RelationStatusBaseline) { sys.missing() }
+pub fn RelationStatusBaseline.token(baseline: RelationStatusBaseline) -> Option<(u64, u64)> { sys.missing() }
+pub fn RelationStatusBaseline.counts(baseline: RelationStatusBaseline) -> RelationStatusBaselineCounts { sys.missing() }
+pub fn RelationStatusBaseline.owner(baseline: RelationStatusBaseline, diplomacy: u64) -> Option<u32> { sys.missing() }
+pub fn RelationStatusBaseline.rows(baseline: RelationStatusBaseline) -> u64 { sys.missing() }
+pub fn RelationStatusBaseline.grow(mut baseline: RelationStatusBaseline) { sys.missing() }
+pub fn RelationStatusBaseline.allocated_bytes(baseline: RelationStatusBaseline) -> u64 { sys.missing() }

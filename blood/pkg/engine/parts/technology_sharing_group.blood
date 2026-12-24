@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct TechnologySharingGroup {}
+
+pub const TechnologySharingGroup.MEMBERS: engine.memory.Field<TechnologySharingGroup, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const TechnologySharingGroup.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x279f740 }

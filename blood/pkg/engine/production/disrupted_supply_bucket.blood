@@ -1,0 +1,13 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct DisruptedSupplyBucket {}
+
+pub const DisruptedSupplyBucket.DISTANCE_PLUS_ONE: engine.memory.Field<DisruptedSupplyBucket, u8> = engine.memory.Field { offset: 0x4 }
+pub const DisruptedSupplyBucket.STRIDE: u64 = 0x18
+
+@derive(Copy, Eq)
+pub struct DisruptedSupplyBucketRow { pub country: u32, pub bucket_index: u32, pub province: u32, pub node_type: u32, pub value: i64 }
+
+pub fn DisruptedSupplyBucket.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DisruptedSupplyBucket.walk(game_state: u64, mut output: Vec<DisruptedSupplyBucketRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

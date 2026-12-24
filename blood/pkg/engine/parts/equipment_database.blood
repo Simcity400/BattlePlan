@@ -1,0 +1,10 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct EquipmentDatabase {}
+
+pub const EquipmentDatabase.ARCHETYPES: engine.memory.Field<EquipmentDatabase, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const EquipmentDatabase.ARCHETYPE_STRIDE: u64 = 8
+pub const EquipmentDatabase.MODULE_DEFINITIONS: engine.memory.Field<EquipmentDatabase, engine.memory.Place> = engine.memory.Field { offset: 0xe0 }
+pub const EquipmentDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd300 }
+pub const EquipmentDatabase.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b5f40 }

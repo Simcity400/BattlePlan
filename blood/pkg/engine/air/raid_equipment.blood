@@ -1,0 +1,31 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct RaidEquipment {}
+
+pub struct RaidEquipmentArenas { pub variants: Vec<u64>, pub amounts: Vec<i64>, pub archetype_tokens: Vec<u32>, pub archetype_amounts: Vec<i64> }
+
+@derive(Copy, Eq)
+pub struct RaidEquipmentRow {
+    pub reference_type: u32
+    pub id: u32
+    pub phase: i32
+    pub end_hour: Option<i32>
+    pub items_start: u64
+    pub items_len: u64
+    pub archetypes_start: u64
+    pub archetypes_len: u64
+    pub nukes: i32
+}
+
+pub struct RaidEquipmentWalk {
+    pub outcome: engine.memory.Outcome
+    pub items_len: u64
+    pub required_items: u64
+    pub archetypes_len: u64
+    pub required_archetypes: u64
+}
+
+pub fn RaidEquipment.recorded(raid: RaidSpeedInputsRaid, hour: i32) -> bool { sys.missing() }
+pub fn RaidEquipment.walk(game_state: u64, mut rows: Vec<RaidEquipmentRow>, mut arenas: RaidEquipmentArenas) -> RaidEquipmentWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RaidEquipmentRow.key(row: RaidEquipmentRow) -> u64 { sys.missing() }

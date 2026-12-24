@@ -1,0 +1,34 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct EventFeedSites {}
+
+pub fn EventFeedSites.annex() -> CallSite { sys.missing() }
+pub fn EventFeedSites.war() -> CallSite { sys.missing() }
+
+@derive(Copy)
+pub struct AnnexFrame { pub rbp: u64, pub r8: u64, pub r9: u64 }
+
+@derive(Copy)
+pub struct CallSite { pub rva: exe.Rva, pub target_rva: exe.Rva }
+
+@derive(Copy, Eq)
+pub struct CountryIdentity { pub reference: u32, pub id: u32, pub instance: u32 }
+
+@derive(Copy, Eq)
+pub struct EventFeedSitesOperands { pub source: EventFeedSitesSource, pub hour: i32, pub actor: CountryIdentity, pub target: CountryIdentity }
+
+@derive(Copy, Eq)
+pub enum EventFeedSitesSource { Declaration, Join, CivilWarWarTransfer, Annex }
+
+@derive(Copy)
+pub struct WarFrame { pub rsp_before_call: u64, pub rcx: u64, pub rdx: u64, pub rdi: u64 }
+
+pub struct WarPending {}
+
+pub fn EventFeedSites.annex_before(frame: AnnexFrame) -> EventFeedSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSites.war_before(frame: WarFrame) -> WarPending needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSites.war_returned(move pending: WarPending) -> EventFeedSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSites.war_source_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryIdentity.same_country(identity: CountryIdentity, other: CountryIdentity) -> bool { sys.missing() }
+pub fn WarPending.operands(pending: WarPending) -> EventFeedSitesOperands { sys.missing() }

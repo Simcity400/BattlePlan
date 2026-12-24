@@ -17,10 +17,7 @@ import sys
 import zlib
 
 PACKAGE = Path(__file__).resolve().parents[3] / "pkg" / "wgpu"
-# Each scene's free camera: x, y, z, yaw, pitch[, roll, lens], angles in degrees. The wall is a model, which `direct` does not draw.
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
-# What a program may hold of the card that draws next to nothing: up to 96 MiB were seen, most of them the driver's own on
-# DX12. The library's usual first blocks alone would add 184, and frames that leave behind what they wrote 200.
 MOST_HELD = 128 * 2 ** 20
 FAILED = []
 
@@ -97,7 +94,6 @@ def main():
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--blood", type=lambda text: Path(text).resolve())
     ask = parser.parse_args()
-    # wgpu draws boxes around a shader's mistake, which not every console can show.
     sys.stdout.reconfigure(encoding="utf-8")
     capture, first = ask.reference / "capture", ask.reference / "first"
     for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
@@ -115,7 +111,6 @@ def main():
         done = subprocess.run([str(ask.program), mode, *words], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env={**os.environ, **more})
         print(done.stdout + done.stderr, end="")
         named = " ".join([mode, folder, *(f"{key}={value}" for key, value in more.items())])
-        # 1 is a comparison that found a difference. Anything else would be an error or a trap, which proves nothing.
         say(done.returncode == want and "blood trap" not in done.stderr, f"{named}: exit {done.returncode}, wanted {want}")
         return out
 

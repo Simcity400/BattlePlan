@@ -1,0 +1,12 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CharacterPortraits {}
+
+@derive(Eq)
+pub struct PortraitRow { pub character: u32, pub portraits: [u64; 2] }
+
+pub struct PortraitWalk { pub part: u64, pub parts: u64, pub census: Option<engine.equipment.PortraitCensus>, pub quiet_unchanged: bool }
+
+pub fn CharacterPortraits.count_portraits(state: u64, mut walk: PortraitWalk) -> engine.world.UnitOrderWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CharacterPortraits.walk_portraits(state: u64, mut output: Vec<PortraitRow>, mut entries: Vec<CharacterPortraitEntryRow>, mut walk: PortraitWalk) -> engine.world.UnitOrderWalk needs { engine.memory.Game } { sys.missing() }

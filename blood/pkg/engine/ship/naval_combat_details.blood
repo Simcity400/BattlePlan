@@ -1,0 +1,20 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalCombatDetails {}
+
+@derive(Eq)
+pub struct NavalCombatDetailsRow {
+    pub combat: u64
+    pub native_combat: u64
+    pub province: u32
+    pub day: i32
+    pub duration: i32
+    pub progress: i64
+    pub sides: [NavalSideDetailsRow; 2]
+    pub custom_sea: Option<[u64; 2]>
+    pub custom_sea_error: Option<str>
+}
+
+pub fn NavalCombatDetails.walk_details_timed(game_state: u64, mut details: Vec<NavalCombatDetailsRow>, mut ships: Vec<NavalMemberDetailsRow>, mut groups: Vec<u64>, mut buffers: DetailBuffers, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
+pub fn NavalCombatDetailsRow.allocated_bytes(row: NavalCombatDetailsRow) -> u64 { sys.missing() }

@@ -1,0 +1,25 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalSideDetails {}
+
+@derive(Eq)
+pub struct NavalSideDetailsRow {
+    pub damage_history: [[i64; 6]; 6]
+    pub original_health: i64
+    pub total_damage: i64
+    pub damage_by_type: [u64; 2]
+    pub commander: u64
+    pub engaged: u8
+    pub retreating: u8
+    pub capital_screening: i64
+    pub carrier_screening: i64
+    pub positioning: i64
+    pub anti_air: i64
+    pub planes: [u64; 2]
+    pub summary: NavalCombatSummaryInputsRow
+    pub commander_inputs: [u64; 2]
+    pub units: [u64; 2]
+}
+
+pub fn NavalSideDetails.damage_source_demand(side: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

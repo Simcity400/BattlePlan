@@ -1,0 +1,23 @@
+namespace engine.events
+
+pub struct BorderEffectDemand { pub names: Vec<BorderEffectDemandName>, pub bytes: Vec<u8> }
+
+pub struct BorderEffectDemandFrame {}
+
+@derive(Copy, Eq)
+pub struct BorderEffectDemandName { pub start: u64, pub len: u64 }
+
+@derive(Copy, Eq)
+pub struct BorderEffectDemandToken { pub address: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct BorderEffectDemandWalk {
+    pub outcome: engine.memory.Outcome
+    pub len: u64
+    pub required_rows: u64
+    pub required_stack: u64
+    pub required_events: u64
+}
+
+pub fn BorderEffectDemand.copy_names(tokens: [BorderEffectDemandToken], mut names: [BorderEffectDemandName], mut bytes: [u8]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BorderEffectDemand.walk(game_state: u64, mut output: Vec<BorderEffectDemandToken>, mut stack: Vec<BorderEffectDemandFrame>, mut events: Vec<u32>) -> BorderEffectDemandWalk needs { engine.memory.Game } { sys.missing() }

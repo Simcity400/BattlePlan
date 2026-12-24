@@ -1,0 +1,15 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ExperienceGainSites {}
+
+pub fn ExperienceGainSites.sites() -> [ExperienceGainSitesSite; 6] { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct ExperienceGainSitesOwner { pub pointer: u64, pub country: u32 }
+
+@derive(Copy)
+pub struct ExperienceGainSitesSite { pub rva: exe.Rva, pub branch: u64, pub air_argument: bool }
+
+pub fn ExperienceGainSites.owner(pointer: u64) -> (ExperienceGainSitesOwner, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ExperienceGainSitesOwner.same_owner(owner: ExperienceGainSitesOwner, other: ExperienceGainSitesOwner) -> bool { sys.missing() }

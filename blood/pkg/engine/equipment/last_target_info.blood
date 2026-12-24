@@ -1,0 +1,13 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct LastTargetInfo {}
+
+@derive(Copy, Eq)
+pub struct LastTargetInfoRow { pub present: u8, pub is_convoy: u8, pub target_group_member_count: i32 }
+
+pub fn LastTargetInfo.read(pointer: u64) -> LastTargetInfoRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LastTargetInfoRow.key(row: LastTargetInfoRow) -> uint.U128 { sys.missing() }
+pub fn LastTargetInfoRow.start(row: LastTargetInfoRow) -> u64 { sys.missing() }
+pub fn LastTargetInfoRow.len(row: LastTargetInfoRow) -> u64 { sys.missing() }
+pub fn LastTargetInfoRow.is_empty(row: LastTargetInfoRow) -> bool { sys.missing() }

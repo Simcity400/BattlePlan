@@ -1,0 +1,22 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct NetworkAuxiliaryKind {}
+
+pub const NetworkAuxiliaryKind.AGGREGATES: u8 = 10
+pub const NetworkAuxiliaryKind.CORE_STATE: u8 = 13
+pub const NetworkAuxiliaryKind.COVERABLE: u8 = 9
+pub const NetworkAuxiliaryKind.COVERAGE: u8 = 8
+pub const NetworkAuxiliaryKind.EDGE: u8 = 2
+pub const NetworkAuxiliaryKind.MODIFIERS: u8 = 11
+pub const NetworkAuxiliaryKind.NETWORK: u8 = 0
+pub const NetworkAuxiliaryKind.OPERATIVE: u8 = 5
+pub const NetworkAuxiliaryKind.PREVIOUS_SOURCE: u8 = 3
+pub const NetworkAuxiliaryKind.QUIET: u8 = 4
+pub const NetworkAuxiliaryKind.RECORD: u8 = 6
+pub const NetworkAuxiliaryKind.STATE: u8 = 12
+pub const NetworkAuxiliaryKind.SUBNETWORK: u8 = 7
+pub const NetworkAuxiliaryKind.UNSELECTED_QUIET: u8 = 16
+pub const NetworkAuxiliaryKind.UNSELECTED_STRENGTH: u8 = 14
+pub const NetworkAuxiliaryKind.UNSELECTED_TARGET: u8 = 15
+pub const NetworkAuxiliaryKind.VERTEX: u8 = 1

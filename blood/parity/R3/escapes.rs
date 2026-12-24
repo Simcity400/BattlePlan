@@ -1,6 +1,3 @@
-//! Writes the characters that Rust's `{:?}` escapes inside a string, as ranges past ASCII.
-//!
-//!     rustc +1.100.1 -O escapes.rs && ./escapes > ../../apps/cli/escapes.blood
 fn main() {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
     for value in 0x80..=0x10FFFFu32 {

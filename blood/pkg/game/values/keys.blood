@@ -1,0 +1,159 @@
+/// The map's own keys, and those that the user chose instead.
+namespace game.values.keys
+
+/// The keypad's `+` and `-`, which count as keys of their own.
+pub const NUM_PLUS: Key = .F34
+pub const NUM_MINUS: Key = .F35
+
+@derive(Copy, Eq, Default)
+pub struct Modifiers { pub alt: bool, pub ctrl: bool, pub shift: bool, pub command: bool }
+
+/// A key going down or up. `physical` is the key's place, which only the keypad's `+` and `-` are told apart by.
+@derive(Copy, Eq)
+pub struct Press { pub key: Key, pub physical: Option<Key>, pub pressed: bool, pub again: bool, pub modifiers: Modifiers }
+
+/// `game` is how the game writes the chord in its own texts.
+@derive(Eq)
+pub struct Chord { pub ctrl: bool, pub shift: bool, pub alt: bool, pub key: Key, pub game: str }
+
+/// `=` counts as `+`: on many keyboards they are one key.
+pub fn logical(key: Key, physical: Option<Key>) -> Key {
+    if physical == .Some(NUM_PLUS) { return NUM_PLUS }
+    if physical == .Some(NUM_MINUS) { return NUM_MINUS }
+    if key is .Equals { .Plus } else { key }
+}
+
+pub fn Chord.of(key: Key) -> Chord { Chord { ctrl: false, shift: false, alt: false, key, game: "" } }
+pub fn Chord.with_ctrl(key: Key) -> Chord { Chord { ctrl: true, ..Chord.of(key) } }
+
+priv fn pressed_by(chord: Chord, press: Press, again: bool) -> bool {
+    press.pressed && (again || !press.again) && logical(press.key, press.physical) == chord.key && press.modifiers.ctrl == chord.ctrl && press.modifiers.alt == chord.alt && press.modifiers.shift == chord.shift && !press.modifiers.command
+}
+/// The keys that count as the chord's own.
+pub fn Chord.names(chord: Chord) -> Vec<Key> { if chord.key is .Plus { [.Plus, .Equals] } else { [chord.key] } }
+pub fn Chord.held_in(chord: Chord, held: Set<Key>, modifiers: Modifiers) -> bool {
+    let down = held.contains(chord.key) || (chord.key is .Plus && held.contains(Key.Equals))
+    down && (!chord.ctrl || modifiers.ctrl) && (!chord.alt || modifiers.alt) && (!chord.shift || modifiers.shift)
+}
+
+pub const PAN_UP: str = "map.pan-up"
+pub const PAN_DOWN: str = "map.pan-down"
+pub const PAN_LEFT: str = "map.pan-left"
+pub const PAN_RIGHT: str = "map.pan-right"
+pub const ZOOM_IN: str = "map.zoom-in"
+pub const ZOOM_OUT: str = "map.zoom-out"
+pub const FIND: str = "map.find"
+pub const MINIMAP: str = "map.minimap"
+pub const ALL_MODES: str = "map.all-modes"
+pub const CAMERA_NEXT: str = "camera.next"
+pub const WALK_FORWARD: str = "walk.forward"
+pub const WALK_BACK: str = "walk.back"
+pub const WALK_LEFT: str = "walk.left"
+pub const WALK_RIGHT: str = "walk.right"
+pub const WALK_JUMP: str = "walk.jump"
+pub const WALK_GROW: str = "walk.grow"
+pub const WALK_SHRINK: str = "walk.shrink"
+pub const WALK_RESET_SIZE: str = "walk.reset-size"
+pub const WALK_PERSON: str = "walk.person"
+pub const FLY_THROTTLE_UP: str = "fly.throttle-up"
+pub const FLY_THROTTLE_DOWN: str = "fly.throttle-down"
+pub const FLY_TURN_LEFT: str = "fly.turn-left"
+pub const FLY_TURN_RIGHT: str = "fly.turn-right"
+pub const FLY_CLIMB: str = "fly.climb"
+pub const FLY_DIVE: str = "fly.dive"
+pub const FLY_FREE_LOOK: str = "fly.free-look"
+pub const FLY_VIEW: str = "fly.view"
+/// Behind a slot's id: the key that chooses its map mode.
+pub const SLOT_MODE: str = ".mode"
+
+pub const WALK_IDS: [str; 9] = ["walk.forward", "walk.back", "walk.left", "walk.right", "walk.jump", "walk.grow", "walk.shrink", "walk.reset-size", "walk.person"]
+pub const FLY_FREE_IDS: [str; 8] = ["walk.forward", "walk.back", "walk.left", "walk.right", "walk.jump", "fly.throttle-up", "fly.throttle-down", "walk.reset-size"]
+pub const FLY_IDS: [str; 8] = ["fly.throttle-up", "fly.throttle-down", "fly.turn-left", "fly.turn-right", "fly.climb", "fly.dive", "fly.free-look", "fly.view"]
+
+/// The slots count from 0, their ids from 1.
+pub fn slot_id(slot: u64) -> str { "map.slot-${slot + 1}" }
+
+/// Our id for a switch of the game's own interface.
+pub fn toggle_id(name: str) -> Option<str> {
+    match name {
+        "day_night_toggle" => .Some("map.day-night")
+        "player_counters_toggle" => .Some("map.player-counters")
+        "button_counters_color_mode" => .Some("map.counter-colours")
+        "button_allied_plans" => .Some("map.allied-plans")
+        "button_fog" => .Some("map.fog")
+        "button_radar" => .Some("map.radar")
+        _ => .None
+    }
+}
+
+/// The keys an action has while nobody chose others.
+priv fn ours(id: str) -> Vec<Chord> {
+    let keys: Vec<Key> = match id {
+        "map.pan-up" => [.ArrowUp]
+        "map.pan-down" => [.ArrowDown]
+        "map.pan-left" => [.ArrowLeft]
+        "map.pan-right" => [.ArrowRight]
+        "map.zoom-in" => [.PageUp]
+        "map.zoom-out" => [.PageDown]
+        "camera.next" => [.F12]
+        "walk.forward" => [.W]
+        "walk.back" => [.S]
+        "walk.left" => [.A]
+        "walk.right" => [.D]
+        "walk.jump" => [.Space]
+        "walk.grow" => [.Q]
+        "walk.shrink" => [.E]
+        "walk.reset-size" => [.Num0]
+        "walk.person" => [.V]
+        "fly.throttle-up" => [.E]
+        "fly.throttle-down" => [.Q]
+        "fly.turn-left" => [.A, .ArrowLeft]
+        "fly.turn-right" => [.D, .ArrowRight]
+        "fly.climb" => [.W, .ArrowUp]
+        "fly.dive" => [.S, .ArrowDown]
+        "fly.free-look" => [.C]
+        "fly.view" => [.V]
+        _ => []
+    }
+    [Chord.of(key) for key in keys]
+}
+
+@derive(Eq)
+pub struct Keys { priv bound: Map<str, Vec<Chord>> }
+
+pub fn Keys.new() -> Keys { Keys { bound: Map.new() } }
+/// An empty list takes the action's keys away.
+pub fn Keys.set(mut keys: Keys, id: str, move chords: Vec<Chord>) { keys.bound.insert(id.clone(), move chords) }
+/// What was chosen, or nothing.
+pub fn Keys.given(keys: Keys, id: str) -> Option<view Vec<Chord>> { keys.bound.get_view_str(id) }
+pub fn Keys.chords(keys: Keys, id: str) -> Vec<Chord> { if keys.given(id) is .Some(chosen) { chosen.to_owned() } else { ours(id) } }
+
+priv fn any_pressed(keys: Keys, id: str, presses: [Press], again: bool) -> bool {
+    let chords = keys.chords(id)
+    for press in presses { for chord in chords { if pressed_by(chord, press, again) { return true } } }
+    false
+}
+pub fn Keys.pressed(keys: Keys, id: str, presses: [Press]) -> bool { any_pressed(keys, id, presses, false) }
+pub fn Keys.pressed_or_repeat(keys: Keys, id: str, presses: [Press]) -> bool { any_pressed(keys, id, presses, true) }
+/// `authored` is the game's own key for the button.
+pub fn Keys.pressed_or_authored(keys: Keys, id: str, authored: Option<Chord>, press: Press) -> bool {
+    match keys.given(id) {
+        .Some(chosen) => chosen.any({ chord => pressed_by(chord, press, false) })
+        .None => authored is .Some(chord) && pressed_by(chord, press, false)
+    }
+}
+pub fn Keys.held(keys: Keys, id: str, held: Set<Key>, modifiers: Modifiers) -> bool { keys.chords(id).any({ chord => chord.held_in(held, modifiers) }) }
+pub fn Keys.shortcut_text(keys: Keys, id: str, authored: Option<str>) -> Option<str> {
+    match keys.given(id) {
+        .Some(chosen) => if chosen.is_empty() { .None } else { .Some(chosen[0].game.clone()) }
+        .None => authored.clone()
+    }
+}
+/// Every key that moves the camera, sorted.
+pub fn Keys.camera_keys(keys: Keys, ids: [str]) -> Vec<Key> {
+    let out: Vec<Key> = []
+    for id in ids { for chord in keys.chords(id) { for key in chord.names() { out.push(key) } } }
+    out.sort()
+    out.dedup()
+    out
+}

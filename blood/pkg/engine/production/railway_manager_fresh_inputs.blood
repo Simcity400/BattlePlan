@@ -1,0 +1,16 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct RailwayManagerFreshInputs {}
+
+@derive(Eq)
+pub struct RailwayBuildingRow {
+    pub province: u32
+    pub building: Result<Option<game.values.railways.RailwayBuildingState>, engine.memory.Refused>
+    pub selection: Option<SelectionRow>
+}
+
+@derive(Eq)
+pub struct StateFractionRow { pub state: u32, pub fraction: Result<i64, engine.memory.Refused> }
+
+pub fn RailwayManagerFreshInputs.state_fractions_carried(sources: [engine.world.StateSource], mut output: Vec<StateFractionRow>, carried: (u64) -> Option<Result<i64, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

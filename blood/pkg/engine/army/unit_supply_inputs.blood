@@ -1,0 +1,32 @@
+namespace engine.army
+
+pub const UnitSupplyInputs.AIRPLANE_DEMAND: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x98 }
+pub const UnitSupplyInputs.ASKED: engine.memory.Field<UnitSupplyInputs, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+pub const UnitSupplyInputs.FROM_STATE: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x78 }
+pub const UnitSupplyInputs.RECEIVED: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x50 }
+
+@derive(Eq)
+pub struct UnitSupplyInputs {
+    pub asked: i64
+    pub received: i64
+    pub from_state: i64
+    pub air_drops: i64
+    pub disruption: i64
+    pub division_demand: UnitSupplyInputsDemand
+    pub airplane_demand: UnitSupplyInputsDemand
+    pub ship_demand: UnitSupplyInputsDemand
+    pub origins_len: Result<u64, UnitSupplyInputsFailure>
+}
+
+@derive(Copy, Eq)
+pub struct UnitSupplyInputsDemand { pub count: i32, pub value: i64 }
+
+@derive(Copy, Eq)
+pub enum UnitSupplyInputsFailure { Unreadable, InvalidOrigins, OriginsCapacity { required: u64 }, OriginsChanged, Allocation }
+
+@derive(Copy, Eq)
+pub struct UnitSupplyInputsOrigin { pub province: i32, pub requested: i64, pub received: i64 }
+
+pub fn UnitSupplyInputs.capture_buffer(pointer: u64, mut origins: Vec<UnitSupplyInputsOrigin>) -> UnitSupplyInputs needs { engine.memory.Game } fails { UnitSupplyInputsFailure } { sys.missing() }
+pub fn UnitSupplyInputs.origin_demand(pointer: u64) -> u64 needs { engine.memory.Game } fails { UnitSupplyInputsFailure } { sys.missing() }
+pub fn UnitSupplyInputsFailure.reason(failure: UnitSupplyInputsFailure) -> str { sys.missing() }

@@ -1,0 +1,217 @@
+/// One x86-64 instruction and what it says about itself.
+namespace x86
+
+/// What an operand is. The names are those of iced-x86.
+@derive(Copy, Eq, std.arena.Ordinal)
+@repr(u8)
+pub enum OpKind {
+    Register
+    NearBranch16
+    NearBranch32
+    NearBranch64
+    FarBranch16
+    FarBranch32
+    Immediate8
+    Immediate8_2nd
+    Immediate16
+    Immediate32
+    Immediate64
+    Immediate8to16
+    Immediate8to32
+    Immediate8to64
+    Immediate32to64
+    MemorySegSI
+    MemorySegESI
+    MemorySegRSI
+    MemorySegDI
+    MemorySegEDI
+    MemorySegRDI
+    MemoryESDI
+    MemoryESEDI
+    MemoryESRDI
+    Memory
+}
+
+/// Where the processor goes on after an instruction.
+@derive(Copy, Eq, std.arena.Ordinal)
+@repr(u8)
+pub enum FlowControl {
+    Next
+    UnconditionalBranch
+    IndirectBranch
+    ConditionalBranch
+    Return
+    Call
+    IndirectCall
+    Interrupt
+    XbeginXabortXend
+    Exception
+}
+
+/// One encoding of an instruction. The few that callers ask for by name are constants; compare with `==`.
+@derive(Copy, Eq)
+pub struct Code {
+    /// Its number in iced-x86.
+    pub at: u16
+}
+
+/// Where the constants of an instruction lie in its bytes. A size of 0 means that it has none.
+@derive(Copy, Eq)
+pub struct ConstantOffsets {
+    pub displacement_offset: u64
+    pub displacement_size: u64
+    pub immediate_offset: u64
+    pub immediate_size: u64
+}
+
+@derive(Copy)
+pub struct Instruction {
+    priv next: u64
+    /// Of a memory operand. Also where a branch leads, the upper half of a 64-bit immediate, or a second immediate.
+    priv displacement: u64
+    priv immediate: u32
+    priv code: Code
+    priv kinds: [OpKind; 4]
+    priv registers: [Register; 4]
+    priv base: Register
+    priv index: Register
+    priv segment: Register
+    priv scale: u8
+    priv displacement_at: u8
+    priv displacement_size: u8
+    priv len: u8
+    /// The mask register of EVEX.
+    priv mask: u8
+    priv is_broadcast: bool
+    priv is_repeated: bool
+    /// Whether `displacement` counts from the next instruction.
+    priv is_near: bool
+}
+
+priv const BLANK: Instruction = Instruction {
+    next: 0, displacement: 0, immediate: 0, code: Code { at: 0 }, kinds: [.Register, .Register, .Register, .Register],
+    registers: [.None, .None, .None, .None], base: .None, index: .None, segment: .None, scale: 1, displacement_at: 0, displacement_size: 0, len: 0,
+    mask: 0, is_broadcast: false, is_repeated: false, is_near: false,
+}
+
+/// A `ret` without operands and length at address 0, for callers that put an end into code of their own.
+pub fn Instruction.synthetic_return() -> Instruction { Instruction { code: Code.RETNQ, ..BLANK } }
+
+/// Whether the bytes were no instruction, or ended inside one. Then the rest says nothing, and whoever goes on behind
+/// it goes on in the dark.
+pub fn Instruction.is_invalid(i: Instruction) -> bool { i.code.at == 0 }
+pub fn Instruction.code(i: Instruction) -> Code { i.code }
+pub fn Instruction.mnemonic(i: Instruction) -> Mnemonic { MNEMONICS[i.code.at.to_u64()] }
+pub fn Instruction.flow_control(i: Instruction) -> FlowControl { shape_of(i.code).flow }
+
+/// Its length in bytes, 1 to 15.
+pub fn Instruction.len(i: Instruction) -> u64 { i.len.to_u64() }
+/// Its own address.
+pub fn Instruction.ip(i: Instruction) -> u64 { i.next.wrapping_sub(i.len()) }
+/// The address behind it.
+pub fn Instruction.next_ip(i: Instruction) -> u64 { i.next }
+/// The same instruction, said to lie at `ip`. Branch targets and addresses near it stay what they were.
+pub fn Instruction.with_ip(i: Instruction, ip: u64) -> Instruction { Instruction { next: ip.wrapping_add(i.len()), ..i } }
+
+pub fn Instruction.op_count(i: Instruction) -> u64 { shape_of(i.code).count.to_u64() }
+/// What operand `n` is. Of the first four, one it doesn't have is `.Register`, and that register is `.None`. The fifth is
+/// always an immediate.
+pub fn Instruction.op_kind(i: Instruction, n: u64) -> OpKind {
+    if n == 4 { return .Immediate8 }
+    i.kinds[n]
+}
+pub fn Instruction.op0_kind(i: Instruction) -> OpKind { i.kinds[0] }
+pub fn Instruction.op1_kind(i: Instruction) -> OpKind { i.kinds[1] }
+/// The register that operand `n` is, or `.None` if it isn't one.
+pub fn Instruction.op_register(i: Instruction, n: u64) -> Register {
+    if n == 4 { return .None }
+    i.registers[n]
+}
+pub fn Instruction.op0_register(i: Instruction) -> Register { i.registers[0] }
+pub fn Instruction.op1_register(i: Instruction) -> Register { i.registers[1] }
+
+/// The value of operand `n`, widened to 64 bits as its kind says. Traps if it is no immediate.
+pub fn Instruction.immediate(i: Instruction, n: u64) -> u64 {
+    let raw = i.immediate
+    match i.op_kind(n) {
+        .Immediate8 => raw.to_u8().to_u64()
+        .Immediate8_2nd => i.displacement
+        .Immediate16 => raw.to_u16().to_u64()
+        .Immediate32 => raw.to_u64()
+        .Immediate64 => i.immediate64()
+        .Immediate8to16 | .Immediate8to32 | .Immediate8to64 => raw.to_i8().to_i64().to_u64()
+        .Immediate32to64 => raw.to_i32().to_i64().to_u64()
+        _ => {
+            assert false
+            0
+        }
+    }
+}
+/// The low 32 bits of the immediate.
+pub fn Instruction.immediate32(i: Instruction) -> u32 { i.immediate }
+/// An `.Immediate64`.
+pub fn Instruction.immediate64(i: Instruction) -> u64 { i.displacement << 32 | i.immediate.to_u64() }
+/// Where a direct jump or call leads, or 0 if operand 0 is no near branch.
+pub fn Instruction.near_branch_target(i: Instruction) -> u64 { if i.kinds[0] == .NearBranch64 { i.displacement } else { 0 } }
+
+/// The FS, GS or other segment prefix in front of it, or `.None`.
+pub fn Instruction.segment_prefix(i: Instruction) -> Register { i.segment }
+pub fn Instruction.memory_base(i: Instruction) -> Register { i.base }
+pub fn Instruction.memory_index(i: Instruction) -> Register { i.index }
+/// 1, 2, 4 or 8.
+pub fn Instruction.memory_index_scale(i: Instruction) -> u64 { i.scale.to_u64() }
+/// The displacement, widened with its sign. For an operand relative to the instruction it is the whole address.
+pub fn Instruction.memory_displacement64(i: Instruction) -> u64 { i.displacement }
+/// What the memory operand of this encoding holds, also where a register stands in its place.
+pub fn Instruction.memory_size(i: Instruction) -> MemorySize {
+    let shape = shape_of(i.code)
+    if i.is_broadcast { shape.broadcast } else { shape.memory }
+}
+pub fn Instruction.is_ip_rel_memory_operand(i: Instruction) -> bool { i.base == .RIP || i.base == .EIP }
+/// The address of a memory operand relative to the instruction; otherwise the low half of its displacement.
+pub fn Instruction.ip_rel_memory_address(i: Instruction) -> u64 { if i.base == .RIP { i.displacement } else { i.displacement & 0xffffffff } }
+
+pub fn Instruction.constant_offsets(i: Instruction) -> ConstantOffsets {
+    let size: u64 = 0
+    let behind: u64 = 0
+    let shape = shape_of(i.code)
+    let operands = OPERANDS[shape.operands.to_u64()]
+    for n in 0..shape.count.to_u64() {
+        let own = constant_bytes(operands[n].from)
+        // Of two immediates the first counts, and the second lies behind it.
+        if own != 0 && size != 0 { behind = own } else if own != 0 { size = own }
+    }
+    ConstantOffsets {
+        displacement_offset: i.displacement_at.to_u64()
+        displacement_size: i.displacement_size.to_u64()
+        immediate_offset: if size == 0 { 0 } else { i.len() - behind - size }
+        immediate_size: size
+    }
+}
+
+/// How many bytes the constant of an operand takes, 0 without one. Branches count.
+priv fn constant_bytes(place: Place) -> u64 {
+    match place {
+        .Imm8 | .Imm8to16 | .Imm8to32 | .Imm8to64 | .LowNibble | .Branch8 => 1
+        .Imm16 | .Xbegin16 => 2
+        .Imm32 | .Imm32to64 | .Branch32 | .Xbegin32 => 4
+        .Imm64 => 8
+        _ => 0
+    }
+}
+
+/// Whether it moves AL, AX, EAX or RAX from or to an address of 64 bits.
+pub fn Code.is_moffs(code: Code) -> bool { code.at >= FIRST_MOFFS && code.at <= LAST_MOFFS }
+
+pub fn Register.size(r: Register) -> u64 { REGISTER_BYTES[r.index()].to_u64() }
+/// Its place among the registers of its kind: 0 for RAX, 1 for ECX.
+pub fn Register.number(r: Register) -> u64 { REGISTER_NUMBERS[r.index()].to_u64() }
+/// RAX for AL, AH, AX and EAX, ZMM3 for XMM3, itself where nothing holds it.
+pub fn Register.full_register(r: Register) -> Register { FULL_REGISTERS[r.index()] }
+pub fn Register.is_gpr(r: Register) -> bool { r >= .AL && r <= .R15 }
+pub fn Register.is_gpr32(r: Register) -> bool { r >= .EAX && r <= .R15D }
+pub fn Register.is_gpr64(r: Register) -> bool { r >= .RAX && r <= .R15 }
+pub fn Register.is_xmm(r: Register) -> bool { r >= .XMM0 && r <= .XMM31 }
+pub fn MemorySize.size(m: MemorySize) -> u64 { MEMORY_BYTES[m.index()].to_u64() }
+/// Its name as iced-x86 prints it: `Mov`.
+pub fn Mnemonic.name(m: Mnemonic) -> str { MNEMONIC_NAMES[m.index()].clone() }

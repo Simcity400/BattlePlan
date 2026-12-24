@@ -1,0 +1,11 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LandWipe {}
+
+pub const LandWipe.LIFECYCLE_RVA: exe.Rva = exe.Rva { at: 0x147d4a0 }
+
+pub struct WipePlan { pub words: u64 }
+
+pub fn WipePlan.read(combatant: u64, army: u64) -> Option<WipePlan> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WipePlan.copy_to(move plan: WipePlan, put: (u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

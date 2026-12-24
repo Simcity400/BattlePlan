@@ -1,0 +1,37 @@
+commit     e563c3cd00
+reference  19f46a0997; the Rust programs are built on Boat from this checkout, whose `crates` are that commit's
+compiler   the pin of blood/toolchain/pin.toml, still without our patches. Stage one of the patched compiler accepted the branch
+           at 02:57 on 2026-12-24, before the last merges; it has not seen what came after
+reader     two independent reviewers, 2026-12-24. The first: guessed types, and nothing for the fields that moved in 1.20.2.
+           The second: 20 moved fields that nobody converted, and a check that passed over a fifth of the declarations.
+           E2 and E3 have converted the 20; the check is repaired here. Nobody has read this repair yet
+
+python blood/apps/parity/E1/compare.py OUT --ship --trace paused.trace day.trace
+    fields: 1439 looked at in 20 folders, 420 types and 511 quotes compared, 621 say nothing of what they hold; 2196 constants equal; 47 wrong
+    60553 cases, 14574 with a refusal
+    refusals: 84 reasons, 2 cannot come up, 0 never did
+    vectors: 60553 lines, 0 differ
+    deploy-paused: 1 lines, 0 differ
+    deploy-day: 1 lines, 0 differ
+The 47 are all fields of army, equipment, ship and world that must be a `Moved`: on this branch alone these folders still hold
+E1's signatures, and their owners have converted them on their own branches. So compare.py ends with 1 here. On a trial merge of
+blood/E1 with E2 22a409a0b8, E3 71c13dd943, E4 9db38fcdd4, E5 9c594763b4, E6 2120367639 and E7 4c81a4d0ea fields.py ends with 0:
+    fields: 2208 looked at in 20 folders, 420 types and 511 quotes compared, 517 say nothing of what they hold; 2194 constants equal; 0 wrong
+The compiler refuses two lines of that merge, ship/naval_air_details.blood:46 and ship/naval_air_efficiency_inputs.blood:36 (E5):
+they ask a moved field for its `offset`. With `original` there, `check apps/parity/E1 pkg/engine` says ok.
+
+wrong declarations: 23, one at a time, in a copy of the engine of blood/E3 at 4292478891: all found by fields.py. They
+are a field of a moved class as a private constant, under another owner's name, in a local, a call, a list, a record, a function's
+answer and a sum; and wrong values of constants, texts and lists.
+wrong values: 7 in one build, all found by the vectors: the limits of the walks of trees and content maps, one too high each, a plan
+without the order of its checks, a product that wraps, a withheld address taken for an empty list.
+18 more were found one at a time on the state before (1cf32e3ac8).
+python tools/blood.py test pkg/engine/memory pkg/engine/deploy: 48 passed on Windows, and the same with --guard; on Linux (Boat) 46
+passed, 2 are for Windows only. The made-up memories were last compared on Linux at 1cf32e3ac8.
+The linter has one piece of advice, on `Proof`, whose type parameter need not be Copy.
+reached by unit tests only: Memory.Live, Counted and Ahead, Known, Certified, Recent, SlotSet, Object.is_at, MovedShape.both,
+Shape.parts, Image.joined, mount_folder, mount_difference.
+cannot come up: `requested content address overflow`, `table address overflow`; compare.py says why.
+not judged by fields.py: offsets that only the running program knows (it prints them), and bare numbers that are no Field.
+catch_unwind: none in the Rust crates of this unit.
+speed: not timed.

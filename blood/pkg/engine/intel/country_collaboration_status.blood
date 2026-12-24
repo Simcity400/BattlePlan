@@ -1,0 +1,6 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct CountryCollaborationStatus {}
+
+pub fn CountryCollaborationStatus.walk_buffer(game_state: u64, mut output: Vec<CountryCollaborationDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

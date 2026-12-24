@@ -1,0 +1,16 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct ShipHullVariant {}
+
+@derive(Copy, Eq)
+pub struct HullVariantInputs {
+    pub definition_index: Option<i32>
+    pub module_count: Option<i32>
+    pub upgrade_level_sum: Option<i32>
+    pub module_priority_sum: Option<i32>
+    pub version: Option<u8>
+    pub organisation_marker: Option<i32>
+}
+
+pub fn ShipHullVariant.read_hull_variant(source: SelectedModelVariant, mut memo: ModelMemo) -> Option<HullVariantInputs> needs { engine.memory.Game } { sys.missing() }

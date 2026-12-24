@@ -1,0 +1,24 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalCombatAirBaseWings {}
+
+@derive(Copy, Eq)
+pub struct NavalCombatAirBaseWingsRow { pub base: u64, pub wings_start: u64, pub wings_len: u64 }
+
+@derive(Eq)
+pub struct NavalCombatAirBaseWingsWalk { pub outcome: engine.memory.Outcome, pub wings_len: u64, pub required_wings: u64 }
+
+pub struct UniqueHandles {}
+
+pub fn NavalCombatAirBaseWings.walk(base_handles: UniqueHandles, mut rows: Vec<NavalCombatAirBaseWingsRow>, mut wings: Vec<u64>) -> NavalCombatAirBaseWingsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn NavalCombatAirBaseWingsRow.key(row: NavalCombatAirBaseWingsRow) -> u64 { sys.missing() }
+pub fn UniqueHandles.try_with_capacity(capacity: u64) -> UniqueHandles { sys.missing() }
+pub fn UniqueHandles.clear(mut handles: UniqueHandles) { sys.missing() }
+pub fn UniqueHandles.try_insert(mut handles: UniqueHandles, handle: u64) { sys.missing() }
+pub fn UniqueHandles.as_slice(handles: UniqueHandles) -> [u64] from { handles } { sys.missing() }
+pub fn UniqueHandles.len(handles: UniqueHandles) -> u64 { sys.missing() }
+pub fn UniqueHandles.is_empty(handles: UniqueHandles) -> bool { sys.missing() }
+pub fn UniqueHandles.capacity(handles: UniqueHandles) -> u64 { sys.missing() }
+pub fn UniqueHandles.try_reserve(mut handles: UniqueHandles, capacity: u64) { sys.missing() }
+pub fn UniqueHandles.allocated_bytes(handles: UniqueHandles) -> u64 { sys.missing() }

@@ -1,0 +1,52 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirWing {}
+
+@derive(Eq)
+pub struct AirWingRow {
+    pub id: u64
+    pub owner: u32
+    pub owner_pointer: u64
+    pub owner_slot: u32
+    pub pool_ordinal: u32
+    pub country_override: i32
+    pub air_base: u64
+    pub base_override: u64
+    pub planes: i32
+    pub acquired_manpower: Option<i32>
+    pub exile_country: Option<i32>
+    pub mission_mask: u32
+    pub mission_region: Option<u32>
+    pub region_pointer: u64
+    pub base_range_raw: i64
+    pub ace: u64
+    pub mission_active: u8
+    pub eligibility_veto: u8
+    pub eligibility_counter: i32
+    pub eligibility_limit: i32
+    pub attached_orders_group: Option<u64>
+    pub attached_group_pointer: u64
+    pub name: Option<(u64, u64)>
+    pub pool_subunit: Option<u32>
+    pub raid_reference: Option<RaidReference>
+    pub strategic_bombing_raw: Option<i64>
+    pub replacement_setting: Option<u8>
+    pub map_flags: Option<u32>
+    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs>
+}
+
+@derive(Copy, Eq)
+pub struct CumulativeRow { pub id: u64, pub accidents: i32, pub experience: i64 }
+
+@derive(Eq)
+pub struct ScoreLeaf { pub id: u64, pub planes: Result<i32, engine.memory.Refused>, pub score_stat: Option<(i8, [u8; 16], i64)> }
+
+@derive(Copy, Eq)
+pub struct WingMembership { pub wing: u64, pub group: u64 }
+
+pub fn AirWing.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirWing.equipment_pool(pointer: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirWing.name_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirWing.read_wing_membership(pointer: u64, wing: AirWingRow) -> WingMembership needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirWingRow.key(row: AirWingRow) -> u64 { sys.missing() }

@@ -1,0 +1,17 @@
+namespace engine.projects
+
+@derive(Copy, Eq)
+pub struct ManpowerRow { pub controller: u32, pub occupied: u32, pub state: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+
+@derive(Eq)
+pub struct StateGarrisonDataRow {
+    pub controller: u32
+    pub occupied: u32
+    pub state: u32
+    pub required_manpower: i32
+    pub strength_ratio: i64
+    pub garrison_required: i64
+    pub serialized_flag: u8
+    pub equipment: Option<(u64, u64)>
+    pub equipment_failure: Option<str>
+}

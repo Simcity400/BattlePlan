@@ -1,0 +1,16 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct TechnologySharingGroup {}
+
+@derive(Copy, Eq)
+pub struct MemberRow { pub group: u32, pub ordinal: u32, pub country: u32, pub bonus: i64 }
+
+@derive(Copy, Eq)
+pub struct TechnologySharingGroupRow { pub id: u32, pub base_bonus: i64, pub member_count: u32 }
+
+@derive(Eq)
+pub struct TechnologySharingGroupWalk { pub groups: engine.memory.Outcome, pub members: engine.memory.Outcome }
+
+pub fn TechnologySharingGroup.count(game_state: u64) -> TechnologySharingGroupWalk needs { engine.memory.Game } { sys.missing() }
+pub fn TechnologySharingGroup.walk(game_state: u64, mut groups: Vec<TechnologySharingGroupRow>, mut members: Vec<MemberRow>) -> TechnologySharingGroupWalk needs { engine.memory.Game } { sys.missing() }

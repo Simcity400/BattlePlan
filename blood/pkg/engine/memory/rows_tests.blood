@@ -1,0 +1,116 @@
+namespace engine.memory
+
+@derive(Copy)
+struct Army {}
+priv const Army.HANDLE: Field<Army, u64> = Field { offset: 0 }
+priv const Army.OWNER: Field<Army, u32> = Field { offset: 0x10 }
+priv const Army.BLOCK: u64 = 0x20
+priv const ARMIES: Shape<Army> = Shape.new([Army.HANDLE.part(), Army.OWNER.part(), Part { from: Army.BLOCK, length: 16 }])
+
+priv fn at<T>(offset: u64) -> Field<Army, T> { Field { offset } }
+
+test "gathered values come only from the bytes of whole rows" {
+    let object = [i.to_u8() for i in 0u64..0x30]
+    provide { Memory.Recorded(Image.at(0x1000, object.clone())) } {
+        let rows = gather([0x1000, 0, 0x1000], ARMIES)
+        assert rows.len() == 3 && rows.is_whole(0) && !rows.is_whole(1) && rows.is_whole(2)
+        assert ARMIES.stride() == 28
+        for offset in [0u64, 4, 0x10, 0x20, 0x2c] { assert rows.get(0, at<u32>(offset)) == .Some(std.bytes.load_u32_le(object, offset)) }
+        for offset in [5u64, 8, 0xe, 0x11, 0x1e, 0x2d, 0x30] { assert rows.get(0, at<u32>(offset)).is_none() }
+        assert rows.get(0, at<u64>(0x10)).is_none()
+        assert rows.get(1, at<u32>(0)).is_none() && rows.bytes(1, 0, 4).is_none()
+        assert rows.get(2, Army.HANDLE) == .Some(0x0706_0504_0302_0100)
+        let .Some(block) = rows.bytes(0, Army.BLOCK, 16) else { fail Refused { why: "no block" } }
+        assert block == object[0x20..0x30]
+        assert rows.bytes(0, Army.BLOCK, 17).is_none()
+    }
+}
+
+test "a row that is not whole is read field by field" {
+    // The second army ends behind its owner.
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
+        let rows = gather_table(0x1000, 0x30, 2, ARMIES)
+        assert rows.is_whole(0) && !rows.is_whole(1) && rows.object(1).address == 0x1030
+        assert rows.get(1, Army.OWNER).is_none()
+        assert rows.read(1, Army.OWNER) == .Some(0x4342_4140)
+        assert rows.read(1, at<u64>(0x20)).is_none()
+        provide { Memory.Counted } {
+            assert rows.read(0, Army.OWNER) == .Some(0x1312_1110)
+            assert Counts.take() == ReadCounts {}
+        }
+    }
+}
+
+test "rows read ahead answer once for all, and the rest goes to the game" {
+    let words: Vec<u8> = []
+    for word in [0x1200u64, 0x1300, 0x1400, 0x1500] { words.push_u64_le(word) }
+    let pointer: Shape<Army> = Shape.new([Part { from: 0, length: 8 }])
+    provide { Memory.Recorded(Image.at(0x1000, words.clone())) } {
+        // The second is missing from the copy and is read from the game each time.
+        let held = gather([0x1010, 0x1000, 0, 0x5000], pointer).into_held()
+        provide { Memory.Counted } {
+            let _ = Counts.take()
+            provide { Memory.Ahead(held) } {
+                assert read<u64>(0x1000) == .Some(0x1200) && read<u64>(0x1010) == .Some(0x1400) && read<u8>(0x1011) == .Some(0x14)
+                assert Counts.take() == ReadCounts {}
+                assert read<u64>(0x1008) == .Some(0x1300) && read<u64>(0x1018) == .Some(0x1500)
+                assert Counts.take().words == 2
+                let page: [u8; 24] = [0; 24]
+                assert Memory.copy(0x1000, mut page) && page == words[..24]
+                assert Counts.take().copies == 1
+                assert Memory.copy(0x1010, mut page[..8]) && page[..8] == words[16..24]
+                assert Counts.take().copies == 0
+                assert read<u64>(0x5000).is_none() && read<u64>(8).is_none()
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct Wing {}
+priv const Wing.POOL: Field<Wing, u32> = Field { offset: 4 }
+priv const Wing.FUEL: Moved<Wing, i64> = Moved { original: 0x10 }
+priv const Wing.WINGS: Moved<Wing, List> = Moved { original: 0x18 }
+priv const WINGS: MovedShape<Wing> = MovedShape.new([Wing.POOL.part()], [Wing.WINGS.span(List.HEADER), Wing.FUEL.part()])
+
+/// A wing at 0x1000. Postern 1.20.2 has the number 77 in front of its fuel.
+priv fn made_wing(is_postern: bool) -> Image {
+    let bytes: Vec<u8> = []
+    for word in [5u64 << 32, 0] { bytes.push_u64_le(word) }
+    if is_postern { bytes.push_u64_le(77) }
+    bytes.push_u64_le(-125_003i64.to_u64())
+    for word in [0x4000u64, 2 << 32 | 3, 0] { bytes.push_u64_le(word) }
+    Image.at(0x1000, bytes)
+}
+
+test "moved fields are read where the game at hand keeps them" {
+    let wing: Object<Wing> = Object { address: 0x1000 }
+    for is_postern in [false, true] {
+        provide { Memory.Recorded(made_wing(is_postern)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }) } {
+            assert Wing.FUEL.now().offset == (if is_postern { 0x18u64 } else { 0x10 })
+            assert wing.read(Wing.FUEL.now()) == .Some(-125_003)
+            assert wing.list(Wing.WINGS.now(), 8) == .Some(List { data: 0x4000, count: 2 })
+            let rows = gather([0x1000, 0x2000], WINGS.now())
+            assert rows.is_whole(0) && !rows.is_whole(1)
+            assert rows.get(0, Wing.POOL) == .Some(5) && rows.get(0, Wing.FUEL.now()) == .Some(-125_003)
+            let .Some(header) = rows.bytes(0, Wing.WINGS.now().offset, List.HEADER) else { fail Refused { why: "no list" } }
+            assert List.from_header(header, 8) == .Some(List { data: 0x4000, count: 2 })
+        }
+    }
+    // On the wrong build the same reader finds its neighbours.
+    provide { Memory.Recorded(made_wing(true)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        assert wing.read(Wing.FUEL.now()) == .Some(77)
+    }
+}
+
+test "parts in any order move when they lie at the new number or behind it" {
+    let mixed: MovedShape<Wing> = MovedShape.behind([Part { from: 0x10, length: 8 }, Wing.POOL.part(), Part { from: 0x18, length: 16 }], 0x10)
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert mixed.now().parts() == [Part { from: 0x10, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x18, length: 16 }] }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert mixed.now().parts() == [Part { from: 0x18, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x20, length: 16 }] }
+}
+
+test "both rows of a moved shape are equally long unless a part grew" {
+    let grown: MovedShape<Wing> = MovedShape.both(Shape.new([Part { from: 0, length: 0x18 }]), Shape.new([Part { from: 0, length: 0x20 }]))
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x20 }
+}

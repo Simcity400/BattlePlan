@@ -1,0 +1,25 @@
+namespace engine.ship
+
+@derive(Eq)
+pub struct FreshEtaInputs {
+    pub sample_hour: i32
+    pub base_speed: Result<i64, engine.memory.Refused>
+    pub speed_modifier: Result<i64, engine.memory.Refused>
+    pub terrain_class: Result<i32, engine.memory.Refused>
+    pub modified_range: Result<i64, engine.memory.Refused>
+    pub exiled: Result<u8, engine.memory.Refused>
+    pub strategic_redeployment: Result<u8, engine.memory.Refused>
+}
+
+@derive(Eq)
+pub struct HeldCensus {
+    pub receiver: u64
+    pub address: u64
+    pub keys: Vec<u32>
+    pub values: Vec<engine.memory.ModifierValue>
+    pub certificate: (u64, u64)
+}
+
+pub struct TaskForceFreshEtaCensuses { pub held: Vec<HeldCensus>, pub certify: (u64) -> Option<(u64, u64)>, pub log: Vec<HeldCensus> }
+
+pub fn HeldCensus.identity(census: HeldCensus) -> (u64, u64, Vec<u32>) { sys.missing() }

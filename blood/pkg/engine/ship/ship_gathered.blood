@@ -1,0 +1,66 @@
+namespace engine.ship
+
+pub struct GatheredMemory {}
+
+pub struct HeldShip {}
+
+pub struct HeldVariant {}
+
+pub struct ShipFields {}
+
+pub enum ShipGatheredLookup { Served(Vec<u8>), Failed, Source }
+
+pub struct SwitchedLayout {}
+
+pub struct SwitchedObject {}
+
+@derive(Eq)
+pub struct TaskForceFields {
+    pub pointer: u64
+    pub vtable: u64
+    pub handle: u64
+    pub roster_owner: u32
+    pub location: u64
+    pub fleet: u64
+    pub mine_exposure: u64
+    pub modifiers: u64
+    pub influences_count: Option<u32>
+}
+
+pub trait ShipGatheredServed {
+    fn lookup(own: Self, address: u64, len: u64) -> ShipGatheredLookup
+    fn bounds(own: Self) -> Option<(u64, u64)> { sys.missing() }
+}
+
+pub fn HeldShip.variants_complete(ship: HeldShip) -> bool { sys.missing() }
+pub fn HeldShip.revalidation_complete(ship: HeldShip) -> bool { sys.missing() }
+pub fn HeldShip.variants(ship: HeldShip) -> [HeldVariant; 8] { sys.missing() }
+pub fn HeldShip.task_force(ship: HeldShip) -> u64 { sys.missing() }
+pub fn HeldShip.carrier_air_base(ship: HeldShip) -> u64 { sys.missing() }
+pub fn HeldShip.medal_store(ship: HeldShip) -> u64 { sys.missing() }
+pub fn HeldShip.accumulators(ship: HeldShip) -> [u64; 2] { sys.missing() }
+pub fn HeldShip.same(ship: HeldShip, other: HeldShip) -> bool { sys.missing() }
+pub fn HeldShip.same_model(ship: HeldShip, other: HeldShip, class_id: i32) -> bool { sys.missing() }
+pub fn HeldVariant.pointer(variant: HeldVariant) -> u64 { sys.missing() }
+pub fn HeldVariant.same(variant: HeldVariant, other: HeldVariant) -> bool { sys.missing() }
+pub fn HeldVariant.complete(variant: HeldVariant) -> bool { sys.missing() }
+pub fn ShipFields.new() -> ShipFields needs { exe.sites.Sites } { sys.missing() }
+pub fn ShipFields.enable_naval_power(mut fields: ShipFields) { sys.missing() }
+pub fn ShipFields.visit(mut fields: ShipFields, ship: u64) needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.visit_held(mut fields: ShipFields, held: HeldShip) needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.visit_held_certified(mut fields: ShipFields, held: HeldShip) needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.task_force(fields: ShipFields) -> Option<TaskForceFields> { sys.missing() }
+pub fn ShipFields.game_state(fields: ShipFields) -> Option<u64> { sys.missing() }
+pub fn ShipFields.held(fields: ShipFields) -> HeldShip { sys.missing() }
+pub fn ShipFields.held_variants_unchanged(mut fields: ShipFields, held: HeldShip) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.held_variant_unchanged(mut fields: ShipFields, held: HeldVariant) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.same_variants(fields: ShipFields, held: HeldShip) -> bool { sys.missing() }
+pub fn ShipFields.ensure_globals(mut fields: ShipFields) needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.task_force_at(mut fields: ShipFields, pointer: u64) -> Option<TaskForceFields> needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.gather_task_forces(mut fields: ShipFields, pointers: [u64], mut out: [Option<TaskForceFields>]) needs { engine.memory.Game } { sys.missing() }
+pub fn ShipFields.visit_location(mut fields: ShipFields) needs { engine.memory.Game } { sys.missing() }
+pub fn SwitchedLayout.new(move spans: Vec<(u64, u64)>) -> SwitchedLayout { sys.missing() }
+pub fn SwitchedObject.new(fields: SwitchedLayout) -> SwitchedObject needs { engine.memory.Game } { sys.missing() }
+pub fn SwitchedObject.select_batch(object: SwitchedObject, pointers: [u64]) -> bool { sys.missing() }
+pub fn SwitchedObject.select(object: SwitchedObject, pointer: u64) { sys.missing() }
+pub fn SwitchedObject.complete(object: SwitchedObject) -> bool { sys.missing() }

@@ -1,0 +1,4 @@
+namespace engine.research
+
+@derive(Copy, Eq)
+pub struct ArmyUpgradeRequestRow { pub country: u32, pub army: u64, pub ordinal: u32, pub equipment: u64, pub request_raw: i64, pub total_raw: i64 }

@@ -1,0 +1,48 @@
+/// How the game shows a modifier's value.
+namespace game.values.modifiers
+
+pub const PERCENT_TIMES_HUNDRED: u32 = 1
+pub const POSITIVE_IS_GOOD: u32 = 2
+pub const NEUTRAL: u32 = 4
+pub const NO_PLUS: u32 = 8
+pub const CLAMP_MAXIMUM: u32 = 16
+pub const BOOLEAN: u32 = 32
+pub const PERCENT: u32 = 128
+priv const LISTED_AT_ZERO: u32 = 256
+
+@derive(Copy, Eq)
+pub enum Tone { Good, Bad, Neutral }
+@derive(Eq)
+pub enum Shown { Number { text: str, tone: Tone }, YesNo { yes: bool, tone: Tone } }
+
+pub fn clamped(flags: u32, raw: i64) -> i64 { if flags & CLAMP_MAXIMUM != 0 { std.num.clamp(raw, 0, game.values.fixed5.SCALE) } else { raw } }
+pub fn applied(flags: Option<u32>, raw: i64) -> i64 { if flags is .Some(own) { clamped(own, raw) } else { 0 } }
+
+@derive(Copy, Eq, Default)
+pub struct Operands { pub flags: u32, pub selector: u32, pub eligibility_flags: u32 }
+
+pub fn Operands.enabled(operands: Operands) -> bool { operands.selector == 0 || operands.selector & operands.eligibility_flags != 0 }
+pub fn Operands.effective(operands: Operands, raw: i64) -> i64 { if operands.enabled() { clamped(operands.flags, raw) } else { 0 } }
+
+/// The value to list, or nothing for a zero that the game leaves out.
+pub fn listed(flags: u32, raw: i64) -> Option<i64> {
+    let value = clamped(flags, raw)
+    if value != 0 || flags & LISTED_AT_ZERO != 0 { .Some(value) } else { .None }
+}
+
+/// `invert`: a gain is bad here. `plus`: write the sign even when the modifier leaves it out.
+pub fn shown(flags: u32, definition_precision: i32, precision: i32, value: i64, plus: bool, invert: bool) -> Shown {
+    let good = (flags & POSITIVE_IS_GOOD != 0) != invert
+    let tone: Tone = if flags & NEUTRAL != 0 || value == 0 { .Neutral } else if good == (value > 0) { .Good } else { .Bad }
+    if flags & BOOLEAN != 0 { return .YesNo { yes: value != 0, tone } }
+    let text = if value > 0 && (plus || flags & NO_PLUS == 0) { "+" } else { "" }
+    let digits = std.num.min(precision, definition_precision)
+    text.push(if flags & PERCENT_TIMES_HUNDRED != 0 {
+        game.values.fixed5.fixed5_percent(value, digits, true)
+    } else if flags & PERCENT != 0 {
+        game.values.fixed5.fixed5_percent(value, digits, false)
+    } else {
+        game.values.fixed5.fixed5_to_string(value, digits)
+    })
+    .Number { text, tone }
+}

@@ -1,0 +1,33 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct StrategicOperatives {}
+
+@derive(Copy, Eq)
+pub struct StrategicOperativesEntry { pub operative: u64, pub owner: u32, pub value: i64, pub tension: i64 }
+
+@derive(Eq)
+pub struct StrategicOperativesRow {
+    pub mission_counts: [u64; 5]
+    pub native_pointer: u64
+    pub country: u32
+    pub slot: u32
+    pub mission_activity: i64
+    pub operation_activity: i64
+    pub entries_start: u64
+    pub trade_len: u64
+    pub pressure_len: u64
+}
+
+@derive(Eq)
+pub struct StrategicOperativesWalk {
+    pub outcome: engine.memory.Outcome
+    pub objects: Option<engine.memory.List>
+    pub entries_len: u64
+    pub required_entries: u64
+}
+
+pub fn StrategicOperatives.count(game_state: u64) -> StrategicOperativesWalk needs { engine.memory.Game } { sys.missing() }
+pub fn StrategicOperatives.trade_influence(game: u64, countries: engine.country.CountryReader, target: u32, owner: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicOperatives.walk(game_state: u64, mut output: Vec<StrategicOperativesRow>, mut entries: Vec<StrategicOperativesEntry>) -> StrategicOperativesWalk needs { engine.memory.Game } { sys.missing() }
+pub fn StrategicOperativesEntry.key(entry: StrategicOperativesEntry) -> (u8, u32, u64) { sys.missing() }

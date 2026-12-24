@@ -1,0 +1,131 @@
+/// When wars began and ended and who gave up, from one read of the recording to the next.
+namespace game.model.war_transitions
+
+pub const ATTACKING_LINK_MISSING: str = "The attacking country has no resolved link at the war start"
+pub const DEFENDING_LINK_MISSING: str = "The defending country has no resolved link at the war start"
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct WarRelation { pub first_country: u32, pub second_country: u32, pub start_hour: i32, pub end_hour: i32, pub first_was_instigator: u8 }
+@derive(Copy, Eq, Ord, Hash)
+pub struct WarStartEvent { pub hour: i32, pub attacking: u32, pub defending: u32 }
+@derive(Copy, Eq, Ord, Hash)
+pub struct CapitulationReading { pub country: u32, pub capitulated: u8, pub capitulated_hour: i32 }
+@derive(Copy, Eq, Ord, Hash)
+pub struct CapitulationEvent { pub hour: i32, pub country: u32 }
+
+@derive(Copy, Eq, Hash)
+pub enum MissingParty { NoLink, NoCountry }
+/// A side of a war: the game's raw link, and the country behind it where it is known.
+@derive(Copy, Eq, Hash)
+pub struct WarParty { pub raw: u32, pub id: Option<u32>, pub slot: Option<u32>, pub missing: Option<MissingParty> }
+@derive(Copy, Eq, Hash)
+pub struct WarEnd { pub hour: i32, pub parties: [WarParty; 2], pub slots_at_end: [Option<u32>; 2] }
+/// `ambiguous`: a war may have ended, but its countries could not be told apart.
+@derive(Eq, Default)
+pub struct WarEndStep { pub ends: Vec<WarEnd>, pub ambiguous: bool }
+@derive(Copy, Eq, Hash)
+pub struct NativeParty { pub reference: u32, pub id: Option<u32>, pub slot: Option<u32> }
+/// The end of a war as the game itself told it.
+@derive(Copy, Eq, Hash)
+pub struct NativeWarEnd { pub hour: i32, pub observed: i32, pub actor: NativeParty, pub target: NativeParty }
+
+pub fn relation_ongoing(start_hour: i32, end_hour: i32, hour: i32) -> bool { end_hour <= start_hour || hour < end_hour }
+
+/// The wars that began since the last look, sorted. `seen` keeps both countries and the start.
+pub fn war_starts(mut seen: Set<(u32, u32, i32)>, min_hour: i32, relations: [WarRelation]) -> Vec<WarStartEvent> {
+    let out: Vec<WarStartEvent> = []
+    for relation in relations {
+        let fresh = seen.insert((relation.first_country, relation.second_country, relation.start_hour))
+        if !fresh || relation.start_hour < min_hour { continue }
+        let (attacking, defending) = if relation.first_was_instigator != 0 { (relation.first_country, relation.second_country) } else { (relation.second_country, relation.first_country) }
+        out.push(WarStartEvent { hour: relation.start_hour, attacking, defending })
+    }
+    out.sort()
+    out
+}
+/// Why a side of a new war has no name, attacker first; nothing when neither has one.
+pub fn war_start_missing(attacking_known: bool, defending_known: bool) -> Option<[Option<str>; 2]> {
+    if !attacking_known && !defending_known { return .None }
+    let attacking: Option<str> = if attacking_known { .None } else { .Some(ATTACKING_LINK_MISSING) }
+    let defending: Option<str> = if defending_known { .None } else { .Some(DEFENDING_LINK_MISSING) }
+    .Some([attacking, defending])
+}
+/// The capitulations since the last look, sorted. `seen` keeps the country and the hour.
+pub fn capitulations(mut seen: Set<(u32, i32)>, min_hour: i32, rows: [CapitulationReading]) -> Vec<CapitulationEvent> {
+    let out: Vec<CapitulationEvent> = []
+    for row in rows {
+        if row.capitulated == 0 { continue }
+        let fresh = seen.insert((row.country, row.capitulated_hour))
+        if fresh && row.capitulated_hour >= min_hour { out.push(CapitulationEvent { hour: row.capitulated_hour, country: row.country }) }
+    }
+    out.sort()
+    out
+}
+
+/// The one country of a slot, or the one of several that is asked for.
+pub fn country_for_slot(ids: [u32], preferred: u32) -> Option<u32> {
+    if ids.len() == 1 { return .Some(ids[0]) }
+    for id in ids { if id == preferred { return .Some(id) } }
+    .None
+}
+pub fn resolve_war_party(raw: u32, link_slot: u32 -> Option<u32>, country_at_slot: (u32, u32) -> Option<u32>) -> WarParty {
+    let .Some(slot) = link_slot(raw) else { return WarParty { raw, id: .None, slot: .None, missing: .Some(.NoLink) } }
+    let id = country_at_slot(slot, raw)
+    WarParty { raw, id, slot: .Some(slot), missing: if id is .Some(_) { .None } else { .Some(.NoCountry) } }
+}
+
+/// The wars of `candidates` that no active one can still be. `before` and `now` say who is behind a raw link at the
+/// last read and at this one.
+pub fn war_ends(hour: i32, candidates: [(u32, u32)], active: [(u32, u32)], before: u32 -> WarParty, now: u32 -> WarParty, slot_at_end: WarParty -> Option<u32>) -> WarEndStep {
+    let step = WarEndStep { ends: [], ambiguous: false }
+    if candidates.len() == 0 { return step }
+    // The wars that go on: those between two known countries, and those of which a side is not known.
+    let going: Set<(u32, u32)> = Set.new()
+    let partial: Vec<(Option<u32>, Option<u32>)> = []
+    for (a, b) in active {
+        let (first, second) = (now(a).id, now(b).id)
+        if first is .Some(x) && second is .Some(y) { let _ = going.insert(sorted(x, y)) } else { partial.push((first, second)) }
+    }
+    let told: Set<(bool, (u32, u32))> = Set.new()
+    for (a, b) in candidates {
+        let (first, second) = (before(a), before(b))
+        let ended = false
+        if first.id is .Some(x) && second.id is .Some(y) {
+            if going.contains(sorted(x, y)) { continue }
+            if partial.any({ other => may_match(first.id, second.id, other) }) { step.ambiguous = true } else { ended = told.insert((true, sorted(x, y))) }
+        } else if partial.any({ other => may_match(first.id, second.id, other) }) || any_going(going, first.id, second.id) {
+            step.ambiguous = true
+        } else {
+            ended = told.insert((false, sorted(a, b)))
+        }
+        if ended { step.ends.push(WarEnd { hour, parties: [first, second], slots_at_end: [slot_at_end(first), slot_at_end(second)] }) }
+    }
+    step
+}
+priv fn sorted(a: u32, b: u32) -> (u32, u32) { (std.num.min(a, b), std.num.max(a, b)) }
+/// Whether both can be the same country. An unknown one can be any.
+priv fn may_be(a: Option<u32>, b: Option<u32>) -> bool { a is .None || b is .None || a == b }
+priv fn may_match(a: Option<u32>, b: Option<u32>, other: (Option<u32>, Option<u32>)) -> bool { (may_be(a, other.0) && may_be(b, other.1)) || (may_be(a, other.1) && may_be(b, other.0)) }
+priv fn any_going(going: Set<(u32, u32)>, a: Option<u32>, b: Option<u32>) -> bool {
+    for (x, y) in going.items_view() { if may_match(a, b, (.Some(x), .Some(y))) { return true } }
+    false
+}
+/// Whether the game told of this very end.
+pub fn war_end_matches_native(end: WarEnd, native: NativeWarEnd) -> bool {
+    if native.hour != end.hour && native.hour != end.hour.wrapping_sub(1) { return false }
+    let at_end = native.hour == end.hour
+    (is_party(end, 0, native.actor, at_end) && is_party(end, 1, native.target, at_end)) || (is_party(end, 0, native.target, at_end) && is_party(end, 1, native.actor, at_end))
+}
+/// The countries decide where both are known, then the raw link, then the slot at the hour the game names.
+priv fn is_party(end: WarEnd, side: u64, told: NativeParty, at_end: bool) -> bool {
+    let party = end.parties[side]
+    if party.id is .Some(own) && told.id is .Some(other) { return own == other }
+    if told.reference != 0 && party.raw == told.reference { return true }
+    told.slot is .Some(_) && told.slot == (if at_end { end.slots_at_end[side] } else { party.slot })
+}
+/// The first hour at which the game's own word for this end was read.
+pub fn superseded_by_native(end: WarEnd, native_ends: [NativeWarEnd]) -> Option<i32> {
+    let first: Option<i32> = .None
+    for native in native_ends { if war_end_matches_native(end, native) { first = .Some(std.num.min(first ?? native.observed, native.observed)) } }
+    first
+}

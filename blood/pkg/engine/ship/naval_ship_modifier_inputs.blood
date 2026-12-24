@@ -1,0 +1,51 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalShipModifierInputs {}
+
+@derive(Eq)
+pub struct ContextRow {
+    pub task_force: u64
+    pub country: u32
+    pub commander: u64
+    pub ship_class: u32
+    pub subunit: u32
+    pub weapon_bases: [i64; 5]
+    pub weather_factor: i64
+    pub fuel: [i64; 2]
+    pub night: i64
+    pub formation_flags: u64
+    pub detection_base: i64
+    pub air_base: u64
+    pub air_base_maximum: i32
+    pub air_detection_base: i64
+    pub terrain_name: Vec<u8>
+    pub sources: [u64; 2]
+}
+
+pub struct InfluenceBuffers { pub sources: Vec<SourceRow>, pub terms: Vec<ModifierTerm>, pub lengths: [u64; 2], pub required: [u64; 2] }
+
+@derive(Copy, Eq)
+pub struct ModifierTerm { pub key: u32, pub raw: i64, pub metadata_flags: u32, pub feature_selector: u32 }
+
+pub struct SourceMemo {}
+
+@derive(Eq)
+pub struct SourceRow {
+    pub scope: u8
+    pub index: u32
+    pub selector: u32
+    pub reference: u64
+    pub weights: [i64; 2]
+    pub movement: i64
+    pub dynamic_keys: [u32; 2]
+    pub terms: [u64; 2]
+    pub accumulator: u64
+}
+
+pub struct TermMetadata {}
+
+pub fn NavalShipModifierInputs.capture_influence(wrapper: u64, index: u32, mut buffers: InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalShipModifierInputs.influence_demand(wrapper: u64) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalShipModifierInputs.visit_sources(game: u64, ship: u64, side: u64, mut doctrine_keys: engine.memory.Recent<u32, [u32; 2]>, mut memo: Option<SourceMemo>, emit: (SourceRow, Option<u64>) -> () fails E) -> ContextRow needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn TermMetadata.unkept() -> TermMetadata { sys.missing() }

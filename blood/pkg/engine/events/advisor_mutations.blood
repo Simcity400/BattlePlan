@@ -1,0 +1,8 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct AdvisorMutations {}
+
+pub fn AdvisorMutations.mutations() -> [AdvisorMutationsMutationSite; 11] { sys.missing() }
+
+pub struct AdvisorMutationsMutationSite { pub name: str, pub rva: exe.Rva }

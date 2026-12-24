@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ShipRefitProductionLine {}
+
+pub const ShipRefitProductionLine.REFERENCE_TYPE: u32 = 71
+pub const ShipRefitProductionLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8c60 }

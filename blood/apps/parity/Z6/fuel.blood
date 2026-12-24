@@ -1,0 +1,155 @@
+/// The fuel of every country: what it holds, what came in and went out in the last 24 hours, and who used it.
+namespace parity_z6
+
+/// The game's `CCountryFuelStatus`.
+@derive(Copy)
+struct Status {}
+
+priv const FUEL_STATUS: engine.memory.Field<Country, engine.memory.Object<Status>> = engine.memory.Field { offset: 0x1580 }
+priv const SURRENDER_TARGET: engine.memory.Field<Country, u32> = engine.memory.Field { offset: 0xc }
+
+priv const Status.VTABLE: engine.memory.Field<Status, u64> = engine.memory.Field { offset: 0 }
+priv const Status.CURRENT: engine.memory.Field<Status, i64> = engine.memory.Field { offset: 0x08 }
+priv const Status.MAXIMUM: engine.memory.Field<Status, i64> = engine.memory.Field { offset: 0x10 }
+priv const Status.LEND_LEASE_GAIN: engine.memory.Field<Status, i64> = engine.memory.Field { offset: 0x28 }
+priv const Status.COUNTRY: engine.memory.Field<Status, u64> = engine.memory.Field { offset: 0xe0 }
+/// Arrays of consumers and of the hours of the last day.
+priv const CONSUMERS: u64 = 0x48
+priv const HOURS: u64 = 0xb0
+
+priv const CONSUMER_BYTES: u64 = 0x18
+priv const MOST_CONSUMERS: u32 = 3
+priv const HOUR_BYTES: u64 = 0x50
+priv const HOUR_COUNT: u32 = 24
+
+/// Key of `CCountryFuelStatus`'s method table in the site table.
+const FUEL_STATUS_SITE: u64 = 0x02a0_7068
+
+/// Where this build of the game keeps the two method tables.
+@derive(Copy)
+struct Tables { country: u64, fuel_status: u64 }
+
+/// Amounts are the game's own raw numbers. The sums run over the last 24 hours.
+@derive(Eq)
+struct Row {
+    country: u32
+    country_instance: Option<u32>
+    current: i64
+    maximum: i64
+    lend_lease_gain: i64
+    gained: i64
+    consumed: i64
+    other: i64
+    received: [i64; 3]
+}
+
+@derive(Copy, Eq)
+struct ConsumerRow {
+    country: u32
+    index: u32
+    priority: i32
+    requested: i64
+    received: i64
+}
+
+/// Both tables of one hour. One can fail without the other; `.Some(why)` then names the first reason.
+struct Hour {
+    rows: Vec<Row>
+    rows_failed: Option<str>
+    consumers: Vec<ConsumerRow>
+    consumers_failed: Option<str>
+}
+
+fn Hour.read(game: engine.memory.Object<GameState>, tables: Tables) -> Hour needs { engine.memory.Memory } {
+    let hour = Hour { rows: [], rows_failed: .None, consumers: [], consumers_failed: .None }
+    let read = try hour.read_countries(game, tables)
+    if read is .Err(engine.memory.Refused { why }) {
+        fail_first(mut hour.rows_failed, why)
+        fail_first(mut hour.consumers_failed, why)
+    }
+    hour
+}
+
+priv fn fail_first(mut failed: Option<str>, why: str) {
+    if failed is .None { failed = .Some(why.clone()) }
+}
+
+priv fn Hour.read_countries(mut hour: Hour, game: engine.memory.Object<GameState>, tables: Tables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let roster = Roster.read(game, tables.country)?
+    for entry in roster.entries { hour.read_country(entry, tables)? }
+    if roster.failed is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    if roster.entries.is_empty() { fail engine.memory.Refused { why: "fuel country table has no countries" } }
+}
+
+priv fn Hour.read_country(mut hour: Hour, entry: Entry, tables: Tables) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let country = entry.country
+    let status = country.read(FUEL_STATUS) ?? engine.memory.Object { address: 0 }
+    if status.address == 0 { fail engine.memory.Refused { why: "fuel status pointer unreadable or null" } }
+    let unreadable = "fuel status quantities unreadable"
+    if status.expect(Status.VTABLE, unreadable)? != tables.fuel_status { fail engine.memory.Refused { why: "fuel status vtable mismatch" } }
+    if status.expect(Status.COUNTRY, "fuel status country pointer unreadable")? != country.address { fail engine.memory.Refused { why: "fuel status country mismatch" } }
+    let current = status.expect(Status.CURRENT, unreadable)?
+    let maximum = status.expect(Status.MAXIMUM, unreadable)?
+    let lend_lease_gain = status.expect(Status.LEND_LEASE_GAIN, unreadable)?
+
+    let consumers = try read_consumers(status, entry.id)
+    match consumers {
+        .Ok(rows) => if hour.consumers_failed is .None { hour.consumers.append_copy(rows) }
+        .Err(engine.memory.Refused { why }) => fail_first(mut hour.consumers_failed, why)
+    }
+    let sums = try read_day(status)
+    match sums {
+        .Ok(sums) => if hour.rows_failed is .None {
+            hour.rows.push(Row {
+                country: entry.id, country_instance: country.read(SURRENDER_TARGET), current, maximum, lend_lease_gain
+                gained: sums[0], consumed: sums[1], other: sums[2], received: [sums[3], sums[4], sums[5]]
+            })
+        }
+        .Err(engine.memory.Refused { why }) => fail_first(mut hour.rows_failed, why)
+    }
+}
+
+priv fn read_consumers(status: engine.memory.Object<Status>, country: u32) -> Vec<ConsumerRow> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(array) = engine.memory.List.read(status.address.wrapping_add(CONSUMERS), CONSUMER_BYTES) else { fail engine.memory.Refused { why: "fuel consumer array header invalid" } }
+    if array.count > MOST_CONSUMERS { fail engine.memory.Refused { why: "fuel consumer count exceeds the engine's three consumers" } }
+    let count = array.count.to_u64()
+    let bytes: [u8; 72] = [0; 72]
+    if !engine.memory.Memory.copy(array.data, mut bytes[..count * CONSUMER_BYTES]) { fail engine.memory.Refused { why: "fuel consumer entries unreadable" } }
+    [ConsumerRow {
+        country, index: i.to_u32()
+        priority: std.bytes.load_u32_le(bytes, i * CONSUMER_BYTES).to_i32()
+        requested: std.bytes.load_u64_le(bytes, i * CONSUMER_BYTES + 0x08).to_i64()
+        received: std.bytes.load_u64_le(bytes, i * CONSUMER_BYTES + 0x10).to_i64()
+    } for i in 0..count]
+}
+
+/// Gained, consumed, other, and what the three consumers received, over the last 24 hours.
+priv fn read_day(status: engine.memory.Object<Status>) -> [i64; 6] needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let array = engine.memory.List.read(status.address.wrapping_add(HOURS), HOUR_BYTES) ?? engine.memory.List {}
+    if array.count != HOUR_COUNT { fail engine.memory.Refused { why: "fuel history ring header is not the constructed 24-entry ring" } }
+    let bytes: [u8; 1920] = [0; 1920]
+    if !engine.memory.Memory.copy(array.data, mut bytes) { fail engine.memory.Refused { why: "fuel history ring unreadable" } }
+    let offsets: [u64; 6] = [0x08, 0x10, 0x30, 0x38, 0x40, 0x48]
+    let sums: [i64; 6] = [0; 6]
+    for i in 0u64..6 {
+        let amounts: Vec<i64> = [std.bytes.load_u64_le(bytes, hour * HOUR_BYTES + offsets[i]).to_i64() for hour in 0..HOUR_COUNT.to_u64()]
+        let .Some(sum) = sum_of(amounts) else {
+            fail engine.memory.Refused { why: "fuel history ring sum exceeds i64" }
+        }
+        sums[i] = sum
+    }
+    sums
+}
+
+/// The sum of a few numbers, or `.None` when it does not fit. Sums on the way may be larger than it.
+priv fn sum_of(numbers: [i64]) -> Option<i64> {
+    let high: i64 = 0
+    let low: i64 = 0
+    for number in numbers {
+        high += number >> 32
+        low += number & 0xffff_ffff
+    }
+    high += low >> 32
+    if high < -0x8000_0000 || high > 0x7fff_ffff { return .None }
+    .Some((high << 32) | (low & 0xffff_ffff))
+}

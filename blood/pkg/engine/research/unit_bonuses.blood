@@ -1,0 +1,53 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct UnitBonuses {}
+
+pub struct UnitBonusesBuffers {
+    pub rows: Vec<UnitBonusesRow>
+    pub targets: Vec<UnitBonusesTarget>
+    pub grants: Vec<UnitBonusesGrant>
+    pub stats: Vec<UnitBonusesStat>
+    pub labels: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub struct UnitBonusesCounts { pub rows: u64, pub targets: u64, pub grants: u64, pub stats: u64, pub label_bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct UnitBonusesGrant {
+    pub category_token: u32
+    pub add: u8
+    pub display_as_percentage: u8
+    pub stats: engine.equipment.ReferencedDivisionTemplateSpan
+}
+
+@derive(Copy, Eq)
+pub struct UnitBonusesRow {
+    pub country: u32
+    pub ordinal: u32
+    pub source_kind: u8
+    pub source_id: u32
+    pub source_number: i32
+    pub label: engine.equipment.ReferencedDivisionTemplateSpan
+    pub targets: engine.equipment.ReferencedDivisionTemplateSpan
+}
+
+@derive(Copy, Eq)
+pub struct UnitBonusesStat { pub selector: u32, pub value_raw: i64 }
+
+@derive(Copy, Eq)
+pub struct UnitBonusesTarget {
+    pub category: bool
+    pub token: u32
+    pub combat_width_raw: i64
+    pub stats: engine.equipment.ReferencedDivisionTemplateSpan
+    pub grants: engine.equipment.ReferencedDivisionTemplateSpan
+}
+
+@derive(Eq)
+pub struct UnitBonusesWalk { pub outcome: engine.memory.Outcome, pub written: UnitBonusesCounts, pub required: UnitBonusesCounts }
+
+pub fn UnitBonuses.walk(game_state: u64, mut buffers: UnitBonusesBuffers) -> UnitBonusesWalk needs { engine.memory.Game } { sys.missing() }
+pub fn UnitBonusesBuffers.growing(mut rows: Vec<UnitBonusesRow>, mut values: Vec<i64>, mut requirements: Vec<LocalRequirement>, mut tokens: Vec<u32>, mut grants: Vec<UnitBonusesGrant>, mut grant_stats: Vec<UnitBonusesStat>, mut module_needs: Vec<ModuleNeed>) -> UnitBonusesBuffers { sys.missing() }
+pub fn UnitBonusesBuffers.demand() -> UnitBonusesBuffers { sys.missing() }

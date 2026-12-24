@@ -1,0 +1,38 @@
+/// What troops have grown used to, winter or desert, and what they wear for it.
+namespace game.land
+
+/// The category with the largest weight above zero. The first of equals stays.
+@derive(Copy, Eq)
+pub struct Strongest<C> { priv held: Option<(C, i64)> }
+
+pub fn Strongest.new<C: std.Copy>() -> Strongest<C> { Strongest { held: .None } }
+pub fn Strongest.offer<C: std.Copy>(mut strongest: Strongest<C>, category: C, weight: i64) {
+    let highest: i64 = if strongest.held is .Some(held) { held.1 } else { 0 }
+    if weight > highest { strongest.held = .Some((category, weight)) }
+}
+pub fn Strongest.winner<C: std.Copy>(strongest: Strongest<C>) -> Option<(C, i64)> { strongest.held }
+
+/// Whether the clothing shows. Wraps like the game's own.
+@overflow(wrap)
+pub fn shows(weight: i64, maximum: i64, show_at: i64) -> bool { weight >= maximum * show_at / 100_000 }
+
+/// What the weather leaves of the speed, in 1/100,000. Wraps like the game's own.
+@overflow(wrap)
+pub fn movement_factor(weight: i64, maximum: i64, category_factor: i64) -> i64 {
+    let one: i64 = 100_000
+    let share: i64 = 0xffff_ffff
+    if maximum != 0 && weight.to_u64() + 0x7fff_ffff_ffff_fffe <= 0xffff_ffff_ffff_fffc {
+        let raised = weight * one
+        share = if maximum == -1 { - raised } else { raised / maximum }
+    }
+    let scaled = share * category_factor / one
+    if scaled < 0 { one } else { one - std.num.min(scaled, one) }
+}
+
+/// The category that troops are dressed for, if any shows.
+pub fn camouflage<C: std.Copy>(entries: [(C, i64)], maximum: i64, show_at: i64) -> Option<C> {
+    let strongest = Strongest.new<C>()
+    for (category, weight) in entries { strongest.offer(category, weight) }
+    let (category, weight) = strongest.winner()?
+    if shows(weight, maximum, show_at) { .Some(category) } else { .None }
+}

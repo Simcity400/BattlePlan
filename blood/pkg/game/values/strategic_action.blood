@@ -1,0 +1,26 @@
+/// Whether a division may move by strategic redeployment.
+namespace game.values.strategic_action
+
+@derive(Copy, Eq, Default)
+pub struct StrategicRedeploymentInputs { pub country_modifier: i64, pub state_modifier: Option<i64>, pub friendly_state_modifier: Option<i64> }
+
+pub fn StrategicRedeploymentInputs.blocked(inputs: StrategicRedeploymentInputs) -> bool {
+    inputs.country_modifier != 0 || (inputs.state_modifier ?? 0) != 0 || (inputs.friendly_state_modifier ?? 0) != 0
+}
+
+@derive(Copy, Eq)
+pub enum StrategicActionFailure { Owner, CountryModifier, CurrentState, StateModifier, Friendly, FriendlyStateModifier }
+
+pub fn StrategicActionFailure.reason(failure: StrategicActionFailure) -> str {
+    match failure {
+        .Owner => "strategic action owner-country input unavailable"
+        .CountryModifier => "strategic action owner-country modifier unavailable"
+        .CurrentState => "strategic action current-state input unavailable"
+        .StateModifier => "strategic action roster-state modifier unavailable"
+        .Friendly => "strategic action friendly-controller input unavailable"
+        .FriendlyStateModifier => "strategic action friendly-state modifier unavailable"
+    }
+}
+
+@derive(Copy, Eq, Default)
+pub enum StrategicAction { @std.Default(default) Unreached, Available(StrategicRedeploymentInputs), Withheld(StrategicActionFailure) }

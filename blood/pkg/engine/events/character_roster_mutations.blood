@@ -1,0 +1,20 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct CharacterRosterMutations {}
+
+pub const CharacterRosterMutations.CLEAR: u64 = 1
+pub fn CharacterRosterMutations.mutations() -> [(AdvisorMutationsMutationSite, CharacterRosterMutationsDomain); 8] { sys.missing() }
+pub const CharacterRosterMutations.PUSH: u64 = 0
+pub const CharacterRosterMutations.SCIENTIST_ATTACH: u64 = 3
+pub const CharacterRosterMutations.SCIENTIST_BUILD: u64 = 2
+pub const CharacterRosterMutations.SCIENTIST_CLEAR: u64 = 4
+pub const CharacterRosterMutations.SCIENTIST_TRAIT_ADD: u64 = 5
+pub const CharacterRosterMutations.SCIENTIST_TRAIT_REMOVE: u64 = 6
+pub const CharacterRosterMutations.SCIENTIST_TRAIT_RESET: u64 = 7
+
+@derive(Copy, Eq)
+pub enum CharacterRosterMutationsDomain { Roster, Scientists }
+
+pub fn CharacterRosterMutationsDomain.structure(domain: CharacterRosterMutationsDomain) -> bool { sys.missing() }
+pub fn CharacterRosterMutationsDomain.popularity(domain: CharacterRosterMutationsDomain) -> bool { sys.missing() }

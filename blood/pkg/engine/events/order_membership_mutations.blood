@@ -1,0 +1,13 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct OrderMembershipMutations {}
+
+pub fn OrderMembershipMutations.mutations() -> [(AdvisorMutationsMutationSite, OrderMembershipMutationsReceiver); 19] { sys.missing() }
+
+@derive(Copy)
+pub enum OrderMembershipMutationsReceiver { Group, Order, AssignedMembersCall, Every }
+
+pub fn OrderMembershipMutationsReceiver.handle(receiver: OrderMembershipMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn OrderMembershipMutationsReceiver.own(receiver: OrderMembershipMutationsReceiver) -> OrderMembershipMutationsReceiver { sys.missing() }
+pub fn OrderMembershipMutationsReceiver.renames(receiver: OrderMembershipMutationsReceiver) -> bool { sys.missing() }

@@ -1,0 +1,68 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct GameScoreInputs {}
+
+@derive(Eq)
+pub struct AirRead { pub state: AirState, pub error: str, pub len: u64, pub required: u64 }
+
+@derive(Eq)
+pub struct AirSite { pub base: u64, pub access: Result<bool, engine.memory.Refused> }
+
+@derive(Copy, Eq)
+pub enum AirState { Unknown, Absent, Present }
+
+@derive(Copy, Eq)
+pub struct ArenaDemand { pub countries: u64, pub fleets: u64, pub sites: u64, pub wings: u64 }
+
+@derive(Eq)
+pub struct ArenaSizing { pub demand: ArenaDemand, pub failures: Vec<(str, u64)> }
+
+@derive(Eq)
+pub struct CountryCapture {
+    pub outcome: engine.memory.Outcome
+    pub country_len: u64
+    pub fleet_len: u64
+    pub fleet_required: u64
+    pub slot_zero_null: bool
+    pub slot_zero_refusal: Option<str>
+}
+
+@derive(Eq)
+pub struct FleetCount { pub fleet: u64, pub task_forces: Result<i32, engine.memory.Refused> }
+
+@derive(Eq)
+pub struct GameScoreInputsCountryRow {
+    pub country: u32
+    pub canonical_slot: u32
+    pub army_count: Result<i32, engine.memory.Refused>
+    pub navy_count: Result<i32, engine.memory.Refused>
+    pub land_count: Result<i32, engine.memory.Refused>
+    pub fleet_start: u64
+    pub fleet_len: u64
+}
+
+@derive(Eq)
+pub struct GameScoreInputsMultipliers {
+    pub total_raw: Result<i64, engine.memory.Refused>
+    pub army_raw: Result<i64, engine.memory.Refused>
+    pub navy_raw: Result<i64, engine.memory.Refused>
+    pub air_raw: Result<i64, engine.memory.Refused>
+    pub industry_raw: Result<i64, engine.memory.Refused>
+    pub land_raw: Result<i64, engine.memory.Refused>
+}
+
+@derive(Eq)
+pub struct WingRow {
+    pub id: u64
+    pub planes: Result<i32, engine.memory.Refused>
+    pub stat_raw: Result<i64, engine.memory.Refused>
+    pub mission_index: Result<i32, engine.memory.Refused>
+}
+
+pub fn GameScoreInputs.arena_demand(state: u64) -> ArenaSizing needs { engine.memory.Game } { sys.missing() }
+pub fn GameScoreInputs.read_first_sites_buffer(canonical_slot: u32, entry: Option<u64>, mut output: Vec<AirSite>) -> AirRead needs { engine.memory.Game } { sys.missing() }
+pub fn GameScoreInputs.read_multipliers() -> GameScoreInputsMultipliers needs { engine.memory.Game } { sys.missing() }
+pub fn GameScoreInputs.read_wing(pointer: u64, row: ScoreLeaf) -> WingRow needs { engine.memory.Game } { sys.missing() }
+pub fn GameScoreInputs.walk_country_inputs(state: u64, mut output: Vec<GameScoreInputsCountryRow>, mut fleets: Vec<FleetCount>) -> CountryCapture needs { engine.memory.Game } { sys.missing() }
+pub fn ArenaSizing.unavailable(reason: str) -> ArenaSizing { sys.missing() }

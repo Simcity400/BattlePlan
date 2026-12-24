@@ -1,0 +1,62 @@
+/// What this hour's capture has already read and checked. A reader asks here first and reads for itself when the
+/// answer is `.None`. A layer that knows one of these leaves the others to the layer below with `..`.
+namespace engine.memory
+
+/// A country as the game's own lists name it.
+@derive(Copy, Eq)
+pub struct Country { pub pointer: u64, pub canonical_slot: u32, pub id: u32 }
+
+/// The two lists of the game's countries, and how many slots `Known.country_in` answers for.
+@derive(Copy, Eq)
+pub struct CountryLists { pub slots: u32, pub arrays: [List; 2] }
+
+/// The country that stands for nobody, and what became of checking it.
+@derive(Eq)
+pub struct ReservedCountry { priv pointer: Option<u64>, priv result: Result<Country, Refused> }
+
+pub fn ReservedCountry.new(pointer: Option<u64>, result: Result<Country, Refused>) -> ReservedCountry { ReservedCountry { pointer, result: result.clone() } }
+pub fn ReservedCountry.of(result: Result<Country, Refused>) -> ReservedCountry {
+    ReservedCountry { pointer: if result is .Ok(country) { .Some(country.pointer) } else { .None }, result: result.clone() }
+}
+pub fn ReservedCountry.with_result(reserved: ReservedCountry, result: Result<Country, Refused>) -> ReservedCountry {
+    ReservedCountry { pointer: reserved.pointer, result: result.clone() }
+}
+pub fn ReservedCountry.country(reserved: ReservedCountry) -> Country fails { Refused } {
+    match reserved.result {
+        .Ok(country) => country
+        .Err(refused) => fail Refused { why: refused.why.clone() }
+    }
+}
+/// Whether `pointer` is this country's own object. Fails when it is and the country was refused.
+pub fn ReservedCountry.is_at(reserved: ReservedCountry, pointer: u64) -> bool fails { Refused } {
+    if pointer == 0 || reserved.pointer != .Some(pointer) { return false }
+    let _ = reserved.country()?
+    true
+}
+
+/// The value of one key in a list of modifiers. A missing key has the value 0.
+@derive(Copy, Eq, Default)
+pub struct ModifierValue { pub raw: i64, pub present: bool }
+
+pub service Known {
+    fn countries(_game_state: u64) -> Option<CountryLists> { .None }
+    fn country_in(_slot: u32) -> Option<Country> { .None }
+    fn reserved_country(_game_state: u64) -> Option<ReservedCountry> { .None }
+    fn modifier(_accumulator: u64, _key: u32) -> Option<Result<ModifierValue, Refused>> { .None }
+    /// The flags of a modifier's definition, which has none for some keys.
+    fn modifier_flags(_key: u32) -> Option<Option<u32>> { .None }
+    fn keep_modifier_flags(_key: u32, _flags: Option<u32>) { }
+    /// Whether an owner may draw supply from a core area.
+    fn core_supply_access(_game_state: u64, _owner: u32, _area: u64) -> Option<Result<bool, Refused>> { .None }
+    fn movement_root(_member: u64) -> Option<Result<u64, Refused>> { .None }
+}
+pub layer Known.Nothing: Known { }
+
+/// Remembers the flags of the definitions that a pass looks up.
+pub layer Known.Flags(): Known needs { Known } {
+    let flags: Shared<Mutex<Map<u32, Option<u32>>>> = Shared.new_mutex<Map<u32, Option<u32>>>(Map.new())
+
+    fn modifier_flags(key: u32) -> Option<Option<u32>> { Shared.with_mutex(flags) { mut kept => kept.lookup(key) } }
+    fn keep_modifier_flags(key: u32, found: Option<u32>) { Shared.with_mutex(flags) { mut kept => kept.insert(key, found) } }
+    ..
+}

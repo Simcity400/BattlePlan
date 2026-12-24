@@ -1,0 +1,7 @@
+namespace engine.world
+
+pub struct IdentityBatch {}
+
+pub fn IdentityBatch.capture(mut batch: IdentityBatch, provinces: engine.memory.List, selected: [u64], slot_missing: (u32) -> bool) needs { engine.memory.Game } { sys.missing() }
+pub fn IdentityBatch.identity(batch: IdentityBatch, pointer: u64) -> Option<(u64, u32)> { sys.missing() }
+pub fn IdentityBatch.slot(batch: IdentityBatch, id: u32) -> Option<u64> { sys.missing() }

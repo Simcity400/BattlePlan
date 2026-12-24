@@ -1,0 +1,6 @@
+namespace engine.country
+
+pub struct CountryAhead {}
+
+pub fn CountryAhead.read(countries: CountryReader, slot: u32, offset: u64, hint: (u64) -> ()) -> Option<CountryAhead> needs { engine.memory.Game } { sys.missing() }
+pub fn CountryAhead.take(mut ahead: Option<CountryAhead>, countries: CountryReader, slot: u32) -> (Result<Option<engine.memory.Country>, engine.memory.Refused>, Option<u64>) { sys.missing() }

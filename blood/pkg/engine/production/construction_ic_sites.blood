@@ -1,0 +1,58 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ConstructionIcSites {}
+
+pub fn ConstructionIcSites.building_complete() -> ConstructionIcSitesSite { sys.missing() }
+pub fn ConstructionIcSites.building_reset() -> ConstructionIcSitesSite { sys.missing() }
+pub fn ConstructionIcSites.building_speed() -> ConstructionIcSitesSite { sys.missing() }
+pub const ConstructionIcSites.BUILDING_SPEND_RETURN: exe.Rva = exe.Rva { at: 0xfeedc7 }
+pub const ConstructionIcSites.COMPLETE_RETURN: exe.Rva = exe.Rva { at: 0xed861e }
+pub const ConstructionIcSites.LINKED_COMPLETE_RETURN: exe.Rva = exe.Rva { at: 0xfef2ec }
+pub fn ConstructionIcSites.railway_advance() -> ConstructionIcSitesSite { sys.missing() }
+pub fn ConstructionIcSites.railway_complete() -> ConstructionIcSitesSite { sys.missing() }
+pub const ConstructionIcSites.RAILWAY_INSTANT_AMOUNT: i64 = 10000000000
+pub fn ConstructionIcSites.railway_progress() -> ConstructionIcSitesSite { sys.missing() }
+pub fn ConstructionIcSites.remove_general_line() -> ConstructionIcSitesSite { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct AdvanceLevels { pub line: u64, pub amount: i32, pub repair_levels: i32, pub level: i16, pub healthy_level: i16 }
+
+@derive(Copy, Eq)
+pub struct ConstructionIcSitesCompletion { pub line: u64, pub identity: Option<ConstructionIcSitesIdentity>, pub hour: i32, pub cancelled: bool }
+
+@derive(Copy, Eq)
+pub struct ConstructionIcSitesIdentity {
+    pub country: u32
+    pub building_type: u32
+    pub target_flags: u32
+    pub target_location: u32
+    pub target_state: u32
+    pub target_country: u32
+    pub route_first: Option<u32>
+    pub route_last: Option<u32>
+}
+
+@derive(Eq)
+pub struct ConstructionIcSitesOperands {
+    pub line: u64
+    pub identity: Option<ConstructionIcSitesIdentity>
+    pub bank: i64
+    pub cost: i64
+    pub speed: i64
+    pub repair: bool
+    pub partner: Option<u64>
+    pub instant: bool
+}
+
+pub struct ConstructionIcSitesSite { pub name: str, pub rva: exe.Rva }
+
+pub fn ConstructionIcSites.advance_levels(line: u64) -> AdvanceLevels needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.completion(line: u64, railway: bool) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.count_reset(line: u64) -> (u64, i32, Option<ConstructionIcSitesIdentity>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.linked_completion(status: u64, line: u64) -> ConstructionIcSitesCompletion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.linked_partner_amount(line: u64, partner: u64) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.operands(line: u64, railway: bool) -> ConstructionIcSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.railway_instant(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ConstructionIcSites.railway_instant_owned(country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

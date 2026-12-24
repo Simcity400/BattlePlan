@@ -1,0 +1,8 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct FactionProgramStatus {}
+
+pub const FactionProgramStatus.STATUS: engine.memory.Field<FactionProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x7c8 }
+
+pub fn FactionProgramStatus.read_into(faction: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

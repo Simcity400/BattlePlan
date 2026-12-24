@@ -1,0 +1,49 @@
+/// Which threads give way to which.
+namespace sys.process
+
+@derive(Copy, Eq, Ord)
+pub enum Level { Lowest, Low, Normal, High }
+
+/// Windows' own numbers.
+priv fn number(level: Level) -> i32 {
+    match level {
+        .Lowest => -2
+        .Low => -1
+        .Normal => 0
+        .High => 1
+    }
+}
+/// The level of a job that somebody no longer waits for.
+pub fn Level.lowered(level: Level) -> Level { if level is .High { .Normal } else if level is .Normal { .Low } else { .Lowest } }
+
+/// Windows left the thread at the level it has. `code` is its number for why, which the Rust app shows as `(os error 5)`.
+/// Whoever must not run beside the game at full strength ends here; whoever may writes `let _ = try`.
+@derive(Copy, Eq)
+pub struct LevelRefused { pub code: u32 }
+
+priv fn change(number: i32) needs { Native } fails { LevelRefused } {
+    let code = Native.set_level(number)
+    if code != 0 { fail LevelRefused { code } }
+}
+
+/// What a thread had before it took another level. The pool uses its threads again, so whoever changes one gives
+/// this back at the end of the job: `defer sys.process.leave(move before)?`.
+pub linear struct Before { priv level: i32 }
+
+/// For a job that goes on at the level it finds when another one is refused.
+pub fn held() -> Before needs { Native } { Before { level: Native.level() } }
+pub fn enter(level: Level) -> Before needs { Native } fails { LevelRefused } { enter_number(number(level))? }
+priv fn enter_number(number: i32) -> Before needs { Native } fails { LevelRefused } {
+    let level = Native.level()
+    change(number)?
+    Before { level }
+}
+/// Another level for the rest of the job, or of the thread.
+pub fn set_level(level: Level) needs { Native } fails { LevelRefused } { change(number(level))? }
+pub fn leave(move before: Before) needs { Native } fails { LevelRefused } {
+    let Before { level } = move before
+    change(level)?
+}
+
+/// How many processors the process may use. At least 1.
+pub fn usable_processors() -> u64 needs { Native } { std.num.max(std.u64.popcount(Native.process_processors()), 1) }

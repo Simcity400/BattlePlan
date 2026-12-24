@@ -1,0 +1,13 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct AdvisorPoolMutations {}
+
+pub fn AdvisorPoolMutations.mutations() -> [(AdvisorMutationsMutationSite, AdvisorPoolMutationsReceiver); 15] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum AdvisorPoolMutationsReceiver { Pool, Tokens, Unnamed }
+
+pub fn AdvisorPoolMutationsReceiver.handle(receiver: AdvisorPoolMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn AdvisorPoolMutationsReceiver.own(receiver: AdvisorPoolMutationsReceiver) -> AdvisorPoolMutationsReceiver { sys.missing() }
+pub fn AdvisorPoolMutationsReceiver.renames(receiver: AdvisorPoolMutationsReceiver) -> bool { sys.missing() }

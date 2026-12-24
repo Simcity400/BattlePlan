@@ -1,0 +1,7 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ShipModelMutations {}
+
+pub fn ShipModelMutations.mutations() -> [AdvisorMutationsMutationSite; 10] { sys.missing() }
+pub const ShipModelMutations.RECEIVER_ARGUMENT: [u64; 10] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]

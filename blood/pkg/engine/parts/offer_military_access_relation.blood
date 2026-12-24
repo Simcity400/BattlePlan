@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct OfferMilitaryAccessRelation {}
+
+pub const OfferMilitaryAccessRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dce48 }

@@ -1,0 +1,13 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalCombatAirHit {}
+
+pub fn NavalCombatAirHit.record() -> [engine.memory.Part; 1] { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct NavalCombatAirHitRow { pub variant: u64, pub count: i32, pub country: u32 }
+
+pub fn NavalCombatAirHit.read(pointer: u64) -> NavalCombatAirHitRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatAirHitRow.key(row: NavalCombatAirHitRow) -> uint.U128 { sys.missing() }
+pub fn NavalCombatAirHitRow.allocated_bytes(row: NavalCombatAirHitRow) -> u64 { sys.missing() }

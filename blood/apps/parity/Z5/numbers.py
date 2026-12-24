@@ -10,7 +10,6 @@ import sys
 
 package = Path(sys.argv[1])
 headers = "".join((package / "lib" / name).read_text(encoding="utf-8") for name in ("webgpu.h", "wgpu.h"))
-# Blood names cannot begin with a digit: D2Array is 2DArray.
 plain = lambda word: re.sub(r"^d(\d)", r"\1d", word.lower())
 bad = compared = 0
 for path in ("numbers.blood", "surface.blood"):
