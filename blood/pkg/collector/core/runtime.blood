@@ -14,6 +14,8 @@
 ///     close()                                 nobody calls us any more.
 ///     status_fields(account) -> str           fields for `status.json`, without the braces.
 ///
+/// `open` and `read` have `Capturing` at hand, that is, all that a reader may ask.
+///
 /// All of them run behind C's back stop: a trap in one ends the recording there, by count and by name.
 namespace collector.core
 
@@ -82,7 +84,7 @@ priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
 }
 
 /// Everything that needs no hook yet.
-priv fn prepare(module: u64) -> Session needs { Win, Reading, std.sys.Fs, std.Unsafe, std.mem.Arena } fails { Failure } {
+priv fn prepare(module: u64) -> Session needs { Win, Inside, std.sys.Fs, std.Unsafe, std.mem.Arena } fails { Failure } {
     let session = read_session(module)?
     // Without the name another collector owns this process, and its files are not ours to write.
     claim_process(session.start.identity.process_start)?
@@ -102,7 +104,7 @@ priv fn prepare(module: u64) -> Session needs { Win, Reading, std.sys.Fs, std.Un
     reserve_output(session.config)?
     step("output_reserved", .None)
     rehearse(.Runtime)
-    let opened = collector.capture.open(session)?
+    let opened = open_located(session)?
     step("history_loaded", .None)
     if Core.spool_start() == 0 { fail Failure { why: "the spool thread can't start" } }
     Core.times_start()
@@ -164,17 +166,17 @@ pub enum Answer {
 }
 
 /// One hour, or a world that nobody has read. Whatever was carried from another world is void, before anybody can use it.
-pub fn read(capture: Capture) -> Answer needs { Reading } {
+pub fn read(capture: Capture) -> Answer needs { Inside } {
     rehearse(.Read)
     if collector.slots.Slot.CollectorWorld.load() != capture.world {
         collector.capture.forget()
         collector.slots.Slot.CollectorWorld.store(capture.world)
     }
-    collector.capture.read(capture)
+    read_located(capture)
 }
 
 /// The first step: from the recorder's files to hooks that stand and are watched.
-pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> bool needs { std.Unsafe, std.mem.Arena, std.sys.Fs, Win, Reading, collector.hook.Machinery } {
+pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> bool needs { std.Unsafe, std.mem.Arena, std.sys.Fs, Win, Inside, collector.hook.Machinery } {
     let refusals: Vec<Refusal> = []
     {
         if hook_bytes != std.mem.size_of<collector.hook.Hook>() { fail Failure { why: "the hooks' memory in C has another shape" } }

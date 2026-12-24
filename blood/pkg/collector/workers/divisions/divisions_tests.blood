@@ -19,7 +19,7 @@ priv fn noted(inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<[eng
 priv fn told_at(mut held: collector.projection.Held<bool>, hour: i32, inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<[engine.army.UnitSupplyInputsOrigin]>) -> collector.projection.Told<record.tables.domains.politics.LexicalTokenRow> {
     held.tell_noted(collector.projection.Moment { branch: 1, hour, unbroken_since: 0 }, .Rows(1), [0u32], { _one, mut record =>
         note_supply(inputs, origins, mut record)
-        (uint.U128.ZERO, true)
+        (uint.U128.ZERO, .Some(true))
     }, { _one => record.tables.domains.politics.LexicalTokenRow { token: 0, literal: [] } })
 }
 
@@ -36,7 +36,7 @@ test "supply is recorded and compared with the digits that are kept" {
     let drifted = inputs()
     drifted.asked = 123_499
     drifted.received = 501
-    assert noted(.Some(drifted), .Some([origin(-42, 9_500, 5_499)])) is .Same
+    assert noted(.Some(drifted), .Some([origin(-42, 9_500, 5_499)])) is .Same { .. }
     let moved = inputs()
     moved.received = 2_500
     assert noted(.Some(moved), .Some(one)) is .Changed { .. }

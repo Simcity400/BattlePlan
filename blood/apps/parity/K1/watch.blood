@@ -13,9 +13,8 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
     for _ in 0..seeds {
         let by_key = cursor.word(case)
         let universe = cursor.word(case).to_u64()
-        assert collector.timing.Marking.open(TABLE, universe / if by_key != 0 { 8u64 } else { 2 }, by_key) != 0
-        // For each object: where it stands, the look of the value that is held, whether it was touched since, and whether there is a value.
-        let places: Vec<u32> = Vec.filled(universe, 0u32)
+        assert collector.timing.Marking.open(TABLE, universe / if by_key != 0 { 8u64 } else { 2 }) != 0
+        // For each object: the last look as of which the value that is held was right, and whether it was touched since.
         let since: Vec<u32> = Vec.filled(universe, 0u32)
         let is_touched: Vec<bool> = Vec.filled(universe, true)
         for _ in 0..looks {
@@ -31,9 +30,7 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
             let look = collector.timing.Marking.look()
             for one in cursor.words(case) {
                 let at = one.to_u64()
-                let place = places[at]
-                let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), mut place, since[at]) != 0 && since[at] != 0
-                places[at] = place
+                let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), since[at]) != 0
                 since[at] = look
                 text.push(if is_touched[at] { if carried { "!" } else { "t" } } else if carried { "s" } else { "r" })
                 is_touched[at] = false

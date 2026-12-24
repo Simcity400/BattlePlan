@@ -50,10 +50,10 @@ test "all words are told once, and then those that were added" {
     let all: Vec<record.tables.domains.politics.LexicalTokenRow> = [row(0, ""), row(1, "ab"), row(2, "a_word_of_more_than_fifteen_letters")]
     assert hour(mut words, some, moment(0)) == .Whole(all.clone())
     assert words.count() == 3 && words.word(1) == std.bytes.of_str("ab").view_of() && words.word(0).len() == 0
-    assert hour(mut words, some, moment(1)) == .Same && !words.is_copied && words.log.len() == 0
+    assert hour(mut words, some, moment(1)) == .Same { on: 0 } && !words.is_copied && words.log.len() == 0
     let more = lexer(["", "ab", "a_word_of_more_than_fifteen_letters", "new", "another_word_of_more_than_fifteen"])
-    assert hour(mut words, more, moment(25)) == .Changed { rows: [row(3, "new"), row(4, "another_word_of_more_than_fifteen")], gone: [], kept: [] }
-    assert hour(mut words, more, moment(26)) == .Same
+    assert hour(mut words, more, moment(25)) == .Changed { on: 1, rows: [row(3, "new"), row(4, "another_word_of_more_than_fifteen")], gone: [], kept: [] }
+    assert hour(mut words, more, moment(26)) == .Same { on: 25 }
     // Another branch, a gap, and another world.
     assert hour(mut words, more, collector.projection.Moment { branch: 2, hour: 27, unbroken_since: 0 }) is .Whole(_)
     assert hour(mut words, more, collector.projection.Moment { branch: 2, hour: 29, unbroken_since: 28 }) is .Whole(_)

@@ -138,3 +138,51 @@ test "a walk can say itself that a table lacks something" {
     all.add(log)
     assert all.has_failed(0b10) && all.len() == 0
 }
+
+test "long reads come back whole over the steps of 64 KiB, and end where the memory does" {
+    let bytes: Vec<u8> = [((i * 7) ^ (i >> 9)).to_u8() for i in 0u64..300_000]
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x10000, bytes.clone())) } {
+        assert log.take(0x10005, 200_000, 1) == .Some(0) && log.bytes() == bytes[5..200_005]
+        let all = log.take_elements(0x10010, 24, 10_000, 1)
+        assert all.whole == 10_000 && log.bytes()[all.at..] == bytes[16..240_016] && !log.has_failed(1)
+        let from = 100_000u64
+        let cut = log.take_elements(0x10000 + from, 24, 10_000, 2)
+        assert cut.whole == 200_000 / 24 && log.bytes()[cut.at..] == bytes[from..from + cut.whole * 24] && log.has_failed(2)
+        assert log.take(0x10000 + from, 200_001, 4) is .None && log.has_failed(4) && log.len() == cut.at + cut.whole * 24
+    }
+    log.prepare()
+    provide { engine.memory.Memory.Kept(log) } {
+        let to = Vec.zeroed_u8(140_000)
+        assert engine.memory.Memory.copy(0x10000 + 60_000, mut to) && to == bytes[60_000..200_000]
+    }
+}
+
+test "rows that a walking reader copies are kept part by part" {
+    let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }, engine.memory.Part { from: 0x30, length: 8 }]
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        provide { engine.memory.Memory.Noting() } {
+            let to: [u8; 56] = [0; 56]
+            // The third object is nowhere, so the fourth isn't tried.
+            assert engine.memory.Memory.rows([0x1000, 0x1200, 0x9000, 0x1300], parts, 14, mut to) == 2
+            assert to[14..18] == bytes(0x204, 4) && to[18..20] == bytes(0x220, 2) && to[20..28] == bytes(0x230, 8)
+            log.add(Noted.taken())
+        }
+    }
+    assert log.spans() == [Span { address: 0x1004, start: 0, length: 4 }, Span { address: 0x1020, start: 4, length: 2 }, Span { address: 0x1030, start: 6, length: 8 },
+        Span { address: 0x1204, start: 14, length: 4 }, Span { address: 0x1220, start: 18, length: 2 }, Span { address: 0x1230, start: 20, length: 8 }]
+    log.prepare()
+    for object in [0u64, 0x200] { for part in parts { assert copied(log, 0x1000 + object + part.from, part.length) == .Some(bytes(object + part.from, part.length)) } }
+    assert copied(log, 0x1304, 4).is_none()
+}
+
+test "a log that takes in another one knows as well that the memory made no sense" {
+    let (torn, all) = (Log.new(), Log.new())
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert torn.take(0x1000, 1 << 32, 0b10) is .None && all.take(0x1000, 8, 1) is .Some(_)
+    }
+    assert all.refusal() is .None
+    all.add(torn)
+    assert all.refusal() == .Some(TORN) && all.has_failed(0b10) && !all.has_failed(1) && all.len() == 8
+}

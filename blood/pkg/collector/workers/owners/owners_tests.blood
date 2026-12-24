@@ -151,8 +151,8 @@ test "what rests on a second watch stands until that names the owner" {
 test "a certificate stands on the look whose rows were staged, and on its context" {
     provide { collector.timing.Marking } {
         let table: collector.timing.Marks = .CapitalMarks
-        let watch = collector.timing.Watch.rows(table)
-        assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 100, 0) == 1
+        let watch = collector.timing.Watch.of(table)
+        assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 100) == 1
         let certificate = Certificate.none()
         let first = collector.timing.Marking.look()
         assert !certificate.look_at(watch, 7).is_certified

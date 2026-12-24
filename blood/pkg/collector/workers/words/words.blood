@@ -82,10 +82,10 @@ pub fn Words.tell(mut words: Words, at: collector.projection.Moment) -> collecto
         }
         words.witness = .Some(witness)
     }
-    let is_carried = words.told is .Some(told) && told.branch == at.branch && told.hour >= at.unbroken_since && told.hour < at.hour && words.ends.len() >= before
+    let on: Option<i32> = if words.told is .Some(told) && told.branch == at.branch && told.hour >= at.unbroken_since && told.hour < at.hour && words.ends.len() >= before { .Some(told.hour) } else { .None }
     words.told = .Some(at)
-    if !is_carried { return .Whole(words.rows(0)) }
-    if words.ends.len() == before { .Same } else { .Changed { rows: words.rows(before), gone: [], kept: [] } }
+    let .Some(on) = on else { return .Whole(words.rows(0)) }
+    if words.ends.len() == before { .Same { on } } else { .Changed { on, rows: words.rows(before), gone: [], kept: [] } }
 }
 
 /// Reads the copy. Words that were there are compared, for a lexer that was built anew may number them otherwise: then all are told.
