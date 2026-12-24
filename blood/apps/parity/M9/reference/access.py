@@ -121,11 +121,29 @@ pub mod m9 {
             if pass.meshes[mesh].visual && pass.alternatives.contains_key(&mesh) { pass.falling_back.borrow_mut().entry(mesh).or_insert(why); }
         }
         out.extend(counts.into_iter().map(|(why, count)| format!("Map shader {}: {count} {why}", pass.label)));
+        pass.drawn.set(1);
+        out.push(format!("moves {}", pass.shows_animation(camera, ground, offsets)));
+        pass.drawn.set(0);
+        for (at, (group, index)) in pass.field.source_order().take(4).enumerate() {
+            let (mesh, instance) = (pass.field.groups[group].mesh, pass.field.instances[index]);
+            let told = match pass.root_joints(mesh, &instance) {
+                None => "none".to_owned(),
+                Some(Err(why)) => why,
+                Some(Ok(list)) => { let mut sum = Sum::new(); for own in &list { sum.floats(own) } format!("{} {sum}", list.len()) }
+            };
+            let (seed, identity) = instance.animation_key();
+            out.push(format!("joints {at} {told} {}", progress(pass, (mesh, seed, identity))));
+        }
     }
 
     /// What the events of a made-up air scenario ask the planes of both sides for.
     fn asked(rig: &Rig, slot: usize, out: &mut Vec<String>) {
         use content_reader_mesh::mesh::EntityEvent;
+        for (at, clip) in rig.nodes[0].clips.iter().take(6).enumerate() {
+            let timing = play::StateTiming { start: clip.state.start, speed: clip.state.speed, length: clip.animation.as_ref().map_or(0., |own| own.duration()), looping: clip.state.looping };
+            let parts: Vec<String> = [-1.0f32, 0., 0.3, 1.1, 2.9, 40.].into_iter().map(|mark| match timing.reads_at_least(mark) { None => "-".to_owned(), Some((from, None)) => hex(&[from]), Some((from, Some(until))) => hex(&[from, until]) }).collect();
+            out.push(format!("timing {at} {}", parts.join(" ")));
+        }
         let mut events = Vec::new();
         for (at, clip) in rig.nodes[0].clips.iter().take(6).enumerate() {
             for (turn, head) in ["", "a_", "d_", "a_1_", "02", "d_3_", "a_9x", "4"].into_iter().enumerate() {

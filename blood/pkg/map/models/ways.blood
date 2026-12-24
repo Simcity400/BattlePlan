@@ -82,6 +82,9 @@ pub struct Ways {
     kind: Kind
     models: Vec<Vec<BodyWays>> = []
     is_ready: Vec<bool> = []
+    /// By model the number of its first body among those of all models, and how many there are.
+    starts: Vec<u32> = []
+    bodies: u32 = 0
 }
 pub fn Ways.new(kind: Kind) -> Ways { Ways { kind } }
 
@@ -192,6 +195,8 @@ priv fn blending(lit: content.gui.pdxshader.BlendState, shadow: content.gui.pdxs
 /// costs the models that it draws.
 fn Workshop.open(mut shop: Workshop, opening: map.ground.Opening, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } {
     while ways.models.len() < library.models.len() {
+        ways.starts.push(ways.bodies)
+        ways.bodies += library.models[ways.models.len()].bodies.len().to_u32()
         ways.models.push([])
         ways.is_ready.push(false)
     }

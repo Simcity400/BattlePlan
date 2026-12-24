@@ -137,8 +137,14 @@ fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
     for number in 0..scene.kinds.len() {
         let library: view map.models.Library = scene.libraries[number]
         let kind = take(mut scene, number)
-        let places = input.is_set()
+        let changes = input.u()
+        let places = changes == 1
         let (tile, placed): (f32, Vec<map.models.Placed>) = (0.0f32, [])
+        let moved: Vec<(u32, map.models.Instance)> = []
+        if changes == 2 { for _ in 0..input.u() {
+            let at = input.u()
+            if input.figure(kind, library, scene.states) is .Some(own) { moved.push((at, own.instance)) }
+        } }
         if places {
             tile = input.f()
             for _ in 0..input.u() { if input.figure(kind, library, scene.states) is .Some(own) { placed.push(own) } }
@@ -170,6 +176,7 @@ fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
             for own in placed { let _ = kind.known.insert(own.key()) }
             kind.next = .Some((placed, tile))
         }
+        kind.crowd.shift(library, moved)
         scene.kinds[number] = move kind
         if scene.applies { scene.apply(number) }
     }
