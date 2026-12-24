@@ -455,7 +455,7 @@ priv fn Desk.compliance_lines(desk: Desk, rules: OccupationDefines, row: record.
 /// Whether what a script added counts for the country: 0 stands for all.
 priv fn Desk.selects(desk: Desk, selector: i32, country: u32) -> bool fails { content.Refused } { selector < 1 || selector.to_u32() == country || (country != 0 && desk.province_slot(selector.to_u32())? == desk.province_slot(country)?) }
 priv fn Desk.modifier_value(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, invert: bool) -> str fails { content.Refused } {
-    script.texts.modifier_text.value_text(row, value, precision, false, invert, { key, _ => map.base.drawn_text(desk.texts(), key, [], { name => desk.icon(name) })? })?
+    script.texts.value_text(row, value, precision, false, invert, { key, _ => map.base.drawn_text(desk.texts(), key, [], { name => desk.icon(name) })? })?
 }
 /// Where the modifiers of a section come from, a line for each source that is not nothing.
 priv fn Desk.source_texts(desk: Desk, sources: [record.tables.base.OccupationModifierSource], section: u8, precision: i32, mut lines: Lines) {
@@ -472,7 +472,7 @@ priv fn Desk.source_text(desk: Desk, source: record.tables.base.OccupationModifi
     let _ = total_of(source)?
     if !source.failure.is_empty() { fail refused(std.text.from_utf8_lossy(source.failure)) }
     let row = desk.definition_of(source.key, "modifier definition ${source.key} is absent")?
-    let text = try script.texts.modifier_text.breakdown(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? })
+    let text = try script.texts.breakdown(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? })
     match move text {
         .Ok(own) => own
         .Err(content.Refused { why }) => fail content.Refused { why }

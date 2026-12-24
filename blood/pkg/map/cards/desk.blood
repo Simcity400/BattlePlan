@@ -94,16 +94,17 @@ fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Readi
     hour.operands.read(given.on, given.kept, at, given.moment.read_from, [])
     hour.at = .Some(at)
 }
-/// Reads what the last card asked for and nobody had read. False: there was nothing, so the card stands.
+/// Reads what the last card asked for and nobody had read. False: nothing came of it, so the card stands. Each time it is true something is there that was not, so whoever
+/// asks until it is false comes to an end.
 fn ScriptHour.catch_up(mut hour: ScriptHour, mut voice: Voice, given: CardGiven) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let missing = std.mem.replace(mut voice.teller.missing, script.effects.Missing.default())
+    let missing = voice.teller.take_missing()
     let sources = [own for own in missing.sources if !hour.effects.has(own)]
     let tables = [own for own in missing.tables if !hour.operands.has(own)]
     if sources.is_empty() && tables.is_empty() { return false }
     let basis = given.world.basis()
     if !sources.is_empty() { hour.effects.read(basis.layers(), script.effects.ReadBefore { defines: basis.rules, products: basis.names, rules: given.rules }, hour.world, sources) }
     if !tables.is_empty() { hour.operands.read(given.on, given.kept, given.moment.at, given.moment.read_from, tables) }
-    true
+    sources.any({ own => hour.effects.has(own) }) || tables.any({ own => hour.operands.has(own) })
 }
 
 /// What a trigger is answered from.
@@ -123,7 +124,7 @@ fn Desk.telling(desk: Desk, source: str) -> script.effects.Telling from { desk, 
 
 /// What changes while scripts are told: the texts that are put together, and what they missed.
 struct Voice { teller: script.effects.Describer, speaker: script.texts.Expander }
-fn Voice.new() -> Voice { Voice { teller: script.effects.Describer.default(), speaker: script.texts.Expander.new() } }
+fn Voice.new() -> Voice { Voice { teller: script.effects.Describer.new(), speaker: script.texts.Expander.new() } }
 
 /// An ability of the leader with this reference, in the scope of his country.
 fn Voice.ability(mut voice: Voice, desk: Desk, definition: content.units.abilities.Definition, country: u32, leader: u64) -> script.effects.Description fails { content.Refused } {

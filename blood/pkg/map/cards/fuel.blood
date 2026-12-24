@@ -90,7 +90,7 @@ priv fn Burning.capacity(burning: Burning, base: record.tables.domains.air.AirBa
     let (name, flags) = burning.desk.subunit(pool.subunit_index)?
     if flags & MISSILES != 0 { return base.capacity }
     if flags & AIRCRAFT == 0 { fail refused("state Air training subtype is not air") }
-    content.names.sub_units.air_wing_sizes(lent(burning.desk.cards.units)?, name, burning.desk.basis().names.equipment)?[0]
+    content.names.unit_leader.sub_units.air_wing_sizes(lent(burning.desk.cards.units)?, name, burning.desk.basis().names.equipment)?[0]
 }
 
 /// In how many hours of the day it is night over a region.

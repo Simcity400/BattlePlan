@@ -638,7 +638,7 @@ priv fn Desk.strike_forces(desk: Desk, target: u64) -> Vec<record.tables.domains
     if place == 0 { return [] }
     let .Some(area) = ways_of(desk.given.world)?.areas.get_cloned(place) else { return [] }
     let out: Vec<record.tables.domains.naval.TaskForceRow> = []
-    for ledger in desk.all<record.tables.domains.weather.NavalMissionLedgerRow>()? {
+    for ledger in desk.all<record.tables.domains.naval.NavalMissionLedgerRow>()? {
         if ledger.owner != viewer || ledger.area != area { continue }
         for id in ledger.task_forces {
             let force = desk.known_force(id)?

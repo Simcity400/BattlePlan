@@ -64,7 +64,10 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
     }
     for table in layer.rows() { wanted.rows(table) }
     match layer {
-        .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
+        .Orders => {
+            for column in map.cards.plans.plan_columns(options.graphics.show_allied_plans) { wanted.add(column) }
+            map.reads.moves.SeaMoves.wants(mut wanted)
+        }
         .ModeFills => {
             if options.mode is .Stock(stock) { for table in stock.tables() { wanted.rows(table) } }
             if options.mode.is(.Resistance) || options.mode.is(.Compliance) || options.mode.is(.Operatives) { for table in COUNTRY_NAMES { wanted.rows(table) } }

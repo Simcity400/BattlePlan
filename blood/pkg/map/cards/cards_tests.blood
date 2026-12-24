@@ -69,7 +69,7 @@ test "units that go to the next province side by side" {
 }
 
 test "when a unit arrives" {
-    let texts = english([("UNIT_MOVING_HOURS", "in $HOURS$ hours"), ("UNIT_MOVING_DAYS_HOURS_NONPLAYER", "in $DAYS$ days $HOURS$ hours"), ("UNIT_COUNTER_MOVE_HOURS", "next in $HOURS$"), ("UNIT_COUNTER_MOVE_DAYS_HOURS", "next in $DAYS$ and $HOURS$")])?
+    let texts = english([("UNIT_MOVING_HOURS", "in $$HOURS$$ hours"), ("UNIT_MOVING_DAYS_HOURS_NONPLAYER", "in $$DAYS$$ days $$HOURS$$ hours"), ("UNIT_COUNTER_MOVE_HOURS", "next in $$HOURS$$"), ("UNIT_COUNTER_MOVE_DAYS_HOURS", "next in $$DAYS$$ and $$HOURS$$")])?
     assert arrival_sentence(texts, 450_000, true)? == "in 5 hours" && arrival_sentence(texts, 2_500_000, false)? == "in 1 days 1 hours" && estimated_sentence(texts, 500_000, true)? == "in 5 hours (estimated)"
     assert next_location(texts, .Some(5), true)? == "next in 5 (estimated)\n\n" && next_location(texts, .Some(26), false)? == "next in 1 and 2\n\n" && next_location(texts, .None, true)?.is_empty()
 }
@@ -80,19 +80,19 @@ test "how fast a task force sails" {
 }
 
 test "what a stack consists of" {
-    let texts = english([("SUB_UNIT_ACCURAT_VALUE", "$VALUE$x"), ("SUB_UNIT_RANGED_VALUE", "$MIN$-$MAX$x")])?
+    let texts = english([("SUB_UNIT_ACCURAT_VALUE", "$$VALUE$$x"), ("SUB_UNIT_RANGED_VALUE", "$$MIN$$-$$MAX$$x")])?
     let entries = [Battalions { index: 1, local_to: .None, name: "infantry", category: 0, bounds: [3, 3] }, Battalions { index: 2, local_to: .None, name: "destroyer", category: 1, bounds: [1, 4] }]
     assert told_battalions(entries, texts, false)? == "3x\u{13}unit_infantry_icon_small|1    1-4x\u{13}ship_destroyer_icon_small|1 "
     assert unit_picture("infantry", 0, true) == "\u{13}unit_infantry_icon_small|2 "
 }
 
 test "how many units are known" {
-    let texts = english([("COARSE_COUNTER_UNKNOWN_UNITS", "unknown"), ("COARSE_COUNTER_KNOWN_UNITS", "more"), ("COARSE_COUNTER_ARMIES_DESC", "$ARMIES$ armies"), ("UNKNOWN_ARMY_DESC", "$UNKNOWN$ unknown"), ("KNOWN_ARMY_DESC", "$KNOWN$ known")])?
+    let texts = english([("COARSE_COUNTER_UNKNOWN_UNITS", "unknown"), ("COARSE_COUNTER_KNOWN_UNITS", "more"), ("COARSE_COUNTER_ARMIES_DESC", "$$ARMIES$$ armies"), ("UNKNOWN_ARMY_DESC", "$$UNKNOWN$$ unknown"), ("KNOWN_ARMY_DESC", "$$KNOWN$$ known")])?
     assert counts(texts, 0, 2, true)? == "unknown\n" && counts(texts, 3, 2, true)? == "more\n3 armies\n" && counts(texts, 3, 2, false)? == "2 unknown\n3 known\n" && counts(texts, 3, 0, false)?.is_empty()
 }
 
 test "what the units of a counter do" {
-    let texts = english([("ACTION_UNIT_STANDING_STILL", "$COUNT$ rest"), ("ACTION_UNIT_ATTACK", "$COUNT$ attack"), ("ACTIONS_MIXED_HEADER", "Mixed")])?
+    let texts = english([("ACTION_UNIT_STANDING_STILL", "$$COUNT$$ rest"), ("ACTION_UNIT_ATTACK", "$$COUNT$$ attack"), ("ACTIONS_MIXED_HEADER", "Mixed")])?
     let tally: [i32; 13] = [0; 13]
     tally[1] = 2
     assert deeds_text(texts, tally)? == "2 rest\n"
@@ -123,12 +123,12 @@ test "shares in their colours" {
 test "amounts of fuel" { assert fuel_amount(1_234_567) == "12" && fuel_amount(123_400_000) == "1.2K" && fuel_amount(250_000_000_000) == "2.500M" }
 
 test "how full an air base is" {
-    let texts = english([("AIRBASE_AIRPLANES_KNOWN", "$VALUE$/$CAPACITY$")])?
+    let texts = english([("AIRBASE_AIRPLANES_KNOWN", "$$VALUE$$/$$CAPACITY$$")])?
     assert occupancy(texts, 0, 12, 10)? == "\u{11}R12\u{11}!/\u{11}R10\u{11}!\n" && occupancy(texts, 2, 5, 10)? == "\u{11}G5\u{11}!/\u{11}G10\u{11}!\n" && (try occupancy(texts, 3, 5, 10)) is .Err(_)
 }
 
 test "what a right click with wings would do" {
-    let texts = english([("AIR_REGION_RIGHT_CLICK", "click"), ("AIR_REGION_RIGHT_CLICK_NOT_ALL", "some stay"), ("AIR_REGION_RIGHT_CLICK_NONE", "all stay"), ("AIR_REGION_RIGHT_CLICK_REASON_NO_COVERAGE", "$COUNT$ too far")])?
+    let texts = english([("AIR_REGION_RIGHT_CLICK", "click"), ("AIR_REGION_RIGHT_CLICK_NOT_ALL", "some stay"), ("AIR_REGION_RIGHT_CLICK_NONE", "all stay"), ("AIR_REGION_RIGHT_CLICK_REASON_NO_COVERAGE", "$$COUNT$$ too far")])?
     assert assignment_feedback(texts, 0, 3, [3, 0, 0, 0, 0, 0])? == "click\n" && assignment_feedback(texts, 0, 3, [1, 2, 0, 0, 0, 0])? == "click\nsome stay\n2 too far\n\n" && assignment_feedback(texts, 0, 1, [0, 0, 0, 0, 1, 0])? == "click\nall stay\n\n"
     assert (try assignment_feedback(texts, 3, 1, [1, 0, 0, 0, 0, 0])) is .Err(_)
 }
@@ -162,7 +162,7 @@ test "trade routes above a region and in the place of a province" {
 
 test "contracts of the market" {
     let texts = english([
-        ("TRADE_ROUTE_INTERNATIONAL_MARKET_IMPORT_SEA", "$COUNTRY$: $CONTRACT_COUNT$ with $CONVOYS$"), ("TRADE_ROUTE_INTERNATIONAL_MARKET_EXPORT_LAND", "$COUNTRY$ over land"), ("ROUTE_EFFICIENCY", "works $EFF$")
+        ("TRADE_ROUTE_INTERNATIONAL_MARKET_IMPORT_SEA", "$$COUNTRY$$: $$CONTRACT_COUNT$$ with $$CONVOYS$$"), ("TRADE_ROUTE_INTERNATIONAL_MARKET_EXPORT_LAND", "$$COUNTRY$$ over land"), ("ROUTE_EFFICIENCY", "works $$EFF$$")
         ("TRADE_ROUTE_INTERNATIONAL_MARKET_CONVOY_DEFICIT_TT", "too few"), ("TRADE_ROUTE_INTERNATIONAL_MARKET_ASSIGNMENT_REASON_TT", "not given")
     ])?
     let withheld: Vec<str> = []

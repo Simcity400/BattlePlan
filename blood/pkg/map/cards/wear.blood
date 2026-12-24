@@ -224,7 +224,7 @@ priv fn Desk.source_lines(desk: Desk, id: u64, key: u32, depth: i32) -> str fail
     let tree = told(try map.base.sight.panel_tree(desk.frame(), 0, identity, key))?
     let row = desk.definition_of(key, "attrition modifier $key definition unavailable")?
     let nodes = [game.values.modifier_breakdown.Node { children: node.children, value: node.value, name: node.name.clone() } for node in tree]
-    let text = try script.texts.modifier_text.breakdown(nodes, depth, "", "", { node => desk.source_line(row, node)? })
+    let text = try script.texts.breakdown(nodes, depth, "", "", { node => desk.source_line(row, node)? })
     match move text {
         .Ok(own) => own
         .Err(content.Refused { why }) => fail content.Refused { why }
@@ -240,7 +240,7 @@ priv fn Desk.source_line(desk: Desk, row: record.tables.domains.politics.Modifie
     let language = desk.texts().language.clone()
     let label = name.clone()
     if language != desk.given.scripts.recorded_language { label = desk.texts().localise(node.name) catch { _ => fail refused("attrition source label $name has no localisation in $language") } }
-    let value = script.texts.modifier_text.value_text(row, node.value, 2, false, false, { bytes, _ => desk.say_bytes(bytes, "attrition value localisation key is not UTF-8")? })?
+    let value = script.texts.value_text(row, node.value, 2, false, false, { bytes, _ => desk.say_bytes(bytes, "attrition value localisation key is not UTF-8")? })?
     if label.is_empty() { value } else { "$label: $value" }
 }
 fn Desk.say_bytes(desk: Desk, key: [u8], broken: str) -> str fails { content.Refused } {

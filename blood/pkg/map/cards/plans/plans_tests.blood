@@ -127,7 +127,7 @@ test "the name of an order" {
 
 test "the three texts of a band" {
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
-        ("MAP_ARROWS_DIVISIONS_COUNT", "$DIV$ divisions"), ("MAP_ARROWS_DIVISIONS_COUNT_SHORT", "$DIV$"), ("MAP_ARROWS_LOCALIZATION", "$ORDERNAME$$GROUP$: $DIVISIONS$"), ("MAP_ARROWS_LOCALIZATION_EMPTY", "nobody"), ("MAP_ARROWS_LOCALIZATION_EMPTY_SHORT", "-")
+        ("MAP_ARROWS_DIVISIONS_COUNT", "$$DIV$$ divisions"), ("MAP_ARROWS_DIVISIONS_COUNT_SHORT", "$$DIV$$"), ("MAP_ARROWS_LOCALIZATION", "$$ORDERNAME$$$$GROUP$$: $$DIVISIONS$$"), ("MAP_ARROWS_LOCALIZATION_EMPTY", "nobody"), ("MAP_ARROWS_LOCALIZATION_EMPTY_SHORT", "-")
         ("NAME", "Assault")
     ])?
     let plan = plan_row(1, [], [])

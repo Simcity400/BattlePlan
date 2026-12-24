@@ -442,7 +442,7 @@ priv fn Desk.transfer_reason(desk: Desk, wing: record.tables.domains.air.AirWing
     if target.kind == 2 || current.kind == 2 { return 7 }
     if target.state is .None {
         let (name, _) = desk.subunit(wing_kind(wing, "selected wing pool definition unavailable")?)?
-        if name.is_empty() || !content.names.sub_units.air_carrier_capable(lent(desk.cards.units)?, name, desk.basis().names.equipment)? { return 1 }
+        if name.is_empty() || !content.names.unit_leader.sub_units.air_carrier_capable(lent(desk.cards.units)?, name, desk.basis().names.equipment)? { return 1 }
     }
     if registration.capacity_raw <= 0 { return 6 }
     if target.state is .Some(state) && desk.row<record.tables.domains.politics.StateFlagRow>(state.to_u64(), "transfer target state flags unavailable")?.demilitarized != 0 { return 6 }

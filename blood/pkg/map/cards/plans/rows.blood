@@ -7,24 +7,28 @@ const TYPE_INVASION: i32 = 3
 const TYPE_PARADROP: i32 = 4
 const TYPE_AREA_DEFENCE: i32 = 5
 
+/// The columns of the tables of which plans need every one, by name: a column that a later recorder adds then builds nothing anew.
+priv const PLAN_NAMES: str = "front front_valid section segment_start segment_end blitz withdraw fallback virtual_order has_child owner_override assigned_divisions predecessors successors name_prefix name name_first name_second name_unique name_postfix child_fronts invasion_transports execution"
+priv const FRONT_NAMES: str = "section_ids section_ends province_pairs"
+priv const ROOT_NAMES: str = "red green blue alpha primary_orders fallback_orders name"
 /// What plans are read from, besides `ALLIED_READS` where those of friends are shown and `execution_reads` for invasions and paradrops.
 pub const PLAN_READS: [record.derive.Reads; 9] = [
     record.derive.Reads { table: .ArmyOrders, columns: "country order_type active paradrop_target path target_states" }
     record.derive.Reads { table: .OrdersGroups, columns: "country is_army_group motorization_level theatre theatre_ordinal theater_group parent leader hq_provider" }
-    record.derive.Reads { table: .ArmyOrderPlans, columns: "*" }
-    record.derive.Reads { table: .Fronts, columns: "*" }
-    record.derive.Reads { table: .OrdersGroupPlans, columns: "*" }
-    record.derive.Reads { table: .LandTheatres, columns: "*" }
+    record.derive.Reads { table: .ArmyOrderPlans, columns: PLAN_NAMES }
+    record.derive.Reads { table: .Fronts, columns: FRONT_NAMES }
+    record.derive.Reads { table: .OrdersGroupPlans, columns: ROOT_NAMES }
+    record.derive.Reads { table: .LandTheatres, columns: "owner ordinal" }
     record.derive.Reads { table: .Provinces, columns: "controller" }
     record.derive.Reads { table: .Divisions, columns: "orders_group" }
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
 ]
-priv const ORDER_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .ArmyOrders, columns: "country order_type active paradrop_target path target_states" }, record.derive.Reads { table: .ArmyOrderPlans, columns: "*" }]
+priv const ORDER_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .ArmyOrders, columns: "country order_type active paradrop_target path target_states" }, record.derive.Reads { table: .ArmyOrderPlans, columns: PLAN_NAMES }]
 /// Without the name of a group, which no plan shows.
 priv const GROUP_READS: [record.derive.Reads; 3] = [
     record.derive.Reads { table: .OrdersGroups, columns: "country is_army_group motorization_level theatre theatre_ordinal theater_group parent leader hq_provider" }
-    record.derive.Reads { table: .OrdersGroupPlans, columns: "*" }
-    record.derive.Reads { table: .Fronts, columns: "*" }
+    record.derive.Reads { table: .OrdersGroupPlans, columns: ROOT_NAMES }
+    record.derive.Reads { table: .Fronts, columns: FRONT_NAMES }
 ]
 
 /// What an order is, as the game draws it.

@@ -71,7 +71,9 @@ fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { cont
     let units: Result<content.script.sub_units.SubUnits, str> = if names.sub_units is .Some(own) { .Ok(own.clone()) } else { .Err("the recorded sub-units are not loaded") }
     if units is .Ok(own) { for note in own.warnings() { notes.push(note.clone()) } }
     let count_limits = worded(try CountLimits.read(defines))
-    if unread_of(units) ?? unread_of(count_limits) is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") }
+    let unread = unread_of(units)
+    if unread is .None { unread = unread_of(count_limits) }
+    if unread is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") }
     let resources = worded(try resource_content(layers, defines, mut notes))
     if resources is .Err(why) { notes.push("The resources map mode's province hover is not built: $why.") }
     Cards {
@@ -209,7 +211,7 @@ pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card nee
     let held = room.fill(given, ask.reads())
     if ask.wants_scripts() { room.scripts.tune(given) }
     let tip = room.written(given, ask)
-    // A text may ask for a part of the files that nobody has read: then it is read and the card written again. Nothing is asked for twice, so this ends.
+    // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
     while room.scripts.catch_up(mut room.voice, given) { tip = room.written(given, ask) }
     Card { tip, held: if ask.outlives_hour() { held } else { record.hour.Held.at(given.moment.at.hour) } }
 }

@@ -224,8 +224,6 @@ priv const UNITS: [record.file.Column; 18] = [
 
 priv const UNITS_ROWS: [record.tables.Table; 25] = [.DivisionStatus, .CountryLinks, .Clock, .DivisionTemplateIcons, .DivisionModelInputs, .VariantDefinitions, .VariantUpgrades, .AvailableEquipmentVariants, .Countries, .CountryAppearance, .CountryLocalSubunits, .Politics, .PoliticalParties, .Factions, .FactionMembers, .LexicalTokens, .ScriptVariables, .ScriptVariableNames, .SimulationFeatures, .Provinces, .States, .WeatherProvinces, .WeatherRegions, .DivisionEquipment, .NewDivisionEquipment]
 
-priv const ORDERS_ROWS: [record.tables.Table; 9] = [.ArmyOrders, .OrdersGroups, .Divisions, .ArmyOrderPlans, .Fronts, .OrdersGroupPlans, .LandTheatres, .Provinces, .CountryLinks]
-
 priv const BUILDINGS: [record.file.Column; 25] = [
     c(.StateBuildings, "country")
     c(.StateBuildings, "status_flags")
@@ -652,8 +650,6 @@ priv const LABELS: [record.file.Column; 16] = [
     c(.LocalPlayer, "observer_country")
 ]
 
-const ALLIED_PLANS: [record.tables.Table; 6] = [.ReservedCountryNaming, .FactionMembers, .WarRelations, .Subjects, .SentVolunteers, .CountryCounterInputs]
-
 const COUNTRY_NAMES: [record.tables.Table; 7] = [.Countries, .CountryLinks, .CountryAppearance, .Politics, .PoliticalParties, .Autonomy, .ReservedCountryNaming]
 
 /// The columns that a layer names.
@@ -700,7 +696,6 @@ fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
         .Ships => SHIPS_ROWS.to_vec()
         .Aircraft => AIRCRAFT_ROWS.to_vec()
         .Units => UNITS_ROWS.to_vec()
-        .Orders => ORDERS_ROWS.to_vec()
         .Engagements => ENGAGEMENTS_ROWS.to_vec()
         .IntelIcons => INTEL_ICONS_ROWS.to_vec()
         _ => []

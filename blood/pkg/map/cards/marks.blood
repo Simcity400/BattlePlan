@@ -255,8 +255,7 @@ fn Desk.occupation_card(desk: Desk, state: u32, token: str, mut voice: Voice) ->
 }
 priv fn Desk.occupation_text(desk: Desk, state: u32, token: str, mut voice: Voice) -> script.effects.Description fails { content.Refused } {
     let icons = desk.given.world.ground_icons() catch { map.hour.Withheld { why } => fail refused(why) }
-    let known = icons.occupation() catch { map.hour.Withheld { why } => fail refused(why) }
-    let .Some(definition) = known.find(token)? else { fail refused("the modifier is not among the recorded content's") }
+    let .Some(definition) = icons.occupation()?.find(token)? else { fail refused("the modifier is not among the recorded content's") }
     if definition.kind is .Invalid { fail refused("occupation modifier has invalid type (1 definition)") }
     let place = desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "States lacks state $state")?
     let resistance = desk.row<record.tables.domains.politics.StateResistanceRow>(state.to_u64(), "StateResistance lacks state $state")?
