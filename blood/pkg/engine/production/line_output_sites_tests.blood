@@ -214,3 +214,18 @@ test "what of a rocket line cannot be read is told, and never as nothing spent" 
     assert launch(cheat, [], Unwatched {}) == refused
     for raw in 0..7u8 { assert RocketFailure.from_raw(raw).reason().is_none() == (raw == 0) }
 }
+
+test "every place where a hook stands has a name and an address of its own" {
+    let places: Vec<(str, exe.Rva)> = []
+    for site in [ConstructionIcSites.building_speed(), ConstructionIcSites.building_complete(), ConstructionIcSites.building_reset(), ConstructionIcSites.railway_advance(), ConstructionIcSites.railway_complete(), ConstructionIcSites.railway_progress(), ConstructionIcSites.remove_general_line()] { places.push((site.name.clone(), site.rva)) }
+    for site in [LineOutputSites.credit(), LineOutputSites.delivery()] {
+        places.push((site.name.clone(), site.rva))
+        for i in 0..site.callers.len() { places.push(("${site.name} $i", site.callers[i])) }
+    }
+    places.push(("rocket", LineOutputSites.rocket_advance().rva))
+    for site in MarketMutations.sites() { places.push((site.name.clone(), site.rva)) }
+    assert places.len() == 49
+    let names: Set<str> = Set.new()
+    let addresses: Set<u64> = Set.new()
+    for (name, place) in places { assert place.at > 0x1000 && names.insert(name.clone()) && addresses.insert(place.at) }
+}
