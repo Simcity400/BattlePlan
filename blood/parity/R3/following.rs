@@ -11,12 +11,24 @@ const CLOCK: TableId = TableId::Recorded(0);
 const STOCK: TableId = TableId::Recorded(200);
 const LATE: TableId = TableId::Recorded(201);
 const LOG: TableId = TableId::Recorded(202);
+const TOLD: TableId = TableId::Recorded(474);
 
 const FIRST: i32 = 1_000;
 const YEAR: i32 = 8_760;
 const LAST: i32 = FIRST + YEAR + 340;
 const LOADED: i32 = FIRST + 7_500;
 const DECLARED: i32 = FIRST + 5_003;
+
+const HOURS: [(u32, &[i32]); 3] = [
+    (
+        1,
+        &[
+            1000, 1001, 1208, 1209, 1301, 1302, 2045, 2046, 3999, 4000, 4001, 4091, 4092, 4099, 4100, 6002, 6003, 6004, 7000, 7009, 7010, 9756, 9757, 9758, 9759, 9760, 9761, 9762, 9763, 9770, 9772, 9773, 10099, 10100,
+        ],
+    ),
+    (2, &[8500, 8501, 8710, 8711, 8899]),
+    (3, &[10101, 10250, 10291, 10292, 10399]),
+];
 
 type Writer = FileWriter<Vec<u8>>;
 
@@ -25,6 +37,7 @@ struct Tables {
     stock: u32,
     late: Option<u32>,
     log: u32,
+    told: u32,
 }
 
 fn declare(writer: &mut Writer, run: RunId, start: RunStart, late: bool) -> io::Result<Tables> {
@@ -32,9 +45,10 @@ fn declare(writer: &mut Writer, run: RunId, start: RunStart, late: bool) -> io::
     let clock = held.declare(TableSpec::state(CLOCK, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly); 20]));
     let fields = [(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Daily), (ColumnKind::Bytes, Class::Rare)];
     let stock = held.declare(TableSpec::state(STOCK, Refresh::Daily { slot: 5 }, true, &fields));
-    let log = held.declare(TableSpec::log(LOG, &[ColumnKind::Number, ColumnKind::Bytes]));
+    let log = held.declare(TableSpec::log(LOG, &[ColumnKind::Number]));
+    let told = held.declare(TableSpec::log(TOLD, &[ColumnKind::Number, ColumnKind::Bytes]));
     let late = late.then(|| held.declare(late_spec()));
-    Ok(Tables { clock, stock, late, log })
+    Ok(Tables { clock, stock, late, log, told })
 }
 
 fn late_spec() -> TableSpec {
@@ -96,10 +110,26 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
     let log = held.log(tables.log).expect("a log table");
     log.standing(Standing::Complete);
     if hour % 31 == 0 {
-        let row = log.born(at as u128 / 62, &[Cell::number(at * at), Cell::bytes(format!("entry of hour {hour}").as_bytes())]);
+        let row = log.born(at as u128 / 62, &[Cell::number(at * at)]);
+        for (before, number) in [(4, -at), (7, 3 * at), (31, 7 - at)] {
+            if row >= before && row % 3 == 0 {
+                log.amend(row - before, 0, Cell::number(number));
+            }
+        }
+    }
+
+    let told = held.log(tables.told).expect("a log table");
+    told.standing(Standing::Complete);
+    if hour % 31 == 0 {
+        let row = told.born(at as u128 / 62, &[Cell::number(at % 241), Cell::bytes(format!("entry of hour {hour}").as_bytes())]);
+        for (before, number) in [(4, 242 + at % 7), (7, 249 + at % 3), (31, 252 + at % 4)] {
+            if row >= before && row % 3 == 0 {
+                told.amend(row - before, 0, Cell::number(number));
+            }
+        }
         if row >= 4 && row % 3 == 0 {
-            log.amend(row - 4, 0, Cell::number(-at));
-            log.amend(row - 1, 1, Cell::bytes(format!("told anew in hour {hour}").as_bytes()));
+            told.amend(row - 1, 1, Cell::bytes(format!("told anew in hour {hour}").as_bytes()));
+            told.amend(row - 4, 1, Cell::bytes(format!("told once more in hour {hour}").as_bytes()));
         }
     }
 }
@@ -232,6 +262,8 @@ fn main() -> io::Result<()> {
     std::fs::write(folder.join("following.recording"), writer.sink())?;
     let lines: String = commits.0.iter().map(|length| format!("{length}\n")).collect();
     std::fs::write(folder.join("following.commits"), lines)?;
+    let hours: String = HOURS.iter().flat_map(|(run, hours)| hours.iter().map(move |hour| format!("{run} {hour}\n"))).collect();
+    std::fs::write(folder.join("following.hours"), hours)?;
 
     let from = writer.settled()?.from(true);
     let input = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(io::Error::other)?;

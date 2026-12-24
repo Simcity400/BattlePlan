@@ -16,7 +16,8 @@ struct TableColumns {
 }
 
 /// `kept` says whether the sections of every column are unpacked first. The answers must be the same. `like` names a copy of the
-/// recording in another format: then its tables are told in its order, by the columns that it has.
+/// recording in another format: then its tables are told in its order, by the columns that it has. What the recording has no
+/// name for is told as not recorded, which is what the copy says of it.
 pub fn tell_hours(path: str, hours: str, kept: bool, like: Option<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let asked = read_hours_file(hours)?
     let unpacker = record.file.Unpacker.open()
@@ -70,20 +71,29 @@ priv fn push_hour(mut out: std.bytes.Bytes, recording: record.file.Recording, ke
     let next: u64 = 0
     for table in run.directory.tables {
         let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, table.table)}"
-        let counted = if table.shape == .Log {
-            digest_log(recording, words, table, at.hour, mut unpacker)
+        if table.shape == .Log {
+            push_counted(mut out, head, standing_written(words, table, at.hour), digest_log(recording, words, table, at.hour, mut unpacker))
         } else {
             next += 1
-            digest_state(recording, kept, words, table, planes[next - 1], mut unpacker)
+            push_state(mut out, head, recording, kept, words, table, states[next - 1].fields, planes[next - 1], mut unpacker)
         }
-        push_counted(mut out, head, words, table, at.hour, counted)
     }
 }
 
-priv fn push_counted(mut out: std.bytes.Bytes, head: str, words: Words, table: record.file.TableDirectory, hour: i32, counted: Result<TableDigest, str>) {
+/// How the table's directory says that it stands. Before its first word the reference has none.
+priv fn standing_written(words: Words, table: record.file.TableDirectory, hour: i32) -> u64 { if hour < first_standing(table) { 0 } else { words.standing(table.standing_at(hour)) } }
+
+/// A table at an hour, with the standing that the read gave it.
+priv fn push_state(mut out: std.bytes.Bytes, head: str, recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, fields: [record.file.Field], planes: record.hour.Planes, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } {
+    let hour = planes.at.hour
+    let written = standing_written(words, table, hour)
+    let standing = if hour < first_standing(table) && planes.standing == .Complete { written } else { hash_of_standing(planes.standing) ?? written }
+    push_counted(mut out, head, standing, digest_state(recording, kept, words, table, fields, planes, mut unpacker))
+}
+
+priv fn push_counted(mut out: std.bytes.Bytes, head: str, standing: u64, counted: Result<TableDigest, str>) {
     match counted {
         .Ok(told) => {
-            let standing = if hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(hour)) }
             let digest: u64 = 0
             for column in told.columns { digest = chained(digest, column) }
             out.push_str("$head standing ${hex(standing)} cells ${told.cells} digest ${hex(digest)}\n")
@@ -92,7 +102,7 @@ priv fn push_counted(mut out: std.bytes.Bytes, head: str, words: Words, table: r
     }
 }
 
-/// The tables of the copy, each by the columns that the copy has. One that has others here is only named.
+/// The tables of the copy, each by the columns that the copy has.
 priv fn push_like(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, words: Words, at: record.file.RunHour, copied: [TableColumns], mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } {
     let nothing = record.hour.Kept.nothing()
     let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: held.table, fields: held.fields.clone(), rows: .All } for held in copied if held.run == at.run]
@@ -100,17 +110,17 @@ priv fn push_like(mut out: std.bytes.Bytes, recording: record.file.Recording, ru
     for i in 0..wishes.len() {
         let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, wishes[i].table)}"
         let .Some(table) = run.directory.table(wishes[i].table) else {
-            out.push_str("$head is not here\n")
+            if hash_of_standing(planes[i].standing) is .Some(standing) {
+                push_counted(mut out, head, standing, .Ok(TableDigest { cells: 0, columns: [] }))
+            } else {
+                out.push_str("$head is not here\n")
+            }
             continue
         }
-        if wishes[i].fields.any({ field => table.column(field) is .None }) {
-            out.push_str("$head has other columns here\n")
-        } else if table.shape == .Log {
-            push_counted(mut out, head, words, table, at.hour, digest_log(recording, words, table, at.hour, mut unpacker))
-        } else if !planes[i].standing.has_values() {
-            out.push_str("$head has no values then\n")
+        if table.shape == .Log {
+            push_counted(mut out, head, standing_written(words, table, at.hour), digest_log(recording, words, table, at.hour, mut unpacker))
         } else {
-            push_counted(mut out, head, words, table, at.hour, digest_state(recording, nothing, words, table, planes[i], mut unpacker))
+            push_state(mut out, head, recording, nothing, words, table, wishes[i].fields, planes[i], mut unpacker)
         }
     }
 }
@@ -123,21 +133,33 @@ struct TableDigest {
     columns: Vec<u64>
 }
 
-/// The rows that stand at the hour. A table without values at the hour still has cells in the file, and the reference counts
-/// them, so those are read past the question.
+/// The rows that stand at the hour, by the columns `fields`, which `planes` have in this order. A table without values at the
+/// hour still has cells in the file, and the reference counts them, so those are read past the question.
 @overflow(wrap)
-priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, planes: record.hour.Planes, mut unpacker: record.file.Unpacker) -> Result<TableDigest, str> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, fields: [record.file.Field], planes: record.hour.Planes, mut unpacker: record.file.Unpacker) -> Result<TableDigest, str> needs { record.file.Reading, std.tasks.Tasks } {
+    // Whoever asks has the table from the run's own directory.
+    if planes.standing == .NotInSession { return .Err("a read does not find the table, but it is here") }
     let keys = recording.keys_of(kept, table) catch { refused => return .Err(refused.text()) }
     let hashes: Vec<u64> = [hash_of_key(key) for key in keys]
     let counted = TableDigest { cells: 0, columns: [] }
     if planes.standing.has_values() {
-        for plane in planes.columns { counted.add(words, hashes, plane) }
+        for i in 0..fields.len() {
+            // Of a column that the recording has no name for a read says the same in all rows, also in those that are not there.
+            let plane = planes.columns[i].clone()
+            if table.column(fields[i]) is .None {
+                for row in 0..plane.len() {
+                    if planes.alive.state(row) != .Value { plane.clear(row, .Absent, 0) }
+                }
+            }
+            counted.add(words, hashes, plane)
+        }
         return .Ok(counted)
     }
     // Where no epoch holds the hour, the reference counts no cells.
     if planes.standing is .Unreadable(damage) && damage.why is .Some(_) { return .Err(damage.told_of("the table", planes.at.hour)) }
     let .Some(run) = recording.run(planes.at.run) else { return .Err("no such run") }
-    for column in table.columns {
+    for field in fields {
+        let .Some(column) = table.column(field) else { return .Err("a column is not here") }
         let found = recording.container.epoch_at(column, run.directory.first, planes.at.hour, mut unpacker) catch { refused => return .Err(refused.text()) }
         if found is .Some(place) {
             let sections = recording.container.sections([part.section.extent for part in place.parts], mut unpacker)
@@ -146,6 +168,7 @@ priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, w
             counted.columns.push(0)
         }
     }
+    if planes.standing is .Unreadable(_) && counted.cells > 0 { return .Err("a read finds no epoch, but there is one") }
     .Ok(counted)
 }
 

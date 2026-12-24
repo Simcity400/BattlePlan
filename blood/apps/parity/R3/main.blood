@@ -10,6 +10,7 @@ hours FILE HOURS [--kept] [--like COPY]\n    a digest of each table at each `RUN
 lines FILE\n    the histories of the recording and the run that answers for each hour
 saves FILE\n    the state at the last save, which a player sees, and the newest
 tables FILE HOURS\n    how every recorded table stands at each `RUN HOUR` of the file HOURS, and the rows of the logs
+changes FILE HOURS\n    reads the logs that were changed later at HOURS hours each and compares with the file's own changes
 walk FILE SEED WINDOWS HOURS\n    steps from hour to hour and compares with a read of each, WINDOWS times over HOURS at most
 weigh FILE\n    what the bytes of a format 1 file are spent on
 verify FILE\n    reads every section, or names the first damaged one
@@ -77,6 +78,10 @@ priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs
         "tables" => {
             if options.is_empty() { fail usage() }
             tell_tables(path, options[0])?
+        }
+        "changes" => {
+            let hours = number_at(options, 0)?
+            check_changes(path, hours) catch { refused => fail told(refused) }
         }
         "walk" => {
             let (seed, windows, long) = (number_at(options, 0)?, number_at(options, 1)?, number_at(options, 2)?)
