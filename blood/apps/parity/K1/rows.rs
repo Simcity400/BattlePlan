@@ -4,6 +4,7 @@ mod tell;
 mod trace;
 mod walk;
 mod watch;
+mod words;
 
 use std::{error::Error, path::Path};
 
@@ -24,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
         ["spread", seeds, case, out] => spread::run(seeds.parse()?, case, out),
         ["watch", seeds, looks, case, out] => watch::run(seeds.parse()?, looks.parse()?, case, out),
-        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT".into()),
+        ["words", game, out] => words::run(game, out),
+        _ => Err("rows tell ROWS OUT SEEDS HOURS | rows walk GAME TRACE CAPTURES SEEDS RATE OUT | rows watch SEEDS LOOKS CASE OUT | rows spread SEEDS CASE OUT | rows words GAME OUT".into()),
     }
 }

@@ -14,21 +14,37 @@
 /// else, for the recording's writer compares cell by cell.
 namespace collector.projection
 
-/// When something is told, and since which hour every frame of this branch was handed over. What was told before that says nothing
-/// about now. K17 gives it; an hour that was lost, a world that was loaded and a new branch begin a new stretch.
+/// When a table is told, and since which hour the recording has everything that was told of it in this branch. What was told before that
+/// says nothing about now.
 @derive(Copy, Eq)
 pub struct Moment { pub branch: u64, pub hour: i32, pub unbroken_since: i32 }
 
-/// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them.
+/// The hours without a gap that the recording has of a branch, table by table. K17 keeps one and gives each reader the `Moment` of its table.
+pub struct Stretch { priv branch: u64, priv since: i32, priv tables: Vec<i32> }
+/// Begins with this hour. So does everything that was told before, which counts no more: after an hour that was lost, a world that was loaded
+/// and with a new branch.
+pub fn Stretch.from_hour(branch: u64, hour: i32) -> Stretch { Stretch { branch, since: hour, tables: Vec.filled(record.tables.TABLE_COUNT, std.i32.MIN) } }
+/// The recording's writer has refused what this hour told of the table, for a row that breaks its rule or an hour that doesn't stand on the last one
+/// it has. That costs this table this hour: whoever told it finds that nothing stands, and tells it whole the next time.
+pub fn Stretch.refuse(mut stretch: Stretch, table: record.tables.Table, hour: i32) {
+    let at = std.arena.Ordinal.index(table)
+    stretch.tables[at] = std.num.max(stretch.tables[at], hour.saturating_add(1))
+}
+pub fn Stretch.at(stretch: Stretch, table: record.tables.Table, hour: i32) -> Moment {
+    Moment { branch: stretch.branch, hour, unbroken_since: std.num.max(stretch.since, stretch.tables[std.arena.Ordinal.index(table)]) }
+}
+
+/// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them. `on` is the hour in which the table was
+/// told before this one: `Same` and `Changed` mean something only for a recording that has just that hour last of it.
 @derive(Eq)
 pub enum Told<R> {
     /// Nothing differs from the last time. It was read this hour, or the hooks vouch for it.
-    Same
+    Same { on: i32 }
     /// Nobody looked this hour, so it stands as it was told last. A recording keeps apart when a table was looked at.
     NotRead
     /// Rows that are new or changed, and the keys of those that are gone. `kept` is empty, or has for each row a bit for each column
     /// that is known to be as it was; what the row says there means nothing.
-    Changed { rows: Vec<R>, gone: Vec<uint.U128>, kept: Vec<u64> }
+    Changed { on: i32, rows: Vec<R>, gone: Vec<uint.U128>, kept: Vec<u64> }
     /// All rows there are.
     Whole(Vec<R>)
     /// What could be read. `missing` more couldn't.
@@ -60,8 +76,9 @@ pub fn whole<R: record.rows.Row>(outcome: engine.memory.Outcome, move rows: Vec<
     if end is .Without(missing) { .Partial { rows, missing } } else { .Whole(move rows) }
 }
 
-/// A table whose reader could not even begin: that matters only in an hour in which it would have been read.
-pub fn missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
+/// A table told by `whole` whose reader could not even begin: that matters only in an hour in which it would have been read. One that is told from a
+/// `Held` or by `Keys` has its own `missed`, because what they hold doesn't stand after that.
+pub fn whole_missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
 
 /// What it says in the first hour of a run of the recording. That hour can't hold a part of a table, for nothing stands before it
 /// that a missing row could still be. The words are Rust's, and `equipment_losses.rs` knows them by their beginning.
@@ -94,7 +111,7 @@ fn rises(count: u64, key: u64 -> uint.U128) -> bool {
 /// `.None` when there is nothing to write: nothing changed, or there is no table.
 pub fn Told.put<R: record.rows.Row>(told: Told<R>, mut batch: record.columnar.writer.Batch, mut cells: record.rows.Cells) -> Option<record.columnar.writer.Coverage> fails { record.Invalid } {
     match told {
-        .Same | .NotRead | .Unavailable(_) => .None
+        .Same { .. } | .NotRead | .Unavailable(_) => .None
         .Whole(rows) => {
             put_rows(rows, [], mut batch, mut cells)?
             .Some(.Complete)
@@ -103,7 +120,7 @@ pub fn Told.put<R: record.rows.Row>(told: Told<R>, mut batch: record.columnar.wr
             put_rows(rows, [], mut batch, mut cells)?
             .Some(.Partial)
         }
-        .Changed { rows, gone, kept } => {
+        .Changed { rows, gone, kept, .. } => {
             put_rows(rows, kept, mut batch, mut cells)?
             .Some(.Changes { removed: gone.clone() })
         }

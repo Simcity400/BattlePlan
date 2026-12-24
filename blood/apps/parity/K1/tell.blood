@@ -5,33 +5,38 @@ priv const PLAIN: u32 = 0
 priv const NOTED: u32 = 1
 priv const MASKED: u32 = 2
 priv const REFUSED: str = "the reader found no world"
+priv const ODD_ROW: str = "the writer found a row that breaks its rule"
+/// What happened in an hour, beside the outcomes that a reader has: nobody read, the reader could not begin, the writer refused a row.
+priv const NOT_READ: u32 = 3
+priv const MISSED: u32 = 4
+priv const ODD: u32 = 5
 
 priv fn tell(case: Vec<u8>) -> str fails { Failure } {
     let cursor = Cursor { at: 0 }
     let table = record.tables.Table.of(cursor.word(case).to_u16()) ?? .Clock
     match table {
-        .AirWings => told_as<record.tables.domains.air.AirWingRow>(case, mut cursor)?
-        .ArmyOrderPlans => told_as<record.tables.domains.land.ArmyOrderPlanRow>(case, mut cursor)?
-        .StateBuildings => told_as<record.tables.domains.economy.BuildingRow>(case, mut cursor)?
-        .Divisions => told_as<record.tables.domains.land.DivisionRow>(case, mut cursor)?
-        .FeedEvents => told_as<record.tables.derived.FeedEventRow>(case, mut cursor)?
-        .FactionAccounts => told_as<record.tables.domains.wars.FactionAccountRow>(case, mut cursor)?
-        .HumanControllers => told_as<record.tables.domains.world.HumanControllerRow>(case, mut cursor)?
-        .ProvinceSupply => told_as<record.tables.domains.land.ProvinceSupplyRow>(case, mut cursor)?
-        .ScriptFlags => told_as<record.tables.domains.politics.ScriptFlagRow>(case, mut cursor)?
-        .States => told_as<record.tables.domains.world.StateRow>(case, mut cursor)?
-        .Politics => told_as<record.tables.domains.politics.PoliticsRow>(case, mut cursor)?
-        .DivisionMovement => told_as<record.tables.domains.land.DivisionMovementRow>(case, mut cursor)?
-        .StateResistance => told_as<record.tables.domains.politics.StateResistanceRow>(case, mut cursor)?
-        .CountryMarket => told_as<record.tables.domains.economy.CountryMarketRow>(case, mut cursor)?
-        .MarketContractTerms => told_as<record.tables.domains.economy.MarketContractTermsRow>(case, mut cursor)?
-        .LendLeaseAgreements => told_as<record.tables.domains.economy.LendLeaseAgreementRow>(case, mut cursor)?
-        .DivisionHistory => told_as<record.tables.domains.land.DivisionHistoryRow>(case, mut cursor)?
+        .AirWings => told_as<record.tables.domains.air.AirWingRow>(table, case, mut cursor)?
+        .ArmyOrderPlans => told_as<record.tables.domains.land.ArmyOrderPlanRow>(table, case, mut cursor)?
+        .StateBuildings => told_as<record.tables.domains.economy.BuildingRow>(table, case, mut cursor)?
+        .Divisions => told_as<record.tables.domains.land.DivisionRow>(table, case, mut cursor)?
+        .FeedEvents => told_as<record.tables.derived.FeedEventRow>(table, case, mut cursor)?
+        .FactionAccounts => told_as<record.tables.domains.wars.FactionAccountRow>(table, case, mut cursor)?
+        .HumanControllers => told_as<record.tables.domains.world.HumanControllerRow>(table, case, mut cursor)?
+        .ProvinceSupply => told_as<record.tables.domains.land.ProvinceSupplyRow>(table, case, mut cursor)?
+        .ScriptFlags => told_as<record.tables.domains.politics.ScriptFlagRow>(table, case, mut cursor)?
+        .States => told_as<record.tables.domains.world.StateRow>(table, case, mut cursor)?
+        .Politics => told_as<record.tables.domains.politics.PoliticsRow>(table, case, mut cursor)?
+        .DivisionMovement => told_as<record.tables.domains.land.DivisionMovementRow>(table, case, mut cursor)?
+        .StateResistance => told_as<record.tables.domains.politics.StateResistanceRow>(table, case, mut cursor)?
+        .CountryMarket => told_as<record.tables.domains.economy.CountryMarketRow>(table, case, mut cursor)?
+        .MarketContractTerms => told_as<record.tables.domains.economy.MarketContractTermsRow>(table, case, mut cursor)?
+        .LendLeaseAgreements => told_as<record.tables.domains.economy.LendLeaseAgreementRow>(table, case, mut cursor)?
+        .DivisionHistory => told_as<record.tables.domains.land.DivisionHistoryRow>(table, case, mut cursor)?
         _ => fail Failure { text: "no such table here: ${table.name()}" }
     }
 }
 
-priv fn told_as<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cursor: Cursor) -> str fails { Failure } {
+priv fn told_as<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor) -> str fails { Failure } {
     let way = cursor.word(case)
     let pool: Vec<R> = []
     for _ in 0..cursor.word(case) {
@@ -47,46 +52,68 @@ priv fn told_as<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cursor:
     let out = ""
     for seed in 0..seeds {
         out.push("seed $seed\n")
-        if way <= MASKED { push_listed(case, mut cursor, way, pool, hours, mut out)? } else { push_covered(case, mut cursor, pool, hours, mut out)? }
+        if way <= MASKED { push_listed(table, case, mut cursor, way, pool, hours, mut out)? } else { push_covered(table, case, mut cursor, pool, hours, mut out)? }
     }
     out
 }
 
-/// What the recording holds of a table: the rows of its last whole hour, or what became of it since.
-priv struct Recorded<R> { rows: Vec<R>, words: str, branch: u64 }
+/// What the recording holds of a table: the rows of its last whole hour, or what became of it since, and which hour that was.
+priv struct Recorded<R> { rows: Vec<R>, words: str, branch: u64, whole_at: Option<i32> }
 
-priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
+/// A row, and whether anybody can tell this hour what it is made from.
+priv struct Given<R> { row: R, is_known: bool }
+
+/// The hours as K17 will count them: begun anew where the case says so.
+priv struct Hours { stretch: collector.projection.Stretch, branch: u64, since: i32 }
+priv fn Hours.new() -> Hours { Hours { stretch: collector.projection.Stretch.from_hour(0, 0), branch: 0, since: 0 } }
+priv fn Hours.at(mut hours: Hours, table: record.tables.Table, branch: u64, hour: i32, since: i32) -> collector.projection.Moment {
+    if hours.branch != branch || hours.since != since { hours = Hours { stretch: collector.projection.Stretch.from_hour(branch, since), branch, since } }
+    hours.stretch.at(table, hour)
+}
+
+priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
     let plain: collector.projection.Held<R> = collector.projection.Held.new()
     let noted: collector.projection.Held<Vec<u32>> = collector.projection.Held.new()
-    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0 }
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
     let last = record.rows.Row.columns<R>().len() - 1
+    let clock = Hours.new()
     for _ in 0..hours {
         let (branch, hour) = (cursor.word(case).to_u64(), cursor.word(case).to_i32())
-        let at = collector.projection.Moment { branch, hour, unbroken_since: cursor.word(case).to_i32() }
+        let at = clock.at(table, branch, hour, cursor.word(case).to_i32())
         let what = cursor.word(case)
         let claimed = cursor.word(case).to_u64()
         let missing = cursor.word(case)
         let given = cursor.words(case)
-        let source: Vec<R> = [pool[one.to_u64()].clone() for one in given]
+        let source: Vec<Given<R>> = []
+        for one in given {
+            source.push(Given { row: pool[one.to_u64()].clone(), is_known: case[cursor.at] == 0 })
+            cursor.at += 1
+        }
         let outcome: engine.memory.Outcome = match what {
-            0 => .Rows(claimed)
+            0 | ODD => .Rows(claimed)
             1 => .Partial { rows: claimed, unread: missing }
             _ => .Unavailable(REFUSED)
         }
         let told: collector.projection.Told<R> = .NotRead
-        if what != 3 {
+        if what == MISSED {
+            told = if way == PLAIN { plain.missed(table, at, false, REFUSED) } else { noted.missed(table, at, false, REFUSED) }
+        } else if what != NOT_READ {
             told = match way {
-                PLAIN => plain.tell(at, outcome, source, { row => without(row, 0) })
-                NOTED => noted.tell_noted(at, outcome, source, { row, mut lists =>
-                    for column in columns_of(row) { lists.text(column) }
-                    (record.rows.Row.key(row), [])
-                }, { row => without(row, 0) })
-                _ => noted.tell_masked(at, outcome, source, { row, mut lists => note_of(row, last, mut lists) }, { before, now, is_same =>
+                PLAIN => plain.tell(at, outcome, source, { one => without(one.row, 0) })
+                NOTED => noted.tell_noted(at, outcome, source, { one, mut lists =>
+                    if one.is_known { for column in columns_of(one.row) { lists.text(column) } }
+                    (record.rows.Row.key(one.row), if one.is_known { .Some([]) } else { .None })
+                }, { one => without(one.row, 0) })
+                _ => noted.tell_masked(at, outcome, source, { one, mut lists => note_of(one, last, mut lists) }, { before, now, is_same =>
                     let kept: u64 = if is_same { 1u64 << last } else { 0 }
                     for i in 0..last { if before[i] == now[i] { kept |= 1u64 << i } }
                     kept
-                }, { row, kept => without(row, kept) })
+                }, { one, kept => without(one.row, kept) })
             }
+        }
+        if what == ODD {
+            clock.stretch.refuse(table, hour)
+            told = .Unavailable(ODD_ROW)
         }
         out.push("$branch $hour ${words_of(told)}")
         recorded.take(at, move told)?
@@ -107,10 +134,11 @@ priv fn columns_of<R: record.rows.Row>(row: R) -> Vec<Vec<u8>> {
     }
     out
 }
-priv fn note_of<R: record.rows.Row>(row: R, last: u64, mut lists: collector.projection.Record) -> (uint.U128, Vec<u32>) {
-    let columns = columns_of(row)
+priv fn note_of<R: record.rows.Row>(one: Given<R>, last: u64, mut lists: collector.projection.Record) -> (uint.U128, Option<Vec<u32>>) {
+    if !one.is_known { return (record.rows.Row.key(one.row), .None) }
+    let columns = columns_of(one.row)
     lists.text(columns[last])
-    (record.rows.Row.key(row), [std.hash.crc32(columns[i]) for i in 0..last])
+    (record.rows.Row.key(one.row), .Some([std.hash.crc32(columns[i]) for i in 0..last]))
 }
 /// The row with nothing in the columns that are said to be kept, so that a kept column that wasn't would show.
 priv fn without<R: record.rows.Row>(row: R, kept: u64) -> R from {} {
@@ -122,12 +150,16 @@ priv fn without<R: record.rows.Row>(row: R, kept: u64) -> R from {} {
     } }
 }
 
-priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cursor: Cursor, pool: [R], hours: u32, mut out: str) fails { Failure } {
+priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, pool: [R], hours: u32, mut out: str) fails { Failure } {
     let keys = collector.projection.Keys.new()
-    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0 }
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
+    let clock = Hours.new()
     for _ in 0..hours {
         let (branch, hour) = (cursor.word(case).to_u64(), cursor.word(case).to_i32())
-        let at = collector.projection.Moment { branch, hour, unbroken_since: cursor.word(case).to_i32() }
+        let at = clock.at(table, branch, hour, cursor.word(case).to_i32())
+        let what = cursor.word(case)
+        // Rust tells a part only after an hour in which the table was told: a part may do then, and only then.
+        if keys.stands(at) != (cursor.word(case) != 0) { fail Failure { text: "in hour $hour of branch $branch a part ${if keys.stands(at) { "would" } else { "won't" }} do" } }
         let is_part = cursor.word(case) != 0
         let count = cursor.word(case)
         let covers: Vec<collector.projection.Range> = []
@@ -138,7 +170,11 @@ priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cu
         let given = cursor.words(case)
         let rows: Vec<R> = [pool[one.to_u64()].clone() for one in given]
         let claimed = rows.len()
-        let told = if is_part { keys.tell(at, covers, move rows) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
+        let told = if what == MISSED { keys.missed(table, at, false, REFUSED) } else if is_part { keys.tell(at, covers, move rows) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
+        if what == ODD {
+            clock.stretch.refuse(table, hour)
+            told = .Unavailable(ODD_ROW)
+        }
         out.push("$branch $hour ${words_of(told)}")
         recorded.take(at, move told)?
         out.push(" | ${recorded.words}\n")
@@ -147,7 +183,7 @@ priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cu
 
 priv fn words_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str {
     match told {
-        .Same => "same"
+        .Same { .. } => "same"
         .NotRead => "not read"
         .Changed { rows, gone, .. } => "changed ${rows.len()} gone ${gone.len()}"
         .Whole(rows) => "whole ${rows.len()}"
@@ -165,19 +201,25 @@ priv fn sum<R: record.rows.Row>(rows: [R]) -> str {
 priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>, at: collector.projection.Moment, move told: collector.projection.Told<R>) fails { Failure } {
     if recorded.branch != at.branch {
         recorded.branch = at.branch
+        recorded.whole_at = .None
         recorded.rows.clear()
         recorded.words = "holds nothing"
         told = told.at_first()
     }
-    if at.unbroken_since == at.hour && (told is .Same || told is .Changed { .. }) { fail Failure { text: "something was carried over a gap" } }
+    let stands_on: Option<i32> = match told { .Same { on } => .Some(on), .Changed { on, .. } => .Some(on), _ => .None }
+    if stands_on.is_some() {
+        if at.unbroken_since == at.hour { fail Failure { text: "something was carried over a gap" } }
+        if recorded.whole_at != stands_on { fail Failure { text: "hour ${at.hour} stands on ${stands_on ?? 0}, and the recording has the table whole ${if recorded.whole_at is .Some(hour) { "in hour $hour" } else { "nowhere" }}" } }
+    }
+    if told is .Same { .. } || told is .Changed { .. } || told is .Whole(_) { recorded.whole_at = .Some(at.hour) } else if !(told is .NotRead) { recorded.whole_at = .None }
     match told {
-        .Same => { if !recorded.words.starts_with("holds ") || recorded.words == "holds nothing" { fail Failure { text: "nothing was told before that could be the same" } } }
+        .Same { .. } => ()
         .NotRead => ()
         .Whole(rows) => {
             recorded.rows = [row.clone() for row in rows]
             recorded.words = "holds ${sum(recorded.rows)}"
         }
-        .Changed { rows, gone, kept } => {
+        .Changed { rows, gone, kept, .. } => {
             for key in gone {
                 let place = record.rows.find_row(recorded.rows, key)
                 if place is .Ok(row) { let _ = try recorded.rows.remove(row) } else { fail Failure { text: "a row is gone that wasn't there" } }

@@ -7,24 +7,26 @@
 ///
 ///     let read = withheld.reading(.States) { read_states(world) }
 ///
-/// One `Withheld` for each thread that reads, as with `Sites` itself; `add` joins them.
+/// One `Withheld` for each thread that reads, as with `Sites` itself; `add` joins them. A reader may stand inside another's: a site counts
+/// for the innermost table that asked for it, as in Rust.
 namespace collector.memory
 
 pub struct Withheld { priv sites: Vec<(record.tables.Table, exe.Rva)>, priv words: Vec<(record.tables.Table, game.values.fixed_tokens.FixedToken)> }
 
 pub fn Withheld.nothing() -> Withheld { Withheld { sites: [], words: [] } }
 
-/// Runs the reader of a table. When it fails, what it asked for in vain is still noted.
+/// Runs the reader of a table. When it fails, what it asked for in vain is still noted. What was asked for before says nothing about this
+/// table, and is there again for whoever stands around it.
 pub fn Withheld.reading<T>(mut withheld: Withheld, table: record.tables.Table, read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {
-    // What somebody else has asked for says nothing about this table.
-    let _ = exe.sites.Sites.take_taint()
-    let _ = exe.sites.Sites.take_tainted_token()
-    defer withheld.note(table)
+    let (site, word) = (exe.sites.Sites.take_taint(), exe.sites.Sites.take_tainted_token())
+    defer withheld.note(table, site, word)
     read()?
 }
-priv fn Withheld.note(mut withheld: Withheld, table: record.tables.Table) needs { exe.sites.Sites } {
+priv fn Withheld.note(mut withheld: Withheld, table: record.tables.Table, before: Option<exe.Rva>, word_before: Option<game.values.fixed_tokens.FixedToken>) needs { exe.sites.Sites } {
     if exe.sites.Sites.take_taint() is .Some(site) && !withheld.sites.any({ one => one.0 == table }) { withheld.sites.push((table, site)) }
     if exe.sites.Sites.take_tainted_token() is .Some(word) && !withheld.words.any({ one => one.0 == table }) { withheld.words.push((table, word)) }
+    if before is .Some(site) { exe.sites.Sites.taint(site) }
+    if word_before is .Some(word) { exe.sites.Sites.taint_token(word) }
 }
 
 pub fn Withheld.add(mut withheld: Withheld, other: Withheld) {

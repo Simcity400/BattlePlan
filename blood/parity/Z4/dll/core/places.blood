@@ -30,5 +30,11 @@ priv fn find_place(name: str, _site: u64, _is_entry: bool) -> Place needs { Win,
 
 priv fn forget_sites() needs { collector.slots.Native } {}
 
+/// The test's readers ask for no site.
+priv fn read_located(capture: Capture) -> Answer needs { Inside } { provide { exe.sites.Sites.Pending, engine.memory.Known.Nothing } { collector.capture.read(capture) } }
+priv fn open_located(session: Session) -> Opened needs { Inside, Win, std.sys.Fs, std.Unsafe } fails { Failure } {
+    provide { std.mem.Arena, exe.sites.Sites.Pending, engine.memory.Known.Nothing } { collector.capture.open(session)? }
+}
+
 /// The test's world never moves.
 priv fn world_now() -> u64 needs { Win } { named(c"game_world") }
