@@ -3,8 +3,17 @@
 
 [reference]
 app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
-exporter = "008bba4279"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
-pictures = "f27fc7989d"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
+exporter = "f9dbc16b06"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+pictures = "f9dbc16b06"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
+
+# A new exporter makes every kept answer stale, unless its command stands here with the commit since which it answers the
+# same, byte for byte. Whoever names a new exporter makes some answers of each command again and compares them first.
+[reference.unchanged]
+rows = "008bba4279"
+content = "008bba4279"
+digests = "008bba4279"
+cells = "008bba4279"
+answers = "008bba4279"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
