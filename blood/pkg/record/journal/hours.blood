@@ -177,12 +177,16 @@ priv fn Lane.find_gone(mut lane: Lane, rows: record.tables.TableRows, gone: [uin
     let row: u64 = 0
     for key in gone {
         let slot = lane.writer.table().find(key)
-        while row < rows.len() && rows.put_cells(row, 0, mut cells)?.lt(key) { row += 1 }
-        if row < rows.len() && rows.put_cells(row, 0, mut cells)? == key { fail invalid("a key is told and gone") }
+        while row < rows.len() && key_of(rows, row, mut cells)?.lt(key) { row += 1 }
+        if row < rows.len() && key_of(rows, row, mut cells)? == key { fail invalid("a key is told and gone") }
         if slot == record.columnar.table.NONE { fail invalid("a key is gone that the recording does not hold") }
         lane.found.gone.push(slot.to_u32())
-        cells.clear()
     }
+}
+
+priv fn key_of(rows: record.tables.TableRows, row: u64, mut cells: record.rows.Cells) -> uint.U128 fails { record.Invalid } {
+    cells.clear()
+    rows.put_cells(row, 0, mut cells)?
 }
 
 /// Makes the frame of an admitted hour. A table that can't be written becomes unavailable, as in `admit`.
