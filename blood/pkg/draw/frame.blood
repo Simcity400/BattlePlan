@@ -1,0 +1,205 @@
+/// One frame on its way to the card. Everybody who draws gets it in turn, the lowest first: the sheets, the map, a game
+/// window. What somebody writes is there for what is recorded after it, and everything goes to the card with one send.
+///
+/// A frame costs nothing until something is written or recorded. If nothing is, there is nothing to send.
+namespace draw
+
+/// A box of whole pixels, from its left and upper edge up to its right and lower one.
+@derive(Copy, Eq)
+pub struct Area { pub x0: u32 = 0, pub y0: u32 = 0, pub x1: u32 = 0, pub y1: u32 = 0 }
+pub fn Area.of(x0: u32, y0: u32, x1: u32, y1: u32) -> Area { Area { x0, y0, x1, y1 } }
+pub fn Area.is_empty(a: Area) -> bool { a.x1 <= a.x0 || a.y1 <= a.y0 }
+pub fn Area.width(a: Area) -> u32 { a.x1.saturating_sub(a.x0) }
+pub fn Area.height(a: Area) -> u32 { a.y1.saturating_sub(a.y0) }
+/// Whether they share a pixel.
+pub fn Area.meets(a: Area, b: Area) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 && !a.is_empty() && !b.is_empty() }
+pub fn Area.cut(a: Area, by: Area) -> Area { Area { x0: std.num.max(a.x0, by.x0), y0: std.num.max(a.y0, by.y0), x1: std.num.min(a.x1, by.x1), y1: std.num.min(a.y1, by.y1) } }
+pub fn Area.around(a: Area, b: Area) -> Area { Area { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) } }
+/// Every pixel that a box touches. Edges that are no numbers, and those off the upper or left side, count as 0.
+pub fn Area.touched(r: draw.marks.Rect) -> Area { Area { x0: r.x0.floor().to_u32(), y0: r.y0.floor().to_u32(), x1: r.x1.ceil().to_u32(), y1: r.y1.ceil().to_u32() } }
+
+/// The picture on the card that a frame ends in, a window's or a film's.
+@derive(Copy)
+pub struct Target { pub texture: wgpu.Texture, pub view: wgpu.TextureView, pub format: wgpu.TextureFormat, pub width: u32, pub height: u32 }
+pub fn Target.whole(target: Target) -> Area { Area { x1: target.width, y1: target.height } }
+
+pub linear struct Frame {
+    /// None or one: what is being recorded, and the pass into the picture that is still open in it.
+    priv encoders: Vec<wgpu.Encoder>
+    priv passes: Vec<wgpu.RenderPass>
+    /// What goes to the card before that.
+    priv finished: Vec<wgpu.CommandBuffer>
+    priv pieces: Vec<wgpu.Piece>
+    /// How much of the last piece is free, and how much was asked for in all.
+    priv free: u64
+    priv asked: u64
+    priv target: Option<Target>
+    priv areas: Vec<Area>
+}
+
+/// `expected` is how much will be written, as far as anybody knows: what the last frame wrote is a good guess.
+pub fn Frame.begin(expected: u64) -> Frame {
+    Frame { encoders: Vec.new_linear<wgpu.Encoder>(), passes: Vec.new_linear<wgpu.RenderPass>(), finished: Vec.new_linear<wgpu.CommandBuffer>(), pieces: Vec.new_linear<wgpu.Piece>(), free: 0, asked: expected, target: .None, areas: [] }
+}
+/// Bytes that were asked of the ring so far, for the next frame to expect.
+pub fn Frame.asked(frame: Frame) -> u64 { if frame.pieces.is_empty() { 0 } else { frame.asked } }
+
+/// The picture that is being drawn. Only inside `Picture.draw`.
+pub fn Frame.target(frame: Frame) -> Target {
+    let .Some(target) = frame.target else { assert false; return frame.target() }
+    target
+}
+/// The places of the picture that are drawn again in this frame. No two of them share a pixel, and nothing outside them may
+/// be drawn: what lies above it would not be drawn again.
+pub fn Frame.areas(frame: Frame) -> [Area] { frame.areas }
+/// From here on the frame draws `target`, and in it `areas`.
+fn Frame.turn_to(mut frame: Frame, target: Target, areas: [Area]) needs { wgpu.Gpu } {
+    frame.end_pass()
+    frame.target = .Some(target)
+    frame.areas.clear()
+    for area in areas { frame.areas.push(area) }
+}
+
+// Writing.
+
+/// Every `put` starts at a multiple of this.
+priv const STEP: u64 = 16
+/// A piece with room for `bytes` more. A new one is as large as all before it, so that a frame has few of them.
+priv fn Frame.make_room(mut frame: Frame, card: wgpu.Card, mut ring: wgpu.Ring, bytes: u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let needed = bytes + STEP
+    if !frame.pieces.is_empty() && needed <= frame.free { return }
+    let size = std.num.max(needed, frame.asked)
+    let piece = ring.take(card, size)?
+    frame.asked = if frame.pieces.is_empty() { size } else { frame.asked + size }
+    frame.free = size
+    frame.pieces.push_linear(move piece)
+}
+priv fn Frame.used(mut frame: Frame, bytes: u64) { frame.free -= (bytes + STEP - 1) / STEP * STEP }
+priv fn Frame.last_piece(frame: Frame) -> u64 { frame.pieces.len() - 1 }
+
+/// Puts records into a buffer, from byte `at` on. What is recorded after this reads them.
+pub fn Frame.write<T: std.Copy + wgpu.Record>(mut frame: Frame, card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Buffer, at: u64, items: [T]) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if items.is_empty() { return }
+    let bytes = items.len() * std.mem.size_of<T>()
+    frame.make_room(card, mut ring, bytes)?
+    let last = frame.last_piece()
+    let span = frame.pieces[last].write { mut part => part.put(items) }
+    frame.used(bytes)
+    frame.carry(card, span, to, at)
+}
+/// The same for whole numbers.
+pub fn Frame.write_words(mut frame: Frame, card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Buffer, at: u64, items: [u32]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if items.is_empty() { return }
+    let bytes = items.len() * 4
+    frame.make_room(card, mut ring, bytes)?
+    let last = frame.last_piece()
+    let span = frame.pieces[last].write { mut part => part.put_words(items) }
+    frame.used(bytes)
+    frame.carry(card, span, to, at)
+}
+/// The same for numbers with a fraction.
+pub fn Frame.write_floats(mut frame: Frame, card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Buffer, at: u64, items: [f32]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if items.is_empty() { return }
+    let bytes = items.len() * 4
+    frame.make_room(card, mut ring, bytes)?
+    let last = frame.last_piece()
+    let span = frame.pieces[last].write { mut part => part.put_floats(items) }
+    frame.used(bytes)
+    frame.carry(card, span, to, at)
+}
+/// Puts texels into a picture on the card: `row` bytes to each row of them, without room between the rows.
+pub fn Frame.write_texels(mut frame: Frame, card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Texels, texels: [u8], row: u32, size: wgpu.Extent) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if texels.is_empty() { return }
+    let bytes = wgpu.rows_size(row.to_u64(), texels.len() / row.to_u64())
+    frame.make_room(card, mut ring, bytes)?
+    let last = frame.last_piece()
+    let span = frame.pieces[last].write { mut part => part.put_rows(texels, row.to_u64()) }
+    frame.used(bytes)
+    let padded = wgpu.rows_size(row.to_u64(), 1).to_u32()
+    frame.record(card) { mut encoder => encoder.copy_to_texture(span, padded, size.height, to, size) }
+}
+priv fn Frame.carry(mut frame: Frame, card: wgpu.Card, span: wgpu.Span, to: wgpu.Buffer, at: u64) needs { wgpu.Gpu } {
+    frame.record(card) { mut encoder => encoder.copy_span(span, to, at) }
+}
+/// Takes a piece that somebody has filled for what they record in this frame.
+pub fn Frame.hold(mut frame: Frame, move piece: wgpu.Piece) {
+    // It goes below the one that is being filled.
+    let filling = frame.pieces.pop_linear() catch { std.NotFound {} => {
+        frame.pieces.push_linear(move piece)
+        frame.free = 0
+        return
+    } }
+    frame.pieces.push_linear(move piece)
+    frame.pieces.push_linear(move filling)
+}
+
+// Recording.
+
+priv fn Frame.end_pass(mut frame: Frame) needs { wgpu.Gpu } {
+    let passes = std.mem.replace(mut frame.passes, Vec.new_linear<wgpu.RenderPass>())
+    Vec.drain_with(move passes) { move pass => wgpu.RenderPass.end(move pass) }
+}
+priv fn Frame.open(mut frame: Frame, card: wgpu.Card) needs { wgpu.Gpu } { if frame.encoders.is_empty() { frame.encoders.push_linear(card.encoder()) } }
+
+/// Records copies and passes that end elsewhere than in the picture.
+pub fn Frame.record<R>(mut frame: Frame, card: wgpu.Card, what: (mut wgpu.Encoder) -> R from { what }) -> R needs { wgpu.Gpu } {
+    frame.end_pass()
+    frame.open(card)
+    what(mut frame.encoders[0])
+}
+/// Draws into the picture, above everything that was drawn before. Whoever draws sets the pipeline, the groups and the
+/// scissor, for each of `areas`: what the last one set is not to be relied on.
+pub fn Frame.paint<R>(mut frame: Frame, card: wgpu.Card, what: (mut wgpu.RenderPass) -> R from { what }) -> R needs { wgpu.Gpu } {
+    if frame.passes.is_empty() {
+        let view = frame.target().view
+        frame.open(card)
+        let pass = frame.encoders[0].render("picture", [wgpu.ColorAttachment { view }], .None)
+        frame.passes.push_linear(move pass)
+    }
+    what(mut frame.passes[0])
+}
+/// Takes commands that were finished ahead. They come after everything so far.
+pub fn Frame.append(mut frame: Frame, move commands: wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    errdefer commands.discard()
+    frame.finish()?
+    frame.finished.push_linear(move commands)
+}
+priv fn Frame.finish(mut frame: Frame) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    frame.end_pass()
+    let encoder = frame.encoders.pop_linear() catch { std.NotFound {} => return }
+    let commands = encoder.finish()?
+    frame.finished.push_linear(move commands)
+}
+
+// Sending.
+
+/// Sends what there is so far, so that the card begins with it while the rest of the frame is still being made. The window
+/// must not show the picture before all of it is sent. `.None` when there was nothing.
+pub fn Frame.send_ahead(mut frame: Frame, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<wgpu.Sent> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    frame.finish()?
+    if frame.finished.is_empty() { return .None }
+    let pieces = std.mem.replace(mut frame.pieces, Vec.new_linear<wgpu.Piece>())
+    let work = std.mem.replace(mut frame.finished, Vec.new_linear<wgpu.CommandBuffer>())
+    frame.free = 0
+    .Some(ring.send(mut card, move pieces, move work)?)
+}
+/// Sends the frame. `.None` when nothing was written or recorded.
+pub fn Frame.send(move frame: Frame, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<wgpu.Sent> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let sent = try frame.send_ahead(mut card, mut ring)
+    frame.drop(mut ring)
+    sent?
+}
+/// Gives back everything of a frame that will not be sent. What it was to write is lost, so whoever wrote with it starts
+/// from nothing: see `draw.card.Store`.
+pub fn Frame.drop(move frame: Frame, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let Frame { encoders, passes, finished, pieces, .. } = move frame
+    Vec.drain_with(move passes) { move pass => wgpu.RenderPass.end(move pass) }
+    Vec.drain_with(move encoders) { move encoder => drop_encoder(move encoder) }
+    Vec.drain_with(move finished) { move commands => wgpu.CommandBuffer.discard(move commands) }
+    Vec.drain_with(move pieces) { move piece => ring.give_back(move piece) }
+}
+priv fn drop_encoder(move encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    // What was wrong with it doesn't matter any more.
+    let finished = try encoder.finish()
+    if move finished is .Ok(commands) { commands.discard() }
+}
