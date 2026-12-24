@@ -132,8 +132,8 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
 /// (`every dataset shows an hour that cannot be told as the app does`).
 fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit.Answer {
     if untold != .Some(Untold.Reason) || answer.missing is .None || answer.keys.is_empty() { return answer }
-    let decimals: Vec<u8> = [column.decimals for column in answer.figures]
-    let bare = facts.kit.Answer.new(answer.at, decimals)
+    let scales: Vec<value.number.Scale> = [column.scale for column in answer.figures]
+    let bare = facts.kit.Answer.with_scales(answer.at, scales)
     bare.missing = answer.missing.clone()
     bare.population = answer.population.clone()
     bare.held = answer.held

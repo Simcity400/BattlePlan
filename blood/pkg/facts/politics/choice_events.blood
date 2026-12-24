@@ -84,6 +84,12 @@ impl facts.sweep.Lasting for ChoiceEvents {
             && found.scopes.all({ own => are_scopes(own, texts) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.unplaced, texts, first, through)
     }
+    fn memory(found: ChoiceEvents) -> u64 { facts.sweep.list_bytes(found.events) + scopes_bytes(found.scopes) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.unplaced) + facts.sweep.texts_bytes(found.texts) }
+}
+fn scopes_bytes(scopes: Vec<FoundScopes>) -> u64 {
+    let bytes = facts.sweep.list_bytes(scopes)
+    for own in scopes { bytes += facts.sweep.list_bytes(own.list) }
+    bytes
 }
 
 const HOUR: facts.kit.Field = facts.kit.FEED_EVENTS.field("hour")

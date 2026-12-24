@@ -8,7 +8,7 @@ fn open(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording 
 priv fn made(on: record.file.Recording, run: record.file.Run) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    facts.all.tables_for(on, run, facts.all.FINDINGS, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    facts.all.tables_for(on, run, facts.all.FINDINGS, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
 }
 fn hex(digest: [u8]) -> str {
     let out = std.bytes.Bytes.new()
@@ -91,7 +91,7 @@ fn cost(path: str, rounds: u32, name: str) needs { std.sys.Stdio, record.file.Re
     let told: str = ""
     for _ in 0..rounds {
         let began = sys.process.process_ns()
-        for run in on.runs { let _ = facts.all.find(on, run, wanted, mut unpacker) catch { why => fail Failed { message: why.text() } } }
+        for run in on.runs { let _ = facts.all.find(on, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } } }
         told.push(" ${(sys.process.process_ns() - began) / 1_000_000}")
     }
     say("$name:$told ms of processor time; ${(sys.process.memory().peak_private - before.private) / 1_000_000} MB at most")?

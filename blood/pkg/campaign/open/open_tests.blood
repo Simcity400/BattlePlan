@@ -149,9 +149,9 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         assert given.of[1].answer.missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
         // What still holds is given again as it is, for the hour that is asked now.
         let first = given.of[0].answer.version
-        opened.answers(line, hour - 1, [losses, .ProductionLines], mut given)?
+        opened.answers(line, hour - 1, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         assert given.of[0].answer.version == first && given.of[0].answer.at.hour == hour - 1
-        opened.answers(line, hour, [losses, .ProductionLines], mut given)?
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         // The second page: the lines are worked out, and what was there stays.
         let before = opened.entries.len()
         opened.show([.ProductionLines, losses, .ProductionLines])?
@@ -359,8 +359,8 @@ test "names last no longer than the tables that they are made from" {
         defer opened.close()
         opened.prepare([.ProductionLines])?
         let given = facts.all.Answers.nothing()
-        opened.answers(0, 10_000, [.ProductionLines], mut given)?
-        let names = opened.names(0, given.of[0], [])?
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
+        let names = opened.names(0, mut given, 0, [])?
         let (_, held) = facts.kit.read_tables(opened.recording, opened.kept, facts.kit.wanted(facts.all.Dataset.ProductionLines.name_reads()), given.of[0].answer.at)?
         assert names.held == held && held.holds(10_000) && !held.holds(10_020)
     }

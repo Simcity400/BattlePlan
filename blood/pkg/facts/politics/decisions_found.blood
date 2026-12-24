@@ -54,6 +54,9 @@ impl facts.sweep.Lasting for FoundDecisions {
             && found.changes.all({ said => said.is_sound(texts, steps) }) && found.steps.all({ step => is_text(step.what, texts) && step.status.is_sound(texts) && step.political.is_sound(texts) && step.command.is_sound(texts) })
             && found.looks.all({ look => is_place(look.tag, texts) && is_place(look.missing, texts) && is_text(look.cosmetic, texts) && is_text(look.ruling, texts) })
     }
+    fn memory(found: FoundDecisions) -> u64 {
+        facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.rows) + facts.sweep.list_bytes(found.changes) + facts.sweep.list_bytes(found.steps) + facts.sweep.list_bytes(found.looks) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 fn is_place(place: Option<u32>, count: u64) -> bool { if place is .Some(at) { is_text(at, count) } else { true } }
 priv fn FoundText.is_sound(told: FoundText, texts: u64) -> bool { is_text(told.text, texts) && is_text(told.why, texts) }

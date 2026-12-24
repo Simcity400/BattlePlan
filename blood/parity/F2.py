@@ -83,7 +83,7 @@ def told(cell, reasons):
 
 
 def decision_line(cells, reasons, is_child):
-    figures = [figure(cells[place], scale, reasons) for place, scale in ((0, 1), (3, 1), (4, 1), (6, 1), (7, 1), (8, 1), (9, 100_000), (10, 100_000))]
+    figures = [figure(cells[place], scale, reasons) for place, scale in ((0, 1), (3, 1), (4, 1), (6, 1), (7, 1), (8, 1), (9, 100_000), (10, 100_000), (14, 100_000))]
     words = told(cells[1], reasons) if is_child else ""
     token = "" if is_child or isinstance(cells[13], dict) else cells[13]
     return "\t".join([*figures, words, token, told(cells[5], reasons)])

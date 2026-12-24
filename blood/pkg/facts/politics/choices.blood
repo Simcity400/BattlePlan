@@ -34,6 +34,17 @@ pub struct ChoiceLog {
     start: Waiting
 }
 
+/// The bytes that it takes.
+pub fn ChoiceLog.memory(log: ChoiceLog) -> u64 {
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.children) + words_bytes(log.words) + facts.sweep.list_bytes(log.start.all) + words_bytes(log.start.words)
+        + log.start.open.capacity() * std.mem.size_of<((u64, u32), u32)>() + log.start.seen.len() * std.mem.size_of<(u64, u64)>()
+}
+priv fn words_bytes(words: Vec<str>) -> u64 {
+    let bytes = facts.sweep.list_bytes(words)
+    for word in words { bytes += word.len() }
+    bytes
+}
+
 /// An event that something may still happen to. `run`, `row`: where its row stands. `unread`: why nobody can say what became of it.
 @derive(Copy)
 struct Waits { run: u32, row: u32, state: WaitState, unread: Option<u32>, said: ChoiceSaid, word: Option<u32>, is_new: bool, touched: bool }

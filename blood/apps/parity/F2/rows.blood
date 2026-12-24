@@ -28,14 +28,29 @@ fn list_rows(path: str, hours: str, image: str) needs { std.sys.Fs, std.sys.Stdi
                 let hours: Vec<i32> = [hour for (run, hour) in wanted if opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last })]
                 hours.sort()
                 hours.dedup()
-                let texts = std.tasks.par_map(hours) { hour => rows_at(opened, line, dataset, hour) }
-                for text in texts { say(text)? }
+                say_hours(opened, line, dataset, hours, text)?
             }
         }
-        let open = parity_z10.Unanswered.told()
-        if !open.is_empty() { fail Failed { message: "${open.len()} questions are not in the image, such as ${open[0]}" } }
+        say_open(parity_z10.Unanswered.told())?
     }
 }
+/// Says how a dataset stands at some hours. Threads make them side by side, each with answers of the game's files of its own: a layer of
+/// `Content` is not for several threads.
+fn say_hours(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hours: [i32], image: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let each = hours.len() / 8 + 1
+    let shares: Vec<Vec<i32>> = [hours[at * each..std.num.min((at + 1) * each, hours.len())].to_vec() for at in 0..(hours.len() + each - 1) / each]
+    let told = std.tasks.par_map(shares) { share =>
+        provide { parity_z10.Pictured(move parity_z10.Image.read(image)) } {
+            let texts: Vec<str> = [if dataset.descriptor().shape == .Log { log_at(opened, line, dataset, hour) } else { rows_at(opened, line, dataset, hour) } for hour in share]
+            (texts, parity_z10.Unanswered.told())
+        }
+    }
+    for (texts, open) in told {
+        for text in texts { say(text)? }
+        say_open(open)?
+    }
+}
+fn say_open(open: [str]) needs { std.sys.Stdio } fails { Failed } { if !open.is_empty() { fail Failed { message: "${open.len()} questions are not in the image, such as ${open[0]}" } } }
 priv fn rows_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let descriptor = dataset.descriptor()
     let out: str = "@ ${descriptor.name}[${descriptor.choices}]@${opened.lines[line].branch.id} $hour"
@@ -70,7 +85,7 @@ fn list_spent(path: str, run: u32, slot: u32) needs { std.sys.Stdio, record.file
     let on = open(path, mut unpacker)?
     defer on.close()
     let .Some(own) = on.run(run) else { fail Failed { message: "there is no run $run" } }
-    let made = facts.all.find(on, own, [.PowerSpending], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    let made = facts.all.find(on, own, [.PowerSpending], record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
     let .Some(found) = made.found.spending else { fail Failed { message: "nothing was found" } }
     let texts: Vec<str> = [std.text.from_utf8_lossy(text) for text in found.texts]
     for one in found.dark { say("dark ${one.first}..${one.last}: coverage ${place(one.coverage)}, charges ${place(one.charges)}, gains ${place(one.gains)}")? }

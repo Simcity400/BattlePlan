@@ -124,7 +124,7 @@ priv fn Campaign.join_logs(mut campaign: Campaign, datasets: [facts.all.Dataset]
         if !dataset.is_joined() { continue }
         for line in 0..campaign.lines.len() {
             for stretch in 0..campaign.lines[line].stretches.len() {
-                let .Some(place) = campaign.found_of(campaign.lines[line].stretches[stretch].run) else { continue }
+                let .Some(place) = facts.all.place_of_run(campaign.found, campaign.lines[line].stretches[stretch].run) else { continue }
                 if campaign.found[place].is_joined(dataset) { continue }
                 let from = campaign.way_into(line, stretch, dataset)
                 let own: view record.file.RunDirectory = campaign.recording.runs[place].directory
@@ -133,12 +133,11 @@ priv fn Campaign.join_logs(mut campaign: Campaign, datasets: [facts.all.Dataset]
         }
     }
 }
-priv fn Campaign.found_of(campaign: Campaign, run: u32) -> Option<u64> { campaign.found.find_index({ held => held.run == run }) }
 /// How a line goes on from the run before the one at `stretch`, or nothing when its rows end there.
 priv fn Campaign.way_into(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<facts.all.GoesOn> needs { record.file.Reading, std.tasks.Tasks } {
     if stretch == 0 { return .None }
     let held: view record.hour.Line = campaign.lines[line]
-    let before = campaign.found_of(held.stretches[stretch - 1].run)?
+    let before = facts.all.place_of_run(campaign.found, held.stretches[stretch - 1].run)?
     let parent: view record.file.RunDirectory = campaign.recording.runs[before].directory
     let goes_on = if join_into(held, stretch) is .Some(join) { !join.rereads && dataset.carry().takes_load_hour() && campaign.goes_on(dataset.descriptor().name, join) } else { false }
     let .Over(over) = passage(dataset.carry(), held, stretch, parent, goes_on) else { return .None }
@@ -148,7 +147,14 @@ priv fn Campaign.way_into(campaign: Campaign, line: u64, stretch: u64, dataset: 
 priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: [facts.all.Finding]) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    facts.all.found_in(recording, run, wanted, mut unpacker)?
+    facts.all.found_in(recording, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail of_file(move why) }
+}
+/// Nobody can end the work before it is through, so what ended it is the file.
+priv fn of_file(move why: record.write.NotWritten) -> record.file.Refused {
+    match move why {
+        .Held(refused) => move refused
+        _ => record.file.inconsistent("a run could not be gone through")
+    }
 }
 
 /// Makes the datasets of a page ready and keeps their unpacked sections, so that a question only decodes them. Those of the
