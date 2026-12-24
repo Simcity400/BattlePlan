@@ -96,3 +96,49 @@ test "strength in a border conflict" {
     assert enemy_ratio([0, 0]) == 50_000 && enemy_ratio([300_000, 100_000]) == 25_000
     assert with_equipment(10, [(1, 5), (0, 100), (2, -40)]) == 0 && with_equipment(10, []) == 10
 }
+
+priv fn province(id: u32, controller: u32) -> record.tables.domains.world.ProvinceRow fails { record.Invalid } {
+    let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.controller = controller
+    row
+}
+
+test "a number of nine digits costs no more than another, in a mod's region or in a recording" {
+    let regions: std.BTreeMap<u32, content.map.regions.StrategicRegion> = std.BTreeMap.new()
+    for (id, provinces) in [(1u32, [3u32, 2_000_000_000]), (2, [3, 4])] {
+        regions.insert(id, content.map.regions.StrategicRegion { id, name_key: "", provinces: provinces.to_vec(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None })
+    }
+    let before = std.perf.heap_bytes()
+    let areas = areas_of(regions)
+    assert areas.get_cloned(3) == .Some(2) && areas.get_cloned(2_000_000_000) == .Some(1) && areas.get_cloned(5) is .None
+    let frame = made_hour()?
+    frame.put(record.derive.Held.of_rows([province(2, 20)?, province(9, 30)?, province(4_000_000_000, 10)?], .Complete, .None)?)
+    let links = record.derive.Links.read(frame)?
+    let fog = FogContent { topology: topology(), defines: defines() }
+    for known in [true, false] {
+        let seen = Vision.read(frame, links, [1, 2, 3], false, (1, .Recorded), if known { .Ok(fog) } else { .Err(NO_FOG_CONTENT) })?
+        assert seen.province_controller(2) == .Some(2) && seen.province_controller(9) == .Some(3) && seen.province_controller(4_000_000_000) == .Some(1) && seen.province_controller(3) is .None && seen.province_controller(77) is .None
+    }
+    assert std.perf.heap_bytes() - before < 1_000_000
+}
+
+test "a rule refuses an hour in which nobody read its columns" {
+    let links = record.derive.Links.of([(10, 1), (20, 2)])
+    let bare = record.derive.Frame.without_rows(7, [record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }])
+    assert (try recorded_viewer(bare, links)) is .Err(refused) && refused.why == "hour 7 LocalPlayer is unavailable: table was not selected"
+    assert (try has_naval_mines(bare)) is .Err(unread) && unread.why == "hour 7 SimulationFeatures is unavailable: table was not selected"
+    assert (try country_identity(bare, 10)) is .Err(unknown) && unknown.why == "hour 7 Countries is unavailable: table was not selected"
+    let held = record.derive.Held.of_rows([record.tables.domains.presentation.LocalPlayerRow { country: 20, observer_country: 0 }], .Complete, .None)?
+    bare.put(move held)
+    assert recorded_viewer(bare, links)? == .Some(2)
+    // With fog the tables of the fog count too: one that is lacking must not pass for a recording without it.
+    let fog = FogContent { topology: topology(), defines: defines() }
+    let reads: Vec<record.derive.Reads> = [record.derive.visibility.WAR_READS]
+    for read in VISION_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.INTEL_READS { reads.push(read.clone()) }
+    let clear = record.derive.Frame.without_rows(7, reads)
+    assert Vision.read(clear, links, [1, 2], false, (1, .Recorded), .Ok(fog))?.province_controller(1) is .None
+    assert (try Vision.read(clear, links, [1, 2], true, (1, .Recorded), .Ok(fog))) is .Err(lacking) && lacking.why == "hour 7 Divisions is unavailable: table was not selected"
+}

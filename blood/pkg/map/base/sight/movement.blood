@@ -8,20 +8,13 @@ pub struct MovementContent {
     pub rail: Result<content.map.movement.RailMovementDefines, str>
     /// The movement modifier of each kind of terrain.
     terrain: Vec<i64>
-    /// The strategic region of each province, 0 for none.
-    areas: Vec<u32>
+    /// The strategic region of each province that a region names, whether the map has it or not.
+    areas: std.BTreeMap<u32, u32>
 }
 
 pub fn MovementContent.of(map_: content.map.movement.MovementMap, defines: content.map.movement.MovementDefines, terrain: content.script.terrain.TerrainDefinitions, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> MovementContent {
-    let areas: Vec<u32> = []
-    regions.for_each { id, area =>
-        for province in area.provinces {
-            while areas.len() <= province.to_u64() { areas.push(0) }
-            areas[province.to_u64()] = id
-        }
-    }
     MovementContent {
-        map: map_.clone(), rail: defines.rail.clone(), areas, terrain: [kind.common_adjuster.movement for kind in terrain.categories]
+        map: map_.clone(), rail: defines.rail.clone(), areas: areas_of(regions), terrain: [kind.common_adjuster.movement for kind in terrain.categories]
         rules: record.derive.movement.MovementRules {
             embark_distance: defines.embark_distance, transport_scale: defines.transport_scale, invasion_speed: defines.invasion_speed, outer_scale: defines.outer_scale
             river_crossing_two: defines.river_crossing_two, river_crossing_three: defines.river_crossing_three
@@ -30,6 +23,13 @@ pub fn MovementContent.of(map_: content.map.movement.MovementMap, defines: conte
             noncore_supply: [ok_of(defines.noncore_supply[0]), ok_of(defines.noncore_supply[1])], combat_movement: ok_of(defines.combat_movement)
         }
     }
+}
+/// The region of every province that one names. The numbers are a mod's own, so nothing is as long as they say. Of two regions with one
+/// province the later counts.
+fn areas_of(regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> std.BTreeMap<u32, u32> {
+    let areas: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    regions.for_each { id, area => for province in area.provinces { let _ = areas.replace(province, id) } }
+    areas
 }
 priv fn ok_of(value: Result<i64, str>) -> Option<i64> { if value is .Ok(held) { .Some(held) } else { .None } }
 
@@ -46,7 +46,7 @@ impl record.derive.movement.Geography for Ground {
     fn terrain_flags(map: Ground, province: u32) -> Option<u8> { if map.own.map.terrain(province) is .Some(terrain) { .Some(terrain.flags) } else { .None } }
     fn terrain_movement(map: Ground, index: i32) -> Option<i64> { if index > 0 && index.to_u64() <= map.own.terrain.len() { .Some(map.own.terrain[index.to_u64() - 1]) } else { .None } }
     fn crossing_kind(map: Ground, from_: u32, to: u32) -> Option<u8> { map.own.map.crossing_kind(from_, to) }
-    fn area(map: Ground, province: u32) -> Option<u32> { if province.to_u64() < map.own.areas.len() && map.own.areas[province.to_u64()] != 0 { .Some(map.own.areas[province.to_u64()]) } else { .None } }
+    fn area(map: Ground, province: u32) -> Option<u32> { map.own.areas.get_cloned(province) }
 }
 
 /// What a province means for movement, from the files alone.

@@ -1,10 +1,10 @@
 /// What of the map does not change with the hour: made from the game's files alone.
 ///
-/// Who opens a map does it in two scopes, so that the picture task goes on drawing meanwhile:
-/// - the first forks `Basis.load` and hands the basis over through a channel;
-/// - the second, inside it, forks `read_parts` with `needed(..)` and then with `later(..)`, and takes each arrival between two
-///   pictures. Once `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
-/// The basis outlives the second scope, so everybody in it may borrow it. Behind it the parts are released and the basis is closed.
+/// Who opens a map goes on drawing meanwhile, in two steps, each through `beside`:
+/// - `load` makes the mount, calls `Basis.load` and sends the basis through a channel;
+/// - `load` calls `read_parts` with `needed(..)` and then with `later(..)`, while `go_on` takes each arrival between two pictures. Once
+///   `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
+/// Everybody borrows the basis until both have ended. Then the parts are released and the basis is closed.
 ///
 /// The loader and the picture task each hold a card: `wgpu.Card.again` makes the second one. `LoadGiven.card` is the loader's, which
 /// makes things on it, and `Parts.arrive` sends with the picture task's.

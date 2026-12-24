@@ -1,5 +1,3 @@
-//! What the Rust app's own code answers for unit C3. `compare.py` builds it against the libraries of the
-//! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_gui::{flags, gui::native::{self as gui, fonts, resources, sprites}, pdxshader::{self, program}, train_gfx};
 use content_reader_layers::{self as layers, ResolvedLayers, script_files::ScriptPath};
 use content_reader_localisation::localisation::{self as texts, Argument, Cause, Localisation, View};
@@ -20,7 +18,6 @@ impl Random {
     fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
 }
 
-/// Values one after the other, so that a hash of them stands for all.
 #[derive(Default)]
 struct Dump(Vec<u8>);
 impl Dump {
@@ -104,7 +101,6 @@ fn model_line(out: &mut String, name: &str, bytes: &[u8]) {
     out.push_str(&format!("{name} | {told} | {tree}\n"));
 }
 
-/// Every model, and pieces of some with a byte changed or the end cut off; every movement, and models bent by it.
 fn models(stack: &ResolvedLayers, out: &mut String) {
     let mut random = Random(99);
     let meshes = stack.descriptor_paths("gfx", &[".mesh"]).unwrap();
@@ -134,7 +130,6 @@ fn models(stack: &ResolvedLayers, out: &mut String) {
                 let pose = |d: &mut Dump, poses: Vec<mesh::JointPose>| for p in poses { d.floats(&p.translation); d.floats(&p.rotation); d.f32(p.scale); };
                 for frame in [0, animation.samples / 2, animation.samples] { pose(&mut d, animation.frame_trs(frame)); }
                 for (seconds, looping) in [(0.137, true), (1.71, true), (-0.4, true), (0.93, false), (1e6, false)] { pose(&mut d, animation.sample(seconds, looping)); }
-                // The first model beside it, bent by it.
                 let folder = path.folder_text().unwrap_or_default().to_owned();
                 if let Some(model) = meshes.iter().find(|mesh| mesh.folder_text() == Some(&folder)) && let Ok(model) = mesh::read(&model.read_uncovered(stack).unwrap()) {
                     for x in model.palette(&animation, animation.samples / 3) { d.transform(&x); }
@@ -147,7 +142,6 @@ fn models(stack: &ResolvedLayers, out: &mut String) {
     }
 }
 
-/// A bitmap of a few provinces, some of them wrong in one way or another.
 fn bitmap(random: &mut Random, colours: &[[u8; 3]]) -> Vec<u8> {
     let bits = [24, 24, 24, 24, 8, 16, 1, 32][random.below(8)];
     let (width, height) = (1 + random.below(23), 1 + random.below(17));
@@ -214,7 +208,6 @@ fn told_weather(input: &[u8]) -> String {
     for (line, fields) in &skipped { d.u32(*line as u32); d.u32(*fields as u32); }
     format!("{} {} {}", anchors.len(), skipped.len(), d.shown())
 }
-/// The file, and pieces of it with a byte changed: what it is read as each time.
 fn damaged(out: &mut String, random: &mut Random, name: &str, bytes: &[u8], told: fn(&[u8]) -> String) {
     out.push_str(&format!("{name} | {}\n", told(bytes)));
     let marks = b";\n\r#-+.0x9 \"\xff\0infnan";
@@ -261,7 +254,6 @@ fn provinces(stack: &ResolvedLayers, out: &mut String) {
         out.push_str(&format!("{some:?} {:?} {:?} {:?} {:?}\n", geometry.state_centre(&some), geometry.nearest_to_centre(&some), geometry.wrapped_distance(a, b), geometry.kind_flags(a)));
     }
 
-    // Small maps, right and wrong ones.
     let colours: Vec<[u8; 3]> = (0..9).map(|at| [at * 20 + 1, 7, at]).collect();
     for turn in 0..6_000 {
         let mut csv = String::new();
@@ -302,7 +294,6 @@ fn cause(cause: &Cause) -> String {
     match cause { Cause::CutInsideCharacter => "cut".into(), Cause::NotText => "no text".into(), Cause::Float32Precision { precision } => format!("precision {precision}"), Cause::Withheld(why) => format!("withheld {why}") }
 }
 fn told(text: Result<String, texts::Unlocalised>) -> String { match text { Ok(text) => format!("+{text}"), Err(error) => format!("!{error} ({})", cause(&error.cause)) } }
-/// A value for an argument: 0 text, 1 whole, 2 float, 3 fixed.
 struct Value { kind: usize, text: String, number: i64 }
 impl Value {
     fn made(random: &mut Random) -> Self {
@@ -317,7 +308,6 @@ fn format(random: &mut Random) -> String { (0..random.below(6)).map(|_| char::fr
 
 fn told_languages(stack: &ResolvedLayers, languages: &[&str], out: &mut String) -> Random {
     let mut random = Random(4242);
-    // Every character, by where runs of letters and digits begin and end.
     let mut runs = Vec::new();
     let mut before = false;
     for code in 0..0x11_0000 { let now = char::from_u32(code).is_some_and(char::is_alphanumeric); if now != before { runs.push(code); before = now; } }
@@ -339,7 +329,6 @@ fn told_languages(stack: &ResolvedLayers, languages: &[&str], out: &mut String) 
             d.text(&texts::localised(&all, key, View::Scripted).unwrap_or_else(|why| format!("!{why}")));
             d.maybe(texts::elide_scripted(value), |d, x| d.text(&x));
             for piece in texts::pieces(value) { d.text(&piece.describe()); }
-            // Its own references, filled in.
             if value.contains('$') && at % 3 == 0 {
                 let names: Vec<&str> = value.split('$').skip(1).step_by(2).map(|name| name.split('|').next().unwrap()).collect();
                 let values: Vec<Value> = names.iter().map(|_| Value::made(&mut random)).collect();
@@ -366,7 +355,6 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
         out.push_str(&format!("format {} {:?} {} {format} | {}", value.kind, value.text, value.number, one_line(&shown)));
         out.push_str(&format!(" | {} | {}\n", one_line(&texts::format_scripted_variable(value.number, Some(format.as_bytes()))), texts::format_scripted_variable(value.number, None)));
     }
-    // A few texts that refer to each other, also in circles, some of them withheld.
     let bits = ["$A$", "$B$", "$C$", "$D$", "$", "$$", "$A", "text", " ", "\u{a7}R", "\u{a7}!", "@GER", "@@", "\u{a3}icon|3 ", "\u{a4}", "{1}", "[Root.GetName]", "[", "]", "$N|%2$", "$N|+=1$", "\u{e9}", "\u{4e2d}", "\0", "\u{20}\u{a0}"];
     for turn in 0..12_000 {
         let long = turn % 40 == 0;
@@ -394,7 +382,6 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
         }
         out.push_str(&format!("made {turn} {} {}\n", one_line(&shown).replace('\0', "0"), d.shown()));
     }
-    // Pieces of the real files with a byte or two changed.
     let files: Vec<ScriptPath> = stack.descriptor_paths("localisation", &[".yml"]).unwrap();
     let marks = b"\"\\\n\r: #0nltT\xff\xc2\0{@$\x14\xa7";
     for turn in 0..9_000 {
@@ -633,7 +620,6 @@ fn scripts(stack: &ResolvedLayers, defines: &content_reader_defines::defines::De
     roster(stack, out)
 }
 
-// The type of an entity has no public name.
 macro_rules! entity { ($d:expr, $own:expr) => {{
     let (d, own): (&mut Dump, _) = ($d, $own);
     for x in [&own.mesh, &own.unbound_mesh, &own.clone, &own.default_state] { d.maybe(x.as_ref(), |d, x| d.text(x)); }
@@ -786,7 +772,6 @@ fn element(d: &mut Dump, own: &gui::Element) {
     d.u32(nested.len() as u32);
     for x in nested { element(d, x); }
 }
-/// Every way to look for something in a window.
 fn sought(d: &mut Dump, root: &gui::Element) {
     let mut names = std::collections::BTreeSet::new();
     let mut stack = vec![root];
@@ -836,7 +821,6 @@ fn windows(stack: &ResolvedLayers, out: &mut String) {
         let sprite = gui::window_button_sprite_in_layers(stack, window, "close_button", &mut warnings);
         out.push_str(&format!("sprite {window} {} {warnings:?}\n", sprite.unwrap_or_else(|error| format!("!{}", one_line(&error.to_string())))));
     }
-    // Pieces of the real files with a few words changed.
     let mut random = Random(777);
     let texts: Vec<Vec<u8>> = all.files.iter().map(|(path, _)| stack.read(path).unwrap().to_vec()).collect();
     let words: [&[u8]; 44] = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"50%", b"100%%", b"%", b"auto", b"-1", b"@x", b"1 2 3 4 5 6 7 8 9 10 11 12 13 14", b"max_resolution", b"parent = \"p\"", b"parent = a", b"name = \"a\"", b"name = \"p\"", b"position = { x = 1 y = 2 }", b"position = { 1 }", b"size = { x = 1 }", b"size = { width = 100% height = 100%% min = { width = 3 } }", b"windowType = {", b"containerWindowType = {", b"scrollbarType = {", b"extendedScrollbarType = {", b"dropDownBoxType = {", b"expandButton = {", b"background = {", b"gridBoxType = {", b"editBoxType = {", b"browserType = {", b"slider_pos_shift = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 }", b"slider_pos_shift = { x = 1 y = 2 }", b"max_slots = { 1 2 3 4 5 0 }", b"bound_tooltip = { localization_key = a B = { localization_key = c } }", b"minValue = 0", b"spriteType = \"some_long_sprite_name\"", b"textBlock = { size = { x=1 y=2 } position = { x=5 y=5 } color = { 255 0 1 } }", b"fullScreen = yes", b"buttonType = {", b"iconType = {", b"listBoxType = {"];
@@ -969,11 +953,9 @@ fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
         out.push_str(&format!("texture {} {}\n", name.escape_ascii(), one_line(&shown)));
     }
     out.push_str(&format!("textures {loaded}\n"));
-    // A few sprites laid over the others.
     let some: Vec<sprites::SpriteFacts> = all.visible_sprites().into_iter().step_by(401).enumerate().map(|(at, (_, facts))| { let mut own = facts.clone(); if at % 2 == 0 { own.name = format!("GFX_over{}", at / 4).into_bytes(); } own.load_type = 9; own }).collect();
     let over = resources::Registry::with_sprites(std::sync::Arc::new(all), "laid over".into(), some);
     registry("over", &over, out);
-    // Pieces of the real files with a few words changed.
     let mut random = Random(555);
     let texts: Vec<Vec<u8>> = files.iter().map(|(path, _)| stack.read_uncovered_path(path.as_bytes()).unwrap().to_vec()).collect();
     let dynamic = sprites::read_dynamic_tokens(stack).unwrap();
@@ -1042,7 +1024,6 @@ fn effects(stack: &ResolvedLayers, names: &[Vec<u8>], out: &mut String) {
         let own = match program::read(stack, name) { Ok(own) => own, Err(why) => { out.push_str(&format!("program {} !{}\n", name.escape_ascii(), one_line(&why))); continue; } };
         let mut d = Dump::default(); told_program(&mut d, &own);
         out.push_str(&format!("program {} {} {} {} {}\n", name.escape_ascii(), own.techniques.len(), own.dependencies.len(), own.warnings.len(), d.shown()));
-        // Every word behind `float` anywhere in the code, and a few that are none.
         let mut floats = std::collections::BTreeSet::from(["nothing".to_owned()]);
         for code in own.common.code.iter().chain(&own.pixel.code) { let words: Vec<&str> = code.text.split_whitespace().collect(); for pair in words.windows(2) { if pair[0] == "float" { floats.insert(pair[1].trim_end_matches(';').to_owned()); } } }
         for float in floats.iter().take(120) { out.push_str(&format!("float {float} {}\n", one_line(&own.static_float(float, &["PLACE=1".into()]).map_or_else(|why| format!("!{why}"), |x| format!("{:08x}", x.to_bits()))))); }
@@ -1085,7 +1066,6 @@ fn described(fields: &[content_reader_parser::parser::Item], d: &mut Dump) {
     match RenderDescriptor::read(fields) { Ok(x) => { d.text(&x.texture); d.text(&x.shader); ints(d, &x.tiles.map(|x| x as i32)); yes(d, &[x.trail, x.billboard, x.local_space, x.invert]); d.0.push(x.sort as u8); d.text(&x.technique()); } Err(error) => d.text(&error.to_string()) }
     match subsystem_capacity(fields) { Ok(x) => d.u32(x as u32), Err(error) => d.text(&error.to_string()) }
 }
-/// What no other kind reaches.
 macro_rules! climate { ($read:expr, $out:expr) => {{
     let out: &mut String = $out;
     match $read {
@@ -1159,7 +1139,6 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
         let folder = own.file.rsplit_once('/').map_or("", |x| x.0);
         for m in model.shapes.iter().flat_map(|shape| &shape.meshes).filter_map(|sub| sub.material.as_ref()) { for x in [&m.diffuse, &m.normal, &m.specular] { out.push_str(&format!("painted {name} {x} {}\n", index.resolve(folder, x).unwrap_or_else(|error| format!("!{error}")))); } }
     }
-    // The first model on each fifth folder's movements, joint by joint.
     for path in stack.descriptor_paths("gfx", &[".anim"]).unwrap().iter().step_by(90) {
         let Ok(own) = mesh::read_animation_in(stack, &path.text()) else { continue };
         for (name, body) in roster.mesh_definitions().iter().step_by(211) {
@@ -1238,7 +1217,6 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     if let Ok(rules) = content_reader_weather::weather::province_modifier_rules(stack) { for at in -110..110 { let x = at * 100_000; out.push_str(&format!("weather at {at} {:?} {:?}\n", rules.temperature_modifier(x), rules.ground_snow_modifier(x, x / 3))); } }
 }
 
-/// The small games that small.py made: what every reader says of each, or why it refuses.
 fn small(whole: &ResolvedLayers, work: &Path, out: &mut String) {
     let defines = content_reader_defines::defines::read(whole).unwrap();
     let known = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)(whole).unwrap();

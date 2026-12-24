@@ -38,32 +38,37 @@ priv fn hand_over(hands: std.sync.Channel<wgpu.Card>, move card: wgpu.Card) need
     match move hands.send(move card) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => wgpu.Card.close(move item) }
 }
 
-/// Runs the first `count` jobs with a hand that is closed behind them.
-priv fn some_jobs(hands: std.sync.Channel<wgpu.Card>, sheet: Sheet, shaders: Vec<Code>, count: u64) -> Answers needs { wgpu.Gpu } fails { Unknown } {
-    let .Ok(card) = move (try hands.recv()) else { fail Unknown { word: "no hand came" } }
-    defer wgpu.Card.close(move card)
+/// Runs the first `count` jobs.
+priv fn some_jobs(mut card: wgpu.Card, sheet: Sheet, shaders: Vec<Code>, count: u64) -> Answers needs { wgpu.Gpu } fails { Unknown } {
     let answers = Answers {}
     for at in 0..count { answers.add(mut card, sheet.cases[at], shaders)? }
     answers
 }
 
-/// One hand does everything, and the other, closed when it is through with half of it, does the same beside it.
-priv fn beside(move all: wgpu.Card, move half: wgpu.Card, sheet: Sheet, shaders: Vec<Code>, out: str) needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Fs } fails { Unknown, std.sys.IoError } {
-    let count = sheet.cases.len()
-    let (hands, others) = (std.sync.Channel.unbounded<wgpu.Card>(), std.sync.Channel.unbounded<wgpu.Card>())
-    hand_over(hands, move all)
-    hand_over(others, move half)
-    let (whole, part) = scope {
-        let beside = fork { try some_jobs(others, sheet, shaders, count / 2) }
-        let whole = try some_jobs(hands, sheet, shaders, count)
-        (whole, std.tasks.Task.join_ok(move beside))
+/// Runs half of the jobs with a hand that is closed behind them.
+priv fn half_the_jobs(hands: std.sync.Channel<wgpu.Card>, sheet: Sheet, shaders: Vec<Code>) -> Answers needs { wgpu.Gpu } fails { Unknown } {
+    let .Ok(card) = move (try hands.recv()) else { fail Unknown { word: "no hand came" } }
+    defer wgpu.Card.close(move card)
+    some_jobs(mut card, sheet, shaders, sheet.cases.len() / 2)?
+}
+
+/// One hand does everything, and the other, closed when it is through with half of it, does the same beside it. The one that stays then
+/// shows pictures in a window of its own: how many of 3.
+priv fn beside(move stays: wgpu.Card, move goes: wgpu.Card, sheet: Sheet, shaders: Vec<Code>, place: wgpu.Window, out: str) -> u64 needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Fs } fails { Unknown, std.sys.IoError, wgpu.CardFault } {
+    defer wgpu.Card.close(move stays)
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    hand_over(hands, move goes)
+    let (all, half) = scope {
+        let other = fork { try half_the_jobs(hands, sheet, shaders) }
+        let all = try some_jobs(mut stays, sheet, shaders, sheet.cases.len())
+        (all, std.tasks.Task.join_ok(move other))
     }
     hands.close_drain { move card => wgpu.Card.close(move card) }
-    others.close_drain { move card => wgpu.Card.close(move card) }
-    if whole is .Ok(answers) { answers.write(std.path.join(out, "all"))? }
-    if part is .Ok(answers) { answers.write(std.path.join(out, "half"))? }
-    if whole is .Err(unknown) { fail Unknown { word: unknown.word.clone() } }
-    if part is .Err(_) { fail Unknown { word: "a job of the other hand" } }
+    all?.write(std.path.join(out, "all"))?
+    half?.write(std.path.join(out, "half"))?
+    let surface = stays.new_surface(place)?
+    defer wgpu.Surface.close(move surface)
+    show(mut stays, mut surface, plain_ask(surface, stays)?)?
 }
 
 priv fn alike(first: wgpu.Card, second: wgpu.Card) -> bool needs { wgpu.Gpu } {
@@ -73,27 +78,27 @@ priv fn alike(first: wgpu.Card, second: wgpu.Card) -> bool needs { wgpu.Gpu } {
 
 /// Bytes and refusals of every job, by two hands at once, and once with the older hand closed first and once with the newer.
 pub fn hands(ask: wgpu.CardAsk, sheet: Sheet, out: str) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
     let shaders: Vec<Code> = [.Wgsl(text.clone()) for text in sheet.shaders]
     let marks = Marks {}
-    {
+    for older_first in [true, false] {
         let first = wgpu.Card.open(ask)?
         let second = first.again()
         let same = alike(first, second)
-        beside(move second, move first, sheet, shaders, std.path.join(out, "older-first"))?
-        marks.mark(same, "a second hand on a card knows of it what the first does")?
+        let shown = if older_first {
+            beside(move second, move first, sheet, shaders, place, std.path.join(out, "older-first"))?
+        } else {
+            beside(move first, move second, sheet, shaders, place, std.path.join(out, "newer-first"))?
+        }
+        let held = wgpu.held_objects()
+        marks.mark(same && shown == 3 && held.is_empty(), "two hands on a card know the same of it and ran every job side by side. The ${if older_first { "older" } else { "newer" }} one closed first, the other then showed $shown of 3 pictures in a window, and both left nothing behind: '$held'")?
     }
-    {
-        let first = wgpu.Card.open(ask)?
-        let second = first.again()
-        beside(move first, move second, sheet, shaders, std.path.join(out, "newer-first"))?
-    }
-    let held = wgpu.held_objects()
-    marks.mark(held.is_empty(), "two hands on a card ran every job side by side, one closed before the other, and left nothing behind: '$held'")?
-    if open_window() is .Some(place) {
-        while_loading(mut marks, ask, place, sheet, shaders)?
-        for drawing_first in [true, false] { lost_beside(mut marks, ask, place, sheet, shaders, drawing_first)? }
-        close_window(place)
-    } else { say("NOTE this system opens no window")? }
+    while_loading(mut marks, ask, place, sheet, shaders)?
+    for drawing_first in [true, false] { lost_beside(mut marks, ask, place, sheet, shaders, drawing_first)? }
     marks.failed == 0
 }
 

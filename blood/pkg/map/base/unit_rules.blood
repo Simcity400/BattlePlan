@@ -70,7 +70,12 @@ pub fn rect_holds(rect: [f32; 4], point: [f32; 2]) -> bool { point[0] >= rect[0]
 priv fn is_invalid_fixed(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc }
 
 /// A share in hundred thousandths, as the game divides.
-pub fn fixed_ratio(numerator: i64, denominator: i64) -> i64 { if denominator == 0 || is_invalid_fixed(numerator) { 0xffff_ffff } else { numerator.wrapping_mul(100_000) / denominator } }
+pub fn fixed_ratio(numerator: i64, denominator: i64) -> i64 {
+    if denominator == 0 || is_invalid_fixed(numerator) { return 0xffff_ffff }
+    let steps = numerator.wrapping_mul(100_000)
+    // The lowest number has no counterpart above: the game keeps it, where a division would end the program.
+    if denominator == -1 { 0i64.wrapping_sub(steps) } else { steps / denominator }
+}
 
 /// From hundred thousandths to the game's fractions of 32,768.
 priv fn fixed15(value: i64) -> i64 { (value / 100_000).wrapping_mul(32_768).wrapping_add((value % 100_000).wrapping_mul(1 << 30) / 3_276_800_000) }

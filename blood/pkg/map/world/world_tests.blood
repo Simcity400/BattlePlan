@@ -134,3 +134,20 @@ test "a kept piece of another form is refused" {
     assert (try unpack_piece(.Regions, [255u8, 255u8, 255u8], mut out)) is .Err(_)
     assert (try unpack_piece(.Provinces, [2u8, 2u8, 1u8, 1u8, 1u8, 9u8, 0u8], mut out)) is .Err(_)
 }
+
+test "something is loaded while this thread goes on" {
+    let turns: u64 = 0
+    let flag = std.sync.WaitFlag.new()
+    let (loaded, told) = provide { std.tasks.PoolTasks } {
+        beside({ =>
+            let _ = flag.wait_timeout(10_000_000_000)
+            41u64
+        }, { =>
+            for _ in 0..3 { turns += 1 }
+            flag.notify_all()
+            "went on"
+        })
+    }
+    std.sync.WaitFlag.close(move flag)
+    assert loaded == 41 && told == "went on" && turns == 3
+}

@@ -52,3 +52,48 @@ pub fn draw(path: glyph.outline.Path, size: f32, ink: glyph.Ink, fused: bool) ->
     }
     glyph.Mask { width: width.to_u32(), height: height.to_u32(), left, top, coverage }
 }
+
+/// Fills an outline moved to the right by a part of a pixel, and nothing more. The mask is the box around all points, also those
+/// that only pull at a curve.
+pub fn filled(path: glyph.outline.Path, by: f64, fused: bool) -> glyph.Mask {
+    let steps: Vec<glyph.outline.Step> = Vec.with_capacity(path.steps.len())
+    let box = Bounds { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, any: false }
+    for step in path.steps {
+        let moved: glyph.outline.Step = match step {
+            .Move(p) => .Move(aside(p, by, mut box))
+            .Line(p) => .Line(aside(p, by, mut box))
+            .Quad(a, p) => {
+                let a = aside(a, by, mut box)
+                .Quad(a, aside(p, by, mut box))
+            }
+            .Cubic(a, b, p) => {
+                let a = aside(a, by, mut box)
+                let b = aside(b, by, mut box)
+                .Cubic(a, b, aside(p, by, mut box))
+            }
+            .Close => .Close
+        }
+        steps.push(moved)
+    }
+    let (x0, x1) = outwards(box.x0, box.x1)
+    let (y0, y1) = outwards(box.y0, box.y1)
+    let columns = (x1 - x0).to_u16().to_u64()
+    let rows = (y1 - y0).to_u16().to_u64()
+    let mask = glyph.Mask { width: columns.to_u32(), height: rows.to_u32(), left: x0.to_i32(), top: y0.to_i32(), coverage: [] }
+    if columns == 0 || rows == 0 { return mask }
+    let flat = Flattener { fused, right: columns.to_f64(), bottom: rows.to_f64(), lines: [], last_x: 0.0f32, last_y: 0.0f32, broken: false, points: [] }
+    flatten(mut flat, steps, -x0, -y0)
+    let drawn = cover(flat.lines, columns, rows, fused)
+    mask.coverage = Vec.with_capacity(columns * rows)
+    for y in 0..rows {
+        let start = y * drawn.columns * SIDE
+        for x in start..start + columns { mask.coverage.push(drawn.coverage[x]) }
+    }
+    mask
+}
+priv fn aside(p: glyph.outline.Point, by: f64, mut box: Bounds) -> glyph.outline.Point {
+    let to = glyph.outline.Point { x: p.x + by, y: p.y }
+    if box.any { box.point(to) } else { box = Bounds { x0: to.x, y0: to.y, x1: to.x, y1: to.y, any: true } }
+    to
+}
+priv fn outwards(low: f64, high: f64) -> (f64, f64) { if low < high { (low.floor(), high.ceil()) } else { (low.ceil(), high.floor()) } }

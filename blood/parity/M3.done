@@ -1,6 +1,8 @@
 Unit M3: pkg/map/hour and pkg/map/layers/run
 commit     the program was built with FRESH=1 at d080503784 on blood/M3, with the joined branch of 9410a25958 (R1, R2, R3 are in it).
-           Everything below ran with it. Behind that commit come two lines of the runner, which the program does not reach, tests and this file
+           Everything below ran with it. Behind that commit come two lines of the runner, which the program does not reach, tests, this file
+           and the joined branch of 716542ae2f (R7, C1, C2). With a program of that merge (026ff8eed4) a part was repeated: a 16th of loads8,
+           a 32nd of long8 and of uk8, 66,999 lines equal, 0 differ, and a walk of 47 steps on loads8, 0 wrong
 reference  the exporter `reference cells` at 7270d3776a, and the answers of blood/parity/R3/lines.rs at 19f46a0997
 compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts the whole tree and passes the same tests
 reader     a first reader found five faults and five smaller things (24 December, 22:16). All ten are repaired, each with a test or a
@@ -21,9 +23,9 @@ python blood/parity/M3/compare.py cells PROGRAM RECORDING HOURS RUST [PART OF]
     open8      172,361 lines equal, 0 differ,  8,407 withheld with the same standing
     loads8     510,930 lines equal, 0 differ, 25,070 withheld with the same standing
     fixture8   513,935 lines equal, 0 differ, 22,065 withheld with the same standing
-    long6      LONG6
-    long8      LONG8
-    uk8        UK8
+    long6      508,702 lines equal, 0 differ, 27,298 withheld with the same standing, in 8 parts
+    long8      508,702 lines equal, 0 differ, 27,298 withheld with the same standing, in 8 parts
+    uk8        509,801 lines equal, 0 differ, 26,199 withheld with the same standing, in 8 parts
     Nothing was left to the file by a history that should have held it: the comparison fails when it is
 python blood/parity/M3/compare.py standings PROGRAM RECORDING HOURS RUST
     133,670 lines equal, 0 differ, 0 not answered, on fixture6, open8, loads8, fixture8, long6, long8 and uk8: how every table
@@ -50,9 +52,11 @@ All were compiled in, none was switched on inside a finished program.
 
 TESTS
 python tools/blood.py test pkg/map
-    ok listed=0 picked=41 executed=41 passed=41 failed=0 skipped=0 refused=0
-Also with PATCHED=1, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and --guard, once each.
-check: ok, with both compilers. lint: advice only.
+    ok listed=0 picked=42 executed=42 passed=42 failed=0 skipped=0 refused=0
+Also with PATCHED=1 and --guard, and all but the newest of them with BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic.
+check of the whole tree: ok at d080503784 with both compilers. With R7 merged it refuses seven definitions of pkg/content/units (C5):
+`world.controller(..)` can mean functions of record.derive as well. Written `MoveWorld.controller(world, ..)` the whole tree is ok (tried
+in another worktree; the patch is with the lead). pkg/map, its tests and the program build without it. lint: advice only.
 
 THE COLUMNS NEAR THE GROUND, by the design that was chosen (notes/proof-drag.md, section 0)
     They are held like the far ones, with a full state after changes that weigh four states, filled beside the first pictures.

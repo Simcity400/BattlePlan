@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 122f9cb..3b9b04a 100644
+index 4ca6083..654b9b3 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -3267,6 +3267,21 @@ pub unsafe extern "C" fn wgpuInstanceEnumerateAdapters(
