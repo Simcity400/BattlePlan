@@ -3,7 +3,8 @@
 namespace sys.files
 
 pub shareable extern service Native {
-    /// Opens a file and reads it to its end. The system's number for what fails first, or 0.
+    /// Opens a file as Rust's standard library does, a long path in Windows' long form, and reads it to its end. The
+    /// system's number for what fails first, or 0.
     fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
     /// The system's words for a number, in the user's language. Answers how many bytes they take.
     fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"

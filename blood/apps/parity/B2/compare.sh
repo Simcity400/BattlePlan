@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
-# Compares both sides of unit B2: compare.sh OUT OUR_PROGRAM KIND GAME_FOLDER...
-# KIND is sites, tables, files (a game whose documentation is damaged) or synthetic (which takes no game folder).
-# OUT holds the Rust programs that oracle/build.sh made and gets both sides' answers.
 set -u
 out=$1 ours=$2 kind=$3; shift 3
 rust="$out/${kind/files/tables}"; [ -x "$rust" ] || rust="$rust.exe"
 failed=0 lines=0 files=; [ "$kind" = files ] && files=1
-# damaged.py holds two of its files while this script runs again.
 [ -n "$files" ] && [ -z "${HELD:-}" ] && HELD=1 exec python "$(dirname "$0")/damaged.py" "$out/damaged" "$1" "$BASH" "$0" "$out" "$ours" files "$1"
 if [ "$kind" = synthetic ]; then
     mkdir -p "$out/made-rust" "$out/made-ours"
@@ -25,7 +21,6 @@ for game in "$@"; do
     nice -n 10 "$rust" ${files:+files} "${inputs[@]}" > "$out/$kind-$name.rust.txt" 2> "$out/$kind-$name.rust.err" &
     nice -n 10 "$ours" "$kind" "${inputs[@]}" > "$out/$kind-$name.ours.txt" 2> "$out/$kind-$name.ours.err"; code=$?
     wait
-    # The Rust program also writes its own pinned identities; `parity_b2 pin` compares ours.
     [ "$kind" = tables ] && sed -i '/^pinned/,/^changed at/{/^changed at/!d}' "$out/$kind-$name.rust.txt"
     count=$(wc -l < "$out/$kind-$name.rust.txt"); lines=$((lines + count))
     if [ "$code" = 0 ] && [ "$count" -gt 0 ] && cmp -s "$out/$kind-$name.rust.txt" "$out/$kind-$name.ours.txt"; then echo "equal   $kind $name: $count lines"

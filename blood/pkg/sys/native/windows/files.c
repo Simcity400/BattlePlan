@@ -2,8 +2,7 @@
 #include <stdio.h>
 #include <windows.h>
 
-/* The path as Rust's standard library hands it to Windows: a long one whole and behind \\?\. */
-static wchar_t *wide(const uint8_t *path, size_t length) {
+static wchar_t *path_for_windows(const uint8_t *path, size_t length) {
     static const wchar_t plain[] = L"\\\\?\\", share[] = L"\\\\?\\UNC\\";
     HANDLE heap = GetProcessHeap();
     int count = length && length < INT_MAX ? MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)length, NULL, 0) : 0;
@@ -28,7 +27,7 @@ static wchar_t *wide(const uint8_t *path, size_t length) {
 }
 
 uint32_t sys_file_refusal(const uint8_t *path, size_t length) {
-    wchar_t *text = wide(path, length);
+    wchar_t *text = path_for_windows(path, length);
     if (!text) return ERROR_NOT_ENOUGH_MEMORY;
     HANDLE file = CreateFileW(text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     DWORD refusal = file == INVALID_HANDLE_VALUE ? GetLastError() : 0;

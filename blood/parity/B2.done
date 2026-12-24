@@ -1,18 +1,22 @@
-commit     ef41a998b3 (code and programs of this comparison; merged before it: the joined branch at 7fb22e2a82, B1 at
-           fcd7a63147, X6 at fc00631a9d)
+commit     f644fc8b80 (code and programs of this comparison; merged before it: the joined branch at 4d7c9a61fa, B1 at
+           338a45240e, X6 at a21844804b). After it only comments went, from the scripts and the oracle, and one C function of
+           sys.files got another name; its tests and the files were compared again.
 reference  19f46a0997
 compiler   the pin of blood/toolchain/pin.toml, still without our patches; and the patched one of 2026-12-24, 03:41
            (SHA-256 6e0d934b...), which accepts the same code
 reader     an independent review on 2026-12-24 found two faults. Both are fixed, see below.
 
 python tools/blood.py check                                        ok: check
-python tools/blood.py lint pkg/exe apps/parity/B2                  ok: 0 lint findings
-python tools/blood.py test pkg/exe                                 picked=75 passed=75 failed=0
+python tools/blood.py lint pkg/exe pkg/sys/files apps/parity/B2    ok: 0 lint findings
+python tools/blood.py test pkg/exe pkg/sys/files                   picked=81 passed=81 failed=0
     the same with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1, with --guard and with the patched compiler
-@GUARD@
+    One guarded run on an overloaded computer lost two of 75 tests, whose names it didn't keep. The three later ones (75,
+    75 and 81 tests) lost none. In one of them even small tests in memory took 10 to 15 s, and the runner gives a test 30.
+    So a time limit is the likely reason, but it was not seen. --timeout 300 since then.
+
 bash apps/parity/B2/compare.sh OUT PROGRAM KIND GAME...            (what each kind compares: B2.toml)
     synthetic: 1847 lines compared, 0 differ
-    files: 1 builds, 312 lines compared, 0 differ
+    files: 1 builds, 340 lines compared, 0 differ
     sites: 8 builds, 350453 lines compared, 0 differ
     tables: 8 builds, 157654 lines compared, 0 differ
 PROGRAM pin REFERENCE_EXE                                          equal to registries/pinned.blood, 1575 lines
@@ -20,9 +24,9 @@ PROGRAM alone tables PLAN GAME                                     the same as w
 builds: 1.19.2.0, 1.19.4.1, 1.19.4.2, 1.19.5.0, 1.20.1.0, 1.20.2.0, 1.20.2.1, and the installed game (1.20.2.1)
 
 What the patched compiler made of it, for the installed game: synthetic 1847, tables 19671, sites 37558 lines, 0 differ
-On Linux (WSL): check, the 75 tests of a release build, and for the installed game synthetic 1847, tables 19671, sites
-37558 and files 312 lines, 0 differ. The Rust answers are those of Windows; only the system's words for three file errors
-were put in by hand.
+On Linux (WSL): check, the 81 tests of a release build, and for the installed game synthetic 1847, tables 19671, sites
+37558 and files 312 lines, 0 differ. The Rust answers are those of Windows. The system's words for three file errors were
+put in by hand, and the two held files are left out, because only Windows refuses them.
 
 One known difference, not shown above: Rust's digest of the commands sorts them by name with an unstable sort, and the
 raid commands share one name. Ours goes on to the place in the list. The oracle works its digest out in our order, and
@@ -35,8 +39,9 @@ What the review found, and what else came up while a comparison for it was writt
     a number twice in a recording: another word answered to it than in Rust                   tables, 9 lines
     the same for a word asked for by its letters                                              tables, 24 lines
     the same for a class of the commands' operands                                            tables, 3 lines
+    a documentation file that another program holds was "Access is denied" (5), not 32 or 33  files, 2 lines
 
-Wrong values put into the code, one for each folder; each was found:
+Wrong values put into the code, one for each folder; each was found (tried on f5691ee7e8):
     build       FIXED_MODIFIER_GAP 0x29a -> 0x29b             tables, 1 line
     sites       the fingerprint's shift 29 -> 28              sites, 37,557 lines
     program     functions_until <= -> <                       tables, 1,940 lines
