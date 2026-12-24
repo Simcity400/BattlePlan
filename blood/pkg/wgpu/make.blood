@@ -136,18 +136,31 @@ pub fn Card.new_wgsl(card: Card, label: str, code: str) -> ShaderModule needs { 
     card.new_shader(card.device.create_shader_module(bgpu_core.ShaderModuleDescriptor { label }, .Wgsl(code.clone())))?
 }
 
-/// Whether `words` hold together as SPIR-V, so that a driver that believes everything can walk through them: the first
-/// words of the format, and instructions that end where the module does, an entry point among them.
-priv fn is_spirv(words: [u32]) -> bool {
-    if words.len() < 5 || words[0] != SPIRV_MAGIC { return false }
-    let (at, entries): (u64, u64) = (5, 0)
+/// The text that begins at word `at`: four letters a word, up to a zero.
+priv fn literal(words: [u32], at: u64) -> str {
+    let (letters, i): (Vec<u8>, u64) = ([], at * 4)
+    while i / 4 < words.len() {
+        let letter = (words[i / 4] >> (i % 4 * 8).to_u32()).to_u8()
+        if letter == 0 { break }
+        letters.push(letter)
+        i += 1
+    }
+    std.text.from_utf8_lossy(letters)
+}
+
+/// The entry points of a SPIR-V module, by name. None if `words` don't hold together as one, so that a driver that believes
+/// everything can walk through them: the first words of the format, and instructions that end where the module does.
+priv fn entry_points(words: [u32]) -> Vec<bgpu_types.PassthroughShaderEntryPoint> {
+    if words.len() < 5 || words[0] != SPIRV_MAGIC { return [] }
+    let (at, found): (u64, Vec<bgpu_types.PassthroughShaderEntryPoint>) = (5, [])
     while at < words.len() {
         let count = (words[at] >> 16).to_u64()
-        if count == 0 || count > words.len() - at { return false }
-        if words[at] & 0xffff == ENTRY_POINT { entries += 1 }
+        if count == 0 || count > words.len() - at { return [] }
+        // Its name stands behind the stage and the function. Only Metal is told how large workgroups are.
+        if words[at] & 0xffff == ENTRY_POINT && count > 3 { found.push(bgpu_types.PassthroughShaderEntryPoint { name: literal(words[at..at + count], 3), workgroup_size: (0, 0, 0) }) }
         at += count
     }
-    entries > 0
+    found
 }
 
 const SPIRV_MAGIC: u32 = 0x0723_0203
@@ -160,13 +173,16 @@ pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs
     if words.len() % 4 != 0 { fail CardFault { why: "SPIR-V of $label is cut inside a word" } }
     let held = [std.bytes.load_u32_le(words, i * 4) for i in 0..words.len() / 4]
     if card.translates { return card.new_translated(label, held)? }
-    if !is_spirv(held) { fail CardFault { why: "In Device::create_shader_module, label = '$label'\n  These bytes are no SPIR-V" } }
-    card.new_shader(card.device.create_shader_module_passthrough(bgpu_types.CreateShaderModuleDescriptorPassthrough { label: label.clone(), spirv: .Some(move held) }))?
+    let entries = entry_points(held)
+    if entries.is_empty() { fail CardFault { why: "In Device::create_shader_module, label = '$label'\n  These bytes are no SPIR-V" } }
+    card.new_shader(card.device.create_shader_module_passthrough(bgpu_types.CreateShaderModuleDescriptorPassthrough { label: label.clone(), entry_points: move entries, spirv: .Some(move held) }))?
 }
 
 /// The same read and written again by bgpu's own compiler, which checks them and adds its guards.
 priv fn Card.new_translated(card: Card, label: str, words: [u32]) -> ShaderModule needs { Gpu } fails { CardFault } {
-    card.new_shader(card.device.create_shader_module(bgpu_core.ShaderModuleDescriptor { label }, .SpirV(words, bnaga.spv_in.Options {})))?
+    // Our shaders count Y upwards already, as WebGPU does.
+    let how = bnaga.spv_in.Options { adjust_coordinate_space: false }
+    card.new_shader(card.device.create_shader_module(bgpu_core.ShaderModuleDescriptor { label }, .SpirV(words, how)))?
 }
 
 /// What a shader finds at a binding.

@@ -10,6 +10,7 @@
 /// `z5 reach`               uses the parts of the interface that none of the above needs.
 /// `z5 rules DXC`           runs Direct3D's number rules on the card, "not a number" included.
 /// `z5 hold`                draws next to nothing, in frames that all fail, and waits until its input ends, so that its memory can be read.
+/// With `Z5_TRANSLATED` set, SPIR-V goes through bgpu's own compiler with Vulkan too.
 /// The adapter is the best one, or the one that `WGPU_ADAPTER_NAME` names a part of; `WGPU_BACKEND` may say `dx12`.
 namespace z5
 
@@ -127,7 +128,9 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    let asked = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    asked.translated = std.sys.Env.var("Z5_TRANSLATED").is_some()
+    asked
 }
 
 /// The own frame's textures, with the captured pictures in the places it draws, to compare with.
