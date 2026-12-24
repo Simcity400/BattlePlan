@@ -1,0 +1,55 @@
+/// The text the compiler gets, on made-up shader text.
+namespace shade
+
+test "an include cannot be written so that it gets through" {
+    let plain = without_host_files("float a;\n#include \"x\"\n")?
+    assert plain == "${PROLOGUE}float a;\n#$REFUSED \"x\"\n"
+    // Broken by a line end, behind a comment, behind blanks, and spelled over two lines.
+    for hidden in ["#inc\\\nlude <x>", "/* a\n b */ # /**/ include <x>", "  \t#\tinclude <x>", "#\\\n include <x>", "#in\\ \nclude <x>"] {
+        let made = without_host_files(hidden)?
+        assert made.contains(REFUSED) && !made.contains("nclude <")
+    }
+}
+
+test "what only looks like an include stays" {
+    for text in ["// #include <x>\n", "float a = 1; #include <x>\n", "\"\\\n#include <x>\"\n", "## include <x>\n", "/*\n#include <x>\n*/\n", "#error \"#include <x>\n"] {
+        assert without_host_files(text)? == "$PROLOGUE$text"
+    }
+}
+
+test "a line that hides where the text goes on is refused, and so is a zero" {
+    assert (try without_host_files("#error a /* b\n#include <x>\n*/")) is .Err(_)
+    assert (try without_host_files("#pragma mark a /* b\nfloat a;*/")) is .Err(_)
+    assert without_host_files("#error a /* b */\n")? == "$PROLOGUE#error a /* b */\n"
+    assert (try without_host_files("float a;\0")) is .Err(_)
+}
+
+test "what main cannot reach is left out, and nothing else" {
+    let text = "#line 1 \"gfx/FX//a.fxh\"\nfloat Used( float x ) { return x; } // told\nfloat Unused( float x )\n{\n  return Used( x );\n}\n\nfloat Both( float2 v ) { return v.x; }\nfloat Both( float3 v ) { return Deep( v ); }\nfloat Deep( float3 v ) { return v.z; }\nstruct S { float4 p : SV_POSITION; };\nfloat4 main( S s ) : SV_TARGET\n{\n\treturn Used( 1.0f ) + Both( s.p.xy ); /* why */\n}\n"
+    assert lean(text) == "float Used( float x ) { return x; }\nfloat Both( float2 v ) { return v.x; }\nfloat Both( float3 v ) { return Deep( v ); }\nfloat Deep( float3 v ) { return v.z; }\nstruct S { float4 p : SV_POSITION; };\nfloat4 main( S s ) : SV_TARGET\n{\nreturn Used( 1.0f ) + Both( s.p.xy );\n}\n"
+}
+
+test "a function that a macro or a constant names stays" {
+    let text = "#define CALL Named( 1 )\nfloat Named( float x ) { return x; }\nfloat First() { return 1; }\nfloat Other() { return 2; }\nstatic const float c = First();\nfloat main() : SV_TARGET { return CALL; }\n"
+    let made = lean(text)
+    assert made.contains("Named( float") && made.contains("First() {") && !made.contains("Other")
+}
+
+test "a function that opens a condition or is made by a macro stays" {
+    let text = "#define MAKE float\nMAKE Made() { return 1; }\nfloat Open() {\n#ifdef A\nreturn 1; }\n#endif\nfloat Whole() {\n#ifdef A\nreturn 1;\n#endif\nreturn 2; }\nfloat main() : SV_TARGET { return 0; }\n"
+    let made = lean(text)
+    assert made.contains("Made()") && made.contains("Open()") && !made.contains("Whole()")
+}
+
+test "text that may mean more than it seems to stays as it is" {
+    for text in ["float a = __LINE__;\nfloat Unused() { return 1; }\n", "#define A \\\n 1\n", "#error \"x\"\n", "float a; /* open\n", "float b; /* over\n lines */ float c;\n", "#line 1 \"a\" /* b\n"] { assert lean(text) == text }
+    // Braces that don't add up leave every function where it is.
+    assert lean("float Unused() { return 1; }\n}\n").contains("Unused")
+}
+
+test "maps give their shaders the game's defines" {
+    assert std.text.join(map_defines([5632, 2048], false), "|") == "MAP_SIZE_X 5632.000|MAP_SIZE_Y 2048.000|GRADIENT_BORDERS|MAP_POW2_X 1.000|MAP_POW2_Y 1.000|FOW_POW2_X 1.000|FOW_POW2_Y 1.000"
+    assert std.text.join(map_defines([5632, 2048], true), "|") == "MAP_SIZE_X 5632.000|MAP_SIZE_Y 2048.000|GRADIENT_BORDERS|FOW_POW2_X 0.917|FOW_POW2_Y 0.667|MAP_POW2_X 0.688|MAP_POW2_Y 1.000"
+    // A side past the largest picture is halved first.
+    assert map_defines([20480, 2048], true)[5] == "MAP_POW2_X 0.625"
+}

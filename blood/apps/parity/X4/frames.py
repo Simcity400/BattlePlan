@@ -6,7 +6,7 @@ our SPIR-V in the place of the viewer's shader text, and every picture on the wa
 CAPTURE holds scene.json and its files (the capturing viewer writes it). --texts names the Rust side's `wgsl` output: a pass whose
 text stands there tells by it which defines it was made with. The others are told by what they bind; where two are left, both are
 drawn and one has to be right."""
-import argparse, collections, hashlib, json, os, subprocess, sys
+import argparse, collections, hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 
 CHOICES = {"pdxmesh": ["", "PDX_MESH_UV1"], "downsample_luminance": ["", "LUMINANCE_SAMPLE_ALPHA"], "restorescene": ["", "HDR COLOR_LUT"]}
@@ -71,18 +71,25 @@ def main():
         for at in set(left) - set(kept):
             print(f"FAIL {folder.name}: no choice of defines binds what pipeline {at} binds")
             bad += 1
-        most = max((len({w for _, _, w in v}) for v in kept.values()), default=0)
-        fine = False
-        for turn in range(most):
+        picks, fine = {at: 0 for at in kept}, False
+        while True:
             lines = []
             for at, found in sorted(kept.items()):
-                name, label, _ = found[min(turn, len(found) - 1)]
+                name, label, _ = found[picks[at]]
                 lines.append(f"{at} {words / name}.vs.spv {words / name}.ps.spv")
                 techniques.add(label)
             (args.work / f"{folder.name}.list").write_text("\n".join(str(line).replace("\\", "/") for line in lines) + "\n", newline="\n")
             run = subprocess.run([args.z5, "given", folder, args.work / f"{folder.name}.list"], env=env, text=True, capture_output=True, timeout=900)
-            print(f"{folder.name}, choice {turn}:\n" + run.stdout + run.stderr, end="")
-            fine = fine or run.returncode == 0
+            print(f"{folder.name}:\n" + run.stdout + run.stderr, end="", flush=True)
+            fine = run.returncode == 0
+            # A pipeline that differs by itself was made with the other defines, if there are any.
+            other = {int(at) for at in re.findall(r"^FAIL only .* \((\d+)\):", run.stdout, re.M)}
+            other = {at for at in other if picks[at] + 1 < len(kept[at])}
+            if fine or not other:
+                break
+            for at in other:
+                picks[at] += 1
+            print(f"{folder.name}: again with other defines for pipelines {sorted(other)}")
         drawn["frames"] += 1
         drawn["pipelines"] += len(kept)
         bad += not fine

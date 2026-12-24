@@ -304,9 +304,11 @@ priv fn functions_of(text: Vec<u8>) -> Option<Vec<TextFunction>> {
         } else if c == '}' {
             if depth == 0 { return .None }
             depth -= 1
-            if depth == 0 && head is .Some(name) {
-                let span = ByteSpan { start: begin, end: at + 1 }
-                functions.push(TextFunction { name: name.clone(), span, reached: name == "main" || holds_open_lines(bytes[begin..at + 1]) })
+            if depth == 0 {
+                if head is .Some(name) {
+                    let span = ByteSpan { start: begin, end: at + 1 }
+                    functions.push(TextFunction { name: name.clone(), span, reached: name == "main" || holds_open_lines(bytes[begin..at + 1]) })
+                }
                 begin = at + 1
                 head = .None
             }
