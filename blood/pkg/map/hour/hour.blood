@@ -112,6 +112,8 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
     let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run)? }
+    // Nobody has read which rows this run has: that is no empty table.
+    if rows is .None && !held.is_log { fail Withheld { why: "${name_of(id)} of session ${moment.at.run} is not read yet" } }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
     TableAt { hour, place, alive, read, rows, count, missing }
 }

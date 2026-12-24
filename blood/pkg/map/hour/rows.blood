@@ -43,13 +43,11 @@ priv enum RunRowsNews {
     New(TableInRun)
 }
 
-/// Reads the keys that lie elsewhere in the file than before.
-fn MapRows.follow(rows: MapRows, on: record.file.Recording) -> Vec<RowsNews> needs { record.file.Reading, std.tasks.Tasks } { std.tasks.par_map_dynamic(rows.tables, 1) { table => table.follow(on) } }
-
-priv fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads the keys that these runs of the recording have elsewhere in the file than before.
+fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = RowsNews { keys: [], runs: [], read: 0 }
     let added: Map<record.file.Key, u32> = Map.new()
-    for run in on.runs {
+    for run in runs {
         let .Some(held) = run.directory.table(rows.table) else { continue }
         let before = rows.runs.find_index({ one => one.run == run.directory.run })
         if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {

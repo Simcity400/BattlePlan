@@ -175,7 +175,7 @@ priv fn LayerSlot.turn(mut slot: LayerSlot, scene: Scene, earlier: Layers, part:
 fn Layers.look_at(mut layers: Layers, scene: Scene) {
     let (recording, world) = (scene.hour.recording(), scene.world.version())
     let others: Option<Choices> = if layers.options is .Some(before) && layers.recording == recording && layers.world == world { .Some(scene.options.others(before)) } else { .None }
-    if others is .Some(choices) && choices.bits == 0 { return }
+    if others == .Some(Choices { bits: 0 }) { return }
     layers.options = .Some(scene.options.to_owned())
     layers.recording = recording
     layers.world = world

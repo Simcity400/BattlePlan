@@ -172,8 +172,8 @@ priv fn HourTerms.base_speed(hour: HourTerms, movement: record.tables.domains.la
 fn owner_of(division: record.tables.domains.land.DivisionRow) -> u32 { if division.expeditionary_owner.to_i32() > 0 { division.expeditionary_owner } else { division.roster_owner } }
 
 /// The speed that the infrastructure of a province's state gives.
-pub fn HourTerms.infrastructure(hour: HourTerms, province: u32) -> i64 fails { record.Invalid } {
-    let state = hour.province(province)?.state
+pub fn HourTerms.infrastructure(hour: HourTerms, province: u32) -> i64 fails { record.Invalid } { hour.infrastructure_in(hour.province(province)?.state)? }
+priv fn HourTerms.infrastructure_in(hour: HourTerms, state: u32) -> i64 fails { record.Invalid } {
     if state == 0 { return 0 }
     let column: view record.derive.Column = record.derive.kept(hour.infrastructure)?
     let .Some(at) = column.find(state.to_u64()) else { fail record.Invalid { why: "States has no row for state $state" } }
@@ -538,17 +538,17 @@ priv fn HourTerms.foot_edge<G: Geography>(hour: HourTerms, foot: FootTerms, map:
         ground.leader_terrain = if index.to_u64() < terrain.len() { terrain[index.to_u64()] } else { terrain[0] }
     }
     let .Some(crossing) = Geography.crossing_kind(map, from_, to) else { fail record.Invalid { why: "route edge $from_->$to has no content crossing" } }
+    let there = hour.province(to)?
     if crossing >= 1 && crossing <= 3 {
-        let controller = hour.province(to)?.controller
         let rivers: view record.derive.Column = record.derive.kept(hour.rivers)?
-        let .Some(at) = rivers.find(foot.owner.to_u64() << 32 | controller.to_u64()) else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
+        let .Some(at) = rivers.find(foot.owner.to_u64() << 32 | there.controller.to_u64()) else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
         let .Some(entry) = rivers.nested<Option<Option<i64>>>(at)? else { fail record.Invalid { why: "the owner's relation river crossing factor was refused when recorded" } }
         let combined = foot.river_leader.wrapping_add(hour.effective(game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST, entry)?)
         ground.river = .Some(game.values.movement.River { combined, adjustment: scalar(foot, 1)?, river: if crossing == 2 { rules.river_crossing_two } else if crossing == 3 { rules.river_crossing_three } else { 0 } })
     }
-    if hour.province(to)?.has_fort { ground.fort = .Some(scalar(foot, 0)?) }
+    if there.has_fort { ground.fort = .Some(scalar(foot, 0)?) }
     if hour.has_snow(to)? { ground.snow = .Some(scalar(foot, 2)?) }
-    ground.infrastructure = hour.infrastructure(to)?
+    ground.infrastructure = hour.infrastructure_in(there.state)?
     ground.operands()
 }
 
