@@ -235,6 +235,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                 let bytes = writers.save()?;
                 saved(&writers, store.hour(), &mut out)?;
                 let hour = store.hour();
+                store.thaw_all();
                 store = resumed(&store, &mut texts);
                 writers = make();
                 writers.start_run();
