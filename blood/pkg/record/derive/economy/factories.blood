@@ -1,0 +1,36 @@
+/// How many factories a country has, counted in the ways that the game shows them. A row of CountryFactories holds eleven numbers for
+/// each of the three kinds, then the civilian ones in use.
+namespace record.derive.economy
+
+pub const FACTORY_MODES: [str; 4] = ["free", "built", "topBar", "damaged"]
+pub const FACTORY_GROUP: u64 = 11
+pub const FACTORY_TOTAL: u64 = 1
+pub const FACTORY_DAMAGED: u64 = 4
+pub const FACTORY_TO_OVERLORD: u64 = 8
+pub const FACTORY_TO_OTHERS: u64 = 10
+pub const FACTORY_CONSUMERS: [u64; 5] = [35, 39, 36, 37, 38]
+/// The columns that `factory_count` asks for.
+pub const FACTORY_READS: [u64; 17] = [1, 4, 8, 10, 12, 15, 19, 21, 23, 26, 30, 32, 35, 39, 36, 37, 38]
+
+priv fn shown(raw: i64) -> Option<i64> {
+    let whole = raw / 100_000
+    if whole < std.i32.MIN.to_i64() || whole > std.i32.MAX.to_i64() { .None } else { .Some(whole) }
+}
+/// `cell` gives a column of the row, `kind` is 0 to 2, `mode` a place in `FACTORY_MODES`.
+pub fn factory_count(cell: u64 -> Option<i64>, kind: u64, mode: u64) -> Option<i64> {
+    let base = kind * FACTORY_GROUP
+    if mode == 3 { return shown(cell(base + FACTORY_DAMAGED)?) }
+    let total = shown(cell(base + FACTORY_TOTAL)?)?
+    if mode == 1 { return .Some(total) }
+    let given = cell(base + FACTORY_TO_OVERLORD)?.wrapping_add(cell(base + FACTORY_TO_OTHERS)?)
+    let left = total.wrapping_sub(shown(cell(base + FACTORY_DAMAGED)?)?).wrapping_sub(given)
+    if mode == 2 || kind != 2 { return .Some(left) }
+    for column in FACTORY_CONSUMERS { left = left.wrapping_sub(cell(column)?) }
+    .Some(left)
+}
+/// The kinds in `mask` together.
+pub fn factory_channel(cell: u64 -> Option<i64>, mode: u64, mask: u64) -> Option<i64> {
+    let sum: i64 = 0
+    for kind in 0..3u64 { if mask >> kind & 1 == 1 { sum = sum.wrapping_add(factory_count(cell, kind, mode)?) } }
+    .Some(sum)
+}

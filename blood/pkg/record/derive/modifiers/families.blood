@@ -1,0 +1,104 @@
+/// Which modifiers and fixed words a rule rests on, and whether a recording means by their numbers what this program means.
+namespace record.derive.modifiers
+
+/// What this folder looks at.
+pub const READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .ModifierDefinitions, columns: "token flags feature_selector eligibility" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+pub struct Family { pub name: str, pub keys: Vec<u32>, pub tokens: Vec<game.values.fixed_tokens.FixedToken>, pub tables: Vec<record.tables.Table> }
+
+pub const MOVEMENT: Family = Family { name: "division movement", keys: [game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR, game.values.modifier_keys.ARMY_SPEED_FACTOR_FOR_CONTROLLER, game.values.modifier_keys.ENEMY_ARMY_SPEED_FACTOR, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER, game.values.modifier_keys.ARMY_RETREAT_SPEED_FACTOR, game.values.modifier_keys.RIVER_CROSSING_FACTOR, game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST, game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR, game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR], tokens: [], tables: [] }
+pub const STRATEGIC_ACTION: Family = Family { name: "division strategic action", keys: [game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT, game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER], tokens: [], tables: [] }
+pub const NAVAL_TRANSFER: Family = Family { name: "naval transfer speed", keys: [game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION], tokens: [], tables: [] }
+pub const TASK_FORCE_COUNTER_ETA: Family = Family { name: "fresh task-force counter ETA", keys: [game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR], tokens: [], tables: [] }
+pub const AIR_MAP: Family = Family { name: "Air map detection and base modifiers", keys: [game.values.modifier_keys.REGION_AIR_DETECTION, game.values.modifier_keys.AIR_INTERCEPT_DETECTION, game.values.modifier_keys.AIR_SUPERIORITY_DETECTION, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR, game.values.modifier_keys.AIR_VOLUNTEER_CAPACITY, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR], tokens: [], tables: [] }
+pub const RAILWAY_SPEED: Family = Family { name: "railway gun speed", keys: [], tokens: [.MaximumSpeed], tables: [] }
+pub const LAND_COMBAT_DIVISIONS: Family = Family { name: "land combat divisions", keys: [game.values.modifier_keys.LAND_REINFORCE_RATE, game.values.modifier_keys.COMBAT_WIDTH_FACTOR, game.values.modifier_keys.INITIATIVE_FACTOR], tokens: [], tables: [.LandCombatDivisions, .LandCombatDivisionModifiers] }
+pub const DIVISION_STATUS: Family = Family { name: "division status", keys: [game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR, game.values.modifier_keys.COMBAT_ENTRENCHMENT], tokens: [], tables: [.DivisionStatus] }
+pub const ATTRITION: Family = Family { name: "fresh army attrition", keys: game.values.native.army_attrition.KEYS.to_vec(), tokens: [], tables: [] }
+pub const SELECTED_ATTACK_WEATHER_ATTACK: Family = Family { name: "selected attack weather attack", keys: [game.values.modifier_keys.ARMY_ATTACK_FACTOR], tokens: [], tables: [] }
+pub const SELECTED_ATTACK_WEATHER_BREAKTHROUGH: Family = Family { name: "selected attack weather breakthrough", keys: [game.values.modifier_keys.BREAKTHROUGH_FACTOR], tokens: [], tables: [] }
+pub const SELECTED_ATTACK_NIGHT: Family = Family { name: "selected attack night", keys: [game.values.modifier_keys.LAND_NIGHT_ATTACK], tokens: [], tables: [] }
+pub const SELECTED_ATTACK_FORT: Family = Family { name: "selected attack fort", keys: [game.values.modifier_keys.LAND_BUNKER_EFFECTIVENESS_FACTOR], tokens: [], tables: [] }
+pub const RETREAT_BANS: Family = Family { name: "commander retreat bans", keys: [game.values.modifier_keys.CANNOT_RETREAT_WHILE_DEFENDING, game.values.modifier_keys.CANNOT_RETREAT_WHILE_ATTACKING], tokens: [], tables: [.DivisionRetreatBans] }
+pub const SHIP_ORGANISATION: Family = Family { name: "ship organisation", keys: [game.values.modifier_keys.NAVY_ORG, game.values.modifier_keys.NAVY_ORG_FACTOR, game.values.modifier_keys.MAX_ORGANISATION, game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR, game.values.modifier_keys.NAVY_WEATHER_PENALTY], tokens: [], tables: [.ShipModels] }
+pub const NAVAL_WEAPONS: Family = Family { name: "naval weapon modifiers", keys: [game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR, game.values.modifier_keys.SUBMARINE_ATTACK, game.values.modifier_keys.NAVY_SUBMARINE_ATTACK_FACTOR, game.values.modifier_keys.NAVY_SUBMARINE_DEFENCE_FACTOR, game.values.modifier_keys.NAVY_CAPITAL_SHIP_ATTACK_FACTOR, game.values.modifier_keys.NAVY_CAPITAL_SHIP_DEFENCE_FACTOR, game.values.modifier_keys.NAVY_SCREEN_ATTACK_FACTOR, game.values.modifier_keys.NAVY_SCREEN_DEFENCE_FACTOR, game.values.modifier_keys.NAVY_CAPITAL_SHIP_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_CAPITAL_SHIP_DEFENCE_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SCREEN_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SCREEN_DEFENCE_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SUBMARINE_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SUBMARINE_DEFENCE_FACTOR_AGAINST, game.values.modifier_keys.NAVAL_NIGHT_ATTACK, game.values.modifier_keys.NAVAL_DAMAGE_FACTOR, game.values.modifier_keys.NAVAL_DEFENSE_FACTOR, game.values.modifier_keys.NAVAL_HAS_POTF_IN_COMBAT_ATTACK, game.values.modifier_keys.NAVAL_HAS_POTF_IN_COMBAT_DEFENSE], tokens: [], tables: [] }
+pub const NAVAL_SUMMARY: Family = Family { name: "naval combat summary", keys: [game.values.modifier_keys.NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK, game.values.modifier_keys.SCREENING_EFFICIENCY, game.values.modifier_keys.POSITIONING, game.values.modifier_keys.SCREENING_WITHOUT_SCREENS, game.values.modifier_keys.NAVAL_ENEMY_FLEET_SIZE_RATIO_PENALTY_FACTOR], tokens: [], tables: [.NavalCombatDetails] }
+pub const NAVAL_AIR: Family = Family { name: "naval air efficiency", keys: [game.values.modifier_keys.CARRIER_TRAFFIC, game.values.modifier_keys.CARRIER_NIGHT_TRAFFIC, game.values.modifier_keys.SORTIE_EFFICIENCY, game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY], tokens: [], tables: [.NavalCombatDetails] }
+pub const NAVAL_TREES: Family = Family { name: "naval modifier trees", keys: game.values.native.naval_modifiers.KEYS.to_vec(), tokens: [], tables: [.NavalModifierTrees, .NavalModifierTreeSamples] }
+pub const NAVAL_POSITIONING: Family = Family { name: "naval positioning modifiers", keys: [game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.SORTIE_EFFICIENCY, game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR], tokens: [], tables: [] }
+pub const NAVAL_ANTI_AIR: Family = Family { name: "naval anti-air modifiers", keys: [game.values.modifier_keys.NAVY_ANTI_AIR_ATTACK, game.values.modifier_keys.NAVY_ANTI_AIR_ATTACK_FACTOR, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR], tokens: [], tables: [] }
+pub const RESEARCH: Family = Family { name: "research modifiers", keys: [game.values.modifier_keys.RESEARCH_SPEED_FACTOR, game.values.modifier_keys.RESEARCH_SHARING_PER_COUNTRY_BONUS_FACTOR, game.values.modifier_keys.SCIENTIST_RESEARCH_BONUS_FACTOR], tokens: [], tables: [.ResearchModifiers] }
+pub const COUNTRY_VISIBILITY: Family = Family { name: "country visibility", keys: [game.values.modifier_keys.INTEL_FROM_COMBAT_FACTOR], tokens: [], tables: [.CountryVisibility] }
+pub const STATE_VISIBILITY: Family = Family { name: "state visibility", keys: [game.values.modifier_keys.LOCAL_INTEL_TO_ENEMIES], tokens: [], tables: [.StateVisibility] }
+pub const POWER_BALANCE: Family = Family { name: "power balance modifiers", keys: [game.values.modifier_keys.POWER_BALANCE_DAILY, game.values.modifier_keys.POWER_BALANCE_WEEKLY], tokens: [], tables: [.PowerBalanceMembers, .PowerBalanceModifierBreakdowns] }
+pub const STATE_RESOURCES: Family = Family { name: "state resources", keys: [game.values.modifier_keys.STATE_RESOURCES_FACTOR, game.values.modifier_keys.LOCAL_RESOURCE_GAIN_EFFICIENCY_PER_INFRASTRUCTURE], tokens: [], tables: [.StateResourceInputs] }
+pub const COUNTRY_RECRUITMENT: Family = Family { name: "country recruitment", keys: game.values.native.country.RECRUITMENT_MODIFIER_KEYS.to_vec(), tokens: [], tables: [.CountryCounterInputs] }
+pub const COUNTRY_AIR_COMBAT: Family = Family { name: "country air combat modifiers", keys: game.values.native.country.AIR_COMBAT_MODIFIER_KEYS.to_vec(), tokens: [], tables: [.CountryCounterInputs] }
+pub const STATE_RECRUITMENT: Family = Family { name: "state recruitment", keys: [game.values.modifier_keys.LOCAL_MANPOWER, game.values.modifier_keys.LOCAL_NON_CORE_MANPOWER, game.values.modifier_keys.RECRUITABLE_POPULATION, game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR], tokens: [], tables: [.StateResourceInputs] }
+pub const RAID_LAUNCH: Family = Family { name: "raid launch", keys: [game.values.modifier_keys.AIR_RANGE_FACTOR, game.values.modifier_keys.NAVAL_COMMANDO_RAID_DISTANCE], tokens: [], tables: [.RaidCountryInputs, .AceRangeInputs] }
+pub const COMMAND_POWER: Family = Family { name: "command power", keys: [game.values.modifier_keys.MAX_COMMAND_POWER, game.values.modifier_keys.MAX_COMMAND_POWER_MULT], tokens: [], tables: [.CountryCommandPower] }
+pub const COUNTRY_ACE_MODIFIERS: Family = Family { name: "country ace modifiers", keys: [game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR, game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR], tokens: [], tables: [.CountryCommandPower] }
+pub const RAID_UNIT_SPEED: Family = Family { name: "raid unit speed", keys: [game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR], tokens: [], tables: [.RaidSpeedInputs] }
+pub const INVASION_PREPARATION: Family = Family { name: "invasion preparation", keys: [game.values.modifier_keys.INVASION_PREPARATION, game.values.modifier_keys.NAVAL_INVASION_PREP_DAYS, game.values.modifier_keys.INVASION_PREPARATION_AGAINST], tokens: [], tables: [.InvasionPreparations] }
+pub const PARADROP_PREPARATION: Family = Family { name: "paradrop preparation", keys: [game.values.modifier_keys.AIR_INVASION_PREPARATION, game.values.modifier_keys.AIR_INVASION_PREP_DAYS], tokens: [], tables: [] }
+pub const PARADROP_TRANSPORT: Family = Family { name: "paradrop transport weight", keys: [game.values.modifier_keys.PARATROOPER_WEIGHT_FACTOR], tokens: [], tables: [] }
+pub const NAVAL_MISSIONS: Family = Family { name: "naval mission active counts and efficiencies", keys: NAVAL_MISSION_KEYS.to_vec(), tokens: [], tables: [.NavalMissionTaskForces, .NavalMissionLedgers, .NavalMissionCountries, .NavalMissionCommanders] }
+pub const RESEARCH_IDLE: Family = Family { name: "research slots", keys: [], tokens: [.IdleResearch], tables: [.ResearchSlots, .ResearchInputs, .ResearchAppliedBonuses, .ResearchModifiers] }
+pub const ORACLE_FIXED15: Family = Family { name: "save oracle fixed15 tokens", keys: [], tokens: [.Fixed15Formatter], tables: [] }
+pub const RAID_SUCCESS: Family = Family { name: "raid success operands", keys: [game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_AGILITY_FACTOR, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR, game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR], tokens: [.NuclearBomb, .ThermonuclearBomb], tables: [.RaidTooltipOperands] }
+pub const RAID_INTEL: Family = Family { name: "raid target intel", keys: [game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE, game.values.modifier_keys.CRYPTO_STRENGTH], tokens: [], tables: [.RaidIntelInputs] }
+pub const ORACLE_INFRASTRUCTURE: Family = Family { name: "save oracle infrastructure", keys: [], tokens: [.StateInfrastructureBuilding], tables: [] }
+/// `game.values.native.naval_missions.COUNTRY_KEYS` and one more.
+const NAVAL_MISSION_KEYS: [u32; 13] = [game.values.modifier_keys.NAVAL_COORDINATION, game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.SPOTTING_CHANCE, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR, game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, game.values.modifier_keys.NIGHT_SPOTTING_CHANCE, game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY, game.values.modifier_keys.NAVY_VISIBILITY, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR, game.values.modifier_keys.SPOTTING_CHANCE_AGAINST]
+pub const PRODUCTION_MODIFIERS: Family = Family { name: "production modifier hovers", keys: game.values.native.production_modifiers.KEYS.to_vec(), tokens: [], tables: [.CountryProductionModifiers, .ProductionLineModifiers] }
+pub const DESIGN_ORGANISATION_CHANGE: Family = Family { name: "design organisation change cost", keys: [game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST], tokens: [], tables: [.DesignCountryModifiers] }
+pub const DIVISION_BRIGADE_HEIGHT: Family = Family { name: "division brigade height", keys: [game.values.modifier_keys.DIVISION_BRIGADE_HEIGHT], tokens: [], tables: [.DesignCountryModifiers] }
+pub const ORGANISATION_POLICY_COST: Family = Family { name: "organisation policy cost", keys: [game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST], tokens: [], tables: [.IndustrialOrganisationPolicies] }
+pub const CIVILIAN_FACTORY_USE: Family = Family { name: "civilian factory use", keys: [game.values.modifier_keys.CIVILIAN_FACTORY_USE], tokens: [], tables: [.CountryFactories] }
+pub const FAMILIES: [Family; 47] = [PRODUCTION_MODIFIERS, CIVILIAN_FACTORY_USE, DESIGN_ORGANISATION_CHANGE, DIVISION_BRIGADE_HEIGHT, ORGANISATION_POLICY_COST, MOVEMENT, STRATEGIC_ACTION, NAVAL_TRANSFER, TASK_FORCE_COUNTER_ETA, AIR_MAP, RAILWAY_SPEED, LAND_COMBAT_DIVISIONS, DIVISION_STATUS, ATTRITION, SELECTED_ATTACK_WEATHER_ATTACK, SELECTED_ATTACK_WEATHER_BREAKTHROUGH, SELECTED_ATTACK_NIGHT, SELECTED_ATTACK_FORT, RETREAT_BANS, SHIP_ORGANISATION, NAVAL_WEAPONS, NAVAL_SUMMARY, NAVAL_AIR, NAVAL_TREES, NAVAL_POSITIONING, NAVAL_ANTI_AIR, RESEARCH, COUNTRY_VISIBILITY, STATE_VISIBILITY, POWER_BALANCE, STATE_RESOURCES, COUNTRY_RECRUITMENT, COUNTRY_AIR_COMBAT, STATE_RECRUITMENT, RAID_LAUNCH, COMMAND_POWER, COUNTRY_ACE_MODIFIERS, RAID_UNIT_SPEED, RAID_INTEL, RAID_SUCCESS, INVASION_PREPARATION, PARADROP_PREPARATION, PARADROP_TRANSPORT, NAVAL_MISSIONS, RESEARCH_IDLE, ORACLE_FIXED15, ORACLE_INFRASTRUCTURE]
+
+/// The names of the modifiers that the game's program numbers itself, by number (`exe.keywords.KeywordTables.modifier_names`), or
+/// nothing when there is no game folder.
+pub struct ModifierNames { pub held: Option<Vec<str>> }
+
+/// Whether the recording spells a fixed word as this program does.
+pub fn recorded_fixed(frame: record.derive.Frame, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
+    let row: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(token.id().to_u64())?
+    let .Some(held) = row else { fail record.Invalid { why: token.unproven() } }
+    record.derive.told(try token.verify(held.literal))?
+    token.id()
+}
+
+/// Every modifier of the family has the name in the recording that `names` gives its number, and every word is spelled as here.
+pub fn check_recording(frame: record.derive.Frame, family: Family, names: ModifierNames) fails { record.Invalid } {
+    check_family(frame, family, names) catch { record.Invalid { why } => fail record.Invalid { why: "${family.name} refused: $why" } }
+}
+priv fn check_family(frame: record.derive.Frame, family: Family, names: ModifierNames) fails { record.Invalid } {
+    let .Some(known) = names.held else { fail record.Invalid { why: "executable metadata unavailable; choose the game folder" } }
+    frame.check_complete(.ModifierDefinitions)?
+    frame.check_complete(.LexicalTokens)?
+    let gap: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(GAP.to_u64())?
+    if gap.is_some() { fail record.Invalid { why: "modifier definition gap (0x29a) is registered" } }
+    for index in game.values.modifier_keys.ALL_INDICES {
+        if !family.keys.contains(index) { continue }
+        let key = index.to_u64()
+        if key >= known.len() { fail record.Invalid { why: "executable metadata unavailable; choose the game folder" } }
+        let place = "${known[key]} (${record.derive.hex(key)})"
+        let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(key)?
+        let .Some(definition) = row else { fail record.Invalid { why: "$place: definition row missing" } }
+        let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(definition.token.to_u64())?
+        let .Some(spelled) = word else { fail record.Invalid { why: "$place: definition token missing from LexicalTokens" } }
+        if spelled.literal.view_of() != std.bytes.of_str(known[key]).view_of() { fail record.Invalid { why: "$place: definition token spells a different script name" } }
+    }
+    for token in family.tokens {
+        let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(token.id().to_u64())?
+        let spells = if word is .Some(held) { token.spells(held.literal) } else { false }
+        if !spells { fail record.Invalid { why: token.mismatch() } }
+    }
+}
+/// The first number that the program does not use itself (`exe.build.FIXED_MODIFIER_GAP`).
+const GAP: u32 = 0x29a

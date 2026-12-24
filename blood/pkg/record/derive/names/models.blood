@@ -1,0 +1,177 @@
+/// What decides which model of a tank or a soldier a country shows: its tags, its culture, its ideology, its friends and where its
+/// capital lies.
+namespace record.derive.names
+
+/// What this file looks at.
+pub const MODEL_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "name_tag cosmetic_tag graphical_culture" }
+    record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }
+    record.derive.Reads { table: .Politics, columns: "capital original_capital" }
+    record.derive.Reads { table: .Factions, columns: "" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction ordinal" }
+    record.derive.Reads { table: .States, columns: "continent" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+]
+
+@derive(Eq)
+pub struct ModelCountry {
+    pub slot: u32
+    pub tag: str
+    pub cosmetic: str
+    pub graphical_culture: Option<str>
+    pub original_tag: Option<str>
+    pub original_graphical_culture: Option<str>
+    /// Nothing when the hour does not tell; inside it, a country that nobody rules.
+    pub ruling_ideology: Option<Option<str>>
+}
+priv fn utf8(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+
+/// By slot. Countries whose tags can't be read are left out.
+pub fn model_countries(frame: record.derive.Frame) -> Vec<ModelCountry> fails { record.Invalid } {
+    let links = record.derive.Links.read(frame)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let by_tag: Map<Vec<u8>, u32> = Map.new()
+    for country in countries { by_tag.insert(country.tag.clone(), country.canonical_slot) }
+    let looks: record.derive.Available<record.tables.domains.presentation.CountryAppearanceRow> = frame.available()?
+    let by_slot: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..looks.rows.len() { if links.slot(looks.rows[at].country) is .Some(slot) { by_slot.insert(slot, at) } }
+    let parties: record.derive.Available<record.tables.domains.politics.PoliticalPartyRow> = frame.available()?
+    let ideologies: std.BTreeMap<u32, Option<str>> = std.BTreeMap.new()
+    for party in parties.rows { if party.is_ruling != 0 && links.slot(party.country) is .Some(slot) { ideologies.insert(slot, utf8(party.token)) } }
+    let models: std.BTreeMap<u32, ModelCountry> = std.BTreeMap.new()
+    for country in countries {
+        let slot = country.canonical_slot
+        let .Some(at) = by_slot.get_cloned(slot) else { continue }
+        let .Some(tag) = utf8(country.tag) else { continue }
+        if tag.is_empty() { continue }
+        let .Some(cosmetic) = utf8(looks.rows[at].cosmetic_tag) else { continue }
+        let culture = utf8(looks.rows[at].graphical_culture)
+        let model = ModelCountry { slot, tag: tag.clone(), cosmetic, graphical_culture: culture.clone(), original_tag: .Some(tag), original_graphical_culture: culture.clone(), ruling_ideology: .None }
+        let name_tag = looks.rows[at].name_tag.clone()
+        if !name_tag.is_empty() {
+            model.original_tag = .None
+            model.original_graphical_culture = .None
+            if by_tag.get_cloned(name_tag) is .Some(original) {
+                model.original_tag = utf8(name_tag)
+                if by_slot.get_cloned(original) is .Some(place) { model.original_graphical_culture = utf8(looks.rows[place].graphical_culture) }
+            }
+        }
+        if parties.complete {
+            if ideologies.get_view(slot) is .Some(ideology) { if ideology is .Some(name) { model.ruling_ideology = .Some(.Some(name.clone())) } } else { model.ruling_ideology = .Some(.None) }
+        }
+        models.insert(slot, move model)
+    }
+    let listed: Vec<ModelCountry> = []
+    models.for_each { _, model => listed.push(model.clone()) }
+    listed
+}
+
+/// What the choice of a model asks about a country.
+pub struct CountryContext { pub tag: str, pub faction_tags: Vec<str>, pub capital_continent: Result<Option<str>, record.Invalid> }
+/// The same for all countries of an hour.
+pub struct CountryContexts {
+    links: record.derive.Links
+    contexts: std.BTreeMap<u32, CountryContext>
+    capital_states: std.BTreeMap<u32, u32>
+    continent_tokens: std.BTreeMap<u32, u32>
+}
+
+/// `state_continent` answers for a state from the game's files, where the recording is too old to say.
+pub fn CountryContexts.read(frame: record.derive.Frame, state_continent: u32 -> Result<Option<str>, record.Invalid>) -> CountryContexts fails { record.Invalid } {
+    let links = record.derive.Links.read(frame)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let politics: Vec<record.tables.domains.politics.PoliticsRow> = frame.complete()?
+    let factions: Vec<record.tables.domains.world.FactionRow> = frame.complete()?
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = frame.complete()?
+    frame.check_complete(.States)?
+    let tags: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for country in countries {
+        let tag = text(country.tag, "country ${country.id} tag")?
+        if tags.contains(country.canonical_slot) { fail record.Invalid { why: "duplicate country slot ${country.canonical_slot}" } }
+        tags.insert(country.canonical_slot, tag)
+    }
+    let capitals: std.BTreeMap<u32, i32> = std.BTreeMap.new()
+    for row in politics {
+        let slot = linked(links, row.country, "Politics")?
+        if capitals.contains(slot) { fail record.Invalid { why: "duplicate Politics for country ${row.country}" } }
+        capitals.insert(slot, if row.original_capital != 0 { row.original_capital } else { row.capital })
+    }
+    let faction_of = rosters(links, factions, members, tags)?
+    let answer = CountryContexts { links, contexts: std.BTreeMap.new(), capital_states: std.BTreeMap.new(), continent_tokens: std.BTreeMap.new() }
+    let slots: Vec<u32> = []
+    tags.for_each { slot, _ => slots.push(slot) }
+    for slot in slots {
+        let .Some(capital) = capitals.get_cloned(slot) else { fail record.Invalid { why: "country slot $slot has no Politics row" } }
+        let continent: Result<Option<str>, record.Invalid> = .Ok(.None)
+        if capital > 0 {
+            let state: Option<record.tables.domains.world.StateRow> = frame.find_by(capital.to_u64())?
+            if state is .Some(row) {
+                answer.capital_states.insert(slot, capital.to_u32())
+                continent = match row.continent {
+                    .Value(.Some(token)) => {
+                        if token != 0 { answer.continent_tokens.insert(slot, token) }
+                        if token == 0 { .Ok(.None) } else { try spelled_continent(frame, capital, token) }
+                    }
+                    .Value(.None) => .Err(record.Invalid { why: "capital state $capital continent capture unavailable" })
+                    .NotRecorded => state_continent(capital.to_u32())
+                }
+            }
+        }
+        answer.contexts.insert(slot, CountryContext { tag: tags.get_cloned(slot) ?? "", faction_tags: faction_of.get_cloned(slot) ?? [], capital_continent: move continent })
+    }
+    answer
+}
+priv fn linked(links: record.derive.Links, raw: u32, what: str) -> u32 fails { record.Invalid } {
+    let .Some(slot) = links.slot(raw) else { fail record.Invalid { why: "$what country $raw has no CountryLinks row" } }
+    slot
+}
+priv fn spelled_continent(frame: record.derive.Frame, capital: i32, token: u32) -> Option<str> fails { record.Invalid } {
+    frame.check_complete(.LexicalTokens) catch { record.Invalid { why } => fail record.Invalid { why: "capital state $capital continent spelling is unavailable: $why" } }
+    let .Some(word) = frame.find_by<record.tables.domains.politics.LexicalTokenRow>(token.to_u64())? else { fail record.Invalid { why: "capital state $capital continent token $token has no recorded spelling" } }
+    .Some(std.text.ascii_lower_str(text(word.literal, "capital state $capital continent token $token")?))
+}
+/// The tags of a country's faction in the order of its members, by slot.
+priv fn rosters(links: record.derive.Links, factions: [record.tables.domains.world.FactionRow], members: [record.tables.domains.world.FactionMemberRow], tags: std.BTreeMap<u32, str>) -> std.BTreeMap<u32, Vec<str>> fails { record.Invalid } {
+    let by_faction: std.BTreeMap<u64, Vec<(u32, u32)>> = std.BTreeMap.new()
+    let membership: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for member in members {
+        if !factions.any({ faction => faction.id == member.faction }) { fail record.Invalid { why: "FactionMembers faction ${member.faction} is absent" } }
+        let slot = linked(links, member.country, "FactionMembers")?
+        if membership.contains(slot) { fail record.Invalid { why: "country slot $slot has two factions" } }
+        membership.insert(slot, member.faction)
+        let roster = by_faction.remove(member.faction) ?? []
+        roster.push((member.ordinal, slot))
+        by_faction.insert(member.faction, move roster)
+    }
+    let ids: Vec<u64> = []
+    by_faction.for_each { id, _ => ids.push(id) }
+    let ordered: std.BTreeMap<u64, Vec<str>> = std.BTreeMap.new()
+    for id in ids {
+        let roster = by_faction.get_cloned(id) ?? []
+        roster.sort_by { a, b => a.0.cmp(b.0) }
+        let names: Vec<str> = []
+        for at in 0..roster.len() {
+            if roster[at].0.to_u64() != at { fail record.Invalid { why: "faction $id has an incomplete member order" } }
+            let .Some(tag) = tags.get_cloned(roster[at].1) else { fail record.Invalid { why: "faction $id member slot ${roster[at].1} is absent" } }
+            names.push(tag)
+        }
+        ordered.insert(id, names)
+    }
+    let by_slot: std.BTreeMap<u32, Vec<str>> = std.BTreeMap.new()
+    membership.for_each { slot, faction => by_slot.insert(slot, ordered.get_cloned(faction) ?? []) }
+    by_slot
+}
+
+/// The slot of a country's number. 0 and below name nobody.
+pub fn CountryContexts.slot(contexts: CountryContexts, country: u32) -> Option<u32> { if country.to_i32() <= 0 { .None } else { contexts.links.slot(country) } }
+pub fn CountryContexts.capital_state(contexts: CountryContexts, country: u32) -> Option<u32> { contexts.capital_states.get_cloned(contexts.slot(country)?) }
+pub fn CountryContexts.capital_continent_token(contexts: CountryContexts, country: u32) -> Option<u32> { contexts.continent_tokens.get_cloned(contexts.slot(country)?) }
+pub fn CountryContexts.context(contexts: CountryContexts, country: u32) -> Option<view CountryContext> from { contexts } fails { record.Invalid } {
+    if country.to_i32() <= 0 { return .None }
+    let .Some(slot) = contexts.links.slot(country) else { fail record.Invalid { why: "country reference $country has no CountryLinks row" } }
+    let found = contexts.contexts.get_view(slot)
+    if found.is_none() { fail record.Invalid { why: "country reference $country resolves to absent slot $slot" } }
+    found
+}

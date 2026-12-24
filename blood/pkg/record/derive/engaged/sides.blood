@@ -1,0 +1,181 @@
+/// The sides of the battles of an hour, and what the recorder saw of the game's looks at them.
+namespace record.derive.engaged
+
+/// Everything that this folder looks at.
+pub const READS: [record.derive.Reads; 17] = [
+    record.derive.Reads { table: .LandCombats, columns: "attackers defenders" }
+    record.derive.Reads { table: .LandCombatSides, columns: "*" }
+    record.derive.Reads { table: .NavalCombats, columns: "" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "sides" }
+    record.derive.Reads { table: .NavalCombatParticipants, columns: "ship" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "ship member_source group_index live_convoy live_ship formation_flags" }
+    record.derive.Reads { table: .TaskForces, columns: "logical_owner roster_owner" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .LocalPlayer, columns: "*" }
+    record.derive.Reads { table: .Players, columns: "country" }
+    record.derive.Reads { table: .HumanControllers, columns: "count" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "zero_war zero_subject forward_visibility" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+    record.derive.Reads { table: .CombatEngagementRefreshes, columns: "triggers" }
+]
+
+@derive(Copy, Eq)
+pub enum CombatKind { Land, Naval }
+pub fn sides_of(kind: CombatKind, frame: record.derive.Frame) -> HourSides fails { record.Invalid } { if kind == .Land { land_sides(frame)? } else { naval_sides(frame)? } }
+
+priv fn sorted_units(units: [u64]) -> Vec<u64> {
+    let sorted = units.to_vec()
+    sorted.sort()
+    sorted
+}
+pub fn land_sides(frame: record.derive.Frame) -> HourSides fails { record.Invalid } {
+    let combats: record.derive.Available<record.tables.domains.land.LandCombatRow> = frame.available()?
+    let hour = HourSides { sides: std.BTreeMap.new(), complete: combats.complete, removal: .BothSidesUnlessRoundRetreat }
+    for combat in combats.rows {
+        let row: Option<record.tables.domains.land.LandCombatSideRow> = frame.find_available(combat.id)?
+        let (attackers, defenders): (Option<TagLists>, Option<TagLists>) = (.None, .None)
+        if row is .Some(lists) {
+            attackers = .Some(TagLists { primary: lists.attacker_primary.clone(), secondary: lists.attacker_secondary.clone() })
+            defenders = .Some(TagLists { primary: lists.defender_primary.clone(), secondary: lists.defender_secondary.clone() })
+        }
+        hour.sides.insert(SideKey { combat: combat.id, side: 0 }, Side { units: .Some(sorted_units(combat.attackers)), added: .NoTrigger, lists: attackers.clone(), unit_lists: attackers.clone() })
+        hour.sides.insert(SideKey { combat: combat.id, side: 1 }, Side { units: .Some(sorted_units(combat.defenders)), added: .NoTrigger, lists: defenders.clone(), unit_lists: defenders.clone() })
+    }
+    hour
+}
+pub fn naval_sides(frame: record.derive.Frame) -> HourSides fails { record.Invalid } {
+    let combats: record.derive.Available<record.tables.domains.naval.NavalCombatRow> = frame.available()?
+    let hour = HourSides { sides: std.BTreeMap.new(), complete: combats.complete, removal: .BothSides }
+    if combats.rows.is_empty() { return hour }
+    let participants: record.derive.Available<record.tables.domains.naval.NavalCombatParticipantRow> = frame.available()?
+    let convoys: std.BTreeMap<SideKey, Vec<u64>> = std.BTreeMap.new()
+    if participants.complete {
+        for member in participants.rows {
+            if member.ship != 0 { continue }
+            let key = SideKey { combat: member.combat, side: member.side }
+            let slots = convoys.remove(key) ?? []
+            slots.push(member.battle_slot.to_u64())
+            convoys.insert(key, move slots)
+        }
+    }
+    for combat in combats.rows {
+        let row: Option<record.tables.domains.land.NavalCombatDetailsRow> = frame.find_available(combat.id)?
+        for number in 0..2u8 {
+            let key = SideKey { combat: combat.id, side: number }
+            let added: Added = if participants.complete { .Observed(sorted_units(convoys.get_cloned(key) ?? [])) } else { .Unavailable }
+            let side = Side { units: .None, added: move added, lists: .None, unit_lists: .None }
+            if row is .Some(detail) {
+                let held = detail.sides[number.to_u64()].clone()
+                side.units = .Some(sorted_units(held.units))
+                side.lists = .Some(TagLists { primary: held.summary.countries.clone(), secondary: held.summary.secondary_countries.clone() })
+                side.unit_lists = force_lists(frame, held.units)?
+            }
+            hour.sides.insert(key, move side)
+        }
+    }
+    hour
+}
+/// The countries of the task forces, or nothing when one of them is not in the table.
+priv fn force_lists(frame: record.derive.Frame, units: [u64]) -> Option<TagLists> fails { record.Invalid } {
+    let lists = TagLists { primary: [], secondary: [] }
+    for unit in units {
+        let row: Option<record.tables.domains.naval.TaskForceRow> = frame.find_available(unit)?
+        let .Some(force) = row else { return .None }
+        lists.primary.push(force.logical_owner)
+        if force.roster_owner.to_i32() > 0 { lists.secondary.push(force.roster_owner) }
+    }
+    .Some(lists)
+}
+
+/// The mark of both sides of each naval battle as the recorder read it, by battle.
+pub fn recorded_marks(frame: record.derive.Frame) -> std.BTreeMap<u64, [u8; 2]> fails { record.Invalid } {
+    let details: record.derive.Available<record.tables.domains.land.NavalCombatDetailsRow> = frame.available()?
+    let marks: std.BTreeMap<u64, [u8; 2]> = std.BTreeMap.new()
+    for row in details.rows { marks.insert(row.combat, [row.sides[0].engaged, row.sides[1].engaged]) }
+    marks
+}
+/// What was read settles what could not be worked out.
+pub fn settle(engaged: Engaged, marks: Option<[u8; 2]>) -> Engaged {
+    if engaged == .Yes || engaged == .No { return engaged }
+    let .Some(held) = marks else { return engaged }
+    if held[0] != 0 || held[1] != 0 { .Yes } else { .No }
+}
+
+/// The countries of an hour. Needs its links; the rest may be refused inside.
+pub fn Snapshot.read(frame: record.derive.Frame) -> Snapshot fails { record.Invalid } {
+    let found: Option<Vec<record.tables.domains.world.CountryLinkRow>> = frame.whole()?
+    let .Some(rows) = found else { fail record.Invalid { why: "hour ${frame.hour} CountryLinks is not whole; the core tables carry the political map itself, so this hour cannot be drawn" } }
+    let links = record.derive.Links.of_rows(rows)
+    let relations = try record.derive.visibility.Relations.read(frame, links)
+    let zero = record.derive.visibility.ZeroVisibility.read(frame, links)
+    let controllers = Controllers.read(frame, links)?
+    Snapshot { links, relations, zero, controllers }
+}
+/// Nothing when somebody plays a country without a link.
+pub fn Controllers.read(frame: record.derive.Frame, links: record.derive.Links) -> Option<Controllers> fails { record.Invalid } {
+    let players: Option<Vec<record.tables.domains.world.PlayerRow>> = frame.whole()?
+    let counts: Option<Vec<record.tables.domains.world.HumanControllerRow>> = frame.whole()?
+    let .Some(seats) = players else { return .None }
+    let .Some(rows) = counts else { return .None }
+    let controllers = Controllers { players: [PlayerSeat { id: seat.id, country: seat.country, slot: links.slot(seat.country) } for seat in seats], counts: std.BTreeMap.new() }
+    for row in rows {
+        let .Some(slot) = links.slot(row.country) else { return .None }
+        let before: i64 = controllers.counts.remove(slot) ?? 0
+        controllers.counts.insert(slot, before + row.count.to_i64())
+    }
+    .Some(controllers)
+}
+
+/// The refreshes that the recorder saw in an hour.
+pub struct Witness {
+    pub land: std.BTreeMap<SideKey, SideWitness>
+    pub naval: std.BTreeMap<SideKey, SideWitness>
+    pub controller_targets: Vec<u32>
+    pub local_viewers: Vec<u32>
+    pub cache_written_viewers: Vec<u32>
+}
+const POSITIVE: u64 = 0x7fff_ffff
+
+/// Nothing when it did not see all, or wrote what no refresh can be.
+pub fn Witness.read(frame: record.derive.Frame) -> Option<Witness> fails { record.Invalid } {
+    let found: Option<Vec<record.tables.domains.land.CombatEngagementRefreshRow>> = frame.whole()?
+    let .Some(rows) = found else { return .None }
+    let witness = Witness { land: std.BTreeMap.new(), naval: std.BTreeMap.new(), controller_targets: [], local_viewers: [], cache_written_viewers: [] }
+    let (told, by_units, written) = (record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_RECORDED, record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_UNITS, record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_CACHE_WRITE)
+    for row in rows {
+        if row.kind == record.tables.domains.land.CombatEngagementRefreshRow.LAND_SIDE || row.kind == record.tables.domains.land.CombatEngagementRefreshRow.NAVAL_SIDE {
+            if row.target == 0 || row.side > 1 || row.viewer.to_u64() > POSITIVE || row.triggers == 0 || row.triggers & ~(told | by_units) != 0 { return .None }
+            let key = SideKey { combat: row.target, side: row.side }
+            if row.kind == record.tables.domains.land.CombatEngagementRefreshRow.LAND_SIDE {
+                note_refresh(mut witness.land, key, row.viewer, row.triggers & told != 0, row.triggers & by_units != 0)
+            } else {
+                note_refresh(mut witness.naval, key, row.viewer, row.triggers & told != 0, row.triggers & by_units != 0)
+            }
+        } else if row.kind == record.tables.domains.land.CombatEngagementRefreshRow.CONTROLLER_TARGET {
+            if row.side != 0 || row.viewer != 0 || row.target == 0 || row.target > POSITIVE || row.triggers != told { return .None }
+            witness.controller_targets.push(row.target.to_u32())
+        } else if row.kind == record.tables.domains.land.CombatEngagementRefreshRow.LOCAL_ALL_SIDES {
+            if row.side != 0 || row.viewer != 0 || row.target > POSITIVE || (row.triggers != told && row.triggers != told | written) { return .None }
+            push_unique(mut witness.local_viewers, row.target.to_u32())
+            if row.triggers & written != 0 { push_unique(mut witness.cache_written_viewers, row.target.to_u32()) }
+        } else {
+            return .None
+        }
+    }
+    .Some(witness)
+}
+priv fn note_refresh(mut sides: std.BTreeMap<SideKey, SideWitness>, key: SideKey, viewer: u32, recorded: bool, units: bool) {
+    let entry = sides.remove(key) ?? SideWitness { recorded: false, units: false, recorded_viewers: [], units_viewers: [] }
+    if recorded {
+        entry.recorded = true
+        push_unique(mut entry.recorded_viewers, viewer)
+    }
+    if units {
+        entry.units = true
+        push_unique(mut entry.units_viewers, viewer)
+    }
+    sides.insert(key, move entry)
+}

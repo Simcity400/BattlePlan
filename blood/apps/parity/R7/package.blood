@@ -1,0 +1,7 @@
+/// Asks every rule of record/derive and record/settings the questions that `blood/parity/R7/reference` asks the Rust app.
+Package {
+    name: "parity_r7"
+    entry: "parity_r7.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

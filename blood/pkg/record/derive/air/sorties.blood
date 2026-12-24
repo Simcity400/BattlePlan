@@ -1,0 +1,162 @@
+/// How many planes of a wing take off.
+namespace record.derive.air
+
+const ONE: i64 = 100_000
+/// What `Sorties` looks at besides `BASE_READS`.
+pub const SORTIE_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .AirMissionInputs, columns: "*" }
+    record.derive.Reads { table: .AirSortieBaseCountries, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
+    record.derive.Reads { table: .AirSortieSpecialBases, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+@derive(Eq)
+pub struct SortieDefines { pub fuel_penalty_raw: i64, pub missile_launcher_slots: i32, pub carrier_stance_ratios: Vec<i64>, pub mine_maximum_raw: i64 }
+
+/// How the one modifier behind all this counts.
+@derive(Copy)
+priv struct Gate { flags: u32, selector: u32, callback: u8, features: u32 }
+priv fn Gate.effective(gate: Gate, raw: i64) -> i64 {
+    if gate.selector != 0 && !(gate.callback == 1 && gate.selector & gate.features != 0) { return 0 }
+    if gate.flags & game.values.modifiers.CLAMP_MAXIMUM != 0 { std.num.clamp(raw, 0, ONE) } else { raw }
+}
+fn sortie_row(frame: record.derive.Frame, place: u8, subject: u32, area: u32) -> Option<i64> fails { record.Invalid } {
+    let row: Option<record.tables.domains.air.AirSortieModifierRow> = frame.find(record.file.Key { high: place.to_u64(), low: subject.to_u64() << 32 | area.to_u64() })?
+    if row is .Some(held) { .Some(held.raw) } else { .None }
+}
+
+/// What the map of air missions shows for a region where no wing of the country flies.
+pub fn empty_menu_efficiency(frame: record.derive.Frame, country: u32, area: u32) -> i64 fails { record.Invalid } {
+    frame.check_complete(.AirSortieModifiers)?
+    if sortie_row(frame, record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS, country, 0)? != .Some(1) { fail record.Invalid { why: "air combat menu modifier coverage is unavailable" } }
+    let found: Option<record.tables.domains.air.AirSortieModifierMetadataRow> = frame.single()?
+    let .Some(metadata) = found else { fail record.Invalid { why: "sortie modifier metadata is unavailable" } }
+    let features: u32 = 0
+    if metadata.feature_selector != 0 && metadata.callback_kind == 1 {
+        let row: Option<record.tables.domains.presentation.SimulationFeatureRow> = frame.single()?
+        let .Some(held) = row else { fail record.Invalid { why: "sortie modifier gate needs the DLC mask" } }
+        features = held.dlc_mask
+    }
+    let gate = Gate { flags: metadata.flags, selector: metadata.feature_selector, callback: metadata.callback_kind, features }
+    let there = gate.effective(sortie_row(frame, record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, country, area)? ?? 0)
+    ONE.wrapping_add(there).wrapping_add(gate.effective(sortie_row(frame, record.tables.domains.air.AirSortieModifierRow.COUNTRY, country, 0)? ?? 0))
+}
+
+/// What a base holds for one country.
+@derive(Copy)
+priv struct Container { capacity: i64, supply: i64, fuel_demand: i64, fuel_allocated: i64 }
+priv fn product(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / ONE }
+priv fn Container.fuel_ratio(container: Container) -> i64 {
+    let fuel = container.fuel_allocated
+    if container.fuel_demand <= 0 || fuel == std.i64.MAX || fuel == std.i64.MIN || fuel == std.i64.MIN + 1 { return ONE }
+    std.num.clamp(fuel.wrapping_mul(ONE) / container.fuel_demand, 0, ONE)
+}
+
+/// The operands of all wings of an hour.
+pub struct Sorties { pub frame: view record.derive.Frame, gate: Gate }
+/// Needs `SORTIE_READS`. Refused unless all of these tables are whole.
+pub fn Sorties.read(frame: record.derive.Frame) -> Sorties from { frame } fails { record.Invalid } {
+    for table in [record.tables.Table.AirMissionInputs, .AirSortieBaseCountries, .AirSortieModifiers, .AirSortieSpecialBases] { if !frame.is_complete(table) { fail record.Invalid { why: "complete same-hour sortie operands are required" } } }
+    let found: Option<Vec<record.tables.domains.air.AirSortieModifierMetadataRow>> = frame.whole()?
+    let .Some(rows) = found else { fail record.Invalid { why: "complete same-hour sortie operands are required" } }
+    if rows.len() != 1 { fail record.Invalid { why: "complete same-hour sortie operands are required" } }
+    let metadata = rows[0]
+    let features: u32 = 0
+    if metadata.feature_selector != 0 && metadata.callback_kind == 1 {
+        let held: Option<Vec<record.tables.domains.presentation.SimulationFeatureRow>> = frame.whole()?
+        let .Some(one) = held else { fail record.Invalid { why: "the sortie modifier gate needs the DLC mask" } }
+        if one.len() != 1 { fail record.Invalid { why: "the sortie modifier gate needs the DLC mask" } }
+        features = one[0].dlc_mask
+    }
+    Sorties { frame, gate: Gate { flags: metadata.flags, selector: metadata.feature_selector, callback: metadata.callback_kind, features } }
+}
+
+pub fn Sorties.mission(sorties: Sorties, wing: u64) -> Option<record.tables.domains.air.AirMissionInputRow> fails { record.Invalid } { sorties.frame.find_by(wing)? }
+priv fn Sorties.special(sorties: Sorties, base: u64) -> Option<record.tables.domains.air.AirSortieSpecialBaseRow> fails { record.Invalid } { sorties.frame.find_by(base)? }
+priv fn Sorties.modifier(sorties: Sorties, place: u8, subject: u32, area: u32) -> i64 fails { record.Invalid } { sorties.gate.effective(sortie_row(sorties.frame, place, subject, area)? ?? 0) }
+
+/// Whether the ships that carry a base let the wing take off: not while they fight, unless it flies for that battle.
+pub fn Sorties.host_admits(sorties: Sorties, wing: record.tables.domains.air.AirWingRow, base: record.tables.domains.air.AirBaseRow) -> bool fails { record.Invalid } {
+    if base.state.is_some() { return true }
+    if base.kind == 2 { fail record.Invalid { why: "a stateless kind-2 base's host is not supported" } }
+    let .Some(host) = sorties.special(base.id)? else { fail record.Invalid { why: "host base lacks its task force" } }
+    let .Some(combats) = host.task_force_combats else { fail record.Invalid { why: "host base lacks its task force" } }
+    combats <= 0 || (wing.mission_mask & 5 != 0 && wing.mission_region == host.task_force_region)
+}
+priv fn Sorties.container(sorties: Sorties, base: u64, country: u32, needs_fuel: bool) -> Container fails { record.Invalid } {
+    let row: Option<record.tables.domains.air.AirSortieBaseCountryRow> = sorties.frame.find(record.file.Key { high: base >> 32, low: base << 32 | country.to_u64() })?
+    let .Some(held) = row else { return Container { capacity: 0, supply: 0, fuel_demand: 0, fuel_allocated: 0 } }
+    let container = Container { capacity: held.capacity_raw, supply: held.supply_raw, fuel_demand: 0, fuel_allocated: 0 }
+    if held.fuel_demand_raw is .Some(demand) && held.fuel_allocated_raw is .Some(allocated) {
+        container.fuel_demand = demand
+        container.fuel_allocated = allocated
+    } else if needs_fuel {
+        fail record.Invalid { why: "the effective country's base container lacks its fuel" }
+    }
+    container
+}
+
+/// The planes that take off. `mission_slot` is `MissionCountries.resolve`, `country` the number that the wing obeys and `slot` its
+/// place.
+pub fn Sorties.count(sorties: Sorties, wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionInputRow, base: record.tables.domains.air.AirBaseRow, mission_slot: u32, country: u32, slot: u32, defines: SortieDefines) -> i32 fails { record.Invalid } {
+    if base.kind == 2 { return 1 }
+    let special = sorties.special(base.id)?
+    if base.kind == 1 {
+        let slots = defines.missile_launcher_slots
+        if base.state.is_some() {
+            let level: Option<i32> = if special is .Some(held) { held.rocket_slots } else { .None }
+            let .Some(own) = level else { fail record.Invalid { why: "state rocket base lacks its launcher level" } }
+            slots = own
+        }
+        let raw = slots.to_i64().wrapping_mul(sorties.efficiency(wing, input, base, mission_slot, country, slot, defines.fuel_penalty_raw)?)
+        let started = if raw % ONE != 0 { (raw / ONE + (if raw > 0 { 1 } else { 0 })).wrapping_mul(ONE) / ONE } else { raw / ONE }
+        return std.num.min(started.to_i32(), wing.planes)
+    }
+    let ratio: Option<i64> = .None
+    if base.state.is_none() {
+        let stance: Option<i32> = if special is .Some(held) { held.carrier_stance } else { .None }
+        let .Some(own) = stance else { fail record.Invalid { why: "carrier base lacks its task-force stance" } }
+        if own < 0 || own.to_u64() >= defines.carrier_stance_ratios.len() { fail record.Invalid { why: "carrier stance has no content sortie ratio" } }
+        ratio = .Some(defines.carrier_stance_ratios[own.to_u64()])
+    }
+    let raw = wing.planes.to_i64().wrapping_mul(sorties.efficiency(wing, input, base, mission_slot, country, slot, defines.fuel_penalty_raw)?)
+    let count = ((if raw < 0 { raw.wrapping_sub(ONE / 2) } else { raw.wrapping_add(ONE / 2) }) / ONE).to_i32().to_i64()
+    if ratio is .Some(share) { product(count, share).to_i32() } else { count.to_i32() }
+}
+
+/// The efficiency of a wing where it is.
+pub fn Sorties.wing_efficiency(sorties: Sorties, wing: record.tables.domains.air.AirWingRow, links: record.derive.Links, registry: AirRegistry, countries: MissionCountries, fuel_penalty: i64) -> i64 fails { record.Invalid } {
+    let .Some(base) = registry.bases.get_view(wing.air_base) else { fail record.Invalid { why: "wing pool base does not resolve" } }
+    let .Some(input) = sorties.mission(wing.id)? else { fail record.Invalid { why: "wing has no current sortie operands" } }
+    let .Some(mission) = countries.resolve(sorties.frame, links, registry, wing)? else { fail record.Invalid { why: "wing's mission country is unresolved" } }
+    let country = effective_country(wing)
+    let .Some(slot) = links.slot(country) else { fail record.Invalid { why: "wing's effective country is unresolved" } }
+    sorties.efficiency(wing, input, base, mission, country, slot, fuel_penalty)?
+}
+pub fn Sorties.efficiency(sorties: Sorties, wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionInputRow, base: record.tables.domains.air.AirBaseRow, mission_slot: u32, country: u32, slot: u32, fuel_penalty: i64) -> i64 fails { record.Invalid } {
+    if sortie_row(sorties.frame, record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE, if country == 0 { 0 } else { slot }, 0)? is .Some(raw) { return raw }
+    let has_country = country.to_i32() > 0
+    let modifier: i64 = 0
+    if wing.mission_region is .Some(area) { modifier = sorties.modifier(record.tables.domains.air.AirSortieModifierRow.WEATHER, 0, area)? }
+    if has_country { modifier = modifier.wrapping_add(sorties.modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY, slot, 0)?) }
+    if base.state.is_none() {
+        let leader: i64 = if sorties.special(base.id)? is .Some(held) { held.leader_modifier_raw } else { 0 }
+        modifier = modifier.wrapping_add(sorties.gate.effective(leader))
+    }
+    let regional: Option<i64> = .None
+    if wing.mission_region is .Some(area) {
+        if !has_country { fail record.Invalid { why: "a non-positive effective country's region modifier is not recorded" } }
+        regional = .Some(sorties.modifier(record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION, slot, area)?)
+    }
+    let mission = sorties.container(base.id, mission_slot, false)?
+    let own = sorties.container(base.id, slot, true)?
+    let value = product(mission.supply, product(mission.capacity, input.coverage_raw.wrapping_mul(ONE) / ONE))
+    if wing.mission_mask & 0x60 == 0 { value = product(ONE.wrapping_sub(input.reassignment_penalty_raw), value) }
+    value = product(ONE.wrapping_add(modifier), value)
+    let fuel = own.fuel_ratio()
+    if fuel < ONE { value = product(fuel_penalty.wrapping_add(product(ONE.wrapping_sub(fuel_penalty), fuel)), value) }
+    if regional is .Some(more) { value = product(ONE.wrapping_add(more), value) }
+    std.num.clamp(value, 0, ONE)
+}

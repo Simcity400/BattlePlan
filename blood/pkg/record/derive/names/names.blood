@@ -1,0 +1,104 @@
+/// The names of countries, as the game builds them out of its texts.
+namespace record.derive.names
+
+/// A name, or a text with a script in it that only the game's own script reader can finish.
+@derive(Eq)
+pub enum CountryName { Plain(str), Scripted { key: str, text: str } }
+
+const SUBJECT_ARGUMENTS: [str; 5] = ["OVERLORDADJ", "OVERLORDNAMEDEF", "NONIDEOLOGY", "NONIDEOLOGYDEF", "NONIDEOLOGYADJ"]
+
+/// Names that are being worked out, and those that are done, for one question.
+priv struct Walk { active: Set<(u32, str)>, built: Map<(u32, str), Result<str, record.Invalid>> }
+
+/// The name of a country by its slot. Nothing scripted is accepted.
+pub fn NamingOperands.name<L: game.values.localisation.Lookup>(naming: NamingOperands, texts: L, slot: u32) -> str fails { record.Invalid } { naming.name_with(texts, slot, "")? }
+/// `suffix` is "", "_DEF" or "_ADJ".
+pub fn NamingOperands.name_with<L: game.values.localisation.Lookup>(naming: NamingOperands, texts: L, slot: u32, suffix: str) -> str fails { record.Invalid } {
+    let walk = Walk { active: Set.new(), built: Map.new() }
+    plain(naming.resolve(texts, slot, suffix, mut walk, false)?)?
+}
+/// The same, with a scripted text handed out as it is.
+pub fn NamingOperands.resolve_name<L: game.values.localisation.Lookup>(naming: NamingOperands, texts: L, slot: u32) -> CountryName fails { record.Invalid } {
+    let walk = Walk { active: Set.new(), built: Map.new() }
+    naming.resolve(texts, slot, "", mut walk, true)?
+}
+priv fn plain(name: CountryName) -> str fails { record.Invalid } {
+    match name {
+        .Plain(text) => text.clone()
+        .Scripted { key, .. } => fail record.Invalid { why: "localisation $key uses unsupported scripted text" }
+    }
+}
+/// The ideology group that rules the country, or nothing.
+pub fn NamingOperands.ruling_group(naming: NamingOperands, slot: u32) -> Option<str> fails { record.Invalid } {
+    let .Some(held) = naming.by_slot.get_view(slot) else { fail record.Invalid { why: "country slot $slot has no naming operands" } }
+    let operands: view Operands = record.derive.kept(held)?
+    if operands.group_suffix.len() < 2 { .None } else { .Some("${operands.group_suffix[1..]}") }
+}
+
+priv fn NamingOperands.resolve<L: game.values.localisation.Lookup>(naming: NamingOperands, texts: L, slot: u32, suffix: str, mut walk: Walk, scripted: bool) -> CountryName fails { record.Invalid } {
+    if slot == 0 && naming.reserved_built is .Some(built) {
+        let bit: u8 = if suffix == "" { 1 } else if suffix == "_DEF" { 2 } else if suffix == "_ADJ" { 4 } else { 0 }
+        if bit != 0 && built & bit == 0 { return .Plain("") }
+    }
+    let identity = (slot, suffix.clone())
+    if walk.built.get_view(identity) is .Some(done) {
+        let text: view str = record.derive.kept(done)?
+        return .Plain(text.to_owned())
+    }
+    if walk.active.contains(identity) { fail record.Invalid { why: "country names refer to each other in a cycle" } }
+    let found = try naming.built(texts, slot, suffix, mut walk, scripted)
+    let _ = walk.active.remove(identity)
+    match found {
+        .Ok(.Plain(text)) => walk.built.insert(identity, .Ok(text.clone()))
+        .Ok(.Scripted { .. }) => {}
+        .Err(refused) => walk.built.insert(identity, .Err(refused.clone()))
+    }
+    match move found {
+        .Ok(name) => name
+        .Err(refused) => fail refused.clone()
+    }
+}
+priv fn NamingOperands.built<L: game.values.localisation.Lookup>(naming: NamingOperands, texts: L, slot: u32, suffix: str, mut walk: Walk, scripted: bool) -> CountryName fails { record.Invalid } {
+    let .Some(held) = naming.by_slot.get_view(slot) else { fail record.Invalid { why: "country slot $slot has no naming operands" } }
+    let operands: view Operands = record.derive.kept(held)?
+    let .Some(key) = operands.name_key(suffix, { key => game.values.localisation.Lookup.defines(texts, key) }) else {
+        let plain_key = "${operands.tag}$suffix"
+        if game.values.localisation.Lookup.withheld(texts, plain_key) is .Some(why) { fail record.Invalid { why } }
+        if game.values.localisation.Lookup.is_empty(texts) { fail record.Invalid { why: "no localisation key names $plain_key" } }
+        return .Plain(plain_key)
+    }
+    let .Some(overlord) = operands.overlord else { return classified(key, localised(texts, key)?, scripted)? }
+    let _ = walk.active.insert((slot, suffix.clone()))
+    let arguments: Vec<game.values.localisation.Argument> = []
+    let deferred: Vec<str> = [name.clone() for name in SUBJECT_ARGUMENTS]
+    loop {
+        match game.values.localisation.Lookup.localise_texts(texts, std.bytes.of_str(key), arguments, deferred) {
+            .Done(text) => return classified(key, text, scripted)?
+            .Refused(why) => fail record.Invalid { why: why.clone() }
+            .Deferred(place) => {
+                let name = deferred.remove(place) catch { std.NotFound {} => fail record.Invalid { why: "localisation $key asks for a name that nobody offered" } }
+                let value = if name == "OVERLORDADJ" {
+                    plain(naming.resolve(texts, overlord, "_ADJ", mut walk, false)?)?
+                } else if name == "OVERLORDNAMEDEF" {
+                    plain(naming.resolve(texts, overlord, "_DEF", mut walk, false)?)?
+                } else if name == "NONIDEOLOGY" {
+                    localised(texts, operands.tag)?
+                } else if name == "NONIDEOLOGYDEF" {
+                    localised(texts, "${operands.tag}_DEF")?
+                } else {
+                    localised(texts, "${operands.tag}_ADJ")?
+                }
+                arguments.push(game.values.localisation.Argument { name, text: value })
+            }
+        }
+    }
+}
+priv fn localised<L: game.values.localisation.Lookup>(texts: L, key: str) -> str fails { record.Invalid } {
+    if game.values.localisation.Lookup.withheld(texts, key) is .Some(why) { fail record.Invalid { why } }
+    record.derive.told(try game.values.localisation.Lookup.localise(texts, std.bytes.of_str(key)))?
+}
+priv fn classified(key: str, text: str, scripted: bool) -> CountryName fails { record.Invalid } {
+    if !text.contains("[") { return .Plain(text.clone()) }
+    if !scripted { fail record.Invalid { why: "localisation $key uses unsupported scripted text" } }
+    .Scripted { key: key.clone(), text: text.clone() }
+}

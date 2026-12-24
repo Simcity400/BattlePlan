@@ -1,0 +1,148 @@
+/// The answers of `forward_zero_shared` and `reverse_zero_shared` for all countries at once.
+namespace record.derive.visibility
+
+pub struct ZeroVisibility {
+    forward: Result<std.BTreeMap<u32, Result<bool, record.Invalid>>, record.Invalid>
+    /// By slot.
+    reverse: Result<Vec<Result<bool, record.Invalid>>, record.Invalid>
+    reverse_sample_hour: Option<record.tables.base.PacketHour>
+}
+
+pub fn ZeroVisibility.unavailable(why: str) -> ZeroVisibility {
+    ZeroVisibility { forward: .Err(record.Invalid { why: why.clone() }), reverse: .Err(record.Invalid { why: why.clone() }), reverse_sample_hour: .None }
+}
+
+/// Needs `SHARED_READS`.
+pub fn ZeroVisibility.read(frame: record.derive.Frame, links: record.derive.Links) -> ZeroVisibility {
+    let factions = try factions_by_slot(frame, links)
+    let row = try reserved(frame)
+    let faction: Result<u64, record.Invalid> = match row {
+        .Ok(held) => try reserved_faction(held)
+        .Err(record.Invalid { why }) => .Err(record.Invalid { why: why.clone() })
+    }
+    let zero = ZeroVisibility { forward: try forward_by_slot(frame, links, factions, faction), reverse: .Ok([]), reverse_sample_hour: .None }
+    let packet: Result<record.tables.domains.presentation.ReservedReverseVisibilityInputs, record.Invalid> = match row {
+        .Ok(held) => try packet_of(frame, held)
+        .Err(refused) => .Err(refused.clone())
+    }
+    match packet {
+        .Ok(held) => {
+            zero.reverse_sample_hour = .Some(held.sample_hour)
+            let cells: Vec<Result<bool, record.Invalid>> = Vec.with_capacity(held.cells.len())
+            for target in 0..held.cells.len() { cells.push(try reverse_of(held.cells[target], links, target.to_u32(), factions, faction)) }
+            zero.reverse = .Ok(cells)
+        }
+        .Err(record.Invalid { why }) => zero.reverse = .Err(record.Invalid { why: why.clone() })
+    }
+    zero
+}
+
+priv fn packet_of(frame: record.derive.Frame, row: record.tables.domains.presentation.ReservedCountryNamingRow) -> record.tables.domains.presentation.ReservedReverseVisibilityInputs fails { record.Invalid } {
+    match row.reverse_visibility {
+        .NotRecorded => fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility not recorded" }
+        .Value(.None) => fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility capture refused" }
+        .Value(.Some(packet)) => {
+            if !packet.sample_hour.fresh_at(frame.hour) { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility sample hour mismatch" } }
+            packet.clone()
+        }
+    }
+}
+
+/// The faction of every member by slot, or why its rows contradict each other.
+priv fn factions_by_slot(frame: record.derive.Frame, links: record.derive.Links) -> std.BTreeMap<u32, Result<u64, record.Invalid>> fails { record.Invalid } {
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = whole(frame)?
+    let factions: std.BTreeMap<u32, Result<u64, record.Invalid>> = std.BTreeMap.new()
+    for row in members {
+        let country = map_slot(links, row.country)?
+        if row.faction == 0 { fail record.Invalid { why: "FactionMembers has null faction identity" } }
+        let agrees = if factions.get_view(country) is .Some(held) { held is .Ok(before) && before == row.faction } else { true }
+        factions.insert(country, if agrees { .Ok(row.faction) } else { .Err(record.Invalid { why: "FactionMembers has inconsistent faction identity" }) })
+    }
+    factions
+}
+priv fn faction_in(factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, slot: u32) -> Option<u64> fails { record.Invalid } {
+    match factions {
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+        .Ok(held) => {
+            let .Some(found) = held.get_view(slot) else { return .None }
+            match found {
+                .Ok(faction) => .Some(faction)
+                .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+            }
+        }
+    }
+}
+priv fn known_faction(faction: Result<u64, record.Invalid>) -> u64 fails { record.Invalid } {
+    match faction {
+        .Ok(held) => held
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+    }
+}
+
+priv fn forward_by_slot(frame: record.derive.Frame, links: record.derive.Links, factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, reserved: Result<u64, record.Invalid>) -> std.BTreeMap<u32, Result<bool, record.Invalid>> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = whole(frame)?
+    let answers: std.BTreeMap<u32, Result<bool, record.Invalid>> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(owner) = links.slot(row.country) else { continue }
+        if answers.contains(owner) {
+            answers.insert(owner, .Err(record.Invalid { why: "CountryCounterInputs visibility owner duplicated" }))
+        } else {
+            answers.insert(owner, try forward_of(row, links, try shares_faction(factions, owner, reserved)))
+        }
+    }
+    answers
+}
+priv fn shares_faction(factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, owner: u32, reserved: Result<u64, record.Invalid>) -> bool fails { record.Invalid } {
+    let .Some(faction) = faction_in(factions, owner)? else { return false }
+    known_faction(reserved)? == faction
+}
+
+priv fn reverse_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, links: record.derive.Links, target: u32, factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, reserved: Result<u64, record.Invalid>) -> bool fails { record.Invalid } {
+    let .Some(held) = cell else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused" } }
+    if cell_at_war(held)? { return false }
+    either(try in_zero_faction(factions, target, reserved), try reverse_subject(held, links))?
+}
+priv fn reverse_subject(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, links: record.derive.Links) -> bool fails { record.Invalid } {
+    let target: Result<u32, record.Invalid> = if cell.target is .Some(number) { .Ok(number) } else { .Err(record.Invalid { why: "ReservedCountryNaming.reverse_visibility target capture refused" }) }
+    let .Some(subject) = cell.subject else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility subject capture refused" } }
+    subject_shared(subject, links, target)?
+}
+priv fn cell_at_war(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs) -> bool fails { record.Invalid } {
+    let .Some(war) = cell.war else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility war capture refused" } }
+    active_war(war)?
+}
+priv fn in_zero_faction(factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, target: u32, reserved: Result<u64, record.Invalid>) -> bool fails { record.Invalid } {
+    let faction = known_faction(reserved)?
+    if faction == 0 { return false }
+    if target == 0 { return true }
+    faction_in(factions, target)? == .Some(faction)
+}
+
+/// Whether the packet about slot 0 is of another hour.
+pub fn ZeroVisibility.reverse_stale_at(zero: ZeroVisibility, hour: i32) -> bool { if zero.reverse_sample_hour is .Some(sample) { !sample.fresh_at(hour) } else { false } }
+/// Whether the country without a number sees what `owner` sees.
+pub fn ZeroVisibility.forward_shared(zero: ZeroVisibility, owner: u32) -> bool fails { record.Invalid } {
+    match zero.forward {
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+        .Ok(answers) => {
+            let .Some(answer) = answers.get_view(owner) else { fail record.Invalid { why: "CountryCounterInputs visibility owner missing" } }
+            told(answer)?
+        }
+    }
+}
+/// Whether `target` sees what the country without a number sees.
+pub fn ZeroVisibility.reverse_shared(zero: ZeroVisibility, target: u32) -> bool fails { record.Invalid } {
+    match zero.reverse {
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+        .Ok(answers) => {
+            if target.to_u64() >= answers.len() { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused" } }
+            told(answers[target.to_u64()])?
+        }
+    }
+}
+priv fn told(answer: Result<bool, record.Invalid>) -> bool fails { record.Invalid } {
+    match answer {
+        .Ok(yes) => yes
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+    }
+}

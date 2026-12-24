@@ -1,0 +1,172 @@
+/// The recorder's own settings, in the file that the Rust app reads and writes too.
+namespace record.settings
+
+/// What the recorder is started with when BattlePlan starts it.
+pub const STARTED_WITH_REPLAY: str = "--with-replay"
+/// The name by which one recorder knows another on this computer.
+pub const RECORDER_INSTANCE: str = "Local\\BattlePlan.Recorder"
+
+/// What happens to a campaign's recording when the campaign is loaded again.
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum NextLoad { Continue, NewFile }
+
+/// What the user chose for one campaign.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CampaignChoice {
+    @std.Json(omit_empty: true) pub record: Option<bool>
+    pub next: NextLoad
+    @std.Json(omit_empty: true) pub folder: Option<str>
+    @std.Json(omit_empty: true) pub flag: Option<str>
+}
+pub fn CampaignChoice.nothing() -> CampaignChoice { CampaignChoice { record: .None, next: .Continue, folder: .None, flag: .None } }
+priv fn CampaignChoice.is_empty(choice: CampaignChoice) -> bool { choice.record.is_none() && choice.next == .Continue && choice.folder.is_none() && choice.flag.is_none() }
+
+/// A recording whose name the user chose.
+@derive(Eq, std.Json)
+pub struct RecordingId { pub folder: str, pub campaign: str }
+pub fn RecordingId.matches(id: RecordingId, folder: str, campaign: str) -> bool { same_path(id.folder, folder) && std.text.eq_ignore_ascii_case(id.campaign, campaign) }
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RecorderSettings {
+    pub record_every_campaign: bool
+    pub auto_save: bool
+    pub show_after_save: bool
+    pub first_save_seen: bool
+    pub start_with_replay: bool
+    pub campaigns: sys.json.Sorted<str, CampaignChoice>
+    @std.Json(omit_empty: true) pub chosen_names: Vec<RecordingId>
+}
+/// Without a file.
+pub fn RecorderSettings.new() -> RecorderSettings {
+    RecorderSettings { record_every_campaign: true, auto_save: true, show_after_save: false, first_save_seen: false, start_with_replay: false, campaigns: sys.json.Sorted { map: std.BTreeMap.new() }, chosen_names: [] }
+}
+
+pub fn recorder_settings_path(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { game.text.join_path(recorder_folder(folders)?, "settings.json") }
+
+/// What a file holds. In a file that lacks a setting most of them are on, unlike without a file: such a file is older than the setting.
+pub fn RecorderSettings.parse(bytes: [u8]) -> RecorderSettings fails { game.json.Unread } {
+    let settings = RecorderSettings { record_every_campaign: true, auto_save: true, show_after_save: false, first_save_seen: true, start_with_replay: true, campaigns: sys.json.Sorted { map: std.BTreeMap.new() }, chosen_names: [] }
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "RecorderSettings", ["recordEveryCampaign", "autoSave", "showAfterSave", "firstSaveSeen", "startWithReplay", "campaigns", "chosenNames"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => settings.record_every_campaign = r.flag(bytes)?
+            1 => settings.auto_save = r.flag(bytes)?
+            2 => settings.show_after_save = r.flag(bytes)?
+            3 => settings.first_save_seen = r.flag(bytes)?
+            4 => settings.start_with_replay = r.flag(bytes)?
+            5 => settings.campaigns = read_campaigns(mut r, bytes)?
+            _ => {
+                settings.chosen_names = []
+                let _ = r.list(bytes)?
+                let first = true
+                while r.item(bytes, mut first)? { settings.chosen_names.push(read_recording_id(mut r, bytes)?) }
+            }
+        }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    settings
+}
+priv fn read_campaigns(mut r: game.json.Reader, bytes: [u8]) -> sys.json.Sorted<str, CampaignChoice> fails { game.json.Unread } {
+    let campaigns: sys.json.Sorted<str, CampaignChoice> = sys.json.Sorted { map: std.BTreeMap.new() }
+    r.map(bytes)?
+    let first = true
+    while r.entry(bytes, mut first)? is .Some(name) { campaigns.map.insert(name.clone(), read_choice(mut r, bytes)?) }
+    campaigns
+}
+priv fn optional_text(mut r: game.json.Reader, bytes: [u8]) -> Option<str> fails { game.json.Unread } { if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
+priv fn read_choice(mut r: game.json.Reader, bytes: [u8]) -> CampaignChoice fails { game.json.Unread } {
+    let choice = CampaignChoice.nothing()
+    let form = r.form(bytes, "CampaignChoice", ["record", "next", "folder", "flag"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => choice.record = if r.null(bytes)? { .None } else { .Some(r.flag(bytes)?) }
+            1 => choice.next = if r.choice(bytes, ["continue", "newFile"])? == 0 { .Continue } else { .NewFile }
+            2 => choice.folder = optional_text(mut r, bytes)?
+            _ => choice.flag = optional_text(mut r, bytes)?
+        }
+    }
+    form.close(mut r)
+    choice
+}
+priv fn read_recording_id(mut r: game.json.Reader, bytes: [u8]) -> RecordingId fails { game.json.Unread } {
+    let (folder, campaign): (Option<str>, Option<str>) = (.None, .None)
+    let form = r.form(bytes, "RecordingId", ["folder", "campaign"])?
+    while form.next(mut r, bytes)? is .Some(at) { if at == 0 { folder = .Some(path_text(mut r, bytes)?) } else { campaign = .Some(r.text(bytes)?) } }
+    form.close(mut r)
+    let .Some(own) = folder else { fail form.missing(r, bytes, 0) }
+    let .Some(id) = campaign else { fail form.missing(r, bytes, 1) }
+    RecordingId { folder: own, campaign: id }
+}
+
+/// The bytes that the Rust app writes.
+pub fn RecorderSettings.text(settings: RecorderSettings) -> Vec<u8> { pretty(settings) }
+fn pretty<T: std.Json>(value: T) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(value, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+    out.into_vec()
+}
+
+pub fn RecorderSettings.load(path: str) -> RecorderSettings needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let read = try std.sys.Fs.read(path)
+    match read {
+        .Ok(bytes) => RecorderSettings.parse(bytes) catch { unread => fail invalid(unread.text()) }
+        .Err(refused) => {
+            if refused.kind is .NotFound { return RecorderSettings.new() }
+            fail told_by(path, refused)
+        }
+    }
+}
+
+pub fn RecorderSettings.name_chosen(settings: RecorderSettings, folder: str, campaign: str) -> bool { settings.chosen_names.any({ id => id.matches(folder, campaign) }) }
+/// Notes that the user chose the name of a recording, or takes the note back. Whether anything changed.
+pub fn RecorderSettings.choose_name(mut settings: RecorderSettings, folder: str, campaign: str, chosen: bool) -> bool {
+    let before = settings.chosen_names.len()
+    settings.chosen_names.retain({ id => !id.matches(folder, campaign) })
+    if chosen { settings.chosen_names.push(RecordingId { folder: folder.clone(), campaign: campaign.clone() }) }
+    chosen || settings.chosen_names.len() != before
+}
+/// Where the recordings of a campaign go.
+pub fn RecorderSettings.campaign_folder(settings: RecorderSettings, root: str, campaign: str) -> str {
+    let .Some(choice) = settings.campaigns.map.get_view(campaign) else { return root.clone() }
+    folder_in(root, choice.folder)
+}
+pub fn RecorderSettings.records_campaign(settings: RecorderSettings, campaign: str) -> bool {
+    let .Some(choice) = settings.campaigns.map.get_view(campaign) else { return settings.record_every_campaign }
+    choice.record ?? settings.record_every_campaign
+}
+priv fn RecorderSettings.forget_empty(mut settings: RecorderSettings) {
+    let empty: Vec<str> = []
+    settings.campaigns.map.for_each { name, choice => if choice.is_empty() { empty.push(name.clone()) } }
+    for name in empty { let _ = settings.campaigns.map.remove(name) }
+}
+
+/// The settings while nobody else changes them.
+pub struct HeldSettings { priv path: str }
+/// Does something with the settings while nobody else, in this program or another, changes them.
+pub fn hold_settings<T>(exit: Exit, path: str, work: (HeldSettings, Receipt) -> Result<T, Failed>) -> T needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    exit.under_lock("$path.lock", .Change, { leave => work(HeldSettings { path: path.clone() }, leave) })?
+}
+/// Whether the replay is shown after it was saved. The first one always is, and from then on it isn't the first.
+pub fn HeldSettings.show_saved(held: HeldSettings, leave: Receipt) -> Applied<bool> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let settings = RecorderSettings.load(held.path)?
+    if settings.first_save_seen { return Applied { value: settings.show_after_save, warning: .None } }
+    settings.first_save_seen = true
+    let done = replace_file(leave, held.path, settings.text())?
+    Applied { value: true, warning: done.warning }
+}
+pub fn HeldSettings.update(held: HeldSettings, leave: Receipt, change: (mut RecorderSettings) -> ()) -> Applied<RecorderSettings> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let settings = RecorderSettings.load(held.path)?
+    change(mut settings)
+    settings.forget_empty()
+    let done = replace_file(leave, held.path, settings.text())?
+    Applied { value: move settings, warning: done.warning }
+}
+/// Reads the settings, changes them and writes them back, all under their lock.
+pub fn update_settings(exit: Exit, path: str, change: (mut RecorderSettings) -> ()) -> Applied<RecorderSettings> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    hold_settings(exit, path, { held, leave => try held.update(leave, change) })?
+}
