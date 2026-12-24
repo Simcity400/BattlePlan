@@ -11,6 +11,26 @@ pub const TreeNode.COLOR: Field<TreeNode, u8> = Field { offset: 0x18 }
 /// 1 in the head node alone.
 pub const TreeNode.NIL: Field<TreeNode, u8> = Field { offset: 0x19 }
 pub const TreeNode.PAYLOAD: Field<TreeNode, Place> = Field { offset: 0x20 }
+/// The payload of a set or map of 4-byte numbers, which begins in the gap behind the marks.
+pub const TreeNode.SMALL_PAYLOAD: Field<TreeNode, Place> = Field { offset: 0x1c }
+
+/// A sorted set or map: its head node and how many nodes there are. The head is its own end. The two games build it
+/// differently (`library.blood`), so a reader takes a `Tree` and its `TreeLinks` and no field of `TreeNode` but the payload.
+@derive(Copy, Eq)
+pub struct Tree { pub head: u64, pub count: u64 }
+
+/// Where a node leads. In the head `left` is the first node, `parent` the root and `right` the last, and all three are
+/// the head when there is no node. A link that the game has as 0 where there must be a node stays 0.
+@derive(Copy, Eq)
+pub struct TreeLinks { pub left: u64, pub parent: u64, pub right: u64, pub is_head: bool }
+
+/// The map whose field lies at `map`, `.None` when it cannot be read.
+pub fn Tree.read(map: u64) -> Option<Tree> needs { Memory } { sys.missing() }
+/// The links of the node at `node`, `.None` when it cannot be read.
+pub fn Tree.links_at(tree: Tree, node: u64) -> Option<TreeLinks> needs { Memory } { sys.missing() }
+
+/// Calls `visit` with the address of each node, in rising order. It refuses what `walk_set` refuses.
+pub fn Tree.walk(tree: Tree, visit: u64 -> () fails E) needs { Memory } fails { SetError, E } { sys.missing() }
 
 /// Why a set cannot be walked.
 @derive(Copy, Eq)
@@ -108,6 +128,9 @@ pub fn TreeCursor.from_parts(words: [u8], sentinel: [u8]) -> TreeCursor fails { 
     }
     TreeCursor { head, next, remaining: count, count }
 }
+/// The same as `from_parts` for either game, from a map and the links of its head. `header` and `from_parts` go when their
+/// last caller has changed to this.
+pub fn TreeCursor.of(tree: Tree, head: TreeLinks) -> TreeCursor fails { Refused } { sys.missing() }
 pub fn TreeCursor.count(cursor: TreeCursor) -> u32 { cursor.count }
 
 priv const BROKEN_LINK: str = "character role map link unreadable or null"

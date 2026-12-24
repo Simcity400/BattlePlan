@@ -1,0 +1,31 @@
+/// How the C++ library of the game's compiler builds a text and a sorted map. This is the native Linux game's library, with
+/// the names of the Windows one in `library.blood`. tools/blood/linux.py puts this file in the place of that one, so change
+/// both together.
+///
+/// A text is a pointer, the length at 0x08, and at 0x10 either 16 bytes for a short text or the capacity of a long one. It
+/// is a short one when the pointer leads to these 16 bytes.
+/// A map holds its head node itself, with the count at 0x20 behind it. Nothing marks the head, and a side without a node
+/// is 0.
+namespace engine.memory
+
+/// Where the bytes of a text lie: `length` of them from `source` on, and a zero behind them.
+@derive(Copy, Eq)
+pub struct TextPlace { pub source: u64, pub length: u64, pub is_inline: bool }
+
+/// `header` is a copy of the 32 bytes at `address`. `.None` when they cannot be a text. Whoever asks still has to look
+/// whether `source` is 0 and whether the zero is there, because each reader has its own words for that.
+pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> { sys.missing() }
+
+/// The 16 bytes of the header that hold an inline text and the zero behind it.
+pub fn TextPlace.held(place: TextPlace, header: [u8; 32]) -> [u8] from { header } { sys.missing() }
+
+/// How many bytes of a map `Tree.of` wants, from where the field of the map begins.
+pub const Tree.HEADER: u64 = 40
+/// How many bytes of a node `Tree.links` wants.
+pub const TreeLinks.LENGTH: u64 = 32
+
+/// The map at `map`, of which `header` holds the first bytes. Nothing is checked: a head of 0 is for the caller to refuse.
+pub fn Tree.of(map: u64, header: [u8]) -> Tree { sys.missing() }
+
+/// The links of the node at `node`, of which `bytes` holds the first ones. A side without a node leads to the head.
+pub fn Tree.links(tree: Tree, node: u64, bytes: [u8]) -> TreeLinks { sys.missing() }

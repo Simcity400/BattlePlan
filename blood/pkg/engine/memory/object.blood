@@ -27,6 +27,15 @@ pub struct Moved<Of, T> { pub original: u64 }
 @inline
 pub fn Moved.now<Of, T>(field: Moved<Of, T>) -> Field<Of, T> needs { exe.sites.Sites } { Field { offset: exe.sites.after_strength(field.original) } }
 
+/// An offset from here on leads nowhere: no address plus it can be read. A field that nobody has found in the native Linux
+/// game lies here in the engine of that game (tools/blood/linux.py), so that its table is refused and never filled from
+/// another place. The Windows game has no such field.
+pub const OUT_OF_REACH: u64 = 1 << 47
+
+/// Whether the game at hand is known to have the field. Ask it where a read that fails would count as "there is none".
+pub fn Field.is_known<Of, T>(field: Field<Of, T>) -> bool { field.offset < OUT_OF_REACH }
+pub fn Moved.is_known<Of, T>(field: Moved<Of, T>) -> bool { field.original < OUT_OF_REACH }
+
 /// Plain values a game field can hold, built from the field's bytes.
 pub trait Raw {
     fn width() -> u64

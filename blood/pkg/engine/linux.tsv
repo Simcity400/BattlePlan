@@ -1,0 +1,14 @@
+class	windows	native	evidence
+country.Country	0xf68	0xf40	recorder-linux/src/native/game.rs:88
+country.Country	0xf90	0xf68	recorder-linux/src/native/game.rs:87
+equipment.ReferenceRegistry.ENTRIES	0x8	0x0	engine-native/src/creference_registry.rs:333
+memory.Text	0x10	0x8	recorder-linux/src/native/game.rs:1292
+memory.Text	0x18	0x10	recorder-linux/src/native/game.rs:1300
+parts.AirWing	0x5b8	0x5a0	recorder-linux/src/native/game/air.rs:97
+world.GameState	0x468	0x460	recorder-linux/src/native/game.rs:492
+world.Province	0xa4	0xa4	recorder-linux/src/native/game.rs:1123
+world.Province	0xb8	0xd8	recorder-linux/src/native/game.rs:1106
+world.State	0x58	0x48	recorder-linux/src/native/game.rs:1017
+object	parts.Country	country.Country
+object	world.StrategicRegion.TEMPLATE_	world.StrategicRegionTemplate
+ordered	world.Province

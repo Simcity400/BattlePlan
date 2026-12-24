@@ -10,7 +10,11 @@ pub struct Shape<Of> {
     priv places: Vec<u16>
 }
 
+/// When one of the parts leads nowhere, no row is ever whole, and `Gathered.read` reads each field by itself.
 pub fn Shape.new<Of>(parts: [Part]) -> Shape<Of> {
+    for part in parts {
+        if part.from >= OUT_OF_REACH || part.length >= OUT_OF_REACH { return Shape { parts: [Part { from: OUT_OF_REACH, length: 1 }], stride: 1, places: [] } }
+    }
     let kept: Vec<Part> = []
     let places: Vec<u16> = []
     let stride: u64 = 0
