@@ -50,14 +50,15 @@ WRONG = [
     ("loops.blood", "let step = edit.make(CONSTRUCT, two, [high, one])", "let step = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
     ("matrices.blood", "put(mut edit.code, TRANSPOSE, [words[1], words[2], held])", "put(mut edit.code, COPY, [words[1], words[2], held])", "words in for in"),
     ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
+    ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
     ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
 # Each in a program of its own, because only pictures show them and one would hide another.
 WRONG_DRAWN = [
-    ("blocks.blood", "if functions == 1 {", "if functions == 99 {", "draw plain"),
+    ("blocks.blood", "if functions == 1 {", "if functions == 99 {", "draw tint"),
     ("passes.blood", "if a.rows != b.rows || a.stream_by_rows", "if a.stream_by_rows", "draw rows"),
-    ("pass.blood", "std.slice.find_index(state.samplers, { own => own.binding == binding }) else {", "std.slice.find_index(state.samplers, { own => own.binding >= binding - binding % 2 }) else {", "draw plain"),
+    ("pass.blood", "std.slice.find_index(state.samplers, { own => own.binding == binding }) else {", "std.slice.find_index(state.samplers, { own => own.binding > 0 }) else {", "draw plain"),
 ]
 
 # Techniques of made.py that the Rust app refuses and ours draws, each with the word of its reason.
@@ -363,7 +364,7 @@ def main():
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
-            if not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
+            if args.made or not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
                 subprocess.run([args.rust, what, *places, theirs], **rust)
             ours.write_bytes(b"")
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
@@ -392,7 +393,7 @@ def main():
             subprocess.run([args.blood, "vertices", cases, ours], check=True, timeout=600)
             count, found = differences(f"made-up {kind}", ours, theirs)
         elif kind == "draws":
-            looked_at, unsafe = open_loops(args.work / f"{stack}-facts.rust", args.work / f"{stack}-facts.blood.spv")
+            looked_at, unsafe = open_loops(args.work / f"{stack}-facts.blood", args.work / f"{stack}-facts.blood.spv")
             if unsafe or not looked_at:
                 sys.exit(f"nothing is drawn: {unsafe or 'run facts with --texts first'} could run for ever and reset the graphics card")
             if not (args.kept and theirs.exists()):
