@@ -8,10 +8,8 @@ const ORGANISATION_ICON: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.fi
 /// Besides what designs read.
 pub const ORGANISATION_READS: [facts.kit.Field; 4] = [OWNER, ORGANISATION_TOKEN, ORGANISATION_NAME, ORGANISATION_ICON]
 
-const UNKNOWN_EMBLEM: str = "GFX_idea_unknown"
-
 /// `scripted`: the name depends on the state of the world and may change with the hour.
-pub struct Organisation { pub name: value.Value<value.Text>, pub art: Option<facts.kit.Art>, pub scripted: bool }
+pub struct Organisation { pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub scripted: bool }
 priv fn unknown(why: str) -> Organisation { Organisation { name: absent(why), art: .None, scripted: false } }
 
 pub fn organisation(tables: facts.kit.Tables, holding: facts.kit.Holding, id: u64) -> Organisation needs { facts.kit.Content } {
@@ -63,13 +61,13 @@ priv fn token_of(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, st
     if (try std.text.from_utf8_slice(literal)) is .Ok(text) { .Ok(.Some(text)) } else { .Err("This name could not be read from the recording") }
 }
 /// The first of the possible emblems that the game has, over the one for ideas without a picture.
-priv fn emblem(short: str, icon: str, candidates: [str]) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+priv fn emblem(short: str, icon: str, candidates: [str]) -> Option<value.Art> needs { facts.kit.Content } {
     for candidate in candidates {
         match facts.kit.Content.declares_sprite(candidate) {
-            .Ok(true) => return .Some(facts.kit.Art.sprite(candidate, short).standing_in(UNKNOWN_EMBLEM))
+            .Ok(true) => return .Some(standing_in(sprite(candidate, short), IDEA_UNKNOWN))
             .Ok(false) => ()
-            .Err(_) => return if icon.is_empty() { .None } else { .Some(facts.kit.Art.sprite(icon, short).standing_in(UNKNOWN_EMBLEM)) }
+            .Err(_) => return if icon.is_empty() { .None } else { .Some(standing_in(sprite(icon, short), IDEA_UNKNOWN)) }
         }
     }
-    .Some(facts.kit.Art.sprite(UNKNOWN_EMBLEM, short))
+    .Some(sprite(IDEA_UNKNOWN, short))
 }

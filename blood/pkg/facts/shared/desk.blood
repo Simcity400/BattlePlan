@@ -13,7 +13,7 @@
 /// In a frame: a part that still holds costs one comparison. One that does not is made anew from its tables, and only that one.
 namespace facts.shared
 
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
 pub enum DeskPart {
     /// `Holding`: which country holds which tag and slot.
     Holding
@@ -29,61 +29,252 @@ pub enum DeskPart {
     Factions
 }
 /// Everything that these parts read, with what they need of each other. Each column once.
-pub fn desk_reads(parts: [DeskPart]) -> Vec<facts.kit.Field> { sys.missing() }
+pub fn desk_reads(parts: [DeskPart]) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for part in parts { for field in part.reads() { if !fields.contains(field) { fields.push(field) } } }
+    fields
+}
+priv fn DeskPart.reads(part: DeskPart) -> Vec<facts.kit.Field> {
+    match part {
+        .Holding => [field for field in facts.kit.HOLDING_READS]
+        .Vacant => [field for field in facts.kit.COUNTRY_READS]
+        .Designs => design_reads()
+        .Words => [LITERAL]
+        .Modifiers => [field for field in MODIFIER_READS]
+        .Resources => [field for field in RESOURCE_READS]
+        .Factions => [field for field in FACTION_NAME_READS]
+    }
+}
 
-/// Without a part it is empty. A desk belongs to the tables of one hour of a page, as `facts.all.Answers` keeps them.
+/// Without a part it is empty. A desk belongs to the tables of one hour of a page, as `facts.all.Answers` keeps them. Each part is a list of
+/// one or none, so that it is lent and never copied.
 pub struct Desk {
     at: record.file.RunHour
-    holding: Option<Laid<facts.kit.Holding>>
-    vacant: Option<Laid<Vec<u32>>>
-    designs: Option<Laid<Designs>>
-    words: Option<Laid<Words>>
-    modifiers: Option<Laid<ModifierBook>>
-    resources: Option<Laid<Resources>>
-    factions: Option<Laid<FactionNames>>
+    holding: Vec<facts.kit.Holding>
+    vacant: Vec<u32>
+    designs: Vec<Designs>
+    words: Words
+    modifiers: ModifierBook
+    resources: Resources
+    factions: FactionNames
+    /// By part: the hours of the desk's run in which it is right.
+    held: [record.hour.Held; 7]
 }
-/// A part, and the hours of the desk's run in which it is right.
-struct Laid<T> { of: T, held: record.hour.Held }
+/// The part was not laid out.
+priv const NOT_LAID: record.hour.Held = record.hour.Held { from: std.i32.MAX, until: std.i32.MIN }
 
-pub fn Desk.empty() -> Desk { Desk { at: record.file.RunHour { run: 0, hour: 0 }, holding: .None, vacant: .None, designs: .None, words: .None, modifiers: .None, resources: .None, factions: .None } }
+pub fn Desk.empty() -> Desk {
+    Desk { at: record.file.RunHour { run: 0, hour: 0 }, holding: [], vacant: [], designs: [], words: Words.nothing(), modifiers: ModifierBook.nothing(), resources: Resources.nothing(), factions: FactionNames.nothing(), held: [NOT_LAID; 7] }
+}
 /// Makes these parts ready for the hour of the tables, which must hold the columns of `desk_reads(parts)`. What was there for another
 /// run is dropped, what still holds is kept.
-pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) { sys.missing() }
+pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) {
+    if desk.at.run != at.run { desk = Desk.empty() }
+    desk.at = at
+    for part in parts {
+        let place = std.arena.Ordinal.index(part)
+        if desk.held[place].holds(at.hour) { continue }
+        match part {
+            .Holding => desk.holding = [facts.kit.Holding.at(tables)]
+            .Vacant => desk.vacant = facts.kit.vacant_slots(tables)
+            .Designs => desk.designs = [Designs.at(tables)]
+            .Words => desk.words.follow(tables)
+            .Modifiers => desk.modifiers = ModifierBook.at(tables)
+            .Resources => desk.resources = Resources.at(tables)
+            .Factions => desk.factions = FactionNames.at(tables)
+        }
+        desk.held[place] = tables.held(part.reads())
+    }
+}
 /// A desk for one question, for whoever has none to keep.
-pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) -> Desk { sys.missing() }
+pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) -> Desk {
+    let desk = Desk.empty()
+    desk.lay(tables, parts, at)
+    desk
+}
 /// The hours in which these parts stay what they are: they belong into the `held` of every answer and all names made from them.
-pub fn Desk.held(desk: Desk, parts: [DeskPart]) -> record.hour.Held { sys.missing() }
+pub fn Desk.held(desk: Desk, parts: [DeskPart]) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for part in parts { held = held.and(desk.held[std.arena.Ordinal.index(part)]) }
+    held
+}
+priv fn Desk.is_laid(desk: Desk, part: DeskPart) -> bool { desk.held[std.arena.Ordinal.index(part)] != NOT_LAID }
 
 // Each stops the program when the part was not laid out: the dataset did not say that it needs it.
-pub fn Desk.holding(desk: Desk) -> view facts.kit.Holding { sys.missing() }
-pub fn Desk.vacant(desk: Desk) -> [u32] from { desk } { sys.missing() }
-pub fn Desk.designs(desk: Desk) -> view Designs { sys.missing() }
-pub fn Desk.words(desk: Desk) -> view Words { sys.missing() }
-pub fn Desk.modifiers(desk: Desk) -> view ModifierBook { sys.missing() }
-pub fn Desk.resources(desk: Desk) -> view Resources { sys.missing() }
-pub fn Desk.factions(desk: Desk) -> view FactionNames { sys.missing() }
+pub fn Desk.holding(desk: Desk) -> view facts.kit.Holding {
+    assert desk.is_laid(.Holding)
+    desk.holding[0]
+}
+pub fn Desk.vacant(desk: Desk) -> [u32] from { desk } {
+    assert desk.is_laid(.Vacant)
+    desk.vacant.view_of()
+}
+pub fn Desk.designs(desk: Desk) -> view Designs {
+    assert desk.is_laid(.Designs)
+    desk.designs[0]
+}
+pub fn Desk.words(desk: Desk) -> view Words {
+    assert desk.is_laid(.Words)
+    desk.words
+}
+pub fn Desk.modifiers(desk: Desk) -> view ModifierBook {
+    assert desk.is_laid(.Modifiers)
+    desk.modifiers
+}
+pub fn Desk.resources(desk: Desk) -> view Resources {
+    assert desk.is_laid(.Resources)
+    desk.resources
+}
+pub fn Desk.factions(desk: Desk) -> view FactionNames {
+    assert desk.is_laid(.Factions)
+    desk.factions
+}
 
 /// The slot of the country with this number in the game, when somebody holds it and it is not only kept free: the rule by which nearly
-/// every table by country places its rows. `Err` says why there is none; count such a row in `Answer.population.unplaced`.
+/// every table by country places its rows. Nothing where there is none: count such a row in `Answer.population.unplaced`.
 ///
-/// Rust: `standing_slot` and its copies in the families. Needs `Holding` and `Vacant`, and `facts.kit.COUNTRY_READS`.
-pub fn Desk.standing_slot(desk: Desk, tables: facts.kit.Tables, country: u32) -> Option<u32> { sys.missing() }
+/// Rust: `standing_slot` and its copies in the families. Needs `Holding` and `Vacant`.
+pub fn Desk.standing_slot(desk: Desk, tables: facts.kit.Tables, country: u32) -> Option<u32> {
+    let slot = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country)?
+    if desk.shows(slot) { .Some(slot) } else { .None }
+}
+/// Whether tables by country show this slot: somebody holds it, and it is not only kept free. Needs `Holding` and `Vacant`.
+pub fn Desk.shows(desk: Desk, slot: u32) -> bool {
+    if !desk.holding().held(slot) { return false }
+    let vacant = desk.vacant()
+    let at = vacant.partition_point({ own => own < slot })
+    // A place that is only kept free counts as nobody's, unless several tags claim it.
+    at == vacant.len() || vacant[at] != slot || desk.holding().holder(slot) is .Many(_)
+}
 /// The same for all rows of a table: `country` is its column with the number. Rows come by slot and then in the table's order, and
 /// those without a place are counted in the answer, with the reason that people read. `what`: "production lines".
 ///
 /// In a frame: a pass over the table's rows. Ask it once and keep the list for the rest of the answer.
-pub fn Desk.place_rows(desk: Desk, tables: facts.kit.Tables, table: facts.kit.Table, country: facts.kit.Field, what: str, mut answer: facts.kit.Answer) -> Vec<(u32, u32)> { sys.missing() }
+pub fn Desk.place_rows(desk: Desk, tables: facts.kit.Tables, table: facts.kit.Table, country: facts.kit.Field, what: str, mut answer: facts.kit.Answer) -> Vec<(u32, u32)> {
+    let own: view facts.kit.TableAt = tables.at(table)
+    let slots: Map<u32, Option<u32>> = Map.new()
+    let placed: Vec<(u32, u32)> = []
+    for row in own.rows() {
+        let number = (own.number(country, row) ?? 0).to_u32()
+        if !slots.contains(number) { slots.insert(number, desk.standing_slot(tables, number)) }
+        if (slots.get_cloned(number) ?? .None) is .Some(slot) { placed.push((slot, row)) } else { answer.population.unplaced += 1 }
+    }
+    placed.sort_by_key { at => at.0 }
+    if answer.population.unplaced > 0 { answer.population.refused = .Some(value.Reason.of(desk.holding().unplaced() ?? "Some $what could not be placed on a country because no tag holds their country at this hour")) }
+    placed
+}
+/// The slot of a country by its number, also one that is only kept free: as the links say, and where they do not, the first slot that a tag
+/// of this number holds. Needs `Holding`, and the links.
+pub fn Desk.slot_of_id(desk: Desk, tables: facts.kit.Tables, id: u32) -> Option<u32> {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if links.complete() { if facts.kit.slot_of(links, id) is .Some(slot) { return .Some(slot) } }
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let found: Option<u32> = .None
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let slot = (key.low >> 32).to_u32()
+        if key.low.to_u32() == id && (key.high >> 32).to_u32() != std.u32.MAX && desk.holding().held(slot) { found = .Some(std.num.min(slot, found ?? slot)) }
+    }
+    found
+}
+/// The numbers under which the game has the country in a slot: those whose tags stand in the slot, then those that only the links lead to
+/// it, each group in rising order. Rust: `CountryAliases`. Needs `Holding`, and `facts.kit.COUNTRY_READS` for the links.
+///
+/// A pass over both tables: for a sum over all countries ask it once a slot.
+pub fn Desk.ids_of(desk: Desk, tables: facts.kit.Tables, slot: u32) -> Vec<u32> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let (ids, holding): (Vec<u32>, std.BTreeSet<u32>) = ([], std.BTreeSet.new())
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (tag, place, id) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32(), key.low.to_u32())
+        if tag == std.u32.MAX || place == std.u32.MAX { continue }
+        let _ = holding.insert(id)
+        if place == slot { ids.push(id) }
+    }
+    ids.sort()
+    ids.dedup()
+    if !links.complete() || !desk.holding().held(slot) { return ids }
+    let linked: Vec<u32> = []
+    for row in links.rows() {
+        let id = links.key(row).low.to_u32()
+        if links.number(LINK, row) == .Some(slot.to_i64()) && !holding.contains(id) { linked.push(id) }
+    }
+    linked.sort()
+    for id in linked { ids.push(id) }
+    ids
+}
 
-/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. Making it is a pass over the whole table of
-/// words, so it is made again only when that table has changed.
-pub struct Words { spellings: game.values.lexicon.Spellings, refused: Option<str> }
+/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. Words are only ever added, so an hour in which
+/// some came costs a look at the table and those that are new; only when one is gone or spelled anew all are taken in again.
+pub struct Words {
+    spellings: game.values.lexicon.Spellings
+    refused: Option<str>
+    /// By row: where in `letters` the word lies that was taken in, or `NO_WORD`.
+    from: Vec<u32>
+    until: Vec<u32>
+    letters: Vec<u8>
+}
+priv const NO_WORD: u32 = 4_294_967_295
+fn Words.nothing() -> Words { Words { spellings: game.values.lexicon.Spellings.new(), refused: .None, from: [], until: [], letters: [] } }
+fn Words.follow(mut words: Words, tables: facts.kit.Tables) {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !table.complete() {
+        words = Words.nothing()
+        words.refused = .Some(table.stand.refused("Names are").why)
+        return
+    }
+    let rows = table.rows()
+    if words.refused is .Some(_) || !words.stand_in(table, rows) { words = Words.nothing() }
+    for row in rows {
+        let at = row.to_u64()
+        while words.from.len() <= at { words.from.push(NO_WORD); words.until.push(0) }
+        if words.from[at] != NO_WORD { continue }
+        let .Some(literal) = table.bytes(LITERAL, row) else { continue }
+        words.from[at] = words.letters.len().to_u32()
+        for letter in literal { words.letters.push(letter) }
+        words.until[at] = words.letters.len().to_u32()
+        words.spellings.add(table.key(row).low.to_u32(), literal)
+    }
+}
+/// Whether every word that was taken in still stands in the table as it did.
+priv fn Words.stand_in(words: Words, table: facts.kit.TableAt, rows: [u32]) -> bool {
+    let (taken, same) = (0u64, 0u64)
+    for from in words.from { if from != NO_WORD { taken += 1 } }
+    for row in rows {
+        let at = row.to_u64()
+        if at >= words.from.len() || words.from[at] == NO_WORD { continue }
+        let .Some(literal) = table.bytes(LITERAL, row) else { return false }
+        if literal != words.letters.view_of()[words.from[at].to_u64()..words.until[at].to_u64()] { return false }
+        same += 1
+    }
+    same == taken
+}
 /// The number of a word, or nothing when the recording does not have it. Fails when words were not recorded at this hour, or when two
 /// words are spelled alike.
-pub fn Words.number(words: Words, spelling: str) -> Option<u32> fails { game.Refused } { sys.missing() }
+pub fn Words.number(words: Words, spelling: str) -> Option<u32> fails { game.Refused } {
+    if words.refused is .Some(why) { fail game.Refused { why: why.clone() } }
+    words.spellings.token_of(spelling)?
+}
 /// For `facts.kit.Content.faction_template` and its like.
-pub fn Words.spellings(words: Words) -> view game.values.lexicon.Spellings { sys.missing() }
+pub fn Words.spellings(words: Words) -> view game.values.lexicon.Spellings { words.spellings }
+/// Why the words cannot be told at this hour.
+pub fn Words.refused(words: Words) -> Option<view str> { if words.refused is .Some(why) { .Some(why) } else { .None } }
 /// A word that the app knows by its number: that number, once the recording has shown that it still is this word.
-pub fn fixed_word(tables: facts.kit.Tables, token: game.values.fixed_tokens.FixedToken) -> Result<u32, str> { sys.missing() }
+pub fn fixed_word(tables: facts.kit.Tables, token: game.values.fixed_tokens.FixedToken) -> Result<u32, str> {
+    let .Some(word) = spelling(tables, token.id())? else { return .Err(token.unproven()) }
+    match try token.verify(word) {
+        .Ok(_) => .Ok(token.id())
+        .Err(game.Refused { why }) => .Err(why)
+    }
+}
 /// The spelling of a word, or nothing where it is not recorded or empty. `spelled` is the same for a type of equipment, whose absence is an
 /// error with words of its own.
-pub fn spelling(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> { sys.missing() }
+pub fn spelling(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.stand.refused("Names are").why) }
+    let .Some(row) = words.find(0, token.to_u64()) else { return .Ok(.None) }
+    let literal = words.bytes(LITERAL, row) ?? []
+    if literal.is_empty() { return .Ok(.None) }
+    if (try std.text.from_utf8_slice(literal)) is .Ok(text) { .Ok(.Some(text)) } else { .Err("This name could not be read from the recording") }
+}
