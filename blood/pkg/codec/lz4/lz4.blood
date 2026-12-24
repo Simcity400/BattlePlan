@@ -13,7 +13,9 @@ priv const SLOTS: u64 = 4096
 /// One block without its length in front.
 pub fn compress(raw: [u8]) -> Vec<u8> {
     // The most a block can take: where nothing repeats, a byte more for every 255. Growing into it would take up to three times that.
-    let out = Vec.zeroed_u8(raw.len() + raw.len() / 255 + 16)
+    let most = raw.len() + raw.len() / 255 + 16
+    let out: Vec<u8> = Vec.with_capacity(most)
+    out.resize_u8(most, 0)
     let made = if raw.len() <= MATCH_LIMIT { put_last(raw, 0, mut out, 0) } else if raw.len() < 65_535 { pack(raw, true, mut out) } else { pack(raw, false, mut out) }
     out.truncate(made)
     out

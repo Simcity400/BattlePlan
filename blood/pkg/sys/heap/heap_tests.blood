@@ -21,3 +21,44 @@ test "freed memory goes back to the system" {
 }
 
 test "the newer heap is recognised" { provide { Native } { assert !is_segmented() || std.os.target() is .Windows } }
+
+/// Makes and drops lists around the sizes where blocks begin to be pages, some of them held for a while, and looks whether each keeps what was put in.
+priv fn churn(seed: u64) -> bool {
+    let state = seed
+    let held: Vec<(Vec<u8>, u8)> = []
+    for round in 0..3_000u64 {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let drawn = state >> 33
+        let size = [100u64, 8_000 + drawn % 400, 12_200 + drawn % 200, 65_536, 200_000 + drawn % 900_000, 3_000_000][if round % 100 == 0 { 5 } else { drawn >> 20 & 3 } ]
+        let mark = (drawn ^ seed).to_u8()
+        held.push((Vec.filled(size, mark), mark))
+        if held.len() < 12 { continue }
+        let at = drawn % held.len()
+        let (list, was) = held.remove(at) catch { _ => return false }
+        if list[0] != was || list[list.len() / 2] != was || list[list.len() - 1] != was { return false }
+    }
+    std.slice.all(held.view_of()) { one => std.slice.all(one.0.view_of()) { byte => byte == one.1 } }
+}
+
+test "large blocks keep what is in them, whichever thread had them before" {
+    provide { std.tasks.PoolTasks } {
+        let whole = std.tasks.par_map([1u64, 2, 3, 4, 5, 6, 7, 8]) { seed => churn(seed) }
+        assert std.slice.all(whole.view_of()) { one => one }
+    }
+}
+
+test "little of what is given back stays" {
+    provide { Native, std.sys.Host } {
+        if std.sys.Env.var("BLOOD_RT_GUARD") is .Some(_) || std.os.target() is .Linux { return }
+        let .Some(before) = committed() else { return }
+        for round in 0..3u64 {
+            let held: Vec<Vec<u8>> = []
+            for at in 0..40u64 { held.push(Vec.filled(1_000_000 + at * 5_000, 1)) }
+            let .Some(during) = committed() else { assert false; return }
+            assert during >= before + 40_000_000
+            held.clear()
+            let .Some(after) = committed() else { assert false; return }
+            assert after <= before + 3_000_000
+        }
+    }
+}

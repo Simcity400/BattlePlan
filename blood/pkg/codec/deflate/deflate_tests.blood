@@ -9,8 +9,7 @@ test "a zlib stream unpacks to what it was made of, also through Blood's own rea
         packer.write(raw[..count / 2])
         packer.write(raw[count / 2..])
         let stored = packer.finish()
-        let u = Unpack.new(false)
-        let .Some(whole) = u.all(stored, count + 1)? else { assert false }
+        let .Some(whole) = unpack_all(stored, count + 1)? else { assert false }
         assert whole == raw
         assert std.compress.deflate.inflate(stored[2..stored.len() - 4], std.compress.deflate.Options { max_out: count + 1 })? == raw
     }
@@ -41,17 +40,31 @@ test "a stream that ends early or has a wrong checksum is refused" {
     let packer = Packer.new()
     packer.write(sample(1_000))
     let stored = packer.finish()
-    let u = Unpack.new(false)
-    assert (try u.all(stored[..stored.len() / 2], 2_000)) is .Err(_)
+    assert (try unpack_all(stored[..stored.len() / 2], 2_000)) is .Err(_)
     let last = stored.len() - 1
     stored[last] = stored[last] ^ 1
-    assert (try u.all(stored, 2_000)) is .Err(_)
-    // It goes on as if nothing had been, also behind a stream that is longer than allowed.
+    assert (try unpack_all(stored, 2_000)) is .Err(_)
     stored[last] = stored[last] ^ 1
-    assert u.all(stored, 10)? is .None
-    let out = Vec.zeroed_u8(1_001)
-    let (_, made) = u.read(stored, mut out, 0, true)?
-    assert out[..made] == sample(1_000)
+    assert unpack_all(stored, 10)? is .None
+}
+
+test "even areas and short patterns come out whole at every place" {
+    for distance in 1..40u64 {
+        // A pattern, long and short stretches of it, and a byte between them that moves the next one.
+        let raw: Vec<u8> = []
+        for stretch in 0..60u64 {
+            for i in 0..distance { raw.push((i * 7 + stretch).to_u8()) }
+            for _ in 0..[3u64, 31, 257, 258, 259, 9_000][stretch % 6] { raw.push(raw[raw.len() - distance]) }
+            raw.push(200)
+        }
+        let packed = std.compress.deflate.deflate_zlib_level(raw, 9)
+        for room in [raw.len(), raw.len() + 1, raw.len() + 500] {
+            let u = Unpack.new(false)
+            let out = Vec.filled(room, 9u8)
+            let (_, made) = u.read(packed, mut out, 0, true)?
+            assert u.is_done() && out[..made] == raw
+        }
+    }
 }
 
 /// Bytes that repeat what came before in every length from 3 to 70, from near and far away, with a few new ones between.
@@ -131,8 +144,8 @@ test "a long block with deflate's own codes comes out whole behind one with code
     }
     at = put_bits(mut block, at, 0, 7 + 7)
     for _ in 0..8u64 { block.push(0) }
-    u.restart()
     u.stage = .BlockHeader
+    u.bits = Bits { held: 0, count: 0 }
     let (_, more) = u.read(block, mut out, made, true)?
     assert u.is_done() && out[..made + more] == want
 }

@@ -12,7 +12,7 @@ Package {
             "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "hypot",
         ]
         windows: Link {
-            c_sources: ["native/windows/files.c", "native/windows/places.c", "native/windows/maths.c", "native/windows/process.c", "native/windows/reads.c", "native/windows/threads.c"]
+            c_sources: ["native/windows/files.c", "native/windows/heap.c", "native/windows/places.c", "native/windows/maths.c", "native/windows/process.c", "native/windows/reads.c", "native/windows/threads.c"]
             c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
         }
         linux: Link {

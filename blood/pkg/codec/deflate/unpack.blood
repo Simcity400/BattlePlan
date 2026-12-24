@@ -80,16 +80,6 @@ fn Unpack.new(strict: bool) -> Unpack {
     }
 }
 
-/// Makes it ready for another stream, with the room it has.
-fn Unpack.restart(mut u: Unpack) {
-    u.stage = .ZlibHeader
-    u.bits = Bits { held: 0, count: 0 }
-    u.repeat_left = 0
-    u.copy_left = 0
-    u.fixed = false
-    u.checksum = 1
-}
-
 fn Unpack.is_done(u: Unpack) -> bool { u.stage == .Done }
 
 /// Bits that are taken from the input and not used yet.
@@ -546,6 +536,8 @@ priv fn Unpack.take_steps(u: Unpack, input: [u8], mut bits: Bits, mut from: u64,
 
 /// Does what is next when it isn't a step: a long match or one that reaches into itself, or a literal with a long code. Returns the
 /// bits that it took, 0 when it did nothing, and where the output goes on.
+///
+/// Where a picture is even, the same match stands there again and again. As many as the bits hold are copied as one.
 @inline(never)
 @overflow(wrap)
 priv fn Unpack.take_other(u: Unpack, bits: Bits, entry: u64, mut out: [u8], made: u64) -> (u64, u64) {
@@ -553,9 +545,17 @@ priv fn Unpack.take_other(u: Unpack, bits: Bits, entry: u64, mut out: [u8], made
     let next = u.next(bits, entry) catch { Corrupt { .. } => return (0, to) }
     match next {
         .Copy(found) => {
-            if found.distance > to || found.length + 16 > out.len() - to { return (0, to) }
-            copy_match(mut out, mut to, found)
-            (found.size, to)
+            if found.distance > to || found.length + COPY_ROOM > out.len() - to { return (0, to) }
+            let room = out.len() - to - COPY_ROOM
+            let mask = (1u64 << found.size) - 1
+            let length = found.length
+            let taken = found.size
+            while taken + found.size <= bits.count && length + found.length <= room && bits.held >> taken & mask == bits.held & mask {
+                taken += found.size
+                length += found.length
+            }
+            copy_match(mut out, to, found.distance, length)
+            (taken, to + length)
         }
         .Literal(byte, size) => {
             out[to] = byte
@@ -565,23 +565,44 @@ priv fn Unpack.take_other(u: Unpack, bits: Bits, entry: u64, mut out: [u8], made
     }
 }
 
-/// Copies a match, sixteen bytes at a time. There is room for sixteen more than it has.
+/// How far beyond a match's end `copy_match` writes at most.
+priv const COPY_ROOM: u64 = 32
+
+/// Copies `length` bytes from `distance` bytes back to `to`.
 @inline(always)
 @overflow(wrap)
-priv fn copy_match(mut out: [u8], mut to: u64, found: Match) {
-    let end = to + found.length
-    let from = to - found.distance
-    // A match that reaches into itself repeats what lies before it, twice as much of it each time.
-    let slide: u64 = if found.distance >= 16 { 16 } else { 0 }
-    let step = std.num.min(found.distance, 16)
+priv fn copy_match(mut out: [u8], to: u64, distance: u64, length: u64) {
+    let end = to + length
+    let from = to - distance
     let at = to
-    while at < end {
-        std.simd.u8x16.store(std.simd.u8x16.load(out, from), mut out, at)
-        from += slide
-        at += step
-        if step <= 8 { step += step }
+    if distance >= 32 {
+        while at < end {
+            std.simd.u8x32.store(std.simd.u8x32.load(out, at - distance), mut out, at)
+            at += 32
+        }
+    } else if distance == 1 || distance == 2 || distance == 4 || distance == 8 {
+        // The bytes that repeat fill a vector evenly. It is made once: what was written just now can't be read again without waiting.
+        let same = std.bytes.load_u64_le(out, from) << (64 - 8 * distance) >> (64 - 8 * distance)
+        if distance == 1 { same |= same << 8 }
+        if distance <= 2 { same |= same << 16 }
+        if distance <= 4 { same |= same << 32 }
+        let (a, b) = (same.to_u32(), (same >> 32).to_u32())
+        let fill = std.simd.u32x8.from_array([a, b, a, b, a, b, a, b])
+        while at < end {
+            std.simd.u32x8.store(fill, mut out, at)
+            at += 32
+        }
+    } else {
+        // Any other that reaches into itself repeats what lies before it, twice as much of it each time.
+        let slide: u64 = if distance >= 16 { 16 } else { 0 }
+        let step = std.num.min(distance, 16)
+        while at < end {
+            std.simd.u8x16.store(std.simd.u8x16.load(out, from), mut out, at)
+            from += slide
+            at += step
+            if step <= 8 { step += step }
+        }
     }
-    to = end
 }
 
 /// Copies a match as far as there is room and keeps the rest for later. False when it kept some.
@@ -725,21 +746,11 @@ priv fn next_code(code: u64, end: u64) -> u64 {
     code & (bit - 1) | bit
 }
 
-/// A whole zlib stream of at most `limit` bytes, checked by its sum. None when it would be longer. Whatever comes of it, the unpacker
-/// is ready for another stream afterwards.
-fn Unpack.all(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
-    defer u.restart()
-    if !u.strict && (try u.all_once(input, limit)) is .Ok(.Some(out)) { return .Some(out) }
-    // Whether a fault is met before the limit, only fdeflate's own steps tell.
-    let strict = std.mem.replace(mut u.strict, true)
-    defer u.strict = strict
-    u.all_once(input, limit)?
-}
-
-priv fn Unpack.all_once(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
-    u.restart()
+/// A whole zlib stream of at most `limit` bytes, checked by its sum. None when it would be longer. Whether it meets a fault or the limit
+/// first is as with fdeflate.
+fn unpack_all(input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
+    let u = Unpack.new(true)
     u.checked = true
-    defer u.checked = false
     let out: Vec<u8> = Vec.filled(std.num.min(1024, limit), 0)
     let at: u64 = 0
     let made: u64 = 0
@@ -748,7 +759,7 @@ priv fn Unpack.all_once(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8
         at += taken
         made += more
         if u.is_done() || made == limit { break }
-        out.resize_u8(std.num.min(if u.strict { made + 32_768 } else { 4 * made }, limit), 0)
+        out.resize_u8(std.num.min(made + 32_768, limit), 0)
     }
     out.truncate(made)
     if u.is_done() { .Some(out) } else { .None }
