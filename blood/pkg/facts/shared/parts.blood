@@ -81,7 +81,7 @@ pub fn PartLines.start_over(mut lines: PartLines) { lines.held.clear() }
 @derive(Eq)
 pub struct ClassPart { pub key: str, pub label: str, pub order: Option<u32> }
 /// In the order of the content, then those that it has no place for, by key. Parts of the app's own, whose keys begin with `:`, last.
-pub fn sort_class_parts(mut parts: Vec<ClassPart>) { parts.sort_by { a, b => class_place(a).cmp(class_place(b)) } }
+pub fn sort_class_parts(mut parts: Vec<ClassPart>) { parts.sort_by_key { part => class_place(part) } }
 priv fn class_place(part: ClassPart) -> (u32, u32, str) { (if part.key.starts_with(":") { 2 } else if part.order is .None { 1 } else { 0 }, if part.key.starts_with(":") && part.order is .None { std.u32.MAX } else { part.order ?? 0 }, part.key.clone()) }
 /// A country's total by its parts. `held`: the counts that were recorded, each with the place of its part; several of a part add up.
 /// Where they do not come to the total, or some are missing, `why` says so and the parts are not known.

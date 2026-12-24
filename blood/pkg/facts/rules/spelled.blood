@@ -37,7 +37,7 @@ pub fn take_text(text: str, mut at: u64) -> str fails { game.Refused } {
     let from = colon + 1
     if length > text.len() - from || !is_boundary(text, from + length) { fail game.Refused { why: NOT_WRITTEN_SO } }
     at = from + length
-    text[from..from + length].to_owned()
+    text[from..from + length].clone()
 }
 /// Whether a letter begins there, so that a text may be cut.
 priv fn is_boundary(text: str, at: u64) -> bool { at == text.len() || text.byte(at) & 0xc0 != 0x80 }

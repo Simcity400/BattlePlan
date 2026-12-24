@@ -76,7 +76,8 @@ pub fn fixed5_value(units: i64) -> value.Value<value.number.Fixed> { if (try val
 pub fn ModifierBook.block(book: ModifierBook, block: facts.rules.ModifierBlock, words: Words) -> Vec<ModifierLine> needs { facts.kit.Content } {
     let found: Vec<(u32, ModifierLine)> = []
     for amount in block.amounts {
-        match try words.number(amount.name) {
+        let numbered = try words.number(amount.name)
+        match numbered {
             .Err(game.Refused { why }) => found.push((std.u32.MAX, unknown_line(why, amount.units)))
             .Ok(token) => {
                 let place: Option<u32> = if token is .Some(number) { book.by_token.get_cloned(number) } else { .None }
@@ -155,7 +156,7 @@ fn Resources.at(tables: facts.kit.Tables) -> Resources {
             spelled(tables, number.to_u32()).ok()
         } else { .None }
         let ordinal: u32 = 1
-        if token is .Some(own) { for other in of { if other.token == .Some(own) { ordinal += 1 } } }
+        if token is .Some(_) { for other in of { if other.token == token { ordinal += 1 } } }
         of.push(Resource { id: table.key(row).low.to_u32(), token, ordinal })
     }
     Resources { of, refused: .None }
@@ -184,7 +185,9 @@ pub fn Resource.name(resource: Resource) -> value.Value<value.Text> needs { fact
 /// The key of its name: in capitals up to a zero, as the game makes it.
 priv fn resource_key(token: str) -> str {
     let end = std.bytes.find_byte(token, 0, token.len(), 0)
-    "PRODUCTION_MATERIALS_${std.text.ascii_upper_str(token[..end])}${token[end..]}"
+    let (head, tail): (str, str) = (token[..end].clone(), token[end..].clone())
+    let capitals = std.text.ascii_upper_str(head)
+    "PRODUCTION_MATERIALS_$capitals$tail"
 }
 /// The name, or the word where it has none: a column always has a label.
 pub fn Resource.column_label(resource: Resource) -> str needs { facts.kit.Content } {
@@ -203,7 +206,7 @@ pub fn resource_column_art(key: str, prefix: str) -> Option<value.Art> {
     let mark = suffix.len()
     for at in 0..suffix.len() { if suffix.byte(at) == '#' { mark = at } }
     if mark == suffix.len() { return .Some(resource_picture(suffix, 1, suffix)) }
-    let token: str = suffix[..mark].to_owned()
-    let ordinal = (try std.num.parse_u32(suffix[mark + 1..])).ok()?
-    .Some(resource_picture(token, ordinal, token))
+    let token: str = suffix[..mark].clone()
+    let ordinal: Option<u32> = try std.num.parse_u32(suffix[mark + 1..])
+    .Some(resource_picture(token, ordinal?, token))
 }

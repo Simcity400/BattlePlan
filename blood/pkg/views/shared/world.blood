@@ -4,40 +4,120 @@ namespace views.shared
 
 /// The countries of the page's hour.
 pub struct World {
-    hour: i32
+    run: u32
     held: record.hour.Held
     /// By slot.
     countries: Vec<WorldCountry>
     refused: Option<value.missing.Missing>
 }
+/// `key`: `GER#1`, or `#1` where two countries have the slot; then there is no tag.
 struct WorldCountry { slot: u32, key: str, tag: str, shown_tag: str, who: Who }
 /// A country, or whoever else a row is about.
 @derive(Eq)
 pub struct Who { pub name: value.Value<value.Text>, pub paint: Option<widget.core.Paint>, pub art: Option<value.Art> }
+priv fn Who.unknown(why: str) -> Who { Who { name: value.not_recorded(value.Reason.of(why)), paint: .None, art: .None } }
+fn Who.of(look: facts.rules.Identity) -> Who { Who { name: look.name.clone(), paint: if look.paint is .Some(own) { .Some(paint_of(.Recorded(own))) } else { .None }, art: look.art.clone() } }
+/// The same with the colour that the user chose for this country, by the key of its rows.
+fn Who.painted(who: Who, options: Options, key: str) -> Who {
+    let own = who.clone()
+    if options.look.country_colours is .Some(colours) { if widget.core.country_paint(colours, key) is .Some(paint) { own.paint = .Some(paint) } }
+    own
+}
 
-pub fn World.nobody() -> World { World { hour: 0, held: record.hour.Held { from: 1, until: 0 }, countries: [], refused: .None } }
+pub fn World.nobody() -> World { World { run: 0, held: NO_HOUR, countries: [], refused: .None } }
+priv const NO_HOUR: record.hour.Held = record.hour.Held { from: 1, until: 0 }
 /// Takes the world to an hour. In a frame: one comparison, unless a country came, went, or is called or painted otherwise; then the
 /// names of all countries are made anew.
-pub fn World.go_to(mut world: World, recording: record.file.Recording, kept: record.hour.Kept, mut tables: facts.kit.Tables, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+pub fn World.go_to(mut world: World, recording: record.file.Recording, kept: record.hour.Kept, mut tables: facts.kit.Tables, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    if world.run == at.run && world.held.holds(at.hour) { return }
+    let parts: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+    let fields = facts.shared.desk_reads(parts)
+    tables.bring(recording, kept, facts.kit.wanted(fields), at)?
+    let desk = facts.shared.Desk.of(tables, parts, at)
+    world.show(desk, at)
+    world.held = tables.held(fields).and(facts.kit.Content.countries_held(at.hour))
+}
+priv const SHARED_PLACE: str = "Two countries share this place at this hour, so its name and colour cannot be given to one of them"
+fn World.show(mut world: World, desk: facts.shared.Desk, at: record.file.RunHour) needs { facts.kit.Content } {
+    world.run = at.run
+    world.countries.clear()
+    world.refused = desk.holding().refused.clone()
+    if world.refused is .Some(_) { return }
+    for slot in desk.holding().slots() {
+        if !desk.shows(slot) { continue }
+        let key = facts.shared.country_key(desk.holding(), slot)
+        match desk.holding().holder(slot) {
+            .One { tag, .. } => world.countries.push(WorldCountry { slot, key, shown_tag: facts.shared.shown_tag(desk.holding(), slot) ?? "", who: Who.of(facts.kit.Content.country(tag, .Some(slot), at.hour)), tag })
+            _ => world.countries.push(WorldCountry { slot, key, tag: "", shown_tag: "", who: Who.unknown(SHARED_PLACE) })
+        }
+    }
+}
 /// The hours in which all of it stays so.
 pub fn World.held(world: World) -> record.hour.Held { world.held }
 /// Why countries cannot be told at this hour.
-pub fn World.refused(world: World) -> Option<view value.missing.Missing> { sys.missing() }
+pub fn World.refused(world: World) -> Option<view value.missing.Missing> { if world.refused is .Some(why) { .Some(why) } else { .None } }
 
 /// The slots that a tag stands for: none, one, or several after a civil war. `GER#1` names one of them.
-pub fn World.slots(world: World, tag: str) -> Vec<u32> { sys.missing() }
+pub fn World.slots(world: World, tag: str) -> Vec<u32> {
+    let (name, slot) = split_tag(tag)
+    [own.slot for own in world.countries if own.tag == name && !name.is_empty() && (slot is .None || slot == .Some(own.slot))]
+}
+/// `GER` and 1 out of `GER#1`.
+fn split_tag(tag: str) -> (str, Option<u32>) {
+    let mark = std.bytes.find_byte(tag, 0, tag.len(), '#')
+    if mark == tag.len() { return (tag.clone(), .None) }
+    let slot: Option<u32> = try std.num.parse_u32(tag[mark + 1..])
+    (tag[..mark].clone(), slot)
+}
 /// Every slot that somebody holds, in their order.
-pub fn World.all_slots(world: World) -> Vec<u32> { sys.missing() }
+pub fn World.all_slots(world: World) -> Vec<u32> { [own.slot for own in world.countries] }
+priv fn World.place(world: World, slot: u32) -> u64 {
+    let at = world.countries.view_of().partition_point({ own => own.slot < slot })
+    if at < world.countries.len() && world.countries[at].slot == slot { at } else { world.countries.len() }
+}
 /// The key of the country's rows, `GER#1`, the tag that people read, and the tag alone.
-pub fn World.key(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
-pub fn World.shown_tag(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
-pub fn World.tag(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
+pub fn World.key(world: World, slot: u32) -> Option<view str> from { world } {
+    let at = world.place(slot)
+    if at < world.countries.len() { .Some(world.countries[at].key) } else { .None }
+}
+pub fn World.shown_tag(world: World, slot: u32) -> Option<view str> from { world } {
+    let at = world.place(slot)
+    if at < world.countries.len() && !world.countries[at].tag.is_empty() { .Some(world.countries[at].shown_tag) } else { .None }
+}
+pub fn World.tag(world: World, slot: u32) -> Option<view str> from { world } {
+    let at = world.place(slot)
+    if at < world.countries.len() && !world.countries[at].tag.is_empty() { .Some(world.countries[at].tag) } else { .None }
+}
+priv const NOT_HELD: str = "world.countries holds no country in this line's slot at this hour."
 /// The country in a slot. One that nobody holds is a reason without a name.
-pub fn World.who(world: World, slot: u32) -> Who { sys.missing() }
-/// The names of some tags on one line, for a title: "Germany, Italy".
-pub fn World.names_of(world: World, tags: [str]) -> Option<str> { sys.missing() }
+pub fn World.who(world: World, slot: u32) -> Who {
+    let at = world.place(slot)
+    if at < world.countries.len() { return world.countries[at].who.clone() }
+    Who.unknown(if world.refused is .Some(why) { why.why.clone() } else { NOT_HELD })
+}
+/// The name of a tag's first country.
+fn World.tag_name(world: World, tag: str) -> Option<str> {
+    let slots = world.slots(tag)
+    if slots.is_empty() { return .None }
+    if world.countries[world.place(slots[0])].who.name.measured() is .Some(name) { .Some(name.text().to_owned()) } else { .None }
+}
+/// The names of some tags on one line, for a title: "Germany, Italy and Japan".
+pub fn World.names_of(world: World, tags: [str]) -> Option<str> {
+    let names: Vec<str> = []
+    for tag in tags { let name = world.tag_name(tag)?; names.push(name) }
+    if names.is_empty() { return .None }
+    let last = names[names.len() - 1].clone()
+    if names.len() == 1 { return .Some(last) }
+    names.truncate(names.len() - 1)
+    .Some("${std.text.join(names, ", ")} and $last")
+}
 /// The rank of each slot's name among all, for a log that is sorted by country.
-pub fn World.name_ranks(world: World) -> Vec<(i64, u32)> { sys.missing() }
+pub fn World.name_ranks(world: World) -> Vec<(i64, u32)> {
+    let named: Vec<(str, u32)> = []
+    for own in world.countries { if !own.tag.is_empty() { if own.who.name.measured() is .Some(name) { named.push((game.text.lower(name.text()), own.slot)) } } }
+    named.sort()
+    [(named[rank].1.to_i64(), rank.to_u32()) for rank in 0..named.len()]
+}
 
 /// Who held a slot at an hour before.
 @derive(Copy, Eq)
@@ -46,37 +126,217 @@ pub enum SlotHolder { Nobody, One(u32), Many }
 @derive(Copy, Eq)
 pub struct HolderSpan { pub first: i32, pub last: i32, pub by: SlotHolder }
 /// Who held a slot from one hour to another, without holes.
-pub fn holder_spans(tenures: facts.shared.Tenures, slot: u32, first: i32, last: i32) -> Vec<HolderSpan> { sys.missing() }
+pub fn holder_spans(tenures: facts.shared.Tenures, slot: u32, first: i32, last: i32) -> Vec<HolderSpan> {
+    let own: Vec<HeldPart> = [HeldPart { by: place, first: tenures.list()[place.to_u64()].first, last: tenures.list()[place.to_u64()].last } for place in tenures.of_slot(slot)]
+    spans_of(own, first, last)
+}
+/// A part of the time in which somebody holds a slot, up to and with `last`.
+@derive(Copy)
+priv struct HeldPart { by: u32, first: i32, last: i32 }
+priv fn spans_of(parts: [HeldPart], first: i32, last: i32) -> Vec<HolderSpan> {
+    if first > last { return [] }
+    let cuts: Vec<i32> = [first]
+    for part in parts { for cut in [part.first, part.last.saturating_add(1)] { if cut > first && cut <= last { cuts.push(cut) } } }
+    cuts.sort()
+    cuts.dedup()
+    let spans: Vec<HolderSpan> = []
+    for at in 0..cuts.len() {
+        let (from, until) = (cuts[at], if at + 1 < cuts.len() { cuts[at + 1] - 1 } else { last })
+        let by: SlotHolder = .Nobody
+        for part in parts { if part.first <= from && from <= part.last { by = if by == .Nobody { .One(part.by) } else { .Many } } }
+        let count = spans.len()
+        if count > 0 && spans[count - 1].by == by { spans[count - 1].last = until } else { spans.push(HolderSpan { first: from, last: until, by }) }
+    }
+    spans
+}
+priv const NOBODY_THEN: str = "No country held this on that date, so it is not given to a country."
+priv const MANY_THEN: str = "More than one country held this on that date, so it is not given to one of them."
 /// The country as it was called then: what a line of a chart or a row of a log is named by.
-pub fn who_then(tenures: facts.shared.Tenures, slot: u32, hour: i32) -> Who needs { facts.kit.Content } { sys.missing() }
+pub fn who_then(tenures: facts.shared.Tenures, slot: u32, hour: i32) -> Who needs { facts.kit.Content } {
+    if tenures.refused() is .Some(why) { return Who.unknown(why) }
+    let there: Vec<str> = [tag for tag in tenures.held_at(slot, hour) if facts.kit.Content.country_from(tag, slot, hour, hour) is .Some(_)]
+    if there.is_empty() { return Who.unknown(NOBODY_THEN) }
+    if there.len() > 1 { return Who.unknown(MANY_THEN) }
+    Who.of(facts.kit.Content.country(there[0], .Some(slot), hour))
+}
 /// The slot that the chosen country had at an hour, or nothing when it had none.
-pub fn slot_then(options: Options, tenures: facts.shared.Tenures, hour: i32) -> Option<u32> fails { Fault } { sys.missing() }
+pub fn slot_then(options: Options, tenures: facts.shared.Tenures, hour: i32) -> Option<u32> fails { Fault } {
+    let .Some(tag) = options.country(COUNTRY) else { fail choose_country() }
+    if tenures.refused() is .Some(why) { fail not_recorded(why) }
+    let (name, only) = split_tag(tag)
+    let slots: Vec<u32> = [slot for slot in tenures.slots_of(name) if (only is .None || only == .Some(slot)) && tenures.held_at(slot, hour).contains(name)]
+    if slots.len() > 1 { fail shared_tag() }
+    if slots.is_empty() { .None } else { .Some(slots[0]) }
+}
 
 // What a view of one country begins with.
 /// The slot of the country chosen in `COUNTRY`. Fails with what the widget asks for: a country is not chosen, not there, or stands for two.
 ///
 ///     let slot = chosen_slot(options, on.world)?
-pub fn chosen_slot(options: Options, world: World) -> u32 fails { Fault } { sys.missing() }
-pub fn choose_country() -> Fault { sys.missing() }
-pub fn country_absent() -> Fault { sys.missing() }
+pub fn chosen_slot(options: Options, world: World) -> u32 fails { Fault } {
+    let .Some(tag) = options.country(COUNTRY) else { fail choose_country() }
+    if world.refused is .Some(why) { fail Fault.Blocked(.NotRecorded(why.clone())) }
+    let slots = world.slots(tag)
+    if slots.is_empty() { fail country_absent() }
+    if slots.len() > 1 { fail shared_tag() }
+    slots[0]
+}
+priv fn control(action: value.body.Action) -> value.body.Ask { value.body.Ask { title: .None, control: .Some(action.clone()), rows: [] } }
+fn titled(title: str, control: Option<value.body.Action>) -> value.body.Ask { value.body.Ask { title: .Some(title.clone()), control: control.clone(), rows: [] } }
+pub fn choose_country() -> Fault { asking(.Choose, control(.ChooseCountry)) }
+pub fn country_absent() -> Fault { asking(.NotHere, titled("Country Not Present", .Some(.ChooseCountry))) }
 /// A tag that two countries have: one of them has to be chosen.
-pub fn shared_tag() -> Fault { sys.missing() }
+pub fn shared_tag() -> Fault { choose_country() }
 /// The part that a widget had been opened at is not there any more. `label`: what it was called.
-pub fn drill_gone(label: str) -> Fault { sys.missing() }
+pub fn drill_gone(label: str) -> Fault { asking(.Gone, titled("Level Not Found", .Some(leave(label)))) }
 /// The control that leads out of it: "Leave Infantry Equipment".
-pub fn leave(label: str) -> value.body.Action { sys.missing() }
+pub fn leave(label: str) -> value.body.Action { .Back(if label.is_empty() { "Back" } else { "Leave $label" }) }
+/// Something else has to be chosen, by a control with these words.
+fn choose_with(words: str) -> Fault { asking(.Choose, control(.Choose(words.clone()))) }
 
 /// Whose rows a widget shows that has `SCOPE`.
 @derive(Eq)
 pub enum CountryScope { One(str), Every, Among(Vec<str>) }
 /// Fails while the scope names nobody. `choose`: the words of the control.
-pub fn country_scope(options: Options, choose: str) -> CountryScope fails { Fault } { sys.missing() }
+pub fn country_scope(options: Options, choose: str) -> CountryScope fails { Fault } {
+    let chosen = options.countries(COUNTRIES)
+    let scope = options.choice(SCOPE)
+    if scope == EVERY { return .Every }
+    if scope == CHOSEN {
+        if chosen.is_empty() { fail choose_with(choose) }
+        return .Among(chosen.to_vec())
+    }
+    if options.country(COUNTRY) is .Some(tag) { .One(tag.to_owned()) } else { fail choose_with(choose) }
+}
 /// Whether a tag is meant, also as `GER#1` while `GER` is chosen.
-pub fn CountryScope.holds(scope: CountryScope, tag: str) -> bool { sys.missing() }
+pub fn CountryScope.holds(scope: CountryScope, tag: str) -> bool {
+    match scope {
+        .One(one) => is_same_tag(one, tag)
+        .Every => true
+        .Among(among) => among.any({ one => is_same_tag(one, tag) })
+    }
+}
+priv fn is_same_tag(chosen: str, tag: str) -> bool { chosen == tag || chosen == tag_part(tag) }
 
+priv const NOT_BANKED: str = "Banked days were not recorded"
 /// The words for a number of days that a country has banked.
-pub fn banked_days(days: Option<value.Value<value.number.Fixed>>) -> value.Value<value.Text> { sys.missing() }
+pub fn banked_days(days: Option<value.Value<value.number.Fixed>>) -> value.Value<value.Text> {
+    let .Some(own) = days else { return value.not_recorded(value.Reason.of(NOT_BANKED)) }
+    if own is .Known(count) {
+        if (try value.format.format_shown(count, .Amount)) is .Ok(text) { return value.text_or(.Some("$text ${if text == "1" { "Day" } else { "Days" }} Banked"), value.Reason.of(NOT_BANKED)) }
+    }
+    if own.reason() is .Some(why) { value.not_recorded(why) } else { value.not_recorded(value.Reason.of(NOT_BANKED)) }
+}
 /// `GER` of `GER#1`.
-pub fn tag_part(key: str) -> view str { sys.missing() }
+pub fn tag_part(key: str) -> view str { key[..std.bytes.find_byte(key, 0, key.len(), '#')] }
 /// A colour that data has, and nothing for one that only stands in for a missing one.
 pub fn data_paint(paint: Option<widget.core.Paint>) -> Option<widget.core.Paint> { if paint is .Some(own) && !(own is .Role(_)) { .Some(own) } else { .None } }
+
+/// The countries that ever were, for lines over time. A line is a country's and not a slot's: a tag that moves to another slot goes on in
+/// its line, and only where two slots had one tag at once each of them has a line of its own, `GER#1` and `GER#7`.
+///
+/// Rust: `Tenancy`. It is made again only when somebody takes or leaves a slot or a country gets another look.
+struct Tenancy {
+    hour: i32
+    held: record.hour.Held
+    /// Of which tenures it was made.
+    mark: u64
+    refused: Option<str>
+    stays: Vec<facts.shared.Stay>
+    /// By stay: its country.
+    owners: Vec<u32>
+    /// The places of the stays, by slot and then by first hour.
+    by_slot: Vec<u32>
+    countries: Vec<LineCountry>
+    ids: Map<str, u32>
+}
+/// `seed`: the slot of its first stay, which gives its line a place and a colour. `is_offered`: whether the tag alone means it.
+struct LineCountry { id: str, tag: str, seed: u32, is_offered: bool, key: str, who: Who }
+/// Tells other tenures from these.
+priv fn mark_of(tenures: facts.shared.Tenures) -> u64 {
+    let mark: u64 = 14_695_981_039_346_656_037
+    for tenure in tenures.list() { for part in [tenure.slot, tenure.first.to_u32(), tenure.last.to_u32()] { mark = (mark ^ part.to_u64()).wrapping_mul(1_099_511_628_211) } }
+    mark
+}
+fn Tenancy.is_right(tenancy: Tenancy, tenures: facts.shared.Tenures, hour: i32) -> bool { tenancy.held.holds(hour) && tenancy.mark == mark_of(tenures) }
+fn Tenancy.of(tenures: facts.shared.Tenures, hour: i32) -> Tenancy needs { facts.kit.Content } {
+    let own = Tenancy { hour, held: record.hour.Held.EVER, mark: mark_of(tenures), refused: .None, stays: [], owners: [], by_slot: [], countries: [], ids: Map.new() }
+    if tenures.refused() is .Some(why) { own.refused = .Some(why.to_owned()); return own }
+    let (stays, held) = tenures.stays(hour, false)
+    own.held = held
+    own.owners = [0 for _ in stays]
+    own.by_slot = [place.to_u32() for place in 0..stays.len()]
+    own.by_slot.sort_by_key { place => (stays[place.to_u64()].slot, stays[place.to_u64()].first) }
+    // By tag, and each tag's by first hour and slot.
+    let order: Vec<u64> = [place for place in 0..stays.len()]
+    order.sort_by_key { place => (stays[place].tag.clone(), (stays[place].first, stays[place].slot)) }
+    let from: u64 = 0
+    while from < order.len() {
+        let end = from + 1
+        while end < order.len() && stays[order[end]].tag == stays[order[from]].tag { end += 1 }
+        own.add_tag(stays, order.view_of()[from..end], hour)
+        from = end
+    }
+    own.stays = stays
+    own
+}
+priv fn Tenancy.add_tag(mut tenancy: Tenancy, stays: [facts.shared.Stay], places: [u64], hour: i32) needs { facts.kit.Content } {
+    let tag = stays[places[0]].tag.clone()
+    let (overlaps, is_there, reach) = (false, false, std.i64.MIN)
+    for at in 0..places.len() {
+        let stay: view facts.shared.Stay = stays[places[at]]
+        if at > 0 && stay.first.to_i64() <= reach { overlaps = true }
+        reach = std.num.max(reach, if stay.last is .Some(last) { last.to_i64() } else { std.i64.MAX })
+        if stay.last is .None { is_there = true }
+    }
+    // One line for all of them, or one for each slot.
+    let lines: Vec<(str, Vec<u64>)> = []
+    for place in places {
+        let id = line_id(if overlaps { "$tag#${stays[place].slot}" } else { tag })
+        let at = lines.find_index({ line => line.0 == id }) ?? lines.len()
+        if at == lines.len() { lines.push((id, [])) }
+        lines[at].1.push(place)
+    }
+    for (id, own) in lines {
+        let latest = own[0]
+        for place in own { if stays[place].first >= stays[latest].first { latest = place } }
+        let slot = stays[latest].slot
+        let number = tenancy.countries.len().to_u32()
+        for place in own { tenancy.owners[place] = number }
+        let is_offered = !is_there || own.any({ place => stays[place].last is .None })
+        let who = Who.of(facts.kit.Content.country(tag, .Some(slot), stays[latest].named_at(hour)))
+        tenancy.ids.insert(id.clone(), number)
+        tenancy.countries.push(LineCountry { id, tag: tag.clone(), seed: stays[own[0]].slot, is_offered, key: "$tag#$slot", who })
+    }
+}
+/// A tag that reads like the number of a line or like a part gets a mark, so that no two lines are called alike.
+priv fn line_id(id: str) -> str { if is_line_number(id) || id.starts_with("part") { "$id#" } else { id.clone() } }
+priv fn is_line_number(id: str) -> bool {
+    let number: Option<u64> = try std.num.parse_u64(id)
+    number is .Some(_)
+}
+priv fn Tenancy.stays_of(tenancy: Tenancy, slot: u32) -> [u32] from { tenancy } {
+    let from = tenancy.by_slot.view_of().partition_point({ place => tenancy.stays[place.to_u64()].slot < slot })
+    let to = tenancy.by_slot.view_of().partition_point({ place => tenancy.stays[place.to_u64()].slot <= slot })
+    tenancy.by_slot.view_of()[from..to]
+}
+/// Which countries held a slot from one hour to another, without holes. `One`: the place in `countries`.
+fn Tenancy.spans(tenancy: Tenancy, slot: u32, first: i32, last: i32) -> Vec<HolderSpan> {
+    let parts: Vec<HeldPart> = [HeldPart { by: tenancy.owners[place.to_u64()], first: tenancy.stays[place.to_u64()].first, last: tenancy.stays[place.to_u64()].last ?? std.i32.MAX } for place in tenancy.stays_of(slot)]
+    spans_of(parts, first, last)
+}
+fn Tenancy.country(tenancy: Tenancy, id: str) -> Option<u32> { tenancy.ids.get_cloned(id) }
+/// The countries that a tag means: one, or each of those that had it at once. `GER#1`: the one that ever had this slot.
+fn Tenancy.countries_of(tenancy: Tenancy, tag: str) -> Vec<u32> {
+    if tenancy.ids.get_cloned(tag) is .Some(own) { return [own] }
+    let offered: Vec<u32> = [at.to_u32() for at in 0..tenancy.countries.len() if tenancy.countries[at].is_offered && tenancy.countries[at].tag == tag]
+    if !offered.is_empty() { return offered }
+    let (name, slot) = split_tag(tag)
+    let .Some(own) = slot else { return [] }
+    for place in tenancy.stays_of(own) {
+        let country = tenancy.owners[place.to_u64()]
+        let held: view LineCountry = tenancy.countries[country.to_u64()]
+        if held.is_offered && held.tag == name { return [country] }
+    }
+    []
+}
