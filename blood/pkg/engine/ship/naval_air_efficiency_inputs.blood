@@ -33,7 +33,7 @@ pub const NavalAirEfficiencyInputs.METADATA_KEYS: [u32; 4] = [
     game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY
 ]
 
-priv const SUBUNIT_AIR_FLAGS: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: engine.army.SubUnitDefinition.AIR_FLAGS.offset }
+priv const SUBUNIT_AIR_FLAGS: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: engine.army.SubUnitDefinition.AIR_FLAGS.original }
 priv const AIR: Words = Words { withheld: "naval air source site withheld", mismatch: "naval air source identity mismatch" }
 priv const NO_AIR_LIST: str = "naval air array invalid"
 priv const NO_AIR_ELEMENT: str = "naval air array element overflow"

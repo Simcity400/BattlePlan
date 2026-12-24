@@ -103,6 +103,15 @@ test "a text is UTF-8 and ends in its own section" {
         assert (try parsed(file)?.text(0x1020)).is_err()
     }
 }
+test "a length that no image can have is in no section" {
+    let section = Section { rva: 0x2000, raw_size: 0x10, raw_offset: 0, virtual_end: 0x2040, is_executable: false, is_writable: true }
+    let made = Program { bytes: [0u8 for _ in 0u64..16], sections: [section], functions: [], executable_ranges: [], image_size: 0x3000, leas: [], classes: [], base: PREFERRED_IMAGE_BASE }
+    assert fits(4, 12, 16) && fits(16, 0, 16) && !fits(4, 13, 16) && !fits(17, 0, 16) && !fits(4, std.u64.MAX, 16)
+    assert made.is_writable_virtual(0x2004, 0x3c) && !made.is_writable_virtual(0x2004, 0x3d) && !made.is_writable_virtual(0x2004, std.u64.MAX)
+    made.sections[0].is_writable = false
+    assert made.is_read_only(0x2000, 16) && !made.is_read_only(0x2001, std.u64.MAX)
+    assert made.whole_text_at(0x2001, std.u64.MAX).is_none() && made.whole_text_at(0x2001, 0).is_some()
+}
 test "instructions stand at preferred addresses, and a span outside the code is refused" {
     provide { std.tasks.PoolTasks } {
         let program = parsed(whole())?

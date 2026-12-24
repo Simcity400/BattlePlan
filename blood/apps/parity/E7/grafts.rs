@@ -338,6 +338,7 @@ fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
         armies.push((i << 32 | ARMY, at + 0x10));
     }
     let leaders: Vec<_> = (1..4u64).map(|i| { let at = g.object(0x1068, carmy_leader::VTABLE_RVA); let captor = if i == 1 { 0 } else { g.r.pick(known).id }; g.u32(at + 0x105c, captor); (i << 32 | LEADER, at) }).collect();
+    let designs: Vec<usize> = (0..4).map(|_| { let at = g.object(after(0x480) + 8, engine_sites::Rva(0x29c_e250)); let group = if g.r.one_in(4) { 0 } else { g.r.pick(&groups) }; g.u64(at + after(0x480), group as u64); at }).collect();
     let ships: Vec<_> = (0x7000..0x7004u64).map(|i| {
         let at = g.object(after(0x920), cship::VTABLE_RVA);
         let task = g.object(0x3a0, ctask_force::VTABLE_RVA);
@@ -346,6 +347,7 @@ fn armies<M: Memory>(g: &mut Graft<'_, M>, known: &[Country]) -> Vec<u64> {
         g.u64(at + after(0x728), task as u64);
         let own = name(g, at, &templates, &groups);
         g.u64(at + 8, i << 32 | SHIP); g.u64(at + after(0x818), own as u64);
+        g.pool(at + cship::EQUIPMENT_POOL, &designs);
         (i << 32 | SHIP, at)
     }).collect();
     let bases: Vec<_> = (0x7000..0x7006u64).map(|i| {

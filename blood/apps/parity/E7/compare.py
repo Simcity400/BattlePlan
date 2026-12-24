@@ -39,15 +39,16 @@ SOURCES = ("air.rs", "grafts.rs")
 CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
-    "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, str(out / "grafts")],
+    "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, (out / "grafts").as_posix()],
 }
 
 
-def newest(folder, name, hint):
+def newest(folder, name, users=b""):
+    """The newest build of a crate, of those that the crates `users` were built with if there is one: it names them."""
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    fitting = [path for path in found if path.stem.split("-")[-1] in hint]
+    fitting = [path for path in found if path.stem.split("-")[-1].encode() in users]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
 
@@ -58,10 +59,10 @@ def rust():
         shutil.copyfile(replay / name, out / name)
     for name in SOURCES:
         shutil.copyfile(here / name, out / name)
-    hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
+    users = b"".join(newest(build, name).read_bytes() for name in ("engine_native_air", "engine_air_history"))
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
     for crate in CRATES:
-        arguments += ["--extern", f"{crate}={newest(build, crate, hint).as_posix()}"]
+        arguments += ["--extern", f"{crate}={newest(build, crate, users).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     program = out / "air.exe"
@@ -91,7 +92,7 @@ def agree(what):
 def run(program, side):
     for what, inputs in RUNS.items():
         (out / f"{what}.{side}").unlink(missing_ok=True)
-        said = subprocess.run([str(program), what, *inputs, str(out / f"{what}.{side}")], stderr=subprocess.PIPE)
+        said = subprocess.run([str(program), what, *inputs, (out / f"{what}.{side}").as_posix()], stderr=subprocess.PIPE)
         (out / f"holes.{what}.{side}").write_bytes(said.stderr)
         count = said.stderr.count(b"\n")
         print(f"{side} {what}: exit {said.returncode}, reads that the trace cannot answer: {count}")

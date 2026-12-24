@@ -17,13 +17,15 @@ answer: the hour, counted from 0, the address and the length.
 to task forces, admirals with modifiers, terrain, missing fuel, battles, stays in port with a target and searchers, critical
 hits, and enemies whose fleets threaten transports. SEEDS damages each of them as well.
 
+In every hour that is not damaged both sides are told that the game writes to the crews of ships while they are read.
+
 `made` compares over GAMES made-up games with sea battles, for what no recorded run holds. The battles are those of
 naval_details_fixtures.rs in the crate collector-naval-details. Added are admirals with their characters, fleets, officers
 attached to task forces, hits, shot down planes, damaged ships, custom seas and names. Then every number that is no pointer and
 no count gets a value of its own. A place counts as a number when the readers read the same places whatever it holds.
 
-What Rust leaves to chance after a refusal is not compared: which of the 64 fleets of a batch it had visited, what a memo or a
-list then holds, and which of two broken things is named.
+What Rust leaves to chance after a refusal is not compared: which fleets it had visited before the one that is refused, and what a
+memo or a list then holds. Every other difference fails the comparison, in a damaged game too, and in the words of a refusal.
 """
 import argparse
 import os
@@ -114,14 +116,13 @@ def places(want, got):
 
 
 def agree():
-    """Whether both sides wrote the same lines. Where two things are broken each side may name another one first: that is
-    counted by itself."""
+    """Whether both sides wrote the same lines, down to the words of every refusal."""
     want, got = sections("rust"), sections("blood")
     kinds, lines, others = {}, 0, {}
-    counts = {"changed": 0, "missing": 0, "reason": 0}
+    counts = {"value": 0, "reason": 0}
     if len(want) != len(got):
         print(f"rust has {len(want)} hours and seeds, blood {len(got)}")
-        counts["changed"] += 1
+        counts["value"] += 1
     for one, two in zip(want, got):
         lines += len(one)
         for line in one:
@@ -130,13 +131,9 @@ def agree():
             continue
         head = one[0].decode()
         for a, b in places(one, two):
-            if len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y):
-                counts["reason"] += 1
-                kind = "another reason"
-            else:
-                kind = "missing" if head.startswith("seed") and int(head[5:]) % 2 else "changed"
-                counts[kind] += 1
-            name = f"{kind}: {tag((a or b)[0])}"
+            is_reason = len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y)
+            counts["reason" if is_reason else "value"] += 1
+            name = f"{'another reason' if is_reason else 'differs'}: {tag((a or b)[0])}"
             others[name] = others.get(name, 0) + 1
             if others[name] > 2:
                 continue
@@ -147,8 +144,8 @@ def agree():
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     if others:
         print(others)
-    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['changed']}; only where words are missing: {counts['missing']}; refused by both, with another reason: {counts['reason']}")
-    return counts["changed"] == 0
+    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['value']}; refused by both, with another reason: {counts['reason']}")
+    return not any(counts.values())
 
 
 def run(program, side):

@@ -43,16 +43,16 @@ priv fn naming_of(member: [u8; 170], mut overrides: Vec<u8>, mut designs: Map<u6
 }
 
 /// The name of a ship and what it is made of, each had without the other. `member` are the bytes at `address`.
-priv fn names_of(address: u64, member: Result<[u8; 170], engine.memory.Refused>, mut naming: FleetShipNaming) -> (Option<engine.memory.Span>, Option<NamingOperands>) needs { engine.memory.Game } {
+priv fn names_of(address: u64, member: Result<[u8; 170], engine.memory.Refused>, mut naming: FleetShipNaming, mut designs: Map<u64, u64>) -> (Option<engine.memory.Span>, Option<NamingOperands>) needs { engine.memory.Game } {
     let .Ok(bytes) = member else { return ((try engine.army.NameGroupMember.cached_name(address, mut naming.ship_names)).ok(), .None) }
     let name = (try engine.army.NameGroupMember.cached_name_of(bytes, mut naming.ship_names)).ok()
-    (name, (try naming_of(bytes, mut naming.ship_overrides, mut naming.designs)).ok())
+    (name, (try naming_of(bytes, mut naming.ship_overrides, mut designs)).ok())
 }
 
 /// The crew of a ship, if the game did not change any crew while it was read.
 priv fn quiet_crew(ship: u64, quiet: () -> Option<(u64, u64)>) -> Option<u64> needs { engine.memory.Game } {
     let before = quiet()
     if before.is_none() { return .None }
-    let crew = the<Ship>(ship).read(SHIP_CREW.now())
-    if quiet() == before { crew } else { .None }
+    let crew = the<Ship>(ship).read(SHIP_CREW.now())?
+    if quiet() == before { .Some(crew) } else { .None }
 }

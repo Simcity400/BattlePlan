@@ -390,8 +390,8 @@ priv fn next_node(node: u64, parent: u64, right: u64, count: u64) -> u64 needs {
     fail engine.memory.Refused { why: "ship organisation doctrine traversal bound exceeded" }
 }
 
-/// The weather of a task force at a place.
-priv fn read_weather(sources: [u64; 5], definitions: engine.world.DefinitionMemo, mut skies: Skies) -> OrganisationWeather needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The weather of a task force at a place. `factor` is asked as soon as the region is found, and its answer comes along.
+priv fn read_weather(sources: [u64; 5], definitions: engine.world.DefinitionMemo, mut skies: Skies, factor: () -> i64 fails E) -> (OrganisationWeather, i64) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let (state, task, country, location, area) = (sources[0], sources[1], sources[2], sources[3], sources[4])
     if !(skies.manager is .Some(kept) && kept.0 == state) {
         let weather = naval(the<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?
@@ -401,26 +401,33 @@ priv fn read_weather(sources: [u64; 5], definitions: engine.world.DefinitionMemo
         skies.provinces = .None
     }
     let .Some(manager) = skies.manager else { fail engine.memory.Refused { why: "ship organisation weather regions invalid" } }
+    let held = skies.areas.lookup(area)
+    let area_at: u64 = 0
+    if held is .Some(kept) { area_at = kept.0 } else {
+        let number = naval(the<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
+        area_at = element_or(manager.2, number, WEATHER_AREA_STRIDE, "ship organisation weather region missing")?
+    }
+    let of_ship = factor()?
     if !skies.penalties.contains(country) {
         let penalty = effective_scalar(organisation_part(country, COUNTRY_MODIFIER + ACCUMULATOR)?, game.values.modifier_keys.NAVY_WEATHER_PENALTY, definitions)?
         skies.penalties.insert(country, std.num.clamp(penalty.wrapping_add(ONE), 0, ONE))
     }
-    if !skies.areas.contains(area) {
-        let number = naval(the<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.ID)?
-        let at = element_or(manager.2, number, WEATHER_AREA_STRIDE, "ship organisation weather region missing")?
-        skies.areas.insert(area, (at, organisation_values(at.wrapping_add(WEATHER_AREA_MODIFIER + ACCUMULATOR), definitions)?))
+    if held.is_none() {
+        let values = organisation_values(organisation_part(area_at, WEATHER_AREA_MODIFIER + ACCUMULATOR)?, definitions)?
+        skies.areas.insert(area, (area_at, values))
     }
     if skies.provinces.is_none() { skies.provinces = the<engine.world.WeatherManager>(manager.1).list(WEATHER_PROVINCES, WEATHER_PROVINCE_STRIDE) }
     let .Some(provinces) = skies.provinces else { fail engine.memory.Refused { why: "ship organisation weather provinces invalid" } }
     if !skies.places.contains(location) {
         let number = naval(the<engine.world.Province>(location), engine.world.Province.ID)?
         let at = element_or(provinces, number, WEATHER_PROVINCE_STRIDE, "ship organisation weather province missing")?
-        skies.places.insert(location, (at, organisation_values(at.wrapping_add(WEATHER_PROVINCE_MODIFIER + ACCUMULATOR), definitions)?))
+        let values = organisation_values(organisation_part(at, WEATHER_PROVINCE_MODIFIER + ACCUMULATOR)?, definitions)?
+        skies.places.insert(location, (at, values))
     }
-    let (area_at, of_area) = skies.areas.lookup(area) ?? (0, NOTHING)
+    let (_, of_area) = skies.areas.lookup(area) ?? (0, NOTHING)
     let (place_at, of_place) = skies.places.lookup(location) ?? (0, NOTHING)
     let of_task = organisation_values(organisation_part(task, TASK_ACCUMULATOR)?, definitions)?
-    OrganisationWeather { sources, country_adjustment: skies.penalties.lookup(country) ?? 0, of_area, of_place_and_task: plus(of_place, of_task), of_place, area_at, place_at }
+    (OrganisationWeather { sources, country_adjustment: skies.penalties.lookup(country) ?? 0, of_area, of_place_and_task: plus(of_place, of_task), of_place, area_at, place_at }, of_ship)
 }
 
 /// The best of what the officers attached to a task force add, each value by itself.
@@ -462,41 +469,38 @@ priv fn influence_terms(reference: u64, definitions: engine.world.DefinitionMemo
     .Some(sum)
 }
 
-/// Reads what the task force adds, as far as it is not held.
-pub fn Ship.read_task_terms(task: TaskForceFields, mut memo: OrganisationMemo) -> Option<TaskTerms> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let _ = terms_of(task.pointer, mut memo)?
-    memo.task_terms(task)
-}
-priv fn terms_of(task: u64, mut memo: OrganisationMemo) -> TaskTerms needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// What follows are the parts of the sum, each read once and then held. The two readers below ask for them in the order
+/// in which the game is read, so that the first that is broken gives the reason.
+///
+/// Whose a task force is, and what his country adds.
+priv fn owner_terms(task: u64, mut memo: OrganisationMemo) -> ((u64, u32, u64), [i64; 4]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     check_source(task, TaskForce.VTABLE_RVA)?
-    let unit = the<engine.army.Unit>(task)
     let state = naval(the<NavalObject>(site(engine.world.GameState.SINGLETON_RVA, ORGANISATION.withheld)?), FIRST_WORD)?
-    let owner_id = naval(unit, engine.army.Unit.ROSTER_OWNER)?
-    if !(memo.owner is .Some(kept) && kept.0 == state && kept.1 == owner_id) {
-        memo.owner = .Some((state, owner_id, engine.country.CountryReader.new(state)?.resolve(owner_id)?.pointer))
+    let number = naval(the<engine.army.Unit>(task), engine.army.Unit.ROSTER_OWNER)?
+    if !(memo.owner is .Some(kept) && kept.0 == state && kept.1 == number) {
+        memo.owner = .Some((state, number, engine.country.CountryReader.new(state)?.resolve(number)?.pointer))
     }
-    let owner = memo.owner ?? (state, owner_id, 0)
+    let owner = memo.owner ?? (state, number, 0)
     if !(memo.country is .Some(kept) && kept.0 == owner.2) {
         memo.country = .Some((owner.2, organisation_values(organisation_part(owner.2, COUNTRY_MODIFIER + ACCUMULATOR)?, memo.definitions)?))
     }
-    let country = memo.country ?? (0, NOTHING)
-    let pride = pride_of(owner.2, mut memo)?
-    if memo.doctrine(task).is_none() { memo.doctrine = .Some((task, doctrine_contribution(task, owner.2, memo.definitions, mut memo.doctrine_keys)?)) }
-    let doctrine = memo.doctrine(task) ?? NOTHING
-    let place = naval(unit, engine.army.Unit.LOCATION)?
-    let location: Option<(u64, OrganisationWeather)> = .None
-    if place != 0 { location = .Some(terms_at(state, task, owner.2, place, mut memo)?) }
-    let fleet = terms_of_fleet(naval(the<TaskForce>(task), TaskForce.FLEET)?, mut memo)?
-    if !(memo.support is .Some(kept) && kept.0 == task) {
-        let support = read_support(task, mut memo)?
-        memo.support = .Some((task, support))
-    }
-    let support = memo.support ?? (task, NOTHING)
-    TaskTerms { owner, country: country.1, pride, doctrine, location, fleet, support: support.1 }
+    (owner, (memo.country ?? (0, NOTHING)).1)
 }
-
-/// The terrain and the weather of a province.
-priv fn terms_at(state: u64, task: u64, country: u64, place: u64, mut memo: OrganisationMemo) -> (u64, OrganisationWeather) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// What the ship that its country is most proud of has more than others.
+priv fn pride_terms(handle: [u8; 8], pride: [u8; 8], definitions: engine.world.DefinitionMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if handle != pride { return NOTHING }
+    let root = naval(the<NavalObject>(site(PRIDE_ROOT, ORGANISATION.withheld)?), FIRST_WORD)?
+    let modifier = naval(the<PrideRoot>(root), PRIDE_MODIFIER)?
+    organisation_values(organisation_part(modifier, ACCUMULATOR)?, definitions)?
+}
+priv fn doctrine_terms(task: u64, country: u64, mut memo: OrganisationMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.doctrine(task) is .Some(held) { return held }
+    let terms = doctrine_contribution(task, country, memo.definitions, mut memo.doctrine_keys)?
+    memo.doctrine = .Some((task, terms))
+    terms
+}
+/// The strategic region of a province and its terrain.
+priv fn land_at(place: u64, mut memo: OrganisationMemo) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !(memo.location is .Some(kept) && kept.0 == place) {
         check_source(place, engine.world.Province.VTABLE_RVA)?
         memo.location = .Some((place, naval(the<engine.world.Province>(place), engine.world.Province.STRATEGIC_REGION)?))
@@ -506,12 +510,22 @@ priv fn terms_at(state: u64, task: u64, country: u64, place: u64, mut memo: Orga
         let terrain = terrain_kept(area, mut memo.ocean)?
         memo.terrains.insert(area, terrain)
     }
-    let sources = [state, task, country, place, area]
-    if !(memo.weather is .Some(kept) && kept.sources == sources) { memo.weather = .Some(read_weather(sources, memo.definitions, mut memo.skies)?) }
-    let .Some(weather) = memo.weather else { fail engine.memory.Refused { why: "ship organisation weather province missing" } }
-    (memo.terrains.lookup(area) ?? 0, weather)
+    (area, memo.terrains.lookup(area) ?? 0)
 }
-
+/// What a terrain does to ships of a class.
+priv fn terrain_terms(terrain: u64, class: u32, mut memo: OrganisationMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.terrain_classes.lookup((terrain, class)) is .Some(held) { return held }
+    let (modifier, _) = terrain_class(terrain, class)?
+    let terms = organisation_values(organisation_part(modifier, ACCUMULATOR)?, memo.definitions)?
+    memo.terrain_classes.insert((terrain, class), terms)
+    terms
+}
+priv fn weather_terms(sources: [u64; 5], mut memo: OrganisationMemo, factor: () -> i64 fails E) -> (OrganisationWeather, i64) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    if memo.weather is .Some(held) && held.sources == sources { return (held, factor()?) }
+    let (weather, of_ship) = read_weather(sources, memo.definitions, mut memo.skies, factor)?
+    memo.weather = .Some(weather)
+    (weather, of_ship)
+}
 /// The fleet, its admiral and what he adds.
 priv fn terms_of_fleet(fleet: u64, mut memo: OrganisationMemo) -> (u64, Option<u64>, [i64; 4]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if memo.fleet is .Some(kept) && kept.0 == fleet { return kept }
@@ -528,90 +542,139 @@ priv fn terms_of_fleet(fleet: u64, mut memo: OrganisationMemo) -> (u64, Option<u
     memo.fleet = .Some((fleet, leader, terms))
     (fleet, leader, terms)
 }
+/// What an admiral adds for one kind of ships.
+priv fn leader_terms(leader: u64, subunit: u32, mut memo: OrganisationMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.leader_classes.lookup((leader, subunit)) is .Some(held) { return held }
+    let class = leader_class(leader, subunit, LEADER_MODIFIERS)?
+    let terms = organisation_values(organisation_part(class, ACCUMULATOR)?, memo.definitions)?
+    memo.leader_classes.insert((leader, subunit), terms)
+    terms
+}
+/// The values of each critical hit, as often as it happened.
+priv fn critical_terms(criticals: engine.memory.List, definitions: engine.world.DefinitionMemo) -> Vec<[i64; 4]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hits: Vec<[i64; 4]> = []
+    for index in 0..criticals.count {
+        let hit = the<CriticalHit>(element_or(criticals, index, CRITICAL_STRIDE, "ship critical address overflow")?)
+        let count = naval(hit, CRITICAL_COUNT)?.to_i64()
+        let values = organisation_values(organisation_part(naval(hit, CRITICAL_DEFINITION)?, CRITICAL_ACCUMULATOR)?, definitions)?
+        hits.push(as_often(values, count))
+    }
+    hits
+}
+@overflow(wrap)
+priv fn as_often(values: [i64; 4], count: i64) -> [i64; 4] {
+    let all = NOTHING
+    for i in 0u64..4 { all[i] = scaled(values[i] * count, ONE) }
+    all
+}
+priv fn support_terms(task: u64, mut memo: OrganisationMemo) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.support is .Some(kept) && kept.0 == task { return kept.1 }
+    let support = read_support(task, mut memo)?
+    memo.support = .Some((task, support))
+    support
+}
+
+/// Reads what the task force adds, as far as it is not held.
+pub fn Ship.read_task_terms(task: TaskForceFields, mut memo: OrganisationMemo) -> Option<TaskTerms> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (owner, _) = owner_terms(task.pointer, mut memo)?
+    let _ = pride_of(owner.2, mut memo)?
+    let _ = doctrine_terms(task.pointer, owner.2, mut memo)?
+    let place = naval(the<engine.army.Unit>(task.pointer), engine.army.Unit.LOCATION)?
+    if place != 0 {
+        let (area, _) = land_at(place, mut memo)?
+        let _ = weather_terms([owner.0, task.pointer, owner.2, place, area], mut memo, { => 0i64 })?
+    }
+    let _ = terms_of_fleet(naval(the<TaskForce>(task.pointer), TaskForce.FLEET)?, mut memo)?
+    let _ = support_terms(task.pointer, mut memo)?
+    memo.task_terms(task)
+}
+
+/// What only this ship gets of the sum.
+priv struct Shares { ship: [i64; 4] = NOTHING, medals: [i64; 4] = NOTHING, pride: [i64; 4] = NOTHING, terrain: [i64; 4] = NOTHING, leader: [i64; 4] = NOTHING }
 
 /// The greatest organisation of a ship.
 pub fn Ship.read_maximum_organisation_memo(ship: u64, mut memo: OrganisationMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     memo.own = .None
     check_source(ship, Ship.VTABLE_RVA)?
     let vessel = the<Ship>(ship)
-    let terms = terms_of(naval(vessel, Ship.TASK_FORCE.now())?, mut memo)?
+    let task = naval(vessel, Ship.TASK_FORCE.now())?
+    let (owner, country) = owner_terms(task, mut memo)?
     let handle: [u8; 8] = [0; 8]
     naval_bytes(vessel, Ship.HANDLE, mut handle)?
+    let pride = pride_of(owner.2, mut memo)?
+    let shares = Shares {}
+    shares.pride = pride_terms(handle, pride, memo.definitions)?
+    let own = contribution(organisation_part(ship, Ship.MODIFIER.now().offset + ACCUMULATOR)?, memo.definitions)?
     let experience = naval(vessel, Ship.EXPERIENCE_OBJECT.now())?
-    let own = contribution(ship.wrapping_add(Ship.MODIFIER.now().offset + ACCUMULATOR), memo.definitions)?
     let medals = contribution(organisation_part(experience, MEDALS_MODIFIER + ACCUMULATOR)?, memo.definitions)?
+    shares.ship = own.values
+    shares.medals = medals.values
+    let doctrine = doctrine_terms(task, owner.2, mut memo)?
+    let place = naval(the<engine.army.Unit>(task), engine.army.Unit.LOCATION)?
     let class: Option<u32> = .None
     let weather_factor: Option<i64> = .None
-    if terms.location.is_some() {
-        class = .Some(naval(vessel, Ship.CLASS_DATABASE_ID)?)
-        weather_factor = .Some(naval(vessel, Ship.WEATHER_FACTOR)?)
+    let location: Option<(u64, OrganisationWeather)> = .None
+    if place != 0 {
+        let (area, terrain) = land_at(place, mut memo)?
+        let selector = naval(vessel, Ship.CLASS_DATABASE_ID)?
+        class = .Some(selector)
+        shares.terrain = terrain_terms(terrain, selector, mut memo)?
+        let (weather, factor) = weather_terms([owner.0, task, owner.2, place, area], mut memo, { => naval(vessel, Ship.WEATHER_FACTOR)? })?
+        weather_factor = .Some(factor)
+        location = .Some((terrain, weather))
     }
+    let fleet = terms_of_fleet(naval(the<TaskForce>(task), TaskForce.FLEET)?, mut memo)?
     let subunit: Option<u32> = .None
-    if terms.leader().is_some() { subunit = .Some(naval(vessel, Ship.SUBUNIT_INDEX.now())?) }
-    let .Some(criticals) = vessel.list(Ship.CRITICALS.now(), CRITICAL_STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
-    let operands = OrganisationOperands {
-        ship, handle, class, subunit, weather_factor, base_organisation: naval(vessel, Ship.BASE_ORGANISATION)?
-        modifiers: [own.raw, medals.raw], criticals, modifier_guard: own.guard | medals.guard
+    if fleet.1 is .Some(leader) {
+        let selector = naval(vessel, Ship.SUBUNIT_INDEX.now())?
+        subunit = .Some(selector)
+        shares.leader = leader_terms(leader, selector, mut memo)?
     }
-    let maximum = organisation_of(operands, terms, own.values, medals.values, mut memo)?
-    memo.own = .Some(operands)
-    maximum
+    let .Some(criticals) = vessel.list(Ship.CRITICALS.now(), CRITICAL_STRIDE) else { fail engine.memory.Refused { why: NO_ORGANISATION_LIST } }
+    let hits = critical_terms(criticals, memo.definitions)?
+    let support = support_terms(task, mut memo)?
+    let terms = TaskTerms { owner, country, pride, doctrine, location, fleet, support }
+    let base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
+    memo.own = .Some(OrganisationOperands { ship, handle, class, subunit, weather_factor, base_organisation, modifiers: [own.raw, medals.raw], criticals, modifier_guard: own.guard | medals.guard })
+    Ship.organisation_maximum(base_organisation, combined(terms, shares, weather_factor ?? 0, hits))
 }
 
 /// The same from what was kept of the ship and of its task force. `.None` when what was kept does not fit together.
 pub fn Ship.read_maximum_organisation_from_terms(ship: u64, operands: OrganisationOperands, terms: TaskTerms, mut memo: OrganisationMemo) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     memo.own = .None
     if operands.ship != ship || (terms.location.is_some() && (operands.class.is_none() || operands.weather_factor.is_none())) || (terms.leader().is_some() && operands.subunit.is_none()) { return .None }
+    let shares = Shares {}
+    shares.pride = pride_terms(operands.handle, terms.pride, memo.definitions)?
     let own = counted(operands.modifiers[0], memo.definitions)?
     let medals = counted(operands.modifiers[1], memo.definitions)?
-    let maximum = organisation_of(operands, terms, own.values, medals.values, mut memo)?
+    shares.ship = own.values
+    shares.medals = medals.values
+    if terms.location is .Some(location) { shares.terrain = terrain_terms(location.0, operands.class ?? 0, mut memo)? }
+    if terms.leader() is .Some(leader) { shares.leader = leader_terms(leader, operands.subunit ?? 0, mut memo)? }
+    let hits = critical_terms(operands.criticals, memo.definitions)?
     memo.own = .Some(OrganisationOperands { modifier_guard: own.guard | medals.guard, ..operands })
-    .Some(maximum)
+    .Some(Ship.organisation_maximum(operands.base_organisation, combined(terms, shares, operands.weather_factor ?? 0, hits)))
 }
 
+/// The sums of what changes a ship's organisation: the fixed part, its factor and the factor for all units.
 @overflow(wrap)
-priv fn organisation_of(operands: OrganisationOperands, terms: TaskTerms, own: [i64; 4], medals: [i64; 4], mut memo: OrganisationMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let total = plus(plus(plus(terms.country, own), medals), terms.doctrine)
-    if operands.handle == terms.pride {
-        let root = naval(the<NavalObject>(site(PRIDE_ROOT, ORGANISATION.withheld)?), FIRST_WORD)?
-        let modifier = naval(the<PrideRoot>(root), PRIDE_MODIFIER)?
-        total = plus(total, organisation_values(organisation_part(modifier, ACCUMULATOR)?, memo.definitions)?)
-    }
+priv fn combined(terms: TaskTerms, shares: Shares, weather_factor: i64, hits: [[i64; 4]]) -> [i64; 3] {
+    let total = plus(plus(plus(plus(terms.country, shares.pride), shares.ship), shares.medals), terms.doctrine)
     if terms.location is .Some(location) {
-        let key = (location.0, operands.class ?? 0)
-        if !memo.terrain_classes.contains(key) {
-            let (modifier, _) = terrain_class(key.0, key.1)?
-            memo.terrain_classes.insert(key, organisation_values(organisation_part(modifier, ACCUMULATOR)?, memo.definitions)?)
-        }
-        total = plus(total, memo.terrain_classes.lookup(key) ?? NOTHING)
         let weather = location.1
-        let scale = (operands.weather_factor ?? 0) - ONE + weather.country_adjustment
+        let scale = weather_factor - ONE + weather.country_adjustment
+        total = plus(total, shares.terrain)
         for i in 0u64..4 { total[i] += scaled(weather.of_area[i], scale) }
         total = plus(total, weather.of_place_and_task)
     }
-    if terms.leader() is .Some(leader) {
-        let key = (leader, operands.subunit ?? 0)
-        if !memo.leader_classes.contains(key) {
-            let class = leader_class(key.0, key.1, LEADER_MODIFIERS)?
-            memo.leader_classes.insert(key, organisation_values(organisation_part(class, ACCUMULATOR)?, memo.definitions)?)
-        }
-        total = plus(plus(total, terms.fleet.2), memo.leader_classes.lookup(key) ?? NOTHING)
-    }
-    let hits: Vec<[i64; 4]> = []
+    if terms.leader().is_some() { total = plus(plus(total, terms.fleet.2), shares.leader) }
     let severity = total[3] + terms.support[3] + ONE
-    for index in 0..operands.criticals.count {
-        let hit = the<CriticalHit>(element_or(operands.criticals, index, CRITICAL_STRIDE, "ship critical address overflow")?)
-        let count = naval(hit, CRITICAL_COUNT)?.to_i64()
-        let values = organisation_values(organisation_part(naval(hit, CRITICAL_DEFINITION)?, CRITICAL_ACCUMULATOR)?, memo.definitions)?
-        for i in 0u64..4 { values[i] = values[i] * count * ONE / ONE }
-        severity += values[3]
-        hits.push(values)
-    }
+    for hit in hits { severity += hit[3] }
     for i in 0u64..3 {
         for hit in hits { total[i] += scaled(hit[i], severity) }
         total[i] += terms.support[i]
     }
-    Ship.organisation_maximum(operands.base_organisation, [total[0], total[1], total[2]])
+    [total[0], total[1], total[2]]
 }
 /// From the organisation of its class and the three sums of what changes it. No ship has less than 0.001.
 @overflow(wrap)
