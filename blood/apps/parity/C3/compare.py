@@ -118,6 +118,7 @@ RULES = [
     ("texts/files.blood", "the text $key is withheld: $name defines it, and $why", "the text $key is withheld: $name has it, and $why"),
     ("texts/files.blood", "if plain && !keep { return \"\" }", "if !keep { return \"\" }"),
     ("texts/division_names.blood", "fail .NoFallback", "fail .NoGroup"),
+    ("layers/reading.blood", "read_known(layers, hit.path, true, .Some(hit.clone()))?", "read_told(layers, request, true)?"),
 ]
 
 
