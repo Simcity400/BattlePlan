@@ -1,0 +1,29 @@
+/// The military industrial organisations: `IndustrialOrganisations`, `IndustrialOrganisationHistory`, `IndustrialOrganisationDetails` and `IndustrialOrganisationPolicies`.
+/// Rust: `industrial_organisations.rs` of `collector-production-daily`.
+///
+/// **Who vouches for what isn't read again.** For the traits, queues and policies of an organisation `world_inputs.ORGANISATION_ROSTERS`, for the costs of the policies `world_inputs.ORGANISATION_POLICIES`,
+/// for its variables and flags the two watches that `read` is given. Its identity and the designs it has built are read every day, as in Rust: no hook tells of them.
+///
+/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. Then each organisation costs 105 bytes,the table of the designs it has built, and whatever of the rest was touched since the day
+/// before. The countries are shared among the readers' crew.
+namespace collector.production.organisations
+
+pub struct OrganisationTables {
+    pub organisations: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationRow>
+    pub history: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationHistoryRow>
+    pub details: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationDetailsRow>
+    pub policies: collector.projection.Told<record.tables.domains.economy.IndustrialOrganisationPoliciesRow>
+}
+
+pub struct Organisations {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Organisations.new() -> Organisations { sys.missing() }
+pub fn Organisations.forget(mut organisations: Organisations) { sys.missing() }
+/// Behind the closed gate. `variables` and `flags` are K7's watches of whatever a script writes: a store of variables and one of flags, each by its address (Rust: `EmbeddedCertificates`). `Market.look`
+/// is given the first one as well. One that is blind vouches for nobody, and that part of every organisation is read.
+pub fn Organisations.read(mut organisations: Organisations, at: collector.observe.events.market.At, variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again.
+pub fn Organisations.tell(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> OrganisationTables needs { collector.core.Reading } { sys.missing() }
+pub fn Organisations.missed(mut organisations: Organisations, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> OrganisationTables { sys.missing() }

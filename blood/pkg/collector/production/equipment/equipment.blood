@@ -1,0 +1,30 @@
+/// What every division has and what it asks for to be brought up to date: `DivisionEquipment`, `ArmyUpgradeGroups`, `ArmyUpgradeRequests`, `ArmyUpgradeDeliveries` and `ArmyUpgradeProduced`.
+/// Rust: the middle of `Captured` in `production.rs`, and `division_detail.rs` of `collector-capture`.
+///
+/// In the hours between, a division that is new has its equipment in `NewDivisionEquipment`: that is `collector.workers.divisions.NewDivisions`, whose `begin_day` belongs into the hour in which
+/// this one reads (`Table.DivisionEquipment.should_walk`).
+///
+/// **What it costs a frame.** Due once a day, at 2; else `read` and `tell` look at the clock and return. Then all divisions are read, for each its pool with 32 bytes an entry and its requests. They are shared
+/// among the readers' crew.
+namespace collector.production.equipment
+
+pub struct EquipmentTables {
+    pub divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
+    pub groups: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeGroupRow>
+    pub requests: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeRequestRow>
+    pub deliveries: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeDeliveryRow>
+    pub produced: collector.projection.Told<record.tables.domains.economy.ArmyUpgradeProducedRow>
+}
+
+pub struct Equipment {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Equipment.new() -> Equipment { sys.missing() }
+pub fn Equipment.forget(mut equipment: Equipment) { sys.missing() }
+/// Behind the closed gate. `sources` are all divisions as K5's census found them, by address, handle, template and country, or `census` says why they aren't all: then the five
+/// tables are unavailable with its words, and those of Rust for a census that is cut short ("source census incomplete"). It keeps nothing of the list.
+pub fn Equipment.read(mut equipment: Equipment, at: collector.observe.events.market.At, sources: [engine.equipment.DivisionSource], census: engine.memory.Outcome) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again.
+pub fn Equipment.tell(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> EquipmentTables needs { collector.core.Reading } { sys.missing() }
+pub fn Equipment.missed(mut equipment: Equipment, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> EquipmentTables { sys.missing() }

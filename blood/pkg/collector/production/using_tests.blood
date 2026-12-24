@@ -1,0 +1,96 @@
+/// How the other units use this one. The examples are compiled with all calls that they make, and not run as long as the signatures have no bodies.
+namespace collector.production
+
+/// What K17 keeps from hour to hour.
+struct Kept {
+    designs: collector.production.designs.Designs
+    industry: collector.production.industry.Industry
+    equipment: collector.production.equipment.Equipment
+    organisations: collector.production.organisations.Organisations
+    modifiers: collector.production.modifiers.Modifiers
+    orders: collector.production.orders.Orders
+}
+fn Kept.new() -> Kept {
+    Kept {
+        designs: collector.production.designs.Designs.new(), industry: collector.production.industry.Industry.new(), equipment: collector.production.equipment.Equipment.new()
+        organisations: collector.production.organisations.Organisations.new(), modifiers: collector.production.modifiers.Modifiers.new(), orders: collector.production.orders.Orders.new()
+    }
+}
+
+/// K17: the part of an hour behind the closed gate.
+priv fn behind_the_gate(mut kept: Kept, at: collector.observe.events.market.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], variables: collector.timing.Watch, flags: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+    kept.orders.read_groups()
+    kept.orders.read()
+    kept.designs.read(at, events, .None)
+    kept.industry.read(at)
+    kept.equipment.read(at, divisions, .Rows(divisions.len()))
+    kept.organisations.read(at, variables, flags)
+    kept.modifiers.read(at)
+}
+/// K17: once the gate is open. Answers how many of these tables were told as changed.
+priv fn with_the_gate_open(mut kept: Kept, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading } {
+    let designs = kept.designs.tell(stretch, at)
+    let industry = kept.industry.tell(stretch, at)
+    let equipment = kept.equipment.tell(stretch, at)
+    let organisations = kept.organisations.tell(stretch, at)
+    let modifiers = kept.modifiers.tell(stretch, at)
+    let changed: u64 = 0
+    if designs.changes is .Changed { .. } { changed += 1 }
+    if industry.lines is .Changed { .. } { changed += 1 }
+    if equipment.divisions is .Changed { .. } { changed += 1 }
+    if organisations.details is .Changed { .. } { changed += 1 }
+    if modifiers.countries is .Changed { .. } { changed += 1 }
+    // The frame is staged.
+    kept.designs.settled()
+    changed
+}
+
+/// K14: how many provinces the paths of all orders have. K16: takes the plans, changes them and gives the room back.
+priv fn work_with_orders(mut orders: collector.production.orders.Orders) -> u64 {
+    let provinces: u64 = 0
+    for row in orders.rows() { provinces += orders.geometry()[row.path_start..row.path_start + row.path_len].len() }
+    let plans = orders.take_plans()
+    for row in mut plans.rows { row.child_fronts = .None }
+    orders.give_back(move plans)
+    provinces + orders.groups().len()
+}
+
+/// K5: whether the panel of a division may keep what it knows of a design, and whether it must look the design up again.
+priv fn what_stands(design: u64, since: u32) -> (bool, bool) needs { collector.timing.Marking } {
+    (collector.production.designs.FIGURES.is_same(design, since), !collector.production.designs.LIVES.is_same(design, since))
+}
+
+/// K15: what a rocket site has spent, read in a callback while other threads of the game go on.
+priv fn rockets_of(line: u64) -> Option<engine.production.RocketTick> needs { engine.memory.Game, collector.slots.Native, collector.timing.Marking } {
+    let quiet = collector.production.designs.Quiet.now()
+    let tick = engine.production.LineOutputSites.read_rocket_spending(line, quiet)
+    if quiet.holds() { tick } else { .None }
+}
+
+test "the examples for the users of production are compiled" {
+    if std.u64.black_box(0) == 0 { return }
+    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let stretch = collector.projection.Stretch.from_hour(1, 8)
+    let watch = collector.production.designs.DESIGNS
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let kept = Kept.new()
+            behind_the_gate(mut kept, at, [], [], watch, watch)
+            assert with_the_gate_open(mut kept, at, stretch) == 0
+            assert work_with_orders(mut kept.orders) == 0
+            assert what_stands(1, 1) == (true, false)
+            assert rockets_of(1) is .None
+            collector.production.designs.change_begins(1)
+            collector.production.designs.modifiers_begin()
+            collector.production.designs.reload_begins()
+            collector.production.designs.change_ends()
+            assert kept.designs.withheld_figures().total_withheld == 0
+            let _ = kept.designs.missed(stretch, at, "no capture")
+            let _ = kept.industry.missed(stretch, at, "no capture")
+            let _ = kept.equipment.missed(stretch, at, "no capture")
+            let _ = kept.organisations.missed(stretch, at, "no capture")
+            let _ = kept.modifiers.missed(stretch, at, "no capture")
+            kept.orders.missed("no capture")
+        }
+    }
+}

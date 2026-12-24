@@ -1,0 +1,115 @@
+/// The designs of equipment: `VariantDefinitions`, `VariantModules`, `VariantStats`, `VariantUpgrades`, everything that happened to them in `VariantChanges`, the
+/// bonuses they were made with in `VariantBonusSnapshots`, and what a country's designer goes by: `DesignCountryModifiers`, `DesignCountryTemplates`,
+/// `DesignObserverContext` and `DesignOrganisationLiveness`. Rust: `production.rs`, `production/design_*` and `bonus_snapshots.rs`.
+///
+///     let designs = Designs.new()
+///     designs.read(at, events, missing)          // behind the closed gate
+///     let tables = designs.tell(stretch, at)     // the gate is open again
+///     ..                                         // the frame with the tables is staged
+///     designs.settled()                          // and only then: the touches and events of the hour are done with
+///
+/// Without `settled` the next `read` takes the same touches and events once more, so a frame that failed loses nothing.
+///
+/// **Who vouches for what isn't read again.** For a design itself `DESIGNS`, and for the bonuses it was made with the hooks of those who write bonuses. For what its organisation gives it
+/// `world_inputs.DESIGN_ORGANISATIONS`, for a country's modifiers `countries.VISIBILITY`, for the fog `world_inputs.GAME_FOG`. The dictionary of bonuses only grows. Once a day, at 22, modules,
+/// figures and upgrades of all designs are read whatever the hooks say, as in Rust.
+///
+/// **What it costs a frame.** An hour in which nobody touched a design asks the watches and reads nothing of the game. Each touched design costs its own bytes, 1,204 of them and its lists.
+/// At 22 it is all designs, shared among the readers' crew.
+namespace collector.production.designs
+
+/// A design, by its address: anything that the recording has of it may be another one, its name and its looks as well as its figures.
+pub const DESIGNS: collector.timing.Watch = collector.timing.Watch.of(.Designs)
+/// The figures of a design as others work with them, by its address (Rust: `division_panel_changes::variant_sequence`). Also touched, and then for all designs at once, when bonuses
+/// are written, a country's modifiers are worked out anew, or the game loads its content again. K5 asks this one for the panels of divisions. K10 asks it together with `DESIGNS` for the models of ships:
+///
+///     let is_as_it_was = DESIGNS.is_same(design, since) && FIGURES.is_same(design, since)
+pub const FIGURES: collector.timing.Watch = collector.timing.Watch.of(.DesignFigures)
+/// Whether the same design still lies at this address: touched only when one is destroyed, moved or made there (Rust: `variant_sequence_and_lifetime`). As long as it says yes, a handle needn't
+/// be looked up again, though its figures may have changed. `FIGURES` is touched for all designs many times a day, this one hardly ever.
+pub const LIVES: collector.timing.Watch = collector.timing.Watch.of(.DesignLives)
+
+/// Says for the readers of `pkg/engine` that check a design's figures (`engine.equipment.StatWitness`) whether somebody is writing to designs. Rust: `variant_stat_witness`.
+///
+/// Behind the closed gate nobody writes, so a reader takes `now()` and that is all (K13, `RaidSpeedInputs.walk(.., Quiet.now())`). A callback runs beside the game's other threads, so
+/// it asks again when it has read, and throws away what it read if the answer is no (K15, rockets):
+///
+///     let quiet = Quiet.now()
+///     let tick = engine.production.LineOutputSites.read_rocket_spending(line, quiet)
+///     if !quiet.holds() { tick = .None }
+///
+/// The reader can't ask by itself, as Rust's does, for a trait's function has no way to the numbers that the hooks count.
+@derive(Copy)
+pub struct Quiet { priv token: Option<engine.equipment.QuietToken> }
+/// Costs two loads of a number. A witness that finds a writer at work, or whose hooks aren't there, refuses every figure in Rust's words.
+pub fn Quiet.now() -> Quiet needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+/// Whether nobody has begun to write since `now`, nor was at it then.
+pub fn Quiet.holds(quiet: Quiet) -> bool needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+impl engine.equipment.StatWitness for Quiet {
+    fn quiet(own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { sys.missing() }
+}
+
+/// For a callback of another unit, whose hook lies on a function that changes designs too, for one place of the game can have one hook. It calls the `.._begins` that fits before the game's function
+/// and `change_ends` after it, once for each, so its line of hooks.def says BOTH:
+///
+///     pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); change_begins(call.arguments[0]); true }
+///     pub fn design_mio_link_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { change_ends(); true }
+///
+/// This one: the organisation of a design changes, or what it gives (K4: `design_mio_link`, `design_mio_bonuses`). It costs a touch of two watches and a count, without a lock and without memory.
+pub fn change_begins(design: u64) needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+/// A design is written over with another one (K4: `design_mio_move`; its first two arguments are where to and where from). Ends the life of both and tells it as events, so it needs the call.
+pub fn move_begins(mut call: collector.core.Call) needs { collector.core.Hooked } { sys.missing() }
+/// A country's modifiers are worked out anew (K4: `recalculate_modifiers`). Then the figures of any design may change, and the designs themselves don't.
+pub fn modifiers_begin() needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+/// The game loads technologies or equipment from its files again (K4: `reload_technologies`; K10: Rust's `local_subunit_changes`). Everything is read anew after it, and what the content was known to say is forgotten.
+pub fn reload_begins() needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+/// After the game's function, whichever of the four began. A count, nothing else.
+pub fn change_ends() needs { collector.slots.Native } { sys.missing() }
+
+pub struct DesignTables {
+    pub definitions: collector.projection.Told<record.tables.domains.economy.VariantDefinitionRow>
+    pub modules: collector.projection.Told<record.tables.domains.economy.VariantModuleRow>
+    pub stats: collector.projection.Told<record.tables.domains.economy.VariantStatsRow>
+    pub upgrades: collector.projection.Told<record.tables.domains.economy.VariantUpgradeRow>
+    pub changes: collector.projection.Told<record.tables.domains.economy.VariantChangeRow>
+    pub bonuses: collector.projection.Told<record.tables.domains.economy.VariantBonusSnapshotRow>
+    pub country_modifiers: collector.projection.Told<record.tables.domains.economy.DesignCountryModifierRow>
+    pub country_templates: collector.projection.Told<record.tables.domains.economy.DesignCountryTemplatesRow>
+    pub observer: collector.projection.Told<record.tables.domains.economy.DesignObserverContextRow>
+    pub organisations: collector.projection.Told<record.tables.domains.economy.DesignOrganisationLivenessRow>
+}
+
+/// What is known of all designs. Each is held once, and its four tables, its changes and the needs of its country are told from that.
+pub struct Designs {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Designs.new() -> Designs { sys.missing() }
+/// Another world, or a frame that was lost: all designs are read and told whole the next time. The numbers of `VariantChanges` go on, for none is given twice.
+pub fn Designs.forget(mut designs: Designs) { sys.missing() }
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit. `missing` says why the hooks of the family `design_changes` aren't there, if so
+/// (`collector.core.is_refused`): then the tables that live by them are unavailable by that name, and the others are read whole once a day.
+pub fn Designs.read(mut designs: Designs, at: collector.observe.events.market.At, events: [collector.core.Event], missing: Option<str>) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. An hour in which nothing changed answers `.Same` or `.NotRead` for each table and makes no row.
+pub fn Designs.tell(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> DesignTables needs { collector.core.Reading } { sys.missing() }
+pub fn Designs.settled(mut designs: Designs) { sys.missing() }
+pub fn Designs.missed(mut designs: Designs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> DesignTables { sys.missing() }
+
+/// For `status.json`, field `variant_stat_witness`: how many figures of designs were left out since the start, by figure, and why the last one was.
+@derive(Eq, std.Json)
+pub struct WithheldFigures { pub total_withheld: u64, pub by_lane: FigureCounts, pub last_lane: Option<str>, pub last_reason: Option<str> }
+@derive(Copy, Eq, std.Json)
+pub struct FigureCounts {
+    pub air_range: u64 = 0
+    pub air_defence: u64 = 0
+    pub air_attack: u64 = 0
+    pub air_agility: u64 = 0
+    pub maximum_speed: u64 = 0
+    pub reliability: u64 = 0
+    pub weight: u64 = 0
+    pub thrust: u64 = 0
+    pub fuel_consumption: u64 = 0
+    pub build_cost_ic: u64 = 0
+}
+pub fn Designs.withheld_figures(designs: Designs) -> WithheldFigures { sys.missing() }

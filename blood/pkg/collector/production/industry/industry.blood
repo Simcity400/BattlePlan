@@ -1,0 +1,31 @@
+/// What every country produces, stores and trains: `ProductionLines`, `Stockpiles`, `ProductionLicenses`, `ProductionLicenseRecords`, `DeploymentConveyors`, `DeploymentLines`,
+/// `DeploymentManpower` and `DeploymentEquipment`. Rust: `production/rest.rs` and the first half of `Captured` in `production.rs`.
+///
+/// **What it costs a frame.** All eight are due once a day, at 8, and in the other 23 hours `read` and `tell` look at the clock and return. When they are due nobody vouches for any of it, for the game writes to
+/// lines and stockpiles without a hook of ours, so all of it is copied: for each country its two managers, for each line 112 bytes and its efficiencies, for each entry of a stockpile
+/// 32 bytes. The countries are shared among the readers' crew, those with the most to copy the day before first. The rows are made once the gate is open.
+namespace collector.production.industry
+
+pub struct IndustryTables {
+    pub lines: collector.projection.Told<record.tables.domains.economy.ProductionLineRow>
+    pub stockpiles: collector.projection.Told<record.tables.domains.economy.StockpileRow>
+    pub licenses: collector.projection.Told<record.tables.domains.economy.ProductionLicenseRow>
+    pub license_records: collector.projection.Told<record.tables.domains.economy.ProductionLicenseRecordRow>
+    pub conveyors: collector.projection.Told<record.tables.domains.economy.DeploymentConveyorRow>
+    pub conveyor_lines: collector.projection.Told<record.tables.domains.economy.DeploymentLineRow>
+    pub manpower: collector.projection.Told<record.tables.domains.economy.DeploymentManpowerRow>
+    pub equipment: collector.projection.Told<record.tables.domains.economy.DeploymentEquipmentRow>
+}
+
+/// The copy of the last day keeps its room and its order, so that the next one is fetched ahead.
+pub struct Industry {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Industry.new() -> Industry { sys.missing() }
+pub fn Industry.forget(mut industry: Industry) { sys.missing() }
+/// Behind the closed gate.
+pub fn Industry.read(mut industry: Industry, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. The deployment's four tables stand or fall together, each of the others by itself.
+pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> IndustryTables needs { collector.core.Reading } { sys.missing() }
+pub fn Industry.missed(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> IndustryTables { sys.missing() }
