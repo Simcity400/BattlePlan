@@ -19,6 +19,7 @@ COMPARED, on Windows, both programs here
 Taken by M12.toml's exceptions, each bounded in compare.py: 3,177 clocks of shaders at rest and 1,174 rectangles nobody draws in the four
 stacks of views, ten sprites of one scene in moves that come back from far away.
 Those runs were made at 372f069593 and 5fdd5c4ef6. After the last merges a sample of every kind was equal again: 11 cases, 177,384 lines.
+With blood/map-joined (347edbd042): made, views, sight and texts of vanilla, 81,868 lines, 0 differ.
 What ran on Boat between 24 December, 21:52 and 25 December, 01:56 under Wine 12 was thrown away and compared again.
 shade.Packing, which works in words now, was compared by X4's own case: 8,000 made-up lists and streams, 1,711 refusals, byte for byte equal.
 
@@ -31,5 +32,7 @@ TESTS
 python tools/blood.py test pkg/map/gui/sprites pkg/shade
     ok picked=58 executed=58 passed=58 failed=0 skipped=0 refused=0
 The same with the patched compiler, BLOOD_RT_SCRUB=1 and --guard.
+That was before blood/map-joined was merged. With it no test of `map` links on Boat (it lacks SDL3, which `media` brings); check passes
+with both compilers.
 
 COST: M12.toml. Faster than the Rust app in every row, 2.3 to 139 times.
