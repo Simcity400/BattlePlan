@@ -25,9 +25,8 @@ pub struct PlaceIcon { pub province: u32, pub place: [f32; 3], pub sprite: str }
 @derive(Eq)
 pub struct WingAllowance { pub host: u32, pub sent: i32, pub allowed: Result<i32, str> }
 
-/// Why icons are missing: the list of the report that it belongs to, the reason, and of how many.
-@derive(Eq)
-struct InstallationGap { tally: Tally, why: str, count: u64 }
+@derive(Copy, Eq)
+pub enum PlaceKind { NavalBase, Headquarters, Facility, Location }
 
 pub struct Installations {
     /// By province.
@@ -39,7 +38,10 @@ pub struct Installations {
     pub allowances: Result<Vec<WingAllowance>, str>
     /// The lines `Counters: refused token: ..` of the report, without their beginning.
     pub refused_tokens: Vec<str>
-    gaps: Vec<InstallationGap>
+    /// The fleets of the country that looks, and the province that each calls home.
+    pub homes: Result<Vec<(u64, u32)>, str>
+    /// Why icons are missing, for each kind of icon with how many. Those of `Location` are whole lines, as the report has them.
+    pub gaps: Vec<(PlaceKind, str, u64)>
     bonds: Bonds
     priv harbors: HarborRoom
     priv buildings: BuildingRoom
@@ -50,7 +52,7 @@ pub struct Installations {
 }
 pub fn Installations.nothing() -> Installations {
     Installations {
-        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
+        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], homes: .Ok([]), gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
         places: LocationRoom { made_of: .None, gaps: [], rows: [], bytes: [], found: [], later: [] }, volunteers: VolunteerRoom.nothing()
     }
 }
@@ -71,6 +73,8 @@ priv const BUILDING_LEVEL: map.hour.NumberColumn = map.hour.number(.ProvinceBuil
 priv const FACILITY_FLAG: map.hour.NumberColumn = map.hour.number(.FacilityMapFlags, "flag")
 priv const STATE_LOCATIONS: map.hour.ByteColumn = map.hour.bytes(.StateCores, "strategic_locations")
 priv const PROVINCE_LOCATIONS: map.hour.ByteColumn = map.hour.bytes(.StateCores, "province_strategic_locations")
+priv const FLEET_OWNER: map.hour.NumberColumn = map.hour.number(.Fleets, "owner")
+const FLEET_HOME: map.hour.NumberColumn = map.hour.number(.Fleets, "home_base")
 priv const WORDS: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
 
 /// The columns that `build` reads. Its layer names them.
@@ -78,7 +82,7 @@ pub fn Installations.reads() -> Vec<record.file.Column> {
     let columns: Vec<record.file.Column> = [HARBOR_LIST.column, ORDER_NAVAL.column, MODEL_COUNTER.column, STATE_LOCATIONS.column, PROVINCE_LOCATIONS.column, WORDS.column]
     for own in [
         HARBOR_COUNTRY, HARBOR_LEVEL, HARBOR_UNREADABLE, PROVINCE_OWNER, PROVINCE_CONTROLLER, PROVINCE_STATE, DOCKYARDS, QUEUED_SHIP, MODEL_CRITICALS, ROSTER_OWNER, FORCE_PROVINCE, SHIP_FORCE, SHIP_STRENGTH
-        BUILDING_ORDINAL, BUILDING_FLAGS, BUILDING_COUNTRY, BUILDING_LEVEL, FACILITY_FLAG, FEATURE_MASK
+        BUILDING_ORDINAL, BUILDING_FLAGS, BUILDING_COUNTRY, BUILDING_LEVEL, FACILITY_FLAG, FEATURE_MASK, FLEET_OWNER, FLEET_HOME
     ] { columns.push(own.column) }
     for own in Bonds.name_reads() { columns.push(own) }
     for own in Bonds.tie_reads() { columns.push(own) }
@@ -104,12 +108,17 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
     out.bonds.read_numbers(hour)?
     out.bonds.read_relations(hour)?
     out.bonds.read_access(hour)?
+    let homes = try read_homes(hour, out.bonds, ours, mut out.harbors.rows)
+    out.homes = match move homes {
+        .Ok(all) => .Ok(all)
+        .Err(refused) => .Err(refused.why)
+    }
     read_harbors(hour, vision.seen, still, out.bonds, mut out.harbors, mut out.naval_bases, mut out.gaps)?
     if out.buildings.read_tokens(hour, parts.places)? { out.refused_tokens = out.buildings.tokens.refused.clone() }
     out.read_headquarters(hour, parts.places, basis, ours)?
     out.read_facilities(hour, parts.places, basis, ours)?
     out.read_locations(hour, basis)?
-    for gap in out.places.gaps { out.gaps.push(InstallationGap { tally: gap.tally, why: gap.why.clone(), count: gap.count }) }
+    for gap in out.places.gaps { out.gaps.push((gap.0, gap.1.clone(), gap.2)) }
     if given.mode().is(.StrategicAir) {
         let told = try out.volunteers.read(hour, ours, out.bonds, parts.volunteers)
         out.allowances = match move told {
@@ -119,15 +128,24 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
     } else { out.allowances = .Ok([]) }
 }
 
-/// Counts what is missing for the report. What is said of strategic locations belongs only to pictures that show them.
-fn Installations.tell(made: Installations, with_locations: bool, mut notes: SeaNotes) { for gap in made.gaps { if gap.tally != .MapIcons || with_locations { notes.count(gap.tally, gap.why, gap.count) } } }
+/// Which province each of our fleets calls home. One without a home is in no list.
+priv fn read_homes(hour: map.hour.Hour, bonds: Bonds, ours: u32, mut rows: Vec<u32>) -> Vec<(u64, u32)> fails { map.hour.Withheld } {
+    let fleets = hour.whole(.Fleets)?
+    let (owners, homes) = (fleets.numbers(FLEET_OWNER)?, fleets.numbers(FLEET_HOME)?)
+    let out: Vec<(u64, u32)> = []
+    for row in fleets.there(mut rows) {
+        let home = cell(homes, row.to_u64()).to_u32()
+        if home != 0 && bonds.links.slot(cell(owners, row.to_u64()).to_u32()) == .Some(ours) { out.push((fleets.key(row.to_u64()).low, home)) }
+    }
+    out
+}
 
-priv fn note_gap(mut gaps: Vec<InstallationGap>, tally: Tally, why: str, more: u64) {
-    for at in 0..gaps.len() { if gaps[at].tally == tally && gaps[at].why == why {
-        gaps[at].count += more
+priv fn note_gap(mut gaps: Vec<(PlaceKind, str, u64)>, kind: PlaceKind, why: str, more: u64) {
+    for at in 0..gaps.len() { if gaps[at].0 == kind && gaps[at].1 == why {
+        gaps[at].2 += more
         return
     } }
-    gaps.push(InstallationGap { tally, why: why.clone(), count: more })
+    gaps.push((kind, why.clone(), more))
 }
 
 // Naval bases.
@@ -144,7 +162,7 @@ priv fn HarborRoom.nothing() -> HarborRoom {
     HarborRoom { rows: [], bytes: [], waiting: [], base: record.tables.domains.presentation.NavalBaseRow { province: 0, country: 0, level: 0, healthy_level: 0, countries: [], countries_unreadable: false, country_tags: .NotRecorded } }
 }
 
-priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: map.counters.base.Counters, bonds: Bonds, mut room: HarborRoom, mut icons: Vec<NavalBaseIcon>, mut gaps: Vec<InstallationGap>) fails { map.hour.Withheld } {
+priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: map.counters.base.Counters, bonds: Bonds, mut room: HarborRoom, mut icons: Vec<NavalBaseIcon>, mut gaps: Vec<(PlaceKind, str, u64)>) fails { map.hour.Withheld } {
     let provinces = hour.whole(.Provinces)?
     let .Some(bases) = recorded(hour, .NavalBases)? else { return }
     let (countries, levels) = (bases.numbers(HARBOR_COUNTRY)?, bases.numbers(HARBOR_LEVEL)?)
@@ -162,7 +180,7 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
         let row = room.rows[at].to_u64()
         let province = bases.key(row).low.to_u32()
         if still.port(province) is .None {
-            note_gap(mut gaps, .NavalBases, "the content has no port building slot or unit-stack slot 19 in its province", 1)
+            note_gap(mut gaps, .NavalBase, "the content has no port building slot or unit-stack slot 19 in its province", 1)
             continue
         }
         room.base.province = province
@@ -171,7 +189,7 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
         room.base.countries_unreadable = cell(unreadable, row) != 0
         if lists.value(row, mut room.bytes) is .Some(list) { take_numbers(list, mut room.base.countries) } else { room.base.countries.clear() }
         let .Some(country) = bonds.links.slot(room.base.country) else {
-            note_gap(mut gaps, .NavalBases, "the base's country is unresolved", 1)
+            note_gap(mut gaps, .NavalBase, "the base's country is unresolved", 1)
             continue
         }
         let holder: Option<(u32, u32)> = if provinces.find(key_of(province.to_u64())) is .Some(place) { .Some((cell(owners, place).to_u32(), cell(controllers, place).to_u32())) } else { .None }
@@ -183,7 +201,7 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
             roster = .Some(if place is .Some(found) { cells.value(found, mut room.bytes) ?? [] } else { [] })
         }
         match (try base_frame(seen, bonds, room.base, ground, roster, { unit => byte_in_port(seen, bonds, forces, leaders, unit) })) {
-            .Err(refused) => note_gap(mut gaps, .NavalBases, refused.why, 1)
+            .Err(refused) => note_gap(mut gaps, .NavalBase, refused.why, 1)
             .Ok((frame, enabled)) => {
                 let capacity: Result<Option<record.derive.naval.Capacity>, str> = .Ok(.None)
                 if detail is .None { capacity = .Err("txt_capacity is withheld: the naval port intel level is unknown") }
@@ -542,7 +560,7 @@ priv fn Installations.read_facilities(mut out: Installations, hour: map.hour.Hou
         let decided = try facility_in(province, places, out.buildings.tokens, buildings, whole, unnamed, controller, out.bonds, ours, stack_at(basis, province, map.base.STANDSTILL))
         match decided {
             .Ok(found) => if found is .Some(own) { out.facilities.push(PlaceIcon { province, place: own.1, sprite: "$FACILITY_SPRITE${places.specialties[own.0]}" }) }
-            .Err(refused) => note_gap(mut out.gaps, .Facilities, refused.why, 1)
+            .Err(refused) => note_gap(mut out.gaps, .Facility, refused.why, 1)
         }
     }
 }
@@ -581,7 +599,7 @@ priv fn facility_in(province: u32, places: BuildingPlaces, tokens: PlaceTokens, 
 /// Where they stand, until one of the tables behind them changes.
 priv struct LocationRoom {
     made_of: Option<(u64, [map.hour.LastChange; 3])>
-    gaps: Vec<InstallationGap>
+    gaps: Vec<(PlaceKind, str, u64)>
     rows: Vec<u32>
     bytes: Vec<u8>
     /// Province and token in the order in which the game lists them: first those of provinces, then those of states.
@@ -602,14 +620,14 @@ priv fn Installations.read_locations(mut out: Installations, hour: map.hour.Hour
     out.locations.clear()
     let window = map.gui.files.STRATEGIC_LOCATION_WINDOW
     if hour.seen(.StateCores)? is .Unavailable { reason } {
-        note_gap(mut out.places.gaps, .MapIcons, "$window: strategic location icons are not drawn: StateCores is unavailable ($reason)", 1)
+        note_gap(mut out.places.gaps, .Location, "$window: strategic location icons are not drawn: StateCores is unavailable ($reason)", 1)
         return
     }
-    if !is_whole(hour, .StateCores)? { note_gap(mut out.places.gaps, .MapIcons, "$window: strategic location icons may be missing: StateCores is truncated", 1) }
+    if !is_whole(hour, .StateCores)? { note_gap(mut out.places.gaps, .Location, "$window: strategic location icons may be missing: StateCores is truncated", 1) }
     let .Some(table) = cores else { return }
     let (unrecorded, unplaced) = out.places.gather(table, provinces)?
-    if unrecorded > 0 { note_gap(mut out.places.gaps, .MapIcons, "$window: $unrecorded states' strategic locations are not recorded, so their icons are not drawn", 1) }
-    if unplaced > 0 { note_gap(mut out.places.gaps, .MapIcons, "$window: $unplaced state strategic locations anchor on a province whose state is not recorded (Provinces), so they are not drawn", 1) }
+    if unrecorded > 0 { note_gap(mut out.places.gaps, .Location, "$window: $unrecorded states' strategic locations are not recorded, so their icons are not drawn", 1) }
+    if unplaced > 0 { note_gap(mut out.places.gaps, .Location, "$window: $unplaced state strategic locations anchor on a province whose state is not recorded (Provinces), so they are not drawn", 1) }
     let last: Option<u32> = .None
     for at in 0..out.places.found.len() {
         let (province, _, token) = out.places.found[at]
@@ -617,7 +635,7 @@ priv fn Installations.read_locations(mut out: Installations, hour: map.hour.Hour
         if last == .Some(province) { continue }
         last = .Some(province)
         let .Some(place) = stack_at(basis, province, map.base.VICTORY_POINT) else {
-            note_gap(mut out.places.gaps, .MapIcons, "$window is not placed: its province has no victory-point anchor", 1)
+            note_gap(mut out.places.gaps, .Location, "$window is not placed: its province has no victory-point anchor", 1)
             continue
         }
         let name: Option<str> = .None
@@ -625,7 +643,7 @@ priv fn Installations.read_locations(mut out: Installations, hour: map.hour.Hour
             if held.bytes(WORDS)?.value(row, mut out.places.bytes) is .Some(bytes) { name = spelling_in(bytes) }
         }
         let .Some(text) = name else {
-            note_gap(mut out.places.gaps, .MapIcons, "$window is not drawn: its first location has no recorded spelling (LexicalTokens)", 1)
+            note_gap(mut out.places.gaps, .Location, "$window is not drawn: its first location has no recorded spelling (LexicalTokens)", 1)
             continue
         }
         out.locations.push(PlaceIcon { province, place, sprite: "$LOCATION_SPRITE$text" })

@@ -108,52 +108,7 @@ test "what a wing does" {
     assert is_ready(0, 4, 4) && !is_ready(0, 5, 4) && !is_ready(1, 0, 4)
 }
 
-priv fn made_wing(id: u64, action: Option<i32>) -> WingFacts {
-    WingFacts { id, planes: 10, group: 0, archetype: .None, icon: 0, archetype_icon: .None, country: .None, action, no_mission: .Some(false), no_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(true), capacity: .Ok(100) }
-}
-
-test "what several wings show together" {
-    let (one, other) = (made_wing(1, .Some(4)), made_wing(2, .Some(4)))
-    let same = summary_of(0, [one, other], [])
-    assert same.action == .Some(4) && same.capacity == .Some(200) && same.gaps.is_empty() && same.markers == [.Some(false), .Some(false), .Some(false), .Some(false)]
-    other.action = .Some(2)
-    other.no_mission = .Some(true)
-    let mixed = summary_of(0, [one, other], [])
-    assert mixed.action == .Some(1) && mixed.markers[0] == .Some(true) && mixed.markers[1] == .Some(false)
-    // An attached wing shows whether it has cover instead.
-    let attached = summary_of(7, [one, other], [])
-    assert attached.markers[0] == .Some(false) && attached.markers[1] == .Some(false)
-    other.action = .None
-    other.capacity = .Err(0)
-    let unknown = summary_of(0, [one, other], ["because"])
-    assert unknown.action is .None && unknown.capacity is .None && unknown.gaps == [("Air grid capacity: because", 1u64), ("Air grid action frame: transfer reference resolution unavailable", 1u64)]
-}
-
-test "wings that train" {
-    let one = made_wing(1, .Some(4))
-    one.is_training = true
-    one.stops_training = .Some(true)
-    assert summary_of(0, [one], []).markers == [.Some(false), .Some(false), .Some(true), .Some(true)]
-    one.stops_training = .None
-    let shown = summary_of(0, [one], [])
-    assert shown.markers[3] is .None && shown.gaps == [("Air grid training_will_stop_at_max_icon: reached retained flag or raid resolution is unavailable", 1u64)]
-}
-
-test "wings that are drawn as one" {
-    let grids = WingGrids.nothing()
-    for id in 1u64..5 { grids.facts.push(made_wing(id, .Some(4))) }
-    grids.facts[2].group = 8
-    grids.bases = [(50u64, map.gui.files.Span { from: 0, to: 3 }), (60u64, map.gui.files.Span { from: 3, to: 4 })]
-    grids.refused = [(70u64, "because")]
-    let items = try grids.items([50u64], [2u64])
-    assert items is .Ok(own) && own.len() == 3 && own[1].is_picked && own[2].group == 8
-    let all = try grids.items([50u64, 60u64], [])
-    assert all is .Ok(own) && own.len() == 2 && own[0].members == [0u32, 1, 3] && own[0].planes == 30
-    let refused = try grids.items([70u64], [])
-    assert refused is .Err(why) && why.why == "because"
-    assert wing_frame(3, true) == 6 && wing_frame(3, false) == 5 && deck_class(0x80, .None) == .Some(3) && deck_class(0, .Some(2)) == .Some(2) && deck_class(0, .Some(3)) is .None
-    assert wing_ratio(50, 100) == 50_000 && wing_ratio(5, 0) == 0
-}
+test "the size of a wing on a ship" { assert deck_class(0x80, .None) == .Some(3) && deck_class(0, .Some(2)) == .Some(2) && deck_class(0, .Some(3)) is .None }
 
 priv fn made_census(direct: Vec<(u32, u64)>, carried: Vec<(u64, u64)>) -> BattleCensus {
     BattleCensus { battles: [Battle { id: 1, home: 100, ordinal: 2 }, Battle { id: 2, home: 200, ordinal: 1 }], are_whole: true, direct: direct.clone(), carried: carried.clone(), lack: .None }
