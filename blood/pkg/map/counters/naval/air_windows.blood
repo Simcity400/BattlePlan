@@ -123,7 +123,8 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
     }
     windows.seen.clear()
     windows.owners.clear()
-    let is_strategic = now.options.mode.shows().priorities == .StrategicAir
+    // The app draws them into one batch with the marks of the navy, and leaves them out with those.
+    let is_strategic = now.options.mode.shows().priorities == .StrategicAir && now.options.overlay.naval_markers
     let has_windows = !windows.view_.pools.is_empty() && !windows.view_.pools[0].live.is_empty()
     if !is_strategic && !has_windows {
         windows.view_.drawn.clear()

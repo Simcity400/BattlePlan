@@ -313,7 +313,7 @@ priv fn SiteWindows.draw(mut windows: SiteWindows, own: DrawnSite, now: Picture,
         if windows.families[at].grids[slot].wings.settle(mut windows.kit, now, made, tick, mut canvas.walk) { windows.are_wings_running = true }
         windows.families[at].grids[slot].wings.place(mut windows.families[at].view_.pools[0].instances[slot], spots.grid, version)
         if windows.families[at].grids[slot].wings.placed is .Some(placed) { version = stamped(version, placed) }
-        if made.air_missions is .Some(air) { windows.families[at].grids[slot].wings.tell(air.grids, "", icon.window(), icon.grid() ?? "", mut canvas.notes) }
+        if made.air_missions is .Some(air) { windows.families[at].grids[slot].wings.tell(air.grids, icon.window(), icon.grid() ?? "", mut canvas.notes) }
     }
     let painted = try windows.families[at].view_.paint(map.gui.sprites.Drawn { version, ..own.own }, now.art.art, mut batch)
     if painted is .Err(lacking) {

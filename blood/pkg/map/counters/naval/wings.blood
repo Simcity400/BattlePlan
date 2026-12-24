@@ -127,14 +127,14 @@ fn WingItem.signs(item: WingItem) -> [Option<bool>; 4] {
 }
 priv const SIGN_NAMES: [str; 4] = ["no_mission", "no_region", "training", "training_will_stop_at_max_icon"]
 /// Counts what a counter of wings leaves out. There is nearly always nothing.
-fn WingItem.tell(item: WingItem, before: str, mut notes: SeaNotes) {
-    if item.shown_action() is .None { notes.count(.MapIcons, "${before}Air grid action frame: transfer reference resolution unavailable", 1) }
+fn WingItem.tell(item: WingItem, mut notes: SeaNotes) {
+    if item.shown_action() is .None { notes.count(.MapIcons, "Air grid action frame: transfer reference resolution unavailable", 1) }
     let signs = item.signs()
-    for at in 0u64..4 { if signs[at] is .None { notes.count(.MapIcons, "${before}Air grid ${SIGN_NAMES[at]}: reached retained flag or raid resolution is unavailable", 1) } }
+    for at in 0u64..4 { if signs[at] is .None { notes.count(.MapIcons, "Air grid ${SIGN_NAMES[at]}: reached retained flag or raid resolution is unavailable", 1) } }
     if item.group == 0 { return }
     match item.colour {
-        .NotRecorded => notes.count(.MapIcons, "${before}Air grid group marker: current group colour is unavailable", 1)
-        .NotFinite => notes.count(.MapIcons, "${before}Air grid group marker: orders group ${item.group}'s colour (OrdersGroupPlans) has non-finite components", 1)
+        .NotRecorded => notes.count(.MapIcons, "Air grid group marker: current group colour is unavailable", 1)
+        .NotFinite => notes.count(.MapIcons, "Air grid group marker: orders group ${item.group}'s colour (OrdersGroupPlans) has non-finite components", 1)
         .Known(_) => ()
     }
 }
@@ -155,7 +155,8 @@ priv struct WingSpots {
     flag: map.gui.files.Spot
     bar: map.gui.files.Spot
 }
-priv struct NoElement { why: str }
+/// A window lacks an element that its code writes to.
+struct NoElement { why: str }
 priv fn wing_spot(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { NoElement } {
     let .Some(own) = window.find(window.root(), kind, name) else { fail NoElement { why: "Air wing counter has no $name" } }
     own
@@ -239,11 +240,14 @@ struct WingGrid {
     refused: str
     /// Whether anybody asked for wings here.
     is_offered: bool
+    /// What a counter of ships was given last, and why it could not show it: `NavyKit.put_wings`.
+    made_of: Option<u64>
+    fault: str
     /// The number of all that was put into the holder, and of what stands there.
     shows: u64
     placed: Option<u64>
 }
-fn WingGrid.nothing() -> WingGrid { WingGrid { items: [], wings: [], tiles: [], refused: "", is_offered: false, shows: 0, placed: .None } }
+fn WingGrid.nothing() -> WingGrid { WingGrid { items: [], wings: [], tiles: [], refused: "", is_offered: false, made_of: .None, fault: "", shows: 0, placed: .None } }
 
 /// Takes the wings of some bases, those of the first one first, and puts them behind counters.
 fn WingGrid.gather(mut grid: WingGrid, made: WingGrids, bases: [u64], picked: [u64]) {
@@ -411,27 +415,31 @@ fn WingGrid.place(mut grid: WingGrid, mut around: map.gui.files.Instance, spot: 
     grid.placed = .Some(shows)
     let tiles: view Vec<WingTile> = grid.tiles
     let count = std.num.min(grid.items.len(), tiles.len())
-    around.place_items({ mut out =>
-        out.clear_placed()
-        if holder_of(out, own) is .Some(holder) {
-            for at in 0..count { if tiles[at].instance.layout() is .Some(item) { out.place(holder, tiles[at].place, item) } }
-        }
-    })
+    around.place_items({ mut out => put_wing_tiles(tiles, count, mut out, own) })
+}
+/// The same for a layout that is made anew in every picture, because the pointer lies on the window.
+fn WingGrid.put_into(grid: WingGrid, mut out: map.gui.files.Layout, spot: Option<map.gui.files.Spot>) {
+    if grid.items.is_empty() { return }
+    if spot is .Some(own) { put_wing_tiles(grid.tiles, std.num.min(grid.items.len(), grid.tiles.len()), mut out, own) }
+}
+priv fn put_wing_tiles(tiles: Vec<WingTile>, count: u64, mut out: map.gui.files.Layout, spot: map.gui.files.Spot) {
+    out.clear_placed()
+    let .Some(holder) = holder_of(out, spot) else { return }
+    for at in 0..count { if tiles[at].instance.layout() is .Some(item) { out.place(holder, tiles[at].place, item) } }
 }
 
-/// Counts what the grid leaves out, in every picture. `name` and `grid_name` are those of the window around it and of its grid; `before` stands
-/// before every line, empty for a base.
-fn WingGrid.tell(grid: WingGrid, made: WingGrids, before: str, name: str, grid_name: str, mut notes: SeaNotes) {
+/// Counts what the grid leaves out, in every picture. `name` and `grid_name` are those of the window around it and of its grid.
+fn WingGrid.tell(grid: WingGrid, made: WingGrids, name: str, grid_name: str, mut notes: SeaNotes) {
     if !grid.is_offered { return }
-    if !grid.refused.is_empty() { notes.count(.MapIcons, "$before$name $grid_name withheld: ${grid.refused}", 1) }
+    if !grid.refused.is_empty() { notes.count(.MapIcons, "$name $grid_name withheld: ${grid.refused}", 1) }
     for at in 0..grid.items.len() {
-        grid.items[at].tell(before, mut notes)
-        if at < grid.tiles.len() { for line in grid.tiles[at].lacking { notes.count(.MapIcons, "$before$line", 1) } }
+        grid.items[at].tell(mut notes)
+        if at < grid.tiles.len() { for line in grid.tiles[at].lacking { notes.count(.MapIcons, line, 1) } }
     }
     if made.capacity_gaps.is_empty() { return }
     for own in grid.wings {
         let wing = made.wings[own.0.to_u64()]
-        for (about, why) in made.capacity_gaps { if about == wing { notes.count(.MapIcons, "${before}Air grid capacity: $why", 1) } }
+        for (about, why) in made.capacity_gaps { if about == wing { notes.count(.MapIcons, "Air grid capacity: $why", 1) } }
     }
 }
 
