@@ -1,0 +1,191 @@
+namespace codec.webp.mask
+
+/// A made plane: `value` of each pixel's column, row and a number that follows no pattern.
+fn drawn(width: u64, height: u64, value: |u64, u64, u64| -> u8) -> Vec<u8> {
+    let plane: Vec<u8> = []
+    let chance: u64 = 1
+    for y in 0..height {
+        for x in 0..width {
+            chance = chance * 48271 % 0x7fff_ffff
+            plane.push(value(x, y, chance >> 8))
+        }
+    }
+    plane
+}
+
+/// Planes that go through all parts of the packer, and the length and FNV-1a sum of what libwebp 1.5.0 makes of each.
+priv fn known() -> Vec<(u64, u64, Vec<u8>, u64, u64)> {
+    let two = [0u8, 255]
+    let ways: [u64; 16] = [0, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0]
+    [
+        // Blocks as a film has them, also moved against the packed bytes.
+        (72, 48, drawn(72, 48) { x, y, _ => two[ways[(x / 8 * 5 + y / 8 * 3) % 16]] }, 31, 3044644626089071495)
+        (90, 50, drawn(90, 50) { x, y, _ => two[ways[((x + 2) / 8 * 7 + (y + 4) / 8 * 3) % 16]] }, 54, 6993662600146723223)
+        // One value.
+        (40, 30, drawn(40, 30) { _, _, _ => 0 }, 9, 12200032283263876090)
+        (13, 5, drawn(13, 5) { _, _, _ => 255 }, 10, 1010010268871464574)
+        // Copies from nearby are shorter.
+        (200, 60, drawn(200, 60) { x, y, _ => if (x + 3 * y) % 23 < 9 { 255 } else { 0 } }, 104, 17028680684193967032)
+        (300, 70, drawn(300, 70) { x, y, chance => if (x / 8 + y) % 7 < 3 || chance % 400 == 0 { 255 } else { 0 } }, 155, 6336753659565159960)
+        // Thirteen values and a color cache.
+        (64, 40, drawn(64, 40) { x, y, _ => (x / 16 * 7 + y / 8 * 5).to_u8() % 13 }, 67, 1357033833645432586)
+        // Two clusters of tiles.
+        (520, 96, drawn(520, 96) { x, _, chance => if chance % (2 + x / 260 * 40) == 0 { 255 } else { 0 } }, 3946, 687554608128916804)
+        // Many values: guessed from the neighbours, as they are, and through a filter.
+        (48, 32, drawn(48, 32) { x, y, chance => (x / 8 * 40 + y / 8 * 9 + chance % 3).to_u8() }, 517, 13555491947210113906)
+        (40, 32, drawn(40, 32) { _, _, chance => ((chance % 21) * (chance % 21) / 2).to_u8() }, 726, 14916668120071647560)
+        (64, 64, drawn(64, 64) { x, y, _ => std.num.min((x * x + y * y) / 32, 255).to_u8() }, 179, 16880689561336627079)
+    ]
+}
+
+test "planes are packed as libwebp packs them" {
+    // One room for all of them, so nothing may be left over from the plane before.
+    let room = Room.new()
+    for case in known() {
+        let packed = pack(case.2, case.0, case.1, mut room)
+        let sum: u64 = 0xcbf2_9ce4_8422_2325
+        for one in packed { sum = (sum ^ one.to_u64()).wrapping_mul(0x100_0000_01b3) }
+        assert (case.0, case.1, packed.len(), sum) == (case.0, case.1, case.3, case.4)
+    }
+}
+
+test "what does not get shorter is not packed" {
+    let plane = drawn(4, 4) { _, _, chance => chance.to_u8() }
+    let packed = pack(plane, 4, 4, mut Room.new())
+    assert packed.len() == 17 && packed[0] & 3 == 0
+}
+
+@budget(max_heap_allocs: 1)
+priv fn with_memory_for_the_answer_only(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> { pack(plane, width, height, mut room) }
+
+test "a room keeps its memory" {
+    let room = Room.new()
+    let plane = drawn(400, 300) { x, y, chance => if (x / 8 * 5 + y / 8 * 3) % 7 < 3 || chance % 90 == 0 { 255 } else { 0 } }
+    // Lists of tokens change places, so it takes some rounds until each is long enough.
+    let first = pack(plane, 400, 300, mut room)
+    for _ in 0..4 { let _ = pack(plane, 400, 300, mut room) }
+    assert first == with_memory_for_the_answer_only(plane, 400, 300, mut room)
+}
+
+test "the first and the last change are found wherever they are" {
+    let im = Image.new()
+    im.begin(80, 1, 0)
+    for change in 0..80u64 {
+        im.begin(80, 1, 0)
+        for k in 0..im.low.len() { im.low[k] = if k == change { 9 } else { (k % 3).to_u8() } }
+        for from in 3..44u64 {
+            let plain = from
+            while plain < 70 && im.low[plain] == im.low[plain - 3] { plain += 1 }
+            assert im.next_change(3, from, 70) == plain
+            plain = 70
+            while plain > from && im.low[plain - 1] == im.low[plain - 4] { plain -= 1 }
+            assert im.agrees_since(3, from, 70) == plain
+        }
+    }
+    // In an image of two channels a change in either counts.
+    im.begin(80, 1, 0)
+    im.widen(16)
+    for k in 0..80u64 { im.low[k] = if k == 60 { 1 } else { 0 } }
+    im.high[40] = 1
+    im.find_runs()
+    assert im.runs == [0u32, 40, 41, 60, 61, 80] && im.values == [0u16, 1, 256]
+    assert im.next_change(1, 5, 80) == 40 && im.agrees_since(1, 5, 60) == 42 && im.color(256) == 0x1_0000
+}
+
+/// `find_nearby` as libwebp does it: every pixel asks all places, or only the fresh ones if the match of the pixel before goes on.
+priv fn plain_nearby(im: Image, matches: Vec<Match>) -> Vec<(u64, u64)> {
+    let near = Nearby.from_width(im.width)
+    let out: Vec<(u64, u64)> = [(0, 0)]
+    let here: u64 = 0
+    for at in 1..im.count {
+        while matches[here + 1].start.to_u64() <= at { here += 1 }
+        let m = matches[here]
+        let known = false
+        if m.length(at) == LONGEST { for k in 0..near.count { known = known || near.back[k] == m.back.to_u64() } }
+        let (back, length) = out[at - 1]
+        let goes_on = length > 1 && length < LONGEST
+        if known {
+            back = m.back.to_u64()
+            length = LONGEST
+        } else {
+            length = if goes_on { length - 1 } else { 0 }
+            for k in 0..(if goes_on { near.fresh_count } else { near.count }) {
+                let other = near.back[if goes_on { near.fresh[k] } else { k }]
+                if other > at { continue }
+                let same: u64 = 0
+                while same < LONGEST && at + same < im.count && im.low[at + same] == im.low[at + same - other] { same += 1 }
+                if same > length {
+                    back = other
+                    length = same
+                }
+            }
+        }
+        out.push(if length <= 4 { (0, 0) } else { (back, length) })
+    }
+    out
+}
+
+test "the matches nearby are those that libwebp finds pixel by pixel" {
+    let im = Image.new()
+    let search = Search.new()
+    let matches: Vec<Match> = []
+    let nearby: Vec<Match> = []
+    // Periods that no place nearby has, but multiples of them have, of which the one with the shorter code comes later; then noise.
+    for case in [(13u64, 460u64, 5u64, 1_000_000u64), (13, 460, 5, 900), (9, 700, 7, 3000), (30, 40, 3, 20), (6, 60, 11, 40), (2, 90, 4, 9)] {
+        im.begin(case.0, case.1, 0)
+        let values = drawn(case.0, case.1) { _, _, chance => if chance % case.3 == 0 { 99 } else { (chance % 3).to_u8() } }
+        for at in 0..im.count { im.low[at] = if at < case.2 || values[at] == 99 { values[at] } else { im.low[at - case.2] } }
+        im.find_runs()
+        search.run(im, IMAGE_EFFORT, mut matches)
+        find_nearby(im, matches, mut nearby)
+        let here: u64 = 0
+        let plain = plain_nearby(im, matches)
+        for at in 0..im.count {
+            while nearby[here + 1].start.to_u64() <= at { here += 1 }
+            assert (at, nearby[here].back.to_u64(), nearby[here].length(at)) == (at, plain[at].0, plain[at].1)
+        }
+    }
+}
+
+test "codes are the shortest within their limit, and libwebp's among equal ones" {
+    let bench = Workbench.new()
+    // Of symbols with the same count the last ones are joined first, and before two that are joined already.
+    bench.set_lengths([1u32, 1, 2, 2, 2, 0, 4], 15)
+    assert bench.lengths[..7] == [3u8, 3, 2, 3, 3, 0, 2]
+    // Counts that grow like this would give 23 bits.
+    let counts: Vec<u32> = [1, 1]
+    while counts.len() < 24 { counts.push(counts[counts.len() - 1] + counts[counts.len() - 2]) }
+    for most in [7u8, 15] {
+        bench.set_lengths(counts, most)
+        let filled: u32 = 0
+        for length in bench.lengths[..24] {
+            assert length > 0 && length <= most
+            filled += 1u32 << (15 - length).to_u32()
+        }
+        assert filled == 1u32 << 15
+    }
+}
+
+test "logarithms change their way where libwebp's do" {
+    let known: [(u32, u32, u64); 8] = [
+        (0, 0, 0), (255, 67061497, 17100681785), (256, 67108864, 17179869184), (4095, 100615929, 412203762300), (4097, 100666250, 412429625915)
+        (65535, 134217451, 8795940669900), (65536, 134217728, 8796093022208), (1000003, 167198152, 167198653454192)
+    ]
+    for (x, whole, times) in known {
+        assert (x, log2(x), x_log2(x)) == (x, whole, times)
+    }
+}
+
+test "logarithms of large counts are the C runtime's" {
+    // Every 331st number up to 2^24, then those for which it rounds in its own way: a sum over both logarithms, asked of ucrtbase.dll.
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let x: u32 = 65_536
+    while x <= 1 << 24 {
+        sum = with_logs(sum, x)
+        x += 331
+    }
+    for odd in ODD { sum = with_logs(sum, odd.unsigned_abs()) }
+    assert sum == 16227625433916756151
+}
+
+priv fn with_logs(sum: u64, x: u32) -> u64 { ((sum ^ x_log2(x)).wrapping_mul(0x100_0000_01b3) ^ log2(x).to_u64()).wrapping_mul(0x100_0000_01b3) }
