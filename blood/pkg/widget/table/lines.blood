@@ -171,6 +171,13 @@ priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, is_on: 
 }
 priv fn rank_words(rank: u32, is_tied: bool) -> str { if is_tied { "=$rank" } else { "$rank" } }
 
+/// The place of a row in the ranking, or that it has none.
+priv fn draw_rank(given: LineGiven, rules: RowRules, cx: widget.core.Cx) -> Option<Piece> needs { draw.text.Measure } {
+    if !given.is_unranked && !(rules.fit.rank_width > 0.0 && given.rank > 0) { return .None }
+    let st = cx.styles.table
+    let line = cx.shape(if given.rank > 0 { rank_words(given.rank, given.is_tied) } else { value.missing.BLANK.clone() }, st.rank_font, .None)
+    .Some(text_piece(given.x + cx.space(.Xs), 0.0, given.height, move line, cx.ink(st.rank_ink)))
+}
 /// A row with all of its cells. `nexts`: those of the next hour that bars grow into.
 priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let cx = at.cx
@@ -209,10 +216,7 @@ priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawi
     }
     if given.is_unranked { out.shown.push((.Rank, .Withheld)) }
     if at.rules.fit.rank_width > 0.0 && given.rank > 0 { out.shown.push((.Rank, .Exact)) }
-    if given.is_unranked || at.rules.fit.rank_width > 0.0 && given.rank > 0 {
-        let line = cx.shape(if given.rank > 0 { rank_words(given.rank, given.is_tied) } else { value.missing.BLANK.clone() }, st.rank_font, .None)
-        out.rank = .Some(text_piece(band.x0 + cx.space(.Xs), 0.0, band.y1, move line, cx.ink(st.rank_ink)))
-    }
+    out.rank = draw_rank(given, at.rules, cx)
     for i in 0..at.rules.fit.cols.len() {
         let col = at.rules.fit.cols[i]
         if given.lit.cell == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } }

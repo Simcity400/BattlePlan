@@ -23,7 +23,21 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
             if pen.past is .Same && own.is_ghost == at.is_ghost && own.height == at.height {
                 if own.given.lit != lit { given = .Some(LineGiven { lit, ..own.given.clone() }) }
             } else { given = .Some(give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)) }
-            let is_kept = if given is .Some(now) { own.given == now && own.catch_up(entry, laid, from, pen.past, mut pen.serial, cx) } else { true }
+            let is_kept = true
+            if given is .Some(now) {
+                // The rank stands by itself: a row that only goes up or down keeps its cells.
+                let has_other_rank = own.given.rank != now.rank || own.given.is_tied != now.is_tied || own.given.next_rank != now.next_rank
+                is_kept = (own.given.rank > 0) == (now.rank > 0)
+                own.given.rank = now.rank
+                own.given.is_tied = now.is_tied
+                own.given.next_rank = now.next_rank
+                is_kept = is_kept && own.given == now && own.catch_up(entry, laid, from, pen.past, mut pen.serial, cx)
+                if is_kept && has_other_rank {
+                    own.drawing.rank = draw_rank(own.given, laid.rules, cx)
+                    pen.serial += 1
+                    own.serial = pen.serial
+                }
+            }
             if is_kept {
                 pen.placed.push(Placed { line: at.line, entry, keys: own.keys.at(key, index), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
                 return
@@ -169,10 +183,12 @@ priv fn give_row(mut given: LineGiven, from: TableGiven, laid: Laid, mut familie
     let end = laid.order.panes[pane].1
     let is_by_date = if model.spec.log is .Some(log) { log.by_date } else { false }
     given.has_rule = line + 1 < end && (if is_by_date { info.is_live || ends_day(model, laid.order, line, end) } else { lines[line + 1].level <= 1 })
-    given.rank = entry.rank
-    given.is_tied = entry.rank > 0 && (line > 0 && shares_rank(lines[line - 1], entry) || line + 1 < lines.len() && shares_rank(lines[line + 1], entry))
+    if laid.rules.fit.rank_width > 0.0 || laid.rules.fit.is_rank_folded {
+        given.rank = entry.rank
+        given.is_tied = entry.rank > 0 && (line > 0 && shares_rank(lines[line - 1], entry) || line + 1 < lines.len() && shares_rank(lines[line + 1], entry))
+        if row < laid.next_ranks.len() { given.next_rank = laid.next_ranks[row] }
+    }
     given.is_unranked = laid.rules.fit.rank_width > 0.0 && laid.order.unranked is .Some(_) && entry.level == 1 && !info.is_total
-    if row < laid.next_ranks.len() { given.next_rank = laid.next_ranks[row] }
     if info.is_branch && families.opens(row) { given.open = .Some(if laid.defaults is .Some(_) { laid.opened.lookup(key) ?? false } else { model.is_open(row, laid.opened) }) }
     given.is_followed = model.spec.emphasis && model.spec.followed == .Some(key.clone())
     given.series = laid.series.slot(key)
