@@ -21,6 +21,16 @@ fn Readable.end_before(mut readable: Readable, hour: i32) {
     if count == 0 || readable.stretches[count - 1].1 < hour { return }
     if readable.stretches[count - 1].0 >= hour { readable.stretches.truncate(count - 1) } else { readable.stretches[count - 1].1 = hour - 1 }
 }
+/// Something damaged hides these hours.
+fn Readable.cut(mut readable: Readable, first: i32, last: i32) {
+    readable.has_lost = true
+    let left: Vec<(i32, i32)> = []
+    for stretch in readable.stretches {
+        if stretch.0 < first { left.push((stretch.0, std.num.min(stretch.1, first - 1))) }
+        if stretch.1 > last { left.push((std.num.max(stretch.0, last + 1), stretch.1)) }
+    }
+    readable.stretches = left
+}
 fn Readable.is_whole(readable: Readable) -> bool { !readable.has_lost }
 /// The same because something is damaged.
 fn Readable.lose_from(mut readable: Readable, hour: i32) {

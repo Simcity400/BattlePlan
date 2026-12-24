@@ -58,7 +58,7 @@ priv fn parted(on: record.file.Recording, every: i32, mut unpacker: record.file.
     (differ, sweeps[0].noted.len(), dark, sweeps[0].stood)
 }
 /// Writes other bytes into the file that is open.
-priv fn write_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn write_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let again = std.sys.Fs.open("r", .Truncate)?
     defer std.sys.Fs.close_quiet(move again)
     std.sys.Fs.write_all(again, bytes)?

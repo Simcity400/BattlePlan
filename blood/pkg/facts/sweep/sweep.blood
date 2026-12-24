@@ -38,13 +38,18 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
     let (starting, keyed) = starting_tables(recording.container, run, tables, mut unpacker)?
     let past = Past.new(move starting)
     let walks = walks_of(run, tables, past.tables, keyed)
+    let logs: Vec<LogWalk> = []
+    for table in 0..tables.len() { if keyed[table] && is_log(run, tables[table].table) { logs.push(LogWalk.new(table, first, through)) } }
+    past.logs = [LogHours { table: log.table, born: [] } for log in logs]
     let stands: Vec<facts.kit.Stand> = [table.stand for table in past.tables.held]
     let hour = first
     let years = record.file.year_of(first, through)
+    let remembered = first
     for year in 0..=years {
         read_year(recording.container, run, tables, year, mut walks, mut unpacker)?
         let end = if year == years { through } else { year_start(first, year + 1) - 1 }
-        let standings = standings_within(run, tables, walks, keyed, (hour, end), mut stands)
+        read_logs(recording.container, run, tables, std.num.min(remembered, hour.saturating_sub(1)), end, mut logs, mut past)?
+        let standings = standings_within(run, tables, readables(walks, logs), keyed, (hour, end), mut stands)
         let next_standing: u64 = 0
         while hour <= end {
             past.begin(hour, first)
@@ -53,9 +58,10 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
                 next_standing += 1
             }
             for walk in mut walks { walk.go_to(hour, mut past) }
+            past.log_hour()
             past.settle()
             let next = if next_standing < standings.len() { standings[next_standing].0 } else { NOTHING_LEFT }
-            let remembered = hour
+            remembered = hour
             for sweep in mut sweeps {
                 sweep.hour(mut past)
                 next = std.num.min(next, std.num.max(sweep.wake(), hour.saturating_add(1)))
@@ -63,12 +69,21 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
             }
             past.forget(remembered)
             for walk in walks { next = std.num.min(next, walk.changes.hour()) }
+            next = std.num.min(next, past.next_row())
             if hour < through { next = std.num.min(next, through) }
             hour = std.num.min(next, end.saturating_add(1))
         }
     }
     for sweep in mut sweeps { sweep.end(through) }
-    walks.all({ walk => walk.readable.is_whole() }) && every_key_read(run, tables, keyed)
+    walks.all({ walk => walk.readable.is_whole() }) && logs.all({ log => log.readable.is_whole() }) && every_key_read(run, tables, keyed)
+}
+/// Whether a table of the run is a log.
+priv fn is_log(run: record.file.Run, table: u16) -> bool { if run.directory.table(.Recorded(table)) is .Some(directory) { directory.shape == .Log } else { false } }
+/// In which hours each table can be read, by its place, as far as each of its columns says.
+priv fn readables(walks: [Walk], logs: [LogWalk]) -> Vec<(u64, Readable)> {
+    let all: Vec<(u64, Readable)> = [(walk.table, walk.readable.clone()) for walk in walks]
+    for log in logs { all.push((log.table, log.readable.clone())) }
+    all
 }
 /// Whether the keys could be read of every table that the run has.
 priv fn every_key_read(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool]) -> bool {
@@ -98,6 +113,10 @@ priv fn starting_tables(container: record.file.Container, run: record.file.Run, 
             starting.push(facts.kit.TableAt.nothing(wanted.table, .Unavailable))
             continue
         }
+        if directory.shape == .Log {
+            starting.push(facts.kit.TableAt.log(wanted))
+            continue
+        }
         let .Some(keys) = move found else {
             starting.push(facts.kit.TableAt.nothing(wanted.table, .Unavailable))
             continue
@@ -125,6 +144,7 @@ priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], starting: fac
     for table in 0..tables.len() {
         if !keyed[table] { continue }
         let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        if directory.shape == .Log { continue }
         let rows = starting.held[table].keys.len()
         if directory.column(.Alive) is .Some(_) { walks.push(Walk.new(table, rows, ALIVE, .Alive, .Number)) }
         for at in 0..tables[table].fields.len() {
@@ -138,16 +158,16 @@ priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], starting: fac
 
 /// When which table becomes whole or stops being so from the first to the last of `hours`, in their order. `stands`: how each
 /// stood before, and afterwards how it stands in the last of them.
-priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], walks: [Walk], keyed: [bool], hours: (i32, i32), mut stands: Vec<facts.kit.Stand>) -> Vec<(i32, u64, facts.kit.Stand)> {
+priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], readable: [(u64, Readable)], keyed: [bool], hours: (i32, i32), mut stands: Vec<facts.kit.Stand>) -> Vec<(i32, u64, facts.kit.Stand)> {
     let standings: Vec<(i32, u64, facts.kit.Stand)> = []
     for table in 0..tables.len() {
         if !keyed[table] { continue }
         let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
         let looked: Vec<i32> = [hours.0]
         for held in directory.standings { looked.push(held.from) }
-        for walk in walks {
-            if walk.table != table { continue }
-            for stretch in walk.readable.stretches {
+        for one in readable {
+            if one.0 != table { continue }
+            for stretch in one.1.stretches {
                 looked.push(stretch.0)
                 looked.push(stretch.1.saturating_add(1))
             }
@@ -156,7 +176,7 @@ priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], walks
         looked.sort()
         looked.dedup()
         for hour in looked {
-            let stand: facts.kit.Stand = if walks.any({ walk => walk.table == table && !walk.readable.holds(hour) }) { .Unavailable } else { facts.kit.stand_of(directory.standing_at(hour)) }
+            let stand: facts.kit.Stand = if readable.any({ one => one.0 == table && !one.1.holds(hour) }) { .Unavailable } else { facts.kit.stand_of(directory.standing_at(hour)) }
             if stand == stands[table] { continue }
             standings.push((hour, table, stand))
             stands[table] = stand
