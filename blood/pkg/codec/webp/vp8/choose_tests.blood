@@ -149,8 +149,11 @@ test "a quality gives libwebp's quantiser and weights" {
         let s = Settings.new(quality, 60)
         assert s.index == index && s.filter_level == level
         assert s.lambda_fours == weights[0] && s.lambda_whole == weights[1] && s.lambda_chroma == weights[2] && s.lambda_mode == weights[3] && s.lambda_texture == weights[4]
-        assert Settings.new(quality, 0).filter_level == 0
+        assert Settings.new(quality, 0).filter_level_for(100) == 0
+        assert s.filter_level_for(0) == level && s.filter_level_for(1000) == 63
     }
+    // The step of the first levels at 75 is 46.
+    assert Settings.new(75.0f32, 60).filter_level_for(2) == 11
     // The ends of the scale, and both sides of a limit.
     assert Settings.new(100.0f32, 60).index == 0 && Settings.new(0.0f32, 60).index == 127 && Settings.new(1e-45f32, 60).index == 126
     assert Settings.new(75.14913f32, 60).index == 25 && Settings.new(75.14912f32, 60).index == 26
