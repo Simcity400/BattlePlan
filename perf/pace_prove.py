@@ -299,7 +299,8 @@ class MadeUp(Program):
     """`pace_prove.py LENGTH_MS [WORD ..]`: a program that answers turns without working, and that is none: nothing is started. One
     nanosecond is one cycle. An emptied cache makes a round twice as long, every other round has a stage more, the second stage is a
     wait. WORDs: a `late` program shows the hour before in every third round unless it may take its time, a `never` one always,
-    a `slow` one takes a hundred times as long in its very first round, a `blind` one shows no picture."""
+    a `slow` one takes a hundred times as long in its very first round, a `blind` one shows no picture, one that `waits` does so for
+    20 ms in the last round of a turn and tells nobody."""
 
     def start(self, words, threads):
         self.length_ms, self.words, self.fresh, self.processors_given = float(words[1]), words[2:], True, threads or 16
@@ -324,7 +325,8 @@ class MadeUp(Program):
                 length, self.fresh = length * (100 if self.fresh and "slow" in self.words else 1), False
             behind = int("never" in self.words or "late" in self.words and place % 3 == 0 and not flags & SETTLED)
             stages = [length / 2] * 2 if place % 2 else [length / 4, length / 2, length / 4]
-            told = [f"{stage / 100:.0f}:{0 if at == 1 else stage:.0f}:0:{stage * (at == 1):.0f}:{stage * (at == 1):.0f}:0:{int(at == 1)}" for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
+            unsaid = 20e6 * ("waits" in self.words and place == warm + count - 1)
+            told = [f"{(stage + unsaid * (at == 0)) / 100:.0f}:{0 if at == 1 else stage:.0f}:0:{stage * (at == 1):.0f}:{stage * (at == 1):.0f}:0:{int(at == 1)}" for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
             answer = "-" if "blind" in self.words else f"{operation:04x}{at + place - behind:012x}"
             self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {length / 10:.1f} 1 1 {answer} {behind}", *told]))
         self.lines.append(" ".join(["done", *[str(80 << 20)] * 5]))
@@ -387,6 +389,8 @@ def prove_commands(check):
             code, told, _ = call("chain", *more, "--program", blood, "--wall", "--starts", 1, "--pairs", 4, "--count", 5, "--out", Path(folder) / "other")
             check(f"a chain whose rounds have two stages or three, {first} at first: how it ends", code, 0, 0)
             check(f"a chain whose rounds have two stages or three, {first} at first: rounds with a third", float("in 8 of 20 rounds" in told or "in 12 of 20 rounds" in told), 1, 0)
+        code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "waits"), "--starts", 3, "--pairs", 4, "--count", 5)
+        check("a chain with 20 ms in one round of a turn that nothing accounts for: that it says so", float("passes in 4 of the 21 rounds" in told), 1, 0)
         names = ["first", "emptied", "last"]
 
         def alone(name, command, *more):

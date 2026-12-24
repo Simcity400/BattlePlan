@@ -173,7 +173,7 @@ warm = 0
 goal_ms = 1000
 at = 95
 times = "from Load to the third settling in a row, with nothing left to work out"
-now = "In Blood: the reader's part, opening the file and reading an hour (z8 1 and 2). In Rust: all of it"
+now = "In Blood: the reader's part, opening the file and reading an hour (z8 2001 and 2002). In Rust: all of it"
 blood_now = false
 
 [[operation]]

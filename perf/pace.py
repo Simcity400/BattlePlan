@@ -106,7 +106,7 @@ import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, Failed, Run, goal_ms, judge, median, operations, quantile, row_named, shown, tell
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, Failed, Run, goal_ms, judge, median, operations, quantile, row_named, shown, tell, untold_places
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -241,7 +241,7 @@ def chain(options, begin):
     for_the_row(options)
     threads = options.threads or (threads_a_core() if options.wall else 2)
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {threads} threads each")
-    found, others, peaks, resting, given = {"counted": [], "plain": [], "first": []}, [], [], [], []
+    found, starts, others, peaks, resting = {"counted": [], "plain": [], "first": []}, [], [], [], []
 
     def busy_for(seconds):
         idle, whole = machine_ticks()
@@ -258,8 +258,8 @@ def chain(options, begin):
         for start in range(options.starts):
             program = begin(options.program, options.cores * threads).ready()
             resting.append(busy_for(REST_S))
-            given.append(program.processors)
-            write({"start": start, "resting": resting[-1], "given": given[-1]})
+            starts.append([])
+            write({"start": start, "resting": resting[-1], "given": program.processors})
             try:
                 for at in range(options.pairs):
                     asked = options.input + (at * options.count if options.walk else 0)
@@ -273,7 +273,9 @@ def chain(options, begin):
                         found["counted" if marked else "plain"] += told
                         found["first"] += told if first else []
                         write({"start": start, "at": asked, "marked": marked, "first": first, "rounds": told, "answers": [one["answer"] for one in rounds]})
-                        if not marked:
+                        if marked:
+                            starts[-1].append(told)
+                        else:
                             peaks.append(memory["peak_committed"])
                             if whole2 > whole:
                                 others.append(max(0.0, 1 - (idle2 - idle + sum(one["process"] for one in rounds) / 1e9) / (whole2 - whole)))
@@ -288,6 +290,9 @@ def chain(options, begin):
     long, cards = [one["chain"] for one in counted], [one["card"] for one in counted]
     print(f"  one after another{', the card with it' if any(cards) else ''}: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, "
           f"of {shown(median([one['process'] for one in counted]))} work in all threads" + (f" and {shown(median(cards))} of the card" if any(cards) else ""))
+    places, waits, most = untold_places(starts)
+    if waits:
+        print(f"  TIME THAT NOTHING ACCOUNTS FOR passes in {waits} of the {places} rounds of a start, {shown(most)} at most, in the best of {len(starts)} starts")
     late = sum(bool(one["behind"]) for one in (*counted, *plain))
     if late:
         print(f"  NOT THE EXACT PICTURE in {late} of {len(counted) + len(plain)} rounds")
