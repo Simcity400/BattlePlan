@@ -1,0 +1,50 @@
+/// The tables that a recorder writes hour by hour, as a recording declares them.
+namespace record.write.hours
+
+pub struct Recorded {
+    /// Its number in the store.
+    pub store: u64
+    pub declared: record.file.TableDirectory
+}
+
+/// Declares a table of the store. The rows of one that is no log each keep the store's slot, so that a recorder that takes the
+/// recording up again gets them back in the same places.
+pub fn Recorded.of(store: u64, table: record.file.TableId, kinds: [record.rows.Kind], is_log: bool, refresh: record.file.Refresh, capture: record.file.CaptureMode) -> Recorded {
+    let class: u8 = if is_log { RARE } else {
+        match refresh {
+            .Daily { .. } => DAILY
+            .Static => RARE
+            .Hourly | .Sliced => HOURLY
+        }
+    }
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = []
+    if !is_log { columns = [(.Alive, .Number, RARE), (.Read, .Number, HOURLY), (.Slot, .Number, RARE)] }
+    for at in 0..kinds.len() { columns.push((.Value(at.to_u16()), if kinds[at].is_number() { .Number } else { .Bytes }, class)) }
+    let declared = record.write.table_of(table, if is_log { .Log } else { .State }, columns)
+    declared.refresh = if is_log { .Hourly } else { refresh }
+    declared.truncatable = !is_log
+    declared.capture = capture
+    Recorded { store, declared }
+}
+
+/// How often a column's cells change: which of the rules closes its epochs.
+priv const HOURLY: u8 = 0
+priv const DAILY: u8 = 1
+priv const RARE: u8 = 2
+
+/// Every table that this build knows. Its number in the store is its own.
+pub fn recorded_tables(capture: record.file.CaptureMode) -> Vec<Recorded> {
+    let tables: Vec<Recorded> = Vec.with_capacity(record.tables.TABLE_COUNT)
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+        let refresh: record.file.Refresh = match table.cadence() {
+            .Hourly => .Hourly
+            .Daily(slot) => .Daily { slot }
+            .Sliced => .Sliced
+            .Static => .Static
+        }
+        tables.push(Recorded.of(id, .Recorded(id.to_u16()), kinds, table.is_log(), refresh, capture))
+    }
+    tables
+}

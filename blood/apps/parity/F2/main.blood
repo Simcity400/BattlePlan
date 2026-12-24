@@ -1,0 +1,84 @@
+namespace parity_f2
+
+struct Failed { message: str }
+
+const USAGE: str = "counts RECORDING TABLE ..\n    the rows, blocks and later changes of recorded tables, by run
+findings RECORDING\n    every finding of every run as a sweep makes it: its bytes and their SHA-256
+store RECORDING COPY\n    the same recording with all findings in it, written behind the old bytes
+same RECORDING COPY\n    whether the findings that lie in the copy are those that a sweep makes of the recording, and are used
+spent RECORDING RUN SLOT\n    what the finding of the power that was spent holds of a country
+rows RECORDING HOURS IMAGE\n    what was spent, row by row and without names, at hours of runs, for parity/F2.py
+cost RECORDING ROUNDS\n    the processor time of making all findings, and what it reads"
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 { fail Failed { message: USAGE } }
+        provide { std.tasks.PoolTasks, codec.zstd.Library } {
+            match args[0] {
+                "counts" => counts(args[1], args.view_of()[2..])?
+                "log" => list_log(args[1], args[2], args[3], args[4])?
+                "findings" => list_findings(args[1])?
+                "store" => store(args[1], args[2])?
+                "same" => check_same(args[1], args[2])?
+                "spent" => list_spent(args[1], number_of(args[2])?.to_u32(), number_of(args[3])?.to_u32())?
+                "rows" => list_rows(args[1], args[2], args[3])?
+                "cost" => cost(args[1], std.num.parse_u32(args[2]) catch { _ => fail Failed { message: USAGE } })?
+                _ => fail Failed { message: USAGE }
+            }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } } }
+
+priv fn counts(path: str, tables: [str]) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    for name in tables {
+        let number = std.num.parse_u32(name) catch { _ => fail Failed { message: "$name is no table's number" } }
+        for run in on.runs {
+            let .Some(table) = run.directory.table(.Recorded(number.to_u16())) else { say("$name run ${run.directory.run}: not there")?; continue }
+            let changes: u64 = 0
+            for column in table.columns {
+                for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                    let epochs = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                    for epoch in epochs.entries { changes += epoch.changes.to_u64() }
+                }
+            }
+            let (rows, amended): (u64, u64) = (0, 0)
+            for block in table.log_blocks { rows += block.rows.to_u64() }
+            for block in table.amendments { let later = on.container.log_amendments(table, block, mut unpacker) catch { why => fail Failed { message: why.text() } }; amended += later.rows.len() }
+            say("$name run ${run.directory.run} ${run.directory.first}..${run.directory.through}: ${table.keys} keys, $changes changes, $rows log rows in ${table.log_blocks.len()} blocks, $amended changed later, ${table.standings.len()} standings")?
+        }
+    }
+}
+
+priv fn number_of(text: str) -> i64 fails { Failed } { std.num.parse_i64(text) catch { _ => fail Failed { message: "$text is no number" } } }
+priv fn list_log(path: str, name: str, from: str, to: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let (table, first, last) = (number_of(name)?, number_of(from)?, number_of(to)?)
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    for run in on.runs {
+        let .Some(directory) = run.directory.table(.Recorded(table.to_u16())) else { continue }
+        for block in directory.log_blocks {
+            if block.last.to_i64() < first || block.first.to_i64() > last { continue }
+            let rows = on.container.log_rows(directory, block, mut unpacker) catch { why => fail Failed { message: why.text() } }
+            for row in 0..rows.keys.len() {
+                if rows.born[row].to_i64() < first || rows.born[row].to_i64() > last { continue }
+                let key = rows.keys[row]
+                let out: str = "${run.directory.run} ${rows.born[row]} payer ${(key.high >> 8).to_u32()} hour ${((key.high << 24) | (key.low >> 40)).to_u32()} currency ${(key.low >> 32) & 255} entry ${key.low & 0xffff_ffff}:"
+                for column in rows.columns { out.push(if column.state(row) == .Value { " ${column.numbers[row]}" } else { " -" }) }
+                say(out)?
+            }
+        }
+    }
+}
