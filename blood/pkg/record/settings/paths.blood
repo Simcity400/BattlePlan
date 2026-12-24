@@ -1,0 +1,47 @@
+/// When two paths mean the same folder, and where the program's own folders are.
+namespace record.settings
+
+/// Set, it says where the program keeps what it can make again.
+pub const CACHE_VARIABLE: str = "BATTLEPLAN_CACHE"
+
+priv fn path_key(path: str) -> str {
+    let text = game.text.lower(path.replace("/", "\\"))
+    if text.starts_with("\\\\?\\unc\\") { return "\\\\${text[8..]}" }
+    if text.starts_with("\\\\?\\") { "${text[4..]}" } else { text }
+}
+/// On Windows neither the case nor the kind of slash counts.
+pub fn same_path(first: str, second: str) -> bool { if std.os.target() is .Windows { path_key(first) == path_key(second) } else { first == second } }
+
+/// The folder with this name in `root`, or `root` itself when the name is none or could lead elsewhere.
+pub fn folder_in(root: str, name: Option<str>) -> str {
+    let .Some(own) = name else { return root.clone() }
+    if is_plain_name(own) { game.text.join_path(root, own) } else { root.clone() }
+}
+priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
+fn is_separator(byte: u8) -> bool { byte == '/' || (byte == '\\' && std.os.target() is .Windows) }
+/// Whether the text names one thing inside a folder and nothing else.
+fn is_plain_name(name: str) -> bool {
+    if name.is_empty() || is_separator(name.byte(0)) { return false }
+    if std.os.target() is .Windows && name.len() >= 2 && name.byte(1) == ':' && is_letter(name.byte(0)) { return false }
+    let end: u64 = 0
+    while end < name.len() && !is_separator(name.byte(end)) { end += 1 }
+    let first: view str = name[..end]
+    if first == "." || first == ".." { return false }
+    // What follows may only say "here" again.
+    let at = end
+    while at < name.len() {
+        while at < name.len() && is_separator(name.byte(at)) { at += 1 }
+        let from_ = at
+        while at < name.len() && !is_separator(name.byte(at)) { at += 1 }
+        if at - from_ > 1 || (at - from_ == 1 && name.byte(from_) != '.') { return false }
+    }
+    true
+}
+
+/// Where the recorder keeps its settings.
+pub fn recorder_folder(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { game.text.join_path(folders.data()?, "recorder") }
+/// Where it keeps what it can make again. `own` is what `CACHE_VARIABLE` says.
+pub fn recorder_cache(folders: sys.process.Folders, own: Option<str>) -> str fails { sys.process.NoFolder } {
+    if own is .Some(path) && !path.is_empty() { return path.clone() }
+    recorder_folder(folders)?
+}

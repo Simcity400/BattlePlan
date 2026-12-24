@@ -1,0 +1,251 @@
+/// The game's own way from a file to a texture.
+namespace content.image
+
+/// More texels in one direction than a graphics card of the game's level takes.
+priv const DEVICE_LIMIT: u32 = 16384
+
+/// What the game puts where a texture has no texels of its own.
+@derive(Copy, Eq)
+pub enum Zero { Opaque, Transparent }
+
+/// A decoded texture before it is fitted to the player's settings.
+pub struct Loaded { pub texture: Texture, pub zero: Zero }
+
+/// How large a picture may be.
+@derive(Copy)
+pub struct Room { max_texels: Option<u64>, padded: bool }
+
+/// The texture by what the bytes and the name say. No picture has more than `max_texels`, if that is given.
+pub fn decode_texture(name: [u8], bytes: [u8], decode: Decode, max_texels: Option<u64>) -> Texture fails { Undecoded } {
+    let room = Room { max_texels, padded: decode.force_pow2_textures }
+    let steps: Vec<str> = []
+    if bytes.len() > 3 && std.bytes.starts_with(bytes, "DDS ") {
+        if load_dds(bytes, room)? is .Some(loaded) { return finish(loaded, room)? }
+        steps.push("DDS decoding refuses its DXT2/DXT4 code")
+    } else {
+        steps.push("DDS probe finds no `DDS ` magic")
+    }
+    let named = names_tga(name)
+    if named {
+        match load_tga(bytes, room)? {
+            .Ok(loaded) => return finish(loaded, room)?
+            .Err(message) => steps.push("Targa decoding: \"$message\"")
+        }
+    }
+    match load_standard(bytes, named, room)? {
+        .Ok(loaded) => finish(loaded, room)?
+        .Err(reason) => {
+            steps.push(reason)
+            fail .Undecodable(std.text.join(steps, "; "))
+        }
+    }
+}
+
+priv fn names_tga(name: [u8]) -> bool { name.len() > 3 && content.parser.same_word(name[name.len() - 4..], ".tga") }
+
+priv fn finish(move loaded: Loaded, room: Room) -> Texture fails { Undecoded } {
+    let Loaded { texture, zero } = move loaded
+    let texture = if room.padded { pad(move texture, zero)? } else { texture }
+    if texture.width == 0 || texture.height == 0 { fail zero_extent(texture.width, texture.height) }
+    oversized(texture.width, texture.height, room)?
+    texture
+}
+
+@overflow(wrap)
+priv fn power_of_two(side: u32) -> u32 {
+    let power: u32 = 1
+    while power < side && power != 0 { power = power * 2 }
+    power
+}
+
+/// Makes both sides a power of two, as the player's setting asks; the new texels are `zero`.
+priv fn pad(move texture: Texture, zero: Zero) -> Texture fails { Undecoded } {
+    let (width, height) = (power_of_two(texture.width), power_of_two(texture.height))
+    if width == texture.width && height == texture.height { return texture }
+    let (side, unit) = texture.format.unit()
+    let empty: [u8; 4] = if texture.format != .Rgba8 || zero == .Transparent { [0, 0, 0, 0] } else { [0, 0, 0, 255] }
+    for face in 0..texture.mips.len() {
+        for index in 0..texture.mips[face].len() {
+            let (padded_width, padded_height) = if index < 32 { (width >> index.to_u32(), height >> index.to_u32()) } else { (0u32, 0u32) }
+            if padded_width == 0 || padded_height == 0 {
+                fail .Undefined("force_pow2_textures pads a ${texture.width}x${texture.height} image to ${width}x$height, whose level $index is ${padded_width}x$padded_height: power-of-two padding allocates it no texels, and texture creation uploads a texel from that empty buffer")
+            }
+            let rows = units(texture.mips[face][index].height, side)
+            let row_bytes = units(texture.mips[face][index].width, side) * unit
+            let pitch = units(padded_width, side) * unit
+            let size = pitch * units(padded_height, side)
+            let data = std.bytes.Bytes.with_capacity(size)
+            for row in 0..size / pitch {
+                let from: u64 = if row < rows { row_bytes } else { 0 }
+                if from > 0 { data.push_bytes(texture.mips[face][index].data[row * row_bytes..(row + 1) * row_bytes]) }
+                for at in from..pitch { data.push_byte(empty[at % 4]) }
+            }
+            texture.mips[face][index] = MipLevel { width: padded_width, height: padded_height, data: data.into_vec() }
+        }
+    }
+    texture.width = width
+    texture.height = height
+    texture
+}
+priv fn units(texels: u32, side: u32) -> u64 { (texels.to_u64() + side.to_u64() - 1) / side.to_u64() }
+
+priv fn zero_extent(width: u32, height: u32) -> Undecoded { Undecoded.Undecodable("decodes to a ${width}x$height image, which texture creation refuses") }
+
+/// Refuses what no card takes, and what is larger than the caller wants.
+priv fn oversized(width: u32, height: u32, room: Room) fails { Undecoded } {
+    if width > DEVICE_LIMIT || height > DEVICE_LIMIT {
+        fail .Device("a ${width}x$height texture, past the $DEVICE_LIMIT texels a feature-level-11 device creates: whether texture creation succeeds depends on the device")
+    }
+    if room.max_texels is .Some(max_texels) {
+        let (kept_width, kept_height) = if room.padded { (power_of_two(width), power_of_two(height)) } else { (width, height) }
+        if kept_width.to_u64() * kept_height.to_u64() > max_texels {
+            fail .OverBudget("a ${width}x$height image (${kept_width}x$kept_height as decoded) exceeds the $max_texels-texel decode budget")
+        }
+    }
+}
+
+priv fn loaded(width: u32, height: u32, move pixels: Vec<u8>, zero: Zero) -> Loaded { Loaded { texture: Texture.from_rgba(Rgba { width, height, pixels }), zero } }
+
+/// The formats that are no textures by birth. The inner refusal is one the game gets over: it says so and
+/// tries nothing else.
+priv fn load_standard(bytes: [u8], named_tga: bool, room: Room) -> Result<Loaded, str> fails { Undecoded } {
+    let known = codec.picture.guess(bytes)
+    if known is .None && (named_tga || std.bytes.ends_with(bytes, "TRUEVISION-XFILE.\0")) { known = .Some(.Tga) }
+    let .Some(format) = known else { return .Err("unrecognised texture format") }
+    if format == .Jpeg { return load_jpeg(bytes, room)? }
+    let name: view str = format.name()
+    if !(format is .Bmp | .Ico | .Png | .Tga) { return .Err("$name is not a supported texture format") }
+    let opening = try codec.picture.open(bytes, format)
+    match move opening {
+        .Err(fault) => refused_by(fault, name)?
+        .Ok(opened) => {
+            let (width, height) = (opened.width, opened.height)
+            if width == 0 || height == 0 { fail zero_extent(width, height) }
+            oversized(width, height, room)?
+            // What the decoder allows itself for one picture, as the Rust library counts it.
+            let room_left: u64 = 512 * 1024 * 1024
+            if opened.total_bytes > room_left { fail .OverBudget("$name image buffer: $NO_MEMORY") }
+            if !opened.rgba8 && width.to_u64() * height.to_u64() * 4 > room_left - opened.total_bytes { fail .OverBudget("$name RGBA conversion: $NO_MEMORY") }
+            let reading = try codec.picture.Opened.rgba(move opened, bytes)
+            match move reading {
+                .Err(fault) => refused_by(fault, name)?
+                .Ok(pixels) => {
+                    let zero = zero_of(pixels)
+                    .Ok(loaded(width, height, pixels, zero))
+                }
+            }
+        }
+    }
+}
+priv const NO_MEMORY: str = "Memory limit exceeded"
+priv fn refused_by(fault: codec.picture.Fault, name: str) -> Result<Loaded, str> fails { Undecoded } {
+    match fault { .Limits(why) => fail .OverBudget("$name: $why"), .Other(why) => .Err("$name: $why") }
+}
+priv fn zero_of(pixels: [u8]) -> Zero {
+    let at: u64 = 3
+    while at < pixels.len() {
+        if pixels[at] != 255 { return .Transparent }
+        at += 4
+    }
+    .Opaque
+}
+
+priv fn load_jpeg(bytes: [u8], room: Room) -> Result<Loaded, str> fails { Undecoded } {
+    let opened = codec.jpeg.open(bytes) catch { codec.Refused { why } => return .Err("libjpeg 9a: $why") }
+    let (wide, high) = (opened.width, opened.height)
+    oversized(wide, high, room)?
+    let decoded = codec.jpeg.Opened.decode(move opened, bytes) catch { codec.Refused { why } => return .Err("libjpeg 9a: $why") }
+    let samples = decoded.samples.view_of()
+    let pixels = std.bytes.Bytes.with_capacity(decoded.width * decoded.height * 4)
+    if decoded.components == 1 {
+        for grey in samples { for value in [grey, grey, grey, 255u8] { pixels.push_byte(value) } }
+    } else if decoded.components == 3 || decoded.components == 4 && decoded.cmyk {
+        let step = decoded.components
+        for index in 0..samples.len() / step {
+            let at = index * step
+            for channel in 0u64..3 {
+                let value = samples[at + channel]
+                pixels.push_byte(if step == 3 { value } else { (value.to_u16() * samples[at + 3].to_u16() / 255).to_u8() })
+            }
+            pixels.push_byte(255)
+        }
+    } else {
+        return .Err("JPEG has ${decoded.components} unsupported colour components")
+    }
+    .Ok(loaded(decoded.width.to_u32(), decoded.height.to_u32(), pixels.into_vec(), if decoded.components == 1 { .Transparent } else { .Opaque }))
+}
+
+/// The game's own Targa reader. The inner refusal is one after which it tries other formats.
+priv fn load_tga(bytes: [u8], room: Room) -> Result<Loaded, str> fails { Undecoded } {
+    if bytes.len() < 18 { return .Err("Targa header is shorter than 18 bytes.") }
+    if bytes[1] != 0 { return .Err("Targa colour maps are unsupported.") }
+    let image_type = bytes[2]
+    if image_type != 2 && image_type != 10 { return .Err("Targa image type must be raw or run-length true colour.") }
+    let (stored, kept): (u64, u64) = match bytes[16] {
+        32 => (4, 4)
+        24 => (3, 3)
+        16 => (2, 3)
+        _ => return .Err("Targa pixel depth must be 16, 24 or 32 bits.")
+    }
+    let (width, height) = (std.bytes.load_u16_le(bytes, 12).to_u32(), std.bytes.load_u16_le(bytes, 14).to_u32())
+    oversized(width, height, room)?
+    let count = width.to_u64() * height.to_u64()
+    let at = 18 + bytes[0].to_u64()
+    if at > bytes.len() { at = bytes.len() }
+    let out: Vec<u8> = Vec.with_capacity(count * 4)
+    let read: u64 = 0
+    while read < count {
+        let run: u64 = 1
+        let repeated = false
+        if image_type == 10 {
+            if at >= bytes.len() { fail beyond("run-length packets run past the file") }
+            run = (bytes[at] & 0x7F).to_u64() + 1
+            repeated = bytes[at] & 0x80 != 0
+            at += 1
+            if read + run > count { fail beyond("run-length packet runs past the image") }
+        }
+        for turn in 0..run {
+            if turn == 0 || !repeated {
+                if at + stored > bytes.len() { fail beyond("pixels run past the file") }
+                at += stored
+            }
+            push_tga(mut out, bytes, at - stored, stored)
+        }
+        read += run
+    }
+    let pixels = turned(out, width.to_u64(), height.to_u64(), bytes[17] & 0x20 != 0, bytes[17] & 0x10 != 0)
+    .Ok(loaded(width, height, pixels, if kept == 4 { .Transparent } else { .Opaque }))
+}
+priv fn push_tga(mut out: Vec<u8>, bytes: [u8], at: u64, stored: u64) {
+    if stored == 2 {
+        let value = std.bytes.load_u16_le(bytes, at)
+        out.push((value >> 10 & 0x1F).to_u8() << 3)
+        out.push((value >> 5 & 0x1F).to_u8() << 3)
+        out.push((value & 0x1F).to_u8() << 3)
+        out.push(255)
+    } else {
+        out.push(bytes[at + 2])
+        out.push(bytes[at + 1])
+        out.push(bytes[at])
+        out.push(if stored == 4 { bytes[at + 3] } else { 255 })
+    }
+}
+priv fn beyond(what: str) -> Undecoded { Undecoded.Undefined("a Targa whose $what: the Targa decoding step reads or writes past its buffers") }
+
+/// Rows from the top and columns from the left, whichever way the file has them.
+priv fn turned(move pixels: Vec<u8>, width: u64, height: u64, top_down: bool, mirrored: bool) -> Vec<u8> {
+    if top_down && !mirrored { return pixels }
+    let out = std.bytes.Bytes.with_capacity(pixels.len())
+    for row in 0..height {
+        let from = (if top_down { row } else { height - 1 - row }) * width * 4
+        if mirrored {
+            for column in 0..width {
+                let at = from + (width - 1 - column) * 4
+                out.push_bytes(pixels[at..at + 4])
+            }
+        } else {
+            out.push_bytes(pixels[from..from + width * 4])
+        }
+    }
+    out.into_vec()
+}

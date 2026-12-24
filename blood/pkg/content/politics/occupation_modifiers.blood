@@ -1,0 +1,38 @@
+namespace content.politics.occupation_modifiers
+
+@derive(Eq)
+pub struct Definition {
+    pub token: str
+    pub kind: Kind
+    pub threshold: i64
+    pub margin: i64
+    pub sprite: str
+    pub frame: i32
+    pub tooltip: str
+    pub state_modifier: Vec<content.parser.Item>
+    pub on_enable: Vec<content.parser.Item>
+    pub on_disable: Vec<content.parser.Item>
+    pub visible: Vec<content.parser.Item>
+    pub enabled: Vec<content.parser.Item>
+}
+
+@derive(Default)
+pub struct Definitions {
+    pub definitions: std.BTreeMap<str, Definition>
+    pub notes: Vec<str>
+    pub refusals: Vec<str>
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    CoreResistance
+    StateResistance
+    CoreCompliance
+    StateCompliance
+    Invalid
+}
+
+pub fn read(layers: content.layers.Layers) -> Definitions needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Definitions.read(layers: content.layers.Layers) -> Definitions needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Definitions.find(definitions: Definitions, token: str) -> Option<view Definition> from { definitions, token } fails { content.Refused } { sys.missing() }
+pub fn Kind.is_core(move kind: Kind) -> bool { sys.missing() }

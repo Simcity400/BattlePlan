@@ -1,0 +1,83 @@
+commit     5d6e5cf1cb, with the joined branch c068015f28 merged (E2 to E8, Z6, R1). After it only this record has changed
+reference  blood/E12-reference edc9856d9f: 7509c46346, the player of blood/Z6-recorder and the example e12 of trace-replay, built on Boat.
+           The four Rust crates are the same there as in this branch
+compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1. The patched compiler (PATCHED=1) checks
+           everything and passes the 137 tests
+game       1.20.2.1, the build of today
+reader     two independent reviews; what they found is closed below. Nobody has read the last repairs yet
+
+python blood/apps/parity/E12/compare.py OUT hoi4.exe day.trace 25 --ship
+    5442597 lines of 25 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 0
+python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --seeds 40 --rate 5000
+    222464 lines of 41 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 2
+the same with --seeds 100 --rate 1500
+    243409 lines of 101 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 5
+python blood/apps/parity/E12/compare.py OUT hoi4.exe paused.trace 1 --ship --made-seeds 6
+    507320 lines of 85 hours, damaged hours and plants. Places that differ: 0; refused by both, with another reason: 1
+each addition damaged 120 times, organisations 60 times (e12-work/boat-seeds.sh), at ac9173f760: 6107 thousand lines of 1398 hours,
+    0 places differ; refused by both, with another reason: 11. At one of the later seeds of organisations the Rust program was killed
+    for its memory, so those are not compared. Its source sizes lists there by numbers that it doesn't check; which one it was has not
+    been looked for
+python blood/apps/parity/E12/sites.py
+    names that other crates use: 163, of them numbers: 83, of them sites and lists of addresses: 12
+    sites: 0 differ
+The comparisons ran on our Boat machines (Wine), each side as its own program and `compare.py --only judge` over both outputs.
+
+"With another reason": both refuse the table, and only the words differ. For origins (six of the seven) one unreadable byte is
+enough: Rust asks for the distance of the first bucket of a state's country modifiers in a batch and has words of its own for it,
+Blood asks through engine.world. In the seventh, organisations of seed 39, two things are broken and each side meets another one
+first; so it is with the agreements of lend-lease and the two opinions of the last runs. It counts only when nothing else on the line
+differs, and never for `offered`, whose reason the collector acts on. A refusal that one side leaves out, because its line stands in
+the undamaged hour already, counts only when both sides came to as many lines and that hour has one such line.
+
+What the first review found, and what would find it now:
+- lend-lease terms and two dates were missing: ported, with a test and comparison lines. sites.py names everything that product code
+  outside the four crates takes from them and Blood lacks or keeps private.
+- a wrong trade opinion counted as another reason: lines are compared cell by cell.
+- a monopoly was never reached: each of 30 pairs of countries now sits at the edge, once just a monopolist and once just none, so
+  that one unit in any step of the sum changes an opinion. 15 tests of trade opinions, one for each rule.
+- railways that wait, oil and a second trade were never reached: additions, and tests of both conditions and of the oil.
+What the second review found:
+- convoys by region were proven for one country and one number: the made-up trades, agreements and contracts now go by sea, the
+  navies of six countries know other numbers for each region, and compare.py fails when no region has three countries with three
+  numbers. A test has two countries, two regions and four numbers.
+- nothing showed that a policy is read anew: each country's policies are now read over those of the country before, first with what
+  is held and then anew. A test changes name, country and score.
+- country numbers that lead to another country, places beyond 64, the word for the top speed that is checked again, levels without
+  railways, the numbers 0, and five refusals of broken memory: a test for each. An addition gives two countries a second number and
+  lends 70 times under it.
+- sites.py follows a constant that Rust takes from another one, compares sites and lists by their addresses, and fails when it
+  could not compare one.
+- readers made new lists where Rust has fixed buffers: modules, upgrades, units at a border, amounts and pages of pointers have
+  buffers of their own size now.
+
+What stays unreached in the comparison, by the coverage of the Rust side: refusals halfway through a copied batch, functions that size
+memory or that only Rust tests use, and four ordinary branches that have unit tests here: a capital without a state, a quotient that
+there is none of, a railway of one province, a look at no country. Coverage counts lines that ran, not values that could show a
+mistake. So these columns, which hold one value only in the additions, rest on the unit tests, where they have another one:
+- the one building and the one railway under construction: country, cost, hour of creation, kind, place and levels, and with them the
+  cells of `site building`, `site railway`, `site linked`, `site levels`, `site spends`;
+- railway guns: the two owners, strength, class and sub-unit; contracts: days, convoys needed, a wide negative amount, deliveries;
+- agreements and lend-lease always from the first country; schedules: whether nothing is allowed;
+- the defines and words that production is worked out from (`context`): each a number of its own that no other cell has.
+
+wrong values: 29 in this round, all found. 17 are the second reviewer's, which nothing had noticed: each failed the test of its rule.
+5 are in the new buffers: four failed a test, one of them only after a test with more than one upgrade was added; the fifth was put
+into the comparison alone. 7 ask for room by a torn number, one in each of the 7 tests of that. 11 of the first two kinds were also put
+into the program: the comparison found all of them, two only after the additions had guests at the borders and 70 agreements.
+Another 4 in what sites.py had skipped, all found.
+Of the first two rounds, 45 and 32, all were found then; they were not put in again.
+
+tests: 137 of 137 on Boat: plain, with the patched compiler, with BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic.
+torn counts: 7 tests set the numbers of 72 lists, maps and texts to four million, one at a time; no reader asks for more than 4 MB then.
+lint of the folder: ends with 0. A lint of everything ends with 1 for 8 warnings in apps/parity/D1, which came with the joined branch.
+fields.py --folders production: 231 fields looked at, 8 types and 19 quotes compared, 0 wrong.
+public functions: 81, each is called by a test or by the comparison but RailwayBuildingRow.is_whole, which the walk itself calls.
+reached by unit tests only: RocketFailure.from_raw, and the shift of the fields that 1.20.2 moved on an older build.
+in no recorded run, only made up: railway guns, contracts and lend-lease, more than one trade, oil, disrupted supply, temporary
+resources, waiting railways, conversion, rockets, selected market items, lines finished together, technologies, variables and flags of
+organisations, bad convoys by sea of several countries, and trade opinions, whose operands were not recorded.
+not ported, because only Rust tests use them: RailwayManager's walk, movement speed and infrastructure without a selection,
+client_bad.
+catch_unwind: none in the four Rust crates.
+speed: not timed.

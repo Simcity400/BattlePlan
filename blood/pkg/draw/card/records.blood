@@ -1,0 +1,105 @@
+/// The records that the two shaders read, word for word as `marks.wgsl` and `backdrop.wgsl` name them.
+namespace draw.card
+
+/// One sheet, `Widget` in the shader. 64 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct SheetRow {
+    rect: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    shown: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    fraction: f32 = 0.0f32
+    opacity: f32 = 0.0f32
+    slot_base: u32 = 0
+    clip_base: u32 = 0
+    clip_count: u32 = 0
+    slot_count: u32 = 0
+    /// 0 when all its glass shows the ground of the page, whatever the glass says.
+    overlay: u32 = 0
+    pad: u32 = 0
+}
+impl Eq for SheetRow {
+    fn eq(a: SheetRow, b: SheetRow) -> bool {
+        same_floats(a.rect, b.rect) && same_floats(a.shown, b.shown) && a.fraction.to_bits() == b.fraction.to_bits() && a.opacity.to_bits() == b.opacity.to_bits()
+            && a.slot_base == b.slot_base && a.clip_base == b.clip_base && a.clip_count == b.clip_count && a.slot_count == b.slot_count && a.overlay == b.overlay
+    }
+}
+fn same_floats(a: [f32], b: [f32]) -> bool {
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { return false } }
+    true
+}
+
+/// What holds for a whole picture. 32 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct Look {
+    page: [f32; 2]
+    /// 0 when glass shows what lies behind it, 3 when it is solid.
+    tier: u32
+    pad: u32 = 0
+    text_gamma: [f32; 2] = [1.1f32, 1.0f32]
+    saturation: f32
+    clock: f32
+}
+impl Eq for Look {
+    fn eq(a: Look, b: Look) -> bool { same_floats(a.page, b.page) && a.tier == b.tier && a.saturation.to_bits() == b.saturation.to_bits() && a.clock.to_bits() == b.clock.to_bits() }
+}
+
+/// So many blurred copies the shader can look into at once.
+const MOST_REGIONS: u64 = 4
+/// Where the blurred copies lie that the live glass above a line shows. 112 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct Band {
+    rects: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    low: [f32; 4] = [0.0f32; 4]
+    high: [f32; 4] = [0.0f32; 4]
+    count: u32 = 0
+    pad: [u32; 3] = [0, 0, 0]
+}
+impl Eq for Band {
+    fn eq(a: Band, b: Band) -> bool {
+        for i in 0..MOST_REGIONS { if !same_floats(a.rects[i], b.rects[i]) { return false } }
+        same_floats(a.low, b.low) && same_floats(a.high, b.high) && a.count == b.count
+    }
+}
+
+/// The mask of one letter in one ink: where it lies on which page, and where from the letter's place. 16 bytes.
+@repr(C) @derive(wgpu.Record, Copy, Eq)
+struct Letter { xy: u32 = 0, wh: u32 = 0, lt: u32 = 0, page: u32 = 0 }
+/// Set in `Letter.page` and `ArtRow.layer`: a box or a chequered field is drawn, because there is no room or no picture.
+const MISSING: u32 = 0x8000_0000
+
+/// One picture that marks show. 32 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct ArtRow { rect: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32], layer: u32 = 0, pad: [u32; 3] = [0, 0, 0] }
+
+/// What the ground of a page is made of, `Lights` in the shader. 240 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct Lights {
+    page: [f32; 2]
+    count: u32
+    sigma: f32
+    canvas: [f32; 4]
+    rects: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    colours: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    pattern: [f32; 4] = [0.0f32; 4]
+    ink: [f32; 4] = [0.0f32; 4]
+    image: [f32; 4] = [0.0f32; 4]
+    main_rect: [f32; 4] = [0.0f32; 4]
+    main: [f32; 4] = [0.0f32; 4]
+}
+
+/// So many places a blur looks at to each side of a pixel, itself counted once.
+const TAPS: u64 = 16
+/// One pass of a blur, `Pass` in the shader. 160 bytes.
+@repr(C) @derive(wgpu.Record, Copy)
+struct BlurPass {
+    texel: [f32; 2] = [0.0f32, 0.0f32]
+    dir: [f32; 2] = [0.0f32, 0.0f32]
+    count: u32 = 0
+    pad: [u32; 3] = [0, 0, 0]
+    offsets: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    weights: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+}
+
+/// A lens is a glass nobody draws, but the shader has room for 208 bytes of one.
+const LENS_BYTES: u64 = 208
+
+fn shares(c: draw.marks.Rgba) -> [f32; 4] { [c.r().to_f32() / 255.0, c.g().to_f32() / 255.0, c.b().to_f32() / 255.0, c.a().to_f32() / 255.0] }

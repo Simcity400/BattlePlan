@@ -1,0 +1,28 @@
+namespace content.politics.static_modifiers
+
+pub struct Descriptions {}
+
+@derive(Eq)
+pub struct Request {
+    pub modifier: str
+    pub key: str
+}
+
+@derive(Eq, Default)
+pub struct Values {
+    pub values: Vec<Result<i64, content.script.modifiers.Refusal>>
+    pub notes: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Blocks {
+    pub blocks: Vec<Result<content.script.modifiers.Modifiers, content.script.modifiers.Refusal>>
+    pub notes: Vec<str>
+}
+
+pub const DIRECTORY: str = "common/modifiers"
+
+pub fn read_identifiers(layers: content.layers.Layers, names: [str]) -> content.script.modifiers.Identifiers needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers, requests: [Request]) -> Values needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_blocks(layers: content.layers.Layers, names: [str]) -> Blocks needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Descriptions.notes(descriptions: Descriptions) -> Vec<str> { sys.missing() }
