@@ -88,6 +88,13 @@ pub fn locate_texture(layers: content.layers.Layers, name: [u8]) -> Result<(str,
 }
 /// The texture a name stands for; `max_texels` bounds the picture.
 pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode, max_texels: Option<u64>) -> Result<Texture, NoTexture> needs { content.Reading } fails { content.Failure } {
+    texture_from(name, decode, max_texels, { path =>
+        let read = try layers.read_uncovered(path)
+        match move read { .Ok(bytes) => .Some(bytes), .Err(failure) => if failure.cause == .NotFound { .None } else { fail failure } }
+    })?
+}
+/// As `texture`, from wherever `read` has the files; `.None` for one that is not there.
+pub fn texture_from(name: [u8], decode: content.image.Decode, max_texels: Option<u64>, read: ([u8]) -> Option<Vec<u8>> fails E) -> Result<Texture, NoTexture> fails { E } {
     let name = content.parser.c_string(name)
     if name.len() == 0 { return .Err(.Empty) }
     let candidates = texture_candidates(name)
@@ -97,23 +104,18 @@ pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.
         let request = request_of(candidate)
         let path = std.text.from_utf8_lossy(request)
         tried.push(std.text.from_utf8_lossy(candidate))
-        let read = try layers.read_uncovered(request)
-        match read {
-            .Err(failure) => if failure.cause != .NotFound { fail failure.clone() }
-            .Ok(bytes) => {
-                if bytes.len() > 16777216 { return .Err(.TooLarge { path, bytes: bytes.len() }) }
-                let decoded = try content.image.decode_texture(name, bytes, decode, max_texels)
-                return match move decoded {
-                    .Ok(image) => .Ok(Texture { path, width: image.width, height: image.height, image })
-                    .Err(refused) => .Err(match refused {
-                        .Undecodable(why) => .Undecodable { path, reason: why.clone() }
-                        .Unsupported(why) => .Unsupported { path, reason: why.clone() }
-                        .Undefined(why) => .Undefined { path, reason: why.clone() }
-                        .Device(why) => .Device { path, reason: why.clone() }
-                        .OverBudget(why) => .OverBudget { path, reason: why.clone() }
-                    })
-                }
-            }
+        let .Some(bytes) = read(request)? else { continue }
+        if bytes.len() > 16777216 { return .Err(.TooLarge { path, bytes: bytes.len() }) }
+        let decoded = try content.image.decode_texture(name, bytes, decode, max_texels)
+        return match move decoded {
+            .Ok(image) => .Ok(Texture { path, width: image.width, height: image.height, image })
+            .Err(refused) => .Err(match refused {
+                .Undecodable(why) => .Undecodable { path, reason: why.clone() }
+                .Unsupported(why) => .Unsupported { path, reason: why.clone() }
+                .Undefined(why) => .Undefined { path, reason: why.clone() }
+                .Device(why) => .Device { path, reason: why.clone() }
+                .OverBudget(why) => .OverBudget { path, reason: why.clone() }
+            })
         }
     }
     .Err(.Missing(tried))

@@ -1,0 +1,1 @@
+leader_traits = { zz_x = { stability_factor = "1é" } zz_y = { } }
