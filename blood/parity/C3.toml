@@ -1,14 +1,3 @@
-# What unit C3 compares. PROGRAM is the Rust side: apps/parity/C3/oracle.rs built as an example of a crate that has every crate it names
-# (branch blood/C3-reference, 19f46a0997 and that example):
-#   python tools/boat.py build --release -p content-reader-weather --example c3 --out DIR
-# WORK is a folder whose `names` holds tables.txt, names-STACK.txt and units-STACK.txt of unit C2's comparison; USER holds dlc_load.json
-# and the mods; PACK is the game's facts cut out of a recording (unit C1's comparison writes them). From blood/:
-#   blood build parity_c3.main -o build/parity_c3.exe
-#   python apps/parity/C3/compare.py --rust PROGRAM --work WORK --game GAME --user USER --pack PACK --blood build/parity_c3.exe
-#   the same with --made: a mod made from the game's files that breaks 1,250 of them a little (every kind but small and the recorded ones)
-#   the same with --wrong-tree COPY: copies blood/ with every wrong value of WRONG; built there, --wrong shows that each is found
-# RULES in compare.py holds more wrong values, which only the unit's own tests can show.
-# Both sides write one line for each thing and they must be equal.
 folders = ["pkg/content/gui", "pkg/content/map", "pkg/content/texts", "pkg/content/sound", "pkg/content/weather"]
 
 [[case]]
