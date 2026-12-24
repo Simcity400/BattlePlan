@@ -1,0 +1,117 @@
+namespace record.derive.naval
+
+const HOUR: i32 = 100
+priv fn refusal<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+
+/// A queue of ships: each its own task force, of the country with the same number, half destroyed and in the port.
+priv struct Dock { allocated: i32, ships: Vec<u64>, port: bool }
+impl RepairOperands for Dock {
+    fn allocation(from: Dock, province: u32) -> Result<Option<i32>, record.Invalid> { .Ok(.Some(from.allocated)) }
+    fn queue(from: Dock, province: u32) -> Result<Vec<SelectedRepair>, record.Invalid> { .Ok([SelectedRepair { ordinal: at.to_u32(), ship: from.ships[at] } for at in 0..from.ships.len()]) }
+    fn ship(from: Dock, id: u64) -> Result<Option<QueuedShip>, record.Invalid> { .Ok(if id == 99 { .None } else { .Some(QueuedShip { task_force: id, strength: 500 }) }) }
+    fn force(from: Dock, id: u64) -> Result<Option<QueuedForce>, record.Invalid> { .Ok(.Some(QueuedForce { roster_owner: id.to_u32(), province: 5 })) }
+    fn model(from: Dock, ship: u64) -> Result<Option<QueuedModel>, record.Invalid> { .Ok(.Some(QueuedModel { variant: 1, maximum_strength: .Some(if ship == 3 { 400 } else { 1000 }), has_criticals: .Some(0) })) }
+    fn controller(from: Dock, province: u32) -> Result<Option<u32>, record.Invalid> { .Ok(.Some(1)) }
+    fn port(from: Dock, owner: u32, controller: u32) -> Result<bool, record.Invalid> { .Ok(from.port) }
+}
+priv fn base(forbidden: [u32]) -> record.tables.domains.presentation.NavalBaseRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.NavalBaseRow = record.rows.blank_row(uint.U128.from_u64(5))?
+    row.level = 4
+    row.countries = forbidden.to_vec()
+    row
+}
+
+test "a base repairs whoever may use its port and isn't forbidden" {
+    let links = record.derive.Links.of([(1, 1), (2, 2), (3, 3), (12, 2)])
+    let dock = Dock { allocated: 1, ships: [1, 2], port: true }
+    assert repair_capacity(dock, base([])?, links)? == Capacity { used: 1, level: 4, colour: .Red }
+    // Also under another number of the same country.
+    for forbidden in [2u32, 12] {
+        assert repair_capacity(dock, base([forbidden])?, links)? == Capacity { used: 1, level: 4, colour: .Yellow }
+        assert selected_repairs(dock, base([forbidden])?, links)? == [SelectedRepair { ordinal: 0, ship: 1 }]
+    }
+    assert repair_capacity(Dock { allocated: 1, ships: [1, 2], port: false }, base([])?, links)? == Capacity { used: 1, level: 4, colour: .Yellow }
+    // A ship that is whole and one that is gone count for the queue only.
+    assert repair_capacity(Dock { allocated: 9, ships: [3, 99], port: true }, base([])?, links)? == Capacity { used: 0, level: 4, colour: .Plain }
+    let unreadable = base([])?
+    unreadable.countries_unreadable = true
+    assert refusal(try repair_capacity(dock, unreadable, links)) == "txt_capacity: base prohibition countries unavailable"
+}
+
+test "a list of countries is answered only when all of it is known" {
+    let links = record.derive.Links.of([(1, 1), (2, 2), (12, 2)])
+    assert country_list_contains([2], 12, links)? && country_list_contains([8, 2], 2, links)? && !country_list_contains([1], 2, links)? && !country_list_contains([0], 2, links)?
+    assert refusal(try country_list_contains([8, 1], 2, links)) == "country-list alias is unresolved"
+}
+
+priv fn supremacy(country: u32, current: i64) -> record.tables.domains.weather.NavalSupremacyRow { record.tables.domains.weather.NavalSupremacyRow { area: 7, country, region_slot: 0, current, base_target: 0, target: 0, individual_ratio: 0, previous: 0, decline_from: 0 } }
+priv fn sea(rows: [record.tables.domains.weather.NavalSupremacyRow], sampled: i32) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(HOUR, CONTROL_READS)
+    for read in record.derive.wars.READS { if frame.table(read.table) is .None { frame.put(record.derive.Held.without(read.table, .Complete)) } }
+    frame.put(record.derive.Held.of_rows(rows, .Complete, .Some(sampled))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.air.AirCountryRelationRow { country: 1, kind: record.tables.domains.air.AirCountryRelationRow.ENEMY, ordinal: 0, other: 4 }], .Complete, .None)?)
+    frame
+}
+
+test "of two rows of one country the first counts for its enemies" {
+    let links = record.derive.Links.of([(1, 1), (4, 2), (9, 2)])
+    let frame = sea([supremacy(1, 30), supremacy(4, 100), supremacy(9, 50)], HOUR)?
+    let world = NavalWorld.read(frame, links)?
+    let rows = regional_rows(frame, 7)?
+    let context = ControlContext.new(world, frame, 1)
+    assert context.share_raw(world, rows)? == Sides { friendly: 30, enemy: 100 }
+    assert context.share(world, rows, 500)? == Sides { friendly: 30, enemy: 500 }
+    assert raw_roster(frame, 1, record.tables.domains.air.AirCountryRelationRow.ENEMY)? == [4] && raw_roster(frame, 1, record.tables.domains.air.AirCountryRelationRow.ALLY)?.is_empty()
+}
+
+test "control of the sea is told only on the day it was read" {
+    assert regional_rows(sea([supremacy(1, 30)], 96)?, 7)?.len() == 1
+    assert refusal(try regional_rows(sea([supremacy(1, 30)], 95)?, 7)) == "NavalSupremacy is outside its native daily cache epoch"
+}
+
+test "a frame that lacks a column of the sea is refused" {
+    let (frame, links) = (sea([], HOUR)?, record.derive.Links.of([(1, 1)]))
+    let row = record.derive.Held.of_rows([supremacy(1, 30)], .Complete, .Some(HOUR))?
+    row.mask = record.derive.mask_of(record.derive.Reads { table: .NavalSupremacy, columns: "target" })
+    frame.put(move row)
+    assert refusal(try NavalWorld.read(frame, links)) == "hour 100 NavalSupremacy is unavailable: its column region_slot was not selected"
+    let bases = record.derive.Frame.without_rows(HOUR, REPAIR_READS)
+    let port = record.derive.Held.of_rows([base([])?], .Complete, .None)?
+    port.mask = record.derive.mask_of(record.derive.Reads { table: .NavalBases, columns: "level" })
+    bases.put(move port)
+    assert refusal(try RepairSources.read(bases, links)) == "hour 100 NavalBases is unavailable: its column countries was not selected"
+}
+
+priv fn mine(country: u32, kind: u8, area: u32, amount: i64) -> record.tables.domains.naval.NavalRegionalMineRow { record.tables.domains.naval.NavalRegionalMineRow { country, kind, area, amount } }
+test "a region without a row has no mines when the list is whole" {
+    let links = record.derive.Links.of([(1, 1), (2, 2)])
+    let levels = MineLevels.of([mine(1, 0, 3, 0), mine(1, 1, 2, 50), mine(2, 1, 1, 9)], links)?
+    assert levels.amount(links, 1, 2)? == 50 && levels.amount(links, 1, 1)? == 0
+    assert refusal(try levels.amount(links, 1, 3)) == "regional mine region is outside its witnessed vector"
+    assert refusal(try levels.amount(links, 2, 1)) == "regional mine country completeness witness is unavailable"
+    assert refusal(try MineLevels.of([mine(1, 0, 3, 0), mine(1, 1, 3, 50)], links)) == "regional mine value lies beyond its witnessed vector"
+}
+
+priv fn defined_as(name: str) -> i64 fails { record.Invalid } { if name == "NAVAL_DOMINANCE_STRIKE_FORCE_FRACTION" { 50_000 } else if name == "NAVAL_DOMINANCE_STRIKE_FORCE_MULTIREGION_DECAY" { 10_000 } else { -5 } }
+test "what a task force counts for" {
+    let defines: Result<DominanceDefines, record.Invalid> = try DominanceDefines.read<record.Invalid>({ _, name => defined_as(name)? })
+    assert defines is .Ok(held) && held.naval_base == 0 && ship_power([700, 9, 9, 9, 9], held) == 700 && strike_effect(100_000, 2, held) == 45_000
+    assert building_factor([0, 0, 0]) == 100_000 && building_factor([50_000, 0, 100_000]) == 300_000
+    // Raiders only ever take away from what was wanted when that is negative.
+    assert dominance_sources(200, 50_000, 100, 100_000, 100_000) == DominanceSources { patrol: 200, strike_multiplier: 150_000, enemy_raiding: 200, building_multiplier: 100_000, target: 300 }
+}
+
+test "missions reach as far and escort as well as their fuel and number let them" {
+    assert combined(10, .Some(Location { terrain: 1, weather: 100, weather_reduction: 50_000, local: 2 }), 5, [3, 7, -1]) == 75
+    assert fuel_fraction(50, 200) == 25_000 && fuel_fraction(50, 0) == 100_000 && terrain_mean([(2, 10), (1, 40)]) == 20 && terrain_mean([]) == 0
+    assert mission_range(RangeInputs { base: 1_000_000, additive: 0, factor: 0, fuel: 100, requested: 0, fuel_define: 0, underway: 0, distance_define: 200_000 }) == 1_000_000
+    assert raiding_ledger([10, 20]) == 15 && raiding_ledger([]) == 0
+    assert presence(false, 1, 2) == -100_000 && presence(true, 1, 2) == 50_000 && presence(true, 0, 0) == 100_000
+    assert escort_shown(80_000, -100_000) == 80_000 && escort_shown(80_000, 50_000) == 40_000
+    let escort = game.values.native.naval_missions.ESCORT
+    let registered = [Registration { kind: escort, fleet: 1, convoys: 3 }, Registration { kind: escort, fleet: 1, convoys: 3 }, Registration { kind: escort + 1, fleet: 2, convoys: 3 }, Registration { kind: escort, fleet: 3, convoys: 3 }]
+    assert escort_ledger(registered, { at => .Ok(if at == 1 || at == 2 { 90_000 } else { (at.to_i64() + 1) * 10_000 }) })? == 40_000
+    assert escort_ledger([], { _ => .Ok(0) })? == -100_000
+    let answer = try escort_ledger(registered, { _ => .Err(record.Invalid { why: "nobody knows" }) })
+    assert refusal(answer) == "nobody knows"
+}

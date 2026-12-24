@@ -29,6 +29,20 @@ test "files take their places" {
     }
 }
 
+/// The system brings nothing to the disk for /dev/null and says so. A replacement that forgets to ask would put it in its place.
+test "a file takes another's place only when its contents are on the disk" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("places")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (new, old) = (std.path.join(folder.path(), "new"), std.path.join(folder.path(), "old"))
+        write(old, "2")?
+        std.sys.Fs.symlink("/dev/null", new)?
+        assert (try replace(new, old)) is .Err(_)
+        assert std.sys.Fs.read_text(old)? == "2" && std.sys.Fs.lstat(new)?.kind is .Symlink
+    }
+}
+
 test "a lock keeps others out until it is released" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("places")?

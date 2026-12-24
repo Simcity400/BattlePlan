@@ -143,6 +143,7 @@ priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Read
         let name = "${at.run} ${at.hour}"
         for asking in all {
             let topics = asking.topics.split(",")
+            tell.now = []
             if !topics.any({ topic => tell.wants(topic) }) { continue }
             let (frame, _) = record.derive.read_frame(recording, kept, asking.reads, at)
             record.derive.note_sampled(recording, kept, mut frame, .NavalSupremacy, at, marks, floor)

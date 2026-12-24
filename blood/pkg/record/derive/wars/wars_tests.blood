@@ -1,0 +1,77 @@
+namespace record.derive.wars
+
+const HOUR: i32 = 100
+priv fn cell(war: Option<[u8; 2]>) -> Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs> { .Some(record.tables.domains.presentation.ReverseZeroVisibilityInputs { target: .Some(1), war, subject: .None, military_access: .None }) }
+priv fn world() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(HOUR, READS)
+    let row: record.tables.domains.presentation.ReservedCountryNamingRow = record.rows.blank_row(uint.U128.from_u64(0))?
+    row.reverse_visibility = .Value(.Some(record.tables.domains.presentation.ReservedReverseVisibilityInputs { sample_hour: .Host, cells: [cell(.Some([0, 0])), cell(.Some([1, 0])), cell(.Some([1, 1])), cell(.Some([0, 1])), cell(.None)] }))
+    frame.put(record.derive.Held.of_rows([row], .Complete, .None)?)
+    let links = [record.tables.domains.world.CountryLinkRow { id: number, canonical_slot: number } for number in [1u32, 2, 3]]
+    frame.put(record.derive.Held.of_rows(links, .Complete, .None)?)
+    let countries: Vec<record.tables.domains.world.CountryRow> = []
+    for number in [1u32, 2, 3] {
+        let country: record.tables.domains.world.CountryRow = record.rows.blank_row(uint.U128.from_u64(number.to_u64()))?
+        country.canonical_slot = number
+        countries.push(move country)
+    }
+    frame.put(record.derive.Held.of_rows(countries, .Complete, .None)?)
+    let war = record.tables.domains.world.WarRelationRow { first_country: 1, second_country: 2, start_hour: 5, end_hour: 0, cancel: 0, first_casualties: 0, second_casualties: 0, first_unknown_casualties: 0, second_unknown_casualties: 0, first_was_instigator: 1 }
+    frame.put(record.derive.Held.of_rows([war], .Complete, .None)?)
+    frame
+}
+priv fn why_of(answer: Result<bool, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+
+test "a war of the country without a number that was retired is over" {
+    let frame = world()?
+    let owner = Owner.read(frame, 0)?
+    assert owner.slot() == 0 && !owner.pointer_active(0)? && owner.pointer_active(1)? && !owner.pointer_active(2)?
+    assert why_of(try owner.pointer_active(3)) == "ReservedCountryNaming.reverse_visibility war presence invalid"
+    assert why_of(try owner.pointer_active(4)) == "ReservedCountryNaming.reverse_visibility war capture refused"
+    assert why_of(try owner.pointer_active(5)) == "ReservedCountryNaming.reverse_visibility cell capture refused or outside observed matrix"
+}
+
+test "without a packet the wars of the hour decide" {
+    let frame = world()?
+    let owners = Owners.read(frame)?
+    let owner = owners.owner(frame, 1)?
+    assert owner.pointer_active(2)? && !owner.pointer_active(3)?
+    assert owners.at_war(owner, 2)? && !owners.at_war(owner, 1)? && !owners.at_war(owner, 3)? && owners.same_country(owner, 1)?
+    assert why_of(try owners.at_war(owner, 9)) == "directed-war raw country link missing"
+}
+
+test "a frame that lacks a column refuses every owner" {
+    let frame = world()?
+    let links = record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 1, canonical_slot: 1 }], .Complete, .None)?
+    links.mask = 0
+    frame.put(move links)
+    let read = try Owners.read(frame)
+    assert read is .Err(refused) && refused.why == "hour 100 CountryLinks is unavailable: its column canonical_slot was not selected"
+}
+
+test "a war with a country that nobody knows refuses the other side only" {
+    let index = WarIndex.of([(1, 2), (3, 8), (1, 3)], record.derive.Links.of([(1, 1), (2, 2), (3, 3)]))
+    assert index.targets(1)? == [2, 3] && index.targets(2)? == [1] && index.targets(4)?.is_empty()
+    let answer = try index.targets(3)
+    assert answer is .Err(refused) && refused.why == "WarRelations names country 8, which CountryLinks lacks"
+    assert (try index.targets(0)) is .Err(_)
+}
+
+priv fn relation(target: u32, packet: record.tables.domains.politics.TransportSubjectAccess) -> record.tables.domains.politics.RelationLinkRow { record.tables.domains.politics.RelationLinkRow { country: 1, target_index: target, links: 0, transport_subject: .Value(.Some(packet)) } }
+test "a transport's subject is told only by a whole and fresh list" {
+    let whole = relation(1, record.tables.domains.politics.TransportSubjectAccess { sample_hour: .Host, complete_owner: true, target_raw: .None, subject: .None })
+    let own = relation(2, record.tables.domains.politics.TransportSubjectAccess { sample_hour: .Stamped(HOUR), complete_owner: false, target_raw: .Some(2), subject: .None })
+    assert transport_subject([whole.clone(), own.clone()], 1, 1, 2, HOUR)? is .Some(packet) && packet.target_raw == .Some(2)
+    assert transport_subject([whole.clone(), own.clone()], 1, 1, 3, HOUR)? is .None
+    let (uncovered, stale) = (try transport_subject([own.clone()], 1, 1, 2, HOUR), try transport_subject([whole.clone(), own.clone()], 1, 1, 2, HOUR + 1))
+    assert uncovered is .Err(first) && first.why == "transport subject owner coverage not recorded"
+    assert stale is .Err(second) && second.why == "transport subject status stale"
+}
+
+test "a cached relation joins its two parties, by slot" {
+    let subject = record.tables.base.ZeroSubjectInputs { relation_type: .Some(game.values.fixed_tokens.FixedToken.SubjectRelation.id()), parties: .Some([.Some(4), .None]) }
+    assert subject_matches(subject, .Ok(5), { raw => .Ok(raw / 4) })?
+    assert why_of(try subject_matches(subject, .Ok(9), { raw => .Ok(raw / 4) })) == "transport subject endpoint refused or unreached"
+    let other = record.tables.base.ZeroSubjectInputs { relation_type: .Some(1), parties: .None }
+    assert !subject_matches(other, .Ok(4), { raw => .Ok(raw) })?
+}
