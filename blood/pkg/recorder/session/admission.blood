@@ -1,0 +1,73 @@
+/// Which loads of campaigns go into a session's recordings, and who decides that: the owner of a recording while it runs, the user's
+/// settings when its recorder has stopped.
+namespace recorder.session
+
+struct Admission { places: publish.session.Places, seen: Vec<CampaignLoad>, admitted: publish.session.Admissions }
+
+enum Decision { Seen, Admitted, Refused }
+
+/// With everything that was decided before, by whichever recorder.
+fn Admission.resume(places: publish.session.Places) -> Admission needs { System } fails { publish.Failed } {
+    let admission = Admission { places: places.clone(), seen: [], admitted: publish.session.Admissions.nothing() }
+    let held = publish.session.session_admissions(places.session)?
+    if move held is .Some(admitted) {
+        admitted.loads.for_each { campaign, loads => loads.for_each { load => admission.seen.push(CampaignLoad { campaign: campaign.clone(), load }) } }
+        admitted.refused.for_each { key, _ => admission.seen.push(CampaignLoad { campaign: key.0.clone(), load: key.1 }) }
+        admission.admitted = admitted
+    }
+    admission
+}
+fn Admission.has_seen(admission: Admission, at: CampaignLoad) -> bool { admission.seen.contains(at) }
+/// The load with which the recording began.
+fn Admission.admit_opening(mut admission: Admission, at: CampaignLoad) needs { System } fails { publish.Failed } {
+    if !admission.has_seen(at) { admission.seen.push(at.clone()) }
+    admission.admitted.admit(admission.places, at.campaign, at.load)?
+}
+/// Asks about a load once. `ask` says why it stays out, if it does.
+fn Admission.check(mut admission: Admission, at: CampaignLoad, ask: () -> Option<publish.session.Refusal>) -> Decision needs { System } fails { publish.Failed } {
+    if admission.has_seen(at) { return .Seen }
+    admission.seen.push(at.clone())
+    let answer = ask()
+    let .Some(refusal) = answer else {
+        admission.admitted.admit(admission.places, at.campaign, at.load)?
+        return .Admitted
+    }
+    if (try admission.admitted.refuse(admission.places, at.campaign, at.load, refusal)) is .Err(refused) {
+        std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign}: its refusal could not be recorded: ${refused.why}")
+    }
+    .Refused
+}
+/// The campaigns of which a load was let in.
+fn Admission.campaigns(admission: Admission) -> Vec<str> { admission.admitted.loads.keys_cloned() }
+
+// Sessions whose recorder stopped are decided by the settings.
+
+fn deciding_settings(path: str) -> record.settings.RecorderSettings needs { Files } fails { publish.Failed } {
+    record.settings.RecorderSettings.load(path) catch { refused => fail failed("the recorder's settings could not be read, and they decide which loads are kept: ${refused.why}") }
+}
+/// The user records the campaign, or asked for the first one that was loaded, and this is it.
+fn is_kept_by_settings(settings: record.settings.RecorderSettings, session: str, campaign: str) -> bool needs { System } {
+    if settings.records_campaign(campaign) { return true }
+    if !publish.session.first_asked_for(session) { return false }
+    if publish.session.first_loaded_campaign(session) is .Some(first) { first == campaign } else { true }
+}
+/// The campaigns that a session has written and about which nobody has decided, as far as the settings keep them.
+fn undecided_campaigns(session: str, settings: record.settings.RecorderSettings) -> Vec<str> needs { System } fails { publish.Failed } {
+    let held = publish.session.session_admissions(session)?
+    let admissions = (move held) ?? publish.session.Admissions.nothing()
+    let undecided: Vec<str> = []
+    for campaign in publish.session.written_campaigns(session)? {
+        if !admissions.holds(campaign) && !admissions.has_refused(campaign) && is_kept_by_settings(settings, session, campaign) { undecided.push(campaign.clone()) }
+    }
+    undecided
+}
+/// Why nothing can be decided about a session: one of its campaigns goes into another recording by now.
+fn belongs_elsewhere(root: str, recordings: str, settings: record.settings.RecorderSettings, undecided: [str]) -> Option<str> {
+    for campaign in undecided {
+        let is_new_file = if settings.campaigns.map.get_view(campaign) is .Some(choice) { choice.next == .NewFile } else { false }
+        if is_new_file || !record.settings.same_path(settings.campaign_folder(root, campaign), recordings) {
+            return .Some("campaign $campaign belongs in another recording, so nothing is decided about this session, and its hours stay in its folder")
+        }
+    }
+    .None
+}

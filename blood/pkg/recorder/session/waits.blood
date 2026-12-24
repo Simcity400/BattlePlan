@@ -1,0 +1,102 @@
+/// How long to wait for a collector: for as long as it gets on, by the steps that it writes down, and never for ever.
+namespace recorder.session
+
+const READY_STALL: u64 = 180 * SECOND
+const DONE_STALL: u64 = 180 * SECOND
+const COLLECTOR_WAIT_CAP: u64 = 15 * 60 * SECOND
+
+/// How far the collector's file of steps has grown, and when its status was written last.
+@derive(Copy, Eq)
+struct CollectorStamp { steps: Option<u64>, status: Option<i64> }
+fn CollectorStamp.of(session: str) -> CollectorStamp needs { std.sys.Fs } {
+    let steps = stamp_of(path_in(session, COLLECTOR_PROGRESS))
+    let status = stamp_of(path_in(session, "status.json"))
+    CollectorStamp { steps: if steps is .Some(stamp) { .Some(stamp.length) } else { .None }, status: if status is .Some(stamp) { .Some(stamp.modified) } else { .None } }
+}
+
+@derive(Copy, Eq)
+enum WaitEnd {
+    /// Nothing moved for so long.
+    Stalled(u64)
+    Capped
+}
+fn WaitEnd.describe(ended: WaitEnd, session: str) -> str needs { std.sys.Fs } {
+    let step = last_step(text_in(path_in(session, COLLECTOR_PROGRESS)) ?? "") ?? "none recorded"
+    match ended {
+        .Stalled(stall) => "after ${stall / SECOND} s without collector progress (last step: $step)"
+        .Capped => "after the ${COLLECTOR_WAIT_CAP / SECOND} s cap (last step: $step)"
+    }
+}
+
+struct CollectorWait { started: u64, moved: u64, stall: u64, stamp: CollectorStamp }
+fn CollectorWait.new(now: u64, stall: u64) -> CollectorWait { CollectorWait { started: now, moved: now, stall, stamp: CollectorStamp { steps: .None, status: .None } } }
+/// Why nobody waits any longer, if that is so.
+fn CollectorWait.ended(mut wait: CollectorWait, now: u64, stamp: CollectorStamp) -> Option<WaitEnd> {
+    if stamp != wait.stamp {
+        wait.stamp = stamp
+        wait.moved = now
+    }
+    if now.saturating_sub(wait.moved) >= wait.stall { .Some(.Stalled(wait.stall)) } else if now.saturating_sub(wait.started) >= COLLECTOR_WAIT_CAP { .Some(.Capped) } else { .None }
+}
+
+/// The steps of a collector: when each began, in milliseconds since it was loaded, and what it is called.
+priv fn steps_of(text: str) -> Vec<(u64, str)> {
+    let steps: Vec<(u64, str)> = []
+    for line in game.text.lines(text) {
+        let bytes: [u8] = line
+        let space = std.bytes.find_byte(bytes, 0, bytes.len(), ' ')
+        if space == bytes.len() { continue }
+        let number = try std.num.parse_u64(line[..space])
+        if number is .Ok(millis) { steps.push((millis, "${line[space + 1..]}")) }
+    }
+    steps
+}
+priv fn tenths(millis: u64) -> str { game.text.fixed(millis.to_f64() / 1000.0, 1) }
+fn last_step(text: str) -> Option<str> {
+    let steps = steps_of(text)
+    if steps.is_empty() { return .None }
+    let (millis, step) = steps[steps.len() - 1]
+    .Some("$step at ${tenths(millis)} s")
+}
+/// What the time went into from the last step called `from` to the next one called `to`.
+fn steps_between(text: str, from_: str, to: str) -> Option<str> {
+    let steps = steps_of(text)
+    let first: Option<u64> = .None
+    for at in 0..steps.len() { if steps[at].1 == from_ { first = .Some(at) } }
+    let .Some(first) = first else { return .None }
+    let last: Option<u64> = .None
+    for at in first..steps.len() { if last.is_none() && steps[at].1 == to { last = .Some(at) } }
+    let .Some(last) = last else { return .None }
+    let durations: Vec<(u64, u64)> = []
+    for at in first + 1..last + 1 { durations.push((steps[at].0.saturating_sub(steps[at - 1].0), at)) }
+    // The longest first; equal ones stay in order.
+    durations.sort_by { a, b => b.0.cmp(a.0) }
+    let slowest: Vec<str> = []
+    for (millis, at) in durations { if slowest.len() < 5 { slowest.push("${steps[at].1} ${tenths(millis)} s") } }
+    .Some("took ${tenths(steps[last].0.saturating_sub(steps[first].0))} s; slowest steps: ${std.text.join(slowest, ", ")}")
+}
+fn step_summary(session: str, from_: str, to: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(text) = text_in(path_in(session, COLLECTOR_PROGRESS)) else { return .None }
+    steps_between(text, from_, to)
+}
+
+test "a wait ends when nothing moves, or after a quarter of an hour" {
+    let wait = CollectorWait.new(0, 180 * SECOND)
+    let still = CollectorStamp { steps: .None, status: .None }
+    assert wait.ended(179 * SECOND, still) == .None
+    assert wait.ended(180 * SECOND, still) == .Some(.Stalled(180 * SECOND))
+    let now: u64 = 0
+    let busy = CollectorWait.new(0, 180 * SECOND)
+    for step in 1u64..9 {
+        now += 100 * SECOND
+        assert busy.ended(now, CollectorStamp { steps: .Some(step), status: .None }) == .None
+    }
+    assert busy.ended(900 * SECOND, CollectorStamp { steps: .Some(9), status: .None }) == .Some(.Capped)
+}
+
+test "steps say where the time went" {
+    let text = "10 attach_started\n1510 sites located\nnonsense\n1600 hooks placed\n4000 ready\n9000 done\n"
+    assert last_step(text) == .Some("done at 9.0 s") && last_step("nothing here") == .None
+    assert steps_between(text, "attach_started", "ready") == .Some("took 4.0 s; slowest steps: ready 2.4 s, sites located 1.5 s, hooks placed 0.1 s")
+    assert steps_between(text, "ready", "attach_started") == .None
+}

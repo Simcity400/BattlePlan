@@ -5,12 +5,18 @@ namespace recorder.session
 @derive(Eq)
 pub enum Stop { Save(Option<str>), Discard(str) }
 
+/// What somebody chose for a campaign that the game has left.
+@derive(Eq, std.Json)
+struct Choice { campaign: str, discard: bool }
+
 priv struct Asked {
     stop: Option<Stop> = .None
+    /// When that was, by `std.sys.Clock.now()`.
+    at: u64 = 0
     /// The end has been decided: a later wish comes too late.
     is_sealed: bool = false
     is_accepting: bool = false
-    set_aside: Vec<(str, bool)> = []
+    set_aside: Vec<Choice> = []
 }
 
 /// One for the recorder, lent to every thread and used for one recording after the other. It also remembers the games in which a
@@ -18,7 +24,7 @@ priv struct Asked {
 /// no value with that mark to a task.
 pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings }
 
-pub fn Control.new() -> Control { sys.missing() }
+pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new() } }
 pub fn Control.close(move control: Control) needs { Looking } {
     let Control { asked, loadings } = move control
     let _ = Mutex.into_inner(move asked)
@@ -26,31 +32,117 @@ pub fn Control.close(move control: Control) needs { Looking } {
 }
 
 /// Asks the recording to stop. False when somebody asked for another end before, or when it is already being saved; the same wish twice is
-/// true twice. The recording hears of it at once, not at its next look.
+/// true twice. The recording hears of it within a tenth of a second.
 ///
 ///     if !control.stop(.Discard(campaign)) { return SESSION_SAVING }
-pub fn Control.stop(control: Control, stop: Stop) -> bool needs { std.sys.Clock } { sys.missing() }
+pub fn Control.stop(control: Control, stop: Stop) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    control.asked.with { mut asked =>
+        if asked.stop is .Some(before) { return before == stop }
+        if asked.is_sealed { return false }
+        asked.at = now
+        asked.stop = .Some(stop.clone())
+        true
+    }
+}
 /// Costs a lock that nobody holds for long, some tens of nanoseconds: it may be asked in a frame.
-pub fn Control.is_stopping(control: Control) -> bool { sys.missing() }
+pub fn Control.is_stopping(control: Control) -> bool { control.asked.with { mut asked => asked.stop.is_some() } }
 /// Before the next recording: forgets every wish.
-pub fn Control.reset(control: Control) { sys.missing() }
+pub fn Control.reset(control: Control) { control.asked.with { mut asked => asked = Asked {} } }
 
 /// Asks the recording that runs to save, or to discard, the hours of a campaign that the game has left. False when none runs that could
 /// do it: then `lock_waiting` is the way. What became of it is told by `Owner.set_aside`.
-pub fn Control.set_aside(control: Control, campaign: str, discard: bool) -> bool { sys.missing() }
+pub fn Control.set_aside(control: Control, campaign: str, discard: bool) -> bool {
+    control.asked.with { mut asked =>
+        if asked.is_accepting { asked.set_aside.push(Choice { campaign: campaign.clone(), discard }) }
+        asked.is_accepting
+    }
+}
+
+/// Which games a collector may still turn up in.
+fn Control.loadings(control: Control) -> view publish.games.Loadings from { control } { control.loadings }
+/// From now on `set_aside` is heard.
+fn Control.accept_requests(control: Control) { control.asked.with { mut asked => asked.is_accepting = true } }
+/// What was asked since the last time.
+fn Control.take_requests(control: Control) -> Vec<Choice> { control.asked.with { mut asked => std.mem.replace(mut asked.set_aside, []) } }
+/// The same, and from now on nothing more is heard.
+fn Control.end_requests(control: Control) -> Vec<Choice> {
+    control.asked.with { mut asked =>
+        asked.is_accepting = false
+        std.mem.replace(mut asked.set_aside, [])
+    }
+}
+/// Decides how the recording ends: what was asked until now counts.
+fn Control.seal(control: Control) -> Option<Stop> {
+    control.asked.with { mut asked =>
+        asked.is_sealed = true
+        asked.stop.clone()
+    }
+}
+/// When somebody asked for the end.
+fn Control.stopped_at(control: Control) -> Option<u64> { control.asked.with { mut asked => if asked.stop.is_some() { .Some(asked.at) } else { .None } } }
 
 /// How long to wait before the next try: five seconds, then twice as long each time, up to a longest. Times are those of
 /// `std.sys.Clock.now()`.
 pub struct Backoff { priv longest: u64, priv wait: u64, priv at: Option<u64> }
 
-pub fn Backoff.up_to(longest: u64) -> Backoff { sys.missing() }
+priv const FIRST_WAIT: u64 = 5 * SECOND
+
+pub fn Backoff.up_to(longest: u64) -> Backoff { Backoff { longest, wait: 0, at: .None } }
 /// For connecting to the game: up to thirty seconds.
-pub fn Backoff.attaching() -> Backoff { sys.missing() }
+pub fn Backoff.attaching() -> Backoff { Backoff.up_to(30 * SECOND) }
 /// Whether a try is planned and its time has come.
-pub fn Backoff.is_due(backoff: Backoff, now: u64) -> bool { sys.missing() }
+pub fn Backoff.is_due(backoff: Backoff, now: u64) -> bool { if backoff.at is .Some(at) { now >= at } else { false } }
 /// Whether a try is planned.
-pub fn Backoff.is_waiting(backoff: Backoff) -> bool { sys.missing() }
+pub fn Backoff.is_waiting(backoff: Backoff) -> bool { backoff.at.is_some() }
 /// Plans the next try and says how long it is until then.
-pub fn Backoff.again(mut backoff: Backoff, now: u64) -> u64 { sys.missing() }
+pub fn Backoff.again(mut backoff: Backoff, now: u64) -> u64 {
+    backoff.wait = std.num.min(std.num.max(backoff.wait * 2, FIRST_WAIT), backoff.longest)
+    backoff.at = .Some(now + backoff.wait)
+    backoff.wait
+}
 /// Something went well: nothing is planned, and the next wait is the shortest again.
-pub fn Backoff.rest(mut backoff: Backoff) { sys.missing() }
+pub fn Backoff.rest(mut backoff: Backoff) {
+    backoff.wait = 0
+    backoff.at = .None
+}
+
+test "the first wish counts, and none after the end was decided" {
+    provide { std.sys.Host, publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = Control.new()
+        assert !control.is_stopping()
+        assert control.stop(.Save(.Some("a"))) && control.stop(.Save(.Some("a")))
+        assert !control.stop(.Discard("a")) && control.is_stopping()
+        assert control.seal() == .Some(.Save(.Some("a")))
+        control.reset()
+        assert !control.is_stopping() && control.seal() == .None
+        assert !control.stop(.Save(.None))
+        control.close()
+    }
+}
+
+test "a choice about a campaign is only taken while a recording listens" {
+    provide { std.sys.Host, publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = Control.new()
+        assert !control.set_aside("a", true)
+        control.accept_requests()
+        assert control.set_aside("a", true) && control.set_aside("b", false)
+        assert control.take_requests() == [Choice { campaign: "a", discard: true }, Choice { campaign: "b", discard: false }]
+        assert control.set_aside("a", false)
+        assert control.end_requests() == [Choice { campaign: "a", discard: false }]
+        assert !control.set_aside("a", false) && control.take_requests().is_empty()
+        control.close()
+    }
+}
+
+test "tries come later each time, up to a longest" {
+    let backoff = Backoff.attaching()
+    assert !backoff.is_waiting() && !backoff.is_due(std.u64.MAX)
+    assert backoff.again(0) == 5 * SECOND && backoff.again(0) == 10 * SECOND && backoff.again(0) == 20 * SECOND
+    assert backoff.again(7) == 30 * SECOND && backoff.again(7) == 30 * SECOND
+    assert backoff.is_waiting() && !backoff.is_due(30 * SECOND) && backoff.is_due(30 * SECOND + 7)
+    backoff.rest()
+    assert !backoff.is_waiting() && backoff.again(0) == 5 * SECOND
+    let short = Backoff.up_to(3 * SECOND)
+    assert short.again(0) == 3 * SECOND
+}

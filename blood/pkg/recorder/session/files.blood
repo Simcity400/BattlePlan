@@ -1,0 +1,122 @@
+/// The small files of a session: reading them, and the two locks that are files which only one program may have open.
+namespace recorder.session
+
+fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+/// Rust's `failure_text`: the file first, then what is wrong with it.
+fn failed_at(path: str, why: str) -> publish.Failed { publish.Failed { why: "$path: $why" } }
+/// Why the system refused a file, in its own words.
+fn words_for(path: str, error: std.sys.IoError) -> str needs { sys.files.Native } { sys.files.why_unreadable(path) ?? error.kind.message() }
+fn refused_at(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failed_at(path, words_for(path, error)) }
+
+fn path_in(folder: str, name: str) -> str { game.text.join_path(folder, name) }
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if stat is .Ok(found) { found.kind is .File } else { false }
+}
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if stat is .Ok(found) { found.kind is .Dir } else { false }
+}
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+/// The path without links, as Rust's `canonicalize`, or as it is when nothing lies there.
+fn true_path(path: str) -> str needs { std.sys.Fs, sys.files.Native } { sys.files.canonical(path) ?? path.clone() }
+
+/// When a file was written last, and how long it is.
+@derive(Copy, Eq)
+struct Stamp { modified: i64, length: u64 }
+fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if stat is .Ok(found) { .Some(Stamp { modified: found.modified.ns, length: found.len }) } else { .None }
+}
+
+/// A file of text, or nothing when it can't be read.
+fn text_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return .None }
+    (try std.text.from_utf8(bytes)).ok()
+}
+/// A JSON file, or nothing when it isn't there, can't be read or is none.
+fn read_status(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let read = try std.sys.Fs.read(path)
+    let .Ok(bytes) = read else { return .None }
+    (try game.json.read(bytes)).ok()
+}
+
+// What a JSON value holds, beside the functions of `game.json`.
+fn i64_at(value: std.json.Value, key: str) -> Option<i64> { value.get_view(key)?.as_i64() }
+fn is_true(value: std.json.Value, key: str) -> bool { game.json.bool_at(value, key) == .Some(true) }
+/// The items of a list under a key. Empty when there is none.
+fn list_at(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let items: Vec<std.json.Value> = []
+    let .Some(held) = value.get_view(key) else { return items }
+    if !(held is .List { .. }) { return items }
+    for at in 0..held.len() { if held.at_view(at) is .Some(item) { items.push(item.to_owned()) } }
+    items
+}
+fn has_list(value: std.json.Value, key: str) -> bool { if value.get_view(key) is .Some(held) { held is .List { .. } } else { false } }
+/// The texts of a list; what is no text is passed over.
+fn texts_at(value: std.json.Value, key: str) -> Vec<str> {
+    let texts: Vec<str> = []
+    for item in list_at(value, key) { if item.as_str() is .Some(text) { texts.push(text.clone()) } }
+    texts
+}
+fn is_object(value: std.json.Value) -> bool { value is .Object { .. } }
+
+fn of_hour(hour: Option<i32>) -> std.json.Value { if hour is .Some(hour) { game.json.of_i64(hour.to_i64()) } else { .Null } }
+fn of_count(count: Option<u64>) -> std.json.Value { if count is .Some(count) { game.json.of_u64(count) } else { .Null } }
+fn of_seconds(seconds: Option<f64>) -> std.json.Value { if seconds is .Some(seconds) { game.json.of_f64(seconds) } else { .Null } }
+fn of_optional_text(text: Option<str>) -> std.json.Value { if text is .Some(text) { game.json.of_text(text) } else { .Null } }
+fn of_optional_bool(flag: Option<bool>) -> std.json.Value { if flag is .Some(flag) { game.json.of_bool(flag) } else { .Null } }
+fn hour_at(value: std.json.Value, key: str) -> Option<i32> {
+    let hour = i64_at(value, key)?
+    if hour < std.i32.MIN.to_i64() || hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
+}
+
+priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv const SHARING_VIOLATION: u32 = 32
+priv const HELD_FOR: u64 = 60 * SECOND
+priv const HELD_POLL: i64 = 100
+
+/// A file that is open here and may be open nowhere else meanwhile: `finalize.lock` in a folder of recordings and `completion.lock` in a
+/// session. The Rust app's recorder and the collector keep to the same rule. It ends with the program at the latest.
+linear struct Alone { priv handle: u64, priv lock: Option<sys.places.Lock> }
+
+/// The path with Windows' mark for long ones, where it is one.
+priv fn long_path(path: str) -> str {
+    if path.len() <= 240 || path.starts_with("\\\\?\\") { return path.clone() }
+    let own = path.replace("/", "\\")
+    if own.starts_with("\\\\") { "\\\\?\\UNC\\${own[2..]}" } else { "\\\\?\\$own" }
+}
+/// Nothing when somebody else has it.
+fn try_alone(path: str) -> Option<Alone> needs { Files } fails { publish.Failed } {
+    if !(std.os.target() is .Windows) {
+        let taken = sys.places.Lock.try_now(path, false) catch { refused => fail failed_at(path, sys.files.system_words(refused.code)) }
+        let .Some(lock) = move taken else { return .None }
+        return .Some(Alone { handle: 0, lock: .Some(move lock) })
+    }
+    // To write, shared with nobody, made when it isn't there.
+    let handle = sys.files.Native.open(std.sys.utf8_to_utf16_nul(long_path(path)), 0x4000_0000, 0, 0, 4, 0x80, 0)
+    if handle != NO_HANDLE { return .Some(Alone { handle, lock: .None }) }
+    let code = sys.files.Native.last_error()
+    if code == SHARING_VIOLATION { return .None }
+    fail failed_at(path, sys.files.system_words(code))
+}
+/// Waits up to a minute for whoever has it.
+fn wait_alone(path: str) -> Alone needs { Files, std.sys.Clock } fails { publish.Failed } {
+    let until = std.sys.Clock.now() + HELD_FOR
+    loop {
+        let taken = try_alone(path) catch { refused => fail failed("output is busy recording/finalizing or unavailable: ${refused.why}") }
+        if move taken is .Some(alone) { return move alone }
+        if std.sys.Clock.now() >= until { fail failed("output is busy recording/finalizing or unavailable: $path: ${sys.files.system_words(SHARING_VIOLATION)}") }
+        std.sys.Clock.sleep(std.time.millis(HELD_POLL))
+    }
+}
+fn Alone.release(move alone: Alone) needs { Files } {
+    let Alone { handle, lock } = move alone
+    if move lock is .Some(lock) { lock.release() }
+    if handle != 0 && std.os.target() is .Windows { let _ = sys.files.Native.close(handle) }
+}
+/// Nobody else saves into this folder of recordings, and no collector writes for it.
+fn finalization_lock(recordings: str) -> Alone needs { Files, std.sys.Clock } fails { publish.Failed } { wait_alone(path_in(recordings, "finalize.lock"))? }
+/// Nobody else changes the record that says how a session ended.
+fn completion_lock(session: str) -> Alone needs { Files, std.sys.Clock } fails { publish.Failed } { wait_alone(path_in(session, "completion.lock"))? }

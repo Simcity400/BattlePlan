@@ -1,11 +1,37 @@
 /// The running game, seen from outside. Which games run, and the handle that `record` takes, come from `publish.games`.
 namespace recorder.session
 
+/// The memory of the game's process as the readers of `engine` ask for it. For whoever reads the running game from outside, the checks
+/// of save files (Q2, Q3) too:
+///
+///     provide { recorder.session.GameMemory(process), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { .. }
+///
+/// Every read is a call of the system, about a microsecond, so nothing that reads much belongs here.
+pub layer GameMemory(process: view publish.games.Process): engine.memory.Memory needs { publish.games.Native } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if !engine.memory.is_readable_range(address, width) || !process.read_bytes(address, mut bytes[..width]) { return .None }
+        .Some(std.bytes.load_u64_le(bytes, 0))
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { to.len() == 0 || (engine.memory.is_readable_range(address, to.len()) && process.read_bytes(address, mut to)) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                let from = objects[i].wrapping_add(part.from)
+                if objects[i] == 0 || !engine.memory.is_readable_range(from, part.length) || !process.read_bytes(from, mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
 /// Reads a few things of the running game. It only reads: two readings in a row must agree, or there is no answer.
 ///
 /// Opening one reads the game's program from the disk and finds the places of its data in it, which takes some tenths of a second. So
 /// there is one for as long as a game runs, and `record` is lent it instead of looking a second time.
-pub linear struct Probe { priv started: u64 }
+pub linear struct Probe { priv process: publish.games.Process, priv located: exe.sites.Located, priv words: exe.sites.FixedWords }
 
 pub enum Unprobed {
     /// This build of the game has the data at places that are not proven. It stays so for as long as the game runs: don't try again.
@@ -13,19 +39,53 @@ pub enum Unprobed {
     /// Something else went wrong, such as the game ending. Trying again may help.
     Unread { why: str }
 }
-pub fn Unprobed.text(unprobed: Unprobed) -> str { sys.missing() }
+pub fn Unprobed.text(unprobed: Unprobed) -> str {
+    match unprobed {
+        .Withheld { why } => "the loaded campaign is withheld: $why"
+        .Unread { why } => why.clone()
+    }
+}
 
 ///     let probe = recorder.session.Probe.open(found) catch { unprobed => { if last_told != unprobed.text() { log(unprobed.text()) }; return } }
 ///     defer probe.close()
-pub fn Probe.open(found: publish.games.GameProcess) -> Probe needs { Looking } fails { Unprobed } { sys.missing() }
+pub fn Probe.open(found: publish.games.GameProcess) -> Probe needs { Looking } fails { Unprobed } {
+    let opened = publish.games.Process.open_game(found, .Look) catch { refused => fail .Unread { why: refused.why.clone() } }
+    let .Some(process) = move opened else { fail .Unread { why: "the selected game exited; its PID names another process" } }
+    Probe.of(move process)?
+}
+/// The same for a process by its number.
+fn Probe.open_pid(pid: u32) -> Probe needs { Looking } fails { Unprobed } {
+    let process = publish.games.Process.open(pid, .Look) catch { refused => fail .Unread { why: refused.why.clone() } }
+    Probe.of(move process)?
+}
+priv fn Probe.of(move process: publish.games.Process) -> Probe needs { Looking } fails { Unprobed } {
+    let found = try located_in(process)
+    match move found {
+        .Ok(located) => Probe { process: move process, located: move located, words: .Unknown }
+        .Err(refused) => {
+            process.close()
+            fail refused
+        }
+    }
+}
+/// Finds the places of the game's data, and refuses a build in which those that a probe needs are not proven.
+priv fn located_in(process: publish.games.Process) -> exe.sites.Located needs { Looking } fails { Unprobed } {
+    let base = process.image_base() catch { refused => fail .Unread { why: refused.why.clone() } }
+    let file = std.sys.Fs.read(process.path) catch { refused => fail .Unread { why: words_for(process.path, refused) } }
+    let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, base) catch { withheld => fail .Unread { why: "$withheld" } }
+    located.layouts() catch { withheld => fail .Withheld { why: "$withheld" } }
+    let words: exe.sites.FixedWords = .Unknown
+    provide { exe.sites.Sites.Installed(located, words) } { engine.world.GameState.clock_sites() catch { refused => fail .Withheld { why: refused.why.clone() } } }
+    located
+}
 pub fn Probe.close(move probe: Probe) needs { Looking } {
-    let Probe { .. } = move probe
-    sys.missing()
+    let Probe { process, .. } = move probe
+    process.close()
 }
 /// When the game's process started, as it was found.
-pub fn Probe.start_time(probe: Probe) -> u64 { sys.missing() }
+pub fn Probe.start_time(probe: Probe) -> u64 { probe.process.start_time }
 /// The folder of the game's program.
-pub fn Probe.game_dir(probe: Probe) -> Option<str> { sys.missing() }
+pub fn Probe.game_dir(probe: Probe) -> Option<str> { game.text.parent_path(probe.process.path) }
 
 /// Which campaign, and which loading of it: the same campaign loaded again has another `load`.
 @derive(Eq)
@@ -33,10 +93,132 @@ pub struct CampaignLoad { pub campaign: str, pub load: i64 }
 @derive(Eq)
 pub struct LoadedCampaign { pub at: CampaignLoad, pub hour: i32 }
 
+/// The campaign that two readings of the game's clock agree on.
+priv fn agreed(first: engine.world.GameStateClock<Vec<u8>>, second: engine.world.GameStateClock<Vec<u8>>) -> Option<LoadedCampaign> {
+    if first.play_session_started_at != second.play_session_started_at || first.campaign_id != second.campaign_id { return .None }
+    if !record.witness.is_campaign_uuid(second.campaign_id) { return .None }
+    .Some(LoadedCampaign { at: CampaignLoad { campaign: std.text.from_utf8_lossy(second.campaign_id), load: second.play_session_started_at }, hour: second.hour })
+}
+
 /// Nothing while no campaign is loaded, while one is being loaded, or when the game has ended. Some twenty small reads of another
 /// process; the recorder asks every two seconds while it records and every second while it doesn't.
-pub fn Probe.loaded(probe: Probe) -> Option<LoadedCampaign> needs { Looking } { sys.missing() }
+pub fn Probe.loaded(probe: Probe) -> Option<LoadedCampaign> needs { Looking } {
+    if probe.process.has_exited() ?? true { return .None }
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        let .Some(first) = engine.world.GameState.read_clock() else { return .None }
+        let .Some(second) = engine.world.GameState.read_clock() else { return .None }
+        agreed(first, second)
+    }
+}
 /// A campaign can be loaded and nobody plays it: the player went back to the main menu.
-pub fn Probe.is_at_the_main_menu(probe: Probe) -> bool needs { Looking } { sys.missing() }
+pub fn Probe.is_at_the_main_menu(probe: Probe) -> bool needs { Looking } {
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        (try engine.air.CommandInputs.in_game_idler()) is .Ok(.None)
+    }
+}
 /// The country that is played here, with what its flag and name are found by. `.None` when nobody plays one.
-pub fn Probe.country(probe: Probe) -> Option<engine.country.LocalCountry> needs { Looking } fails { engine.memory.Refused } { sys.missing() }
+pub fn Probe.country(probe: Probe) -> Option<engine.country.LocalCountry> needs { Looking } fails { engine.memory.Refused } {
+    if probe.process.has_exited() ?? true { return .None }
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        let .Some(clock) = engine.world.GameState.read_clock() else { fail engine.memory.Refused { why: "the game's clock is unreadable" } }
+        engine.country.Country.local_country(clock.game_state)?
+    }
+}
+
+/// Whether a campaign is loaded and shown. A clock alone is there in the main menu too.
+fn Probe.is_campaign_shown(probe: Probe) -> bool needs { Looking } {
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        engine.world.GameState.read_clock().is_some() && (try engine.air.CommandInputs.in_game_idler()) is .Ok(.Some(_))
+    }
+}
+/// Why this build doesn't let us see whether the game is paused.
+fn Probe.idler_refusal(probe: Probe) -> Option<str> needs { Looking } {
+    provide { exe.sites.Sites.Installed(probe.located, probe.words) } {
+        let found = try engine.air.CommandInputs.idler_sites()
+        if found is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    }
+}
+/// False while the game saves or loads.
+fn Probe.is_transfer_done(probe: Probe) -> bool needs { Looking } fails { engine.memory.Refused } {
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } { engine.world.GameState.state_transfer_done()? }
+}
+
+/// The game's clock, and with `presentation` whether it is paused and where its camera stands.
+struct ClockSample {
+    clock: engine.world.GameStateClock<Vec<u8>>
+    is_paused: Option<bool>
+    camera: Option<engine.politics.CameraRootCamera>
+}
+/// Nothing when two readings differ, so when the game went on in between.
+fn Probe.sample(probe: Probe, presentation: bool) -> Option<ClockSample> needs { Looking } {
+    if probe.process.has_exited() ?? true { return .None }
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        let .Some(first) = sample_once(presentation) else { return .None }
+        let .Some(second) = sample_once(presentation) else { return .None }
+        if first.clock == second.clock && first.is_paused == second.is_paused { .Some(move second) } else { .None }
+    }
+}
+priv fn sample_once(presentation: bool) -> Option<ClockSample> needs { engine.memory.Game } {
+    let .Some(clock) = engine.world.GameState.read_clock() else { return .None }
+    let sample = ClockSample { clock: move clock, is_paused: .None, camera: .None }
+    if !presentation { return .Some(move sample) }
+    let idler: Option<u64> = engine.air.CommandInputs.in_game_idler() ?? .None
+    if idler is .Some(idler) {
+        sample.is_paused = (try engine.air.CommandInputs.idler_paused(idler)).ok()
+        if sample.is_paused.is_some() { sample.camera = engine.politics.CameraRoot.read_camera(idler) }
+    }
+    .Some(move sample)
+}
+
+// The game saving a campaign: its recording gets its final name then.
+
+/// Hours that the game has saved.
+@derive(Eq, std.Json)
+struct GameSaved { campaign: str, hour: i32 }
+
+/// Sees a save by the flag that is down while the game saves or loads. Inside: what was loaded when it went down.
+struct SaveWatch { transferring: Option<Option<CampaignLoad>> }
+fn SaveWatch.new() -> SaveWatch { SaveWatch { transferring: .None } }
+
+/// `done` is the flag, `loaded` the campaign at this moment. The same loading before and after was a save, any other a load.
+fn SaveWatch.observe(mut watch: SaveWatch, done: bool, loaded: Option<LoadedCampaign>) -> Option<GameSaved> {
+    if !done {
+        if watch.transferring.is_none() { watch.transferring = .Some(if loaded is .Some(now) { .Some(now.at.clone()) } else { .None }) }
+        return .None
+    }
+    let .Some(.Some(began)) = std.mem.replace(mut watch.transferring, .None) else { return .None }
+    let .Some(ended) = loaded else { return .None }
+    if began == ended.at { .Some(GameSaved { campaign: ended.at.campaign.clone(), hour: ended.hour }) } else { .None }
+}
+/// Asked ten times a second: one read of four bytes, and more only when the flag has changed.
+fn SaveWatch.poll(mut watch: SaveWatch, probe: Probe) -> Option<GameSaved> needs { Looking } {
+    let asked = try probe.is_transfer_done()
+    let .Ok(done) = asked else { return .None }
+    if done == watch.transferring.is_none() { return .None }
+    let loaded = probe.loaded_once()
+    watch.observe(done, loaded)
+}
+/// One reading, for the moment at which the flag changes.
+priv fn Probe.loaded_once(probe: Probe) -> Option<LoadedCampaign> needs { Looking } {
+    provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
+        let .Some(clock) = engine.world.GameState.read_clock() else { return .None }
+        agreed(clock, clock)
+    }
+}
+
+priv fn there(campaign: str, load: i64, hour: i32) -> Option<LoadedCampaign> { .Some(LoadedCampaign { at: CampaignLoad { campaign: campaign.clone(), load }, hour }) }
+
+test "a save is the same loading before and after" {
+    let watch = SaveWatch.new()
+    assert watch.observe(true, there("a", 1, 10)) == .None
+    assert watch.observe(false, there("a", 1, 10)) == .None
+    assert watch.observe(false, .None) == .None
+    assert watch.observe(true, there("a", 1, 11)) == .Some(GameSaved { campaign: "a", hour: 11 })
+    assert watch.observe(true, there("a", 1, 11)) == .None
+    let _ = watch.observe(false, there("a", 1, 12))
+    assert watch.observe(true, there("a", 2, 12)) == .None
+    let _ = watch.observe(false, .None)
+    assert watch.observe(true, there("a", 2, 12)) == .None
+    let _ = watch.observe(false, there("a", 2, 12))
+    assert watch.observe(true, .None) == .None
+}
