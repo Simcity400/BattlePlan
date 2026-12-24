@@ -1,0 +1,26 @@
+unit = "E10"
+folders = ["pkg/engine/naval", "pkg/engine/raids", "pkg/engine/fuel"]
+rust = "readers trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | readers made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE GRAFTS_FILE OUT | readers battles GAMES SEEDS RATE OUT"
+blood = "parity_e10 trace .. | parity_e10 made .. | parity_e10 battles .., with the same words behind it"
+compare = "python blood/apps/parity/E10/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR --seeds N --rate N --grafts N --graft-seeds N --graft-rate N --games N --battle-rate N"
+inputs = "Z6's recorded run of a day in August 1939, build 1.20.2.1; blood/apps/parity/E10/compare.py runs both sides and says how the Rust side is built"
+
+[[case]]
+kind = "trace"
+what = "every reader of the three folders at each of 26 hours: naval bases, navies, missions, patrols, dominance, modifier trees, fuel and what asks for it, air bases, wings on missions, radars, rockets, states, facilities, secrets, supply from the air and who rules the air"
+
+[[case]]
+kind = "trace"
+what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null or unreadable; rows or the words of the refusal"
+
+[[case]]
+kind = "trace"
+what = "the same memory with what that day has not: missions of every kind, mines, sunk ships and convoys, results, raids and their targets, projects, agents, overridden numbers and orders; each game again with damage"
+
+[[case]]
+kind = "vectors"
+what = "made-up sea battles with transports, results, ships and planes in them; each game again with damage"
+
+[[case]]
+kind = "vectors"
+what = "the places in the game that only hooks use, the lines `site`, `birth` and `slice`"

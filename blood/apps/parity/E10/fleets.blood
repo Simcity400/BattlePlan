@@ -8,6 +8,10 @@ fn push_places(mut out: str) needs { exe.sites.Sites } {
         out.push("birth ${birth(at)} ${birth(at + 5)} ${birth(at + 6)}\n")
     }
     for site in engine.naval.NavalResultSources.sites() { out.push("site ${site.rva.at} ${site.span}\n") }
+    for (name, place) in engine.naval.NavalMineInputs.writers() { out.push("writer ${place.at} $name\n") }
+    for kind in engine.naval.NavalMissionInputs.mission_kinds() { say(mut out, "mission kind", kind) }
+    for token in engine.naval.NavalPatrolInputs.save_tokens() { say(mut out, "patrol token", token.id()) }
+    for token in engine.naval.NavalPatrolInputs.cache_save_tokens() { say(mut out, "patrol token", token.id()) }
     let slices: [(u32, u64); 9] = [(0, 0), (1, 0), (1, 5), (24, 23), (25, 1), (330, 7), (330, 23), (331, 23), (331, 24)]
     for (count, part) in slices { say(mut out, "slice", engine.naval.NavalMineInputs.slice(count, part)) }
     let areas: [(u32, u32); 7] = [(0, 0), (1, 0), (24, 23), (25, 24), (330, 7), (330, 329), (330, 330)]

@@ -59,6 +59,9 @@ pub fn places(base: usize, out: &mut String) {
         line!(out, "birth", sources::constructor_caller(base, at) as u8, sources::constructor_caller(base, at + 5) as u8, sources::constructor_caller(base, at + 6) as u8);
     }
     for site in sources::SITES { line!(out, "site", site.rva.0, site.span) }
+    for (name, rva) in mines::WRITERS { out.push_str(&format!("writer {} {name}\n", rva.0)) }
+    for kind in missions::MISSION_KINDS { line!(out, "mission kind", kind) }
+    for token in patrol::SAVE_TOKENS.into_iter().chain(patrol::CACHE_SAVE_TOKENS) { line!(out, "patrol token", token.id()) }
     for (count, part) in [(0, 0), (1, 0), (1, 5), (24, 23), (25, 1), (330, 7), (330, 23), (331, 23), (331, 24)] { line!(out, "slice", mines::slice(count, part).map(|slice| (slice.start, slice.end))) }
     for (count, region) in [(0, 0), (1, 0), (24, 23), (25, 24), (330, 7), (330, 329), (330, 330)] { line!(out, "region slice", mines::region_slice(count, region)) }
 }

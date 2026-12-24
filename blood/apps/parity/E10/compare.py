@@ -1,13 +1,21 @@
 """Compares unit E10 with the Rust crates (Python 3.11+): what every reader of `engine.naval`, `engine.raids` and `engine.fuel`
-answers over a recorded run of the game, over the same memory with changed and missing words, and over the same memory with
-made-up sea battles, mines, missions, raids and orders in it.
+answers. Three parts, of which two run side by side:
 
-    python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
-    python blood/apps/parity/E10/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--ship]
+    trace     a recorded run of the game, and its last hour again with changed and missing words
+    made      that hour with made-up missions, mines, raids, results and orders of six countries in it, each game again with damage
+    battles   made-up sea battles without a recorded run, with transports and results, each again with damage
+
+    python tools/boat.py build --release -p trace-replay --bin trace-replay --out DIR       (in the checkout RECORDER, or locally)
+    python blood/apps/parity/E10/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--ship] [--only rust|blood|build]
+        [--seeds N] [--rate N] [--grafts N] [--graft-seeds N] [--graft-rate N] [--games N] [--battle-rate N]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
-its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
-programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
+its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder) whose `target/release/build` holds its
+crates; `readers.rs` is compiled against them. OUT gets the programs and both sides' answers. `--ship` builds the Blood side as it is
+shipped, `--only` runs one side, or only builds the Rust one. A rate N damages about one word in N.
+
+The last lines count the places that differ, and by themselves the refusals for which each side names another reason: only the kinds
+of line in REASONS may have one. The program ends with 1 when anything else differs.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
