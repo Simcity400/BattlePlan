@@ -1,0 +1,521 @@
+/// The rules of units, asked as reference/units.rs asks them. Where the app gets something from another part of the map (places of stacks,
+/// heights, relations between countries), both sides use the same made-up answers.
+namespace parity_m4
+
+/// What the questions need of the files.
+struct Rules {
+    score: map.reads.combat.ScoreDefines
+    supply: map.reads.counters.SupplyThresholds
+    counts: map.reads.counters.CountDefines
+    detection: map.reads.air.DetectionDefines
+    range: map.reads.air.RangeDefines
+    names: record.derive.modifiers.ModifierNames
+    land: content.map.province_geometry.ProvinceGeometry
+    heights: Vec<u8>
+    areas: map.reads.air.AreaContent
+}
+
+fn rules_of_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames) -> Rules needs { All } fails { content.Failure } {
+    let defines: view content.defines_values.Defines = basis.rules
+    let land = content.map.province_geometry.ProvinceGeometry.read(basis.layers())?
+    let heights: Vec<u8> = Vec.with_capacity((land.width * land.height).to_u64())
+    for z in 0..land.height { for x in 0..land.width { heights.push((x * 7 + z * 13 & 255).to_u8()) } }
+    let sorties = map.reads.air.read_sortie_defines(defines)?
+    Rules {
+        score: map.reads.combat.ScoreDefines.read(defines)?, supply: map.reads.counters.SupplyThresholds.read(defines)?, counts: map.reads.counters.CountDefines.read(defines)?
+        detection: map.reads.air.DetectionDefines.read(defines)?
+        range: map.reads.air.RangeDefines { map_scale: 700_000, ace_wing_size: defines.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: defines.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
+        names: names.clone(), land, heights, areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, sorties.mine_maximum_raw)
+    }
+}
+
+/// A number that belongs to another by chance.
+@overflow(wrap)
+fn mixed(key: u64) -> u64 {
+    let own = (key ^ key >> 31) * 0x9e37_79b9_7f4a_7c15
+    own = (own ^ own >> 29) * 0xbf58_476d_1ce4_e5b9
+    own ^ own >> 32
+}
+fn bit(key: u64, at: u32) -> bool { mixed(key) >> at & 1 == 1 }
+fn trit(key: u64, at: u32) -> Option<bool> { match mixed(key) >> at & 3 { 0 => .None, 1 => .Some(true), _ => .Some(false) } }
+priv fn bits(value: f32) -> str { std.text.fmt_hex_u64(value.to_bits().to_u64(), 8) }
+priv fn point(at: [f32; 3]) -> str { "${bits(at[0])} ${bits(at[1])} ${bits(at[2])}" }
+priv fn sign(told: Result<u8, map.reads.counters.ActionGap>) -> str { match told { .Ok(own) => "$own", .Err(gap) => "!${gap.reason()}" } }
+priv fn number(told: Result<i64, record.Invalid>) -> str { match told { .Ok(own) => "$own", .Err(refused) => "!${refused.why}" } }
+
+/// Everything that the questions read.
+fn unit_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    for table in [
+        record.tables.Table.LandCombatDetails, .LandCombatSides, .LandCombatDivisions, .LandCombats, .Divisions, .DivisionPanelStats, .DivisionStatus, .DivisionMovement, .Provinces, .NavalCombatDetails
+        .NavalCombatTransfers, .NavalTransferUnits, .CountryLinks, .TaskForces, .Ships, .ShipModels, .RailwayGunCounterInputs, .LeaderPortraits, .CharacterPortraits, .LeaderPortraitPaths, .TaskForceMapMotion
+        .OrdersGroups, .OrdersGroupPlans, .ArmyOrderPlans, .ArmyOrders, .ProvinceUnitOrder, .AirWings, .AirMissionInputs, .WingEquipment, .AirBases, .AirReferenceWitnesses, .VolunteerHosts, .States
+        .NavalBases, .NavalCombats, .NavalCombatShips, .StateBuildings, .ProvinceBuildings, .NavalRegionalMines, .RelationLinks, .Fleets, .Countries, .LocalPlayer, .RailCooldowns
+    ] { reads.push(record.derive.Reads { table, columns: "*" }) }
+    for read in map.reads.air.RANGE_READS { reads.push(read.clone()) }
+    for read in map.reads.air.DETECTION_READS { reads.push(read.clone()) }
+    for read in record.derive.wars.READS { reads.push(read.clone()) }
+    for read in record.derive.modifiers.READS { reads.push(read.clone()) }
+    for read in record.derive.air.BASE_READS { reads.push(read.clone()) }
+    reads
+}
+
+/// The columns that these reads name, as the hour of the map holds them.
+fn wanted_by(reads: [record.derive.Reads]) -> map.hour.Wanted {
+    let more = map.hour.Wanted.nothing()
+    for wanted in record.derive.gathered(reads) {
+        more.table(wanted.table)
+        for column in 0..wanted.table.columns().len() { if wanted.mask >> column & 1 == 1 { more.add(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(column.to_u16()) }) } }
+    }
+    more
+}
+
+fn units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let read = try rules_of_units(basis, names)
+    let .Ok(rules) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
+    let stage = Stage.with(basis, on, rules_of(basis), layers, wanted_by(unit_reads()))
+    let kept = record.hour.Kept.nothing()
+    let targets = map.reads.air.Targets.new()
+    for at in hours {
+        stage.show(on, at)
+        stage.options.country = .Recorded
+        stage.options.fog = true
+        stage.build(basis)
+        let (.Some(first), .Some(second)) = (stage.layers.slot(.Viewer), stage.layers.slot(.Vision)) else { continue }
+        let name = "${at.run} ${at.hour}"
+        if first.fault is .Some(why) {
+            out.lines("$name refused", ["!${why.why}"])
+            continue
+        }
+        let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+        let viewer: view map.reads.Viewer = first.out.viewer[0]
+        battles(frame, viewer, second.out.vision[0], rules, name, mut out)
+        signs(frame, viewer.links, rules, name, mut out)
+        let told: Result<(), map.hour.Withheld> = try orders(stage.hour(), frame, name, mut out)
+        if told is .Err(why) { out.lines("$name orders refused", ["!${why.why}"]) }
+        made_up(at, rules, name, mut out)
+        ships(frame, name, mut out)
+        guns(frame, name, mut out)
+        portraits(frame, name, mut out)
+        ways(basis, frame, rules, name, mut out)
+        air(frame, viewer.links, rules, name, mut out)
+        let searched: Result<(), map.hour.Withheld> = try searches(stage.hour(), frame, viewer, rules, name, mut targets, mut out)
+        if searched is .Err(why) { out.lines("$name targets refused", ["!${why.why}"]) }
+    }
+}
+
+/// The rows of a table that are there.
+fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} {
+    let read: Option<record.derive.Available<T>> = try frame.available<T>()
+    if read is .Some(held) { held.rows } else { [] }
+}
+
+priv fn battles(frame: record.derive.Frame, viewer: map.reads.Viewer, vision: map.reads.Vision, rules: Rules, name: str, mut out: Out) {
+    let lines: Vec<str> = []
+    for battle in rows_of<record.tables.domains.land.LandCombatRow>(frame) {
+        let progress = match (try map.reads.combat.progress_of(frame, battle.id)) {
+            .Ok(.Some(.Ok(own))) => "$own"
+            .Ok(.Some(.Err(division))) => "!$division"
+            _ => "-"
+        }
+        let members = map.reads.combat.Members.read(frame, battle.id) catch { record.Invalid { why } => map.reads.combat.Members { rows: [], values: [] } }
+        let detail: Option<record.tables.domains.land.LandCombatDetailsRow> = (try frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(battle.id)).ok() ?? .None
+        let scores = "-"
+        if detail is .Some(row) {
+            let sides: [map.reads.combat.ScoreSide; 2] = [
+                map.reads.combat.ScoreSide { committed: row.sides[0].committed, organisation_loss_sum: row.sides[0].organisation_loss_sum, organisation_loss_count: row.sides[0].organisation_loss_count, bonus: row.attacker_bonus }
+                map.reads.combat.ScoreSide { committed: row.sides[1].committed, organisation_loss_sum: row.sides[1].organisation_loss_sum, organisation_loss_count: row.sides[1].organisation_loss_count, bonus: row.defender_bonus }
+            ]
+            let rated = try map.reads.combat.side_scores(sides, [battle.attackers, battle.defenders], rules.score, { side, division => members.fighter(side, division) }, { division => (try map.reads.combat.condition_of(frame, division)).ok() ?? .None })
+            scores = match rated { .Ok(own) => "${own[0]} ${own[1]}", .Err(gap) => "!${gap.reason()}" }
+        }
+        lines.push("${battle.id} $progress $scores")
+        let sides: Option<record.tables.domains.land.LandCombatSideRow> = (try frame.find_available<record.tables.domains.land.LandCombatSideRow>(battle.id)).ok() ?? .None
+        if sides is .Some(row) { lines.push(match (try map.reads.combat.is_defending(vision, viewer, row.defender_primary, row.defender_secondary)) { .Ok(own) => "$own", .Err(cause) => map.reads.combat.undefended(cause) }) }
+        for at in 0..members.rows.len() {
+            let row: view record.tables.domains.land.LandCombatDivisionRow = members.rows[at]
+            let values = if members.values[at] is .Some(own) { "${own.stat_values[0]} ${own.stat_values[4]} ${own.armour} ${own.piercing} ${own.initiative} ${own.base_speed}" } else { "-" }
+            let modifiers: Vec<str> = []
+            for key in 0..3u64 { for leader in [false, true] { modifiers.push(maybe(map.reads.combat.modifier(row.context, key, leader))) } }
+            let state: Option<map.reads.combat.Condition> = (try map.reads.combat.condition_of(frame, row.division)).ok() ?? .None
+            let condition = if state is .Some(own) { "${own.strength} ${maybe(own.max_strength)} ${own.organisation} ${maybe(own.max_organisation)}" } else { "-" }
+            lines.push("${row.side} ${row.division} $values ${std.text.join(modifiers, " ")} $condition")
+        }
+        lines.push(map.reads.combat.condition_gap(frame, battle.id))
+    }
+    out.lines("$name battles", lines)
+}
+
+priv fn signs(frame: record.derive.Frame, links: record.derive.Links, rules: Rules, name: str, mut out: Out) {
+    let read = try map.reads.counters.Signs.read(frame, links, rules.names)
+    let .Ok(all) = read else { return }
+    let lines: Vec<str> = []
+    let stack = map.reads.counters.StackAction.of(.Ok(1))
+    let turn: u64 = 0
+    for row in rows_of<record.tables.domains.land.DivisionMovementRow>(frame) {
+        let own = all.of_division(row.division)
+        lines.push("${row.division} ${sign(own)}")
+        // Stacks of one to five.
+        if turn % (1 + mixed(row.division) % 5) == 0 {
+            lines.push(sign(try stack.result()))
+            stack = map.reads.counters.StackAction.of(own)
+        } else if bit(row.division, 3) { stack.add(own) }
+        turn += 1
+    }
+    out.lines("$name signs", lines)
+}
+
+priv fn orders(hour: map.hour.Hour, frame: record.derive.Frame, name: str, mut out: Out) fails { map.hour.Withheld } {
+    let tables = map.reads.counters.OrderTables.of(hour)?
+    let all = map.reads.counters.Orders.of(tables)?
+    let room = map.reads.counters.OrderRoom.new()
+    let lines: Vec<str> = []
+    let text: Vec<u8> = []
+    let places = hour.known(.ProvinceUnitOrder)?
+    let order = map.reads.counters.UnitOrder.of(places)?
+    for row in rows_of<record.tables.domains.land.DivisionRow>(frame) {
+        let branch = all.is_parent_branch(row.id, row.orders_group, mut room)
+        let area = all.is_defending_area(row.id, row.orders_group, mut room)
+        let kind = match all.root_order_type(row.id, row.orders_group, mut room) { .None => "?", .Some(.None) => "-", .Some(.Some(own)) => "$own" }
+        let colour = match (try all.marker(row.orders_group, branch)) { .Ok(.None) => "-", .Ok(.Some(own)) => "${point([own[0], own[1], own[2]])} ${bits(own[3])}", .Err(refused) => "!${refused.group}" }
+        lines.push("${row.id} ${maybe(branch)} ${maybe(area)} $kind $colour ${maybe(order.place(row.id, row.province, false, mut text))}")
+    }
+    for row in rows_of<record.tables.domains.naval.TaskForceRow>(frame) { lines.push("${row.id} ${maybe(order.place(row.id, row.province, false, mut text))} ${maybe(order.place(row.id, row.province, true, mut text))} ${order.units(row.province, true, mut text).len() / 8}") }
+    out.lines("$name orders", lines)
+}
+
+/// Rules that need no recording, with numbers out of the hour.
+priv fn made_up(at: record.file.RunHour, rules: Rules, name: str, mut out: Out) {
+    let lines: Vec<str> = []
+    let seed = at.hour.to_i64().to_u64()
+    let members: Vec<map.reads.counters.Member> = []
+    let ships: Vec<map.reads.counters.NavalMember> = []
+    let aggression: [i64; 4] = [0, 50_000, 100_000, 150_000]
+    for i in 0..600u64 {
+        let key = mixed(seed * 1_000 + i)
+        let ratio = (mixed(key + 1) % 120_000).to_i64()
+        let supply: map.reads.counters.SupplyRatio = match key % 5 { 0 => .Missing, 1 => map.reads.counters.SupplyRatio.of_bounds([ratio, ratio + (mixed(key + 2) % 30_000).to_i64()]), _ => .Exact(ratio) }
+        members.push(map.reads.counters.Member {
+            supply_ratio: supply, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64(), attrition: key >> 15 & 15 == 0
+            exercising: if key >> 20 & 3 == 0 { trit(key, 21) } else { .Some(false) }, grouped: bit(key, 23), own: bit(key, 24), has_order: trit(key, 25), invalid_orders: (key >> 27 & 1).to_u8()
+        })
+        let inputs = map.reads.counters.ForceInputs {
+            is_in_regions: (key >> 30 & 1).to_u8(), running_away: if key >> 31 & 7 == 0 { 1 } else { 0 }, engagement_rule: (key >> 34 & 7).to_i32() - 1, mission_region_count: (key >> 37 & 1).to_i32(), bombardment_region: (key >> 38 & 1).to_u32()
+            repair_parent: key >> 39 & 1, detached_activity: (key >> 40 & 1).to_i32(), repair_last_mission: (key >> 41 & 3).to_i32(), received_supply_ratio: ratio
+        }
+        ships.push(map.reads.counters.NavalMember {
+            visible: bit(key, 43), own: key >> 44 & 3 != 0, mission: (key >> 46 & 15).to_u32() % 11, has_fleet: key >> 50 & 3 != 0, inputs: if key >> 52 & 7 == 0 { .None } else { .Some(inputs) }
+            fleet_regions: if key >> 55 & 3 == 0 { .None } else { .Some((key >> 57 & 1).to_i32()) }, pride: trit(key, 58)
+        })
+        if members.len() > mixed(key + 3) % 4 {
+            let own = map.reads.counters.glyphs(members, if bit(key, 9) { .Some(rules.supply) } else { .None })
+            let sign_of = match own.supply { .Hidden => "-", .Frame(frame) => "$frame", .Uncertain => "?" }
+            lines.push("$sign_of ${maybe(own.digin)} ${own.attrition} ${maybe(own.training)} ${maybe(own.no_orders)} ${maybe(own.invalid_orders)}")
+            members.clear()
+        }
+        if ships.len() > mixed(key + 4) % 4 {
+            for port in [false, true] {
+                let state = if port { map.reads.counters.port_status(ships, aggression) } else { map.reads.counters.at_sea_status(ships, aggression) }
+                let held = match (if port { map.reads.counters.port_supply(ships) } else { map.reads.counters.sea_supply(ships) }) { .Retain => "=", .Write(own) => "$own", .Unavailable => "?" }
+                lines.push("${maybe(state.no_orders)} ${maybe(state.invalid_orders)} ${maybe(state.pride)} ${maybe(state.active)} $held")
+            }
+            ships.clear()
+        }
+        let (current, maximum) = ((mixed(key + 5) % 4_000_000).to_i64() - 1_000, (mixed(key + 6) % 3_000_000).to_i64())
+        let share = map.reads.counters.share_left(current, maximum)
+        let fill = map.reads.counters.bar_fill(share)
+        lines.push("$share ${map.reads.counters.modified_strength(current, maximum, ratio)} ${map.reads.counters.effective_supply(ratio, maximum, current, (key & 7).to_i32())} ${bits(fill)} ${bits(map.reads.counters.bar_pixels(fill, 40.0f32 + (key & 31).to_f32()))} ${map.reads.counters.gun_strength(current, maximum)}")
+        let total = (mixed(key + 7) % 130).to_i32()
+        let all = (mixed(key + 8) % 6).to_i32() + total
+        lines.push(map.reads.counters.shown_count(total, key, (mixed(key + 9) % 260).to_u16(), bit(key, 11), all, rules.counts).text())
+        let (low, high) = map.reads.counters.count_range(total, (key & 63).to_i32(), (key >> 6 & 15).to_i32(), (key >> 32).to_u32())
+        lines.push("$low $high ${maybe(rules.counts.port_detail_level(ratio))}")
+    }
+    out.lines("$name made up", lines)
+}
+
+priv fn ships(frame: record.derive.Frame, name: str, mut out: Out) {
+    let models = rows_of<record.tables.domains.presentation.ShipModelRow>(frame)
+    let every = rows_of<record.tables.domains.naval.ShipRow>(frame)
+    let sorted = [(every[at].task_force, every[at].id, at) for at in 0..every.len()]
+    sorted.sort()
+    let lines: Vec<str> = []
+    let best: Vec<map.reads.counters.Hull> = []
+    let forces: Vec<u32> = []
+    let at: u64 = 0
+    while at < sorted.len() {
+        let force = sorted[at].0
+        let (strength, organisation) = (map.reads.counters.StrengthSum.default(), map.reads.counters.OrganisationSum.default())
+        let hulls: Vec<map.reads.counters.Hull> = []
+        let places: Vec<u32> = []
+        while at < sorted.len() && sorted[at].0 == force {
+            let ship: view record.tables.domains.naval.ShipRow = every[sorted[at].2]
+            at += 1
+            let place = models.view_of().partition_point({ own => own.ship < ship.id })
+            if place == models.len() || models[place].ship != ship.id { continue }
+            hulls.push(map.reads.counters.Hull { model: place.to_u32(), strength: ship.strength })
+            places.push(place.to_u32())
+            if models[place].counter is .Some(counter) {
+                strength.add(ship.strength, counter.maximum_strength)
+                organisation.add(ship.organisation, counter.maximum_organisation)
+            }
+        }
+        let icon = match map.reads.counters.hull_icon(models, hulls, .None, mut best) { .Resolved(.None) => "none", .Resolved(.Some(sprite)) => std.text.from_utf8_lossy(sprite), .Ambiguous => "ambiguous", .Unrecorded => "unrecorded" }
+        let carrier = map.reads.counters.force_carrier(models, places, { base => if mixed(base) % 11 == 0 { .None } else { .Some(map.reads.counters.CarrierBase { access: mixed(base) >> 4 & 7 != 0, kind: (mixed(base) >> 7 & 1).to_i32(), stationed: trit(base, 9) }) } })
+        forces.push(carrier)
+        let capitals: u64 = 0
+        for place in places { if map.reads.counters.is_capital(models[place.to_u64()]) == .Some(true) { capitals += 1 } }
+        lines.push("$force ${strength.ratio()} ${organisation.ratio()} $icon ${signs_told(carrier)} ${maybe(map.reads.counters.first_carrier_has_air_base(models, places))} $capitals")
+        if forces.len() > mixed(force) % 4 {
+            let port = map.reads.counters.port_carrier(forces)
+            let icons = ["${icon.sprite()} ${icon.frame}" for icon in port.icons]
+            icons.sort()
+            lines.push("${signs_told(map.reads.counters.counter_carrier(forces))} ${port.may_have_none} ${std.text.join(icons, ",")}")
+            forces.clear()
+        }
+    }
+    out.lines("$name ships", lines)
+}
+priv fn signs_told(signs: u32) -> str {
+    let told = ""
+    for sign in 0..5u32 { if signs >> sign & 1 == 1 { told = "$told$sign" } }
+    if told.is_empty() { "?" } else { told }
+}
+
+priv fn guns(frame: record.derive.Frame, name: str, mut out: Out) {
+    let lines: Vec<str> = []
+    for row in rows_of<record.tables.domains.presentation.RailwayGunCounterInputRow>(frame) {
+        let gun = map.reads.counters.GunInputs.of(row)
+        let rail: Option<map.reads.counters.RailStatus> = if bit(row.gun, 1) { .None } else { .Some(map.reads.counters.RailStatus { neighbours: (mixed(row.gun) >> 5 & 1).to_i32(), cooldown_ticks: (mixed(row.gun) >> 6 & 1).to_i32() }) }
+        lines.push("${row.gun} ${gun.stacking_sign()} ${sign(try gun.action(.Ok(true)))} ${sign(try gun.action(.Ok(false)))} ${sign(try gun.action(.Err(.Wars)))} ${maybe(gun.is_misplaced(true, rail))} ${maybe(gun.is_misplaced(false, .None))} ${map.reads.counters.gun_strength(row.current_strength, row.maximum_strength)}")
+    }
+    for row in rows_of<record.tables.domains.land.RailCooldownRow>(frame) { lines.push(match (try map.reads.counters.RailStatus.of(row, frame.hour)) { .Ok(own) => "${row.province} ${own.neighbours} ${own.cooldown_ticks}", .Err(refused) => "${row.province} !${refused.why}" }) }
+    out.lines("$name guns", lines)
+}
+
+priv fn portraits(frame: record.derive.Frame, name: str, mut out: Out) {
+    let lines: Vec<str> = []
+    for row in rows_of<record.tables.domains.presentation.LeaderPortraitRow>(frame) {
+        let person: Option<record.tables.domains.presentation.CharacterPortraitRow> = (try frame.find_available<record.tables.domains.presentation.CharacterPortraitRow>(row.character & 0xffff_ffff)).ok() ?? .None
+        let path: Option<record.tables.domains.presentation.LeaderPortraitPathRow> = (try frame.find_available<record.tables.domains.presentation.LeaderPortraitPathRow>(row.leader)).ok() ?? .None
+        let category: Option<i32> = if mixed(row.leader) % 9 == 0 { .None } else { .Some((mixed(row.leader) >> 8 & 3).to_i32()) }
+        let tag: Vec<u8> = if path is .Some(held) { held.tag.clone() } else { [] }
+        let own = if person is .Some(held) { map.reads.counters.hq_portrait(.Some(row), category, .Some(held), .Some(tag)) } else { map.reads.counters.hq_portrait(.Some(row), category, .None, .Some(tag)) }
+        lines.push("${row.leader} ${match own { .Sprite { name, may_fail } => "sprite ${std.text.from_utf8_lossy(name)} $may_fail", .File { path, may_fail } => "file ${std.text.from_utf8_lossy(path)} $may_fail", .Unrecorded(gap) => "!${gap.reason()}" }}")
+    }
+    out.lines("$name portraits", lines)
+}
+
+/// Where stacks stand: beside the middle of the province, not everywhere for every kind.
+fn made_up_place(rules: Rules, province: u32, kind: u32) -> Option<[f32; 3]> {
+    let .Some(middle) = rules.land.centroids.get_cloned(province) else { return .None }
+    if (province * 7 + kind) % 13 == 0 { return .None }
+    .Some([middle[0].to_f32() + kind.to_f32() * 0.25f32, 1.0, middle[1].to_f32() - kind.to_f32() * 0.5f32])
+}
+priv fn told_position(position: Option<map.reads.routes.Position>) -> str {
+    let .Some(own) = position else { return "-" }
+    if own.motion is .Some(motion) { "${point(own.standing)} at ${point(motion.at)} ${bits(motion.heading)}" } else { point(own.standing) }
+}
+
+priv fn ways(basis: map.world.Basis, frame: record.derive.Frame, rules: Rules, name: str, mut out: Out) needs { sys.maths.C } {
+    let moving = try basis.movement()
+    let .Ok(movement) = moving else { return }
+    let world = map.reads.routes.RouteWorld { ways: movement.map, heights: map.base.HeightField { width: rules.land.width.to_u32(), height: rules.land.height.to_u32(), values: rules.heights }, width: rules.land.width.to_f32() }
+    let room = map.reads.routes.WayRoom.new()
+    let lines: Vec<str> = []
+    for row in rows_of<record.tables.domains.land.DivisionMovementRow>(frame) {
+        let own: Option<record.tables.domains.land.DivisionRow> = (try frame.find_available<record.tables.domains.land.DivisionRow>(row.division)).ok() ?? .None
+        let .Some(division) = own else { continue }
+        let route = map.reads.routes.UnitRoute.division(row)
+        let placed = route.place(division.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) })
+        let shown = route.shown_path()
+        // A way that the files cannot place is not drawn.
+        let drawn = map.reads.routes.UnitRoute { path_total: shown.len().to_u32(), path: if placed.is_resolved && !placed.lost_way { shown } else { [] }, alternate_total: 0, alternate_path: [], target: 0, combat_province: 0, ..route }
+        let position = drawn.position(division.province, placed.kind, world, { id, kind => made_up_place(rules, id, kind) }, mut room)
+        let skipped = if placed.lost_way { 0u64 } else { route.skipped_steps(division.province, world, { id => made_up_place(rules, id, 0) }, mut room) }
+        lines.push("${row.division} ${placed.kind} ${placed.is_resolved} ${placed.lost_way} $skipped ${told_position(position)}")
+        if shown.is_empty() { continue }
+        let controls = map.reads.routes.route_controls(division.province, shown, world, { id => made_up_place(rules, id, 0) }, mut room)
+        lines.push("${controls.controls.len()} ${controls.skipped} ${bits(controls.next_arc)} ${bits(controls.total_arc)}")
+        for at in controls.controls { lines.push(point(at)) }
+    }
+    for row in rows_of<record.tables.domains.presentation.RailwayGunCounterInputRow>(frame) {
+        let route = map.reads.routes.UnitRoute.railway_gun(row)
+        let placed = route.place(row.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) })
+        lines.push("${row.gun} ${placed.kind} ${placed.is_resolved} ${told_position(route.position(row.province, placed.kind, world, { id, kind => made_up_place(rules, id, kind) }, mut room))}")
+    }
+    out.lines("$name ways", lines)
+    lines.clear()
+    for row in rows_of<record.tables.domains.weather.TaskForceMapMotionRow>(frame) {
+        let own: Option<record.tables.domains.naval.TaskForceRow> = (try frame.find_available<record.tables.domains.naval.TaskForceRow>(row.task_force)).ok() ?? .None
+        let .Some(force) = own else { continue }
+        for known in [true, false] {
+            let placed = map.reads.routes.place_task_force(force.province, map.reads.routes.UnitRoute.task_force(row), if known { .Some(world) } else { .None }, { id => rules.land.land.contains(id) }, { id, kind => made_up_place(rules, id, kind) }, { id, kind => 1.0f32 + (id % 5).to_f32() + kind.to_f32() }, mut room)
+            let .Some(shown) = placed else {
+                lines.push("${row.task_force} !${map.reads.routes.NO_FORCE_PLACE}")
+                continue
+            }
+            let sample = if shown.sample is .Some(held) { "${held.points} ${bits(held.next_arc)} ${bits(held.scale_share)} ${if held.motion is .Some(motion) { "${point(motion.at)} ${bits(motion.heading)}" } else { "-" }}" } else { "-" }
+            lines.push("${row.task_force} ${shown.kind} ${told_position(.Some(shown.position))} $sample ${if shown.lost is .Some(why) { why.reason() } else { "-" }}")
+            let area: Option<u32> = if bit(row.task_force, 5) { .Some(force.province % 40) } else { .None }
+            lines.push(maybe(map.reads.counters.is_mission_skipped(shown.kind, if bit(row.task_force, 6) { .Some(((mixed(row.task_force) >> 7 & 1).to_u8(), (mixed(row.task_force) >> 8 & 1).to_u32())) } else { .None }, force.mission, if bit(row.task_force, 9) { .Some(force.province % 40) } else { .None }, area)))
+        }
+    }
+    out.lines("$name forces", lines)
+}
+
+/// Units that glide while the time runs, three pictures an hour, as reference/units.rs lets them glide. HOURS follow each other; at a jump all begin anew.
+fn glides(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let read = try rules_of_units(basis, names)
+    let .Ok(rules) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let moving = try basis.movement()
+    let .Ok(movement) = moving else { return }
+    let world = map.reads.routes.RouteWorld { ways: movement.map, heights: map.base.HeightField { width: rules.land.width.to_u32(), height: rules.land.height.to_u32(), values: rules.heights }, width: rules.land.width.to_f32() }
+    let room = map.reads.routes.WayRoom.new()
+    let held = map.reads.routes.Glides.new()
+    let kept = record.hour.Kept.nothing()
+    let time: f32 = 0.0
+    let before: Option<i32> = .None
+    for at in hours {
+        let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+        if before is .Some(last) && (at.hour < last || at.hour > last + 24) { held.clear() }
+        before = .Some(at.hour)
+        let (marching, sailing) = (rows_of<record.tables.domains.land.DivisionMovementRow>(frame), rows_of<record.tables.domains.weather.TaskForceMapMotionRow>(frame))
+        let units: Vec<UnderWay> = []
+        for row in marching {
+            let own: Option<record.tables.domains.land.DivisionRow> = (try frame.find_available<record.tables.domains.land.DivisionRow>(row.division)).ok() ?? .None
+            if own is .Some(division) { units.push(UnderWay { id: .Division(row.division), number: row.division, province: division.province, route: map.reads.routes.UnitRoute.division(row) }) }
+        }
+        for row in sailing {
+            let own: Option<record.tables.domains.naval.TaskForceRow> = (try frame.find_available<record.tables.domains.naval.TaskForceRow>(row.task_force)).ok() ?? .None
+            if own is .Some(force) { units.push(UnderWay { id: .TaskForce(row.task_force), number: row.task_force, province: force.province, route: map.reads.routes.UnitRoute.task_force(row) }) }
+        }
+        let lines: Vec<str> = []
+        for part in 0..3u64 {
+            time += (16 + mixed_hour(at.hour, 3, part) % 40).to_f32() * 0.001f32
+            let head = map.reads.routes.Head { hour: at.hour, fraction: part.to_f32() / 3.0f32 }
+            held.begin(map.reads.routes.GlideFrame { time, head, clock_speed: if at.hour % 23 == 0 { .None } else { .Some(at.hour / 7 % 6) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
+            for unit in units {
+                let route: view map.reads.routes.UnitRoute = unit.route
+                let kind: u32 = if unit.id is .Division(_) { route.place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).kind } else { 0 }
+                let position = route.position(unit.province, kind, world, { id, kind => made_up_place(rules, id, kind) }, mut room)
+                let .Some(own) = position else { continue }
+                if part == 0 && route.course(unit.province, kind, [1.0, 1.0], world, { id, kind => made_up_place(rules, id, kind) }, mut room) is .Some(course) { held.offer(unit.id, course) }
+                let drawn = held.drawn(unit.id, unit.province % 5 != 0)
+                let shown = if drawn is .Some(place) { "${point(place.at)} ${bits(place.heading ?? 0.0f32)} ${bits(place.scale ?? 1.0f32)}" } else if own.motion is .Some(motion) { "${point(motion.at)} ${bits(motion.heading)} ${bits(1.0f32)}" } else { "-" }
+                for hour in [at.hour, at.hour + 2] {
+                    let beside = own.standing
+                    beside[0] += (mixed_hour(hour % 1_000, 1, unit.number * 1_000) % 100).to_f32() * 0.125f32
+                    held.note_place(unit.id, map.reads.routes.Place { hour, at: beside }, world.width)
+                }
+                lines.push("${unit.number} $shown ${if held.between_hours(unit.id) is .Some(place) { point(place) } else { "-" }}")
+            }
+        }
+        out.lines("${at.run} ${at.hour} glides", lines)
+    }
+}
+@overflow(wrap)
+priv fn mixed_hour(hour: i32, by: u64, more: u64) -> u64 { mixed(hour.to_i64().to_u64() * by + more) }
+
+priv struct UnderWay { id: map.base.Unit, number: u64, province: u32, route: map.reads.routes.UnitRoute }
+
+priv fn air(frame: record.derive.Frame, links: record.derive.Links, rules: Rules, name: str, mut out: Out) {
+    let lines: Vec<str> = []
+    let turn = (if frame.hour < 0 { -frame.hour } else { frame.hour }).to_u64()
+    let places = rules.land.centroids.keys_cloned()
+    let areas = rules.areas.provinces.keys_cloned()
+    for at in 0..areas.len() {
+        let .Some(members) = rules.areas.provinces.get_view(areas[at]) else { continue }
+        let geometry = map.reads.air.AreaGeometry.of(rules.land, members.view_of())
+        let reached = ""
+        for i in 0..12u64 {
+            let from_ = rules.land.centroids.get_cloned(places[mixed(turn * 100 + at * 13 + i) % places.len()]) ?? [0, 0]
+            let range = (mixed(turn + at * 17 + i) % 100_000_000).to_i64()
+            reached = "$reached${if geometry.is_reached(rules.land, members.view_of(), if i % 2 == 0 { .State(from_) } else { .Host(from_) }, range) { "1" } else { "0" }}"
+        }
+        lines.push("${areas[at]} $reached ${rules.areas.shares.get_cloned(areas[at]) is .Some(own) && own.land > 0}")
+    }
+    out.lines("$name areas", lines)
+    lines.clear()
+    let countries = try map.reads.air.Countries.read(frame)
+    let sources = map.reads.air.FrameSources.read(frame) catch { record.Invalid { why } => {
+        out.lines("$name wings refused", ["!$why"])
+        return
+    } }
+    if countries is .Ok(all) {
+        links.for_each { _, slot =>
+            let own = try all.detection(slot)
+            lines.push(match own { .Ok(held) => "$slot ${held.interception} ${held.superiority} ${held.home_defence} ${held.power_projection}", .Err(refused) => "$slot !${refused.why}" })
+            lines.push("${number(try all.value(slot, .Fuel))} ${number(try all.value(slot, .VolunteerCapacity))}")
+        }
+    } else if countries is .Err(refused) { lines.push("!${refused.why}") }
+    links.for_each { raw, _ => lines.push(match (try map.reads.air.console_override(frame, raw)) { .Ok(own) => maybe(own), .Err(refused) => "!${refused.why}" }) }
+    out.lines("$name air countries", lines)
+    lines.clear()
+    let missions: Vec<map.reads.air.Mission> = []
+    let equipment = rows_of<record.tables.domains.air.WingEquipmentRow>(frame)
+    let count: u64 = 0
+    for wing in rows_of<record.tables.domains.air.AirWingRow>(frame) {
+        lines.push("${wing.id} ${number(try map.reads.air.wing_range(wing, rules.range, sources))}")
+        count += 1
+        if count < 200 { lines.push(maybe(map.reads.air.primary_variant(equipment, wing.id))) }
+        let input: Option<record.tables.domains.air.AirMissionInputRow> = (try frame.find_available<record.tables.domains.air.AirMissionInputRow>(wing.id)).ok() ?? .None
+        let .Some(row) = input else { continue }
+        lines.push(if map.reads.air.category(wing.mission_mask, row.last_target_province, row.definition_map_flags) is .Some(kind) { "${std.arena.Ordinal.index(kind)}" } else { "-" })
+        let work = match (try map.reads.air.executed_mission(row)) { .Ok(.None) => "-", .Ok(.Some((mask, planes))) => "$mask $planes", .Err(refused) => "!${refused.why}" }
+        lines.push(work)
+        if countries is .Ok(all) && row.normalization is .Value(.Some(entry)) {
+            let night = try map.reads.air.wing_night(wing, entry, bit(wing.id, 2), rules.range, all, sources)
+            let weather = try map.reads.air.wing_weather(wing, entry, rules.range, all, sources)
+            lines.push("${number(night)} ${number(weather)}")
+            if night is .Ok(dark) && weather is .Ok(wet) { missions.push(map.reads.air.Mission { mask: wing.mission_mask, aircraft: wing.planes, home: bit(wing.id, 4), night: dark, weather: wet }) }
+        }
+        if missions.len() > mixed(wing.id) % 6 {
+            let key = mixed(wing.id + turn)
+            let own = map.reads.air.detection(rules.detection, map.reads.air.MissionModifiers { interception: 5_000, superiority: -3_000, home_defence: 20_000, power_projection: 1_000 }, (key % 100_000).to_i64(), (key >> 20 & 0xffff).to_i64(), (key >> 40 & 0xffff).to_i64(), if bit(key, 3) { .None } else { .Some(-20_000) }, missions)
+            lines.push("${own.total} ${own.occupation} ${own.radar} ${own.aircraft} ${own.environmental_factor} ${own.night} ${own.weather}")
+            missions.clear()
+        }
+    }
+    out.lines("$name wings", lines)
+    lines.clear()
+    let numbers: Vec<u32> = []
+    links.for_each { raw, _ => numbers.push(raw) }
+    for i in 0..20u64 {
+        let ours = links.slot(numbers[mixed(turn + i) % numbers.len()]) ?? 0
+        let hosts = [numbers[mixed(turn + i * 3 + 1) % numbers.len()], numbers[mixed(turn + i * 3 + 2) % numbers.len()]]
+        let told = try map.reads.air.ordered_participants(ours, hosts, links, { slot => .Ok(map.reads.air.CountryRelations { donors: some_numbers(numbers, slot, 1), allies: some_numbers(numbers, slot, 2), enemies: some_numbers(numbers, slot, 3) }) }, { slot => .Ok(some_numbers(numbers, slot, 1)) })
+        lines.push(match told { .Ok(own) => "${std.text.join(["$raw" for raw in own.ours], " ")} | ${std.text.join(["$raw" for raw in own.theirs], " ")}", .Err(refused) => "!${refused.why}" })
+    }
+    out.lines("$name participants", lines)
+}
+priv fn some_numbers(numbers: [u32], slot: u32, kind: u64) -> Vec<u32> { [numbers[mixed(slot.to_u64() * 64 + kind * 8 + i) % numbers.len()] for i in 0..mixed(slot.to_u64() * 8 + kind) % 5] }
+
+priv fn searches(hour: map.hour.Hour, frame: record.derive.Frame, viewer: map.reads.Viewer, rules: Rules, name: str, mut targets: map.reads.air.Targets, mut out: Out) fails { map.hour.Withheld } {
+    let tables = map.reads.air.TargetTables.of(hour)?
+    let railway: Option<u32> = try record.derive.modifiers.recorded_fixed(frame, .RailwayBuildingTemplate)
+    targets.begin(tables, railway, record.derive.modifiers.features_of(frame))?
+    let registry: Option<record.derive.air.AirRegistry> = (try record.derive.air.AirRegistry.read(frame)).ok() ?? .None
+    let countries = record.derive.air.MissionCountries.read(frame, viewer.links) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    let .Some(bases) = registry else { return }
+    let lines: Vec<str> = []
+    for wing in rows_of<record.tables.domains.air.AirWingRow>(frame) {
+        let input: Option<record.tables.domains.air.AirMissionInputRow> = (try frame.find_available<record.tables.domains.air.AirMissionInputRow>(wing.id)).ok() ?? .None
+        let .Some(row) = input else { continue }
+        let resolved: Option<u32> = (try countries.resolve(frame, viewer.links, bases, wing)).ok() ?? .None
+        let .Some(country) = resolved else {
+            lines.push("${wing.id} -")
+            continue
+        }
+        // The recorded mission, and two that it could have.
+        for mask in [wing.mission_mask, 1u32 << (mixed(wing.id) % 17).to_u32(), (mixed(wing.id + 1) & 0x1_ffff).to_u32()] {
+            let asking = map.reads.air.Asking {
+                tables, viewer, content: rules.areas, country, owner: record.derive.air.effective_country(wing), group: wing.attached_orders_group, area: wing.mission_region ?? 0, mask
+                reached_count: row.reached_count, reached: row.reached_provinces, definition_flags: row.definition_map_flags
+            }
+            lines.push("${wing.id} ${match targets.admission(asking)? { .Allowed => "yes", .Blocked => "no", .Unknown(causes) => "${std.text.join([cause.reason() for cause in causes.list()], ";")} ${causes.railway_gun_only()}" }}")
+        }
+    }
+    out.lines("$name targets", lines)
+}

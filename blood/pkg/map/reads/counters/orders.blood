@@ -1,0 +1,216 @@
+/// The orders of armies, asked straight from the hour's columns. An answer goes to the few rows that it needs, so nothing is gathered
+/// before somebody asks.
+namespace map.reads.counters
+
+/// The four tables at an hour. Whoever asks holds them, and asks `Orders.of(tables)`.
+pub struct OrderTables {
+    groups: Option<map.hour.TableAt>
+    roots: Option<map.hour.TableAt>
+    plans: Option<map.hour.TableAt>
+    orders: Option<map.hour.TableAt>
+    are_whole: bool
+}
+
+pub struct Orders {
+    tables: view OrderTables
+    parents: Option<map.hour.Numbers>
+    armies: Option<map.hour.Numbers>
+    root_lists: Option<[map.hour.Bytes; 2]>
+    colours: Option<[map.hour.Numbers; 4]>
+    children: Option<map.hour.Numbers>
+    assigned: Option<map.hour.Bytes>
+    kinds: Option<map.hour.Numbers>
+    targets: Option<map.hour.Bytes>
+}
+
+/// The memory that the answers use, for whoever asks.
+pub struct OrderRoom { priv list: Vec<u8>, priv members: Vec<u8> }
+pub fn OrderRoom.new() -> OrderRoom { OrderRoom { list: [], members: [] } }
+
+/// An order by its group and its number there.
+@derive(Copy, Eq)
+pub struct OrderKey { pub group: u64, pub instance: u32 }
+fn OrderKey.key(order: OrderKey) -> record.file.Key { record.file.Key { high: order.group >> 32, low: order.group << 32 | order.instance.to_u64() } }
+
+priv const PARENT: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "parent")
+priv const IS_ARMY_GROUP: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "is_army_group")
+priv const PRIMARY: map.hour.ByteColumn = map.hour.bytes(.OrdersGroupPlans, "primary_orders")
+priv const FALLBACK: map.hour.ByteColumn = map.hour.bytes(.OrdersGroupPlans, "fallback_orders")
+priv const COLOUR: [map.hour.NumberColumn; 4] = [map.hour.number(.OrdersGroupPlans, "red"), map.hour.number(.OrdersGroupPlans, "green"), map.hour.number(.OrdersGroupPlans, "blue"), map.hour.number(.OrdersGroupPlans, "alpha")]
+priv const HAS_CHILD: map.hour.NumberColumn = map.hour.number(.ArmyOrderPlans, "has_child")
+priv const ASSIGNED: map.hour.ByteColumn = map.hour.bytes(.ArmyOrderPlans, "assigned_divisions")
+priv const ORDER_TYPE: map.hour.NumberColumn = map.hour.number(.ArmyOrders, "order_type")
+priv const TARGET_STATES: map.hour.ByteColumn = map.hour.bytes(.ArmyOrders, "target_states")
+priv const AREA_DEFENCE: i64 = 5
+
+priv fn there(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } {
+    if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None }
+}
+
+/// The asking layer names OrdersGroups (parent, is_army_group), OrdersGroupPlans (primary_orders, fallback_orders and the four colours),
+/// ArmyOrderPlans (has_child, assigned_divisions) and ArmyOrders (order_type, target_states).
+pub fn OrderTables.of(hour: map.hour.Hour) -> OrderTables from { hour } fails { map.hour.Withheld } {
+    OrderTables { groups: there(hour, .OrdersGroups)?, roots: there(hour, .OrdersGroupPlans)?, plans: there(hour, .ArmyOrderPlans)?, orders: there(hour, .ArmyOrders)?, are_whole: hour.seen(.ArmyOrders)? == .Complete }
+}
+/// A look into an `Option` that leaves the table where it is.
+priv fn inside<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+
+pub fn Orders.of(tables: OrderTables) -> Orders from { tables } fails { map.hour.Withheld } {
+    let orders = Orders { tables, parents: .None, armies: .None, root_lists: .None, colours: .None, children: .None, assigned: .None, kinds: .None, targets: .None }
+    if inside(tables.groups) is .Some(own) {
+        orders.parents = .Some(own.numbers(PARENT)?)
+        orders.armies = .Some(own.numbers(IS_ARMY_GROUP)?)
+    }
+    if inside(tables.roots) is .Some(own) {
+        orders.root_lists = .Some([own.bytes(PRIMARY)?, own.bytes(FALLBACK)?])
+        orders.colours = .Some([own.numbers(COLOUR[0])?, own.numbers(COLOUR[1])?, own.numbers(COLOUR[2])?, own.numbers(COLOUR[3])?])
+    }
+    if inside(tables.plans) is .Some(own) {
+        orders.children = .Some(own.numbers(HAS_CHILD)?)
+        orders.assigned = .Some(own.bytes(ASSIGNED)?)
+    }
+    if inside(tables.orders) is .Some(own) {
+        orders.kinds = .Some(own.numbers(ORDER_TYPE)?)
+        orders.targets = .Some(own.bytes(TARGET_STATES)?)
+    }
+    orders
+}
+
+priv fn row_of(table: Option<map.hour.TableAt>, key: record.file.Key) -> Option<u64> {
+    let .Some(own) = table else { return .None }
+    let .Some(row) = own.find(key) else { return .None }
+    if own.holds(row) { .Some(row) } else { .None }
+}
+priv fn cell(numbers: Option<map.hour.Numbers>, row: u64) -> Option<i64> { if numbers is .Some(own) { own.value(row) } else { .None } }
+
+/// The group above one, 0 for none. Nothing when the group is not recorded.
+pub fn Orders.parent(orders: Orders, group: u64) -> Option<u64> {
+    let .Some(row) = row_of(orders.tables.groups, record.file.Key { high: 0, low: group }) else { return .None }
+    if cell(orders.parents, row) is .Some(parent) { .Some(parent.to_u64()) } else { .None }
+}
+pub fn Orders.is_army_group(orders: Orders, group: u64) -> Option<bool> {
+    let .Some(row) = row_of(orders.tables.groups, record.file.Key { high: 0, low: group }) else { return .None }
+    if cell(orders.armies, row) is .Some(own) { .Some(own != 0) } else { .None }
+}
+pub fn Orders.has_child(orders: Orders, order: OrderKey) -> Option<bool> {
+    let .Some(row) = row_of(orders.tables.plans, order.key()) else { return .None }
+    if cell(orders.children, row) is .Some(own) { .Some(own != 0) } else { .None }
+}
+pub fn Orders.order_type(orders: Orders, order: OrderKey) -> Option<i64> {
+    let .Some(row) = row_of(orders.tables.orders, order.key()) else { return .None }
+    cell(orders.kinds, row)
+}
+/// Whether an order of the group names states to defend.
+pub fn Orders.is_area_group(orders: Orders, group: u64, mut room: OrderRoom) -> bool {
+    let (.Some(table), .Some(targets)) = (orders.tables.orders, orders.targets) else { return false }
+    let .Some(rows) = table.rows() else { return false }
+    let place = map.reads.first_place(rows, OrderKey { group, instance: 0 }.key())
+    while place < rows.len() {
+        let row = rows.by_key(place)
+        place += 1
+        if map.reads.upper_unit(rows.key(row)) != group { return false }
+        if table.holds(row) && targets.value(row, mut room.list) is .Some(states) && !states.is_empty() { return true }
+    }
+    false
+}
+
+/// Under which of its first orders (`set` 0) or fallback orders (1) a group has a division. The outer `None` is when nobody can tell.
+priv fn Orders.assigned_in(orders: Orders, group: u64, set: u64, division: u64, mut room: OrderRoom) -> Option<Option<u32>> {
+    let .Some(row) = row_of(orders.tables.roots, record.file.Key { high: 0, low: group }) else { return .None }
+    let .Some(lists) = orders.root_lists else { return .None }
+    let roots = lists[set].value(row, mut room.list) ?? []
+    for at in 0..roots.len() / 4 {
+        let instance = std.bytes.load_u32_le(roots, 4 * at)
+        let .Some(plan) = row_of(orders.tables.plans, OrderKey { group, instance }.key()) else { return .None }
+        let members: [u8] = if orders.assigned is .Some(assigned) { assigned.value(plan, mut room.members) ?? [] } else { [] }
+        for i in 0..members.len() / 8 { if std.bytes.load_u64_le(members, 8 * i) == division { return .Some(.Some(instance)) } }
+    }
+    .Some(.None)
+}
+
+/// The order that a division follows: of its group, or of the group above.
+pub fn Orders.order_of(orders: Orders, division: u64, group: u64, mut room: OrderRoom) -> Option<Option<OrderKey>> {
+    if group == 0 { return .Some(.None) }
+    for set in 0..2u64 {
+        let .Some(own) = orders.assigned_in(group, set, division, mut room) else { return .None }
+        if own is .Some(instance) { return .Some(.Some(OrderKey { group, instance })) }
+        let .Some(parent) = orders.parent(group) else { return .None }
+        if parent == 0 { continue }
+        let .Some(above) = orders.assigned_in(parent, set, division, mut room) else { return .None }
+        if above is .Some(instance) { return .Some(.Some(OrderKey { group: parent, instance })) }
+    }
+    .Some(.None)
+}
+
+/// Whether a division follows the last order of its army group, so that its counter shows the colour of that one.
+pub fn Orders.is_parent_branch(orders: Orders, division: u64, group: u64, mut room: OrderRoom) -> Option<bool> {
+    if group == 0 { return .Some(false) }
+    let .Some(parent) = orders.parent(group) else { return .None }
+    if parent == 0 { return .Some(false) }
+    let .Some(found) = orders.order_of(division, group, mut room) else { return .None }
+    let .Some(order) = found else { return .Some(false) }
+    let .Some(army) = orders.is_army_group(order.group) else { return .None }
+    if !army { return .Some(false) }
+    if orders.has_child(order) is .Some(child) { .Some(!child) } else { .None }
+}
+
+/// Whether a division defends an area.
+pub fn Orders.is_defending_area(orders: Orders, division: u64, group: u64, mut room: OrderRoom) -> Option<bool> {
+    if group == 0 { return .Some(false) }
+    if orders.is_area_group(group, mut room) { return .Some(true) }
+    let .Some(found) = orders.order_of(division, group, mut room) else { return .None }
+    if found is .Some(order) {
+        let .Some(kind) = orders.order_type(order) else { return .None }
+        if kind == AREA_DEFENCE { return .Some(true) }
+    } else {
+        let .Some(parent) = orders.parent(group) else { return .None }
+        if parent != 0 && orders.is_area_group(parent, mut room) { return .Some(true) }
+    }
+    if orders.tables.are_whole { .Some(false) } else { .None }
+}
+
+/// The kind of the first order that a division follows. The outer `None` is when nobody can tell.
+pub fn Orders.root_order_type(orders: Orders, division: u64, group: u64, mut room: OrderRoom) -> Option<Option<i64>> {
+    if group == 0 { return .Some(.None) }
+    let holder = group
+    let .Some(own) = orders.assigned_in(group, 0, division, mut room) else { return .None }
+    let found = own
+    if own is .None {
+        let .Some(parent) = orders.parent(group) else { return .None }
+        if parent == 0 { return .Some(.None) }
+        let .Some(above) = orders.assigned_in(parent, 0, division, mut room) else { return .None }
+        holder = parent
+        found = above
+    }
+    let .Some(instance) = found else { return .Some(.None) }
+    if orders.order_type(OrderKey { group: holder, instance }) is .Some(kind) { .Some(.Some(kind)) } else { .None }
+}
+
+/// The colour of the mark on a counter: of the group, or of the one above for a parent branch. Fails with the group whose colour is no
+/// colour.
+pub fn Orders.marker(orders: Orders, group: u64, branch: Option<bool>) -> Option<[f32; 4]> fails { UnreadableColour } {
+    let .Some(above) = branch else { return .None }
+    if group == 0 { return .None }
+    let holder = group
+    if above {
+        let .Some(parent) = orders.parent(group) else { return .None }
+        holder = parent
+    }
+    let (.Some(row), .Some(lanes)) = (row_of(orders.tables.roots, record.file.Key { high: 0, low: holder }), orders.colours) else { return .None }
+    let bits: [u32; 4] = [0; 4]
+    for lane in 0..4u64 { bits[lane] = (lanes[lane].value(row) ?? 0).to_u32() }
+    let .Some(colour) = colour_of(bits) else { fail UnreadableColour { group: holder } }
+    .Some(colour)
+}
+pub struct UnreadableColour { pub group: u64 }
+
+/// A colour out of the bits of its four numbers, unless one of them is no number.
+pub fn colour_of(bits: [u32; 4]) -> Option<[f32; 4]> {
+    let colour: [f32; 4] = [0.0; 4]
+    for lane in 0..4u64 {
+        // All ones in the exponent: infinite or no number.
+        if bits[lane] & 0x7f80_0000 == 0x7f80_0000 { return .None }
+        colour[lane] = std.f32.from_bits(bits[lane])
+    }
+    .Some(colour)
+}

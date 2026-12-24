@@ -1,0 +1,331 @@
+/// Tag aliases: tags that stand for whichever country meets some conditions.
+namespace script.triggers
+
+/// The country that a tag means. Nothing: the content knows the tag, and nobody has it at this hour.
+pub fn Evaluator.resolve_tag(mut e: Evaluator, given: Given, tag: str, scopes: Scopes) -> Option<u32> fails { Failure } {
+    if given.world.country(mut e.notes, tag) is .None {
+        if given.facts.aliases.get(tag) is .Some(alias) { return e.resolve_alias(given, tag, alias, scopes)? }
+        let whole = given.world.country(mut e.notes, tag) is .None && (try given.world.roster(mut e.notes)).is_ok()
+        if whole && given.facts.declares_tag(mut e.notes, tag)? { return .None }
+    }
+    .Some(given.world.resolve_tag(given.facts, mut e.notes, tag)?)
+}
+
+priv fn Evaluator.resolve_alias(mut e: Evaluator, given: Given, name: str, alias: content.names.tag_aliases.TagAlias, caller: Scopes) -> Option<u32> fails { Failure } {
+    let what = "tag alias $name"
+    if alias.refused is .Some(why) { fail e.notes.refuse(why).within(what) }
+    let graph: Option<u64> = if e.graph is .Some(_) { .Some(e.graph_id) } else { .None }
+    let entry = AliasEntry { name: name.clone(), caller, graph, effects: e.effects_so_far() }
+    if e.enter_name(std.bytes.of_str(what)) is .Some(why) {
+        let failure = e.notes.refuse(why)
+        if e.aliases.contains(entry) { e.diverge(failure) }
+        fail failure
+    }
+    e.aliases.push(entry)
+    let resolved = try e.resolve_entered(given, name, alias, caller)
+    let _ = e.aliases.try_pop()
+    e.leave_name()
+    match move resolved { .Ok(slot) => slot, .Err(failure) => fail failure.within(what) }
+}
+priv fn Evaluator.resolve_entered(mut e: Evaluator, given: Given, name: str, alias: content.names.tag_aliases.TagAlias, caller: Scopes) -> Option<u32> fails { Failure } {
+    if alias.variable is .Some(variable) {
+        let prefix = match variable.0 {
+            .Variable => return e.scoped_country(given, variable.1, caller) catch { failure => fail failure.within("its variable") }
+            .GlobalEventTarget => "global_event_target:"
+            .EventTarget => "event_target:"
+        }
+        let text = std.bytes.of_str(prefix)
+        text.push_bytes(variable.1)
+        text.push_str(".id")
+        return e.scoped_country(given, text, caller)?
+    }
+    let found = e.choose(given, name, alias, caller)?
+    if found is .Some(_) { return found }
+    let .Some(fallback) = alias.fallback else { return .None }
+    e.operand_tag(given, fallback, caller) catch { failure => fail failure.within("its fallback") }
+}
+/// A tag or a variable that holds a country.
+priv fn Evaluator.operand_tag(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Option<u32> fails { Failure } {
+    if (try std.text.from_utf8_slice(text)) is .Ok(tag) {
+        if given.world.country(mut e.notes, tag) is .Some(_) || given.facts.aliases.get(tag) is .Some(_) { return e.resolve_tag(given, tag, scopes)? }
+    }
+    e.scoped_country(given, text, scopes)?
+}
+
+/// A country that may be chosen, or why nobody knows whether one is there.
+priv struct Candidates { held: Vec<Result<u32, Failure>> }
+priv fn Evaluator.candidate(mut e: Evaluator, given: Given, raw: u32, mut into: Candidates) {
+    e.notes.deferred += 1
+    let found = try given.world.positive_country(mut e.notes, raw)
+    e.notes.deferred -= 1
+    match move found {
+        .Ok(country) => if country is .Some(slot) { into.held.push(.Ok(slot)) }
+        .Err(failure) => into.held.push(.Err(failure))
+    }
+}
+/// The countries with the original tag that the alias asks for; all countries if it asks for nothing.
+priv fn Evaluator.original_candidates(mut e: Evaluator, given: Given, alias: content.names.tag_aliases.TagAlias, caller: Scopes) -> Candidates fails { Failure } {
+    let out = Candidates { held: [] }
+    if alias.checks_all() {
+        for raw in given.world.country_array(mut e.notes)? { if raw.to_i32() > 0 { e.candidate(given, raw, mut out) } }
+        return out
+    }
+    if alias.original_tag_assignments > 1 { fail e.notes.refuse_token("it assigns original_tag ${alias.original_tag_assignments} times, and the country specifier's state across assignments is not replayed") }
+    let .Some(original) = alias.original_tag else { return out }
+    let named = e.operand_tag(given, original, caller) catch { failure => fail failure.within("its original tag") }
+    let .Some(slot) = named else { return out }
+    let selected = given.world.original_reference(mut e.notes, slot)?
+    if selected <= 0 { return out }
+    e.candidate(given, selected.to_u32(), mut out)
+    if out.held.len() > 0 && out.held[0] is .Err(_) { return out }
+    e.notes.deferred += 1
+    let bucket = try given.world.original_bucket(mut e.notes, selected)
+    e.notes.deferred -= 1
+    match move bucket {
+        .Ok(members) => { for raw in members { e.candidate(given, raw, mut out) } }
+        .Err(failure) => out.held.push(.Err(failure))
+    }
+    out
+}
+priv fn Evaluator.target_candidates(mut e: Evaluator, given: Given, alias: content.names.tag_aliases.TagAlias, caller: Scopes) -> Candidates fails { Failure } {
+    if alias.checks_all() { return Candidates { held: [] } }
+    if alias.unported.len() > 0 { fail e.notes.refuse("its targets read ${std.text.join(alias.unported, ", ")}, which the selector does not follow") }
+    let targets = content.politics.country_scorers.ScriptTargets { targets: alias.targets.clone(), ..content.politics.country_scorers.ScriptTargets.default() }
+    let out = Candidates { held: [] }
+    for slot in e.script_targets(given, targets, caller)? { out.held.push(.Ok(slot)) }
+    out
+}
+
+/// The first country that meets the conditions, or the one with the highest score.
+priv fn Evaluator.choose(mut e: Evaluator, given: Given, name: str, alias: content.names.tag_aliases.TagAlias, caller: Scopes) -> Option<u32> fails { Failure } {
+    let blocks = given.facts.alias_blocks.get_cloned(content.parser.lower(name)) ?? AliasBlocks { limit: Block.nothing(), score: Block.nothing(), scored: false }
+    let best: Option<u32> = .None
+    let best_score: i64 = 0
+    for original in [true, false] {
+        let candidates = if original { e.original_candidates(given, alias, caller)? } else { e.target_candidates(given, alias, caller)? }
+        for candidate in candidates.held {
+            let slot = match candidate {
+                .Ok(slot) => slot
+                .Err(failure) => {
+                    e.notes.reach(failure)
+                    fail failure.clone()
+                }
+            }
+            let inside = e.with_this(caller, .Country(slot))?
+            match e.run(given, blocks.limit, .Nothing, inside, []) {
+                .True => ()
+                .False => continue
+                .Unknown(reasons) => fail Failure.merge(reasons)
+            }
+            if !blocks.scored { return .Some(slot) }
+            let again = e.with_this(caller, .Country(slot))?
+            let score = e.weight_of(given, "country_score", blocks.score, again)?
+            if score > best_score {
+                best = .Some(slot)
+                best_score = score
+            }
+        }
+    }
+    best
+}
+
+/// The countries that a script aims at.
+pub fn Evaluator.script_targets(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, caller: Scopes) -> Vec<u32> fails { Failure } {
+    let depth = e.begin_context(given, caller)
+    let found = try e.country_targets(given, targets, caller)
+    e.checking = depth
+    found?
+}
+priv fn Evaluator.limit_holds(mut e: Evaluator, given: Given, limit: [content.parser.Item], scopes: Scopes) -> bool fails { Failure } {
+    let value = e.evaluate(given, limit, scopes)
+    e.decide(value)?
+}
+priv fn Evaluator.country_targets(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, caller: Scopes) -> Vec<u32> fails { Failure } {
+    let country: Option<u32> = match caller.this { .Country(slot) => .Some(slot), .CountryLeader { country, .. } => .Some(country), .Combat => .Some(e.battle_country(given)?), _ => .None }
+    if targets.root_limit.len() > 0 {
+        let root = e.fresh_country_scope(country, .None)?
+        if !e.limit_holds(given, targets.root_limit, root)? { return [] }
+    }
+    if targets.unported.len() > 0 { fail e.notes.refuse("script targets: ${std.text.join(targets.unported, "; ")}") }
+    if targets.dynamic { fail e.notes.refuse("script targets_dynamic: dynamic country slot boundary is not supported") }
+    let selected: Vec<u32> = []
+    for array in targets.arrays {
+        let operand = e.operand(given, array)?
+        for at in 0..e.array_length(given, operand, caller)? {
+            if e.array_scope(given, operand, at, caller)? is .Some(.Country(slot)) && e.accepts_country(given, targets, country, slot)? { selected.push(slot) }
+        }
+    }
+    for target in targets.targets { if e.operand_tag(given, target, caller)? is .Some(slot) && e.accepts_country(given, targets, country, slot)? { selected.push(slot) } }
+    selected.sort()
+    selected.dedup()
+    selected
+}
+priv fn Evaluator.accepts_country(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, country: Option<u32>, slot: u32) -> bool fails { Failure } {
+    if !targets.non_existing && given.world.owned_states(mut e.notes, slot)? < 1 { return false }
+    if targets.target_limit.is_empty() { return true }
+    let target = e.fresh_country_scope(.Some(slot), .None)?
+    let initiator = e.fresh_country_scope(country, .Some(target))?
+    e.limit_holds(given, targets.target_limit, initiator)?
+}
+
+/// The states that a script aims at.
+pub fn Evaluator.script_state_targets(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, caller: Scopes) -> Vec<u32> fails { Failure } {
+    let depth = e.begin_context(given, caller)
+    let found = try e.state_targets(given, targets, caller)
+    e.checking = depth
+    found?
+}
+priv fn Evaluator.state_targets(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, caller: Scopes) -> Vec<u32> fails { Failure } {
+    let country: Option<u32> = match caller.this { .Country(slot) => .Some(slot), .CountryLeader { country, .. } => .Some(country), _ => .None }
+    if targets.root_limit.len() > 0 {
+        let root = e.fresh_country_scope(country, .None)?
+        if !e.limit_holds(given, targets.root_limit, root)? { return [] }
+    }
+    let unported = [reason.clone() for reason in targets.unported if reason != "state_target selection mode"]
+    if unported.len() > 0 { fail e.notes.refuse("state script targets: ${std.text.join(unported, "; ")}") }
+    let selected: std.BTreeSet<u32> = std.BTreeSet.new()
+    for array in targets.arrays {
+        let operand = e.operand(given, array)?
+        for at in 0..e.array_length(given, operand, caller)? {
+            if e.array_scope(given, operand, at, caller)? is .Some(.State(state)) { e.accept_state(given, targets, country, state, mut selected)? }
+        }
+    }
+    for target in targets.targets {
+        let state = e.scoped_state(given, target, caller)?
+        e.accept_state(given, targets, country, state, mut selected)?
+    }
+    selected.to_vec_cloned()
+}
+priv fn Evaluator.accept_state(mut e: Evaluator, given: Given, targets: content.politics.country_scorers.ScriptTargets, country: Option<u32>, state: u32, mut selected: std.BTreeSet<u32>) fails { Failure } {
+    if state == NULL_STATE || selected.contains(state) { return }
+    if targets.target_limit.len() > 0 {
+        let fresh = e.fresh_country_scope(.None, .None)?
+        let target = e.repoint_this(fresh, .State(state))?
+        let initiator = e.fresh_country_scope(country, .Some(target))?
+        if !e.limit_holds(given, targets.target_limit, initiator)? { return }
+    }
+    let _ = selected.insert(state)
+}
+
+/// A weight with its modifiers, as `mean_time_to_happen` and scores have it.
+pub fn Evaluator.mean_time_to_happen(mut e: Evaluator, given: Given, what: str, fields: [content.parser.Item], scopes: Scopes) -> i64 fails { Failure } {
+    let (code, block) = Code.of(fields)
+    e.weight_of(Given { code, ..given }, what, block, scopes)?
+}
+fn Evaluator.weight_of(mut e: Evaluator, given: Given, what: str, fields: Block, scopes: Scopes) -> i64 fails { Failure } {
+    let base = weight_base(given, fields)
+    let modified = false
+    for at in 0..fields.len.to_u64() { if given.is_word(fields.place(at), "modifier") && given.block(fields.place(at)) is .Some(_) { modified = true } }
+    if !modified { return base }
+    let depth = e.begin_context(given, scopes)
+    let value = try e.modified_weight(given, what, base, fields, scopes)
+    e.checking = depth
+    value?
+}
+priv fn Evaluator.modified_weight(mut e: Evaluator, given: Given, what: str, base: i64, fields: Block, scopes: Scopes) -> i64 fails { Failure } {
+    let value = base
+    for at in 0..fields.len.to_u64() {
+        let place = fields.place(at)
+        if !given.is_word(place, "modifier") { continue }
+        let .Some(items) = given.block(place) else { continue }
+        let holds = e.run(given, items, .Weights, scopes, [])
+        if !e.decide(holds)? { continue }
+        let factor = e.weight_operand(given, what, items, "factor", ONE, scopes)?
+        let add = e.weight_operand(given, what, items, "add", 0, scopes)?
+        value = (value.wrapping_mul(factor) / ONE).wrapping_add(add)
+        if value == 0 { break }
+    }
+    value
+}
+/// A field of a modifier. The last assignment counts.
+fn Evaluator.weight_operand(mut e: Evaluator, given: Given, what: str, items: Block, key: str, default: i64, scopes: Scopes) -> i64 fails { Failure } {
+    let last: Option<Place> = .None
+    let count: u64 = 0
+    for at in 0..items.len.to_u64() {
+        let place = items.place(at)
+        if !given.is_word(place, key) || given.bytes(place).len() == 0 { continue }
+        last = .Some(place)
+        count += 1
+    }
+    let .Some(place) = last else { return default }
+    let text = given.bytes(place)
+    let within = "$what modifier $key = ${lossy(text)}"
+    if count > 1 {
+        let operand = e.operand(given, text) catch { failure => fail failure.within(within) }
+        if operand.literal is .None { fail e.notes.refuse_token("$key is assigned $count times, and a later assignment into the one operand keeps fields an earlier one set, which is not reproduced").within(within) }
+    }
+    e.scoped_value(given, text, scopes) catch { failure => fail failure.within(within) }
+}
+priv fn weight_base(given: Given, items: Block) -> i64 {
+    let base = ONE
+    for at in 0..items.len.to_u64() {
+        let place = items.place(at)
+        let .Some(text) = given.scalar(place) else { continue }
+        match lossy(given.word(place)) {
+            "factor" => { base = content.parser.script_fixed5(text) ?? base }
+            "base" => { base = content.parser.decimal_fixed5(text) }
+            "days" => { base = content.parser.decimal_i32(text).to_i64() * ONE }
+            "months" => { base = content.parser.decimal_i32(text).wrapping_mul(30).to_i64() * ONE }
+            "years" => { base = content.parser.decimal_i32(text).wrapping_mul(365).to_i64() * ONE }
+            _ => ()
+        }
+    }
+    base
+}
+
+/// How heavy a line of a `random_list` is.
+pub fn Evaluator.localisation_weight(mut e: Evaluator, given: Given, member: content.texts.scripted_localisation.RandomMember, scopes: Scopes) -> i32 fails { Failure } {
+    if member.modifiers.is_empty() { return constant_weight(member) }
+    let base = member.weight
+    let product = ONE
+    for packed in member.modifiers {
+        let (code, fields) = Code.of(packed.items())
+        let own = Given { code, ..given }
+        base = base.wrapping_add(e.weight_operand(own, "random_list", fields, "add", 0, scopes)?)
+        product = product.wrapping_mul(e.weight_operand(own, "random_list", fields, "factor", ONE, scopes)?) / ONE
+        if product == 0 { return 0 }
+    }
+    fixed_round(product.wrapping_mul(base) / ONE).to_i32()
+}
+pub fn constant_weight(member: content.texts.scripted_localisation.RandomMember) -> i32 { fixed_round(ONE.wrapping_mul(member.weight) / ONE).to_i32() }
+/// The seed that a `random_list` names itself, mixed with the scope it is asked in.
+pub fn Evaluator.localisation_seed(mut e: Evaluator, given: Given, list: content.texts.scripted_localisation.RandomList, scopes: Scopes) -> Option<u32> fails { Failure } {
+    let (code, fields) = Code.of(list.seed)
+    let own = Given { code, ..given }
+    let said = false
+    for at in 0..fields.len.to_u64() { if own.bytes(fields.place(at)).len() > 0 { said = true } }
+    if !said { return .None }
+    let value = e.weight_operand(own, "random_list", fields, "seed", 0, scopes)?
+    let identity: u32 = match scopes.this {
+        .Country(slot) => slot.wrapping_mul(31)
+        .CountryLeader { country, leader } => if e.has_country(given, country)? { country.wrapping_mul(31) } else { e.leader_identity(given, leader)? }
+        .State(id) => if id.to_i32() > 0 { id.wrapping_mul(59) } else { 0 }
+        .Province(_) | .Project { .. } => 0
+        .Leader(reference) => e.leader_identity(given, reference)?
+        .Character(id) => if given.world.character_at(mut e.notes, id)? is .Some(_) { reference_hash((id.to_u64() << 32) | game.values.native.character.REFERENCE_TYPE.to_u64()) } else { 0 }
+        .IndustrialOrganisation(reference) => {
+            let _ = given.world.organisation(mut e.notes, reference)?
+            (reference >> 32).to_u32().wrapping_mul(82)
+        }
+        .Unit(reference) => {
+            let _ = given.world.unit(mut e.notes, reference)?
+            (reference >> 32).to_u32().wrapping_mul(3)
+        }
+        .Raid(reference) => {
+            let _ = given.world.raid(mut e.notes, reference)?
+            (reference >> 32).to_u32().wrapping_mul(0x79d)
+        }
+        .Combat => fail e.notes.refuse("random_list seed: the combat scope's reference identity is not given")
+    }
+    .Some(value.to_u32().wrapping_add(identity))
+}
+priv fn Evaluator.leader_identity(mut e: Evaluator, given: Given, reference: u64) -> u32 fails { Failure } {
+    let .Some(at) = given.world.leader_at(mut e.notes, reference)? else { return 0 }
+    let row = given.world.rows.unit_leaders[at]
+    reference_hash((row.character_id.to_u64() << 32) | row.character_type.to_u64())
+}
+/// The game's hash of a reference.
+fn reference_hash(reference: u64) -> u32 {
+    let product = ((reference << 32) | (reference >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    (product >> 32).to_u32() ^ product.to_u32()
+}
