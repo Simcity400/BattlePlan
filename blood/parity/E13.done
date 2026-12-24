@@ -10,12 +10,16 @@ python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust rese
     the paused hour, --games 4 --seeds 2 --rate 20000                3896998 lines, 0 places differ
     the day's last hour, --games 4 --seeds 3 --rate 200000           5715426 lines, 0 places differ
     the paused hour, --games 2 --seeds 40 --rate 250                  2192186 lines, 0 places differ
+    the paused hour, --games 2 --seeds 60 --rate 120                 2178625 lines, 0 places differ
+    the paused hour, --games 2 --seeds 25 --rate 900                 2918245 lines, 0 places differ
+    the day's 12th hour, --games 2 --seeds 25 --rate 1500            4856848 lines, 0 places differ
     aimed: the paused hour, --games 4 --seeds 100 --rate 0          20480051 lines, 0 places differ
     aimed: the day's last hour, --games 4 --seeds 100 --rate 0      20478181 lines, 0 places differ, 1 out of memory
     aimed: the paused hour, --games 10 --seeds 90 --rate 0          45758089 lines, 0 places differ, 1 out of memory
-    aimed, the program of the patched compiler, --games 2 --seeds 30 3123262 lines, 0 places differ
-They ran on Boat, the programs through Wine. At other rates (120, 450, 600, 900, 1500, 1600, 3000, 5000 and 7000, up to 60 seeds in made
-games and at two hours of the day) nothing is left either.
+    the program of the patched compiler, built from nothing as well:
+    the paused hour, --games 4                                       1806218 lines, 0 places differ
+    aimed: the paused hour, --games 2 --seeds 30 --rate 0            3123262 lines, 0 places differ
+They ran on Boat, the programs through Wine.
 
 Every difference counts, in every section, a refusal's words too: any one ends compare.py with 1. It tries itself on small answers before
 each run (is_strict). One exception, which it counts and prints by itself: Rust sets the whole room for breakthrough points aside by the
