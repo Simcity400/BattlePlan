@@ -1,0 +1,174 @@
+/// Short codes for the cells of a column. Most columns have few different values, so a code takes one or two bytes where a value
+/// takes nine or more.
+namespace map.hour
+
+/// What the codes of a column stand for. Code 0 is a row that is not there.
+pub struct Book {
+    states: Vec<record.file.State>
+    /// The value of a number, or the reason of a missing cell. Four bytes each where all of them fit, else eight.
+    priv small: Vec<i32>
+    priv large: Vec<i64>
+    /// Of a column of bytes: where the bytes of each code end. They begin where those of the code before end.
+    priv ends: Vec<u32>
+    priv heap: Vec<u8>
+}
+
+pub fn Book.len(book: Book) -> u64 { book.states.len() }
+
+@inline
+pub fn Book.state(book: Book, code: u64) -> record.file.State { book.states[code] }
+
+@inline
+pub fn Book.number(book: Book, code: u64) -> i64 { if book.large.is_empty() { book.small[code].to_i64() } else { book.large[code] } }
+
+/// The bytes of a value, or none for a code without a value.
+pub fn Book.bytes(book: Book, code: u64) -> [u8] {
+    if book.ends.is_empty() { return book.heap.view_of()[0..0] }
+    book.heap.view_of()[if code == 0 { 0 } else { book.ends[code - 1].to_u64() }..book.ends[code].to_u64()]
+}
+
+fn Book.memory(book: Book) -> u64 { book.states.len() + 4 * book.small.len() + 8 * book.large.len() + 4 * book.ends.len() + book.heap.len() }
+
+/// Whether two codes of two books are the same cell.
+fn Book.same(book: Book, code: u64, other: Book, at: u64) -> bool {
+    let state = book.states[code]
+    if state != other.states[at] { return false }
+    if !state.carries() { return true }
+    book.number(code) == other.number(at) && book.bytes(code) == other.bytes(at)
+}
+
+/// The most codes that two bytes can tell apart.
+const MOST_CODES: u64 = 65_536
+
+/// Gives each different cell its code, in the order in which they come.
+struct Coder {
+    states: Vec<record.file.State>
+    numbers: Vec<i64>
+    ends: Vec<u32>
+    heap: Vec<u8>
+    /// The codes of small numbers, which are most; 0 is none yet.
+    priv near: Vec<u32>
+    /// The codes of all others, by a hash of the cell; 0 is a free place.
+    priv slots: Vec<u32>
+    priv used: u64
+}
+
+/// Numbers below this have a place of their own.
+priv const NEAR_NUMBERS: u64 = 16_384
+
+fn Coder.new() -> Coder { Coder { states: [.Absent], numbers: [0], ends: [0], heap: [], near: Vec.filled(256, 0u32), slots: Vec.filled(256, 0u32), used: 0 } }
+
+fn Coder.len(coder: Coder) -> u64 { coder.states.len() }
+
+priv fn Coder.bytes_of(coder: Coder, code: u64) -> [u8] { coder.heap.view_of()[if code == 0 { 0 } else { coder.ends[code - 1].to_u64() }..coder.ends[code].to_u64()] }
+
+@inline
+fn Coder.number(mut coder: Coder, number: i64) -> u32 {
+    if number >= 0 && number.to_u64() < coder.near.len() {
+        let held = coder.near[number.to_u64()]
+        if held != 0 { return held }
+    }
+    coder.rare_number(number)
+}
+
+priv fn Coder.rare_number(mut coder: Coder, number: i64) -> u32 {
+    if number >= 0 && number.to_u64() < NEAR_NUMBERS {
+        while coder.near.len() <= number.to_u64() {
+            for _ in 0..coder.near.len() { coder.near.push(0) }
+        }
+        let code = coder.add(.Value, number, [])
+        coder.near[number.to_u64()] = code
+        return code
+    }
+    coder.looked_up(.Value, number, [])
+}
+
+/// The code of a cell without a value.
+fn Coder.empty(mut coder: Coder, state: record.file.State, reason: i64) -> u32 {
+    if state == .Absent { return 0 }
+    coder.looked_up(state, if state == .Missing { reason } else { 0 }, [])
+}
+
+/// The code of a value in a column of bytes. All of them together must stay below 4 GiB.
+fn Coder.bytes(mut coder: Coder, value: [u8]) -> u32 fails { record.file.Refused } {
+    if coder.heap.len() + value.len() > std.u32.MAX.to_u64() { fail record.file.damaged("a column", "holds more than 4 GiB of different values") }
+    coder.looked_up(.Value, 0, value)
+}
+
+priv fn state_number(state: record.file.State) -> u64 {
+    match state {
+        .Value => 0
+        .Missing => 1
+        .Unrecorded => 2
+        .Absent => 3
+    }
+}
+
+@overflow(wrap)
+priv fn hash_of(state: record.file.State, number: i64, value: [u8]) -> u64 {
+    let hash = (number.to_u64() ^ state_number(state) << 61) * 0x9e37_79b9_7f4a_7c15
+    if !value.is_empty() { hash ^= record.file.check_of(value) * 0x9e37_79b9_7f4a_7c15 }
+    hash >> 32
+}
+
+priv fn Coder.looked_up(mut coder: Coder, state: record.file.State, number: i64, value: [u8]) -> u32 {
+    if 2 * coder.used >= coder.slots.len() { coder.spread() }
+    let places = coder.slots.len() - 1
+    let at = hash_of(state, number, value) & places
+    while coder.slots[at] != 0 {
+        let held = coder.slots[at].to_u64()
+        if coder.states[held] == state && coder.numbers[held] == number && coder.bytes_of(held) == value { return coder.slots[at] }
+        at = (at + 1) & places
+    }
+    let code = coder.add(state, number, value)
+    coder.slots[at] = code
+    coder.used += 1
+    code
+}
+
+priv fn Coder.add(mut coder: Coder, state: record.file.State, number: i64, value: [u8]) -> u32 {
+    let code = coder.states.len().to_u32()
+    coder.states.push(state)
+    coder.numbers.push(number)
+    coder.heap.push_bytes(value)
+    coder.ends.push(coder.heap.len().to_u32())
+    code
+}
+
+/// Twice as many places.
+priv fn Coder.spread(mut coder: Coder) {
+    let before = std.mem.replace(mut coder.slots, Vec.filled(2 * coder.slots.len(), 0u32))
+    let places = coder.slots.len() - 1
+    for code in before {
+        if code == 0 { continue }
+        let held = code.to_u64()
+        let at = hash_of(coder.states[held], coder.numbers[held], coder.bytes_of(held)) & places
+        while coder.slots[at] != 0 { at = (at + 1) & places }
+        coder.slots[at] = code
+    }
+}
+
+/// The codes `picked`, in this order, as a book. Code 0 must stand first.
+fn Coder.book(coder: Coder, picked: [u32], kind: record.file.ColumnKind) -> Book {
+    let fits = true
+    for code in picked {
+        let number = coder.numbers[code.to_u64()]
+        if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { fits = false }
+    }
+    let book = Book { states: Vec.with_capacity(picked.len()), small: Vec.with_capacity(if fits { picked.len() } else { 0 }), large: Vec.with_capacity(if fits { 0 } else { picked.len() }), ends: [], heap: [] }
+    for code in picked {
+        let held = code.to_u64()
+        book.states.push(coder.states[held])
+        if fits { book.small.push(coder.numbers[held].to_i32()) } else { book.large.push(coder.numbers[held]) }
+    }
+    if kind == .Number { return book }
+    let bytes: u64 = 0
+    for code in picked { bytes += coder.bytes_of(code.to_u64()).len() }
+    book.ends = Vec.with_capacity(picked.len())
+    book.heap = Vec.with_capacity(bytes)
+    for code in picked {
+        book.heap.push_bytes(coder.bytes_of(code.to_u64()))
+        book.ends.push(book.heap.len().to_u32())
+    }
+    book
+}

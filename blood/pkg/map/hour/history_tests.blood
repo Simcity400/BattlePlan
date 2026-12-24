@@ -1,0 +1,69 @@
+namespace map.hour
+
+/// Every column of the state tables that the runs of a recording have.
+priv fn every_column(on: record.file.Recording) -> Wanted {
+    let wanted = Wanted.nothing()
+    for run in on.runs {
+        for table in run.directory.tables {
+            if table.shape != .State { continue }
+            for column in table.columns { wanted.add(record.file.Column { table: table.table, field: column.field }) }
+        }
+    }
+    wanted
+}
+
+priv struct Compared {
+    hours: u64
+    cells: u64
+    /// Columns that the history left to the file.
+    left: u64
+    found: Vec<str>
+}
+
+/// Compares every hour of every run, `apart` hours apart, and all hours at which an era or a run ends, with the file.
+priv fn compare(on: record.file.Recording, history: History, wanted: Wanted, apart: i32) -> Compared needs { record.file.Reading, std.tasks.Tasks } {
+    let made = Compared { hours: 0, cells: 0, left: 0, found: [] }
+    let near = Near.nothing()
+    let shown = HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    for run in 0..history.runs.len() {
+        let hours: Vec<i32> = []
+        let hour = history.runs[run].first
+        while hour <= history.runs[run].through {
+            hours.push(hour)
+            hour += apart
+        }
+        for era in history.runs[run].eras { for near in [era.last, era.last + 1] { if near <= history.runs[run].through && !hours.contains(near) { hours.push(near) } } }
+        for hour in hours {
+            shown.begin(Moment { at: record.file.RunHour { run: history.runs[run].run, hour }, read_from: history.runs[run].first })
+            if made.hours % 2 == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
+            made.left += shown.left(chosen).len()
+            shown.finish(on, near, chosen)
+            for wrong in move shown.differences(history, on, chosen, mut made.cells) { made.found.push(wrong) }
+            made.hours += 1
+        }
+    }
+    made
+}
+
+test "the history answers every hour as the file does" {
+    for name in ["following", "extremes"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let wanted = every_column(on)
+            let history = History.fill(on, wanted, wanted, FAR_SHARE)
+            for one in history.unheld { dbg(one.text()) }
+            assert history.unheld.is_empty()
+            let made = compare(on, history, wanted, 97)
+            for i in 0..std.num.min(made.found.len(), 12) { dbg(made.found[i].clone()) }
+            assert made.found.is_empty()
+            assert made.hours >= 14 && made.cells > 10_000
+        }
+    }
+}

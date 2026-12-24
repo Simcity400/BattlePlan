@@ -1,0 +1,125 @@
+/// The map's columns at an hour straight from the file: what the history does not hold.
+namespace map.hour
+
+/// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name.
+pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let .At(moment) = out.shown else { return }
+    let wishes: Vec<record.hour.Wish> = []
+    let tables: Vec<u64> = []
+    let places: Vec<Vec<u64>> = []
+    for at in columns {
+        let table = out.columns[at].table
+        let wish = tables.find_index({ held => held == table }) ?? tables.len()
+        if wish == tables.len() {
+            tables.push(table)
+            places.push([])
+            wishes.push(record.hour.Wish { table: out.tables[table].table, fields: [], rows: .All })
+        }
+        if !(out.columns[at].column.field is .Alive | .Read) {
+            wishes[wish].fields.push(out.columns[at].column.field)
+            places[wish].push(at)
+        }
+    }
+    let logs: Vec<u64> = [i for i in 0..wishes.len() if is_log(on, moment, wishes[i].table)]
+    let states: Vec<u64> = [i for i in 0..wishes.len() if !logs.contains(i)]
+    let asked: Vec<record.hour.Wish> = [record.hour.Wish { table: wishes[i].table, fields: wishes[i].fields.clone(), rows: .All } for i in states]
+    let next: u64 = 0
+    for planes in move record.hour.read(on, kept, asked, [moment.at]) {
+        let wish = states[next]
+        next += 1
+        out.take_planes(on, tables[wish], places[wish], moment, move planes)
+    }
+    for wish in logs { out.take_log(on, tables[wish], places[wish], moment) }
+}
+
+priv fn is_log(on: record.file.Recording, moment: Moment, table: record.file.TableId) -> bool {
+    let .Some(run) = on.run(moment.at.run) else { return false }
+    run.directory.table(table) is .Some(held) && held.shape == .Log
+}
+
+/// A table that a column of another kind makes useless.
+priv fn changed_kind(on: record.file.Recording, moment: Moment, columns: [ColumnHour], places: [u64]) -> Option<str> {
+    let .Some(run) = on.run(moment.at.run) else { return .None }
+    for at in places {
+        let column = columns[at].column
+        let .Some(table) = run.directory.table(column.table) else { return .None }
+        if table.column(column.field) is .Some(recorded) && expected_kind(column) is .Some(kind) && kind != recorded.kind {
+            let .Value(field) = column.field else { continue }
+            return .Some("changed table: ${name_of(column.table)} column $field was recorded as ${kind_name(recorded.kind)}; this build's schema expects ${kind_name(kind)}")
+        }
+    }
+    .None
+}
+
+priv fn kind_name(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
+
+/// Marks the table as read at the moment and standing so.
+priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table: u64, moment: Moment, move standing: record.hour.Standing) {
+    out.tables[table].moment = .Some(moment)
+    out.tables[table].told = .None
+    out.tables[table].standing = move standing
+    out.tables[table].stands_from = std.i32.MIN
+    out.tables[table].truncatable = false
+    out.tables[table].log_keys = []
+    if on.run(moment.at.run) is .Some(run) && run.directory.table(out.tables[table].table) is .Some(held) {
+        out.tables[table].truncatable = held.truncatable
+        for standing in held.standings { if standing.from <= moment.at.hour { out.tables[table].stands_from = standing.from } }
+    }
+}
+
+priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording, table: u64, places: [u64], moment: Moment, move planes: record.hour.Planes) {
+    let record.hour.Planes { standing, alive, read, columns, .. } = move planes
+    if changed_kind(on, moment, out.columns, places) is .Some(why) { standing = .Unavailable { reason: why } }
+    let has_values = standing.has_values()
+    let from = out.tables[table].from
+    out.stand(on, table, moment, move standing)
+    out.columns[from].take(moment, if has_values { .Some(alive) } else { .None })
+    out.columns[from + 1].take(moment, move read)
+    let next: u64 = 0
+    for plane in move columns {
+        if has_values { out.columns[places[next]].take(moment, .Some(plane)) }
+        next += 1
+    }
+    if !has_values {
+        for at in places { out.columns[at].take(moment, .None) }
+    }
+}
+
+priv fn ColumnHour.take(mut column: ColumnHour, moment: Moment, move plane: Option<record.file.Plane>) {
+    column.moment = .Some(moment)
+    if move plane is .Some(cells) {
+        column.form = .Plane
+        column.since = cells.since
+        column.plane = cells
+    } else {
+        column.form = .Undeclared
+        column.since = std.i32.MIN
+        column.plane = no_plane()
+    }
+}
+
+/// A log has all rows that were born by the hour, each with a key that others may have as well.
+priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, table: u64, places: [u64], moment: Moment) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(moment.at.run) else { return }
+    let .Some(held) = run.directory.table(out.tables[table].table) else { return }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let born = try on.born_by(held, moment.at.hour, true, mut unpacker)
+    let log = match move born {
+        .Ok(rows) => record.hour.log_at(on, out.tables[table].table, moment.at, 0, rows)
+        .Err(refused) => record.hour.LogAt { standing: .Unreadable(record.hour.Damage { epoch: .None, why: .Some(refused) }), rows: [], keys: [], born: [], columns: [] }
+    }
+    let record.hour.LogAt { standing, keys, columns, .. } = move log
+    let from = out.tables[table].from
+    out.stand(on, table, moment, move standing)
+    let alive = no_plane()
+    for row in 0..keys.len() { alive.put_number(row, 0) }
+    out.columns[from].take(moment, .Some(alive))
+    out.columns[from + 1].take(moment, .None)
+    for at in places {
+        let field = held.columns.find_index({ column => column.field == out.columns[at].column.field })
+        let plane: Option<record.file.Plane> = if field is .Some(column) && column < columns.len() { .Some(columns[column].clone()) } else { .None }
+        out.columns[at].take(moment, move plane)
+    }
+    out.tables[table].log_keys = move keys
+}

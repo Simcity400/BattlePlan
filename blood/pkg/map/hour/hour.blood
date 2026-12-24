@@ -1,0 +1,246 @@
+/// One hour as the layers of the map see it.
+namespace map.hour
+
+/// The values of one hour, lent for one picture. Every value it gives is of that hour: what nobody read for it is refused.
+@derive(Copy)
+pub struct Hour {
+    priv columns: view HourColumns
+    priv history: view History
+}
+
+pub fn HourColumns.look(columns: HourColumns, history: History) -> Hour from { columns, history } { Hour { columns, history } }
+
+pub fn Hour.moment(hour: Hour) -> Option<Moment> { hour.columns.moment() }
+
+/// The hour that is shown, also when nothing was recorded in it.
+pub fn Hour.hour(hour: Hour) -> Option<i32> {
+    match hour.columns.shown {
+        .At(moment) => .Some(moment.at.hour)
+        .Gap { hour: missing } => .Some(missing)
+        .Nothing => .None
+    }
+}
+
+/// The rows of a table that can be believed at the hour.
+@derive(Copy)
+pub struct TableAt {
+    priv columns: view HourColumns
+    priv history: view History
+    priv place: u64
+    priv alive: Numbers
+    priv read: Option<Numbers>
+    /// None for a log.
+    priv rows: Option<RunRows>
+    /// How many rows the table has had in this run. Not all of them are there at the hour.
+    pub count: u64
+    /// How many rows the recorder left out.
+    pub missing: u32
+}
+
+/// A table with all its rows. Refuses, in the app's words, when the recorder left some out or did not read it.
+pub fn Hour.whole(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } {
+    let found = hour.known(table)?
+    if found.missing > 0 || hour.columns.tables[found.place].standing != .Complete {
+        if hour.seen(table).refusal(.Recorded(table.id())) is .Some(refused) { fail refused }
+    }
+    found
+}
+
+/// A table with the rows that were read, also when the recorder left some out: `missing` says how many.
+pub fn Hour.known(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } { hour.find_table(.Recorded(table.id()))? }
+
+fn Hour.find_table(hour: Hour, id: record.file.TableId) -> TableAt from { hour } fails { Withheld } {
+    if hour.columns.shown is .Gap { .. } { fail Withheld { why: "${name_of(id)} is not recorded here: a gap in the recording" } }
+    let .Some(place) = hour.place_of(id) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
+    let held: view TableHour = hour.columns.tables[place]
+    if !held.standing.has_values() { fail hour.seen_at(place).refusal(id) ?? withheld("") }
+    let missing: u32 = if held.standing is .Truncated { missing } { missing } else { 0 }
+    let alive = hour.numbers_of(held.from)
+    let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
+    let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
+    let rows: Option<RunRows> = if held.log_keys.is_empty() { hour.history.rows.in_run(id, moment.at.run) } else { .None }
+    let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
+    TableAt { columns: hour.columns, history: hour.history, place, alive, read, rows, count, missing }
+}
+
+/// The table's place, if it was read for the hour.
+fn Hour.place_of(hour: Hour, id: record.file.TableId) -> Option<u64> {
+    let .Some(moment) = hour.moment() else { return .None }
+    let .Some(place) = hour.columns.tables.find_index({ held => held.table == id }) else { return .None }
+    if hour.columns.tables[place].moment == .Some(moment) { .Some(place) } else { .None }
+}
+
+/// How a table stands, for the report of the map.
+pub fn Hour.seen(hour: Hour, table: record.tables.Table) -> Seen { if hour.place_of(.Recorded(table.id())) is .Some(place) { hour.seen_at(place) } else { .NotRead } }
+
+priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
+    let held: view TableHour = hour.columns.tables[place]
+    Seen.of(held.standing, held.table, hour.hour() ?? 0)
+}
+
+/// When a table was last read as of the hour: some are read once a day, some a slice of the countries at a time. Refuses when
+/// that is not known.
+pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
+    let id = record.file.TableId.Recorded(table.id())
+    let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
+    let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
+    let .Some(place) = hour.history.tables.find_index({ held => held.table == id }) else { fail Withheld { why: "${name_of(id)} is not held, so nobody knows when it was read" } }
+    let held: view RunHistory = hour.history.runs[run]
+    if held.tables[place].source is .Lacking(_) { fail hour.seen(table).refusal(id) ?? withheld("") }
+    match held.notes {
+        .Err(refused) => fail Withheld { why: "${name_of(id)} cannot be read: ${refused.text()}" }
+        .Ok(notes) => {
+            let rule = record.file.TableDirectory {
+                table: id, shape: .State, spatial: false, refresh: held.tables[place].refresh, truncatable: false, capture: .Full, owner: .None, keys: 0
+                key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: []
+            }
+            record.hour.sampling(rule, notes, moment.at.hour, moment.read_from)
+        }
+    }
+}
+
+/// Whether the row was there at the hour. Of a table with missing rows, whether the recorder read it then.
+@inline
+pub fn TableAt.holds(table: TableAt, row: u64) -> bool {
+    if table.alive.state(row) != .Value { return false }
+    if table.read is .Some(read) { (read.value(row) ?? 0) != 0 } else { true }
+}
+
+pub fn TableAt.key(table: TableAt, row: u64) -> record.file.Key {
+    let log: view Vec<record.file.Key> = table.columns.tables[table.place].log_keys
+    if table.rows is .Some(rows) { rows.key(row) } else { log[row] }
+}
+
+/// The row with this key, if it is there at the hour. A log has no such rows.
+pub fn TableAt.find(table: TableAt, key: record.file.Key) -> Option<u64> {
+    let .Some(rows) = table.rows else { return .None }
+    if rows.find(key) is .Some(row) && table.holds(row) { .Some(row) } else { .None }
+}
+
+/// Every row the run has had, by key. A log has no such order.
+pub fn TableAt.rows(table: TableAt) -> Option<RunRows> from { table } { table.rows }
+
+/// The hour in which a row was born, or none when it is older than its run.
+pub fn TableAt.born(table: TableAt, row: u64) -> Option<i32> {
+    let .Some(hours) = table.alive.value(row) else { return .None }
+    let .At(moment) = table.columns.shown else { return .None }
+    let .Some(run) = table.history.run_place(moment.at.run) else { return .None }
+    if hours <= 0 { return .None }
+    let hour = table.history.runs[run].first.to_i64().saturating_add(hours - 1)
+    if hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
+}
+
+pub fn TableAt.numbers(table: TableAt, column: NumberColumn) -> Numbers from { table } fails { Withheld } {
+    let hour = Hour { columns: table.columns, history: table.history }
+    hour.numbers_of(table.place_of(column.column)?)
+}
+
+pub fn TableAt.bytes(table: TableAt, column: ByteColumn) -> Bytes from { table } fails { Withheld } {
+    let hour = Hour { columns: table.columns, history: table.history }
+    Bytes { cells: hour.numbers_of(table.place_of(column.column)?) }
+}
+
+/// The place of a column that was read for this hour.
+fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { Withheld } {
+    let held: view TableHour = table.columns.tables[table.place]
+    for at in held.from..held.to {
+        if table.columns.columns[at].column == column && table.columns.columns[at].moment == held.moment { return at }
+    }
+    let .Value(field) = column.field else { fail withheld("not read by the map's layers here") }
+    fail Withheld { why: "${name_of(held.table)}.${field_name(column.table, field)} is not read by the map's layers here" }
+}
+
+fn field_name(table: record.file.TableId, field: u16) -> str {
+    if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) {
+        let columns = known.columns()
+        if field.to_u64() < columns.len() { return columns[field.to_u64()].name.clone() }
+    }
+    "column $field"
+}
+
+/// The cells of a column of numbers, by the rows of the run.
+@derive(Copy)
+pub struct Numbers {
+    /// Of a column that the history holds.
+    priv coded: Option<Coded>
+    priv plane: Option<view record.file.Plane>
+}
+
+/// The short codes of a column and what they stand for. Whoever works out something for every row can work it out once for each
+/// code instead. Two hours can only be compared by codes when both have the same `era`.
+@derive(Copy)
+pub struct Coded {
+    pub codes: [u16]
+    pub book: view Book
+    pub run: u32
+    pub era: u32
+}
+
+fn History.book(history: History, run: u32, era: u32) -> view Book from { history } {
+    let eras = history.runs[run.to_u64()].eras.view_of()
+    eras[era.to_u64()].book
+}
+
+fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane from { columns } { columns.columns[at].plane }
+
+fn HourColumns.codes(columns: HourColumns, at: u64) -> [u16] from { columns } { columns.columns[at].codes }
+
+fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } {
+    match hour.columns.columns[at].form {
+        .Undeclared => Numbers { coded: .None, plane: .None }
+        .Codes { run, era } => Numbers { coded: .Some(Coded { codes: hour.columns.codes(at), book: hour.history.book(run, era), run, era }), plane: .None }
+        .Plane => Numbers { coded: .None, plane: .Some(hour.columns.plane(at)) }
+    }
+}
+
+/// What is known of a row's cell. A row behind the last one was not there yet.
+@inline
+pub fn Numbers.state(numbers: Numbers, row: u64) -> record.file.State {
+    if numbers.coded is .Some(coded) { return if row < coded.codes.len() { coded.book.state(coded.codes[row].to_u64()) } else { .Absent } }
+    if numbers.plane is .Some(plane) { return plane.state(row) }
+    .Unrecorded
+}
+
+/// The number of a row, or none when the game had none or nobody recorded it. An unsigned number of 64 bits comes as its bits.
+@inline
+pub fn Numbers.value(numbers: Numbers, row: u64) -> Option<i64> {
+    if numbers.coded is .Some(coded) {
+        if row >= coded.codes.len() { return .None }
+        let code = coded.codes[row].to_u64()
+        return if coded.book.state(code) == .Value { .Some(coded.book.number(code)) } else { .None }
+    }
+    if numbers.plane is .Some(plane) && plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
+}
+
+/// The codes of the column, when the history holds it.
+pub fn Numbers.coded(numbers: Numbers) -> Option<Coded> { numbers.coded }
+
+/// The cells of a column of texts, lists or nested values.
+@derive(Copy)
+pub struct Bytes { priv cells: Numbers }
+
+@inline
+pub fn Bytes.state(bytes: Bytes, row: u64) -> record.file.State { bytes.cells.state(row) }
+
+pub fn Bytes.value(bytes: Bytes, row: u64) -> Option<[u8]> {
+    if bytes.state(row) != .Value { return .None }
+    if bytes.cells.coded is .Some(coded) { return .Some(coded.book.bytes(coded.codes[row].to_u64())) }
+    if bytes.cells.plane is .Some(plane) { return .Some(plane.bytes(row)) }
+    .None
+}
+
+pub fn Bytes.coded(bytes: Bytes) -> Option<Coded> { bytes.cells.coded }
+
+/// Whether two cells of one column are the same, whatever they are held as.
+fn Numbers.same(numbers: Numbers, row: u64, other: Numbers, at: u64) -> bool {
+    let state = numbers.state(row)
+    if state != other.state(at) { return false }
+    if !state.carries() { return true }
+    numbers.raw(row) == other.raw(at) && Bytes { cells: numbers }.value(row) == Bytes { cells: other }.value(at)
+}
+
+/// The number that a value or a missing cell's reason has. A column of bytes has none for its values.
+fn Numbers.raw(numbers: Numbers, row: u64) -> i64 {
+    if numbers.coded is .Some(coded) { return coded.book.number(coded.codes[row].to_u64()) }
+    if numbers.plane is .Some(plane) && !(plane.kind == .Bytes && plane.state(row) == .Value) { plane.numbers[row] } else { 0 }
+}

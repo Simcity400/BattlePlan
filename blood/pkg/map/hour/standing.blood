@@ -1,0 +1,58 @@
+/// How a table stands at an hour, in the app's words.
+namespace map.hour
+
+/// A standing with the text of its reason in place of the number.
+fn told_standing(run: record.file.Run, table: record.file.TableDirectory, standing: record.file.Standing) -> record.hour.Standing {
+    match standing {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: run.word(reason) }
+        .NotRecorded { reason } => .NotRecorded { reason: run.word(reason), capture: table.capture }
+        .Withheld { reason } => .Withheld { reason: run.word(reason) }
+    }
+}
+
+/// How a table stands in a run that does not name it.
+fn standing_without(on: record.file.Recording, table: record.file.TableId) -> record.hour.Standing {
+    if on.container.cannot_name(table) { .NotRecorded { reason: "the collector did not read this table this hour", capture: .Full } } else { .NotInSession }
+}
+
+/// Why something of the map is not shown: the app's own words.
+@derive(Eq)
+pub struct Withheld { pub why: str }
+
+pub fn withheld(why: str) -> Withheld { Withheld { why: why.clone() } }
+
+/// What the report of the map says of a table.
+@derive(Eq)
+pub enum Seen {
+    Complete
+    /// No layer that is shown reads it.
+    NotRead
+    Truncated { missing: u32 }
+    Unavailable { reason: str }
+    NotRecorded { capture: record.file.CaptureMode }
+}
+
+fn Seen.of(standing: record.hour.Standing, table: record.file.TableId, hour: i32) -> Seen {
+    match standing {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .NotRecorded { capture, .. } => .NotRecorded { capture }
+        .Unavailable { reason } | .Withheld { reason } => .Unavailable { reason: reason.clone() }
+        .NotInSession => .Unavailable { reason: "${name_of(table)} cannot be read: not in format: ${name_of(table)} ${record.tables.NOT_IN_SESSION}" }
+        .Unreadable(damage) => .Unavailable { reason: "${name_of(table)} cannot be read: ${damage.told_of(name_of(table), hour)}" }
+    }
+}
+
+/// Why a table has no whole rows, or nothing when it has them.
+fn Seen.refusal(seen: Seen, table: record.file.TableId) -> Option<Withheld> {
+    let name = name_of(table)
+    match seen {
+        .Complete => .None
+        .NotRead => .Some(Withheld { why: "$name is not read by the map's layers here" })
+        .Truncated { missing } => .Some(Withheld { why: "$name is truncated ($missing missing rows)" })
+        .Unavailable { reason } => .Some(Withheld { why: "$name is unavailable: $reason" })
+        .NotRecorded { capture } => .Some(Withheld { why: "$name is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording" })
+    }
+}
