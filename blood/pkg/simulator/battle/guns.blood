@@ -1,0 +1,388 @@
+/// Shots from one ship at another, and what a hit does.
+///
+/// The rolls of a volley fall one hit after the other, and strength, organisation, crew and broken parts change with each. What a
+/// broken part does to bonuses and stats, and sinking, follow only after the whole volley, once for each hit.
+namespace simulator.battle
+
+/// What a side's hour looks like to a gunner.
+@derive(Copy)
+struct Scene { darkness: i64, admiral_attack: i64, pride_attack: i64, pride_defence: i64 }
+
+@overflow(wrap)
+fn scene(trial: Trial, battle: Battle, side: u64) -> Scene {
+    let pride = battle.sides[side].counts.prides > 0
+    Scene {
+        darkness: battle.darkness_now(trial), admiral_attack: 0
+        pride_attack: if pride { commanded(trial, battle, side, .PrideAttack) } else { 0 }, pride_defence: if pride { commanded(trial, battle, side, .PrideDefence) } else { 0 }
+    }
+}
+/// The same for one ship: with what the commander gives to her kind.
+@overflow(wrap)
+fn led(trial: Trial, battle: Battle, who: u64, scene: Scene) -> Scene {
+    let side = trial.ships[who].side
+    let admiral = heeded(trial, battle, side, battle.sides[side].commander)
+    if admiral == NOBODY { return Scene { admiral_attack: 0, ..scene } }
+    let at = trial.ships[who].leads + admiral
+    Scene { admiral_attack: trial.leads[at].attack + scaled(trial.leads[at].night_attack, scene.darkness), ..scene }
+}
+
+/// What a weapon of a ship does in an hour with all her bonuses. `no_fuel` is what an empty tank costs it.
+@overflow(wrap)
+fn attack(ship: Vessel, base: i64, no_fuel: i64, now: Bonuses, scene: Scene) -> i64 {
+    let strength = if ship.role == .Submarine { base + now.of(.SubmarineAttack) } else { base }
+    if strength == 0 || ship.role == .Convoy { return strength }
+    let role = match ship.role {
+        .Submarine => now.of(.SubmarineAttackFactor)
+        .Capital => now.of(.CapitalAttackFactor)
+        .Screen => now.of(.ScreenAttackFactor)
+        .Carrier | .Support | .Convoy => 0
+    }
+    let empty = if ship.fuel < SCALE { scaled(SCALE - ship.fuel, no_fuel) } else { 0 }
+    let bonus = role + scaled(now.of(.NightAttack), scene.darkness) + now.of(.Damage) + ship.attack_bonus + scene.admiral_attack + scene.pride_attack + empty
+    high(scaled(bonus + SCALE, strength), 0)
+}
+fn depth_charges(trial: Trial, battle: Battle, who: u64, scene: Scene) -> i64 {
+    attack(trial.ships[who], battle.stats[who].depth_charges, trial.rules.no_fuel_attack, battle.now[who], scene)
+}
+
+@overflow(wrap)
+priv fn armour(trial: Trial, battle: Battle, who: u64, scene: Scene) -> i64 {
+    let ship = trial.ships[who]
+    let thickness = battle.stats[who].armour
+    if thickness == 0 || ship.role == .Convoy { return thickness }
+    let factor: Option<Factor> = match ship.role {
+        .Submarine => .Some(.SubmarineDefenceFactor)
+        .Capital => .Some(.CapitalDefenceFactor)
+        .Screen => .Some(.ScreenDefenceFactor)
+        .Carrier | .Support | .Convoy => .None
+    }
+    let role: i64 = if factor is .Some(own) { under_own(battle, who, own) } else { 0 }
+    let bonus = role + under_own(battle, who, .Defence) + ship.defence_bonus + scene.pride_defence
+    high(scaled(bonus + SCALE, thickness), 0)
+}
+/// A bonus of a ship under her own admiral.
+@inline
+fn under_own(battle: Battle, who: u64, factor: Factor) -> i64 { if battle.members[who].apart { battle.own[who].of(factor) } else { battle.now[who].of(factor) } }
+
+/// Loads a weapon by an hour, at most to the next whole hour behind its cooldown, and says whether it can fire.
+@overflow(wrap)
+priv fn reload(mut charge: i64, cooldown: i64) -> bool {
+    let part = cooldown % SCALE
+    let full = if part > 0 { cooldown - part + SCALE } else { cooldown - part }
+    charge = low(charge + SCALE, full)
+    charge >= cooldown
+}
+
+/// A ship fires with all that is loaded.
+@overflow(wrap)
+fn fires(trial: Trial, mut battle: Battle, who: u64, seen: Seen, scene: Scene) {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let foe = 1 - ship.side
+    let own_scene = led(trial, battle, who, scene)
+    let depth = if ship.role == .Convoy { 0 } else { depth_charges(trial, battle, who, own_scene) }
+    for weapon in 0u64..3 {
+        let base = if weapon == HEAVY { battle.stats[who].heavy_attack } else if weapon == LIGHT { battle.stats[who].light_attack } else { battle.stats[who].torpedo_attack }
+        let strength = attack(ship, base, if weapon == TORPEDOES { rules.no_fuel_torpedo } else { rules.no_fuel_attack }, battle.now[who], own_scene)
+        if strength < 1 && !(weapon == LIGHT && depth > 0) { continue }
+        let wait = if weapon == TORPEDOES { battle.worths[who].torpedo_cooldown } else { cooldown(rules, weapon, 0) }
+        if !reload(mut battle.members[who].charge[weapon], wait) { continue }
+        let lanes = reach(trial, mut battle, who, weapon, seen, depth)
+        let gunner = (if weapon == LIGHT { 1u64 } else { 0 }) + (if ship.role == .Submarine { 2 } else { 0 })
+        let found = battle.sides[foe].marks.choose(lanes, gunner, mut battle.dice)
+        if found == NOBODY { continue }
+        let target = trial.first[foe] + found
+        battle.members[who].fired_at_convoy = .Some(trial.ships[target].role == .Convoy)
+        volley(trial, mut battle, who, target, weapon, strength, depth, wait)
+        gives_herself_away(trial, mut battle, who)
+    }
+}
+
+/// The step of the piercing table for a gun against armour; behind the last one for a gun that reaches none.
+priv fn tier(rules: Rules, armour: i64, piercing: i64) -> u64 {
+    let share = if armour == 0 { 100 * SCALE } else { ratio(piercing, armour) }
+    for at in 0..rules.piercing_thresholds.len() { if rules.piercing_thresholds[at] <= share { return at } }
+    rules.piercing_thresholds.len()
+}
+@overflow(wrap)
+priv fn pierced(values: Vec<i64>, tier: u64, tiers: u64) -> i64 {
+    if tier < tiers { return values[tier] }
+    if values.is_empty() { SCALE } else { values[0] + SCALE }
+}
+
+/// What a shot does, before the dice.
+@derive(Copy)
+struct Shot { damage: i64, hit_chance: i64, critical_chance: i64, critical_damage: i64, reduction: Option<i64> }
+
+/// The shot of a ship at another, or none if it can do nothing.
+@overflow(wrap)
+priv fn aim(trial: Trial, battle: Battle, who: u64, target: u64, weapon: u64, strength: i64, depth: i64) -> Option<Shot> {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let victim = trial.ships[target]
+    let submarine = victim.role == .Submarine
+    if submarine && !(weapon == LIGHT && depth > 0) { return .None }
+    let rivals = trial.sides[ship.side].rivalries.of(ship.country, victim.country)
+    let frailty = SCALE - low(battle.members[target].reliability, SCALE)
+    let own_attack = scaled(if submarine { scaled(depth, rules.depth_charge_damage) } else { strength }, rival_share(rivals.attack, ship.role))
+    let (critical_chance, critical_damage): (i64, i64) = (0, 0)
+    let reduction: Option<i64> = .None
+    if weapon == TORPEDOES {
+        let vulnerable = valued(trial, battle, target, .TorpedoCriticalReceived) + battle.stats[target].torpedo_critical
+        critical_chance = high(scaled(rules.torpedo_critical_chance, vulnerable + SCALE), 0)
+        critical_damage = rules.torpedo_critical_damage
+        reduction = .Some(SCALE - (valued(trial, battle, target, .TorpedoReduction) + battle.stats[target].torpedo_reduction))
+    } else {
+        let piercing = if weapon == HEAVY { battle.stats[who].heavy_piercing } else { battle.stats[who].light_piercing }
+        let rivals_of_victim = trial.sides[victim.side].rivalries.of(victim.country, ship.country)
+        let thickness = scaled(armour(trial, battle, target, scene(trial, battle, victim.side)), rival_share(rivals_of_victim.armour, victim.role))
+        let step = tier(rules, thickness, piercing)
+        let tiers = rules.piercing_thresholds.len()
+        own_attack = scaled(own_attack, pierced(rules.piercing_damage, step, tiers))
+        critical_chance = high(scaled(scaled(frailty, rules.base_critical_chance), pierced(rules.piercing_critical, step, tiers)), 0)
+        critical_damage = scaled(frailty, rules.critical_damage) + SCALE
+        if thickness >= piercing {
+            let shortfall = if thickness > 0 { SCALE - ratio(piercing, thickness) } else { SCALE }
+            reduction = .Some(within(scaled(shortfall, rules.armour_damage_reduction) + SCALE, 0, SCALE))
+        }
+    }
+    if own_attack < 1 { return .None }
+
+    // Bonuses against one country count between warships only.
+    let ships = ship.role != .Convoy && victim.role != .Convoy
+    let position = battle.sides[ship.side].position.value
+    let lost_position = rules.positioning_damage_penalty - scaled(rules.positioning_damage_penalty, position)
+    let share = SCALE - lost_position + valued(trial, battle, who, .Damage) - valued(trial, battle, target, .Defence)
+    let critical_bonus = valued(trial, battle, who, .CriticalChance) + (if ships { rivals.critical_chance } else { 0 })
+    .Some(Shot {
+        damage: high(scaled(own_attack, share), 0), hit_chance: hit_chance(trial, battle, who, target, weapon, if ships { rivals.hit_chance } else { 0 })
+        critical_chance: scaled(critical_chance, SCALE + critical_bonus + valued(trial, battle, target, .CriticalReceived)), critical_damage, reduction
+    })
+}
+
+/// In 1/100,000 of a hundredth, as it is held against a roll times 100.
+@overflow(wrap)
+priv fn hit_chance(trial: Trial, battle: Battle, who: u64, target: u64, weapon: u64, against: i64) -> i64 {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let member = battle.members[who]
+    let submarine = trial.ships[target].role == .Submarine
+    let base = scaled(rules.base_hit_chance, 100 * SCALE)
+    if submarine { base = scaled(base, rules.depth_charge_hit_chance) }
+    let exposed = ratio(battle.worths[target].profile, if submarine { rules.depth_charge_profile } else { rules.gun_profiles[weapon] })
+    exposed = scaled(exposed, exposed)
+    exposed = if exposed < rules.minimum_profile_factor { rules.minimum_profile_factor } else { low(exposed, SCALE) }
+    let order = scaled(SCALE - ratio(member.organisation, member.maximum_organisation), rules.low_organisation_hit_penalty) + SCALE
+    let crew: i64 = 0
+    if ship.role != .Convoy && ship.full.crew > 0 {
+        let aboard = within(ratio(member.crew.to_i64() * SCALE, ship.full.crew.to_i64() * SCALE), 0, SCALE)
+        crew = scaled(SCALE - aboard, rules.low_manpower_hit_penalty)
+    }
+    let trained: Factor = if weapon == HEAVY { .HeavyHitChance } else if weapon == LIGHT { .LightHitChance } else { .TorpedoHitChance }
+    let built_in = if weapon == HEAVY { battle.stats[who].heavy_hit_chance } else if weapon == LIGHT { battle.stats[who].light_hit_chance } else { battle.stats[who].torpedo_hit_chance }
+    let bonus = valued(trial, battle, who, .HitChance) + against + built_in + valued(trial, battle, who, trained)
+    let chance = scaled(high(order + crew, 0), scaled(exposed, base))
+    high(scaled(chance, bonus + SCALE), scaled(rules.minimum_hit_chance, 100 * SCALE))
+}
+
+/// What a hit takes away.
+@derive(Copy)
+struct Blow { strength: i64, organisation: i64 }
+/// A hit that has done its harm, and what is still to follow: the broken part or `NOBODY`, and the strength it took.
+@derive(Copy)
+struct Hurt { critical: bool, part: u64, lost: i64 }
+
+@overflow(wrap)
+priv fn volley(trial: Trial, mut battle: Battle, who: u64, target: u64, weapon: u64, strength: i64, depth: i64, wait: i64) {
+    let rules = trial.rules
+    let .Some(shot) = aim(trial, battle, who, target, weapon, strength, depth) else { return }
+    battle.hurts.clear()
+    let charge = battle.members[who].charge[weapon]
+    while wait <= charge && battle.members[target].strength > 0 {
+        charge -= wait
+        let aimed = battle.dice.roll()
+        if aimed * 100 >= shot.hit_chance { continue }
+        let luck = battle.dice.roll()
+        let damage = scaled(scaled(luck - 5_000, rules.damage_randomness) + SCALE, shot.damage)
+        if damage < 1 { continue }
+        let critical = false
+        if shot.critical_chance > 0 {
+            let rolled = battle.dice.roll()
+            critical = rolled <= shot.critical_chance
+        }
+        if shot.reduction is .Some(kept) { damage = scaled(damage, kept) }
+        let hurt = SCALE - strength_ratio(battle.members[target])
+        let blow = Blow { strength: scaled(rules.damage_to_strength, damage), organisation: scaled(scaled(hurt, damage), rules.damage_to_organisation) }
+        let part = if critical { strike_part(trial, mut battle, target, rules.critical_part_chance, mut blow) } else { NOBODY }
+        if critical && part == NOBODY { blow = Blow { strength: scaled(shot.critical_damage, blow.strength), organisation: scaled(shot.critical_damage, blow.organisation) } }
+        let lost = take(trial, mut battle.members[target], target, blow)
+        battle.hurts.push(Hurt { critical, part, lost })
+    }
+    battle.members[who].charge[weapon] = charge
+    let cause: Cause = if weapon == HEAVY { .HeavyGuns } else if weapon == TORPEDOES { .Torpedoes } else if trial.ships[target].role == .Submarine { .DepthCharges } else { .LightGuns }
+    for at in 0..battle.hurts.len() {
+        let hurt = battle.hurts[at]
+        wounds(trial, mut battle, target, cause, who, hurt)
+    }
+}
+
+/// Whether a critical hit breaks a part, and which: `NOBODY` for none. `blow` becomes what the part makes of it.
+@overflow(wrap)
+fn strike_part(trial: Trial, mut battle: Battle, who: u64, part_chance: i64, mut blow: Blow) -> u64 {
+    let ship = trial.ships[who]
+    let count = ship.parts.end - ship.parts.start
+    if count == 0 { return NOBODY }
+    let reliability = battle.members[who].reliability
+    if reliability > 0 {
+        let chance = ratio(scaled(part_chance, ship.part_vulnerability), reliability)
+        if chance < SCALE {
+            let rolled = battle.dice.roll()
+            if chance <= rolled { return NOBODY }
+        }
+    }
+    let (total, last): (i64, u64) = (0, NOBODY)
+    for at in 0..count {
+        if !can_break(trial.parts[ship.parts.start + at], battle.hits[ship.hits + at]) { continue }
+        total += trial.parts[ship.parts.start + at].weight
+        last = at
+    }
+    if last == NOBODY { return NOBODY }
+    let rolled = battle.dice.roll()
+    let drawn = scaled(rolled, total)
+    let struck = last
+    for at in 0..count {
+        if !can_break(trial.parts[ship.parts.start + at], battle.hits[ship.hits + at]) { continue }
+        drawn -= trial.parts[ship.parts.start + at].weight
+        if drawn < 0 {
+            struck = at
+            break
+        }
+    }
+    let part = trial.parts[ship.parts.start + struck]
+    battle.hits[ship.hits + struck] += 1
+    blow.strength = part.strength_loss + scaled(part.strength_factor, blow.strength)
+    blow.organisation = part.organisation_loss + scaled(part.organisation_factor, blow.organisation)
+    struck
+}
+priv fn can_break(part: Piece, hits: u32) -> bool { if part.limit is .Some(limit) { hits < limit } else { true } }
+
+/// Takes a blow from a ship and answers how much strength she lost.
+@overflow(wrap)
+fn take(trial: Trial, mut member: Member, who: u64, blow: Blow) -> i64 {
+    let rules = trial.rules
+    let ship = trial.ships[who]
+    let before = member.strength
+    let full = high(member.maximum_strength, 100)
+    let survivors = within(before - scaled(blow.strength, rules.experience_loss), 0, full)
+    let kept = if before < 1 { SCALE } else { ratio(survivors, before) }
+    member.experience = scaled(kept, high(member.experience, 0))
+    let loss = ship.crew_loss + SCALE
+    if blow.strength > 0 && ship.full.crew > 0 && loss > 0 {
+        let aboard = ship.full.crew.to_i64()
+        let floor = rounded(scaled(aboard * SCALE, rules.crew_floor))
+        let crew = member.crew.to_i64()
+        if floor < crew {
+            let share = scaled(ratio(blow.strength, full), loss)
+            let lost = low(rounded(scaled(aboard * share, rules.crew_loss)), crew - floor)
+            member.crew = fit(crew - lost, member.crew)
+        }
+    }
+    member.strength = within(before - blow.strength, 0, full)
+    member.organisation = within(member.organisation - blow.organisation, 0, high(member.maximum_organisation, 0))
+    before - member.strength
+}
+
+/// What follows from a hit once the volley is over. `by` is the ship that did it, or `NOBODY`.
+@overflow(wrap)
+fn wounds(trial: Trial, mut battle: Battle, who: u64, cause: Cause, by: u64, hurt: Hurt) {
+    let kind = std.arena.Ordinal.index(cause)
+    battle.members[who].received[kind] += hurt.lost
+    if hurt.critical { battle.members[who].criticals += 1 }
+    if hurt.part != NOBODY { breaks(trial, mut battle, who, hurt.part) }
+    let sunk = battle.members[who].strength <= 0
+    if by != NOBODY { battle.members[by].dealt[kind] += hurt.lost }
+    if sunk { sinks(trial, mut battle, who, cause, by) } else { weighs(trial, mut battle, who) }
+}
+/// A broken part changes her bonuses at once, on top of weather and night; the next hour reckons them anew.
+@overflow(wrap)
+priv fn breaks(trial: Trial, mut battle: Battle, who: u64, part: u64) {
+    let ship = trial.ships[who]
+    let harm = trial.parts[ship.parts.start + part].factors
+    battle.harm[who].add(harm)
+    battle.members[who].harmed = true
+    battle.members[who].stale = true
+    let share = SCALE + battle.now[who].of(.CriticalEffect)
+    battle.now[who].add_scaled(harm, share)
+    if battle.members[who].apart {
+        let own_share = SCALE + battle.own[who].of(.CriticalEffect)
+        battle.own[who].add_scaled(harm, own_share)
+    }
+    let stats = ship.full
+    for at in 0..ship.parts.end - ship.parts.start { stats.harm(battle.hits[ship.hits + at], trial.parts[ship.parts.start + at].penalties) }
+    battle.stats[who] = stats
+    measure(trial, mut battle, who)
+
+    let before = high(battle.members[who].maximum_strength, 100)
+    let after = high(stats.strength, 100)
+    if before != after { battle.members[who].strength = ratio(scaled(after, battle.members[who].strength), before) }
+    battle.members[who].maximum_strength = stats.strength
+    battle.members[who].strength = low(battle.members[who].strength, after)
+    battle.members[who].reliability = stats.reliability
+    let organisation = battle.worths[who].organisation
+    battle.members[who].maximum_organisation = organisation
+    battle.members[who].organisation = low(battle.members[who].organisation, organisation)
+}
+
+/// Sinks a ship; support ships and control of the region may still save what is left of her.
+@overflow(wrap)
+fn sinks(trial: Trial, mut battle: Battle, who: u64, cause: Cause, by: u64) {
+    let ship = trial.ships[who]
+    turns(trial, mut battle, who, .Sunk)
+    let killer: Option<u64> = if by == NOBODY { .None } else { .Some(by - trial.first[trial.ships[by].side]) }
+    battle.members[who].sunk_by = .Some((cause, killer))
+    battle.members[who].sunk_hour = .Some(battle.hours)
+    if ship.role == .Convoy { return }
+    let chance = battle.rescue[who] + ship.rescue_chance
+    if chance <= 0 { return }
+    let rolled = battle.dice.roll()
+    if rolled < scaled(chance, ship.rescue_factor + SCALE) {
+        battle.members[who].rescued = true
+        battle.members[who].strength = scaled(battle.members[who].maximum_strength, trial.rules.sailing.rescued_strength)
+    }
+}
+
+/// Whether a search of so much finds a submarine that shows so much.
+@overflow(wrap)
+priv fn found(trial: Trial, mut dice: Dice, detection: i64, visibility: i64) -> bool {
+    let stealth = high(trial.rules.stealth_base - visibility, 10_000)
+    let chance = low(ratio(scaled(detection, trial.rules.reveal_detection), stealth), SCALE)
+    let rolled = dice.roll()
+    rolled <= chance
+}
+/// What a submarine shows, the more the worse her side is placed.
+@overflow(wrap)
+priv fn exposed(trial: Trial, battle: Battle, who: u64) -> i64 {
+    let penalty = trial.rules.reveal_positioning_penalty
+    scaled(penalty - scaled(penalty, battle.sides[trial.ships[who].side].position.value) + SCALE, battle.worths[who].visibility)
+}
+/// Torpedoes betray the submarine that fires them, and so does everything else she fires.
+@overflow(wrap)
+priv fn gives_herself_away(trial: Trial, mut battle: Battle, who: u64) {
+    if trial.ships[who].role != .Submarine { return }
+    let search = battle.sides[1 - trial.ships[who].side].search
+    if search <= 0 { return }
+    let visibility = scaled(valued(trial, battle, who, .TorpedoReveal) + SCALE, exposed(trial, battle, who))
+    if found(trial, mut battle.dice, scaled(search, trial.rules.reveal_torpedo_firing), visibility) { shows(trial, mut battle, who, trial.rules.hide_hours) }
+}
+/// An hour passes for a submarine that was seen, and whoever is hidden may be found.
+@overflow(wrap)
+fn hides(trial: Trial, mut battle: Battle, who: u64) {
+    if trial.ships[who].role != .Submarine || !battle.members[who].phase.fighting() { return }
+    let hours = std.num.max(battle.members[who].revealed - 1, 0)
+    let search = battle.sides[1 - trial.ships[who].side].search
+    if hours == 0 && search > 0 {
+        let visibility = exposed(trial, battle, who)
+        if found(trial, mut battle.dice, search, visibility) { hours = trial.rules.hide_hours }
+    }
+    shows(trial, mut battle, who, hours)
+}

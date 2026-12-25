@@ -1,0 +1,422 @@
+/// A battle told hour by hour for the comparison with the pull request's program, line for line as `navy hours --inner no` and `navy hunt`
+/// tell it (blood/apps/parity/NS1/oracle: hours.rs, hunt.rs, tell.rs). Nothing else calls this.
+namespace simulator.battle
+
+/// Which hours are written out in numbers and not only as a hash; `End` is the outcome or the contact.
+@derive(Copy, Eq)
+pub enum Whole { Nothing, Hour(i32), End, Everything }
+priv fn Whole.hour(whole: Whole, hour: i32) -> bool { whole == .Everything || whole == .Hour(hour) }
+priv fn Whole.end(whole: Whole) -> bool { whole == .Everything || whole == .End }
+
+/// Whole numbers in a fixed order: their hash, and if wanted a line for each with its name.
+priv struct Row { hash: u64, whole: bool, place: str, text: str }
+priv fn Row.new(whole: bool) -> Row { Row { hash: 0xcbf2_9ce4_8422_2325, whole, place: "", text: "" } }
+@overflow(wrap)
+priv fn Row.mix(mut row: Row, value: i64) {
+    let held = (row.hash ^ value.to_u64()) * 0x0000_0100_0000_01b3
+    row.hash = held ^ (held >> 32)
+}
+priv fn Row.at(mut row: Row, move place: str) { if row.whole { row.place = place } }
+priv fn Row.put(mut row: Row, name: str, value: i64) {
+    row.mix(value)
+    if row.whole { row.text.push("  ${row.place}$name $value\n") }
+}
+priv fn Row.all(mut row: Row, name: str, values: [i64]) {
+    if row.whole { row.text.push("  ${row.place}$name") }
+    for value in values {
+        row.mix(value)
+        if row.whole { row.text.push(" $value") }
+    }
+    if row.whole { row.text.push("\n") }
+}
+/// A list with its length first.
+priv fn Row.list(mut row: Row, name: str, values: [i64]) {
+    let all: Vec<i64> = [values.len().to_i64()]
+    for value in values { all.push(value) }
+    row.all(name, all)
+}
+
+/// None is -1 for a place and for an hour.
+priv fn place(at: u64) -> i64 { if at == NOBODY { -1 } else { at.to_i64() } }
+priv fn maybe(hour: Option<i32>) -> i64 { if hour is .Some(known) { known.to_i64() } else { -1 } }
+priv fn wide(places: [u64]) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for own in places { all.push(own.to_i64()) }
+    all
+}
+priv fn flag(set: bool) -> i64 { if set { 1 } else { 0 } }
+priv fn phase_numbers(phase: Phase) -> [i64; 2] {
+    match phase {
+        .Away => [0, 0]
+        .Arriving(hours) => [1, hours.to_i64()]
+        .Waiting => [2, 0]
+        .Engaged => [3, 0]
+        .Escaping => [4, 0]
+        .Escaped => [5, 0]
+        .Sunk => [6, 0]
+    }
+}
+priv fn pairs(held: [(u64, i32)]) -> Vec<i64> {
+    let all: Vec<i64> = [held.len().to_i64()]
+    for (key, number) in held {
+        all.push(key.to_i64())
+        all.push(number.to_i64())
+    }
+    all
+}
+
+priv fn tell_ship(trial: Trial, battle: Battle, who: u64, mut row: Row) {
+    let member = battle.members[who]
+    let ship = trial.ships[who]
+    row.all("phase", phase_numbers(member.phase))
+    row.put("strength", member.strength)
+    row.put("maximum_strength", member.maximum_strength)
+    row.put("organisation", member.organisation)
+    row.put("maximum_organisation", member.maximum_organisation)
+    row.put("reliability", member.reliability)
+    row.put("experience", member.experience)
+    row.put("level", member.level)
+    row.put("crew", member.crew.to_i64())
+    let parts: Vec<i64> = []
+    for at in 0..ship.parts.end - ship.parts.start { parts.push(battle.hits[ship.hits + at].to_i64()) }
+    row.list("parts", parts)
+    row.put("escape", member.escape)
+    row.put("revealed", if ship.role == .Submarine { member.revealed.to_i64() } else { -1 })
+    row.all("charge", member.charge)
+    row.put("fired_at_convoy", if member.fired_at_convoy is .Some(convoy) { flag(convoy) } else { -1 })
+    row.all("dealt", member.dealt)
+    row.all("received", member.received)
+    row.put("criticals", member.criticals.to_i64())
+    row.all("shot_down", pairs(battle.shot_down[who]))
+    let sunk_by: [i64; 2] = [-1, -1]
+    if member.sunk_by is .Some(killer) { sunk_by = [std.arena.Ordinal.index(killer.0).to_i64(), place(killer.1 ?? NOBODY)] }
+    row.all("sunk_by", sunk_by)
+    row.put("sunk_hour", maybe(member.sunk_hour))
+    row.put("rescued", flag(member.rescued))
+}
+priv fn tell_planes(trial: Trial, battle: Battle, side: u64, mut row: Row) {
+    let own = battle.sides[side]
+    for at in 0..own.planes.len() {
+        row.at("$side wing $at ")
+        row.put("planes", own.planes[at].to_i64())
+        let pilot: [i64; 6] = match own.pilots[at] {
+            .Unproven => [0; 6]
+            .Ace(ace) => [1, ace.attack, ace.targeting, ace.agility, ace.speed, ace.wing_speed]
+            .Fallen => [2, 0, 0, 0, 0, 0]
+        }
+        row.all("pilot", pilot)
+        row.put("lost", own.logs[at].lost.to_i64())
+        row.all("kills", pairs(own.logs[at].kills))
+        let hits: Vec<i64> = [own.logs[at].hits.len().to_i64()]
+        for (ship, dealt, last) in own.logs[at].hits {
+            hits.push(ship.to_i64())
+            hits.push(dealt)
+            hits.push(flag(last))
+        }
+        row.all("hits", hits)
+    }
+    for at in 0..own.flights.len() {
+        let crew = trial.sides[side].crews[at]
+        row.at("$side flight $at ")
+        row.list("wings", wide(crew.wings))
+        row.put("carrier", if crew.carrier == NOBODY { -1 } else { (crew.carrier - trial.first[side]).to_i64() })
+        row.put("joined", maybe(own.flights[at].joined))
+        row.put("entered", maybe(own.flights[at].entered))
+        row.put("places", own.flights[at].places.to_i64())
+        row.put("readiness", own.flights[at].readiness)
+        row.put("let_in", own.flights[at].let_in)
+    }
+    row.at("$side air ")
+    row.put("searched", own.searched)
+    row.put("lost", own.lost.to_i64())
+}
+priv fn tell_side(trial: Trial, battle: Battle, side: u64, mut row: Row) {
+    let own = battle.sides[side]
+    row.at("$side ")
+    row.put("commander", place(own.commander))
+    row.list("present", wide(own.present))
+    row.put("position.value", own.position.value)
+    row.put("position.base", own.position.base)
+    row.put("position.command", own.position.command)
+    row.put("position.initial_defence", own.position.initial_defence)
+    row.put("position.escort", own.position.escort)
+    row.put("position.detection", own.position.detection)
+    row.put("position.larger_fleet", own.position.larger_fleet)
+    row.put("position.carrier_air", own.position.carrier_air)
+    row.put("position.late_arrivals", own.position.late_arrivals)
+    row.put("cover.capitals", own.cover.capitals)
+    row.put("cover.rear", own.cover.rear)
+    row.put("odds", own.odds)
+    row.put("fleet.ships", own.fleet.ships.to_i64())
+    row.put("fleet.capitals", own.fleet.capitals.to_i64())
+    row.put("fleet.screens", own.fleet.screens.to_i64())
+    row.put("fleet.carriers", own.fleet.carriers.to_i64())
+    row.put("fleet.convoys", own.fleet.convoys.to_i64())
+    row.put("fleet.submarines", own.fleet.submarines.to_i64())
+    row.put("fleet.surface_detection", own.fleet.surface_detection)
+    row.put("fleet.carrier_planes", own.fleet.carrier_planes)
+    row.put("fleet.carrier_fill", own.fleet.carrier_fill)
+    row.put("anti_air", own.anti_air)
+    row.put("might.ships", own.might.ships)
+    row.put("might.screens", own.might.screens)
+    row.put("might.submarines", own.might.submarines)
+    row.put("might.light", own.might.light)
+    row.put("might.heavy", own.might.heavy)
+    row.put("might.depth_charges", own.might.depth_charges)
+    row.put("might.torpedoes", own.might.torpedoes)
+    row.put("might.strength", own.might.strength)
+    row.put("might.full_strength", own.might.full_strength)
+    row.put("might.organisation", own.might.organisation)
+    row.put("might.full_organisation", own.might.full_organisation)
+    row.put("search", own.search)
+    row.put("late_arrivals", own.late_arrivals)
+    for at in 0..own.officers.len() {
+        let officer = own.officers[at]
+        row.at("$side admiral $at ")
+        row.put("level", officer.level.to_i64())
+        row.put("experience", officer.experience)
+        row.all("skills", wide(officer.skills))
+        row.put("levels_left", (trial.sides[side].admirals[at].costs.len() - officer.spent).to_i64())
+    }
+    for who in trial.first[side]..trial.first[side + 1] {
+        row.at("$side ship ${who - trial.first[side]} ")
+        tell_ship(trial, battle, who, mut row)
+    }
+    tell_planes(trial, battle, side, mut row)
+}
+priv fn tell_hour(trial: Trial, battle: Battle, whole: Whole, mut out: str) {
+    let row = Row.new(whole.hour(battle.hours))
+    row.put("rolls", battle.dice.count().to_i64())
+    row.put("hours", battle.hours.to_i64())
+    row.put("attacker", battle.attacker.to_i64())
+    tell_side(trial, battle, 0, mut row)
+    tell_side(trial, battle, 1, mut row)
+    out.push(" ${battle.hours} ${battle.dice.count()} ")
+    push_hash(mut out, row.hash)
+    out.push(" -\n")
+    out.push(row.text)
+}
+priv fn push_hash(mut out: str, hash: u64) {
+    let digits = "0123456789abcdef"
+    for place in 0u32..16 {
+        let digit = (hash >> (60 - 4 * place)) & 15
+        out.push(digits[digit..digit + 1])
+    }
+}
+/// FNV-1a over the bytes of a text.
+@overflow(wrap)
+priv fn digest(text: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in std.bytes.of_str(text) { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    hash
+}
+
+/// `battle NAME SEED`, a line for the moment before the first hour and after each, and ` end FOUGHT HOURS WINNER DIGEST`.
+pub fn Trial.tell_battle(trial: Trial, mut room: Room, name: str, seed: u32, whole: Whole, mut out: str) fails { Unfought } {
+    out.push("battle $name $seed\n")
+    if trial.brings_together(mut room, seed, true) {
+        tell_hour(trial, room.battle, whole, mut out)
+        let more = true
+        while more {
+            more = hour(trial, mut room.battle)?
+            tell_hour(trial, room.battle, whole, mut out)
+        }
+    }
+    let outcome = trial.fight(mut room, seed)?
+    let told = outcome_lines(outcome)
+    out.push(" end ${flag(outcome.fought)} ${outcome.hours} ${place(outcome.winner ?? NOBODY)} ")
+    push_hash(mut out, digest(told))
+    out.push("\n")
+    if whole.end() { out.push(told) }
+}
+
+priv fn line(mut out: str, depth: u64, text: str) {
+    for _ in 0..depth { out.push(" ") }
+    out.push(text)
+    out.push("\n")
+}
+priv fn quarry_lines(mut out: str, depth: u64, quarry: Quarry) {
+    match quarry {
+        .TaskForce(force) => { line(mut out, depth, "quarry TaskForce $force") }
+        .Convoys { group, caught } => {
+            line(mut out, depth, "quarry")
+            line(mut out, depth + 1, "group $group")
+            line(mut out, depth + 1, "caught $caught")
+        }
+    }
+}
+priv fn choice_name(choice: Choice) -> str { if choice == .Fights { "Fights" } else { "Runs" } }
+priv fn contact_lines(contact: Contact, depth: u64, mut out: str) {
+    line(mut out, depth, "contact")
+    line(mut out, depth + 1, "sightings ${contact.sightings.len()}")
+    for at in 0..contact.sightings.len() {
+        let seen = contact.sightings[at]
+        line(mut out, depth + 2, "$at")
+        line(mut out, depth + 3, "side ${seen.side}")
+        line(mut out, depth + 3, "force ${seen.force}")
+        quarry_lines(mut out, depth + 3, seen.quarry)
+        line(mut out, depth + 3, "hours ${seen.hours}")
+        line(mut out, depth + 3, "choice ${choice_name(seen.choice)}")
+    }
+    if contact.engagement is .Some(met) {
+        line(mut out, depth + 1, "engagement Some")
+        line(mut out, depth + 2, "0")
+        line(mut out, depth + 3, "hours ${met.hours}")
+        line(mut out, depth + 3, "attacker ${met.attacker}")
+        let forces = "forces ${contact.called.len()}"
+        for force in contact.called { forces.push(" $force") }
+        line(mut out, depth + 3, forces)
+        quarry_lines(mut out, depth + 3, met.quarry)
+        line(mut out, depth + 3, "choices 2")
+        for side in 0u64..2 { line(mut out, depth + 4, "$side ${choice_name(met.choices[side])}") }
+    } else { line(mut out, depth + 1, "engagement None") }
+    line(mut out, depth + 1, "reinforcements ${contact.reinforcements.len()}")
+    for at in 0..contact.reinforcements.len() {
+        let held = contact.reinforcements[at]
+        line(mut out, depth + 2, "$at")
+        line(mut out, depth + 3, "side ${held.side}")
+        line(mut out, depth + 3, "force ${held.force}")
+        line(mut out, depth + 3, "hours ${held.hours}")
+    }
+    line(mut out, depth + 1, "mined ${contact.mined.len()}")
+    for at in 0..contact.mined.len() {
+        let hit = contact.mined[at]
+        line(mut out, depth + 2, "$at")
+        line(mut out, depth + 3, "hour ${hit.hour}")
+        line(mut out, depth + 3, "side ${hit.side}")
+        line(mut out, depth + 3, "force ${hit.force}")
+        line(mut out, depth + 3, "ship ${hit.ship}")
+        line(mut out, depth + 3, "strength ${hit.strength}")
+        line(mut out, depth + 3, "organisation_factor ${hit.organisation_factor}")
+    }
+}
+priv fn numbers(name: str, values: [i64]) -> str {
+    let text = "$name ${values.len()}"
+    for value in values { text.push(" $value") }
+    text
+}
+priv fn some(name: str, value: i64, known: bool) -> str { if known { "$name Some $value" } else { "$name None" } }
+priv fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Away => "Away"
+        .Arriving(hours) => "Arriving $hours"
+        .Waiting => "Waiting"
+        .Engaged => "Engaged"
+        .Escaping => "Escaping"
+        .Escaped => "Escaped"
+        .Sunk => "Sunk"
+    }
+}
+priv fn cause_name(cause: Cause) -> str {
+    match cause {
+        .HeavyGuns => "HeavyGuns"
+        .LightGuns => "LightGuns"
+        .Torpedoes => "Torpedoes"
+        .DepthCharges => "DepthCharges"
+        .Aircraft => "Aircraft"
+        .Damage => "Damage"
+    }
+}
+priv fn outcome_lines(outcome: Outcome) -> str {
+    let out = "outcome\n"
+    line(mut out, 1, "seed ${outcome.seed}")
+    contact_lines(outcome.contact, 1, mut out)
+    line(mut out, 1, "fought ${outcome.fought}")
+    line(mut out, 1, "hours ${outcome.hours}")
+    line(mut out, 1, some("winner", (outcome.winner ?? 0).to_i64(), outcome.winner is .Some(_)))
+    line(mut out, 1, "fates 2")
+    for side in 0u64..2 {
+        line(mut out, 2, "$side ${outcome.fates[side].len()}")
+        for at in 0..outcome.fates[side].len() {
+            let fate = outcome.fates[side][at]
+            line(mut out, 3, "$at")
+            line(mut out, 4, "phase ${phase_name(fate.phase)}")
+            line(mut out, 4, "strength ${fate.strength}")
+            line(mut out, 4, "organisation ${fate.organisation}")
+            line(mut out, 4, numbers("dealt", fate.dealt))
+            line(mut out, 4, numbers("received", fate.received))
+            line(mut out, 4, "criticals ${fate.criticals}")
+            if fate.sunk_by is .Some(killer) {
+                line(mut out, 4, "sunk_by Some")
+                line(mut out, 5, "0")
+                line(mut out, 6, "0 ${cause_name(killer.0)}")
+                line(mut out, 6, some("1", (killer.1 ?? 0).to_i64(), killer.1 is .Some(_)))
+            } else { line(mut out, 4, "sunk_by None") }
+            line(mut out, 4, some("sunk_hour", (fate.sunk_hour ?? 0).to_i64(), fate.sunk_hour is .Some(_)))
+            line(mut out, 4, "rescued ${fate.rescued}")
+        }
+    }
+    line(mut out, 1, numbers("lost_cost", outcome.lost_cost))
+    line(mut out, 1, numbers("lost_planes", [outcome.lost_planes[0].to_i64(), outcome.lost_planes[1].to_i64()]))
+    line(mut out, 1, numbers("least_cover", outcome.least_cover))
+    line(mut out, 1, numbers("first_position", outcome.first_position))
+    out
+}
+
+priv fn tell_spotting(seen: Spotting, weather_detection: i64, mut row: Row) {
+    let base = seen.base
+    row.all("base", [base.base, base.control, base.ships, base.air, base.radar, base.decryption, high(weather_detection.wrapping_add(SCALE), 0), base.total])
+    let hourly = seen.hourly
+    row.all("hourly", [hourly.base, hourly.surface, hourly.submarine, hourly.speed, hourly.coordination_factor, hourly.chance_factor, hourly.total])
+    let opening: [i64; 4] = [-1; 4]
+    if seen.opening is .Some(chance) { opening = [1, chance.gate, chance.efficiency, chance.chance] }
+    row.all("opening", opening)
+}
+priv fn tell_chases(trial: Trial, search: Search, contact: Contact, dice: Dice, hour: i32, weather_detection: i64, whole: Whole, after: bool, mut out: str) {
+    let row = Row.new(whole.hour(hour))
+    row.put("rolls", dice.count().to_i64())
+    let stage = trial.stage_at(hour)
+    for at in 0..trial.chases.len() {
+        let chase = trial.chases[at]
+        row.at("chase $at ")
+        row.all("who", [chase.side.to_i64(), chase.force.to_i64(), place(chase.prey), chase.group.to_i64(), chase.cargo.to_i64()])
+        let trail: [i64; 2] = match search.trails[at] {
+            .Cold => [0, 0]
+            .Warm(progress) => [1, progress]
+            .Found => [2, 0]
+        }
+        row.all("trail", trail)
+        row.all("answer", wide(search.answers[at]))
+        row.at("chase $at day ")
+        tell_spotting(trial.stages[stage].spottings[at][0], weather_detection, mut row)
+        row.at("chase $at night ")
+        tell_spotting(trial.stages[stage].spottings[at][1], weather_detection, mut row)
+    }
+    row.at("")
+    row.put("mined", contact.mined.len().to_i64())
+    row.put("sightings", contact.sightings.len().to_i64())
+    row.put("reinforcements", contact.reinforcements.len().to_i64())
+    out.push(if after { " after $hour ${dice.count()} " } else { " $hour ${dice.count()} " })
+    push_hash(mut out, row.hash)
+    out.push("\n")
+    out.push(row.text)
+}
+/// `hunt NAME SEED`, a line for every hour until the sides meet and for those in which others are called, and ` contact ROLLS DIGEST`.
+/// Nothing for a battle without a hunt. `weather_detection` is that of the operation, which the trial itself does not keep.
+pub fn Trial.tell_hunt(trial: Trial, mut room: Room, name: str, seed: u32, weather_detection: i64, whole: Whole, mut out: str) {
+    let .Hunting(limit) = trial.opening else { return }
+    out.push("hunt $name $seed\n")
+    let search = Search.new()
+    let contact = Contact.default()
+    let dice = Dice.new(seed)
+    search.clear(trial)
+    let (at, met): (i32, bool) = (0, false)
+    while at < limit && !met {
+        at += 1
+        met = hunts_an_hour(trial, at, mut search, mut contact, mut dice)
+        tell_chases(trial, search, contact, dice, at, weather_detection, whole, false, mut out)
+    }
+    if met && contact.engagement is .Some(engagement) {
+        begins_to_call(engagement, contact, mut search)
+        for next in at + 1..=at + FOLLOWED {
+            calls_for_an_hour(trial, next, engagement.hours, mut search, mut contact, mut dice)
+            tell_chases(trial, search, contact, dice, next, weather_detection, whole, true, mut out)
+        }
+    }
+    let told = ""
+    contact_lines(contact, 0, mut told)
+    out.push(" contact ${dice.count()} ")
+    push_hash(mut out, digest(told))
+    out.push("\n")
+    if whole.end() { out.push(told) }
+}

@@ -1,0 +1,251 @@
+/// From the hunt to the first shot: which ships are there, which come later, and what the hours at sea and mines have done to them.
+namespace simulator.battle
+
+/// A battle that began without a hunt. Which side attacks is known, or the first roll says it.
+@overflow(wrap)
+fn musters(trial: Trial, mut battle: Battle, attacker: Option<u64>) {
+    if attacker is .Some(side) { battle.attacker = side } else {
+        let rolled = battle.dice.roll()
+        battle.attacker = if rolled < SCALE / 2 { 1 } else { 0 }
+    }
+    for side in 0u64..2 {
+        for force in 0..trial.sides[side].bands.len() {
+            let hour = std.num.max(trial.sides[side].bands[force].hours_away, 0)
+            if trial.sides[side].lines_up[force] is .Some(wait) {
+                let first = battle.comers.len()
+                let band = trial.sides[side].bands[force]
+                for at in band.ships.start..band.ships.end { battle.comers.push(Comer { ship: trial.first[side] + at, wait }) }
+                comes(trial, mut battle, side, force, hour, first)
+            } else { arrives(trial, mut battle, side, force, hour) }
+        }
+        for merchants in trial.sides[side].convoys {
+            for (hour, ships) in merchants.arrivals {
+                let first = battle.comers.len()
+                for at in ships.start..ships.end { battle.comers.push(Comer { ship: trial.first[side] + at, wait: 0 }) }
+                battle.arrivals.push(Arrival { hour, side, ships: Span { start: first, end: battle.comers.len() }, journey: .Hunting })
+            }
+        }
+    }
+}
+
+/// The sides that a hunt has brought together.
+@overflow(wrap)
+fn musters_after(trial: Trial, mut battle: Battle, contact: Contact, met: Engagement) {
+    let foe = 1 - met.attacker
+    battle.attacker = met.attacker
+    battle.hunted = met.hours
+    let first = if contact.called.is_empty() { 0 } else { first_travel(trial, met.attacker, contact.called) }
+    battle.sailed = first
+    for force in contact.called { arrives(trial, mut battle, met.attacker, force, trial.sides[met.attacker].bands[force].travel - first) }
+    match met.quarry {
+        .TaskForce(prey) => { arrives(trial, mut battle, foe, prey, 0) }
+        .Convoys { group, caught } => {
+            let from = battle.comers.len()
+            let left = std.num.max(caught, 0)
+            for (_, ships) in trial.sides[foe].convoys[group].arrivals {
+                for at in ships.start..ships.end {
+                    if left == 0 { break }
+                    battle.comers.push(Comer { ship: trial.first[foe] + at, wait: 0 })
+                    left -= 1
+                }
+            }
+            battle.arrivals.push(Arrival { hour: 0, side: foe, ships: Span { start: from, end: battle.comers.len() }, journey: .Hunting })
+            if met.choices[foe] == .Fights {
+                for force in 0..trial.sides[foe].bands.len() {
+                    let band = trial.sides[foe].bands[force]
+                    if band.mission == .ConvoyEscort && band.efficiency > 0 { arrives(trial, mut battle, foe, force, 0) }
+                }
+            }
+        }
+    }
+    for held in contact.reinforcements { arrives(trial, mut battle, held.side, held.force, held.hours) }
+    for hit in contact.mined {
+        let ship = trial.first[hit.side] + trial.sides[hit.side].bands[hit.force].ships.start + hit.ship
+        battle.wounds.push(Wound { hour: std.num.min(hit.hour, met.hours), ship, strength: hit.strength, organisation_factor: hit.organisation_factor })
+    }
+}
+
+/// A task force comes in an hour of the battle. In the first two hours some of its ships are there at once: the dice say which, the likelier
+/// the more they see. All others need as long as the whole force.
+@overflow(wrap)
+priv fn arrives(trial: Trial, mut battle: Battle, side: u64, force: u64, hour: i32) {
+    let band = trial.sides[side].bands[force]
+    let first = battle.comers.len()
+    let count = band.count()
+    let present = if count == 0 || hour >= 2 { 0 } else { band.at_start }
+    let wait = if present == count { 0 } else { trial.stages[trial.stage_at(battle.hunted + hour)].orders[side][force].arrival_hours }
+    for at in band.ships.start..band.ships.end { battle.comers.push(Comer { ship: trial.first[side] + at, wait }) }
+    if present > 0 && present < count {
+        battle.waiting.clear()
+        let total: i64 = 0
+        for at in 0..count {
+            battle.waiting.push((at, band.line[at]))
+            total += band.line[at]
+        }
+        for _ in 0..present {
+            let rolled = battle.dice.roll()
+            let drawn = scaled(rolled, total)
+            let picked = battle.waiting.len() - 1
+            let passed: i64 = 0
+            for at in 0..battle.waiting.len() {
+                passed += battle.waiting[at].1
+                if drawn <= passed {
+                    picked = at
+                    break
+                }
+            }
+            // The last one takes the place of the picked one, which changes the order for the next.
+            let place = battle.waiting[picked].0
+            let last = battle.waiting.len() - 1
+            battle.waiting[picked] = battle.waiting[last]
+            battle.waiting.truncate(last)
+            battle.comers[first + place].wait = 0
+        }
+    }
+    comes(trial, mut battle, side, force, hour, first)
+}
+/// Writes down that the ships from `first` on come in this hour. An escort that is there from the beginning places its side better.
+priv fn comes(trial: Trial, mut battle: Battle, side: u64, force: u64, hour: i32, first: u64) {
+    let band = trial.sides[side].bands[force]
+    let journey: Journey = if trial.sides[side].lines_up[force] is .Some(_) { .Seen } else if band.mission == .StrikeForce && band.hours_away > 0 { .Coming } else { .Hunting }
+    battle.arrivals.push(Arrival { hour, side, ships: Span { start: first, end: battle.comers.len() }, journey })
+    if band.mission == .ConvoyEscort && hour < 2 && battle.escort[side] == 0 {
+        battle.escort[side] = escort_positioning(trial.rules, trial.sides[side].dominance, trial.sides[1 - side].dominance)
+    }
+}
+@overflow(wrap)
+fn escort_positioning(rules: Rules, own: i64, rival: i64) -> i64 {
+    let hunting = rules.hunting
+    let needed = if hunting.control_threshold < SCALE { ratio(scaled(hunting.control_threshold, rival), SCALE - hunting.control_threshold) } else { ratio(scaled(rival, 99_000), 1_000) }
+    if own < needed { return 0 }
+    let lead = if needed == 0 { SCALE } else { ratio(own, needed) }
+    let share = if hunting.escort_positioning_ratio == 0 { 0 } else { ratio(lead - SCALE, hunting.escort_positioning_ratio) }
+    scaled(low(share, SCALE), hunting.escort_positioning)
+}
+
+/// Puts a room into the state before the first roll of a new battle, whatever battle was fought in it before.
+fn readies(trial: Trial, mut battle: Battle, seed: u32, watched: bool) {
+    let fresh = trial.fresh
+    battle.dice = Dice.new(seed)
+    battle.watched = watched
+    battle.attacker = 0
+    battle.hours = 0
+    battle.escort = [0; 2]
+    battle.hunted = 0
+    battle.sailed = 0
+    battle.darkness = 0
+    battle.weather = UNSEEN
+    battle.night.clear()
+    battle.dusk.clear()
+    battle.arrivals.clear()
+    battle.comers.clear()
+    battle.wounds.clear()
+    refill(mut battle.members, fresh.members)
+    refill(mut battle.worths, fresh.worths)
+    refill(mut battle.stats, fresh.stats)
+    refill(mut battle.hits, fresh.hits)
+    refill(mut battle.base, fresh.base)
+    refill(mut battle.harm, fresh.harm)
+    refill(mut battle.aid, fresh.aid)
+    refill(mut battle.rescue, fresh.rescue)
+    // The first survey fills both; until then they only need their length.
+    if battle.now.len() != fresh.base.len() {
+        refill(mut battle.now, fresh.base)
+        refill(mut battle.own, fresh.base)
+    }
+    for ship in 0..battle.shot_down.len() { battle.shot_down[ship].clear() }
+    if watched { while battle.shot_down.len() < trial.ships.len() { battle.shot_down.push([]) } }
+    for side in 0u64..2 { stands_ready(trial, mut battle.sides[side], side, watched) }
+}
+priv fn refill<T: std.Copy>(mut list: Vec<T>, from: Vec<T>) {
+    list.clear()
+    list.append_copy(from)
+}
+priv fn stands_ready(trial: Trial, mut own: Side, side: u64, watched: bool) {
+    own.position = Position.default()
+    own.cover = Cover.default()
+    own.fleet = Fleet.default()
+    own.shields = [NO_BONUSES; 2]
+    own.might = Might.default()
+    own.odds = 0
+    own.anti_air = 0
+    own.search = 0
+    own.late_arrivals = 0
+    own.counts = Counts.default()
+    own.marks.clear(trial.first[side + 1] - trial.first[side])
+    own.officers.clear()
+    for admiral in trial.sides[side].admirals { own.officers.push(Officer.new(admiral)) }
+    own.commander = NOBODY
+    own.served = NOBODY
+    own.changed = false
+    own.forces.clear()
+    own.there.clear()
+    own.present.clear()
+    refill(mut own.needs, trial.fresh.needs[side])
+    refill(mut own.given, trial.fresh.given[side])
+    own.touched.clear()
+    for _ in 0..own.needs.len() { own.touched.push(false) }
+    own.unhelped = false
+    takes_wing(trial, mut own, side, watched)
+}
+
+/// The battle as it is before its first hour: ships after the hunt, those that are there from the beginning, and who commands.
+@overflow(wrap)
+fn begins(trial: Trial, mut battle: Battle, met: i32) {
+    battle.start = met + trial.start_hour
+    battle.searched = met
+    // Whoever's admiral has begun to lead during the hunt sails under him from its first hour on, as the pull request has it.
+    for side in 0u64..2 {
+        for admiral in 0..trial.sides[side].admirals.len() {
+            let rests = trial.sides[side].admirals[admiral].rests
+            if rests <= 0 || rests > met { continue }
+            for who in trial.first[side]..trial.first[side + 1] { if trial.ships[who].admiral == admiral { enlists(trial, mut battle, who) } }
+        }
+    }
+    if battle.hunted > 0 || !battle.wounds.is_empty() { roams(trial, mut battle) }
+    joins(trial, mut battle)
+    survey(trial, mut battle)
+}
+
+/// The hunt has cost organisation, mines and attrition also strength. Ships out of a port were not at sea until they set sail.
+@overflow(wrap)
+priv fn roams(trial: Trial, mut battle: Battle) {
+    battle.sets_sail.clear()
+    for _ in 0..trial.ships.len() { battle.sets_sail.push(battle.hunted) }
+    for at in 0..battle.arrivals.len() {
+        let arrival = battle.arrivals[at]
+        if arrival.journey != .Coming { continue }
+        for place in arrival.ships.start..arrival.ships.end {
+            let ship = battle.comers[place].ship
+            battle.sets_sail[ship] = battle.hunted - battle.sailed
+        }
+    }
+    for who in 0..trial.ships.len() {
+        let passed: i32 = 0
+        for at in 0..battle.wounds.len() {
+            let wound = battle.wounds[at]
+            if wound.ship != who { continue }
+            sails_on(trial, mut battle, who, passed, wound.hour)
+            passed = wound.hour
+            battle.members[who].strength = high(battle.members[who].strength - wound.strength, 0)
+            let lost = scaled(battle.members[who].organisation, low(wound.organisation_factor, SCALE))
+            battle.members[who].organisation = battle.members[who].organisation - lost
+        }
+        sails_on(trial, mut battle, who, passed, battle.hunted)
+    }
+}
+/// The hours from `from` up to, not including, `to`. Without attrition a ship soon loses as much as she regains: from then on nothing
+/// changes until her orders do.
+priv fn sails_on(trial: Trial, mut battle: Battle, who: u64, from: i32, to: i32) {
+    let ship = trial.ships[who]
+    if ship.role == .Convoy { return }
+    let sets_sail = battle.sets_sail[who]
+    let hour = from
+    while hour < to {
+        let before = battle.members[who].organisation
+        sails(trial, mut battle, who, if hour < sets_sail { ship.course.hunting } else { ship.course.coming })
+        let worn = wears(trial, mut battle, who)
+        let settled = !worn && battle.members[who].organisation == before
+        if settled && hour < sets_sail && sets_sail < to { hour = sets_sail } else if settled { return } else { hour += 1 }
+    }
+}
