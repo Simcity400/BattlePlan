@@ -68,9 +68,9 @@ priv fn push_name(mut out: std.bytes.Bytes, name: Option<value.Value<value.Text>
     }
 }
 
-struct Keyed { answer: facts.kit.Answer, names: facts.kit.Names, keys: Vec<str> }
+pub struct Keyed { pub answer: facts.kit.Answer, pub names: facts.kit.Names, pub keys: Vec<str> }
 
-fn reply(dataset: facts.all.Dataset, branch: u64, hour: i32, told: Keyed) -> std.bytes.Bytes {
+pub fn reply(dataset: facts.all.Dataset, branch: u64, hour: i32, told: Keyed) -> std.bytes.Bytes {
     let descriptor = dataset.descriptor()
     let reasons = Reasons { texts: [] }
     let out = std.bytes.Bytes.new()
@@ -157,4 +157,66 @@ priv fn push_columns(mut out: std.bytes.Bytes, descriptor: facts.all.Descriptor)
         if column.unit.is_empty() { out.push_str("null") } else { push_text(mut out, column.unit) }
         out.push_str("}")
     }
+}
+
+/// A page of a log, for `parity/charts.py`: what stands in the app's reply, but the rows below a row beside its own, and columns by their keys.
+pub fn page_reply(dataset: facts.all.Dataset, page: facts.kit.Page, names: facts.kit.Names) -> std.bytes.Bytes {
+    let descriptor = dataset.descriptor()
+    let reasons = Reasons { texts: [] }
+    let out = std.bytes.Bytes.new()
+    let rows = push_rows(descriptor, Keyed { answer: page.answer.clone(), names: names.clone(), keys: ["" for _ in page.answer.keys] }, mut reasons)
+    out.push_str("{\"lines\":[")
+    out.push_bytes(rows)
+    out.push_str("],\"columns\":[")
+    push_columns(mut out, descriptor)
+    out.push_str("],\"occurrences\":[")
+    for at in 0..page.rows.len() {
+        let row = page.rows[at]
+        if at > 0 { out.push_str(",") }
+        out.push_str("{\"position\":${row.position},\"id\":${row.id},\"born\":${row.born},\"amended\":${if row.amended is .Some(hour) { "$hour" } else { "null" }},\"first\":${row.first},\"count\":${row.count}}")
+    }
+    out.push_str("],\"gaps\":[")
+    for at in 0..page.gaps.len() {
+        if at > 0 { out.push_str(",") }
+        push_gap(mut out, page.gaps[at].first, .Some(page.gaps[at].last), page.gaps[at].light, page.reasons, mut reasons)
+    }
+    out.push_str("],\"missing\":")
+    if page.answer.missing is .Some(why) { push_text(mut out, why.why) } else { out.push_str("null") }
+    push_reasons(mut out, reasons)
+    out
+}
+/// A history, for the same.
+pub fn spans_reply(spans: facts.kit.Spans) -> std.bytes.Bytes {
+    let reasons = Reasons { texts: [] }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"runs\":[")
+    for at in 0..spans.spans.len() {
+        let span = spans.spans[at]
+        if at > 0 { out.push_str(",") }
+        out.push_str("[${span.key},${span.lane},${span.id},${span.start},${if span.end is .Some(end) { "$end" } else { "null" }},${span.held_before},${span.unseen}]")
+    }
+    out.push_str("],\"gaps\":[")
+    for at in 0..spans.gaps.len() {
+        if at > 0 { out.push_str(",") }
+        push_gap(mut out, spans.gaps[at].first, spans.gaps[at].last, spans.gaps[at].light, spans.reasons, mut reasons)
+    }
+    out.push_str("]")
+    push_reasons(mut out, reasons)
+    out
+}
+priv fn push_gap(mut out: std.bytes.Bytes, first: i32, last: Option<i32>, light: facts.kit.Light, said: [str], mut reasons: Reasons) {
+    let (kind, why): (str, str) = match light {
+        .Gap(place) => ("gap", said[place.to_u64()].clone())
+        .Blind(place) => ("blind", said[place.to_u64()].clone())
+        .Lit => ("lit", "")
+    }
+    out.push_str("{\"first\":$first,\"last\":${if last is .Some(hour) { "$hour" } else { "null" }},\"kind\":\"$kind\",\"reason\":${reasons.number(why)}}")
+}
+priv fn push_reasons(mut out: std.bytes.Bytes, reasons: Reasons) {
+    out.push_str(",\"reasons\":[")
+    for at in 0..reasons.texts.len() {
+        if at > 0 { out.push_str(",") }
+        push_text(mut out, reasons.texts[at])
+    }
+    out.push_str("]}")
 }

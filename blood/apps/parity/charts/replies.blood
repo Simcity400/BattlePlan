@@ -1,0 +1,56 @@
+/// `replies RECORDING HOURS IMAGE OUT PART PARTS FROM`: what each dataset answers in each history at the hours of a file (`run hour` a line),
+/// as OUT/DATASET[NAME=CHOICE,..]@BRANCH/HOUR.json, the names `reference answers --full on` uses. `parity/charts.py` holds the two against
+/// each other. IMAGE: a folder with what the game's files told the Rust app (`image.txt`), or `-`: then no name is known.
+namespace parity_charts
+
+priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail failed("$path cannot be read") }
+    let hours: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { fail failed("$path: a line is no run and hour") }
+        hours.push((number_of(line[..blank])?.to_u32(), number_of(line[blank + 1..])?.to_i32()))
+    }
+    hours
+}
+fn replies(path: str, hours: str, out: str, share: Share) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Stdio } fails { Failed } {
+    let wanted = read_hours(hours)?
+    let own = opened(path)?
+    defer own.close()
+    let datasets = facts.all.every_dataset()
+    for at in 0..datasets.len() {
+        if !share.holds(at) { continue }
+        let descriptor = datasets[at].descriptor()
+        say("@$at ${descriptor.name} ${descriptor.choices}")?
+        own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
+        for line in 0..own.lines.len() {
+            let folder = "$out/${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "[${descriptor.choices.replace("&", ",")}]" }}@${own.lines[line].branch.id}"
+            for (run, hour) in wanted {
+                if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
+                let bytes = replied(own, line, hour, datasets[at])
+                std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
+                std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
+            }
+        }
+    }
+    say("part ${share.part} of ${share.parts}: all written")?
+}
+priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let questions = match dataset.descriptor().shape {
+        .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: std.u32.MAX } }] }
+        .History => facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] }
+        _ => facts.all.Questions.of([dataset])
+    }
+    let given = facts.all.Answers.nothing()
+    own.answers(line, hour, questions, mut given) catch { why => return std.bytes.of_str(why.text()) }
+    if !given.spans.is_empty() { return parity_z10.spans_reply(given.spans[0].spans).into_vec() }
+    if !given.pages.is_empty() {
+        let rows: Vec<u32> = [row.to_u32() for row in 0..given.pages[0].page.answer.keys.len()]
+        let names = own.page_names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
+        return parity_z10.page_reply(dataset, given.pages[0].page, names).into_vec()
+    }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let names = own.names(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
+    let keys = own.keys(line, mut given, 0, rows) catch { why => return std.bytes.of_str(why.text()) }
+    parity_z10.reply(dataset, own.lines[line].branch.id, hour, parity_z10.Keyed { answer: given.of[0].answer.clone(), names, keys: keys.spelled }).into_vec()
+}

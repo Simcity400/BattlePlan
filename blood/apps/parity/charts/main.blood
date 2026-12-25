@@ -7,6 +7,7 @@ struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets and draws the views of one part, from number FROM on (TAG: a country, or - for the first one)
 findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
+replies RECORDING HOURS IMAGE OUT PART PARTS FROM\n    writes what each dataset answers at the hours of a file (replies.blood)
 content RECORDING\n    reads what names are told with, without a game"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -14,7 +15,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let done = try {
         if args.len() < 2 { fail failed(USAGE) }
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-            if args[0] == "every" && args.len() == 6 { every(args[1], if args[2] == "-" { "" } else { args[2].clone() }, Share.of(args[3], args[4], args[5])?)? } else if args[0] == "findings" && args.len() == 5 { findings(args[1], Share.of(args[2], args[3], args[4])?)? } else if args[0] == "content" { read_content(args[1])? } else { fail failed(USAGE) }
+            if args[0] == "every" && args.len() == 6 { every(args[1], if args[2] == "-" { "" } else { args[2].clone() }, Share.of(args[3], args[4], args[5])?)? } else if args[0] == "findings" && args.len() == 5 { findings(args[1], Share.of(args[2], args[3], args[4])?)? } else if args[0] == "replies" && args.len() == 8 {
+                let share = Share.of(args[5], args[6], args[7])?
+                if args[3] == "-" { provide { NoGame } { replies(args[1], args[2], args[4], share)? } } else {
+                    let image = parity_z10.Image.read(std.sys.Fs.read_text("${args[3]}/image.txt") catch { _ => fail failed("${args[3]} holds no image.txt") })
+                    provide { parity_z10.Gathered, parity_z10.Pictured(image) } { replies(args[1], args[2], args[4], share)? }
+                }
+            } else if args[0] == "content" { read_content(args[1])? } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -33,12 +40,12 @@ priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) c
 /// Which pieces of work are this program's.
 @derive(Copy)
 struct Share { part: u64, parts: u64, from: u64 }
-priv fn Share.of(part: str, parts: str, from: str) -> Share fails { Failed } {
+fn Share.of(part: str, parts: str, from: str) -> Share fails { Failed } {
     let share = Share { part: number_of(part)?, parts: number_of(parts)?, from: number_of(from)? }
     if share.part >= share.parts { fail failed(USAGE) }
     share
 }
-priv fn Share.holds(share: Share, at: u64) -> bool { at >= share.from && at % share.parts == share.part }
+fn Share.holds(share: Share, at: u64) -> bool { at >= share.from && at % share.parts == share.part }
 
 priv fn findings(path: str, share: Share) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
     let own = opened(path)?
