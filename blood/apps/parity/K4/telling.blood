@@ -7,14 +7,17 @@ struct Numbers { losses: u64, bombing: u64, strikes: u64 }
 fn or_not<T: std.Show>(value: Option<T>) -> str { if value is .Some(known) { "$known" } else { "-" } }
 priv fn bit(value: bool) -> str { if value { "1" } else { "0" } }
 
-fn push_touched(mut out: str, since: u32) needs { collector.timing.Marking } {
+/// With `unnamed` for a watch whose MARKS line names none of these families: it would go on vouching for its rows on a build that lacks their hooks.
+fn push_touched(mut out: str, since: u32, families: [collector.timing.Family]) needs { collector.timing.Marking } {
     for (name, table) in watches() {
         let keys: Vec<u64> = []
-        if !collector.timing.Watch.of(table).touched(since, mut keys) {
+        let is_known = collector.timing.Watch.of(table).touched(since, mut keys)
+        if is_known && keys.is_empty() { continue }
+        if !families.is_empty() && !families.any({ family => is_named(table, family) }) { out.push("unnamed $name\n") }
+        if !is_known {
             out.push("touched $name every\n")
             continue
         }
-        if keys.is_empty() { continue }
         keys.sort()
         out.push("touched $name")
         for key in keys { out.push(" $key") }

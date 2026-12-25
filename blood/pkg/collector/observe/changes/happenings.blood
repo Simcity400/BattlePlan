@@ -11,9 +11,17 @@ pub bundle Seeing = { engine.memory.Game, collector.slots.Native, collector.memo
 /// The first number of an event says in its lowest byte what it is; each family numbers its own from 1. This is one that couldn't be read: the second number is a kept text that says why.
 const REFUSED: u64 = 0xff
 
+/// Keeps words of ours. They go over byte by byte, for whatever hands out all of them at once takes memory for it, and a hook takes none.
+fn keep_words(words: str) -> Option<u64> needs { collector.memory.Keeping } {
+    let bytes: [u8; 256] = [0; 256]
+    // No reason of ours is as long. One that is comes at the price of a block, rather than cut short.
+    if words.len() > 256 { return collector.memory.keep(std.bytes.of_str(words)) }
+    for i in 0..words.len() { bytes[i] = words.byte(i) }
+    collector.memory.keep(bytes[..words.len()])
+}
 /// Tells that something happened which can't be told. False when there is no memory for the reason: then the recording can't go on.
 pub fn tell_refusal(why: str) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } {
-    let .Some(text) = collector.memory.keep(std.bytes.of_str(why)) else { return false }
+    let .Some(text) = keep_words(why) else { return false }
     collector.observe.events.notes.Telling.tell([REFUSED, text, 0, 0, 0, 0])
     true
 }

@@ -5,7 +5,7 @@ priv struct Given { site: u64, caller: u64, tags: [u64; 2], arguments: [u64; 8] 
 priv const BLOCK: u64 = 0x10000
 
 fn cost(game: str, day: str, hour: u64, rounds: u64, out: str) needs {
-    std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, sys.blocks.Native, engine.memory.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words
+    std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, sys.blocks.Native, engine.memory.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, Words
 } fails { Failure } {
     let input = Input { bytes: read_file(day)?, at: 0 }
     locate(game, input.number())?

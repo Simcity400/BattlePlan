@@ -56,7 +56,7 @@ priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } 
 priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
 /// False when there is no memory for the reason.
 priv fn refuse(part: record.tables.domains.events.NuclearStrikePart, why: str) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } {
-    let .Some(text) = collector.memory.keep(std.bytes.of_str(why)) else { return false }
+    let .Some(text) = collector.observe.changes.keep_words(why) else { return false }
     tell([PART_REFUSED | std.arena.Ordinal.index(part) << 8, text, 0, 0, 0, 0])
     true
 }
@@ -315,6 +315,7 @@ pub fn nuclear_notify_before(mut call: collector.core.Call) -> bool needs { coll
     true
 }
 pub fn nuclear_unit_damage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    call.kept[0] = 0
     if !is_falling() { return true }
     let number = collector.slots.Local.StrikeCalls.load()
     collector.slots.Local.StrikeCalls.store(number + 1)

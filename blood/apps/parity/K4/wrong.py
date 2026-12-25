@@ -1,4 +1,4 @@
-"""One mistake in the code of each folder, all in one build, and whether the comparison tells each of them.
+"""Mistakes in the code of each folder, all in one build, and whether the comparison tells each of them.
 
     python wrong.py plant            changes the files of this worktree; `git checkout` takes it back
     python wrong.py judge RUST OURS  the outputs of both sides; ends with 1 if a mistake was not told
@@ -6,6 +6,7 @@
 A mistake counts as told when the step whose first call is at its site differs in its watch, or in its kind of event."""
 from collections import defaultdict
 from pathlib import Path
+import subprocess
 import sys
 
 here = Path(__file__).resolve().parent
@@ -41,6 +42,12 @@ MISTAKES = [
     ("war_goals/war_goals.blood", "ActivityInsert => is_justification(", SECOND, FIRST, "Justifications"),
     ("wings/wings.blood", "pub fn move_airplanes_before(", f"wing_changed({SECOND}); ", "", "WingPools"),
     ("world_inputs/world_inputs.blood", "pub fn design_mio_move_before(", f"DESIGN_ORGANISATIONS.touch_also({SECOND}); ", "", "DesignOrganisations"),
+    ("doctrines/doctrines.blood", "pub fn doctrine_daily_grants_before(", f"DOCTRINES.touch_also(part(.StatusFolders, {FIRST})); ", "", "daily"),
+    ("political_status/political_status.blood", "if is_named { for i in 0..found.len()", "found.at(i).to_u64()", "(found.at(i) ^ 1).to_u64()", "Popularities"),
+    ("strikes/strikes.blood", "    call.kept[0] = 0", "= 0", "= call.kept[0]", "unasked-strike"),
+    ("occupation/hooks.def", "MARKS(occupation, ", "USES(relation_changes), ", "", "unnamed-Occupation"),
+    ("divisions/hooks.def", "MARKS(unit_histories, ", ", USES(equipment_destruction)", "", "unnamed-UnitHistories"),
+    ("territory/hooks.def", "MARKS(provinces, ", ", USES(building_changes)", "", "unnamed-Provinces"),
     ("changes.blood", "if number is .Some(row)", "else { watch.touch_every() }", "else { watch.touch_also(0) }", "States"),
 ]
 
@@ -54,6 +61,7 @@ def plant():
             raise SystemExit(f"{name}: {len(found)} lines with {place!r}")
         lines[found[0]] = lines[found[0]].replace(old, new, 1)
         path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    subprocess.run([sys.executable, here / "doors.py"], check=True)
     print(len(MISTAKES), "mistakes planted")
 
 

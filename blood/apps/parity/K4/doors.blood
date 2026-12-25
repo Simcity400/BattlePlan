@@ -388,10 +388,10 @@ fn hook_at(site: u64) -> Option<collector.timing.Hook> {
         0xa21920 => .ResetState
         0xa26b30 => .ReadState
         0x3296d0 => .StateNameEffect
-        0xa2a440 => .RecountControllerGroups
-        0xa2a1e0 => .RefreshCachedVictoryPoint
         0xa1c340 => .AddContestedOwner
         0xa28070 => .RemoveContestedOwner
+        0xa2a440 => .RecountControllerGroups
+        0xa2a1e0 => .RefreshCachedVictoryPoint
         0xda3eb0 => .GrantWarGoal
         0xd9e770 => .RemoveCountryWarGoals
         0xda8ab0 => .InvalidateWarGoals
@@ -838,10 +838,10 @@ fn call_before(site: u64, mut call: collector.core.Call) -> bool needs { collect
         0xa21920 => collector.observe.changes.territory.reset_state_before(mut call)
         0xa26b30 => collector.observe.changes.territory.read_state_before(mut call)
         0x3296d0 => collector.observe.changes.territory.state_name_effect_before(mut call)
-        0xa2a440 => collector.observe.changes.territory.recount_controller_groups_before(mut call)
-        0xa2a1e0 => collector.observe.changes.territory.refresh_cached_victory_point_before(mut call)
         0xa1c340 => collector.observe.changes.territory.add_contested_owner_before(mut call)
         0xa28070 => collector.observe.changes.territory.remove_contested_owner_before(mut call)
+        0xa2a440 => collector.observe.changes.territory.recount_controller_groups_before(mut call)
+        0xa2a1e0 => collector.observe.changes.territory.refresh_cached_victory_point_before(mut call)
         0xda3eb0 => collector.observe.changes.war_goals.grant_war_goal_before(mut call)
         0xd9e770 => collector.observe.changes.war_goals.remove_country_war_goals_before(mut call)
         0xda8ab0 => collector.observe.changes.war_goals.invalidate_war_goals_before(mut call)
@@ -915,6 +915,7 @@ fn call_after(site: u64, mut call: collector.core.Call) -> bool needs { collecto
         0x71ba50 => collector.observe.changes.causes.annex_country_after(mut call)
         0x754b10 => collector.observe.changes.causes.release_country_after(mut call)
         0x754c30 => collector.observe.changes.causes.release_command_after(mut call)
+        0x722930 => collector.observe.changes.countries.recalculate_modifiers_after(mut call)
         0x71b0b0 => collector.observe.changes.countries.add_war_support_after(mut call)
         0xd78e60 => collector.observe.changes.countries.replace_relation_after(mut call)
         0xd8ea80 => collector.observe.changes.countries.set_instigator_after(mut call)
@@ -926,6 +927,7 @@ fn call_after(site: u64, mut call: collector.core.Call) -> bool needs { collecto
         0xf60950 => collector.observe.changes.countries.research_completed_after(mut call)
         0xf5ca80 => collector.observe.changes.countries.rebuild_or_transfer_b_after(mut call)
         0xf60650 => collector.observe.changes.countries.fresh_init_after(mut call)
+        0x292770 => collector.observe.changes.countries.reload_technologies_after(mut call)
         0x75e6d0 => collector.observe.changes.countries.rebuild_localized_name_after(mut call)
         0xdabf10 => collector.observe.changes.countries.rebuild_subjects_after(mut call)
         0x1175010 => collector.observe.changes.countries.remove_unit_leader_after(mut call)
@@ -950,6 +952,11 @@ fn call_after(site: u64, mut call: collector.core.Call) -> bool needs { collecto
         0x111f4d0 => collector.observe.changes.strikes.nuclear_unit_damage_after(mut call)
         0xa29290 => collector.observe.changes.territory.set_state_owner_after(mut call)
         0xa28770 => collector.observe.changes.territory.set_state_controller_after(mut call)
+        0xc29860 => collector.observe.changes.world_inputs.design_mio_bonuses_after(mut call)
+        0xc37c60 => collector.observe.changes.world_inputs.design_mio_link_after(mut call)
+        0x673bc0 => collector.observe.changes.world_inputs.design_mio_move_after(mut call)
+        0xc2d4e0 => collector.observe.changes.world_inputs.design_mio_clone_after(mut call)
+        0xc341e0 => collector.observe.changes.world_inputs.design_mio_read_after(mut call)
         _ => true
     }
 }
@@ -1345,10 +1352,10 @@ fn search_before(site: u64) -> u64 {
         0xa21920 => 2668
         0xa26b30 => 2675
         0x3296d0 => 2682
-        0xa2a440 => 2689
-        0xa2a1e0 => 2696
-        0xa1c340 => 2703
-        0xa28070 => 2710
+        0xa1c340 => 2689
+        0xa28070 => 2696
+        0xa2a440 => 2703
+        0xa2a1e0 => 2710
         0xda3eb0 => 2717
         0xd9e770 => 2724
         0xda8ab0 => 2731
@@ -1422,43 +1429,176 @@ fn search_after(site: u64) -> u64 {
         0x71ba50 => 42
         0x754b10 => 47
         0x754c30 => 52
-        0x71b0b0 => 57
-        0xd78e60 => 62
-        0xd8ea80 => 67
-        0xd8e930 => 72
-        0xf60170 => 77
-        0xf615c0 => 82
-        0xf5ffe0 => 87
-        0xf5f820 => 92
-        0xf60950 => 97
-        0xf5ca80 => 102
-        0xf60650 => 107
-        0x75e6d0 => 112
-        0xdabf10 => 117
-        0x1175010 => 122
-        0x1c7d5e0 => 127
-        0xa05020 => 132
-        0x147d030 => 137
-        0x147f390 => 142
-        0x16b4740 => 147
-        0x11dcfb0 => 152
-        0xc0e940 => 157
-        0xc0c660 => 162
-        0xdb72b0 => 167
-        0xdbf900 => 172
-        0xdbfb30 => 177
-        0xdbffc0 => 182
-        0x758f50 => 187
-        0xd093a0 => 192
-        0xd8f350 => 197
-        0xd7fdf0 => 202
-        0xd8cd80 => 207
-        0x111fdf0 => 212
-        0x111f4d0 => 217
-        0xa29290 => 222
-        0xa28770 => 227
+        0x722930 => 57
+        0x71b0b0 => 62
+        0xd78e60 => 67
+        0xd8ea80 => 72
+        0xd8e930 => 77
+        0xf60170 => 82
+        0xf615c0 => 87
+        0xf5ffe0 => 92
+        0xf5f820 => 97
+        0xf60950 => 102
+        0xf5ca80 => 107
+        0xf60650 => 112
+        0x292770 => 117
+        0x75e6d0 => 122
+        0xdabf10 => 127
+        0x1175010 => 132
+        0x1c7d5e0 => 137
+        0xa05020 => 142
+        0x147d030 => 147
+        0x147f390 => 152
+        0x16b4740 => 157
+        0x11dcfb0 => 162
+        0xc0e940 => 167
+        0xc0c660 => 172
+        0xdb72b0 => 177
+        0xdbf900 => 182
+        0xdbfb30 => 187
+        0xdbffc0 => 192
+        0x758f50 => 197
+        0xd093a0 => 202
+        0xd8f350 => 207
+        0xd7fdf0 => 212
+        0xd8cd80 => 217
+        0x111fdf0 => 222
+        0x111f4d0 => 227
+        0xa29290 => 232
+        0xa28770 => 237
+        0xc29860 => 242
+        0xc37c60 => 247
+        0x673bc0 => 252
+        0xc2d4e0 => 257
+        0xc341e0 => 262
         _ => 0
     }
+}
+/// Whether the MARKS line of a watch names this family, or one that needs it.
+fn is_named(table: collector.timing.Marks, family: collector.timing.Family) -> bool {
+    match table {
+        .AdvisorPools => family == .AdvisorPoolChanges || family == .CountryInputChanges
+        .AirBases => family == .AirBaseCarryChanges || family == .RaidChanges || family == .ShipModelChanges || family == .BuildingChanges || family == .BuildingBombing
+        .Characters => family == .AdvisorChanges
+        .CharacterIdentities => family == .AdvisorChanges
+        .LeaderIdeologies => family == .AdvisorChanges
+        .ProvinceCombats => family == .ProvinceCombatChanges
+        .CountryStability => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryStabilityLines => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryResearch => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .AdvisorChanges || family == .RosterChanges || family == .TerritoryChanges
+        .CountryTechnologies => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryFocuses => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryProjects => family == .CountryInputChanges || family == .PoliticsChanges || family == .TerritoryChanges
+        .CountryAppearances => family == .CountryInputChanges || family == .PoliticsChanges || family == .PoliticalStatusChanges || family == .PartyLeaderChanges || family == .AdvisorChanges || family == .RelationChanges
+        .CountryCounters => family == .CountryInputChanges || family == .PoliticsChanges || family == .RelationChanges || family == .TerritoryChanges || family == .RaidChanges || family == .OpinionChanges || family == .AdvisorPoolChanges
+        .CountryVisibility => family == .CountryInputChanges || family == .PoliticsChanges
+        .SharedResearch => family == .CountryInputChanges
+        .Accumulators => family == .CountryInputChanges || family == .PoliticsChanges
+        .CountryNames => family == .CountryInputChanges || family == .PoliticsChanges
+        .CountryResets => family == .CountryInputChanges || family == .PoliticsChanges
+        .IntelNetworks => family == .CountryInputChanges || family == .PoliticsChanges
+        .Weather => family == .CountryInputChanges
+        .Crews => family == .CountryInputChanges || family == .EquipmentDestruction
+        .ProjectParts => family == .CountryInputChanges || family == .PoliticsChanges
+        .ArmyStats => family == .ArmyStatChanges
+        .ArmyExperience => family == .ArmyStatChanges || family == .EquipmentDestruction
+        .ArmyProgression => family == .ArmyStatChanges
+        .UnitHistories => family == .ArmyStatChanges || family == .ShipModelChanges || family == .EquipmentDestruction
+        .HistoryEdits => family == .ArmyStatChanges || family == .ShipModelChanges
+        .EquipmentPools => family == .DivisionPanelChanges
+        .Doctrines => family == .DoctrineChanges
+        .FleetRegions => family == .FleetRegionChanges
+        .ModifierTrees => family == .NavalTreeChanges || family == .CountryInputChanges || family == .PoliticsChanges
+        .LeaderTraits => family == .NavalTreeChanges
+        .RetreatBans => family == .NavalTreeChanges
+        .Leaders => family == .UnitLeaderChanges || family == .NavalTreeChanges
+        .Occupation => family == .OccupationChanges || family == .CountryInputChanges || family == .PoliticsChanges || family == .RaidChanges || family == .TerritoryChanges || family == .OpinionChanges || family == .RelationChanges || family == .TemplateChanges
+        .OrderGroups => family == .OrdersGroupChanges || family == .TemplateChanges
+        .OrderMembers => family == .OrderMembershipChanges || family == .OrdersGroupChanges || family == .TemplateChanges
+        .PoliticsStructure => family == .PoliticalStatusChanges || family == .PoliticsChanges
+        .Popularities => family == .PoliticalStatusChanges || family == .PoliticsChanges
+        .RaidStates => family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .PanelStates => family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ResourceCountries => family == .RaidChanges
+        .AirSites => family == .RaidChanges
+        .TradeRoutes => family == .RaidChanges
+        .TimedResources => family == .RaidChanges
+        .AirClears => family == .RaidChanges
+        .Railways => family == .RailChanges || family == .BuildingChanges || family == .BuildingBombing
+        .Opinions => family == .OpinionChanges || family == .CountryInputChanges
+        .Wars => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .WarRelations => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .WarHistories => family == .OpinionChanges || family == .CountryInputChanges || family == .RelationChanges
+        .CharacterRoster => family == .RosterChanges || family == .AdvisorPoolChanges || family == .AdvisorChanges
+        .Scientists => family == .RosterChanges
+        .RoleCensus => family == .CensusChanges || family == .AdvisorChanges || family == .RosterChanges
+        .States => family == .TerritoryChanges || family == .BuildingChanges || family == .ScriptedControllers || family == .ScriptedVictoryPoints || family == .BuildingBombing
+        .Provinces => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .BuildingProvinces => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ProvinceStates => family == .TerritoryChanges || family == .BuildingChanges || family == .BuildingBombing
+        .ModifierStates => family == .TerritoryChanges || family == .RaidChanges || family == .BuildingChanges || family == .BuildingBombing
+        .WarGoals => family == .WargoalChanges || family == .PoliticsChanges || family == .RelationChanges || family == .OccupationChanges
+        .Justifications => family == .WargoalChanges || family == .PoliticsChanges || family == .RelationChanges || family == .OccupationChanges
+        .WingPools => family == .WingChanges || family == .EquipmentDestruction
+        .WingPlaces => family == .WingChanges || family == .EquipmentDestruction
+        .WingPreferences => family == .WingChanges || family == .AirBaseCarryChanges
+        .ProvinceNames => family == .WorldInputChanges
+        .RegionAccess => family == .WorldInputChanges
+        .WorldTension => family == .WorldInputChanges
+        .DynamicModifiers => family == .WorldInputChanges
+        .OrganisationRosters => family == .WorldInputChanges
+        .OrganisationPolicies => family == .WorldInputChanges || family == .CountryInputChanges
+        .DesignOrganisations => family == .WorldInputChanges
+        .GameFog => family == .WorldInputChanges || family == .BuildingChanges || family == .BuildingBombing
+        _ => true
+    }
+}
+/// The family of a hook that another unit has at a site of `foreign.blood`.
+fn foreign_family_at(site: u64) -> Option<collector.timing.Family> {
+    .Some(match site {
+        0x132da90 => .AdvisorChanges
+        0x132dd10 => .AdvisorChanges
+        0x1334a80 => .AdvisorChanges
+        0x13338f0 => .AdvisorChanges
+        0x342750 => .AdvisorChanges
+        0x1022db0 => .AdvisorChanges
+        0x3d2a00 => .AdvisorChanges
+        0x342af0 => .AdvisorChanges
+        0x1025580 => .AdvisorChanges
+        0x1029640 => .AdvisorChanges
+        0x1023710 => .AdvisorChanges
+        0x1050ba0 => .AdvisorChanges
+        0x104e6e0 => .AdvisorChanges
+        0x343ef0 => .AdvisorChanges
+        0x104f8d0 => .AdvisorChanges
+        0x1334c90 => .AdvisorChanges
+        0x379e30 => .AdvisorChanges
+        0x102a770 => .AdvisorChanges
+        0x1028950 => .AdvisorChanges
+        0x1163f20 => .BuildingChanges
+        0x1162a00 => .BuildingChanges
+        0x1163a90 => .BuildingChanges
+        0x11ffa90 => .BuildingChanges
+        0x1205680 => .BuildingChanges
+        0x12016b0 => .BuildingChanges
+        0x1363f00 => .BuildingChanges
+        0x1230590 => .PartyLeaderChanges
+        0x1230620 => .PartyLeaderChanges
+        0x1232b80 => .PartyLeaderChanges
+        0x12324a0 => .PartyLeaderChanges
+        0x1232c40 => .PartyLeaderChanges
+        0x1232410 => .PartyLeaderChanges
+        0x1232230 => .PartyLeaderChanges
+        0x1233620 => .PartyLeaderChanges
+        0x1232140 => .PartyLeaderChanges
+        0x1232590 => .PartyLeaderChanges
+        0x1230450 => .PartyLeaderChanges
+        0xdac3f0 => .RelationChanges
+        0xd9dbf0 => .RelationChanges
+        0x718f60 => .RelationChanges
+        0x756a70 => .RelationChanges
+        _ => return .None
+    })
 }
 /// The watches by name, in the order of their names.
 fn watches() -> Vec<(str, collector.timing.Marks)> { [

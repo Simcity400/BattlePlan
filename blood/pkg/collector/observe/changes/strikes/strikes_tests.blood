@@ -20,6 +20,15 @@ test "a strike names each part that nobody looks at" {
     }
 }
 
+test "units that are hurt while no bomb falls are nobody's, whatever lay in the words of the call" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        is_over()
+        let call = collector.observe.changes.call_of(.NuclearUnitDamage, [0x1000, 0x2000])
+        call.kept = [std.u64.MAX, std.u64.MAX]
+        assert nuclear_unit_damage_before(mut call) && call.kept[0] == 0
+    }
+}
+
 test "equipment belongs to a strike only on the strike's own thread, while a writer runs" {
     provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         variant_lost(false, 7, 11, 100)

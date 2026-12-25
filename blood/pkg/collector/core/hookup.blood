@@ -198,6 +198,13 @@ priv fn unwanted(family: str, config: Config, mode: record.file.CaptureMode) -> 
     let is_wanted = if config.map_events is .Some(kinds) { kinds.any({ kind => kind == family[MAP_EVENTS.len()..] }) } else { true }
     if is_wanted { .None } else { .Some("map event family disabled by attach config") }
 }
+/// Whether a family sees only what no scripted map of a mod asks for (Rust: `scripted_capture`). Such a family isn't refused: nobody records what its hooks would tell, so the tables that name it are watched without them.
+priv fn is_needless(family: str, config: Config) -> bool {
+    let is_controllers = family == "scripted_controllers"
+    if !is_controllers && family != "scripted_victory_points" { return false }
+    let .Some(maps) = config.scripted_maps else { return true }
+    if is_controllers { !maps.all_controllers && maps.controller_states.is_empty() } else { !maps.victory_point }
+}
 /// Each kind of event on the map is a family of its own, with the kind behind this.
 priv const MAP_EVENTS: str = "map_events."
 
@@ -257,6 +264,7 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
         for family in 0u32..Core.families() {
             if has_duty(family, VOIDS) != of_worlds || Core.family_refused(family) != 0 { continue }
             if is_cancelled(session.config) { fail Failure { why: "recording cancelled while hooks were placed" } }
+            if is_needless(family_name(family), session.config) { continue }
             if unwanted(family_name(family), session.config, session.start.mode) is .Some(why) {
                 keep_out(family, "construction", why, mut refusals)?
                 continue
