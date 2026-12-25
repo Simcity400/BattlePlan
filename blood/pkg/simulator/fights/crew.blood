@@ -81,37 +81,50 @@ struct Seeds { from: u32, to: u32 }
 fn Seeds.count(seeds: Seeds) -> u64 { (seeds.to - seeds.from).to_u64() }
 
 /// Fights each board once with each seed and adds what came of it to its tally. The tasks take battle after battle from one counter, so
-/// nobody waits for the longest. Which task fought what can't be seen in the tallies: whole numbers are added up, and the list of
-/// losses is put into the order of the seeds. After `stop` battles are missing.
+/// nobody waits for the longest. When another run begins or ends they all finish the battle they are in, and as many go on as this run may
+/// have then: a battle that takes the place of a stopped one soon has all threads. Which task fought what can't be seen in the tallies:
+/// whole numbers are added up, and the list of losses is put into the order of the seeds. After `stop` battles are missing.
 fn Run.fight(run: Run, boards: [Board], seeds: Seeds, mut benches: Vec<Bench>, mut tallies: Vec<Tally>) needs { std.tasks.Tasks } fails { simulator.battle.Unfought } {
-    let tasks = std.num.min(run.share(), boards.len() * seeds.count())
-    fill_up(mut benches, tasks)
+    let all = boards.len() * seeds.count()
+    fill_up(mut benches, std.num.min(run.free, all))
+    for bench in mut benches { bench.begin(boards) }
     let next = std.sync.Atomic.new(0u64)
     let failed = std.sync.Atomic.new(false)
-    std.tasks.par_for_chunks_mut(mut benches.slice_mut(0, tasks), 1) { at, mut own => own[0].fight(at, run, boards, seeds, next, failed) }
-    for at in 0..tasks { if benches[at].why is .Some(why) { fail simulator.battle.Unfought { why: why.clone() } } }
+    let taken: u64 = 0
+    while taken < all && !run.is_stopped() && !failed.load(.Relaxed) {
+        let share = run.share()
+        let tasks = std.num.min(share, all - taken)
+        std.tasks.par_for_chunks_mut(mut benches.slice_mut(0, tasks), 1) { _, mut own => own[0].fight(share, run, boards, seeds, next, failed) }
+        taken = next.load(.Relaxed)
+    }
+    for at in 0..benches.len() { if benches[at].why is .Some(why) { fail simulator.battle.Unfought { why: why.clone() } } }
     for board in 0..boards.len() {
-        for at in 0..tasks { tallies[board].add(benches[at].tallies[board]) }
+        for at in 0..benches.len() { tallies[board].add(benches[at].tallies[board]) }
         tallies[board].fought.sort_by_key { held => held.seed }
     }
 }
 
-/// One task: battles until there are none left, somebody stops the run, or another run wants its share of the threads. The first task
-/// always stays, so every battle is fought.
-priv fn Bench.fight(mut bench: Bench, at: u64, run: Run, boards: [Board], seeds: Seeds, next: std.sync.Atomic<u64>, failed: std.sync.Atomic<bool>) {
+/// Counts from nothing for these boards.
+fn Bench.begin(mut bench: Bench, boards: [Board]) {
     bench.why = .None
     while bench.tallies.len() < boards.len() { bench.tallies.push(Tally.new()) }
     for board in 0..boards.len() { bench.tallies[board].clear(boards[board].classes) }
+}
+/// One task: battles until there are none left, somebody stops the run, or the run may have more or fewer tasks than the `share` with which
+/// this one was started. One battle it always fights, so a run comes to its end however often that changes.
+fn Bench.fight(mut bench: Bench, share: u64, run: Run, boards: [Board], seeds: Seeds, next: std.sync.Atomic<u64>, failed: std.sync.Atomic<bool>) {
     let each = seeds.count()
-    while at < run.share() && !run.is_stopped() && !failed.load(.Relaxed) {
+    while !run.is_stopped() && !failed.load(.Relaxed) {
         let battle = next.fetch_add(1, .Relaxed)
         if battle >= boards.len() * each { return }
         let board = battle / each
-        let outcome = boards[board].trial.fight(mut bench.room, seeds.from + (battle % each).to_u32()) catch { simulator.battle.Unfought { why } => {
+        boards[board].fight(mut bench.room, seeds.from + (battle % each).to_u32(), mut bench.tallies[board]) catch { simulator.battle.Unfought { why } => {
             bench.why = .Some(why.clone())
             failed.store(true, .Relaxed)
             return
         } }
-        bench.tallies[board].count(boards[board].ships, outcome)
+        if run.share() != share { return }
     }
 }
+/// One battle, fought and counted. The ending is only lent by the room, so nobody holds it longer than this.
+priv fn Board.fight(board: Board, mut room: simulator.battle.Room, seed: u32, mut tally: Tally) fails { simulator.battle.Unfought } { tally.count(board.ships, board.trial.fight(mut room, seed)?) }

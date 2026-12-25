@@ -60,6 +60,23 @@ test "several battles at once keep their tallies apart" {
     }
 }
 
+test "a task leaves after its battle when its run may have more or fewer of them" {
+    let workers = Workers.new()
+    workers.begin()
+    let stop = std.sync.Atomic.new(false)
+    let run = Run { workers, stop, free: 6 }
+    let boards: Vec<Board> = [Board.new(sample_battle(.InBattle(.None))?, false)]
+    let bench = Bench.new()
+    bench.begin(boards)
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    // Started when there were two runs, and now there is one.
+    bench.fight(3, run, boards, Seeds { from: 0, to: 9 }, next, failed)
+    assert next.load(.Relaxed) == 1 && bench.tallies[0].battles == 1
+    bench.fight(6, run, boards, Seeds { from: 0, to: 9 }, next, failed)
+    assert bench.tallies[0].battles == 9 && next.load(.Relaxed) >= 9 && !failed.load(.Relaxed)
+}
+
 test "after stop nobody fights" {
     provide { std.tasks.PoolTasks } {
         let workers = Workers.new()

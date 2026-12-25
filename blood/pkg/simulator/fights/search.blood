@@ -194,12 +194,13 @@ priv fn Search.judge(search: Search, move sides: Vec<naval.setup.Side>, battles:
     let enemies = search.enemies()
     let against: Vec<Vec<naval.setup.Score>> = Vec.from_fn(sides.len()) { _ => [] }
     let refused: Vec<bool> = Vec.filled(sides.len(), false)
+    // Outside of the loop, or the boards of a wave would stay until those of the next are ready.
+    let boards: Vec<Board> = []
     let from: u64 = 0
     while from < sides.len() * enemies && !(from > 0 && run.is_stopped()) {
         let wave = std.num.min(run.share(), sides.len() * enemies - from)
         fill_up(mut benches, wave)
         std.tasks.par_for_chunks_mut(mut benches.slice_mut(0, wave), 1) { at, mut own => own[0].prepare(search, sides[(from + at) / enemies], (from + at) % enemies) }
-        let boards: Vec<Board> = []
         let fighting: Vec<(u64, f64)> = []
         for at in 0..wave {
             let made = std.mem.replace(mut benches[at].made, Made { boards: [], cost: 0.0, failure: .None })
@@ -222,6 +223,7 @@ priv fn Search.judge(search: Search, move sides: Vec<naval.setup.Side>, battles:
             counted += tallies[at].battles.to_u64()
             against[fleet].push(search.score(tallies[at], cost))
         }
+        boards.clear()
         from += wave
     }
     let judged: Vec<Candidate> = []
