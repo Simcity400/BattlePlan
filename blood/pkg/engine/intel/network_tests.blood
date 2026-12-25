@@ -247,8 +247,7 @@ test "the parts of a network stay apart, also without states" {
     let edges = made.alloc(0x40)
     made.put_64(graph + NetworkGraph.ROWS_BEGIN.offset, row)
     made.put_64(graph + NetworkGraph.ROWS_END.offset, row + GraphRow.STRIDE)
-    made.put_64(graph, edges)
-    made.put_64(edges, edges)
+    put_no_edges(mut made, graph, edges)
     let selected = [NetworkAuxiliaryState { ordinal: 0, state: 42, selector: 0 }]
     assert kinds(auxiliary_in(made, seed, selected)?, NetworkAuxiliaryKind.UNSELECTED_STRENGTH) == [1]
     assert engine.country.why(try auxiliary_in(made.with_64(network, 0), seed, selected)) == "network auxiliary holder authentication failed"
@@ -266,16 +265,24 @@ priv fn auxiliary_in(made: engine.country.Made, seed: CountryIntelNetworkSummary
 /// The parts that have an entry of a kind.
 priv fn kinds(entries: [NetworkAuxiliaryEntry], kind: u8) -> Vec<u32> { [row.subnetwork for row in entries if row.kind == kind] }
 
+/// A graph without edges. `apart` has room for the head of their chain.
+priv fn put_no_edges(mut made: engine.country.Made, graph: u64, apart: u64) {
+    let list = graph + NetworkGraph.EDGES.offset
+    for (at, word) in engine.memory.made_chain(list, apart, 0) { made.put_64(at, word) }
+    let head = engine.memory.made_head(list, apart)
+    made.put_64(head, head)
+}
 /// The edges of a network of two states whose nodes lead to each other in this order. The number of the head is 0.
 priv fn edges_in(order: [u64], count: u64) -> Vec<(u64, i64)> fails { engine.memory.Refused } {
     let spread = spread()
     let nodes = spread.made.world.made.alloc(order.len() * 0x20)
+    let list = spread.made.graph + NetworkGraph.EDGES.offset
+    let links = [if i == 0 { engine.memory.made_head(list, nodes) } else { nodes + i * 0x20 } for i in 0..order.len()]
     for i in 0..order.len() {
-        spread.made.world.made.put_64(nodes + i * 0x20, nodes + order[i] * 0x20)
-        spread.made.world.made.put_64(nodes + i * 0x20 + 0x10, 100 + i)
+        spread.made.world.made.put_64(links[i], links[order[i]])
+        if i > 0 { spread.made.world.made.put_64(links[i] + 0x10, 100 + i) }
     }
-    spread.made.world.made.put_64(spread.made.graph, nodes)
-    spread.made.world.made.put_64(spread.made.graph + 8, count)
+    for (at, word) in engine.memory.made_chain(list, nodes, count) { spread.made.world.made.put_64(at, word) }
     let entries = auxiliary_in(spread.made.world.made, seed_of(spread.made.networks[0], 2), BOTH_STATES)?
     [(entry.ordinal, entry.first) for entry in entries if entry.kind == NetworkAuxiliaryKind.EDGE]
 }
@@ -309,8 +316,7 @@ test "what lies inside a network must be what it says" {
     let local = network + CountryIntelNetwork.LOCAL_NETWORK.offset
     let graph = spread.made.graph
     let edges = spread.made.world.made.alloc(0x20)
-    spread.made.world.made.put_64(graph, edges)
-    spread.made.world.made.put_64(edges, edges)
+    put_no_edges(mut spread.made.world.made, graph, edges)
     let made = spread.made.world.made.clone()
     let seed = seed_of(network, 2)
     assert (try auxiliary_in(made, seed, BOTH_STATES)) is .Ok(_)

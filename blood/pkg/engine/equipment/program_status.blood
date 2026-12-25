@@ -12,7 +12,8 @@ pub const ProgramStatus.PROGRAMS: engine.memory.Field<ProgramStatus, engine.memo
 pub const ProgramStatus.BREAKTHROUGH: engine.memory.Field<ProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
 /// So many countries fit into one call of `ProgramStatus.read_batch`.
 pub const ProgramStatus.BATCH: u64 = 64
-const ProgramStatus.BLOCK: engine.memory.Shape<ProgramStatus> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x68 }])
+priv const STATUS_TABLE: engine.memory.Field<ProgramStatus, u64> = engine.memory.Field { offset: 0 }
+const ProgramStatus.BLOCK: engine.memory.Shape<ProgramStatus> = engine.memory.Shape.new([STATUS_TABLE.through(ProgramStatus.BREAKTHROUGH.span(24))])
 
 /// A country with the start of its project status. `block` is missing where only the head could be read.
 @derive(Copy)
@@ -56,7 +57,7 @@ pub fn ProgramStatus.read_batch(countries: engine.country.CountryReader, batch: 
 }
 
 pub fn ProgramStatus.programs_from_block(block: [u8; 104]) -> engine.memory.List fails { engine.memory.Refused } {
-    need(engine.memory.List.from_header(block[0x20..0x30], 8), "program array unreadable or invalid")?
+    need(engine.memory.List.from_header(block[ProgramStatus.PROGRAMS.offset..], 8), "program array unreadable or invalid")?
 }
 pub fn ProgramStatus.pool_from_block(block: [u8; 104]) -> u64 fails { engine.memory.Refused } {
     let pool = std.bytes.load_u64_le(block, ProgramStatus.PROJECT_POOL.offset)

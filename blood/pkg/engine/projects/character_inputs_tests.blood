@@ -206,16 +206,12 @@ test "an operative's name and codename are kept, and a codename that is none has
 /// A text in place, or elsewhere in memory when `heap` is an address.
 priv fn put_name(mut made: engine.country.Made, at: u64, text: [u8], heap: u64) {
     if heap == 0 {
-        made.put_64(at, 0)
-        made.put_64(at + 8, 0)
         made.put_text(at, text)
         return
     }
     made.put(heap, text)
     made.put_8(heap + text.len(), 0)
-    made.put_64(at, heap)
-    made.put_64(at + 16, text.len())
-    made.put_64(at + 24, std.num.max(text.len(), 31))
+    made.put(at, engine.memory.made_text(at, heap, text))
 }
 
 test "an operative that the caller has kept is stored as if it were read again" {

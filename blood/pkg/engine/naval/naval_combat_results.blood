@@ -201,26 +201,18 @@ priv fn push_countries(address: u64, result: u64, list: u8, mut to: Vec<CountryR
     }
 }
 
-/// A province in the game's list of those with results: the next one, the province, and its results in order.
-priv const FILED_BYTES: u64 = 0x28
-priv const FILED_PROVINCE: u64 = 0x10
-priv const FILED_RESULTS: u64 = 0x18
+/// A province in the game's map of those with results: its number, and at 8 its results in order.
+priv const FILED_BYTES: u64 = 8 + engine.memory.List.HEADER
 priv const NOT_FILED: u32 = std.u32.MAX
 
 /// Gives each result its place in its province. Every result must have exactly one.
 priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], places: Map<u64, u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let no_map = "naval result province map unreadable"
-    let game = object<engine.world.GameState>(game_state)
     for row in mut rows { row.province_ordinal = NOT_FILED }
-    let head: u64 = field(game, engine.world.GameState.NAVAL_RESULTS_MAP_LIST_HEAD, no_map)?
-    let size = some(engine.memory.read<u64>(game_state.wrapping_add(engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE)), no_map)?
-    let node = some(engine.memory.read<u64>(head), no_map)?
+    let map = some(engine.memory.HashedMap.read(object<engine.world.GameState>(game_state).address_of(engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE)), "naval result province map unreadable")?
     let filed: u64 = 0
-    for _ in 0..size {
-        if node == head { return refused("naval result province list shorter than its size")? }
-        let bytes = bytes_at(node, FILED_BYTES, "naval result province node unreadable")?
-        let province = u32_in(bytes, FILED_PROVINCE)
-        let results = some(engine.memory.List.from_header(bytes[FILED_RESULTS..], 8), "naval result province vector invalid")?
+    map.walk(FILED_BYTES) { _, bytes =>
+        let province = u32_in(bytes, 0)
+        let results = some(engine.memory.List.from_header(bytes[8..], 8), "naval result province vector invalid")?
         engine.raids.whole_pointers(results, "naval result province vector unreadable") { ordinal, pointer =>
             if places.lookup(pointer) is .Some(row) {
                 if rows[row].province != province { return refused("naval result filed under another province")? }
@@ -229,8 +221,12 @@ priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], pla
                 filed += 1
             }
         }?
-        node = u64_in(bytes, 0)
+    } catch {
+        engine.memory.LinkError.MissingNodes => return refused("naval result province list shorter than its size")?
+        engine.memory.LinkError.NullLink => return refused("naval result province node unreadable")?
+        engine.memory.LinkError.UnreadableNode => return refused("naval result province node unreadable")?
+        engine.memory.LinkError.ExcessNodes => return refused("naval result province list longer than its size")?
+        _ => ?
     }
-    if node != head { return refused("naval result province list longer than its size")? }
     if filed != rows.len() { return refused("naval result absent from its province bucket")? }
 }

@@ -135,10 +135,9 @@ priv fn led_list(address: u64, stride: u64) -> engine.memory.List needs { engine
 priv fn push_led_text(address: u64, mut to: Vec<u8>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 32] = [0; 32]
     if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: NO_FIELD } }
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity || length >= 1u64 << 63 { fail engine.memory.Refused { why: "commander text header invalid" } }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { fail engine.memory.Refused { why: "commander text header invalid" } }
+    let (source, length) = (place.source, place.length)
+    if length >= 1u64 << 63 { fail engine.memory.Refused { why: "commander text header invalid" } }
     if source == 0 { fail engine.memory.Refused { why: "commander text unreadable" } }
     let .Some(end) = engine.memory.read<u8>(source.wrapping_add(length)) else { fail engine.memory.Refused { why: NO_FIELD } }
     if end != 0 { fail engine.memory.Refused { why: "commander text unreadable" } }

@@ -93,7 +93,7 @@ priv fn CommandOwners.source(mut owners: CommandOwners, command: u64, source: ex
             if pointer != 0 {
                 let identity = owners.identity(pointer, object)?
                 // A request for access to a market that nobody in particular made.
-                if object == .DiplomaticAction && owners.tables.is_object(identity, .MarketAccessRequest) && owned<u8>(pointer, 0x78)? == 0 { return .Automatic }
+                if object == .DiplomaticAction && owners.tables.is_object(identity, .MarketAccessRequest) && owned<u8>(pointer, REQUEST_IS_MANUAL)? == 0 { return .Automatic }
                 country = owners.owner(pointer, object)?
             }
         }
@@ -149,26 +149,38 @@ priv fn country_number(pointer: u64) -> u32 needs { engine.memory.Game } fails {
     owned(pointer, engine.country.Country.ID.offset)?
 }
 
+/// Where the objects that nothing else reads name their country, or the object that does.
+priv const ORGANISATION_COUNTRY: u64 = 0x120
+priv const REFERENCED_COUNTRY: u64 = 0x18
+priv const TOKEN_COUNTRY: u64 = 0x1c
+priv const ACTION_SENDER: u64 = 0x14
+priv const REQUEST_IS_MANUAL: u64 = 0x78
+priv const NAVAL_GROUP_COUNTRY: u64 = 0x18
+priv const CONVEYOR_TEMPLATE: u64 = 0x20
+priv const LINE_CONVEYOR: u64 = 0x38
+priv const POOL_SHIP: u64 = 0x60
+priv const POOL_LAND_BASE: u64 = 0x68
+
 /// The country that an object belongs to, `.None` for nobody.
 priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe.commands.Object) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let country: u32 = match object {
         .Unit => owned(pointer, engine.army.Unit.ROSTER_OWNER.offset)?
         .Group => owned(pointer, engine.army.OrdersGroup.COUNTRY.offset)?
-        .Theatre => owned(pointer, 0x48)?
+        .Theatre => owned(pointer, engine.world.Theatre.OWNER.offset)?
         .Leader => owned(pointer, engine.army.UnitLeader.OWNER.offset)?
-        .IndustrialOrganisation => owned(pointer, 0x120)?
+        .IndustrialOrganisation => owned(pointer, ORGANISATION_COUNTRY)?
         .Character => owned(pointer, engine.equipment.Character.COUNTRY.offset)?
-        .CountryReference => owned(pointer, 0x18)?
-        .CountryToken => owned(pointer, 0x1c)?
-        .DiplomaticAction | .MarketAccessRequest => owned(pointer, 0x14)?
+        .CountryReference => owned(pointer, REFERENCED_COUNTRY)?
+        .CountryToken => owned(pointer, TOKEN_COUNTRY)?
+        .DiplomaticAction | .MarketAccessRequest => owned(pointer, ACTION_SENDER)?
         .Front | .TheatreGroup => {
-            let theatre: u64 = owned(pointer, 0x18)?
+            let theatre: u64 = owned(pointer, engine.parts.TheaterGroup.THEATRE.offset)?
             let _ = owners.identity(theatre, .Theatre)?
-            owned(theatre, 0x48)?
+            owned(theatre, engine.world.Theatre.OWNER.offset)?
         }
         .Fleet => country_number(owned(pointer, engine.ship.Fleet.OWNER.offset)?)?
         .Ace => country_number(owned(pointer, engine.parts.Ace.OWNER_COUNTRY.offset)?)?
-        .NavalTheatreGroup => country_number(owned(pointer, 0x18)?)?
+        .NavalTheatreGroup => country_number(owned(pointer, NAVAL_GROUP_COUNTRY)?)?
         .Raid => {
             let status: u64 = owned(pointer, RaidInstance.OWNER_OBJECT.offset)?
             owned_table(status, RAID_STATUS_TABLE, "command raid status identity mismatch")?
@@ -181,12 +193,12 @@ priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe
         }
         .DivisionTemplate => owned(pointer, engine.equipment.ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)?
         .Conveyor => {
-            let template: u64 = owned(pointer, 0x20)?
+            let template: u64 = owned(pointer, CONVEYOR_TEMPLATE)?
             let _ = owners.identity(template, .DivisionTemplate)?
             owned(template, engine.equipment.ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)?
         }
         .ConveyorLine => {
-            let conveyor: u64 = owned(pointer, 0x38)?
+            let conveyor: u64 = owned(pointer, LINE_CONVEYOR)?
             let _ = owners.identity(conveyor, .Conveyor)?
             return owners.owner(conveyor, .Conveyor)?
         }
@@ -198,8 +210,8 @@ priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe
         .Wing => owners.wing_country(pointer)?
         .WingPool => {
             // On land the pool belongs to nobody that could be found this way.
-            if owned<u64>(pointer, 0x68)? != 0 { return .None }
-            let .Some(ship) = owners.reference(owned(pointer, 0x60)?, .Ship)? else { return .None }
+            if owned<u64>(pointer, POOL_LAND_BASE)? != 0 { return .None }
+            let .Some(ship) = owners.reference(owned(pointer, POOL_SHIP)?, .Ship)? else { return .None }
             return owners.owner(ship, .Ship)?
         }
         .AirGroup => {

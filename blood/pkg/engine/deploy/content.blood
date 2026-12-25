@@ -86,27 +86,28 @@ priv fn content_text(address: u64, unreadable: str, interior_nul: str) -> Vec<u8
     text
 }
 
-priv fn link(node: engine.memory.Object<engine.memory.TreeNode>, which: engine.memory.Field<engine.memory.TreeNode, engine.memory.Object<engine.memory.TreeNode>>) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn link(tree: engine.memory.Tree, node: engine.memory.Object<engine.memory.TreeNode>, which: engine.memory.Field<engine.memory.TreeNode, engine.memory.Object<engine.memory.TreeNode>>) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
     reachable(node, which.offset)?
-    node.expect(which, "content pointer unreadable")?
+    let .Some(address) = tree.link(node.address, which) else { return refused("content pointer unreadable")? }
+    engine.memory.Object { address }
 }
 /// A pointer out of the game may lie so high that a field of it lies nowhere.
 priv fn reachable(node: engine.memory.Object<engine.memory.TreeNode>, offset: u64) fails { engine.memory.Refused } {
     if offset > std.u64.MAX - node.address { return refused("content address overflow")? }
 }
 /// 1 in the head node, 0 in any other.
-priv fn sentinel_mark(node: engine.memory.Object<engine.memory.TreeNode>) -> Option<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn sentinel_mark(tree: engine.memory.Tree, node: engine.memory.Object<engine.memory.TreeNode>) -> Option<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if node.address == 0 { return .None }
     reachable(node, engine.memory.TreeNode.NIL.offset)?
-    node.read(engine.memory.TreeNode.NIL)
+    tree.mark(node.address)
 }
 
-/// The first node below `from`. `count` nodes are all there are.
-priv fn leftmost(from: engine.memory.Object<engine.memory.TreeNode>, head: engine.memory.Object<engine.memory.TreeNode>, count: u64) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The first node below `from`.
+priv fn leftmost(from: engine.memory.Object<engine.memory.TreeNode>, tree: engine.memory.Tree) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let node = from
-    for _ in 0..count {
-        let left = link(node, engine.memory.TreeNode.LEFT)?
-        if left == head { return node }
+    for _ in 0..tree.count {
+        let left = link(tree, node, engine.memory.TreeNode.LEFT)?
+        if left.address == tree.head { return node }
         node = left
     }
     refused("content map child cycle")?
@@ -117,42 +118,44 @@ priv fn push_contents(map: engine.memory.Object<ContentMap>, requested: Option<v
     let left = engine.memory.TreeNode.LEFT
     let parent = engine.memory.TreeNode.PARENT
     let right = engine.memory.TreeNode.RIGHT
-    let head = map.expect(ContentMap.HEAD, "content pointer unreadable")?
+    let .Some(address) = engine.memory.Tree.head_at(map.address_of(ContentMap.HEAD)) else { return refused("content pointer unreadable")? }
+    let head: engine.memory.Object<engine.memory.TreeNode> = engine.memory.Object { address }
     let count = map.expect(ContentMap.COUNT, "content map count unreadable")?
-    if sentinel_mark(head)? != .Some(1) { return refused("content map sentinel invalid or node limit exceeded")? }
-    let first = link(head, left)?
-    let last = link(head, right)?
-    let node = link(head, parent)?
+    let tree = engine.memory.Tree { head: address, count }
+    if sentinel_mark(tree, head)? != .Some(1) { return refused("content map sentinel invalid or node limit exceeded")? }
+    let first = link(tree, head, left)?
+    let last = link(tree, head, right)?
+    let node = link(tree, head, parent)?
     if count == 0 {
         if node != head || first != head || last != head { return refused("empty content map has live links")? }
         return
     }
-    if link(node, parent)? != head { return refused("content map root parent is not its sentinel")? }
-    if node != head { node = leftmost(node, head, count)? }
+    if link(tree, node, parent)? != head { return refused("content map root parent is not its sentinel")? }
+    if node != head { node = leftmost(node, tree)? }
     if node != first { return refused("content map leftmost node mismatch")? }
     let read: u64 = 0
     let before = head
     while node != head {
-        if sentinel_mark(node)? != .Some(0) { return refused("content map node invalid")? }
+        if sentinel_mark(tree, node)? != .Some(0) { return refused("content map node invalid")? }
         if read == count { return refused("content map has more nodes than declared")? }
         for side in [left, right] {
-            let child = link(node, side)?
-            if child != head && (child.address == 0 || link(child, parent)? != node) { return refused("content map child parent mismatch")? }
+            let child = link(tree, node, side)?
+            if child != head && (child.address == 0 || link(tree, child, parent)? != node) { return refused("content map child parent mismatch")? }
         }
         rows.push(content_row(node.part(ContentMap.VALUE), requested)?)
         read += 1
         before = node
-        let next = link(node, right)?
-        if next != head { node = leftmost(next, head, count)? }
+        let next = link(tree, node, right)?
+        if next != head { node = leftmost(next, tree)? }
         else {
             let child = node
-            node = link(child, parent)?
+            node = link(tree, child, parent)?
             let steps: u64 = 0
-            while node != head && link(node, right)? == child {
+            while node != head && link(tree, node, right)? == child {
                 if steps == count { return refused("content map parent cycle")? }
                 steps += 1
                 child = node
-                node = link(child, parent)?
+                node = link(tree, child, parent)?
             }
         }
     }

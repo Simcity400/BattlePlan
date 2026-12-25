@@ -134,7 +134,7 @@ priv const NAME_WORDS: TextWords = TextWords {
 priv fn operative_text(address: u64, words: TextWords) -> engine.memory.Literal needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 32] = [0; 32]
     fill(address, mut header, words.header)?
-    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > TEXT_MAX_LENGTH || std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset) > TEXT_MAX_LENGTH { return refused(words.length)? }
+    if !engine.memory.TextPlace.is_within(address, header, TEXT_MAX_LENGTH) { return refused(words.length)? }
     let text = engine.memory.Literal.from_header(address, header) catch { engine.memory.Refused { .. } => refused(words.form)? }
     engine.memory.Literal.check([text]) catch { engine.memory.Refused { .. } => refused<()>(words.end)? }
     text

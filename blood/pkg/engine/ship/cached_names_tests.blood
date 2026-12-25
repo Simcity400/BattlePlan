@@ -9,9 +9,7 @@ priv const TASK_REFERENCE: u64 = (7 << 32) | 51
 /// The text at `at`, in place when it fits there.
 fn put_name(mut made: MadeGame, at: u64, heap: u64, text: [u8]) {
     if text.len() > 15 { return made.put_long_text(at, heap, text) }
-    made.put_bytes(at, text)
-    made.put_u64(at + 0x10, text.len())
-    made.put_u64(at + 0x18, 15)
+    made.put_bytes(at, engine.memory.made_text(at, 0, text))
 }
 priv fn named_ship(text: [u8]) -> MadeGame {
     let made = MadeGame.new(HEAP_AT)

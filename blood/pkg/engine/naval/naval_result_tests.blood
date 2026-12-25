@@ -270,17 +270,16 @@ priv fn made_result() -> Made {
     file(mut made, [(12_345, [0xdead_0000, RECORD])])
     made
 }
-/// The game's map from a province to its results: a ring of nodes.
+/// The game's map from a province to its results.
+priv const RESULT_MAP: u64 = STATE + engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE.offset
 priv fn file(mut made: Made, provinces: [(u32, [u64])]) {
-    let head: u64 = 0x1_5000
-    made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_HEAD.offset, head)
-    made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE, provinces.len())
-    for i in 0..provinces.len() + 1 { made.u64(head + i * 0x100, if i == provinces.len() { head } else { head + (i + 1) * 0x100 }) }
+    let nodes = [0x1_5000 + (i + 1) * 0x100 for i in 0..provinces.len()]
+    for (at, word) in engine.memory.made_hashed(RESULT_MAP, 0x1_5000, nodes) { made.u64(at, word) }
     for i in 0..provinces.len() {
-        let node = head + (i + 1) * 0x100
-        made.zeros(node + 8, 0x20)
-        made.u32(node + 0x10, provinces[i].0)
-        made.longs(node + 0x18, node + 0x40, provinces[i].1)
+        let pair = nodes[i] + engine.memory.HashedMap.PAYLOAD
+        made.zeros(pair, 8)
+        made.u32(pair, provinces[i].0)
+        made.longs(pair + 8, nodes[i] + 0x40, provinces[i].1)
     }
 }
 priv struct Fought { ended: NavalCombatResultsWalk, records: Vec<NavalCombatResultsRow>, members: Vec<MemberRow>, countries: Vec<CountryRow> }
@@ -333,7 +332,7 @@ test "each result is filed under its province once" {
     ] {
         let made = made_result()
         file(mut made, [(province, filed)])
-        made.u64(STATE + engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE, size)
+        made.u64(engine.memory.made_hashed_count(RESULT_MAP), size)
         assert read_fought(made).ended.records == .Unavailable(reason.clone())
     }
 }
