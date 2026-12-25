@@ -1,0 +1,100 @@
+/// The rules of the event window, on made-up windows. Their texts are never drawn, because letters need a compiled shader.
+namespace map.windows.event
+
+/// The two windows and the row of a choice. `words` stands in the middle part.
+fn made_windows(words: str) -> str {
+    let row = "containerWindowType = { name = event_option_entry size = { width = 100 height = 20 } buttonType = { name = Name quadTextureSprite = GFX_button } }"
+    let middle = "containerWindowType = { name = midsection position = { x = 0 y = 20 } size = { width = 100 height = 10 } clipping = no $words }"
+    let grid = "gridboxType = { name = options_grid position = { x = 0 y = 15 } size = { width = 100 height = 40 } slotsize = { width = 100 height = 20 } max_slots_horizontal = 1 }"
+    let picture = "iconType = { name = event_picture spriteType = GFX_plain }"
+    let place = "position = { x = 0 y = 40 } size = { width = 100 height = 60 } clipping = no"
+    "$row
+    containerWindowType = { name = EventWindow size = { width = 100 height = 100 } clipping = no containerWindowType = { name = top_Window size = { width = 100 height = 20 } } $middle containerWindowType = { name = bottom_Window $place $picture $grid } }
+    containerWindowType = { name = EventWindow_News size = { width = 100 height = 100 } clipping = no containerWindowType = { name = top_Window size = { width = 100 height = 20 } $picture } $middle containerWindowType = { name = bottom_Window $place $grid } }"
+}
+priv const WORDS: str = "instantTextBoxType = { name = Description font = made maxWidth = 60 maxHeight = 4000 position = { x = 0 y = 5 } }"
+
+fn made_event() -> Shown {
+    Shown {
+        is_news: false, is_offered: true, title: .Ok("Anschluss"), description: .Ok("One"), picture: .Ok("GFX_plain"), stand_in: "GFX_alpha"
+        choices: [Choice { text: .Ok("Good."), is_chosen: true }, Choice { text: .Err("Not recorded: its text"), is_chosen: false }], note: .None, seen: []
+    }
+}
+fn said_at(own: map.windows.host.Composition, path: str, label: str) -> Option<Result<str, str>> {
+    for said in own.texts { if said.path == path && said.label == label { return .Some(said.value.clone()) } }
+    .None
+}
+fn closing(own: map.windows.host.Composition) -> u64 {
+    let count: u64 = 0
+    for place in own.regions { if place.press is .Some(press) && press.act == .Close { count += 1 } }
+    count
+}
+
+test "words of the files are written as the game's fonts can show them" {
+    assert printed(.Ok("a\\nb\u{2026}")) == "a\nb..." && printed(.Err("why")) == "" && countries(1) == "Seen By 1 Country" && countries(3) == "Seen By 3 Countries"
+}
+
+test "an event shows its picture and its choices, those that nobody made paler" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(made_windows(""))?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let window = EventWindow.new()
+        assert window.show(given, made_event(), map.windows.host.WindowView {})? == .New && window.show(given, made_event(), map.windows.host.WindowView {})? == .Same
+        let .Some(own) = window.form.composition() else { assert false }
+        assert own.told.title == .Some("Anschluss") && said_at(own, "option:0", "Chosen option") == .Some(.Ok("Good.")) && said_at(own, "option:1", "Option") == .Some(.Err("Not recorded: its text"))
+        assert closing(own) == 2 && said_at(own, CHOICES, "Options offered") is .None && said_at(own, DESCRIPTION, "Description") == .Some(.Ok("One"))
+        assert window.form.rows.len() == 2 && window.form.rows[0].form.states.is_empty() && window.form.rows[1].form.states[0].1.color == .Some(NOT_CHOSEN)
+        assert own.withheld == [("Anschluss", "Not recorded: its text"), ("Option", "Not recorded: its text")]
+    }
+}
+
+test "news tell who saw them, a picture that is not installed has a stand-in, and an event without choices has the game's own" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(made_windows(""))?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let window = EventWindow.new()
+        let news = Shown { is_news: true, seen: ["Germany", "Italy"], is_offered: false, ..made_event() }
+        assert window.show(given, news, map.windows.host.WindowView {})? == .New
+        {
+            let .Some(own) = window.form.composition() else { assert false }
+            assert said_at(own, "seen", "Seen By") == .Some(.Ok("Seen By 2 Countries \u{b7} Germany, Italy")) && said_at(own, CHOICES, "Options offered") == .Some(.Err(NOT_OFFERED))
+            assert own.regions[0].hover == .Some(map.windows.host.Hover { title: "Seen By 2 Countries", body: .Some("Germany, Italy") })
+        }
+        let bare = Shown { choices: [], picture: .Ok("GFX_nowhere"), is_offered: false, ..made_event() }
+        assert window.show(given, bare, map.windows.host.WindowView {})? == .New
+        {
+            let .Some(own) = window.form.composition() else { assert false }
+            assert said_at(own, CHOICES, "Options") == .Some(.Err(NO_CHOICES)) && said_at(own, CHOICES, "Options offered") is .None && said_at(own, "option:0", "Option") == .Some(.Ok(FALLBACK_CHOICE)) && closing(own) == 1
+            assert said_at(own, "bottom_Window/event_picture", "Picture") == .Some(.Err("The picture GFX_nowhere is not in the installed interface or the recorded mods."))
+        }
+        let noted = Shown { note: .Some("It fired hidden."), ..bare }
+        assert window.show(given, noted, map.windows.host.WindowView {})? == .New
+        let .Some(own) = window.form.composition() else { assert false }
+        assert said_at(own, CHOICES, "Options") == .Some(.Ok("It fired hidden."))
+    }
+}
+
+test "the choices move down below a long text, and the window grows with them" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(made_windows(WORDS))?
+        let art = map.windows.host.art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let long = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj"
+        for is_news in [false, true] {
+            let shown = Shown { is_news, ..made_event() }
+            let window = EventWindow.new()
+            window.form.begin(given, shown.window(), map.windows.host.WindowView {})
+            let .Some(height) = window.form.text_height(given, DESCRIPTION, long) else { assert false }
+            assert height >= 80
+            window.fit(given, shown, long)
+            window.form.hide(DESCRIPTION)
+            window.form.lay(given)
+            let (.Some(middle), .Some(bottom), .Some(whole)) = (window.form.rect("midsection"), window.form.rect("bottom_Window"), window.form.rect("")) else { assert false }
+            // Two choices of 47 pixels are higher than the lower part.
+            let below = 20 + height + if is_news { 5 + 12 } else { 0 }
+            assert bottom[1] == below.to_f32() && whole[3] == (below + 94).to_f32() && middle[3] == if is_news { 10.0f32 } else { height.to_f32() }
+        }
+    }
+}

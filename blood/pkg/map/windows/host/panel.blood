@@ -1,8 +1,8 @@
 /// A finished window or a tooltip on the card. One panel for each window and one for its tooltip, as long as they are open.
 ///
-///     if form.finish(given)? == .New { panel.show(form, art)? }
+///     if form.finish(given)? == .New { panel.show(form) }
 ///     panel.light(pointing.light(now))
-///     panel.fill(card, passes, art, scale)?
+///     panel.fill(card, passes, given, scale)?
 ///     if !panel.is_sent() { panel.write(card, mut ring, mut pieces, mut encoder)? }      // at the head of the picture's commands
 ///     panel.draw_ahead(mut encoder)                                                      // before the pass
 ///     frame.paint(card) { mut pass => panel.paint(mut pass, Placed { origin, size: panel.pixels(), clip, target }) }
@@ -10,36 +10,117 @@
 /// Moving or covering a window is another `Placed` and nothing else.
 namespace map.windows.host
 
-pub linear struct Panel { painter: map.gui.sprites.Painter, shown: u64, lit: Option<Light> }
+pub linear struct Panel {
+    painter: map.gui.sprites.Painter
+    /// The number of what is shown, its sprites as they are without a light, and those that a light puts in their place.
+    shown: u64
+    plain: map.gui.sprites.Batch
+    lights: Vec<Lit>
+    lit: Option<Light>
+    /// How large it is in pixels of the interface, and of the screen at the last `fill`.
+    size: [u32; 2]
+    pixels: [u32; 2]
+}
 
 /// Makes pipelines for the shaders that are there. So not in the frame in which a window opens, but beside the pictures, with the host.
 /// `format` is that of the picture it is drawn into.
-pub fn Panel.open(card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) -> Panel needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+pub fn Panel.open(card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) -> Panel needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let painter = map.gui.sprites.Painter.open(card, passes, art, format)?
+    // It is laid over the page as a picture of its own.
+    painter.is_layer = true
+    Panel { painter, shown: 0, plain: map.gui.sprites.Batch.new(), lights: [], lit: .None, size: [0, 0], pixels: [0, 0] }
+}
 pub fn Panel.close(move panel: Panel) needs { wgpu.Gpu } {
     let Panel { painter, .. } = move panel
     painter.close()
 }
 /// After `Host.arrive`: pipelines for what came. Otherwise nothing.
-pub fn Panel.follow(mut panel: Panel, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } { sys.missing() }
+pub fn Panel.follow(mut panel: Panel, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } { panel.painter.follow(card, passes, art) }
 
-/// Takes the form's last whole window over, only the rows that are others: 640 cycles for each of their sprites. The same one again costs nothing.
-pub fn Panel.show(mut panel: Panel, form: Form, art: map.gui.sprites.Art) needs { sys.maths.C } fails { Unshown } { sys.missing() }
+/// Takes the form's last whole window over, some 100 cycles for each of its sprites. The same one again costs nothing.
+pub fn Panel.show(mut panel: Panel, form: Form) {
+    let .Some(own) = form.composition() else { return }
+    if panel.shown == own.version { return }
+    panel.shown = own.version
+    panel.size = own.size
+    panel.plain.clear()
+    panel.plain.append(form.batch)
+    panel.lights = form.lit.clone()
+    panel.lit = .None
+    panel.put_light()
+}
 /// The same for a tooltip.
-pub fn Panel.show_tip(mut panel: Panel, tip: Tip, art: map.gui.sprites.Art) needs { sys.maths.C } fails { Unshown } { sys.missing() }
-/// Lights up a picture or a button, or none. Two numbers for each of its sprites, by the clock of the sprite; no layout.
-pub fn Panel.light(mut panel: Panel, light: Option<Light>) { sys.missing() }
+pub fn Panel.show_tip(mut panel: Panel, tip: Tip, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } fails { Unshown } {
+    let number = std.hash.xxh64(std.bytes.of_str(tip.text), given.pictures.art.version)
+    if panel.shown == number { return }
+    panel.shown = 0
+    panel.size = tip.size
+    panel.lights.clear()
+    panel.lit = .None
+    panel.plain.clear()
+    let drawn = try map.gui.sprites.draw(tip.layout, [0, 0], given.pictures.art, mut panel.plain)
+    panel.put_light()
+    if drawn is .Err(why) { fail Unshown.Failed(map.gui.files.Refusal { path: given.interface.path(why.path), kind: why.kind, detail: why.detail.clone() }.text()) }
+    panel.shown = number
+}
+/// Lights up a picture or a button, or none, by the clock of its sprites; no layout. While a light moves the sprites are put together anew, 1,800
+/// cycles each.
+pub fn Panel.light(mut panel: Panel, light: Option<Light>) {
+    if panel.lit == light { return }
+    panel.lit = light
+    panel.put_light()
+}
+/// Hands the painter the sprites, those of the light in the place of those that it lights up.
+priv fn Panel.put_light(mut panel: Panel) {
+    panel.painter.batch.clear()
+    panel.painter.batch.append(panel.plain)
+    let .Some(light) = panel.lit else { return }
+    if light.which.to_u64() >= panel.lights.len() { return }
+    light_up(mut panel.painter.batch, panel.lights[light.which.to_u64()], light)
+}
+fn light_up(mut batch: map.gui.sprites.Batch, own: Lit, light: Light) {
+    let first = batch.now.quads.len()
+    if light.is_down { batch.append(own.down) } else { batch.append(own.over) }
+    for at in 0..std.num.min(own.at.len(), batch.now.quads.len() - first) {
+        let quad = batch.now.quads[first + at]
+        if quad.exact is .Some(exact) && exact.draw != map.gui.sprites.NO_DRAW { set_clock(mut batch, exact.draw.to_u64(), light.seconds) }
+        batch.now.quads[own.at[at]] = quad
+    }
+    batch.now.quads.truncate(first)
+}
+/// The clock of a draw stands so many seconds behind where its animation began. A draw without clocks, such as a text's, has none to set.
+priv fn set_clock(mut batch: map.gui.sprites.Batch, draw: u64, seconds: f32) {
+    let own = batch.now.draws[draw].constants
+    let (time, begun) = (own.start() + map.gui.sprites.SPRITE_TIME.to_u64() / 4, own.start() + map.gui.sprites.SPRITE_ANIMATION_TIME.to_u64() / 4)
+    if begun < own.end() { batch.now.constants[time] = batch.now.constants[begun] + seconds }
+}
 
 /// How many pixels it is large at the last `fill`.
-pub fn Panel.pixels(panel: Panel) -> [u32; 2] { sys.missing() }
+pub fn Panel.pixels(panel: Panel) -> [u32; 2] { panel.pixels }
 /// Works out what the card needs. A panel like the last one some 20 thousand cycles (5 us); another one 1,800 cycles a sprite, 0.12 ms for a
 /// designer with 300. It fails when a sprite can't be drawn as the game draws it: a window is shown whole or not at all.
-pub fn Panel.fill(mut panel: Panel, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { Unshown, wgpu.CardFault } { sys.missing() }
+pub fn Panel.fill(mut panel: Panel, card: wgpu.Card, passes: shade.Passes, given: map.gui.files.Given<map.gui.sprites.WindowArt>, scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { Unshown, wgpu.CardFault } {
+    let own = even_scale(scale)
+    let pixels = [(panel.size[0].to_f32() * own).round().to_u32(), (panel.size[1].to_f32() * own).round().to_u32()]
+    if pixels[0] == 0 || pixels[1] == 0 { fail Unshown.Refused("Game window has an empty drawable extent.") }
+    panel.painter.fill(card, passes, given.pictures.art, pixels, own)?
+    panel.pixels = pixels
+    let reasons: Vec<str> = []
+    panel.painter.notes({ spot => given.interface.path(spot) }).for_each { why, count => reasons.push("$why ($count×)") }
+    if !reasons.is_empty() { fail Unshown.Failed("Game window GPU render refused draws: ${std.text.join(reasons, "; ")}") }
+}
 /// Whether the card has it all, so that there is nothing to write.
-pub fn Panel.is_sent(panel: Panel) -> bool { sys.missing() }
-pub fn Panel.write(mut panel: Panel, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+pub fn Panel.is_sent(panel: Panel) -> bool { panel.painter.is_sent() }
+pub fn Panel.write(mut panel: Panel, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } { panel.painter.write(card, mut ring, mut pieces, mut encoder)? }
 /// Pictures of texts that `paint` lays into the window. Nothing in most pictures.
-pub fn Panel.draw_ahead(panel: Panel, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { sys.missing() }
+pub fn Panel.draw_ahead(panel: Panel, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { panel.painter.draw_ahead(mut encoder) }
 /// Draws into a pass that is open, above what is there, and leaves the pass with the viewport of its whole picture, `placed.target`.
-pub fn Panel.paint(panel: Panel, mut pass: wgpu.RenderPass, placed: map.gui.sprites.Placed) needs { wgpu.Gpu } { sys.missing() }
+pub fn Panel.paint(panel: Panel, mut pass: wgpu.RenderPass, placed: map.gui.sprites.Placed) needs { wgpu.Gpu } {
+    if placed.size[0] == 0 || placed.size[1] == 0 || panel.painter.is_empty() { return }
+    pass.set_viewport(placed.origin[0].to_f32(), placed.origin[1].to_f32(), placed.size[0].to_f32(), placed.size[1].to_f32(), 0.0, 1.0)
+    panel.painter.paint(mut pass, placed.size, .Some(placed))
+    pass.set_viewport(0.0, 0.0, placed.target[0].to_f32(), placed.target[1].to_f32(), 0.0, 1.0)
+    pass.set_scissor(0, 0, placed.target[0], placed.target[1])
+}
 /// The commands of `write` were thrown away. The next `fill` works everything out again.
-pub fn Panel.lost(mut panel: Panel) { sys.missing() }
+pub fn Panel.lost(mut panel: Panel) { panel.painter.lost() }

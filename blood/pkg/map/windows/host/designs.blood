@@ -5,8 +5,46 @@ namespace map.windows.host
 @derive(Copy, Eq)
 pub struct DesignButtons { pub is_draft: bool, pub is_edited: bool, pub is_choosing: bool }
 
-/// Enables `duplicate_button`, `reset_button` and `save_button` as far as the installed window has them, with their tooltips and what they do, and
-/// tells of `Told` what concerns them. Before `Form.lay`.
-pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form) { sys.missing() }
+/// Enables `duplicate_button`, `reset_button` and `save_button` as far as the installed window has them, with their tooltips and what they do.
+/// What `Told` has to say of them is `is_edited` and `lacks_button`. Before `Form.lay`.
+pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form) {
+    let copies = !buttons.is_draft && !buttons.is_choosing
+    let saves = buttons.is_draft && !buttons.is_choosing
+    form.design_button("duplicate_button", .Duplicate, copies, "Duplicate", .Some("Create a custom draft from this design."))
+    form.design_button("reset_button", .Reset, buttons.is_draft || buttons.is_edited, "Reset", .Some("Discard the current edits."))
+    form.design_button("save_button", .Save, saves, "Save as a new custom design", if buttons.is_draft { .None } else { .Some("Duplicate this design first.") })
+}
+/// Whether the installed window lacks the button that leads into a copy or out of it, so that the app shows one of its own
+/// (`Told.lacks_design_button`).
+pub fn DesignButtons.lacks_button(buttons: DesignButtons, form: Form) -> bool { !buttons.is_choosing && form.element(if buttons.is_draft { "reset_button" } else { "duplicate_button" }) is .None }
+
+priv fn Form.design_button(mut form: Form, name: str, act: Act, is_enabled: bool, label: str, body: Option<str>) {
+    if form.element(name) is .None { return }
+    if !is_enabled { form.change(name) { mut own => own.enabled = .Some(false) } }
+    form.hover(name, Hover { title: label.clone(), body: body.clone() })
+    if is_enabled {
+        form.press(name, Press { act: act.clone() })
+        form.label(name, label)
+    }
+}
+
 /// Lets a click on the field of a draft's name begin to change it. `path` is the edit box, `name` what stands in it. Behind `Form.lay`.
-pub fn DesignButtons.name_field(buttons: DesignButtons, mut form: Form, path: str, name: str) { sys.missing() }
+pub fn DesignButtons.name_field(buttons: DesignButtons, mut form: Form, path: str, name: str) {
+    if !buttons.is_draft || buttons.is_choosing { return }
+    let .Some(element) = form.element(path) else { return }
+    let .Some(field) = element.edit_box() else { return }
+    let (at, size, called) = (field.position(), field.size(), element.path.clone())
+    let .Some(around) = form.frame_around(path) else { return }
+    form.add_region(Region { path: called, rect: [around[0] + at[0].to_f32(), around[1] + at[1].to_f32(), size[0].to_f32(), size[1].to_f32()], label: .Some(name.clone()), press: .Some(Press { act: .Rename }) })
+}
+/// The corner of what an element lies in: a container, or the frame of a drop-down, which is asked for by the drop-down's name.
+priv fn Form.frame_around(form: Form, path: str) -> Option<[f32; 2]> {
+    if !form.is_laid { return .None }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let above: Option<map.gui.files.Spot> = if (try std.text.rsplit_once(path, "/")) is .Ok(pair) { form.look_up(pair.before) } else { .Some(window.root()) }
+    let around: view map.gui.files.Element = window.element(above?)
+    if form.rect_of(around.known) is .Some(rect) { return .Some([rect[0], rect[1]]) }
+    if !(around.kind is .DropDown) || around.parts[2] == map.gui.files.NOTHING { return .None }
+    let rect = form.rect_of(window.elements[around.parts[2].to_u64()].known)?
+    .Some([rect[0], rect[1]])
+}
