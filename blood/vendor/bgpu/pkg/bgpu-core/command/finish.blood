@@ -10,8 +10,12 @@ priv fn State.can_note(s: State, t: EncoderTape) -> bool { !s.has_hal_labels() &
 
 /// Checks a tape and makes a command buffer of it. If its driver calls were only written down it gives the hal's encoder too, to
 /// make them with [[bgpu_hal.CommandEncoder.play_notes]] without the lock, and then [[take_back]] has to follow.
-fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: EncoderTape) -> (u32, Option<bgpu_hal.CommandEncoder>) needs { bgpu_hal.Gpu, std.Log } {
-    let FinishRequest { maps, number, raw, is_open, label, encoder_label, error } = move r
+///
+/// Whoever wants it to run more than once gets the place of a kept list instead, if that can be. It has no copy yet.
+fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: EncoderTape) -> (u32, Option<bgpu_hal.CommandEncoder>, bool) needs { bgpu_hal.Gpu, std.Log } {
+    let FinishRequest { maps, number, raw, is_open, label, encoder_label, error, keeps } = move r
+    let wants_kept = keeps && maps.is_empty()
+    let list: Option<u32> = .None
     let out = CommandBuffer { label: move label, maps: move maps }
     let idle = raw
     let noted: Option<u32> = .None
@@ -20,13 +24,22 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: En
         let w = s.new_work(encoder, encoder_label.clone())
         let is_noted = s.can_note(tape)
         if is_noted { g.encoders[encoder.to_u64()].start_notes() }
+        w[0].memory.keeps_all = is_noted && wants_kept
         match move try { encode(mut s, mut g, mut w[0], tape)? } {
             .Ok(_) => {
+                let is_kept = false
                 s.hold_all(mut w[0])
-                out.work = .Some(move w)
-                if is_noted {
-                    noted = .Some(encoder)
-                    s.playing += 1
+                if is_noted && wants_kept && s.can_keep(g, w[0]) { is_kept = try { w[0].rest_at_both_ends(mut s, mut g)? } is .Ok(_) }
+                if is_kept {
+                    idle = .Some(encoder)
+                    list = .Some(s.keep_work(mut g, move w))
+                } else {
+                    if is_noted {
+                        g.encoders[encoder.to_u64()].arrange(w[0].run.list, w[0].cuts())
+                        noted = .Some(encoder)
+                        s.playing += 1
+                    }
+                    out.work = .Some(move w)
                 }
             }
             .Err(e) => {
@@ -47,12 +60,13 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: En
         out.error = .Some(move e)
     }
     if is_open { close_encoder(mut s, mut g, number, idle, mut tape) }
+    if list is .Some(k) { return (k, .None, true) }
     let i = s.command_buffers.insert(move out, true)
     if noted is .Some(encoder) {
         let empty = g.stand_ins.pop_linear() catch { std.NotFound {} => bgpu_hal.CommandEncoder.empty() }
-        return (i, .Some(std.mem.replace(mut g.encoders[encoder.to_u64()], move empty)))
+        return (i, .Some(std.mem.replace(mut g.encoders[encoder.to_u64()], move empty)), false)
     }
-    (i, .None)
+    (i, .None, false)
 }
 
 /// Takes back the hal's encoder of command buffer `i`, which was away to make its driver calls. `failed` is why it has made no more.
@@ -69,7 +83,9 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
             g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             discard_work(mut s, mut g, move w)
         } else {
-            for k in 0..w[0].run.list.len() { w[0].run.list[k] = encoder.made()[w[0].run.list[k].noted_place()] }
+            w[0].run.list.clear()
+            for made in encoder.made() { w[0].run.list.push(made) }
+            w[0].follow_cuts()
             g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             s.command_buffers.items[i.to_u64()].work = .Some(move w)
         }
@@ -77,12 +93,36 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
         // Whoever finishes has the only name of it.
         bgpu_hal.CommandEncoder.close(move encoder)
     }
+    s.stop_playing(mut g)
+}
+
+/// One less makes driver calls without the lock. With the last goes what waited for that.
+fn State.stop_playing(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     s.playing -= 1
     if s.playing > 0 { return }
     let waiting = std.mem.take(mut s.after_playing)
     destroy_all(mut waiting, mut s, mut g)
     s.after_playing = move waiting
     tell_idle(move std.mem.replace(mut g.until_idle, Vec.new_linear()))
+}
+
+/// Where something may still have to go between two command buffers when it is submitted.
+priv fn Work.cuts(w: Work) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in w.resolves { out.push(r.position) }
+    out
+}
+
+/// The same places among the command buffers that the driver has been given, one of which begins at each.
+priv fn Work.follow_cuts(mut w: Work) {
+    let (before, last): (u64, u64) = (0, 0)
+    for i in 0..w.resolves.len() {
+        if w.resolves[i].position != last {
+            last = w.resolves[i].position
+            before += 1
+        }
+        w.resolves[i].position = before
+    }
 }
 
 /// Wakes whoever waits until no driver call is made without the lock.

@@ -205,7 +205,8 @@ priv fn CommandEncoder.push_barrier(mut e: CommandEncoder, b: bgpu_hal.TextureBa
     let s0 = map_texture_usage_to_state(b.usage.from)
     let s1 = map_texture_usage_to_state(b.usage.to)
     if s0 == s1 {
-        if b.usage.from == bgpu_types.TextureUses.STORAGE_READ_WRITE { e.barriers.push(uav_barrier(b.texture.raw)) }
+        // wgpu-hal forgets those that only write: two shaders that write the same texels one after the other then do so in any order.
+        if b.usage.from & (bgpu_types.TextureUses.STORAGE_READ_WRITE | bgpu_types.TextureUses.STORAGE_WRITE_ONLY | bgpu_types.TextureUses.STORAGE_ATOMIC) != 0 { e.barriers.push(uav_barrier(b.texture.raw)) }
         return
     }
     let shape = shape_of(b.texture.raw)

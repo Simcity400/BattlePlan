@@ -92,7 +92,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
                 "changed" => try changed(basis, args, ask, shaders, stop, mut out)
                 _ => try ground(basis, ask, shaders, whole, mut out)
             }
-            for fault in basis.keep(false) { std.sys.Stdio.eprintln(fault) }
+            for fault in basis.keep() { std.sys.Stdio.eprintln(fault) }
             basis.close()
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }

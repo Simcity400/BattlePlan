@@ -1,0 +1,53 @@
+/// Commands that are recorded once and sent with one picture after the other.
+///
+/// Our own library checks them once and has the driver keep them. To send them again takes some hundred cycles of the thread and no
+/// checks, however many draws they are. What they draw changes with what their buffers and textures hold: whoever writes new
+/// numbers to the same places of the same buffers sends the same commands.
+///
+///     let sky = if kept.again() is .Some(commands) { commands } else { record anew, finish_to_keep, and ask that one }
+///
+/// wgpu-native has no such thing, and sends each once. A program is right with either.
+namespace wgpu
+
+/// Commands for as long as nothing that they name is released.
+pub linear struct Kept {
+    /// Of a list that the library keeps or, if they can be sent only once, of a command buffer: 0 once that is gone.
+    priv raw: u64
+    priv is_kept: bool
+}
+
+/// The same as `finish`, for commands that will be sent more than once. Those that draw into a window's picture, that read back
+/// queries or, with Direct3D 12, that draw as a buffer says can be sent once all the same.
+pub fn Encoder.finish_to_keep(move encoder: Encoder) -> Kept needs { Gpu } fails { CardFault } {
+    let Encoder { device, queue, raw, room } = move encoder
+    let is_kept: u32 = 0
+    let made = Calls.finish_to_keep(raw, mut is_kept)
+    let kept = Kept { raw: if made == 0 { Calls.finish(raw, CNamed.nameless()).at } else { made }, is_kept: is_kept != 0 }
+    Calls.release_encoder(raw)
+    Room.close(move room)
+    if fault_of(device) is .Some(fault) {
+        Kept.release(move kept)
+        let_go_of_writes(device, queue)
+        fail fault
+    }
+    kept
+}
+
+/// The commands for one more picture, at any place among what is sent with it. `None` says that they have to be recorded anew:
+/// something that they name was released since, or a buffer that they use is being mapped, or the card is lost, or they could be
+/// sent only once. That stays so: release this and keep the new ones.
+///
+/// One that is not sent is given back with `discard`, as always.
+pub fn Kept.again(mut kept: Kept) -> Option<CommandBuffer> needs { Gpu } {
+    let raw = if kept.is_kept { Calls.again(kept.raw) } else { std.mem.replace(mut kept.raw, 0) }
+    if raw == 0 { .None } else { .Some(CommandBuffer { raw: CCommandBuffer { at: raw } }) }
+}
+
+/// Whether the library keeps them. Those that it doesn't are sent once.
+pub fn Kept.lasts(kept: Kept) -> bool { kept.is_kept }
+
+/// Lets go of them, and of what they name. What `again` gave is still sent.
+pub fn Kept.release(move kept: Kept) needs { Gpu } {
+    let Kept { raw, is_kept } = move kept
+    if is_kept { Calls.release_kept(raw) } else if raw != 0 { Calls.release_commands(CCommandBuffer { at: raw }) }
+}

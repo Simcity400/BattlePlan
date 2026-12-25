@@ -1,7 +1,7 @@
 /// What equipment costs and can do, with its upgrades and modules, worked out as the game does.
 namespace content.names.equipment.design
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct UpgradeDesign {
     pub currency: UpgradeCurrency
     pub r#linear: Option<[Result<i64, str>; 2]>
@@ -17,7 +17,7 @@ pub struct UpgradeXpRules {
     pub licensed_factor: i64
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ModuleDesign {
     pub category: Vec<u8>
     pub parent: Vec<u8>
@@ -47,13 +47,13 @@ pub struct ModuleXpRules {
     pub remove: i64
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct StatValue {
     pub index: u64
     pub value: i64
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct StatGroup {
     pub add: Vec<StatValue>
     pub average: Vec<StatValue>
@@ -86,14 +86,14 @@ pub struct StatComponents {
     pub values: [StatContribution; 78]
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum UpgradeCurrency {
     Land
     Naval
     Air
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ModuleConversion {
     pub module: Vec<u8>
     pub category: Vec<u8>

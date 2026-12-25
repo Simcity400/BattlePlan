@@ -15,7 +15,7 @@ pub fn Given.picture(given: Given, opened: Opened) -> draw.marks.Stamp {
 /// what it showed is gone. Where nothing has changed since the last time it does nothing.
 pub fn Given.tell(given: Given, mut opened: Opened, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     if to.data is .Some(_) && opened.memo.told == told_stamp(given, opened, to, cx) { return }
-    if opened.follow(given.now) { widget.family.forget_list(mut w) }
+    if opened.follow(given.now) { w.forget_list() }
     to.data = .Some(given.picture(opened))
     to.level = opened.level()
     to.foot = given.now.foot(opened, w.body_cx(to, cx))

@@ -37,13 +37,10 @@ test "the borders, middles and sizes of provinces" {
         // The west end borders the east end, but not in the row that ends in no province.
         let seam = own.borders.get(1, 2) ?? []
         assert seam.len() == 7 && seam.find_index({ point => point[0] == 0 }) is .Some(_)
-        let out = std.buf.new<u8>()
-        own.pack(mut out)
-        let bytes = out.view_of().to_vec()
-        let reader = bind.reader_with_limit(bytes, bytes.len())?
-        assert ProvinceGeometry.unpack(bytes, mut reader)? == own
-        let cut = bind.reader_with_limit(bytes, bytes.len())?
-        assert (try ProvinceGeometry.unpack(bytes[..bytes.len() - 1], mut cut)) is .Err(_)
+        let file = content.kept.kept_bytes(own)
+        let back: ProvinceGeometry = content.kept.kept_value(file)?
+        let cut: Result<ProvinceGeometry, std.Malformed> = try content.kept.kept_value(file[..file.len() - 1])
+        assert back == own && cut is .Err(_)
     }
 }
 

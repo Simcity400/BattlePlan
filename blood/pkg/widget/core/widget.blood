@@ -384,7 +384,8 @@ priv fn Widget.build_once<L: std.Storable>(mut w: Widget, given: WidgetGiven, mu
         let edge: Option<(f32, f32)> = if full.x1 < given.width - f.body_pad_x { .Some((full.x1, given.width - f.body_pad_x)) } else { .None }
         let around = DrawnAround { header: stamp, look, foot: foot_stamp, opacity, edge, ring }
         w.settled = laid.data
-        if is_same && !w.is_resized && !is_due_again && !w.kept.is_other && !w.kept.is_past && w.drawn.len() > 0 && w.drawn[0] == around && w.kept.sheet.is_settled() {
+        let is_past = w.kept.is_past || if laid.hour is .Some(h) { !w.kept.due.holds(h) } else { false }
+        if is_same && !w.is_resized && !is_due_again && !w.kept.is_other && !is_past && w.drawn.len() > 0 && w.drawn[0] == around && w.kept.sheet.is_settled() {
             w.is_at_once = false
             w.actions = laid.actions.clone()
             pass_sheet(mut w.kept, laid.hour)
@@ -583,6 +584,13 @@ pub fn Widget.step(mut w: Widget, given: WidgetGiven, time: FrameTime, cx: Cx) -
 priv fn note_scrolled(mut w: Widget) {
     let .Some(from) = std.mem.replace(mut w.scrolled_from, .None) else { return }
     if from.0 != w.list.scroll.at() || from.1 != w.list.scroll.target() { w.is_at_once = true }
+}
+/// Forgets what the list had: its place, what it pointed at and the row of the keyboard. No input has scrolled it then, so what the last
+/// one did is noted before.
+pub fn Widget.forget_list(mut w: Widget) {
+    note_scrolled(mut w)
+    if w.list != (ListState {}) { w.kept.is_due = true }
+    w.list = ListState {}
 }
 /// A list was scrolled: the next build shows it at once.
 priv fn show_scrolled(mut w: Widget) {

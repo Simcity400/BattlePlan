@@ -1,0 +1,230 @@
+/// The two tables whose rows `inspect` tells: what the game's scripts did, and what happened on the map. Both have one row an hour.
+namespace publish.inspect
+
+/// The hours whose changes are read in one go.
+priv const STRETCH: i64 = 720
+
+/// An hour of a table of one row, or why it has none.
+priv struct HourTold<T> { hour: i32, rows: Vec<T>, refusal: Option<str> }
+
+/// The next hours of such a table, from `first` on. The key of its row says nothing, so nobody reads it.
+priv fn next_hours<T: record.rows.Row + record.derive.Tabled>(on: record.file.Recording, kept: record.hour.Kept, mode: record.file.CaptureMode, span: record.session.Span, first: i32) -> Vec<HourTold<T>> needs { record.file.Reading, std.tasks.Tasks } {
+    let table = record.derive.Tabled.table<T>()
+    let last = std.num.min(span.last_hour.to_i64(), first.to_i64() + STRETCH - 1).to_i32()
+    let told: Vec<HourTold<T>> = []
+    if !table.is_recorded_in(mode) {
+        for hour in first..=last { told.push(HourTold { hour, rows: [], refusal: .Some("hour $hour ${table.name()} is not recorded in a ${if mode == .Full { "full" } else { "map" }} recording") }) }
+        return told
+    }
+    let columns = table.columns()
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.id()), fields: [.Value(at.to_u16()) for at in 0..columns.len()], rows: .All }]
+    let (cells, moved) = (record.rows.Cells.new(), record.hour.Moved.nothing())
+    let steps = record.hour.steps(on, kept, wishes, span.run, first, last)
+    let planes = steps[0].start.clone()
+    for hour in first..=last {
+        if planes.at.hour != hour && !planes.step(steps[0], hour, mut moved) {
+            // The table stands differently than at the start of the stretch.
+            let again = record.hour.read(on, kept, wishes, [record.file.RunHour { run: span.run, hour }])
+            planes = again[0].clone()
+        }
+        let read: Result<Vec<T>, record.Invalid> = try rows_in<T>(table, planes, columns, mut cells)
+        match move read {
+            .Ok(rows) => told.push(HourTold { hour, rows, refusal: .None })
+            .Err(record.Invalid { why }) => told.push(HourTold { hour, rows: [], refusal: .Some("hour $hour ${table.name()} $why") })
+        }
+    }
+    told
+}
+
+priv fn rows_in<T: record.rows.Row>(table: record.tables.Table, planes: record.hour.Planes, columns: [record.rows.Column], mut cells: record.rows.Cells) -> Vec<T> from {} fails { record.Invalid } {
+    match planes.standing {
+        .Complete => ()
+        .Truncated { missing } => fail record.Invalid { why: "is truncated ($missing missing rows)" }
+        .NotRecorded { capture, .. } => fail record.Invalid { why: "is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording" }
+        .Unavailable { reason } | .Withheld { reason } => fail record.Invalid { why: "is unavailable: $reason" }
+        .Unreadable(damage) => fail record.Invalid { why: "is unavailable: ${damage.told_of(table.name(), planes.at.hour)}" }
+        .NotInSession => fail record.Invalid { why: "is unavailable: ${table.name()} ${record.tables.NOT_IN_SESSION}" }
+    }
+    let rows: Vec<T> = []
+    for place in 0..planes.len() {
+        if !planes.shows(place) { continue }
+        cells.clear()
+        for column in 0..columns.len() {
+            let plane: view record.file.Plane = planes.columns[column]
+            let state = plane.state(place)
+            let is_number = plane.kind == .Number
+            if state == .Value && is_number != columns[column].kind.is_number() { fail record.Invalid { why: "is unavailable: changed table: ${table.name()} column $column was recorded in another kind" } }
+            if state == .Missing && !is_number { fail record.Invalid { why: "is unavailable: A Missing cell in a text column" } }
+            if state is .Unrecorded | .Absent && !columns[column].may_lack { fail record.Invalid { why: "is unavailable: ${table.name()}.${columns[column].name} is not recorded and its row cannot say so" } }
+            cells.push_from(plane, place)
+        }
+        rows.push(record.rows.row_from_cells<T>(uint.U128.ZERO, std.u64.MAX, cells) catch { record.Invalid { why } => fail record.Invalid { why: "is unavailable: $why" } })
+    }
+    rows
+}
+
+/// What the scripts of a branch came to.
+priv struct Scripts {
+    branch: u64
+    /// Whether the state follows from every hour since it began. An hour without its events ends that.
+    is_known: bool
+    state: record.tables.domains.events.state.ScriptEventState
+    /// How often the events and the decisions of a country could not be followed. None before the first row.
+    refused: Option<(u64, u64)>
+}
+
+priv fn place_of(mut all: Vec<Scripts>, branch: u64) -> u64 {
+    let at = all.view_of().partition_point({ one => one.branch < branch })
+    if at == all.len() || all[at].branch != branch { let _ = try all.insert(at, Scripts { branch, is_known: false, state: record.tables.domains.events.state.ScriptEventState.new(), refused: .None }) }
+    at
+}
+
+/// Follows the scripts through all runs. The refusals are told as they come.
+fn say_scripts(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, say: str -> ()) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let all: Vec<Scripts> = []
+    for number in 0..held.spans.len() {
+        let span = held.spans[number]
+        say("run branch=${span.branch} hours=${span.first_hour}..=${span.last_hour} run=${span.run}")
+        for before in held.spans.view_of()[..number] {
+            let twice = std.num.max(before.first_hour, span.first_hour)
+            if before.branch == span.branch && twice <= std.num.min(before.last_hour, span.last_hour) { fail record.Invalid { why: "duplicate hour on branch ${span.branch} at hour $twice" } }
+        }
+        let at = place_of(mut all, span.branch)
+        let first = span.first_hour.to_i64()
+        while first <= span.last_hour.to_i64() {
+            for one in next_hours<record.tables.domains.events.EventFeedHistoryRow>(on, kept, held.capture_mode, span, first.to_i32()) { all[at].hear(one.hour, one.rows, one.refusal, say)? }
+            first += STRETCH
+        }
+    }
+    for scripts in all { if scripts.is_known { say_state(scripts.branch, scripts.state, say) } }
+    for scripts in all { if scripts.refused is .Some(refused) { say("event_feed_owner_refusals branch=${scripts.branch} delayed=${refused.0} decisions=${refused.1}") } }
+}
+
+priv fn Scripts.hear(mut scripts: Scripts, hour: i32, rows: [record.tables.domains.events.EventFeedHistoryRow], refusal: Option<str>, say: str -> ()) fails { record.Invalid } {
+    if refusal is .Some(why) {
+        scripts.is_known = false
+        say("script_events branch=${scripts.branch} hour=$hour unavailable=$why")
+        return
+    }
+    for row in rows {
+        if !scripts.is_known {
+            scripts.state = record.tables.domains.events.state.ScriptEventState.new()
+            scripts.is_known = true
+        }
+        scripts.state.observe(row)?
+        let (delayed, decisions) = say_refusals(scripts.branch, row, say)
+        let before = scripts.refused ?? (0, 0)
+        scripts.refused = .Some((before.0 + delayed, before.1 + decisions))
+    }
+}
+
+/// The countries whose delayed events or decisions could not be followed in this hour, and how many of each there are.
+priv fn say_refusals(branch: u64, row: record.tables.domains.events.EventFeedHistoryRow, say: str -> ()) -> (u64, u64) {
+    let (delayed, decisions) = (0u64, 0u64)
+    for event in row.events.list {
+        let .Some(script) = event.script else { continue }
+        let .Some(change) = script.change else { continue }
+        let about = if change is .DelayedRefused {
+            delayed += 1
+            "registry=delayed owner=${shown_country(event.target)}"
+        } else if change is .Decision(decision) && decision.operation == .Refused {
+            decisions += 1
+            "registry=decisions owner=${shown_country(event.actor)}"
+        } else { continue }
+        say("event_feed_owner_refusal branch=$branch hour=${row.hour_of(event)} $about reason=${std.text.from_utf8_lossy(row.token(script))}")
+    }
+    (delayed, decisions)
+}
+
+/// The events that are still to come and the ones that have been, as they stand at the end of a branch.
+priv fn say_state(branch: u64, state: record.tables.domains.events.state.ScriptEventState, say: str -> ()) {
+    say("script_events branch=$branch hour=${shown_hour(state.hour)}")
+    match (try state.pending()) {
+        .Ok(events) => {
+            say("pending_events count=${events.len()}")
+            for event in events {
+                say("pending_event instance=${event.instance} event=${std.text.from_utf8_lossy(event.definition.token)} due_hour=${event.due_hour} originator=${shown_country(event.originator)} scopes=${shown_scopes(event.scopes)}")
+            }
+        }
+        .Err(refused) => say("pending_events unavailable=${refused.why}")
+    }
+    match (try state.fired()) {
+        .Ok(events) => {
+            say("fired_event_names count=${events.len()}")
+            for event in events { say("fired_event_name ${std.text.from_utf8_lossy(event.token)} native=${event.native_event.text()}") }
+        }
+        .Err(refused) => say("fired_event_names unavailable=${refused.why}")
+    }
+    for country in state.delayed_owners() {
+        match (try state.delayed(country)) {
+            .Ok(events) => {
+                say("delayed_events country=${shown_country(country)} count=${events.len()}")
+                for event in events {
+                    say("delayed_event instance=${event.instance} event=${std.text.from_utf8_lossy(event.definition.token)} remaining=${event.remaining} originator=${shown_country(event.originator)} scopes=${shown_scopes(event.scopes)}")
+                }
+            }
+            .Err(refused) => say("delayed_events country=${shown_country(country)} unavailable=${refused.why}")
+        }
+    }
+}
+
+/// How well a family of map events was watched.
+priv struct Watched {
+    events: u64
+    complete: u64
+    /// How often it was not, by what was wrong.
+    incomplete: Vec<(record.tables.domains.events.MapEventFaults, u64)>
+}
+
+/// Every event on the map, and at the end how well each family was watched.
+fn say_map_events(on: record.file.Recording, kept: record.hour.Kept, held: record.session.RecordedCampaign, say: str -> ()) needs { record.file.Reading, std.tasks.Tasks } {
+    let families: Vec<Watched> = [Watched { events: 0, complete: 0, incomplete: [] } for _ in 0..record.tables.domains.events.MapEventFamily.COUNT]
+    for span in held.spans {
+        let first = span.first_hour.to_i64()
+        while first <= span.last_hour.to_i64() {
+            for one in next_hours<record.tables.domains.events.MapEventsRow>(on, kept, held.capture_mode, span, first.to_i32()) { if one.refusal.is_none() && one.rows.len() == 1 { hear_map(mut families, span.branch, one.hour, one.rows[0], say) } }
+            first += STRETCH
+        }
+    }
+    for index in 0..families.len() {
+        let family: record.tables.domains.events.MapEventFamily = std.arena.Ordinal.of(index)
+        let own: view Watched = families[index]
+        let faulty: Vec<(str, u64)> = [(names_of(one.0), one.1) for one in own.incomplete]
+        faulty.sort_by { a, b => a.0.cmp(b.0) }
+        let incomplete = if faulty.is_empty() { "0" } else { std.text.join(["${one.0}:${one.1}" for one in faulty], ",") }
+        say("map_events family=${family.name()} events=${own.events} complete_intervals=${own.complete} incomplete_intervals=$incomplete")
+    }
+}
+
+priv fn names_of(faults: record.tables.domains.events.MapEventFaults) -> str { std.text.join([fault.name() for fault in faults.list()], "+") }
+
+priv fn hear_map(mut families: Vec<Watched>, branch: u64, hour: i32, row: record.tables.domains.events.MapEventsRow, say: str -> ()) {
+    for index in 0..families.len() {
+        let health = row.health_of(std.arena.Ordinal.of(index))
+        if health.complete {
+            families[index].complete += 1
+            continue
+        }
+        match families[index].incomplete.find_index({ one => one.0 == health.faults }) {
+            .Some(at) => families[index].incomplete[at].1 += 1
+            .None => families[index].incomplete.push((health.faults, 1))
+        }
+    }
+    for event in row.events {
+        let family = event.payload.family()
+        families[family.index()].events += 1
+        say("map_event branch=$branch interval_hour=$hour sequence=${event.sequence} hour=${event.hour} family=${family.name()} ${detail_of(event.payload)}")
+    }
+}
+
+priv fn detail_of(payload: record.tables.domains.events.MapEventPayload) -> str {
+    match payload {
+        .FakeDivisionRevealed(unit) | .RailwayGunOverrun(unit) => "owner=${unit.owner} province=${unit.anchor_province} visibility_province=${unit.visibility_province} fog=${unit.fog} intel_entries=${unit.intel.len()}"
+        .CriticalShoreBombardment(critical) => "province=${critical.province}"
+        .GeneralCaptured(capture) => "owner=${capture.owner} captor=${capture.captor} province=${capture.province}"
+        .ParadropLanding(paradrop) => "province=${paradrop.province} country=${paradrop.country} lost=${paradrop.lost} fog=${paradrop.fog}"
+        .ResistanceActivity(activity) => "province=${activity.province} controller=${activity.controller} overlord=${activity.overlord} key=${quoted_bytes(activity.key)}"
+        .ScriptedMapRefresh(mode) => "scripted_mode=$mode"
+        .BuildingDamage(building) => "building_type=${building.building_type} province=${building.province} controller=${building.controller} reason=${shown_damage(building.reason)}"
+    }
+}

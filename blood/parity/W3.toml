@@ -62,6 +62,11 @@ part = "upgrades"
 what = "widget.upgrades: the same for 260 trees of upgrades in three widths, with levels, work on its way, an agency that is not there yet, and trees that are not known"
 
 [[case]]
+kind = "vectors"
+part = "upgrades-calm"
+what = "widget.upgrades, 260 trees that mostly stay as they are from hour to hour, pointed at, wheeled and walked like those of the part above. Here a layout is taken over from the one before; 687,319 lines"
+
+[[case]]
 kind = "recording"
 part = "views"
 what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read through the page of the Rust app at six hours, each hour with the next one; three sizes and both colour schemes, driven like the made-up ones; from long8 as Germany and from uk8, another campaign with mods, as the United Kingdom; 720 widgets"

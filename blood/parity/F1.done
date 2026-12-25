@@ -1,0 +1,37 @@
+commit 1d3edfccac was compared; after it only this record
+reference 19f46a0997, exporter 2a3cb82c9a (some kept answers of 20 hours: 5808fe0350, which differs only in the stack of its thread)
+day 2026-12-25
+command python f1-work/run.py f1-final2.exe charts states held, with FINAL set; damage.py and logs.py with the same program (PATCHED=1 FRESH=1); not through `tools/blood.py compare`
+pass charts-fixture8: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-fixture8-fresh: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-uk8: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-uk8-fresh: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-long8: 160 files, 0 missing, 2180 answers, 0 differ
+pass charts-long8-fresh: 160 files, 0 missing, 2180 answers, 0 differ
+pass charts-open8: 20 files, 0 missing, 6000 answers, 0 differ
+pass charts-open8-fresh: 20 files, 0 missing, 6000 answers, 0 differ
+pass charts-joined7: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-joined7-fresh: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-main7: 20 files, 0 missing, 400 answers, 0 differ
+pass charts-main7-fresh: 20 files, 0 missing, 400 answers, 0 differ
+pass states-fixture8: 4 files, 0 missing, 1200 answers, 0 differ
+pass states-fixture8-fresh: 4 files, 0 missing, 1200 answers, 0 differ
+pass states-uk8: 4 files, 0 missing, 80 answers, 0 differ
+pass states-uk8-fresh: 4 files, 0 missing, 80 answers, 0 differ
+pass states-long8: 32 files, 0 missing, 436 answers, 0 differ
+pass states-long8-fresh: 32 files, 0 missing, 436 answers, 0 differ
+pass states-open8: 4 files, 0 missing, 1200 answers, 0 differ
+pass states-open8-fresh: 4 files, 0 missing, 1200 answers, 0 differ
+pass states-joined7: 4 files, 0 missing, 80 answers, 0 differ
+pass states-joined7-fresh: 4 files, 0 missing, 80 answers, 0 differ
+pass states-main7: 4 files, 0 missing, 80 answers, 0 differ
+pass states-main7-fresh: 4 files, 0 missing, 80 answers, 0 differ
+pass logs: 40,000 pages of 1,000 made-up logs, 0 differ
+pass held: 15 cases, five datasets on fixture8, uk8 and long8: 1,490 ends asked alone, 0 differ (eight cases were run twice: a machine had not started them)
+pass damage: 99 damaged copies of fixture8, joined7, main7 and open8 (every section that the four datasets read, and every block of keys), 0 wrong
+pass the 42 cases of Z10.toml with z10-judged.exe of 60c221ca41, the commit before this one, which changed facts/sweep/legible.blood and tests: 0 differ
+charts of fixture8 over 300 hours: the Rust side did not end in 30 minutes; 5 of 20 files were compared on e08ae85dc8, 1,500 answers, 0 differ
+wrong values of the first round: 14 tried, 11 found at once, the other three after better tests
+wrong values of the repair: 11 tried against the unit tests, the drawing as it was before among them; 9 found at once, two after better tests (an epoch of an earlier year, no tables after a new opening)
+not compared with Rust: widest, page_names, part_names, sorting with ties by name, Answers.start_anew
+tests pkg/facts pkg/campaign pkg/record/hour with PATCHED=1, BLOOD_RT_SCRUB=1 and --guard: 133 of 133

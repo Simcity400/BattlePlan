@@ -81,6 +81,7 @@ pub fn of(layers: content.layers.Layers) -> Reach needs { content.Reading } {
     let some = false
     for index in 0..layers.count() { some = some || layers.layer(index).unproven is .Some(_) }
     if !some { return reach }
+    layers.asks(.Everything)
     // The proven files by their path in small letters, lower layers first.
     let proven: Map<Vec<u8>, Vec<(u64, Vec<u8>)>> = Map.new()
     for index in 0..layers.count() {

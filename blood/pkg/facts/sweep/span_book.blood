@@ -1,0 +1,72 @@
+/// How a sweep writes down a history: in each hour it says what holds now and what does not hold any more (`facts.kit.SpanRows`).
+namespace facts.sweep
+
+pub struct SpanBook {
+    rows: facts.kit.SpanRows
+    /// By key, the place of the span that holds.
+    open: Map<u64, u64>
+    dark: Option<u32>
+    hour: i32
+    /// What was said in this hour.
+    present: Vec<facts.kit.FoundSpan>
+    absent: Vec<u64>
+}
+pub fn SpanBook.new() -> SpanBook { SpanBook { rows: facts.kit.SpanRows.nothing(), open: Map.new(), dark: .None, hour: std.i32.MIN, present: [], absent: [] } }
+
+/// Goes to an hour that the sweep is called for. `dark`: why nothing can be told in it. True when nothing was known in the hour before:
+/// then everything that holds has to be said again.
+pub fn SpanBook.go_to(mut book: SpanBook, hour: i32, dark: Option<str>) -> bool {
+    book.settle()
+    book.hour = hour
+    let why: Option<u32> = if dark is .Some(text) { .Some(place_of(mut book.rows.reasons, text)) } else { .None }
+    let was_dark = book.dark is .Some(_)
+    if why != book.dark {
+        close(mut book.rows.dark, hour)
+        if why is .Some(number) {
+            for at in 0..book.rows.spans.len() { if book.rows.spans[at].last == facts.kit.STILL { book.rows.spans[at].last = hour.saturating_sub(1) } }
+            book.open = Map.new()
+            book.rows.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number })
+        }
+        book.dark = why
+    }
+    was_dark && why is .None
+}
+/// It holds in this hour. `began`: it began in it, also when the same held before.
+pub fn SpanBook.holds(mut book: SpanBook, key: u64, lane: u64, id: i64, began: bool) { book.present.push(facts.kit.FoundSpan { first: book.hour, last: facts.kit.STILL, key, lane, id, began }) }
+/// It does not hold any more. When it is said to hold in the same hour, that counts.
+pub fn SpanBook.ended(mut book: SpanBook, key: u64) { book.absent.push(key) }
+
+priv fn SpanBook.settle(mut book: SpanBook) {
+    let present = std.mem.replace(mut book.present, [])
+    let absent = std.mem.replace(mut book.absent, [])
+    if book.dark is .Some(_) { return }
+    // Said twice, the last counts.
+    present.sort_by_key { span => span.key }
+    for at in 0..absent.len() { if !present.any({ span => span.key == absent[at] }) { book.end(absent[at]) } }
+    for at in 0..present.len() {
+        if at + 1 < present.len() && present[at + 1].key == present[at].key { continue }
+        let span = present[at]
+        if book.open.get_cloned(span.key) is .Some(place) {
+            let held = book.rows.spans[place]
+            if !span.began && held.lane == span.lane && held.id == span.id { continue }
+            book.end(span.key)
+        }
+        book.open.insert(span.key, book.rows.spans.len())
+        book.rows.spans.push(span)
+    }
+}
+priv fn SpanBook.end(mut book: SpanBook, key: u64) { if book.open.remove(key) is .Some(place) { book.rows.spans[place].last = book.hour.saturating_sub(1) } }
+
+/// The history of the run, which ended with hour `through`.
+pub fn SpanBook.finish(mut book: SpanBook, through: i32) -> facts.kit.SpanRows {
+    book.settle()
+    close(mut book.rows.dark, through.saturating_add(1))
+    std.mem.replace(mut book.rows, facts.kit.SpanRows.nothing())
+}
+
+/// Whether a history out of a file makes sense.
+pub fn is_sound_history(rows: facts.kit.SpanRows, first: i32, through: i32) -> bool {
+    let hours: Vec<i32> = [span.first for span in rows.spans]
+    in_hours(hours, first, through) && rows.spans.all({ span => span.last >= span.first && (span.last <= through || span.last == facts.kit.STILL) })
+        && is_sound_dark(rows.dark, rows.reasons.len(), first, through)
+}

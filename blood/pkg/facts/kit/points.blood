@@ -1,0 +1,317 @@
+/// Readings on their way into lines. Whoever draws goes from hour to hour and puts in what changes; here the changes become sums of
+/// whole steps, or are kept one by one.
+namespace facts.kit
+
+pub struct Points {
+    pub hour: i32
+    first: i32
+    last: i32
+    /// Steps of 2^`shift` hours, or nothing when the changes themselves are wanted.
+    shift: Option<u32>
+    reasons: Vec<str>
+    lights: Vec<LightFrom>
+    places: Map<u64, u32>
+    keys: Vec<u64>
+    drawn: Vec<Drawn>
+    /// By line, the steps of the block that is added up now: its place, and the first hour behind it. Drawing goes through one block after
+    /// the other, so what is added up stays small however many hours there are. `made`: the blocks before it.
+    sums: Vec<Vec<Sum>>
+    whys: Vec<Vec<u32>>
+    at: i64
+    block_end: i64
+    made: Vec<Block>
+    /// The lines by their keys.
+    order: Vec<u64>
+    changes: Vec<Vec<Change>>
+    /// From this hour on the changes are kept one by one; behind `last` when only steps are wanted.
+    single_from: i32
+    /// Every line is being put in anew; which of them were, by place.
+    is_listing: bool
+    listed: Vec<bool>
+    /// Something in these hours could not be read just now, or was not made ready. It may be there the next time.
+    lost: bool
+    /// Something in these hours is damaged, so some of them are dark that were recorded.
+    is_damaged: bool
+}
+/// A line where the drawing has come to: what it holds since an hour, and what the hours of the running step before that one came to.
+@derive(Copy)
+struct Drawn { now: Reading, since: i32, sum: Sum, why: u32 }
+
+/// For the hours from `first` to `last`. Without a `shift` the changes are kept one by one, else they become steps.
+fn Points.new(first: i32, last: i32, shift: Option<u32>) -> Points {
+    let (at, block_end): (i64, i64) = if shift is .Some(own) { (step_of(first, own + BLOCK_STEPS), step_start(step_of(first, own + BLOCK_STEPS) + 1, own + BLOCK_STEPS)) } else { (0, std.i64.MAX) }
+    Points { at, block_end, made: [], order: [], single_from: if shift is .None { first } else { std.i32.MAX }, hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [], lost: false, is_damaged: false }
+}
+
+/// The number of a reason. An hour has few different ones.
+pub fn Points.why(mut points: Points, text: str) -> u32 { place_of(mut points.reasons, text) }
+/// A line holds this from the hour on. While nothing is known no line holds anything.
+pub fn Points.put(mut points: Points, key: u64, reading: Reading) {
+    let line = points.line(key)
+    points.put_at(line, points.hour, reading)
+    if points.is_listing {
+        while points.listed.len() <= line { points.listed.push(false) }
+        points.listed[line] = true
+    }
+}
+/// All lines are put in anew in this hour: those that are not are gone.
+pub fn Points.start_over(mut points: Points) {
+    points.is_listing = true
+    points.listed.clear()
+}
+fn Points.end_hour(mut points: Points) {
+    if !points.is_listing { return }
+    points.is_listing = false
+    for line in 0..points.keys.len() { if line >= points.listed.len() || !points.listed[line] { points.put_at(line, points.hour, .Absent) } }
+}
+/// Everything is known in this hour. When it was not in the one before, all lines have to be put in anew, and the answer is true.
+pub fn Points.lit(mut points: Points) -> bool {
+    let was = points.lights[points.lights.len() - 1].light == .Lit
+    points.light(.Lit)
+    !was
+}
+/// Nothing is known in this hour, in the words of `why`.
+pub fn Points.blind(mut points: Points, why: str) {
+    let reason = points.why(why)
+    points.light(.Blind(reason))
+}
+/// The place of a line, which is there from now on.
+fn Points.line(mut points: Points, key: u64) -> u64 {
+    if points.places.get_cloned(key) is .Some(at) { return at.to_u64() }
+    let at = points.keys.len()
+    points.places.insert(key, at.to_u32())
+    points.keys.push(key)
+    let since = points.first
+    if points.shift is .Some(shift) {
+        since = std.num.max(since.to_i64(), step_start(points.at, shift + BLOCK_STEPS)).to_i32()
+        points.sums.push(Vec.filled(1 << BLOCK_STEPS.to_u64(), Sum.EMPTY))
+        points.whys.push(Vec.filled(1 << BLOCK_STEPS.to_u64(), NO_REASON))
+    }
+    points.drawn.push(Drawn { now: .Absent, since, sum: Sum.EMPTY, why: NO_REASON })
+    points.changes.push([])
+    at
+}
+/// The lines that hold something now, by their places.
+fn Points.standing(points: Points) -> Vec<u64> { [line for line in 0..points.drawn.len() if points.drawn[line].now != .Absent] }
+/// The same by its place. The hours of one line must not go back, and those of all lines not before the block that is added up now
+/// (`Points.block_through`).
+fn Points.put_at(mut points: Points, line: u64, hour: i32, reading: Reading) {
+    if points.drawn[line].now == reading { return }
+    while hour.to_i64() >= points.block_end { points.close_block() }
+    if points.shift is .Some(shift) {
+        if hour > points.drawn[line].since { fill(mut points.drawn[line], mut points.sums[line], mut points.whys[line], hour, points.at << BLOCK_STEPS.to_i64(), shift) }
+    }
+    if hour >= points.single_from { note_change(mut points.changes[line], points.single_from, points.drawn[line].now, Change { hour, reading }) }
+    points.drawn[line].now = reading
+    points.drawn[line].since = hour
+}
+/// Puts a change behind the others of its line. The first of all is what the line holds in hour `from`, if it is there then. `was`:
+/// what it held until now.
+priv fn note_change(mut changes: Vec<Change>, from: i32, was: Reading, change: Change) {
+    if changes.is_empty() && change.hour > from && was != .Absent { changes.push(Change { hour: from, reading: was }) }
+    let count = changes.len()
+    // Two changes in one hour are one, or none when the second takes back the first.
+    if count > 0 && changes[count - 1].hour == change.hour {
+        changes.truncate(count - 1)
+        let before: Reading = if count > 1 { changes[count - 2].reading } else { .Absent }
+        if before == change.reading { return }
+    }
+    changes.push(change)
+}
+/// Lines that did not change since the single changes begin.
+fn Points.settle_single(mut points: Points) {
+    for line in 0..points.drawn.len() { if points.changes[line].is_empty() && points.drawn[line].now != .Absent { points.changes[line].push(Change { hour: points.single_from, reading: points.drawn[line].now }) } }
+}
+/// Reckons in the hours before `until` that a line has held its reading.
+priv fn fill(mut drawn: Drawn, mut sums: [Sum], mut whys: [u32], until: i32, first_step: i64, shift: u32) {
+    let held = Sum.held(drawn.now)
+    let why = if drawn.now is .Missing(reason) { reason } else { NO_REASON }
+    let step = step_of(drawn.since, shift)
+    let end_step = step_of(until, shift)
+    if step < end_step {
+        // To the end of the running step, then whole steps of this alone.
+        drawn.add(held, why)
+        drawn.close(mut sums[(step - first_step).to_u64()], mut whys[(step - first_step).to_u64()])
+        if held.shows() {
+            for at in (step + 1 - first_step).to_u64()..(end_step - first_step).to_u64() {
+                sums[at] = held
+                whys[at] = why
+            }
+        }
+        if step_start(end_step, shift) == until.to_i64() { return }
+    }
+    drawn.add(held, why)
+}
+priv fn Drawn.add(mut drawn: Drawn, held: Sum, why: u32) {
+    drawn.sum = drawn.sum.then(held)
+    if why == NO_REASON { return }
+    if drawn.why == NO_REASON { drawn.why = why } else if drawn.why != why { drawn.sum.flags |= VARIED }
+}
+/// The end of a step. One in which the line was absent throughout stays empty.
+priv fn Drawn.close(mut drawn: Drawn, mut sum: Sum, mut why: u32) {
+    if drawn.sum.shows() {
+        sum = drawn.sum
+        why = drawn.why
+    }
+    drawn.sum = Sum.EMPTY
+    drawn.why = NO_REASON
+}
+
+/// From this hour on nothing is known, or everything again. No line holds anything while nothing is known; afterwards each has to be
+/// put in anew.
+pub fn Points.light(mut points: Points, light: Light) {
+    let last = points.lights.len() - 1
+    if points.lights[last].light == light { return }
+    if points.lights[last].hour == points.hour { points.lights[last].light = light } else { points.lights.push(LightFrom { hour: points.hour, light }) }
+    if points.lights.len() > 1 { let end = points.lights.len() - 1; if points.lights[end - 1].light == light { points.lights.truncate(end) } }
+    if light == .Lit { return }
+    for line in 0..points.drawn.len() { points.put_at(line, points.hour, .Absent) }
+}
+
+/// The last hour of the block of steps that an hour lies in: whoever draws one line after the other goes no further with any of them before
+/// all have come so far.
+fn Points.block_through(points: Points, hour: i32) -> i32 {
+    let .Some(shift) = points.shift else { return std.i32.MAX }
+    std.num.min(step_start(step_of(hour, shift + BLOCK_STEPS) + 1, shift + BLOCK_STEPS) - 1, std.i32.MAX.to_i64()).to_i32()
+}
+/// Packs the steps of the block that is added up now, and begins with the next one.
+priv fn Points.close_block(mut points: Points) {
+    let shift = points.shift ?? 0
+    let end = std.num.min(points.block_end, points.last.saturating_add(1).to_i64()).to_i32()
+    if points.order.len() != points.keys.len() {
+        let order: Vec<u64> = [line for line in 0..points.keys.len()]
+        order.sort_by_key { line => points.keys[line] }
+        points.order = order
+    }
+    let base = points.at << BLOCK_STEPS.to_i64()
+    let low = std.num.max(base, step_of(points.first, shift))
+    // A step that the hours break off in is no whole one.
+    let high = std.num.max(std.num.min(base + (1 << BLOCK_STEPS.to_i64()), step_of(end, shift)), low)
+    let (from, to) = ((low - base).to_u64(), (high - base).to_u64())
+    let block = Block.new(points.at, shift, low, to - from, points.lights_from(std.num.max(step_start(low, shift), points.first.to_i64()).to_i32(), points.block_end))
+    for place in 0..points.order.len() {
+        let line = points.order[place]
+        let drawn = points.drawn[line]
+        // Most lines hold one thing throughout. What came to nothing before it is no reason to look at each step.
+        if drawn.sum.is_empty() && drawn.since.to_i64() <= std.num.max(step_start(base, shift), points.first.to_i64()) && !(drawn.now is .AtLeast { .. }) {
+            points.drawn[line].since = end
+            if to > from && drawn.now != .Absent { block.add_even(points.keys[line], Sum.held(drawn.now), if drawn.now is .Missing(reason) { reason } else { NO_REASON }) }
+            // A step that the hours break off in is begun, though no more is drawn.
+            continue
+        }
+        if points.drawn[line].since < end {
+            fill(mut points.drawn[line], mut points.sums[line], mut points.whys[line], end, base, shift)
+            points.drawn[line].since = end
+        }
+        if !points.sums[line].any({ sum => sum.flags != 0 }) { continue }
+        if points.sums[line].view_of()[from..to].any({ sum => sum.flags != 0 }) { block.add(points.keys[line], points.sums[line].view_of()[from..to], points.whys[line].view_of()[from..to]) }
+        for step in 0..points.sums[line].len() {
+            points.sums[line][step] = Sum.EMPTY
+            points.whys[line][step] = NO_REASON
+        }
+    }
+    points.made.push(move block)
+    points.at += 1
+    points.block_end = step_start(points.at + 1, shift + BLOCK_STEPS)
+}
+/// The whole steps of the hours from block `from` on, 64 to a block.
+fn Points.into_blocks(move points: Points, from: i64) -> Vec<Block> {
+    let own = move points
+    let last = step_of(own.last, (own.shift ?? 0) + BLOCK_STEPS)
+    while own.at <= last { own.close_block() }
+    let Points { made, .. } = move own
+    let blocks: Vec<Block> = []
+    for block in move made { if block.at >= from { blocks.push(move block) } }
+    blocks
+}
+/// What is known from an hour on, up to another one.
+fn Points.lights_from(points: Points, from: i32, until: i64) -> Vec<LightFrom> {
+    let at = std.num.max(points.lights.view_of().partition_point({ held => held.hour <= from }), 1) - 1
+    let lights: Vec<LightFrom> = [LightFrom { hour: from, light: points.lights[at].light }]
+    for held in points.lights.view_of()[at + 1..] { if held.hour.to_i64() < until { lights.push(held) } }
+    lights
+}
+
+/// What the lines hold at the last hour, as rows of an answer. With several scales the lower half of a line's key is the column that its
+/// figure stands in; the row has nothing in the others.
+pub fn Points.rows(points: Points, scales: [value.number.Scale], at: record.file.RunHour) -> Answer {
+    let answer = Answer.with_scales(at, scales)
+    match points.lights[points.lights.len() - 1].light {
+        .Lit => ()
+        .Gap(why) | .Blind(why) => { answer.missing = .Some(value.missing.Missing.whole(points.reasons[why.to_u64()])); return answer }
+    }
+    let order: Vec<u64> = [line for line in 0..points.keys.len()]
+    order.sort_by_key { line => points.keys[line] }
+    for line in order {
+        let figure: Figure = match points.drawn[line].now {
+            .Absent => continue
+            .Value(units) => .Known(units)
+            .Missing(why) => Figure.missing(points.reasons[why.to_u64()])
+            .AtLeast { units, why } => .Incomplete { units, remark: .AtLeast, why: points.reasons[why.to_u64()].clone() }
+        }
+        answer.keys.push(RowKey { high: points.keys[line] >> 32, low: points.keys[line] & 0xffff_ffff })
+        answer.ids.push(.Number(points.keys[line] & 0xffff_ffff))
+        answer.push_alone(if scales.len() > 1 { points.keys[line] & 0xffff_ffff } else { 0 }, figure)
+    }
+    answer
+}
+
+/// Puts in lines that rest on a running total and on what it was at an earlier hour. `total`: its changes one by one, from the earlier hour
+/// of the first one on. `back`: for each hour from `first` on the earlier one, never falling, or `NO_EARLIER`. `compared` tells what a line
+/// holds at an hour from the total then and the earlier one; it is asked where one of the two moved.
+fn Points.put_compared(mut points: Points, mut total: Points, first: i32, back: [i32], compared: (u64, Reading, Option<Reading>, i32, mut Points) -> Reading) {
+    total.settle_single()
+    let numbers: Vec<u32> = [points.why(text) for text in total.reasons]
+    let last = first + back.len().to_i32() - 1
+    // The hours and the lines that something may change in, `EVERY` for all of them.
+    let events: Vec<(i32, u32)> = [(first, EVERY)]
+    for held in total.lights {
+        if held.hour > first && held.hour <= last { events.push((held.hour, EVERY)) }
+        let later = turn_at(back, first, held.hour)
+        if later > first.to_i64() && later <= last.to_i64() { events.push((later.to_i32(), EVERY)) }
+    }
+    for line in 0..total.keys.len() {
+        for change in total.changes[line] {
+            if change.hour > first && change.hour <= last { events.push((change.hour, line.to_u32())) }
+            let later = turn_at(back, first, change.hour)
+            if later > first.to_i64() && later <= last.to_i64() { events.push((later.to_i32(), line.to_u32())) }
+        }
+    }
+    events.sort_by { a, b => a.0.cmp(b.0).then(b.1.cmp(a.1)) }
+    let every: i32 = std.i32.MIN
+    let dark = true
+    for at in 0..events.len() {
+        let (hour, own) = events[at]
+        if at > 0 && events[at - 1] == events[at] { continue }
+        points.hour = hour
+        if own == EVERY {
+            // It comes before the lines of its hour, which then need no other look.
+            every = hour
+            let light = total.light_at(hour).renumbered(numbers)
+            points.light(light)
+            dark = light != .Lit
+            if dark { continue }
+            points.start_over()
+            for line in 0..total.keys.len() { points.put_grown(total, line, back[(hour - first).to_u64()], numbers, compared) }
+            points.end_hour()
+        } else if !dark && every != hour { points.put_grown(total, own.to_u64(), back[(hour - first).to_u64()], numbers, compared) }
+    }
+}
+/// The first hour whose earlier one is not before `hour`.
+priv fn turn_at(back: [i32], first: i32, hour: i32) -> i64 { first.to_i64() + back.partition_point({ earlier => earlier < hour }).to_i64() }
+pub const NO_EARLIER: i32 = std.i32.MIN
+priv const EVERY: u32 = std.u32.MAX
+priv fn Points.put_grown(mut points: Points, total: Points, line: u64, earlier: i32, numbers: [u32], compared: (u64, Reading, Option<Reading>, i32, mut Points) -> Reading) {
+    let now = total.held_at(line, points.hour).renumbered(numbers)
+    if now == .Absent { points.put(total.keys[line], .Absent); return }
+    let then: Option<Reading> = if earlier == NO_EARLIER || total.light_at(earlier) != .Lit { .None } else { .Some(total.held_at(line, earlier).renumbered(numbers)) }
+    let hour = points.hour
+    let reading = compared(total.keys[line], now, then, hour, mut points)
+    points.put(total.keys[line], reading)
+}
+fn Points.light_at(points: Points, hour: i32) -> Light { points.lights[std.num.max(points.lights.view_of().partition_point({ held => held.hour <= hour }), 1) - 1].light }
+/// What a line holds at an hour, of changes that are kept one by one.
+fn Points.held_at(points: Points, line: u64, hour: i32) -> Reading {
+    let before = points.changes[line].view_of().partition_point({ change => change.hour <= hour })
+    if before == 0 { .Absent } else { points.changes[line][before - 1].reading }
+}

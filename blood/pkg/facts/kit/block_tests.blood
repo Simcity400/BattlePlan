@@ -1,0 +1,60 @@
+namespace facts.kit
+
+fn below(mut state: u64, count: u64) -> u64 {
+    state = (state * 48_271 + 11) % 2_147_483_647
+    state % count
+}
+/// A few hours that hold a figure, an incomplete one, none or no line, as one whole step.
+priv fn made_step(mut state: u64, low: i64, spread: u64) -> (Sum, u32) {
+    let (sum, why) = (Sum.EMPTY, NO_REASON)
+    for _ in 0..below(mut state, 4) {
+        let units = low + below(mut state, spread).to_i64()
+        let reading: Reading = match below(mut state, 8) {
+            0 => .Absent
+            1 => .Missing(3)
+            2 => .AtLeast { units, why: 4 }
+            _ => .Value(units)
+        }
+        if reading is .Missing(own) { why = own }
+        sum = sum.then(Sum.held(reading))
+    }
+    (if sum.shows() { sum } else { Sum.EMPTY }, why)
+}
+
+test "a packed block gives back every step of every line, however far its figures lie apart" {
+    let state: u64 = 3
+    let block = Block.new(0, 4, 5, 64, [LightFrom { hour: 80, light: .Lit }])
+    let put: Vec<Vec<(Sum, u32)>> = []
+    for (low, spread) in [(0i64, 1u64), (-5, 9), (90, 400), (-70_000, 40_000), (1 << 40, 100_000), (std.i64.MIN, 2_000_000_000), (7, 1)] {
+        for even in [true, false] {
+            let steps: Vec<(Sum, u32)> = [if even { (Sum.held(.Value(low + below(mut state, spread).to_i64())), NO_REASON) } else { made_step(mut state, low, spread) } for _ in 0..64]
+            // The widest there can be.
+            if low == std.i64.MIN && even { steps[9] = (Sum.held(.Value(std.i64.MAX)), NO_REASON) }
+            let sums: Vec<Sum> = [step.0 for step in steps]
+            let whys: Vec<u32> = [step.1 for step in steps]
+            block.add(put.len() * 3 + 1, sums, whys)
+            put.push(steps)
+        }
+    }
+    // One thing throughout, and one that is not known throughout.
+    for held in [Reading.Value(-7), .Missing(3)] {
+        let (sum, why): (Sum, u32) = (Sum.held(held), if held is .Missing(own) { own } else { NO_REASON })
+        block.add_even(put.len() * 3 + 1, sum, why)
+        put.push([(sum, why) for _ in 0..64])
+        let sums: Vec<Sum> = [sum for _ in 0..64]
+        let whys: Vec<u32> = [why for _ in 0..64]
+        block.add(put.len() * 3 + 1, sums, whys)
+        put.push([(sum, why) for _ in 0..64])
+    }
+    let widths: Vec<u8> = [line.width for line in block.lines]
+    for width in [0u8, 1, 2, 4, 8] { assert widths.contains(width) }
+    for line in 0..put.len() {
+        assert block.line(line * 3 + 1) == .Some(line) && block.line(line * 3) is .None
+        for step in 0..64u64 {
+            let (sum, why) = block.step(line, step)
+            assert sum == put[line][step].0
+            if sum.flags & (value.series.PARTIAL | value.series.MISSING) != 0 { assert why == put[line][step].1 }
+            assert block.shows_any(line, step, step + 1) == !sum.is_empty()
+        }
+    }
+}

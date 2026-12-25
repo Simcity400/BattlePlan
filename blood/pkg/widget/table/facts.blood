@@ -277,13 +277,19 @@ priv fn named_by_art(move row: widget.core.TipRow, art: Option<value.Art>) -> wi
     row
 }
 /// A line of a hover card that a view has written itself.
-pub fn tip_line(line: TipLine) -> widget.core.TipRow needs { value.missing.Met } {
+pub fn tip_line(line: TipLine) -> widget.core.TipRow needs { value.missing.Met } { tip_line_at(line, .None) }
+/// The same, with the table's own hour for `.TableHour`.
+pub fn tip_line_at(line: TipLine, hour: Option<i32>) -> widget.core.TipRow needs { value.missing.Met } {
     let row = match line.figure {
         .Amount { amount, format } => {
             let tone = if line.tone is .Positive | .Negative { line.tone.for_amount(amount) } else { line.tone }
             widget.core.TipRow { tone, date: if format is .Date { hour_in(amount) } else { .None }, ..widget.core.TipRow.of(line.label, value.format.printed(amount, format)) }
         }
         .Words(words) => widget.core.TipRow { tone: line.tone, ..widget.core.TipRow.of(line.label, text_words(words)) }
+        .TableHour => {
+            let words = if hour is .Some(at) { value.text_or(.Some(value.date.format_date_time(at)), value.Reason.of(NO_NAME)) } else { value.not_applicable(value.Reason.of(NO_NAME)) }
+            widget.core.TipRow { tone: line.tone, ..widget.core.TipRow.of(line.label, text_words(words)) }
+        }
     }
     if line.restates is .Some(what) {
         row.of = .Some(match what { .Column(key) => column_fact(key), .Note(key) => item_fact(key, .Note), .Sub => widget.core.Of.sub() })
@@ -335,7 +341,7 @@ pub fn CellFacts.tip_rows(facts: CellFacts, model: Model, row: u64, is_focus: bo
                 is_alert = own.is_alert
                 mark = own.mark
                 note_tone = own.note_tone
-                for line in own.tips { tips.push(tip_line(line)) }
+                for line in own.tips { tips.push(tip_line_at(line, .Some(model.hour))) }
             }
             if prefix is .Some(own) { if told.says(own) { rows.push(item_row(key, own)) } }
             let tone = amount_tone(told, column, amount, if is_alert { .Negative } else { mark ?? column.tone })

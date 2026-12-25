@@ -1,0 +1,88 @@
+/// Whether the playback finds the modifiers of a sea battle where the recorder filed them. The recorder writes down samples of what it
+/// read, each with its place, and the playback has to come to the same owner and the same trees.
+namespace recorder.tools
+
+struct NavalCheck {
+    hours: u64 = 0
+    /// Hours without samples, by why.
+    unsampled: std.BTreeMap<str, u64>
+    incomplete: u64 = 0
+    samples: u64 = 0
+    equal: u64 = 0
+    identity_mismatches: u64 = 0
+    tree_mismatches: u64 = 0
+    unjoined: u64 = 0
+    listed: Vec<str>
+}
+fn NavalCheck.new() -> NavalCheck { NavalCheck { unsampled: std.BTreeMap.new(), listed: [] } }
+
+fn NavalCheck.observe(mut check: NavalCheck, frame: record.derive.Frame) {
+    check.hours += 1
+    let read = try frame.complete<record.tables.base.NavalModifierTreeSampleRow>()
+    match read {
+        .Err(refused) => {
+            count_in(mut check.unsampled, refused.why, 1)
+            check.incomplete += 1
+        }
+        .Ok(samples) => {
+            if samples.is_empty() {
+                count_in(mut check.unsampled, "no diagnostic samples recorded", 1)
+                return
+            }
+            if (try check.compare(frame, samples)) is .Err(_) { check.incomplete += 1 }
+        }
+    }
+}
+priv fn NavalCheck.compare(mut check: NavalCheck, frame: record.derive.Frame, samples: [record.tables.base.NavalModifierTreeSampleRow]) fails { record.Invalid } {
+    let trees = frame.complete<record.tables.base.NavalModifierTreeRow>()?
+    let details = frame.complete<record.tables.domains.land.NavalCombatDetailsRow>()?
+    let ships = frame.complete<record.tables.domains.land.NavalCombatShipRow>()?
+    for sample in samples {
+        check.samples += 1
+        let .Some(owner) = owner_of(sample, details, ships) else {
+            check.unjoined += 1
+            check.tell(frame.hour, sample, "playback cannot find the occurrence")
+            continue
+        }
+        if owner.kind.number() != sample.kind || owner.id != sample.owner || owner.part != sample.sub {
+            check.identity_mismatches += 1
+            check.tell(frame.hour, sample, "playback joins Owner { kind: ${KIND_NAMES[owner.kind.number().to_u64()]}, owner: ${owner.id}, sub: ${owner.part} }, the capture filed the source elsewhere")
+            continue
+        }
+        let recorded: Vec<record.tables.base.NavalModifierKeyTree> = if record.rows.find_row(trees, record.tables.domains.land.naval_tree_key(owner)) is .Ok(at) { trees[at].trees.clone() } else { [] }
+        if recorded == sample.trees {
+            check.equal += 1
+            continue
+        }
+        check.tree_mismatches += 1
+        check.tell(frame.hour, sample, "recorded trees for keys ${shown_keys(recorded)} differ from the fresh read for keys ${shown_keys(sample.trees)}")
+    }
+}
+/// The names of the kinds, by their numbers.
+priv const KIND_NAMES: [str; 18] = ["Country", "Pride", "Experience", "Medals", "Doctrine", "Terrain", "Weather", "Night", "TaskForce", "Commander", "CommanderClass", "Critical", "Support0", "Support1", "Support2", "Support3", "SideTerrain", "SideWeather"]
+priv fn shown_keys(trees: [record.tables.base.NavalModifierKeyTree]) -> str { "[${std.text.join(["${tree.key}" for tree in trees], ", ")}]" }
+
+/// Whose trees the playback takes for the place of a sample: a side of the battle, or one of its ships.
+fn owner_of(sample: record.tables.base.NavalModifierTreeSampleRow, details: [record.tables.domains.land.NavalCombatDetailsRow], ships: [record.tables.domains.land.NavalCombatShipRow]) -> Option<game.values.naval_modifier_trees.Owner> {
+    if sample.side > 1 { return .None }
+    if sample.battle_slot == std.u32.MAX {
+        let source = game.values.naval_modifier_trees.SideSource.from_ordinal(sample.ordinal)?
+        let at = details.find_index({ detail => detail.combat == sample.combat })?
+        let side = sample.side.to_u64()
+        return record.tables.domains.land.side_source(details[at].combat, details[at].sides[side], details[at].sides[1 - side], source)
+    }
+    let at = ships.find_index({ ship => ship.combat == sample.combat && ship.side == sample.side && ship.battle_slot == sample.battle_slot })?
+    if sample.ordinal.to_u64() >= ships[at].weapon_context.sources.len() { return .None }
+    record.tables.domains.land.ship_source(ships[at].ship, ships[at].weapon_context, ships[at].weapon_context.sources[sample.ordinal.to_u64()])
+}
+
+priv fn NavalCheck.tell(mut check: NavalCheck, hour: i32, sample: record.tables.base.NavalModifierTreeSampleRow, what: str) {
+    if check.listed.len() < LISTED { check.listed.push("hour $hour, combat ${record.derive.hex(sample.combat)} side ${sample.side} slot ${sample.battle_slot} source ${sample.ordinal} (scope ${sample.scope}): $what") }
+}
+fn NavalCheck.shortfall(check: NavalCheck) -> Shortfall { Shortfall { differing: check.identity_mismatches + check.tree_mismatches, incomplete: check.incomplete + check.unjoined } }
+fn NavalCheck.lines(check: NavalCheck) -> Vec<str> {
+    let lines: Vec<str> = ["NavalModifierTrees oracle: ${check.hours} hours, ${check.samples} samples, ${check.equal} equal, ${check.identity_mismatches} identity mismatches, ${check.tree_mismatches} tree mismatches, ${check.unjoined} unjoined, ${check.incomplete} hours with incomplete tables"]
+    check.unsampled.for_each { why, hours => lines.push("  hours without samples ($why): $hours") }
+    for line in check.listed { lines.push("  mismatch: $line") }
+    lines
+}

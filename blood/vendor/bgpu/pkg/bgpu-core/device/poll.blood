@@ -64,6 +64,7 @@ priv fn wait_for(hal: bgpu_hal.Device, fence: bgpu_hal.Fence, index: u64, timeou
 fn maintain(mut s: State, mut g: Gear, target: Option<u64>, reached: bool) -> bgpu_types.PollStatus needs { bgpu_hal.Gpu, std.Log } fails { WaitIdleError } {
     let done = try { g.hal.get_fence_value(s.fence)? } catch { e => fail WaitIdleError.Device(s.hal_error(e)) }
     retire_submissions(mut s, mut g, done)
+    bury_dead(mut s, mut g)
     finish_mappings(mut s, mut g)
     finish_compactions(mut s, mut g)
     let is_empty = s.life.active.is_empty()

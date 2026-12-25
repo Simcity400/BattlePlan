@@ -149,9 +149,9 @@ priv fn decode(body: str, column: u64, line: u32, keep: bool, mut logged: Vec<st
 
 /// The language a recording carries its texts in, where it differs from the one asked for.
 priv fn carried(layers: content.layers.Layers, language: str) -> str {
-    let .Some(own) = layers.recorded_language() else { return language.clone() }
+    let own = layers.language_for(language)
     if own != language { layers.notes.add { mut notes => let _ = notes.shaders.insert("Text is shown in $own, the language this recording was made in: it carries no $language text.") } }
-    own.clone()
+    own
 }
 
 /// A text file: files in a folder `replace` come last, then lower layers before higher ones.
@@ -162,7 +162,7 @@ priv fn text_files(layers: content.layers.Layers, language: str) -> Vec<TextFile
     for byte in std.bytes.of_str(language) { if !(byte >= 'a' && byte <= 'z' || byte == '_') { fine = false } }
     if !fine { fail content.Failure.content("unsupported language name ${game.text.quoted(language)}") }
     let files: Vec<TextFile> = []
-    for (path, layer) in layers.effective_paths()? { add_file(mut files, path, layer) }
+    for (path, layer) in layers.effective_below("localisation/", ".yml")? { add_file(mut files, path, layer) }
     for (path, layer) in layers.unproven_paths() { add_file(mut files, path, layer) }
     files.sort()
     files

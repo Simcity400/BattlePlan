@@ -9,7 +9,7 @@ pub enum SubUnit {
     Uncertain(str)
 }
 /// What each kind is, or why that is not known. Names are kept in small letters.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct SubUnits {
     /// How the name is written, and its number in the order of the files.
     priv indices: std.BTreeMap<Vec<u8>, (Vec<u8>, u32)>
@@ -20,7 +20,7 @@ pub struct SubUnits {
     priv uncertain: Option<str>
     priv warnings: Vec<str>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 priv struct Facts {
     artillery: Result<bool, str>
     special_forces: Result<bool, str>
@@ -31,7 +31,7 @@ priv struct Facts {
 }
 priv fn Facts.lost(why: str) -> Facts { Facts { artillery: .Err(why.clone()), special_forces: .Err(why.clone()), support: .Err(why.clone()), group: .Err(why.clone()), categories: .Err(why.clone()), air_wing: .Err(why.clone()) } }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct AirWing {
     /// From land, from carriers, from submarines, from the largest carriers.
     pub sizes: [i32; 4] = [0, 0, 0, 0]

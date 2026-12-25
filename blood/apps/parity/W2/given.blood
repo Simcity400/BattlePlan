@@ -103,10 +103,14 @@ priv fn tip(mut g: Given) -> widget.table.TipLine {
     let label = g.text()
     let picture = g.maybe(art)
     let figure: widget.table.TipFigure = .Words(value.pending(value.Reason.of("?")))
-    if g.n() == 0 {
-        let own = amount(mut g)
-        figure = .Amount { amount: own, format: format(mut g) }
-    } else { figure = .Words(words(mut g)) }
+    match g.n() {
+        0 => {
+            let own = amount(mut g)
+            figure = .Amount { amount: own, format: format(mut g) }
+        }
+        1 => { figure = .Words(words(mut g)) }
+        _ => { figure = .TableHour }
+    }
     let colour = TIP_TONES[g.n()]
     let indent = g.yes()
     let divider = g.yes()

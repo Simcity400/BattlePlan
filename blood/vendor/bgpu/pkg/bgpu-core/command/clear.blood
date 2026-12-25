@@ -69,6 +69,8 @@ fn clear_on_device(mut s: State, mut g: Gear, e: u64, i: u32, range: TextureInit
     wipe_texture(mut s, mut g, e, i, range, slice)?
 }
 
+fn State.has_device_barriers(s: State) -> bool { !s.buffer_uses.barriers.is_empty() || !s.texture_uses.barriers.is_empty() }
+
 /// Records what the device's trackers found necessary.
 fn flush_device_barriers(mut s: State, mut g: Gear, e: u64) needs { bgpu_hal.Gpu } {
     let buffers = std.mem.take(mut s.buffer_uses.barriers)

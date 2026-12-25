@@ -76,10 +76,10 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
 
 priv const RAW_SNOW: record.file.Column = map.hour.column(.WeatherProvinces, "snow")
 
-/// What names over other areas than the countries' may be made from (crates/viewer-layers-political/src/names.rs, `row_tables`).
+/// What names over other areas than the countries' may be made from.
 priv const OTHER_NAMES: [record.tables.Table; 7] = [.Campaign, .States, .ReservedCountryNaming, .LexicalTokens, .Players, .Factions, .FactionMembers]
 
-/// The tables that colour a mode (crates/viewer-map-modes/src/map_mode.rs, `Stock::tables`).
+/// The tables that colour a mode.
 priv fn map.modes.Stock.tables(stock: map.modes.Stock) -> Vec<record.tables.Table> {
     match stock {
         .Players => [record.tables.Table.Players]

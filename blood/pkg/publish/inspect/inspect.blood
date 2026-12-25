@@ -1,0 +1,155 @@
+/// Tells what a recording holds, for `battleplan-cli dev inspect`. The lines are the Rust app's.
+namespace publish.inspect
+
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+
+/// Everything but the tables' rows: sessions, content, runs, branches, gaps, how each table was read, and the map's events. It goes
+/// through every hour, so lines are said as they come.
+pub fn recording(path: str, say: str -> ()) needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    defer on.close()
+    let held = record.session.RecordedCampaign.of(on, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    on.hold_epochs()
+    let revision = on.container.revision()
+    say("replay=$path format=${on.container.format} bytes=${revision.length} campaign=${quoted_bytes(held.campaign)} revision=${revision.number}")
+    say_identity("header", held.identity, say)
+    say("content_verified=${held.is_content_verified()} sessions=${held.records.sessions.len()} branches=${held.records.branches.len()} runs=${held.spans.len()}")
+    for session in held.records.sessions {
+        say("session=${session.id} pid=${session.process_id} process_start_filetime=${session.process_start_time} qpc_frequency=${session.qpc_frequency} sample_boundary=${session.sample_boundary.name()}")
+        say_identity("session ${session.id}", session.identity, say)
+    }
+    let kept = record.hour.Kept.nothing()
+    say_scripts(on, kept, held, say) catch { record.Invalid { why } => fail failed("$path: $why") }
+    say_branches(held, say)
+    for note in held.records.notes { say("recovery session=${shown_number(note.session)} segment=${note.segment} valid_bytes=${note.valid_bytes}: ${note.reason}") }
+    for control in held.records.controls { say_control(control, say) }
+    for stop in held.records.stops { say("stop spool=${stop.spool} capture=${stop.capture} branch=${stop.branch} last_hour=${shown_hour(stop.last_hour)}: ${stop.reason}") }
+    let counted = count_tables(on, kept, held)
+    let hours: u64 = 0
+    for span in held.spans { hours += (span.last_hour.to_i64() - span.first_hour.to_i64() + 1).to_u64() }
+    say_tables(counted, hours, say)
+    say_issues(counted, say)
+    say_speed(held.records, say)
+    say_map_events(on, kept, held, say)
+    say("oracle=not run; this command inspects recorded data without asserting save agreement")
+}
+
+priv fn say_branches(held: record.session.RecordedCampaign, say: str -> ()) {
+    for start in held.records.branches {
+        let parent = "unknown"
+        if start.parent is .Probable { branch, hour } {
+            let is_there = held.spans.any({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour })
+            parent = "probable($branch, $hour); supporting hour ${if is_there { "present" } else { "missing from recovered replay" }}"
+        }
+        say("branch=${start.id} session=${start.session} loaded_hour=${shown_hour(start.loaded_hour)} first_hour=${start.first_hour} reason=${shown_reason(start.reason)} parent=$parent")
+    }
+    for gap in held.records.gaps { say("gap branch=${gap.branch} hours=${gap.first_hour}..=${gap.last_hour}: ${gap.reason}") }
+    for start in held.records.branches {
+        for (first, last) in missing_ranges(start.first_hour, [span for span in held.spans if span.branch == start.id]) {
+            say("unrecorded branch=${start.id} hours=$first..=$last; see gap and recovery records for available reasons")
+        }
+    }
+}
+
+/// The hours between those that the runs of a branch hold, from its first hour on.
+fn missing_ranges(first_hour: i32, spans: Vec<record.session.Span>) -> Vec<(i32, i32)> {
+    let sorted = spans.clone()
+    sorted.sort_by { a, b => a.first_hour.cmp(b.first_hour) }
+    let missing: Vec<(i32, i32)> = []
+    let next = first_hour.to_i64()
+    for span in sorted {
+        if span.first_hour.to_i64() > next { missing.push((next.to_i32(), span.first_hour - 1)) }
+        next = span.last_hour.to_i64() + 1
+    }
+    missing
+}
+
+priv fn say_control(control: record.records.Control, say: str -> ()) {
+    match control {
+        .Detach { session, last_hour } => say("detach session=$session last_hour=${shown_hour(last_hour)}")
+        .GapSummary { session, dropped_frames, reason } => say("gap_summary session=$session dropped_frames=$dropped_frames hour_range=unknown: $reason")
+        .Partial { session, reason, failed_hour } => say("partial session=$session failed_hour=${shown_hour(failed_hour)}: $reason")
+        .EventLoss { session, branch, after_hour, hour } =>
+            say("event_loss session=$session branch=$branch between_reads=$after_hour..$hour: the collector was detached for part of this interval; every event family's record of it is incomplete")
+        .PlayerCommands { session, packet } => say("commands session=$session branch=${packet.head.branch} world=${packet.head.world} packet=${packet.head.ordinal} lost_observations=${packet.head.lost}")
+        .ClockWitness { .. } => ()
+    }
+}
+
+/// When a session's game stood at which hour, by the last witness.
+@derive(Copy)
+priv struct Witnessed { session: u64, qpc: u64, hour: i32, load: Option<i64> }
+
+/// How many hours of the game a second took, from witnesses of hours that follow each other.
+priv fn say_speed(records: record.records.CampaignRecords, say: str -> ()) {
+    let last: Vec<Witnessed> = []
+    let (hours, seconds) = (0u64, 0.0f64)
+    for control in records.controls {
+        if control is .PlayerCommands { .. } { continue }
+        let session = control.session()
+        let before: Option<Witnessed> = .None
+        if last.find_index({ one => one.session == session }) is .Some(at) {
+            before = .Some(last[at])
+            let _ = last.try_remove(at)
+        }
+        let .ClockWitness { qpc, hour, load_signal, .. } = control else { continue }
+        last.push(Witnessed { session, qpc, hour, load: load_signal })
+        let .Some(own) = before else { continue }
+        let frequency: u64 = 0
+        for one in records.sessions { if one.id == session { frequency = one.qpc_frequency } }
+        if frequency == 0 || own.hour.to_i64() + 1 != hour.to_i64() || own.load != load_signal || qpc <= own.qpc { continue }
+        hours += 1
+        seconds += (qpc - own.qpc).to_f64() / frequency.to_f64()
+    }
+    if seconds > 0.0 {
+        say("consecutive_witness_hours=$hours witness_seconds=${game.text.fixed(seconds, 3)} game_hours_per_second=${game.text.fixed(hours.to_f64() / seconds, 3)}")
+    } else {
+        say("game_hours_per_second=unavailable (no consecutive clock witnesses with a valid frequency)")
+    }
+}
+
+/// The characters of an hour whose token or name contains `needle`.
+pub fn characters(path: str, needle: str, hour: i32, branch: u64, say: str -> ()) needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    defer on.close()
+    let held = record.session.RecordedCampaign.of(on, mut unpacker) catch { why => fail failed("$path: ${why.text()}") }
+    let .Some(at) = held.spans.find_index({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour }) else { fail failed("branch $branch, hour $hour is a gap: ${reason_of_gap(held, branch, hour)}") }
+    if needle.is_empty() { fail failed("--characters needs a nonempty substring") }
+    let table = record.tables.Table.Characters
+    if !table.is_recorded_in(held.capture_mode) { fail failed("hour $hour ${table.name()} is not recorded in a ${if held.capture_mode == .Full { "full" } else { "map" }} recording") }
+    let reads = [record.derive.Reads { table, columns: CHARACTER_COLUMNS }, record.derive.Reads { table: .LexicalTokens, columns: "*" }]
+    let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, record.file.RunHour { run: held.spans[at].run, hour })
+    let rows: Vec<record.tables.domains.intelligence.CharacterRow> = frame.complete() catch { record.Invalid { why } => fail failed(why) }
+    let sought = std.bytes.of_str(needle)
+    let lines = [line_of(frame, row) for row in rows if std.bytes.rfind(row.token, sought).is_some() || std.bytes.rfind(row.name, sought).is_some()]
+    say("characters branch=$branch hour=$hour matching ${game.text.quoted(needle)}: ${lines.len()}")
+    for line in lines { say(line) }
+}
+
+priv const CHARACTER_COLUMNS: str = "country name token template_present template_tag template_file template_line template_generated"
+
+priv fn line_of(frame: record.derive.Frame, row: record.tables.domains.intelligence.CharacterRow) -> str {
+    let found: Result<Option<record.tables.domains.politics.LexicalTokenRow>, record.Invalid> = try frame.find_by(row.template_tag.to_u64())
+    let literal = match found {
+        .Ok(.Some(token)) => quoted_bytes(token.literal)
+        .Ok(.None) => "not in LexicalTokens"
+        .Err(record.Invalid { why }) => "LexicalTokens unreadable: $why"
+    }
+    let named = "character id=${row.id} country=${row.country} token=${quoted_bytes(row.token)} name=${quoted_bytes(row.name)}"
+    "$named template_present=${row.template_present} template_tag=${row.template_tag} ($literal) template_file=${quoted_bytes(row.template_file)} template_line=${row.template_line} template_generated=${row.template_generated}"
+}
+
+/// Why no run holds the hour, as far as anybody noted it.
+fn reason_of_gap(held: record.session.RecordedCampaign, branch: u64, hour: i32) -> str {
+    let reasons: Vec<str> = []
+    for gap in held.records.gaps { if gap.branch == branch && gap.first_hour <= hour && hour <= gap.last_hour && gap.reason != "" { reasons.push(gap.reason.clone()) } }
+    for stop in held.records.stops {
+        let is_before = if stop.last_hour is .Some(last) { last < hour } else { true }
+        if stop.branch == branch && is_before && stop.reason != "" { reasons.push(stop.reason.clone()) }
+    }
+    if reasons.is_empty() { "hour was not recorded" } else { std.text.join(reasons, "; ") }
+}

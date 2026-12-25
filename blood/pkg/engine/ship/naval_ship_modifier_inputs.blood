@@ -75,7 +75,7 @@ priv struct KeptLocation { relation: Option<Source>, terrain: u64, terrain_name:
 @derive(Copy)
 priv struct TerrainTerms { modifier: u64, weights: [i64; 2], movement: i64 }
 
-/// What an officer attached to a task force adds, the terms at `definition + 0xe0`.
+/// What an officer attached to a task force adds, the terms at `TaskForceMission.SOURCE_MODIFIERS` of each definition.
 @derive(Copy)
 priv struct AttachedOfficer {}
 priv const OFFICER_INFLUENCE: engine.memory.Field<AttachedOfficer, u64> = engine.memory.Field { offset: 0x40 }

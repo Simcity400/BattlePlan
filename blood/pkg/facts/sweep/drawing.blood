@@ -1,0 +1,230 @@
+/// Lines over time that no single column holds. They are drawn hour by hour, but only through the hours that a chart shows.
+namespace facts.sweep
+
+/// What makes the lines of a dataset. Each stretch of hours gets one of its own, and what it shows at an hour follows from that hour, the
+/// one before it in the run, and what it is lent.
+@deriver(sys.cases.derive_cases)
+pub trait Drawing {
+    /// Every column it looks at.
+    fn looks_at(drawing: Self) -> Vec<facts.kit.Field>
+    /// Called for the first hour of the stretch and for each hour in which a table comes that could not be told before, when everything is
+    /// new (`past.whole`), and for each hour in which something moved that it reads. It puts in what may have changed: a reading equal to
+    /// the one before is dropped, and a line that is gone gets `.Absent`. When everything is new it puts in every line. The tables may be
+    /// turned back by one hour (`past.go_to`). `found`, `entry`: what was found in the run and what the line brought into it, never kept.
+    /// When nobody made them ready they hold nothing, and a drawing that needs them says so with `out.blind`.
+    fn put_lines(mut drawing: Self, found: facts.all.Found, entry: facts.all.Entry, mut past: Past, mut out: facts.kit.Points)
+    /// The next hour in which it is asked although nothing moves, or the largest number there is.
+    fn wake(drawing: Self) -> i32 { let _ = drawing; std.i32.MAX }
+}
+
+/// Draws hours of a run. They begin with everything new, and with the tables of the hour before them where the run has them. In the hours
+/// that something damaged answers for, its table stands as not available, as when one of them is asked alone. Fails only when the recording
+/// was written anew.
+pub fn draw_run<D: Drawing>(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, found: facts.all.Found, entry: facts.all.Entry, mut drawing: D, mut out: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return }
+    let start = std.num.max(held.directory.first, first.saturating_sub(1))
+    let Led { tables, ways, lost, is_damaged } = lead(on, kept, held, facts.kit.wanted(drawing.looks_at()), start, last)?
+    out.lost = out.lost || lost
+    out.is_damaged = out.is_damaged || is_damaged
+    let past = Past.new(move tables)
+    let hour = std.num.max(start, first)
+    let is_new = true
+    while hour <= last {
+        past.begin(hour, start)
+        for table in 0..ways.len() { if ways[table].go_to(table, hour, mut past) { is_new = true } }
+        past.whole = is_new
+        past.settle()
+        out.hour = hour
+        if is_new { out.start_over() }
+        is_new = false
+        drawing.put_lines(found, entry, mut past, mut out)
+        out.end_hour()
+        past.forget(hour)
+        let next = std.num.max(facts.sweep.Drawing.wake(drawing), hour.saturating_add(1))
+        for way in ways { next = std.num.min(next, way.next_hour()) }
+        if next == hour { return }
+        hour = next
+    }
+}
+
+/// Hours through which a table can be told: its cells in the first of them, and all their changes up to the last.
+priv struct Leg { first: i32, last: i32, cells: facts.kit.TableAt, changes: Vec<PlaneSteps> }
+priv struct PlaneSteps { plane: u32, steps: record.hour.ColumnSteps }
+/// A table on its way through the hours. `stands`: from which hour on it stands how, of which `stood` are done. `begun`: how many of the legs
+/// have begun; `done`: how many changes of the last of these are taken, by its lists. Between two legs the table has no values, or
+/// something damaged answers for it.
+priv struct Way { stands: Vec<(i32, facts.kit.Stand)>, stood: u64, legs: Vec<Leg>, begun: u64, done: Vec<u64> }
+/// The tables as they are in the first hour, and what takes each of them through the others.
+priv struct Led { tables: Vec<facts.kit.TableAt>, ways: Vec<Way>, lost: bool, is_damaged: bool }
+
+priv fn lead(on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, wanted: [facts.kit.Wanted], first: i32, last: i32) -> Led needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let legs: Vec<Vec<Leg>> = [[] for _ in wanted]
+    let comes: Vec<i32> = [comes_in(run.directory, table, first, last) for table in wanted]
+    let torn: Vec<u64> = []
+    // Nearly all tables are there in the first hour, so they are read together.
+    for hour in turns_within(comes, first, last) {
+        let own: Vec<u64> = [table for table in 0..wanted.len() if comes[table] == hour]
+        let wishes: Vec<record.hour.Wish> = [wish_for(run.directory, wanted[table], hour, last) for table in own]
+        let next: u64 = 0
+        for steps in move record.hour.steps(on, kept, wishes, run.directory.run, hour, last) {
+            let table = own[next]
+            next += 1
+            let made = leg_of(on, kept, wanted[table], move steps)?
+            match move made { .Some(leg) => legs[table].push(move leg), .None => torn.push(table) }
+        }
+    }
+    let (lost, is_damaged) = (false, false)
+    for table in torn {
+        let told = legible(on, run, wanted[table], comes[table], last)?
+        lost = lost || told.lost
+        is_damaged = is_damaged || told.is_damaged
+        for (from, end) in told.hours {
+            for steps in move record.hour.steps(on, kept, [wish_for(run.directory, wanted[table], from, end)], run.directory.run, from, end) {
+                let made = leg_of(on, kept, wanted[table], move steps)?
+                // It was there a moment ago.
+                match move made { .Some(leg) => legs[table].push(move leg), .None => lost = true }
+            }
+        }
+    }
+    let led = Led { tables: [], ways: [], lost, is_damaged }
+    let next: u64 = 0
+    for own in move legs {
+        let table = wanted[next].table
+        next += 1
+        let stands = stands_of(run.directory, table, own, first, last)
+        let cells = facts.kit.TableAt.nothing(table, stands[0].1)
+        cells.is_in_run = run.directory.table(.Recorded(table)) is .Some(_)
+        let way = Way { stands, stood: 1, legs: move own, begun: 0, done: [] }
+        if !way.legs.is_empty() && way.legs[0].first == first {
+            std.mem.swap(mut way.legs[0].cells, mut cells)
+            way.begin()
+        }
+        led.tables.push(move cells)
+        led.ways.push(move way)
+    }
+    led
+}
+
+/// The first of some hours in which the run says that it has values of a table, or `NOTHING_LEFT`. It has none for whoever reads a column
+/// that the recording has in another form.
+priv fn comes_in(run: record.file.RunDirectory, wanted: facts.kit.Wanted, first: i32, last: i32) -> i32 {
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return NOTHING_LEFT }
+    if facts.kit.is_strange(directory, wanted) { return NOTHING_LEFT }
+    if facts.kit.stand_of(directory.standing_at(first)).has_rows() { return first }
+    for held in directory.standings { if held.from > first && held.from <= last && facts.kit.stand_of(held.standing).has_rows() { return held.from } }
+    NOTHING_LEFT
+}
+/// Where a table is whole at first and there only in part later, the marks which of its rows were read are wished as a column.
+priv fn wish_for(run: record.file.RunDirectory, wanted: facts.kit.Wanted, first: i32, last: i32) -> record.hour.Wish {
+    let fields: Vec<record.file.Field> = [record.file.Field.Value(field.column) for field in wanted.fields]
+    if run.table(.Recorded(wanted.table)) is .Some(directory) {
+        let is_later_in_part = directory.standings.any({ held => held.from > first && held.from <= last && facts.kit.stand_of(held.standing) == .InPart })
+        if is_later_in_part && directory.truncatable && directory.column(.Read) is .Some(_) && facts.kit.stand_of(directory.standing_at(first)) == .Complete { fields.push(.Read) }
+    }
+    record.hour.Wish { table: .Recorded(wanted.table), fields, rows: .All }
+}
+/// What was read of `wish_for`, or nothing when it could not be read. Fails when the recording was written anew.
+priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.kit.Wanted, move steps: record.hour.Steps) -> Option<Leg> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if steps.start.standing is .Unreadable(damage) {
+        if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+        return .None
+    }
+    let record.hour.Steps { start, through, alive, read, columns, .. } = move steps
+    let marks = move read
+    if columns.len() > wanted.fields.len() {
+        start.read = (try start.columns.pop()).ok()
+        marks = (try columns.pop()).ok()
+    }
+    let changes: Vec<PlaneSteps> = [PlaneSteps { plane: ALIVE, steps: move alive }]
+    match move marks { .Some(own) => changes.push(PlaneSteps { plane: MARKS, steps: move own }), .None => () }
+    let plane: u32 = 0
+    for column in move columns {
+        changes.push(PlaneSteps { plane, steps: move column })
+        plane += 1
+    }
+    let first = start.at.hour
+    let cells = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
+    let put = try facts.kit.table_of(on, kept, wanted, move start, mut cells)
+    if put is .Err(why) {
+        if why is .Superseded { .. } { fail why }
+        return .None
+    }
+    cells.show_only(wanted.fields)
+    .Some(Leg { first, last: through, cells, changes })
+}
+/// From which hour on a table stands how. Where the run says that it has values and no leg tells them, it is not available.
+priv fn stands_of(run: record.file.RunDirectory, table: u16, legs: [Leg], first: i32, last: i32) -> Vec<(i32, facts.kit.Stand)> {
+    let .Some(directory) = run.table(.Recorded(table)) else { return [(first, .Unavailable)] }
+    let looked: Vec<i32> = [first]
+    for held in directory.standings { looked.push(held.from) }
+    for leg in legs {
+        looked.push(leg.first)
+        looked.push(leg.last.saturating_add(1))
+    }
+    let stands: Vec<(i32, facts.kit.Stand)> = []
+    let (next, own): (u64, facts.kit.Stand) = (0, .Complete)
+    for hour in turns_within(looked, first, last) {
+        while next < directory.standings.len() && directory.standings[next].from <= hour {
+            own = facts.kit.stand_of(directory.standings[next].standing)
+            next += 1
+        }
+        let stand: facts.kit.Stand = if own.has_rows() && !legs.any({ leg => leg.first <= hour && hour <= leg.last }) { .Unavailable } else { own }
+        if stands.is_empty() || stands[stands.len() - 1].1 != stand { stands.push((hour, stand)) }
+    }
+    stands
+}
+
+priv fn Way.begin(mut way: Way) {
+    way.done = [0 for _ in way.legs[way.begun].changes]
+    way.begun += 1
+}
+/// Takes a table on to an hour. True when a leg begins there.
+priv fn Way.go_to(mut way: Way, table: u64, hour: i32, mut past: Past) -> bool {
+    while way.stood < way.stands.len() && way.stands[way.stood].0 <= hour {
+        past.stand(table, way.stands[way.stood].1)
+        way.stood += 1
+    }
+    let begins = way.begun < way.legs.len() && way.legs[way.begun].first <= hour
+    if begins {
+        past.lay(table, way.legs[way.begun].cells)
+        way.begin()
+    }
+    if way.begun == 0 { return false }
+    let leg: view Leg = way.legs[way.begun - 1]
+    for list in 0..leg.changes.len() { past.follow(table, leg.changes[list], mut way.done[list], hour) }
+    begins
+}
+/// Takes the changes up to an hour, of which `done` were taken before.
+priv fn Past.follow(mut past: Past, table: u64, changes: PlaneSteps, mut done: u64, hour: i32) {
+    while done < changes.steps.steps.len() && changes.steps.steps[done].hour <= hour {
+        let step = changes.steps.steps[done]
+        done += 1
+        // A row that has no key cannot be asked for.
+        if step.place.to_u64() < past.tables.held[table].keys.len() { past.change(table, changes.plane, Change { hour: step.hour, row: step.place, state: step.state, number: step.number }, changes.steps.bytes(step)) }
+    }
+}
+/// The next hour in which something of the table is another one.
+priv fn Way.next_hour(way: Way) -> i32 {
+    let next = if way.stood < way.stands.len() { way.stands[way.stood].0 } else { NOTHING_LEFT }
+    if way.begun < way.legs.len() { next = std.num.min(next, way.legs[way.begun].first) }
+    if way.begun == 0 { return next }
+    let leg: view Leg = way.legs[way.begun - 1]
+    for list in 0..leg.changes.len() {
+        // Whether a row was read counts only where some were not.
+        if leg.changes[list].plane == MARKS && way.stands[way.stood - 1].1 != .InPart { continue }
+        let steps = leg.changes[list].steps.steps.view_of()
+        if way.done[list] < steps.len() { next = std.num.min(next, steps[way.done[list]].hour) }
+    }
+    next
+}
+
+/// What the lines hold at a single hour: a row for each, with the upper and the lower half of the line's key as its key.
+pub fn rows_of<D: Drawing>(tables: facts.kit.Tables, found: facts.all.Found, entry: facts.all.Entry, mut drawing: D, scales: [value.number.Scale], at: record.file.RunHour) -> facts.kit.Answer {
+    let past = Past.new(tables.held_copy())
+    past.begin(at.hour, at.hour)
+    let points = facts.kit.Points.new(at.hour, at.hour, .None)
+    points.start_over()
+    drawing.put_lines(found, entry, mut past, mut points)
+    points.end_hour()
+    points.rows(scales, at)
+}

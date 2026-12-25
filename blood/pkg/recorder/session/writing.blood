@@ -1,0 +1,450 @@
+/// Writes the recordings of a session while the game runs, saves and discards campaigns that the game has left, and goes over into the
+/// end of the session. In the helper, on one task; only compactions are laid out beside it.
+namespace recorder.session
+
+/// What the writer of a session knows beside the recordings themselves.
+struct Writing {
+    root: str
+    places: publish.session.Places
+    settings: str
+    /// Nothing where every campaign is saved and nobody is told.
+    asks: bool
+    now: Looked
+    is_resting: bool
+    is_promoted: bool
+    /// The names are wanted once.
+    names_asked: bool
+    requests: Vec<Choice>
+    /// Campaigns that the game has left and that may have a recording from before this session.
+    left: Vec<str>
+    game_saves: Vec<GameSaved>
+    loans: Loans
+    closing: Vec<Closing>
+    settled: Vec<SettledCampaign>
+    recordings: Vec<OfCampaign>
+    told_pause: bool
+}
+/// What was told last of a campaign that waits.
+struct SettledCampaign {
+    campaign: str
+    unsaved: publish.session.Unsaved
+    waiting: Option<WaitingNews>
+    is_undecided: bool
+    has_failed: bool
+}
+
+/// `order.now.left` are the campaigns that were left before: the collector has heard of those already.
+fn Writing.of(order: WriteOrder) -> Writing {
+    let left: Vec<str> = []
+    for own in order.now.left { if own.is_admitted && !left.contains(own.campaign) { left.push(own.campaign.clone()) } }
+    Writing {
+        root: order.root.clone(), places: publish.session.Places { session: order.session.clone(), recordings: order.recordings.clone() }, settings: order.settings.clone(), asks: order.saves.is_some(), now: order.now.clone()
+        is_resting: false, is_promoted: false, names_asked: order.now.wants_names, requests: [], left, game_saves: [], loans: Loans.none(), closing: [], settled: [], recordings: [], told_pause: false
+    }
+}
+priv fn Writing.saves(writing: Writing) -> bool { !writing.asks || writing.now.saves_by_itself }
+/// A recording that can't be gone on with was met: then nothing is saved by itself any more.
+fn is_refusal_noted(session: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path_in(session, record.witness.NOT_CONTINUED_FILE_NAME)) ?? true }
+
+fn tell(news: News) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(news_line(news)) }
+
+fn lent_texts(texts: Option<content.texts.localisation.Localisation>) -> Option<view content.texts.localisation.Localisation> from { texts } { if texts is .Some(held) { .Some(held) } else { .None } }
+
+/// Follows what the recorder has said meanwhile.
+priv fn Writing.take_orders(mut writing: Writing, inbox: Inbox, pace: record.session.Pace) needs { Helping } {
+    while inbox.look() is .Some(order) {
+        match order {
+            .Look(now) => writing.look(now)
+            .GameSaved(saved) => writing.game_saves.push(saved.clone())
+            .SetAside(choices) => for choice in choices { writing.requests.push(choice.clone()) }
+            .Promote => writing.promote(pace)
+            .Rest => {
+                // What comes behind it is for the end.
+                writing.promote(pace)
+                writing.is_resting = true
+                return
+            }
+            _ => std.sys.Stdio.eprintln("The recorder's helper was told something out of turn while it writes a session.")
+        }
+    }
+    if inbox.is_over() { writing.is_resting = true }
+}
+priv fn Writing.promote(mut writing: Writing, pace: record.session.Pace) needs { Helping } {
+    writing.is_promoted = true
+    pace.promote()
+}
+priv fn Writing.look(mut writing: Writing, now: Looked) needs { Helping } {
+    for left in now.left {
+        if left.is_admitted && !writing.left.contains(left.campaign) { writing.left.push(left.campaign.clone()) }
+        match (try writing.loans.close(writing.places.session, left.campaign, left.load)) {
+            .Ok(closing) => writing.closing.push(closing)
+            .Err(refused) => std.sys.Stdio.eprintln("Campaign ${left.campaign} saves after the next hour: ${refused.why}")
+        }
+    }
+    if now.wants_names { writing.names_asked = true }
+    writing.now = now.clone()
+}
+/// Nobody will answer any more what the collector was asked at the end of a campaign.
+priv fn Writing.end_closing(mut writing: Writing) needs { Helping } {
+    for closing in writing.closing {
+        if closing.is_settled() { continue }
+        closing.tell("close cancelled: the capture ended first")
+        let _ = try closing.request.give_back()
+    }
+    writing.closing = []
+}
+
+/// How many segments of the journals lie there that nobody has taken over.
+priv fn backlog_of(session: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for entry in std.sys.Fs.list(session) ?? [] {
+        if !(entry.kind is .Dir) { continue }
+        for file in std.sys.Fs.list(path_in(session, entry.name)) ?? [] { if file.name.ends_with(".h4j") { count += 1 } }
+    }
+    count
+}
+/// How far the writer is behind, looked at once a second.
+struct Lag { is_behind: bool, defers: bool, looked: u64 }
+/// Behind from two segments or four megabytes on, and until less than one megabyte is left. Compactions wait from six segments on until
+/// three are left.
+fn Lag.weigh(mut lag: Lag, backlog: u64, unread: u64) {
+    lag.is_behind = backlog >= 2 || unread >= if lag.is_behind { 1u64 << 20 } else { 4u64 << 20 }
+    lag.defers = if lag.defers { backlog > 3 } else { backlog >= 6 }
+}
+fn Lag.rhythm(lag: Lag) -> publish.live.Rhythm {
+    let rhythm = if lag.is_behind { publish.live.CATCHING_UP } else { publish.live.WHILE_PLAYING }
+    publish.live.Rhythm { cadence: rhythm.cadence, compacts: rhythm.compacts, defers: lag.defers }
+}
+
+priv const LOOK_AGAIN: u64 = SECOND
+priv const REST: u64 = 25 * MILLISECOND
+
+/// Writes until the recorder says `Rest`. Comes back with the game's texts, if they could be read.
+priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move taken: Taken, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) -> Option<content.texts.localisation.Localisation> needs { Helping } {
+    let texts: Option<content.texts.localisation.Localisation> = .None
+    let held: Option<Taken> = .Some(move taken)
+    // Whether it is still there: the option itself can't be asked, for what lies in it can't be copied.
+    let is_held = true
+    let lag = Lag { is_behind: false, defers: false, looked: std.sys.Clock.now() }
+    let looked_for_texts: u64 = 0
+    let worked: u64 = 0
+    live.rhythm = lag.rhythm()
+    writing.take_orders(inbox, lent.pace)
+    while !writing.is_resting {
+        let now = std.sys.Clock.now()
+        if !writing.is_promoted && now.saturating_sub(lag.looked) >= LOOK_AGAIN {
+            lag.looked = now
+            lag.weigh(backlog_of(writing.places.session), live.unread_bytes())
+            lent.pace.set_behind(lag.is_behind)
+            live.rhythm = lag.rhythm()
+        }
+        if is_held && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
+            looked_for_texts = now
+            let verdict = content_verdict(writing.places.session)
+            if !(verdict is .Awaited) {
+                texts = read_and_close(std.mem.replace(mut held, .None), identity, verdict)
+                is_held = false
+            }
+        }
+        let game_saves: Vec<GameSaved> = std.mem.replace(mut writing.game_saves, [])
+        for saved in game_saves { live.game_saved(saved.campaign, saved.hour) }
+        let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
+        let (saves, is_promoted, yield_at) = (writing.saves(), writing.is_promoted, lag.looked + LOOK_AGAIN)
+        let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
+        let grew = false
+        match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && std.sys.Clock.now() >= yield_at) })) {
+            .Ok(more) => grew = more
+            .Err(refused) => {
+                if !writing.told_pause { std.sys.Stdio.eprintln("Writing the recordings paused: ${refused.why}") }
+                writing.told_pause = true
+            }
+        }
+        lent.pace.count(.Drain, since)
+        writing.tell_recordings(live)
+        if writing.names_asked {
+            writing.names_asked = false
+            tell(.Names(writing.names(mut live, naming, lent)))
+        }
+        worked += sys.process.thread_ns().saturating_sub(before)
+        if writing.asks {
+            let settled = try writing.settle(mut live, naming, lent, inbox)
+            if settled is .Err(refused) { std.sys.Stdio.eprintln("Set-aside campaigns could not be looked at: ${refused.why}") }
+        }
+        let open: Vec<Closing> = []
+        for closing in writing.closing { if !closing.is_settled() { open.push(closing.clone()) } }
+        writing.closing = open
+        if !grew && !inbox.has_news() && (is_promoted || std.sys.Clock.now() < yield_at) { std.sys.Clock.sleep(std.time.nanos(REST)) }
+        writing.take_orders(inbox, lent.pace)
+    }
+    writing.end_closing()
+    if is_held { texts = read_and_close(std.mem.replace(mut held, .None), identity, content_verdict(writing.places.session)) }
+    if move held is .Some(rest) { rest.close() }
+    say("Live writer: lifetime_cpu_s=${game.text.fixed(worked.to_f64() / 1e9, 3)}")
+    texts
+}
+/// Reads the texts and lets go of the installation. Without them countries are called by their tags.
+priv fn read_and_close(move held: Option<Taken>, identity: Option<record.identity.Identity>, verdict: Verdict) -> Option<content.texts.localisation.Localisation> needs { Helping } {
+    let .Some(taken) = move held else { return .None }
+    let texts: Option<content.texts.localisation.Localisation> = .None
+    if identity is .Some(identity) {
+        match move (try taken.read_texts(identity, verdict)) {
+            .Ok(read) => texts = .Some(move read)
+            .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: the localisation could not be read: ${refused.why}")
+        }
+    }
+    taken.close()
+    texts
+}
+
+/// Tells where the campaigns are written, when that has changed.
+priv fn Writing.tell_recordings(mut writing: Writing, live: publish.session.Live) needs { Helping } {
+    let changed = false
+    for (campaign, path) in live.recordings() {
+        let at = writing.recordings.find_index({ own => own.campaign == campaign })
+        if at is .Some(at) {
+            if writing.recordings[at].text == path { continue }
+            writing.recordings[at].text = path.clone()
+        } else {
+            writing.recordings.push(OfCampaign { campaign: campaign.clone(), text: path.clone() })
+        }
+        changed = true
+    }
+    if changed { tell(.Recordings(writing.recordings.clone())) }
+}
+/// What the recordings of this session, and those that wait in the same folder, would be called.
+priv fn Writing.names(writing: Writing, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent) -> Vec<OfCampaign> needs { Helping } {
+    let names: Vec<OfCampaign> = []
+    for (campaign, name) in live.names(writing.places, naming, lent) { names.push(OfCampaign { campaign: campaign.clone(), text: name.clone() }) }
+    let others: std.BTreeSet<str> = std.BTreeSet.new()
+    for session in session_folders(writing.root) {
+        for waiting in waiting_campaigns(session) { if record.settings.same_path(waiting.target, writing.places.recordings) && !names.any({ own => own.campaign == waiting.campaign }) { let _ = others.insert(waiting.campaign.clone()) } }
+    }
+    for campaign in others.to_vec_cloned() { if publish.session.waiting_name(writing.places.recordings, campaign, naming) is .Some(named) { names.push(OfCampaign { campaign: campaign.clone(), text: named.name.clone() }) } }
+    names
+}
+
+// Campaigns that the game has left.
+
+/// Of several choices for a campaign the last one, in the order in which those came.
+fn latest_choices(requests: [Choice]) -> Vec<Choice> {
+    let latest: Vec<Choice> = []
+    for at in 0..requests.len() {
+        let is_last = true
+        for later in requests[at + 1..] { if later.campaign == requests[at].campaign { is_last = false } }
+        if is_last { latest.push(requests[at].clone()) }
+    }
+    latest
+}
+priv const RECORDED_AGAIN: str = "it is being recorded again; save or discard it once the game leaves it"
+priv fn not_settled(campaign: str, why: str) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: .None, failed: .Some(why.clone()) } }
+priv fn was_saved(campaign: str, recording: Option<str>) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: false, recording: recording.clone(), failed: .None } }
+priv fn was_discarded(campaign: str) -> SettledNews { SettledNews { campaign: campaign.clone(), discarded: true, recording: .None, failed: .None } }
+
+priv fn Writing.waiting_list(writing: Writing) -> Vec<WaitingNews> {
+    let list: Vec<WaitingNews> = []
+    for own in writing.settled { if own.waiting is .Some(waiting) { list.push(waiting.clone()) } }
+    list.sort_by { a, b => a.campaign.cmp(b.campaign) }
+    list
+}
+priv fn Writing.settled_at(writing: Writing, campaign: str) -> Option<u64> { writing.settled.find_index({ own => own.campaign == campaign }) }
+priv fn Writing.note(mut writing: Writing, move settled: SettledCampaign) { if writing.settled_at(settled.campaign) is .Some(at) { writing.settled[at] = settled } else { writing.settled.push(settled) } }
+priv fn Writing.requeue(mut writing: Writing, choice: Choice) {
+    if writing.requests.any({ own => own.campaign == choice.campaign }) { return }
+    let kept: Vec<Choice> = [choice.clone()]
+    for own in writing.requests { kept.push(own.clone()) }
+    writing.requests = kept
+}
+
+/// Has the collector let go of a campaign. False when it can't be saved now; then the collector has got everything back that was lent.
+priv fn Writing.borrow(mut writing: Writing, campaign: str, inbox: Inbox) -> bool needs { Helping } {
+    let session = writing.places.session.clone()
+    if writing.loans.lent(session, campaign) is .Some(earlier) {
+        if (try writing.loans.retake(earlier, { => inbox.is_rest_asked() })) is .Err(refused) {
+            std.sys.Stdio.eprintln("Campaign $campaign cannot be saved now: ${refused.why}")
+            return false
+        }
+    }
+    let released = try writing.loans.release(session, campaign, { => inbox.is_rest_asked() })
+    if released is .Err(refused) {
+        std.sys.Stdio.eprintln("Campaign $campaign cannot be saved now: ${refused.why}")
+        writing.give_back(campaign, inbox)
+        return false
+    }
+    true
+}
+priv fn Writing.give_back(mut writing: Writing, campaign: str, inbox: Inbox) needs { Helping } {
+    let session = writing.places.session.clone()
+    // The second time only when the first one failed.
+    for is_second in [false, true] {
+        let .Some(loan) = writing.loans.lent(session, campaign) else { return }
+        let retaken = try writing.loans.retake(loan, { => inbox.is_rest_asked() })
+        if retaken is .Err(refused) { std.sys.Stdio.eprintln(if is_second { "The collector could not hold its history again: ${refused.why}" } else { "The collector could not hold campaign $campaign's history again: ${refused.why}" }) }
+    }
+}
+
+fn discard_unsaved(mut live: publish.session.Live, root: str, places: publish.session.Places, campaign: str) needs { System } fails { publish.Failed } {
+    if live.discard(places, campaign, .Unsaved)? { unlist_waiting_sessions(root, places.recordings, campaign, .None)? } else { discard_recording(root, places.recordings, campaign)? }
+}
+priv fn Writing.save(writing: Writing, mut live: publish.session.Live, campaign: str, naming: publish.session.Naming, lent: publish.live.Lent) -> Option<str> needs { Helping } fails { publish.Failed } {
+    let saved = live.save(writing.places, campaign, naming, lent)?
+    unlist_waiting_sessions(writing.root, writing.places.recordings, campaign, .Some(writing.places.session.clone()))?
+    saved
+}
+
+/// Carries out what was chosen for campaigns that the game has left, saves the others when they are saved by themselves, and tells what
+/// has changed. Nothing is looked at twice while nothing changes.
+priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent, inbox: Inbox) needs { Helping } fails { publish.Failed } {
+    let asked_for: Vec<Choice> = std.mem.replace(mut writing.requests, [])
+    let requests = latest_choices(asked_for)
+    let done: Vec<SettledNews> = []
+    let campaigns = live.unsaved_campaigns()
+    let before = writing.settled.len()
+    writing.settled.retain { own => campaigns.contains(own.campaign) }
+    let changed = writing.settled.len() != before
+    let saves = writing.saves()
+    for campaign in campaigns {
+        let asked: Option<bool> = .None
+        for own in requests { if own.campaign == campaign { asked = .Some(own.discard) } }
+        if writing.now.loaded == .Some(campaign.clone()) {
+            if writing.settled_at(campaign).is_some() {
+                writing.settled.retain { own => own.campaign != campaign }
+                changed = true
+            }
+            if asked.is_some() {
+                requests.retain { own => own.campaign != campaign }
+                done.push(not_settled(campaign, RECORDED_AGAIN))
+            }
+            continue
+        }
+        let .Some(unsaved) = live.unsaved(campaign) else { continue }
+        if asked.is_none() && writing.settled_at(campaign) is .Some(at) {
+            let waits_decided = !writing.settled[at].has_failed && writing.settled[at].waiting.is_some() && !writing.settled[at].is_undecided
+            if !(waits_decided && saves) && writing.settled[at].unsaved == unsaved { continue }
+        }
+        changed = true
+        requests.retain { own => own.campaign != campaign }
+        if asked == .Some(true) {
+            if !writing.borrow(campaign, inbox) {
+                writing.requeue(Choice { campaign: campaign.clone(), discard: true })
+                continue
+            }
+            let discarded = try discard_unsaved(mut live, writing.root, writing.places, campaign)
+            writing.give_back(campaign, inbox)
+            writing.settled.retain { own => own.campaign != campaign }
+            done.push(if discarded is .Err(refused) { not_settled(campaign, refused.why) } else { was_discarded(campaign) })
+            continue
+        }
+        let is_saving = (asked == .Some(false) || saves) && !unsaved.is_undecided
+        let waiting = WaitingNews { campaign: campaign.clone(), hours: unsaved.hours, first_hour: unsaved.first_hour, last_hour: unsaved.last_hour, is_saving }
+        if is_saving {
+            writing.note(SettledCampaign { campaign: campaign.clone(), unsaved: unsaved.clone(), waiting: .Some(waiting.clone()), is_undecided: false, has_failed: false })
+            tell(.SetAside(SetAsideNews { waiting: .Some(writing.waiting_list()), done: [] }))
+            if !writing.borrow(campaign, inbox) {
+                // Nothing is known of it, so the next look takes it up again.
+                let nothing = publish.session.Unsaved { hours: 0, first_hour: .None, last_hour: .None, bytes: 0, is_undecided: false }
+                writing.note(SettledCampaign { campaign: campaign.clone(), unsaved: nothing, waiting: .Some(waiting), is_undecided: false, has_failed: false })
+                if asked is .Some(discard) { writing.requeue(Choice { campaign: campaign.clone(), discard }) }
+                continue
+            }
+            let saved = try writing.save(mut live, campaign, naming, lent)
+            writing.give_back(campaign, inbox)
+            match saved {
+                .Ok(recording) => {
+                    writing.note(SettledCampaign { campaign: campaign.clone(), unsaved, waiting: .None, is_undecided: false, has_failed: false })
+                    done.push(was_saved(campaign, recording))
+                }
+                .Err(refused) => {
+                    let kept = waiting.clone()
+                    kept.is_saving = false
+                    writing.note(SettledCampaign { campaign: campaign.clone(), unsaved, waiting: .Some(kept), is_undecided: false, has_failed: true })
+                    done.push(not_settled(campaign, refused.why))
+                }
+            }
+            continue
+        }
+        if asked == .Some(false) && unsaved.is_undecided { done.push(not_settled(campaign, "it can be saved once recording stops")) }
+        let is_undecided = unsaved.is_undecided
+        writing.note(SettledCampaign { campaign: campaign.clone(), unsaved, waiting: .Some(waiting), is_undecided, has_failed: false })
+    }
+    if saves && !is_refusal_noted(writing.places.session) {
+        let gone: Vec<str> = std.mem.replace(mut writing.left, [])
+        for campaign in gone {
+            if campaigns.contains(campaign) { continue }
+            if writing.now.loaded == .Some(campaign.clone()) || !writing.borrow(campaign, inbox) {
+                writing.left.push(campaign.clone())
+                continue
+            }
+            let saved = try save_if_present(writing.root, writing.places.recordings, campaign, naming)
+            writing.give_back(campaign, inbox)
+            match saved {
+                .Ok(.Some(found)) => done.push(was_saved(campaign, .Some(found.path.clone())))
+                .Ok(.None) => ()
+                .Err(refused) => done.push(not_settled(campaign, refused.why))
+            }
+        }
+    }
+    for own in requests {
+        if writing.now.loaded == .Some(own.campaign.clone()) {
+            done.push(not_settled(own.campaign, RECORDED_AGAIN))
+            continue
+        }
+        if !writing.borrow(own.campaign, inbox) {
+            writing.requeue(own)
+            continue
+        }
+        if own.discard {
+            let discarded = try discard_unsaved(mut live, writing.root, writing.places, own.campaign)
+            writing.give_back(own.campaign, inbox)
+            done.push(if discarded is .Err(refused) { not_settled(own.campaign, refused.why) } else { was_discarded(own.campaign) })
+        } else {
+            let saved = try save_recording(writing.root, writing.places.recordings, own.campaign, naming)
+            writing.give_back(own.campaign, inbox)
+            done.push(match saved { .Ok(found) => was_saved(own.campaign, .Some(found.path.clone())), .Err(refused) => not_settled(own.campaign, refused.why) })
+        }
+    }
+    if changed || !done.is_empty() { tell(.SetAside(SetAsideNews { waiting: if changed { .Some(writing.waiting_list()) } else { .None }, done })) }
+}
+
+/// A whole session: its facts, its hours, its end.
+fn write_session(order: WriteOrder, move taken: Taken, inbox: Inbox) needs { Helping } {
+    let (pace, beside, exit) = (record.session.Pace.new(), publish.live.Beside.new(), record.settings.Exit.new())
+    let installed = order.installation.options()
+    scope {
+        let works = fork { beside.work(pace) }
+        let lent = publish.live.Lent { pace, beside: .Some(beside), installed }
+        run_session(order, move taken, inbox, lent, exit)
+        beside.end()
+        works.join_ok()
+    }
+    beside.close()
+    pace.close()
+    exit.close()
+}
+priv fn run_session(order: WriteOrder, move taken: Taken, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
+    let writing = Writing.of(order)
+    give_back_left_over(order.session)
+    let read = try session_identity(order.session)
+    let identity: Option<record.identity.Identity> = if read is .Ok(own) { .Some(own.clone()) } else { .None }
+    let facts: Result<str, str> = .Err("the session's configuration can't be read")
+    if identity is .Some(own) {
+        let packed = try taken.pack_facts(order.session, own)
+        facts = match packed { .Ok(how) => .Ok(how.clone()), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    let live = publish.session.Live.new()
+    let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
+    let undone: Vec<Choice> = std.mem.replace(mut writing.requests, [])
+    tell(.Rested(undone))
+    let naming = publish.session.Naming { texts: lent_texts(texts), settings: order.settings.clone(), exit }
+    while inbox.wait() is .Some(next) {
+        match next {
+            .DiscardHeld(held) => tell(match (try discard_held(mut live, writing.places, held)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
+            .Finish(finish) => {
+                let ended = try finish_session(finish, writing.root, writing.places, mut live, facts, naming, lent, inbox)
+                tell(match ended { .Ok(news) => News.Finished(news.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+                break
+            }
+            _ => ()
+        }
+    }
+    live.close()
+}

@@ -1,0 +1,193 @@
+namespace publish.live
+
+priv fn asked(load: Option<i64>, is_hour: bool, is_last: bool) -> Asked { Asked { branch: 1, load, qpc: .Some(5), is_hour, is_last } }
+
+test "a branch is kept by the load that it follows" {
+    let running: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: false }
+    let over: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: true }
+    assert Admits.answer(.Everything, asked(.None, false, true)) == .Write
+    let answers: Vec<(Option<i64>, Admit, Admit)> = [(.Some(0), .Write, .Write), (.Some(7), .Write, .Write), (.Some(9), .Skip, .Skip), (.Some(8), .Wait, .Skip)]
+    for (load, now, later) in answers {
+        assert running.answer(asked(load, true, false)) == now && over.answer(asked(load, false, false)) == later
+    }
+    // Without a mark only the end decides.
+    assert running.answer(asked(.None, true, false)) == .Wait && running.answer(asked(.None, false, true)) == .Skip
+    assert over.answer(asked(.None, true, false)) == .Skip && over.answer(asked(.None, false, false)) == .Wait
+}
+
+test "what was heard is added up until it is saved" {
+    let heard = Heard.nothing()
+    heard.hour(1, 5, .Some(false))
+    heard.hour(2, 3, .None)
+    assert heard.written == Hours { count: 2, span: .Some((3, 5)) } && heard.unsaved == heard.written && heard.latest == .Some((2, 3))
+    assert heard.players == Players { is_multiplayer: false, is_unsure: true }
+    let place = record.file.RevisionPlace { number: 1, length: 2, digest: (3, 4) }
+    heard.commit(Committed { revision: place, is_saved: false, hours: 2, is_finished: false })
+    assert heard.unsaved.count == 2
+    heard.commit(Committed { revision: place, is_saved: true, hours: 0, is_finished: true })
+    assert heard.unsaved == Hours {} && heard.written.count == 2 && heard.commits.len() == 2
+    heard.leave_out(.Some(9), 4)
+    heard.leave_out(.Some(9), 3)
+    heard.leave_out(.None, 1)
+    assert heard.left_out == [(.Some(9i64), 7u64), (.None, 1)]
+}
+
+/// Which hours a test keeps.
+priv fn orders_of(admits: Admits, saves: bool) -> Orders {
+    let orders = Orders.everything()
+    orders.admits = admits.clone()
+    orders.saves = saves
+    orders
+}
+
+/// What a recorder does until it has written `commits` more, or everything that the journal has. It lets go without a word then, as a
+/// program does that ends.
+priv fn write_some(path: str, folder: str, lent: Lent, orders: Orders, commits: u64, mut heard: Heard) -> Progress needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: orders.rhythm }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let before = heard.commits.len()
+    writer.advance(mut journal, orders, mut heard, lent, { so_far => so_far.commits.len() >= before + commits })?
+}
+
+/// A test's folder with a journal of these hours, and what writers are lent.
+priv fn write_in_pieces(folder: str, orders: Orders, is_beside: bool) -> Heard needs { publish.Outside } fails { Failed } {
+    let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
+    let heard = Heard.nothing()
+    let done = if is_beside { write_beside(folder, orders, pace, installed, mut heard) } else { try write_to_the_end(folder, orders, Lent { pace, beside: .None, installed }, mut heard) }
+    pace.close()
+    done?
+    heard
+}
+
+priv fn write_beside(folder: str, orders: Orders, pace: record.session.Pace, installed: content.layers.ResolveOptions, mut heard: Heard) -> Result<(), Failed> needs { publish.Outside } {
+    let beside = Beside.new()
+    let done = scope {
+        let works = fork { beside.work(pace) }
+        let done = try write_to_the_end(folder, orders, Lent { pace, beside: .Some(beside), installed }, mut heard)
+        beside.end()
+        works.join_ok()
+        done
+    }
+    beside.close()
+    done
+}
+
+priv fn write_to_the_end(folder: str, orders: Orders, lent: Lent, mut heard: Heard) needs { publish.Outside } fails { Failed } {
+    let (path, journal) = (std.path.join(folder, "a.battleplan"), std.path.join(folder, "journal"))
+    // Every program writes two commits and is gone.
+    while write_some(path, journal, lent, orders, 2, mut heard)? == .Paused { }
+}
+
+test "programs that stop one after the other write every hour once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        for is_beside in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("pieces")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let segment = publish.made.a_segment(1, [
+                publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 400, load: 0, players: 1 }
+                publish.made.Stretch { branch: 2, first: publish.made.FIRST + 100, count: 50, load: 77, players: 2 }
+            ])?
+            publish.made.write_journal(std.path.join(folder.path(), "journal"), 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+            let heard = write_in_pieces(folder.path(), Orders.everything(), is_beside)?
+            assert publish.made.count_right_hours(std.path.join(folder.path(), "a.battleplan"))? == 450
+            assert heard.players.is_multiplayer && heard.commits.len() > 10 && heard.commits[heard.commits.len() - 1].is_finished
+            // The recording has it all, so the journal is gone.
+            assert record.journal.segments(std.path.join(folder.path(), "journal"))?.is_empty()
+        }
+    }
+}
+
+/// Writes three commits that count as saved, and everything behind them as hours that wait. Returns the last saved revision.
+priv fn write_waiting_rest(path: str, folder: str, lent: Lent, mut heard: Heard) -> record.file.RevisionPlace needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let _ = writer.advance(mut journal, Orders.everything(), mut heard, lent, { so_far => so_far.commits.len() >= 3 })?
+    let saved = heard.commits[heard.commits.len() - 1].revision
+    let _ = writer.advance(mut journal, orders_of(.Everything, false), mut heard, lent, { _ => false })?
+    saved
+}
+
+test "the last save stays where a player opened it while the hours behind it are compacted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 600, load: 0, players: 1 }])?
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let (pace, installed, heard) = (record.session.Pace.new(), publish.made.an_installation(), Heard.nothing())
+        defer pace.close()
+        let saved = write_waiting_rest(path, journal, Lent { pace, beside: .None, installed }, mut heard)?
+        // Compactions came, also the one at the end, and none of them touched the save.
+        assert heard.compactions.any({ one => one is .Installed { .. } }) && heard.commits[heard.commits.len() - 1].is_finished
+        assert record.session.holds_revision(path, saved) && record.session.Newest.of(path)?.saved == .Some(saved)
+        assert publish.made.count_right_saved_hours(path)? == 72 && publish.made.count_right_hours(path)? == 600
+        // So the hours that wait can still be taken away.
+        discard_tail(path, record.session.Newest.of(path)?.revision, saved, .Some("session"))?
+        assert publish.made.count_right_hours(path)? == 72
+    }
+}
+
+test "hours of a load that nobody wants are left out, and those of an open question wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("wanted")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let segment = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 30, load: 5, players: 1 }
+            publish.made.Stretch { branch: 2, first: publish.made.FIRST + 10, count: 12, load: 6, players: 1 }
+            publish.made.Stretch { branch: 3, first: publish.made.FIRST + 20, count: 8, load: 7, players: 1 }
+        ])?
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let (pace, installed, heard) = (record.session.Pace.new(), publish.made.an_installation(), Heard.nothing())
+        defer pace.close()
+        let lent = Lent { pace, beside: .None, installed }
+        let waits = write_some(path, journal, lent, orders_of(.Loads { admitted: [5], refused: [6], is_over: false }, false), 100, mut heard)?
+        assert waits is .Undecided(open) && open.branch == 3 && open.load == .Some(7)
+        assert heard.loads == [LoadSeen { load: 5, qpc: 1_000_000 }, LoadSeen { load: 6, qpc: 2_000_010 }, LoadSeen { load: 7, qpc: 3_000_020 }] && heard.left_out == [(.Some(6i64), 12u64)]
+        // The next program reads on from the last commit, which was before the hours that are left out.
+        let later = Heard.nothing()
+        let ended = write_some(path, journal, lent, orders_of(.Loads { admitted: [5, 7], refused: [6], is_over: false }, false), 100, mut later)?
+        assert ended == .Finished && publish.made.count_right_hours(path)? == 38 && later.left_out == heard.left_out
+        // Nobody saved any of it, until somebody does.
+        assert record.session.Newest.of(path)?.saved.is_none()
+        assert save_recording(path, std.bytes.of_str(publish.made.CAMPAIGN))? && !save_recording(path, std.bytes.of_str(publish.made.CAMPAIGN))?
+        let newest = record.session.Newest.of(path)?
+        assert newest.saved == .Some(newest.revision)
+        assert (try save_recording(path, b"another")) is .Err(why) && why.text() == "existing replay belongs to a different campaign" && why.is_wrong()
+    }
+}
+
+test "additions keep what was saved, and a tail goes only when it is the session's own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("added")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 30, load: 0, players: 1 }])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let whole = record.session.Newest.of(path)?
+        // A section leaves it saved to its end.
+        let named = revise(path, Added { named: [("map-looks.test", [1, 2, 3])], ..Added.nothing() })?
+        assert record.session.Newest.of(path)?.saved == .Some(named.revision) && named.left_out == 0
+        // Something that was lost does not: the player has not saved that yet.
+        let lost = Added.nothing()
+        lost.records.notes.push(record.records.RecoveryNote { session: .None, segment: 0, valid_bytes: 0, reason: "a reason" })
+        let noted = revise(path, lost)?
+        let after = record.session.Newest.of(path)?
+        assert after.saved == .Some(named.revision) && after.revision == noted.revision && add_found(path, [])? == 0
+        assert (try discard_tail(path, whole.revision, named.revision, .None)) is .Err(why) && why.text() == "the recording changed; nothing discarded"
+        assert (try discard_tail(path, noted.revision, named.revision, .Some("fixture"))) is .Err(why) && why.text() == "the continuation does not belong to this session; nothing discarded"
+        discard_tail(path, noted.revision, named.revision, .None)?
+        assert record.session.Newest.of(path)?.revision == named.revision && publish.made.count_right_hours(path)? == 30
+        // Facts of other content are not taken.
+        let other = publish.made.a_session(1).identity
+        other.game_version = "1.20.3"
+        assert !attach_facts(path, record.session.encode_facts(other, [7, 8, 9])?)?
+        assert attach_facts(path, record.session.encode_facts(publish.made.a_session(1).identity, [7, 8, 9])?)?
+    }
+}
