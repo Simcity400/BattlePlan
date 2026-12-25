@@ -98,10 +98,9 @@ priv fn owner_slot(answer: facts.kit.Answer, row: u64) -> u32 { (answer.keys[row
 priv struct PartRows { answer: view facts.kit.Answer, names: view facts.kit.Names, rows: view [u32], words: view [str], figure: u64, fallback: view str }
 /// A row with all rows below it. `path`: its own word behind those of the parts above it, so every step down is longer and none leads back.
 priv fn PartRows.part(source: PartRows, below: Map<str, Vec<u64>>, place: u64, path: str) -> TreePart from {} {
-    let names = source.names
-    let own = widget.breakdown.Part { key: value.RowKey.of(source.words[place]), name: text_at(names, facts.shared.PART_NAME, place, source.fallback), figure: figure_at(source.answer, source.figure, source.rows[place].to_u64(), source.fallback) }
-    if facts.shared.PART_PAINT < names.paints.len() { if names.paints[facts.shared.PART_PAINT][place] is .Some(paint) { own.paint = .Some(paint_of(paint)) } }
-    if facts.shared.PART_ART < names.arts.len() { own.art = names.arts[facts.shared.PART_ART][place].clone() }
+    let own = widget.breakdown.Part { key: value.RowKey.of(source.words[place]), name: text_at(source.names, facts.shared.PART_NAME, place, source.fallback), figure: figure_at(source.answer, source.figure, source.rows[place].to_u64(), source.fallback) }
+    if facts.shared.PART_PAINT < source.names.paints.len() { if source.names.paints[facts.shared.PART_PAINT][place] is .Some(paint) { own.paint = .Some(paint_of(paint)) } }
+    if facts.shared.PART_ART < source.names.arts.len() { own.art = source.names.arts[facts.shared.PART_ART][place].clone() }
     let out = TreePart { part: own }
     if below.get_view(path) is .Some(places) { for child in places.view_of() { out.children.push(source.part(below, child, "$path/${source.words[child]}")) } }
     out

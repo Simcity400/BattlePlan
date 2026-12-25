@@ -93,7 +93,7 @@ pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut 
     for place in 0..chosen.rows.len() {
         let answer = work.answer(ask_at)?
         let row = chosen.rows[place].to_u64()
-        let line = widget.table.Line.new(if look.by_country { country_row_key(on.world, answer.keys[row].high.to_u32()) } else { keys[place] })
+        let line = widget.table.Line.new(if look.by_country { country_row_key(on.world, answer.keys[row].high.to_u32()) } else { keys[place].clone() })
         line.put(first, if look.by_country { country_cell(on, options, answer.keys[row].high.to_u32()) } else { who_cell(names, place, spots.name, spots.paint, spots.art) })
         for own in shown { put_cell(own.at, own.by, answer, names, row, place, look.absent, mut line) }
         if look.link is .Some(link) {

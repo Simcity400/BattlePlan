@@ -84,7 +84,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
                 if named.len() == 1 { plot.choose_subject(.Some(named[0]), tenancy)? } else { plot.choose_subject(options.country(COUNTRY), tenancy)? }
             } else {
                 plot.kind = .Each
-                if tenancy.refused is .Some(why) { fail not_recorded(why) }
+                if tenancy.refused is .Some(why) { fail not_recorded("$why") }
                 for tag in named { for own in tenancy.countries_of(tag) { plot.countries.push(own) } }
                 if plot.countries.is_empty() { fail not_recorded("world.holders holds none of the chosen countries (${std.text.join(named.to_vec(), ", ")}) up to this hour, so their parts cannot be found.") }
             }
@@ -104,7 +104,7 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
 priv fn Plot.choose_subject(mut plot: Plot, chosen: Option<view str>, tenancy: Tenancy) fails { Fault } {
     plot.kind = .Parts
     let .Some(tag) = chosen else { fail not_recorded(UNCHOSEN) }
-    if tenancy.refused is .Some(why) { fail not_recorded(why) }
+    if tenancy.refused is .Some(why) { fail not_recorded("$why") }
     let own = tenancy.countries_of(tag)
     if own.is_empty() { fail not_recorded("world.holders holds no country $tag up to this hour, so its parts cannot be found.") }
     if own.len() > 1 { fail shared_tag() }
@@ -448,7 +448,7 @@ priv fn part_order(looks: PartLooks, part: u32) -> u64 { if looks.find(part) is 
 priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lines: Vec<PlannedLine>) {
     let sums: Map<u32, game.number.Wide> = Map.new()
     for line in lines {
-        let .Each { part, .. } = line.id else { continue }
+        let .Some(part) = part_of_line(line.id) else { continue }
         if !plot.is_family_part(part) { continue }
         let key = line.segments[line.segments.len() - 1].key
         let at = keys.partition_point({ own => own < key })
@@ -460,11 +460,12 @@ priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lin
     sums.for_each({ part, size => order.push((part, size)) })
     order.sort_by({ a, b => larger_part(a, b) })
     for line in mut lines {
-        let .Each { part, .. } = line.id else { continue }
+        let .Some(part) = part_of_line(line.id) else { continue }
         if order.find_index({ own => own.0 == part }) is .Some(at) { line.rank = (line.rank.0, (line.rank.1.0, (1u64 << 32) | at)) }
     }
 }
-
+/// Which part of a country a line is.
+priv fn part_of_line(id: PlotId) -> Option<u32> { if id is .Each { part, .. } { .Some(part) } else { .None } }
 priv fn larger_part(a: (u32, game.number.Wide), b: (u32, game.number.Wide)) -> Ordering {
     let (is_rest, is_other_rest) = (a.0 == facts.shared.UNSPLIT, b.0 == facts.shared.UNSPLIT)
     if is_rest != is_other_rest { return if is_rest { .Greater } else { .Less } }

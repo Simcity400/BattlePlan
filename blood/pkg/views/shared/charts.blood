@@ -18,8 +18,6 @@ pub fn chosen_months(options: Options) -> Option<widget.chart.Months> {
     .Some(widget.chart.Months { folds: options.choice(MONTH_AXIS) != TRUE_TIME, yearly: options.choice(MONTH_COLUMNS) != BY_MONTH })
 }
 pub fn legend_at(options: Options) -> widget.core.LegendAt { widget.core.LegendAt.of(options.choice(LEGEND)) }
-/// The keys of hidden lines and parts.
-pub fn hidden_keys(options: Options) -> [str] from { options } { options.rows(HIDDEN) }
 /// Everything that the options of charts say: window, end labels, scale, axis, split, legend, hidden lines, months, emphasis. The form,
 /// the measure, the format and the unit are the view's.
 pub fn chart_by_options(options: Options, mut spec: widget.chart.ChartSpec) {

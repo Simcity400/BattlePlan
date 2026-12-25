@@ -46,7 +46,7 @@ struct Places {
 /// What was made ready, lent, or nothing where a reason stands in its place. A `match` on the field itself copies all that is in it, every time.
 fn lent_ok<T>(held: Result<T, str>) -> Option<view T> from { held } { if held is .Ok(own) { .Some(own) } else { .None } }
 /// The reason, or "" where there is none.
-fn why_not<T>(held: Result<T, str>) -> str from {} { if held is .Err(why) { why.to_owned() } else { "" } }
+fn why_not<T>(held: Result<T, str>) -> str from {} { if held is .Err(why) { why.clone() } else { "" } }
 priv fn text(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
 priv fn told(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Told {
     if !table.recorded(field, row) { return .NotRecorded }

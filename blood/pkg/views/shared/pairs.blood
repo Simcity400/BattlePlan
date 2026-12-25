@@ -381,16 +381,14 @@ priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<valu
     }
     figure
 }
-/// What a pair is made of. Parts without anything are left out.
-priv fn MatrixSource.parts(source: MatrixSource, row: u64) -> Vec<widget.matrix.CellPart> from {} {
-    let parts: Vec<widget.matrix.CellPart> = []
+/// Puts in what a pair is made of. Parts without anything are left out.
+priv fn MatrixSource.put_parts(source: MatrixSource, row: u64, mut into: Vec<widget.matrix.CellPart>) {
     for at in 0..source.split.len() {
         let part: view FamilyPart = source.split[at]
         let figure = source.rounded(figure_at(source.answer, part.figure, row, source.look.unread))
         if figure is .Known(_) && figure.is_zero() { continue }
-        parts.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
+        into.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
     }
-    parts
 }
 /// A pair's own figure. Where figures are rounded it is the sum of its rounded parts, so that both say the same.
 priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matrix.CellPart]) -> value.Value<value.number.Fixed> from {} {
@@ -403,7 +401,8 @@ priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matri
 }
 /// The same without its parts, which are only put together where they are what it says.
 priv fn MatrixSource.amount(source: MatrixSource, row: u64) -> value.Value<value.number.Fixed> from {} {
-    let parts: Vec<widget.matrix.CellPart> = if source.look.round is .Some(_) { source.parts(row) } else { [] }
+    let parts: Vec<widget.matrix.CellPart> = []
+    if source.look.round is .Some(_) { source.put_parts(row, mut parts) }
     source.figure(row, parts)
 }
 priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> value.Value<value.number.Fixed> from {} {
@@ -426,7 +425,8 @@ priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, s
     }
     let .Some(pair) = pairs.find(slot, other) else { return if cell.facts.is_empty() { .None } else { .Some(cell) } }
     let row = pair.to_u64()
-    let parts = source.parts(row)
+    let parts: Vec<widget.matrix.CellPart> = []
+    source.put_parts(row, mut parts)
     let figure = source.figure(row, parts)
     cell.entry = .Some(.Figure(figure.clone()))
     if look.status is .Some(status) {

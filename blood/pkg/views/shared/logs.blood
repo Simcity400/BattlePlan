@@ -80,7 +80,7 @@ pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Bui
 /// that clears it. `matching`: "No Matching Raids", `every`: "No Raids", the same twice for a log that knows only one of them.
 /// `is_kept_out`: the view leaves out rows of some kinds (`Sift.keep`), so that a log without rows is not said to be empty.
 pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, matching: str, every: str, is_kept_out: bool) -> widget.table.Model fails { Fault } {
-    if on.tenures.refused() is .Some(why) { if names_a_country(options) { fail not_recorded(why) } }
+    if on.tenures.refused() is .Some(why) { if names_a_country(options) { fail not_recorded("$why") } }
     if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) }) }
     let model = built(move table)?
     if page.total > 0 || !model.rows.is_empty() || !model.spec.gaps.is_empty() { return model }
