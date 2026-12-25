@@ -180,11 +180,11 @@ pub fn clock_changes(played: Played, at: record.file.RunHour, first: i32) -> fac
         answer.ids.push(word)
         let player: facts.kit.NameId = match change.player {
             .Ok(name) => {
-                let own: str = name.to_owned()
+                let own: str = name.clone()
                 word_once(mut answer, mut words, own)
             }
             .Err(why) => {
-                let own: str = why.to_owned()
+                let own: str = why.clone()
                 .Said(answer.say(.NotRecorded, value.Reason.of(own)))
             }
         }
