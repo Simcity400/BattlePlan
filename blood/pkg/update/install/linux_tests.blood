@@ -1,6 +1,6 @@
 namespace update.install
 
-/// The words of crates/app-update/src/linux.rs, held against a folder of our own. On Windows there is nothing to try.
+/// Linux AppImage update refusals and atomic replacement, tested against a temporary folder. On Windows there is nothing to try.
 priv fn image_bytes(rest: str) -> Vec<u8> {
     let bytes: Vec<u8> = [0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 'A', 'I', 2, 0, 0, 0, 0, 0, 2, 0, 0x3e, 0]
     bytes.append_copy(std.bytes.of_str(rest))

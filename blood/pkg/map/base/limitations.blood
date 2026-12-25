@@ -1,5 +1,5 @@
 /// The lines of the report about what the map does not show, or shows from less than the game knew: one sentence for each table that is
-/// not whole, and what holds for a kind of thing at every hour (crates/viewer-foundation/src/tables.rs).
+/// not whole, and what holds for a kind of thing at every hour.
 namespace map.base
 
 /// The lines of an hour, in the order in which they are told.

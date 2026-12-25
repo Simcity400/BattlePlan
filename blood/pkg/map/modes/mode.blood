@@ -1,4 +1,4 @@
-/// The map modes and what each of them shows (crates/viewer-map-modes/src/map_mode, crates/viewer-foundation/src/mode_visibility.rs).
+/// The map modes and what each of them shows.
 namespace map.modes
 
 @derive(Copy, Eq, std.arena.Ordinal)
