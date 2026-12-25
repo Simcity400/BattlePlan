@@ -13,13 +13,15 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 
 def lines(path):
+    """What must be equal. Ours names the row and the column of a damaged value ([[allowed]] in saves-joined.toml), so that place is left out."""
     out = []
     for line in open(path, encoding="utf-8", errors="replace", newline="\n").read().replace("\r\n", "\n").split("\n"):
         if line.startswith('{"command":"dev oracle"'):
             told = json.loads(line)
             line = "done" if told["ok"] else "refused: " + told["error"]["message"]
         line = re.sub(r"^(Oracle elapsed: ).*", r"\1", line)
-        out.append(re.sub(r"^(Content verified .* bytes, )\d+ ms$", r"\1", line))
+        line = re.sub(r"( is unavailable: )row \d+ column [^ ]+: ", r"\1", line)
+        out.extend(re.sub(r"^(Content verified .* bytes, )\d+ ms$", r"\1", line).split("\n"))
     while out and not out[-1]:
         out.pop()
     return out
@@ -61,7 +63,7 @@ def main():
     rust, ours = lines(sys.argv[1]), lines(sys.argv[2])
     name = sys.argv[1].rsplit(".", 1)[0]
     told = next((line for line in rust if line.startswith("Differences: ")), rust[-1] if rust else "nothing")
-    cut = [side for side, text in (("Rust", rust), ("ours", ours)) if not text or not (text[-1] == "done" or text[-1].startswith("refused: "))]
+    cut = [side for side, text in (("Rust", rust), ("ours", ours)) if not any(line == "done" or line.startswith("refused: ") for line in text[-2:])]     # the refusal with the usage has two lines
     if cut:
         print(f"{name} PROVES NOTHING: the report of {' and '.join(cut)} has no end ({len(rust)} and {len(ours)} lines): the program was stopped")
         sys.exit(3)

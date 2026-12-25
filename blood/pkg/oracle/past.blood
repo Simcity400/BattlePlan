@@ -53,29 +53,62 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
     let wishes = [one.wish() for one in wanted]
     let at = [record.file.RunHour { run, hour } for hour in hours]
     let planes = record.hour.read(past.recording, past.kept, wishes, at)
-    let frames: Vec<record.derive.Frame> = [record.derive.Frame.empty(hour) for hour in hours]
+    let found: Vec<record.derive.Held> = []
+    let places: Vec<u64> = []
     let next: u64 = 0
     for one in move planes {
-        let (hour, table) = (next / wanted.len(), next % wanted.len())
-        let held = record.derive.held_of(past.recording, past.kept, wanted[table], move one)
-        if held.stand == .Complete { held.sampled = past.last_read(own, held.table, hours[hour]) }
-        frames[hour].put(move held)
+        found.push(record.derive.held_of(past.recording, past.kept, wanted[next % wanted.len()], move one))
+        places.push(next / wanted.len())
         next += 1
     }
     let logs = [table for table in tables if table.is_recorded_in(mode) && table.is_log()]
     for rows in move record.derive.held_of_logs(past.recording, logs, run, hours) {
         let hour: u64 = 0
         for held in move rows {
-            if held.stand == .Complete { held.sampled = past.last_read(own, held.table, hours[hour]) }
-            frames[hour].put(move held)
+            found.push(move held)
+            places.push(hour)
             hour += 1
         }
+    }
+    let damages = std.tasks.par_map_dynamic(found.view_of(), 1) { held => damage_in(held) }
+    let frames: Vec<record.derive.Frame> = [record.derive.Frame.empty(hour) for hour in hours]
+    let at_table: u64 = 0
+    for held in move found {
+        let hour = places[at_table]
+        if damages[at_table] is .Some(reason) { frames[hour].put(record.derive.Held.without(held.table, .Unavailable { reason: reason.clone() })) } else {
+            if held.stand == .Complete { held.sampled = past.last_read(own, held.table, hours[hour]) }
+            frames[hour].put(move held)
+        }
+        at_table += 1
     }
     for table in tables {
         if table.is_recorded_in(mode) { continue }
         for hour in 0..hours.len() { frames[hour].put(record.derive.Held.without(table, .NotRecorded { capture: mode })) }
     }
     frames
+}
+/// Why a table has a row that can't be made, by the first such row: a damaged value inside a column, a number that no case has. All of the
+/// table is unavailable then, as in the Rust app, which makes every row before anybody asks. Else the report would count the rows of a damaged
+/// table, and one that no check asks for would be damaged without a word.
+priv fn damage_in(held: record.derive.Held) -> Option<str> {
+    if !held.stand.has_rows() || held.keys.is_empty() { return .None }
+    let columns = held.table.columns().len()
+    let every: Vec<u16> = [column.to_u16() for column in 0..columns]
+    let (places, planes) = record.derive.Held.cells_of(held, every)
+    let cells = record.rows.Cells.with_capacity(columns)
+    let rows = record.tables.TableRows.empty(held.table)
+    for at in 0..held.keys.len() {
+        // The rows are only tried; a few hundred at a time are kept until they are dropped together.
+        if at % 256 == 255 { rows = record.tables.TableRows.empty(held.table) }
+        cells.clear()
+        for column in 0..columns { if held.mask >> column & 1 == 0 { cells.push(.Absent, 0) } else { cells.push_from(planes[column], places[at].to_u64()) } }
+        let key = held.keys[at]
+        match move (try record.tables.TableRows.push_from_cells(move rows, uint.U128.from_u64(key.high).shl(64).bit_or(uint.U128.from_u64(key.low)), held.mask, cells)) {
+            .Ok(more) => rows = more
+            .Err(record.Invalid { why }) => return .Some(why)
+        }
+    }
+    .None
 }
 /// The hour, up to `hour`, in which the run read the table last.
 priv fn Past.last_read(past: Past, run: record.file.Run, table: record.tables.Table, hour: i32) -> Option<i32> {
@@ -158,4 +191,17 @@ fn Past.newest_first_row<T: record.rows.Row + record.derive.Tabled>(past: Past, 
         }
     }
     .None
+}
+
+test "a table with one damaged value is damaged" {
+    let row: record.tables.domains.politics.StateFlagRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    let whole = record.derive.Held.of_rows([row], .Complete, .None)?
+    assert damage_in(whole).is_none()
+    let every: Vec<u16> = [column.to_u16() for column in 0..record.tables.Table.StateFlags.columns().len()]
+    let (places, planes) = record.derive.Held.cells_of(whole, every)
+    // A list of nine pairs that ends behind its count.
+    assert (try planes[every.len() - 1].put_bytes(0, [9])).is_ok()
+    let broken = record.derive.Held.of_planes(.StateFlags, .Complete, whole.keys.clone(), places, whole.mask, planes)
+    assert damage_in(broken) is .Some(why) && why.starts_with("row 7 column border_conflict_countries: ")
+    assert damage_in(record.derive.Held.without(.StateFlags, .Unavailable { reason: "x" })).is_none()
 }

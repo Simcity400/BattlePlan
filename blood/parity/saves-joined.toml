@@ -32,3 +32,23 @@ what = "a save and the very hour it was made in: 70 hours of the campaign's last
 kind = "text"
 part = "changed"
 what = "eight copies of day25's recording. In each, a seventh of the 363 tables that have rows (the eighth: the ten tables that others lean on) have one cell changed in every column, each in another row: 2,234 cells"
+
+[[case]]
+kind = "text"
+part = "changed-large"
+what = "the same with uk1942's recording: eight copies, 445 tables, 2,821 cells"
+
+[[case]]
+kind = "text"
+part = "refusals"
+what = "fifteen questions that both refuse (wrong hour, branch and option, a binary save, another campaign, another version, a missing mod, a country nobody knows) or answer with the usage"
+
+[[case]]
+kind = "text"
+part = "small"
+what = "a recounted country (--recounted-country ENG) at the load hour, and the first hour of 1936 (fixture8): 79,477 and 76,755 lines, 14,501 and 16,601 differences told"
+
+[[allowed]]
+case = "changed, changed-large"
+line = "`.. is unavailable: row 318 column hover: truncated field` where Rust says `.. is unavailable: truncated field`"
+reason = "A damaged value is refused with its row and column, as everywhere since R1 (R1.md, repair 2): it says more and hides nothing. judge.py leaves the place out on both sides and compares the rest"
