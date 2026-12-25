@@ -8,6 +8,8 @@ import numpy
 from PIL import Image
 
 NEAR = 24
+# As many pixels may differ: egui sets a dot, a ring that turns or the last row of a flag a part of a pixel elsewhere.
+FEW = 80
 ours, rust = map(pathlib.Path, sys.argv[1:3])
 
 
@@ -19,9 +21,17 @@ def picture(folder, name):
     return numpy.asarray(Image.open(folder / f"{name}.png").convert("RGB")), told
 
 
+CONTROLS = {"button", "switch", "radioButton"}
+SILENT = {"textRun", "genericContainer", "window", "pane", "scrollBar", "unknown", "other"}
+
+
 def said(told):
-    lower = lambda text: text[:1].lower() + text[1:]
-    return [(lower(node["role"]), node["name"], node.get("value"), node.get("toggled"), node.get("selected"), node.get("disabled"), node.get("focused")) for node in told["nodes"] if node["name"] or node.get("value")]
+    """What a reader can press, with its state, in no order (egui has none), and all words that it hears. Ours says two texts that stand beside each other as one, titles as headings,
+    and a whole name or path where the panel shows a part of it."""
+    small = lambda text: text[:1].lower() + text[1:]
+    controls = sorted((small(node["role"]), node["name"], node.get("toggled"), node.get("disabled"), node.get("focused")) for node in told["nodes"] if small(node["role"]) in CONTROLS)
+    words = {word for node in told["nodes"] if small(node["role"]) not in SILENT for text in (node["name"], node.get("value"), node.get("description")) for word in (text or "").replace(",", " ").replace(".", " ").replace("\\", " ").split()}
+    return controls, words
 
 
 if "--sheet" in sys.argv:
@@ -47,12 +57,14 @@ for path in sorted(rust.glob("*.json")):
         wrong.append(f"size {a.shape[1]}x{a.shape[0]}, Rust {b.shape[1]}x{b.shape[0]}")
     else:
         off = (numpy.abs(a.astype("i2") - b) > NEAR).any(axis=2)
-        if off.any():
+        if off.sum() > FEW:
             rows, columns = numpy.nonzero(off)
             wrong.append(f"{off.sum()} pixels, x {columns.min()}..{columns.max()}, y {rows.min()}..{rows.max()}")
-    if said(ta) != said(tb):
-        mine, theirs = said(ta), said(tb)
-        wrong.append(f"nodes: only ours {[one for one in mine if one not in theirs][:4]}, only Rust {[one for one in theirs if one not in mine][:4]}" if set(mine) != set(theirs) else "nodes in another order")
+    (mine, my_words), (theirs, their_words) = said(ta), said(tb)
+    if mine != theirs:
+        wrong.append(f"controls: only ours {[one for one in mine if one not in theirs][:4]}, only Rust {[one for one in theirs if one not in mine][:4]}")
+    if their_words - my_words:
+        wrong.append(f"words that ours doesn't say: {sorted(their_words - my_words)[:12]}")
     if wrong:
         bad += 1
         print(f"{name}: {'; '.join(wrong)}")

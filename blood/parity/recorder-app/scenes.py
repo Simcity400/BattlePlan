@@ -2,6 +2,7 @@
 
 Beside it lie the folder `reference` with the Rust app's programs of 19f46a0997, `ours` with our battleplan-recorder.exe and its libraries, ask.exe (blood/apps/parity/recorder-app), and `made`
 with recordings. Every scene has folders of its own and a Wine of its own, so no recorder of a person is ever met. No game runs there. blood/parity/recorder-app/compare.py runs both."""
+import hashlib
 import json
 import os
 import pathlib
@@ -75,6 +76,18 @@ def picture(name):
             note(f"  its place and size: {told[3]} {told[-1]}")
 
 
+def press(right, below):
+    """Clicks so many pixels from the panel's right and lower edge; without the first, on the arrow that leads back."""
+    found = [one for one in subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Recorder"], capture_output=True, text=True, check=False).stdout.split()]
+    if not found:
+        return note("there is no panel to press")
+    told = subprocess.run(["xdotool", "getwindowgeometry", "--shell", found[-1]], capture_output=True, text=True, check=False).stdout.split()
+    x, y, width, height = (int(next(one for one in told if one.startswith(name + "=")).split("=")[1]) for name in ("X", "Y", "WIDTH", "HEIGHT"))
+    at = (x + 24, y + 28) if right is None else (x + width - right, y + height - below)
+    subprocess.run(["xdotool", "mousemove", *map(str, at), "sleep", "0.3", "click", "1"], check=False)
+    time.sleep(1)
+
+
 def tree(folder):
     for path in sorted(folder.rglob("*")):
         if path.is_file():
@@ -141,22 +154,22 @@ def listed():
     saves = data / "local" / "BattlePlan" / "captures"
     saves.mkdir(parents=True)
     for path in sorted((room / "made").glob("*.battleplan")):
-        shutil.copy2(path, saves / path.name)
+        shutil.copyfile(path, saves / path.name)
         os.utime(saves / path.name, (1_766_000_000, 1_766_000_000))
     (saves / "broken.battleplan").write_bytes(b"nothing")
     program = start()
     ask(word("status"))
     picture("open")
-    for key in ("Tab", "Tab", "Tab", "Return"):
-        subprocess.run(["xdotool", "key", key], check=False)
-        time.sleep(0.4)
+    press(65, 24)
     picture("list")
     time.sleep(float(os.environ.get("PACKING", "75")))
-    import hashlib
     for path in sorted(saves.rglob("*")):
         if path.is_file():
             note(f"recording {path.relative_to(saves).as_posix()}: {path.stat().st_size} bytes, {hashlib.sha256(path.read_bytes()).hexdigest()[:16]}, dated {int(path.stat().st_mtime)}")
     picture("later")
+    press(None, 60)
+    press(30, 24)
+    picture("settings")
     shutil.copytree(saves, out / "recordings")
     ask("setup C", "gone")
     ended(program, "the recorder")
@@ -167,10 +180,13 @@ def recovered():
     saves = data / "local" / "BattlePlan" / "captures"
     session = saves / "sessions" / "session-1"
     shutil.copytree(room / "session" / "session-1", session)
+    # What was sent here may not be written.
+    for path in session.rglob("*"):
+        path.chmod(0o755)
     held = json.loads((session / "bin" / "collector.json").read_text(encoding="utf-8"))
     held["replay_dir"] = win(saves)
     (session / "bin" / "collector.json").write_text(json.dumps(held), encoding="utf-8")
-    by_itself = os.environ.get("SAVES") == "itself"
+    by_itself = scene.endswith("-itself")
     settings = data / "local" / "BattlePlan" / "recorder" / "settings.json"
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps({"recordEveryCampaign": True, "autoSave": by_itself, "firstSaveSeen": True, "startWithReplay": False}), encoding="utf-8")
@@ -180,6 +196,8 @@ def recovered():
     if not by_itself:
         ask(word("finish", waiting="0123abcd-0123-4567-89ab-0123456789ab"), "sleep 2000", word("status"))
         picture("saved")
+        shutil.copytree(saves, out / "before-the-pass")
+        time.sleep(float(os.environ.get("PACKING", "75")))
     for path in sorted(saves.rglob("*")):
         if path.is_file():
             note(f"there is {path.relative_to(saves).as_posix()}")
@@ -202,7 +220,7 @@ def commands():
 
 
 try:
-    {"first": first, "settings": settings, "listed": listed, "commands": commands, "recovered": recovered}[scene]()
+    {"first": first, "settings": settings, "listed": listed, "commands": commands, "recovered": recovered}[scene.partition("-")[0]]()
 finally:
     subprocess.run(["wineserver", "-k"], check=False)
     log.close()

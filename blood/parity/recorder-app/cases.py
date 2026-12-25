@@ -1,4 +1,5 @@
-"""cases.py OUT.json: every state of the recorder's panel that can be told without a game, for `dev panel` of both programs. Made up; no Blood code is asked."""
+"""cases.py OURS.json RUST.json: every state of the recorder's panel that can be told without a game, for `dev panel` of both programs. Made up; no Blood code is asked.
+They are the same but for one thing: in the Rust panel the first stop of the keyboard is the title bar, which shows nothing there and does nothing. Ours has no such stop, so Rust gets a Tab more."""
 import base64
 import json
 import sys
@@ -113,4 +114,5 @@ for name, snapshot, more in (("recording", shot("recording"), {}), ("settings", 
 for name, at in {"title": (340, 16), "card": (300, 80), "foot": (340, 200)}.items():
     case(f"hover-{name}", shot("recording"), pointer=list(at))
 open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(cases, indent=1))
+open(sys.argv[2], "w", encoding="utf-8").write(json.dumps([{**one, "keys": ["Tab", *one["keys"]]} if "keys" in one else one for one in cases], indent=1))
 print(len(cases), "cases")

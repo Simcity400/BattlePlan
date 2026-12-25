@@ -933,7 +933,7 @@ priv fn Page.version_line(mut p: Page, at: At, mut letters: draw.shapes.Letters,
     }
     let y = top + height / 2.0 - high / 2.0
     p.words(at, name, p.left, y)
-    p.say_words(draw.marks.Key.of("version"), draw.marks.Rect.from_size(p.left, y, name.width, name.height), if is_whole { "$title, $status" } else { title.clone() })
+    p.say_words(draw.marks.Key.of("version"), draw.marks.Rect.from_size(p.left, y, name.width, name.height), if !is_whole { title.clone() } else if row.blocked is .Some(why) { "$title, $status. $why" } else { "$title, $status" })
     if is_whole {
         y += name.height + LINE_GAP
         if row.is_busy { let _ = p.dot(at, .Spin, p.left, y, told.height) }
