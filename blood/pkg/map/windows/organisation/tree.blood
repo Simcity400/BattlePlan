@@ -1,0 +1,484 @@
+/// The tree of an organisation's traits: a window of its own that scrolls in the organisation's, texts over its columns, lines between traits, and the
+/// traits themselves. All of it is placed by the window around it, as the Rust app does, so that all lies in one order of painting.
+namespace map.windows.organisation
+
+const TREE: str = "tree_scrollbar_window/tree_window/tree_list"
+const TREE_WINDOW: str = "industrial_organisation_tree_window"
+const TRAIT_ENTRY: str = "industrial_organisation_trait_entry"
+const HEADER_WINDOW: str = "industrial_organisation_flavortext_window"
+const PIECE_WINDOW: str = "industrial_organisation_bonus_type_icon"
+priv const SCROLLED: str = "scrollbar_window"
+priv const TRAITS: str = "scrollbar_window/traits_window"
+priv const HEADERS: str = "tree_header"
+const TRAIT_BUTTON: str = "GFX_industrial_org_trait_button"
+/// Spelled as the game's files spell it.
+const OWN_TRAIT_BUTTON: str = "GFX_country_spefific_org_trait_button"
+priv const FRAME: str = "industrial_organisation_trait_icon/icon_frame"
+priv const ICON: str = "industrial_organisation_trait_icon/trait_icon"
+priv const QUEUE_NUMBER: str = "industrial_organisation_trait_icon/queue_number_window"
+
+/// How far apart traits stand at least, and where a trait has its icon.
+priv const STEP: [i32; 2] = [88, 112]
+priv const ICON_MIDDLE: i32 = 43
+priv const ICON_TOP: i32 = 18
+priv const ICON_BOTTOM: i32 = 98
+priv const ICON_LEFT: i32 = 14
+priv const ICON_RIGHT: i32 = 72
+priv const ICON_CENTRE: i32 = 58
+/// How long a piece of a line is, and how wide a mark below a trait.
+priv const PIECE: i32 = 14
+priv const MARK: i32 = 22
+
+/// The pieces that lines are made of, and the marks of what a trait changes: a sprite, and its frame if it is one of a line. Each is laid out once
+/// and painted wherever it is needed.
+const PIECES: [(str, i32); 9] = [
+    ("GFX_focus_link_up_down", 1), ("GFX_focus_link_up_down", 3), ("GFX_focus_link_left_right", 1), ("GFX_focus_link_left_right", 3), ("GFX_focus_exclusive_line1", 1), ("GFX_focus_link_exclusive", 1)
+    ("GFX_design_team_icon", 0), ("GFX_industrial_manufacturer_icon", 0), ("GFX_organization_modifier_icon", 0)
+]
+priv const DOWN: u64 = 0
+priv const ACROSS: u64 = 2
+priv const EXCLUSIVE: u64 = 4
+priv const EXCLUSIVE_MARK: u64 = 5
+priv const DESIGN_MARK: u64 = 6
+priv const PRODUCTION_MARK: u64 = 7
+priv const ORGANISATION_MARK: u64 = 8
+
+/// Whether the tree needs any of them.
+fn has_lines(tree: content.military.mio_traits.Tree) -> bool { std.slice.any(tree.traits, { own => !own.parents.is_empty() || !own.mutually_exclusive.is_empty() || !own.bonuses.is_empty() || !own.organisation_modifiers.listed().is_empty() }) }
+
+/// A trait in the tree: which one, its place in columns and rows, then in pixels, and why nobody can say whether it shows.
+@derive(Copy)
+struct Standing { which: u64, grid: [i32; 2], at: [i32; 2] }
+/// One way of the tree's scrollbars.
+priv struct Axis { key: str, at: f32, range: f32, step: f32, page: f32 }
+/// How the tree's own window came out.
+priv struct TreeView { axes: [Option<Axis>; 2], shift: [i32; 2], offset: [i32; 2], traits_at: [i32; 2] }
+
+@overflow(wrap)
+fn OrganisationWindow.write_tree<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(tree) = given.files.tree(own.token) else { return window.refuse_tab(own, .Traits, given.files.no_tree(own.token)) }
+    let hidden: Vec<(u64, str)> = []
+    let traits = standing_traits(given.files, own, tree, words, mut hidden) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
+    let entry = size_of_entry(given.given)
+    let step = [std.num.max(STEP[0], entry[0]), std.num.max(STEP[1], entry[1])]
+    let least = place_traits(mut traits, step) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
+    let content = content_of(traits, entry)
+    window.form.lay(given.given)
+    let .Some(holder) = window.holder_of(TREE) else { return window.want_tree_rows(given) }
+    let name = words.organisation_name()
+    let (at, scrolled) = window.write_tree_window(given, tree, holder, content, step, name)
+    // Something before the tree may have refused the window, and then nothing of the tree is there.
+    if !window.form.is_row_laid(at) { return }
+
+    let layout: view map.gui.files.Layout = window.form.row_layout(at)
+    let inner: view map.gui.files.Window = window.form.row_window(at)
+    let .Some(room) = inside(inner, layout, TRAITS) else { return window.form.fail_with(.Refused("'$TREE_WINDOW/$TRAITS' produced no layout holder, so the traits cannot be placed.")) }
+    let bar = inside(inner, layout, SCROLLED)
+    let around = moved_clip(holder, room.clip)
+    if around is .None && bar is .Some(own_bar) { around = .Some([holder.logical[0] + own_bar.logical[0], holder.logical[1] + own_bar.logical[1], holder.logical[0] + own_bar.logical[0] + own_bar.content[0], holder.logical[1] + own_bar.logical[1] + own_bar.content[1]]) }
+    let clip = both_clips(holder.clip, around)
+    let header = header_holder(inner, layout, holder)
+    let left = (if bar is .Some(own_bar) { own_bar.logical[0] + scrolled.traits_at[0] } else { 0 }) - scrolled.offset[0]
+    let grown = map.gui.files.Holder {
+        origin: [holder.origin[0] + room.origin[0] - scrolled.shift[0].to_f32(), holder.origin[1] + room.origin[1] - scrolled.shift[1].to_f32()]
+        logical: [holder.logical[0] + room.logical[0] - scrolled.shift[0], holder.logical[1] + room.logical[1] - scrolled.shift[1]], clip, before: holder.before, ..room
+    }
+    let regions = scroll_regions(inner, layout, holder, clip, scrolled.axes)
+    for region_ in move regions { window.form.add_region(region_) }
+    if !tree.tree_header_texts.is_empty() { window.write_headers(given, tree, header, least[0], step[0], left, mut words) }
+    let pieces = window.form.row_at
+    if has_lines(tree) {
+        window.write_pieces(given, grown)
+        window.write_lines(tree, own, traits, grown, pieces)
+    }
+    window.write_traits(given, own, tree, traits, hidden, grown, entry, if has_lines(tree) { .Some(pieces) } else { .None }, mut words, mut effects)
+}
+
+// Where the traits stand
+
+/// The traits that show, each with its place in the tree.
+priv fn standing_traits(files: Organisations, own: Reading, tree: content.military.mio_traits.Tree, words: Words, mut hidden: Vec<(u64, str)>) -> Vec<Standing> fails { content.Refused } {
+    let .Some(all) = files.catalog() else { fail refused("the organisation scripts could not be read") }
+    let out: Vec<Standing> = []
+    for which in 0..tree.traits.len() {
+        let token = tree.traits[which].token.clone()
+        let place = all.position(own.script_key(), token) catch { lost => fail refused("trait '$token' cannot be placed in the tree (${lost.why})") }
+        if place is .Some(grid) { out.push(Standing { which, grid, at: [0, 0] }) }
+    }
+    out.retain { one => match (try words.trait_condition(tree.traits[one.which].token, .Visible)) {
+        .Ok(visible) => visible
+        .Err(lost) => {
+            hidden.push((one.which, "Not decided: whether the trait is visible cannot be evaluated at this hour (${lost.why})."))
+            true
+        }
+    } }
+    out
+}
+priv fn size_of_entry(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> [i32; 2] {
+    if given.interface.number(TRAIT_ENTRY) is .Some(number) && given.interface.window(number).container() is .Some(own) { return [std.num.max(own.size.size[0].value, 1), std.num.max(own.size.size[1].value, 1)] }
+    STEP
+}
+/// Gives them their pixels, and answers the first column and row that are used. Scripts give any numbers, and lines add two places up.
+fn place_traits(mut traits: Vec<Standing>, step: [i32; 2]) -> [i32; 2] fails { content.Refused } {
+    if traits.is_empty() { return [0, 0] }
+    let least = traits[0].grid
+    for own in traits { least = [std.num.min(least[0], own.grid[0]), std.num.min(least[1], own.grid[1])] }
+    for own in mut traits {
+        for axis in 0u64..2 {
+            let at = (own.grid[axis].to_i64() - least[axis].to_i64()) * step[axis].to_i64()
+            if at > std.i32.MAX.to_i64() / 2 - step[axis].to_i64() { fail refused("its traits stand too far apart to be drawn") }
+            own.at[axis] = at.to_i32()
+        }
+    }
+    least
+}
+/// How large the tree is with all of them.
+priv fn content_of(traits: Vec<Standing>, entry: [i32; 2]) -> [i32; 2] {
+    let most: [i32; 2] = [0, 0]
+    for own in traits { most = [std.num.max(most[0], own.at[0]), std.num.max(most[1], own.at[1])] }
+    [most[0].saturating_add(entry[0]), most[1].saturating_add(entry[1])]
+}
+
+// The window in which they stand
+
+/// While the organisation's window waits for its pictures nothing of the tree has a place, but it can say what it needs.
+priv fn OrganisationWindow.want_tree_rows(mut window: OrganisationWindow, given: OrganisationGiven) { for name in [TREE_WINDOW, TRAIT_ENTRY, HEADER_WINDOW, PIECE_WINDOW] { window.form.want_window(given.given, name) } }
+
+/// Lays the tree's window out, scrolled to where it was left. Answers which row it is.
+priv fn OrganisationWindow.write_tree_window(mut window: OrganisationWindow, given: OrganisationGiven, tree: content.military.mio_traits.Tree, holder: map.gui.files.Holder, content: [i32; 2], step: [i32; 2], name: str) -> (u64, TreeView) needs { sys.maths.C, sys.maths.C64 } {
+    let pictures = given.given
+    let own_background: Option<str> = if tree.background is .Some(sprite) && !sprite.is_empty() { .Some(sprite.to_owned()) } else { .None }
+    let background: Option<str> = if own_background is .Some(sprite) { .Some(sprite.clone()) } else { background_of(pictures) }
+    let lost: Option<str> = if background is .Some(sprite) { unready(pictures, sprite) } else { .None }
+    let room = map.windows.host.VIEWPORT
+    if window.form.holder("tree_scrollbar_window/tree_window") is .Some(around) && around.content[0] > 0 && around.content[1] > 0 { room = around.content }
+    let out = TreeView { axes: [.None, .None], shift: [0, 0], offset: [0, 0], traits_at: [0, 0] }
+    let ask = map.windows.host.RowAsk { name: "mio_tree", of: .Window(TREE_WINDOW.clone()), place: .At([0, 0]), room: .Some(room) }
+    let at = window.form.rows_in(pictures, holder, [ask]) { _, mut row =>
+        if lost is .Some(why) {
+            // Nothing is behind the traits then, and the app says what is missing.
+            row.now.is_bare = true
+            for spot in row.backgrounds() { row.now.hovers.push((spot, map.windows.host.Hover { title: "$name background", missing: ["${background ?? ""}: $why"] })) }
+        } else if own_background is .Some(sprite) { row.background(pictures, sprite) }
+        row.resize(pictures, TRAITS, content)
+        let wanted: [f32; 2] = [0.0, 0.0]
+        let keys: Vec<str> = []
+        if row.element(SCROLLED) is .Some(own) { keys = ["${own.path}:h", "${own.path}:v"] }
+        for axis in 0..keys.len() { wanted[axis] = row.scrolled_behind("", keys[axis]) }
+        row.within(pictures) { inner, mut instance, mut walk => if map.windows.host.find_path(inner, SCROLLED) is .Some(spot) { let _ = try instance.synchronize_scroll(pictures, inner, spot, true, mut walk) } }
+        row.settled(pictures) { inner, mut instance => if keys.len() == 2 { scroll_tree(inner, mut instance, keys, wanted, content, step, mut out) } }
+    }
+    if lost is .Some(why) && window.form.is_row_laid(at) {
+        let layout: view map.gui.files.Layout = window.form.row_layout(at)
+        let top = if inside(window.form.row_window(at), layout, SCROLLED) is .Some(bar) { bar.logical[1] } else { 0 }
+        let high: f32 = if top >= 22 { 22.0 } else { std.num.min(22i32, std.num.max(layout.size[1], 1)).to_f32() }
+        let wide = std.num.max(40, std.num.min(layout.size[0].saturating_sub(8), 260)).to_f32()
+        window.form.placeholder("mio_tree/background", clip_rect([holder.origin[0] + 4.0f32, holder.origin[1] + 2.0f32, wide, high], holder.clip), "$name background", background ?? "", why)
+    }
+    (at, out)
+}
+/// The sprite behind the tree by its file.
+priv fn background_of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Option<str> {
+    let container = given.interface.window(given.interface.number(TREE_WINDOW)?).container()?
+    if container.backgrounds.is_empty() { return .None }
+    let button = container.backgrounds[0].button()?
+    let name = try std.text.from_utf8_slice(button.sprite)
+    if name is .Ok(own) && !own.is_empty() { .Some(own.clone()) } else { .None }
+}
+/// Scrolls the tree by its own scrollbars. One that is too large for its window without having any is moved by hand.
+@overflow(wrap)
+priv fn scroll_tree(inner: map.gui.files.Window, mut instance: map.gui.files.Instance, keys: Vec<str>, wanted: [f32; 2], content: [i32; 2], step: [i32; 2], mut out: TreeView) {
+    let .Some(spot) = map.windows.host.find_path(inner, SCROLLED) else { return }
+    if map.windows.host.find_path(inner, TRAITS) is .Some(traits) && inner.element(traits).container() is .Some(own) { out.traits_at = [own.position.x.value, own.position.y.value] }
+    let seen = instance.content_size(inner, spot) ?? [0, 0]
+    for axis in 0u64..2 {
+        let page = std.num.max(seen[axis], 1).to_f32()
+        let range = try instance.scroll_range(inner, spot, axis == 1)
+        if range is .Ok(.Some(own)) && own.0[1] > own.0[0] {
+            let (low, high) = (own.0[0], own.0[1])
+            let reached = try instance.scroll_to(inner, spot, axis == 1, std.num.max(low, std.num.min(low.saturating_add(wanted[axis].round().to_i32()), high)))
+            let at = if reached is .Ok(.Some(own_place)) { own_place } else { low }
+            out.offset[axis] = at
+            out.axes[axis] = .Some(Axis { key: keys[axis].clone(), at: std.num.max(0i32, std.num.min(at - low, high - low)).to_f32(), range: (high - low).to_f32(), step: step[axis].to_f32(), page })
+            continue
+        }
+        let over = std.num.max(out.traits_at[axis].saturating_add(content[axis]).saturating_sub(seen[axis]), 0)
+        if over == 0 { continue }
+        let at = wanted[axis].max(0.0f32).min(over.to_f32())
+        out.shift[axis] = at.round().to_i32()
+        out.offset[axis] = out.shift[axis]
+        out.axes[axis] = .Some(Axis { key: keys[axis].clone(), at, range: over.to_f32(), step: step[axis].to_f32(), page })
+    }
+}
+/// A container of the tree's window as a place for rows.
+priv fn inside(inner: map.gui.files.Window, layout: map.gui.files.Layout, path: str) -> Option<map.gui.files.Holder> { map.windows.host.container_holder(layout, inner, inner.element(map.windows.host.find_path(inner, path)?).known) }
+/// A clip of the tree's window in the window around it.
+@overflow(wrap)
+priv fn moved_clip(holder: map.gui.files.Holder, clip: Option<[i32; 4]>) -> Option<[i32; 4]> {
+    let own = clip?
+    .Some([own[0] + holder.logical[0], own[1] + holder.logical[1], own[2] + holder.logical[0], own[3] + holder.logical[1]])
+}
+
+/// What of the tree the wheel, the arrow keys and its scrollbars reach.
+priv fn scroll_regions(inner: map.gui.files.Window, layout: map.gui.files.Layout, holder: map.gui.files.Holder, clip: Option<[i32; 4]>, axes: [Option<Axis>; 2]) -> Vec<map.windows.host.Region> {
+    let out: Vec<map.windows.host.Region> = []
+    let .Some(seen) = clip else { return out }
+    for axis in 0u64..2 { if axes[axis] is .Some(own) { out.push(map.windows.host.Region { path: own.key.clone(), rect: sides_of(seen), lets_through: true, scroll: .Some(own.scroll(axis == 1, .List)) }) } }
+    let tracks = tracks_of(inner)
+    for place in layout.regions {
+        let (axis, part): (u64, map.windows.host.ScrollPart) = (2, .Track)
+        if place.scroll is .Some(own) {
+            axis = if own.0 { 1 } else { 0 }
+            part = .Step(own.1)
+        } else if place.slide is .Some(own) {
+            axis = if own.vertical { 1 } else { 0 }
+            part = .Thumb { travel: own.travel, thumb: own.thumb }
+        } else if tracks[1] == .Some(place.path) { axis = 1 } else if tracks[0] == .Some(place.path) { axis = 0 }
+        if axis == 2 { continue }
+        if axes[axis] is .Some(own) {
+            let cut = moved_clip(holder, place.clip)
+            let shown: Option<[f32; 4]> = if both_clips(holder.clip, cut) is .Some(sides) { .Some(sides_of(sides)) } else { .None }
+            out.push(map.windows.host.Region { path: "${own.key}:scrollbar/${inner.element(place.path).path}", rect: map.windows.host.raised_rect(holder, [0, 0], place.rect), clip: shown, is_disabled: place.disabled, scroll: .Some(own.scroll(axis == 1, part)) })
+        }
+    }
+    out
+}
+priv fn Axis.scroll(own: Axis, is_vertical: bool, part: map.windows.host.ScrollPart) -> map.windows.host.Scroll { map.windows.host.Scroll { list: own.key.clone(), is_vertical, at: own.at, range: own.range, step: own.step, page: own.page, part } }
+priv fn sides_of(clip: [i32; 4]) -> [f32; 4] { [clip[0].to_f32(), clip[1].to_f32(), std.num.max(clip[2].saturating_sub(clip[0]), 0).to_f32(), std.num.max(clip[3].saturating_sub(clip[1]), 0).to_f32()] }
+/// The tracks of the tree's scrollbars, as the layout names them: across, then up and down.
+priv fn tracks_of(inner: map.gui.files.Window) -> [Option<map.gui.files.Spot>; 2] {
+    let out: [Option<map.gui.files.Spot>; 2] = [.None, .None]
+    let .Some(spot) = map.windows.host.find_path(inner, SCROLLED) else { return out }
+    let link = inner.links[spot.at.to_u64()]
+    if link == map.gui.files.NOTHING { return out }
+    for bar in inner.scrolling[link.to_u64()].bars {
+        let track = inner.elements[bar.element.to_u64()].parts[1]
+        let axis: u64 = if bar.vertical { 1 } else { 0 }
+        if track != map.gui.files.NOTHING { out[axis] = .Some(inner.elements[track.to_u64()].known) }
+    }
+    out
+}
+
+// The texts over the columns
+
+@overflow(wrap)
+priv fn header_holder(inner: map.gui.files.Window, layout: map.gui.files.Layout, holder: map.gui.files.Holder) -> Option<map.gui.files.Holder> {
+    let element: view map.gui.files.Element = inner.element(map.windows.host.find_path(inner, HEADERS)?)
+    let own = inside(inner, layout, HEADERS)?
+    let container = element.container()?
+    let (at, size): ([i32; 2], [i32; 2]) = ([0, 0], own.content)
+    if (try map.gui.files.container_frame(container, .Some(layout.size), element.path)) is .Ok(frame) {
+        at = frame.content_at
+        size = frame.content_size
+    }
+    size = [std.num.max(size[0], 0), std.num.max(size[1], 0)]
+    let logical = [holder.logical[0] + own.logical[0] + at[0], holder.logical[1] + own.logical[1] + at[1]]
+    let clip = both_clips(holder.clip, moved_clip(holder, own.clip))
+    if container.clipping ?? !container.backgrounds.is_empty() { clip = both_clips(clip, .Some([logical[0], logical[1], logical[0] + size[0], logical[1] + size[1]])) }
+    .Some(map.gui.files.Holder { origin: [holder.origin[0] + own.origin[0] + at[0].to_f32(), holder.origin[1] + own.origin[1] + at[1].to_f32()], logical, content: size, clip, before: holder.before, ..own })
+}
+priv fn OrganisationWindow.write_headers(mut window: OrganisationWindow, given: OrganisationGiven, tree: content.military.mio_traits.Tree, header: Option<map.gui.files.Holder>, first_column: i32, step: i32, left: i32, mut words: Words) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(holder) = header else {
+        window.form.fail_with(.Refused("'$TREE_WINDOW/$HEADERS' produced no layout holder, so the tree's header texts cannot be placed."))
+        return
+    }
+    let labels: Vec<str> = []
+    for at in 0..tree.tree_header_texts.len() {
+        let key = tree.tree_header_texts[at].text.clone()
+        labels.push(words.get(key))
+    }
+    let places: Vec<[i32; 2]> = [[own.x.saturating_sub(first_column).saturating_mul(step).saturating_add(left), 0] for own in tree.tree_header_texts]
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "mio_header:$at", of: .Window(HEADER_WINDOW.clone()), place: .At(places[at]), is_silent: true } for at in 0..labels.len()]
+    let first = window.form.rows_in(given.given, holder, asks) { at, mut row => row.text(given.given, "flavortext", labels[at]) }
+    for at in 0..labels.len() { if !labels[at].is_empty() && window.is_text_seen(first + at, "flavortext", holder, places[at]) { window.form.say("mio_header:$at", "Tree header", .Ok(labels[at].clone())) } }
+}
+/// Whether any letter of a row's text lies within the holder's clip.
+@overflow(wrap)
+priv fn OrganisationWindow.is_text_seen(window: OrganisationWindow, row: u64, path: str, holder: map.gui.files.Holder, place: [i32; 2]) -> bool {
+    if !window.form.is_row_laid(row) { return false }
+    let layout: view map.gui.files.Layout = window.form.row_layout(row)
+    let inner: view map.gui.files.Window = window.form.row_window(row)
+    let .Some(spot) = map.windows.host.find_path(inner, path) else { return false }
+    let known = inner.element(spot).known
+    for part in layout.parts() {
+        if part.path != known { continue }
+        let cut = both_clips(holder.clip, if part.clip is .Some(own) { .Some([own[0] + holder.logical[0] + place[0], own[1] + holder.logical[1] + place[1], own[2] + holder.logical[0] + place[0], own[3] + holder.logical[1] + place[1]]) } else { .None })
+        let scale = layout.moved(part).0
+        match part.kind {
+            .Text { letters, .. } => for own in layout.letters_of(letters) { if is_seen(layout.point(part, own.at), [own.size[0].to_f32() * scale, own.size[1].to_f32() * scale], holder, place, cut) { return true } }
+            .Inline { rect, .. } => if is_seen(layout.point(part, [rect[0], rect[1]]), [rect[2] * scale, rect[3] * scale], holder, place, cut) { return true }
+            _ => ()
+        }
+    }
+    false
+}
+priv fn is_seen(at: [f32; 2], size: [f32; 2], holder: map.gui.files.Holder, place: [i32; 2], clip: Option<[i32; 4]>) -> bool { clip_rect(map.windows.host.raised_rect(holder, place, [at[0], at[1], size[0], size[1]]), clip) is .Some(_) }
+
+// The lines between them
+
+/// Lays each of the pieces out once.
+priv fn OrganisationWindow.write_pieces(mut window: OrganisationWindow, given: OrganisationGiven, holder: map.gui.files.Holder) needs { sys.maths.C, sys.maths.C64 } {
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "mio_piece:$at", of: .Window(PIECE_WINDOW.clone()), place: .Later, is_silent: true } for at in 0..PIECES.len()]
+    let _ = window.form.rows_in(given.given, holder, asks) { at, mut row =>
+        row.sprite(given.given, "icon", PIECES[at].0)
+        if PIECES[at].1 > 0 { row.frame("icon", PIECES[at].1) }
+    }
+}
+/// Every piece of the lines from traits to those behind them, then of those between traits that exclude one another. `active`: both are unlocked.
+fn lines_of(tree: content.military.mio_traits.Tree, places: [(u64, [i32; 2])], is_unlocked: (str) -> bool) -> Vec<(u64, [i32; 2])> {
+    let out: Vec<(u64, [i32; 2])> = []
+    // Of two traits with one name the last counts.
+    let by_name: Map<str, [i32; 2]> = Map.new()
+    for (which, at) in places { by_name.insert(std.text.ascii_lower_str(tree.traits[which].token), at) }
+    for (which, at) in places {
+        let own: view content.military.mio_traits.TraitName = tree.traits[which]
+        let is_open = is_unlocked(own.token)
+        for group in 0..own.parents.len() { for nth in 0..own.parents[group].traits.len() {
+            let parent = own.parents[group].traits[nth].clone()
+            if by_name.get_cloned(std.text.ascii_lower_str(parent)) is .Some(from) { line_down(mut out, from, at, is_open && is_unlocked(parent)) }
+        } }
+    }
+    let seen: std.BTreeSet<(str, str)> = std.BTreeSet.new()
+    for (which, at) in places {
+        let own = std.text.ascii_lower_str(tree.traits[which].token)
+        for name in tree.traits[which].mutually_exclusive {
+            let other = std.text.ascii_lower_str(name)
+            if !seen.insert(if std.slice.cmp(std.bytes.of_str(own), std.bytes.of_str(other)) == .Less { (own.clone(), other.clone()) } else { (other.clone(), own.clone()) }) { continue }
+            if by_name.get_cloned(other) is .Some(there) { if at[0] <= there[0] { line_across(mut out, at, there) } else { line_across(mut out, there, at) } }
+        }
+    }
+    out
+}
+priv fn line_down(mut out: Vec<(u64, [i32; 2])>, from: [i32; 2], to: [i32; 2], is_active: bool) {
+    let kind: u64 = if is_active { 1 } else { 0 }
+    let (x, end_x) = (from[0] + ICON_MIDDLE - 8, to[0] + ICON_MIDDLE - 8)
+    let (top, bottom) = (from[1] + ICON_BOTTOM - 12, to[1] + ICON_TOP - 4)
+    let middle = (top + bottom) / 2
+    let y = top
+    while y < middle {
+        out.push((DOWN + kind, [x, y]))
+        y += PIECE
+    }
+    if x != end_x {
+        let (at, last) = (std.num.min(x, end_x), std.num.max(x, end_x))
+        while at <= last {
+            out.push((ACROSS + kind, [at, middle]))
+            at += PIECE
+        }
+    }
+    y = middle
+    while y < bottom {
+        out.push((DOWN + kind, [end_x, y]))
+        y += PIECE
+    }
+}
+priv fn line_across(mut out: Vec<(u64, [i32; 2])>, left: [i32; 2], right: [i32; 2]) {
+    let (from, to) = (left[0] + ICON_RIGHT - 4, right[0] + ICON_LEFT - 12)
+    let y = (left[1] + right[1]) / 2 + ICON_CENTRE - 8
+    let x = from
+    while x <= to {
+        out.push((EXCLUSIVE, [x, y]))
+        x += PIECE
+    }
+    out.push((EXCLUSIVE_MARK, [(from + to) / 2 - 8, y - 8]))
+}
+/// `first`: the row of the first piece.
+priv fn OrganisationWindow.write_lines(mut window: OrganisationWindow, tree: content.military.mio_traits.Tree, own: Reading, traits: Vec<Standing>, holder: map.gui.files.Holder, first: u64) {
+    if window.form.row_at < first + PIECES.len() { return }
+    let places: Vec<(u64, [i32; 2])> = [(one.which, one.at) for one in traits]
+    let nth: u64 = 0
+    for (kind, at) in lines_of(tree, places, { token => own.status(token) == .Unlocked }) {
+        window.form.paint_again(first + kind, holder, at, first + PIECES.len() - 1, nth)
+        nth += 1
+    }
+}
+
+// The traits
+
+/// A trait as its row shows it. `button_lost`: why its frame can't be shown. No frame: nobody knows how far it is.
+priv struct Drawn { at: [i32; 2], number: u64, seen: [f32; 4], status: Status, frame: Option<i32>, button: str, button_lost: Option<str>, icon: Result<str, (str, str)>, name: str, invisible: Option<str>, marks: Vec<u64>, hover: map.windows.host.Hover }
+
+priv fn OrganisationWindow.write_traits<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, tree: content.military.mio_traits.Tree, traits: Vec<Standing>, hidden: Vec<(u64, str)>, holder: map.gui.files.Holder, entry: [i32; 2], pieces: Option<u64>, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
+    let drawn: Vec<Drawn> = []
+    for number in 0..traits.len() {
+        let one = traits[number]
+        // One beyond the tree's window is not there, for the eye or for the ear.
+        let .Some(seen) = clip_rect([holder.origin[0] + one.at[0].to_f32(), holder.origin[1] + one.at[1].to_f32(), entry[0].to_f32(), entry[1].to_f32()], holder.clip) else { continue }
+        let which = std.slice.find_index(hidden, { held => held.0 == one.which })
+        drawn.push(draw_trait(given.given, own, tree.traits[one.which], number, one.at, seen, if which is .Some(at) { .Some(hidden[at].1.clone()) } else { .None }, mut words, mut effects))
+    }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "trait:${one.number}", of: .Window(TRAIT_ENTRY.clone()), place: .At(one.at) } for one in drawn]
+    let first = window.form.rows_in(given.given, holder, asks) { at, mut row => drawn[at].write(given.given, mut row) }
+    if window.form.row_at < first + drawn.len() { return }
+    for at in 0..drawn.len() {
+        let one: view Drawn = drawn[at]
+        window.form.say("trait:${one.number}", one.name, match one.status { .Unknown(why) => .Err(why.clone()), .Unlocked => .Ok("Unlocked"), .Queued(place) => .Ok("Queued (#$place)"), .Available => .Ok("Available"), .Locked => .Ok("Locked") })
+        if one.invisible is .Some(why) && one.status is .Unlocked | .Queued(_) { window.form.say("trait:${one.number}/visibility", "${one.name} visibility", .Err(why.clone())) }
+        if one.icon is .Err(lost) { window.form.placeholder("trait:${one.number}/trait_icon", .Some(window.lost_icon_place(first + at, one, holder)), one.name, lost.0, lost.1) }
+        if one.button_lost is .Some(why) { window.form.placeholder("trait:${one.number}/icon_frame", .Some(one.seen), "${one.name} frame", one.button, why) }
+        if pieces is .Some(from) {
+            let left = one.at[0] + ICON_MIDDLE - one.marks.len().to_i32() * MARK / 2
+            for nth in 0..one.marks.len() { if unready(given.given, PIECES[one.marks[nth]].0) is .None { window.form.paint_again(from + one.marks[nth], holder, [left + nth.to_i32() * MARK, one.at[1] + 74], first + at, nth) } }
+        }
+    }
+}
+/// Within the trait's frame, or where a trait has its icon by our measure.
+priv fn OrganisationWindow.lost_icon_place(window: OrganisationWindow, row: u64, own: Drawn, holder: map.gui.files.Holder) -> [f32; 4] {
+    let place: [f32; 4] = [holder.origin[0] + (own.at[0] + ICON_LEFT).to_f32(), holder.origin[1] + (own.at[1] + ICON_TOP).to_f32(), (ICON_RIGHT - ICON_LEFT).to_f32(), 58.0]
+    if window.form.row_rect(row, FRAME) is .Some(rect) {
+        let frame = map.windows.host.raised_rect(holder, own.at, rect)
+        place = if frame[2] > 24.0f32 && frame[3] > 24.0f32 { [frame[0] + 6.0f32, frame[1] + 6.0f32, frame[2] - 12.0f32, frame[3] - 12.0f32] } else { frame }
+    }
+    clip_rect(place, holder.clip) ?? own.seen
+}
+priv fn draw_trait<E: Effects>(given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: Reading, one: content.military.mio_traits.TraitName, number: u64, at: [i32; 2], seen: [f32; 4], move invisible: Option<str>, mut words: Words, mut effects: E) -> Drawn {
+    let status = own.status(one.token)
+    if !(status is .Unlocked | .Queued(_)) {
+        // What the recording leaves open its triggers decide.
+        if invisible is .Some(why) { status = .Unknown(why.clone()) } else if status is .Locked {
+            match (try words.trait_condition(one.token, .Available)) {
+                .Ok(is_open) => if is_open { status = .Available }
+                .Err(lost) => { status = .Unknown("Not decided: whether the trait can be unlocked cannot be evaluated at this hour (${lost.why}).") }
+            }
+        }
+    }
+    let frame: Option<i32> = match status { .Unlocked => .Some(1), .Queued(_) => .Some(2), .Available | .Locked => .Some(3), .Unknown(_) => .None }
+    let button = if one.special_background { OWN_TRAIT_BUTTON } else { TRAIT_BUTTON }
+    let button_lost: Option<str> = if frame is .Some(_) { unready(given, button) } else { .None }
+    let icon = ready_one(given, trait_icon_name(one, own.script_key(), own.owner_tag, { sprite => is_declared(given, sprite) }))
+    let name = words.trait_name(one, own.script_key(), own.owner_tag)
+    let missing: Vec<str> = []
+    let lines: Vec<str> = [match status {
+        .Unknown(why) => {
+            missing.push(why.clone())
+            "Status: "
+        }
+        .Unlocked => "Status: Unlocked", .Queued(place) => "Status: Queued (#$place)", .Available => "Status: Available", .Locked => "Status: Locked"
+    }]
+    if invisible is .Some(why) && status is .Unlocked | .Queued(_) { missing.push(why.clone()) }
+    if !one.equipment_types.is_empty() { lines.push(words.equipment(one.equipment_types)) }
+    for line in shown_lines(effects.bonuses(mut words.x, one.bonuses, words.graph), mut missing) { lines.push(line.clone()) }
+    for line in shown_lines(effects.trait_modifiers(mut words.x, one, words.graph), mut missing) { lines.push(line.clone()) }
+    Drawn { at, number, seen, status, frame, button, button_lost, icon, name: name.clone(), invisible, marks: marks_of(one), hover: map.windows.host.Hover { title: name, body: joined(lines), detail: .Some(one.token.clone()), missing } }
+}
+/// Below a trait stands what it changes: designs, production, the organisation.
+fn marks_of(own: content.military.mio_traits.TraitName) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if std.slice.any(own.bonuses, { bonus => !content.military.mio_traits.is_production_stat(bonus.name) }) { out.push(DESIGN_MARK) }
+    if std.slice.any(own.bonuses, { bonus => content.military.mio_traits.is_production_stat(bonus.name) }) { out.push(PRODUCTION_MARK) }
+    if !own.organisation_modifiers.listed().is_empty() { out.push(ORGANISATION_MARK) }
+    out
+}
+priv fn Drawn.write(own: Drawn, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut row: map.windows.host.Form) {
+    row.hide("ai_value")
+    let has_frame = own.frame is .Some(_) && own.button_lost is .None
+    if own.frame is .Some(frame) && has_frame {
+        row.sprite(given, FRAME, own.button)
+        row.frame(FRAME, frame)
+    } else { row.hide(FRAME) }
+    row.change(FRAME) { mut control => control.enabled = .Some(false) }
+    if own.icon is .Ok(sprite) { row.sprite(given, ICON, sprite) } else { row.hide(ICON) }
+    if own.status is .Queued(place) { row.text(given, "$QUEUE_NUMBER/queue_number", "$place") } else { row.hide(QUEUE_NUMBER) }
+    // Its words hang on whatever of it is seen, and on the whole of it if nothing is.
+    row.hover(if has_frame { FRAME } else if own.icon is .Ok(_) { ICON } else { "" }, own.hover.clone())
+}

@@ -1,0 +1,45 @@
+/// Models of units, ships and planes that an hour shows for the first time. A view holds only those that it has met, and reads others beside its
+/// pictures:
+///
+/// ```blood
+/// if view_.asks() is .Some(asked) {
+///     let read = asked.read(given)                         // on another thread
+///     view_.receive(move read, mut card, mut notes)?       // between two pictures
+/// }
+/// ```
+///
+/// A single picture and a film do this until nothing is asked for, and draw then. On the screen a figure without its model is left out until it is there,
+/// as in the Rust app. Near the ground a view asks for all planes at once, so that a drag finds them.
+namespace map.view
+
+/// A plain value: it borrows nothing of the view.
+pub struct ModelsAsked {
+    /// The names of entities, for units with ships and for planes.
+    figures: Vec<str>
+    planes: Vec<str>
+}
+
+pub linear struct ModelsRead {
+    notes: Vec<str>
+    uploads: map.base.Uploads
+}
+
+/// Which models the view lacks for what it was last asked to show. None: the picture is whole. Nothing.
+pub fn View.asks(view_: View) -> Option<ModelsAsked> { sys.missing() }
+
+/// Reads them, brings them to the card and makes their pipelines, several side by side: 5 to 50 ms for each. What cannot be read is told when the view receives it,
+/// and is not asked for again.
+pub fn ModelsAsked.read(asked: ModelsAsked, given: map.world.LoadGiven) -> ModelsRead needs { map.world.Loading, std.tasks.Tasks } { sys.missing() }
+
+/// Takes them in: under 0.1 ms. The next picture shows them.
+pub fn View.receive(mut view_: View, move read: ModelsRead, mut card: wgpu.Card, mut notes: Vec<str>) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let ModelsRead { uploads, .. } = move read
+    uploads.discard()
+    sys.missing()
+}
+
+/// Nobody wants them any more.
+pub fn ModelsRead.discard(move read: ModelsRead) needs { wgpu.Gpu } {
+    let ModelsRead { uploads, .. } = move read
+    uploads.discard()
+}

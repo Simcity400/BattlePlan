@@ -28,11 +28,115 @@ pub enum ChoiceDoes {
 ///     }
 ///
 /// 1 to 12 us for an entry that is new or another, nearly nothing for an equal one (N1's rows).
-pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C } { sys.missing() }
+pub fn show_choices(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(page) = page_of(mut form, given, path) else { return }
+    let called = if form.element(path) is .Some(own) { own.path.clone() } else { path.clone() }
+    let columns = page.columns
+    let last_row = (choices.len() + columns - 1) / columns
+    let start = form.steps(called, page.area, last_row.saturating_sub(page.rows), page.rows) * columns
+    let shown = std.num.min(choices.len().saturating_sub(start), page.rows * columns)
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$called:${start + at}", of: .Window(template.clone()), place: .Slot([(at % columns).to_i32(), (at / columns).to_i32()]) } for at in 0..shown]
+    form.rows(given, path, asks) { at, mut row =>
+        let choice = choices[start + at].clone()
+        row.text(given, "name", choice.name)
+        if choice.model is .Some(model) { put_model(mut row, given, model, page.cell, mut portraits) }
+        fill(start + at, mut row)
+        put_choice(mut row, given, choice)
+    }
+}
+/// What fits into a grid at once.
+@derive(Copy)
+struct Page { columns: u64, rows: u64, area: [f32; 4], cell: [i32; 2] }
+/// None if the installed window has no such grid, or nothing of it is laid out. One that can't be measured fails the window.
+priv fn page_of(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Page> needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    let element = form.element(path)?
+    let grid = element.grid()?
+    let holder = form.holder(path)?
+    let most = grid.max_slots
+    let measured = try map.gui.files.grid_geometry(grid, holder.content, element.path)
+    match measured {
+        .Err(missing) => {
+            form.fail_with(.Failed(missing.why.clone()))
+            .None
+        }
+        .Ok(own) => {
+            let (across, down) = (std.num.max(own.size[0] / std.num.max(own.cell[0], 1), 1), std.num.max(own.size[1] / std.num.max(own.cell[1], 1), 1))
+            let columns = if most[1] == 1 { across } else { std.num.max(most[0], 1) }
+            let area = [holder.origin[0] + own.position[0].to_f32() * holder.scale, holder.origin[1] + own.position[1].to_f32() * holder.scale, own.size[0].to_f32() * holder.scale, own.size[1].to_f32() * holder.scale]
+            .Some(Page { columns: columns.to_u64(), rows: down.to_u64(), area, cell: own.cell })
+        }
+    }
+}
+/// A model in the place of an entry's sprite, and the entry's name to the right of it.
+@overflow(wrap)
+priv fn put_model(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, model: str, cell: [i32; 2], mut portraits: Portraits) {
+    for name in ["sprite", "icon_slot_shadow", "priority"] { row.hide(name) }
+    let (inset, width) = shadow_of(row, given, cell[1])
+    let at: Option<[i32; 2]> = if row.element("name") is .Some(element) && element.text_box() is .Some(field) { .Some(field.position) } else { .None }
+    if at is .Some(own) {
+        let shift = [inset + width + 4 - own[0], 5 - own[1]]
+        row.change("name") { mut text => text.offset = .Some(shift) }
+    }
+    match portraits.of(model, SMALL) {
+        .None => row.wait()
+        .Some(.Ok(still)) => row.picture(.Some([(inset + (width - cell[1]) / 2).to_f32(), 0.0, cell[1].to_f32(), cell[1].to_f32()]), still)
+        .Some(.Err(why)) => row.warn("Model $model: $why")
+    }
+}
+/// Where the shadow under an entry's picture begins, and how wide it is.
+priv fn shadow_of(row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, side: i32) -> (i32, i32) {
+    let .Some(element) = row.element("icon_slot_shadow") else { return (0, side) }
+    let .Some(shadow) = element.icon() else { return (0, side) }
+    let size = if sprite_size(given, std.text.from_utf8_lossy(shadow.sprite)) is .Some(own) { own[0] } else { side }
+    (shadow.position[0].to_i32(), size)
+}
+/// How large a sprite is drawn. None for one that is not here yet or that the game lacks.
+fn sprite_size(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
+    let art = given.pictures.art
+    let info = art.sprite(art.find(name)?)?
+    .Some(info.extent())
+}
+fn has_sprite(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> bool { given.pictures.art.find(name) is .Some(_) }
+/// What the whole entry does and is called. Behind all that is written into it.
+priv fn put_choice(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, choice: Choice) needs { sys.maths.C, sys.maths.C64 } {
+    match choice.does {
+        .Press(act) => press_whole(mut row, given, map.windows.host.Press { act: act.clone() })
+        .Tell(lines) => hover_whole(mut row, given, map.windows.host.Hover { title: choice.name.clone(), body: if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } })
+    }
+    for own in places_in(mut row, given) { row.now.labels.push((own, choice.name.clone())) }
+}
+/// Every place of a row that the pointer can hit, or the row itself where there is none.
+fn places_in(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Vec<map.gui.files.Spot> needs { sys.maths.C, sys.maths.C64 } {
+    row.lay(given)
+    if row.instance.is_empty() || !row.is_laid { return [] }
+    let out = [own.path for own in row.instance[0].laid.layout.regions]
+    if out.is_empty() { out.push(map.gui.files.Spot { window: row.number, at: 0 }) }
+    out
+}
+fn press_whole(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, press: map.windows.host.Press) needs { sys.maths.C, sys.maths.C64 } { for own in places_in(mut row, given) { row.now.presses.push((own, press.clone())) } }
+fn hover_whole(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: map.windows.host.Hover) needs { sys.maths.C, sys.maths.C64 } { for own in places_in(mut row, given) { row.now.hovers.push((own, hover.clone())) } }
+
 /// The same in the window that the drop-down at `path` opens, above everything else. `list` is the grid in that window.
 ///
 ///     show_drop_down(mut form, given, "division_names", "names_grid", "designer_div_name_group_entry", choices, mut portraits) { _, mut _row => () }
-pub fn show_drop_down(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, list: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C } { sys.missing() }
+pub fn show_drop_down(mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, list: str, template: str, choices: [Choice], mut portraits: Portraits, fill: (u64, mut map.windows.host.Form) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(at) = opened_at(form, path) else { return }
+    form.row(given, path, map.windows.host.RowAsk { name: path.clone(), of: .DropDown(path.clone()), place: .At(at), is_over: true }) { mut menu =>
+        show_choices(mut menu, given, list, template, choices, mut portraits, { which, mut row => fill(which, mut row) })
+    }
+}
+/// Where a drop-down shows the window that it opens, counted from its own corner. None if it opens none.
+fn opened_at(form: map.windows.host.Form, path: str) -> Option<[i32; 2]> {
+    let drop = form.element(path)?.drop_down()?
+    match drop.expanded_window {
+        .None => .None
+        .Some(window) => {
+            let container = window.view().container()?
+            .Some([container.show_position.x.value, container.show_position.y.value])
+        }
+    }
+}
 
 /// The icons that a role can have: the frames of the sprite of the button that opens them.
 ///
@@ -41,8 +145,32 @@ pub fn show_drop_down(mut form: map.windows.host.Form, given: map.gui.files.Give
 ///     if is_open { niches.show(mut form, given) { frame => Edit { niche: .Some(frame), menu: .None, ..edit }.text() } }
 @derive(Eq)
 pub struct Niches { sprite: str, frames: i32, selected: Option<i32> }
-pub fn Niches.of(form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, button: str, selected: Option<i32>) -> Niches { sys.missing() }
+pub fn Niches.of(form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, button: str, selected: Option<i32>) -> Niches {
+    let nothing = Niches { sprite: "", frames: 0, selected: .None }
+    let .Some(element) = form.element(button) else { return nothing }
+    let .Some(own) = element.button() else { return nothing }
+    let sprite = std.text.from_utf8_lossy(own.sprite)
+    let .Some(facts) = given.interface.registry.sprite(sprite) else { return nothing }
+    match facts.kind {
+        .Plain(strip) => Niches { sprite, frames: strip.view().frames, selected }
+        _ => nothing
+    }
+}
 /// Whether there is anything to choose from, and a chosen one to begin with.
-pub fn Niches.can_open(niches: Niches) -> bool { sys.missing() }
+pub fn Niches.can_open(niches: Niches) -> bool { niches.frames > 0 && niches.selected is .Some(_) }
 /// `view_of` gives the view that a frame leads to, the first being 1.
-pub fn Niches.show(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_of: (i32) -> str) needs { sys.maths.C } { sys.missing() }
+pub fn Niches.show(niches: Niches, mut form: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, view_of: (i32) -> str) needs { sys.maths.C, sys.maths.C64 } {
+    let choices: Vec<Choice> = [Choice { name: "Role icon ${at + 1}", does: .Press(.Show(view_of(at + 1))) } for at in 0..std.num.max(niches.frames, 0)]
+    let outline = "${niches.sprite}_selected"
+    let no_models = Portraits.new()
+    form.cover("niche_icon_selector")
+    show_choices(mut form, given, "niche_icon_selector/grid_container/buttons_grid", "equipment_designer_niche_icon_entry", choices, mut no_models) { at, mut row =>
+        let frame = at.to_i32() + 1
+        row.sprite(given, "icon", niches.sprite)
+        row.frame("icon", frame)
+        if niches.selected == .Some(frame) {
+            row.sprite(given, "selection", outline)
+            row.frame("selection", frame)
+        } else { row.hide("selection") }
+    }
+}

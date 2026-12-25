@@ -5,6 +5,14 @@ test "the windows over the page can be filled in and kept side by side as their 
     if std.u64.black_box(0) == 1 { provide { sys.maths.C, sys.maths.C64, std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library } { let _ = every_window(sys.missing(), sys.missing()) } }
 }
 
+/// Tells nothing, in the place of `script.effects.Telling`.
+struct Mute {}
+impl map.windows.organisation.Effects for Mute {
+    fn bonuses(mut _own: Self, mut _x: script.texts.Expander, _bonuses: [content.military.mio_traits.Bonus], _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [] }
+    fn modifiers(mut _own: Self, mut _x: script.texts.Expander, _modifiers: content.script.modifiers.Modifiers, _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [] }
+    fn trait_modifiers(mut _own: Self, mut _x: script.texts.Expander, _of: content.military.mio_traits.TraitName, _graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { [] }
+}
+
 priv fn every_window(given: map.windows.organisation.OrganisationGiven, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> u64 needs { sys.maths.C, sys.maths.C64, content.Reading } {
     let view_ = map.windows.host.WindowView {}
     let event = map.windows.event.EventWindow.new()
@@ -14,9 +22,10 @@ priv fn every_window(given: map.windows.organisation.OrganisationGiven, details:
     }
     let first = try event.show(given.given, shown, view_)
     let organisation = map.windows.organisation.OrganisationWindow.new()
+    let mute = Mute {}
     let tab = try map.windows.organisation.Tab.of(view_.sub_view)
     let tables: u64 = if tab is .Ok(own) { own.reads().len() + own.text().len() } else { 0 }
-    let second = try organisation.show(given, 17, view_) { design, equipment => if design.id == 0 { .Err("no design of $equipment") } else { .Ok(.Some(.Sprite("GFX_x"))) } }
+    let second = try organisation.show(given, 17, view_, mut mute) { design, equipment => if design.id == 0 { .Err(("equipment icon", "no design of $equipment")) } else { .Ok(.Some(.Sprite("GFX_x"))) } }
     let policy = map.windows.organisation.policy_of(given.frame, details)
     if policy is .Some(.Unspelled { token, .. }) { assert map.windows.host.word_of(given.frame, token) is .None }
     let named = try map.windows.host.subject_of("mio:17", map.windows.organisation.SUBJECT, "military industrial organisation")

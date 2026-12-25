@@ -7,10 +7,27 @@ pub const SUBJECT: str = "mio:"
 @derive(Copy, Eq)
 pub enum Tab { Traits, History, Policy }
 /// The tab that `WindowView.sub_view` asks for, the traits where it asks for none.
-pub fn Tab.of(sub_view: Option<str>) -> Tab fails { map.windows.host.Unshown } { sys.missing() }
-pub fn Tab.text(tab: Tab) -> str { sys.missing() }
-/// The tables and columns it reads, for `record.derive.read_frame`. That tells how long the hours hold, and so when to show it again.
-pub fn Tab.reads(tab: Tab) -> Vec<record.derive.Reads> { sys.missing() }
+pub fn Tab.of(sub_view: Option<str>) -> Tab fails { map.windows.host.Unshown } {
+    let asked = sub_view ?? "traits"
+    for tab in [Tab.Traits, .History, .Policy] { if asked == tab.text() { return tab } }
+    fail map.windows.host.Unshown.Refused("Unsupported military industrial organisation sub-view '$asked'.")
+}
+pub fn Tab.text(tab: Tab) -> str { match tab { .Traits => "traits", .History => "history", .Policy => "policy" } }
+/// The tables and columns it reads, for `record.derive.read_frame`. That tells how long the hours hold, and so when to show it again: tables that only
+/// its scripts read stand here too.
+pub fn Tab.reads(tab: Tab) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = [of_table(.IndustrialOrganisations), of_table(.IndustrialOrganisationDetails), of_table(.Countries), of_table(.CountryLinks), of_table(.CountryAppearance), of_table(.LexicalTokens), of_table(.ModifierDefinitions), of_table(.SimulationFeatures)]
+    match tab {
+        .Traits => ()
+        .Policy => out.push(of_table(.IndustrialOrganisationPolicies))
+        .History => for table in [record.tables.Table.IndustrialOrganisationHistory, .VariantDefinitions, .ReservedCountryNaming, .PoliticalParties, .Politics, .Factions, .FactionMembers, .States] { out.push(of_table(table)) }
+    }
+    out
+}
+priv fn of_table(table: record.tables.Table) -> record.derive.Reads { record.derive.Reads { table, columns: "*" } }
+priv const DETAIL_WINDOW: str = "industrial_organisation_detail_window"
+priv const POLICY_WINDOW: str = "industrial_organisation_policy_window"
+fn Tab.window(tab: Tab) -> str { if tab == .Policy { POLICY_WINDOW } else { DETAIL_WINDOW } }
 
 /// What the game's files say of organisations. Read once for a campaign, beside the pictures: tens of milliseconds. A part that can't be read costs
 /// what needs it. N2 reads the traits and policies of a design's company from it.
@@ -19,41 +36,175 @@ pub struct Organisations {
     pub database: Result<content.military.industrial_organisations.Database, str>
     funds: Result<FundsRule, str>
 }
-/// What an organisation needs for its next size.
-@derive(Copy, Eq)
-priv struct FundsRule { base: f64, level_factor: f64, level_power: f64 }
-pub fn Organisations.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines) -> Organisations needs { content.Reading } { sys.missing() }
-
-/// A word that the game knows by a number.
-@derive(Eq)
-pub enum Spelled {
-    Text(str)
-    Unspelled { token: u32, why: str }
+pub fn Organisations.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, defines: content.defines_values.Defines) -> Organisations needs { content.Reading } {
+    let traits: Result<content.military.mio_traits.Catalog, str> = match (try content.military.mio_traits.read(layers, names)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
+    let database: Result<content.military.industrial_organisations.Database, str> = match (try content.military.industrial_organisations.read(layers, names)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
+    let funds: Result<FundsRule, str> = match (try FundsRule.read(defines)) { .Ok(own) => .Ok(own), .Err(lost) => .Err(lost.why.clone()) }
+    Organisations { traits, database, funds }
 }
-/// The policy that an organisation follows, or none. N2 asks for it too.
-pub fn policy_of(frame: record.derive.Frame, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> Option<Spelled> { sys.missing() }
+priv fn FundsRule.read(defines: content.defines_values.Defines) -> FundsRule fails { content.Failure } {
+    FundsRule { base: defines.number("NIndustrialOrganisation", "FUNDS_FOR_SIZE_UP")?, level_factor: defines.number("NIndustrialOrganisation", "FUNDS_FOR_SIZE_UP_LEVEL_FACTOR")?, level_power: defines.number("NIndustrialOrganisation", "FUNDS_FOR_SIZE_UP_LEVEL_POW")? }
+}
+fn Organisations.catalog(files: Organisations) -> Option<view content.military.mio_traits.Catalog> from { files } { match files.traits { .Ok(own) => .Some(own), .Err(_) => .None } }
+fn Organisations.policies(files: Organisations) -> Option<view content.military.industrial_organisations.policies.Catalog> from { files } { match database_of(files) { .Some(own) => .Some(own.policies), .None => .None } }
+priv fn database_of(files: Organisations) -> Option<view content.military.industrial_organisations.Database> from { files } { match files.database { .Ok(own) => .Some(own), .Err(_) => .None } }
+fn Organisations.no_policies(files: Organisations) -> str { match files.database { .Ok(_) => "", .Err(why) => why.clone() } }
+/// The policy of that name, if it is defined and could be read.
+fn Organisations.policy(files: Organisations, token: str) -> Option<view content.military.industrial_organisations.policies.Policy> from { files } {
+    let .Some(all) = files.policies() else { return .None }
+    let found = try all.policy(token)
+    match found { .Ok(own) => .Some(own), .Err(_) => .None }
+}
+/// The tree of traits. None: `no_tree` says why.
+fn Organisations.tree(files: Organisations, token: Result<str, str>) -> Option<content.military.mio_traits.Tree> from { files } {
+    let .Ok(name) = token else { return .None }
+    let .Some(all) = files.catalog() else { return .None }
+    all.tree(name) catch { _ => return .None }
+}
+fn Organisations.no_tree(files: Organisations, token: Result<str, str>) -> str {
+    let name = match token { .Ok(own) => own.clone(), .Err(why) => return "the organisation's script key cannot be named ($why)" }
+    let .Some(all) = files.catalog() else { return "the organisation scripts could not be read (${files.no_catalog()})" }
+    if (try all.tree(name)) is .Err(lost) { return "its trait tree could not be read (${lost.why})" }
+    "'$name' is not defined in the recorded mod stack's organisation scripts"
+}
+fn Organisations.no_catalog(files: Organisations) -> str { match files.traits { .Ok(_) => "", .Err(why) => why.clone() } }
 
 /// All views: copy it freely.
 @derive(Copy)
 pub struct OrganisationGiven {
     pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
     pub files: view Organisations
-    /// The hour's tables that `Tab.reads` names, and its scripts, which decide what a trait asks for and how texts read.
+    /// The hour's tables that `Tab.reads` names.
     pub frame: view record.derive.Frame
-    pub facts: view script.triggers.Facts
-    pub scripts: view script.texts.Content
+    /// What the same hour's texts are told with, which also decides what a trait asks for; or why there is nothing of the kind.
+    pub texts: Result<script.texts.Texts, view str>
     pub hour: i32
 }
 
-pub struct OrganisationWindow { pub form: map.windows.host.Form }
-pub fn OrganisationWindow.new() -> OrganisationWindow { sys.missing() }
-/// Writes a tab. `icon_of` gives the picture of a design in the history by its row and the name of its equipment; it is asked only for rows that can
-/// be seen, and reads nothing.
+pub struct OrganisationWindow { pub form: map.windows.host.Form, x: script.texts.Expander }
+pub fn OrganisationWindow.new() -> OrganisationWindow { OrganisationWindow { form: map.windows.host.Form.new(), x: script.texts.Expander.new() } }
+/// Writes a tab. `effects` tells what bonuses do. `icon_of` gives the picture of a design in the history by its row and the name of its equipment: none
+/// if no candidate is there, or what was looked for and why it failed. It is asked only for rows that can be seen, and reads nothing.
 ///
 ///     let tab = Tab.of(view_.sub_view)?
 ///     let (frame, held) = record.derive.read_frame(on, kept, tab.reads(), at)
-///     window.show(OrganisationGiven { given, files, frame, facts, scripts, hour }, 17, view_) { design, equipment => pictures.of(design, equipment) }?
+///     window.show(OrganisationGiven { given, files, frame, texts: .Ok(texts), hour }, 17, view_, mut effects) { design, equipment => pictures.of(design, equipment) }?
 ///
 /// Only when the hour leaves `held`, or the tab, a list or the scale is another. Budget: under 1 ms for the largest tree, 0.1 ms when a few rows are
 /// others. None of it measured.
-pub fn OrganisationWindow.show(mut window: OrganisationWindow, given: OrganisationGiven, organisation: u64, view_: map.windows.host.WindowView, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, str>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } { sys.missing() }
+pub fn OrganisationWindow.show<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, organisation: u64, view_: map.windows.host.WindowView, mut effects: E, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
+    let tab = Tab.of(view_.sub_view)?
+    let own = Reading.of(given.frame, organisation, given.hour)?
+    window.form.begin(given.given, tab.window(), view_)
+    for line in own.warnings { window.form.warn(line) }
+    window.want_all(given, tab, own)
+    let words = Words.of(given, own, std.mem.replace(mut window.x, script.texts.Expander.new()))
+    if tab == .Policy { window.write_policies(given, own, mut words, mut effects) } else {
+        window.write_detail(given, tab, own, mut words, mut effects)
+        window.write_funds(given, own, mut words)
+        window.write_bonuses(given, own, mut words, mut effects)
+        if tab == .Traits { window.write_tree(given, own, mut words, mut effects) } else { window.write_history(given, own, mut words, icon_of) }
+    }
+    window.form.closes("close_button")
+    window.form.tell(map.windows.host.Told { title: .Some(words.organisation_name()), read_hour: .Some(given.hour) })
+    let failures: Vec<str> = std.mem.replace(mut words.failures, [])
+    for line in failures { window.form.warn(line) }
+    window.x = std.mem.replace(mut words.x, script.texts.Expander.new())
+    window.form.finish(given.given)?
+}
+/// The tab can't be shown.
+fn OrganisationWindow.refuse_tab(mut window: OrganisationWindow, own: Reading, tab: Tab, why: str) {
+    let what = match tab { .Traits => "trait tree", .History => "history", .Policy => "policies" }
+    window.form.refuse(.Refused("The $what of military industrial organisation '${own.subject()}' cannot be shown: $why."))
+}
+
+// What the files have to have
+
+/// Asks for all windows and pictures of the tab at once, so that nothing is waited for twice, and refuses it if the files lack a window or a place
+/// without which it says too little.
+priv fn OrganisationWindow.want_all(mut window: OrganisationWindow, given: OrganisationGiven, tab: Tab, own: Reading) {
+    let tree = given.files.tree(own.token)
+    if tab == .Traits && tree is .None { return window.refuse_tab(own, tab, given.files.no_tree(own.token)) }
+    if tab == .Policy && given.files.policies() is .None { return window.refuse_tab(own, tab, "the organisation scripts could not be read (${given.files.no_policies()})") }
+    if tab == .Policy {
+        window.need(given, "policy_item", "")
+        window.need(given, POLICY_WINDOW, POLICIES)
+    } else {
+        for name in ["progressbar_widget", "industrial_organisation_detail_separator", "industrial_organisation_detail_modifier_item", "industrial_organisation_detail_bonus_item"] { window.form.want_window(given.given, name) }
+        window.need(given, "progressbar_widget", "")
+        window.need(given, DETAIL_WINDOW, BONUSES)
+        if emblem_of(own, if tree is .Some(all) { all.icon_name() } else { .None }, { name => is_declared(given.given, name) }) is .Ok(name) { window.form.kit.want_sprite(given.given, name) }
+    }
+    if own.details is .Ok(details) {
+        let tokens: Vec<Spelled> = if tab == .Policy { details.allowed.clone() } else { [] }
+        if details.policy is .Some(policy) { tokens.push(policy.clone()) }
+        for one in tokens { if one.text() is .Some(token) && given.files.policy(token) is .Some(policy) && !policy.icon.is_empty() { window.form.kit.want_sprite(given.given, std.text.from_utf8_lossy(policy.icon)) } }
+    }
+    if tab == .History {
+        window.need(given, HISTORY_ITEM, "")
+        window.need(given, DETAIL_WINDOW, DESIGNED)
+        window.need(given, DETAIL_WINDOW, PRODUCED)
+    }
+    if tab == .Traits && tree is .Some(all) {
+        window.need(given, DETAIL_WINDOW, TREE)
+        for name in [TREE_WINDOW, TRAIT_ENTRY] { window.need(given, name, "") }
+        for name in [HEADER_WINDOW, PIECE_WINDOW] { window.form.want_window(given.given, name) }
+        if !all.tree_header_texts.is_empty() { window.need(given, HEADER_WINDOW, "") }
+        if has_lines(all) { window.need(given, PIECE_WINDOW, "") }
+        if all.background is .Some(name) { window.form.kit.want_sprite(given.given, name) }
+        for name in [TRAIT_BUTTON, OWN_TRAIT_BUTTON] { window.form.kit.want_sprite(given.given, name) }
+        for one in PIECES { window.form.kit.want_sprite(given.given, one.0) }
+        for one in all.traits { if trait_icon_name(one, own.script_key(), own.owner_tag, { name => is_declared(given.given, name) }) is .Ok(name) { window.form.kit.want_sprite(given.given, name) } }
+    }
+}
+priv fn content.military.mio_traits.Tree.icon_name(tree: content.military.mio_traits.Tree) -> Option<str> { if tree.icon is .Some(own) { .Some(own.to_owned()) } else { .None } }
+/// A window that the files have to have, and a place in the window that is shown.
+priv fn OrganisationWindow.need(mut window: OrganisationWindow, given: OrganisationGiven, name: str, path: str) {
+    if given.given.interface.number(name) is .None { return window.form.refuse(map.windows.host.no_window(name)) }
+    window.form.want_window(given.given, name)
+    if !path.is_empty() && window.form.element(path) is .None { window.form.fail_with(.Refused("Window '$name' has no '$path' in the loaded interface files, so what it shows cannot be drawn.")) }
+}
+/// How large the files make a row. One without a height can't be stacked.
+fn OrganisationWindow.row_size(mut window: OrganisationWindow, given: OrganisationGiven, name: str) -> Option<[i32; 2]> {
+    let .Some(number) = given.given.interface.number(name) else {
+        window.form.refuse(map.windows.host.no_window(name))
+        return .None
+    }
+    let size: [i32; 2] = if given.given.interface.window(number).container() is .Some(own) { [own.size.size[0].value, own.size.size[1].value] } else { [0, 0] }
+    if size[1] > 0 { return .Some(size) }
+    window.form.refuse(.Refused("Template '$name' declares no height, so its rows cannot be stacked."))
+    .None
+}
+/// The holder of a list, without which its rows have no place.
+fn OrganisationWindow.holder_of(mut window: OrganisationWindow, path: str) -> Option<map.gui.files.Holder> {
+    if window.form.holder(path) is .Some(own) { return .Some(own) }
+    let called = if window.form.element(path) is .Some(own) { own.path.clone() } else { path.clone() }
+    window.form.fail_with(.Refused("'$called' produced no layout holder, so its rows cannot be placed."))
+    .None
+}
+
+// Rectangles
+
+/// What a clip leaves of a rectangle, or none.
+fn clip_rect(rect: [f32; 4], clip: Option<[i32; 4]>) -> Option<[f32; 4]> {
+    let sides: [f32; 4] = [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]
+    if clip is .Some(own) { sides = [sides[0].max(own[0].to_f32()), sides[1].max(own[1].to_f32()), sides[2].min(own[2].to_f32()), sides[3].min(own[3].to_f32())] }
+    if sides[2] > sides[0] && sides[3] > sides[1] { .Some([sides[0], sides[1], sides[2] - sides[0], sides[3] - sides[1]]) } else { .None }
+}
+fn both_clips(a: Option<[i32; 4]>, b: Option<[i32; 4]>) -> Option<[i32; 4]> {
+    let .Some(own) = b else { return a }
+    .Some(map.gui.files.intersect(a, own))
+}
+/// Where a picture of a size would stand by its file's place: its corner, or its middle if it stands about it.
+fn place_by_file(element: map.gui.files.Element, corner: [f32; 2], size: [f32; 2], clip: Option<[i32; 4]>) -> Option<[f32; 4]> {
+    let (at, is_centred): ([f32; 2], bool) = ([0.0, 0.0], false)
+    if element.icon() is .Some(own) {
+        at = own.position
+        is_centred = own.center_position
+    } else if element.button() is .Some(own) {
+        at = [own.position[0].to_f32(), own.position[1].to_f32()]
+        is_centred = own.center_position
+    }
+    let shift: f32 = if is_centred { 0.5 } else { 0.0 }
+    clip_rect([corner[0] + at[0] - size[0] * shift, corner[1] + at[1] - size[1] * shift, size[0], size[1]], clip)
+}

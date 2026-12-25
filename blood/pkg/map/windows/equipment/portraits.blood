@@ -20,25 +20,76 @@ pub const SMALL: u32 = 96
 @derive(Eq)
 pub struct ModelAsk { pub model: str, pub unit: str, pub sprite: Option<str>, pub owner: u32, pub tag: str }
 /// The name of the first model that the game declares for it. The frame holds what `record.derive.names.MODEL_READS` names. A few searches.
-pub fn ModelAsk.name(ask: ModelAsk, frame: record.derive.Frame, roster: content.map.mesh.descriptors.Roster) -> str fails { content.Refused } { sys.missing() }
+pub fn ModelAsk.name(ask: ModelAsk, frame: record.derive.Frame, roster: content.map.mesh.descriptors.Roster) -> str fails { content.Refused } {
+    if !ask.model.is_empty() && roster.has_entity(ask.model) { return ask.model.clone() }
+    let (cosmetic, culture) = looks_of(frame, ask.owner)
+    for (_, name) in map.units.model_names(cosmetic, .Some(ask.tag.clone()), culture, ask.unit, ask.sprite) { if roster.has_entity(name) { return name.clone() } }
+    fail content.Refused { why: "No model for ${ask.tag} ${ask.unit}" }
+}
+/// The tag that a country dresses in and the culture of its models, as far as the hour tells them.
+priv fn looks_of(frame: record.derive.Frame, owner: u32) -> (Option<str>, Option<str>) {
+    if !frame.is_complete(.CountryLinks) { return (.None, .None) }
+    let links = record.derive.Links.read(frame) catch { _ => return (.None, .None) }
+    let .Some(slot) = links.slot(owner) else { return (.None, .None) }
+    let countries = record.derive.names.model_countries(frame) catch { _ => return (.None, .None) }
+    for own in countries { if own.slot == slot { return (.Some(own.cosmetic.clone()), own.graphical_culture.clone()) } }
+    (.None, .None)
+}
 
 @derive(Eq, Hash)
 pub struct PortraitAsk { pub model: str, pub side: u32 }
 /// Those that are on the card, those that can't be drawn with the reason, and those that somebody waits for.
-pub struct Portraits { held: Map<PortraitAsk, Result<map.windows.host.Still, str>>, wanted: Vec<PortraitAsk> }
-pub fn Portraits.new() -> Portraits { Portraits { held: Map.new(), wanted: [] } }
+pub struct Portraits {
+    held: Vec<(PortraitAsk, Result<map.windows.host.Still, str>)>
+    wanted: Vec<PortraitAsk>
+    /// Handed out to be drawn, and not back yet.
+    drawing: Vec<PortraitAsk>
+}
+pub fn Portraits.new() -> Portraits { Portraits { held: [], wanted: [], drawing: [] } }
 /// None: it is not drawn yet, and is wanted from now on. A search: also in a frame.
-pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32) -> Option<Result<map.windows.host.Still, str>> { sys.missing() }
-/// Each only once, until it has arrived.
-pub fn Portraits.take_wanted(mut portraits: Portraits) -> Vec<PortraitAsk> { sys.missing() }
+pub fn Portraits.of(mut portraits: Portraits, model: str, side: u32) -> Option<Result<map.windows.host.Still, str>> {
+    for at in 0..portraits.held.len() { if portraits.held[at].0.side == side && portraits.held[at].0.model == model { return .Some(portraits.held[at].1.clone()) } }
+    let ask = PortraitAsk { model: model.clone(), side }
+    if !portraits.wanted.contains(ask) && !portraits.drawing.contains(ask) { portraits.wanted.push(ask) }
+    .None
+}
+/// Each only once, until it has arrived. Whoever takes them draws them all, or calls `forget`: nobody else is told of them again.
+pub fn Portraits.take_wanted(mut portraits: Portraits) -> Vec<PortraitAsk> {
+    let asks = std.mem.take(mut portraits.wanted)
+    for own in asks { portraits.drawing.push(own.clone()) }
+    asks
+}
 
 pub struct Drawn { pub ask: PortraitAsk, pub picture: Result<content.image.Rgba, str> }
 /// Draws them side by side, each as M9 draws a model that stands still. Never in a frame: 5 to 30 ms for a large one (my guess), of which most is
 /// the reading of its textures.
-pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading, sys.maths.C } { sys.missing() }
+pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading, sys.maths.C } {
+    std.tasks.par_map(asks) { ask =>
+        let made = try map.models.portrait(layers, roster, decode, ask.model, ask.side)
+        let picture: Result<content.image.Rgba, str> = match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+        Drawn { ask: ask.clone(), picture }
+    }
+}
 /// Puts them on the card through `Host.hold`, which goes through all texels: 0.1 ms for a large one, a hundredth of that for a small one (my guess).
-pub fn Portraits.arrive(mut portraits: Portraits, move drawn: Vec<Drawn>, mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn Portraits.arrive(mut portraits: Portraits, move drawn: Vec<Drawn>, mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    // Whatever the card refuses of them, all of them can be asked for again.
+    for own in drawn { if portraits.drawing.find_index({ held => held == own.ask }) is .Some(at) { let _ = try portraits.drawing.remove(at) } }
+    for own in move drawn {
+        let Drawn { ask, picture } = move own
+        match move picture {
+            .Ok(image) => {
+                let still = host.hold(card, mut uploads, content.image.Texture.from_rgba(move image))?
+                portraits.held.push((ask, .Ok(still)))
+            }
+            .Err(why) => portraits.held.push((ask, .Err(why)))
+        }
+    }
+}
 /// What `Host.keep_only` has to keep as long as a designer is open.
-pub fn Portraits.stills(portraits: Portraits) -> Vec<map.windows.host.Still> { sys.missing() }
+pub fn Portraits.stills(portraits: Portraits) -> Vec<map.windows.host.Still> {
+    let out: Vec<map.windows.host.Still> = []
+    for own in portraits.held { if own.1 is .Ok(still) { out.push(still) } }
+    out
+}
 /// Forgets all of them, once no designer is open and the host has let their pictures go.
-pub fn Portraits.forget(mut portraits: Portraits) { sys.missing() }
+pub fn Portraits.forget(mut portraits: Portraits) { portraits = Portraits.new() }

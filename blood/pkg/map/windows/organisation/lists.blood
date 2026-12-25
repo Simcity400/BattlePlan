@@ -1,0 +1,253 @@
+/// What the organisation designed and what was built under its name, and the policies that it may follow.
+namespace map.windows.organisation
+
+const DESIGNED: str = "history_window/variants_window/variant_history_list"
+const PRODUCED: str = "history_window/prod_lines_window/prod_line_history_list"
+const HISTORY_ITEM: str = "industrial_organisation_history_item"
+const POLICIES: str = "policy_list_window/policy_list"
+priv const POLICY_ITEM: str = "policy_item"
+
+// Its history
+
+fn OrganisationWindow.write_history(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
+    match (try History.of(given.frame, own.row.organisation)) {
+        .Ok(history) => {
+            window.write_designs(given, DESIGNED, "history", "Designed equipment", history.designed, mut words, icon_of)
+            window.write_designs(given, PRODUCED, "production", "Produced equipment", history.produced, mut words, icon_of)
+        }
+        .Err(lost) => {
+            window.no_designs(given, DESIGNED, "history", "Designed equipment", lost.why)
+            window.no_designs(given, PRODUCED, "production", "Produced equipment", lost.why)
+        }
+    }
+}
+/// One empty row that says why there are none.
+priv fn OrganisationWindow.no_designs(mut window: OrganisationWindow, given: OrganisationGiven, path: str, prefix: str, label: str, why: str) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(size) = window.row_size(given, HISTORY_ITEM) else { return }
+    window.form.say(path, label, .Err(why.clone()))
+    let _ = window.holder_of(path)
+    let seen = window.form.list(given.given, path, .Each([size]))
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$prefix:missing", of: .Window(HISTORY_ITEM.clone()), place: .At(one.1) } for one in seen]
+    window.form.rows(given.given, path, asks) { _, mut row =>
+        row.hide("equipment_icon")
+        for name in ["equipment_name", "equipment_archetype_name", "flavor_fact"] { row.text(given.given, name, "") }
+        row.change("upgrade_variant_button") { mut control => control.enabled = .Some(false) }
+        row.hover("", unknown(why))
+    }
+}
+/// A row of the history as it is shown.
+priv struct Shown { at: u64, place: [i32; 2], name: str, archetype: str, fact: str, missing: Option<str>, icon: Option<map.windows.host.Icon>, lost: Option<(str, str)> }
+
+priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: OrganisationGiven, path: str, prefix: str, label: str, rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>, mut words: Words, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(size) = window.row_size(given, HISTORY_ITEM) else { return }
+    let holder = window.holder_of(path)
+    if rows.is_empty() { return window.form.say(path, label, .Ok("None")) }
+    let shown: Vec<Shown> = []
+    let seen = window.form.list(given.given, path, .Uniform { size, count: rows.len() })
+    for (at, place) in seen {
+        let row = rows[at]
+        let design = Design.of(given.frame, row.variant)
+        let (name, archetype, missing) = design_words(design, mut words)
+        // Only designs have a date; a product says how many were built.
+        let fact = if row.design_hour is .Value(.Some(hour)) {
+            let date = words.date(hour)
+            words.fill("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_DESIGN_DATE", [("DATE", date)])
+        } else { words.fill("INDUSTRIAL_ORG_DETAIL_WINDOW_HISTORY_ENTRY_FLAVOR_UNITS_PRODUCED", [("NUMBER", "${row.units}")]) }
+        let picture = picture_of(given.given, design, icon_of)
+        let (icon, lost): (Option<map.windows.host.Icon>, Option<(str, str)>) = match move picture { .Ok(own) => (own, .None), .Err(own) => (.None, .Some(own)) }
+        shown.push(Shown { at, place, name, archetype, fact, missing, icon, lost })
+    }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$prefix:${one.at}", of: .Window(HISTORY_ITEM.clone()), place: .At(one.place) } for one in shown]
+    window.form.lay(given.given)
+    let first = window.form.row_at
+    window.form.rows(given.given, path, asks) { at, mut row =>
+        let own: view Shown = shown[at]
+        // Without a picture its place is asked for before the element goes.
+        if own.lost is .Some(_) { row.take_out("equipment_icon") } else { row.icon(given.given, "equipment_icon", own.icon) }
+        row.text(given.given, "equipment_name", own.name)
+        row.text(given.given, "equipment_archetype_name", own.archetype)
+        row.text(given.given, "flavor_fact", own.fact)
+        row.change("upgrade_variant_button") { mut control => control.enabled = .Some(false) }
+        let missing = own.missing.clone()
+        if missing is .Some(why) { row.hover("", unknown(why)) }
+    }
+    for at in 0..shown.len() {
+        let own: view Shown = shown[at]
+        if own.missing is .Some(why) { window.form.say("$prefix:${own.at}", label, .Err("$why (${own.fact})")) } else { window.form.say("$prefix:${own.at}", own.name, .Ok(if own.archetype.is_empty() { own.fact.clone() } else { "${own.archetype} \u{2014} ${own.fact}" })) }
+        if own.lost is .Some(lost) && holder is .Some(around) { window.form.placeholder("$prefix:${own.at}/equipment_icon", window.icon_place(first + at, "equipment_icon", around, own.place, [64.0, 48.0]), "${own.name} icon", lost.0, lost.1) }
+    }
+}
+/// Its name, that of its kind, and why it has no name.
+priv fn design_words(design: Design, mut words: Words) -> (str, str, Option<str>) {
+    let key = design.equipment.text() ?? ""
+    let archetype = if key.is_empty() { "" } else { words.get(key) }
+    match design.name {
+        .Ok(name) => (if name == key { words.get(name) } else { name.clone() }, archetype, .None)
+        .Err(why) => ("", archetype, .Some(why.clone()))
+    }
+}
+/// The picture of a design; none if it is to have none.
+priv fn picture_of(given: map.gui.files.Given<map.gui.sprites.WindowArt>, design: Design, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) -> Result<Option<map.windows.host.Icon>, (str, str)> {
+    let .Some(row) = design.row else { return .Err(("equipment icon", design.why.clone())) }
+    let .Some(equipment) = design.equipment.text() else { return .Err(("equipment icon", design.equipment.missing("design's equipment") ?? "")) }
+    let found: Option<map.windows.host.Icon> = icon_of(row, equipment)?
+    let .Some(icon) = found else { return if no_picture(row, equipment) is .Some(lost) { .Err(lost) } else { .Ok(.None) } }
+    match icon {
+        .Sprite(name) => if unready(given, name) is .Some(why) { return .Err((name.clone(), why)) }
+        .File(path) => match given.pictures.art.texture_file(path) {
+            .Some(.Failed(why)) | .Some(.Refused(_, why)) => return .Err((path.clone(), why.clone()))
+            _ => ()
+        }
+    }
+    .Ok(.Some(icon))
+}
+/// Where a row's icon would stand, in the window's own layout: where the row has it, or by its file, in a size of ours.
+priv fn OrganisationWindow.icon_place(window: OrganisationWindow, row: u64, name: str, holder: map.gui.files.Holder, place: [i32; 2], size: [f32; 2]) -> Option<[f32; 4]> {
+    if window.form.row_rect(row, name) is .Some(rect) { return clip_rect(map.windows.host.raised_rect(holder, place, rect), holder.clip) }
+    let element = window.form.row_element(row, name)?
+    place_by_file(element, [holder.origin[0] + place[0].to_f32(), holder.origin[1] + place[1].to_f32()], size, holder.clip)
+}
+
+// Its policies
+
+/// A policy as its row shows it.
+priv struct Offered { place: [i32; 2], at: u64, is_attached: bool, is_spelled: bool, name: str, cost: Option<str>, icon: Result<str, (str, str)>, hover: map.windows.host.Hover }
+
+fn OrganisationWindow.write_policies<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
+    let name = words.organisation_name()
+    window.form.text(given.given, "title/title", name)
+    window.form.text(given.given, "title/instruction", words.get("INDUSTRIAL_ORG_POLICY_BUTTON"))
+    window.form.lay(given.given)
+    window.form.say("title/title", "Organisation", name_told(own, name))
+    let .Some(size) = window.row_size(given, POLICY_ITEM) else { return }
+    let holder = window.holder_of(POLICIES)
+    let .Some(details) = own.known() else { return window.no_policies(given, size, "Not recorded: allowed policies are unavailable at this hour (${own.why_unknown()}).") }
+    let undecided: Vec<(str, str)> = []
+    let entries = offered_policies(given.files, details, words, mut undecided)
+    if entries.is_empty() { return window.form.say(POLICIES, "Policies", .Ok("None")) }
+    let prices = Prices.of(given, own, details)
+    let sizes: Vec<[i32; 2]> = Vec.filled(entries.len(), size)
+    let seen = window.form.list(given.given, POLICIES, .Each(sizes))
+    let offered: Vec<Offered> = []
+    for (at, place) in seen {
+        let one = window.tell_policy(given, details, entries[at], at, prices, undecided, mut words, mut effects)
+        one.place = place
+        if one.icon is .Err(lost) && holder is .Some(around) && window.form.kit.element_of(given.given, POLICY_ITEM, "icon") is .Some(element) {
+            // It is hidden, so its file says where it would be, as large as the row has room for.
+            let top: f32 = if element.icon() is .Some(icon) { icon.position[1] } else { 0.0 }
+            let side = (size[1].to_f32() - top - 8.0f32).max(24.0f32).min(52.0f32)
+            window.form.placeholder("policy:$at/icon", place_by_file(element, [around.origin[0] + one.place[0].to_f32(), around.origin[1] + one.place[1].to_f32()], [side, side], around.clip), "${one.name} icon", lost.0, lost.1)
+        }
+        offered.push(one)
+    }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "policy:${one.at}", of: .Window(POLICY_ITEM.clone()), place: .At(one.place) } for one in offered]
+    window.form.rows(given.given, POLICIES, asks) { at, mut row =>
+        let one: view Offered = offered[at]
+        let (cost, icon) = (one.cost.clone(), one.icon.clone())
+        row.hide("ai_value")
+        row.frame("background_button", if one.is_attached { 2 } else { 1 })
+        row.change("background_button") { mut control => control.enabled = .Some(false) }
+        if icon is .Ok(sprite) && one.is_spelled { row.sprite(given.given, "icon", sprite) } else { row.hide("icon") }
+        row.text(given.given, "name", one.name)
+        if cost is .Some(price) { row.text(given.given, "attach_cost", price) } else { row.hide("attach_cost") }
+        row.hover("background_button", one.hover.clone())
+    }
+}
+/// One empty row that says why there are none.
+priv fn OrganisationWindow.no_policies(mut window: OrganisationWindow, given: OrganisationGiven, size: [i32; 2], move why: str) needs { sys.maths.C, sys.maths.C64 } {
+    window.form.say(POLICIES, "Policies", .Err(why.clone()))
+    let seen = window.form.list(given.given, POLICIES, .Each([size]))
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "policy:missing", of: .Window(POLICY_ITEM.clone()), place: .At(one.1) } for one in seen]
+    window.form.rows(given.given, POLICIES, asks) { _, mut row =>
+        for name in ["ai_value", "icon"] { row.hide(name) }
+        for name in ["name", "attach_cost"] { row.text(given.given, name, "") }
+        row.change("background_button") { mut control => control.enabled = .Some(false) }
+        row.hover("background_button", unknown(why))
+    }
+}
+/// The allowed policies that show, the attached one always. `undecided`: of those that nobody can say it of, by their token, why.
+fn offered_policies(files: Organisations, details: Details, words: Words, mut undecided: Vec<(str, str)>) -> Vec<Spelled> {
+    let out: Vec<Spelled> = []
+    let attached: Vec<Spelled> = if details.policy is .Some(own) { [own.clone()] } else { [] }
+    for entry in details.allowed {
+        let is_shown = true
+        if entry.text() is .Some(token) && !attached.contains(entry) && files.policy(token) is .Some(policy) {
+            match (try words.is_policy_visible(policy)) {
+                .Ok(visible) => { is_shown = visible }
+                .Err(lost) => undecided.push((std.text.ascii_lower_str(token), "Not decided: whether this policy is visible cannot be evaluated at this hour (${lost.why})."))
+            }
+        }
+        if is_shown { out.push(entry.clone()) }
+    }
+    if attached.is_empty() || out.contains(attached[0]) { return out }
+    for entry in out { attached.push(entry.clone()) }
+    attached
+}
+
+/// What the policies cost this organisation.
+priv struct Prices { roster: Result<record.tables.domains.economy.IndustrialOrganisationPoliciesRow, str>, change: Result<script.texts.organisations.PolicyCost, str>, names: Vec<(str, i32)> }
+priv fn Prices.of(given: OrganisationGiven, own: Reading, details: Details) -> Prices {
+    let roster: Result<record.tables.domains.economy.IndustrialOrganisationPoliciesRow, str> = .Err("organisation ${own.row.organisation} country policy roster is unavailable")
+    if (try record.derive.Links.read(given.frame)) is .Ok(links) {
+        match (try script.texts.organisations.owner_policies(given.frame, links, own.row)) { .Ok(row) => { roster = .Ok(row.clone()) }, .Err(lost) => { roster = .Err(lost.why.clone()) } }
+    }
+    let names: Vec<(str, i32)> = []
+    if roster is .Ok(row) { for policy in row.policies { if map.windows.host.word_of(given.frame, policy.token) is .Some(token) { names.push((token, policy.cost)) } } }
+    let told = try price_change(given, own, details, roster)
+    let change: Result<script.texts.organisations.PolicyCost, str> = match told { .Ok(cost) => .Ok(cost), .Err(lost) => .Err(lost.why.clone()) }
+    Prices { roster, change, names }
+}
+priv fn price_change(given: OrganisationGiven, own: Reading, details: Details, roster: Result<record.tables.domains.economy.IndustrialOrganisationPoliciesRow, str>) -> script.texts.organisations.PolicyCost fails { content.Refused } {
+    let .Some(traits) = given.files.catalog() else { fail refused(given.files.no_catalog()) }
+    let .Some(policies) = given.files.policies() else { fail refused(given.files.no_policies()) }
+    let row = match roster { .Ok(row) => row.clone(), .Err(why) => fail refused(why.clone()) }
+    match given.texts {
+        .Err(why) => fail refused("scripted text is unavailable ($why)")
+        .Ok(texts) => {
+            let rules = script.texts.organisations.ModifierRules.of(texts.given.world)?
+            script.texts.organisations.policy_cost(rules, script.texts.organisations.Offers { traits, policies }, texts.given, row, own.row, details.row) catch { why => fail refused(why.why()) }
+        }
+    }
+}
+/// The price of a policy, or why nobody knows it.
+priv fn Prices.price(prices: Prices, token: str) -> i32 fails { content.Refused } {
+    if prices.roster is .Err(why) { fail refused("Not recorded: the owner's policy roster is unavailable at this hour ($why).") }
+    // Of policies with one name the last counts.
+    let base: Option<i32> = .None
+    for (name, cost) in prices.names { if has_word(name, token) { base = .Some(cost) } }
+    let .Some(own) = base else { fail refused("Not recorded: this policy's base cost is not in its owner's recorded policy roster at this hour.") }
+    match prices.change { .Ok(change) => change.quote(own), .Err(why) => fail refused("Not recorded: the attach cost cannot be quoted at this hour ($why).") }
+}
+
+/// Says what there is to say of a policy, and works out its row.
+priv fn OrganisationWindow.tell_policy<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, details: Details, entry: Spelled, at: u64, prices: Prices, undecided: Vec<(str, str)>, mut words: Words, mut effects: E) -> Offered {
+    let is_attached = details.policy is .Some(attached) && attached == entry
+    let .Some(token) = entry.text() else {
+        let why = entry.missing("allowed policy") ?? ""
+        if is_attached { window.form.say("policy:$at/attached", "Policy", .Ok("Attached")) }
+        window.form.say("policy:$at", "Policy", .Err(why.clone()))
+        return Offered { place: [0, 0], at, is_attached, is_spelled: false, name: "", cost: .Some(""), icon: .Ok(""), hover: unknown(why) }
+    }
+    let policy = given.files.policy(token)
+    let name = words.policy_name(token, policy)
+    let missing: Vec<str> = []
+    // What is taken already, and what costs nothing, has no price in the game.
+    let cost: Option<str> = .None
+    let hidden = std.slice.find_index(undecided, { own => has_word(own.0, token) })
+    let price = try prices.price(token)
+    if price is .Ok(own) && script.texts.organisations.shows_cost(own, is_attached) { cost = .Some("$own") }
+    if is_attached || cost is .Some(_) || price is .Ok(_) {
+        window.form.say("policy:$at", name, .Ok(if cost is .Some(own) { if is_attached { "Attached, cost $own" } else { "Cost $own" } } else if is_attached { "Attached" } else { "Available" }))
+    }
+    if hidden is .Some(which) {
+        missing.push(undecided[which].1.clone())
+        window.form.say("policy:$at/visibility", "$name visibility", .Err(undecided[which].1.clone()))
+    }
+    if price is .Err(lost) {
+        cost = .Some("")
+        missing.push(lost.why.clone())
+        window.form.say("policy:$at/cost", "$name cost", .Err(lost.why.clone()))
+    }
+    let lines: Vec<str> = if policy is .Some(own) { words.policy_lines(mut effects, own, mut missing) } else { [] }
+    Offered { place: [0, 0], at, is_attached, is_spelled: true, name: name.clone(), cost, icon: policy_icon(given.given, token, policy), hover: map.windows.host.Hover { title: name, body: joined(lines), detail: .Some(token), missing } }
+}

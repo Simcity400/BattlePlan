@@ -7,7 +7,7 @@ the map, and the pictures they make on the card.
 KIND is WHAT:STACK, or WHAT=SOME:STACK for a part of it. WHAT is `models`, `poses` or `every`, both in one start (SOME is
 PART/PARTS), `crowds`, `pictures` or `wall`
 (SOME is the scenes, 3,15), `table` or `ways`. STACK is a user folder below --stacks; `spoilt` and `odd` are the plain game with a visual
-mod that is made here. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
+mod that is made here, `few` with a mod of another kind. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
 are given. The cases of crowds and pictures are drawn from a share of the stack's models, kept as facts-STACK.txt. `--dump` keeps the pictures that differ and says how far."""
 import argparse
 import collections
@@ -129,7 +129,8 @@ def main():
         user = args.stacks / stack
         if stack in mods.MADE:
             user = mods.make(args.work, args.stacks, args.game, stack)
-            env["M9_VISUAL"] = "mod/look.mod"
+            if stack in mods.VISUAL:
+                env["M9_VISUAL"] = "mod/look.mod"
         if what in ("models", "poses", "every"):
             first = second = (some or "0/1").split("/")
         else:

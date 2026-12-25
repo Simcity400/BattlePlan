@@ -1,0 +1,425 @@
+/// The ships of an hour: who may be shown for a province, how a task force lies in formation, and which ships sail around their region.
+///
+/// All of it lies in flat lists that stay from hour to hour (Rust: `naval::Sources`). Which unit of a province is shown and how it comes and
+/// goes is decided from picture to picture by the view. Ships that fight each other are not here: the game never shows them on its map
+/// (pull request #2060).
+namespace map.units
+
+/// A unit that may stand for its province: task forces, and the land units beside them.
+@derive(Copy, Eq)
+pub struct Candidate {
+    pub unit: map.base.Unit
+    pub province: u32
+    /// Its place among the units of the province.
+    pub ordinal: u32
+    /// The picture of its stack.
+    pub kind: u32
+    /// Who comes first: 3 our own, 2 friends or our own under way, 1 enemies, 0 others.
+    pub priority: u8
+    pub is_ours: bool
+    pub may_stand_on_land: bool
+    /// Points of its curve and how far it is to the next province.
+    pub points: u32
+    pub next_arc: f32
+    /// Its way: a stretch of `Fleet.paths`.
+    pub path: Span
+    pub speed: f32
+    pub least_arc: f32
+    pub may_arrive: bool
+}
+
+/// Where a unit itself is, for `routes.Glides`: a task force here, a division in the layer Units.
+@derive(Copy, Eq)
+pub struct UnitPlace { pub unit: map.base.Unit, pub position: map.reads.routes.Position, pub rotation: f32, pub scale: f32 }
+
+/// A ship of a formation. It may lie at one of four places; which of them it takes the view decides, as ships stay where they are when
+/// others go.
+@derive(Copy, Eq)
+pub struct Hull {
+    pub ship: u64
+    pub flags: u64
+    /// Tells two looks of one ship apart.
+    pub graphics: u64
+    pub places: [Option<Standing>; 4]
+}
+
+@derive(Copy, Eq)
+pub struct Formation { pub force: u64, pub province: u32, pub kind: u32, pub hulls: Span }
+
+/// A force that sails around a sea region on its mission. `regions` is over how many it is spread, `hulls` a stretch of
+/// `Fleet.mission_hulls`: a ship without a model there sails unseen.
+@derive(Copy, Eq)
+pub struct Mission { pub area: u32, pub force: u64, pub regions: i32, pub hulls: Span }
+
+/// The way of a force as `route_of` hands it on.
+@derive(Copy, Eq)
+struct ForceWay { role: u8, count: u32, target: u32, path: Span, other: Span }
+
+pub struct Fleet {
+    pub candidates: Vec<Candidate> = []
+    pub paths: Vec<u32> = []
+    pub places: Vec<UnitPlace> = []
+    pub formations: Vec<Formation> = []
+    pub hulls: Vec<Hull> = []
+    /// Rising by region, in the order in which they were added.
+    pub missions: Vec<Mission> = []
+    pub mission_hulls: Vec<Option<EntityId>> = []
+    pub report: ModelReport = ModelReport {}
+    /// The day of the hour: units that arrive have so many days for it.
+    pub day: i32 = 0
+    /// By place in `places`.
+    ways: Vec<ForceWay> = []
+    crews: Crews = Crews.new()
+    ships: Vec<CrewShip> = []
+    refused: Vec<u32> = []
+    bytes: Vec<u8> = []
+    steps: Vec<u8> = []
+}
+
+/// Begins an hour. The lists keep their room.
+pub fn Fleet.clear(mut fleet: Fleet) {
+    fleet.candidates.clear()
+    fleet.paths.clear()
+    fleet.places.clear()
+    fleet.formations.clear()
+    fleet.hulls.clear()
+    fleet.missions.clear()
+    fleet.mission_hulls.clear()
+    fleet.ways.clear()
+    fleet.report.clear()
+}
+
+/// What the recording says of a task force.
+@derive(Copy, Eq)
+pub struct Force {
+    pub id: u64
+    /// Its row in TaskForces.
+    pub row: u64
+    pub province: u32
+    pub logical_owner: u32
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+}
+
+/// What all units of the hour are placed with.
+@derive(Copy)
+pub struct FleetGiven {
+    pub tables: view ChoiceTables
+    pub figures: view Figures
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub world: Option<map.reads.routes.RouteWorld>
+    /// The speed of the game's clock, where it is recorded, and the hour.
+    pub clock_speed: Option<i32>
+    pub hour: i32
+}
+
+/// From this speed on units stand at once where they go.
+priv const FAST_CLOCK: i32 = 4
+/// The hour from which the game counts days here.
+priv const FIRST_HOUR: i32 = 43_800_000
+
+/// Who of two comes first in a province. None when nobody knows how we stand to the owner.
+priv fn priority_of(given: FleetGiven, owner: u32, target: u32) -> Option<(bool, u8)> {
+    if owner == given.viewer.ours { return .Some((true, if target != 0 { 2u8 } else { 3u8 })) }
+    let shared = try given.vision.seen.shares_vision_proven(owner)
+    let .Ok(is_friend) = shared else { return .None }
+    if is_friend { return .Some((false, 2)) }
+    let fought = try given.vision.seen.at_war_proven(owner)
+    let .Ok(is_enemy) = fought else { return .None }
+    .Some((false, if is_enemy { 1u8 } else { 0u8 }))
+}
+/// How far along its way a unit stands at least. None when it goes and the speed of the clock is not recorded.
+priv fn least_arc_of(given: FleetGiven, path: [u32]) -> Option<f32> {
+    if path.is_empty() { return .Some(0.0) }
+    if given.clock_speed is .Some(speed) { .Some(if speed >= FAST_CLOCK { map.reads.routes.SETTLED_ARC } else { 0.0 }) } else { .None }
+}
+priv fn is_slow(given: FleetGiven) -> bool { given.clock_speed is .Some(speed) && speed < FAST_CLOCK }
+
+priv fn Fleet.put_path(mut fleet: Fleet, path: [u32]) -> Span {
+    let first = fleet.paths.len().to_u32()
+    for step in path { fleet.paths.push(step) }
+    Span { first, count: path.len().to_u32() }
+}
+priv fn Fleet.refuse(mut fleet: Fleet, mut choices: Choices, why: str) { fleet.report.refuse(choices.reason_place(why)) }
+
+/// Why the recording has no motion for a force (Rust: `TaskForceMotions::row`).
+priv fn motion_fault(hour: map.hour.Hour) -> str { if (try hour.seen(.TaskForceMapMotion)) is .Ok(.Complete) { "task-force motion row absent" } else { "task-force motion census incomplete" } }
+
+/// Adds a task force in view: its place, whether it may be shown, its formation (Rust: `naval_force` with `resolve_roster`). `route` is none
+/// when the recording has no motion for it, and for all forces of an hour whose TaskForceMapMotion is not whole. `ordinal` is its place in ProvinceUnitOrder, `is_skipped` says for a kind of stack whether its
+/// mission hides it (`counters.is_mission_skipped`), `is_land` tells of any province. Its ships are looked up only once it is sure to be
+/// drawn. 5 us with known hulls. Limit for all in a picture: 0.5 ms.
+pub fn Fleet.add_force(mut fleet: Fleet, given: FleetGiven, force: Force, route: Option<map.reads.routes.UnitRoute>, ordinal: Option<u32>, is_skipped: u32 -> Option<bool>, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, scale: (u32, u32) -> f32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } {
+    fleet.day = (given.hour - FIRST_HOUR) / 24
+    let .Some(way) = route else { return fleet.refuse(mut choices, "naval_formation_motion: ${motion_fault(given.tables.hour)}") }
+    let .Some(placed) = map.reads.routes.place_task_force(force.province, way, given.world, is_land, place, scale, mut room) else { return fleet.refuse(mut choices, "naval_formation_motion: ${map.reads.routes.NO_FORCE_PLACE}") }
+    let .Some(owner) = given.viewer.slot(force.logical_owner) else { return }
+    if placed.kind == map.base.SHIP_IN_PORT || given.vision.navy_sight(force.row, force.id, owner) == map.base.sight.Sight.None { return }
+    match is_skipped(placed.kind) {
+        .Some(hidden) => if hidden { return }
+        .None => {
+            fleet.report.undecided_missions += 1
+            return
+        }
+    }
+    if placed.lost is .Some(lost) { return fleet.refuse(mut choices, "naval_animator_route: ${lost.reason()}") }
+    let .Some(number) = ordinal else { return fleet.refuse(mut choices, "naval_representative_order: no complete ProvinceUnitOrder entry") }
+    let .Some(roster_owner) = given.viewer.slot(force.roster_owner) else { return fleet.refuse(mut choices, "naval_representative_owner: roster owner has no CountryLinks row") }
+    let path = way.shown_path()
+    let .Some((is_ours, priority)) = priority_of(given, roster_owner, way.target) else { return fleet.refuse(mut choices, "naval_representative_relations: country sharing/war operands are unavailable") }
+    let .Some(least_arc) = least_arc_of(given, path) else { return fleet.refuse(mut choices, "naval_animator_clock: Clock speed is unavailable") }
+    let (points, next_arc): (u32, f32) = if placed.sample is .Some(sample) { (sample.points.to_u32(), sample.next_arc) } else { (0, 0.0) }
+    let shown = fleet.put_path(path)
+    fleet.candidates.push(Candidate {
+        unit: .TaskForce(force.id), province: force.province, ordinal: number, kind: placed.kind, priority, is_ours, may_stand_on_land: false, points, next_arc
+        path: shown, speed: given.figures.defines.speeds[1], least_arc, may_arrive: is_slow(given) && way.combat_count == 0
+    })
+    let (root, turn): ([f32; 3], f32) = if placed.position.motion is .Some(motion) { (motion.at, motion.heading + MESH_FORWARD) } else { (placed.position.standing, 0.0) }
+    let size: f32 = if placed.sample is .Some(sample) { sample.scale_between(placed.scales[0], placed.scales[1]) } else { placed.scales[0] }
+    fleet.places.push(UnitPlace { unit: .TaskForce(force.id), position: placed.position, rotation: turn, scale: size })
+    let (own_path, other_path) = (fleet.put_path(way.path), fleet.put_path(way.alternate_path))
+    fleet.ways.push(ForceWay { role: way.combat_role, count: way.combat_count, target: way.target, path: own_path, other: other_path })
+    // The game shows no ships of a force that fights.
+    if placed.kind == map.base.ATTACKING || placed.kind == map.base.DEFENDING { return }
+    if !fleet.crew(given, force, mut choices, holds) || fleet.ships.is_empty() { return }
+    fleet.lay_out(given, force, placed.kind, root, turn, size, mut choices)
+}
+
+/// Reads the ships of a force into `ships`. No when nobody knows them.
+priv fn Fleet.crew(mut fleet: Fleet, given: FleetGiven, force: Force, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> bool {
+    let .Some(rules) = given.figures.rules() else { return false }
+    let known = try fleet.crews.read(given.tables.hour)
+    if known is .Err(refused) {
+        fleet.refuse(mut choices, refused.why)
+        return false
+    }
+    let why = choices.read_crew(given.tables, given.figures, rules, fleet.crews, force, holds, mut fleet.ships)
+    if !why.is_empty() {
+        fleet.refuse(mut choices, why)
+        return false
+    }
+    for at in 0..fleet.ships.len() { if !fleet.ships[at].is_recorded { fleet.refuse(mut choices, "naval_formation_graphics: selected variant has no recorded explicit entity") } }
+    true
+}
+
+/// The kinds of ships that lie around the great one: first cruisers and the like, then small ones.
+priv const FIRST_AROUND: u64 = 1u64 << 8
+priv const THEN_AROUND: u64 = 1u64 << 7 | 1u64 << 39
+
+/// Puts the ships of a force into the places of the formation.
+priv fn Fleet.lay_out(mut fleet: Fleet, given: FleetGiven, force: Force, kind: u32, root: [f32; 3], turn: f32, size: f32, mut choices: Choices) needs { sys.maths.C } {
+    let .Some(rules) = given.figures.ships() else { return }
+    let (sin, cos) = (sys.maths.C.sin(turn), sys.maths.C.cos(turn))
+    let first = fleet.hulls.len().to_u32()
+    let around: u32 = 0
+    for at in 0..fleet.ships.len() {
+        let ship = fleet.ships[at]
+        if ship.flags & (FIRST_AROUND | THEN_AROUND) != 0 && around < 3 { around += 1 }
+        if !ship.is_recorded { continue }
+        let hull = Hull { ship: ship.ship, flags: ship.flags, graphics: ship.graphics, places: [.None; 4] }
+        match ship.model {
+            .Model { entity, .. } => for part in 0u64..4 {
+                if part == 0 && rules.root.is_empty() { continue }
+                let node: ShipNode = if part == 0 { rules.root[0] } else { rules.nodes[((force.id >> 32) + part) % rules.nodes.len()] }
+                let scale = rules.scale * size
+                let (x, y, z) = (node.at[0] * scale, node.at[1] * scale, node.at[2] * scale)
+                hull.places[part] = .Some(Standing {
+                    entity, unit: .TaskForce(force.id), occupant: ship.ship, province: force.province, order: kind, part: part.to_u32(), origin: root
+                    instance: map.models.Instance {
+                        position: [root[0] + x * cos - z * sin, root[1] + y, root[2] + x * sin + z * cos], rotation: turn + sys.maths.C.atan2(node.forward[0], node.forward[1])
+                        scale: scale * node.size, play: .Idle, seed: force.id.to_u32() ^ (force.id >> 32).to_u32()
+                    }
+                })
+            }
+            .Nothing => fleet.refuse(mut choices, "naval_formation_entity: no hull candidate or placeholder is registered")
+            .Refused(reason) => fleet.report.refuse(reason)
+        }
+        fleet.hulls.push(hull)
+    }
+    let has_capital = fleet.ships[0].flags & map.reads.counters.FORMATION_CAPITALS != 0
+    if has_capital && rules.root.is_empty() { fleet.refuse(mut choices, "naval_formation_capital_root: authored formation has no root attach point") }
+    fleet.report.ship_hulls += around + (if has_capital && !rules.root.is_empty() { 1u32 } else { 0u32 })
+    if around > 0 { fleet.report.support_places += 1 }
+    fleet.formations.push(Formation { force: force.id, province: force.province, kind, hulls: Span { first, count: fleet.hulls.len().to_u32() - first } })
+}
+
+/// What a ship on a mission shows. One without a model sails unseen and takes its turn all the same.
+fn CrewShip.sails_as(ship: CrewShip) -> Option<EntityId> { if ship.model is .Model { entity, .. } { .Some(entity) } else { .None } }
+
+/// Adds a force of the viewing country that is on a mission in a region (`map.base.is_mission_active`), for the ships that sail around there.
+/// `regions` is `mission_region_count` of TaskForceCounterInputs. Call it by region, for the forces of a region in the order of its row of
+/// NavalMissionLedgers, and only for regions of which a province is in view. It asks neither for the height of the camera nor for the place
+/// of the force.
+pub fn Fleet.add_mission(mut fleet: Fleet, given: FleetGiven, force: Force, area: u32, regions: i32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) {
+    if !fleet.crew(given, force, mut choices, holds) || fleet.ships.is_empty() { return }
+    let first = fleet.mission_hulls.len().to_u32()
+    for at in 0..fleet.ships.len() {
+        if fleet.ships[at].model is .Refused(reason) { fleet.report.refuse(reason) }
+        fleet.mission_hulls.push(fleet.ships[at].sails_as())
+    }
+    let mission = Mission { area, force: force.id, regions, hulls: Span { first, count: fleet.mission_hulls.len().to_u32() - first } }
+    let at = fleet.missions.view_of().partition_point({ own => own.area <= area })
+    assert (try fleet.missions.insert(at, mission)).is_ok()
+}
+
+priv const LAND_OWNER: map.hour.NumberColumn = map.hour.number(.Divisions, "logical_owner")
+priv const LAND_ROSTER: map.hour.NumberColumn = map.hour.number(.Divisions, "roster_owner")
+priv const WAY_ROLE: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_role")
+priv const WAY_COUNT: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_count")
+priv const WAY_BATTLE: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "combat_province")
+priv const WAY_TARGET: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "target")
+priv const WAY_SHIPPED: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "naval_transfer")
+priv const WAY_TOTAL: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "path_total")
+priv const WAY_PATH: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "path")
+priv const WAY_OTHER_TOTAL: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "alternate_total")
+priv const WAY_OTHER: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "alternate_path")
+priv const GUN_OWNER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "logical_owner")
+priv const GUN_ROSTER: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "roster_owner")
+priv const GUN_ROLE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_role")
+priv const GUN_COUNT: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_count")
+priv const GUN_BATTLE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "combat_province")
+priv const GUN_TARGET: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "target")
+priv const GUN_SHIPPED: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "naval_transfer")
+priv const GUN_PATH: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "ordinary_path")
+priv const GUN_OTHER: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "alternate_path")
+
+/// A land unit beside ships: whose it is, its row among the Divisions, and its way, whose provinces lie in the fleet's paths.
+@derive(Copy)
+priv struct LandBeside { logical: u32, roster: u32, row: u64, class: map.base.CounterClass, role: u8, count: u32, battle: u32, target: u32, is_shipped: bool, total: u32, path: Span, other_total: u32, other: Span }
+priv fn LandBeside.route(own: LandBeside, paths: [u32]) -> map.reads.routes.UnitRoute from { paths } {
+    map.reads.routes.UnitRoute {
+        class: own.class, combat_role: own.role, combat_count: own.count, combat_province: own.battle, target: own.target, naval_transfer: own.is_shipped
+        path_total: own.total, path: paths[own.path.first.to_u64()..(own.path.first + own.path.count).to_u64()], alternate_total: own.other_total, alternate_path: paths[own.other.first.to_u64()..(own.other.first + own.other.count).to_u64()]
+    }
+}
+/// The provinces of a cell, four bytes each.
+priv fn Fleet.put_steps(mut fleet: Fleet, cells: map.hour.Bytes, row: u64) -> Span {
+    let first = fleet.paths.len().to_u32()
+    let stored: [u8] = cells.value(row, mut fleet.steps) ?? []
+    for at in 0..stored.len() / 4 { fleet.paths.push(std.bytes.load_u32_le(stored, 4 * at)) }
+    Span { first, count: fleet.paths.len().to_u32() - first }
+}
+
+/// Adds the land units that share a province with a task force of the list. Call it behind the last force; without any it does nothing.
+/// Whoever cannot be judged takes the ships of the province out of the picture, as in the Rust app.
+pub fn Fleet.add_land_units(mut fleet: Fleet, given: FleetGiven, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, mut choices: Choices, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } fails { map.hour.Withheld } {
+    if fleet.candidates.is_empty() { return }
+    let hour = given.tables.hour
+    let forces = hour.whole(.TaskForces)?
+    let orders = rows_there(hour, .ProvinceUnitOrder)?
+    if orders is .None { return }
+    let .Some(table) = orders else { return }
+    let order = map.reads.counters.UnitOrder.of(table)?
+    fleet.refused.clear()
+    let count = fleet.candidates.len()
+    for at in 0..count {
+        let province = fleet.candidates[at].province
+        let is_new = true
+        for before in 0..at { if fleet.candidates[before].province == province { is_new = false } }
+        if !is_new { continue }
+        // The bytes are lent from the hour or from this room, so they stay while the units are looked up.
+        let bytes = std.mem.replace(mut fleet.bytes, [])
+        let units: [u8] = order.units(province, false, mut bytes)
+        for ordinal in 0..units.len() / 8 {
+            let id = std.bytes.load_u64_le(units, 8 * ordinal)
+            if forces.find(number_key(id)) is .Some(_) { continue }
+            let why = fleet.add_land_unit(given, id, province, ordinal.to_u32(), is_land, place, mut room)?
+            if why.is_empty() { continue }
+            fleet.refuse(mut choices, why)
+            fleet.refused.push(province)
+        }
+        fleet.bytes = bytes
+    }
+    if fleet.refused.is_empty() { return }
+    let refused = fleet.refused.clone()
+    fleet.candidates.retain { own => !refused.contains(own.province) }
+    fleet.formations.retain { own => !refused.contains(own.province) }
+}
+
+/// Answers why a unit cannot be judged, or nothing.
+priv fn Fleet.add_land_unit(mut fleet: Fleet, given: FleetGiven, id: u64, province: u32, ordinal: u32, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, mut room: map.reads.routes.WayRoom) -> str needs { sys.maths.C } fails { map.hour.Withheld } {
+    let .Some(own) = fleet.land_beside(given.tables.hour, id)? else { return "naval_representative_competitor: mixed occupant lacks DivisionMovement or RailwayGunCounterInputs" }
+    let .Some(logical) = given.viewer.slot(own.logical) else { return "naval_representative_competitor_owner: missing CountryLinks row" }
+    if given.vision.land_sight(own.row, id, logical, province) == map.base.sight.Sight.None { return "" }
+    let .Some(owner) = given.viewer.slot(own.roster) else { return "naval_representative_competitor_owner: missing roster CountryLinks row" }
+    let route = own.route(fleet.paths)
+    let path = route.shown_path()
+    let class = route.class
+    let sample: Option<map.reads.routes.RouteSample> = .None
+    if path.is_empty() && route.path_total == 0 && route.alternate_total == 0 { sample = .Some(map.reads.routes.NO_WAY) } else if given.world is .Some(world) {
+        sample = map.reads.routes.route_sample(province, path, world, { next => place(next, class.standstill(is_land(next))) }, mut room)
+    }
+    let .Some(drawn) = sample else { return "naval_representative_competitor_route: route geometry is unavailable" }
+    let kind: Option<u32> = .None
+    if given.world is .Some(world) { kind = route.stack_kind_on_way(province, world.ways, drawn.points) } else if path.is_empty() {
+        let inputs = map.reads.routes.StackKindInputs.plain(class, route.combat_role)
+        inputs.combat_count = route.combat_count
+        inputs.ordinary_path_total = route.path_total
+        inputs.movement_target = route.target
+        inputs.naval_transfer = route.naval_transfer
+        inputs.terrain_flags = if is_land(province) { 1 } else { 0 }
+        kind = .Some(map.reads.routes.stack_kind(inputs))
+    }
+    let .Some(shown) = kind else { return "naval_representative_competitor_route: route or terrain operands are incomplete" }
+    let flags: Option<u8> = .None
+    if given.world is .Some(world) && world.ways.terrain(province) is .Some(ground) { flags = .Some(ground.flags) }
+    let .Some(terrain) = flags else { return "naval_representative_competitor_terrain: native province definition flags are unavailable" }
+    let may_stand_on_land = (terrain & 3 != 0 || (shown >= 11 && shown < 19) || (shown >= 30 && shown < 38)) && (!route.naval_transfer || terrain & 1 == 0)
+    let .Some((is_ours, priority)) = priority_of(given, owner, route.target) else { return "naval_representative_relations: country sharing/war operands are unavailable" }
+    let .Some(least_arc) = least_arc_of(given, path) else { return "naval_animator_clock: Clock speed is unavailable" }
+    let is_fighting = route.combat_count != 0
+    let span = if route.alternate_total != 0 { own.other } else { own.path }
+    fleet.candidates.push(Candidate {
+        unit: if class == .Division { .Division(id) } else { .RailwayGun(id) }, province, ordinal, kind: shown, priority, is_ours, may_stand_on_land, points: drawn.points.to_u32(), next_arc: drawn.next_arc
+        path: span, speed: if is_fighting { 0.0f32 } else { given.figures.defines.speeds[0] }, least_arc, may_arrive: is_slow(given) && !is_fighting
+    })
+    ""
+}
+
+/// What the hour says of a division or a railway gun. None when it lacks its movement.
+priv fn Fleet.land_beside(mut fleet: Fleet, hour: map.hour.Hour, id: u64) -> Option<LandBeside> fails { map.hour.Withheld } {
+    let key = number_key(id)
+    if rows_there(hour, .Divisions)? is .Some(divisions) && divisions.find(key) is .Some(row) {
+        let .Some(moves) = rows_there(hour, .DivisionMovement)? else { return .None }
+        let .Some(way) = moves.find(key) else { return .None }
+        let (path, other) = (fleet.put_steps(moves.bytes(WAY_PATH)?, way), fleet.put_steps(moves.bytes(WAY_OTHER)?, way))
+        return .Some(LandBeside {
+            logical: (divisions.numbers(LAND_OWNER)?.value(row) ?? 0).to_u32(), roster: (divisions.numbers(LAND_ROSTER)?.value(row) ?? 0).to_u32(), row, class: .Division
+            role: (moves.numbers(WAY_ROLE)?.value(way) ?? 0).to_u8(), count: (moves.numbers(WAY_COUNT)?.value(way) ?? 0).to_u32(), battle: (moves.numbers(WAY_BATTLE)?.value(way) ?? 0).to_u32()
+            target: (moves.numbers(WAY_TARGET)?.value(way) ?? 0).to_u32(), is_shipped: (moves.numbers(WAY_SHIPPED)?.value(way) ?? 0) != 0
+            total: (moves.numbers(WAY_TOTAL)?.value(way) ?? 0).to_u32(), path, other_total: (moves.numbers(WAY_OTHER_TOTAL)?.value(way) ?? 0).to_u32(), other
+        })
+    }
+    let guns = rows_there(hour, .RailwayGunCounterInputs)?
+    if guns is .Some(table) && table.find(key) is .Some(row) {
+        let (path, other) = (fleet.put_steps(table.bytes(GUN_PATH)?, row), fleet.put_steps(table.bytes(GUN_OTHER)?, row))
+        // A gun is no division, so nobody has a row for how well it is seen.
+        return .Some(LandBeside {
+            logical: (table.numbers(GUN_OWNER)?.value(row) ?? 0).to_u32(), roster: (table.numbers(GUN_ROSTER)?.value(row) ?? 0).to_u32(), row: std.u64.MAX, class: .RailwayGun
+            role: (table.numbers(GUN_ROLE)?.value(row) ?? 0).to_u8(), count: (table.numbers(GUN_COUNT)?.value(row) ?? 0).to_u32(), battle: (table.numbers(GUN_BATTLE)?.value(row) ?? 0).to_u32()
+            target: (table.numbers(GUN_TARGET)?.value(row) ?? 0).to_u32(), is_shipped: (table.numbers(GUN_SHIPPED)?.value(row) ?? 0) != 0, total: path.count, path, other_total: other.count, other
+        })
+    }
+    .None
+}
+
+/// The way of the force at a place of `places`, for `routes.Glides`.
+pub fn Fleet.route_of(fleet: Fleet, at: u64) -> Option<map.reads.routes.UnitRoute> from { fleet } {
+    if at >= fleet.ways.len() { return .None }
+    let own = fleet.ways[at]
+    .Some(map.reads.routes.UnitRoute {
+        class: .TaskForce, combat_role: own.role, combat_count: own.count, combat_province: 0, target: own.target, naval_transfer: false
+        path_total: own.path.count, path: fleet.stretch(own.path), alternate_total: own.other.count, alternate_path: fleet.stretch(own.other)
+    })
+}
+priv fn Fleet.stretch(fleet: Fleet, span: Span) -> [u32] from { fleet } { fleet.paths.view_of()[span.first.to_u64()..(span.first + span.count).to_u64()] }
+
+/// The entities of all ships in the lists, for `Stock.missing`. `out` is added to.
+pub fn Fleet.entities(fleet: Fleet, mut out: Vec<EntityId>) {
+    for hull in fleet.hulls { for place in hull.places { if place is .Some(standing) {
+        out.push(standing.entity)
+        break
+    } } }
+    for hull in fleet.mission_hulls { if hull is .Some(entity) { out.push(entity) } }
+}
