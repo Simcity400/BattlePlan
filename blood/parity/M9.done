@@ -9,7 +9,7 @@ The whole, on Boat (Wine 9), with the program of 0b184feca8 (SHA-256 7341b7954d4
     every model and pose of the plain game      16 of 16 parts   14,702 groups   809,286 lines, 0 differ
     every model and pose of a total conversion  16 of 16 parts    7,569 groups   331,132 lines, 0 differ
     a share of them with two made visual mods                       250 groups    19,487 lines, 0 differ
-    crowds: all 60 of the plain game, 26 of five other stacks     1,321 groups   138,559 lines, 0 differ
+    crowds: all 60 of the plain game, 27 of five other stacks     1,321 groups   138,559 lines, 0 differ
     table of seven stacks                                         8,719 groups   106,436 lines, 0 differ
     ways                                                              1 group      3,000 lines, 0 differ
     all: 32,562 groups, 1,407,900 lines, 0 differ; commands: {'=== exit 0': 44}
@@ -18,6 +18,8 @@ The whole, on Boat (Wine 9), with the program of 0b184feca8 (SHA-256 7341b7954d4
 Behind it came what a shard copies and lets go of (3802a913c1, 1ce11fe1fb, 348cb79b30) and the refusal `portrait`. That was compared again, not
 the whole: with 1ab32a458862, the program of 3802a913c1, on Boat all 60 crowds of the plain game, 14 of three other stacks, two tables and
 shares of models and poses of four stacks: 0 differ.
+With the judged program itself, on Boat, 25 crowds of four stacks and shares of models and poses of two:
+    all: 725 groups, 66,983 lines, 0 differ; commands: {'=== exit 0': 3}
 On Windows with the RTX 5090, with the judged program itself:
     pictures of the plain game, 24 scenes          311 pictures, 0 differ
     pictures with two visual mods, 3 scenes         39 pictures, 0 differ
@@ -25,7 +27,7 @@ On Windows with the RTX 5090, with the judged program itself:
     all: 46 groups, 5,058 lines, 0 differ. Every picture shows something. In half of the kinds some models came through a shard
 
 WRONG VALUES
-12, in twelve lines of ten files, all found; without one nothing differs. Two were missed at first, because no case reached them: things around
+12, one in each of twelve files, all found; without one nothing differs. Two were missed at first, because no case reached them: things around
 the map of which only some are shown (the made stack `few` is new since then) and the edge of the map's copies (other scenes). They were found
 with the programs of 0b184feca8 and 3802a913c1, and not looked for again with the last one.
 
@@ -34,8 +36,9 @@ python tools/blood.py test pkg/map/models
     ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
 The same with the patched compiler, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic, on 348cb79b30.
 
-COST: M9.toml. The table is older than the reported state and was not measured again on Boat; it says so. One round here with the last program:
-whole pictures of 600 unlike figures 6 to 18 times faster than the Rust app's.
+COST: M9.toml. The table is older than the reported state and was not measured again on Boat; it says so. One round here with the last program,
+beside other work: whole pictures of 600 unlike figures 5.8 to 14 times faster than the Rust app's. In a drag they take 4.9 milliseconds (Rust
+41.2), so this heaviest scene alone is over the 4 milliseconds that a drag has for everything.
 
 NOT COVERED
     `Crowd.finish`, `ModelsView.forget_pixels` and the pictures of a figure that is followed: they need the whole picture (M2) and M5's word.
