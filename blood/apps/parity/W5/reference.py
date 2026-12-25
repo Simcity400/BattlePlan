@@ -28,8 +28,8 @@ the matrix's own legend, which are not there. A row that is put down goes among 
 some have the same rank. And a row that is new when an order of rows ends for it stands there at once, where others slide in. A lane that is
 taken with the mouse or let go keeps the cut that it had, so that it is seen beyond the lanes or cut off where it is held; the others keep
 theirs when another number of lanes is seen whole. A button in a body that has nothing to show does not light up under the pointer, and stays
-lit where the widget changed its size in that moment; repaired it is never lit, like ours. And the legend of a matrix is drawn anew whenever its
-columns change places, so that a digit which rolls in it jumps to its end. And where a ring
+lit where the widget changed its size in that moment; repaired it is never lit, like ours. And the legend of a matrix is drawn anew while a
+row is held and whenever columns change places, so that a digit which rolls in it jumps to its end. And where a ring
 has both the pointer and the keyboard, the hover card of the keyboard's part says what a click on the other one does.
 
 Each frame goes as in the app (dashboard-engine/src/page.rs, Task::run): what somebody did, a build where one is due, the step, and only then
@@ -96,8 +96,14 @@ REPAIRED = [
     ("widget-heat/src/matrix/family.rs", "        layout.legend_marks.hits.iter().map(", "        layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("),
     ("widget-heat/src/matrix/family.rs", "&MatrixState { drag: Some(d), ..state.clone() }", "&MatrixState { drag: Some(d), order: Some(layout.shown_keys().to_vec()), ..state.clone() }"),
     ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
-    ("widget-heat/src/matrix/layout.rs", "        if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks {\n            stamps.0 = pl.chrome;\n",
-     "        let same_words = pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks;\n        if pl.geo == geo && p.model.spec == model.spec && same_words { stamps.0 = pl.chrome; }\n        if keep_ctx && same_words {\n"),
+    ("widget-heat/src/matrix/layout.rs", "    if let Some(p) = previous.filter(|_| reuse || squared_reuse) {\n",
+     """    if let Some(pl) = previous.as_ref().map(|p| &p.layout) {
+        let places = |g: &Geo| (g.body, g.grid, g.top, g.margin);
+        if places(&pl.geo) == places(&geo) && pl.drilled.is_none() && pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks { stamps.0 = pl.chrome; }
+    }
+    if let Some(p) = previous.filter(|_| reuse || squared_reuse) {
+"""),
+    ("widget-heat/src/matrix/layout.rs", "            stamps.0 = pl.chrome;\n            stamps.1 = pl.heads;\n", "            stamps.1 = pl.heads;\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"under\")), l.overlay, |out| under(model, l, state, &c, cx, out));\n", "    under(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"over\")), l.overlay, |out| over(model, l, state, &c, cx, out));\n", "    over(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",

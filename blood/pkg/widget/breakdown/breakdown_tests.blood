@@ -169,3 +169,17 @@ test "a place that is held again is shown from its beginning" {
         assert page.w.list.focus is .None && !page.w.keep(page.given, HOUR, kit.cx())
     }
 }
+test "a click counts as far as the pointer may go with it, at every zoom" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for zoom in [1.0f32, 1.5, 0.6] { for (far, is_click) in [(3.5f32, true), (4.5f32, false)] {
+            let page = Page.of(three(.Parts))
+            page.given.zoom = zoom
+            page.show(kit)
+            let over: Option<widget.core.Over> = .Some(widget.core.Over { key: Piece.Part(value.RowKey.of("b")).place(false), rect: draw.marks.Rect {}, local: draw.marks.Point { x: 0.0, y: 0.0 } })
+            page.tell(.Press { at: draw.marks.Point { x: 100.0, y: 100.0 }, over, button: .Primary })
+            page.tell(.Release { at: draw.marks.Point { x: 100.0, y: 100.0 + far * zoom }, over, button: .Primary })
+            assert page.opened.path.is_empty() != is_click
+        } }
+    }
+}

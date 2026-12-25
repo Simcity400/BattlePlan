@@ -221,7 +221,10 @@ where
         go_on(d, given, out, (&mut panel, &mut seen), cx, (step == 0, playing));
         for _ in 0..if drags { 2 + d.below(5) } else { d.below(5) } {
             let room = panel.picture_rect().unwrap();
-            if !d.one_in(4) {
+            // About as far as a click may go, at every zoom.
+            if drags && d.one_in(3) {
+                at = Point::new(at.x + d.below(13) as f32 - 6.0, at.y + d.below(13) as f32 - 6.0);
+            } else if !d.one_in(4) {
                 at = match if drags { [3, 3, 3, 0][d.below(4) as usize] } else { d.below(6) } {
                     0 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y0 + d.below(30) as f32),
                     1 => Point::new(room.x1 + cx.styles.frame.rail_gap + 1.0, room.y0 + d.below(size.1 as u64) as f32),
