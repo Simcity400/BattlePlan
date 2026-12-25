@@ -70,7 +70,7 @@ static void held() {
         check(r.attach(lies), "ready without a reader thread");
         player.play(200);
         r.rehearse(AT_READ, WAIT, 1);
-        check(wait_until([&] { return r.reached(AT_READ) != 0; }) && player.priority() == THREAD_PRIORITY_HIGHEST, "while a capture holds the game, its thread runs first");
+        check(wait_until([&] { return r.reached(AT_READ) != 0; }) && player.priority() == THREAD_PRIORITY_NORMAL, "while a capture holds the game, its thread keeps its own priority");
         r.rehearse(AT_READ, NOTHING, 0);
         player.play(50);
         check(r.leave(), "called off, done and gone");
@@ -312,7 +312,7 @@ static void parked() {
     std::atomic<bool> through_gate{false};
     std::thread waiter([&] { set_stock(3, 1, 0); through_gate = true; });
     check(wait_until([&] { return r.look().waiting == 2; }) && !through_gate, "the game's thread and another one wait at the gate");
-    check(r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "because they wait, the reader goes before them");
+    check(r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "the reader goes before them");
     SuspendThread(waiter.native_handle());
     SetEvent(r.detach);
     Sleep(50);
@@ -570,7 +570,7 @@ static void crowded() {
         std::vector<std::thread> batchers;
         Crowd crowd(2);
         Player player;
-        left &= r.attach();
+        bool ready = r.attach();
         for (uint32_t t = 0; t < 3; t++) batchers.emplace_back([&, t] {
             std::minstd_rand dice(t + 1);
             auto pause = [&](uint32_t most) { for (uint32_t i = dice() % most; i; i--) YieldProcessor(); };
@@ -582,7 +582,9 @@ static void crowded() {
             }
         });
         Sleep(20 + (DWORD)(random() % 100));
-        left &= r.leave() && has(r.status(), "\"batch_publication\":\"proven\"");
+        bool over = r.leave(), proven = has(r.status(), "\"batch_publication\":\"proven\"");
+        if (!ready || !over || !proven) printf("INFO round %d: ready %d, over %d, proven %d: %s\n%s\n%s\n", round, ready, over, proven, r.file(L"bin\\collector.error.txt").c_str(), r.file(L"progress").c_str(), r.status().substr(0, 3000).c_str());
+        left &= ready && over && proven;
         stop = true;
         for (auto &t : batchers) t.join();
         crowd.end();
@@ -826,6 +828,7 @@ static void ending() {
         Look after = r.look();
         registered &= after.callbacks_asked == 2;
         ran &= after.callbacks_run - before.callbacks_run == 2 * early;
+        if (after.callbacks_asked != 2 || after.callbacks_run - before.callbacks_run != 2 * early) printf("INFO cycle %d: asked for %llu, %llu ran before and %llu after\n", cycle, after.callbacks_asked, before.callbacks_run, after.callbacks_run);
         go = true;
         gone &= r.leave();
         for (int t = early; t < early + late; t++) all[t].join();

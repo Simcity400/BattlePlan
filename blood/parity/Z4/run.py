@@ -65,8 +65,8 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
-    still-late-then-busy-out still-late-then-inside still-call-then-inside still-raised tell-writes tell-load tell-next tell-held held-load tell-stop images still-closing still-hurried still-dozing still-full still-limited still-reading still-reading-limited still-gate""".split()
-FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
+    still-late-then-busy-out still-late-then-inside still-call-then-inside still-batches tell-writes tell-load tell-next tell-held held-load tell-stop images still-closing still-hurried still-lost still-full still-limited still-reading still-reading-limited still-gate""".split()
+FILLS_THE_PROCESSOR = ("still-batches", "still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
 NOBODY_THERE = 75

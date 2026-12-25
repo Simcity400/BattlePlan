@@ -109,5 +109,5 @@ pub fn refuse(why: str) -> bool needs { Words } {
 /// notes in a slot that he is at work before he asks, and the capture that shuts the gate before it looks into that slot, can't both miss
 /// each other.
 pub fn reading_now() -> u32 needs { Words } { Words.now_read() }
-/// Waits until that closing is over, and raises the reader like everybody who waits. Comes back at once for 0.
+/// Waits until that closing is over. Comes back at once for 0.
 pub fn wait_until_read(closing: u32) needs { Words } { Words.until_read(closing) }
