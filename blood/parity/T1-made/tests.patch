@@ -1,25 +1,5 @@
-diff --git a/Cargo.toml b/Cargo.toml
-index f802cfc844..d1d6a9ed04 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -506,6 +506,15 @@ opt-level = 1
- [profile.release]
- lto = "off"
- 
-+# The maker of the end-to-end suite's recordings: nobody waits for its programs, only for its build.
-+[profile.made]
-+inherits = "release"
-+opt-level = 1
-+debug = 0
-+strip = "debuginfo"
-+codegen-units = 256
-+lto = "off"
-+
- [profile.dev-app]
- inherits = "release"
- debug = 0
 diff --git a/crates/app-shell/tests/integration/acceptance.rs b/crates/app-shell/tests/integration/acceptance.rs
-index df0867c3c8..f1a9927638 100644
+index df0867c3c8..4aa323421e 100644
 --- a/crates/app-shell/tests/integration/acceptance.rs
 +++ b/crates/app-shell/tests/integration/acceptance.rs
 @@ -1436,6 +1436,7 @@ fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone
@@ -91,7 +71,7 @@ index df0867c3c8..f1a9927638 100644
 +    from(&["regions.battleplan"], adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus);
 +    at("twenty-armies.battleplan", |path| _ = std::fs::copy(twenty_armies(&Run::new("twenty-armies-made")), path).unwrap());
 +    at("event-feed.battleplan", fed_recording);
-+    from(&["pages-10.json"], politics_upgrades_only_the_original_layout_and_tracks_the_selected_country);
++    from(&["pages-10.json", "-pages-10.json", "pages-12.json"], politics_upgrades_only_the_original_layout_and_tracks_the_selected_country);
 +    from(&["pages-13.json", "pages-13-plain.json"], diplomacy_moves_trade_flows_for_both_original_event_feed_layouts);
 +    for version in [19, 20] {
 +        let mut previous = older(version);
@@ -133,7 +113,7 @@ index 6c528f9dd4..dfa91a6d33 100644
 +    crate::made::from(&["map-world-find/"], the_map_is_framed_read_and_moved_by_hand);
 +}
 diff --git a/crates/app-shell/tests/integration/agent_cli.rs b/crates/app-shell/tests/integration/agent_cli.rs
-index b5e72e959b..40cf91cbf7 100644
+index b5e72e959b..530fe0c019 100644
 --- a/crates/app-shell/tests/integration/agent_cli.rs
 +++ b/crates/app-shell/tests/integration/agent_cli.rs
 @@ -149,6 +149,7 @@ fn dev_commands_reports_hotjoin_evidence_without_changing_player_rates() {
@@ -278,12 +258,12 @@ index b5e72e959b..40cf91cbf7 100644
 +        damage(path, TableId::PoliticsCaptureCoverage);
 +    });
 +    from(&["focus-power.battleplan"], a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back);
-+    judged(&["four-days.battleplan"], a_headless_wait_advances_the_clock_once_including_a_fractional_frame);
-+    judged(&["session-follow.battleplan", "session-follow-later.battleplan", "unrelated.battleplan"], a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets);
-+    judged(&["agent-history.battleplan", "agent-switch.battleplan"], app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours);
-+    judged(&["agent-other.battleplan", "agent-repaired.battleplan"], app_open_checks_only_its_requested_recording_and_retries_a_repaired_file);
++    judged(&["=four-days.battleplan"], a_headless_wait_advances_the_clock_once_including_a_fractional_frame);
++    judged(&["session-follow.battleplan", "session-follow-later.battleplan", "=unrelated.battleplan"], a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets);
++    judged(&["agent-history.battleplan", "=agent-switch.battleplan"], app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours);
++    judged(&["=agent-other.battleplan", "=agent-repaired.battleplan"], app_open_checks_only_its_requested_recording_and_retries_a_repaired_file);
 +    judged(&["far-hours.battleplan"], playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends);
-+    judged(&["expand-play.battleplan"], dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size);
++    judged(&["=expand-play.battleplan"], dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size);
 +}
 diff --git a/crates/app-shell/tests/integration/common/map.rs b/crates/app-shell/tests/integration/common/map.rs
 index a010e1ea10..4400a03b82 100644
@@ -326,14 +306,14 @@ index a010e1ea10..4400a03b82 100644
      let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(of_campaign(campaign, frame(hour)), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
      let Record::SessionStart(session) = &mut records[0] else {
 diff --git a/crates/app-shell/tests/integration/common/mod.rs b/crates/app-shell/tests/integration/common/mod.rs
-index 2059737d83..c3f5801643 100644
+index 2059737d83..0acb6765da 100644
 --- a/crates/app-shell/tests/integration/common/mod.rs
 +++ b/crates/app-shell/tests/integration/common/mod.rs
 @@ -101,6 +101,7 @@ pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -
              frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
          }
      });
-+    crate::made::file(path);
++    crate::made::shared(path);
      first
  }
  
@@ -341,7 +321,7 @@ index 2059737d83..c3f5801643 100644
          let _ = std::fs::create_dir_all(parent);
      }
      if cached.is_file() && std::fs::copy(&cached, path).is_ok() {
-+        crate::made::file(path);
++        crate::made::shared(path);
          return;
      }
      let _ = std::fs::create_dir_all(&cache_dir);
@@ -349,17 +329,17 @@ index 2059737d83..c3f5801643 100644
      if !cached.is_file() || std::fs::copy(&cached, path).is_err() {
          dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);
      }
-+    crate::made::file(path);
++    crate::made::shared(path);
  }
 diff --git a/crates/app-shell/tests/integration/common/rich.rs b/crates/app-shell/tests/integration/common/rich.rs
-index 9bdd72ad75..69d28a2d59 100644
+index 9bdd72ad75..f1880e5548 100644
 --- a/crates/app-shell/tests/integration/common/rich.rs
 +++ b/crates/app-shell/tests/integration/common/rich.rs
 @@ -9,6 +9,7 @@ const LEFT_OUT: [TableId; 1] = [TableId::SliceReads];
  
  pub fn recording(path: &Path, campaign: &[u8]) -> (i32, i32) {
      fixture_loads_with(path, campaign, &[(0..HOURS, 0)], &enrich);
-+    crate::made::file(path);
++    crate::made::shared(path);
      (0, HOURS)
  }
  
@@ -456,16 +436,17 @@ index 28112915bb..6400411ebe 100644
 +}
 diff --git a/crates/app-shell/tests/integration/made.rs b/crates/app-shell/tests/integration/made.rs
 new file mode 100644
-index 0000000000..49ae0e88fd
+index 0000000000..b15e8f91f5
 --- /dev/null
 +++ b/crates/app-shell/tests/integration/made.rs
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,364 @@
 +//! Keeps what these tests write for themselves, under the names of blood/e2e/made.json.
 +//!
 +//! BATTLEPLAN_MADE_INTO=DIR writes the recordings, page documents and folders there. A test runs until the last one it is asked
 +//! for is kept, with the program of NEXTEST_BIN_EXE_battleplan where it asks one in between.
 +//! BATTLEPLAN_MADE_FROM=DIR puts the recordings of DIR where a test has just written its own, and the test goes on to its end.
 +//! BATTLEPLAN_MADE_ONLY=NAME,NAME takes these alone.
++//! BATTLEPLAN_MADE_PROGRAM=DIR only keeps this program there, as made.exe.
 +
 +use crate::common::{self, map, recorder::Campaign, rich};
 +use dashboard_base::test_fixtures::{self as fixtures, CAMPAIGN, LEADERS_GAPPED, LEADERS_LOADED};
@@ -503,7 +484,7 @@ index 0000000000..49ae0e88fd
 +}
 +
 +fn next(kind: &str) -> Option<String> {
-+    WANTED.with_borrow_mut(|wanted| if wanted.front().is_some_and(|name| name.ends_with(kind)) { wanted.pop_front() } else { None })
++    WANTED.with_borrow_mut(|wanted| if wanted.front().is_some_and(|name| name.ends_with(kind) && !name.starts_with('=')) { wanted.pop_front() } else { None })
 +}
 +
 +fn passed_over(name: &str) -> bool {
@@ -541,6 +522,14 @@ index 0000000000..49ae0e88fd
 +        }
 +    }
 +    done();
++}
++
++/// A function that many tests share has just written this recording. Only a name that begins with an equals sign is meant here.
++pub fn shared(path: &Path) {
++    let is_due = WANTED.with_borrow_mut(|wanted| wanted.front_mut().and_then(|name| name.strip_prefix('=').map(str::to_owned).map(|bare| *name = bare)).is_some());
++    if is_due {
++        file(path);
++    }
 +}
 +
 +/// The test has just damaged its own recording, which stays as it is.
@@ -596,7 +585,7 @@ index 0000000000..49ae0e88fd
 +}
 +
 +fn is_asked(name: &str) -> bool {
-+    let bare = name.trim_start_matches('-').trim_end_matches(FOLDER).trim_end_matches(RECORDING).trim_end_matches(DOCUMENT);
++    let bare = name.trim_start_matches(['-', '=']).trim_end_matches(FOLDER).trim_end_matches(RECORDING).trim_end_matches(DOCUMENT);
 +    std::env::var("BATTLEPLAN_MADE_ONLY").map_or(true, |only| only.split(',').any(|wanted| wanted == bare))
 +}
 +
@@ -788,6 +777,10 @@ index 0000000000..49ae0e88fd
 +
 +#[test]
 +fn made() {
++    if let Some(dir) = folder_of("BATTLEPLAN_MADE_PROGRAM") {
++        std::fs::copy(std::env::current_exe().unwrap(), dir.join(format!("made{}", std::env::consts::EXE_SUFFIX))).unwrap();
++        return;
++    }
 +    if into().is_none() && from_there().is_none() {
 +        return;
 +    }
@@ -1009,3 +1002,16 @@ index 7e482ce1c5..a537cd789d 100644
 +pub(crate) fn made() {
 +    crate::made::from(&["civilian-ic.battleplan"], civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts);
 +}
+diff --git a/tools/boat_xwin.py b/tools/boat_xwin.py
+index 065105d4fd..88d531e5af 100644
+--- a/tools/boat_xwin.py
++++ b/tools/boat_xwin.py
+@@ -26,7 +26,7 @@ def windows_outputs(event, target, runtime):
+             yield from runtime
+         for name in event['filenames']:
+             path = Path(name)
+-            if not path.is_relative_to(target) or path.relative_to(target).parts[1:2] == ('build',):
++            if not path.is_relative_to(target) or path.relative_to(target).parts[1:2] == ('build',) and not event['profile'].get('test'):
+                 continue
+             if path.suffix.lower() in {'.exe', '.dll', '.pdb'}:
+                 yield path

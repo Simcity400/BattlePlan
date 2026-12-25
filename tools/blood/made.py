@@ -52,7 +52,7 @@ NAVY = {"navy-guns": "guns", "navy-no-admiral": "no-admiral", "navy-rough-sea": 
 # Whose tests need no graphics card. The others are looked at by the tables.
 UNDRAWN = re.compile(r"(crossing|many-lines|twin-.*|projects|regions|hotjoin|rehost|rewind|waiting-.|joined|reload-totals-.*|power-1.*|focus-power|four-days|session-follow.*|unrelated"
                      r"|agent-(history|switch|other|repaired)|far-hours|designs|navy-of-zedland|faction-of-days|civilian-ic|mod-stack.*)")
-FINISHED = re.compile(r"^(made|failed) (.*)$", re.M)
+FINISHED = re.compile(r"^(?:test \S+ \.\.\. )?(made|failed) (.*)$", re.M)
 
 
 def maker(asked):
