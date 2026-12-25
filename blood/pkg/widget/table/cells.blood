@@ -2,7 +2,7 @@
 namespace widget.table
 
 @derive(Eq)
-pub enum TipFigure { Amount { amount: value.Value<value.number.Fixed>, format: value.format.Format }, Words(value.Value<value.Text>) }
+pub enum TipFigure { Amount { amount: value.Value<value.number.Fixed>, format: value.format.Format }, Words(value.Value<value.Text>), TableHour }
 /// Which part of the row a line of its hover card says again.
 @derive(Eq)
 pub enum Restates { Column(str), Note(str), Sub }
@@ -11,6 +11,7 @@ pub enum Restates { Column(str), Note(str), Sub }
 pub struct TipLine { pub label: str, pub figure: TipFigure, pub art: Option<value.Art> = .None, pub tone: widget.core.Tone = .Default, pub indent: bool = false, pub divider: bool = false, pub strong: bool = false, pub restates: Option<Restates> = .None }
 pub fn TipLine.amount(label: str, amount: value.Value<value.number.Fixed>, format: value.format.Format) -> TipLine { TipLine { label: label.clone(), figure: .Amount { amount: amount.clone(), format: format.clone() } } }
 pub fn TipLine.words(label: str, words: value.Value<value.Text>) -> TipLine { TipLine { label: label.clone(), figure: .Words(words.clone()) } }
+pub fn TipLine.table_hour(label: str) -> TipLine { TipLine { label: label.clone(), figure: .TableHour } }
 
 /// The row that shows the others of its parent: the first so many of them, or fewer again.
 @derive(Copy, Eq)

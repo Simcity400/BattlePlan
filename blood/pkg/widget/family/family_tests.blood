@@ -65,3 +65,11 @@ test "a click on an entry hides it, and the next one shows it again" {
 test "what is held back is not missing" {
     assert Shown.of(.NotApplicable) is .Withheld && Shown.of(.Pending) is .Missing && Shown.of(.NotRecorded) is .Missing && Shown.of(.Zero) is .Exact
 }
+test "the stamp of a legend includes what is only spoken" {
+    let a = [widget.core.LegendEntry { label: "+2 more", colour: draw.marks.Rgba {}, id: .Some(widget.core.MORE_ID.clone()), folded: [widget.core.TipRow { label: "France", tip: .Text("") }] }]
+    let b = [widget.core.LegendEntry { label: "+2 more", colour: draw.marks.Rgba {}, id: .Some(widget.core.MORE_ID.clone()), folded: [widget.core.TipRow { label: "Poland", tip: .Text("") }] }]
+    let (da, db) = (draw.marks.Digest.new(), draw.marks.Digest.new())
+    feed_entries(a, mut da)
+    feed_entries(b, mut db)
+    assert da.stamp() != db.stamp()
+}

@@ -130,11 +130,12 @@ priv fn month_bars(c: TimeChart, shown: (i32, i32), lines: [u64], colours: [(dra
     }
     out
 }
-/// The bars of an earlier build: of which lines, in which colours, and how far they had come.
-priv struct KeptMonths { history: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, hour: i32 = 0, bars: Vec<MonthBar> = [], lines: Vec<u64> = [], colours: Vec<(draw.marks.Rgba, f32)> = [] }
-priv fn kept_months(m: MonthsPlace, history: draw.marks.Stamp, hour: i32) -> KeptMonths { KeptMonths { history, hour, bars: if m.monthly.is_empty() { m.bars.clone() } else { m.monthly.clone() }, lines: m.lines.clone(), colours: m.colours.clone() } }
+/// The bars of an earlier build: of which lines (with their ordered keys), in which colours, and how far they had come.
+priv struct KeptMonths { history: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, hour: i32 = 0, bars: Vec<MonthBar> = [], lines: Vec<u64> = [], keys: Vec<str> = [], colours: Vec<(draw.marks.Rgba, f32)> = [] }
+priv fn kept_months(m: MonthsPlace, history: draw.marks.Stamp, hour: i32) -> KeptMonths { KeptMonths { history, hour, bars: if m.monthly.is_empty() { m.bars.clone() } else { m.monthly.clone() }, lines: m.lines.clone(), keys: m.keys.clone(), colours: m.colours.clone() } }
 priv fn bars_after(c: TimeChart, before: KeptMonths, shown: (i32, i32), lines: [u64], colours: [(draw.marks.Rgba, f32)]) -> Vec<MonthBar> {
-    let is_same = before.history == c.history && before.lines == lines && before.colours == colours
+    let is_same = before.history == c.history && before.lines == lines && before.colours == colours && before.keys.len() == lines.len()
+    if is_same { for i in 0..lines.len() { if before.keys[i] != c.lines[lines[i]].key.text { is_same = false; break } } }
     let none: Vec<MonthBar> = []
     month_bars(c, shown, lines, colours, if is_same { before.bars } else { none }, before.hour)
 }
@@ -226,7 +227,7 @@ pub fn MonthSlot.is_folded(slot: MonthSlot) -> bool { slot.bars.1 > slot.bars.0 
 /// What a year comes to, above its bar.
 pub struct YearTotal { pub line: draw.text.Line, pub centre: f32, pub at: f32 }
 /// `monthly`: the bars of the months, where years are drawn.
-pub struct MonthsPlace { pub columns: Columns, pub bars: Vec<MonthBar>, monthly: Vec<MonthBar>, pub slots: Vec<MonthSlot>, lines: Vec<u64>, colours: Vec<(draw.marks.Rgba, f32)>, pub totals: Vec<YearTotal>, pub rows: u8 }
+pub struct MonthsPlace { pub columns: Columns, pub bars: Vec<MonthBar>, monthly: Vec<MonthBar>, pub slots: Vec<MonthSlot>, lines: Vec<u64>, keys: Vec<str>, colours: Vec<(draw.marks.Rgba, f32)>, pub totals: Vec<YearTotal>, pub rows: u8 }
 pub fn MonthsPlace.drills(m: MonthsPlace) -> bool { m.columns is .Years }
 /// The bar at `x`, or the nearest.
 priv fn month_slot_at(m: MonthsPlace, x: f32) -> Option<u64> {
@@ -332,7 +333,7 @@ priv fn place_months(c: TimeChart, columns: Columns, move bars: Vec<MonthBar>, m
     }
     let totals: Vec<YearTotal> = []
     if columns is .Years { if year_totals(c, bars, slots, false, cx) is .Some(whole) { totals = whole } else { totals = year_totals(c, bars, slots, true, cx) ?? [] } }
-    MonthsPlace { columns, bars, monthly, slots, lines: lines.to_vec(), colours, totals, rows }
+    MonthsPlace { columns, bars, monthly, slots, lines: lines.to_vec(), keys: [c.lines[i].key.text.clone() for i in lines], colours, totals, rows }
 }
 /// The words above the bars of years; nothing where one of them is wider than its bar's place.
 priv fn year_totals(c: TimeChart, bars: [MonthBar], slots: [MonthSlot], compact: bool, cx: widget.core.Cx) -> Option<Vec<YearTotal>> needs { draw.text.Measure, value.missing.Met } {

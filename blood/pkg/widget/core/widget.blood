@@ -384,7 +384,8 @@ priv fn Widget.build_once<L: std.Storable>(mut w: Widget, given: WidgetGiven, mu
         let edge: Option<(f32, f32)> = if full.x1 < given.width - f.body_pad_x { .Some((full.x1, given.width - f.body_pad_x)) } else { .None }
         let around = DrawnAround { header: stamp, look, foot: foot_stamp, opacity, edge, ring }
         w.settled = laid.data
-        if is_same && !w.is_resized && !is_due_again && !w.kept.is_other && !w.kept.is_past && w.drawn.len() > 0 && w.drawn[0] == around && w.kept.sheet.is_settled() {
+        let is_past = w.kept.is_past || if laid.hour is .Some(h) { !w.kept.due.holds(h) } else { false }
+        if is_same && !w.is_resized && !is_due_again && !w.kept.is_other && !is_past && w.drawn.len() > 0 && w.drawn[0] == around && w.kept.sheet.is_settled() {
             w.is_at_once = false
             w.actions = laid.actions.clone()
             pass_sheet(mut w.kept, laid.hour)
