@@ -267,7 +267,7 @@ empty_analytics_page_shows_empty_state_and_opens_widget_picker | pages | path | 
 the_program_is_a_gui_subsystem_binary | shell | path | shell/no-console | written, not yet run against Rust
 help_and_a_bad_argument_reach_a_pipe_with_their_exit_status | commands | path | commands/as-a-program | written, not yet run against Rust
 console_parent_stand_in | commands | dropped | no test: the console program that help_a_bad_argument_and_data_reach_the_console starts | -
-help_a_bad_argument_and_data_reach_the_console_they_were_started_from | commands | path | commands | not written
+help_a_bad_argument_and_data_reach_the_console_they_were_started_from | commands | path | commands/in-a-console | written, not yet run against Rust
 a_data_argument_that_is_not_unicode_is_refused_by_name | commands | path | commands/as-a-program | written, not yet run against Rust
 data_output_into_a_closed_pipe_ends_without_a_panic | commands | path | commands/as-a-program | written, not yet run against Rust
 a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | path | shell/second-launch | written, not yet run against Rust
@@ -720,9 +720,9 @@ a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes | naval-simula
 [#1949] 8
 low_graphics_draws_terrain_without_the_light_grid | map-modes | path | map-modes/everything-off | written, not yet run against Rust
 record_status_finds_the_steam_tool_in_both_proton_prefix_layouts | recorder-panel | path | recorder-panel/proton | written, not yet run against Rust
-a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture | recorder-panel | path | recorder-panel | not written
+a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture | recorder-panel | path | recorder-panel/native-game | written, not yet run against Rust
 government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval | commands | path | commands/government-changes | written, not yet run against Rust
 equipment_losses_explain_missing_sources_after_a_partial_first_hour | commands | path | commands/losses-not-seen | written, not yet run against Rust
-reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks | commands | path | commands | not written
+reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks | commands | path | commands/reloaded-once | written, not yet run against Rust
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | written, not yet run against Rust
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | written, not yet run against Rust

@@ -4,10 +4,16 @@
  "steps": [
   {"run": ["--help"],
    "so": [
-    "exit == 0 and err == '' and out.startswith('battleplan [RECORDING] [--data DIR] [--recording FILE]')",
-    "all(part in out for part in ('--headless --script FILE [--shot PNG] [--snapshot JSON]', 'battleplan data ...', 'battleplan render ...'))"]},
-  {"run": ["--no-such-flag"], "so": ["exit == 2 and out == '' and err.startswith('battleplan: unknown argument --no-such-flag')"]},
-  {"run": ["data", "datasets", "--json"], "unread": true, "so": ["exit in (0, 1) and 'panicked' not in err"]},
-  {"run": ["data", "read", "$(run + '/campaign ' + ('\\ud800' if windows else '\\udcff'))", "world.factories"], "so": ["exit == 2 and 'must be Unicode text' in out"]}
+    "exit == 0 and err == ''",
+    "out.rstrip() == \"battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]\\n                  [--branch N] [--hour H] [--camera X,Z,HEIGHT]\\n                  [--dev-styles DESIGN_DIR] [--dev-theme THEME_FILE] [--dev-session FILE]\\n                  [--headless --script FILE [--shot PNG] [--snapshot JSON]]\\nbattleplan data ...\\nbattleplan render ... | battleplan export ... (--help after either lists its options)\\n\\n--branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.\\n--dev-styles restyles the running app whenever design/tokens.json or design/family-styles.json in that folder changes, and --dev-theme whenever that theme file changes; neither is saved.\\n--dev-session keeps where this run is (recording, page, scroll, playhead, playing, open widget menu) in that file and, without a recording given, opens there.\\n--data names the folder that holds this run's settings, pages and caches; without it BattlePlan uses the user's own folder.\\nA recording given while BattlePlan already runs on the same data folder opens in that window.\""]},
+  {"run": ["--no-such-flag"],
+   "so": [
+    "exit == 2 and out == '' and err.startswith('battleplan: unknown argument --no-such-flag')"]},
+  {"run": ["data", "datasets", "--json"], "unread": true,
+   "so": [
+    "exit in (0, 1) and 'panicked' not in err"]},
+  {"run": ["data", "read", "$(run + '/campaign ' + ('\\ud800' if windows else '\\udcff'))", "world.factories"],
+   "so": [
+    "exit == 2 and 'must be Unicode text' in out"]}
  ]
 }

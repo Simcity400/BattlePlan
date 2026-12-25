@@ -33,7 +33,7 @@ A field that is named like something every Python dict or the language has, `cla
 
 What a run without a window wrote down is read with the functions of shown.py: widget(SEEN, 1), box(SEEN, "Settings"), changed(..).
 `config` is the folder of the app's own documents in `run`. `defaults` is defaults.json, what a fresh profile holds: its settings, its
-layouts, the views of each category, their titles, and for every view the placement it starts with and its size [W, H]; the Rust program wrote it
+layouts, its notes on campaigns, the views of each category, their titles, and for every view the placement it starts with and its size [W, H]; the Rust program wrote it
 once (--defaults).
 
 The other steps:
@@ -53,14 +53,15 @@ The other steps:
                                                       "called" gives it the name of a view that the app doesn't have.
                                                       For [WIDGETS] stand "usual", "stacked" and "tall" too, the pages of acceptance.rs.
                                                       "alignment": how the campaigns of the first page lie on each other
-    {"hold": PATH, "share": "read" | "none"}          another program has the file open; {"release": PATH}
+    {"hold": PATH, "share": "read" | "none"}          another program has the file open; {"release": PATH}. On Linux it holds the lock that
+                                                      only stops whoever asks for it, shared or whole
     {"begin": WORDS, "as": NAME}                      a command that goes on beside the next steps
     {"ended": NAME, "so": [...]}                      waits for its answer
-    {"until": WORDS, "so": [...], "between": WORDS}   asks again until all is true, at most 300 times, and "between" before each time but the first
+    {"until": WORDS, "so": [...], "between": WORDS}   asks again until all is true, for 300 times and a minute at the most, "between" before each time but the first
     {"kept": NAME, "is": {TITLE: VALUE, ..}}          every value is what it was when the Rust program answered: asks/kept/NAME.json, which
                                                       --freeze writes with --program rust. "digest": true keeps only a hash of each
     {"recorder": {COMMAND: RESULT}, "times": N}       stands in for the recorder: a pipe that answers N requests, takes one more without a
-                                                      word and is gone. It has the name in BATTLEPLAN_RECORDER_PIPE, which only our program
+                                                      word and is gone. {"refused": ERROR} for a RESULT refuses. The pipe has the name in BATTLEPLAN_RECORDER_PIPE, which only our program
                                                       looks at: such a table says "ours": true and is left out against the Rust program
     {"crash": PID}                                    ends a program without a word
     {"serve": NAME, "words": [...]}                   starts `mcp` with these words
@@ -72,7 +73,17 @@ The other steps:
     {"close": NAME}                                   ends its input; the program has to end well
     {"run": [WORDS], "so": [...]}                     the program itself, as a link or a shell starts it and not as battleplan-cli: `out`,
                                                       `err`, `exit` and its number `pid`. "in": FOLDER is where it is started, "env" what it
-                                                      finds in its environment (null: nothing), "unread": true a pipe for its output that nobody reads
+                                                      finds in its environment (null: nothing), "unread": true a pipe for its output that nobody reads,
+                                                      "of": NAME another program that lies beside ours, such as battleplan-recorder
+    {"console": [WORDS, ...], "so": [...]}            the program itself, started from a console, once with the console's handles and once with
+                                                      none, as cmd.exe starts a program without a window: `it.said` has the `words`, `inherited`,
+                                                      `exit` and `screen` of each, all without blanks, and `it.attached` whether one whose output
+                                                      goes elsewhere belongs to that console all the same. Windows only
+    {"sweep": [LEFT, TOP, RIGHT, BOTTOM], "every": N, "as": NAME, "so": [...]}
+                                                      points at the middle of every square of N points in this part of a session's window, waits,
+                                                      points there again, and keeps the card that shows: {"X,Y": TOOLTIP}. For whatever has a card
+                                                      and no name. Whether it met the thing in question is shown by a second sweep with that thing
+                                                      switched off
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -95,7 +106,9 @@ A step of "play" is one of the program's own (crates/app-runtime/src/script.rs),
 "recordings" names either a recording of blood/parity/inputs.toml or one of blood/e2e/made.json, which the Rust side writes with the
 tests' own functions. "documents" names a page document of made.json, NAME.json, and "folders" a folder of it, NAME/, such as a made-up
 game: each comes as a fresh copy too, under its name. `program` is the program that is asked. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
-"windows" or "linux" leaves the table out elsewhere.
+"windows" or "linux" leaves the table out elsewhere. "stack" names a content stack of blood/parity/inputs.toml: its folders are `game` and
+`user`, and nothing is written there. "given": {NAME: VARIABLE} takes a recording from the place an environment variable names, and leaves
+the table out when nobody has set it, as the Rust test does.
 """
 import argparse
 import ast
@@ -131,10 +144,10 @@ SPREAD = re.compile(r"\$\*\((.+)\)")
 PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
 GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid", "notes"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
-           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
+           "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "console": {"so"}, "sweep": {"every", "as", "so"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so", "between"}, "kept": {"is", "digest"}, "recorder": {"times"},
            "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
            "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so", "id"}, "close": set(),
-           "run": {"so", "in", "env", "unread"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
+           "run": {"so", "in", "env", "unread", "of"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
            "hears": {"line", "error"}, "nudge": set(), "read": {"so"}, "played": {"so"}}
 PLAYED = {"app", "frames", "wait", "settle", "release-caches", "shot", "popout-shot", "snapshot", "hide", "unhide", "device-lost", "popout-lost", "click", "key", "text",
           "press", "a11y-click", "focus", "scheme", "retry-widget", "hold-files", "hold-pool", "hold-saves", "hold-previews", "hold-map", "release-map", "until-map",
@@ -150,7 +163,7 @@ APP = "BattlePlan" if os.name == "nt" else "battleplan"
 POINTS = str(round(1 / shown.INTERFACE, 7))
 FRAME = 1 / 60
 KINDS = {"recordings": ".battleplan", "documents": ".json", "folders": ""}
-HEAD = {"about", "from", "recordings", "documents", "folders", "session", "drawn", "only", "ours", "steps"}
+HEAD = {"about", "from", "recordings", "documents", "folders", "given", "stack", "session", "drawn", "only", "ours", "steps"}
 
 
 class Wrong(Exception):
@@ -368,7 +381,7 @@ def snapshots_in(steps):
 def faults(script, schema):
     """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read or that
     reads a name nobody gave, a command, an argument or a refusal that the schema doesn't have."""
-    names = GIVEN | FUNCTIONS.keys() | {name for kind in KINDS for name in script.get(kind) or ()}
+    names = GIVEN | FUNCTIONS.keys() | {name for kind in (*KINDS, "given") for name in script.get(kind) or ()} | ({"game", "user"} if script.get("stack") else set())
     found = [f"it has {name}, which means nothing" for name in script.keys() - HEAD]
     found += [f"it lacks {name}" for name in ("about", "from", "steps") if name not in script]
 
@@ -399,7 +412,7 @@ def faults(script, schema):
     def step(at, asked):
         if isinstance(asked, dict):
             named(at, [asked["for"]] if "for" in asked else [])
-            named(at, {*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [])
+            named(at, {*snapshots_in(asked["play"]), asked.get("as", "end")} if "play" in asked else [asked.get("as", "")] if "sweep" in asked else [])
         for said in texts({part: value for part, value in asked.items() if part not in ("so", "check", "do")} if isinstance(asked, dict) else asked[:1]):
             for place in [whole] if (whole := SPREAD.fullmatch(said)) else PLACE.finditer(said):
                 readable(at, place[1])
@@ -472,7 +485,11 @@ class Server:
 def held(path, share):
     """The file, open as another program has it: `read` lets others read it, `none` nobody."""
     if os.name != "nt":
-        raise Wrong("only Windows keeps a file from others while a program has it open: say \"only\": \"windows\"")
+        import fcntl
+
+        file = open(path, "r+b")
+        fcntl.flock(file, (fcntl.LOCK_SH if share == "read" else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        return file.close
     import ctypes
 
     create = ctypes.windll.kernel32.CreateFileW
@@ -503,6 +520,13 @@ class Table:
                     continue
                 shutil.copyfile(recording(made, ending), self.names[name])
                 os.chmod(self.names[name], 0o666)
+        for name, variable in (script.get("given") or {}).items():
+            self.names[name] = str(folder / f"{name}.battleplan")
+            shutil.copyfile(os.environ[variable], self.names[name])
+        if script.get("stack"):
+            import reference
+
+            self.names.update({part: str(place) for part, place in reference.stack(script["stack"]).items()})
         self.schema = schema or self.call(["schema"])[1]["result"]
         self.exits = {said.split(":")[0]: int(code) for code, said in self.schema["exitCodes"].items()}
 
@@ -701,14 +725,15 @@ class Table:
         self.expect(step.get("so", []), words, self.answer(words, child.returncode, stdout, stderr))
 
     def do_until(self, step):
-        for left in reversed(range(TRIES)):
-            if left < TRIES - 1 and "between" in step:
+        until, tried = time.monotonic() + ANSWERS_WITHIN, 0
+        while True:
+            if tried and "between" in step:
                 self.call(self.words(step["between"]))
-            words = self.words(step["until"])
+            words, tried = self.words(step["until"]), tried + 1
             try:
                 return self.expect(step["so"], words, self.call(words))
             except Wrong:
-                if not left:
+                if tried >= TRIES and time.monotonic() > until:
                     raise
 
     def do_crash(self, step):
@@ -765,11 +790,49 @@ class Table:
         reader, writer = os.pipe() if step.get("unread") else (None, subprocess.PIPE)
         if reader is not None:
             os.close(reader)
-        child = subprocess.Popen(self.command(words), env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        program = [str(self.program.with_name(step["of"] + self.program.suffix)), *words] if "of" in step else self.command(words)
+        child = subprocess.Popen(program, env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
         if reader is not None:
             os.close(writer)
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
         self.true(step.get("so", []), f"`{' '.join(words)}`", out=(stdout or b"").decode("utf-8", "replace"), err=stderr.decode("utf-8", "replace"), exit=child.returncode, pid=child.pid)
+
+    def do_console(self, step):
+        import standin
+
+        commands = [[str(self.program), *map(str, self.filled(words))] for words in step["console"]]
+        self.true(step["so"], "console", it=fields(standin.in_a_console(commands, self.environment, self.folder)))
+
+    def do_sweep(self, step):
+        """The places are asked through one server that stays, because each of them takes three commands."""
+        left, top, right, bottom = map(float, self.filled(step["sweep"]))
+        every, found, number = float(step["every"]), Fields(), 0
+        places = lambda first, last: [round(first + every * (at + 0.5), 1) for at in range(max(1, int((last - first) / every)))]
+        server = Server(self.command(["mcp", "--groups", "app"]), self.shim())
+
+        def ask(name, **given):
+            nonlocal number
+            number += 1
+            server.message({"id": number, "method": "tools/call", "params": {"name": name, "arguments": {**given, "session": self.script.get("session", "default")}}}, False)
+            while (message := server.next()).id != number:
+                pass
+            told = fields(json.loads(message.result.content[0].text))
+            if told.ok is not True:
+                raise Wrong(f"sweep: {name} {given}: {json.dumps(told.error, ensure_ascii=False)}")
+            return told.result
+
+        try:
+            for y in places(top, bottom):
+                for x in places(left, right):
+                    ask("app_hover", target=f"at:{x},{y}")
+                    ask("app_wait", seconds=1)
+                    if (card := ask("app_hover", target=f"at:{x},{y}").tooltip) is not None:
+                        found[f"{x:g},{y:g}"] = card
+            server.close()
+        finally:
+            server.child.kill()
+        self.names[step["as"]] = found
+        self.true(step.get("so", []), f"sweep {step['as']}", it=found)
 
     def do_play(self, step):
         name, taken = step.get("as", "end"), []
@@ -779,6 +842,8 @@ class Table:
         script.write_text(json.dumps([{"scratch": str(self.folder)}, *steps] if "profile" not in step else steps), encoding="utf-8")
         elsewhere = self.folder / "elsewhere"
         elsewhere.mkdir(exist_ok=True)
+        if "end" not in asked:
+            last.unlink(missing_ok=True)
         config, local = asked.get("profile", [str(elsewhere)] * 2)
         apart = {"APPDATA": config, "XDG_CONFIG_HOME": config, "LOCALAPPDATA": local, "XDG_DATA_HOME": local, "XDG_CACHE_HOME": local}
         window = step.get("window", False)
@@ -908,7 +973,7 @@ def write_defaults(program, environment):
     categories = {}
     for view in offered:
         categories.setdefault(view["category"], []).append(view["view"])
-    DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found, "sizes": sizes}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    DEFAULTS.write_text(json.dumps({"settings": fresh.settings, "layouts": fresh.layouts, "notes": fresh.notes, "categories": categories, "titles": {view["view"]: view["title"] for view in offered}, "placements": found, "sizes": sizes}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
 
 
@@ -942,7 +1007,7 @@ def main(argv):
     here, failed, left_out = "windows" if os.name == "nt" else "linux", [], []
     for name, path in chosen_tables.items():
         script = json.loads(path.read_text(encoding="utf-8"))
-        if script.get("only", here) != here or script.get("ours") and asked.program == "rust":
+        if script.get("only", here) != here or script.get("ours") and asked.program == "rust" or any(variable not in os.environ for variable in (script.get("given") or {}).values()):
             left_out.append(name)
             continue
         with blood.ticket(["card"] if script.get("drawn") else ["light"], f"asks {name}"), tempfile.TemporaryDirectory(prefix="asks-", ignore_cleanup_errors=True) as folder:
@@ -951,9 +1016,12 @@ def main(argv):
                 table = Table(script, program, Path(folder), around(Path(folder)), recording, place=name.split("/")[0], freezing=asked.freeze)
                 table.run(script["steps"])
                 print(f"pass {name}", flush=True)
-            except (Wrong, reference.Refused, subprocess.TimeoutExpired) as trouble:
+            except (Wrong, reference.Refused) as trouble:
                 failed.append(name)
                 print(f"FAIL {name}: step {trouble}", flush=True)
+            except Exception as trouble:
+                failed.append(name)
+                print(f"FAIL {name}: {type(trouble).__name__}: {trouble}", flush=True)
             finally:
                 if table:
                     table.end()
@@ -962,7 +1030,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    from tickets import Refused
+
     try:
         sys.exit(main(sys.argv[1:]))
-    except (LookupError, RuntimeError) as refusal:
+    except (Refused, LookupError, RuntimeError) as refusal:
         sys.exit(f"asks: {refusal}")
