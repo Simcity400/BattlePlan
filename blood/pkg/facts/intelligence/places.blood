@@ -80,7 +80,7 @@ pub fn PlaceBook.new() -> PlaceBook { PlaceBook { places: Places.nobody(), refus
 /// True when a country may stand elsewhere than before. The sweep reads the links and who holds which tag.
 pub fn PlaceBook.follow(mut book: PlaceBook, past: facts.sweep.Past) -> bool {
     if !past.moved(facts.kit.TAG_HOLDERS) && !past.moves(facts.kit.TAG_HOLDERS).stood && !past.moved(facts.kit.COUNTRY_LINKS) && !past.moves(facts.kit.COUNTRY_LINKS).stood { return false }
-    book.refused = if countries_refused(past.tables) is .Some(missing) { .Some(missing.why) } else { .None }
+    book.refused = if countries_refused(past.tables) is .Some(missing) { .Some(missing.why.clone()) } else { .None }
     if book.refused is .None { book.places = Places.at(past.at(facts.kit.TAG_HOLDERS)) }
     true
 }

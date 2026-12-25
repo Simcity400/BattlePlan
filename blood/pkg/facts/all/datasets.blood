@@ -624,7 +624,7 @@ pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row:
 }
 /// What a row is called by when some rows are asked by their keys (`Which.Keys`): its own key, unless the dataset has rows that belong to
 /// something with a key of its own.
-pub fn Dataset.chosen_key(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> facts.kit.RowKey { match dataset { _ => answer.keys[row] } }
+pub fn Dataset.chosen_key(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> facts.kit.RowKey { match dataset { .LeaderCareer => facts.land.leader_row(answer.keys[row].low), _ => answer.keys[row] } }
 /// The rows that a dataset reads of tables of which it needs few, as `facts.sweep.Sweep.only`. So far it is only said: every table is read whole.
 pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset { .ResearchSlots => facts.research.research_slot_only(), .Projects => facts.research.project_only(), .Politics(own) => politics_only(own), _ => [] } }
 

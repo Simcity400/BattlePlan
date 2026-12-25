@@ -48,12 +48,13 @@ fn picked_first<T: Clone>(bars: [T], picked: [u32], top: Option<u32>, area_of: T
     for bar in bars {
         if left == 0 { break }
         let own = area_of(bar)
-        if picked.contains(own) { continue }
+        if is_picked(picked, own) { continue }
         out.push(bar.clone())
         left -= 1
     }
     out
 }
+priv fn is_picked(picked: [u32], area: u32) -> bool { picked.any({ one => one == area }) }
 priv fn bars_made(hour: i32, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> widget.bars.Bars fails { views.shared.Fault } { widget.bars.Bars.of(hour, spec, rows, .None) catch { refused => fail views.shared.not_built(refused.why) } }
 
 const SUPREMACY_UNREAD: str = "Naval region control's operands were not recorded at this hour"
