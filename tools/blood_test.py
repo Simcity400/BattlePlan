@@ -310,10 +310,42 @@ class Tool(Shared):
             for command in ("check", "refused"):
                 self.assertIn("collector/air/hooks.def:1: ", self.refusal(command))
             self.assertEqual(len(ran), 4, "nothing runs on an older list")
-        self.write(piece, "HOOK(far, AIR, (u64))\n")
+        self.write(piece, "HOOK(far, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))\n")
         with mock.patch.dict(os.environ, {"BATTLEPLAN_BLOOD_BOAT": "elsewhere.py"}), mock.patch.object(blood.subprocess, "call", lambda command, **options: run(command, None)):
             self.assertEqual(blood.main(["check"]), 0)
-        self.assertEqual(ran[4:], [["HOOK(far, AIR, (u64))"]], "another computer gets the files as this checkout joins them")
+        self.assertEqual(ran[4:], [["HOOK(far, air, NO_MARKS, LOOKS, NEITHER, 0x10, u64, 1, (u64))"]], "another computer gets the files as this checkout joins them")
+
+    def test_the_native_games_places_are_joined_or_refused_with_their_line(self):
+        packages = self.tree / "pkg"
+        sites, air = packages / "exe" / "linux" / "sites.tsv", packages / "collector" / "air"
+        head = "KEY\tKIND\tNATIVE\tFROM\n"
+        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tlayout\t0x300\tc\n0x20\tclass\t5CUnit+2\td\n"
+        self.write(sites, head + good)
+        self.write(air / "hooks.def", "FAMILY(air, \"air\", OPTIONAL)\nHOOK(wings, air, NO_MARKS, WRITES, NEITHER, 0x40, u64, 1, (u64))\nTAP(bases, air, NO_MARKS, LOOKS, NEITHER, 0x30)\n")
+        self.write(air / "linux.def", "AT(wings, 0x500, SAME)\nAT(bases, 0x600, rcx=rdi)\nEND(wings, 0x540, rax)\nJUMP(wings, 0x540, AFTER, 0x5)\n"
+                                      "JUMP(bases, 0x600, PADDING, 0x700)\n")
+        blood.join.join(packages)
+        joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
+        for line in ("SITES: [(u32, Kind, u32); 3]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n",
+                     'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 3]",
+                     "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false }\n"
+                     "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false }\n"
+                     "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true }\n"):
+            self.assertIn(line, joined)
+        for at, wrong in ((2, "0x10\tgate\t0x100\ta\n"), (2, "0x10\tinside\t0x100\n"), (3, "0x20\tdata\t0x1\ta\n0x10\tdata\t0x1\ta\n"),
+                          (3, "0x10\tdata\t0x1\ta\n0x10\tdata\t0x2\ta\n"), (2, "0x10\tclass\t5CUnit+x\ta\n")):
+            self.write(sites, head + wrong)
+            with self.assertRaisesRegex(blood.Refused, f"exe/linux/sites.tsv:{at}: "):
+                blood.join.join(packages)
+        self.write(sites, head + "0x10\treturn\t0x100\ta\n0x20\treturn\t0x100\ta\n")
+        with self.assertRaisesRegex(blood.Refused, "0x100 can't be the way back to 0x10 and to 0x20"):
+            blood.join.join(packages)
+        self.write(sites, head)
+        for at, wrong in ((1, "AT(fleets, 0x500, SAME)\n"), (1, "END(wings, 0x500, rax)\n"), (1, "JUMP(wings, 0x500, AFTER, 0x5)\n"),
+                          (2, "AT(wings, 0x500, SAME)\nAT(wings, 0x500, SAME)\n"), (2, "AT(wings, 0x5, SAME)\nJUMP(wings, 0x5, AFTER, 0x6)\n"), (1, "wings\n")):
+            self.write(air / "linux.def", wrong)
+            with self.assertRaisesRegex(blood.Refused, f"collector/air/linux.def:{at}: "):
+                blood.join.join(packages)
 
     def test_what_fills_the_computer_needs_a_heavy_ticket(self):
         self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")

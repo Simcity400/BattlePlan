@@ -5,11 +5,16 @@ namespace exe.commands
 /// For each general register, how far behind the command's start it leads, if it does.
 priv struct Pointers { known: [Option<i64>; 16] }
 priv struct Walk { at: u32, state: Pointers }
-priv struct Trace { budget: u64, found: Vec<i64> }
+priv struct Trace {
+    budget: u64
+    found: Vec<i64>
+    /// In which register a method gets its object: RCX on Windows, RDI in the native Linux game, where a call may change RDI and RSI too.
+    receiver: x86.Register
+}
 
 /// Every offset in the command that the function reads or passes on, following calls that get a part of it.
-priv fn operand_offsets(program: exe.program.Program, function: u32) -> Vec<i64> {
-    let trace = Trace { budget: CONFIRMATION_BUDGET, found: [] }
+priv fn operand_offsets(program: exe.program.Program, function: u32, receiver: x86.Register) -> Vec<i64> {
+    let trace = Trace { budget: CONFIRMATION_BUDGET, found: [], receiver }
     walk(program, function, 0, true, mut trace)
     trace.found.sort()
     trace.found.dedup()
@@ -18,7 +23,8 @@ priv fn operand_offsets(program: exe.program.Program, function: u32) -> Vec<i64>
 
 priv fn walk(program: exe.program.Program, start: u32, receiver: i64, follows: bool, mut trace: Trace) {
     let initial = Pointers { known: [Option<i64>.None; 16] }
-    initial.known[x86.Register.RCX.number()] = .Some(receiver)
+    let object_in = trace.receiver.number()
+    initial.known[object_in] = .Some(receiver)
     let work: Vec<Walk> = [Walk { at: start, state: initial }]
     let seen: Set<u32> = Set.new()
     while !work.is_empty() {
@@ -37,10 +43,11 @@ priv fn walk(program: exe.program.Program, start: u32, receiver: i64, follows: b
             } else if flow == .ConditionalBranch {
                 if target is .Some(next) { work.push(Walk { at: next, state: state.clone() }) }
             } else if flow is .Call | .IndirectCall {
-                if follows && instruction.op0_kind() == .NearBranch64 && state.known[x86.Register.RCX.number()] is .Some(object) && target is .Some(called) {
+                if follows && instruction.op0_kind() == .NearBranch64 && state.known[object_in] is .Some(object) && target is .Some(called) {
                     walk(program, called, object, false, mut trace)
                 }
                 for register in [x86.Register.RAX, .RCX, .RDX, .R8, .R9, .R10, .R11] { state.known[register.number()] = .None }
+                if trace.receiver == .RDI { for register in [x86.Register.RDI, .RSI] { state.known[register.number()] = .None } }
             } else { track(instruction, mut state, mut trace.found) }
         }
     }

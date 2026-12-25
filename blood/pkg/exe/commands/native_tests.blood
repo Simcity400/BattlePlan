@@ -1,0 +1,57 @@
+namespace exe.commands
+
+test "the native game hands over the object in another register, and forgets more after a call" {
+    // lea rsi, [rdi+24h]; add rdi, 28h; call; mov eax, [rsi+10h]; ret. The function that is called: mov eax, [rdi+8]; ret.
+    let code: Vec<u8> = [0x48, 0x8d, 0x77, 0x24, 0x48, 0x83, 0xc7, 0x28, 0xe8, 0x04, 0, 0, 0, 0x8b, 0x46, 0x10, 0xc3, 0x8b, 0x47, 0x08, 0xc3]
+    assert operand_offsets(exe.synthetic_elf.flat(code)?, 0, .RDI) == [0x24, 0x28, 0x30]
+}
+test "merging armies without one that leads names the selected divisions" {
+    let class = class_hash("CMergeArmiesCommand")
+    assert class == MERGE_ARMIES
+    assert native_owner(class, [0x24, 0x30, 0x3c]) == .Sources([.Reference(0x24, .Unit), .References(0x30, .Unit)])
+}
+test "orders to move name the unit by the first word of its handle" {
+    // add rdi, 28h; call; ret. The function that is called: mov eax, [rdi+0ch]; or eax, [rdi+10h]; ret.
+    let code: Vec<u8> = [0x48, 0x83, 0xc7, 0x28, 0xe8, 0x01, 0, 0, 0, 0xc3, 0x8b, 0x47, 0x0c, 0x0b, 0x47, 0x10, 0xc3]
+    let reads = operand_offsets(exe.synthetic_elf.flat(code)?, 0, .RDI)
+    assert reads == [0x28, 0x34, 0x38]
+    for name in ["CMoveCommand", "CStrategicRedeploymentCommand", "CTransportUnitCommand"] {
+        let owner = native_owner(class_hash(name), reads)
+        assert owner == .Unit(0x34) || (if owner is .Sources(sources) { sources[0] == Source.Reference(0x34, .Unit) } else { false })
+    }
+}
+test "each field lies 4 bytes further in front, unless something longer stands between" {
+    assert native_owner(0x007a58c2d91c0192, []) == .Country(0x24) && native_owner(1, []) == .Unknown
+    assert native_sources([.Country(0x30)], [0x30]) == [Source.Country(0x30)] && native_sources([.Country(0x30)], [0x2c]) == [Source.Country(0x2c)]
+    assert native_sources([.Country(0x88), .Building { definition: 0x50, state: 0x54 }], []) == [Source.Country(0x7c), .Building { definition: 0x4c, state: 0x50 }]
+    assert native_sources([.Reference(0x48, .Theatre), .Reference(0x50, .TheatreGroup), .Reference(0x58, .Group), .References(0x30, .Unit)], [])
+        == [Source.Reference(0x40, .Theatre), .Reference(0x48, .TheatreGroup), .Reference(0x50, .Group), .References(0x28, .Unit)]
+    assert native_sources([.Reference(0x28, .Leader), .Reference(0x40, .Group), .References(0x28, .Ship), .Country(0x48)], [])
+        == [Source.Reference(0x24, .Leader), .Reference(0x40, .Group), .References(0x28, .Ship), .Country(0x48)]
+    assert native_source(.NavalSide { combat: 0x28, side: 0x30 }) == .NavalSide { combat: 0x24, side: 0x2c } && native_source(.Province(0x28)) == .Province(0x24)
+    // No owner in the table lies so far in front that nothing would be left of its number.
+    for number in 0u8..70 { for field in target_fields(target_number(number)) { assert field >= 0x28 } }
+}
+test "a class is what its first bases are, up to the command base" {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(exe.synthetic_program.Code { at: 0x1000, bytes: [0xc3] })
+    let classes = [0x4020u32, 0x4060, 0x40a0, 0x40e0]
+    for i in 0..classes.len() {
+        image.class(classes[i], 0x2010 + (i * 0x10).to_u32(), "5CMad$i")
+        image.table(0x4210 + (i * 0x20).to_u32(), classes[i], 0, [0x1000])
+    }
+    image.derive(classes[1], classes[0])
+    image.derive(classes[2], classes[1])
+    let file = image.read()?
+    let families: Map<u32, u32> = Map.new()
+    families.insert(classes[1], 1)
+    families.insert(classes[2], 2)
+    assert ancestry(file, classes[2], classes[0], families)? == (true, 3) && ancestry(file, classes[1], classes[0], families)? == (true, 1)
+    assert ancestry(file, classes[0], classes[0], families)? == (false, 0) && ancestry(file, classes[3], classes[0], families)? == (false, 0)
+    image.derive(classes[0], classes[2])
+    assert (try ancestry(image.read()?, classes[1], classes[3], families)).is_err()
+    assert (try CommandTables.decode_native(file)).err() == .Some(exe.Invalid { why: "native command base class missing" })
+}
+test "a command has the name that recordings know" {
+    assert native_name("N3map5CUnitE") == .Some("map::CUnit") && native_name("N3map5CListI5CUnitEE") == .Some("CList<>") && native_name("odd").is_none()
+}
