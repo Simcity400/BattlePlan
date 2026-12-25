@@ -102,17 +102,17 @@ fn goals_card(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let keys = views.shared.Work.keys(on, mut work, 0, rows)?
     let (goals, justified): (Vec<HeldGoal>, Vec<u64>) = ([], [])
     // A goal is another one in the hour in which it expires, though no table says so then.
-    let until: i32 = std.i32.MAX
+    let same = record.hour.Held.EVER
     for row in 0..count {
         let answer = work.answer(0)?
         if whole_of(goal_figure(answer, .Held, row)) == .Some(0) { justified.push(row); continue }
         let war = whole_of(goal_figure(answer, .AtWar, row))
         let expires = hour_of(goal_figure(answer, .Expires, row))
-        if expires is .Some(end) && end > on.hour() { until = std.num.min(until, end) }
+        if expires is .Some(end) { same = same.and(if end <= on.hour() { record.hour.Held { from: end, until: std.i32.MAX } } else { record.hour.Held { from: std.i32.MIN, until: end } }) }
         let at_war: Option<bool> = if war is .Some(flag) { .Some(flag != 0) } else { .None }
         goals.push(HeldGoal { state: game.model.wargoals.goal_state(at_war, (whole_of(goal_figure(answer, .Available, row)) ?? 0) != 0, expires, on.hour()), row })
     }
-    work.held = work.held.and(record.hour.Held { from: std.i32.MIN, until })
+    work.held = work.held.and(same)
     goals.sort_by({ a, b => section_of(a.state).cmp(section_of(b.state)).then(a.state.cmp(b.state)) })
 
     let answer = work.answer(0)?
