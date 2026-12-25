@@ -1,0 +1,32 @@
+namespace collector.divisions.models
+
+/// A division in no army, whose climate nobody can read.
+priv fn division(handle: u64, model: i32) -> engine.army.DivisionSeed {
+    engine.army.DivisionSeed { pointer: 0x1000, division: handle, handle: .Some(handle), primary_vtable: .Some(engine.army.Army.VTABLE_RVA.at), orders_group: .Some(0), model_number: .Some(model) }
+}
+priv fn census(move seeds: Vec<engine.army.DivisionSeed>) -> collector.divisions.Census {
+    let count = seeds.len()
+    collector.divisions.Census { seeds: move seeds, outcome: .Rows(count), viewers: [], viewers_outcome: .Rows(0) }
+}
+priv fn row(division: u64, model: i32) -> record.tables.domains.land.DivisionModelInputRow { record.tables.domains.land.DivisionModelInputRow { division, model_number: .Some(model), camouflage: .None, exercising: .Some(0) } }
+priv fn hour(mut models: Models, hour: i32, census: collector.divisions.Census) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> needs { collector.divisions.Played } {
+    let at = collector.projection.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { models.read(at, census) }
+    models.tell(at, collector.projection.Stretch.from_hour(1, 10))
+}
+
+test "only a figure that is another one is told again" {
+    let models = Models.new()
+    // The third isn't the division that the census took it for, so nothing is known of it.
+    let third = engine.army.DivisionSeed { handle: .Some(9), ..division(3, 5) }
+    let nothing = record.tables.domains.land.DivisionModelInputRow { division: 3, model_number: .None, camouflage: .None, exercising: .None }
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert hour(mut models, 10, census([division(1, 7), division(2, 8), third.clone()])) == .Whole([row(1, 7), row(2, 8), nothing])
+        assert hour(mut models, 11, census([division(1, 7), division(2, 8), third.clone()])) == .Same { on: 10 }
+        assert hour(mut models, 12, census([division(1, 7), division(2, 9)])) == .Changed { on: 11, rows: [row(2, 9)], gone: [uint.U128.from_u64(3)], kept: [] }
+        assert hour(mut models, 13, collector.divisions.Census.unread("country pointer unreadable")) == .Unavailable("country pointer unreadable")
+        assert hour(mut models, 14, census([division(1, 7)])) == .Whole([row(1, 7)])
+    }
+    models.forget()
+    assert models.tell(collector.projection.At { game: 0x10000, world: 2, hour: 15, look: 2, is_forced: true }, collector.projection.Stretch.from_hour(1, 10)) is .Unavailable(_)
+}

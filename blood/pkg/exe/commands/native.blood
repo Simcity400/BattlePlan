@@ -1,0 +1,102 @@
+/// The commands of the native Linux game: every class that stems from the command base, found by the names of the classes.
+namespace exe.commands
+
+/// The methods that every command answers for itself.
+priv const NATIVE_TYPE: u64 = 12
+priv const NATIVE_PERMISSION: u64 = 21
+
+pub fn CommandTables.decode_native(file: exe.elf.File) -> CommandTables fails { exe.Invalid } {
+    // The command base, and which kinds of object the classes with an owner are.
+    let command: Option<u32> = .None
+    let families: Map<u32, u32> = Map.new()
+    for table in file.tables() {
+        if table.offset != 0 { continue }
+        let .Some(windows) = exe.elf.windows_name(file.class_name(table.class)?) else { continue }
+        let hash = class_hash(windows)
+        if hash == COMMAND_TYPE {
+            if command.is_some() { fail invalid("native command base class repeated") }
+            command = .Some(table.class)
+        }
+        if family(hash) is .Some(object) { families.insert(table.class, object.mask()) }
+    }
+    let .Some(command) = command else { fail invalid("native command base class missing") }
+
+    let kinds: Vec<Kind> = []
+    let objects: Vec<(u32, u32)> = []
+    for table in file.tables() {
+        if table.offset != 0 { continue }
+        let (is_command, mask) = ancestry(file, table.class, command, families)?
+        if is_command { kinds.push(native_kind(file, table)?) }
+        if mask != 0 { objects.push((table.vtable, mask)) }
+    }
+    if kinds.is_empty() { fail invalid("command type catalog missing or duplicated") }
+    if objects.is_empty() { fail invalid("command operand identities missing") }
+    CommandTables { kinds, objects }
+}
+
+/// Whether a class stems from the command base, and what kinds of object it and those it stems from are, up to that base.
+priv fn ancestry(file: exe.elf.File, class: u32, command: u32, families: Map<u32, u32>) -> (bool, u32) fails { exe.Invalid } {
+    let mask: u32 = 0
+    let current = class
+    for _ in 0..=file.tables().len() {
+        mask |= families.lookup(current) ?? 0
+        if current == command && class != command { return (true, mask) }
+        let .Some(base) = file.base_of(current) else { return (false, mask) }
+        current = base
+    }
+    fail invalid("the native game's classes stem from one another in a circle")
+}
+
+priv fn native_kind(file: exe.elf.File, table: exe.elf.Table) -> Kind fails { exe.Invalid } {
+    let .Some(name) = native_name(file.class_name(table.class)?) else { fail invalid("native command class name unsupported") }
+    let .Some(token) = exe.elf.constant_of(file.program, file.slot(table.vtable, NATIVE_TYPE)?) else { fail invalid("native command type reader unsupported") }
+    let reads = operand_offsets(file.program, file.slot(table.vtable, NATIVE_PERMISSION)?, .RDI)
+    let target = native_owner(class_hash(name), reads)
+    for field in target_fields(target) { if !reads.contains(field.to_i64()) { fail invalid("native command ownership operands unconfirmed: $name") } }
+    Kind { vtable: table.vtable, name, token: .Constant(token), target }
+}
+/// A class's name as the recording has it: `map::CUnit`, or `CList<>` for a template in whatever namespace.
+priv fn native_name(raw: str) -> Option<str> {
+    let name = exe.elf.ClassName.of(raw)?
+    .Some(if name.is_template { "${name.parts[name.parts.len() - 1]}<>" } else { std.text.join(name.parts, "::") })
+}
+
+/// Merging armies names the division that leads only if there is one, and the selected divisions in any case.
+priv const MERGE_ARMIES: u64 = 0x6babea00eb278bb4
+
+/// Where the commands of a class name their owner. The base of every command ends 4 bytes earlier here, so what follows it at once lies 4
+/// bytes further in front; a pointer behind that still lies where it did. `reads` is what the permission check looks at.
+priv fn native_owner(class: u64, reads: [i64]) -> Target {
+    if class == MERGE_ARMIES { return .Sources([.Reference(0x24, .Unit), .References(0x30, .Unit)]) }
+    let owner = owner_of(class)
+    match owner {
+        .Country(field) => .Country(if field == 0x28 { 0x24 } else { field })
+        .Group(field) => .Group(native_reference(field, .Group))
+        .Unit(field) => .Unit(native_reference(field, .Unit))
+        .Sources(sources) => .Sources(native_sources(sources, reads))
+        _ => owner.clone()
+    }
+}
+priv fn native_sources(sources: [Source], reads: [i64]) -> Vec<Source> {
+    // One of the two forms of this command keeps the country behind something longer.
+    let reads_30 = false
+    for field in reads { if field == 0x30 { reads_30 = true } }
+    if sources.len() == 1 && sources[0] == Source.Country(0x30) && reads_30 { return sources.to_vec() }
+    if !sources.is_empty() && sources[0] == Source.Reference(0x48, .Theatre) {
+        return [.Reference(0x40, .Theatre), .Reference(0x48, .TheatreGroup), .Reference(0x50, .Group), .References(0x28, .Unit)]
+    }
+    [native_source(source) for source in sources]
+}
+priv fn native_source(source: Source) -> Source {
+    match source {
+        .Country(field) => .Country(if field is 0x28 | 0x2c | 0x30 | 0x34 { field - 4 } else if field == 0x88 { 0x7c } else { field })
+        .Reference(field, object) => .Reference(native_reference(field, object), object)
+        .Building { definition, state } => .Building { definition: definition - 4, state: state - 4 }
+        .Province(field) => .Province(field - 4)
+        .NavalSide { combat, side } => .NavalSide { combat: combat - 4, side: side - 4 }
+        _ => source
+    }
+}
+priv fn native_reference(field: u32, object: Object) -> u32 {
+    if (field is 0x28 | 0x2c | 0x30) || (field == 0x38 && object == .Unit) { field - 4 } else { field }
+}

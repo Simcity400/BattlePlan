@@ -1,0 +1,49 @@
+namespace collector.workers.content
+
+/// What the recording loses at every hour when a family of hooks (by its name in hooks.def) could not be placed. The other tables which such a family feeds
+/// are then read whole at every hour, so their K units ask `Core.family_refused` and nobody has to list them here. These can't be read that way: they
+/// tell what happened between two hours, and only the hook sees it.
+pub fn lost_tables(family: str) -> Vec<record.tables.Table> {
+    match family {
+        "equipment_destruction" => [.EquipmentDestruction, .DivisionEquipmentDeletions]
+        "division_deletions" => [.DivisionEquipmentDeletions]
+        "portrait_changes" => [.CharacterPortraits]
+        "land_combat_edges" => [.LandCombatEdges, .LandDivisionDamage]
+        "division_damage" => [.LandDivisionDamage]
+        "land_events" => [.LandCombatResults, .DestroyedDivisions, .LandCombatEdges, .LandCombatResultObservers, .LandDivisionDamage]
+        "construction_ic" => [.ConstructionLineOutput]
+        "line_output" => [.ProductionLineOutput, .RocketProductionOutput, .ProductionLineConversions]
+        "world_input_changes" => [.DoctrineFolders, .DoctrineTracks, .DoctrineLeaderMastery, .DoctrineCostReductions, .DoctrineMasteryGrants, .DoctrineEquipmentBonuses, .DoctrineCountries]
+        "combat_engagement_refreshes" => [.CombatEngagementRefreshes]
+        "experience_gains" => [.CountryExperienceGains]
+        "operation_outcomes" => [.OperationCompletions]
+        "politics_changes" => [.CountryPowerDaily, .CountryPowerChanges, .CountryPowerDailyCosts, .GovernmentChanges]
+        "logistics_balance" => [.LogisticsEquipment]
+        "peace_settlements" => [.PeaceSettlements]
+        "naval_result_sources" => [.NavalResultSources]
+        "air_losses" => [.AirLossEvents]
+        "building_bombing" => [.BuildingBombingDamage]
+        "nuclear_strikes" => [.NuclearStrikes]
+        "event_feed_observer" => [.EventFeedHistory]
+        "intel_sources" => [.IntelContributions, .IntelSources]
+        "network_auxiliary" => [.IntelNetworkAuxiliaries]
+        "naval_management_changes" => [.NavalRepairCountries, .NavalRepairFleets, .NavalRepairTaskForces, .NavalTaskForceComposition, .NavalRepairBases, .NavalRepairQueue, .NavalRefitShips, .NavalRefitProgress, .NavalRepairChildren]
+        "war_participation" => [.WarParticipation, .WarCapturedProvinces, .WarLendLeaseHistories]
+        "design_changes" => [.VariantChanges, .DesignCountryModifiers, .DesignCountryTemplates, .DesignOrganisationLiveness]
+        "faction_goals" => [.FactionGoalStatus, .FactionGoalEntries]
+        "faction_companions" => [.FactionRules, .FactionPrograms, .FactionManpower, .FactionUnlocks, .FactionAccounts, .FactionProjection, .FactionResources, .FactionAdvisorModifiers, .FactionMinimumUpgrades, .FactionDoctrine]
+        "market_changes" => [.MarketEvents]
+        _ => []
+    }
+}
+
+/// Values inside tables that stay, which such a family alone can supply. `status.json` names them. Each kind of map event has a family of its own: MapEvents stays and says
+/// itself which kind is missing.
+pub fn lost_parts(family: str) -> Vec<str> {
+    if (try std.text.strip_prefix(family, "map_events.")) is .Ok(kind) { return ["MapEvents $kind"] }
+    match family {
+        "country_input_changes" => ["Projects.runtime.pending_reward", "CountryStabilityInputs manpower and exile inputs"]
+        "mission_changes" => ["FleetCounterInputs.mission_regions"]
+        _ => []
+    }
+}

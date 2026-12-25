@@ -1,0 +1,24 @@
+{
+ "about": "A widget with several views names the one it shows on a button that changes it; one with a single view has no such button",
+ "from": ["acceptance.rs a_view_added_by_its_own_picker_entry_names_its_view_on_the_chip_and_flips_with_it"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/lines"]}},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, [{"press": "Find A Widget"}, 1, {"key": "ctrl+A"}, {"text": "War Casualties"}, 2, {"press": "War Casualties"}, 1, {"press": "Butterfly"}, 1, {"press": "Add Widget"}, 2], [{"press": "Find A Widget"}, 1, {"key": "ctrl+A"}, {"text": "Scoreboard"}, 2, {"press": "Scoreboard"}, 1, {"press": "Add Widget"}, 2], {"press": "Done Adding"}, 2, {"press": "Done"}, 2, "settle", 2, "settle", 2],
+   "so": [
+    "it.app.page.state == 'viewing'",
+    "fresh = [each for each in it.app.page.widgets if each.placement != 1]",
+    "sorted((each.kind, each.view) for each in fresh) == [('casualties', 'butterfly'), ('scoreboard', 'default')]",
+    "tile = one(fresh, kind='casualties').placement",
+    "lone = one(fresh, kind='scoreboard').placement",
+    "chip = lambda seen, place: [part.name.split(' view: ')[1] for part in parts(seen, place, 'Button') if part.name.startswith(widget(seen, place).title + ' view: ')]",
+    "chip(it, tile) == ['Butterfly'] and len(chip(it, 1)) == 1",
+    "not any(part.name.startswith(widget(it, lone).title + ' view') for part in parts(it, lone) if part.name)"]},
+  {"fresh": "again"},
+  {"pages": {"fixture": ["army-size/lines"]}},
+  {"play": [[{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, [{"press": "Find A Widget"}, 1, {"key": "ctrl+A"}, {"text": "War Casualties"}, 2, {"press": "War Casualties"}, 1, {"press": "Butterfly"}, 1, {"press": "Add Widget"}, 2], [{"press": "Find A Widget"}, 1, {"key": "ctrl+A"}, {"text": "Scoreboard"}, 2, {"press": "Scoreboard"}, 1, {"press": "Add Widget"}, 2], {"press": "Done Adding"}, 2, {"press": "Done"}, 2, "settle", 2, "settle", 2], {"press": "War Casualties view: Butterfly"}, 2, {"snapshot": "menu"}, {"press": "Race"}, 2, {"press": "Butterfly"}, 2, "settle", 2, "settle", 2],
+   "so": [
+    "sorted(words(menu)[-2:]) == ['Butterfly', 'Race']",
+    "entry(it, tile).view == 'race' and chip(it, tile) == ['Race']"]}
+ ]
+}

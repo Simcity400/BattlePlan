@@ -1,0 +1,654 @@
+/// The tables `IntelContributions` and `IntelSources`: where each country's knowledge of the others comes from.
+///
+/// The game changes a country's sources many times a day, and all of them together are large. So a copy is kept of each country, the hooks tell every change of it, and the reader makes the
+/// same change to the copy. Only what an event can't say is read: lists that the game made anew, the sums of a pool that was added up, the references that moved.
+///
+/// **What it costs.** An hour without an event costs nothing but a look at the watch of the references. The first hour, a forced one and one after something couldn't be followed read all countries.
+///
+/// Rust: `source_changes.rs` and `source_state.rs`. There the lanes, the index of references for the hooks and the maps for the events; here an event goes to its country by one look-up,
+/// and a reference is read once in the hour in which a hook touched it. After a loss Rust waits for the first hour of a day; here all is read anew in the next hour, and only when that fails
+/// too, on the next day.
+namespace collector.intel
+
+/// A country's knowledge, by the addresses of it and of the country. The reserved country has the number 0.
+@derive(Copy, Eq)
+struct Root { owner: u32, root: u64, country: u64 }
+
+/// A reference to a source: whose it is, which of the kinds 0 to 3 (sight of everything, radar, tokens, a network), and for a network against whom.
+@derive(Copy, Eq)
+struct SourceLink { address: u64, owner: u32, kind: u32, target: u32, value: engine.intel.SourceReference }
+
+/// Which of the two tables a change shows in.
+@derive(Copy)
+struct Shown { contributions: bool, sources: bool }
+priv const NOWHERE: Shown = Shown { contributions: false, sources: false }
+priv fn in_contributions(has_changed: bool) -> Shown { Shown { contributions: has_changed, sources: false } }
+priv fn in_sources(has_changed: bool) -> Shown { Shown { contributions: false, sources: has_changed } }
+
+struct SourceOwner {
+    root: Root
+    raw_owner: u32
+    lifetime: u32
+    allied: engine.intel.IntelSourcesDense
+    cryptology: engine.intel.IntelSourcesDense
+    /// Of the static pools, of the dynamic ones, and those of the day before.
+    contributions: [Vec<Vec<engine.intel.IntelSourcesLanes>>; 3]
+    statics: Vec<engine.intel.StaticPool>
+    dynamics: Vec<engine.intel.DynamicPool>
+    /// Sight of everything, radar, tokens.
+    links: [SourceLink; 3]
+    /// What has to be read again: allies, ciphers, and the three contributions.
+    stale: [bool; 5]
+    /// The dynamic pools whose sums have to be read again.
+    stale_sums: Vec<bool>
+    has_stale_links: bool
+    /// All of it was read in this hour.
+    is_fresh: bool
+    shown: Shown
+    /// Empty until it was told, for each list ends with a row.
+    told_contributions: Vec<record.tables.domains.intelligence.IntelContributionRow>
+    told_sources: Vec<record.tables.domains.intelligence.IntelSourceRow>
+}
+priv const NO_LINK: SourceLink = SourceLink { address: 0, owner: 0, kind: 0, target: 0, value: engine.intel.SourceReference { country: 0, pool: 0, id: 0, lifetime: 0 } }
+fn SourceOwner.of(root: Root) -> SourceOwner {
+    SourceOwner {
+        root, raw_owner: 0, lifetime: 0, allied: engine.intel.IntelSourcesDense { count: 0, entries: [] }, cryptology: engine.intel.IntelSourcesDense { count: 0, entries: [] }, contributions: [[], [], []]
+        statics: [], dynamics: [], links: [NO_LINK; 3], stale: [false; 5], stale_sums: [], has_stale_links: false, is_fresh: false, shown: NOWHERE, told_contributions: [], told_sources: []
+    }
+}
+priv fn SourceOwner.shows(mut owner: SourceOwner, shown: Shown) {
+    owner.shown.contributions = owner.shown.contributions || shown.contributions
+    owner.shown.sources = owner.shown.sources || shown.sources
+}
+
+priv const LISTS: [u64; 3] = [engine.intel.IntelSources.STATIC_CONTRIBUTIONS.offset, engine.intel.IntelSources.DYNAMIC_CONTRIBUTIONS.offset, engine.intel.IntelSources.PRIOR_CONTRIBUTIONS.offset]
+
+/// Reads all of a country anew.
+priv fn SourceOwner.read_all(mut owner: SourceOwner) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = owner.root.root
+    if at > std.u64.MAX - engine.country.CountryIntel.SIZE { return refused("intel source root span overflow")? }
+    let wrong = "intel source bootstrap root identity mismatch"
+    let table = exe.sites.at(engine.country.CountryIntel.VTABLE_RVA)
+    if table.is_none() || engine.memory.read<u64>(at) != table { return refused(wrong)? }
+    let .Some(raw_owner) = engine.memory.read<u32>(at + engine.country.CountryIntel.OWNER.offset) else { return refused("intel source owner unreadable")? }
+    let .Some(lifetime) = engine.memory.read<u32>(at + engine.intel.IntelSources.LIFETIME.offset) else { return refused("intel source lifetime unreadable")? }
+    owner.raw_owner = raw_owner
+    owner.lifetime = lifetime
+    engine.intel.IntelSources.dense(at, engine.intel.IntelSources.ALLIED.offset, mut owner.allied)?
+    engine.intel.IntelSources.dense(at, engine.intel.IntelSources.CRYPTOLOGY.offset, mut owner.cryptology)?
+    for list in 0u64..3 { engine.intel.IntelSources.contributions(at, LISTS[list], mut owner.contributions[list])? }
+    engine.intel.IntelSources.static_pools(at, mut owner.statics)?
+    engine.intel.IntelSources.dynamic_pools(at, mut owner.dynamics)?
+    owner.stale_sums = Vec.filled(owner.dynamics.len(), false)
+    owner.stale = [false; 5]
+    owner.has_stale_links = false
+    owner.read_links()?
+    owner.is_fresh = true
+    owner.shown = Shown { contributions: true, sources: true }
+}
+
+/// Finds the three references of a country and reads them.
+priv fn SourceOwner.read_links(mut owner: SourceOwner) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (root, country) = (owner.root.root, owner.root.country)
+    if country > std.u64.MAX - engine.country.Country.OPERATION_TOKEN_MANAGER.offset - 8 { return refused("intel source country span overflow")? }
+    if owner.has_stale_links && engine.memory.read<u64>(country + engine.country.Country.INTEL_TABLE.offset) != .Some(root) { return refused("intel source root changed outside existing census")? }
+    let radar = country + engine.country.Country.RADARS_POOL.offset
+    let radars = exe.sites.at(engine.parts.RadarsPool.VTABLE_RVA)
+    if radars.is_none() || engine.memory.read<u64>(radar) != radars { return refused("intel radar source identity mismatch")? }
+    let token = engine.memory.read<u64>(country + engine.country.Country.OPERATION_TOKEN_MANAGER.offset) ?? 0
+    if token == 0 { return refused("intel token source manager unreadable")? }
+    if token > std.u64.MAX - engine.intel.IntelSources.TOKEN_REFERENCE.offset - 24 { return refused("intel token reference span overflow")? }
+    let tokens = exe.sites.at(engine.intel.CountryOperationTokenManager.VTABLE_RVA)
+    if tokens.is_none() || engine.memory.read<u64>(token) != tokens || engine.memory.read<u64>(token + engine.intel.CountryOperationTokenManager.COUNTRY.offset) != .Some(country) {
+        return refused("intel token source owner identity mismatch")?
+    }
+    let places: [u64; 3] = [root + engine.intel.IntelSources.CHEAT_REFERENCE.offset, radar + engine.intel.IntelSources.RADAR_REFERENCE.offset, token + engine.intel.IntelSources.TOKEN_REFERENCE.offset]
+    for kind in 0u64..3 { owner.links[kind] = SourceLink { address: places[kind], owner: owner.root.owner, kind: kind.to_u32(), target: 0, value: engine.intel.IntelSources.reference(places[kind])? } }
+    owner.has_stale_links = false
+}
+
+/// Makes the change of an event to the copy.
+fn SourceOwner.apply(mut owner: SourceOwner, event: SourceEvent) fails { engine.memory.Refused } {
+    let pool = event.pool.to_u64()
+    let shown = match event.kind {
+        .Reset => {
+            owner.reset(event.values[0], event.values[1])?
+            Shown { contributions: true, sources: true }
+        }
+        .StaticSet | .StaticRemove => {
+            if pool >= owner.statics.len() { return refused("observed intel static pool outside retained extent")? }
+            // The last one of that number, as the game finds it.
+            let place = owner.statics[pool].sources.len()
+            while place > 0 && owner.statics[pool].sources[place - 1].id != event.source { place -= 1 }
+            if place == 0 { return refused("observed intel source ID absent from retained pool")? }
+            if event.kind == .StaticRemove {
+                let was_there = owner.statics[pool].sources[place - 1].removed != 1
+                owner.statics[pool].sources[place - 1].removed = 1
+                in_sources(was_there)
+            } else { in_sources(engine.intel.IntelSources.set_source(mut owner.statics[pool].sources[place - 1], event.target, event.values)) }
+        }
+        .StaticCreate => {
+            if pool >= owner.statics.len() { return refused("created intel source pool outside retained extent")? }
+            owner.statics[pool].sources.push(engine.intel.StaticSource { id: event.source, removed: 0, entries: [] })
+            owner.statics[pool].next_id = event.source
+            in_sources(true)
+        }
+        .StaticPrune => {
+            let has_changed = false
+            for one in mut owner.statics { if engine.intel.IntelSources.prune_sources(mut one) { has_changed = true } }
+            in_sources(has_changed)
+        }
+        .StaticClear => {
+            if pool >= owner.statics.len() { NOWHERE } else {
+                let had_any = !owner.statics[pool].sources.is_empty() || owner.statics[pool].next_id != 0
+                owner.statics[pool].sources.clear()
+                owner.statics[pool].next_id = 0
+                in_sources(had_any)
+            }
+        }
+        .DynamicAdd => {
+            if pool >= owner.dynamics.len() { return refused("observed intel pending pool outside retained extent")? }
+            in_contributions(engine.intel.IntelSources.add_pending(mut owner.dynamics[pool], event.target, event.values))
+        }
+        .DynamicClear => {
+            if pool >= owner.dynamics.len() { NOWHERE } else {
+                let had_any = !owner.dynamics[pool].values.is_empty() || !owner.dynamics[pool].accumulators.is_empty()
+                owner.dynamics[pool].values.clear()
+                owner.dynamics[pool].accumulators.clear()
+                owner.stale_sums[pool] = false
+                in_contributions(had_any)
+            }
+        }
+        .DynamicAggregate => {
+            if pool >= owner.dynamics.len() { return refused("observed intel aggregation pool outside retained extent")? }
+            let had_any = !owner.dynamics[pool].values.is_empty()
+            if had_any {
+                owner.dynamics[pool].values.clear()
+                owner.stale_sums[pool] = true
+            }
+            in_contributions(had_any)
+        }
+        .DynamicDecay => {
+            if pool >= owner.dynamics.len() { return refused("observed intel decay pool outside retained extent")? }
+            // Sums that are read again have this day in them already.
+            if owner.stale_sums[pool] { NOWHERE } else { in_contributions(engine.intel.IntelSources.decay_accumulators(mut owner.dynamics[pool], event.values[0], event.values[1])) }
+        }
+        .AlliedClear => {
+            let had_any = owner.allied.count != 0 || !owner.allied.entries.is_empty()
+            owner.allied.count = 0
+            owner.allied.entries.clear()
+            owner.stale[0] = false
+            in_contributions(had_any)
+        }
+        .AlliedReplace => {
+            owner.stale[0] = true
+            NOWHERE
+        }
+        .CryptologyReplace => {
+            owner.stale[1] = true
+            NOWHERE
+        }
+        .ContributionsReplace => {
+            owner.stale[2] = true
+            owner.stale[3] = true
+            NOWHERE
+        }
+        .PriorRotate => {
+            if owner.stale[3] {
+                owner.stale[4] = true
+                NOWHERE
+            } else {
+                let has_changed = owner.contributions[2] != owner.contributions[1]
+                owner.contributions[2] = owner.contributions[1].clone()
+                owner.stale[4] = false
+                in_contributions(has_changed)
+            }
+        }
+        .Refused => return refused("unknown intel source mutation kind")?
+    }
+    owner.shows(shown)
+}
+priv fn SourceOwner.reset(mut owner: SourceOwner, statics: i64, dynamics: i64) fails { engine.memory.Refused } {
+    // Both come from the game, which has some ten pools of each kind.
+    if statics < 0 || dynamics < 0 || statics > std.i16.MAX.to_i64() || dynamics > std.i16.MAX.to_i64() { return refused("intel reset names no number of pools")? }
+    owner.has_stale_links = true
+    owner.lifetime = 0
+    owner.allied.count = 0
+    owner.allied.entries.clear()
+    owner.cryptology.count = 0
+    owner.cryptology.entries.clear()
+    for list in mut owner.contributions { list.clear() }
+    owner.statics.clear()
+    for _ in 0..statics { owner.statics.push(engine.intel.StaticPool { next_id: 0, sources: [] }) }
+    owner.dynamics.clear()
+    for _ in 0..dynamics { owner.dynamics.push(engine.intel.DynamicPool { values: [], accumulators: [] }) }
+    owner.stale_sums = Vec.filled(owner.dynamics.len(), false)
+    owner.stale = [false; 5]
+}
+
+/// Reads what the events couldn't say.
+fn SourceOwner.catch_up(mut owner: SourceOwner) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = owner.root.root
+    if owner.has_stale_links {
+        owner.read_links()?
+        owner.shown.sources = true
+    }
+    if owner.stale[0] { engine.intel.IntelSources.dense(at, engine.intel.IntelSources.ALLIED.offset, mut owner.allied)? }
+    if owner.stale[1] { engine.intel.IntelSources.dense(at, engine.intel.IntelSources.CRYPTOLOGY.offset, mut owner.cryptology)? }
+    for list in 0u64..3 { if owner.stale[list + 2] { engine.intel.IntelSources.contributions(at, LISTS[list], mut owner.contributions[list])? } }
+    for part in 0u64..5 { if owner.stale[part] { owner.shown.contributions = true } }
+    owner.stale = [false; 5]
+    if !owner.stale_sums.any({ one => one }) { return }
+    let pools = engine.intel.IntelSources.array(at, engine.intel.IntelSources.DYNAMIC_POOLS.offset, engine.intel.IntelSources.DYNAMIC_POOL_STRIDE)?
+    if pools.count.to_u64() != owner.dynamics.len() { return refused("intel dynamic membership changed without reset")? }
+    for pool in 0..owner.dynamics.len() {
+        if !owner.stale_sums[pool] { continue }
+        let .Some(object) = pools.element(pool.to_u32(), engine.intel.IntelSources.DYNAMIC_POOL_STRIDE) else { return refused("intel selected accumulator address overflow")? }
+        engine.intel.IntelSources.keyed(object, engine.intel.IntelSources.DYNAMIC_ACCUMULATORS.offset, mut owner.dynamics[pool].accumulators)?
+        owner.stale_sums[pool] = false
+        owner.shown.contributions = true
+    }
+}
+
+/// The rows of a country, by their keys. Each list ends with a row that says how long it is.
+fn SourceOwner.contribution_rows(owner: SourceOwner) -> Vec<record.tables.domains.intelligence.IntelContributionRow> {
+    let rows: Vec<record.tables.domains.intelligence.IntelContributionRow> = []
+    let id = owner.root.owner
+    push_dense(mut rows, id, 0, owner.allied)
+    push_dense(mut rows, id, 1, owner.cryptology)
+    for list in 0u64..3 {
+        let kind = list.to_u8() + 2
+        for pool in 0..owner.contributions[list].len() { push_lanes(mut rows, id, kind, pool.to_u32(), owner.contributions[list][pool]) }
+        rows.push(contribution(id, kind, std.u32.MAX, std.u32.MAX, owner.contributions[list].len().to_i32(), [0; 4]))
+    }
+    for pool in 0..owner.dynamics.len() { push_lanes(mut rows, id, 5, pool.to_u32(), owner.dynamics[pool].values) }
+    for pool in 0..owner.dynamics.len() { push_lanes(mut rows, id, 6, pool.to_u32(), owner.dynamics[pool].accumulators) }
+    rows
+}
+priv fn contribution(owner: u32, kind: u8, pool: u32, ordinal: u32, target: i32, values: [i64; 4]) -> record.tables.domains.intelligence.IntelContributionRow {
+    record.tables.domains.intelligence.IntelContributionRow { owner, kind, pool, ordinal, target, civilian: values[0], army: values[1], navy: values[2], air: values[3] }
+}
+priv fn push_dense(mut rows: Vec<record.tables.domains.intelligence.IntelContributionRow>, owner: u32, kind: u8, dense: engine.intel.IntelSourcesDense) {
+    for entry in dense.entries { rows.push(contribution(owner, kind, 0, entry.ordinal, entry.ordinal.to_i32(), entry.values)) }
+    rows.push(contribution(owner, kind, 0, std.u32.MAX, dense.count.to_i32(), [0; 4]))
+}
+priv fn push_lanes(mut rows: Vec<record.tables.domains.intelligence.IntelContributionRow>, owner: u32, kind: u8, pool: u32, entries: [engine.intel.IntelSourcesLanes]) {
+    for i in 0..entries.len() { rows.push(contribution(owner, kind, pool, i.to_u32(), entries[i].target, entries[i].values)) }
+    rows.push(contribution(owner, kind, pool, std.u32.MAX, entries.len().to_i32(), [0; 4]))
+}
+
+priv fn source(owner: u32, pool: u32, source: u32, ordinal: u32) -> record.tables.domains.intelligence.IntelSourceRow {
+    record.tables.domains.intelligence.IntelSourceRow { owner, pool, source, ordinal, target: 0, civilian: 0, army: 0, navy: 0, air: 0, id: 0, removed: 0, next_id: 0, discriminant: 0, count: 0, other_count: 0, reference_country: 0, reference_pool: 0 }
+}
+fn SourceLink.row(link: SourceLink) -> record.tables.domains.intelligence.IntelSourceRow {
+    let row = source(link.owner, std.u32.MAX, link.kind, link.target)
+    row.id = link.value.id
+    row.discriminant = link.value.lifetime
+    row.reference_country = link.value.country
+    row.reference_pool = link.value.pool
+    row
+}
+fn SourceOwner.source_rows(owner: SourceOwner) -> Vec<record.tables.domains.intelligence.IntelSourceRow> {
+    let rows: Vec<record.tables.domains.intelligence.IntelSourceRow> = []
+    let id = owner.root.owner
+    for pool in 0..owner.statics.len() {
+        for at in 0..owner.statics[pool].sources.len() {
+            let entries = owner.statics[pool].sources[at].entries.len()
+            for i in 0..entries {
+                let entry = owner.statics[pool].sources[at].entries[i]
+                let row = source(id, pool.to_u32(), at.to_u32(), i.to_u32())
+                row.target = entry.target
+                row.civilian = entry.values[0]
+                row.army = entry.values[1]
+                row.navy = entry.values[2]
+                row.air = entry.values[3]
+                rows.push(row)
+            }
+            let end = source(id, pool.to_u32(), at.to_u32(), std.u32.MAX)
+            end.count = entries.to_u32()
+            end.id = owner.statics[pool].sources[at].id
+            end.removed = owner.statics[pool].sources[at].removed
+            rows.push(end)
+        }
+        let end = source(id, pool.to_u32(), std.u32.MAX, std.u32.MAX)
+        end.count = owner.statics[pool].sources.len().to_u32()
+        end.next_id = owner.statics[pool].next_id
+        rows.push(end)
+    }
+    for link in owner.links { rows.push(link.row()) }
+    let head = source(id, std.u32.MAX, std.u32.MAX, std.u32.MAX)
+    head.count = owner.statics.len().to_u32()
+    head.other_count = owner.dynamics.len().to_u32()
+    head.discriminant = owner.lifetime
+    head.reference_country = owner.raw_owner
+    rows.push(head)
+    rows
+}
+
+// ---- all countries ----
+
+/// What this hour's walk over the networks of spies came to.
+@derive(Copy, Eq)
+enum NetworkCensus {
+    /// Nobody walked.
+    NotRead
+    /// They couldn't be read.
+    Missing
+    Read
+}
+
+struct Sources {
+    /// By their countries.
+    priv owners: Vec<SourceOwner>
+    /// The references of the networks of spies, by country and target.
+    priv networks: Vec<SourceLink>
+    priv told_networks: Vec<record.tables.domains.intelligence.IntelSourceRow>
+    /// Countries that are gone since the tables were told.
+    priv gone: Vec<u32>
+    priv is_known: bool
+    priv heard: Option<u64>
+    /// The changes that were heard in this hour.
+    priv steps: Vec<SourceEvent>
+    priv rest: Rest
+    /// Up to which look the references are known.
+    priv sight: Sight
+    priv keys: [collector.projection.Keys; 2]
+    failure: Option<str>
+    lost: u64
+    first_loss: Option<str>
+    /// By the hook that couldn't read something.
+    failed_sites: std.BTreeMap<str, u64>
+    pages: Vec<u64>
+}
+fn Sources.new() -> Sources {
+    Sources {
+        owners: [], networks: [], told_networks: [], gone: [], is_known: false, heard: .None, steps: [], rest: Rest.none(), sight: Sight.none(), keys: [collector.projection.Keys.new(), collector.projection.Keys.new()], failure: .None
+        lost: 0, first_loss: .None, failed_sites: std.BTreeMap.new(), pages: []
+    }
+}
+fn Sources.forget(mut sources: Sources) {
+    sources.drop_all()
+    sources.rest = Rest.none()
+    for keys in mut sources.keys { keys.forget() }
+}
+priv fn Sources.drop_all(mut sources: Sources) {
+    sources.owners.clear()
+    sources.networks.clear()
+    sources.told_networks.clear()
+    sources.gone.clear()
+    sources.is_known = false
+    sources.sight = Sight.none()
+}
+priv fn Sources.lose(mut sources: Sources, why: str) {
+    sources.lost += 1
+    if sources.first_loss.is_none() { sources.first_loss = .Some(why.clone()) }
+}
+/// Rust's names of the hooks, by our numbers.
+priv fn site_name(hook: collector.timing.Hook) -> str {
+    match hook {
+        .SourcesReset => "reset"
+        .SourcesAlliedReplaced => "replace allied contributions"
+        .SourcesCryptologyReplaced => "replace cryptology contributions"
+        .SourcesContributionsReplaced => "replace source contributions"
+        .SourcesPriorRotated => "rotate prior day"
+        .SourcesCreate => "create source context"
+        .SourcesCheat => "cheat source context"
+        .SourcesSet => "set source context"
+        .SourcesRetire => "retire source context"
+        .SourcesPending => "pending contribution context"
+        .SourcesAggregate => "dynamic aggregation context"
+        .SourcesDecay => "dynamic decay context"
+        .SourcesPruned => "prune sources"
+        .SourcesStaticCleared => "clear static pool"
+        .SourcesDynamicCleared => "clear dynamic pool"
+        .SourceLanesSet => "set source lanes"
+        .SourceRemoved => "mark source removed"
+        .SourceCreated => "create static source"
+        .PoolAddedTo => "add pending contribution"
+        .PoolAggregated => "aggregate dynamic pool"
+        .PoolDecayed => "decay dynamic pool"
+        .SourceReferenceMoved => "move source reference"
+        .SourceReferenceReset => "reset source reference"
+        .SourcesAlliedCleared => "clear allied contributions"
+        _ => "another hook"
+    }
+}
+
+/// Behind the closed gate, before `walk`: takes the events of the hour. Answers whether `walk` has to be given all networks, because it reads everything anew.
+fn Sources.hear(mut sources: Sources, given: Given, events: [collector.core.Event]) -> bool needs { collector.memory.Keeping } {
+    sources.steps.clear()
+    for event in events {
+        let hook = collector.timing.Hook.of(event.hook)
+        if hook.family() != .IntelSources { continue }
+        if sources.heard is .Some(last) { if event.number <= last { continue } }
+        sources.heard = .Some(event.number)
+        let step = SourceEvent.of(event.fields)
+        if step.kind == .Refused {
+            let name = site_name(hook)
+            let before = sources.failed_sites.remove(name) ?? 0
+            sources.failed_sites.insert(name, before + 1)
+            let why: str = "intel source event allocation failed"
+            if step.values[1] != 0 {
+                let note = collector.observe.events.notes.Written.open(step.values[1].to_u64(), mut sources.pages)
+                why = note.words()
+            }
+            sources.lose(why)
+            sources.is_known = false
+            continue
+        }
+        // Behind the refusals, whose notes have to be let go in any world. Nothing is known in a new one.
+        if event.world == given.at.world { sources.steps.push(step) }
+    }
+    given.hooks.intel_sources && (given.at.is_forced || !sources.is_known) && sources.rest.holds(given).is_none()
+}
+
+/// Behind the closed gate. `roots` are those of all countries, or empty when they weren't read in this hour: the reserved country is always among them. `networks` are all of them when the census is
+/// `.Read`.
+fn Sources.walk(mut sources: Sources, given: Given, roots: [Root], census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } {
+    sources.failure = .None
+    if !given.hooks.intel_sources {
+        sources.drop_all()
+        sources.failure = .Some("intel source observers disabled")
+        return
+    }
+    let steps = std.mem.take(mut sources.steps)
+    if !sources.is_known {
+        if sources.rest.holds(given) is .Some(why) {
+            sources.failure = .Some(why)
+            return
+        }
+    }
+    let is_anew = given.at.is_forced || !sources.is_known
+    let result = try sources.follow(given, is_anew, steps, roots, census, networks)
+    if result is .Err(refusal) {
+        // What the events before the one that failed have changed isn't told any more.
+        sources.lose(refusal.why)
+        sources.drop_all()
+        sources.failure = .Some(refusal.why.clone())
+        if is_anew { sources.rest.begin(given.at.hour, refusal.why) }
+        return
+    }
+    sources.rest = Rest.none()
+    sources.is_known = true
+    sources.sight.saw(given.at.look)
+}
+
+priv fn Sources.follow(mut sources: Sources, given: Given, is_anew: bool, steps: [SourceEvent], roots: [Root], census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    if census is .Missing || (is_anew && census is .NotRead) { return refused("intel source network reference membership unavailable")? }
+    for owner in mut sources.owners { owner.is_fresh = false }
+    let touched: Vec<u64> = []
+    let has_touches = if sources.sight.staged is .Some(look) { REFERENCES.touched(look, mut touched) } else { false }
+    touched.sort()
+    if !roots.is_empty() { sources.meet(roots, is_anew)? } else if is_anew {
+        let read = roots_now(given.at.game)?
+        sources.meet(read, true)?
+    }
+    if census is .Read { sources.networks = links_of(networks)? }
+    let places: Map<u64, u64> = Map.new()
+    if !steps.is_empty() { for i in 0..sources.owners.len() { places.insert(sources.owners[i].root.root, i) } }
+    let changed: Vec<u64> = []
+    for step in steps {
+        let .Some(at) = places.lookup(step.object) else { return refused("intel source writer root absent from existing census")? }
+        // One that was read in this hour has it all already.
+        if sources.owners[at].is_fresh { continue }
+        sources.owners[at].apply(step)?
+        changed.push(at)
+    }
+    changed.sort()
+    for i in 0..changed.len() { if i == 0 || changed[i] != changed[i - 1] { sources.owners[changed[i]].catch_up()? } }
+    if !is_anew && (!has_touches || !touched.is_empty()) { sources.read_touched(touched, has_touches)? }
+}
+/// The references that the networks have.
+priv fn links_of(networks: [engine.intel.CountryIntelNetworkSummary]) -> Vec<SourceLink> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let links: Vec<SourceLink> = Vec.with_capacity(networks.len())
+    for network in networks {
+        let offset = engine.intel.CountryIntelNetwork.STATIC_SOURCE_REFERENCE.offset
+        if network.native_pointer > std.u64.MAX - offset { return refused("intel network reference address overflow")? }
+        let address = network.native_pointer + offset
+        links.push(SourceLink { address, owner: network.owner_country, kind: NETWORK_LINK, target: network.target_country, value: engine.intel.IntelSources.reference(address)? })
+    }
+    links
+}
+
+/// Whose knowledge there is: all countries, and the reserved one that stands for none.
+fn roots_now(game: u64) -> Vec<Root> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let roots: Vec<Root> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let .Some(root) = engine.memory.read<u64>(country.pointer.wrapping_add(engine.country.Country.INTEL_TABLE.offset)) else { return refused("country intel table unreadable")? }
+        if root != 0 { roots.push(Root { owner: country.id, root, country: country.pointer }) }
+    }
+    let reserved = countries.reserved()?
+    let own = engine.memory.read<u64>(reserved.pointer.wrapping_add(engine.country.Country.INTEL_TABLE.offset)) ?? 0
+    if own == 0 { return refused("reserved country intel table unreadable or null")? }
+    roots.push(Root { owner: 0, root: own, country: reserved.pointer })
+    roots
+}
+
+/// Takes over the countries that are the same and reads the new ones, or all when `is_anew`.
+priv fn Sources.meet(mut sources: Sources, now: [Root], is_anew: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roots = now.to_vec()
+    roots.sort_by_key { one => (one.owner, one.root) }
+    let held: Map<u64, SourceOwner> = Map.new()
+    let old = std.mem.take(mut sources.owners)
+    for owner in move old {
+        let id = owner.root.owner
+        let at = std.slice.partition_point(roots) { one => one.owner < id }
+        if at == roots.len() || roots[at].owner != id { sources.gone.push(id) }
+        held.insert(id.to_u64(), move owner)
+    }
+    for i in 0..roots.len() {
+        if i > 0 && roots[i] == roots[i - 1] { continue }
+        let owner = held.remove(roots[i].owner.to_u64()) ?? SourceOwner.of(roots[i])
+        // What was told of a country stands beside the copy, so that only what is another now is told again.
+        if is_anew || owner.root != roots[i] || !owner.was_read() {
+            owner.root = roots[i]
+            owner.read_all()?
+        }
+        sources.owners.push(move owner)
+    }
+}
+priv fn SourceOwner.was_read(owner: SourceOwner) -> bool { owner.links[0].address != 0 }
+
+/// Reads the references of ours that a hook has touched, or all of them when nobody can say which.
+priv fn Sources.read_touched(mut sources: Sources, touched: Vec<u64>, has_touches: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..sources.owners.len() {
+        for kind in 0u64..3 {
+            let link = sources.owners[i].links[kind]
+            if has_touches && (try touched.binary_search(link.address)).is_err() { continue }
+            let value = engine.intel.IntelSources.reference(link.address)?
+            if value != link.value {
+                sources.owners[i].links[kind].value = value
+                sources.owners[i].shown.sources = true
+            }
+        }
+    }
+    for i in 0..sources.networks.len() {
+        if has_touches && (try touched.binary_search(sources.networks[i].address)).is_err() { continue }
+        sources.networks[i].value = engine.intel.IntelSources.reference(sources.networks[i].address)?
+    }
+}
+
+/// Pushes the rows that are new or other than before, and a cover for each key that changed. Both lists rise by their keys.
+fn push_changes<R: record.rows.Row + std.Eq + std.Clone>(before: [R], now: [R], mut rows: Vec<R>, mut covers: Vec<collector.projection.Range>) {
+    let (i, k): (u64, u64) = (0, 0)
+    while i < before.len() || k < now.len() {
+        let old: Option<uint.U128> = if i < before.len() { .Some(record.rows.Row.key(before[i])) } else { .None }
+        let new: Option<uint.U128> = if k < now.len() { .Some(record.rows.Row.key(now[k])) } else { .None }
+        let is_old = if old is .Some(a) { if new is .Some(b) { !b.lt(a) } else { true } } else { false }
+        let is_new = if new is .Some(b) { if old is .Some(a) { !a.lt(b) } else { true } } else { false }
+        let is_same = is_old && is_new && before[i] == now[k]
+        if !is_same {
+            covers.push(collector.projection.Range.one(if is_old { record.rows.Row.key(before[i]) } else { record.rows.Row.key(now[k]) }))
+            if is_new { rows.push(now[k].clone()) }
+        }
+        if is_old { i += 1 }
+        if is_new { k += 1 }
+    }
+}
+
+/// The gate is open again: the contributions, then the sources.
+fn Sources.tell(mut sources: Sources, given: Given, stretch: collector.projection.Stretch, mut told: Tables) {
+    let hour = given.at.hour
+    if given.keeps(.IntelContributions) {
+        let moment = stretch.at(.IntelContributions, hour)
+        told.intel_contributions = if sources.failure is .Some(why) { sources.keys[0].missed(.IntelContributions, moment, given.at.is_forced, why) } else { sources.tell_contributions(moment) }
+    }
+    if given.keeps(.IntelSources) {
+        let moment = stretch.at(.IntelSources, hour)
+        told.intel_sources = if sources.failure is .Some(why) { sources.keys[1].missed(.IntelSources, moment, given.at.is_forced, why) } else { sources.tell_sources(moment) }
+    }
+    sources.gone.clear()
+    for owner in mut sources.owners { owner.shown = NOWHERE }
+}
+priv fn Sources.tell_contributions(mut sources: Sources, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.IntelContributionRow> {
+    let stands = sources.keys[0].stands(moment)
+    let rows: Vec<record.tables.domains.intelligence.IntelContributionRow> = []
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.from_owner<record.tables.domains.intelligence.IntelContributionRow>(owner) for owner in sources.gone]
+    for owner in mut sources.owners {
+        if owner.shown.contributions || owner.told_contributions.is_empty() {
+            let now = owner.contribution_rows()
+            // One that was never told has nothing to compare with, though the recording may have rows of a country with its number.
+            if owner.told_contributions.is_empty() {
+                covers.push(collector.projection.Range.from_owner<record.tables.domains.intelligence.IntelContributionRow>(owner.root.owner))
+                if stands { for row in now { rows.push(row) } }
+            } else if stands { push_changes(owner.told_contributions, now, mut rows, mut covers) }
+            owner.told_contributions = move now
+        }
+        if !stands { for row in owner.told_contributions { rows.push(row) } }
+    }
+    if stands { sources.keys[0].tell(moment, covers, move rows) } else { sources.keys[0].tell_whole(moment, .Rows(rows.len()), move rows) }
+}
+priv fn Sources.tell_sources(mut sources: Sources, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.IntelSourceRow> {
+    let stands = sources.keys[1].stands(moment)
+    let rows: Vec<record.tables.domains.intelligence.IntelSourceRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    for owner in sources.gone { push_own_covers(owner, mut covers) }
+    for owner in mut sources.owners {
+        if owner.shown.sources || owner.told_sources.is_empty() {
+            let now = owner.source_rows()
+            if owner.told_sources.is_empty() {
+                push_own_covers(owner.root.owner, mut covers)
+                if stands { for row in now { rows.push(row) } }
+            } else if stands { push_changes(owner.told_sources, now, mut rows, mut covers) }
+            owner.told_sources = move now
+        }
+        if !stands { for row in owner.told_sources { rows.push(row) } }
+    }
+    let networks: Vec<record.tables.domains.intelligence.IntelSourceRow> = [link.row() for link in sources.networks]
+    networks.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    if stands { push_changes(sources.told_networks, networks, mut rows, mut covers) } else { for row in networks { rows.push(row) } }
+    sources.told_networks = move networks
+    if stands { sources.keys[1].tell(moment, covers, move rows) } else { sources.keys[1].tell_whole(moment, .Rows(rows.len()), move rows) }
+}
+/// All rows of a country but those of its networks, which stand among them by their keys and are told by themselves.
+priv fn push_own_covers(owner: u32, mut covers: Vec<collector.projection.Range>) {
+    let first = record.rows.Row.key(source(owner, 0, 0, 0))
+    let network = record.rows.Row.key(source(owner, std.u32.MAX, NETWORK_LINK, 0))
+    covers.push(collector.projection.Range { first, last: network.wrapping_sub(uint.U128.ONE) })
+    covers.push(collector.projection.Range { first: record.rows.Row.key(source(owner, std.u32.MAX, NETWORK_LINK + 1, 0)), last: record.rows.Row.key(source(owner, std.u32.MAX, std.u32.MAX, std.u32.MAX)) })
+}
+/// The kind of a reference that a network has.
+const NETWORK_LINK: u32 = 3
+fn Sources.settle(mut sources: Sources) { sources.sight.settle() }

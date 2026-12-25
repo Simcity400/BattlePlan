@@ -1,0 +1,1 @@
+AirLossPending the loss of aircraft that the game is writing down

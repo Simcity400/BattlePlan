@@ -72,7 +72,7 @@ pub fn check_picture(label: str, picture: content.image.Texture, space: ColorSpa
 priv fn mip_side(side: u32, step: u32) -> u32 { (side + step - 1) / step }
 
 /// Copies one level out of a piece of its own into a texture.
-priv fn Uploads.level(mut uploads: Uploads, card: wgpu.Card, to: wgpu.Texels, texels: [u8], format: wgpu.TextureFormat, width: u32, height: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn Uploads.level(mut uploads: Uploads, card: wgpu.Card, to: wgpu.Texels, texels: [u8], format: wgpu.TextureFormat, width: u32, height: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let (unit, side) = format.block() ?? (1, 1)
     let row = mip_side(width, side) * unit
     let rows = mip_side(height, side)
@@ -110,15 +110,21 @@ pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, pictur
     if picture.format.block_bytes() is .Some(_) && (picture.width % 4 != 0 || picture.height % 4 != 0) { return uploads.unpacked(card, label, picture, format, size, mips)? }
     let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format, mips, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
     errdefer texture.release()
-    for face in 0..picture.mips.len() {
-        for level in 0..picture.mips[face].len() {
-            let mip: view content.image.MipLevel = picture.mips[face][level]
-            let to = wgpu.Texels { texture, mip: level.to_u32(), z: face.to_u32() }
-            if sixteen_bit_texels(picture.format, mip.data) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, mip.data, format, mip.width, mip.height)? }
-        }
-    }
+    uploads.fill(card, texture, 0, picture, format)?
     let view_ = card.new_view(texture, wgpu.ViewAsk { format, dimension: view_dimension(picture.faces), mips, layers: picture.faces })?
     CardPicture { texture, view_, size, mips, format }
+}
+
+/// Copies all sides and sizes of a picture into a texture of its shape that is there, from its layer `first` on.
+fn Uploads.fill(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    for face in 0..picture.mips.len() {
+        for level in 0..picture.mips[face].len() {
+            let mip = picture.mips[face][level]
+            let texels = picture.texels(mip)
+            let to = wgpu.Texels { texture, mip: level.to_u32(), z: first + face.to_u32() }
+            if sixteen_bit_texels(picture.format, texels) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, texels, format, mip.width, mip.height)? }
+        }
+    }
 }
 
 /// Puts plain rows of texels on the card. `usage` is added to what copying and reading need.
@@ -212,28 +218,36 @@ pub const STORED_TEXELS: wgpu.Reads = .StorageTexture { access: .WriteOnly, form
 
 /// A picture in blocks of four whose sides are not: the card reads its blocks from a padded copy of each level and writes plain texels.
 priv fn Uploads.unpacked(mut uploads: Uploads, card: wgpu.Card, label: str, picture: content.image.Texture, format: wgpu.TextureFormat, size: wgpu.Extent, mips: u32) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: .Rgba8Unorm, mips, usage: uploads.extra_usage | UNPACKED_USAGE, view_formats: [wgpu.TextureFormat.Rgba8UnormSrgb] })?
+    errdefer texture.release()
+    uploads.unpack(card, texture, 0, picture, format)?
+    let shown: wgpu.TextureFormat = if is_srgb(format) { .Rgba8UnormSrgb } else { .Rgba8Unorm }
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: shown, dimension: view_dimension(picture.faces), mips, layers: picture.faces, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    CardPicture { texture, view_, size, mips, format: shown, stored_srgb: false }
+}
+
+/// What a texture is for that blocks are unpacked into.
+const UNPACKED_USAGE: u64 = wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING
+
+/// Unpacks all sides and sizes of a picture in blocks of `format` into a texture of plain texels, from its layer `first` on.
+fn Uploads.unpack(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, first: u32, picture: content.image.Texture, format: wgpu.TextureFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if uploads.unpackers.is_empty() { uploads.unpackers.push(Unpacker { program: Program.open(card, "BC logical extent unpack", UNPACK, "unpack", [compute_slot(0, PLAIN_TEXELS), compute_slot(1, STORED_TEXELS)])? }) }
     let program = uploads.unpackers[0].program
-    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: .Rgba8Unorm, mips, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING, view_formats: [wgpu.TextureFormat.Rgba8UnormSrgb] })?
-    errdefer texture.release()
     let plain = without_srgb(format)
     for face in 0..picture.mips.len() {
         for level in 0..picture.mips[face].len() {
-            let mip: view content.image.MipLevel = picture.mips[face][level]
+            let mip = picture.mips[face][level]
             let (width, height) = (mip_side(mip.width, 4) * 4, mip_side(mip.height, 4) * 4)
             let padded = card.new_texture(wgpu.TextureAsk { label: "BC padded staging mip", size: wgpu.Extent { width, height }, format: plain, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
             defer padded.release()
-            uploads.level(card, wgpu.Texels.of(padded), mip.data, plain, width, height)?
+            uploads.level(card, wgpu.Texels.of(padded), picture.texels(mip), plain, width, height)?
             let source = card.new_view(padded, wgpu.ViewAsk { format: plain })?
             defer source.release()
-            let destination = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, base_mip: level.to_u32(), base_layer: face.to_u32() })?
+            let destination = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, base_mip: level.to_u32(), base_layer: first + face.to_u32() })?
             defer destination.release()
             uploads.run(card, program, [wgpu.Entry { binding: 0, bound: .View(source) }, wgpu.Entry { binding: 1, bound: .View(destination) }], [mip.width, mip.height])?
         }
     }
-    let shown: wgpu.TextureFormat = if is_srgb(format) { .Rgba8UnormSrgb } else { .Rgba8Unorm }
-    let view_ = card.new_view(texture, wgpu.ViewAsk { format: shown, dimension: view_dimension(picture.faces), mips, layers: picture.faces, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
-    CardPicture { texture, view_, size, mips, format: shown, stored_srgb: false }
 }
 
 /// Sends everything, on the task that owns the card. What was made may be drawn from then on.

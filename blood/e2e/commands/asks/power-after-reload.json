@@ -1,0 +1,16 @@
+{
+ "about": "What was spent of political power is exact after a reload only when the saved hour and the pause both fit, also in a file that was packed since; damage in what only that check reads is told. The damaged file is read first: the Rust program keeps its answers by what the file says it is, which damage doesn't change",
+ "from": ["agent_cli.rs power_spending_checks_the_saved_hour_and_the_pause_independently", "agent_cli.rs a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer"],
+ "recordings": {"early": "power-11-100", "late": "power-13-100", "poorer": "power-13-80", "later": "power-13-later", "cut": "power-13-cut", "packed": "power-packed", "damaged": "power-damaged"},
+ "steps": [
+  [["data", "read", "$(damaged)", "politics.power-spending", "--branch", "1", "--hour", "14"], "fails *", "'PoliticsCaptureCoverage' in out"],
+  {"copy": ["$(late)", "$(damaged)"]},
+  [["data", "read", "$(damaged)", "politics.power-spending", "--branch", "1", "--hour", "14"], "it.readings[0].rows[0][7] == 8"],
+  {"each": [["data", "read", "$(early)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(late)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(packed)", "politics.power-spending", "--branch", "1", "--hour", "14"]],
+   "so": [
+    "it.readings[0].rows[0][7] == 8"]},
+  {"each": [["data", "read", "$(poorer)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(later)", "politics.power-spending", "--branch", "1", "--hour", "14"], ["data", "read", "$(cut)", "politics.power-spending", "--branch", "1", "--hour", "14"]],
+   "so": [
+    "it.readings[0].rows[0][7].atLeast == 8"]}
+ ]
+}

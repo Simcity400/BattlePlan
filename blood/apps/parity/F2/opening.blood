@@ -7,7 +7,8 @@ priv const OPENED: [facts.all.Dataset; 4] = [facts.all.Dataset.PowerSpending { c
 /// The processor time of all threads together, and the memory above what the content's answers take.
 fn open_cost(path: str, rounds: u32, image: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
     let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
-    provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
         for dataset in OPENED {
             let told: str = ""
             let before = sys.process.memory()

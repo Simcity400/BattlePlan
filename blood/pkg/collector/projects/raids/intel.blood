@@ -1,0 +1,174 @@
+/// How well a country guards itself against spies, which decides what a raider knows of it.
+namespace collector.projects.raids
+
+/// The table `RaidIntelInputs`: how well a country guards itself against spies, and where its defence comes from.
+///
+/// **What vouches.** For a country's two modifiers and the tree of its defence `collector.observe.changes.leaders.MODIFIER_TREES`, by the country's address. The header of its list of modifiers, its agency and its agents are read every hour.
+///
+/// **What it costs an hour.** Those three of every country, and a search and a tree for each country that was touched. A tree that comes out as it was is neither copied nor told again.
+pub struct RaidIntel {
+    priv held: collector.projection.Held<GuardNote>
+    priv kept: Kept
+    /// How many different trees there were so far.
+    priv stamps: u64
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv guards: Vec<Guard>
+    priv operatives: Vec<engine.raids.RaidIntelInputsOperative>
+    priv outcome: Option<engine.memory.Outcome>
+    pub withheld: collector.memory.Withheld
+}
+/// What is known of the country in each place of the game's list.
+priv struct Kept { countries: Vec<Known> }
+/// `values` are its two modifiers, and `header` is that of the list they were found in. `nodes` say where its defence comes from, as the game prints it: `stamp` stays as long as they are the same, and is 0 as long as
+/// they couldn't be read. Both count only while nobody has touched the country.
+priv struct Known { country: u32, address: u64, has_values: bool, header: [u8; 16], values: [Option<i64>; 2], has_tree: bool, defense: i64, nodes: Vec<game.values.modifier_breakdown.Node>, stamp: u64 }
+priv fn nobody() -> Known { Known { country: 0, address: 0, has_values: false, header: [0; 16], values: [.None, .None], has_tree: false, defense: 0, nodes: [], stamp: 0 } }
+/// The place of the country, with nothing in it if it was another one's.
+priv fn Kept.place(mut kept: Kept, country: engine.memory.Country) -> u64 {
+    let place = country.canonical_slot.to_u64()
+    while kept.countries.len() <= place { kept.countries.push(nobody()) }
+    if kept.countries[place].country != country.id || kept.countries[place].address != country.pointer {
+        kept.countries[place] = nobody()
+        kept.countries[place].country = country.id
+        kept.countries[place].address = country.pointer
+    }
+    place
+}
+impl engine.raids.RaidIntelInputsCarry for Kept {
+    fn held(mut own: Kept, country: engine.memory.Country, header: [u8; 16]) -> Option<[Option<i64>; 2]> {
+        let place = own.place(country)
+        if own.countries[place].has_values && own.countries[place].header[..] == header[..] { .Some(own.countries[place].values) } else { .None }
+    }
+    fn read(mut own: Kept, country: engine.memory.Country, header: [u8; 16], answers: [Option<i64>; 2]) {
+        let place = own.place(country)
+        own.countries[place].has_values = true
+        own.countries[place].header = header
+        own.countries[place].values = answers
+    }
+}
+
+/// A country as it was read, its place in the game's list, and the stamp of its tree.
+@derive(Copy)
+priv struct Guard { row: engine.raids.RaidIntelInputsRow, place: u32, stamp: u64 }
+@derive(Copy, Eq)
+priv struct GuardNote { strategic_present: bool, country_defense: i64, crypto_strength: Option<i64>, stamp: u64 }
+
+pub fn RaidIntel.new() -> RaidIntel {
+    RaidIntel { held: collector.projection.Held.new(), kept: Kept { countries: [] }, stamps: 0, stands: .None, told: .None, guards: [], operatives: [], outcome: .None, withheld: collector.memory.Withheld.nothing() }
+}
+pub fn RaidIntel.read(mut intel: RaidIntel, at: collector.projection.At) needs { collector.core.Reading } {
+    let table: record.tables.Table = .RaidIntelInputs
+    intel.guards.clear()
+    intel.operatives.clear()
+    intel.outcome = .None
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    intel.drop_touched()
+    let withheld = std.mem.replace(mut intel.withheld, collector.memory.Withheld.nothing())
+    let read = try withheld.reading(table) { => intel.find(at.game)? }
+    intel.withheld = move withheld
+    intel.outcome = .Some(if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(intel.guards.len()) })
+    intel.told = if read.is_ok() { .Some(at.look) } else { .None }
+}
+/// What was touched doesn't count any more, also of a country that nobody asks about in this hour. The nodes stay, to be compared with the new ones.
+priv fn RaidIntel.drop_touched(mut intel: RaidIntel) needs { collector.timing.Marking } {
+    let addresses: Vec<u64> = []
+    let is_vouched = if intel.stands is .Some(look) { collector.observe.changes.leaders.MODIFIER_TREES.touched(look, mut addresses) } else { false }
+    if is_vouched && addresses.is_empty() { return }
+    let touched: Set<u64> = Set.new()
+    for address in addresses { let _ = touched.insert(address) }
+    for known in mut intel.kept.countries {
+        if is_vouched && !touched.contains(known.address) { continue }
+        known.has_values = false
+        known.has_tree = false
+    }
+}
+priv fn RaidIntel.find(mut intel: RaidIntel, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.raids.RaidIntelInputsRow> = []
+    engine.raids.RaidIntelInputs.walk(game, mut rows, mut intel.operatives, mut intel.kept)?
+    let countries = engine.country.CountryReader.new(game)?
+    for row in rows {
+        let guard = Guard { row, place: 0, stamp: 0 }
+        if row.strategic_present && (try countries.resolve(row.country)) is .Ok(country) {
+            let place = intel.kept.place(country)
+            guard.place = place.to_u32()
+            if !intel.kept.countries[place].has_tree || intel.kept.countries[place].defense != row.country_defense { intel.look_at_tree(place, row.country_defense) }
+            guard.stamp = intel.kept.countries[place].stamp
+        }
+        intel.guards.push(guard)
+    }
+}
+/// Reads where a country's defence comes from. A tree that doesn't come to the same sum isn't believed.
+priv fn RaidIntel.look_at_tree(mut intel: RaidIntel, place: u64, defense: i64) needs { engine.memory.Game } {
+    let nodes = tree_of(intel.kept.countries[place].address, defense)
+    intel.kept.countries[place].defense = defense
+    intel.kept.countries[place].has_tree = nodes.is_some()
+    let .Some(printed) = move nodes else {
+        intel.kept.countries[place].stamp = 0
+        intel.kept.countries[place].nodes.clear()
+        return
+    }
+    if intel.kept.countries[place].stamp != 0 && intel.kept.countries[place].nodes == printed { return }
+    intel.stamps += 1
+    intel.kept.countries[place].stamp = intel.stamps
+    intel.kept.countries[place].nodes = move printed
+}
+priv fn tree_of(country: u64, defense: i64) -> Option<Vec<game.values.modifier_breakdown.Node>> needs { engine.memory.Game } {
+    let read = try engine.politics.ModifierBreakdown.printed_nodes(country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), engine.raids.RaidIntelInputs.keys()[engine.raids.RaidIntelInputs.DEFENSE])
+    let .Ok(nodes) = move read else { return .None }
+    if nodes.is_empty() || nodes[0].value != defense { return .None }
+    let printed = try record.tables.base.printed_tree(nodes)
+    if move printed is .Ok(tree) { .Some(move tree) } else { .None }
+}
+
+/// The columns of the agents and of the tree.
+priv const OPERATIVES: u64 = 1 << 3
+priv const TREE: u64 = 1 << 4
+pub fn RaidIntel.tell(mut intel: RaidIntel, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow> {
+    let moment = stretch.at(.RaidIntelInputs, at.hour)
+    let ended = std.mem.replace(mut intel.outcome, .None)
+    let .Some(outcome) = ended else { return .NotRead }
+    if outcome is .Unavailable(why) {
+        intel.forget()
+        return intel.held.missed(.RaidIntelInputs, moment, at.is_forced, why)
+    }
+    let guards = std.mem.take(mut intel.guards)
+    let operatives = std.mem.take(mut intel.operatives)
+    let countries = std.mem.take(mut intel.kept.countries)
+    let told: collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow> = intel.held.tell_masked(moment, outcome, guards, { one, mut lists =>
+        lists.number(one.row.operatives_len)
+        for agent in operatives[one.row.operatives_start..one.row.operatives_start + one.row.operatives_len] {
+            lists.number(agent.handle)
+            lists.number(agent.defense.to_u64())
+            lists.number(agent.context.to_u64())
+        }
+        (uint.U128.from_u64(one.row.country.to_u64()), .Some(GuardNote { strategic_present: one.row.strategic_present, country_defense: one.row.country_defense, crypto_strength: one.row.crypto_strength, stamp: one.stamp }))
+    }, { before, now, is_same => (if is_same { OPERATIVES } else { 0 }) | (if before.stamp == now.stamp { TREE } else { 0 }) }, { one, kept => intel_row(one, kept, operatives, countries) })
+    intel.kept.countries = move countries
+    told
+}
+/// Leaves out what `kept` says is as it was.
+priv fn intel_row(one: Guard, kept: u64, operatives: [engine.raids.RaidIntelInputsOperative], countries: [Known]) -> record.tables.domains.projects.RaidIntelInputRow {
+    let agents: Vec<record.tables.domains.projects.RaidCounterOperative> = []
+    if kept & OPERATIVES == 0 {
+        for agent in operatives[one.row.operatives_start..one.row.operatives_start + one.row.operatives_len] { agents.push(record.tables.domains.projects.RaidCounterOperative { handle: agent.handle, defense: agent.defense, context: agent.context }) }
+    }
+    let tree: Option<Vec<game.values.modifier_breakdown.Node>> = .None
+    if kept & TREE == 0 && one.stamp != 0 { tree = .Some(countries[one.place.to_u64()].nodes.clone()) }
+    record.tables.domains.projects.RaidIntelInputRow {
+        country: one.row.country
+        strategic_present: if one.row.strategic_present { 1 } else { 0 }
+        country_defense: one.row.country_defense
+        crypto_strength: one.row.crypto_strength
+        operatives: move agents
+        defense_tree: .Value(move tree)
+    }
+}
+pub fn RaidIntel.settled(mut intel: RaidIntel) { intel.stands = intel.told }
+pub fn RaidIntel.forget(mut intel: RaidIntel) {
+    intel.held.forget()
+    intel.kept.countries.clear()
+    intel.stands = .None
+    intel.told = .None
+}

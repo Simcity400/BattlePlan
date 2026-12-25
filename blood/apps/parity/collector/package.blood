@@ -1,0 +1,19 @@
+/// Our side of the comparison of the units K5 to K16: the collector's readers and hooks over a recorded day of the game, held against what today's app has written of that same day.
+Package {
+    name: "parity_collector"
+    entry: "parity_collector.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["cp_*"]
+        windows: Link { c_sources: ["native/stand_in.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        linux: Link { c_sources: ["native/stand_in.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+    }
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

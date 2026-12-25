@@ -53,7 +53,7 @@ pub fn CountryIndex.read(frame: record.derive.Frame) -> CountryIndex fails { rec
         if index.ids.get_cloned(slot) != .Some(id) { continue }
         let .Some(at) = cosmetic.find(id.to_u64()) else { continue }
         let own = try std.text.from_utf8_slice(cosmetic.bytes(at))
-        let number: record.rows.Recorded<Option<i32>> = match reference.recorded(at) { .Value(.Some(read)) => .Value(.Some(read.to_i32())), .Value(.None) => .Value(.None), .NotRecorded => .NotRecorded }
+        let number: record.rows.Recorded<Option<i32>> = match reference.recorded(at)? { .Value(.Some(read)) => .Value(.Some(read.to_i32())), .Value(.None) => .Value(.None), .NotRecorded => .NotRecorded }
         let first = try record.tables.country.original_tag_of(number, original.nested<record.rows.Recorded<Option<Vec<u8>>>>(at)?, tags.bytes(place))
         index.flag_tags.insert(slot, FlagTags {
             cosmetic: if own is .Ok(tag) { .Ok(tag) } else { .Err("country cosmetic tag is not UTF-8") }
@@ -89,7 +89,7 @@ pub fn war_table(frame: record.derive.Frame, links: record.derive.Links, ours: u
     table.insert(ours, .Ours)
     let .Some(wars) = frame.table(.WarRelations) else { return table }
     if !wars.stand.has_rows() { return table }
-    let (starts, ends) = (wars.full_column(frame.hour, "start_hour")?, wars.full_column(frame.hour, "end_hour")?)
+    let (starts, ends) = (wars.column(frame.hour, "start_hour")?, wars.column(frame.hour, "end_hour")?)
     let own = links.raws_of(ours)
     for place in 0..starts.len() {
         let (one, other_) = ((starts.keys()[place].low >> 32).to_u32(), starts.keys()[place].low.to_u32())
@@ -234,7 +234,7 @@ pub fn Inheritance.read(frame: record.derive.Frame, links: record.derive.Links, 
     let conflicting: std.BTreeSet<u32> = std.BTreeSet.new()
     let own = Inheritance { inherited: std.BTreeMap.new(), undecided: std.BTreeMap.new(), with_status: std.BTreeSet.new(), subjects: std.BTreeSet.new(), absent: gap_of(frame, .Autonomy) }
     if available(frame, .Subjects) is .Some(held) {
-        let (starts, ends, cancels) = (held.full_column(frame.hour, "start_hour")?, held.full_column(frame.hour, "end_hour")?, held.full_column(frame.hour, "cancel")?)
+        let (starts, ends, cancels) = (held.column(frame.hour, "start_hour")?, held.column(frame.hour, "end_hour")?, held.column(frame.hour, "cancel")?)
         for place in 0..starts.len() {
             if cancels.number(place) != 0 || !content.tables.ongoing(starts.number(place).to_i32(), ends.number(place).to_i32(), frame.hour) { continue }
             let key = starts.keys()[place].low

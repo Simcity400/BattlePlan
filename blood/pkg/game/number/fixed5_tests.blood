@@ -1,5 +1,5 @@
-/// pkg/game/vectors/fixed5.tsv: a, b and `fraction(a, b)`, `-` where the game would have stopped. Its last three columns
-/// are powers in the app's old rounding, and nobody reads them.
+/// pkg/game/vectors/fixed5.tsv: a, b and `fraction(a, b)`, `-` where the game would have stopped, then
+/// `power(a % 3_000_000, b % 1_000_000)` and `square_root(a)` as pull request #2060 rounds them, for powers_tests.blood.
 namespace game.number
 
 priv fn shown_amount(answer: Result<i64, Trapped>) -> str { if answer is .Ok(x) { "$x" } else { "-" } }

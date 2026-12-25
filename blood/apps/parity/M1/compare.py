@@ -10,6 +10,8 @@ weather and one for labels that are no numbers, a state that comes twice), `typo
 that is only shown: shaders, texts, a picture, heights).
 Relief and uploads need a card. Everything else also runs on Linux, where the programs are started with Wine. --memory prints the most
 memory that each program held (Linux only).
+Several at once on one Linux machine need a Wine server each, as scripts that send them to Boat give them: programs that share one wait for its single
+thread at every file they open, and the Rust one then seems to stand still.
 Both programs write named pieces of bytes, and a piece counts as equal only byte for byte. The camera's cases are drawn here
 from a fixed seed. `hours` asks the rules about an hour at each `RUN HOUR` of --hours (blood/parity/hours) in --recording; --names is what
 `parity-r7 words` writes (blood/parity/R7/compare.py). A Rust answer stays until another program is given.
@@ -30,13 +32,23 @@ KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:
 CAMERAS = 4000
 
 
-# What our program does by itself, with the lines that have to come out.
 ALONE = {
     "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
                        "a change under the load is told as one", "5 files are kept of what did not", "a load that nobody wants ends"],
     "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, 0 from files"),
                        re.compile("turn 2: 0 parts, 0 different, 0 before their shaders, .*")],
 }
+
+
+FORMER_POWER = {"5 60815653 movement", "5 60817106 movement", "7 60821858 movement", "7 60822113 movement", "7 60823270 movement", "7 60823752 movement", "0 60816634 movement"}
+
+
+def is_former_power(piece, theirs, ours):
+    if piece not in FORMER_POWER:
+        return False
+    a, b = theirs.decode().split("\n"), ours.decode().split("\n")
+    pairs = [(x.split(" "), y.split(" ")) for x, y in zip(a, b) if x != y]
+    return len(a) == len(b) and all(len(x) == len(y) and x[0] == y[0] and all(p == q or p.isdigit() and q.isdigit() and abs(int(p) - int(q)) * 5000 <= int(p) for p, q in zip(x, y)) for x, y in pairs)
 
 
 def cases(path):
@@ -117,7 +129,6 @@ def odd_stack(work, stacks, game):
     (mod / "map/strategicregions" / regions.name).write_bytes(regions.read_bytes().replace(b"provinces", b"provinces", 1) + b"\nstrategic_region = { id = 1 name = \"twice\" provinces = { 1 2 3 } }\n")
     with_mod(user, stacks, "odd")
     settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
-    # Every value another one, so that none can stand in for its neighbour.
     own = {"camera_tilt": "37.25", "zoom_speed": "41.5", "camera_speed": "62.25", "scroll_speed": "13.75", "corner_scrolling": "no", "strategic_regions": "yes", "draw_map_full_res": "no", "master_volume": "81.5",
            "ambient_volume": "72.5", "sound_fx_volume": "63.5", "voice_volume": "54.5", "music_volume": "45.5", "dev_master_volume": "36.5"}
     for key, value in own.items():
@@ -282,6 +293,9 @@ def main():
             if args.show:
                 print(f"  {piece}: {len(data)} bytes, {hashlib.sha256(data).hexdigest()}")
             if piece in ours and ours[piece] != data:
+                if what == "hours" and is_former_power(piece, data, ours[piece]):
+                    print(f"{kind}: {piece} differs as M1.toml allows it, by the power function of #2060")
+                    continue
                 bad += 1
                 print(f"{kind}: {piece} DIFFERS: {where(data, ours[piece])}")
     print(f"M1: {count} pieces, {total:,} bytes compared, {bad} differ")

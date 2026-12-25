@@ -7,6 +7,25 @@ pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setting
     app.beside_clock = !(event is .Tick(_) || (event is .Playback(own) && own is .ScrubMove(_)))
     let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
     if app.leaving.is_staying() || event.counts_while_leaving() { outcome = try app.apply(event) }
+    app.conclude(area, move outcome)?
+}
+/// Takes what came of a listing or a look (`AppEffect.Library`), as `step` takes an event. It takes the answer over, so that no list is copied.
+/// Unlike an event it counts also while the app closes.
+pub fn App.listed(mut app: App, move answer: settings.library.LibraryAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    app.beside_clock = true
+    let outcome = try app.take_listing(move answer)
+    app.conclude("library", move outcome)?
+}
+priv fn App.take_listing(mut app: App, move answer: settings.library.LibraryAnswer) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let before = app.earlier()
+    let is_whole = answer is .Listed { .. } | .Looked { .. }
+    let effects = library_effects(app.library.take(move answer)?)
+    if is_whole { take(mut effects, app.relocate()) }
+    app.settle(before, mut effects)
+    effects
+}
+/// Tells what came of an event or an answer, and counts whether anything has to be drawn anew.
+priv fn App.conclude(mut app: App, area: str, move outcome: Result<Vec<AppEffect>, settings.machine.Undone>) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let _ = app.pages.follow_widgets(app.settings.value().widgets)
     app.sync_keys(false)
     app.follow_pins()
@@ -23,8 +42,7 @@ pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setting
 }
 /// Takes an event and lets everything follow that hangs on what it changed.
 priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
-    let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
-    let before = Earlier { shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel }
+    let before = app.earlier()
     let role = app.campaigns.shown_role()
     let from_ = app.location
     let effects = app.route(event)?
@@ -73,7 +91,7 @@ priv fn input_effects(move found: Vec<InputEffect>) -> Vec<AppEffect> {
     out
 }
 priv fn files_effects(move found: Option<FilesEffect>) -> Vec<AppEffect> { if move found is .Some(effect) { [.Files(effect)] } else { [] } }
-fn library_effects(move found: Option<settings.library.ListFolder>) -> Vec<AppEffect> { if move found is .Some(effect) { [.Library(effect)] } else { [] } }
+fn library_effects(move found: Option<settings.library.LibraryEffect>) -> Vec<AppEffect> { if move found is .Some(effect) { [.Library(effect)] } else { [] } }
 priv fn update_effects(found: Option<UpdateEffect>) -> Vec<AppEffect> { if found is .Some(effect) { [.Update(effect)] } else { [] } }
 priv fn settings_effects(move found: Vec<settings.machine.Write<settings.choices.Settings>>) -> Vec<AppEffect> {
     let out: Vec<AppEffect> = []
@@ -92,10 +110,16 @@ priv fn notes_effects(move found: Vec<settings.machine.Write<settings.campaigns.
 }
 
 priv fn App.change_settings(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } { settings_effects(app.settings.change(move next)?) }
-priv fn App.change_notes(mut app: App, move next: settings.campaigns.CampaignNotes) -> Vec<AppEffect> fails { settings.machine.Undone } {
-    let effects = notes_effects(app.notes.change(move next)?)
+/// Changes the notes where they lie, all of these at once.
+priv fn App.edit_notes(mut app: App, edits: [settings.campaigns.NoteEdit]) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    for edit in edits { edit.check()? }
+    let found = app.notes.change_with({ mut notes =>
+        let is_other = false
+        for edit in edits { if notes.edit(edit) { is_other = true } }
+        is_other
+    })?
     app.notes_refused = false
-    effects
+    notes_effects(move found)
 }
 priv fn App.keep_exports(mut app: App, exports: settings.export.Exports) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let next = app.settings.value().to_owned()
@@ -141,11 +165,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
         .Map(_, own) => app.map_event(own)?
         .Files(own) => app.files_event(own)?
         .Notice(own) => { app.notices.step(own)?; [] }
-        .Library(own) => {
-            let effects = library_effects(app.library.step(own)?)
-            if own is .Listed(_) { take(mut effects, app.relocate()) }
-            effects
-        }
+        .Library(own) => library_effects(app.library.step(own)?)
         .Edits(own) => app.edits_event(own)?
         .Note(edit) => app.note(edit)?
         .NotesWrite(own) => notes_effects(app.notes.step(own)?)
@@ -163,11 +183,7 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             []
         }
         .Details(own) => {
-            if own is .Open(asked) {
-                let opening = asked.clone()
-                opening.playing = app.sample() is .Some(sample) && sample.playing
-                return app.detailed(app.details.step(.Open(opening))?)
-            }
+            if own is .Seen { id, .. } { return app.detailed(app.details.step(.Seen { id, playing: app.sample() is .Some(sample) && sample.playing })?) }
             app.detailed(app.details.step(own)?)
         }
         .Pages(own) => {
@@ -211,7 +227,8 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
         }
         .Settings(next) => app.settings_event(next)?
         .MapChoice(change) => app.choose_for_map(change)?
-        .FoldersChecked(answer) => app.folders_checked(answer)?
+        .FolderChecked(answer) => app.folder_checked(answer)?
+        .FolderAside(folder) => app.set_folder_aside(folder)
         .FoldersShared(shared) => {
             let next = app.settings.value().to_owned()
             let (kept, _) = shared.kept(app.paths)
@@ -333,7 +350,7 @@ priv fn App.campaigned(mut app: App, role: settings.campaigns.Role, event: setti
     if event is .NotRepointed(e) && outcome.is_ok() && !was_lost && is_lost { let _ = app.notices.raise(settings.machine.Notice.fact(about, e.why)) } else if was_lost && !is_lost { let _ = app.notices.end(.Fact(about)) }
     let effects = campaign_effects(role, outcome?)
     if event is .ChooseBranch(branch) {
-        if app.campaigns.slot(role) is .Some(slot) && slot.selection() is .Some(chosen) { add(mut effects, try app.change_notes(app.notes.value().edited(.Branch(chosen.recording, .Some(branch))))) }
+        if app.campaigns.slot(role) is .Some(slot) && slot.selection() is .Some(chosen) { add(mut effects, try app.edit_notes([.Branch(chosen.recording, .Some(branch))])) }
         return effects
     }
     if is_followed || !(event is .Opened(_)) { return effects }
@@ -388,10 +405,9 @@ priv fn App.launched(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffe
 }
 priv fn App.choose_join(mut app: App, chosen: JoinChosen) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let .Some(shown) = app.campaigns.shown_in(chosen.role) else { fail settings.machine.refused(settings.campaigns.NO_CAMPAIGN) }
-    let next = app.notes.value().edited(.Join(shown.recording.id.clone(), shown.recording.join_key(chosen.segment), chosen.parent.clone()))
-    settings.machine.Document.check(next)?
+    let edit: settings.campaigns.NoteEdit = .Join(shown.recording.id.clone(), shown.recording.join_key(chosen.segment), chosen.parent.clone())
     let effects = campaign_effects(chosen.role, app.campaigns.step(chosen.role, .ChooseJoin { segment: chosen.segment.clone(), parent: chosen.parent.clone() })?)
-    add(mut effects, try app.change_notes(next))
+    add(mut effects, try app.edit_notes([edit]))
     effects
 }
 priv fn App.note(mut app: App, edit: settings.campaigns.NoteEdit) -> Vec<AppEffect> fails { settings.machine.Undone } {
@@ -402,28 +418,30 @@ priv fn App.note(mut app: App, edit: settings.campaigns.NoteEdit) -> Vec<AppEffe
         }
         fail settings.machine.refused(OPEN_TO_CHOOSE_A_PLAY)
     }
-    let effects = app.change_notes(app.notes.value().edited(edit))?
-    if edit is .Pin(recording, _, _) { app.follow_pins_of(recording) }
+    let effects = app.edit_notes([edit.clone()])?
+    if edit is .Pin(recording, path, _) { app.follow_pin(recording, path) }
     effects
 }
 /// Writes down where the user is in the shown campaign, and with `last` that it is the one that was open last.
 priv fn App.remember(mut app: App, last: bool) -> Vec<AppEffect> {
     if app.notes_refused { return [] }
-    let next = app.notes.value().to_owned()
+    let edits: Vec<settings.campaigns.NoteEdit> = []
     let is_empty = true
     if app.campaigns.shown_role() is .Some(role) && app.campaigns.slot(role) is .Some(slot) {
         is_empty = slot.is_empty()
         if slot.open_now() is .Some(open) {
             let header: Option<settings.campaigns.Pick> = if app.followed(role) is .Country(pick) { .Some(pick.to_owned()) } else { .None }
             let place: Option<settings.campaigns.Place> = if app.sample() is .Some(sample) { .Some(settings.campaigns.Place { hour: sample.hour(), header }) } else { .None }
-            next = next.edited(.Place(open.recording.id.clone(), place))
-            if last { next = next.edited(.Last(.Some(settings.campaigns.Last { path: open.recording.path.clone(), recording: open.recording.id.clone(), location: app.page() }))) }
+            if !app.notes.value().has_place(open.recording.id, place) { edits.push(.Place(open.recording.id.clone(), place)) }
+            let now = settings.campaigns.Last { path: open.recording.path.clone(), recording: open.recording.id.clone(), location: app.page() }
+            if last && !app.notes.value().is_last(now) { edits.push(.Last(.Some(now))) }
         }
     }
-    if is_empty && last { next = next.edited(.Last(.None)) }
-    if next == app.notes.value() { return [] }
+    if is_empty && last && app.notes.value().last.is_some() { edits.push(.Last(.None)) }
+    // Nothing is new, so a write that failed isn't tried again.
+    if edits.is_empty() { return [] }
     let effects: Vec<AppEffect> = []
-    add(mut effects, try app.change_notes(next))
+    add(mut effects, try app.edit_notes(edits))
     effects
 }
 /// Open recordings that were moved are looked for where the library has them now.
@@ -447,12 +465,17 @@ priv fn App.edits_event(mut app: App, event: settings.library.EditsEvent) -> Vec
     let effects: Vec<AppEffect> = if app.edits.step(event)? is .Some(run) { [.Edits(run.clone())] } else { [] }
     let .Done(done) = event else { return effects }
     let .Some(own) = renamed else { return effects }
-    let .Ok(finished) = done.result else { return effects }
-    if finished.renamed is .Some(to) && app.notes.value().is_pinned(own.recording, own.path) {
-        add(mut effects, try app.change_notes(app.notes.value().edited(.Pin(own.recording.clone(), own.path.clone(), false)).edited(.Pin(own.recording.clone(), to.clone(), true))))
-        app.follow_pins_of(own.recording)
+    // Also when it failed: something may stand there under either name.
+    let moved: Vec<settings.paths.Path> = [own.path.clone()]
+    if done.result is .Ok(finished) && finished.renamed is .Some(to) {
+        moved.push(to.clone())
+        if own.path != to && app.notes.value().is_pinned(own.recording, own.path) {
+            add(mut effects, try app.edit_notes([.Pin(own.recording.clone(), own.path.clone(), false), .Pin(own.recording.clone(), to.clone(), true)]))
+            app.follow_pin(own.recording, own.path)
+            app.follow_pin(own.recording, to)
+        }
     }
-    if (try app.library.step(.Refresh)) is .Ok(list) { take(mut effects, library_effects(list)) }
+    if (try app.library.step(.Moved(moved))) is .Ok(found) { take(mut effects, library_effects(found)) }
     effects
 }
 
@@ -478,11 +501,10 @@ fn App.headed(mut app: App, role: settings.campaigns.Role, event: settings.campa
 priv fn App.map_event(mut app: App, event: settings.map.MapEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if event is .Open | .Close | .Shows(_) { fail .NotNow }
     let key = app.map_key()
-    let notes: Option<settings.campaigns.CampaignNotes> = .None
-    if event is .Camera(camera) && app.campaigns.shown() is .Some(own) && camera.aircraft != app.map.camera().aircraft { notes = .Some(app.notes.value().edited(.Aircraft(own.recording.id.clone(), camera.aircraft.clone()))) }
-    if notes is .Some(next) { settings.machine.Document.check(next)? }
+    let edits: Vec<settings.campaigns.NoteEdit> = []
+    if event is .Camera(camera) && app.campaigns.shown() is .Some(own) && camera.aircraft != app.map.camera().aircraft { edits.push(.Aircraft(own.recording.id.clone(), camera.aircraft.clone())) }
     let effects = map_effects(key, app.map.step(event)?)
-    if move notes is .Some(next) { add(mut effects, try app.change_notes(move next)) }
+    if !edits.is_empty() { add(mut effects, try app.edit_notes(edits)) }
     let .Changed(changed) = event else { return effects }
     // The fog and the country are the app's own, so they change there.
     if changed.change is .Toggle(setting) && setting is .Fog { add(mut effects, try app.apply(.MapChoice(.Fog(!app.settings.value().map.fog)))) }
@@ -575,6 +597,7 @@ priv fn App.settings_event(mut app: App, asked: settings.choices.Settings) -> Ve
     add(mut effects, move outcome)
     let token = app.mint.next()
     app.asked = .Some(AskedFolders { token, folders: folders.clone() })
+    let _ = app.notices.dismiss(.Fact(FOLDER_REFUSED))
     effects.push(.CheckFolders { token, folders })
     effects
 }
@@ -584,23 +607,50 @@ priv fn App.change_folders(mut app: App, move next: settings.choices.Settings) -
     if outcome is .Err(undone) && undone == .Unchanged { return [] }
     outcome?
 }
-priv fn App.folders_checked(mut app: App, answer: CheckedFolders) -> Vec<AppEffect> fails { settings.machine.Undone } {
+priv fn not_answered_yet(folder: settings.paths.Path) -> str { "${folder.text} hasn\u{2019}t answered yet. The earlier folder stays in use until it does." }
+/// One of the folders that were asked for has answered, or hasn't for too long. The others wait on.
+priv fn App.folder_checked(mut app: App, answer: CheckedFolder) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let .Some(asked) = app.asked.clone() else { fail .Stale }
     if asked.token != answer.token { fail .Stale }
-    app.asked = .None
-    if answer.refused is .Some(why) {
-        let _ = app.notices.raise(settings.machine.Notice.fact(FOLDER_REFUSED, why))
-        return []
-    }
-    let _ = app.notices.dismiss(.Fact(FOLDER_REFUSED))
+    let saved = app.settings.value().folders.clone()
     let next = app.settings.value().to_owned()
-    // A folder that was chosen anew isn't set aside any more.
-    if next.folders.game != asked.folders.game { app.set_aside.game = .None }
-    if next.folders.user != asked.folders.user { app.set_aside.user = .None }
-    if next.folders.recordings != asked.folders.recordings { app.set_aside.recordings = .None }
-    next.folders = asked.folders
+    if is_answer(asked.folders.game, answer.folder, saved.game) { settle_folder(mut asked.folders.game, saved.game, mut next.folders.game, mut app.set_aside.game, answer.found) }
+    if is_answer(asked.folders.user, answer.folder, saved.user) { settle_folder(mut asked.folders.user, saved.user, mut next.folders.user, mut app.set_aside.user, answer.found) }
+    if is_answer(asked.folders.recordings, answer.folder, saved.recordings) { settle_folder(mut asked.folders.recordings, saved.recordings, mut next.folders.recordings, mut app.set_aside.recordings, answer.found) }
+    app.asked = if asked.folders != next.folders { .Some(asked) } else { .None }
+    let waiting: Option<str> = if answer.folder is .Some(folder) { .Some(not_answered_yet(folder)) } else { .None }
+    match answer.found {
+        .Waiting => if waiting is .Some(text) { let _ = app.notices.raise(settings.machine.Notice.fact(FOLDER_REFUSED, text)) }
+        .Refused(why) => { let _ = app.notices.raise(settings.machine.Notice.fact(FOLDER_REFUSED, why)) }
+        // What was said about another folder stays.
+        .Taken => if waiting is .Some(text) && app.notices.about(.Fact(FOLDER_REFUSED)) is .Some(notice) && notice.text == text { let _ = app.notices.dismiss(.Fact(FOLDER_REFUSED)) }
+    }
     app.change_folders(next)?
 }
+priv fn is_answer(asked: Option<settings.paths.Path>, answered: Option<settings.paths.Path>, saved: Option<settings.paths.Path>) -> bool { asked == answered && asked != saved }
+/// One that was taken isn't set aside any more; for one that was refused the saved one stays.
+priv fn settle_folder(mut asked: Option<settings.paths.Path>, saved: Option<settings.paths.Path>, mut next: Option<settings.paths.Path>, mut aside: Option<settings.paths.Path>, found: FolderFound) {
+    match found {
+        .Waiting => {}
+        .Taken => {
+            next = asked.clone()
+            aside = .None
+        }
+        .Refused(_) => asked = saved.clone()
+    }
+}
+/// The settings keep it, but nothing in it is used in this session.
+priv fn App.set_folder_aside(mut app: App, folder: settings.paths.Path) -> Vec<AppEffect> {
+    let previous = app.folders()
+    let saved = app.settings.value().folders.clone()
+    let aside = settings.choices.Folders { game: if_it_is(saved.game, folder), user: if_it_is(saved.user, folder), recordings: if_it_is(saved.recordings, folder) }
+    for item in aside.named() { if item.1 is .Some(path) { let _ = app.notices.raise(put_aside(item.0, path)) } }
+    app.set_aside = aside.over(app.set_aside)
+    let effects: Vec<AppEffect> = [.FollowInstall]
+    app.follow_folders(previous, mut effects)
+    effects
+}
+priv fn if_it_is(saved: Option<settings.paths.Path>, folder: settings.paths.Path) -> Option<settings.paths.Path> { if saved is .Some(own) && own == folder { .Some(own.clone()) } else { .None } }
 
 /// The pages and their widgets.
 priv fn App.paged(mut app: App, event: settings.pages.PagesEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
@@ -695,7 +745,7 @@ priv fn App.detailed(mut app: App, found: Vec<settings.details.DetailsEffect>) -
 priv fn App.returned(app: App, back: settings.details.Origin) -> Surface {
     match back {
         .Widget(own) => if app.pages.has(own.placement) { .Widget(own.placement) } else if app.location is .Analytics { .Dashboard } else { .Chrome }
-        .Detail(own) => if app.details.window(own.id).is_some() { .Detail(own.id) } else { .Chrome }
+        .Detail(own) => if app.details.window(own.id) is .Some(window) && window.seen { .Detail(own.id) } else { .Chrome }
         .Map => if app.location is .Map { .Map(0) } else { .Chrome }
         .Chrome => .Chrome
     }

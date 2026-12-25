@@ -333,10 +333,7 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .Autonomy => { rows.autonomy = typed(cut)? }
         .Clock => { rows.clock = typed(cut)? }
         .RaidTooltipOperands => { rows.raid_tooltip_operands = typed(cut)? }
-        _ => {
-            // A table without a line here would count as whole and empty.
-            assert false
-        }
+        _ => { assert table.name() == "a table of this list" }
     }
 }
 
@@ -434,10 +431,7 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .Autonomy => { rows.autonomy = held.rows(hour)? }
         .Clock => { rows.clock = held.rows(hour)? }
         .RaidTooltipOperands => { rows.raid_tooltip_operands = held.rows(hour)? }
-        _ => {
-            // A table without a line here would count as whole and empty.
-            assert false
-        }
+        _ => { assert held.table.name() == "a table of this list" }
     }
 }
 
@@ -534,9 +528,6 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
         .Autonomy => { rows.autonomy = std.mem.take(mut before.autonomy) }
         .Clock => { rows.clock = std.mem.take(mut before.clock) }
         .RaidTooltipOperands => { rows.raid_tooltip_operands = std.mem.take(mut before.raid_tooltip_operands) }
-        _ => {
-            // A table without a line here would count as whole and empty.
-            assert false
-        }
+        _ => { assert table.name() == "a table of this list" }
     }
 }

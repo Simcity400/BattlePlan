@@ -1,0 +1,36 @@
+force_pow2_textures=no
+language="l_english"
+graphics={
+	size={ x=1280 y=720 }
+	min_gui={ x=1280 y=720 }
+	gui_scale=1.000000
+	refreshRate=60
+	fullScreen=no
+	borderless=no
+	shadows=no
+	shadowSize=1024
+	multi_sampling=0
+	maxanisotropy=0
+	gamma=50.000000
+	vsync=yes
+	adapter=0
+}
+master_volume=0.000000
+sound_fx_volume=0.000000
+music_volume=0.000000
+ambient_volume=0.000000
+voice_volume=0.000000
+event_sounds=no
+corner_scrolling=no
+debug_saves=0
+autosave="NEVER"
+autosave_tocloud=no
+save_career_to_cloud=no
+save_as_binary=yes
+hints=no
+pause_on_popups=no
+popup_news=no
+popup_events=yes
+popup_minor_events=no
+telemetry_enabled=no
+awards_message_seen=yes

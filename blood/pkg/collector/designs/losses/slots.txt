@@ -1,0 +1,2 @@
+thread LossDoing what this thread is in the middle of: whether a pool is being looked at, whether divisions are being merged, and how many of them are being destroyed
+thread LossDeletion the division that is being deleted on this thread, with marks in its lowest four bits, 0 for none

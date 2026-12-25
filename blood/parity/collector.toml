@@ -1,0 +1,25 @@
+unit = "collector-proof"
+note = """One comparison for the readers and hooks of K5 to K16 (blood/apps/parity/collector), and for K2's battles, words and new divisions, which they stand on. Rust's side is what today's recorder really wrote on Z6's recorded day
+(England, August 1939, 26 hours), read by the app's own reader and written out by its own row codec (`recorded.rs`, laid in by `reference.py`). Ours has the game's memory of that day at the addresses that it had and gets every call of a
+hook with its registers, on its thread's numbers; then the units read and tell each hour in the order that K17 keeps, and what a recording would hold after it is compared byte by byte with Rust's rows, or word by word with its reason.
+A byte that today's app never read holds one of two values, or what it finds there later: a table that differs between such runs rests on something that the trace hasn't got.
+**No battle on land or at sea, no raid, no operation, no peace and no month's end lies in this day:** 107 of the 402 tables have no row in it, so of them only the empty table is compared. `python compare.py OUT --tables` lists them."""
+folders = ["pkg/collector/divisions", "pkg/collector/characters", "pkg/collector/intel", "pkg/collector/production", "pkg/collector/governance", "pkg/collector/designs", "pkg/collector/air", "pkg/collector/naval", "pkg/collector/sorties", "pkg/collector/projects", "pkg/collector/world", "pkg/collector/combat", "pkg/collector/economy"]
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe, day.trace of Z6 and the recording of the same run"
+what = "a full recording: 402 tables at 26 hours, 20.6 million rows"
+rust = "recorded RECORDING ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS full 26 later 2 OUT"
+
+[[case]]
+kind = "trace"
+inputs = "the same"
+what = "a map recording: its 137 tables, held against the same tables of the full recording, for no map recording of that day exists. DivisionModelInputs stands only in map recordings, so nothing proves it"
+rust = "the same ROWS"
+blood = "parity_collector play GAME_FILE TRACE ROWS map 26 later 2 OUT"
+
+[[case]]
+kind = "controls"
+what = "ten mistakes in one build, one for each of ten units (wrong.py); the same build counts what is read behind the gate"

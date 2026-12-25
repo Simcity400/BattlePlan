@@ -73,7 +73,7 @@ pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64
     let words: Vec<str> = []
     for place in 0..rows.len() {
         let row = rows[place].to_u64()
-        let word: str = facts.shared.part_word(answer, row) ?? ""
+        let word: str = word_at(names, facts.shared.PART_WORD, place) ?? ""
         words.push(word.clone())
         if word.is_empty() {
             if tree.whole_row is .None {
@@ -82,7 +82,7 @@ pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64
             }
             continue
         }
-        if facts.shared.part_above(answer, row) is .Some(above) {
+        if word_at(names, facts.shared.PART_ABOVE, place) is .Some(above) {
             let held = below.remove(above) ?? []
             held.push(place)
             below.insert(above, held)
@@ -91,6 +91,11 @@ pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64
     let source = PartRows { answer, names, rows: rows.view_of(), words: words.view_of(), figure, fallback }
     for place in tops { tree.parts.push(source.part(below, place, words[place])) }
     tree
+}
+/// Its words are read out of its texts, which every table of parts has; what its ids mean only the dataset knows.
+priv fn word_at(names: facts.kit.Names, column: u64, place: u64) -> Option<str> {
+    if names.texts[column][place] is .Some(told) { if told.measured() is .Some(text) { return .Some(text.text().to_owned()) } }
+    .None
 }
 priv const NO_WHOLE: str = "The recording holds no whole for this country at this hour."
 priv fn owner_slot(answer: facts.kit.Answer, row: u64) -> u32 { (answer.keys[row].high >> 32).to_u32() }

@@ -1,0 +1,23 @@
+{
+ "about": "The menu of a recording in the sidebar: pinned and unpinned, its flag, unloaded. No Rust test pins one",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/library/good.battleplan"]},
+  [["app", "settings", "--set", "folders.recordings=$(run)/library"]],
+  [["app", "show", "analytics"]],
+  [["app", "click", "good"]],
+  [["app", "click", "good", "--button", "secondary"]],
+  [["app", "ui", "--within", "Campaign Actions"], "all(has(it.nodes, name=name) for name in ['Pin Campaign', 'Rename', 'Change Flag', 'Unload'])"],
+  [["app", "click", "Pin Campaign", "--within", "Campaign Actions"]],
+  [["app", "click", "good", "--button", "secondary"]],
+  [["app", "ui", "--within", "Campaign Actions"], "has(it.nodes, name='Unpin Campaign') and not has(it.nodes, name='Pin Campaign')"],
+  [["app", "click", "Change Flag", "--within", "Campaign Actions"]],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='Campaign Flag')"],
+  [["app", "key", "Escape"]],
+  [["app", "click", "good", "--button", "secondary"]],
+  [["app", "click", "Unload", "--within", "Campaign Actions"]],
+  [["app", "state", "--fields", "recording"], "it.recording is None"]
+ ]
+}

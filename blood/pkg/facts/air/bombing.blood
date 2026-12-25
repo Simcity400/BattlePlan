@@ -368,7 +368,8 @@ pub fn bombing(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
         all.push(damaged(slot, sums, words, entry.is_unknown(slot, at.hour)))
     }
     answer.held = held
-    let (known, unknown) = (say_lack(mut answer, lack.all), say_lack(mut answer, lack.unknown))
+    let known = say_lack(mut answer, lack.all)
+    let unknown: u16 = if all.any({ one => one.is_unknown }) { say_lack(mut answer, lack.unknown) } else { 0 }
     for one in all {
         let said = if one.is_unknown { unknown } else { known }
         let beside: facts.kit.NameId = if said == 0 { .Nothing } else { .Said(said) }

@@ -14,25 +14,41 @@ pub struct LogRows {
     pub columns: Vec<Plane>
 }
 
-/// How many rows a block holds, by its own head.
-fn log_count(raw: [u8]) -> u64 fails { Refused } {
+/// The number of a block's first row and how many it holds, by its own head.
+priv fn log_head(raw: [u8]) -> (u64, u64) fails { Refused } {
     let c = open_section(.LogRows, raw)?
-    let _first_row = c.varint()?
-    c.count()?
+    let first_row = c.varint()?
+    (first_row, c.count()?)
 }
 
-pub fn LogRows.decode(raw: [u8], coding: Coding) -> LogRows fails { Refused } {
+pub fn LogRows.decode(raw: [u8], coding: Coding) -> LogRows fails { Refused } { LogRows.decode_born(raw, coding, std.i32.MIN, std.i32.MAX)? }
+
+/// The rows from the first to the last one that was born in the hours from `since` to `until`. The cells of the others are passed
+/// over, not unpacked: as a rule a block holds the rows of many hours.
+fn LogRows.decode_born(raw: [u8], coding: Coding, since: i32, until: i32) -> LogRows fails { Refused } {
     let c = open_section(.LogRows, raw)?
     let first_row = c.varint()?
     let count = c.count()?
     check_entries(c, count)?
     let born = read_born(mut c, count, LOG_BLOCK)?
+    let (from, to) = place_of_births(born, since, until)
+    if from == to && count > 0 { return LogRows { first_row, born: [], keys: [], columns: [] } }
     let keys: Vec<Key> = []
     if coding.is_early() { read_early_keys(mut c, count, mut keys)? } else { read_split_keys(mut c, count, false, mut keys)? }
     let columns: Vec<Plane> = []
-    for _ in 0..c.count()? { columns.push(read_log_column(mut c, coding, count)?) }
+    for _ in 0..c.count()? { columns.push(read_log_column(mut c, coding, count, from, to)?) }
     c.finish(LOG_BLOCK)?
-    LogRows { first_row, born, keys, columns }
+    LogRows { first_row: first_row.saturating_add(from), born: born[from..to].to_vec(), keys: keys[from..to].to_vec(), columns }
+}
+/// Where the entries of these hours begin, and where they end.
+priv fn place_of_births(born: [i32], since: i32, until: i32) -> (u64, u64) {
+    let (from, to) = (born.len(), 0u64)
+    for at in 0..born.len() {
+        if born[at] < since || born[at] > until { continue }
+        from = std.num.min(from, at)
+        to = at + 1
+    }
+    if from < to { (from, to) } else { (0, 0) }
 }
 
 /// Entries that are all alike take no bytes, so nothing but this bounds their number.
@@ -55,38 +71,65 @@ priv fn read_born(mut c: Cursor, count: u64, what: str) -> Vec<i32> fails { Refu
     hours
 }
 
-priv fn read_log_column(mut c: Cursor, coding: Coding, count: u64) -> Plane fails { Refused } {
+/// The cells of a column from row `from` of the block on and before `to`. The block has `count` rows.
+priv fn read_log_column(mut c: Cursor, coding: Coding, count: u64, from: u64, to: u64) -> Plane fails { Refused } {
     let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail damaged(LOG_BLOCK, "names an unknown column kind") }
-    let plane = Plane.with_capacity(kind, count)
+    let plane = Plane.with_capacity(kind, to - from)
     let marks = Marks.flagged(c, count)?
     let marked_bytes = marks.bits.len()
-    for at in 0..count { plane.states.push(marks.state(at)) }
+    for at in from..to { plane.states.push(marks.state(at)) }
+    let states: Vec<State> = if kind == .Bytes { [marks.state(at) for at in 0..count] } else { [] }
     c.skip(1 + marked_bytes)?
-    read_log_numbers(mut c, coding, count, LOG_BLOCK, mut plane.numbers)?
-    if kind == .Bytes {
-        for at in 0..count {
-            let length = if plane.states[at] == .Value { length_of(plane.numbers[at])? } else { 0 }
-            plane.spans.push(span_at(plane.heap.len(), length)?)
-            plane.heap.push_bytes(c.raw(length)?)
-        }
+    if kind == .Number {
+        read_log_numbers(mut c, coding, count, from, to, LOG_BLOCK, mut plane.numbers)?
+        return plane
+    }
+    // Where a row's bytes begin depends on the lengths of all rows before it.
+    let lengths: Vec<i64> = []
+    read_log_numbers(mut c, coding, count, 0, count, LOG_BLOCK, mut lengths)?
+    for at in 0..count {
+        let bytes = c.raw(if states[at] == .Value { length_of(lengths[at])? } else { 0 })?
+        if at < from || at >= to { continue }
+        plane.numbers.push(lengths[at])
+        plane.spans.push(span_at(plane.heap.len(), bytes.len())?)
+        plane.heap.push_bytes(bytes)
     }
     plane
 }
 
-/// Reads one number for each entry, also for those that hold no value.
-priv fn read_log_numbers(mut c: Cursor, coding: Coding, count: u64, what: str, mut numbers: Vec<i64>) fails { Refused } {
-    if coding.is_early() { return read_packed_numbers(mut c, count, count, mut numbers)? }
+/// Reads one number for each entry from `from` on and before `to`, also for those that hold no value. There are `count` entries.
+priv fn read_log_numbers(mut c: Cursor, coding: Coding, count: u64, from: u64, to: u64, what: str, mut numbers: Vec<i64>) fails { Refused } {
+    if coding.is_early() { return read_packed_log(mut c, count, from, to, mut numbers)? }
     let mode = c.u8()?
     let affine = if mode & 0x80 != 0 { Affine.read(mut c)? } else { Affine { base: 0, scale: 1 } }
     match mode & 0x7f {
-        0 => read_packed_numbers(mut c, count, count, mut numbers)?
-        1 => read_varint_numbers(mut c, count, false, mut numbers)?
-        2 => read_varint_numbers(mut c, count, true, mut numbers)?
+        0 => read_packed_log(mut c, count, from, to, mut numbers)?
+        1 => read_varint_log(mut c, count, false, from, to, mut numbers)?
+        2 => read_varint_log(mut c, count, true, from, to, mut numbers)?
         _ => fail damaged(what, "names an unknown number encoding")
     }
     if mode & 0x80 != 0 {
         for at in 0..numbers.len() { numbers[at] = affine.apply(numbers[at])? }
     }
+}
+
+priv fn read_packed_log(mut c: Cursor, count: u64, from: u64, to: u64, mut numbers: Vec<i64>) fails { Refused } {
+    let base = c.zigzag()?
+    read_packed_part(mut c, base, count, from, to, mut numbers)?
+}
+priv fn read_varint_log(mut c: Cursor, count: u64, differences: bool, from: u64, to: u64, mut numbers: Vec<i64>) fails { Refused } {
+    let bytes = c.count()?
+    let run = c.within(bytes)?
+    numbers.reserve(std.num.min(to - from, bytes))
+    let sum: i64 = 0
+    if differences { for _ in 0..from { sum = sum.wrapping_add(run.zigzag()?) } } else { run.skip_varints(from)? }
+    for _ in from..to {
+        let number = run.zigzag()?
+        sum = if differences { sum.wrapping_add(number) } else { number }
+        numbers.push(sum)
+    }
+    run.skip_varints(count - to)?
+    run.finish("a zigzag varint run")?
 }
 
 /// Changes of cells of rows that were born before, in the order of their hours.
@@ -119,7 +162,7 @@ pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amen
     let marks = Marks.flagged(c, count)?
     c.skip(1 + marks.bits.len())?
     for at in 0..count { cells.states.push(marks.state(at)) }
-    read_log_numbers(mut c, coding, count, AMENDMENTS, mut cells.numbers)?
+    read_log_numbers(mut c, coding, count, 0, count, AMENDMENTS, mut cells.numbers)?
     for at in 0..count {
         let value: [u8] = if cells.states[at] == .Value && kinds[columns[at]] == .Bytes { c.blob()? } else { [] }
         cells.spans.push(span_at(cells.heap.len(), value.len())?)
@@ -134,11 +177,14 @@ priv fn differs_at(block: LogBlock) -> Refused { damaged(LOG_BLOCK, "differs fro
 
 /// The rows of one block of a table's log.
 pub fn Container.log_rows(container: Container, table: TableDirectory, block: LogBlock, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
+    container.log_rows_born(table, block, std.i32.MIN, std.i32.MAX, mut unpacker)?
+}
+/// Those of its rows from the first to the last one that was born in the hours from `since` to `until`.
+pub fn Container.log_rows_born(container: Container, table: TableDirectory, block: LogBlock, since: i32, until: i32, mut unpacker: Unpacker) -> LogRows needs { Reading } fails { Refused } {
     let raw = container.section(block.section.extent, mut unpacker)?
     let body = if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw.view_of() }
-    if log_count(body)? != block.rows.to_u64() { fail differs_at(block) }
-    let rows = LogRows.decode(body, container.coding())?
-    if rows.first_row != block.first_row { fail differs_at(block) }
+    if log_head(body)? != (block.first_row, block.rows.to_u64()) { fail differs_at(block) }
+    let rows = LogRows.decode_born(body, container.coding(), since, until)?
     for i in 0..std.num.min(rows.columns.len(), table.columns.len()) {
         let rewrite = table.columns[i].coding.rewrite()
         if rewrite != .Nothing { rows.columns[i] = rows.columns[i].rewritten(rewrite)? }

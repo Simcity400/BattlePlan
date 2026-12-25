@@ -20,7 +20,7 @@ fn Spirv.through_one_pointer(move spirv: Spirv) -> Spirv fails { ShaderFault } {
     let edit = Edit.of(move spirv)
     let held: Vec<Held> = []
     let zero = edit.whole(0)
-    for global in edit.from.globals() {
+    for global in edit.from.globals().to_vec() {
         if global.storage != IN_UNIFORM || edit.from.made_by(global.ty) != TYPE_STRUCT { continue }
         let is_buffer = edit.from.decorated(global.ty, IS_BUFFER_BLOCK) is .Some(_)
         if is_buffer { edit.put_into_storage(global) } else { edit.put_into_struct(global) }
@@ -75,8 +75,10 @@ priv fn Edit.put_into_struct(mut edit: Edit, block: Global) {
     let outer = edit.declare([TYPE_STRUCT, block.ty])
     if edit.from.decorated(block.ty, IS_BLOCK) is .Some(_) {
         for i in 0..edit.from.count() {
+            if edit.from.opcode(i) == FUNCTION { break }
+            if edit.from.opcode(i) != DECORATE { continue }
             let words = edit.from.at(i).to_vec()
-            if words[0] & 0xffff == DECORATE && words[1] == block.ty && words[2] == IS_BLOCK && !edit.changed.contains(i) {
+            if words[1] == block.ty && words[2] == IS_BLOCK && !edit.changed.contains(i) {
                 let decorations: Vec<u32> = []
                 put(mut decorations, DECORATE, [outer, IS_BLOCK])
                 put(mut decorations, MEMBER_DECORATE, [outer, 0, OFFSET, 0])

@@ -6,14 +6,26 @@ priv const OUTPUT: u64 = 0x1000
 priv const STACK: u64 = 0x100000
 
 /// A lookup function and what was decoded of it.
-priv struct Dispatch { entry: u64, start: u32, end: u32, code: Vec<x86.Instruction> }
+priv struct Dispatch {
+    entry: u64
+    start: u32
+    end: u32
+    code: Vec<x86.Instruction>
+    /// It is one of the native Linux game: the place for its answer comes in RDI, and it keeps its caller's RBP on the stack.
+    is_native: bool
+}
 /// What a lookup answered: its result, what it wrote where, and whether some comparison held.
 priv struct Outcome { result: u64, writes: Vec<(u64, u64)>, matched: bool }
 
 priv fn dispatch_at(program: exe.program.Program, entry: u32) -> Dispatch fails { exe.Invalid } {
     let bounds = (try program.function_at(entry)).ok() ?? leaf_extent(program, entry)?
     let _ = program.bytes_at(bounds.0, (bounds.1 - bounds.0).to_u64())?
-    Dispatch { entry: program.address_of(entry), start: bounds.0, end: bounds.1, code: [] }
+    Dispatch { entry: program.address_of(entry), start: bounds.0, end: bounds.1, code: [], is_native: false }
+}
+/// A lookup of the native game between two known places, where it may be only a part of a function.
+priv fn native_dispatch(program: exe.program.Program, bounds: (u32, u32)) -> Dispatch fails { exe.Invalid } {
+    if !program.is_executable_range(bounds.0, bounds.1) { fail invalid("selector: missing native code") }
+    Dispatch { entry: program.address_of(bounds.0), start: bounds.0, end: bounds.1, code: [], is_native: true }
 }
 /// Without unwind data a function ends at the next one that has some.
 priv fn leaf_extent(program: exe.program.Program, entry: u32) -> (u32, u32) fails { exe.Invalid } {
@@ -74,7 +86,8 @@ priv fn select(program: exe.program.Program, mut dispatch: Dispatch, input: x86.
     let registers = exe.machine.Registers.new()
     set(mut registers, .RSP, STACK)?
     set(mut registers, input, token.to_u64())?
-    if has_output { set(mut registers, .RCX, OUTPUT)? }
+    let output: x86.Register = if dispatch.is_native { .RDI } else { .RCX }
+    if has_output { set(mut registers, output, OUTPUT)? }
     let writes: Vec<(u64, u64)> = []
     let matched = false
     let flags = exe.machine.Flags.CLEAR
@@ -86,13 +99,16 @@ priv fn select(program: exe.program.Program, mut dispatch: Dispatch, input: x86.
         let i = instruction_of(program, mut dispatch, ip)?
         let mnemonic = i.mnemonic()
         ip = i.next_ip()
+        if dispatch.is_native && mnemonic is .Push | .Pop && i.op0_register() == .RBP { continue }
         if mnemonic is .Mov | .Movzx | .Movsx | .Movsxd {
             let value = operand(program, registers, writes, i, 1)?
             if mnemonic is .Movsx | .Movsxd { value = exe.machine.signed(value, width_of(i, 1)?).to_u64() }
             if i.op0_kind() == .Register { set(mut registers, i.op0_register(), value)? }
             else if i.op0_kind() == .Memory {
                 let address = address_of(registers, i)?
-                if address >= program.base { fail invalid("selector: result writes image storage") }
+                // The native program begins at 0, so nothing but the answer's own place is known to lie outside of it.
+                let is_outside = if dispatch.is_native { has_output && address >= OUTPUT && address < OUTPUT + 8 } else { address < program.base }
+                if !is_outside { fail invalid("selector: result writes image storage") }
                 exe.machine.put(mut writes, address, value & exe.machine.mask(width_of(i, 0)?))
             } else { fail invalid("selector: unsupported move destination") }
         } else if mnemonic == .Lea {
@@ -126,9 +142,12 @@ priv fn select(program: exe.program.Program, mut dispatch: Dispatch, input: x86.
 /// Every word that a lookup knows, with the number it gives it: (name, number), by name.
 priv fn enum_projection(program: exe.program.Program, keywords: exe.keywords.KeywordTables, entry: u32) -> Vec<(str, u32)> fails { exe.Invalid } {
     let dispatch = dispatch_at(program, entry)?
+    projection_from(program, mut dispatch, keywords, .EDX)?
+}
+priv fn projection_from(program: exe.program.Program, mut dispatch: Dispatch, keywords: exe.keywords.KeywordTables, input: x86.Register) -> Vec<(str, u32)> fails { exe.Invalid } {
     let rows: Vec<(str, u32)> = []
     for (token, name) in keywords.names {
-        let outcome = select(program, mut dispatch, .EDX, token, true)?
+        let outcome = select(program, mut dispatch, input, token, true)?
         let is_valid = exe.machine.get(outcome.writes, OUTPUT + 4)
         if is_valid == .Some(1) {
             let value = exe.machine.get(outcome.writes, OUTPUT) ?? fail invalid("AI enum: value is missing")

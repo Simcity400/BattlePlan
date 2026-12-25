@@ -242,6 +242,81 @@ fn other_grounds(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut
     if kept + partly > 0 { say("$kept pictures showed an old one, $partly were not drawn whole") }
 }
 
+/// Every pixel says in green and red where it is, and in blue which of the two drew it.
+priv const PLACES: str = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }
+@fragment fn early(@builtin(position) at: vec4f) -> @location(0) vec4f { return vec4f(floor(at.x) / 255.0, floor(at.y) / 255.0, 0.2, 1.0); }
+@fragment fn late(@builtin(position) at: vec4f) -> @location(0) vec4f { return vec4f(floor(at.x) / 255.0, floor(at.y) / 255.0, 0.8, 1.0); }"
+/// Where the map lies in the page, and the part of it that looks different later.
+priv const MAP: draw.Area = draw.Area { x0: 40, y0: 20, x1: 200, y1: 100 }
+priv const MAP_NEWS: draw.Area = draw.Area { x0: 100, y0: 40, x1: 130, y1: 70 }
+priv fn places_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, code: wgpu.ShaderModule, entry: str) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk { layout, vertex: wgpu.Stage { module: code, entry: "vs" }, fragment: .Some(wgpu.Stage { module: code, entry: entry.clone() }), targets: [wgpu.ColorTarget { format: .Bgra8Unorm }] })?
+}
+/// Like a view of the map: it draws its whole box with a viewport of its own, whatever part of it is wanted. The pass stays open for the shapes
+/// above, which cut anew but count on the viewport of the whole picture: left as it is here it moved 800 of their pixels.
+priv fn paint_places(card: wgpu.Card, mut frame: draw.Frame, pipeline: wgpu.RenderPipeline) needs { wgpu.Gpu } {
+    let areas = frame.areas().to_vec()
+    frame.paint(card) { mut pass =>
+        pass.set_pipeline(pipeline)
+        pass.set_viewport(MAP.x0.to_f32(), MAP.y0.to_f32(), MAP.width().to_f32(), MAP.height().to_f32(), 0.0, 1.0)
+        for area in areas {
+            pass.set_scissor(area.x0, area.y0, area.width(), area.height())
+            pass.draw(3, 1, 0, 0)
+        }
+        pass.set_viewport(0.0, 0.0, WIDE.to_f32(), HIGH.to_f32(), 0.0, 1.0)
+    }
+}
+/// A pipeline that is not ours draws in the pass of the page, into the places that are drawn again and nowhere else, and the shapes above it
+/// lie where they lay without it.
+fn foreign_pipeline(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let picture = draw.card.Picture.open(card, store, WIDE, HIGH)?
+    defer draw.card.Picture.close(move picture)
+    let code = card.new_wgsl("places", PLACES)?
+    defer code.release()
+    let layout = card.new_layout([])?
+    defer layout.release()
+    let early = places_pipeline(card, layout, code, "early")?
+    defer early.release()
+    let late = places_pipeline(card, layout, code, "late")?
+    defer late.release()
+    let with = on_plain(0x203040)
+    let id = store.add(draw.card.Placement { rect: sheet_box() })?
+    let sheet = draw.marks.Sheet.new()
+    let shape = draw.Area.of(10, 10, 60, 60)
+    sheet.out.rect(key(1), draw.marks.Rect.of(10.0, 10.0, 60.0, 60.0), draw.marks.RectStyle.filled(draw.marks.Rgba.from_hex(0xffffff)))
+    sheet.settle(draw.marks.Fades.NONE)
+    store.update(card, mut ring, mut frame, id, mut sheet, text)?
+    let _ = draw_sheets(mut card, mut ring, mut frame, mut store, mut picture, with, [id])?
+    let bare = pixels(mut card, picture)?
+    let steps = [draw.card.Step.Other { number: 3, area: MAP }, draw.card.Step.Sheet { id, cut: WHOLE, behind: .Ground }]
+    let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, card, mut _ring, mut frame => paint_places(card, mut frame, early) }?
+    let _ = frame.send(mut card, mut ring)?
+    let first = pixels(mut card, picture)?
+    let is_as_anew = picture.check(mut card, mut ring, mut store, with, steps) { _number, card, mut _ring, mut frame => paint_places(card, mut frame, early) }? is .None
+    let _ = picture.draw(card, mut ring, mut frame, mut store, with, steps, [draw.card.News { number: 3, area: MAP_NEWS }]) { _number, card, mut _ring, mut frame => paint_places(card, mut frame, late) }?
+    let _ = frame.send(mut card, mut ring)?
+    let second = pixels(mut card, picture)?
+    let (above, beside, own, kept): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for y in 0..HIGH {
+        for x in 0..WIDE {
+            let (at, here) = ((y * WIDE + x).to_u64() * 4, draw.Area.of(x, y, x + 1, y + 1))
+            let (was, now, later) = (bare[at..at + 4], first[at..at + 4], second[at..at + 4])
+            if here.meets(shape) { if now != was || later != was { above += 1 }; continue }
+            if !here.meets(MAP) { if now != was || later != was { beside += 1 }; continue }
+            if now != [51u8, y.to_u8(), x.to_u8(), 255] { own += 1 }
+            if later != [if here.meets(MAP_NEWS) { 204u8 } else { 51 }, y.to_u8(), x.to_u8(), 255] { kept += 1 }
+        }
+    }
+    expect("a pipeline of somebody else draws every pixel of its box, and none beside it", own == 0 && beside == 0 && is_as_anew, mut wrong)
+    expect("the shapes of the page lie above it, where they lay without it", above == 0, mut wrong)
+    expect("of what it draws later only the part that is wanted gets into the picture", kept == 0 && picture.areas() == [MAP_NEWS], mut wrong)
+    if above + beside + own + kept > 0 { say("$own pixels of its own are wrong, $beside beside it, $above of the shapes above, $kept after the second time") }
+}
+
 /// Glass that adds nothing to what lies behind it, and is black where it finds nothing there.
 priv fn clear_glass(blur: f32, source: draw.marks.GlassSource) -> draw.marks.Glass {
     let none = draw.marks.Rgba.TRANSPARENT

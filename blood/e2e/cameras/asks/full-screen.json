@@ -1,0 +1,19 @@
+{
+ "about": "In full screen the frame of the map holds the map alone while its controls stand over it, and Escape closes what is open before it leaves",
+ "from": ["acceptance.rs in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown"],
+ "recordings": {"campaign": "two-days"},
+ "only": "windows",
+ "steps": [
+  {"play": [{"app": {"Load": "$(campaign)"}}, "settle", [{"app": {"Go": "Map"}}], {"until": {"label": "Map Couldn’t Open", "frames": 6000}}, {"full-screen": true}, 3, "settle", {"shot": "hidden"}, {"move": [640, 1]}, 10, "settle", [{"snapshot": "plate"}, {"shot": "plate"}], {"press": "Map Settings"}, 3, {"press": "All Map Settings"}, 3, {"snapshot": "settings"}, {"key": "Escape"}, 3, {"snapshot": "settings_closed"}, {"press": "Map Settings"}, 3, {"snapshot": "gear"}, {"key": "Escape"}, 3, {"snapshot": "closed"}, {"key": "Escape"}, 3, {"snapshot": "escaped"}], "with": ["--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "on(plate, 'Exit Full Screen') and plate.map.fullScreen == 'Main'",
+    "settings.app.location != 'Map'",
+    "settings_closed.app.location == 'Map' and settings_closed.map.fullScreen == 'Main'",
+    "on(gear, 'All Map Settings')",
+    "not on(closed, 'All Map Settings') and closed.map.fullScreen == 'Main'",
+    "escaped.map.fullScreen is None",
+    "empty = picture(run + '/hidden.png')",
+    "empty == picture(run + '/plate.png')",
+    "bool((empty.texels == empty.texels[0, 0]).all())"]}
+ ]
+}

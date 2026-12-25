@@ -1,0 +1,15 @@
+{
+ "about": "A page higher than the window scrolls by the wheel and by its bar without being built anew, and what is outside is not shown",
+ "from": ["acceptance.rs a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "tall"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true, "so": ["tile = it.dashboard.widgets[0].shown", "bar = (tile[2] + it.dashboard.area[2]) / 2"]},
+  {"play": [{"opened": "$(campaign)"}, "settle", 2, {"snapshot": "top"}, {"wheel": ["$(middle(tile)[0])", "$(tile[1] + 4)", -400]}, 3, {"snapshot": "turned"}, {"down": ["$(bar)", "$(tile[1] + 96)"]}, 1, {"move": ["$(bar)", "$(tile[1] + 270)"]}, 1, {"up": ["$(bar)", "$(tile[1] + 270)"]}, 1], "points": true,
+   "so": [
+    "len(top.dashboard.widgets) == 12 and top.dashboard.visible < 12",
+    "turned.dashboard.widgets[0].shown[1] < top.dashboard.widgets[0].shown[1]",
+    "it.dashboard.widgets[0].shown[1] < turned.dashboard.widgets[0].shown[1]",
+    "it.dashboard.generation == top.dashboard.generation"]}
+ ]
+}

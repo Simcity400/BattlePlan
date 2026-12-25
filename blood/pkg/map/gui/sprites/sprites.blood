@@ -1,13 +1,189 @@
-/// The interface's pictures and letters. Unit M12 writes it.
+/// The interface's pictures and letters, one for the whole map: everybody who draws or lays out windows takes them from here.
 namespace map.gui.sprites
 
-/// What it holds of the game's files, and on the card.
-pub struct Sprites {}
+/// What it holds of the game's files, and on the card. It grows between two pictures, by `arrive`.
+pub struct Sprites {
+    pub art: Art
+    pub fonts: MapFonts
+    /// The countries' flags in three sizes. The medium ones lie under a frame.
+    pub small_flags: Flags
+    pub medium_flags: Flags
+    pub large_flags: Flags
+    overlay: Option<Vec<u8>>
+    /// Which files all of it comes from: with the visual mods, or the recording's alone.
+    sees: content.layers.Sees
+}
 
-pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprites needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// What lies over every medium flag.
+priv const FLAG_OVERLAY: str = "gfx/interface/small_flag_overlay.tga"
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// `layers` are the basis' own, as they are shown.
+fn ArtGiven.of(basis: map.world.Basis, layers: content.layers.Layers, shaders: view shade.Store) -> ArtGiven from { basis, layers, shaders } {
+    ArtGiven { layers, registry: basis.interface.registry, recorded: if basis.interface.recorded is .Some(own) { .Some(own) } else { .None }, decode: basis.decode, language: basis.language, map_size: [basis.provinces.width, basis.provinces.height], shaders }
+}
+
+/// The sprites, fonts and pictures that the first picture may show: those of the map's windows, and what each unit's folder draws by name
+/// (one line for each, `want_sprites` of its folder). `layers` are the basis' own, as they are shown.
+priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, declared: DeclaredFonts) -> Wanted needs { content.Reading } fails { content.Failure } {
+    layers.check_stop()?
+    let assets = map.gui.files.Assets.new()
+    for name in map.gui.files.MAP_WINDOWS { let _ = assets.add_window(basis.interface, basis.texts, name) }
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    let out = Wanted { sprites, fonts, textures }
+    declared.want(basis.interface.registry, mut out)
+    out
+}
+
+/// The font that `gfx/maparrows/maparrows.txt` names for the words beside arrows.
+fn arrow_font(layers: content.layers.Layers) -> Option<str> needs { content.Reading } fails { content.Failure } {
+    let read = try layers.read_uncovered("gfx/maparrows/maparrows.txt")
+    let .Ok(bytes) = read else { return .None }
+    let document = content.parser.parse(bytes)?
+    let out: Option<str> = .None
+    for item in document.get_all("arrowText") {
+        let .Some(entries) = item.items() else { continue }
+        for entry in entries { if entry.key is .Some(key) && key == b"font" {
+            if entry.value.scalar_str() is .Some(name) { out = .Some(name.clone()) }
+            break
+        } }
+    }
+    out
+}
+
+/// The fonts as the files name them. The one for numbers on counters comes with the counters, which find it in the interface.
+priv fn DeclaredFonts.of(_interface: map.gui.files.Interface, layers: content.layers.Layers) -> DeclaredFonts needs { content.Reading } fails { content.Failure } { DeclaredFonts { counter: .None, arrow: arrow_font(layers)? } }
+
+/// With visual mods this fails unless the texts over the map can be written: then not the letters alone but the whole interface comes from the
+/// recording's own files. Without them a font that cannot be used costs its own texts, and `MapFonts.choose` says so.
+pub fn check_fonts(layers: content.layers.Layers, interface: map.gui.files.Interface, language: str, decode: content.image.Decode) needs { content.Reading } fails { content.Failure } {
+    if !layers.shows_visual_mods() { return }
+    let declared = DeclaredFonts.of(interface, layers)?
+    let wanted = Wanted.nothing()
+    declared.want(interface.registry, mut wanted)
+    let art = Art.of_fonts(layers, interface.registry, language, decode, wanted)?
+    let _ = MapFonts.choose(art, interface.registry, declared, true)?
+}
+
+pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprites needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let limit = map.base.page_limit(given.card)
+    // The files that the interface came from. They were found good there, so this falls back only where one has become unreadable since.
+    let mounted = basis.layers()
+    let files = basis.interface.stack(mounted)
+    let read = files.artwork("map icons and interface") { stack => try gather(basis, stack, given.shaders, limit) }
+    let own = match move read { .Ok(found) => found, .Err(failure) => fail failure }
+    let Gathered { sprites, images, told } = move own
+    errdefer sprites.release()
+    sprites.art.light(given.card, mut uploads)?
+    sprites.art.pictures.take(NewPictures.put(given.card, mut uploads, images)?, false)
+    for line in told { notes.push(line.clone()) }
+    sprites
+}
+
+/// All that is read of the files. Nothing of it lies on the card yet: `images` are the first pictures of its art.
+priv struct Gathered { sprites: Sprites, images: Vec<content.image.Texture>, told: Vec<str> }
+priv fn gather(basis: map.world.Basis, layers: content.layers.Layers, shaders: shade.Store, limit: u32) -> Gathered needs { map.world.Loading } fails { content.Failure } {
+    let notes: Vec<str> = []
+    let from = ArtGiven.of(basis, layers, shaders)
+    let declared = DeclaredFonts.of(basis.interface, layers)?
+    let art = Art.begin(from)
+    let read = art.read(from, wanted_at_first(basis, layers, declared)?, true)?
+    let images = std.mem.replace(mut read.images, [])
+    art.take(move read)
+    let fonts = MapFonts.choose(art, basis.interface.registry, declared, layers.shows_visual_mods())?
+    let rules = basis.rules_for(layers)
+    let paths = FlagPaths.of(layers)
+    let small_flags = Flags.find(paths, .Small, content.gui.flags.FlagSet.Small.cell(rules)?, limit)?
+    let medium_flags = Flags.find(paths, .Medium, content.gui.flags.FlagSet.Medium.cell(rules)?, limit)?
+    let large_flags = Flags.find(paths, .Normal, content.gui.flags.FlagSet.Normal.cell(rules)?, limit)?
+    let cell = medium_flags.cell_size()
+    let overlay = overlay_of(layers, cell)
+    if overlay is .None { notes.push("$FLAG_OVERLAY is missing or not a ${cell[0]} x ${cell[1]} Targa; medium counter flags are drawn without it.") }
+    if small_flags.len() == 0 { notes.push("No flag of the small set resolved, so unit counters carry no country flag.") }
+    for line in fonts.warnings { notes.push(line.clone()) }
+    art.tell(mut notes)
+    Gathered { sprites: Sprites { art, fonts, small_flags, medium_flags, large_flags, overlay, sees: layers.sees }, images, told: notes }
+}
+
+/// The files that its pictures come from, for whoever puts more among them: portraits.
+pub fn Sprites.stack(part: Sprites, layers: content.layers.Layers) -> content.layers.Layers from { layers } { content.layers.Layers { sees: part.sees, ..layers } }
+
+/// The frame that lies over every medium flag, of the same size as a flag.
+pub fn overlay_of(layers: content.layers.Layers, cell: [u32; 2]) -> Option<Vec<u8>> needs { content.Reading } {
+    if decoded_flag(layers, FLAG_OVERLAY, cell) is .Some(own) { return .Some(own.pixels.clone()) }
+    let .Some(below) = layers.without_overlays() else { return .None }
+    let .Some(own) = decoded_flag(below, FLAG_OVERLAY, cell) else { return .None }
+    layers.note_overlay_refusal("$FLAG_OVERLAY (not a ${cell[0]} x ${cell[1]} Targa)")
+    .Some(own.pixels)
+}
+/// Lays a frame over a flag. The flag's own alpha stays.
+pub fn lay_over(mut pixels: Vec<u8>, overlay: [u8]) {
+    for at in 0..std.num.min(pixels.len(), overlay.len()) / 4 {
+        let factor = overlay[at * 4 + 3].to_f32() / 255.0f32
+        for part in at * 4..at * 4 + 3 {
+            let below = pixels[part].to_i32()
+            pixels[part] = (below + ((overlay[part].to_i32() - below).to_f32() * factor).to_i32()).to_u8()
+        }
+    }
+}
+
+/// Its shaders are found out with the sprites, and `Art.read` compiles them side by side.
 pub fn Sprites.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn Sprites.release(part: Sprites) needs { wgpu.Gpu } { sys.missing() }
+pub fn Sprites.release(part: Sprites) needs { wgpu.Gpu } { part.art.release() }
+
+/// Everything that windows lay out and draw with in one hour.
+pub fn Sprites.window_art(part: Sprites, countries: Option<view CountryFlags>, window: Option<[i32; 2]>) -> WindowArt from { part, countries } {
+    WindowArt { art: part.art, flags: if countries is .Some(own) { .Some(WindowFlags { small: part.small_flags, large: part.large_flags, countries: own }) } else { .None }, physical_viewport: window }
+}
+
+/// What somebody looked for in vain, or asked for ahead, read beside the drawing.
+pub linear struct SpriteArrival { read: Delivery, small: FlagDelivery, medium: FlagDelivery, large: FlagDelivery, uploads: map.base.Uploads }
+
+/// Whether a sprite or a flag was looked for in vain, or a flag asked for, since the last `read_asked`: a look in every picture.
+pub fn Sprites.is_waiting(part: Sprites) -> bool { has_bits(part.art.asked) || part.small_flags.is_asked() || part.medium_flags.is_asked() || part.large_flags.is_asked() }
+/// Whether there is something that the system did not let us read. Each `read_asked` tries it again; without another reason to call it, call it
+/// for this now and then, and not in every picture.
+pub fn Sprites.has_unread(part: Sprites) -> bool { part.art.has_unread() }
+
+/// Reads what was asked for since the last time, with `more`. It runs on any thread, one at a time.
+pub fn Sprites.read_asked(part: Sprites, basis: map.world.Basis, shaders: view shade.Store, card: wgpu.Card, move more: Wanted) -> SpriteArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let mounted = basis.layers()
+    let from = ArtGiven.of(basis, part.stack(mounted), shaders)
+    for sprite in part.art.take_asked() { let _ = more.sprites.insert(part.art.name(sprite).to_vec()) }
+    part.art.want_again(mut more)
+    let uploads = map.base.Uploads.new(card)
+    errdefer uploads.discard()
+    let read = part.art.read(from, more, false)?
+    read.light(card, mut uploads)?
+    let overlay: view Option<Vec<u8>> = part.overlay
+    SpriteArrival {
+        read, small: part.small_flags.read(from.layers, { mut _ => () }), large: part.large_flags.read(from.layers, { mut _ => () })
+        medium: part.medium_flags.read(from.layers, { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } }), uploads
+    }
+}
+
+/// Puts what was read among what is shown. Called between two pictures; its uploads go to the card before the next. `art.version` rises only
+/// when windows can show something else now, and with flags alone only theirs does.
+pub fn Sprites.arrive(mut part: Sprites, move own: SpriteArrival, mut card: wgpu.Card, mut notes: Vec<str>) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let SpriteArrival { read, small, medium, large, uploads } = move own
+    for line in part.art.told_by(read) { notes.push(line.clone()) }
+    part.art.take(move read)
+    for lines in [small.warnings.clone(), medium.warnings.clone(), large.warnings.clone()] { for line in lines { notes.push(line.clone()) } }
+    part.small_flags.take(move small)
+    part.medium_flags.take(move medium)
+    part.large_flags.take(move large)
+    part.light_flags(card, mut uploads) catch {
+        fault => {
+            uploads.discard()
+            fail fault
+        }
+    }
+    uploads.send(mut card)?
+}
+priv fn Sprites.light_flags(mut part: Sprites, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    part.small_flags.light(card, mut uploads, mut part.art)?
+    part.medium_flags.light(card, mut uploads, mut part.art)?
+    part.large_flags.light(card, mut uploads, mut part.art)?
+}

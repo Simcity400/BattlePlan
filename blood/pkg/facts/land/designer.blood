@@ -157,7 +157,7 @@ pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Conte
     designer
 }
 priv fn Designer.read_rules(mut designer: Designer, tables: facts.kit.Tables) -> Result<bool, str> needs { facts.kit.Content } {
-    if tables.at(facts.kit.SUBUNIT_DESIGNS).stand == .NotRecorded { return .Err(value.missing.made_before(DESIGNER_WORDS)) }
+    if !tables.at(facts.kit.SUBUNIT_DESIGNS).in_run() { return .Err(value.missing.made_before(DESIGNER_WORDS)) }
     for table in DESIGNER_TABLES { if !tables.at(table).complete() { return .Err(tables.at(table).stand.refused("Designer stats are").why) } }
     for own in DESIGNER_STATS { let _ = checked_stat(own.stat, own.label_key)? }
     for (stat, expected) in CALCULATED { let _ = checked_stat(stat, expected)? }

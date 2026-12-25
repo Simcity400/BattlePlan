@@ -1,0 +1,61 @@
+{
+ "1118.6,484.7": {
+  "lines": [
+   "Network strength: 37%",
+   "Daily growth: 0.0",
+   "Reached cap",
+   "Network strength cap: 37%",
+   "Base: 90",
+   "From own Operatives: +15",
+   "Target Counterintelligence: -67",
+   "Effects for  Sweden:",
+   "Effects for  The German Reich:"
+  ],
+  "rows": [],
+  "title": "Intel Network in Thüringen"
+ },
+ "1193.6,259.7": {
+  "lines": [
+   "Not Enough Intel"
+  ],
+  "rows": [],
+  "title": "Air Base in Sjaelland"
+ },
+ "1193.6,484.7": {
+  "lines": [
+   "Building an Intel Network from Brandenburg in  the German Reich",
+   "Intel Network Strength gain in state: 0.4",
+   "Base: 0.4"
+  ],
+  "rows": [],
+  "title": "Getingen (Anna Lundström)"
+ },
+ "1343.6,259.7": {
+  "lines": [
+   "Sweden Task force 2 (Sweden): 8 Ships (0 Capital)",
+   "Sweden Task force 3 (Sweden): 7 Ships (0 Capital)",
+   "Sweden Task force 4 (Sweden): 8 Ships (0 Capital)",
+   "Sweden Task force 6 (Sweden): 5 Ships (0 Capital)",
+   "Average Organization: 87%",
+   "Average Strength: 91%",
+   "3    4    25    15"
+  ],
+  "rows": [],
+  "title": "Sweden Task force 1 (Sweden): 19 Ships (3 Capital)"
+ },
+ "668.6,484.7": {
+  "lines": [],
+  "rows": [],
+  "title": "Sussex"
+ },
+ "743.6,559.7": {
+  "lines": [],
+  "rows": [],
+  "title": "No Intel Network in Normandy"
+ },
+ "743.6,634.7": {
+  "lines": [],
+  "rows": [],
+  "title": "You have no intel on this combat."
+ }
+}

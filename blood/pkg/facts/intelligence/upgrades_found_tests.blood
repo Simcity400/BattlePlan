@@ -33,15 +33,15 @@ test "every level knows since when it is held, also over a load" {
     let late = upgrades_now(140, found, entry)
     assert [said(late, UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "130"] && said(late, UPGRADE_STARTED, 1) == NOT_WORKED
     assert told(agency_upgrade_names(late, [0]).texts[UPGRADE_WORD][0]) == "upgrade_x" && upgrade_words(late, 2) is .None
-    // A run that goes on from hour 150 takes the hours along; one that missed hours only knows an upper bound.
-    let next = agency_run([(151, 2, 0, .Complete)], 160)
-    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, true))), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "130"]
-    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, false))), UPGRADE_REACHED, row) for row in 0u64..2] == ["~151", "~151"]
+    // A run that goes on from hour 150 takes the hours along, also when hours were missed. Then a level that is new may be older.
+    let next = agency_run([(151, 3, 0, .Complete)], 160)
+    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, true))), UPGRADE_REACHED, row) for row in 0u64..3] == ["100", "130", "151"]
+    assert [said(upgrades_now(155, next, entry.handed_on(found, next, over(150, false))), UPGRADE_REACHED, row) for row in 0u64..3] == ["100", "130", "~151"]
 }
 
 test "an hour that nobody can tell ends no level, and what is new behind it may be older" {
     let found = agency_run([(100, 1, 0, .Complete), (120, 1, 0, .NotRecorded), (130, 2, 0, .Complete)], 200)
-    assert found.dark == [facts.kit.DarkHours { first: 120, last: 129, why: 0 }]
+    assert [(dark.first, dark.last) for dark in found.dark] == [(120, 129)]
     let entry = AgencyEntry.first(100)
     assert upgrades_now(125, found, entry).missing is .Some(why) && why.why == "Agency upgrade levels are not recorded at this hour"
     assert [said(upgrades_now(130, found, entry), UPGRADE_REACHED, row) for row in 0u64..2] == ["100", "~130"]

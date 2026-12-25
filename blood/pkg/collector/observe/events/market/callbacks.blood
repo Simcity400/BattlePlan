@@ -1,0 +1,59 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
+namespace collector.observe.events.market
+
+priv const NO_MEMORY: str = "no memory for what a hook of the market saw"
+priv fn look(spot: Spot, is_after: bool, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let seen = collector.observe.events.feed.seen_of(call)
+    let is_told = false
+    provide { collector.observe.events.notes.Telling.Game(call.hook), engine.memory.Known.Nothing } {
+        let done = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } {
+            let at = seen
+            (act(spot, is_after, mut at), at.kept)
+        } }
+        if done is .Some((told, kept)) {
+            is_told = told
+            call.kept = kept
+        }
+    }
+    if is_told { true } else { collector.core.refuse(NO_MEMORY) }
+}
+priv fn look_at(spot: Spot, notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    let seen = collector.observe.events.feed.seen_at_tap(notice)
+    let is_told = false
+    provide { collector.observe.events.notes.Telling.Game(notice.call.hook), engine.memory.Known.Nothing } {
+        is_told = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } {
+            let at = seen
+            act(spot, true, mut at)
+        } } ?? false
+    }
+    if is_told { true } else { collector.core.refuse(NO_MEMORY) }
+}
+
+pub fn agreement_amended_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementAmended, false, mut call) }
+pub fn agreement_amended_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementAmended, true, mut call) }
+pub fn agreement_removed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementRemoved, false, mut call) }
+pub fn agreement_fuel_sent_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.AgreementFuelSent, notice) }
+pub fn agreement_delivered_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementDelivered, true, mut call) }
+pub fn agreement_lost_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementLost, true, mut call) }
+pub fn market_stock_reserved_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StockReserved, true, mut call) }
+pub fn market_stock_released_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StockReleased, true, mut call) }
+pub fn market_stock_returned_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StockReturned, true, mut call) }
+pub fn market_stock_committed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StockCommitted, true, mut call) }
+pub fn market_prices_set_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.PricesSet, false, mut call) }
+pub fn market_subsidy_granted_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.SubsidyGranted, false, mut call) }
+pub fn market_subsidy_used_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.SubsidyUsed, false, mut call) }
+pub fn market_subsidy_returned_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.SubsidyReturned, false, mut call) }
+pub fn market_options_set_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.OptionsSet, false, mut call) }
+pub fn agreement_once_applied_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AgreementOnceApplied, true, mut call) }
+pub fn contract_registered_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractRegistered, false, mut call) }
+pub fn contract_registered_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractRegistered, true, mut call) }
+pub fn market_request_created_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RequestCreated, true, mut call) }
+pub fn market_request_removed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RequestRemoved, false, mut call) }
+pub fn contract_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDestroyed, false, mut call) }
+pub fn contract_delivery_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDelivery, false, mut call) }
+pub fn contract_delivery_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDelivery, true, mut call) }
+pub fn contract_paid_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractPaid, true, mut call) }
+pub fn contract_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDaily, false, mut call) }
+pub fn contract_route_rebuilt_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractRouteRebuilt, false, mut call) }
+pub fn agreement_fuel_lost_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look_at(.AgreementFuelLost, notice) }
+pub fn contract_removed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractRemoved, false, mut call) }

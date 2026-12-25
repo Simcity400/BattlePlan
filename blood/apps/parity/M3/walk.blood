@@ -56,6 +56,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     for table in both.tables { singles.push(Single { table: table.table, chosen: pair.shown.choose(map.hour.Wanted { tables: [table.clone()] }) }) }
     let random = Random { state: seed }
     let met = Walked { steps: 0, cells: 0, joins: 0, gaps: 0, differs: 0, ticking: 0, still: 0, wrong: [] }
+    check_first(path, on, history, both, mut unpacker, mut met)?
     let out = std.bytes.Bytes.new()
     for branch in histories.branches([]) {
         let line = histories.line(branch.id, []) catch { refused => fail Failed { message: refused.text() } }
@@ -80,6 +81,57 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
     out
 }
+
+/// The first picture of a recording that was only just opened: both ends of every run. Then hours of that run and of the next one, with a
+/// history that has read nothing more and knows only every second table. All of it against a fresh read and the whole history.
+priv fn check_first(path: str, on: record.file.Recording, history: map.hour.History, wanted: map.hour.Wanted, mut unpacker: record.file.Unpacker, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let opened = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer opened.close()
+    for run in on.runs {
+        for hour in [run.directory.first, run.directory.through] {
+            let at = map.hour.Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first }
+            let (known, first) = map.hour.History.at_first(opened, wanted, at)
+            check_early(on, first, known, history, wanted, at, mut met)
+        }
+        let start = map.hour.Moment { at: record.file.RunHour { run: run.directory.run, hour: run.directory.through }, read_from: run.directory.first }
+        let half = map.hour.Wanted { tables: [wanted.tables[i].clone() for i in 0..wanted.tables.len() if i % 2 == 0] }
+        let (known, _) = map.hour.History.at_first(opened, half, start)
+        let early = map.hour.HourColumns.of(known, wanted)
+        let every = early.choose(wanted)
+        let next = (on.runs.find_index({ held => held.directory.run == run.directory.run }) ?? 0) + 1
+        for other in [run.directory.run, on.runs[next % on.runs.len()].directory.run] {
+            let .Some(there) = on.run(other) else { continue }
+            for hour in [there.directory.first, there.directory.through] {
+                let at = map.hour.Moment { at: record.file.RunHour { run: other, hour }, read_from: there.directory.first }
+                map.hour.show(opened, known, map.hour.Near.nothing(), at, every, mut early)
+                check_early(on, early, known, history, wanted, at, mut met)
+            }
+        }
+    }
+}
+
+/// Holds a view whose history has hardly begun to the file and to the whole history.
+priv fn check_early(on: record.file.Recording, early: map.hour.HourColumns, known: map.hour.History, whole: map.hour.History, wanted: map.hour.Wanted, at: map.hour.Moment, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
+    let every = early.choose(wanted)
+    let what = "right after the opening, in run ${at.at.run} at hour ${at.at.hour}"
+    for wrong in move early.differences(known, on, every, mut met.cells) { met.wrong.push("$what: $wrong") }
+    let right = map.hour.HourColumns.of(whole, wanted)
+    map.hour.show(on, whole, map.hour.Near.nothing(), at, every, mut right)
+    for table in wanted.tables {
+        let (one, other) = (try early.look(known).table_of(table.table), try right.look(whole).table_of(table.table))
+        let (why, should) = (if one is .Err(refused) { refused.why.clone() } else { "" }, if other is .Err(refused) { refused.why.clone() } else { "" })
+        if why != should { met.wrong.push("$what: a table says '$why' and not '$should'") }
+        let (.Ok(a), .Ok(b)) = (one, other) else { continue }
+        let is_same = a.count == b.count
+        for row in 0..std.num.min(a.count, b.count) { if a.key(row) != b.key(row) || a.born(row) != b.born(row) { is_same = false } }
+        if !is_same { met.wrong.push("$what: ${name_of(table.table)} has other rows") }
+        if table.table is .Recorded(id) && record.tables.Table.of(id) is .Some(named) {
+            let (read, should_be) = (try early.look(known).last_read(named), try right.look(whole).last_read(named))
+            if read != should_be { met.wrong.push("$what: ${name_of(table.table)} was read at another hour") }
+        }
+    }
+}
+
 
 priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.hour.Near, line: record.hour.Line, hour: i32, chosen: map.hour.Chosen, singles: [Single], wanted: map.hour.Wanted, mut pair: map.hour.Pair, mut differs: Vec<map.hour.Differs>, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
     let before = pair.shown.moment()

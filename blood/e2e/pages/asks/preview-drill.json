@@ -1,0 +1,19 @@
+{
+ "about": "What was opened in the preview of the catalogue is added as it stands, and a view of the gallery beside it as it starts",
+ "from": ["acceptance.rs add_widgets_keeps_a_preview_drill_and_adds_a_gallery_view_independently"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": []}},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1600, 1000]}, 2, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Query": "Factories"}}}, 3, "settle", 4],
+   "so": [
+    "preview = box(it, 'Factories preview')"]},
+  {"play": [[{"opened": "$(campaign)"}, {"resize": [1600, 1000]}, 2, {"app": {"Pages": "Picker"}}, {"app": {"Pages": {"Query": "Factories"}}}, 3, "settle", 4], {"click": "$([preview[0] + 115, preview[1] + 61])"}, 3, "settle", 4, {"snapshot": "detail"}, {"press": "Add Drill-Down"}, 3, {"click": "$([preview[0] + 115, preview[1] + 125])"}, 3, "settle", 4, {"press": "Add Drill-Down"}, 3, {"press": "Gallery"}, 4, {"app": {"Pages": {"Query": "Factories One Country"}}}, 3, {"press": "Add Factories · One Country"}, 3, {"press": "Done Adding"}, 3, {"app": {"Pages": "Done"}}, 3, "settle", 2],
+   "so": [
+    "detail.app.page.widgets == [] and len(it.app.page.widgets) == 3",
+    "placed = read_json(config + '/pages.json').document.pages[0].layouts[0].placements",
+    "placed[0].view.kind == 'factories' and len(placed[0].root) > 0",
+    "placed[1].view.view == 'sources' and placed[1].options.group == {'Choice': 'civilian'} and placed[1].options.side == {'Choice': 'From'}",
+    "'t:' + placed[1].options.country.Country in placed[0].root",
+    "placed[2].view.view == 'country' and not placed[2].root"]}
+ ]
+}

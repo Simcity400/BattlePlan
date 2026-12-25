@@ -1,0 +1,20 @@
+{
+ "about": "A faction out of the recording is chosen for a widget, searched by its name, named as gone once it is dissolved, and kept over a restart",
+ "from": ["acceptance.rs a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart"],
+ "recordings": {"campaign": "factions"},
+ "steps": [
+  {"pages": {"custom": [{"view": "faction-goals/default", "cell": ["0", 0, "2/3", 10]}]}},
+  {"play": [{"opened": "$(campaign)"}, [{"seek": 10}, 2, "settle", 2, "settle", 2], {"snapshot": "unchosen"}, {"app": {"Header": [0, {"Pick": {"tag": "ZZA", "slot": 7}}]}}, {"until-snapshot": {"at": "/dashboard/widgets/0/body", "is": "picture", "seconds": 60.0}}, {"snapshot": "following"}, {"app": {"Header": [0, "Follow"]}}, 2, "settle", 2, {"a11y-click": "Faction Goals: measure, Choose A Faction"}, 2, {"snapshot": "opened"}, {"press": "Find A Faction"}, 1, {"text": "bex"}, 2, {"snapshot": "searched"}, {"press": "Bexmark Compact"}, 2, "settle", 2, "settle", 2, {"snapshot": "chosen"}, [{"seek": 40}, 2, "settle", 2, "settle", 2]],
+   "so": [
+    "shows = lambda seen, share: any(part.role == 'Row' and not part.name for part in parts(seen, 1)) and any(part.role == 'Cell' and part.name == 'Progress' and part['value'] == share for part in parts(seen, 1))",
+    "widget(unchosen, 1).body == 'choose' and widget(following, 1).body == 'picture' and shows(following, '40%') and not shows(following, '65%')",
+    "opened.popover == 1 and all(on(opened, name) for name in ('Find A Faction', 'Zenith Accord', 'Bexmark Compact')) and 'Click' in node(opened, 'Follow Header Country’s Faction').actions",
+    "on(searched, 'Bexmark Compact') and not on(searched, 'Zenith Accord')",
+    "chosen.popover is None and widget(chosen, 1).body == 'picture' and shows(chosen, '65%') and not shows(chosen, '40%')",
+    "read_json(config + '/pages.json').document.pages[0].layouts[0].placements[0].options.faction == {'Row': 'faction#2'}",
+    "widget(it, 1).body == 'gone' and widget(it, 1).reason is None and not shows(it, '40%')"]},
+  {"play": [{"opened": "$(campaign)"}, [{"seek": 10}, 2, "settle", 2, "settle", 2]],
+   "so": [
+    "widget(it, 1).body == 'picture' and shows(it, '65%') and on(it, 'Faction Goals: measure, Bexmark Compact')"]}
+ ]
+}

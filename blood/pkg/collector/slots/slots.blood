@@ -51,7 +51,7 @@ pub fn Slot.announce(slot: Slot) needs { Native } {
 @inline
 priv fn number_of(local: Local) -> u32 {
     let at = std.arena.Ordinal.index(local).to_u32()
-    assert at < 64
+    assert at < 128
     at
 }
 @inline

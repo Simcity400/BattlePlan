@@ -1,0 +1,30 @@
+{
+ "about": "A picture made by a session follows the country of its header only for the campaign and history that is open there, and only for widgets that are not pinned",
+ "from": ["agent_cli.rs a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets"],
+ "recordings": {"campaign": "session-follow", "revised": "session-follow-later", "other": "unrelated"},
+ "steps": [
+  {"fresh": "profile"},
+  {"pages": {"overview": [{"view": "factories/country", "cell": ["0", 0, "1/2", 10]}, {"view": "factories/country", "cell": ["1/2", 0, "1/2", 10], "options": {"country": {"Country": "ZZB"}}}, {"view": "factories/country", "cell": ["0", 10, "1/2", 10], "reads": {"Role": 0}}, {"view": "factories/country", "cell": ["1/2", 10, "1/2", 10], "reads": {"Role": 1}}, {"view": "map/default", "cell": ["0", 20, "1/2", 10], "reads": {"Role": 0}}]}},
+  [["session", "start", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "10", "--session", "default"]],
+  [["app", "show", "analytics", "--session", "default"]],
+  [["render", "$(campaign)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "before = raw(run + '/card.png')"],
+  [["render", "$(campaign)", "--target", "widget:overview/2", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "pinned = raw(run + '/card.png')"],
+  [["app", "click", "Header Country: Choose Country", "--session", "default"]],
+  [["app", "wait", "--shown", "Zedland (ZZA)", "--session", "default"]],
+  [["app", "click", "Zedland (ZZA)", "--session", "default"]],
+  [["render", "$(campaign)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') != before"],
+  [["render", "$(campaign)", "--target", "widget:overview/2", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') == pinned"],
+  [["render", "$(campaign)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default", "--branch", "0"], "raw(run + '/card.png') == before"],
+  [["render", "$(campaign)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default", "--join", "2:0"], "raw(run + '/card.png') == before"],
+  [["render", "$(revised)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') == before"],
+  [["render", "$(other)", "--target", "widget:overview/1", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') == before"],
+  [["app", "open", "$(other)", "--hour", "10", "--session", "default"]],
+  [["render", "$(other)", "--target", "widget:overview/4", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') == before"],
+  [["render", "$(other)", "--target", "widget:overview/3", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"],
+    "unavailable = raw(run + '/card.png')",
+    "unavailable != before"],
+  [["render", "$(revised)", "--target", "widget:overview/3", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"], "raw(run + '/card.png') == unavailable"],
+  [["render", "$(other)", "--target", "widget:overview/5", "--hour", "10", "--size", "640x360", "--out", "$(run)/card.png", "--overwrite", "--session", "default"]]
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "about": "A damaged file hides no good one and is counted; two recordings of one name are told apart; an empty folder, a folder being read, one that is gone and a search without a match each say so",
+ "from": ["acceptance.rs a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own"],
+ "recordings": {"north": "campaign-north", "older": "campaign-older"},
+ "steps": [
+  {"copy": ["$(north)", "$(run)/library/north.battleplan"]},
+  {"copy": ["$(older)", "$(run)/library/older/north.battleplan"]},
+  {"copy": ["$(north)", "$(run)/library/truncated.battleplan"]},
+  {"cut": "$(run)/library/truncated.battleplan", "to": 64},
+  {"play": [[{"app": {"Go": "Map"}}], 1, "settle", 2, {"snapshot": "listed"}, {"press": "north · older"}, 1, "settle", 2, {"snapshot": "opened"}, {"press": "Archive"}, 2, {"text": "zz-none"}, 2, {"snapshot": "no_match"}], "with": ["--library", "$(run)/library", "--game", "$(run)/no-game", "--user", "$(run)/no-user"],
+   "so": [
+    "[each.name for each in listed.app.library.entries] == ['north', 'north']",
+    "on(listed, '1 Recording Unreadable') and not any('truncated.battleplan' in text for text in words(listed)) and on(listed, 'Read The Folder Again')",
+    "names = [text for text in words(listed) if text.startswith('north')]",
+    "'north · older' in names and len(names) >= 2 and len(set(names)) == len(names)",
+    "same_path(opened.app.shown.path, run + '/library/older/north.battleplan') and on(no_match, 'No Matching Recordings')"]},
+  {"folder": "$(run)/empty"},
+  {"play": [[{"app": {"Go": "Map"}}], 1, "settle", {"press": "Archive"}, {"until": {"label": "No Recordings", "frames": 6000}}, "hold-pool", {"app": {"Library": "Refresh"}}, 2, {"snapshot": "held"}, "release-pool", 1, "settle", 1], "with": ["--library", "$(run)/empty"],
+   "so": [
+    "on(held, '…')"]},
+  {"play": [[{"app": {"Go": "Map"}}], 1, "settle", 2], "with": ["--library", "$(run)/no-such-folder"], "so": ["it.app.library.state == 'failed' and on(it, 'Try Again')"]}
+ ]
+}

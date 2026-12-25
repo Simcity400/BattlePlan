@@ -1,0 +1,21 @@
+{
+ "about": "The window of a faction dates its members by the day and keeps those that left apart",
+ "from": ["fact_windows.rs a_faction_window_dates_its_members_by_the_day_and_keeps_former_members_apart"],
+ "recordings": {"campaign": "faction-of-days"},
+ "session": "accord",
+ "steps": [
+  [["session", "start", "accord", "--size", "1280x800"]],
+  [["app", "open", "$(campaign)", "--hour", "60759415"]],
+  [["app", "show", "analytics"]],
+  [["app", "page", "--new", "Accords", "--no-settle"]],
+  [["app", "page", "Accords", "--add", "factions/default", "--timeout", "60"]],
+  {"check": [
+    "tells = lambda rows, label, *values: any(node.name == label and all(value in (node['value'] or '') for value in values) or node.name != label and node.name.startswith(label) and all(value in node.name + ' ' + (node['value'] or '') for value in values) for node in rows)"]},
+  [["app", "click", "Zenith Accord", "--role", "list-item", "--state"], "it.state.details[0].subject == 'faction#1'"],
+  [["app", "ui", "--all", "--limit", "0"],
+    "rows = it.nodes[[node.role for node in it.nodes].index('dialog'):]",
+    "said = [node.name for node in rows]",
+    "tells(rows, 'Leader', 'Zedland') and tells(rows, 'Founded', 'Before 1 Jan 1936') and tells(rows, 'Zedland', 'Before 1 Jan 1936') and tells(rows, 'Bexmark', '2–3 Jan 1936')",
+    "said.index('Members') < said.index('Zedland') < said.index('Former Members') < said.index('Bexmark')"]
+ ]
+}

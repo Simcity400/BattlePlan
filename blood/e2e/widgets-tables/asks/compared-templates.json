@@ -1,0 +1,27 @@
+{
+ "about": "Template Comparison of a real campaign: at most six templates stand beside each other, a dragged one becomes the first and the figures of the others are told against it, and a click on its head opens the designer",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "session": "compared",
+ "steps": [
+  [["session", "start", "compared", "--size", "1600x1000", "--idle", "60"]],
+  [["app", "open", "$(campaign)", "--hour", "60801000", "--timeout", "600"]],
+  [["app", "show", "analytics"]],
+  {"check": ["view = 'template-comparison/default'"]},
+  {"check": ["page_name = view.replace('/', ' ')", "title = defaults.titles[view]"]},
+  [["app", "page", "--new", "$(page_name)", "--no-settle"]],
+  [["app", "page", "$(page_name)", "--add", "$(view)", "--timeout", "120"]],
+  [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"],
+    "it.expanded is True and it.body == 'picture'",
+    "rows = [part.name for part in it['values'] if part.role == 'row']",
+    "all(name in rows for name in ('Combat Width', 'Manpower', 'Training Days', 'Divisions Fielded'))"],
+  [["app", "ui", "--within", "$(title)", "--role", "column-header", "--all", "--limit", "0"], "heads = it.nodes", "3 <= len(heads) <= 7"],
+  [["app", "drag", "ref:$(heads[-1].ref)", "--to", "ref:$(heads[1].ref)", "--timeout", "120"]],
+  [["app", "ui", "--within", "$(title)", "--role", "column-header", "--all", "--limit", "0"],
+    "[head.name for head in it.nodes] == [heads[0].name, heads[-1].name, *[head.name for head in heads[1:-1]]]",
+    "first = it.nodes[1]"],
+  [["app", "click", "ref:$(first.ref)", "--state", "--timeout", "120"],
+    "len(it.state.details) == 1",
+    "first.name in it.state.details[0].title or it.state.details[0].title in first.name"]
+ ]
+}

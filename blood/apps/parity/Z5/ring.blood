@@ -132,8 +132,8 @@ priv fn failing(mut card: wgpu.Card, target: wgpu.Buffer) -> bool needs { wgpu.G
     for frame in 0..FAILED_FRAMES {
         let answer = try failed_frame(mut card, mut ring, span, target, frame % 2 == 0)
         if answer is .Err(fault) {
-            if fault.why.contains("wgpuCommandEncoderFinish") { unfinished += 1 }
-            if fault.why.contains("wgpuQueueSubmitForIndex") { unsent += 1 }
+            if fault.why.contains("CommandEncoder::finish") { unfinished += 1 }
+            if fault.why.contains("Queue::submit") { unsent += 1 }
         }
         most = std.num.max(most, ring.bytes())
     }

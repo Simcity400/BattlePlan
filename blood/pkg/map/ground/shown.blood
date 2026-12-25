@@ -1,0 +1,115 @@
+/// Which picture stands at which register of the ground's shaders.
+namespace map.ground
+
+/// A picture by what it shows.
+@derive(Copy, Eq)
+enum Shown {
+    Nothing
+    Paint(map.world.Paint)
+    SnowMud
+    Fog
+    First
+    Second
+    Stripes
+    LightPlaces
+    LightData
+    Shadow
+    SeaBedShadow
+    LightDepth
+    SeaBed
+    /// A picture of the thing itself, by its place in `Own.pictures`.
+    Own(u64)
+}
+
+const LIT_LAND: [Shown; 16] = [
+    .Paint(.Atlas), .Paint(.Slopes), .Paint(.Colormap), .Paint(.Snow), .Paint(.AtlasNormal), .Paint(.Kinds), .Stripes, .SnowMud
+    .Paint(.CityLights), .Paint(.MudNormal), .LightPlaces, .LightData, .Shadow, .Paint(.MudDiffuse), .First, .Second
+]
+const SEA_BED: [Shown; 16] = [
+    .Paint(.Underwater), .Paint(.Slopes), .Paint(.ColormapWater), .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .LightPlaces, .LightData, .SeaBedShadow, .Nothing, .Nothing, .Nothing
+]
+const SHADOWED_LAND: [Shown; 16] = [
+    .Paint(.FogNoise), .Paint(.WaterSpecular), .Fog, .Nothing, .Nothing, .Nothing, .Nothing, .SnowMud
+    .Nothing, .Nothing, .Nothing, .Nothing, .LightDepth, .Nothing, .Nothing, .Nothing
+]
+const WATER: [Shown; 16] = [
+    .Paint(.Heights), .Paint(.Lean1), .Paint(.Lean2), .Stripes, .Paint(.WaterSpecular), .SeaBed, .Paint(.IceDiffuse), .Paint(.IceNoise)
+    .Paint(.Reflection), .SnowMud, .LightPlaces, .LightData, .First, .Second, .Paint(.NavalDominance), .Shadow
+]
+const SKY: [Shown; 16] = [
+    .Paint(.Reflection), .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+/// The trees' own pictures are the leaves, their slopes, the tint, the seasons and where rivers leave them out.
+const LIT_TREES: [Shown; 16] = [
+    .Own(0), .Own(1), .Own(2), .Own(3), .Paint(.Colormap), .Nothing, .SnowMud, .Nothing
+    .Shadow, .Paint(.Reflection), .LightPlaces, .LightData, .First, .Second, .Own(4), .Stripes
+]
+const SHADOWED_TREES: [Shown; 16] = [
+    .Own(0), .Own(1), .Paint(.FogNoise), .Paint(.WaterSpecular), .Fog, .Nothing, .SnowMud, .Nothing
+    .LightDepth, .Paint(.Reflection), .LightPlaces, .LightData, .First, .Second, .Own(4), .Stripes
+]
+const CASTING_TREES: [Shown; 16] = [
+    .Own(0), .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Own(4), .Nothing
+]
+
+/// Those that a tree's shadow is cast with: leaves, the rivers' mask, and four that the game leaves empty.
+const CASTING_FILLED: u32 = 0x4079
+
+/// The pictures of a thing itself.
+@derive(Copy)
+struct Own { pictures: [wgpu.TextureView; 5] }
+
+fn no_own(relief: map.world.Relief) -> Own {
+    let none = relief.picture(.Nothing).view_
+    Own { pictures: [none, none, none, none, none] }
+}
+
+fn Shown.view_in(shown: Shown, relief: map.world.Relief, pictures: ViewPictures, own: Own) -> wgpu.TextureView {
+    match shown {
+        .Nothing => relief.picture(.Nothing).view_
+        .Paint(paint) => relief.picture(paint).view_
+        .SnowMud => pictures.snow_mud
+        .Fog => pictures.fog
+        .First => pictures.first
+        .Second => pictures.second
+        .Stripes => pictures.stripes
+        .LightPlaces => pictures.light_places
+        .LightData => pictures.light_data
+        .Shadow => pictures.shadow
+        .SeaBedShadow => pictures.sea_bed_shadow
+        .LightDepth => pictures.light_depth
+        .SeaBed => pictures.sea_bed
+        .Own(at) => own.pictures[at]
+    }
+}
+
+fn views_of(shown: [Shown; 16], relief: map.world.Relief, pictures: ViewPictures, own: Own) -> [wgpu.TextureView; 16] {
+    let out = [relief.picture(.Nothing).view_; 16]
+    for at in 0..16 { out[at] = shown[at].view_in(relief, pictures, own) }
+    out
+}
+
+/// The formats that decide whether a card filters a picture by itself. The trees' own pictures bring theirs.
+fn formats_of(shown: [Shown; 16], relief: map.world.Relief, own: [wgpu.TextureFormat]) -> [wgpu.TextureFormat; 16] {
+    let out = [wgpu.TextureFormat.Rgba8Unorm; 16]
+    for at in 0..16 {
+        out[at] = match shown[at] {
+            .Paint(paint) => relief.picture(paint).format
+            .LightData => .Rgba32Float
+            .LightDepth => map.base.LIGHT_DEPTH_FORMAT
+            .Own(place) => if place < own.len() { own[place] } else { .Rgba8Unorm }
+            _ => .Rgba8Unorm
+        }
+    }
+    out
+}
+
+/// Which registers hold a picture with six sides.
+fn cubes_in(shown: [Shown; 16], relief: map.world.Relief) -> u32 {
+    let out: u32 = 0
+    if relief.reflection_is_cube { for at in 0u32..16 { if shown[at.to_u64()] == .Paint(.Reflection) { out |= 1u32 << at } } }
+    out
+}

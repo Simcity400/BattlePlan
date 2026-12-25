@@ -99,7 +99,6 @@ struct Texts {
 
 const GROUPS: [char; 3] = ['l', 'm', 'd'];
 
-/// The texts that are asked: every one of the language with a bracket, one of each kind; brackets of every word on every way; and every name that scripts define, on some of them.
 fn asked_texts(layers: &ResolvedLayers, words: &Localisation) -> Result<[Texts; 3], String> {
     let mut found = [(); 3].map(|()| Texts { names: Vec::new(), texts: Vec::new() });
     let mut known = HashSet::new();
@@ -277,7 +276,6 @@ fn line(wanted: &Wanted<'_>, out: &mut String, id: &str, marks: &str, name: &str
 
 const TAGS: [&str; 5] = ["GER", "SOV", "XXX", "D01", "ger"];
 
-/// Texts for whoever shows them outside the game's windows, and keys that a condition chooses.
 fn outside_told<'a>(made: &Made, wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let mut frame = hour.frame.clone();
     let mut read = |_: &[TableId], _: &mut DecodedFrame| Ok(());
@@ -340,7 +338,6 @@ fn outside_told<'a>(made: &Made, wanted: &Wanted<'_>, text: &ScriptedText<'a>, w
     }
 }
 
-/// One line for each thing that has a name, all words of it in one hash.
 struct Named<'a, 'b> {
     wanted: &'a Wanted<'b>,
     out: &'a mut String,
@@ -569,8 +566,6 @@ fn names_told<'a>(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text:
     }
 }
 
-/// Texts about what is there at the hour: flags and variables that are set, people by the word that scripts have for them, saved targets, and
-/// states of which one country owns what another controls.
 fn texts_of_hour(hour: &Hour<'_>, world: &World<'_>) -> Vec<(u32, String)> {
     let frame = hour.frame;
     let mut out = Vec::new();
@@ -665,8 +660,6 @@ fn process_ns() -> u64 {
 const ROUNDS: usize = 5;
 const ROUND_NS: u128 = 150_000_000;
 
-/// The same work in five rounds after a first time, each long enough for the system's clock of the thread, which counts in steps of ten
-/// milliseconds and is slow to ask. How much of it there was shows that both programs did the same.
 fn measured(hour: i32, what: &str, mut work: impl FnMut() -> (usize, usize)) {
     let begun = std::time::Instant::now();
     let done = work();
@@ -694,7 +687,6 @@ fn letters(answers: impl IntoIterator<Item = Result<String, String>>) -> (usize,
     answers.into_iter().fold((0, 0), |(things, letters), answer| (things + 1, letters + answer.map_or_else(|why| why.len(), |own| own.len())))
 }
 
-/// What the work of an hour costs. Every round begins as a new hour does: with nothing worked out of the frame.
 fn costs_told(made: &Made, frame: &DecodedFrame) {
     let hour = Hour::of(frame);
     let (words, scripted) = (&*made.shown.localisation, &made.scripted);
@@ -791,7 +783,6 @@ fn costs_told(made: &Made, frame: &DecodedFrame) {
     });
 }
 
-/// What a trigger's description says with the names and texts of the hour.
 fn conditions_told<'a>(blocks: &[(String, Vec<Item>)], wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let no_tactic = |_: &[u8]| -> Result<Vec<u8>, String> { Err("no tactic is told here".to_owned()) };
     for (at, (name, items)) in blocks.iter().enumerate() {
@@ -903,7 +894,6 @@ impl Random {
     }
 }
 
-/// Rules that need no hour, with made-up numbers. A line holds what goes in and what comes out.
 fn vectors(shown: &Catalogue, beside: &Beside) -> String {
     let mut out = String::new();
     let mut r = Random(20_261_225);

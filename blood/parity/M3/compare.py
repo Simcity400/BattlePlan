@@ -56,7 +56,6 @@ def cells(program, recording, hours, rust, *part):
             if got == line:
                 same += 1
             elif " withheld: " in got and split(got)[1].split(" ")[0] == split(line)[1].split(" ")[0]:
-                # Without values at the hour the exporter still counts what lies in the file. How the table stands is the same.
                 withheld += 1
             else:
                 bad.append((line, got))
@@ -70,7 +69,6 @@ def cells(program, recording, hours, rust, *part):
         for line, got in bad[:6]:
             print("   rust:", line)
             print("   ours:", got)
-        # A history that leaves its work to the file proves nothing about itself.
         failed |= bool(bad or extra or not same or (left and not part) or any("left to the file" in note or "not held" in note for note in notes))
     return failed
 
@@ -82,7 +80,6 @@ def standings(program, recording, hours, rust):
         if log.search(line):
             continue
         line = re.sub(r" (hourly|daily|sliced|static) marked (true|false) read ", " read ", line)
-        # The Rust app's typed rows refuse a cell that a row can't say. The map reads columns; the rows are R1's and R2's.
         if line.endswith("is not recorded and its row cannot say so"):
             typed.add(" ".join(line.split(" ")[:5]))
         want.add(re.sub(r"by owner at -?\d+ digest", "by owner digest", line))
@@ -127,7 +124,6 @@ def layers(program, recording, seeds, steps, *other):
             for line in got[:7]:
                 print("  ", line)
     print("layers:", ", ".join(f"{count} {name}" for name, count in met.items()))
-    # Without results that were kept nothing was held to anything.
     return failed or not met["kept"] or not met["turns"]
 
 

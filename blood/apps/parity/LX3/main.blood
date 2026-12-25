@@ -1,0 +1,121 @@
+/// Our side of the comparison of unit LX3. FILE is the native game's program or one made up of it.
+///
+///     tables FILE [PLACE FLIP]..   what #1949's executable-tables-check says, with the length and digest of the recorded form, which holds every
+///                                  row; and the same with one byte changed for each pair of hexadecimal numbers. The documentation is read
+///                                  beside the file.
+///     sites FILE [PLACE FLIP]..    every site with its place or why there is none
+///     known FILE                   writes blood/pkg/exe/linux/known.blood: run it on the real file first, and after every new place
+namespace parity_lx3
+
+priv const USAGE: str = "usage: parity_lx3 tables FILE [PLACE FLIP].. | parity_lx3 sites FILE [PLACE FLIP].. | parity_lx3 known FILE"
+
+priv fn hexadecimal(value: u64) -> str { exe.build.hexadecimal(value) }
+
+/// The text of executable-tables-check without its times and folder. Rust sorts commands of one name as it likes before it makes their digest,
+/// so of them only the recorded form is compared, which has them in the order of the program.
+priv fn check(mut out: str, tables: exe.tables.Tables) {
+    out.push(if tables.identity.is_recognised() { "recognised\n" } else { "unrecognised\n" })
+    match (try tables.version.get_view()) { .Ok(version) => { out.push("  version: $version\n") }, .Err(withheld) => { out.push("  $withheld\n") } }
+    for (name, digest) in tables.content_digests() {
+        match digest {
+            .Ok(digest) => { out.push(if name == "player command table" { "  $name: verified\n" } else { "  $name: verified, content ${exe.build.hex(digest)}\n" }) }
+            .Err(withheld) => { out.push("  $withheld\n") }
+        }
+    }
+    for withheld in tables.withheld() { out.push("  withheld: $withheld\n") }
+    if tables.build_warning() is .Some(warning) { out.push("  $warning\n") }
+    let encoded = tables.encode()
+    out.push("  recorded ${encoded.len()} bytes ${exe.build.hex(std.crypto.sha256(encoded))}\n")
+}
+
+priv fn place_text(located: exe.sites.Located, site: exe.Rva) -> str {
+    match (try located.resolve(site)) { .Ok(address) => hexadecimal(address - located.base()), .Err(withheld) => "$withheld" }
+}
+priv fn sites(mut out: str, file: exe.elf.File, identity: exe.build.Identity) {
+    let located = exe.linux.located(file, identity, 0x10000000)
+    let summary = located.summary()
+    out.push("${summary.keys_verified} of ${summary.keys} keys, withheld ${summary.code_withheld} code ${summary.vtables_withheld} tables ${summary.data_withheld} data\n")
+    for (site, live) in located.moved() {
+        let code = match (try located.code(site)) {
+            .Ok(code) => " in ${hexadecimal(code.function - located.base())} to ${hexadecimal(code.end - located.base())}"
+            .Err(_) => ""
+        }
+        out.push("${hexadecimal(site.at)} ${hexadecimal(live.to_u64())}$code ${exe.sites.name(site)}\n")
+    }
+    for (site, _) in located.withheld() { out.push("${hexadecimal(site.at)} ${place_text(located, site)}\n") }
+}
+priv fn program_rows(mut out: str, file: exe.elf.File) {
+    out.push("functions ${file.program.functions().len()} method tables ${file.tables().len()}\n")
+    for table in file.tables() {
+        let name = match (try file.class_name(table.class)) { .Ok(name) => name, .Err(refusal) => refusal.why.clone() }
+        let base = if file.base_of(table.class) is .Some(base) { hexadecimal(base.to_u64()) } else { "none" }
+        out.push("${hexadecimal(table.vtable.to_u64())} ${table.offset} ${hexadecimal(table.class.to_u64())} $name $base\n")
+    }
+}
+
+priv fn number(text: str) -> u64 fails { exe.Invalid } {
+    let at: u64 = 0
+    std.bytes.parse_u64(text, 16, mut at) catch { _ => fail exe.Invalid { why: "$text is no hexadecimal number" } }
+}
+/// The file as it is, and then with one byte changed for each pair of numbers.
+priv fn versions(path: str, changes: [str]) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { exe.Invalid, std.sys.IoError } {
+    let whole = std.sys.Fs.read(path)?
+    if changes.len() % 2 != 0 { fail exe.Invalid { why: USAGE } }
+    let all: Vec<(str, Vec<u8>)> = []
+    for i in 0..changes.len() / 2 {
+        let place = number(changes[i * 2])?
+        if place >= whole.len() { fail exe.Invalid { why: "the file has no byte ${changes[i * 2]}" } }
+        let changed = whole.clone()
+        changed[place] = changed[place] ^ number(changes[i * 2 + 1])?.to_u8()
+        all.push(("changed at ${hexadecimal(place)}: ", changed))
+    }
+    let from_whole: Vec<(str, Vec<u8>)> = [("", whole)]
+    from_whole.append_move(move all)
+    from_whole
+}
+
+priv fn run(arguments: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { exe.Invalid, std.sys.IoError } {
+    if arguments.len() < 2 { fail exe.Invalid { why: USAGE } }
+    let (command, path) = (arguments[0].clone(), arguments[1].clone())
+    if command == "known" {
+        let bytes = std.sys.Fs.read(path)?
+        let identity = exe.build.Identity.of(bytes)
+        std.sys.Stdio.write_out(exe.linux.known_source(exe.elf.File.parse(move bytes)?, identity)?)?
+        return
+    }
+    if command != "tables" && command != "sites" { fail exe.Invalid { why: USAGE } }
+    let documentation: Result<str, str> = try { Result<str, str>.Ok(exe.variables.documentation(std.path.parent(path) ?? "")?) } catch {
+        std.sys.IoError { .. } => .Err("there is none beside this file")
+        std.Malformed { .. } => .Err("the one beside this file is no text")
+    }
+    for (title, bytes) in versions(path, arguments[2..])? {
+        let identity = exe.build.Identity.of(bytes)
+        let out = title.clone()
+        if command == "tables" { check(mut out, exe.tables.Tables.decode(identity, bytes.clone(), documentation)) }
+        else {
+            match (try exe.elf.File.parse(bytes.clone())) {
+                .Ok(file) => {
+                    sites(mut out, file, identity)
+                    if title == "" { program_rows(mut out, file) }
+                }
+                .Err(refusal) => { out.push("${refusal.why}\n") }
+            }
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let why = try {
+            run(std.os.args())?
+            ""
+        } catch {
+            exe.Invalid { why } => why.clone()
+            std.sys.IoError { .. } => "a file could not be read"
+        }
+        if why == "" { return 0 }
+        std.sys.Stdio.eprintln(why)
+    }
+    1
+}

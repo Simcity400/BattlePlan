@@ -1,0 +1,31 @@
+namespace collector.observe.changes.war_goals
+
+priv const POLITICS: u64 = 0x20000
+
+test "an hour's look at activities counts only where there are some" {
+    let list = engine.country.WarRelationGoalsInventory.ACTIVITIES.offset + engine.memory.List.COUNT.offset
+    let made = collector.observe.changes.Made.new()
+    made.put_32(POLITICS + list, 0)
+    made.put_32(POLITICS + 0x1000 + list, 2)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([JUSTIFICATIONS, WAR_GOALS])
+        for (politics, is_touched) in [(POLITICS, false), (POLITICS + 0x1000, true), (POLITICS + 0x2000, true)] {
+            let call = collector.observe.changes.call_of(.PruneActivities, [politics])
+            assert prune_activities_before(mut call)
+            // Nothing here leads to a country, so all of them count.
+            assert collector.observe.changes.taken(JUSTIFICATIONS, mut look) == (if is_touched { [collector.observe.changes.EVERY] } else { [] })
+        }
+        // The daily check of goals looks at whether there are any before it asks whose they are.
+        let goals = engine.parts.DiplomacyStatus.OWNED_WARGOALS.offset + engine.memory.List.COUNT.offset
+        let some = collector.observe.changes.Made.new()
+        some.put_32(0x30000 + goals, 0)
+        some.put_32(0x40000 + goals, 1)
+        provide { engine.memory.Memory.Recorded(some.image()) } {
+            goals_expire(0x30000)
+            assert collector.observe.changes.taken(WAR_GOALS, mut look) == []
+            goals_expire(0x40000)
+            assert collector.observe.changes.taken(WAR_GOALS, mut look) == [collector.observe.changes.EVERY]
+        }
+        collector.observe.changes.end([JUSTIFICATIONS, WAR_GOALS])
+    }
+}

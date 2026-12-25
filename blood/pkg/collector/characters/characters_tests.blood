@@ -1,0 +1,75 @@
+/// An hour with everything of this package, in the order in which K17 plays it.
+namespace collector.characters
+
+/// What the capture keeps in its `Root`.
+priv struct Unit {
+    characters: Characters
+    advisors: collector.characters.advisors.Advisors
+    abilities: collector.characters.abilities.Abilities
+    headquarters: collector.characters.headquarters.Headquarters
+}
+priv fn Unit.new(mode: record.file.CaptureMode) -> Unit {
+    Unit { characters: Characters.new(mode), advisors: collector.characters.advisors.Advisors.new(mode), abilities: collector.characters.abilities.Abilities.new(), headquarters: collector.characters.headquarters.Headquarters.new() }
+}
+
+priv fn is_there<R>(told: collector.projection.Told<R>) -> u64 { if told is .Unavailable(_) { 0 } else { 1 } }
+
+/// `is_read` says whether the world can be read at all. Answers how many tables have an answer.
+priv fn hour(mut unit: Unit, stretch: collector.projection.Stretch, at: collector.projection.At, is_read: bool, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading, collector.workers.Crews, collector.workers.Observing } {
+    if !is_read {
+        let why = "clock game state unreadable"
+        let characters = unit.characters.missed(stretch, at, why)
+        let advisors = unit.advisors.missed(stretch, at, why)
+        let headquarters = unit.headquarters.missed(stretch, at, why)
+        return is_there(characters.characters) + is_there(advisors.hired_advisors) + is_there(unit.abilities.missed(stretch, at, why)) + is_there(headquarters.leader_portraits)
+    }
+    // The gate is closed, and `begin_look` has answered `at.look`.
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    let walked = try engine.army.OrdersGroup.walk_roots(mut roots)
+    let source = engine.memory.Outcome.of(walked, mut roots, 0)
+    // K17 calls `begin_images()`, which asks the core for the number of the closing. Only the DLL has that.
+    let _ = collector.characters.portraits.begin(at.look * 2 + 1)
+    provide { engine.equipment.PreImages.Logged } { unit.characters.walk(at, .None, mut times) }
+    unit.advisors.walk(at, mut times)
+    unit.abilities.walk(at, mut times)
+    unit.headquarters.walk(at, roots, source, mut times)
+    collector.characters.portraits.end_images()
+    // It is open again.
+    let characters = unit.characters.tell(stretch, at, mut times)
+    let advisors = unit.advisors.tell(stretch, at, mut times)
+    let abilities = unit.abilities.tell(stretch, at, mut times)
+    let headquarters = unit.headquarters.tell(stretch, at, mut times)
+    let there = is_there(characters.characters) + is_there(characters.country_leader_roles) + is_there(characters.advisor_roles) + is_there(characters.unit_leaders) + is_there(characters.unit_leader_traits)
+    there += is_there(characters.unit_leader_trait_experience) + is_there(characters.character_role_traits) + is_there(characters.character_operatives) + is_there(characters.character_portraits)
+    there += is_there(advisors.hired_advisors) + is_there(advisors.country_characters) + is_there(advisors.country_retired_characters) + is_there(advisors.advisor_tokens) + is_there(advisors.available_advisors)
+    there += is_there(abilities) + is_there(headquarters.leader_portraits) + is_there(headquarters.leader_portrait_paths)
+    // The frame is staged.
+    unit.characters.settled()
+    unit.advisors.settled()
+    unit.abilities.settled()
+    unit.headquarters.settled()
+    there
+}
+/// A game of which nothing can be read.
+priv fn session() -> u64 needs { collector.core.Reading, collector.workers.Crews, collector.workers.Observing } fails { collector.core.Failure } {
+    collector.characters.portraits.open()?
+    let unit = Unit.new(.Full)
+    let times = collector.timing.TableTimes.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    let first = at_hour(0x10000, 10, 1, true)
+    let there = hour(mut unit, stretch, first, true, mut times) + hour(mut unit, stretch, collector.projection.At { hour: 11, look: 2, ..first }, false, mut times)
+    // Another world.
+    unit.characters.forget()
+    unit.advisors.forget()
+    unit.abilities.forget()
+    unit.headquarters.forget()
+    let withheld = unit.characters.withheld.told().len() + unit.advisors.withheld.told().len() + unit.abilities.withheld.told().len() + unit.headquarters.withheld.told().len()
+    collector.characters.portraits.close()
+    there + withheld + collector.characters.portraits.withheld_captures()
+}
+
+test "an hour of everybody goes in this order, and nothing is made up where nothing can be read" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock.Live } {
+        assert session()? == 0
+    }
+}

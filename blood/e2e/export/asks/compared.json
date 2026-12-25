@@ -1,0 +1,15 @@
+{
+ "about": "A widget that reads another campaign makes the picture that campaign makes itself, but for the line that names it, and a page of two campaigns is refused by name",
+ "from": ["acceptance.rs a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_page_explains_the_limit"],
+ "recordings": {"first": "two-days", "second": "compared"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", "army-size/table", "factories/country", "factories/lines", "factories/mix", {"view": "factories/race", "reads": {"Role": 1}}], "second": [{"view": "factories/race", "reads": {"Role": 1}}]}},
+  {"play": [{"opened": "$(first)"}, {"app": {"Load": "$(second)"}}, 1, "settle", {"seek": 30}, {"pictured": "seen"}, {"app": {"ExportOf": {"Widget": ["fixture", 8]}}}, {"app": {"Export": {"Edit": {"from": 24, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 30.0}}}}, {"app": {"Export": {"Destination": "$(run)/other.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2, {"snapshot": "other"}, {"app": {"Export": "Dismiss"}}, {"app": {"ExportOf": {"Page": "fixture"}}}, {"app": {"Export": {"Edit": {"from": 24, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 30.0}}}}, {"app": {"Export": {"Destination": "$(run)/mixed.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2, {"snapshot": "mixed"}, {"app": {"Export": "Dismiss"}}, {"app": {"Show": 1}}, {"seek": 30}, {"app": {"ExportOf": {"Widget": ["fixture", 8]}}}, {"app": {"Export": {"Edit": {"from": 24, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 30.0}}}}, {"app": {"Export": {"Destination": "$(run)/own.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2, {"snapshot": "own"}, {"app": {"Export": "Dismiss"}}],
+   "so": [
+    "widget(seen, 8).body == 'picture'",
+    "other.app.export.state == 'done' and own.app.export.state == 'done'",
+    "differs = (picture(run + '/other.png').texels != picture(run + '/own.png').texels).any(axis=(1, 2)).nonzero()[0]",
+    "len(differs) > 0 and differs[-1] - differs[0] + 1 < 12",
+    "'one campaign' in mixed.app.export.why and not exists(run + '/mixed.png')"]}
+ ]
+}
