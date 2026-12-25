@@ -1,0 +1,381 @@
+/// The types of ships and wings, and the parts of ships that can break.
+///
+/// Lists of stats hold the number of a stat (`content.script.equipment_stats`) and a value, sorted by the number, each number once.
+namespace simulator.loadout
+
+const SCALE: i64 = naval.setup.SCALE
+
+/// A type that a hull can sail as: a destroyer, a battle cruiser.
+@derive(Eq)
+pub struct UnitType {
+    /// Its key, role, needed modules and priority, as `naval.setup.sails_as` and a catalogue want them.
+    pub kind: naval.setup.Kind
+    /// The role in the engine's words.
+    pub role: simulator.battle.Role
+    pub sprite: str
+    /// Where the battle window lists it: its category, then its place in the files, -1 for one that isn't sure.
+    pub rank: [i32; 2]
+    /// Its categories and types, in small letters.
+    pub categories: std.BTreeSet<str>
+    /// The hulls that can sail as it, or their archetypes, in small letters.
+    pub hulls: Vec<str>
+    /// What it adds to the stats of a design.
+    pub stats: Vec<(u64, i64)>
+    pub profile_factor: i64
+    pub part_vulnerability: i64
+    /// The parts of every such ship that can break, by their keys in `Units.parts`.
+    pub parts: Vec<str>
+}
+
+/// A part of a ship that can break.
+@derive(Eq)
+pub struct PartType {
+    pub key: str
+    /// What each hit on it takes from the ship: stats, then bonuses.
+    pub penalties: Vec<(u64, i64)>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub strength_loss: i64
+    pub organisation_loss: i64
+    pub strength_factor: i64
+    pub organisation_factor: i64
+    /// How likely it is hit beside the others.
+    pub weight: i64
+    /// How often it can break: on every such ship, for each further module that brings it, and at most. Below 0 there is no limit.
+    pub base_instances: i64
+    pub instances_per_module: i64
+    pub most_instances: i64
+}
+
+/// A type of wing, or any other unit that needs equipment, ships too: whoever looks for wings asks with a plane (`Content.flyer`).
+@derive(Eq)
+pub struct Flyer {
+    /// As the files write it.
+    pub key: str
+    /// The key and its categories in small letters: what a bonus for wings can name.
+    pub names: std.BTreeSet<str>
+    /// The equipment it flies.
+    pub plane: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Units {
+    /// Ships only, by their keys in small letters.
+    pub types: std.BTreeMap<str, UnitType>
+    /// In the order of the game's list of units.
+    pub flyers: Vec<Flyer>
+    pub parts: std.BTreeMap<str, PartType>
+    /// The parts that each module brings.
+    pub module_parts: std.BTreeMap<str, Vec<str>>
+    /// The type that a module makes of its hull.
+    pub module_types: std.BTreeMap<str, str>
+    /// What each hull gives to other ships: the static modifier, and how much of it.
+    pub supports: std.BTreeMap<str, Vec<(str, i64)>>
+}
+
+/// The stats in a block of a unit or of a bonus for units; other keys are passed over, and of a stat that stands there twice the last counts.
+/// Refused when the game's program didn't tell its stats.
+///
+///     stats_in(own, items)?        // [(62, 10_000)] for `sprite = cruiser maximum_speed = 0.1`
+pub fn stats_in(own: Content, items: [content.parser.Item]) -> Vec<(u64, i64)> fails { content.Refused } { stats_of(own.words, items)? }
+fn stats_of(words: content.script.Vocabulary, items: [content.parser.Item]) -> Vec<(u64, i64)> fails { content.Refused } {
+    let stats: Vec<(u64, i64)> = []
+    for item in items {
+        let key = content.politics.word(item)
+        if key.is_empty() { continue }
+        let .Some(stat) = content.script.equipment_stats.unit_bonus_stat_index(words, key)? else { continue }
+        if content.script.modifiers.read_fixed5(item) is .Some(value) { put_stat(mut stats, stat, value) }
+    }
+    stats
+}
+
+/// Whether a bonus of a unit for this stat is an amount to add. All others are shares.
+pub fn is_flat(stat: u64) -> bool {
+    stat == 0 || stat >= 6 && stat <= 16 || stat >= 35 && stat <= 43 || stat >= 56 && stat <= 61 || stat >= 65 && stat <= 67 || stat == 69 || stat == 70 || stat == 74 || stat == 75
+}
+
+/// The place of a stat in such a list, or where it would go.
+priv fn stat_place(stats: [(u64, i64)], stat: u64) -> u64 { std.slice.partition_point(stats, { one => one.0 < stat }) }
+priv fn put_stat(mut stats: Vec<(u64, i64)>, stat: u64, value: i64) {
+    let at = stat_place(stats, stat)
+    if at < stats.len() && stats[at].0 == stat { stats[at] = (stat, value) } else { stats.insert(at, (stat, value)) catch { std.NotFound {} => return } }
+}
+@overflow(wrap)
+fn add_stat(mut stats: Vec<(u64, i64)>, stat: u64, more: i64) {
+    let at = stat_place(stats, stat)
+    let sum = if at < stats.len() && stats[at].0 == stat { stats[at].1 + more } else { more }
+    put_stat(mut stats, stat, sum)
+}
+/// 0 for a stat that isn't there.
+fn stat_in(stats: [(u64, i64)], stat: u64) -> i64 {
+    let at = stat_place(stats, stat)
+    if at < stats.len() && stats[at].0 == stat { stats[at].1 } else { 0 }
+}
+
+/// A stat with what a unit's bonus for it does.
+@overflow(wrap)
+fn improved(stat: u64, held: i64, bonus: i64) -> i64 {
+    let share = (bonus + SCALE) * held / SCALE
+    if is_flat(stat) { share + bonus } else { share }
+}
+/// The least value that `improved` makes `held` of.
+@overflow(wrap)
+fn before_improving(stat: u64, held: i64, bonus: i64) -> i64 {
+    let share = std.num.max(bonus + SCALE, 1)
+    let left = if is_flat(stat) { held - bonus } else { held }
+    (left * SCALE + share - 1) / share
+}
+/// All stats of a design with those of its unit. `strength` and `strength_factor` are the numbers of `max_strength` and of the share that
+/// only units have for it, on top of all others.
+@overflow(wrap)
+fn combined(equipment: [i64], unit: [(u64, i64)], strength: Option<u64>, strength_factor: Option<u64>) -> Vec<i64> {
+    let held: Vec<i64> = Vec.with_capacity(equipment.len())
+    // Both lists go up by the number.
+    let next: u64 = 0
+    for at in 0..equipment.len() {
+        let bonus: i64 = 0
+        if next < unit.len() && unit[next].0 == at {
+            bonus = unit[next].1
+            next += 1
+        }
+        held.push(improved(at, equipment[at], bonus))
+    }
+    if strength is .Some(place) && strength_factor is .Some(factor) && place < held.len() {
+        let at = stat_place(unit, factor)
+        if at < unit.len() && unit[at].0 == factor { held[place] = (unit[at].1 + SCALE) * held[place] / SCALE }
+    }
+    held
+}
+
+/// The files as plain script, in the order asked. The first that can't be read or taken apart fails.
+fn parsed_files(layers: content.layers.Layers, paths: [Vec<u8>]) -> Vec<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let read = std.tasks.par_map(paths) { path => try parsed_file(layers, path) }
+    let files: Vec<Vec<content.parser.Item>> = []
+    for file in move read { match move file { .Ok(items) => files.push(items), .Err(failure) => fail failure } }
+    files
+}
+priv fn parsed_file(layers: content.layers.Layers, path: Vec<u8>) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("${content.politics.shown(path)}: $why") }
+    let content.parser.Document { items } = move document
+    items
+}
+
+/// The values of a list, in small letters.
+priv fn words_in(field: content.parser.Item) -> Vec<str> {
+    let words: Vec<str> = []
+    if field.value.items() is .Some(items) { for item in items { if item.value.scalar() is .Some(text) { words.push(std.text.ascii_lower_str(content.script.native.lossy(text))) } } }
+    words
+}
+
+/// `listed` are the units of the same files, as the game counts them.
+fn Units.read(layers: content.layers.Layers, listed: content.script.sub_units.SubUnits) -> Units needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    if (try content.script.equipment_stats.stat_metadata(words)) is .Err(refused) { fail content.Failure.content(refused.why.clone()) }
+    let units = Units { types: std.BTreeMap.new(), flyers: [], parts: std.BTreeMap.new(), module_parts: std.BTreeMap.new(), module_types: std.BTreeMap.new(), supports: std.BTreeMap.new() }
+    // The categories of everything that is no ship.
+    let others: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    for file in parsed_files(layers, content.names.unit_leader.sub_units.sub_unit_files(layers)?)? {
+        for root in file {
+            let has_types = root.keyword_is("sub_units")
+            if !has_types && !root.keyword_is("critical_parts") { continue }
+            if root.value.items() is .Some(entries) {
+                for entry in entries {
+                    let key = content.politics.word(entry)
+                    if key.is_empty() { continue }
+                    if !has_types {
+                        let part = part_of(words, entry, key) catch { content.Refused { why } => fail content.Failure.content(why) }
+                        units.parts.insert(key, part)
+                    } else if move unit_of(words, entry, key, listed) is .Some(unit) {
+                        units.types.insert(key, unit)
+                    } else {
+                        others.insert(key, categories_of(entry))
+                    }
+                }
+            }
+        }
+    }
+    for name in listed.in_content_order() {
+        let .Ok(wing) = (try listed.air_wing(name)) else { continue }
+        let .Some(plane) = wing.first_requirement else { continue }
+        let key = content.script.native.lossy(name)
+        let folded = std.text.ascii_lower_str(key)
+        let names: std.BTreeSet<str> = others.remove(folded) ?? std.BTreeSet.new()
+        let _ = names.insert(folded)
+        units.flyers.push(Flyer { key, names, plane: plane.clone() })
+    }
+    for file in parsed_files(layers, layers.directory_files("common/units/equipment/modules", ".txt")?)? { units.take_modules(file) }
+    units.supports = supports_in(parsed_files(layers, layers.directory_files("common/units/equipment", ".txt")?)?)
+    units
+}
+priv fn categories_of(entry: content.parser.Item) -> std.BTreeSet<str> {
+    let found: std.BTreeSet<str> = std.BTreeSet.new()
+    if entry.value.items() is .Some(fields) { for field in fields { if field.keyword_is("categories") { for name in move words_in(field) { let _ = found.insert(name) } } } }
+    found
+}
+
+/// None for a unit that is no ship.
+priv fn unit_of(words: content.script.Vocabulary, entry: content.parser.Item, key: str, listed: content.script.sub_units.SubUnits) -> Option<UnitType> {
+    let .Some(fields) = entry.value.items() else { return .None }
+    let unit = UnitType {
+        kind: naval.setup.Kind { key: key.clone(), role: .Screen, modules: std.BTreeSet.new(), priority: 0 }, role: .Screen, sprite: key.clone(), rank: [0, -1], categories: std.BTreeSet.new(), hulls: []
+        stats: stats_of(words, fields) ?? [], profile_factor: SCALE, part_vulnerability: SCALE, parts: []
+    }
+    for field in fields {
+        match content.politics.word(field) {
+            "type" | "categories" => { for name in move words_in(field) { let _ = unit.categories.insert(name) } }
+            "need" | "need_equipment" => {
+                if field.value.items() is .Some(needs) {
+                    for need in needs {
+                        let hull = content.politics.word(need)
+                        if !hull.is_empty() { unit.hulls.push(hull) }
+                    }
+                }
+            }
+            "need_equipment_modules" => { if field.value.items() is .Some(needs) { take_needed(needs, mut unit.kind.modules) } }
+            "critical_parts" => { for name in move words_in(field) { unit.parts.push(name) } }
+            "sprite" => { if field.value.scalar_str() is .Some(name) { unit.sprite = name } }
+            "hit_profile_mult" => { unit.profile_factor = content.script.modifiers.read_fixed5(field) ?? SCALE }
+            "critical_part_damage_chance_mult" => { unit.part_vulnerability = content.script.modifiers.read_fixed5(field) ?? SCALE }
+            "priority" => { unit.kind.priority = content.script.modifiers.read_fixed5(field) ?? 0 }
+            _ => ()
+        }
+    }
+    let .Some(role) = role_of(unit.categories) else { return .None }
+    unit.role = role
+    unit.kind.role = shown_role(role)
+    unit.rank = [(listed.category(key) ?? 0).to_i32(), place_of(listed, key)]
+    .Some(unit)
+}
+/// The first kind that fits counts.
+priv fn role_of(types: std.BTreeSet<str>) -> Option<simulator.battle.Role> {
+    if types.contains("submarine") { return .Some(.Submarine) }
+    if types.contains("screen_ship") { return .Some(.Screen) }
+    if types.contains("carrier") || types.contains("mothership") { return .Some(.Carrier) }
+    if types.contains("capital_ship") { return .Some(.Capital) }
+    if types.contains("support_ship") { .Some(.Support) } else { .None }
+}
+priv fn place_of(listed: content.script.sub_units.SubUnits, key: str) -> i32 {
+    match listed.get(key) {
+        .Index(at) => if at > std.i32.MAX.to_u32() { std.i32.MAX } else { at.to_i32() }
+        .Unknown => -1
+        .Uncertain(_) => -1
+    }
+}
+/// The keys of everything that is no block, however deep it stands.
+priv fn take_needed(items: [content.parser.Item], mut found: std.BTreeSet<str>) {
+    for item in items {
+        if item.value.items() is .Some(inner) {
+            take_needed(inner, mut found)
+        } else {
+            let key = content.politics.word(item)
+            if !key.is_empty() { let _ = found.insert(key) }
+        }
+    }
+}
+
+priv fn part_of(words: content.script.Vocabulary, entry: content.parser.Item, key: str) -> PartType fails { content.Refused } {
+    let part = PartType {
+        key: key.clone(), penalties: [], modifiers: content.script.modifiers.Modifiers.default(), strength_loss: 0, organisation_loss: 0, strength_factor: SCALE, organisation_factor: SCALE, weight: SCALE
+        base_instances: 1, instances_per_module: 1, most_instances: -1
+    }
+    let .Some(fields) = entry.value.items() else { return part }
+    for field in fields {
+        let value = content.script.modifiers.read_fixed5(field)
+        match content.politics.word(field) {
+            "stat_penalties" => { part.penalties = if field.value.items() is .Some(items) { stats_of(words, items)? } else { [] } }
+            "modifier" => { if field.value.items() is .Some(items) { part.modifiers.read_all(items) } }
+            "str_damage" => { part.strength_loss = value ?? 0 }
+            "org_damage" => { part.organisation_loss = value ?? 0 }
+            "str_damage_multiplier" => { part.strength_factor = value ?? SCALE }
+            "org_damage_multiplier" => { part.organisation_factor = value ?? SCALE }
+            "chance" => { part.weight = value ?? SCALE }
+            "base_damage_instance" => { part.base_instances = whole(value, 1) }
+            "damage_instance_per_added_module" => { part.instances_per_module = whole(value, 1) }
+            "max_damage_instance" => { part.most_instances = whole(value, -1) }
+            _ => ()
+        }
+    }
+    part
+}
+priv fn whole(value: Option<i64>, other: i64) -> i64 { if value is .Some(own) { own / SCALE } else { other } }
+
+priv fn Units.take_modules(mut units: Units, file: [content.parser.Item]) {
+    for root in file {
+        if !root.keyword_is("equipment_modules") { continue }
+        if root.value.items() is .Some(entries) {
+            for entry in entries {
+                let key = content.politics.word(entry)
+                if key.is_empty() { continue }
+                if entry.value.items() is .Some(fields) {
+                    for field in fields {
+                        if field.keyword_is("critical_parts") {
+                            units.module_parts.insert(key.clone(), words_in(field))
+                        } else if field.keyword_is("add_equipment_type") && field.value.scalar_str() is .Some(added) {
+                            units.module_types.insert(key.clone(), std.text.ascii_lower_str(added))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a hull itself gives to other ships, and whom it takes that from if it gives nothing: its parent, then its archetype.
+priv struct Giver { parents: Vec<str>, supports: Vec<(str, i64)> }
+priv fn supports_in(files: [Vec<content.parser.Item>]) -> std.BTreeMap<str, Vec<(str, i64)>> {
+    let hulls: std.BTreeMap<str, Giver> = std.BTreeMap.new()
+    for file in files {
+        for root in file {
+            if !root.keyword_is("equipments") { continue }
+            if root.value.items() is .Some(entries) {
+                for entry in entries {
+                    let key = content.politics.word(entry)
+                    if !key.is_empty() { hulls.insert(key, giver_of(entry)) }
+                }
+            }
+        }
+    }
+    let given: std.BTreeMap<str, Vec<(str, i64)>> = std.BTreeMap.new()
+    for key in move hulls.keys_cloned() { if support_of(hulls, key) is .Some(supports) { given.insert(key, supports) } }
+    given
+}
+priv fn giver_of(entry: content.parser.Item) -> Giver {
+    let giver = Giver { parents: [], supports: [] }
+    if entry.value.items() is .Some(fields) {
+        for field in fields {
+            let is_parent = field.keyword_is("parent")
+            if is_parent || field.keyword_is("archetype") {
+                if field.value.scalar_str() is .Some(name) {
+                    let place = if is_parent { 0 } else { giver.parents.len() }
+                    giver.parents.insert(place, std.text.ascii_lower_str(name)) catch { std.NotFound {} => return giver }
+                }
+            } else if field.keyword_is("modifier_stat") && field.value.items() is .Some(items) && support_in(items) is .Some(support) {
+                giver.supports.push(support)
+            }
+        }
+    }
+    giver
+}
+priv fn support_in(fields: [content.parser.Item]) -> Option<(str, i64)> {
+    let kind = first_named(fields, "type") ?? return .None
+    let modifier = first_named(fields, "modifier") ?? return .None
+    let amount = first_named(fields, "value") ?? return .None
+    let name = fields[kind].value.scalar_str() ?? return .None
+    let given = fields[modifier].value.scalar_str() ?? return .None
+    let value = content.script.modifiers.read_fixed5(fields[amount]) ?? return .None
+    if std.text.eq_ignore_ascii_case(name, "naval_support") { .Some((std.text.ascii_lower_str(given), value / SCALE)) } else { .None }
+}
+/// The place of the first field with this name.
+fn first_named(fields: [content.parser.Item], name: str) -> Option<u64> { std.slice.find_index(fields, { field => field.keyword_is(name) }) }
+/// What the hull gives, or the first above it that gives anything. A row of parents that comes back to itself gives nothing.
+priv fn support_of(hulls: std.BTreeMap<str, Giver>, key: str) -> Option<Vec<(str, i64)>> {
+    let at = key.clone()
+    for _ in 0..=hulls.len() {
+        let .Some(hull) = hulls.get_view(at) else { return .None }
+        if !hull.supports.is_empty() { return .Some(hull.supports.clone()) }
+        let .Some(next) = hull.parents.find_index({ parent => hulls.contains(parent) }) else { return .None }
+        let parent = hull.parents[next].clone()
+        at = parent
+    }
+    .None
+}

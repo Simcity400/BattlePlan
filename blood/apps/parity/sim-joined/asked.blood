@@ -1,0 +1,64 @@
+/// What the program is asked, word for word as `navy` takes it, and the setups it reads.
+namespace parity_simulator
+
+struct Failed { why: str }
+
+struct Asked { words: Vec<str>, named: std.BTreeMap<str, str> }
+fn Asked.read(from: Vec<str>) -> Asked fails { Failed } {
+    let asked = Asked { words: [], named: std.BTreeMap.new() }
+    let at: u64 = 0
+    while at < from.len() {
+        if !from[at].starts_with("--") { asked.words.push(from[at].clone()) } else {
+            if at + 1 >= from.len() { fail Failed { why: "${from[at]} needs a value" } }
+            asked.named.insert(from[at][2..].clone(), from[at + 1].clone())
+            at += 1
+        }
+        at += 1
+    }
+    asked
+}
+fn Asked.get(asked: Asked, name: str) -> Option<str> { asked.named.get_cloned(name) }
+fn Asked.needs(asked: Asked, name: str) -> str fails { Failed } { asked.get(name) ?? fail Failed { why: "--$name is missing" } }
+fn Asked.number(asked: Asked, name: str, usual: u64) -> u64 fails { Failed } {
+    let .Some(held) = asked.get(name) else { return usual }
+    whole(held)?
+}
+fn whole(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail Failed { why: "$text is no number" } } }
+/// `3`, `1,5,9` or `0..100`, without the last.
+fn Asked.seeds(asked: Asked) -> Vec<u32> fails { Failed } {
+    let held = asked.get("seeds") ?? "0"
+    let ends = held.split("..")
+    if ends.len() == 2 {
+        let (from, to) = (whole(ends[0])?, whole(ends[1])?)
+        return [seed.to_u32() for seed in from..to]
+    }
+    let seeds: Vec<u32> = []
+    for seed in held.split(",") { seeds.push(whole(seed)?.to_u32()) }
+    seeds
+}
+fn Asked.write(asked: Asked, text: str) needs { std.sys.Fs } fails { Failed } { save(asked.needs("out")?, text)? }
+fn save(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+
+/// A line of a file of setups. It may name its own seeds; then those count, and not the ones that are asked.
+@derive(game.json.Serde)
+struct Case { name: str, setup: naval.setup.Setup, seeds: Option<Vec<u32>> }
+
+/// `--only A,B` takes those names, `--part 2/8` every eighth line from the third.
+fn Asked.setups(asked: Asked) -> Vec<Case> needs { std.sys.Fs } fails { Failed } {
+    let path = asked.needs("setups")?
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" }, std.Malformed { .. } => fail Failed { why: "$path is no text" } }
+    let part = (asked.get("part") ?? "0/1").split("/")
+    let (at, of) = (whole(part[0])?, whole(part[1])?)
+    let only: Vec<str> = if asked.get("only") is .Some(held) { held.split(",") } else { [] }
+    let cases: Vec<Case> = []
+    let lines = text.lines()
+    for line in 0..lines.len() {
+        if line % of != at || lines[line].is_empty() { continue }
+        let case = game.json.from_bytes<Case>(lines[line]) catch { unread => fail Failed { why: "$path line ${line + 1}: ${unread.text()}" } }
+        if only.is_empty() || only.contains(case.name) { cases.push(case) }
+    }
+    if cases.is_empty() { fail Failed { why: "$path holds none of the setups that are asked for" } }
+    cases
+}

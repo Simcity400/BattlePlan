@@ -1,0 +1,80 @@
+/// The whole lab over the made-up game of `simulator.loadout.sample_mount`, with bookmarks, texts, planes and a carrier hull besides.
+namespace simulator.lab
+
+priv const MORE: str = "technologies = { zz_decks = { start_year = 1936 folder = { name = zz_sea_folder } enable_equipments = { zz_deck_hull_1 zz_kite_1 } enable_equipment_modules = { zz_long_gun zz_quick_gun zz_boilers } } }"
+priv const TEXTS: str = "\u{feff}l_english:\n ZZA: \"Zedland\"\n zz_battle_hull_1: \"Battle Hull\"\n zz_decks: \"Flight Decks\"\n zz_sea_folder: \"Sea\"\n Anvil: \"Anvil Class\"\n"
+priv fn added_files() -> Vec<(str, str)> {
+    [
+        ("common/bookmarks/zz.txt", "bookmarks = { bookmark = { date = 1939.8.14.12 } bookmark = { date = 1936.1.1.12 } }"), ("common/technologies/zz_more.txt", MORE), ("localisation/english/zz_l_english.yml", TEXTS)
+    ]
+}
+priv fn keys(items: [naval.setup.Named]) -> Vec<str> { [item.key.clone() for item in items] }
+/// The sentence with which it fails, or nothing.
+priv fn refusal(lab: Lab, tag: str, year: i32) -> str { if (try lab.navy(tag, year)) is .Err(failure) { failure.why.clone() } else { "" } }
+
+test "the lab offers what the files have, with the navies of every start" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?
+        defer simulator.loadout.close_sample(move mount)
+        let (lab, catalogue) = Lab.open(mount.layers(), .Some(mount.layers()), .Ok([]))?
+        assert catalogue.years == [1936, 1939] && catalogue.content.len() == 16
+        // One country has no name; one that is ruled has the flag of its rulers first.
+        assert catalogue.countries.len() == 1 && catalogue.countries[0].name == "Zedland" && catalogue.countries[0].flag == .Some("flag-chain/1/ZZA_red_zeal;ZZA_red;ZZA_zeal;ZZA")
+        assert catalogue.notes.contains("These countries have no name in these files, so they are not listed: ZZB") && catalogue.notes.contains("zz_tender_hull_1 is left out: nothing in these files unlocks it")
+        // Carriers, capital ships, screens. Freighters are no hulls, and planes stand by themselves.
+        assert [hull.item.key.clone() for hull in catalogue.hulls] == ["zz_deck_hull_1", "zz_battle_hull_1", "zz_picket_hull_1"]
+        let .Some(hull) = catalogue.hull("zz_battle_hull_1") else { assert false; return }
+        assert hull.item.name == "Battle Hull" && hull.role == .Capital && hull.year == .Some(1934) && hull.technology == .Some("zz_shipwrights") && hull.archetype == .Some("zz_battle_hull") && hull.crew == 90_000_000 && hull.parts == ["zz_rudder"]
+        assert hull.item.icon == .Some("first-sprite/1/GFX_zz_battle_hull_1_capital_medium;GFX_zz_battle_hull_1_medium;GFX_zz_shipwrights_capital_medium;GFX_zz_shipwrights_medium")
+        assert ["${slot.key} ${slot.required} ${std.text.join(slot.modules, ",")}" for slot in hull.slots] == ["zz_main_slot true zz_long_gun", "zz_side_slot false zz_long_gun", "zz_engine_slot true zz_boilers"]
+        assert keys(hull.classes) == ["zz_battleship"] && hull.default.modules.entries_cloned() == [("zz_engine_slot", "zz_boilers"), ("zz_main_slot", "zz_long_gun")]
+        assert catalogue.modules.keys_cloned() == ["zz_boilers", "zz_long_gun", "zz_quick_gun"] && catalogue.designers.is_empty()
+        assert catalogue.planes.len() == 1 && catalogue.planes[0].item.key == "zz_kite_1" && catalogue.planes[0].group.carrier && !catalogue.planes[0].group.fighter && catalogue.planes[0].group.speed == 31_000_000
+        // By their folders; what a technology brings stands behind what it gives.
+        assert [one.item.key.clone() for one in catalogue.technologies] == ["zz_shipwrights", "zz_range_tables", "zz_decks"]
+        assert catalogue.technologies[2].item.name == "Flight Decks" && catalogue.technologies[2].folder == "Sea" && catalogue.technologies[0].item.detail[0] == naval.setup.Line { label: "Unlocks", value: "Battle Hull", good: .Some(true) }
+        assert catalogue.grand_doctrines.len() == 1 && catalogue.grand_doctrines[0].cost == 2_300_000 && catalogue.grand_doctrines[0].tracks == ["zz_gunline_track"] && keys(catalogue.tracks) == ["zz_gunline_track"]
+        assert catalogue.subdoctrines.len() == 1 && catalogue.subdoctrines[0].track == "zz_gunline_track" && keys(catalogue.subdoctrines[0].rewards) == ["zz_gun_drill", "zz_salvo_drill"]
+        // One that only helps planes is none of the navy's; an advisor is one of his country's.
+        assert [one.item.key.clone() for one in catalogue.spirits] == ["zz_bold_captains", "zz_old_fear", "zz_new_fear", "zz_harbour_master"] && catalogue.spirits[0].cost == 1_300_000 && catalogue.spirits[3].countries == ["ZZA"]
+        assert keys(catalogue.terrains) == ["zz_deeps"] && keys(catalogue.traits) == ["zz_iron_grip", "zz_sea_wolf"] && keys(catalogue.parts) == ["zz_magazine", "zz_rudder"] && keys(catalogue.medals) == ["zz_sea_cross"]
+        assert catalogue.aces.len() == 1 && !catalogue.aces[0].fighter && catalogue.bonuses.len() == 88 && catalogue.labels.get_cloned("own_bonuses") == .Some("Your Own Bonuses") && catalogue.labels.contains("zz_sea_spirit")
+        for key in ["zz_decks", "zz_long_watch", "zz_broadside_school", "zz_bold_captains", "zz_harbour_master", "zz_sea_wolf", "zz_steady_hand", "zz_sea_cross", "zz_sea_spirit"] { assert catalogue.known.contains(key) }
+        assert [one.0.clone() for one in catalogue.enemies] == ["Zedland 1936: main fleet", "Zedland 1936: raiders", "Zedland 1939: main fleet", "Zedland 1939: raiders"]
+
+        let navy = lab.navy("ZZA", 1936)?
+        let nation = navy.side.nations[0].clone()
+        assert [design.name.clone() for design in nation.designs] == ["Anvil Class", "zz_picket_hull_1"] && nation.forces.len() == 1 && nation.forces[0].name == "Main Line" && nation.technologies.to_vec_cloned() == ["zz_shipwrights"]
+        assert nation.forces[0].ships.len() == 2 && nation.forces[0].ships[0].pride && nation.forces[0].ships[0].names == ["Zed Hammer"] && nation.forces[0].ships[1].experience == 20_000
+        // A mastery of 100 has reached the first reward, for 90.
+        assert nation.doctrine.grand == .Some("zz_long_watch") && nation.doctrine.tracks.get_cloned("zz_gunline_track") == .Some(naval.setup.Track { subdoctrine: "zz_broadside_school", rewards: 1 })
+        assert navy.side.commander.name == "Aldo Marsk" && navy.side.commander.level == 2 && navy.notes.contains("1 of its ships state no experience, so they are set to trained")
+        assert lab.navy("ZZA", 1939)?.side.nations[0].technologies.contains("zz_range_tables")
+        assert refusal(lab, "ZZB", 1936) == "ZZB has no starting history" && refusal(lab, "ZZA", 1940) == "The game has no start in 1940"
+
+        let setup = naval.setup.Setup.usual()
+        setup.conditions.terrain = "zz_deeps"
+        setup.sides = [navy.side.clone(), navy.side.clone()]
+        let recorded: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
+        recorded.insert("ZZA", std.BTreeMap.new())
+        settle(lab.own, mut setup, [recorded, std.BTreeMap.new()])
+        // The recorded battle had no bonus at all, so the country's own take away what the files give; the other side is not in it.
+        assert setup.sides[0].nations[0].bonuses.contains("own_bonuses") && !setup.sides[1].nations[0].bonuses.contains("own_bonuses")
+        // A battleship for 3,700 and a destroyer for 590.
+        assert limits(lab.own, setup, 0)? == naval.setup.Limits { production: 429_000_000, year: 1936, navy_experience: 10_000_000, rewards: 1, admiral_level: 2 }
+    }
+}
+test "without the files of the starts there are no years, no enemies and no navies" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?
+        defer simulator.loadout.close_sample(move mount)
+        let (lab, catalogue) = Lab.open(mount.layers(), .None, .Ok([]))?
+        // Nobody knows who rules, so the country goes by its own name alone.
+        assert catalogue.years.is_empty() && catalogue.enemies.is_empty() && catalogue.hulls.len() == 3 && catalogue.countries[0].flag == .Some("flag-chain/1/ZZA")
+        assert refusal(lab, "ZZA", 1936) == "The mods of this recording are not installed, so its starting navies cannot be read"
+    }
+}

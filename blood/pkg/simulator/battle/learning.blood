@@ -1,0 +1,122 @@
+/// What crews and admirals learn in an hour. The game reckons it with fifteen binary places, not with its fixed numbers.
+namespace simulator.battle
+
+priv const FIFTEEN: i64 = 32_768
+@inline @overflow(wrap)
+priv fn fifteen(value: i64) -> i64 { value % SCALE * FIFTEEN / SCALE + value / SCALE * FIFTEEN }
+/// Back to a fixed number, to the nearest.
+@inline @overflow(wrap)
+priv fn five(value: i64) -> i64 {
+    let whole = value >> 15
+    (((value - whole * FIFTEEN) * SCALE + FIFTEEN / 2) >> 15) + whole * SCALE
+}
+
+/// What an hour of the battle teaches at most, with fifteen binary places.
+@overflow(wrap)
+fn hourly_lesson(learning: Learning) -> i64 { (fifteen(learning.scale) * fifteen(learning.hourly)) >> 15 }
+/// The part of it for a crew that has fired, by how many ships both sides have there, and for one whose planes have flown.
+@overflow(wrap)
+priv fn from_guns(trial: Trial, ours: i64, theirs: i64, at_convoy: bool) -> i64 {
+    let odds = (theirs + 1) * FIFTEEN / (ours + 1)
+    if at_convoy { odds = (odds * fifteen(trial.rules.learning.convoys)) >> 15 }
+    (trial.lesson * ((odds * fifteen(trial.rules.learning.guns)) >> 15)) >> 15
+}
+@overflow(wrap)
+priv fn from_flights(trial: Trial, sorties: i64) -> i64 { (trial.lesson * ((fifteen(sorties) * fifteen(trial.rules.learning.carriers)) >> 15)) >> 15 }
+/// The points of a crew with her own bonuses.
+@overflow(wrap)
+priv fn points(gained: i64, base: Bonuses) -> i64 { five(((gained + fifteen(base.of(.ExperienceGain))) * fifteen(base.of(.ExperienceGainFactor) + SCALE)) >> 15) }
+
+/// What an admiral's ships bring him in an hour, and how many of them fight and have sunk.
+@derive(Copy, Default)
+struct Lesson { from_ships: i64, fighting: i64, lost: i64 }
+
+@overflow(wrap)
+fn learns(trial: Trial, mut battle: Battle) {
+    let crowd = [battle.sides[0].counts.there, battle.sides[1].counts.there]
+    for side in 0u64..2 {
+        battle.sides[side].lessons.clear()
+        for _ in 0..battle.sides[side].officers.len() { battle.sides[side].lessons.push(Lesson.default()) }
+        let at_ships = from_guns(trial, crowd[side], crowd[1 - side], false)
+        let at_convoys = from_guns(trial, crowd[side], crowd[1 - side], true)
+        for who in trial.first[side]..trial.first[side + 1] {
+            let ship = trial.ships[who]
+            let phase = battle.members[who].phase
+            if ship.admiral != NOBODY {
+                if phase is .Sunk { battle.sides[side].lessons[ship.admiral].lost += 1 }
+                if !(phase is .Away | .Sunk) { battle.sides[side].lessons[ship.admiral].fighting += 1 }
+            }
+            if ship.role == .Convoy || !phase.fighting() { continue }
+            let gained = if battle.members[who].fired_at_convoy is .Some(convoy) { if convoy { at_convoys } else { at_ships } } else { from_flights(trial, sorties(trial, battle, who)) }
+            battle.members[who].fired_at_convoy = .None
+            if ship.admiral != NOBODY { battle.sides[side].lessons[ship.admiral].from_ships += five(gained) }
+            let experience = low(battle.members[who].experience + points(gained, battle.base[who]), trial.rules.learning.most)
+            battle.members[who].experience = experience
+            let level = trial.rules.crew_level(ratio(experience, trial.rules.learning.most))
+            let before = battle.members[who].level
+            if level != before {
+                battle.base[who].add_scaled(Bonuses.from(trial.crews.bonus(trial.rules, before, ship.role)), -SCALE)
+                battle.base[who].add_first(trial.crews.bonus(trial.rules, level, ship.role))
+                battle.members[who].level = level
+                battle.members[who].stale = true
+            }
+        }
+        for at in 0..battle.sides[side].present.len() {
+            let admiral = battle.sides[side].present[at]
+            let lesson = battle.sides[side].lessons[admiral]
+            instructs(trial, side, admiral, lesson, mut battle.sides[side].officers[admiral], mut battle.dice)
+        }
+    }
+}
+
+/// How much of what happens reaches an admiral: his ships that fight among all he has, at most 200.
+@overflow(wrap)
+priv fn attention(rules: Rules, admiral: Admiral, lesson: Lesson) -> i64 {
+    let fleet = low(high(admiral.ships - lesson.lost, lesson.fighting), 200)
+    if fleet <= 0 { return 0 }
+    scaled(rules.attended(admiral.task_forces), scaled(ratio(lesson.fighting * SCALE, fleet * SCALE), rules.command.gain))
+}
+@overflow(wrap)
+priv fn instructs(trial: Trial, side: u64, at: u64, lesson: Lesson, mut officer: Officer, mut dice: Dice) {
+    let rules = trial.rules
+    let admiral = trial.sides[side].admirals[at]
+    if officer.spent >= admiral.costs.len() { return }
+    let bonus = trial.sides[side].country.of(.LeaderExperienceGain) + officer.effect.of(.LeaderExperienceGain)
+    officer.experience += scaled(scaled(bonus + SCALE, rules.command.hourly), attention(rules, admiral, lesson))
+    while officer.spent < admiral.costs.len() && admiral.costs[officer.spent] < officer.experience {
+        officer.experience -= admiral.costs[officer.spent]
+        officer.spent += 1
+        officer.level += 1
+        for _ in 0..rules.command.picks { improves(rules, admiral, mut officer, mut dice) }
+    }
+    officer.experience += scaled(lesson.from_ships, rules.command.from_ships)
+}
+/// One grade more in a skill that still has one, the likelier the more it weighs.
+@overflow(wrap)
+priv fn improves(rules: Rules, admiral: Admiral, mut officer: Officer, mut dice: Dice) {
+    let open: [i64; 4] = [0; 4]
+    let total: i64 = 0
+    for skill in 0u64..4 {
+        if officer.skills[skill] + 1 >= admiral.grades[skill].len() { continue }
+        let usual = if skill < rules.command.weights.len() { rules.command.weights[skill] } else { 0 }
+        open[skill] = high(usual + admiral.weights[skill], 1_000)
+        total += open[skill]
+    }
+    if total <= 0 { return }
+    let rolled = dice.roll()
+    let drawn = scaled(rolled, total)
+    let passed: i64 = 0
+    for skill in 0u64..4 {
+        passed += open[skill]
+        if open[skill] <= 0 || drawn > passed { continue }
+        let grade = officer.skills[skill]
+        officer.skills[skill] = grade + 1
+        officer.improved = true
+        let share = rules.attended(admiral.task_forces)
+        officer.effect.add_scaled(admiral.grades[skill][grade], 0 - share)
+        officer.effect.add_scaled(admiral.grades[skill][grade + 1], share)
+        officer.gained.add_scaled(admiral.grades[skill][grade], 0 - share)
+        officer.gained.add_scaled(admiral.grades[skill][grade + 1], share)
+        return
+    }
+}

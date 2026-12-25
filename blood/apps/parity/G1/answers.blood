@@ -24,7 +24,7 @@ priv struct KeysFile { defaults: std.BTreeMap<str, Option<Vec<settings.keys.Chor
 priv fn held<T: settings.machine.Document + game.json.Serde>(text: Option<str>) -> settings.machine.Restored<T> { if text is .Some(own) { settings.machine.restored<T>(own) } else { .Missing } }
 priv fn started(file: StartFile, catalogue: settings.pages.Catalogue) -> (settings.app.App, Vec<settings.app.AppEffect>) {
     settings.app.App.new(settings.app.Start {
-        catalogue: catalogue.clone(), pages: held(file.pages), settings: held(file.settings), notes: held(file.notes), updates_off: file.updates_off.clone(), content_ready: file.content_ready,
+        catalogue: catalogue.clone(), pages: held(file.pages), settings: held(file.settings), notes: held(file.notes), simulator: .Missing, updates_off: file.updates_off.clone(), content_ready: file.content_ready,
         launch: if file.launch is .Some(launch) { .Some(launch.launch()) } else { .None }, session: folders_of(file.session), set_aside: folders_of(file.set_aside), paths: .Windows, grid: file.grid,
         channel: file.channel,
     })

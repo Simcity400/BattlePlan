@@ -1,0 +1,208 @@
+/// Who is shot at. How much a gunner likes a target depends on the target and on four kinds of gunners only, so the weights are kept for
+/// each ship and changed when she is hit, turns away or hides. Kept with them are their sums, for each sixteen ships and for all, and the
+/// first of the heaviest, so that a shot adds up a handful of numbers where the pull request weighs every enemy. The answer and the one roll
+/// it costs are the same: the first of the heaviest is the favourite, all others follow in the order of the list.
+namespace simulator.battle
+
+/// Where a target stands: screens, capitals, carriers and support ships, convoys, submarines, submarines that turn away.
+const NO_LANE: u8 = 6
+/// Gunners: heavy guns and torpedoes, light guns, then both once more from submarines, which look for convoys.
+priv const GUNNERS: u64 = 4
+priv const BLOCK: u64 = 16
+/// One for each lane and gunner.
+priv const CELLS: u64 = 24
+
+struct Marks {
+    lanes: Vec<u8>
+    /// Four for each ship.
+    weights: Vec<i64>
+    /// By cell, the sums of the weights in each block, and of all.
+    sums: Vec<i64>, totals: [i64; 24]
+    /// By cell, the heaviest weight and the first ship that has it, or 0 and `NOBODY`.
+    heaviest: [i64; 24], favourites: [u64; 24]
+}
+fn Marks.new() -> Marks { Marks { lanes: [], weights: [], sums: [], totals: [0; 24], heaviest: [0; 24], favourites: [NOBODY; 24] } }
+/// Nobody to shoot at among so many ships.
+fn Marks.clear(mut marks: Marks, ships: u64) {
+    marks.lanes.clear()
+    marks.weights.clear()
+    marks.sums.clear()
+    for _ in 0..ships {
+        marks.lanes.push(NO_LANE)
+        for _ in 0u64..GUNNERS { marks.weights.push(0) }
+    }
+    for _ in 0..(ships + BLOCK - 1) / BLOCK * CELLS { marks.sums.push(0) }
+    marks.totals = [0; 24]
+    marks.heaviest = [0; 24]
+    marks.favourites = [NOBODY; 24]
+}
+/// Looks for the favourite of a cell among all ships.
+priv fn Marks.look(mut marks: Marks, lane: u8, gunner: u64) {
+    let (best, first): (i64, u64) = (0, NOBODY)
+    for at in 0..marks.lanes.len() {
+        if marks.lanes[at] == lane && marks.weights[at * GUNNERS + gunner] > best {
+            best = marks.weights[at * GUNNERS + gunner]
+            first = at
+        }
+    }
+    let cell = lane.to_u64() * GUNNERS + gunner
+    marks.heaviest[cell] = best
+    marks.favourites[cell] = first
+}
+@overflow(wrap)
+fn Marks.set(mut marks: Marks, at: u64, lane: u8, weights: [i64; 4]) {
+    let was = marks.lanes[at]
+    if was == NO_LANE && lane == NO_LANE { return }
+    let block = at / BLOCK * CELLS
+    marks.lanes[at] = lane
+    for gunner in 0u64..GUNNERS {
+        let (before, now) = (marks.weights[at * GUNNERS + gunner], weights[gunner])
+        marks.weights[at * GUNNERS + gunner] = now
+        if was != NO_LANE {
+            let cell = was.to_u64() * GUNNERS + gunner
+            marks.sums[block + cell] -= before
+            marks.totals[cell] -= before
+            // The favourite has gone or weighs less: somebody else may be it now.
+            if marks.favourites[cell] == at && (lane != was || now < before) { marks.look(was, gunner) }
+        }
+        if lane == NO_LANE { continue }
+        let cell = lane.to_u64() * GUNNERS + gunner
+        marks.sums[block + cell] += now
+        marks.totals[cell] += now
+        if now > marks.heaviest[cell] || (now > 0 && now == marks.heaviest[cell] && at < marks.favourites[cell]) {
+            marks.heaviest[cell] = now
+            marks.favourites[cell] = at
+        }
+    }
+}
+
+/// Weighs a ship as a target again, after her phase, her strength or who sees her has changed.
+fn weighs(trial: Trial, mut battle: Battle, who: u64) {
+    let ship = trial.ships[who]
+    let phase = battle.members[who].phase
+    let at = who - trial.first[ship.side]
+    if !phase.fighting() || (ship.role == .Submarine && battle.members[who].revealed == 0) {
+        battle.sides[ship.side].marks.set(at, NO_LANE, [0; 4])
+        return
+    }
+    let whole = strength_ratio(battle.members[who])
+    let weights: [i64; 4] = [0; 4]
+    for gunner in 0u64..GUNNERS { weights[gunner] = weight(ship.role, phase, whole, gunner) }
+    battle.sides[ship.side].marks.set(at, lane(ship.role, phase), weights)
+}
+priv fn lane(role: Role, phase: Phase) -> u8 {
+    match role {
+        .Screen => 0
+        .Capital => 1
+        .Carrier | .Support => 2
+        .Convoy => 3
+        .Submarine => if phase is .Escaping { 5 } else { 4 }
+    }
+}
+/// How much a gunner likes a target. Submarines are liked as if there were depth charges; without them their lanes are left out.
+@overflow(wrap)
+fn weight(role: Role, phase: Phase, strength_ratio: i64, gunner: u64) -> i64 {
+    let light = gunner & 1 == 1
+    let (interest, hurt): (i64, i64) = (0, 2 * SCALE - strength_ratio)
+    match role {
+        .Convoy => {
+            let base = if gunner >= 2 { 4_000_000 } else { 400_000 }
+            interest = if light { base } else { base * 15 }
+            hurt = scaled(SCALE - strength_ratio, 1_000_000) + SCALE
+        }
+        .Capital => { interest = if light { 200_000 } else { 3_000_000 } }
+        .Screen => { interest = if light { 600_000 } else { 300_000 } }
+        .Submarine => { interest = 400_000 }
+        .Carrier => { interest = if light { SCALE } else { 15 * SCALE } }
+        .Support => { interest = SCALE }
+    }
+    let weight = scaled(hurt, interest)
+    if phase is .Engaged { weight = scaled(weight, 150_000) }
+    if phase is .Escaping { weight = scaled(weight, 50_000) }
+    // Nobody shoots at what weighs nothing.
+    high(weight, 0)
+}
+
+/// One of the ships in `lanes` (a bit for each), the likelier the heavier, or `NOBODY` without a roll when there is none.
+@overflow(wrap)
+fn Marks.choose(marks: Marks, lanes: u32, gunner: u64, mut dice: Dice) -> u64 {
+    let (total, best, favourite): (i64, i64, u64) = (0, 0, NOBODY)
+    // The cells of these lanes, so that no block is asked for the others.
+    let cells: [u64; 6] = [0; 6]
+    let count: u64 = 0
+    for lane in 0u64..6 {
+        if (lanes >> lane.to_u32()) & 1 == 0 { continue }
+        let cell = lane * GUNNERS + gunner
+        cells[count] = cell
+        count += 1
+        total += marks.totals[cell]
+        let heaviest = marks.heaviest[cell]
+        if heaviest > best || (heaviest == best && marks.favourites[cell] < favourite) {
+            best = heaviest
+            favourite = marks.favourites[cell]
+        }
+    }
+    if best == 0 { return NOBODY }
+    let rolled = dice.roll()
+    let drawn = scaled(rolled, total)
+    let reached = best
+    if reached >= drawn { return favourite }
+    let own_block = favourite / BLOCK
+    for block in 0..marks.sums.len() / CELLS {
+        let sum: i64 = if block == own_block { 0 - best } else { 0 }
+        for at in 0..count { sum += marks.sums[block * CELLS + cells[at]] }
+        if reached + sum < drawn {
+            reached += sum
+            continue
+        }
+        for at in block * BLOCK..std.num.min(block * BLOCK + BLOCK, marks.lanes.len()) {
+            if at == favourite || !marks.is_in(at, lanes) { continue }
+            reached += marks.weights[at * GUNNERS + gunner]
+            if drawn <= reached { return at }
+        }
+    }
+    favourite
+}
+@inline
+priv fn Marks.is_in(marks: Marks, at: u64, lanes: u32) -> bool { (lanes >> marks.lanes[at].to_u32()) & 1 != 0 }
+
+/// The enemy as a side sees it at the beginning of its round: how many of each kind can be seen, how many hunt submarines, and how
+/// many don't turn away.
+@derive(Copy, Default)
+struct Seen { capitals: i64, screens: i64, rear: i64, hunters: i64, engaged: i64 }
+
+/// The lanes a ship aims at with one weapon. Torpedoes roll for how far they get, also when nobody is there.
+@overflow(wrap)
+fn reach(trial: Trial, mut battle: Battle, who: u64, weapon: u64, seen: Seen, depth_charges: i64) -> u32 {
+    let ship = trial.ships[who]
+    let hunting = ship.role == .Submarine
+    // 1 for the front, 2 for the battle line, 3 for the rear.
+    let farthest: u64 = 3
+    if weapon == HEAVY { farthest = if seen.capitals == 0 || seen.screens == 0 { 3 } else { 2 } }
+    else if weapon == LIGHT { farthest = if seen.screens != 0 { 1 } else if seen.capitals != 0 { 2 } else { 3 } }
+    else {
+        let cover = battle.sides[1 - ship.side].cover
+        let penetration = valued(trial, battle, who, .TorpedoPenetration)
+        let (capitals, rear) = (cover.capitals, cover.rear)
+        if ship.role != .Convoy && penetration != 0 {
+            capitals = high(SCALE - scaled(high(SCALE - capitals, 0), penetration + SCALE), 0)
+            rear = high(SCALE - scaled(high(SCALE - rear, 0), penetration + SCALE), 0)
+        }
+        let rolled = battle.dice.roll()
+        farthest = if capitals >= rolled { 1 } else if rear < rolled { 3 } else { 2 }
+    }
+    let closest: u64 = 1
+    if hunting {
+        let careful = ship.risk == .DoNotEngage || ship.risk == .Low
+        if careful && seen.rear > 0 { closest = 3 }
+        else if (careful || ship.risk == .Medium) && seen.capitals + seen.rear > 0 { closest = 2 }
+    }
+    let lanes: u32 = 0
+    if closest <= 1 { lanes = lanes | 1 }
+    if closest <= 2 && farthest >= 2 { lanes = lanes | 2 }
+    if farthest >= 3 { lanes = lanes | 12 }
+    // Under water only depth charges reach, but submarines also see others that turn away.
+    if depth_charges >= 1 && weapon == LIGHT { lanes = lanes | 48 }
+    if depth_charges >= 1 && hunting { lanes = lanes | 32 }
+    lanes
+}

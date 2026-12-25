@@ -1,0 +1,361 @@
+/// The navies with which countries begin: out of a country's start its ships, designs, doctrines, admirals and planes as a setup has them.
+namespace simulator.lab
+
+/// What navies are made with.
+@derive(Copy)
+struct Quarters {
+    own: view simulator.loadout.Content
+    wording: Wording
+    conditions: Conditions
+    ready: view Ready
+    /// The files that the starts come from, and what of them starts stand on.
+    layers: content.layers.Layers
+    library: view simulator.loadout.history.Library
+    beginnings: view Beginnings
+}
+
+/// What a navy is made of.
+struct Muster {
+    nation: naval.setup.Nation
+    /// The one who leads first.
+    admirals: Vec<naval.setup.Commander>
+    /// Planes by the name of the carrier they stand on, or without one for all carriers together.
+    wings: Vec<(Option<str>, naval.setup.AirGroup)>
+    /// For each task force the fleet it is in.
+    fleets: Vec<u64>
+    /// What of the start could not be followed. Sorted.
+    notes: Vec<str>
+    /// For each design of the country.
+    drawn: Vec<Judged>
+}
+/// What a design is, and its price and the room for planes without what its country adds. None for what can't be worked out.
+struct Judged { role: Option<naval.setup.Role>, price: Option<i64>, room: Option<i64> }
+fn Judged.of(own: simulator.loadout.Content, design: naval.setup.Design) -> Judged {
+    let role: Option<naval.setup.Role> = if (try own.sails(design)) is .Ok(unit) { .Some(unit.kind.role) } else { .None }
+    let judged = Judged { role, price: .None, room: .None }
+    if (try own.stats(design)) is .Ok(stats) {
+        judged.price = stats.get_cloned(content.script.equipment_stats.BUILD_COST_IC_STAT)
+        judged.room = .Some(stats.get_cloned(content.script.equipment_stats.CARRIER_SIZE_STAT) ?? 0)
+    }
+    judged
+}
+
+fn Quarters.country(quarters: Quarters, start: simulator.loadout.history.Start) -> str {
+    let own: view simulator.loadout.history.Start = start
+    quarters.wording.first(look(start.tag, .Some(own))) ?? start.tag.clone()
+}
+priv fn Quarters.converted(quarters: Quarters, made: simulator.loadout.history.StartDesign) -> naval.setup.Design {
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    made.modules.for_each { slot, module => if !std.text.eq_ignore_ascii_case(module, "empty") { modules.insert(slot.clone(), std.text.ascii_lower_str(module)) } }
+    let upgrades: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    made.upgrades.for_each { upgrade, level => if level > 0 { upgrades.insert(std.text.ascii_lower_str(upgrade), level) } }
+    let maker: Option<naval.setup.Maker> = if made.maker is .Some(organisation) { .Some(naval.setup.Maker { organisation: organisation.clone(), traits: std.BTreeSet.new() }) } else { .None }
+    naval.setup.Design { name: quarters.wording.name(made.name), hull: std.text.ascii_lower_str(made.hull), modules, upgrades, maker, built_as: .None, apart: std.BTreeMap.new(), drawn: [] }
+}
+/// The design of a ship: that of the country it is from, or the own one of that name, or else the hull's standard one. None for a hull that
+/// the files don't have.
+priv fn Quarters.design(quarters: Quarters, day: u64, start: simulator.loadout.history.Start, ship: simulator.loadout.history.StartShip, mut notes: std.BTreeSet<str>) -> Option<naval.setup.Design> fails { content.Failure } {
+    if ship.design is .Some(name) {
+        if ship.designer != start.tag && quarters.beginnings.at(ship.designer, day)? is .Some(other) && other.design(ship.hull, name) is .Some(made) { return .Some(quarters.converted(made)) }
+        if start.design(ship.hull, name) is .Some(made) { return .Some(quarters.converted(made)) }
+    }
+    let .Some(hull) = quarters.own.library.equipment.named(ship.hull) else {
+        let _ = notes.insert("${ship.name} has the hull ${ship.hull}, which is not in these files, so it is left out")
+        return .None
+    }
+    let key = lower(hull.name)
+    let standard = quarters.wording.name(key)
+    let name = standard.clone()
+    if ship.design is .Some(wanted) {
+        name = quarters.wording.name(wanted)
+        let _ = notes.insert("These files hold no $name design for the $standard hull, so its ships use the standard one")
+    }
+    match (try default_modules(quarters.own, hull)) {
+        .Ok(modules) => .Some(naval.setup.Design { name, hull: key, modules: modules.clone(), upgrades: std.BTreeMap.new(), maker: .None, built_as: .None, apart: std.BTreeMap.new(), drawn: [] })
+        .Err(refused) => {
+            let _ = notes.insert("$name: ${refused.why}")
+            .None
+        }
+    }
+}
+
+/// The doctrines of one folder, with the rewards that the mastery at the start has reached.
+@overflow(wrap)
+priv fn Quarters.doctrine(quarters: Quarters, school: simulator.loadout.history.School, mut notes: std.BTreeSet<str>) -> naval.setup.Doctrine {
+    let tracks: std.BTreeMap<str, naval.setup.Track> = std.BTreeMap.new()
+    let standard: Option<i64> = try quarters.own.defines.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY")
+    for (_, name) in school.subdoctrines.entries_cloned() {
+        let .Some(held) = quarters.own.doctrines.tactic_sources.sub.get_view(content.parser.Token.c_str(name)) else { continue }
+        if held.tracks.is_empty() || held.tracks[0].is_rejected() { continue }
+        let mastery = school.mastery.get_cloned(name) ?? 0
+        let (needed, rewards) = (0i64, 0u8)
+        for reward in held.rewards {
+            let step: Option<i64> = if reward.mastery == 0 { standard } else { .Some(reward.mastery) }
+            let .Some(more) = step else {
+                let _ = notes.insert("The game's standard mastery for a doctrine reward could not be read")
+                break
+            }
+            needed += more
+            if needed > mastery { break }
+            rewards += 1
+        }
+        tracks.insert(held.tracks[0].key(), naval.setup.Track { subdoctrine: std.text.ascii_lower_str(name), rewards })
+    }
+    naval.setup.Doctrine { grand: .Some(std.text.ascii_lower_str(school.grand)), tracks }
+}
+
+priv fn Quarters.commander(quarters: Quarters, admiral: simulator.loadout.history.Admiral) -> naval.setup.Commander {
+    // A sprite of the game, or the path of a picture.
+    let portrait: Option<str> = if admiral.portrait is .Some(name) { .Some(facts.shared.portrait(if name.starts_with("GFX_") { 0 } else { 1 }, name, "").handle) } else { .None }
+    naval.setup.Commander {
+        token: .Some(admiral.token.clone()), name: quarters.wording.name(admiral.name), portrait, level: admiral.skill, experience: 0, fleet_ships: 0, fleet_task_forces: 0, rests: 0
+        attack: admiral.attack, defence: admiral.defence, maneuvering: admiral.maneuvering, coordination: admiral.coordination, traits: [std.text.ascii_lower_str(held) for held in admiral.traits]
+    }
+}
+/// The best first: one who is there for sure, then by his level, by all his skills, and by his name in the files.
+@overflow(wrap)
+priv fn seniority(admiral: simulator.loadout.history.Admiral) -> (bool, i32, i32, str) {
+    let skills = admiral.attack + admiral.defence + admiral.maneuvering + admiral.coordination
+    (!admiral.conditions.is_empty(), 0 - admiral.skill, 0 - skills, admiral.token.clone())
+}
+priv fn Quarters.admirals(quarters: Quarters, start: simulator.loadout.history.Start) -> Vec<naval.setup.Commander> {
+    let leaders: Vec<view simulator.loadout.history.Admiral> = []
+    for token in start.admirals {
+        if quarters.own.library.admirals.get_view(token) is .Some(known) {
+            let one: view simulator.loadout.history.Admiral = known
+            leaders.push(one)
+        }
+    }
+    for at in 0..start.created_admirals.len() {
+        let one: view simulator.loadout.history.Admiral = start.created_admirals[at]
+        leaders.push(one)
+    }
+    leaders.sort_by_key { one => seniority(one) }
+    [quarters.commander(one) for one in leaders]
+}
+
+/// A row of equal ships whose design was looked up already.
+priv struct Known { design: Option<str>, hull: str, designer: str, place: Option<u64> }
+/// The place of the ship's design among those of the country, which it is added to if it is new.
+priv fn Quarters.place_of(quarters: Quarters, day: u64, start: simulator.loadout.history.Start, ship: simulator.loadout.history.StartShip, mut nation: naval.setup.Nation, mut made: Vec<naval.setup.Design>, mut known: Vec<Known>, mut notes: std.BTreeSet<str>) -> Option<u64> fails { content.Failure } {
+    // The note for a hull that is not there names the ship, so such a one is looked up for each.
+    if known.find_index({ held => held.place.is_some() && held.design == ship.design && held.hull == ship.hull && held.designer == ship.designer }) is .Some(at) { return known[at].place }
+    let .Some(design) = quarters.design(day, start, ship, mut notes)? else { return .None }
+    let place = made.find_index({ held => held == design }) ?? made.len()
+    if place == made.len() {
+        let name = nation.unused_name(design.name)
+        nation.designs.push(naval.setup.Design { name, ..design.clone() })
+        made.push(design)
+    }
+    known.push(Known { design: ship.design.clone(), hull: ship.hull.clone(), designer: ship.designer.clone(), place: .Some(place) })
+    .Some(place)
+}
+
+fn Quarters.muster(quarters: Quarters, day: u64, start: simulator.loadout.history.Start) -> Muster needs { content.Reading } fails { content.Failure } {
+    let notes: std.BTreeSet<str> = std.BTreeSet.new()
+    for note in start.skipped { if !note.ends_with("which holds nothing this reads") { let _ = notes.insert(note.clone()) } }
+    let doctrine = naval.setup.Doctrine.usual()
+    let other_doctrines: Vec<naval.setup.Doctrine> = []
+    // The first naval one counts; there is one for each folder.
+    let has_naval = false
+    for school in start.doctrines {
+        if !school.naval {
+            other_doctrines.push(quarters.doctrine(school, mut notes))
+        } else if !has_naval {
+            has_naval = true
+            doctrine = quarters.doctrine(school, mut notes)
+        }
+    }
+    let ideas: std.BTreeSet<str> = std.BTreeSet.new()
+    for idea in start.ideas { let _ = ideas.insert(idea.clone()) }
+    let nation = naval.setup.Nation {
+        tag: start.tag.clone(), technologies: start.technologies.clone(), doctrine, other_doctrines, ideas, bonuses: start.bonuses.clone(), targets: std.BTreeMap.new(), designs: [], forces: [], planes: [], headquarters: [], convoys: []
+    }
+    let fleets: Vec<u64> = []
+    // The designs as they were found; those of the country have names of their own.
+    let made: Vec<naval.setup.Design> = []
+    let known: Vec<Known> = []
+    let unstated: u64 = 0
+    for fleet in 0..start.fleets.len() {
+        for force in start.fleets[fleet].forces {
+            let groups: Vec<naval.setup.Group> = []
+            for ship in force.ships {
+                if ship.experience is .None { unstated += 1 }
+                let .Some(design) = quarters.place_of(day, start, ship, mut nation, mut made, mut known, mut notes)? else { continue }
+                let name = quarters.wording.name(ship.name)
+                let experience = ship.experience ?? naval.setup.TRAINED
+                let at = groups.find_index({ held => held.design == design && held.experience == experience && held.pride == ship.pride }) ?? groups.len()
+                if at == groups.len() {
+                    groups.push(naval.setup.Group { names: [name], pride: ship.pride, ..naval.setup.Group.fresh(design, 1, experience) })
+                } else {
+                    groups[at].count += 1
+                    groups[at].names.push(name)
+                }
+            }
+            if groups.is_empty() { continue }
+            fleets.push(fleet)
+            nation.forces.push(naval.setup.TaskForce { name: quarters.wording.name(force.name), ships: groups, ..naval.setup.TaskForce.usual() })
+        }
+    }
+    if unstated > 0 { let _ = notes.insert("$unstated of its ships state no experience, so they are set to trained") }
+    let drawn = [Judged.of(quarters.own, design) for design in nation.designs]
+    let wings = quarters.wings(day, start, nation, drawn, mut notes)?
+    let admirals = quarters.admirals(start)
+    if admirals.is_empty() { let _ = notes.insert("It starts with no admiral") }
+    Muster { nation, admirals, wings, fleets, notes: notes.to_vec_cloned(), drawn }
+}
+
+/// The planes aboard: those of the air order of battle, or else the newest carrier planes that the country has researched, half of them
+/// fighters.
+@overflow(wrap)
+priv fn Quarters.wings(quarters: Quarters, day: u64, start: simulator.loadout.history.Start, nation: naval.setup.Nation, drawn: [Judged], mut notes: std.BTreeSet<str>) -> Vec<(Option<str>, naval.setup.AirGroup)> needs { content.Reading } fails { content.Failure } {
+    let increment = quarters.own.defines.int32("NAir", "CARRIER_SIZE_STAT_INCREMENT")?.to_i64()
+    let room: i64 = 0
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for force in nation.forces {
+        for group in force.ships {
+            if drawn[group.design].role != .Some(.Carrier) { continue }
+            let .Some(size) = drawn[group.design].room else { continue }
+            room += size / naval.setup.SCALE * increment * group.count.to_i64()
+            for name in group.names { let _ = names.insert(name.clone()) }
+        }
+    }
+    let held: Vec<(Option<str>, naval.setup.AirGroup)> = []
+    if names.is_empty() { return held }
+    let read = flights_of(quarters.layers, quarters.library, quarters.conditions, start.tag, quarters.beginnings.days[day])?
+    let missing = "its air order of battle puts none aboard"
+    match move read {
+        .Ok(flights) => {
+            for flight in flights {
+                if !names.contains(flight.base) { continue }
+                match quarters.wing(day, start, flight)? {
+                    .Ok(group) => held.push((.Some(flight.base.clone()), group.clone()))
+                    .Err(refused) => { let _ = notes.insert("${flight.equipment} on ${flight.base}: ${refused.why}") }
+                }
+            }
+            if !held.is_empty() { return held }
+        }
+        .Err(why) => { missing = why }
+    }
+    let half = room / 2
+    let planes: i32 = if half.to_i32().to_i64() == half { half.to_i32() } else { 0 }
+    for task in [simulator.loadout.Task.Fighter, .NavalBomber] {
+        if quarters.ready.newest(task, nation.technologies) is .Some(plane) { held.push((.None, naval.setup.AirGroup { planes, ..plane.group.clone() })) }
+    }
+    let _ = notes.insert(if held.is_empty() { "Its carriers have no planes: $missing, and it has researched no carrier plane" } else { "Its carriers are filled with its newest carrier planes: $missing" })
+    held
+}
+/// The newest plane for a task that flies from carriers and that these technologies bring; of several the last.
+priv fn Ready.newest(ready: Ready, task: simulator.loadout.Task, technologies: std.BTreeSet<str>) -> Option<view naval.setup.Plane> from { ready } {
+    let best: Option<u64> = .None
+    for at in 0..ready.planes.len() {
+        if ready.planes[at].task != task || !ready.planes[at].plane.group.carrier { continue }
+        let is_known = if ready.planes[at].technology is .Some(technology) { technologies.contains(technology) } else { false }
+        if !is_known || best is .Some(held) && year_order(ready.planes[at].plane.year) < year_order(ready.planes[held].plane.year) { continue }
+        best = .Some(at)
+    }
+    if best is .Some(at) { .Some(ready.planes[at].plane) } else { .None }
+}
+/// A wing of an air order of battle, or why there is none.
+priv fn Quarters.wing(quarters: Quarters, day: u64, start: simulator.loadout.history.Start, flight: Flight) -> Result<naval.setup.AirGroup, content.Refused> fails { content.Failure } {
+    let lender: view simulator.loadout.history.Start = start
+    if flight.owner != start.tag && quarters.beginnings.at(flight.owner, day)? is .Some(other) { lender = other }
+    let made: Option<naval.setup.Design> = .None
+    if flight.design is .Some(name) && lender.design(flight.equipment, name) is .Some(own) { made = .Some(quarters.converted(own)) }
+    let built = try quarters.built(flight.equipment, made)
+    match move built {
+        .Ok(group) => {
+            let name = if flight.design is .Some(wanted) { quarters.wording.name(wanted) } else { group.name.clone() }
+            .Ok(naval.setup.AirGroup { name, planes: flight.planes, carrier: true, ..group })
+        }
+        .Err(refused) => .Err(refused)
+    }
+}
+/// A wing by its design, or else as the catalogue has the plane, or else with the modules that the plane has from the start.
+priv fn Quarters.built(quarters: Quarters, equipment: str, made: Option<naval.setup.Design>) -> naval.setup.AirGroup fails { content.Refused } {
+    let nothing: Vec<(u64, i64)> = []
+    if made is .Some(design) {
+        let designer = quarters.own.maker_bonuses(design)?
+        return quarters.own.air_group(design.name, simulator.loadout.Drawing { key: equipment, modules: design.modules, upgrades: design.upgrades, bonuses: nothing, designer }, false)?
+    }
+    if quarters.ready.plane(equipment) is .Some(plane) { return plane.group.clone() }
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if quarters.own.library.equipment.named(equipment) is .Some(known) { modules = default_modules(quarters.own, known)? }
+    let upgrades: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    quarters.own.air_group(quarters.wording.name(equipment), simulator.loadout.Drawing { key: equipment, modules, upgrades, bonuses: nothing, designer: nothing }, false)?
+}
+
+fn Muster.role(muster: Muster, group: naval.setup.Group) -> Option<naval.setup.Role> { if group.design < muster.drawn.len() { muster.drawn[group.design].role } else { .None } }
+/// What the ships of a task force cost.
+@overflow(wrap)
+fn Muster.cost(muster: Muster, force: naval.setup.TaskForce) -> i64 {
+    let sum: i64 = 0
+    for group in force.ships { if group.design < muster.drawn.len() && muster.drawn[group.design].price is .Some(price) { sum += price / 1_000 * group.count.to_i64() } }
+    sum
+}
+/// A side with the task forces at these places, going up. Only their designs come along, and the planes of their carriers.
+@overflow(wrap)
+fn Muster.side(muster: Muster, chosen: [u64]) -> naval.setup.Side {
+    let held: view naval.setup.Nation = muster.nation
+    let nation = naval.setup.Nation {
+        tag: held.tag.clone(), technologies: held.technologies.clone(), doctrine: held.doctrine.clone(), other_doctrines: held.other_doctrines.clone(), ideas: held.ideas.clone(), bonuses: held.bonuses.clone(), targets: held.targets.clone()
+        designs: [], forces: [], planes: [], headquarters: held.headquarters.clone(), convoys: held.convoys.clone()
+    }
+    // Where each design of the country has gone.
+    let moved: Vec<Option<u64>> = Vec.filled(held.designs.len(), .None)
+    let aboard: std.BTreeSet<str> = std.BTreeSet.new()
+    let (carriers, all): (i64, i64) = (0, 0)
+    for at in 0..held.forces.len() {
+        let decks: u32 = 0
+        for group in held.forces[at].ships { if muster.role(group) == .Some(.Carrier) { decks += group.count } }
+        all += decks.to_i64()
+        if !is_among(chosen, at) { continue }
+        carriers += decks.to_i64()
+        for group in held.forces[at].ships { for name in group.names { let _ = aboard.insert(name.clone()) } }
+        let force = held.forces[at].clone()
+        for group in mut force.ships {
+            let place = moved[group.design] ?? nation.designs.len()
+            if place == nation.designs.len() {
+                nation.designs.push(held.designs[group.design].clone())
+                moved[group.design] = .Some(place)
+            }
+            group.design = place
+        }
+        nation.forces.push(force)
+    }
+    for (ship, group) in muster.wings {
+        let share: i32 = 0
+        if ship is .Some(name) {
+            if aboard.contains(name) { share = group.planes }
+        } else {
+            let part = group.planes.to_i64() * carriers / std.num.max(all, 1)
+            if part.to_i32().to_i64() == part { share = part.to_i32() }
+        }
+        if share != 0 { add_planes(mut nation.planes, group, share) }
+    }
+    let commander = if muster.admirals.is_empty() { naval.setup.Commander.usual() } else { muster.admirals[0].clone() }
+    naval.setup.Side { nations: [nation], commander, admirals: muster.admirals.clone(), ..naval.setup.Side.usual() }
+}
+priv fn is_among(chosen: [u64], at: u64) -> bool {
+    for one in chosen { if one == at { return true } }
+    false
+}
+/// Puts so many planes of a kind to those of the same kind.
+@overflow(wrap)
+fn add_planes(mut groups: Vec<naval.setup.AirGroup>, group: naval.setup.AirGroup, planes: i32) {
+    let probe = group.clone()
+    for at in 0..groups.len() {
+        probe.planes = groups[at].planes
+        if groups[at] == probe {
+            groups[at].planes += planes
+            return
+        }
+    }
+    probe.planes = planes
+    groups.push(probe)
+}
+/// All of it as the navy of a country.
+fn Muster.navy(muster: Muster, year: i32) -> naval.setup.Navy {
+    let every: Vec<u64> = [at for at in 0..muster.nation.forces.len()]
+    naval.setup.Navy { tag: muster.nation.tag.clone(), year, side: muster.side(every), admirals: muster.admirals.clone(), notes: muster.notes.clone() }
+}

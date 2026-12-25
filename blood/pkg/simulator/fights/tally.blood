@@ -1,0 +1,193 @@
+/// What came of many battles, added up in whole numbers. Fractions are made of them at the very end, in the order of the seeds, because
+/// their sums depend on the order.
+namespace simulator.fights
+
+@derive(Eq)
+struct Tally {
+    battles: u32
+    /// Battles in which nobody won, and hunts that led to none.
+    draws: u32
+    wins: [u32; 2]
+    hours: i64
+    /// Hours of looking before the battles.
+    met_after: i64
+    sides: [SideTally; 2]
+    classes: [Vec<ClassTally>; 2]
+    /// The battles that took place, in the order of their seeds once `Run.fight` is done.
+    fought: Vec<Fought>
+}
+@derive(Copy, Eq)
+struct Fought { seed: u32, lost: [i64; 2], winner: Option<u64> }
+/// `sunk`, `capitals`, `escaped` and `present` are ships, without convoys; `dealt` and `received` are by `Cause`.
+@derive(Copy, Eq, Default)
+struct SideTally {
+    sunk: u64, convoys: u64, capitals: u64, escaped: u64, present: u64, planes: i64, dealt: [i64; 6] = [0; 6], least_screening: i64, positioning: i64
+    /// How often the side attacked, and how often it saw somebody and ran.
+    attacked: u32, declined: u32
+}
+@derive(Copy, Eq, Default)
+struct ClassTally { sunk: u64, dealt: [i64; 6] = [0; 6], received: [i64; 6] = [0; 6] }
+
+fn Tally.new() -> Tally {
+    Tally { battles: 0, draws: 0, wins: [0; 2], hours: 0, met_after: 0, sides: [SideTally.default(), SideTally.default()], classes: [[], []], fought: [] }
+}
+/// Begins anew, for so many classes on each side, and keeps the memory.
+fn Tally.clear(mut tally: Tally, classes: [u64; 2]) {
+    tally.battles = 0
+    tally.draws = 0
+    tally.wins = [0; 2]
+    tally.hours = 0
+    tally.met_after = 0
+    for side in 0u64..2 {
+        tally.sides[side] = SideTally.default()
+        tally.classes[side].clear()
+        for _ in 0..classes[side] { tally.classes[side].push(ClassTally.default()) }
+    }
+    tally.fought.clear()
+}
+fn Tally.of(classes: [u64; 2]) -> Tally {
+    let tally = Tally.new()
+    tally.clear(classes)
+    tally
+}
+
+@overflow(wrap)
+priv fn raise(mut held: [i64; 6], more: [i64; 6]) { for at in 0u64..6 { held[at] += more[at] } }
+
+/// Adds one battle. `ships` are those of its board.
+@overflow(wrap)
+fn Tally.count(mut tally: Tally, ships: [Vec<Counted>; 2], outcome: simulator.battle.Outcome) {
+    tally.battles += 1
+    for sighting in outcome.contact.sightings {
+        if sighting.choice is .Runs {
+            tally.sides[sighting.side].declined += 1
+            break
+        }
+    }
+    if !outcome.fought {
+        tally.draws += 1
+        return
+    }
+    if outcome.contact.engagement is .Some(met) {
+        tally.met_after += met.hours.to_i64()
+        tally.sides[met.attacker].attacked += 1
+    }
+    tally.hours += outcome.hours.to_i64()
+    tally.fought.push(Fought { seed: outcome.seed, lost: outcome.lost_cost, winner: outcome.winner })
+    if outcome.winner is .Some(side) { tally.wins[side] += 1 } else { tally.draws += 1 }
+    for side in 0u64..2 {
+        tally.sides[side].planes += outcome.lost_planes[side].to_i64()
+        tally.sides[side].least_screening += outcome.least_cover[side]
+        tally.sides[side].positioning += outcome.first_position[side]
+        for at in 0..outcome.fates[side].len() {
+            let ship = ships[side][at]
+            // What a ship received the other side dealt.
+            raise(mut tally.sides[1 - side].dealt, outcome.fates[side][at].received)
+            tally.sides[side].count(ship.kind, outcome.fates[side][at].phase)
+            if ship.class != NO_CLASS { tally.classes[side][ship.class].count(outcome.fates[side][at]) }
+        }
+    }
+}
+priv fn SideTally.count(mut held: SideTally, kind: Kind, phase: simulator.battle.Phase) {
+    let is_sunk = phase is .Sunk
+    if kind == .Convoy {
+        if is_sunk { held.convoys += 1 }
+        return
+    }
+    if is_sunk { held.sunk += 1 }
+    if is_sunk && kind == .Capital { held.capitals += 1 }
+    if phase is .Escaped { held.escaped += 1 }
+    if !(phase is .Away) { held.present += 1 }
+}
+priv fn ClassTally.count(mut held: ClassTally, fate: simulator.battle.Fate) {
+    if fate.phase is .Sunk { held.sunk += 1 }
+    raise(mut held.dealt, fate.dealt)
+    raise(mut held.received, fate.received)
+}
+
+/// Adds the battles of another one of the same board. The battles stand behind those that were there.
+@overflow(wrap)
+fn Tally.add(mut tally: Tally, more: Tally) {
+    tally.battles += more.battles
+    tally.draws += more.draws
+    tally.hours += more.hours
+    tally.met_after += more.met_after
+    for side in 0u64..2 {
+        tally.wins[side] += more.wins[side]
+        tally.sides[side].add(more.sides[side])
+        for at in 0..tally.classes[side].len() {
+            tally.classes[side][at].sunk += more.classes[side][at].sunk
+            raise(mut tally.classes[side][at].dealt, more.classes[side][at].dealt)
+            raise(mut tally.classes[side][at].received, more.classes[side][at].received)
+        }
+    }
+    for held in more.fought { tally.fought.push(held) }
+}
+@overflow(wrap)
+priv fn SideTally.add(mut held: SideTally, more: SideTally) {
+    held.sunk += more.sunk
+    held.convoys += more.convoys
+    held.capitals += more.capitals
+    held.escaped += more.escaped
+    held.present += more.present
+    held.planes += more.planes
+    held.least_screening += more.least_screening
+    held.positioning += more.positioning
+    held.attacked += more.attacked
+    held.declined += more.declined
+    raise(mut held.dealt, more.dealt)
+}
+
+/// From five digits after the point to a fraction and back. Halves go away from 0.
+fn plain(value: i64) -> f64 { value.to_f64() / 100_000.0 }
+fn fixed(value: f64) -> i64 { (value * 100_000.0).round().to_i64() }
+
+/// A sum over all battles as what one battle brings.
+fn Tally.each(tally: Tally, total: f64) -> f64 { total / std.num.max(tally.battles, 1).to_f64() }
+/// How far the chance of side 0 may be off, nineteen times out of twenty.
+fn Tally.margin(tally: Tally) -> f64 {
+    let count = std.num.max(tally.battles, 1).to_f64()
+    let share = tally.wins[0].to_f64() / count
+    1.96 * (share * (1.0 - share) / count).sqrt()
+}
+fn Tally.win(tally: Tally, side: u64) -> f64 { tally.each(tally.wins[side].to_f64()) }
+fn Tally.lost(tally: Tally, side: u64) -> f64 { tally.each(tally.lost_in_all(side)) }
+fn Tally.capitals(tally: Tally, side: u64) -> f64 { tally.each(tally.sides[side].capitals.to_f64()) }
+fn Tally.convoys(tally: Tally, side: u64) -> f64 { tally.each(tally.sides[side].convoys.to_f64()) }
+
+/// What a side lost in all battles. Without any it is -0, as every empty sum of the Rust app, and its JSON says so.
+priv fn Tally.lost_in_all(tally: Tally, side: u64) -> f64 {
+    let sum: f64 = -0.0
+    for held in tally.fought { sum += plain(held.lost[side]) }
+    sum
+}
+
+/// The seed of the battle that is most like all others: it ends as most do, and both sides lose about what they lose on average. Of
+/// equals the first.
+fn Tally.typical(tally: Tally) -> Option<u32> {
+    let count = std.num.max(tally.fought.len(), 1).to_f64()
+    let mean = [tally.lost_in_all(0) / count, tally.lost_in_all(1) / count]
+    let usual = tally.usual_winner()
+    let found: Option<u32> = .None
+    let nearest: f64 = 0.0
+    for held in tally.fought {
+        let off = (plain(held.lost[0]) - mean[0]).abs() / (mean[0] + 1.0) + (plain(held.lost[1]) - mean[1]).abs() / (mean[1] + 1.0)
+        let away = if held.winner == usual { off } else { off + 1.0 }
+        if found.is_none() || game.number.total_cmp(away, nearest) is .Less {
+            found = .Some(held.seed)
+            nearest = away
+        }
+    }
+    found
+}
+/// Who wins most often. Side 0 comes first where it is as often as anything else, then side 1.
+priv fn Tally.usual_winner(tally: Tally) -> Option<u64> {
+    if tally.wins[0] >= tally.wins[1] && tally.wins[0] >= tally.draws { return .Some(0) }
+    if tally.wins[1] >= tally.draws { .Some(1) } else { .None }
+}
+
+/// The value below which such a share of a sorted list lies.
+fn percentile(sorted: [f64], share: f64) -> f64 {
+    let at = (sorted.len().saturating_sub(1).to_f64() * share).round().to_u64()
+    if at < sorted.len() { sorted[at] } else { 0.0 }
+}

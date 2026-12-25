@@ -1,0 +1,195 @@
+/// Battles made of setups of the made-up navy (`sample_tests.blood`). All numbers are worked out by hand.
+namespace simulator.loadout
+
+/// All sources of a class together: what `explain` tells must be what the ships have.
+priv fn summed(sources: [Source]) -> simulator.battle.Factors {
+    let sum = simulator.battle.Factors.default()
+    for source in sources { for (factor, value) in source.gives { sum.raise(factor, value) } }
+    sum
+}
+
+test "a change reaches everybody, a side or one design" {
+    let everyone: naval.setup.Reach = .Everyone
+    assert applies(everyone, 1, "ZZA", "Anvil") && applies(.Side(1), 1, "ZZA", "Anvil") && !applies(.Side(1), 0, "ZZA", "Anvil") && applies(.Design(0, "ZZA", "Anvil"), 0, "ZZA", "Anvil")
+    assert !applies(.Design(0, "ZZA", "Anvil"), 1, "ZZA", "Anvil") && !applies(.Design(0, "ZZA", "Anvil"), 0, "ZZB", "Anvil") && !applies(.Design(0, "ZZA", "Anvil"), 0, "ZZA", "anvil")
+    assert shown_role(.Submarine) == .Submarine && shown_role(.Convoy) == .Convoy && shown_role(.Support) == .Support
+}
+
+test "a setup becomes ships, bonuses, berths and convoys" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let setup = sample_setup()
+        let drafts = Drafts.new()
+        let battle = assemble(own, setup, mut drafts)?
+        assert battle.problems.is_empty() && battle.unknown.is_empty() && battle.rules == simulator.battle.sample_rules()?
+        let force: view simulator.battle.Force = battle.operation.plan.sides[0]
+        assert [ship.name.clone() for ship in force.ships] == ["Anvil 1", "Anvil 2", "Picket 1", "Picket 2", "Picket 3"]
+        assert battle.berths[0][4] == .Some(Berth { nation: 0, force: 0, group: 1, design: 1, class: 1 }) && [class.unit.clone() for class in battle.classes[0]] == ["zz_battleship", "zz_destroyer"]
+        let ship: view simulator.battle.Ship = force.ships[1]
+        // 200 strength with a half from her type and a tenth from research; 40 of heavy attack with a half from a spirit.
+        assert ship.stats.strength == 32_000_000 && ship.stats.heavy_attack == 6_000_000 && ship.stats.speed == 1_800_000 && ship.stats.cost == 370_000_000 && ship.stats.crew == 90_000_000 && ship.stats.profile_factor == 120_000
+        assert ship.role == .Capital && ship.admiral == .Some(0) && ship.squad == 0 && ship.part_vulnerability == 50_000 && ship.attack_bonus == 10_000 && ship.speed_bonus == -20_000 && ship.exposure == 100_000
+        // 7,000 from a spirit, 3,000 from a trait and 2,000 from a skill; research; the sea.
+        assert ship.factors.of(.Damage) == 12_000 && ship.factors.of(.HitChance) == 13_000 && ship.factors.of(.Detection) == -3_000
+        assert force.builds[ship.build].parts.len() == 2 && force.builds[ship.build].leads.len() == 1 && force.builds[ship.build].leads[0].factors.of(.Damage) == 5_000
+        assert force.admirals.len() == 1 && force.admirals[0].costs == [19_000_000i64, 29_000_000] && force.admirals[0].skills == [2u64, 0, 0, 0] && force.admirals[0].grades[0].len() == 4 && force.admirals[0].task_forces == 1
+        let waters: view simulator.battle.Waters = battle.operation.waters[0]
+        assert waters.stations.len() == 1 && waters.stations[0].ships == simulator.battle.Span { start: 0, end: 5 } && waters.stations[0].led.command.of(.Damage) == 12_000 && waters.stations[0].resting.command.of(.Damage) == 7_000
+        // The other side: a green crew, and convoys behind the warship.
+        let rival: view simulator.battle.Force = battle.operation.plan.sides[1]
+        assert [ship.name.clone() for ship in rival.ships] == ["Anvil 1", "Convoy 1", "Convoy 2", "Convoy 3", "Convoy 4"] && rival.ships[0].factors.of(.Damage) == -17_000 && rival.ships[0].admiral is .None
+        assert rival.ships[1].role == .Convoy && !rival.ships[1].offensive && rival.ships[1].factors.of(.Detection) == -3_000 && battle.berths[1].len() == 5 && battle.berths[1][4] is .None
+        let merchants: view simulator.battle.Merchants = battle.operation.waters[1].convoys[0]
+        assert merchants.hunted.count == 4 && merchants.arrivals == [(0i32, simulator.battle.Span { start: 1, end: 5 })]
+        assert battle.operation.plan.darkness.len() == 24 && battle.operation.plan.darkness[4] == SCALE && battle.operation.plan.darkness[5] == 0 && battle.operation.plan.darkness[21] == SCALE
+        // Told and counted are the same.
+        let told = explain(own, setup, battle, mut drafts)?
+        for side in 0u64..2 {
+            assert told.classes[side].len() == battle.classes[side].len()
+            for at in 0..told.classes[side].len() { assert summed(told.classes[side][at]) == battle.classes[side][at].factors }
+        }
+        assert [source.key.clone() for source in told.classes[0][0]] == ["zz_range_tables", "zz_bold_captains", "attack_skill", "zz_sea_wolf", "zz_deeps"] && told.command[0][0].key == "zz_deeps" && told.command[0].len() == 3
+        assert told.leaders[0].len() == 1 && told.leaders[1].is_empty() && !told.settings.is_empty()
+    }
+}
+
+test "what was worked out before changes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        // Setups that differ from the first in one thing each.
+        let setups: Vec<naval.setup.Setup> = []
+        for change in 0u64..14 {
+            let setup = sample_setup()
+            let nation = setup.sides[0].nations[0].clone()
+            match change {
+                1 => { nation.designs[0].modules.insert("zz_side_slot", "zz_long_gun") }
+                2 => { nation.ideas = std.BTreeSet.new() }
+                3 => { nation.technologies = std.BTreeSet.new() }
+                4 => { nation.doctrine.tracks.insert("zz_gunline_track", naval.setup.Track { subdoctrine: "zz_broadside_school", rewards: 2 }) }
+                5 => { nation.designs[0].apart.insert("max_strength", 10_000) }
+                6 => { nation.designs[0].apart.insert("max_strength", 20_000) }
+                7 => { nation.forces[0].admiral = .Some(naval.setup.Commander { rests: 4, ..marsk() }) }
+                8 => { setup.conditions.terrain = "ocean" }
+                9 => { setup.conditions.sunset = 12 }
+                10 => { setup.edits.push(.Setting(naval.setup.Setting { section: "NMilitary", key: "COMBAT_MINIMUM_TIME", values: [700_000] })) }
+                11 => { setup.conditions.weather = .HeavyRain }
+                12 => { nation.designs[0].hull = "ZZ_Battle_Hull_1" }
+                13 => { nation.designs[1].name = "Wren" }
+                _ => ()
+            }
+            setup.sides[0].nations[0] = nation
+            setups.push(setup)
+        }
+        let used = Drafts.new()
+        for round in 0u64..3 {
+            for setup in setups {
+                let fresh = Drafts.new()
+                let first = assemble(own, setup, mut fresh)?
+                assert assemble(own, setup, mut used)? == first
+                assert explain(own, setup, first, mut used)? == explain(own, setup, first, mut fresh)?
+            }
+            if round == 1 { used.forget_unused() }
+        }
+        // Twice without a question between them: nothing is left.
+        used.forget_unused()
+        used.forget_unused()
+        assert used.designs.is_empty() && used.hashes.is_empty() && used.countries.is_empty() && used.rules.is_empty() && used.admirals.is_empty() && used.nights.is_empty()
+        assert assemble(own, setups[0], mut used)? == assemble(own, setups[0], mut Drafts.new())?
+        let stats = used.stats(own, setups[0].sides[0].nations[0], 0)?.to_vec()
+        assert stats[3] == 6_000_000 && stats[1] == 20_000_000 && (try used.stats(own, setups[0].sides[0].nations[0], 9)) is .Err(_)
+        let country = used.nation(own, setups[0].sides[0].nations[0])
+        // Both countries of the battle, and asking for a design makes no third.
+        assert used.stats_of(own, country, anvil())?.to_vec() == stats && used.countries.len() == 2
+        // Drafts of other files are of no use: here a gun is worth more.
+        let other = sample_mount(folder.join("other")?, [("common/units/equipment/modules/zz_later.txt", "equipment_modules = { zz_long_gun = { category = zz_heavy_guns add_stats = { hg_attack = 80 } } }")])?
+        defer close_sample(move other)
+        let changed = sample_content(other)?
+        assert assemble(changed, setups[0], mut used)? == assemble(changed, setups[0], mut Drafts.new())?
+    }
+}
+
+test "what can't be used is left out and told, and what the player changed counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let setup = sample_setup()
+        let nation = setup.sides[0].nations[0].clone()
+        nation.designs[1].hull = "zz_ghost"
+        nation.ideas = set_of(["zz_nobody"])
+        nation.planes = [naval.setup.AirGroup { ace: .Some("zz_no_ace"), planes: 5, ..naval.setup.AirGroup.usual() }]
+        nation.forces[0].ships.push(naval.setup.Group.fresh(7, 1, STEADY))
+        nation.forces[0].ships[0].medals = set_of(["zz_sea_cross", "zz_no_medal"])
+        nation.forces[0].ships[0].pride = true
+        nation.forces[0].admiral = .Some(naval.setup.Commander { traits: ["zz_no_trait"], ..marsk() })
+        setup.sides[0].nations[0] = nation
+        setup.conditions.terrain = "zz_nowhere"
+        setup.edits = [
+            .Factor(naval.setup.Changed { reach: .Design(0, "ZZA", "Anvil"), name: "naval_ship_recovery_chance", value: 44_000 }), .Stat(naval.setup.Changed { reach: .Side(1), name: "max_strength", value: 12_345 })
+            .Setting(naval.setup.Setting { section: "NMilitary", key: "COMBAT_MINIMUM_TIME", values: [900_000] })
+        ]
+        let drafts = Drafts.new()
+        let battle = assemble(own, setup, mut drafts)?
+        assert battle.problems == ["zz_nowhere is not a terrain in these files", "Main Line: Picket: zz_ghost is not in these files", "Main Line: a ship has no design"]
+        assert battle.unknown.to_vec_cloned() == ["zz_no_ace", "zz_no_medal", "zz_no_trait", "zz_nobody"]
+        let ships: [simulator.battle.Ship] = battle.operation.plan.sides[0].ships
+        // Skill 2 and the medal; the pride of the fleet is the first ship alone.
+        assert ships.len() == 2 && ships[0].pride && !ships[1].pride && ships[0].factors.of(.Damage) == 16_000 && ships[1].factors.of(.Damage) == 8_000
+        assert ships[1].rescue_chance == 44_000 && ships[1].factors.of(.Rescue) == 44_000 && battle.classes[0][0].edited == set_of(["naval_ship_recovery_chance"])
+        let rival: view Class = battle.classes[1][0]
+        assert rival.designed.strength == 30_000_000 && rival.stats.strength == 12_345 && battle.operation.plan.sides[1].ships[0].stats.strength == 12_345 && battle.rules != simulator.battle.sample_rules()?
+        for setting in explain(own, setup, battle, mut drafts)?.settings { if setting.key == "COMBAT_MINIMUM_TIME" { assert setting.values == [400_000i64] } }
+        // The game's clock ends with its 32 bits.
+        setup.conditions.place = .Some([0, 0])
+        setup.conditions.game_hour = .Some(std.i32.MAX)
+        assert (try assemble(own, setup, mut drafts)) is .Err(_)
+    }
+}
+
+test "support ships help, and planes share the decks" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-loadout")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = sample_mount(folder.join("game")?, [])?
+        defer close_sample(move mount)
+        let own = sample_content(mount)?
+        let setup = sample_setup()
+        let nation = setup.sides[0].nations[0].clone()
+        nation.designs.push(drawn_as("Tender", "zz_tender_hull_2", [("zz_engine_slot", "zz_boilers")]))
+        nation.designs.push(drawn_as("Roost", "zz_deck_hull_1", [("zz_engine_slot", "zz_boilers")]))
+        // Two halves of one task force, and one that sails by itself.
+        nation.forces[0].identity = .Some(5)
+        nation.forces.push(naval.setup.TaskForce { identity: .Some(5), ..force_of("Second Half", [naval.setup.Group.fresh(2, 1, STEADY)]) })
+        nation.forces.push(naval.setup.TaskForce { stance: 3, ..force_of("Decks", [naval.setup.Group.fresh(3, 2, STEADY), naval.setup.Group.fresh(1, 1, STEADY)]) })
+        nation.planes = [kites(own, .None)?]
+        nation.planes[0].planes = 60
+        setup.sides[0].nations[0] = nation
+        let drafts = Drafts.new()
+        let battle = assemble(own, setup, mut drafts)?
+        let force: view simulator.battle.Force = battle.operation.plan.sides[0]
+        assert battle.problems.is_empty() && force.ships.len() == 9 && force.supports.len() == 1 && force.supports[0].effect.of(.Morale) == 60_000 && force.supports[0].growth == SCALE
+        assert force.ships[5].role == .Support && force.ships[5].supports == [(0u64, 3i64)] && force.ships[5].support_need == 0 && force.ships[0].support_need > 0 && force.ships[8].support_need == 0
+        assert force.ships[5].squad == 0 && force.ships[8].squad == 2 && force.ships[5].admiral is .None
+        // Two decks with 20 places each: 60 planes are half as many again as there is room for.
+        let wings: [simulator.battle.Wing] = battle.wings.sides[0]
+        assert [wing.planes for wing in wings] == [30i32, 30] && [wing.carrier for wing in wings] == [.Some(6u64), .Some(7)] && wings[0].stance == 3 && wings[0].crowding == 75_000 && wings[1].crowding == 75_000
+        // An ace adds two fifths to the aim.
+        assert wings[0].strike_attack == 130_000 && wings[0].strike_targeting == 110_000 && wings[0].ace_kinds.len() == 1 && wings[0].ace_kinds[0].1.targeting == 44_000
+        let hangars: [simulator.battle.Hangar] = battle.operation.waters[0].stations[2].hangars
+        assert hangars.len() == 2 && hangars[1].ship == 1 && hangars[1].fill == 150_000 && hangars[1].surface_detection == 1_100_000 && battle.operation.waters[0].planes.is_empty()
+        // Told which ship they are on, they crowd only her.
+        setup.sides[0].nations[0].planes[0].aboard = .Some("Roost 2")
+        let chosen = assemble(own, setup, mut drafts)?
+        assert chosen.wings.sides[0].len() == 1 && chosen.wings.sides[0][0].carrier == .Some(7) && chosen.wings.sides[0][0].planes == 60 && chosen.wings.sides[0][0].crowding == 0
+    }
+}
