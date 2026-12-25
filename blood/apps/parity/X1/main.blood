@@ -22,7 +22,9 @@
 /// `x1 formats PLANS`      what a block of each format takes, against the sizes that the oracle's copies went by.
 /// `x1 waiting LATENCY`    shows pictures in a large window with so many waiting at most, and stays until its input ends, so
 ///                         that its memory can be read.
-/// `x1 stale KIND`         uses a released object, which must end the program and name its kind.
+/// `x1 stale KIND`         uses a released object, which must end the program and name its kind, or be refused by it: as the library
+///                         does it that the program was built with.
+/// `x1 library`            which one that is.
 /// The card is the one that WGPU_ADAPTER_NAME, WGPU_BACKEND and WGPU_POWER_PREF ask for, as in the app.
 namespace x1
 
@@ -106,6 +108,10 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, Meter, std.tasks.
             return true
         }
         "formats" => return formats(sheet_of(args[1])?)?
+        "library" => {
+            say(wgpu.version())?
+            return true
+        }
         "waiting" => return waiting(ask(), args[1])?
         "window" => {
             let opened = false
@@ -168,9 +174,9 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | cost PLANS | damaged PLANS | memory | window | broken | seen | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | cost PLANS | damaged PLANS | memory | window | broken | seen | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND | library") }
     try {
-        provide { Windows, Meter, wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { if run(args)? { 0u8 } else { 1u8 } }
+        provide { Windows, Meter, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {
         Unknown { word } => complain("nothing here is called $word")
         wgpu.CardFault { why, .. } => complain(why)
