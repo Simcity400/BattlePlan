@@ -49,11 +49,15 @@ pub struct WindowPicture {
     /// Seconds of a clock that never goes back.
     pub time: f32
     pub art_stamp: u64
+    /// Another number when the hour's countries have other flags. That the picture of one has arrived since, the windows see by themselves.
     pub flag_stamp: u64
     pub advance: bool = true
     pub hovers: bool = true
     pub input: Option<view map.gui.files.PointerInput> = .None
 }
+
+/// Another number whenever a flag can look otherwise: other countries' flags, or one that was read since. A window that compared only their names would never show a flag that came later.
+fn WindowPicture.flags(now: WindowPicture) -> u64 { now.flag_stamp.wrapping_add(map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures)) }
 
 /// What the map itself says under the pointer, where the window has nothing to say.
 @derive(Copy)
@@ -441,11 +445,11 @@ pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk:
         let made: Result<BoundWindow, map.gui.files.Unmade> = if now.given.interface.number(name) is .None { .Err(map.gui.files.Unmade { why: absent_window(name) }) } else { try BoundWindow.new(now.given, name, screen, mut walk) }
         match move made { .Ok(window) => own.root.push(window), .Err(unmade) => return own.show_refusal(gui_line(name, unmade.why)) }
     }
-    let laid_as = LaidAs { version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flag_stamp, hovers: now.hovers, offset: whole(own.offset), text: own.text, tactics_open: own.tactics_open, tactics_position: own.tactics_position }
+    let laid_as = LaidAs { version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), hovers: now.hovers, offset: whole(own.offset), text: own.text, tactics_open: own.tactics_open, tactics_position: own.tactics_position }
     // The pointer goes by the window as the last picture had it.
     let before = own.fitting()
     let inputs = own.inputs(now.input, before)
-    let given = Presented { given: now.given, tick, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flag_stamp, advance: now.advance, hovers: now.hovers, settled: own.settled, input: lent_input(inputs.0) }
+    let given = Presented { given: now.given, tick, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, settled: own.settled, input: lent_input(inputs.0) }
     let with_popup = Presented { input: lent_input(inputs.1), ..given }
     let is_still = own.laid_as == .Some(laid_as) && own.scrolls.is_empty() && own.root[0].rests(given)
     if is_still && own.root[0].is_waiting { return own.wait_for_art(now.art_stamp) }

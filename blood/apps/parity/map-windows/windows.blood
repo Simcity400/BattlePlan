@@ -143,8 +143,12 @@ priv fn read_more(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card,
     is_asked
 }
 
-/// A window names portraits and small pictures that nobody read before, so it is read again until nothing is missing: at most this often.
-priv const ROUNDS: u64 = 12
+/// Windows are driven as the live map drives them: its clock runs, it draws on while something is read, and what was read arrives some pictures later. A comparison that made each picture anew behind
+/// its last arrival could not see a window that takes no notice of one. It ends when nothing has been asked for, read or drawn anew for `RESTS` pictures.
+priv const PICTURES: u64 = 600
+priv const ARRIVES: u64 = 3
+priv const RESTS: u64 = 12
+priv fn seconds_at(picture: u64) -> f32 { picture.to_f32() / 60.0f32 }
 
 priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, has_tactics: bool, mut parts: map.world.Parts, mut card: wgpu.Card, mut room: map.windows.land_combat.host.WindowRoom, mut out: Vec<str>) needs { All } fails { Broken } {
     let own = map.windows.land_combat.host.CombatWindow.new()
@@ -155,40 +159,35 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
     let walk = map.gui.files.Walk.new()
     let on_screen = map.windows.land_combat.host.OnScreen { at: hour.moment.at, seek: 0 }
     let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
-    // A window slides in: it is written down where it comes to rest, not in its first picture.
     let rested: u64 = 0
     // How long the last reading took, the longest picture and the last one, in ns: a picture is laid out and painted.
     let (reading, longest, latest): (u64, u64, u64) = (0, 0, 0)
     let picture_batch = map.gui.sprites.Batch.new()
-    for _ in 0..ROUNDS {
+    for picture_at in 0..PICTURES {
+        rested += 1
         {
             let world = parts.world(bench.basis)
             let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
             let .Some(ask) = own.ask(.Recorded, true, false) else { break }
-            if own.wants(on_screen, world) {
+            if picture_at % ARRIVES == 0 && own.wants(on_screen, world) {
+                rested = 0
                 let began = std.perf.now_ns()
                 own.offer(room.read(window_given(bench, hour, world)?, ask))
                 reading = std.perf.now_ns() - began
             }
             let _ = own.show(.Some(on_screen))
             let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
-            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
+            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: seconds_at(picture_at), art_stamp: sprites.art.version, flag_stamp: flag_stamp_of(hour) }
             let began = std.perf.now_ns()
-            let _ = own.present(picture, mut walk)
+            if own.present(picture, mut walk) { rested = 0 }
             picture_batch.begin(sprites.art)
             own.paint(1, 0, sprites.art, mut picture_batch)
             picture_batch.done()
             latest = std.perf.now_ns() - began
             longest = std.num.max(longest, latest)
         }
-        if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? {
-            let world = parts.world(bench.basis)
-            let _ = own.ask(.Recorded, true, false)
-            if !own.wants(on_screen, world) {
-                rested += 1
-                if rested == 3 { break }
-            }
-        }
+        if picture_at % ARRIVES == ARRIVES - 1 && read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? { rested = 0 }
+        if rested == RESTS { break }
     }
     std.sys.Stdio.eprintln("  read ${reading / 1000} us, a picture with a new hour ${longest / 1000} us, one like the last ${latest / 1000}.${latest / 100 % 10} us")
     let world = parts.world(bench.basis)
@@ -215,6 +214,11 @@ fn sprite_lines(mut out: Vec<str>, bench: Bench, art: map.gui.sprites.Art, batch
 priv fn flags_of(hour: Hour) -> Option<view map.gui.sprites.CountryFlags> from { hour } {
     let .Some(slot) = hour.slot.layers.slot(.Countries) else { return .None }
     if slot.out.countries.is_empty() { .None } else { .Some(slot.out.countries[0].flags) }
+}
+/// The number that the live map gives its windows with them (carrying.blood).
+priv fn flag_stamp_of(hour: Hour) -> u64 {
+    let .Some(slot) = hour.slot.layers.slot(.Countries) else { return 0 }
+    if slot.out.countries.is_empty() { 0 } else { slot.out.countries[0].flag_stamp }
 }
 priv fn window_given(bench: Bench, hour: Hour, world: map.world.World) -> map.windows.land_combat.host.WindowGiven from { bench, hour, world } fails { Broken } {
     let (.Some(viewers), .Some(sights), .Some(battles)) = (hour.slot.layers.slot(.Viewer), hour.slot.layers.slot(.Vision), hour.slot.layers.slot(.Engagements)) else { fail Broken { why: "the layers of the hour have no viewer" } }
@@ -243,7 +247,9 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
     let toggles = map.windows.controls.Toggles { day_night: .None, player_counters: .Some(false), counter_colors: .Some(false), allied_plans: .None, fog: .Some(true), radar: .Some(false) }
     let mode = map.modes.MapMode.Stock(.Default)
     let is_open = false
-    for _ in 0..ROUNDS {
+    let rested: u64 = 0
+    for picture_at in 0..PICTURES {
+        rested += 1
         {
             let world = parts.world(bench.basis)
             let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
@@ -254,20 +260,20 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
                 text: map.windows.land_combat.host.TextScale {}
             }
             let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
-            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
-            let _ = own.present(given, picture, mut walk)
+            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: seconds_at(picture_at), art_stamp: sprites.art.version, flag_stamp: flag_stamp_of(hour) }
+            if own.present(given, picture, mut walk) { rested = 0 }
             if !query.is_empty() && !is_open {
                 is_open = true
                 let _ = own.press(given, .FindView, false)
-                own.type_text(query, 0.0f32)
-                own.focus_field(false, 0.0f32)
+                own.type_text(query, seconds_at(picture_at))
+                own.focus_field(false, seconds_at(picture_at))
                 let folding: Result<view exe.folding.Table, view str> = match (try bench.installed.tables.folding.get_view()) { .Ok(table) => .Ok(table), .Err(_) => .Err("the game's program does not say how letters are folded") }
                 own.offer_names(map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: hour.on, kept: hour.kept, moment: hour.moment, world, viewer: viewers.out.viewer[0], flags: sprites.small_flags, folding }))
-                let _ = own.present(given, picture, mut walk)
+                rested = 0
             }
-            let _ = own.present(given, picture, mut walk)
         }
-        if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? { break }
+        if picture_at % ARRIVES == ARRIVES - 1 && read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? { rested = 0 }
+        if rested == RESTS { break }
     }
     let world = parts.world(bench.basis)
     let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }

@@ -61,7 +61,7 @@ fn Board.show(mut own: Board, now: map.windows.land_combat.host.WindowPicture, i
     let origin: [f32; 2] = [at[0].to_f32(), at[1].to_f32()]
     let local: Option<map.gui.files.PointerInput> = match input { .Some(pointer) => .Some(pointer.local(origin, 1.0f32)), .None => .None }
     let shown = map.windows.land_combat.host.Presented {
-        given: now.given, tick: map.gui.files.Tick { time: now.time, dt: 0.0 }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flag_stamp, advance: now.advance, hovers: now.hovers, input: seen(local)
+        given: now.given, tick: map.gui.files.Tick { time: now.time, dt: 0.0 }, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flags(), advance: now.advance, hovers: now.hovers, input: seen(local)
     }
     own.window.present(shown, values, groups, mut walk, mut refused)
 }

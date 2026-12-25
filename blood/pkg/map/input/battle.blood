@@ -76,8 +76,10 @@ priv const NOT_COVERED: str = "The recording does not cover this hour of the bat
 priv const AS_A_SIDE: str = "The battle window opens as one of the battle's countries."
 priv const HOUR_MISSING: str = "Battle data missing at this hour"
 
-/// An hour of the window, or why there is none, with the flags of its countries.
-struct BattleHour { hour: i32, at: Option<record.file.RunHour>, read: Result<map.windows.land_combat.host.WindowHour, str>, flags: Vec<map.gui.sprites.CountryFlags> }
+/// An hour of the window, or why there is none, with the flags of its countries and their number.
+struct BattleHour { hour: i32, at: Option<record.file.RunHour>, read: Result<map.windows.land_combat.host.WindowHour, str>, flags: Vec<(u64, map.gui.sprites.CountryFlags)> }
+/// An hour that was read and not shown, or why it can't be.
+struct ReadHour { hour: i32, at: Option<record.file.RunHour> = .None, why: Option<str> = .None, flags: Vec<(u64, map.gui.sprites.CountryFlags)> = [] }
 /// What a task reads for it: some hours one after the other, all of one ask.
 struct BattleReads { ask: map.windows.land_combat.host.WindowAsk, line: record.hour.Line, first: i32, through: i32, seek: u64, live: Vec<game.model.battle_link.HourSpan>, options: map.layers.run.MapOptions, style: map.cards.CardStyle }
 
@@ -102,13 +104,14 @@ pub linear struct BattleWindow {
     family: Vec<map.windows.land_combat.host.WindowAsk> = []
     next_ticket: u64 = 0
     /// Hours that were read and not shown: each is shown in turn. A refusal stands in their place.
-    queue: Vec<(i32, Option<record.file.RunHour>, Option<str>)> = []
+    queue: Vec<ReadHour> = []
     at: Option<map.windows.land_combat.host.OnScreen> = .None
     shown: Option<map.windows.land_combat.host.OnScreen> = .None
     refused: Option<(i32, str)> = .None
     /// The hour at which the window closed by itself.
     closed: Option<i32> = .None
-    flags: Vec<map.gui.sprites.CountryFlags> = []
+    /// The flags of the hour that is laid out, and their number: nothing or one.
+    flags: Vec<(u64, map.gui.sprites.CountryFlags)> = []
     notes: Vec<str> = []
     /// Where the pointer is, in pixels of the interface, and how the last picture was laid.
     hovered: Option<[f32; 2]> = .None
@@ -261,7 +264,10 @@ fn BattleWindow.advance(mut own: BattleWindow) {
         if own.shown != own.at && !is_refused { return }
     }
     if own.queue.is_empty() { return }
-    let .Some((hour, at, why)) = take_first(mut own.queue) else { return }
+    let first = take_first(mut own.queue)
+    let .Some(read) = move first else { return }
+    let ReadHour { hour, at, why, flags } = move read
+    if !flags.is_empty() { own.flags = move flags }
     if at is .Some(place) && why is .None {
         own.at = .Some(map.windows.land_combat.host.OnScreen { at: place, seek: own.epoch })
         own.at_sequence = own.epoch_sequence
@@ -293,11 +299,12 @@ fn BattleWindow.point(mut own: BattleWindow, asked: BattleAsked) -> bool {
 /// How broad the picture is in its room, in pixels.
 fn BattleWindow.width(own: BattleWindow) -> f32 { if own.extent is .Some(extent) { (extent[0] * own.fit * own.scale).ceil() } else { own.size[0].to_f32() } }
 
+fn BattleWindow.flag_stamp(own: BattleWindow) -> u64 { if own.flags.is_empty() { 0 } else { own.flags[0].0 } }
 /// Lays the window out where something of it is another one, and puts its sprites together.
 fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: BattleAsked) needs { sys.maths.C, sys.maths.C64 } {
     let sprites = given.world.sprites() catch { _ => return }
     let basis = given.world.basis()
-    let flags: Option<view map.gui.sprites.CountryFlags> = if own.flags.is_empty() { .None } else { .Some(own.flags[0]) }
+    let flags: Option<view map.gui.sprites.CountryFlags> = if own.flags.is_empty() { .None } else { .Some(own.flags[0].1) }
     let art = sprites.window_art(flags, .Some(BATTLE_SCREEN))
     let time = SETTLED + (asked.seconds - (own.opened ?? asked.seconds)).to_f32()
     let input = map.gui.files.PointerInput { place: .None, buttons: [], held: false }
@@ -311,7 +318,7 @@ fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: Batt
             input.buttons.push(map.gui.files.PointerButton { down: is_down, place: .Some(map.gui.files.PointerPlace.new([(there[0] - left) / by, there[1] / by])), order })
         }
     }
-    let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [BATTLE_SCREEN[0].to_f32(), BATTLE_SCREEN[1].to_f32()], time, art_stamp: sprites.art.version, flag_stamp: 0 }
+    let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [BATTLE_SCREEN[0].to_f32(), BATTLE_SCREEN[1].to_f32()], time, art_stamp: sprites.art.version, flag_stamp: own.flag_stamp() }
     let is_other = own.window.present(map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.walk)
     own.lacks_pictures = sprites.is_waiting()
     if own.press_clicks(asked) {
@@ -375,7 +382,7 @@ fn BattleWindow.put_together(mut own: BattleWindow, given: map.view.MapGiven, ar
     }
     if bounds[0] != 0 || bounds[1] != 0 {
         own.window.shift([-bounds[0].to_f32(), -bounds[1].to_f32()])
-        let _ = own.window.present(map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [BATTLE_SCREEN[0].to_f32(), BATTLE_SCREEN[1].to_f32()], time, art_stamp: pictures.version, flag_stamp: 0 }, mut own.walk)
+        let _ = own.window.present(map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [BATTLE_SCREEN[0].to_f32(), BATTLE_SCREEN[1].to_f32()], time, art_stamp: pictures.version, flag_stamp: own.flag_stamp() }, mut own.walk)
         own.paint_all(basis, art, pictures, time, .None)
     }
     let reach = own.painters[0].batch.bounds() ?? [0, 0, 0, 0]
@@ -409,7 +416,8 @@ fn BattleWindow.paint_all(mut own: BattleWindow, basis: map.world.Basis, art: ma
 }
 fn BattleWindow.next_turn(own: BattleWindow, given: map.view.MapGiven, asked: BattleAsked) -> Option<f32> {
     if !own.queue.is_empty() { return .Some(0.0f32) }
-    let due: Option<f32> = if own.window.is_active() || own.window.is_loading_art() { .Some(BATTLE_FRAME) } else { .None }
+    // Flags and pictures that it lacks are shown as soon as they are there.
+    let due: Option<f32> = if own.window.is_active() || own.window.is_loading_art() || own.lacks_pictures || own.pictures is .Some(_) { .Some(BATTLE_FRAME) } else { .None }
     // The tooltip comes by itself, some time after the pointer has come to rest.
     let defines = map.gui.sprites.TooltipDefines.read(given.world.basis().rules) catch { _ => return due }
     if own.window.next_tip_change(defines, (asked.seconds.max(0.0) * 1000000000.0).to_u64()) is .Some(nanoseconds) {
@@ -456,7 +464,7 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
     let reached: Option<i32> = .None
     let first: i32 = if own.asked is .Some(asked) { asked.1 } else { own.start }
     own.asked = .None
-    for one in not_done { own.queue.push((own.start, .None, .Some(one.why.clone()))) }
+    for one in not_done { own.queue.push(ReadHour { hour: own.start, why: .Some(one.why.clone()) }) }
     for one in move told {
         match move one {
             .Battle(hours) => {
@@ -473,13 +481,12 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
 }
 fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
     let BattleHour { hour, at, read, flags } = move made
-    if !flags.is_empty() { own.flags = move flags }
     match move read {
         .Ok(window) => {
             own.window.offer(move window)
-            own.queue.push((hour, at, .None))
+            own.queue.push(ReadHour { hour, at, flags: move flags })
         }
-        .Err(why) => own.queue.push((hour, .None, .Some(why.clone())))
+        .Err(why) => own.queue.push(ReadHour { hour, why: .Some(why.clone()) })
     }
 }
 
@@ -520,7 +527,7 @@ fn read_battle(move reads: BattleReads, mut bench: MapBench, given: map.view.Map
         let seen = JobSeen { line: reads.line.clone(), moment, viewer: viewer.to_owned(), vision: vision.to_owned(), engagements, style: reads.style }
         let window = bench.windows.read(window_given(seen, bench.rosters, facts, given, files), reads.ask)
         window.seek = reads.seek
-        let flags: Vec<map.gui.sprites.CountryFlags> = if made.countries is .Some(countries) { [countries.flags.clone()] } else { [] }
+        let flags: Vec<(u64, map.gui.sprites.CountryFlags)> = if made.countries is .Some(countries) { [(countries.flag_stamp, countries.flags.clone())] } else { [] }
         out.push(BattleHour { hour, at: .Some(moment.at), read: .Ok(move window), flags })
     }
     out

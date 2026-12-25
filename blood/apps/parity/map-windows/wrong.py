@@ -1,4 +1,4 @@
-"""Plants nine wrong values in one build, one in each kind of window, and says which of them a comparison has found.
+"""Plants ten wrong values in one build, one in each kind of window and one in how a window hears of a flag that came later, and says which of them a comparison has found.
 
     python wrong.py plant          puts them into the working tree (commit first); build, then `git checkout -- blood/pkg/map/windows`
     python wrong.py judge REPORT   reads what compare.py printed with --show 400
@@ -18,6 +18,7 @@ WRONG = [
     ("regions/state.blood", 'if sheet.paths[at].len() == before.len() + sheet.names[at].len() { out.push(at) }', 'if sheet.paths[at].len() != before.len() + sheet.names[at].len() { out.push(at) }', "state", "custom_icon_container"),
     ("regions/sea_region.blood", "button[0].to_f32() - icon.position[0]", "button[0].to_f32() - icon.position[0] + 1.0f32", "sea", "naval_access_rule_highlight"),
     ("controls/small_map.blood", "let x1 = (across(right, land, image).to_f32() - 1.0f32).to_i32()", "let x1 = across(right, land, image)", "controls", "mini_map_interface")  # seen from 900: nearer the frame has its least size,
+    ("land_combat/host/combat_window.blood", "{ now.flag_stamp.wrapping_add(map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures)) }", "{ now.flag_stamp }", "land2", "flag"),
     ("controls/search.blood", "found.sort_by_key { own => own.0 }", "found.sort_by_key { own => std.u64.MAX - own.0 }", "controls", "find_view_item"),
 ]
 

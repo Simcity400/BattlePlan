@@ -19,7 +19,7 @@ priv fn Stamp.of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Stamp
     let flags: u64 = 0
     if given.pictures.flags is .Some(own) {
         let page: u64 = if own.small.on_card.len() > 0 { own.small.on_card[0].at.to_u64() } else { 0 }
-        flags = ((page + 1) << 32) | (own.small.version & 0xffff_ffff)
+        flags = ((page + 1) << 32) | ((own.small.version + own.large.version) & 0xffff_ffff)
     }
     Stamp { art: given.pictures.art.version, flags, screen: given.pictures.physical_viewport ?? [0, 0] }
 }
