@@ -1,0 +1,85 @@
+/// What the tests of this family share: tables made up of the cells that matter, and a sweep led through some hours.
+namespace facts.naval
+
+fn cell(units: i64) -> facts.kit.Made { .Number(units) }
+fn made_at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+/// A row by its key, with the cells that are not 0, empty or missing.
+struct MadeRow { key: record.file.Key, cells: Vec<(facts.kit.Field, facts.kit.Made)> }
+fn made_row(low: u64, move cells: Vec<(facts.kit.Field, facts.kit.Made)>) -> MadeRow { MadeRow { key: facts.kit.key(0, low), cells } }
+/// A table with every column that somebody reads of it.
+fn table_of(reads: [facts.kit.Field], table: facts.kit.Table, stand: facts.kit.Stand, rows: [MadeRow]) -> facts.kit.TableAt {
+    let fields: Vec<facts.kit.Field> = [field for field in reads if field.table == table.id]
+    let whole: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for own in rows {
+        let cells: Vec<facts.kit.Made> = []
+        for field in fields {
+            let given = own.cells.find_index({ cell => cell.0 == field })
+            cells.push(if given is .Some(at) { own.cells[at].1.clone() } else if field.letter == 'o' { .Absent } else if field.kind() == .Bytes { .Bytes([]) } else { .Number(0) })
+        }
+        whole.push((own.key, cells))
+    }
+    facts.kit.made_table(fields, stand, whole)
+}
+/// Germany (11) stands in slot 1 and Italy (12) in slot 2.
+fn made_countries(reads: [facts.kit.Field]) -> Vec<facts.kit.TableAt> {
+    let own: Vec<facts.kit.TableAt> = []
+    let (tag, link) = (facts.kit.HOLDING_READS[0], facts.kit.COUNTRY_READS[0])
+    if reads.any({ field => field.table == facts.kit.TAG_HOLDERS.id }) {
+        let holders = [MadeRow { key: facts.kit.holder(1, 1, 11), cells: [(tag, facts.kit.text("GER"))] }, MadeRow { key: facts.kit.holder(2, 2, 12), cells: [(tag, facts.kit.text("ITA"))] }]
+        own.push(table_of(reads, facts.kit.TAG_HOLDERS, .Complete, holders))
+    }
+    if reads.any({ field => field.table == facts.kit.COUNTRY_LINKS.id }) { own.push(table_of(reads, facts.kit.COUNTRY_LINKS, .Complete, [made_row(11, [(link, cell(1))]), made_row(12, [(link, cell(2))])])) }
+    own
+}
+/// The given tables, the countries, and the others whole and empty.
+fn made_world(hour: i32, reads: [facts.kit.Field], given: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let all: Vec<facts.kit.TableAt> = given.to_vec()
+    for table in made_countries(reads) { if !all.any({ own => own.table == table.table }) { all.push(table.clone()) } }
+    facts.kit.standing(hour, reads, move all)
+}
+/// What a dataset reads, with what its desk needs.
+fn with_desk(reads: [facts.kit.Field], parts: [facts.shared.DeskPart]) -> Vec<facts.kit.Field> {
+    let all: Vec<facts.kit.Field> = reads.to_vec()
+    for field in facts.shared.desk_reads(parts) { if !all.contains(field) { all.push(field) } }
+    all
+}
+/// Leads a sweep through hours of a run. Every hour gives the same tables with the same rows; one that is not there yet, or no more, is taken
+/// out with `facts.kit.without`.
+fn go_through<S: facts.sweep.Sweep>(mut sweep: S, hours: [(i32, Vec<facts.kit.TableAt>)], through: i32) {
+    let (first, reads) = (hours[0].0, sweep.reads())
+    let past = facts.sweep.Past.starting(made_world(first, reads, hours[0].1).held_copy())
+    for own in hours {
+        past.becomes(own.0, first, made_world(own.0, reads, own.1).held_copy())
+        sweep.hour(mut past)
+    }
+    sweep.end(through)
+}
+/// What an hour hands on to a run that read it again.
+fn read_again(hour: i32) -> facts.kit.Handover { facts.kit.Handover { at: made_at(hour), from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: hour, first: hour, handed: hour }) } }
+/// A list as its cell holds it.
+fn list_cell<T: record.rows.Value>(entries: [T]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, entries.len())
+    for entry in entries { record.rows.Value.put(entry, mut out) catch { _ => assert false } }
+    out.view_of().to_vec()
+}
+fn celled<T: record.rows.Value>(held: T) -> facts.kit.Made {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(held, mut out) catch { _ => assert false }
+    .Bytes(out.view_of().to_vec())
+}
+/// The first hour of 1936, in which a month begins, and that of its February.
+const JANUARY: i32 = 60_759_360
+const FEBRUARY: i32 = JANUARY + 744
+
+test "a text loses the game's colour marks and the blanks around it" {
+    assert clean_text(std.bytes.of_str(" \u{a7}YHood\u{a7}! ")) == .Some("Hood") && clean_text(std.bytes.of_str("\u{a7}Y \u{a7}!")) is .None
+    assert clean_text(std.bytes.of_str("K\u{f6}nigsberg")) == .Some("K\u{f6}nigsberg") && clean_text([0xffu8]) is .None && clean_text([]) is .None
+    // A mark at the very end has no letter behind it.
+    assert clean_text(std.bytes.of_str("Hood\u{a7}")) == .Some("Hood")
+}
+
+test "hours between others" {
+    let held = hours_between([5i32, 9], 7)
+    assert held.from == 5 && held.until == 9 && hours_between([5i32, 9], 9).until == std.i32.MAX && hours_between([5i32, 9], 4).from == std.i32.MIN
+}

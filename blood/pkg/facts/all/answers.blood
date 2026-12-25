@@ -252,6 +252,10 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let own = air_world_answer(tables, desk, found, entries, place, ask)
             match move own { .Some(told) => move told, .None => return not_ready(ask) }
         }
+        .Naval(dataset) => {
+            let own = naval_answer(dataset, tables, desk, found, entries[place], ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
+        }
         .Army { count, parts } => facts.shared.army(tables, desk, ask.at, count, parts)
         .Countries => facts.shared.countries(tables, desk, ask.at)
         .Factories => facts.shared.factories(tables, desk, ask.at)
@@ -405,6 +409,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
                 | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
                 | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
                 | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_names(dataset, tables, desk, answer, unnamed)
+            .Naval(naval) => naval_names(naval, tables, desk, answer, unnamed)
             .Army { .. } => facts.shared.army_names(desk, answer, unnamed)
             .Countries => facts.shared.countries_names(desk, answer, unnamed)
             .Factories => facts.shared.factories_names(desk, answer, unnamed)
@@ -443,7 +448,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     let names = match dataset {
         .Trade | .TradeTotals => facts.economy.trade_part_names(out.desks[hour], answer)
         .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
-        .AirForceParts { .. } | .AirLosses | .NavyClasses { .. } | .NuclearTypes => air_world_part_names(dataset, answer)
+        .Naval(own) => naval_part_names(own, answer)
         _ => {
             assert answer.parts.is_empty() || found.is_empty()
             facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
@@ -512,6 +517,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
             | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_keys(out.of[place].dataset, out.desks[hour], answer, rows)
+        .Naval(own) => naval_keys(own, out.desks[hour], answer, rows)
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]

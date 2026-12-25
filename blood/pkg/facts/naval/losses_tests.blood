@@ -1,0 +1,91 @@
+namespace facts.naval
+
+priv fn loss_key(slot: u32, country: u32, side: u64, kind: u64) -> record.file.Key { facts.kit.key(slot.to_u64() >> 16, (slot.to_u64() << 48) | (country.to_u64() << 16) | (side << 8) | kind) }
+/// What a country lost (side 0) or sank (side 1).
+priv fn counted(slot: u32, country: u32, side: u64, kind: u8, total: i64) -> MadeRow { MadeRow { key: loss_key(slot, country, side, kind.to_u64()), cells: [(TOTAL, cell(total))] } }
+/// How the recorder counts a kind.
+priv fn counts_since(kind: u8, from: i32, lost_from: Option<i32>) -> MadeRow {
+    MadeRow { key: loss_key(OF_THE_RUN, OF_THE_RUN, 0, kind.to_u64()), cells: [(IS_KNOWN, cell(1)), (COUNTED_FROM, cell(from.to_i64())), (LOST_FROM, if lost_from is .Some(hour) { cell(hour.to_i64()) } else { .Absent })] }
+}
+/// Germany's lost ships and Italy's lost convoys, both counted since an hour.
+fn loss_totals(reads: [facts.kit.Field], from: i32, ships: i64, convoys: i64, lost_from: Option<i32>) -> facts.kit.TableAt {
+    table_of(reads, facts.kit.NAVAL_LOSS_TOTALS, .Complete, [counted(1, 11, 0, SHIPS, ships), counted(2, 12, 0, CONVOYS, convoys), counts_since(SHIPS, from, lost_from), counts_since(CONVOYS, from, .None)])
+}
+fn found_counts(from: i32, hours: [(i32, i64, i64)], through: i32) -> NavalCounts {
+    let sweep = CountSweep.new()
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let led: Vec<(i32, Vec<facts.kit.TableAt>)> = [(own.0, [loss_totals(reads, from, own.1, own.2, .None)]) for own in hours]
+    go_through(mut sweep, led, through)
+    sweep.found()
+}
+priv fn losses_at(hour: i32, move table: facts.kit.TableAt, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
+    let tables = made_world(hour, losses_reads(), [table])
+    losses(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(hour)), made_at(hour), found, entry, period)
+}
+priv const WAR: [(i32, i64, i64); 4] = [(FEBRUARY - 5, 2, 0), (FEBRUARY - 1, 3, 4), (FEBRUARY, 3, 4), (FEBRUARY + 4, 5, 4)]
+
+test "a month counts from its first hour, and one whose beginning nobody read says so" {
+    let found = found_counts(JANUARY + 9, WAR, FEBRUARY + 9)
+    assert NavalCounts.is_sound(found, FEBRUARY - 5, FEBRUARY + 9) && [(opening.at, opening.base) for opening in found.openings] == [(FEBRUARY, FEBRUARY - 1), (FEBRUARY, FEBRUARY - 1)]
+    let now = loss_totals(losses_reads(), JANUARY + 9, 5, 4, .None)
+    let month = losses_at(FEBRUARY + 4, now.clone(), found, LossesEntry.first(), .Month)
+    let all = losses_at(FEBRUARY + 4, now.clone(), found, LossesEntry.first(), .Running)
+    assert month.keys == [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 2, low: 0 }]
+    assert month.figures[losses_part(.Lost, .Ships)].units == [2, 0] && month.figures[losses_part(.Lost, .Both)].units == [2, 0] && month.sayings.is_empty()
+    assert all.figures[losses_part(.Lost, .Ships)].units == [5, 0] && all.figures[losses_part(.Lost, .Convoys)].units == [0, 4] && all.figures[losses_part(.SunkBy, .Both)].units == [0, 0]
+    assert [part.key.clone() for part in all.parts] == ["lost:ships", "lost:convoys", "sunk:ships", "sunk:convoys"]
+    // The run began in the middle of January and did not see how its counting began.
+    let january = losses_at(FEBRUARY - 1, loss_totals(losses_reads(), JANUARY + 9, 3, 4, .None), found, LossesEntry.first(), .Month)
+    assert january.figure(losses_part(.Lost, .Ships), 0) is .Absent { reason, .. } && reason.text() == MONTH_OPENING_MISSING
+    // A figure of a month holds until the month ends, also when nothing moves.
+    assert month.held.from == FEBRUARY && month.held.until == FEBRUARY + 28 * 24 && all.held.until == std.i32.MAX
+}
+
+test "a month goes on over a load, and what may be missing makes it a lower bound" {
+    let first = found_counts(JANUARY + 9, WAR, FEBRUARY + 4)
+    let reads = losses_reads()
+    let left = made_world(FEBRUARY + 4, reads, [loss_totals(reads, JANUARY + 9, 5, 4, .None)])
+    let entry = LossesEntry.first().handed_on(left, read_again(FEBRUARY + 4), first)
+    // The next run counts from nothing.
+    let second = found_counts(FEBRUARY + 5, [(FEBRUARY + 5, 0, 0), (FEBRUARY + 7, 1, 0)], FEBRUARY + 9)
+    let now = loss_totals(reads, FEBRUARY + 5, 1, 0, .None)
+    let (all, month) = (losses_at(FEBRUARY + 7, now.clone(), second, entry, .Running), losses_at(FEBRUARY + 7, now.clone(), second, entry, .Month))
+    assert all.figure(losses_part(.Lost, .Ships), 0) is .Known(_) && all.figures[losses_part(.Lost, .Ships)].units == [6, 0] && all.figures[losses_part(.Lost, .Convoys)].units == [0, 4]
+    assert month.figure(losses_part(.Lost, .Ships), 0) is .Known(_) && month.figures[losses_part(.Lost, .Ships)].units == [3, 0]
+    // The recorder says that ships may be missing since an hour of this month.
+    let doubted = loss_totals(reads, FEBRUARY + 5, 1, 0, .Some(FEBRUARY + 6))
+    let lower = losses_at(FEBRUARY + 7, doubted.clone(), second, entry, .Month)
+    assert lower.figure(losses_part(.Lost, .Ships), 0) is .Part { bound, .. } && bound == .AtLeast && lower.figure(losses_part(.Lost, .Convoys), 0) is .Known(_)
+    // A line that says nothing of how it joins has a month of its own.
+    let cut = LossesEntry.first().handed_on(left, facts.kit.Handover { seam: .None, ..read_again(FEBRUARY + 4) }, first)
+    assert losses_at(FEBRUARY + 7, now.clone(), second, cut, .Month).figure(losses_part(.Lost, .Ships), 0) is .Part { reason, .. } && reason.text().contains(MONTH_BEFORE_LOAD)
+}
+
+test "nothing is told before the counting begins" {
+    let table = loss_totals(losses_reads(), FEBRUARY + 5, 0, 0, .None)
+    let none = losses_at(FEBRUARY + 4, table.clone(), found_counts(FEBRUARY + 5, [(FEBRUARY + 4, 0, 0)], FEBRUARY + 4), LossesEntry.first(), .Running)
+    assert none.missing is .Some(why) && why.why == NOT_COUNTING && none.keys.is_empty() && none.held.until == FEBRUARY + 5
+}
+
+test "the lines hold at each hour what the table shows" {
+    let found = found_counts(JANUARY + 9, WAR, FEBRUARY + 9)
+    let tables = made_world(FEBRUARY + 4, losses_reads(), [loss_totals(losses_reads(), JANUARY + 9, 5, 4, .None)])
+    for period in [Period.Running, .Month] {
+        let answer = losses(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(FEBRUARY + 4)), made_at(FEBRUARY + 4), found, LossesEntry.first(), period)
+        let own = facts.all.Found.nothing(0)
+        own.naval_counts = .Some(found.clone())
+        let entry = facts.all.Entry { brought: .NavalLosses(Box.new(LossesEntry.first())), lost: false }
+        let drawing = LossesDrawing.new(period)
+        let lines = facts.sweep.rows_of(tables, own, entry, mut drawing, [.Decimal(0)], made_at(FEBRUARY + 4))
+        assert lines.keys.len() == 12
+        for row in 0..answer.keys.len() {
+            for side in SIDES_OF_LOSS {
+                for kind in [LossKind.Ships, .Convoys, .Both] {
+                    let line = losses_line(answer.keys[row].high.to_u32(), side, kind)
+                    let at = lines.keys.find_index({ key => key.high == line >> 32 && key.low == line & 0xffff_ffff })
+                    assert at is .Some(place) && lines.figures[0].units[place] == answer.figures[losses_part(side, kind)].units[row]
+                }
+            }
+        }
+    }
+}

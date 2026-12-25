@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals => true
+        .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog | .LicenceTotals | .MarketLedger | .TradeTotals | .Naval(.BattlesLog) | .Naval(.SinkingsLog) => true
         _ => false
     }
 }
@@ -21,6 +21,8 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
         .LicenceTotals => found.licence_priced is .Some(_)
         .MarketLedger => found.deal_log is .Some(_)
         .TradeTotals => found.trade_priced is .Some(_)
+        .Naval(.BattlesLog) => found.battles_log is .Some(_)
+        .Naval(.SinkingsLog) => found.sinkings_log is .Some(_)
         _ => true
     }
 }
@@ -64,6 +66,8 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
         .TradeTotals => {
             let priced: Option<facts.shared.RateRows> = if lent(found[place].trade_rates) is .Some(own) { .Some(own.priced()) } else { .None }
             found[place].trade_priced = move priced
+        .Naval(.BattlesLog) => { let log = joined_battles(found, place, hours, from); found[place].battles_log = move log }
+        .Naval(.SinkingsLog) => { let log = joined_sinkings(found, place, hours, from); found[place].sinkings_log = move log }
         _ => ()
     }
 }

@@ -5,15 +5,16 @@ namespace facts.all
 pub enum Finding {
     EquipmentLosses, Commanders, LeaderCommands, LandBattles, BattleCourses, DivisionEvents, DivisionsSeen, ServiceRecords, MenLost, PowerSpending
     EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research, MarketDeals, TradeRates, LicenceRates, CivilWars
-    Pacts, PeaceDeals, Subjects, Aces, AirLossHoles, Bombing, Threats, Temperatures
+    Pacts, PeaceDeals, Subjects, Aces, AirLossHoles, Bombing, Threats, Temperatures, NavalBattles, NavalCounts, NavalSinkings, RefitLines
 }
 /// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good: they would take 7 percent of a file.
-pub const FINDINGS: [Finding; 31] = [
+pub const FINDINGS: [Finding; 35] = [
     Finding.EquipmentLosses, Finding.Commanders, Finding.LeaderCommands, Finding.LandBattles, Finding.BattleCourses, Finding.DivisionEvents,
     Finding.DivisionsSeen, Finding.ServiceRecords, Finding.MenLost, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed,
     Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research,
     Finding.MarketDeals, Finding.TradeRates, Finding.LicenceRates, Finding.CivilWars, Finding.Pacts, Finding.PeaceDeals, Finding.Subjects,
-    Finding.Aces, Finding.AirLossHoles, Finding.Bombing, Finding.Threats
+    Finding.Aces, Finding.AirLossHoles, Finding.Bombing, Finding.Threats, Finding.NavalBattles, Finding.NavalCounts, Finding.NavalSinkings,
+    Finding.RefitLines
 ]
 
 /// Its name in the recording and the version of its sweep.
@@ -50,6 +51,10 @@ fn Finding.called(finding: Finding) -> (str, u32) {
         .AirLossHoles => mark_of<facts.air.AirLossHoles>()
         .Bombing => mark_of<facts.air.Bombing>()
         .Threats => mark_of<facts.world.Threats>()
+        .NavalBattles => mark_of<facts.naval.NavalBattles>()
+        .NavalCounts => mark_of<facts.naval.NavalCounts>()
+        .NavalSinkings => mark_of<facts.naval.NavalSinkings>()
+        .RefitLines => mark_of<facts.naval.RefitLines>()
         // No recording has a table of this name.
         .Temperatures => ("temperatures", 0)
     }
@@ -109,6 +114,13 @@ pub struct Found {
     pub deal_log: Option<facts.economy.DealLog> = .None
     pub trade_priced: Option<facts.shared.RateRows> = .None
     pub licence_priced: Option<facts.shared.RateRows> = .None
+    pub naval_battles: Option<facts.naval.NavalBattles> = .None
+    pub naval_counts: Option<facts.naval.NavalCounts> = .None
+    pub naval_sinkings: Option<facts.naval.NavalSinkings> = .None
+    pub refit_lines: Option<facts.naval.RefitLines> = .None
+    /// The logs of battles and sinkings go on over loads as well, and stand in no file either.
+    pub battles_log: Option<facts.naval.BattlesLog> = .None
+    pub sinkings_log: Option<facts.naval.SinkingsLog> = .None
 }
 /// A finding, lent. `is .Some(own)` on the field itself copies all of it, also when it is only read.
 fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
@@ -157,6 +169,7 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.bombing) is .Some(own) { bytes += own.memory() }
     if lent(found.threats) is .Some(own) { bytes += own.memory() }
     if lent(found.temperatures) is .Some(own) { bytes += own.memory() }
+    bytes += naval_memory(found)
     bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
@@ -194,11 +207,15 @@ pub fn Found.has(found: Found, finding: Finding) -> bool {
         .Bombing => found.bombing is .Some(_)
         .Threats => found.threats is .Some(_)
         .Temperatures => found.temperatures is .Some(_)
+        .NavalBattles => found.naval_battles is .Some(_)
+        .NavalCounts => found.naval_counts is .Some(_)
+        .NavalSinkings => found.naval_sinkings is .Some(_)
+        .RefitLines => found.refit_lines is .Some(_)
     }
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, naval_battles, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
@@ -246,6 +263,12 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if bombing is .Some(_) { found.bombing = move bombing }
     if threats is .Some(_) { found.threats = move threats }
     if temperatures is .Some(_) { found.temperatures = move temperatures }
+    if naval_battles is .Some(_) { found.naval_battles = move naval_battles }
+    if naval_counts is .Some(_) { found.naval_counts = move naval_counts }
+    if naval_sinkings is .Some(_) { found.naval_sinkings = move naval_sinkings }
+    if refit_lines is .Some(_) { found.refit_lines = move refit_lines }
+    if battles_log is .Some(_) { found.battles_log = move battles_log }
+    if sinkings_log is .Some(_) { found.sinkings_log = move sinkings_log }
 }
 /// Takes a finding from its bytes. It stays away when they are not those of a finding of a run with these hours.
 priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) {
@@ -282,6 +305,10 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
         .Bombing => found.bombing = facts.sweep.from_bytes(bytes, first, through)
         .Threats => found.threats = facts.sweep.from_bytes(bytes, first, through)
         .Temperatures => ()
+        .NavalBattles => found.naval_battles = facts.sweep.from_bytes(bytes, first, through)
+        .NavalCounts => found.naval_counts = facts.sweep.from_bytes(bytes, first, through)
+        .NavalSinkings => found.naval_sinkings = facts.sweep.from_bytes(bytes, first, through)
+        .RefitLines => found.refit_lines = facts.sweep.from_bytes(bytes, first, through)
     }
 }
 /// Its table in the recording, or nothing when it was not found.
@@ -318,6 +345,10 @@ priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<
         .AirLossHoles => stored_as(found.air_loss_holes, found.run, nanoseconds)
         .Bombing => stored_as(found.bombing, found.run, nanoseconds)
         .Threats => stored_as(found.threats, found.run, nanoseconds)
+        .NavalBattles => stored_as(found.naval_battles, found.run, nanoseconds)
+        .NavalCounts => stored_as(found.naval_counts, found.run, nanoseconds)
+        .NavalSinkings => stored_as(found.naval_sinkings, found.run, nanoseconds)
+        .RefitLines => stored_as(found.refit_lines, found.run, nanoseconds)
         .Temperatures => .None
     }
 }
@@ -362,6 +393,7 @@ enum AnySweep {
     TradeRates(Box<facts.economy.TradeSweep>), LicenceRates(Box<facts.economy.LicenceSweep>), CivilWars(Box<facts.diplomacy.CivilWarSweep>)
     Pacts(Box<facts.diplomacy.PactSweep>), PeaceDeals(Box<facts.diplomacy.PeaceSweep>), Subjects(Box<facts.diplomacy.SubjectSweep>)
     Aces(Box<facts.air.AceSweep>), AirLossHoles(Box<facts.air.AirLossSweep>), Bombing(Box<facts.air.BombingSweep>), Threats(Box<facts.world.ThreatSweep>)
+    NavalBattles(Box<facts.naval.BattleSweep>), NavalCounts(Box<facts.naval.CountSweep>), NavalSinkings(Box<facts.naval.SinkingSweep>), RefitLines(Box<facts.naval.RefitSweep>)
 }
 /// `run`: the number of the run it goes through.
 priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
@@ -397,7 +429,12 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         .AirLossHoles => .AirLossHoles(Box.new(facts.air.AirLossSweep.new()))
         .Bombing => .Bombing(Box.new(facts.air.BombingSweep.new()))
         .Threats => .Threats(Box.new(facts.world.ThreatSweep.new(run)))
-        // No sweep finds them, and `find` leaves them out before it comes here.
+        .NavalBattles => .NavalBattles(Box.new(facts.naval.BattleSweep.new(run)))
+        .NavalCounts => .NavalCounts(Box.new(facts.naval.CountSweep.new()))
+        .NavalSinkings => .NavalSinkings(Box.new(facts.naval.SinkingSweep.new()))
+        .RefitLines => .RefitLines(Box.new(facts.naval.RefitSweep.new()))
+        // No sweep finds them. `find` has to call `facts.world.find_temperatures`, which goes through the hours of a run side by side
+        // (needs/settled-charts.md, F2 entry 7); whoever asks a sweep for them is stopped here.
         .Temperatures => { assert false; .Aces(Box.new(facts.air.AceSweep.new())) }
     }
 }
@@ -516,13 +553,33 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             found.bombing = .Some(own.found())
         .Threats(boxed) => {
             found.threats = .Some(own.found())
+        .NavalBattles(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_battles = .Some(own.found())
+        }
+        .NavalCounts(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_counts = .Some(own.found())
+        }
+        .NavalSinkings(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.naval_sinkings = .Some(own.found())
+        }
+        .RefitLines(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.refit_lines = .Some(own.found())
+        }
     }
 }
 
 /// The wanted findings of one run: those that the recording holds, and the others made in one pass. Fails as `facts.sweep.sweep` does.
 pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let found = held_in(on, run, wanted)
-    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding) && finding != .Temperatures]
+    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding)]
     if !left.is_empty() {
         let Made { found: more, .. } = find(on, run, left, stop, mut unpacker)?
         found.take_in(move more)
@@ -543,11 +600,9 @@ pub fn reads_of(finding: Finding) -> Vec<facts.kit.Field> { facts.sweep.Sweep.re
 
 /// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
 pub struct Made { pub found: Found, pub is_whole: bool }
-/// Makes the wanted findings of one run in one pass, whatever the recording holds. `Temperatures` come from no pass but from
-/// `facts.world.find_temperatures`, which goes through the hours of a run side by side and needs the game's files: until whoever opens a
-/// recording calls it, their dataset says that it was not made ready.
+/// Makes the wanted findings of one run in one pass, whatever the recording holds.
 pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted if finding != .Temperatures]
+    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted]
     let is_whole = facts.sweep.sweep(on, run, mut sweeps, stop, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }
