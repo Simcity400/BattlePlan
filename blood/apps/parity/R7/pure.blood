@@ -87,8 +87,8 @@ priv fn naval(mut out: Lines, seed: u64) {
     out.say("${record.derive.naval.escort_capacity(coordination, defines)} ${record.derive.naval.escort_region_ratio(coordination, defines)} ${record.derive.naval.raid_region_ratio(coordination, defines)}")
     let shares = [record.derive.naval.EscortShare { ships: small(seed, 51 + at, 20, 0).to_u32(), capacity: small(seed, 61 + at, 3_000_000, 100_000) } for at in 0..made(seed, 50) % 5]
     let span = small32(seed, 70, 12, 1)
-    out.say(answer(try record.derive.naval.escort_efficiency(shares, small32(seed, 71, 500, 10), small(seed, 72, 200_000, 50_000), small(seed, 73, 400_000, 1000), span, defines)))
-    out.say(answer(try record.derive.naval.raiding_efficiency(made(seed, 74) % 5 != 0, span, small32(seed, 75, 60, 5), small(seed, 76, 400_000, 1000), small(seed, 77, 200_000, 50_000), small(seed, 78, 200_000, 50_000), defines)))
+    out.say("${record.derive.naval.escort_efficiency(shares, small32(seed, 71, 500, 10), small(seed, 72, 200_000, 50_000), small(seed, 73, 400_000, 1000), span, defines)}")
+    out.say("${record.derive.naval.raiding_efficiency(made(seed, 74) % 5 != 0, span, small32(seed, 75, 60, 5), small(seed, 76, 400_000, 1000), small(seed, 77, 200_000, 50_000), small(seed, 78, 200_000, 50_000), defines)}")
     let registered = [record.derive.naval.Registration { kind: made(seed, 81 + at).to_u32() % 12, fleet: made(seed, 91 + at) % 4, convoys: small32(seed, 101 + at, 9, 2) } for at in 0..made(seed, 80) % 7]
     let asked: Vec<u64> = []
     let ledger = try record.derive.naval.escort_ledger(registered, { at =>

@@ -1,4 +1,4 @@
-/// A walk over the game's countries and states into a log, and the same again over the log, at every hour of a recorded run and on damaged
+/// A walk over the game's countries and states into a log, and the same again over the log, twice at every hour of a recorded run and then on damaged
 /// copies of the last one. `walk.rs` does the same with the Rust collector's own log.
 namespace parity_k1
 
@@ -6,6 +6,7 @@ priv const ROWS: u32 = 2
 priv const LISTS: u32 = 4
 priv const STATES: u32 = 8
 priv const LONE: u32 = 16
+priv const SHORT: u32 = 32
 priv const PAGE: u64 = 64
 
 @overflow(wrap)
@@ -30,8 +31,8 @@ priv fn change_of(h: u64) -> Option<(u64, u64)> {
     }
 }
 
-/// The memory below with some words changed or gone, the same ones for a seed. Seed 0 changes nothing.
-layer Damaged(seed: u64, rate: u64): engine.memory.Memory needs { engine.memory.Memory } {
+/// The memory below with some words changed or gone, the same ones for a seed. Seed 0 changes nothing. A read that fails leaves rubbish behind.
+layer Damaged(seed: u64, rate: u64, is_ahead: bool): engine.memory.Memory needs { engine.memory.Memory } {
     fn word(address: u64, width: u64) -> Option<u64> {
         let bytes: [u8; 8] = [0; 8]
         if read_damaged(address, mut bytes[..width], seed, rate) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
@@ -47,9 +48,9 @@ layer Damaged(seed: u64, rate: u64): engine.memory.Memory needs { engine.memory.
         }
         objects.len()
     }
-    // Not over the recorded run itself: what this hour doesn't read again would count as a read that the trace lacks.
+    // Not at the first walk of a recorded hour: what this hour doesn't read again would count as a read that the trace lacks.
     fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 {
-        if seed == 0 { return 0 }
+        if !is_ahead { return 0 }
         for i in 0..spans.len() {
             let from = spans[i].start.to_u64()
             if !read_damaged(spans[i].address, mut to[from..from + spans[i].length.to_u64()], seed, rate) { return i }
@@ -58,6 +59,11 @@ layer Damaged(seed: u64, rate: u64): engine.memory.Memory needs { engine.memory.
     }
 }
 priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
+    if is_read(address, mut to, seed, rate) { return true }
+    for i in 0..to.len() { to[i] = 0xee }
+    false
+}
+priv fn is_read(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool needs { engine.memory.Memory } {
     let length = to.len()
     if length == 0 { return true }
     if !engine.memory.is_readable_range(address, length) { return false }
@@ -101,11 +107,12 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
             if step.kind != .GateClosed || step.what != 1 { continue }
             done += 1
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
-            for seed in 0..=if done == captures { seeds } else { 0 } {
-                text.push("hour ${step.hour} seed $seed\n")
+            for turn in 0..=if done == captures { seeds + 1 } else { 1 } {
+                let seed = if turn == 0 { 0 } else { turn - 1 }
+                text.push("hour ${step.hour} seed $seed turn $turn\n")
                 let before = std.perf.heap_bytes()
-                let has_looked = provide { Damaged(seed, rate) } {
-                    collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { push_walk(state, mut log, mut text) } }
+                let has_looked = provide { Damaged(seed, rate, turn > 0) } {
+                    collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { push_walk(state, turn, mut log, mut text) } }
                 }
                 if has_looked is .None { fail Failure { text: "nobody has the sites" } }
                 let taken = std.perf.heap_bytes() - before
@@ -113,7 +120,7 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
                     hunger = std.num.max(hunger, taken)
                     text.push("holes 0\n")
                     // Goes to no other place after this, so that a read outside the trace is only refused.
-                    if done == captures && (try engine.trace.Replay.next()) is .Err(halt) { fail Failure { text: halt.text() } }
+                    if done == captures && turn == 1 && (try engine.trace.Replay.next()) is .Err(halt) { fail Failure { text: halt.text() } }
                 } else if taken > hunger * 2 + 16_000_000 {
                     fail Failure { text: "seed $seed asked for $taken bytes, the sound game for $hunger" }
                 }
@@ -129,6 +136,11 @@ priv fn Said.note(mut said: Said, address: u64, bytes: [u8]) {
     said.sum.push_bytes(bytes)
     said.asked.push((address, bytes.len()))
 }
+priv fn Said.word(mut said: Said, address: u64, word: u64, width: u64) {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, word)
+    said.note(address, bytes[..width])
+}
 priv fn hex(sum: u32) -> str { std.text.fmt_hex_u64(sum.to_u64(), 8) }
 
 /// The countries in the order of their slots, up to the first that can't be told.
@@ -142,7 +154,25 @@ priv fn census(state: u64) -> (Vec<u64>, bool) needs { engine.memory.Game } {
     (pointers, true)
 }
 
-priv fn push_walk(state: u64, mut log: collector.raw.Log, mut text: str) needs { engine.memory.Game } {
+/// Reads of a few bytes, one behind the other. About every second object is another one in the next turn, read in the same way, and what is read behind it
+/// is the same as ever. From the third turn on one read in between fails each time.
+priv fn short_reads(pointers: [u64], turn: u64, mut log: collector.raw.Log, mut said: Said) needs { engine.memory.Memory } {
+    let (id, capital, states) = (engine.country.Country.ID.offset, engine.country.Country.CAPITAL.offset, engine.country.Country.CONTROLLED_STATES.offset)
+    for nth in 0u64..60 {
+        let draw = mixed(nth, turn)
+        let same = pointers[nth % pointers.len()]
+        let other = if draw % 2 == 0 { pointers[(draw >> 8) % pointers.len()] } else { same }
+        if turn > 1 { assert log.take(other + 0x7000_0000, 72, SHORT) is .None }
+        if log.read<u32>(other + capital, SHORT) is .Some(word) { said.word(other + capital, word.to_u64(), 4) }
+        if log.take(other + states + 8, 3, SHORT) is .Some(at) { said.note(other + states + 8, log.bytes()[at..at + 3]) }
+        if log.read<u8>(same + id, SHORT) is .Some(word) { said.word(same + id, word.to_u64(), 1) }
+        if log.read<u16>(other + id, SHORT) is .Some(word) { said.word(other + id, word.to_u64(), 2) }
+        if log.read<u64>(same + states, SHORT) is .Some(word) { said.word(same + states, word, 8) }
+        if log.take(same + states, 16, SHORT) is .Some(at) { said.note(same + states, log.bytes()[at..at + 16]) }
+    }
+}
+
+priv fn push_walk(state: u64, turn: u64, mut log: collector.raw.Log, mut text: str) needs { engine.memory.Game } {
     log.start()
     let has_lists = engine.memory.List.read(state + engine.world.GameState.COUNTRIES.offset, 8).is_some() && engine.memory.List.read(state + engine.world.GameState.COUNTRY_LINKS.offset, 4).is_some()
     if !has_lists {
@@ -164,6 +194,8 @@ priv fn push_walk(state: u64, mut log: collector.raw.Log, mut text: str) needs {
         std.bytes.store_u64_le_slice(mut word, 0, pointer)
         said.sum.push_bytes(word)
     }
+
+    if !pointers.is_empty() { short_reads(pointers, turn, mut log, mut said) }
 
     let shape: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([engine.country.Country.ID.part(), engine.country.Country.CAPITAL.part(), engine.country.Country.CONTROLLED_STATES.span(16)])
     let rows = log.take_rows(pointers, shape.parts(), shape.stride(), ROWS)
@@ -210,7 +242,7 @@ priv fn push_walk(state: u64, mut log: collector.raw.Log, mut text: str) needs {
         text.push(" known $known\n")
     }
     let faults: u32 = 0
-    for bit in 1u32..5 { if log.has_failed(1u32 << bit) { faults |= 1u32 << bit } }
+    for bit in 1u32..6 { if log.has_failed(1u32 << bit) { faults |= 1u32 << bit } }
     text.push("faults $faults ${log.refusal() ?? "-"}\n")
     text.push("taken ${said.asked.len()} ${hex(std.hash.crc32(said.sum))}\n")
     log.prepare()

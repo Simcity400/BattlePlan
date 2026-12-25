@@ -10,6 +10,7 @@ const ROWS: u32 = 2;
 const LISTS: u32 = 4;
 const STATES: u32 = 8;
 const LONE: u32 = 16;
+const SHORT: u32 = 32;
 
 struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64 }
 
@@ -62,7 +63,22 @@ impl Said {
     }
 }
 
-fn walk<M: Memory>(memory: &M, base: usize, state: usize, log: &mut RawLog<5>, said: &mut Said) {
+fn short_reads<M: Memory>(memory: &M, pointers: &[usize], turn: u64, log: &mut RawLog<6>, said: &mut Said) {
+    for nth in 0..60 {
+        let draw = mixed(nth, turn);
+        let same = pointers[nth as usize % pointers.len()];
+        let other = if draw % 2 == 0 { pointers[(draw >> 8) as usize % pointers.len()] } else { same };
+        if turn > 1 { assert!(log.take(memory, other + 0x7000_0000, 72, SHORT).is_none()); }
+        for (address, len) in [
+            (other + ccountry::CAPITAL, 4), (other + ccountry::CONTROLLED_STATES + 8, 3), (same + ccountry::ID, 1),
+            (other + ccountry::ID, 2), (same + ccountry::CONTROLLED_STATES, 8), (same + ccountry::CONTROLLED_STATES, 16),
+        ] {
+            if let Some(at) = log.take(memory, address, len, SHORT) { let bytes = log.bytes[at..at + len].to_vec(); said.note(address, &bytes); }
+        }
+    }
+}
+
+fn walk<M: Memory>(memory: &M, base: usize, state: usize, turn: u64, log: &mut RawLog<6>, said: &mut Said) {
     log.clear();
     let header = |at: usize, stride: usize| Array::read(memory, at, stride);
     let (Some(countries), Some(links)) = (header(state + cgame_state::COUNTRIES, 8), header(state + cgame_state::COUNTRY_LINKS, 4)) else {
@@ -84,7 +100,8 @@ fn walk<M: Memory>(memory: &M, base: usize, state: usize, log: &mut RawLog<5>, s
     }
     writeln!(said.out, "census {} {}", pointers.len(), u8::from(whole)).unwrap();
     for pointer in &pointers { said.sum.update(&(*pointer as u64).to_le_bytes()); }
-    log.fault = [false; 5];
+    log.fault = [false; 6];
+    if !pointers.is_empty() { short_reads(memory, &pointers, turn, log, said); }
 
     let fields = [(ccountry::ID, 4), (ccountry::CAPITAL, 4), (ccountry::CONTROLLED_STATES, 16)];
     let mut stride = 0;
@@ -159,7 +176,7 @@ pub fn run(game: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &
     let build = engine_executable::build::hash_executable(game.as_slice())?;
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     let (mut memory, mut done, mut text) = (Replayed::default(), 0, String::new());
-    let mut log = RawLog::<5>::new(0, 0);
+    let mut log = RawLog::<6>::new(0, 0);
     let mut ahead = reader.next()?;
     while let Some(step) = ahead {
         memory.apply(&step);
@@ -171,10 +188,11 @@ pub fn run(game: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &
         if Kind::from_word(step.kind) != Some(Kind::GateClosed) || step.what != 1 { continue }
         done += 1;
         let state = step.long(0) as usize;
-        for seed in 0..=if done == captures { seeds } else { 0 } {
-            writeln!(text, "hour {} seed {seed}", step.hour)?;
+        for turn in 0..=if done == captures { seeds + 1 } else { 1 } {
+            let seed = turn.saturating_sub(1);
+            writeln!(text, "hour {} seed {seed} turn {turn}", step.hour)?;
             let mut said = Said { sum: crc32fast::Hasher::new(), asked: Vec::new(), out: String::new() };
-            walk(&Damaged { inner: &memory, seed, rate }, base, state, &mut log, &mut said);
+            walk(&Damaged { inner: &memory, seed, rate }, base, state, turn, &mut log, &mut said);
             text.push_str(&said.out);
             if seed == 0 { let told = memory.told.borrow(); writeln!(text, "holes {}", told.holes.len())?; }
         }
