@@ -90,6 +90,7 @@ fn Telling.described(telling: Telling, mut w: Work, mut d: Describer, mut x: scr
 /// takes the reason of every effect that can't be said, as often as it comes.
 pub fn Telling.describe_inside(telling: Telling, mut d: Describer, mut x: script.texts.Expander, effects: [content.parser.Item], graph: script.triggers.EventScopes, mut unsaid: Vec<str>) -> str fails { content.Refused } {
     if graph.scopes.is_empty() { fail refused("effects need an event scope") }
+    if x.fresh > MOST_HOPS { fail too_deep() }
     let w = Work.open(mut d, mut x, graph.clone())
     w.nested = w.outer is .Some(_)
     w.session = w.outer.clone()

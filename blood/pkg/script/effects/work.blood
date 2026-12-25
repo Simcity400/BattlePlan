@@ -7,7 +7,8 @@ priv const MOST_BYTES: u64 = 33_554_432
 priv const EFFECT_BYTES: u64 = 80
 /// So many descriptions inside each other are told on the program's stack. Blocks and scripted effects don't count: they lie in a list.
 /// No script of the game comes near it; one that does calls itself without end.
-priv const MOST_HOPS: u64 = 100
+const MOST_HOPS: u64 = 100
+fn too_deep() -> content.Refused { refused("descriptions stand in each other more than $MOST_HOPS times, so the script calls itself without end") }
 
 fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
 fn told(failure: script.triggers.Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
@@ -69,6 +70,8 @@ fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.
     }
     w.outer = std.mem.replace(mut w.x.session, .None)
     std.mem.swap(mut w.e.notes, mut w.x.notes)
+    // Inside a text that a description tells, it counts on from there.
+    w.hops = w.x.fresh
     let _ = w.e.bind(graph)
     w
 }
@@ -77,6 +80,11 @@ fn Work.close(mut w: Work, mut d: Describer, mut x: script.texts.Expander) -> (s
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     w.x.session = std.mem.replace(mut w.outer, .None)
     std.mem.swap(mut w.x, mut x)
+    // A text in the description can have told effects of its own, and those lacked something too.
+    let inside = std.mem.replace(mut x.missing, Missing.default())
+    for source in inside.sources { w.miss(source) }
+    for event in inside.events { w.miss_event(event.clone()) }
+    for table in inside.tables { w.miss_table(table) }
     d.missing = std.mem.replace(mut w.missing, Missing.default())
     d.definitions = std.mem.replace(mut w.definitions, .None)
     let refusals = std.mem.replace(mut w.refusals, [])
@@ -94,6 +102,7 @@ fn counted(move refusals: Vec<str>) -> std.BTreeMap<str, u64> {
 
 fn Work.miss(mut w: Work, source: Source) { if !w.missing.sources.contains(source) { w.missing.sources.push(source) } }
 fn Work.miss_event(mut w: Work, move id: Vec<u8>) { if !w.missing.events.contains(id) { w.missing.events.push(id) } }
+fn Work.miss_table(mut w: Work, table: record.tables.Table) { if !w.missing.tables.contains(table) { w.missing.tables.push(table) } }
 
 /// `SOURCE effect KEY: why`.
 fn Telling.refuse(telling: Telling, mut w: Work, key: str, why: str) { w.refusals.push("${telling.source} effect $key: $why") }
@@ -114,7 +123,7 @@ fn block_bytes(effects: u64) -> u64 { std.num.max(effects.saturating_mul(EFFECT_
 
 /// Goes into a description inside the description. Leave with `leave_hop`.
 fn Work.enter_hop(mut w: Work) fails { content.Refused } {
-    if w.hops >= MOST_HOPS { fail refused("descriptions stand in each other more than $MOST_HOPS times, so the script calls itself without end") }
+    if w.hops >= MOST_HOPS { fail too_deep() }
     w.hops += 1
 }
 fn Work.leave_hop(mut w: Work) { w.hops -= 1 }
@@ -237,7 +246,7 @@ fn Telling.whole(telling: Telling, mut w: Work, table: record.tables.Table) fail
         if state.refusal(table, hour) is .Some(why) { fail refused(why.clone()) }
         return
     }
-    if !w.missing.tables.contains(table) { w.missing.tables.push(table) }
+    w.miss_table(table)
     fail refused("hour $hour ${table.name()} is unavailable: $NOT_YET")
 }
 fn Telling.is_whole(telling: Telling, mut w: Work, table: record.tables.Table) -> bool { (try telling.whole(mut w, table)) is .Ok(_) }
@@ -324,7 +333,11 @@ fn Telling.expanded_for(telling: Telling, mut w: Work, move text: str, scopes: s
     if awake { w.session = .Some(w.e.session()) }
     let graph = w.take_graph()
     std.mem.swap(mut w.x.notes, mut w.e.notes)
+    // The text can hold effects again, those of a power balance's range. They count on from here.
+    let (fresh, hops) = (w.x.fresh, w.hops)
+    w.x.fresh = hops
     let result = try telling.texts.expand_description(mut w.x, text, graph, scopes.cursor ?? 0, mut w.session, faction)
+    w.x.fresh = fresh
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     w.put_graph(graph)
     if awake && lent(w.session) is .Some(session) { w.e.restore(session) }
