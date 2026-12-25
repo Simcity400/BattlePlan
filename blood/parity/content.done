@@ -10,7 +10,7 @@ compiler   C1, C3 and what was timed before the merge: the pinned one, --final. 
            --final, FRESH=1.
 reader     none yet
 
-DECISION 7 (25 December, 21:35, merged with the joined branch 7a3965610f, patched compiler). It takes the place of the paragraph below it
+DECISION 7 (25 December, 21:35, merged with the joined branch b82b91e5d6, patched compiler). It takes the place of the paragraph below it
     changed    a piece names what its reader asked for; nothing made from a recording's own files is written; one unpacking for all threads that need a
                chunk; the movement map is kept without the defines; Layers.facts_key, kept_on, reads_installed and kept_already are gone
     recorded   Spain, on Windows before the merge and on Boat after it (--final): 17 parts, 0 differ in four openings; 23 pieces written, 0 of them
