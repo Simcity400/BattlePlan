@@ -1,7 +1,7 @@
 how = """
 P1 ports nothing. It changed how a released program is built (tools/blood.py build --final) and made the codecs that others had ported fast, so what is
 compared are their units, built that way:
-  python tools/blood.py build parity_x5.main --final -o X5.exe         and as X5.toml says; `far` is new in cases.py
+  python tools/blood.py build parity_x5.main --final -o X5.exe         and as X5.toml says; `far`, `profile` and `even` are new in cases.py
   python tools/blood.py build parity_c1.main --final -o C1.exe         and as C1.toml says: textures, pictures, sizes, cursors, helpers
   E4, E10, E13, R2, X6: each as its own toml says, with the program built by --final, once with the pinned and once with the patched compiler
 """
