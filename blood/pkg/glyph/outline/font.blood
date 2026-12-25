@@ -46,6 +46,7 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     let head = table(file, list, "head", 54)
     let maxp = table(file, list, "maxp", 6)
     let cmap = table(file, list, "cmap", 4)
+    let os2 = table(file, list, "OS/2", 78)
     let long_loca = (i16_at(head, 50) ?? 0) == 1
     let loca = table(file, list, "loca", 0)
     let hhea = table(file, list, "hhea", 36)
@@ -65,12 +66,12 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
         measured: if whole { measured } else { 0 }
         hmtx: if whole { hmtx } else { hmtx[0..0] }
         hvar: table(file, list, "HVAR", 20)
-        os2: table(file, list, "OS/2", 78)
+        os2
         fvar: table(file, list, "fvar", 16)
         avar: table(file, list, "avar", 8)
         cff: table(file, list, "CFF ", 4)
         cff2: table(file, list, "CFF2", 5)
-        characters: characters_of(cmap)
+        characters: characters_of(cmap, os2)
     }
 }
 
