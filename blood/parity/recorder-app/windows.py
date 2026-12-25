@@ -212,6 +212,18 @@ def opening(own):
     return at, (time.perf_counter() - began) * 1000
 
 
+def there(own):
+    """The panel. It closes when another window takes the keyboard, which any program on this computer may do; then it is opened again."""
+    for _ in range(5):
+        if at := panel(own):
+            return at
+        note("another window closed the panel")
+        time.sleep(0.6)
+        opening(own)
+        time.sleep(0.6)
+    sys.exit("the panel doesn't stay")
+
+
 def closed(own):
     return until(lambda: panel(own) is None, 5)
 
@@ -279,7 +291,7 @@ def look():
     at = until(lambda: panel(own))
     note(f"panel came: {bool(at)}")
     time.sleep(1.5)
-    icon, box, free = icon_area(own), area(panel(own)), work_area()
+    icon, box, free = icon_area(own), area(there(own)), work_area()
     note(f"icon: {None if icon is None else (icon[2] - icon[0], icon[3] - icon[1])}; it lies below the free screen: {icon is not None and icon[1] >= free[3]}")
     note(f"panel: {box[2] - box[0]} x {box[3] - box[1]}, {free[2] - box[2]} from the right and {free[3] - box[3]} from the lower end of the free screen; middle of it to middle of the icon: {None if icon is None else (box[0] + box[2] - icon[0] - icon[2]) // 2}")
     picture("first", (box[0] - 20, box[1] - 20, free[2], free[3] + 60))
@@ -306,7 +318,7 @@ def look():
     time.sleep(0.8)
     ended(start(["--startup"], name="fourth"), "a second start at sign-in")
     # The title bar, right of the name.
-    held = area(panel(own))
+    held = area(there(own))
     old = wt.POINT()
     user.GetCursorPos(ctypes.byref(old))
     x, y = (held[0] + held[2]) // 2, held[1] + 22
@@ -357,23 +369,19 @@ def settings():
     until(lambda: panel(own))
     began = time.perf_counter()
     time.sleep(2)
-    box = area(panel(own))
-    scale = user.GetDpiForWindow(ctypes.c_void_p(panel(own))) / 96
+    box = area(there(own))
+    scale = user.GetDpiForWindow(ctypes.c_void_p(there(own))) / 96
     picture("main", box)
     for name, right in (("settings", 30), ("list", 65)):
         # The two buttons in the foot, as in scenes.py.
         press(int(box[2] - right * scale), int(box[3] - 24 * scale))
         time.sleep(1.5)
-        if not panel(own):
-            note(f"{name}: THE PANEL IS GONE")
-            opening(own)
-            continue
-        now = area(panel(own))
+        now = area(there(own))
         note(f"{name}: {now[2] - now[0]} x {now[3] - now[1]}")
         picture(name, now)
         press(int(now[0] + 24 * scale), int(now[1] + 60 * scale))
         time.sleep(1)
-        box = area(panel(own)) if panel(own) else box
+        box = area(there(own))
     # A minute after the start without a game the finished recordings are packed.
     changed = until(lambda: any(path.is_file() and path.read_bytes() != before[path.name] for path in saves.glob("*.battleplan")), 90 - (time.perf_counter() - began), 0.5)
     time.sleep(8)
