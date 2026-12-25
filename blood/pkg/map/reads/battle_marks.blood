@@ -69,7 +69,7 @@ pub fn BattleMarks.next(marks: BattleMarks, on: record.file.Recording, first_run
 }
 
 /// Goes on with the run at place `at`: all of it at once where the recording holds the marks, else for as long as `goes_on` says yes, which is
-/// asked every thousand hours or so. Nothing here changes meanwhile. It belongs on a thread of its own.
+/// asked every thousand hours or so (`MarksFold.follow`). Nothing here changes meanwhile. It belongs on a thread of its own.
 pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, at: u64, goes_on: () -> bool) -> MarksNews needs { record.file.Reading, std.tasks.Tasks } {
     let run: view record.file.RunDirectory = on.runs[at].directory
     let from_ = run.first
