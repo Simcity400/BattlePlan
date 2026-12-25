@@ -129,33 +129,38 @@ impl std.Ord for Path {
     fn cmp(a: Path, b: Path) -> Ordering {
         let one: [u8] = a.text
         let other: [u8] = b.text
+        // As far as the texts are the same their parts are too: on from the last separator there.
+        let same = std.bytes.common_prefix_len(one, other)
+        if same > 3 && !is_slash(one[0]) && one[0] != '.' {
+            // A drive and its root take three letters at most, and nothing else can stand in front.
+            while same > 3 && !separates(one[same - 1], false) { same -= 1 }
+            if same > 3 {
+                let rest = Front { prefix: .None, opens: .None, body: same, only_back: false }
+                return compare_parts(one, rest, other, rest)
+            }
+        }
         let (left, right) = (front_of(one), front_of(other))
         if left.prefix is .Some(own) && right.prefix is .Some(against) {
             let order = compare_prefixes(one, own, other, against)
             if !(order is .Equal) { return order }
         }
-        // As far as the texts are the same their parts are too: on from the last separator there.
-        let same = std.bytes.common_prefix_len(one, other)
-        if left.body == right.body && same > left.body {
-            while same > left.body && !separates(one[same - 1], left.only_back) { same -= 1 }
-            if same > left.body {
-                left = Front { prefix: .None, opens: .None, body: same, only_back: left.only_back }
-                right = left
-            }
-        }
-        loop {
-            let part = next_part(one, mut left)
-            let against = next_part(other, mut right)
-            let .Some(mine) = part else { return if against.is_some() { .Less } else { .Equal } }
-            let .Some(theirs) = against else { return .Greater }
-            let rank = std.Ord.cmp(mine.rank, theirs.rank)
-            if !(rank is .Equal) { return rank }
-            if !(mine.rank is .Name) { continue }
-            let name = compare_spans(one, mine.span, other, theirs.span)
-            if !(name is .Equal) { return name }
-        }
+        compare_parts(one, left, other, right)
     }
     fn unordered(_x: Path) -> bool { false }
+}
+priv fn compare_parts(one: [u8], own: Front, other: [u8], against: Front) -> Ordering {
+    let (left, right) = (own, against)
+    loop {
+        let part = next_part(one, mut left)
+        let its = next_part(other, mut right)
+        let .Some(mine) = part else { return if its.is_some() { .Less } else { .Equal } }
+        let .Some(theirs) = its else { return .Greater }
+        let rank = std.Ord.cmp(mine.rank, theirs.rank)
+        if !(rank is .Equal) { return rank }
+        if !(mine.rank is .Name) { continue }
+        let name = compare_spans(one, mine.span, other, theirs.span)
+        if !(name is .Equal) { return name }
+    }
 }
 /// Whether the last names differ, as far as their last letters show it. Most files of one folder are told apart by a few letters there;
 /// where it says no, all the parts have to be compared.

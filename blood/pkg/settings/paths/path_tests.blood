@@ -9,6 +9,7 @@ test "paths are compared by their parts" {
     assert before("a/b", "a-b")
     assert before("a", "a/b") && before("..", "a") && before("/z", "a")
     assert !same("a/Campaign 5.battleplan", "a/Campaign 15.battleplan") && !same("a/b", "a/c") && !same("a/b", "b/b") && !same("a", "ba") && !same("", "a")
+    assert before("C:/r/a/x", "C:/r/a-b/x") && before("abc/d", "abc/d/e") && before("abc/./c", "abc/d") && same("abc/d//e", "abc/d/e/") && before("abc/..", "abc/a") && same("abcd/.", "abcd/")
     assert same("a/b/.", "a/b") && !same("a/b.", "a/b") && same(".", "./.") && !same("a/..", "a/b")
 }
 test "Windows has drives, servers and two kinds of slash" {
