@@ -15,6 +15,7 @@ pub shareable extern service Native {
     priv fn keep(handle: u64, kind: u32) = "bgpu_c_keep"
     priv fn release(handle: u64, kind: u32, @ptr mut out: [u64]) -> i32 = "bgpu_c_release"
     priv fn held(kind: u32) -> u32 = "bgpu_c_held"
+    priv fn spend(handle: u64) = "bgpu_c_spend"
     priv fn pass(encoder: u64) -> u64 = "bgpu_c_pass"
     priv fn encoder_of(pass: u64) -> u64 = "bgpu_c_encoder_of"
     priv fn noted(pass: u64, @ptr mut out: [u64]) = "bgpu_c_noted"
@@ -119,12 +120,12 @@ fn let_go<T: std.Portable + std.Storable + ?Discard>(raw: u64, key: std.hot.BoxK
 
 /// The card's objects, in the order in which `wgpuGetHeldObjects` names them, and with the numbers of native/library.c.
 @derive(Copy, Eq)
-enum Kind { Buffer, Texture, View, Sampler, Shader, GroupLayout, Layout, Group, RenderPipeline, ComputePipeline, Queries, Cache, Commands }
+enum Kind { Buffer, Texture, View, Sampler, Shader, GroupLayout, Layout, Group, RenderPipeline, ComputePipeline, Queries, Cache, Commands, Lent, Kept }
 
-const KINDS: [(Kind, str); 12] = [
+const KINDS: [(Kind, str); 13] = [
     (.Buffer, "buffer"), (.Texture, "texture"), (.View, "texture view"), (.Sampler, "sampler"), (.Shader, "shader module"), (.GroupLayout, "bind group layout")
     (.Layout, "pipeline layout"), (.Group, "bind group"), (.RenderPipeline, "render pipeline"), (.ComputePipeline, "compute pipeline"), (.Queries, "query set")
-    (.Cache, "pipeline cache")
+    (.Cache, "pipeline cache"), (.Kept, "list of kept commands")
 ]
 
 fn Kind.number(kind: Kind) -> u32 {
@@ -142,6 +143,8 @@ fn Kind.number(kind: Kind) -> u32 {
         .Queries => 11
         .Cache => 12
         .Commands => 13
+        .Lent => 14
+        .Kept => 15
     }
 }
 
@@ -154,7 +157,7 @@ fn named(handle: u64, kind: Kind) -> bgpu_core.RawId needs { Native } {
     if Native.look(handle, kind.number(), mut found) == 0 { return bgpu_core.RawId {} }
     raw_of(found)
 }
-priv fn raw_of(found: [u64; 5]) -> bgpu_core.RawId { bgpu_core.RawId { index: found[2].to_u32(), epoch: found[3].to_u32(), device: found[4].to_u32() } }
+fn raw_of(found: [u64; 5]) -> bgpu_core.RawId { bgpu_core.RawId { index: found[2].to_u32(), epoch: found[3].to_u32(), device: found[4].to_u32() } }
 
 /// Gives back to its card what nobody needs any more. Does nothing once the card is closed.
 fn give_back(found: [u64; 5]) needs { Library } {
@@ -176,6 +179,8 @@ fn give_back(found: [u64; 5]) needs { Library } {
         11 => device.drop_query_set(bgpu_core.QuerySetId.from_raw(id))
         12 => device.drop_pipeline_cache(bgpu_core.PipelineCacheId.from_raw(id))
         13 => device.drop_command_buffer(bgpu_core.CommandBufferId.from_raw(id))
+        14 => device.take_back(bgpu_core.CommandBufferId.from_raw(id))
+        15 => device.drop_kept(bgpu_core.KeptId.from_raw(id))
         _ => ()
     }
 }
