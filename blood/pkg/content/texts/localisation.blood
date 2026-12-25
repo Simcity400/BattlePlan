@@ -9,7 +9,7 @@ pub struct Localisation {
     pub duplicates: Vec<str>
     /// Every key and value, one after the other, and some that others were put in the place of.
     priv texts: str
-    /// Sorted by key: where in `texts` a key begins, its value begins and its value ends.
+    /// Where in `texts` a key begins, its value begins and its value ends, each key once.
     priv rows: Vec<(u32, u32, u32)>
     /// Where the row of a key stands, and one more: a table by the key's hash, at most half full. Texts are looked up everywhere, and most of
     /// the keys that names are tried with do not exist.
@@ -76,22 +76,79 @@ pub fn Localisation.from_pairs(language: str, pairs: [(str, str)]) -> Localisati
 pub fn Localisation.packed_from(language: str, entries: std.BTreeMap<str, str>) -> Localisation fails { content.Failure } {
     let bytes: u64 = 0
     entries.for_each { key, value => bytes += key.len() + value.len() }
-    if bytes > std.u32.MAX.to_u64() { fail content.Failure.content("the game's texts exceed 4 GiB") }
-    let all: Vec<u8> = Vec.with_capacity(bytes)
-    let rows: Vec<(u32, u32, u32)> = Vec.with_capacity(entries.len())
+    let texts = std.bytes.Bytes.with_capacity(bytes)
+    let rows: Vec<(u32, u32)> = Vec.with_capacity(entries.len())
     entries.for_each { key, value =>
-        let start = all.len().to_u32()
-        all.push_str(key)
-        let middle = all.len().to_u32()
-        all.push_str(value)
-        rows.push((start, middle, all.len().to_u32()))
+        texts.push_str(key)
+        texts.push_str(value)
+        rows.push((key.len().to_u32(), value.len().to_u32()))
     }
-    Localisation.of_rows(language, all, rows)
+    let all = Gathered.room_for(bytes, rows.len())?
+    let _ = all.add(std.bytes.Bytes.into_str_lossy(move texts), rows, 0, false)
+    all.finish(language)
 }
-/// From texts that lie one behind the other and the rows of those that count, sorted by key.
-fn Localisation.of_rows(language: str, texts: [u8], move rows: Vec<(u32, u32, u32)>) -> Localisation {
-    let places = places_of(texts, rows)
-    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(texts), rows, places, withheld: [], placeholder: WITHHELD_TEXT }
+/// The texts of several files while they are joined.
+struct Gathered {
+    texts: Vec<u8>
+    rows: Vec<(u32, u32, u32)>
+    /// The file that each row was first in.
+    first: Vec<u32>
+    places: Vec<u32>
+}
+/// For so many texts whose keys and values have so many bytes.
+fn Gathered.room_for(all: u64, count: u64) -> Gathered fails { content.Failure } {
+    if all > std.u32.MAX.to_u64() { fail content.Failure.content("the game's texts exceed 4 GiB") }
+    Gathered { texts: Vec.with_capacity(all), rows: Vec.with_capacity(count), first: Vec.with_capacity(count), places: Vec.filled(places_for(count), 0) }
+}
+/// Takes in the texts of one file. Of a key that is there already the first text stays, unless this file `replaces`; the answer names those, with the file
+/// that each was first in.
+fn Gathered.add(mut all: Gathered, texts: str, rows: [(u32, u32)], file: u32, replaces: bool) -> Vec<(str, u32)> {
+    let again: Vec<(str, u32)> = []
+    let start = all.texts.len().to_u32()
+    all.texts.push_str(texts)
+    if all.places.is_empty() { return again }
+    let mask = all.places.len() - 1
+    for (key, value) in rows {
+        let (middle, end) = (start + key, start + key + value)
+        let slot = hash_of(all.texts[start.to_u64()..middle.to_u64()]) & mask
+        while all.places[slot] != 0 {
+            let row = all.rows[all.places[slot].to_u64() - 1]
+            if all.texts[row.0.to_u64()..row.1.to_u64()] == all.texts[start.to_u64()..middle.to_u64()] { break }
+            slot = (slot + 1) & mask
+        }
+        if all.places[slot] == 0 {
+            all.rows.push((start, middle, end))
+            all.first.push(file)
+            all.places[slot] = all.rows.len().to_u32()
+        } else {
+            let at = all.places[slot].to_u64() - 1
+            if replaces { all.rows[at] = (start, middle, end) } else { again.push((std.text.from_utf8_lossy(all.texts[start.to_u64()..middle.to_u64()]), all.first[at])) }
+        }
+        start = end
+    }
+    again
+}
+/// Forgets the texts of these keys.
+fn Gathered.leave_out(mut all: Gathered, keys: std.BTreeSet<str>) {
+    let rows = std.mem.replace(mut all.rows, [])
+    for row in rows { if !keys.contains(std.text.from_utf8_lossy(all.texts[row.0.to_u64()..row.1.to_u64()])) { all.rows.push(row) } }
+    all.places = Vec.filled(places_for(all.rows.len()), 0)
+    for at in 0..all.rows.len() {
+        let slot = hash_of(all.texts[all.rows[at].0.to_u64()..all.rows[at].1.to_u64()]) & (all.places.len() - 1)
+        while all.places[slot] != 0 { slot = (slot + 1) & (all.places.len() - 1) }
+        all.places[slot] = at.to_u32() + 1
+    }
+}
+fn Gathered.finish(move all: Gathered, language: str) -> Localisation {
+    let Gathered { texts, rows, places, .. } = move all
+    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(texts)), rows, places, withheld: [], placeholder: WITHHELD_TEXT }
+}
+/// How large the table for so many keys is.
+priv fn places_for(count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let size: u64 = 2
+    while size < count * 2 { size *= 2 }
+    size
 }
 
 priv fn Localisation.key_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].0.to_u64()..localisation.rows[at].1.to_u64()] }
@@ -106,18 +163,6 @@ priv fn Localisation.place(localisation: Localisation, key: str) -> Option<u64> 
         slot = (slot + 1) & mask
     }
     .None
-}
-priv fn places_of(texts: [u8], rows: [(u32, u32, u32)]) -> Vec<u32> {
-    if rows.is_empty() { return [] }
-    let size: u64 = 2
-    while size < rows.len() * 2 { size *= 2 }
-    let places: Vec<u32> = Vec.filled(size, 0)
-    for at in 0..rows.len() {
-        let slot = hash_of(texts[rows[at].0.to_u64()..rows[at].1.to_u64()]) & (size - 1)
-        while places[slot] != 0 { slot = (slot + 1) & (size - 1) }
-        places[slot] = at.to_u32() + 1
-    }
-    places
 }
 @overflow(wrap)
 priv fn hash_of(key: [u8]) -> u64 {
@@ -171,7 +216,9 @@ pub fn Localisation.len(localisation: Localisation) -> u64 { localisation.rows.l
 pub fn Localisation.is_empty(localisation: Localisation) -> bool { localisation.rows.is_empty() && localisation.withheld.is_empty() }
 /// Hands every key with its text to `visit`, sorted by key.
 pub fn Localisation.for_each(localisation: Localisation, visit: (view str, view str) -> ()) {
-    for row in localisation.rows { visit(localisation.texts[row.0.to_u64()..row.1.to_u64()], localisation.texts[row.1.to_u64()..row.2.to_u64()]) }
+    let sorted = localisation.rows.clone()
+    sorted.sort_by { a, b => std.bytes.cmp(localisation.texts[a.0.to_u64()..a.1.to_u64()], localisation.texts[b.0.to_u64()..b.1.to_u64()]) }
+    for row in sorted { visit(localisation.texts[row.0.to_u64()..row.1.to_u64()], localisation.texts[row.1.to_u64()..row.2.to_u64()]) }
 }
 
 pub fn Unlocalised.why(refused: Unlocalised) -> str {

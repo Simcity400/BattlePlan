@@ -334,17 +334,18 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
     // Another kind of object with a mesh's name takes the name from it.
-    let objects: std.BTreeMap<str, Option<MeshDefinition>> = std.BTreeMap.new()
+    let objects: Map<str, Option<MeshDefinition>> = Map.new()
     let at: u64 = 0
     for outcome in move object_files {
         let path = std.text.from_utf8_lossy(object_paths[at])
         at += 1
         let taken = building.roster.take(outcome)
         let .Some(parsed) = taken else { continue }
-        let registered = add_objects(parsed.said, mut objects)
-        if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, [], path) }
+        let ParsedFile { said, overlay_names, .. } = move parsed
+        let registered = add_objects(said, mut objects)
+        if overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, [], path) }
     }
-    objects.for_each { name, mesh => if mesh is .Some(own) { building.roster.descriptors.meshes.insert(name.clone(), own.clone()) } }
+    for (name, mesh) in move objects.into_entries() { if move mesh is .Some(own) { building.roster.descriptors.meshes.insert(name, own) } }
 
     let assets_shelf = layers.shelf("assets", "1", [])
     let asset_read = std.tasks.par_map_dynamic(asset_paths, 4) { path => layers.part(assets_shelf, path, { stack => .Ok(read_file(stack, path, .Assets)) }) }
@@ -415,12 +416,14 @@ priv fn Roster.record_overlay_refusals(mut roster: Roster, names: std.BTreeSet<s
     refused.for_each { name => if !roster.unreadable_names.contains(name) { roster.unreadable_names.insert(name.clone(), path.clone()) } }
 }
 
-priv fn add_objects(said: [Said], mut objects: std.BTreeMap<str, Option<MeshDefinition>>) -> std.BTreeSet<str> {
+priv fn add_objects(move said: Vec<Said>, mut objects: Map<str, Option<MeshDefinition>>) -> std.BTreeSet<str> {
     let registered: std.BTreeSet<str> = std.BTreeSet.new()
-    for one in said {
-        let .Object { name, mesh } = one else { continue }
+    for one in move said {
+        let .Object { name, mesh } = move one else { continue }
         if !name.is_empty() { let _ = registered.insert(name.clone()) }
-        objects.insert(name.clone(), if mesh is .Some(own) { .Some(own.view().to_owned()) } else { .None })
+        let own: Option<MeshDefinition> = .None
+        if move mesh is .Some(held) { own = .Some(std.Box.take(mut held)) }
+        objects.insert(name, own)
     }
     registered
 }
@@ -484,7 +487,8 @@ priv fn Building.declare(mut building: Building, move said: SaidEntity, file: [u
         building.entities.insert(name.clone(), Declared { definition, version: stored })
     } else {
         building.roster.clones.insert(name.clone(), parent.clone())
-        if building.entities.get_cloned(parent) is .Some(held) { building.entities.insert(name.clone(), Declared { definition: overlay(held.definition, definition), version: held.version }) }
+        let made: Option<Declared> = if building.entities.get_view(parent) is .Some(held) { .Some(Declared { definition: overlay(held.definition, definition), version: held.version }) } else { .None }
+        if move made is .Some(own) { building.entities.insert(name.clone(), own) }
     }
     .Some(name)
 }

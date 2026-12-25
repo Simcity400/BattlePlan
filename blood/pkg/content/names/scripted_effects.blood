@@ -45,13 +45,14 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 /// The names that the content gives to effects, in small letters.
 pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let paths = content.layers.script_files(layers, FOLDER, ".txt")?
-    let found = std.tasks.par_map(paths) { path => try names_in(layers, path) }
+    let shelf = layers.shelf("effect-names", "1", [])
+    let read = std.tasks.par_map_dynamic(paths, 4) { path => layers.part(shelf, path, { stack => try names_in(stack, path) }) }
     let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for file in found { match file { .Ok(own) => { for name in own { let _ = names.insert(name.clone()) } }, .Err(failure) => fail failure.clone() } }
+    for file in move layers.parts(shelf, read)? { for name in move file { let _ = names.insert(name) } }
     names
 }
 priv fn names_in(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
-    let read = content.script.native.read<()>(layers.words(), layers.read(path)?, .KeepMark, .File(()), .None, { _, _ => .SkipIfOpen })
+    let read = content.script.native.read<()>(layers.grammar(), layers.read(path)?, .KeepMark, .File(()), .None, { _, _ => .SkipIfOpen })
     let names: Vec<Vec<u8>> = []
     for item in read.items { names.push(if item.key is .Some(key) { content.parser.lower(content.parser.c_string(key)) } else { [] }) }
     names

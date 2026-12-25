@@ -48,11 +48,13 @@ fn Pieces.close(move pieces: Pieces) {
 }
 
 /// From now on readers may keep in `folder` what they make of this mount. `program` is the app's own version: what another one kept is made anew.
-pub fn Mount.keep_in(mount: Mount, folder: str, program: str) {
+pub fn Mount.keep_in(mount: Mount, folder: str, program: str) needs { content.Reading } {
     mount.pieces.held.with { mut held =>
         held.folder = folder.clone()
         held.program = program.clone()
     }
+    // Before any reader begins, so that none of them has to look through the game's program.
+    if folder != "" { mount.find_installed_words() }
 }
 /// Other visual mods are shown, or none.
 fn Pieces.forget_rests(pieces: Pieces) { pieces.held.with { mut held => held.rests = Map.new() } }
@@ -95,6 +97,8 @@ pub fn Layers.kept_after<T: content.kept.Keep>(layers: Layers, name: str, form: 
     layers.mount.pieces.held.with { mut held => held.made.push(name.clone()) }
     // A file that could not be read may be there the next time.
     if layers.mount.failed_reads() != failed { return value }
+    // What it is made of besides is not wholly known: nobody may take what it asked for itself for all that it rests on.
+    if beside is .None { return value }
     let rows = layers.answers(asked, words)
     layers.mount.remember(name, rows, beside)
     let .Some(before) = known else { return value }
@@ -211,6 +215,7 @@ pub fn Mount.keep_made(mount: Mount) -> Vec<str> needs { content.Reading } {
         held.made = []
         std.mem.replace(mut held.waiting, [])
     }
+    mount.rest()
     if waiting.is_empty() || (try mount.admit()) is .Err(_) || mount.is_unsound() { return [] }
     if mount.recording is .Some(own) { waiting = as_installed(mount, own, move waiting) }
     if waiting.is_empty() { return [] }

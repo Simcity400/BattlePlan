@@ -111,14 +111,19 @@ priv fn may_hold(words: [u32], word: str) -> bool {
 struct InstalledWords { names: [u8; 32], others: Vec<str> }
 /// Names the keywords as far as they matter for files with these words: by the installed game's, unless one that differs may stand there.
 priv fn Mount.names_for(mount: Mount, words: [u32]) -> [u8; 32] needs { content.Reading } {
-    let .Some(own) = mount.recording else { return mount.words.names }
-    mount.pieces.held.with { mut held =>
-        if held.installed.is_empty() {
-            let installed = installed_words(own, held.program)
-            held.installed.push(InstalledWords { names: installed.names, others: if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) } })
-        }
-        if installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names }
-    }
+    if mount.recording is .None { return mount.words.names }
+    mount.find_installed_words()
+    mount.pieces.held.with { mut held => if installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names } }
+}
+/// Looks for them unless somebody has. No lock is held meanwhile: the search has other threads work for it, and whoever waits for these may be
+/// given a reader's work, which asks for the same lock.
+fn Mount.find_installed_words(mount: Mount) needs { content.Reading } {
+    let .Some(own) = mount.recording else { return }
+    let (is_known, program) = mount.pieces.held.with { mut held => (!held.installed.is_empty(), held.program.clone()) }
+    if is_known { return }
+    let installed = installed_words(own, program)
+    let found = InstalledWords { names: installed.names, others: if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) } }
+    mount.pieces.held.with { mut held => if held.installed.is_empty() { held.installed.push(InstalledWords { names: found.names, others: found.others.clone() }) } }
 }
 priv fn installed_has(own: InstalledWords, words: [u32]) -> bool { own.names != content.script.UNKNOWN_TABLES && !own.others.any({ word => may_hold(words, word) }) }
 fn Layers.trailed(layers: Layers, trail: Trail) -> Layers from { layers, trail } { Layers { trail: .Some(trail), ..layers } }

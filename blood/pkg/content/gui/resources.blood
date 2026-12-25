@@ -6,8 +6,8 @@ namespace content.gui.native.resources
 pub struct Registry {
     base: Option<Box<Registry>>
     pub files: Vec<(str, content.gui.native.sprites.Sprites)>
-    /// By name, with the file and the place there.
-    priv sprites: Vec<(Vec<u8>, u64, u64)>
+    /// The file of each and its place there, sorted by name.
+    priv sprites: Vec<(u64, u64)>
     pub fonts: content.gui.native.fonts.Fonts
     pub text_colors: std.BTreeMap<u8, [f32; 4]>
     pub cursor_offset: [i32; 2]
@@ -48,14 +48,35 @@ pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.
 /// With the objects that lie beside the models.
 pub fn Registry.load_with_objects(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_object_layers(layers)?) }
 pub fn Registry.from_files(move files: Vec<(str, content.gui.native.sprites.Sprites)>) -> Registry {
-    let sprites: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    let count: u64 = 0
+    for (_, file) in files { count += file.sprites.len() }
+    let sprites: Vec<Named> = Vec.with_capacity(count)
     let out = Registry { base: .None, files: [], sprites: [], fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
     for file in 0..files.len() {
-        for at in 0..files[file].1.sprites.len() { sprites.insert(files[file].1.sprites[at].name.clone(), (file, at)) }
+        for at in 0..files[file].1.sprites.len() { sprites.push(Named.of(sprite_at(files, file, at).name, file, at)) }
         out.add(files[file].1)
     }
-    sprites.for_each { name, place => out.sprites.push((name.clone(), place.0, place.1)) }
+    sprites.sort_by { a, b => a.first.cmp(b.first).then(a.second.cmp(b.second)).then(std.slice.cmp(sprite_at(files, a.file, a.at).name, sprite_at(files, b.file, b.at).name)).then(a.file.cmp(b.file)).then(a.at.cmp(b.at)) }
+    // The last of a name.
+    for place in 0..sprites.len() {
+        let own = sprites[place]
+        if place + 1 < sprites.len() {
+            let next = sprites[place + 1]
+            if own.first == next.first && own.second == next.second && sprite_at(files, own.file, own.at).name == sprite_at(files, next.file, next.at).name { continue }
+        }
+        out.sprites.push((own.file, own.at))
+    }
     out.files = files
+    out
+}
+/// A sprite by the first sixteen letters of its name, as numbers that are in the same order: few names need a longer look.
+@derive(Copy)
+priv struct Named { first: u64, second: u64, file: u64, at: u64 }
+priv fn Named.of(name: [u8], file: u64, at: u64) -> Named { Named { first: letters(name, 0), second: letters(name, 8), file, at } }
+/// Eight letters from this place on. No name holds a zero, so one that ends earlier comes first.
+priv fn letters(name: [u8], from: u64) -> u64 {
+    let out: u64 = 0
+    for at in from..from + 8 { out = out << 8 | (if at < name.len() { name[at].to_u64() } else { 0 }) }
     out
 }
 priv fn Registry.add(mut registry: Registry, read: content.gui.native.sprites.Sprites) {
@@ -80,7 +101,19 @@ priv fn Registry.base_box(registry: Registry) -> Option<view Box<Registry>> from
 priv fn Registry.below(registry: Registry) -> Option<view Registry> from { registry } { match registry.base_box() { .Some(own) => .Some(own.view()), .None => .None } }
 priv fn sprite_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.SpriteFacts from { files } { files[file].1.sprites[at] }
 priv fn object_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.ObjectFacts from { files } { files[file].1.objects[at] }
-priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> { content.gui.native.named_place(registry.sprites, name) }
+priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> {
+    let (low, high): (u64, u64) = (0, registry.sprites.len())
+    while low < high {
+        let middle = (low + high) / 2
+        match std.slice.cmp(registry.name_at(middle), name) {
+            .Less => { low = middle + 1 }
+            .Greater => { high = middle }
+            .Equal => return .Some(registry.sprites[middle])
+        }
+    }
+    .None
+}
+priv fn Registry.name_at(registry: Registry, at: u64) -> [u8] from { registry } { registry.files[registry.sprites[at].0].1.sprites[registry.sprites[at].1].name }
 
 pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry } {
     if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(sprite_at(registry.files, place.0, place.1)) }
@@ -97,7 +130,7 @@ pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup from { registry
 /// Every name that can be found, sorted.
 pub fn Registry.names(registry: Registry) -> std.BTreeSet<Vec<u8>> {
     let out: std.BTreeSet<Vec<u8>> = if registry.below() is .Some(base) { base.names() } else { std.BTreeSet.new() }
-    for (name, _, _) in registry.sprites { let _ = out.insert(name.clone()) }
+    for at in 0..registry.sprites.len() { let _ = out.insert(registry.name_at(at).to_vec()) }
     out
 }
 pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> {
@@ -111,7 +144,7 @@ pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8]
 priv fn Registry.summaries(registry: Registry) -> Vec<(Vec<u8>, SpriteSummary)> {
     let out: Vec<(Vec<u8>, SpriteSummary)> = []
     if registry.below() is .Some(base) { for (name, summary) in base.summaries() { if registry.place(name) is .None { out.push((name.clone(), summary.clone())) } } }
-    for (name, file, at) in registry.sprites { out.push((name.clone(), summary_of(sprite_at(registry.files, file, at)))) }
+    for place in 0..registry.sprites.len() { out.push((registry.name_at(place).to_vec(), summary_of(sprite_at(registry.files, registry.sprites[place].0, registry.sprites[place].1)))) }
     out
 }
 /// The objects of all files, and what the files themselves refuse.

@@ -284,34 +284,91 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, recording: .Some(Recording { identity: identity.clone(), options: options.clone() }), pieces: Pieces.new(untidy), standing: Standing.new(seen) }
 }
 
-/// The carried files beside the installed ones: the recording's facts, the installation's artwork.
+/// The carried files beside the installed ones: the recording's facts, the installation's artwork. Both come sorted, so they are joined and
+/// nothing is sorted anew but the few files that are carried.
 priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
-    let both = Walked {}
-    let known: Set<Vec<u8>> = Set.new()
-    for at in 0..installed.members.len() {
-        if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
-        let own = installed.members[at]
-        own.from = both.names.len()
-        both.names.push_bytes(installed.path(at))
-        both.files.push(own)
+    let lowers = [content.parser.lower(own.path) for own in carried]
+    let is_covered = [covered_lower(lower) for lower in lowers]
+    let order = [at.to_u32() for at in 0..carried.len()]
+    order.sort_by { a, b => std.slice.cmp(lowers[a.to_u64()], lowers[b.to_u64()]).then((!is_covered[a.to_u64()]).cmp(!is_covered[b.to_u64()])).then(a.cmp(b)) }
+    // Which installed file has the name of a carried one, but for the case of its letters; and the facts that only the installation has.
+    let twins: Vec<u32> = Vec.filled(carried.len(), NOBODY)
+    let left_out: Vec<Vec<u8>> = []
+    let is_kept: Vec<bool> = Vec.filled(installed.members.len(), true)
+    let at: u64 = 0
+    for place in installed.by_lower {
+        let own = place.to_u64()
+        let lower = installed.lower(own)
+        while at < order.len() && std.slice.cmp(lowers[order[at].to_u64()], lower) == .Less { at += 1 }
+        let is_fact = installed.members[own].covered && !is_art(lower)
+        if is_fact { is_kept[own] = false }
+        let same = at
+        while same < order.len() && lowers[order[same].to_u64()].view_of() == lower {
+            if twins[order[same].to_u64()] == NOBODY { twins[order[same].to_u64()] = place }
+            same += 1
+        }
+        if is_fact && same == at { left_out.push(lower.to_vec()) }
     }
-    for own in carried {
-        let from = both.names.len()
-        both.names.push_bytes(own.path)
-        let lower = content.parser.lower(own.path)
-        let (is_own, is_extra) = if find_member(installed, lower) is .Some(at) {
-            let file: view Member = installed.members[at]
-            let is_named = installed.path(at) == own.path.view_of()
-            (!is_named || file.size != own.length || installed.digested is .Some(_) && file.digest != own.digest, !is_named)
-        } else { (true, true) }
-        let _ = known.insert(lower)
-        both.files.push(Member { from, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra })
+    let count = installed.members.len() + carried.len()
+    let out = Inventory { names: Vec.with_capacity(installed.names.len() + carried.len() * 48), lowers: Vec.with_capacity(installed.names.len() + carried.len() * 48), members: Vec.with_capacity(count), by_lower: Vec.with_capacity(count), archive: installed.archive.clone(), stamp: installed.stamp, left_out }
+    // Where each of them has come to lie.
+    let (placed, landed): (Vec<u32>, Vec<u32>) = (Vec.filled(installed.members.len(), NOBODY), Vec.filled(carried.len(), NOBODY))
+    let (a, b): (u64, u64) = (0, 0)
+    while a < installed.members.len() || b < carried.len() {
+        if a < installed.members.len() && !is_kept[a] {
+            a += 1
+            continue
+        }
+        if b == carried.len() || a < installed.members.len() && std.slice.cmp(installed.path(a), carried[b].path) != .Greater {
+            placed[a] = out.members.len().to_u32()
+            out.join(installed.members[a], installed.path(a), installed.lower(a), installed.members[a].covered)
+            a += 1
+        } else {
+            let own: view Carried = carried[b]
+            landed[b] = out.members.len().to_u32()
+            let (is_own, is_extra) = if twins[b] != NOBODY {
+                let twin = twins[b].to_u64()
+                let file: view Member = installed.members[twin]
+                let is_named = installed.path(twin) == own.path.view_of()
+                (!is_named || file.size != own.length || installed.digested is .Some(_) && file.digest != own.digest, !is_named)
+            } else { (true, true) }
+            out.join(Member { from: 0, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra }, own.path, lowers[b], is_covered[b])
+            b += 1
+        }
     }
-    let out = arranged(both.names, both.files)
-    out.archive = installed.archive.clone()
-    out.stamp = installed.stamp
-    for at in 0..installed.members.len() { if installed.members[at].covered && !is_art(installed.lower(at)) && !known.contains(installed.lower(at).to_vec()) { out.left_out.push(installed.lower(at).to_vec()) } }
+    let next: u64 = 0
+    for place in installed.by_lower {
+        let own = place.to_u64()
+        if !is_kept[own] { continue }
+        while next < order.len() && comes_before(lowers[order[next].to_u64()], is_covered[order[next].to_u64()], landed[order[next].to_u64()], installed.lower(own), installed.members[own].covered, placed[own]) {
+            out.by_lower.push(landed[order[next].to_u64()])
+            next += 1
+        }
+        out.by_lower.push(placed[own])
+    }
+    while next < order.len() {
+        out.by_lower.push(landed[order[next].to_u64()])
+        next += 1
+    }
+    out.dated = out.named(false)
     out
+}
+priv const NOBODY: u32 = std.u32.MAX
+/// The order of `Inventory.by_lower`: of two names that are one in small letters the covered file first, then the one that comes first.
+priv fn comes_before(lower: [u8], is_covered: bool, at: u32, other: [u8], is_other_covered: bool, other_at: u32) -> bool {
+    match std.slice.cmp(lower, other) { .Less => true, .Greater => false, .Equal => if is_covered != is_other_covered { is_covered } else { at < other_at } }
+}
+/// Puts a file behind the others, whose paths come before its own.
+priv fn Inventory.join(mut inventory: Inventory, move own: Member, path: [u8], lower: [u8], is_covered: bool) {
+    own.from = inventory.names.len()
+    own.covered = is_covered
+    inventory.names.push_bytes(path)
+    inventory.lowers.push_bytes(lower)
+    if is_covered {
+        inventory.covers += 1
+        inventory.covered_bytes += own.size
+    }
+    inventory.members.push(own)
 }
 
 /// Compares every installed file with the recording's hashes. False if the base game could not be compared.

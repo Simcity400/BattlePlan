@@ -394,6 +394,22 @@ fn content_path(raw: [u8]) -> Vec<u8> {
     }
     out
 }
+/// Whether nothing at all is wrong with a sprite, said without a copy of anything: almost none has a refusal.
+priv fn is_usable(facts: SpriteFacts) -> bool {
+    if facts.refusals.len() > 0 || !std.bytes.is_valid_utf8(facts.name) { return false }
+    if facts.kind.plain() is .Some(own) { return own.frames >= 0 && std.bytes.is_valid_utf8(own.texture) }
+    match facts.kind { .CorneredTile(_) | .Text(_) | .Resizeable(_) => (try usable(facts)) is .Ok(_), _ => true }
+}
+/// The lines of `Refused.of` alone.
+pub fn refused_lines(files: [(str, Sprites)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for (path, file) in files {
+        for refusal in file.refusals { out.push("$path: ${refusal.text()}") }
+        for facts in file.sprites { if !is_usable(facts) && (try usable(facts)) is .Err(refused) { out.push(refused_line(path, facts, refused.why)) } }
+    }
+    out
+}
+priv fn refused_line(path: str, facts: SpriteFacts, why: str) -> str { "$path: sprite ${game.text.quoted(std.text.from_utf8_lossy(facts.name))} is refused: $why" }
 /// The sprites that can't be shown, by name, and a line for each refusal.
 @derive(Eq)
 pub struct Refused { pub names: std.BTreeMap<str, str>, pub lines: Vec<str> }
@@ -406,8 +422,7 @@ pub fn Refused.of(files: [(str, Sprites)]) -> Refused {
             match shown {
                 .Ok(own) => { let _ = out.names.remove(own.0) }
                 .Err(refused) => {
-                    let name = std.text.from_utf8_lossy(facts.name)
-                    out.lines.push("$path: sprite ${game.text.quoted(name)} is refused: ${refused.why}")
+                    out.lines.push(refused_line(path, facts, refused.why))
                     let own = try std.text.from_utf8_slice(facts.name)
                     if own is .Ok(known) { out.names.insert(known.clone(), "$path: ${refused.why}") }
                 }

@@ -96,7 +96,7 @@ priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Aske
 priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { content.gui.native.resources.Registry.load_with_objects(layers)? }
 /// One line about all that the files of sprites and fonts hold and the game does not define, or none.
 priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<str> {
-    let content.gui.native.sprites.Refused { lines, .. } = content.gui.native.sprites.Refused.of(registry.files)
+    let lines = content.gui.native.sprites.refused_lines(registry.files)
     for font in registry.fonts.fonts() { for refusal in font.facts.refusals { lines.push("font ${refusal.text()}") } }
     if lines.is_empty() { return [] }
     ["Interface files: ${lines.len()} refusals of what the game does not define: ${std.text.join(lines, "; ")}."].to_vec()

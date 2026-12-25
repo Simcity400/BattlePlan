@@ -127,14 +127,18 @@ priv fn read_index(layers: content.layers.Layers, paths: [Vec<u8>]) -> Map<Vec<u
     }
     index
 }
-priv fn places_of(layers: content.layers.Layers, path: Vec<u8>) -> Vec<(Vec<u8>, Option<(u64, u64)>)> needs { content.Reading } fails { content.Failure } { places_in(layers.words(), layers.read_uncovered(path)?) }
+priv fn places_of(layers: content.layers.Layers, path: Vec<u8>) -> Vec<(Vec<u8>, Option<(u64, u64)>)> needs { content.Reading } fails { content.Failure } { places_in(layers.grammar(), layers.read_uncovered(path)?) }
 
 /// The names of all of them, in small letters.
 pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let paths = body_paths(layers)?
+    let shelf = layers.shelf("trigger-names", "1", [])
+    let read = std.tasks.par_map_dynamic(paths, 4) { path => layers.part(shelf, path, { stack => try names_from(stack, path) }) }
     let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for name in read_index(layers, body_paths(layers)?)?.keys_view() { let _ = names.insert(name.clone()) }
+    for file in move layers.parts(shelf, read)? { for name in move file { let _ = names.insert(name) } }
     names
 }
+priv fn names_from(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { [content.parser.lower(place.0) for place in places_of(layers, path)?] }
 
 /// The trigger of this name. Give every call the same layers and names.
 pub fn LazyScriptedTriggers.lookup(triggers: LazyScriptedTriggers, layers: content.layers.Layers, names: content.script.key_names.KeyNames, text: [u8]) -> Option<content.script.scripted_trigger_grammar.Template> needs { content.Reading } fails { content.Failure } {

@@ -401,6 +401,8 @@ pub fn Mount.validate(mount: Mount) needs { content.Reading } fails { content.Fa
 /// The same, but does not look while a watcher is there and nothing stirred.
 pub fn Mount.admit(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false)? }
 priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { content.Failure } {
+    // Whoever loads asks this when he has read everything.
+    mount.rest()
     let (met, stale, ticket) = mount.standing.held.with { mut held => (held.met.clone(), held.stale, held.stirred) }
     if met is .Some(why) { fail content.Failure.invalid(why) }
     if stale { fail content.Failure.invalid("content generation needs to be refreshed") }

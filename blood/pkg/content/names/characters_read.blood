@@ -442,11 +442,13 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 
 /// The names of all characters, in small letters.
 pub fn tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
-    let words = layers.words()
     let tokens: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for file in layers.scan_paths(paths(layers)?, false, { _, bytes => tokens_in(words, bytes) })? { for token in file { let _ = tokens.insert(token.clone()) } }
+    let shelf = layers.shelf("character-names", "1", [])
+    let read = std.tasks.par_map_dynamic(paths(layers)?, 4) { path => layers.part(shelf, path, { stack => try tokens_from(stack, path) }) }
+    for file in move layers.parts(shelf, read)? { for token in move file { let _ = tokens.insert(token) } }
     tokens
 }
+priv fn tokens_from(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { tokens_in(layers.grammar(), layers.read(path)?) }
 fn tokens_in(words: content.script.Vocabulary, bytes: [u8]) -> Vec<Vec<u8>> {
     if plain_tokens(bytes) is .Some(found) { return found }
     let read = content.script.native.read<bool>(words, bytes, .SkipMark, .File(false), .None, { in_table, field => if in_table { .SkipIfOpen } else if field.keyword_is("characters") { .Object(true) } else { .Skip } })
