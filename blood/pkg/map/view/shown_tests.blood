@@ -50,6 +50,11 @@ test "a view reads for itself what its mode and marks ask for, and lists it once
     assert held.follow(air, NOBODY) && !held.reads.front.tables.is_empty()
     let missions = held.reads.beside.tables.len()
     assert held.follow(air, Marked { wings, ..NOBODY }) && held.reads.beside.tables.len() > missions
+    // Whoever looks at the report is told of missions in every mode, and of wings that change their base. Neither lies on the ground.
+    let reported = options_of("default")
+    reported.report = true
+    assert held.follow(reported, NOBODY) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions && missions > few
+    assert held.follow(reported, Marked { wings, ..NOBODY }) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions + 2
 }
 
 test "what is marked is noticed part by part" {
@@ -251,7 +256,7 @@ test "what is left out of an hour is told in the app's words" {
     hour.fleets.stripes.refused.push(("no fleet", 1))
     hour.flights_refused.push("no graph")
     hour.missions.refused.insert("no arrow", 3)
-    // The stripes are those of the mode. Missions of planes are drawn in the air mode alone, and nothing is told of those of an hour before.
+    // The stripes are those of the mode. Missions of planes are kept for the air mode alone, and nothing is told of those of an hour before.
     assert hour.told(navy.mode).view_of() == ["no graph", "Navy selection: 1 withheld: no fleet", "Occupation country stripes: 2 withheld: no colours"]
     hour.flies = true
     assert hour.told(air.mode).view_of() == ["Air mission arrows: 3 refused, no arrow.", "no graph", "Navy selection: 1 withheld: no fleet", "Air assignment stripes: 2 refused regions: no colours"]

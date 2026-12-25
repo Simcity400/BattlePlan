@@ -194,13 +194,21 @@ fn View.count(mut view_: View, world: map.world.World) {
 }
 
 /// What a person should know about the picture: what is left out of the hour's lines and stripes, and passes that are left out, in the app's words and
-/// order (app.rs, `warnings_with`; scene.rs, `pass_warnings`). It makes texts: not in a frame.
-pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
+/// order (app.rs, `warnings_with`; scene.rs, `pass_warnings`). It makes texts: not in a frame. As with `HourSlot.report` the hour has to be one that was asked for
+/// with `MapOptions.report`: otherwise nothing is said about planes outside of the air mode.
+pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str> needs { sys.maths.C } {
     let (parts, passes): (view map.world.Parts, view PassSet) = (world.parts, view_.passes)
     let graphics = if view_.now is .Some(now) { now.shows.graphics } else { content.settings.map_display.MapGraphics.default() }
     let out: Vec<str> = []
     if graphics.day_night && !view_.no_speeds.is_empty() { out.push("Day/night cycle: ${view_.no_speeds}, so it shows only while paused") }
-    if view_.own.asked.len() == 1 { out.append_cloned(view_.hour.told(view_.own.asked[0].mode)) }
+    if view_.own.asked.len() == 1 {
+        let own: view OwnFor = view_.own.asked[0]
+        if own.makes_flights && !own.mode.is(.StrategicAir) && view_.slot.shown is .Some(_) {
+            let marked = Marked { units: [], fleets: [], wings: view_.hour.marked.wings, pointed_forces: [], pointed_bases: [] }
+            out.append_cloned(flights_untold(HourGiven { world, hour: view_.slot.hour(source.held.history), viewer: viewer_of(view_.slot), mode: own.mode, marked }))
+        }
+        out.append_cloned(view_.hour.told(own.mode))
+    }
     view_.figures.refused.for_each { why, count => out.push("Trade-route convoys: $count not drawn: $why.") }
     let (refused, notes): (Vec<RefusedPass>, Vec<str>) = ([], [])
     for own in passes.ground {

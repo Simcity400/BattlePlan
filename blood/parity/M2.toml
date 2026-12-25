@@ -55,3 +55,10 @@ approved = true
 agreed = "the lead, 2026-12-25, 12:08"
 reason = """
 The offers of an hour are all there or none is (M22's rule 2). The Rust app works out some an hour and shows the others as they were."""
+
+[[allowed]]
+part = "nuclear strikes of an hour without map texts"
+approved = true
+agreed = "the lead, 2026-12-25, 13:34"
+reason = """
+A jump to an hour whose map texts are refused keeps the nuclear strikes that the recording has there. The Rust app wipes them together with the texts."""

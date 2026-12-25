@@ -185,9 +185,27 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
     own.flights_refused.clear()
     own.flies = false
     own.rings.clear()
+    if given.mode.is(.StrategicAir) { own.make_flights(given, true) }
+}
+
+/// What is missing of missions and transfers in a mode that does not draw them. The Rust app works them out at every hour and in every mode, so its report
+/// names it there too; here they are made for whoever reads the report, and no picture pays for them. The hour has to be one that was asked for with
+/// `MapOptions.report`. A few ms.
+fn flights_untold(given: HourGiven) -> Vec<str> needs { sys.maths.C } {
+    let made = HourShown.new()
+    made.make_flights(given, false)
+    let out: Vec<str> = []
+    out.append_cloned(made.missions.told())
+    out.append_cloned(made.transfers.told())
+    out.append_cloned(made.flights_refused)
+    out
+}
+
+/// Works out missions and transfers, and rings if they are wanted. Nothing while a part of the still map is missing, which names itself.
+priv fn HourShown.make_flights(mut own: HourShown, given: HourGiven, has_rings: bool) needs { sys.maths.C } {
     let parts: view map.world.Parts = given.world.parts
     let .Some(viewer) = given.viewer else { return }
-    if !given.mode.is(.StrategicAir) || parts.aircraft.is_empty() || parts.arrows.is_empty() || parts.counters.is_empty() || parts.unit_rules.is_empty() { return }
+    if parts.aircraft.is_empty() || parts.arrows.is_empty() || parts.counters.is_empty() || parts.unit_rules.is_empty() { return }
     let basis = given.world.basis()
     let read = try parts.unit_rules[0].moves()
     let .Ok(moves) = read else {
@@ -210,6 +228,7 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
         own.transfers.signs.clear()
         own.flights_refused.push(refused.why.clone())
     }
+    if !has_rings { return }
     let ask = map.aircraft.RangeGiven { hour: given.hour, viewer: viewer.ours, defines: parts.aircraft[0].ranges, places }
     let rings: Result<(), map.hour.Withheld> = if !given.marked.pointed_forces.is_empty() { try own.rings.of_forces(ask, given.marked.pointed_forces, given.marked.wings) } else if given.marked.pointed_base is .Some((state, kind)) {
         try own.rings.of_base(ask, state, kind, given.marked.wings)
@@ -224,8 +243,8 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
     own.missions.choose(lines, bases)
 }
 
-/// What is left out of lines, fleets and stripes at this hour, in the app's words and order (app.rs, `warnings_with`; document.rs, `stripe_warnings`). The Rust
-/// app works out the missions of planes in every mode and tells what is missing of them there too; here they are made, and told, where they are drawn.
+/// What is left out of lines, fleets and stripes at this hour, in the app's words and order (app.rs, `warnings_with`; document.rs, `stripe_warnings`). For the
+/// modes without lines of planes see `flights_untold`, which comes before these.
 fn HourShown.told(own: HourShown, mode: map.modes.MapMode) -> Vec<str> {
     let out: Vec<str> = []
     if own.flies {

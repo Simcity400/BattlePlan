@@ -382,7 +382,13 @@ priv fn draw_hours(bench: Bench, given: map.view.MapGiven, source: map.view.Sour
             while view_.finish_ahead(given, card)? {}
         }
     }
-    out.lines("told", view_.told(given.world))
+    // One picture more for the report: what it needs is only read when somebody looks at it.
+    let reported = options.clone()
+    reported.report = true
+    clock += 0.1f32
+    let last = map.view.ViewTurn { hour: hours.1, pace: .Jumps, clocks: map.view.Clocks { ambient: clock, gliding: clock }, camera, target: .None, options: reported, marked, interface: true, leave_out: left_out }
+    draw_one(given, source, last, mut view_, mut card, mut ring, mut out, "report")?
+    out.lines("told", view_.told(source, given.world))
 }
 
 priv fn draw_one(given: map.view.MapGiven, source: map.view.Source, asked: map.view.ViewTurn, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out, name: str) needs { All } fails { wgpu.CardFault } {
