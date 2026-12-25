@@ -79,7 +79,7 @@ approved = true
 
 [[allowed]]
 what = "Up to 39 zeros stand in front of a root whose footer would cross from one sector of the disk into the next, so that a power cut never leaves half a footer (point 345, 0415798475). What follows lies so much further back, and the lengths told differ by as much. Rust's reader finds a root by its footer and reads such files as its own (`r4_script.exe same`). The comparison counts them apart: every section is stored as Rust's, in the same slots, and no length differs by more than the zeros make it. Without the zeros the same scripts give Rust's bytes"
-approved = false
+approved = true
 
 [[allowed]]
 what = "No tables that are worked out hour by hour: findings come after a run ended. A run that a Rust recorder left with such tables ends at its last commit and its branch goes on in a new run, as Rust does when it can't take its own up"
