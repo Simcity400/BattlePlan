@@ -487,7 +487,7 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 ///
 /// The nodes are those that `app ui` lists (`app.agent.seen.nodes`), every one of them in its order, so what the digest is made of has been held against the Rust app before. They have to be those of
 /// the picture that was just drawn: not of the turn before, and of the page that was asked for alone, also while the old one still fades. A widget on its way to another size stands where it comes to
-/// rest. The Rust app is a turn late there and mixes the pages, so its `dev pace` lets all of that end first, behind the clock. A picture that is written down (`Do.Tell`) is one in which it has ended.
+/// rest, and so does a window of the map that still slides in. The Rust app is a turn late there and mixes the pages, so its `dev pace` lets all of that end first, behind the clock. A picture that is written down (`Do.Tell`) is one in which it has ended.
 ///
 ///     let said = gate.Said.new(hour, camera)
 ///     for node in app.agent.seen.nodes(parts) { said.add(node.role, node.name, node.value ?? "", node.rect) }

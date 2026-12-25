@@ -168,6 +168,13 @@ test "a picture that lacks the card or the window that was asked for is never th
             // Each place says something else, and none what the picture without its card said.
             for i in 0..inputs { for j in 0..inputs { assert (second.answers[i] == second.answers[j]) == (i == j) && second.answers[i] != first.answers[j] } }
         }
+        // Beside the clicks the round lasts until both are there, whichever comes last.
+        for (row, card_late, window_late) in [(46u32, 9u32, 3u32), (47, 3, 9)] {
+            let (gate, own) = (paced_gate(), MadeUp { card_late, window_late })
+            gate.begin_turn(turn_of(row + BESIDE, 0, 1))
+            conducted(mut gate, mut own)
+            assert own.off == [0u32] && own.stands().has_map_window && own.card_left == 0
+        }
         // One that is there at once is exact at once, with the same answer.
         let (late, early) = (paced_gate(), paced_gate())
         let (first, second) = (MadeUp { card_late: 5 }, MadeUp {})

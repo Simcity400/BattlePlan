@@ -37,7 +37,7 @@ enum Until {
     Undrilled
     /// Nothing is worked on.
     Still
-    /// A window of the map is open and whole.
+    /// A window of the map is open and whole, and so is the card under the pointer.
     MapWindow
     /// The export dialog is there with a picture.
     Dialog
@@ -62,7 +62,7 @@ fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
         .Drilled(placement) => stands.drilled == .Some(placement) && stands.pending == 0
         .Undrilled => stands.drilled.is_none() && stands.pending == 0
         .Still => stands.is_settled
-        .MapWindow => stands.has_map_window
+        .MapWindow => stands.has_map_window && !stands.is_awaited
         .Dialog => stands.exported is .Some(own) && own.shown == .Some(own.asked)
         .Preview(hour) => stands.exported is .Some(own) && own.asked == hour && own.shown == .Some(hour)
         .Released => stands.exported is .Some(own) && own.shown == .Some(own.asked)
