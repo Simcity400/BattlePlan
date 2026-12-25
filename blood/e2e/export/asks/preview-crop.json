@@ -1,0 +1,11 @@
+{
+ "about": "The preview of an export of the map comes nearer when a part of the picture is chosen",
+ "from": ["export_map.rs the_export_preview_zooms_with_the_crop_once_its_map_is_open"],
+ "folders": {"world": "map-world-town"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"measure": {"name": "map"}}, {"app": {"Go": "Map"}}, {"until-pictured": {"name": "map", "seconds": 60.0}}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 48, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": false, "audio": false, "output": "Picture", "at": 0.0}}}}, {"app": {"Export": {"Refix": {"x": 12.0, "z": 28.0, "height": 120.0}}}}, [{"frames": {"count": 10, "dt": 0.1}}, "settle", {"frames": {"count": 10, "dt": 0.1}}, "settle", {"shot": "whole"}], {"app": {"Export": {"Edit": {"from": 0, "to": 48, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 640, "height": 360, "fps": "Sixty", "quality": "High", "date_stamp": false, "audio": false, "output": "Picture", "at": 0.0, "crop": {"x": 0.15, "y": 0.15, "width": 0.7, "height": 0.7}}}}}, [{"frames": {"count": 10, "dt": 0.1}}, "settle", {"frames": {"count": 10, "dt": 0.1}}, "settle", {"shot": "near"}]], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "wide = lambda name: (lambda texels: longest((texels[:, :, 0] > 180) & (texels[:, :, 1] < 80) & (texels[:, :, 2] > 180)))(picture(run + '/' + name + '.png').texels)",
+    "wide('whole') > 10 and wide('near') * 3 > wide('whole') * 4"]}
+ ]
+}

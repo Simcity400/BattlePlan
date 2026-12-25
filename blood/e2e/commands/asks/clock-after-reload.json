@@ -1,0 +1,22 @@
+{
+ "about": "The clock of a campaign and the list of its pauses follow the history that is asked for, over a reload that counts on, one that is not known and one that joins",
+ "from": ["agent_cli.rs campaign_clock_and_changes_follow_the_selected_history_across_a_reload"],
+ "recordings": {"rehost": "rehost", "rewind": "rewind", "nothing_lost": "waiting-0", "one_lost": "waiting-1", "joined": "joined"},
+ "steps": [
+  [["data", "read", "$(rehost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][2:] == [35, 27, 8, 2, 1, 'Complete']"],
+  [["data", "read", "$(rehost)", "players.clock-changes", "--branch", "1", "--hour", "4"],
+    "it.readings[0].notes is None or it.readings[0].notes.refused is None",
+    "[row[3] for row in it.readings[0].rows] == [30, 28, 25, 15, 10]"],
+  [["data", "read", "$(rewind)", "players.clock", "--branch", "0", "--hour", "3"], "it.readings[0].rows[0][2] == 100"],
+  [["data", "read", "$(rewind)", "players.clock", "--branch", "1", "--hour", "1"], "it.readings[0].rows[0][2] == 20"],
+  [["data", "read", "$(rewind)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][0] == '0' and [cell_.partial for cell_ in it.readings[0].rows[0][2:7]] == [35, 27, 8, 2, 1]"],
+  [["data", "read", "$(rewind)", "players.clock-changes", "--branch", "1", "--hour", "4"],
+    "it.readings[0].notes.refused is not None",
+    "len(it.readings[0].rows) == 5 and [row[3].partial for row in it.readings[0].rows[:3]] == [30, 28, 25] and [row[3] for row in it.readings[0].rows[3:]] == [15, 10]"],
+  [["data", "read", "$(nothing_lost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][7] == 'Complete'"],
+  [["data", "read", "$(one_lost)", "players.clock", "--branch", "1", "--hour", "4"], "it.readings[0].rows[0][7].partial == 'Incomplete'"],
+  [["data", "read", "$(joined)", "players.clock", "--branch", "1", "--hour", "1"], "it.readings[0].rows[0][2] == 20"],
+  [["data", "read", "$(joined)", "players.clock", "--branch", "1", "--hour", "2"], "it.readings[0].rows[0][2:] == [30, 22, 8, 1, 0, 'Complete']"],
+  [["data", "read", "$(joined)", "players.clock-changes", "--branch", "1", "--hour", "2"], "[row[3] for row in it.readings[0].rows] == [18, 10]"]
+ ]
+}

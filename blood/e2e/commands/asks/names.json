@@ -1,0 +1,10 @@
+{
+ "about": "Two recordings of one campaign, read in turn from one data folder, keep their own names, and nothing half written is left. That the Rust app keeps their texts packed in a file is not asked: ours keeps none (decision of 24 December, 07:02)",
+ "from": ["data_cli.rs recordings_read_in_turn_from_one_data_folder_keep_their_own_names"],
+ "recordings": {"zedland": "zedland", "alpha": "alpha"},
+ "steps": [
+  {"for": "turn", "in": [0, 1, 0, 1], "do": [[["recording", "branches", "$([zedland, alpha][turn])"], "hour = it.branches[0].start.hour"], [["data", "read", "$([zedland, alpha][turn])", "world.countries", "--hour", "$(hour)", "--data", "$(run)/data"], "[row[1] for row in it.readings[0].rows if row[0].startswith('ZZA')][0] == ['Zedland', 'Alpha'][turn]"]]},
+  {"folder": "$(run)/data"},
+  {"check": ["not any('.tmp.' in name for name in below(run + '/data'))"]}
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "about": "The number of countries that is set for all widgets reaches each that follows, and a widget's own number stays, also after a restart",
+ "from": ["acceptance.rs countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/race", "factories/race", "world-tension/tension"]}},
+  {"play": [1, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'top': 'Fifteen'}))"}}, {"opened": "$(campaign)"}, {"settled": "following"}, {"app": {"Frames": {"Set": [1, {"Option": ["top", {"Count": 5}]}]}}}, [2, "settle", 2]],
+   "so": [
+    "counts = lambda seen: [widget(seen, place).resolved.top['Count'] for place in (1, 2, 3)]",
+    "counts(following) == [15, 15, 9] and counts(it) == [5, 15, 9]"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["counts(it) == [5, 15, 9]"]}
+ ]
+}

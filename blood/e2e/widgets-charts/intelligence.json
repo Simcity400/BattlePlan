@@ -1,0 +1,18 @@
+{
+ "about": "The charts and timelines about intelligence, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "raid-tally lines", "--no-settle"],
+  ["app", "page", "raid-tally lines", "--add", "raid-tally/lines", "--timeout", "120"],
+  {"keep": "raid-tally-lines-tile"},
+  ["app", "widget", "Raid Tally", "--expand", "--timeout", "120"],
+  {"keep": "raid-tally-lines-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "raid-tally-lines-later"},
+  ["app", "widget", "Raid Tally", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

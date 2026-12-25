@@ -1,0 +1,19 @@
+{
+ "about": "The settings close and open again, a slash goes to their own search, and a folder that is typed is saved, listed and watched",
+ "from": ["acceptance.rs the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_listed"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/library/first.battleplan"]},
+  {"play": [1, {"press": "Settings"}, 2, {"press": "Close Settings"}, 2, {"snapshot": "closed"}, {"press": "Settings"}, 2, {"snapshot": "folders"}, {"key": "Slash"}, {"text": "/"}, 2, {"snapshot": "slash"}, {"fill": ["Recordings Folder", "$(native(run + '/library'))"]}, 2, "settle", 2, "settle", 2, {"press": "Appearance"}, 2, {"press": "Colour Scheme: Light"}, 2, "settle", 1],
+   "so": [
+    "closed.app.location == 'Map' and folders.app.location == {'Settings': 'Folders'} and slash.app.location == {'Settings': 'Folders'}",
+    "focused(slash).label == 'Search Settings' and focused(slash)['value'] == ''",
+    "all(on(folders, field) for field in ('Game Folder', 'Paradox User Folder', 'Recordings Folder', 'Choose'))",
+    "same_path(it.app.settings.folders.recordings, run + '/library')",
+    "same_path(read_json(config + '/folders.json').recordings, run + '/library')",
+    "it.app.library.state == 'listed' and it.app.library.entries[0].name == 'first'",
+    "it.app.settings.appearance.scheme == 'Light' and it.app.writes.settings.state == 'saved'",
+    "read_json(config + '/settings.json').document.appearance.scheme == 'Light'",
+    "same_path(it.library.watching, run + '/library')"]}
+ ]
+}

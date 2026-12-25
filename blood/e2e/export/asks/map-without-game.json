@@ -1,0 +1,35 @@
+{
+ "about": "Without the folder of the game a map, a page with a map on it and the map's tile are refused in the same words by the dialog and by the command line, and nothing is written",
+ "from": ["export_job.rs a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "map/default", "cell": ["1/2", 0, "1/2", 8]}]}},
+  {"folder": "$(run)/no-game"},
+  {"folder": "$(run)/out"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(run + '/no-game')))"},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/out/map.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state == 'failed' and 'game folder' in job.why"]},
+  [["render", "$(campaign)", "--target", "map", "--hour", "20", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/out/map.png"],
+    "fails *",
+    "job.why in error.message"],
+  {"check": ["listing(run + '/out') == []"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Page': 'alpha'})"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/out/map.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state == 'failed' and 'game folder' in job.why"]},
+  [["render", "$(campaign)", "--target", "page:alpha", "--hour", "20", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/out/map.png"],
+    "fails *",
+    "job.why in error.message"],
+  {"check": ["listing(run + '/out') == []"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Widget': ['alpha', 2]})"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/out/map.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state == 'failed' and 'game folder' in job.why"]},
+  [["render", "$(campaign)", "--target", "widget:alpha/2", "--hour", "20", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/out/map.png"],
+    "fails *",
+    "job.why in error.message"],
+  {"check": ["listing(run + '/out') == []"]}
+ ]
+}

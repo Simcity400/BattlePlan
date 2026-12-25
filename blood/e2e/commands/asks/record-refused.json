@@ -1,0 +1,15 @@
+{
+ "about": "What the recorder refuses reaches the caller with its code, its words and the exit status of its class, and a recorder of an older build that doesn't know a command is told apart from one that refuses it",
+ "from": [],
+ "ours": true,
+ "steps": [
+  {"check": [
+    "idle = {'recorder': 'running', 'phase': 'notRecording', 'recording': None, 'waiting': []}"]},
+  {"recorder": {"record status": "$(idle)", "record start": {"refused": {"class": "failed", "code": "command.unknown", "message": "Unknown command."}}, "record stop": {"refused": {"class": "unavailable", "code": "recorder.notRecording", "message": "Nothing is being recorded."}}, "record finish": {"refused": {"class": "usage", "code": "recorder.notWaiting", "message": "No recording old is waiting."}}, "record settings": {"refused": {"class": "failed", "message": "BattlePlan Recorder didn't stop. Another program is using it.", "code": "recorder.refused"}}}, "times": 5},
+  [["record", "status"], "it.phase == 'notRecording'"],
+  [["record", "start", "--timeout", "5"], "fails recorder.refused", "'older build' in error.message and error.hint == 'Close it from the tray and start it again.'"],
+  [["record", "stop"], "fails recorder.notRecording", "error.message == 'Nothing is being recorded.'"],
+  [["record", "stop", "--waiting", "old"], "fails recorder.notWaiting"],
+  [["record", "settings", "--set", "autoSave=on"], "fails recorder.refused", "error.message == \"BattlePlan Recorder didn't stop. Another program is using it.\""]
+ ]
+}

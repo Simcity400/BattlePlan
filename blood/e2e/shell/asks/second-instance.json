@@ -1,0 +1,22 @@
+{
+ "about": "A data folder and a folder of settings belong to one program at a time; the second is refused by name, until the first has ended",
+ "from": ["acceptance.rs a_second_instance_on_a_data_folder_in_use_is_refused_by_name", "acceptance.rs shared_config_with_separate_caches_excludes_a_second_document_writer", "acceptance.rs a_profile_held_without_an_endpoint_refuses_by_name"],
+ "steps": [
+  {"play": [1, {"say": "ready"}, "wait-input", 1], "beside": "first", "size": "640x400", "as": "first_end", "so": []},
+  {"hears": "first", "line": "ready"},
+  {"play": [1], "ends": 1, "so": ["'Another BattlePlan is already using this data folder, so this one is closing' in said"]},
+  {"run": ["--data", "$(run)/data", "--recording", "$(run)/campaign.battleplan"],
+   "so": [
+    "exit == 1 and 'Another BattlePlan is already using this data folder, so this one is closing' in err"]},
+  {"nudge": "first"},
+  {"played": "first", "so": ["exit == 0"]},
+  {"play": [1], "so": []},
+  {"play": [1, {"say": "ready"}, "wait-input", 1], "beside": "shared", "size": "640x400", "profile": ["$(run)/config", "$(run)/local-a"], "as": "shared_end", "so": []},
+  {"hears": "shared", "line": "ready"},
+  {"play": [1], "ends": 1, "size": "640x400", "profile": ["$(run)/config", "$(run)/local-b"],
+   "so": [
+    "'Another BattlePlan is already using this data folder, so this one is closing' in said"]},
+  {"nudge": "shared"},
+  {"played": "shared", "so": ["exit == 0"]}
+ ]
+}

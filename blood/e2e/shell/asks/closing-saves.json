@@ -1,0 +1,33 @@
+{
+ "about": "Closing waits for what is still to be saved, names it when it never ends, and waits for no reading",
+ "from": ["acceptance.rs close_finishes_with_a_named_error_when_a_save_never_replies", "acceptance.rs a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends", "acceptance.rs a_read_that_never_replies_neither_holds_up_closing_nor_makes_it_a_failure", "acceptance.rs native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn", "acceptance.rs idle_time_before_close_does_not_expire_a_new_save_deadline"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')", "in_game = changed(defaults.settings, 'folders.game', native(run + '/chosen game'))"]},
+  {"play": [1, {"finish-budget": 0}, "hold-saves", {"app": {"Settings": "$(light)"}}, 1], "ends": 1,
+   "so": [
+    "'BattlePlan could not finish saving before it closed' in said and 'held by the script' in said and 'Settings' in said"]},
+  {"fresh": "chosen"},
+  {"play": [1, {"finish-budget": 0}, "hold-saves", {"app": {"Settings": "$(in_game)"}}, 1], "ends": 1,
+   "so": [
+    "'BattlePlan could not finish saving before it closed' in said and 'Folders' in said"]},
+  {"play": [1, {"app": {"Settings": "$(in_game)"}}, {"app": {"Leave": "Close"}}, 60],
+   "so": [
+    "it.app.settings.folders.game == read_json(config + '/settings.json').document.folders.game == native(run + '/chosen game')"]},
+  {"fresh": "reading"},
+  {"play": [1, "hold-pool", {"app": {"Load": "$(campaign)"}}, {"app": {"Settings": "$(light)"}}, 1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/theme.json"}}}}}, 1, {"app": {"Leave": "Close"}}, 60],
+   "so": [
+    "'BattlePlan could not finish saving before it closed' not in said and it.app.leaving.state == 'going'",
+    "it.app.campaigns[0].state == 'opening' and it.app.files != 'idle'",
+    "read_json(config + '/settings.json').document.appearance.scheme == 'Light'"]},
+  {"fresh": "hidden"},
+  {"play": [1, {"finish-budget": 0}, "hold-saves", {"app": {"Settings": "$(light)"}}, 1, {"app": {"Leave": "Close"}}, 1, "hide", 660], "ends": 1,
+   "so": [
+    "it.app.leaving.state == 'going' and 'BattlePlan stopped waiting at its closing deadline for' in said and 'the save of the settings' in said"]},
+  {"fresh": "idle"},
+  {"play": [1, "hold-saves", {"app": {"Settings": "$(light)"}}, 5, {"frames": {"count": 1, "dt": 11.0}}, {"app": {"Leave": "Close"}}, 1, {"snapshot": "closing"}, "release-saves", 60],
+   "so": [
+    "closing.app.leaving.state == 'finishing'",
+    "read_json(config + '/settings.json').document.appearance.scheme == 'Light'"]}
+ ]
+}

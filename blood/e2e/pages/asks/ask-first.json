@@ -1,0 +1,16 @@
+{
+ "about": "Discarding a changed page and putting it back as it came ask first; without a change nothing is asked",
+ "from": ["acceptance.rs discarding_and_resetting_an_edited_layout_ask_first"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}], "so": ["title = it.dashboard.widgets[0].name", "probe = it"]},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 2, [{"press": "Move or Resize “$(title)”"}, 2, {"key": "shift+ArrowDown"}, 2], {"press": "Discard"}, 2, {"snapshot": "asking"}, {"press": "Discard Changes"}, 2, {"snapshot": "discarded"}, {"press": "Edit Layout"}, 2, [{"press": "Move or Resize “$(title)”"}, 2, {"key": "shift+ArrowDown"}, 2], {"press": "Reset Layout"}, 2, {"snapshot": "reset"}, {"press": "Reset Layout"}, 2, {"press": "Discard"}, 2, {"press": "Discard Changes"}, 2, {"press": "Edit Layout"}, 2, {"press": "Reset Layout"}, 2, {"snapshot": "clean"}, {"press": "Discard"}, 2, {"press": "Discard Changes"}, 2],
+   "so": [
+    "asking.app.page.state == 'confirming-discard'",
+    "discarded.app.page.state == 'viewing' and discarded.app.page.widgets == probe.app.page.widgets",
+    "clean.app.page.state == 'editing' and clean.app.page.unsaved is True",
+    "reset.app.page.state == 'confirming-reset'",
+    "it.app.page.state != 'editing'"]}
+ ]
+}

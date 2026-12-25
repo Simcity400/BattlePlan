@@ -1,0 +1,24 @@
+{
+ "about": "The card of the marker of a land battle, at two battles",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1936.10.1", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2700,1330,330", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "civil-war"},
+  ["app", "hover", "at:1067,647"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "civil-war-card"},
+  ["app", "playback", "--seek", "1942.12.3.17", "--timeout", "600"],
+  ["app", "map", "--move", "3331,1726,500", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "east"},
+  ["app", "hover", "at:1263,586"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "east-card"}
+ ]
+}

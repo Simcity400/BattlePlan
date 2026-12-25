@@ -1,0 +1,19 @@
+{
+ "about": "A title of one's own stands in the header of the widget, and its zoom makes the rows larger",
+ "from": ["acceptance.rs a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"custom": [{"view": "factories/race", "cell": ["0", 0, "2/3", 10]}]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2, "settle", 2]], "points": true,
+   "so": [
+    "row_high = lambda seen: size(parts(seen, 1, 'ListItem')[0].shown)[1]",
+    "usual = row_high(it)",
+    "gear = middle(parts(it, 1, 'Button', start='Configure ')[0].shown)"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"click": "$(gear)"}, 2], "points": true, "so": ["slider = box(it, 'Zoom', 'Slider')"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2, "settle", 2], {"click": "$(gear)"}, 2, {"down": "$(at(slider, 0.5, 0.5))"}, 1, {"move": "$(at(slider, 0.9, 0.5))"}, 1, {"up": "$(at(slider, 0.9, 0.5))"}, 2, {"press": "Title"}, 1, {"text": "Heavy Industry"}, {"key": "Enter"}, 2, {"key": "Escape"}, 2], "points": true,
+   "so": [
+    "it.documents.layouts.pages[0].layouts[0].placements[0].zoom > 125",
+    "parts(it, 1, 'Region')[0].name == 'Heavy Industry' and len(parts(it, 1, 'Button', 'Heavy Industry view: Race')) == 1",
+    "row_high(it) > usual * 1.25"]}
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "about": "The technical overlay and the notes about what a recording can't show",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2900,1500,600", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "map"},
+  ["app", "settings", "--set", "map.diagnostics=on"],
+  {"keep": "overlay"},
+  ["app", "settings", "--set", "map.diagnostics=off"],
+  {"keep": "off", "against": "overlay"}
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "about": "With a data folder given nothing is written outside it",
+ "from": ["acceptance.rs with_a_data_folder_given_nothing_is_written_outside_it"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": ["there = listing(run)"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Pages": "AddPage"}}, 1, {"app": {"Pages": "Back"}}, [{"app": {"Go": "Map"}}], 2, "settle", 1],
+   "so": [
+    "listing(run + '/elsewhere') == []",
+    "sorted(set(listing(run)) - set(there)) == ['data', 'elsewhere', 'end.json', 'script.json']",
+    "exists(config)"]}
+ ]
+}

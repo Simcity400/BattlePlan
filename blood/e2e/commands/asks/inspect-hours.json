@@ -1,0 +1,20 @@
+{
+ "about": "dev inspect tells hour by hour what every table held, what was cut, what was not there and why, also when the table is whole again afterwards. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "from": ["#1949 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers"],
+ "recordings": {"campaign": "inspect-coverage"},
+ "steps": [
+  {"run": ["dev", "inspect", "$(campaign)", "--coverage"], "env": {"BATTLEPLAN_CLI_SHIM": "1"},
+   "so": [
+    "exit == 0",
+    "lines = [parsed(line) for line in out.splitlines()]",
+    "lines[-1].ok is True and len(lines) == 6 and lines[0].hours == 4",
+    "hours = lines[1:5]",
+    "len({len(hour.tables) for hour in hours}) == 1 and len(hours[0].tables) > 100",
+    "hours[1].hour == 11 and hours[1].tables.CountryLinks.missing == 2 and hours[1].tables.EventFeedHistory.events.history.coverage == 'Partial'",
+    "losses = hours[1].tables.EquipmentDestruction",
+    "losses.events.losses.reason == 'missing transfer observations' and hours[0].tables.EquipmentDestruction.data == {'rows': 0}",
+    "losses.rows == 2 and losses.data.rows == 1 and losses['keys'] != losses.data['keys'] and losses.data['keys'] == hours[3].tables.EquipmentDestruction['keys']",
+    "hours[2].tables.CountryLinks.unavailable == 'missing country link array'",
+    "hours[3].tables.CountryLinks.rows == 2 and hours[3].tables.CountryLinks.missing == 0"]}
+ ]
+}

@@ -1,0 +1,17 @@
+{
+ "about": "A library folder that is deleted and made anew is watched again once it was listed",
+ "from": ["acceptance.rs retrying_the_recreated_library_root_restores_recursive_notifications"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"folder": "$(run)/library"},
+  {"play": [[2, "settle", 2], {"say": "watching"}, "wait-input", [2, "settle", 2], {"app": {"Library": "Refresh"}}, [2, "settle", 2], "settle", 2, {"say": "listed"}, "wait-input", {"until": {"label": "later", "frames": 600}}], "beside": "app", "with": ["--library", "$(run)/library", "--game", "$(run)/no-game", "--user", "$(run)/no-user"], "so": []},
+  {"hears": "app", "line": "watching"},
+  {"delete": "$(run)/library"},
+  {"folder": "$(run)/library"},
+  {"nudge": "app"},
+  {"hears": "app", "line": "listed"},
+  {"copy": ["$(campaign)", "$(run)/library/later.battleplan"]},
+  {"nudge": "app"},
+  {"played": "app", "so": ["on(it, 'later')"]}
+ ]
+}

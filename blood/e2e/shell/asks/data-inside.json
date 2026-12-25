@@ -1,0 +1,32 @@
+{
+ "about": "The data folder never lies inside the game, the Paradox folder or the recordings: a start, a typed folder and a saved one are refused or set aside by name",
+ "from": ["acceptance.rs opening_a_recording_leaves_a_protected_cache_tree_untouched", "acceptance.rs a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable", "acceptance.rs a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"write": "$(run)/game/hoi4.exe", "text": ""},
+  {"folder": "$(run)/game/data"},
+  {"folder": "$(run)/user"},
+  {"fresh": "game/data"},
+  {"play": [{"opened": "$(campaign)"}], "ends": 1, "with": ["--game", "$(run)/game", "--user", "$(run)/user"],
+   "so": [
+    "'BattlePlan keeps its data folder outside the game install, the Paradox user folder and the recordings folder' in said and below(run + '/game') == ['hoi4.exe'] and listing(run + '/game/data') == []"]},
+  {"fresh": "data"},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], {"press": "Settings"}, 2, {"fill": ["Paradox User Folder", "$(run)"]}, 2, "settle", 1],
+   "so": [
+    "it.app.settings.folders.user is None and any('BattlePlan keeps its data folder outside the game install, the Paradox user folder and the recordings folder' in text for text in notices(it))",
+    "not exists(config + '/folders.json') or read_json(config + '/folders.json').user is None"]},
+  {"fresh": "typed"},
+  {"play": [[1, {"app": {"Go": "Map"}}, 1], {"press": "Settings"}, 2, {"fill": ["Recordings Folder", "$(run)"]}, 2, "settle", 2],
+   "so": [
+    "not same_path(it.app.settings.folders.recordings, run) and any('BattlePlan keeps its data folder outside the game install, the Paradox user folder and the recordings folder' in text for text in notices(it))",
+    "not exists(config + '/folders.json') or read_json(config + '/folders.json').recordings is None"]},
+  {"play": [1], "so": []},
+  {"fresh": "aside"},
+  {"write": "$(config + '/folders.json')", "json": {"version": 1, "recordings": "$(run)", "user": null}},
+  {"play": [2, "settle", 1],
+   "so": [
+    "aside = [text for text in notices(it) if 'BattlePlan sets it aside for this session' in text]",
+    "len(aside) == 1 and 'recordings folder' in aside[0] and run in aside[0]",
+    "it.library.watching is None and read_json(config + '/folders.json').recordings == run"]}
+ ]
+}
