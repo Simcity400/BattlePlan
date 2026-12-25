@@ -76,6 +76,10 @@ pub fn region_custom_sea(desk: map.windows.land_combat.host.Desk, area: u32, wea
     }
 }
 
+/// The columns that `region_custom_sea`, `active_weathers` and `weather_entries` are read from, besides `map.windows.land_combat.host.DESK_READS`: for a window that shows a sea without its battle.
+pub fn sky_reads() -> Vec<record.derive.Reads> { [record.derive.Reads { table: .NavalCombatDetails, columns: "province custom_sea" }, record.derive.Reads { table: .WeatherRegions, columns: WEATHER_COLUMNS }] }
+const WEATHER_COLUMNS: str = "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea"
+
 /// The badges of a region with their hovers, for a grid of `MODIFIER_ENTRY`: first the region's own modifiers, then the weather's. What is missing is refused in `out`.
 ///
 /// ```blood

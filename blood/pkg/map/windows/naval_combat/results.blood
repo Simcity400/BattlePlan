@@ -475,7 +475,7 @@ priv fn ResultTeller.air_text(teller: ResultTeller, model: u64, owners: [Owner])
     let text = teller.say("HEADER", [("KEY", .Text(heading))])?
     text.push(teller.air_name(model)?)
     for owner in owners {
-        let name = content.texts.localisation.crt_case_text(teller.names.name(owner.slot, "_DEF")?, true, true)
+        let name = content.texts.localisation.crt_case_text(teller.names.name(teller.sea.words().texts, owner.slot, "_DEF")?, true, true)
         text.push("\n${teller.say("AIR_COUNT_ORIGIN", [("COUNTRY", .Text("${teller.flag(owner.country)?} $name")), ("COUNT", .Int32(owner.count))])?}")
     }
     text

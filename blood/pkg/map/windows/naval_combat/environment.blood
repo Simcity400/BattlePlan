@@ -138,7 +138,7 @@ priv fn Sea.picture(sea: Sea, mut out: map.windows.land_combat.host.Bindings, ba
             }
         }
     }
-    if found[at] is .Some(name) { out.values.put("header_container/terrain_background", map.windows.land_combat.host.Widget { sprite: .Some(name) }) } else { out.warnings.push("Naval environment: the content declares none of the terrain pictures ${std.text.join(names[at], ", ")}; the picture remains empty.") }
+    if found[at] is .Some(name) { out.values.put("header_container/terrain_background", map.windows.land_combat.host.Widget { sprite: .Some(name.clone()) }) } else { out.warnings.push("Naval environment: the content declares none of the terrain pictures ${std.text.join(names[at], ", ")}; the picture remains empty.") }
 }
 priv fn Sea.first_sprite(sea: Sea, names: [str]) -> Option<str> {
     for name in names { if sea.desk.has_sprite(name) { return .Some(name.clone()) } }

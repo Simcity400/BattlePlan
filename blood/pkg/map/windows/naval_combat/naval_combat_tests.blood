@@ -191,7 +191,7 @@ test "what screens give stands in the blocks of the files, and each gap is told"
         "Static modifier capital_screening_bonus.fighter_sortie_efficiency $gap", "Static modifiers: 2 of 4 screening sortie values refused."
     ]
     let key = game.values.modifier_keys.SUB_RETREAT_SPEED
-    let names = record.derive.modifiers.ModifierNames { held: .Some([if number == key { "SUB_RETREAT_SPEED" } else { "" } for number in 0..key + 1]) }
+    let names = record.derive.modifiers.ModifierNames { held: .Some([(if number == key { "SUB_RETREAT_SPEED" } else { "" }) for number in 0..key + 1]) }
     assert escape_value(screening[0], files[0], .None, "screening_bonus", key, names) == .Ok(3_000)
     assert escape_value(screening[1], files[1], .None, "capital_screening_bonus", key, names) == .Err("capital_screening_bonus.sub_retreat_speed in made.txt: line 3")
     assert escape_value(screening[0], files[0], .Some("no folder"), "screening_bonus", key, names) == .Err("no folder")
