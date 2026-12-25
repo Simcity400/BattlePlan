@@ -86,18 +86,24 @@ fn needed(hour: DivisionHour, designer: facts.land.Designer, country: u32, units
 /// The icons of the resources, each once, in the order in which the equipment names them.
 fn resources_of(given: DivisionGiven, around: Around, layout: Option<view record.tables.base.TemplateLayout>) -> Result<str, str> {
     let .Some(own) = layout else { return .Err(NOT_READ) }
-    let sheets: view script.texts.sub_units.Content = match given.content.sheets { .Ok(held) => held, .Err(why) => return .Err("$NO_RESOURCES: ${no_sheets(why)}") }
+    match given.content.sheets { .Ok(sheets) => icons_with(given, around, sheets, own), .Err(why) => .Err("$NO_RESOURCES: ${no_sheets(why)}") }
+}
+priv fn icons_with(given: DivisionGiven, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<str, str> {
     if given.designs.resources is .Err(why) { return .Err("$NO_RESOURCES: $why") }
-    let frame: view record.derive.Frame = given.hour.frame
-    if (try frame.check_complete(.LexicalTokens)) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
+    if (try given.hour.frame.check_complete(.LexicalTokens)) is .Err(refused) { return .Err("$NO_RESOURCES: ${refused.why}") }
+    let kinds = needed_kinds(given.hour.frame, around, sheets, layout)?
+    resource_icons(kinds, sheets.equipment, given.designs)
+}
+/// The types of equipment that the units of a template need, each once, in the order in which they are met.
+priv fn needed_kinds(frame: record.derive.Frame, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout) -> Result<Vec<str>, str> {
     let is_recorded = frame.is_complete(.SubunitDesigns)
     let kinds: Vec<str> = []
-    for unit in facts.land.grouped(own) {
+    for unit in facts.land.grouped(layout) {
         let known: Option<view KnownUnit> = if is_recorded { around.units.find(Unit { token: unit.token, local: unit.local }) } else { .None }
         let wanted = if known is .Some(held) { spelled_kinds(frame, held.wants)? } else { authored_kinds(frame, sheets, around.template.locals_of, unit)? }
-        for kind in wanted { if !kinds.any({ held => std.text.eq_ignore_ascii_case(held, kind) }) { kinds.push(kind.clone()) } }
+        for kind in wanted { if !kinds.any({ one => std.text.eq_ignore_ascii_case(one, kind) }) { kinds.push(kind.clone()) } }
     }
-    resource_icons(kinds, sheets.equipment, given.designs)
+    .Ok(kinds)
 }
 priv fn spelled_kinds(frame: record.derive.Frame, kinds: [u32]) -> Result<Vec<str>, str> {
     let words: Vec<str> = []

@@ -65,38 +65,42 @@ fn symbol_number(name: [u8]) -> Option<u32> {
 
 /// The lists that the country may use now and that none of its templates has.
 priv fn Menus.add_names(mut menus: Menus, given: DivisionGiven, around: Around, edit: Edit) -> Result<(), str> {
-    let hour: view DivisionHour = given.hour
-    let owner = around.template.owner
-    if hour.world.is_empty() { return .Err("the hour was read without what scripts ask for") }
-    if (try hour.frame.check_complete(.CountryLinks)) is .Err(refused) { return .Err(refused.why.clone()) }
-    let .Some(slot) = slot_of_country(hour.frame, owner) else { return .Err("Unknown country $owner") }
-    let code = script.triggers.Code.new(.Caller)
-    let asked = script.triggers.Given { world: hour.world[0], facts: given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
+    let slot = asking_slot(given.hour, around.template.owner)?
     let evaluator = script.triggers.Evaluator.new()
-    let made = try evaluator.fresh_country_scope(.Some(slot), .None)
-    let country = match move made { .Ok(own) => own, .Err(failure) => return .Err(failure.message.clone()) }
+    let country = asking_scope(mut evaluator, slot)?
     let none: str = if given.given.texts.get("NONE") is .Some(words) { words.to_owned() } else { "None" }
     menus.entries.push(entry_to(none, Edit { names: .Some(""), ..edit.closed() }))
-    let taken = names_in_use(hour.frame, owner)
-    let seen: Set<str> = Set.new()
-    let broken: u64 = 0
-    let files: view DivisionFiles = given.files
-    for at in 0..files.groups.len() + 1 {
-        while broken < files.broken.len() && files.broken[broken].0 == at {
-            menus.warnings.push(files.broken[broken].1.clone())
-            broken += 1
-        }
-        if at == files.groups.len() { break }
-        let group: view NameGroup = files.groups[at]
+    menus.add_lists(given, around, edit, mut evaluator, country)
+    if given.files.groups_gap is .Some(why) { .Err(why.clone()) } else { .Ok(()) }
+}
+/// The place of the country for which scripts are asked, or why they can't be.
+priv fn asking_slot(hour: DivisionHour, owner: u32) -> Result<u32, str> {
+    if hour.world.is_empty() { return .Err("the hour was read without what scripts ask for") }
+    if (try hour.frame.check_complete(.CountryLinks)) is .Err(refused) { return .Err(refused.why.clone()) }
+    if slot_of_country(hour.frame, owner) is .Some(slot) { .Ok(slot) } else { .Err("Unknown country $owner") }
+}
+priv fn asking_scope(mut evaluator: script.triggers.Evaluator, slot: u32) -> Result<script.triggers.Scopes, str> { match (try evaluator.fresh_country_scope(.Some(slot), .None)) { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.message.clone()) } }
+/// The lists in the order of the files, with a line for each file that can't be read.
+priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, edit: Edit, mut evaluator: script.triggers.Evaluator, country: script.triggers.Scopes) {
+    let code = script.triggers.Code.new(.Caller)
+    let asked = script.triggers.Given { world: given.hour.world[0], facts: given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
+    // One list counts once, and one that a template has already is not offered again.
+    let passed = names_in_use(given.hour.frame, around.template.owner)
+    let used = passed.len()
+    for at in 0..given.files.groups.len() {
+        menus.warn_broken(given.files, at)
+        let group: view NameGroup = given.files.groups[at]
         let folded = std.text.ascii_lower_str(group.key)
-        if taken.contains(folded) || !group.is_for(around.tag) { continue }
+        if std.slice.any(passed[..used], { own => own == folded }) || !group.is_for(around.tag) { continue }
         let (is_open, why) = holds_for(group, asked, mut evaluator, country)
         if why is .Some(failure) { menus.warnings.push("Name group ${group.key}: $failure") }
-        if !is_open { continue }
-        if group.name is .Some(name) && seen.insert(folded) { menus.entries.push(entry_to(map.windows.equipment.text_or_key(given.given.texts, name), Edit { names: .Some(group.key.clone()), ..edit.closed() })) }
+        if !is_open || group.name is .None || std.slice.any(passed[used..], { own => own == folded }) { continue }
+        passed.push(folded)
+        menus.entries.push(entry_to(map.windows.equipment.text_or_key(given.given.texts, group.name ?? group.key), Edit { names: .Some(group.key.clone()), ..edit.closed() }))
     }
-    if files.groups_gap is .Some(why) { .Err(why.clone()) } else { .Ok(()) }
+    menus.warn_broken(given.files, given.files.groups.len())
 }
+priv fn Menus.warn_broken(mut menus: Menus, files: DivisionFiles, at: u64) { for own in files.broken { if own.0 == at { menus.warnings.push(own.1.clone()) } } }
 /// Whether a country may use a list now, or why nobody can tell.
 priv fn holds_for(group: NameGroup, asked: script.triggers.Given, mut evaluator: script.triggers.Evaluator, country: script.triggers.Scopes) -> (bool, Option<str>) {
     if group.rule.is_empty() { return (true, .None) }

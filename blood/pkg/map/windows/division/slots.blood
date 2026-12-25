@@ -31,13 +31,13 @@ priv const CTRL: map.windows.host.Modifiers = map.windows.host.Modifiers { ctrl:
 priv const CTRL_SHIFT: map.windows.host.Modifiers = map.windows.host.Modifiers { shift: true, ctrl: true }
 
 /// What a square of the changed template is and does. Without `editing` nothing can be changed.
-fn plan_of(edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout, slot: Slot, current: str) -> SlotPlan {
-    let .Some(own) = editing else {
-        let is_filled = if grid_of(layout, slot.kind) is .Some(grid) { cell_at(grid, slot.column.to_u32(), slot.row.to_u32()) is .Some(_) } else { false }
+fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
+    let .Some(own) = squares.editing else {
+        let is_filled = if grid_of(squares.layout, slot.kind) is .Some(grid) { cell_at(grid, slot.column.to_u32(), slot.row.to_u32()) is .Some(_) } else { false }
         return SlotPlan { state: if is_filled { .Filled } else { .Empty }, press: .None, hint: .Keys([]) }
     }
-    let state = own.state(layout, slot)
-    let plan = if own.limits.can_edit && edit.open is .None { acting_plan(edit, own, layout, slot, state, current) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
+    let state = own.state(squares.layout, slot)
+    let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares.edit, own, squares.layout, slot, state, squares.current) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
     if (state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
         let battalions: Option<u32> = .None
         if slot.kind == REGIMENTAL && own.limits.regimental is .Some(needed_) && slot.row.to_u64() < needed_.len() { battalions = .Some(needed_[slot.row.to_u64()]) }
@@ -188,7 +188,7 @@ priv fn write_grid(mut form: map.windows.host.Form, squares: Squares, path: str,
         let slot = all[at]
         let .Some(grid) = grid_of(squares.layout, slot.kind) else { continue }
         let unit: Option<Result<str, str>> = if cell_at(grid, slot.column.to_u32(), slot.row.to_u32()) is .Some(own) { .Some(unit_name(given.hour.frame, own)) } else { .None }
-        let plan = plan_of(squares.edit, squares.editing, squares.layout, slot, squares.current)
+        let plan = plan_of(squares, slot)
         if unit is .None && plan.state == .Empty { continue }
         drawn.push(Drawn { at, slot, unit, plan })
     }
