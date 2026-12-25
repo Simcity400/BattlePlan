@@ -33,8 +33,14 @@ priv fn paces(layers: content.layers.Layers, ids: [Vec<u8>], rules: [exe.auxilia
     let (index, alone, ahead, balances) = (Vec<f64>.new(), Vec<f64>.new(), Vec<f64>.new(), Vec<f64>.new())
     let found: u64 = 0
     let started = std.perf.now_ns()
+    let listed = layers.directory_files("common/bop", ".txt")?.len()
+    let listing = since(started)
+    started = std.perf.now_ns()
     let sources = content.politics.power_balance.Sources.read(layers)?
     let reading = since(started)
+    started = std.perf.now_ns()
+    let _ = content.politics.power_balance.Sources.read(layers)?
+    let again = since(started)
     for _ in 0..rounds {
         for all in [false, true] {
             let events = content.events.LazyEvents.new()
@@ -54,6 +60,6 @@ priv fn paces(layers: content.layers.Layers, ids: [Vec<u8>], rules: [exe.auxilia
     }
     let out = std.bytes.Bytes.new()
     out.push_str("index of the events: ${spread(index)} us\nevents one by one: ${spread(alone)} us\nevents read ahead: ${spread(ahead)} us\n")
-    out.push_str("balances of power: ${spread(balances)} us, and ${game.text.fixed(reading, 1)} us once for their files\n$found found\n")
+    out.push_str("balances of power: ${spread(balances)} us\ntheir $listed files, once: found in ${game.text.fixed(listing, 1)} us, read in ${game.text.fixed(reading, 1)} us, again in ${game.text.fixed(again, 1)} us\n$found found\n")
     out
 }
