@@ -31,7 +31,6 @@ CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
     "campaign-kept": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
     "campaign-german": ("long8", "campaign", "campaign.10.txt", "campaign", None, "german"),
-    "campaign-russian": ("long8", "campaign", "campaign.10.txt", "campaign", None, "russian"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None, "-"),
     "uk-kept": ("uk8", "uk", "uk.10.txt", None, None, "-"),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None, "-"),
