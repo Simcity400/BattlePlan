@@ -152,7 +152,7 @@ priv fn told_files(layers: content.layers.Layers) -> Vec<str> needs { campaign.c
     let pictures = Pictures.new()
     let told = [told_image(pictures.file_image(layers, "gfx/tank.dds"))]
     pictures.decode = .Some(.Ok(content.image.Decode { force_pow2_textures: false }))
-    for path in ["gfx//tank.dds", "gfx/ship.dds", "gfx/ship"] { told.push(told_image(pictures.file_image(layers, path))) }
+    for path in ["gfx//tank.tga", "gfx/ship.dds", "gfx/ship", "gfx/tank.dds"] { told.push(told_image(pictures.file_image(layers, path))) }
     pictures.decode = .Some(.Err("settings.txt is unavailable: locked"))
     told.push(told_image(pictures.file_image(layers, "gfx/tank.dds")))
     told
@@ -178,10 +178,12 @@ test "a flag is the first of its names that can be read, and a small one stands 
 test "a picture in a file of its own is found by the names that the game tries, or it is told why not" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
         let told: Vec<str> = with_files([("gfx/tank.tga", flag_file(4, 2, 5))], { layers => told_files(layers) })?
-        assert told == [
-            NOT_READ, "gfx/tank.tga, first byte 5, nothing stands in", "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]", "texture \"gfx/ship\" has no extension"
-            "settings.txt is unavailable: locked"
-        ]
+        assert told[0] == NOT_READ && told[5] == "settings.txt is unavailable: locked"
+        assert told[1] == "gfx/tank.tga, first byte 5, nothing stands in"
+        assert told[2] == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
+        assert told[3] == "texture \"gfx/ship\" has no extension"
+        // The file is found under its other ending, but only a name that ends in .tga lets it be read as one.
+        assert told[4].starts_with("texture gfx/tank.tga cannot be decoded: DDS probe finds no")
     }
 }
 test "a resource has the frame of its declaration, counted from 1" {
