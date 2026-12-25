@@ -1,0 +1,505 @@
+/// Equipment Produced and Ships Produced by country: as a race, as a mix, as a table and over time. All of them can be entered: a category, a
+/// type, what was made new or out of something else, and there the designs of each country.
+namespace views.production
+
+/// The options besides `COUNTING`: whether conversions or refits count, over which period, and whether bars are split.
+const COUNT_CONVERSIONS: str = "conversions"
+const COUNT_REFITS: str = "refits"
+const PERIOD: str = "period"
+const WHOLE_PERIOD: str = "total"
+const SPLIT_BARS: str = "split"
+/// The option that chooses one type for the lines.
+const ONE_KIND: str = "type"
+const ALWAYS_BY_DESIGN: str = "Always By Design"
+priv const COUNT_IC_LABEL: str = "Count IC"
+priv const BY_ANOTHER_CATEGORY: str = "Not By Category For This Type"
+priv const TOTALS_UNKEPT: str = "This recording was made before factory totals were kept for each country"
+priv const NOT_PRODUCED: str = "Production of this equipment was not recorded for this country at this hour"
+priv const UNNAMED_DESIGN: str = "Unnamed Design"
+priv const MAIN_DESIGN: str = "Main Design"
+priv const IC_UNIT: str = "IC"
+
+/// One of the two widgets: what military factories make, or dockyards. `reworks`: the option about what is made out of something else, with its
+/// words; `nothing_reworks` when nothing here can be.
+struct Maker { kind: str, title: str, is_naval: bool, unit: str, reworks: str, reworks_label: str, nothing_reworks: str, one_type: str, new_only: str, series_only: str, choose: str, find: str }
+const EQUIPMENT_MAKER: Maker = Maker {
+    kind: "equipment-produced", title: "Equipment Produced", is_naval: false, unit: "Units", reworks: COUNT_CONVERSIONS, reworks_label: "Count Conversions", nothing_reworks: NOTHING_CONVERTS
+    one_type: "One Equipment Type At A Time", new_only: "New Production Only", series_only: "IC With Conversions Only", choose: "Choose An Equipment Type", find: "Find An Equipment Type"
+}
+const SHIP_MAKER: Maker = Maker {
+    kind: "ships-produced", title: "Ships Produced", is_naval: true, unit: "Ships", reworks: COUNT_REFITS, reworks_label: "Count Refits", nothing_reworks: NOTHING_REFITS
+    one_type: "One Ship Type At A Time", new_only: "New Ships Only", series_only: "IC With Refits Only", choose: "Choose A Ship Type", find: "Find A Ship Type"
+}
+
+priv fn produced_measure(options: views.shared.Options) -> facts.production.Measure { match options.choice(PERIOD) { "day" => .Day, "week" => .Week, "month" => .Month, _ => .Total } }
+priv fn counts_reworks(options: views.shared.Options, maker: Maker) -> bool { options.toggle_or(maker.reworks, true) }
+priv fn counts_units(options: views.shared.Options) -> bool { options.choice(COUNTING) == COUNT_UNITS }
+priv fn produced_series(options: views.shared.Options, maker: Maker) -> facts.all.Dataset { .EquipmentProduced { count: if counts_units(options) { .Units } else { .Ic }, refits: counts_reworks(options, maker), measure: produced_measure(options) } }
+
+/// Questions of the race, the mix and the table. 0: what is produced over the period, which also says whom the recording could not place; 1: all
+/// designs; 2: the types.
+priv const SERIES_ASK: u64 = 0
+const MODELS_ASK: u64 = 1
+priv const TYPES_ASK: u64 = 2
+fn ask_produced(options: views.shared.Options, maker: Maker, mut asks: views.shared.Asks) {
+    let _ = asks.rows(produced_series(options, maker))
+    let _ = asks.rows(.ProducedModels)
+    let _ = asks.rows(.ProducedTypes { refits: counts_reworks(options, maker) })
+}
+/// The lines, then as question 0 the types and as `MODELS_ASK` the designs, which the hover card lists.
+fn ask_produced_lines(options: views.shared.Options, on: views.shared.Known, maker: Maker, mut asks: views.shared.Asks) {
+    let _ = asks.lines(produced_series(options, maker), views.shared.chart_reach(options, on.room))
+    let _ = asks.rows(.ProducedTypes { refits: counts_reworks(options, maker) })
+    let _ = asks.rows(.ProducedModels)
+}
+
+/// A widget that was opened at a type by its number shows the factories that build this type, whichever it was made for.
+priv fn maker_for(options: views.shared.Options, saved: Maker, types: TypeRows) -> Maker {
+    if options.drill.root.is_empty() { return saved.clone() }
+    let first = options.drill.root[0]
+    if !first.starts_with(TOKEN_STEP) { return saved.clone() }
+    if types.lookup("${first[TOKEN_STEP.len()..]}") is .Some(row) { if row.category is .Some(category) { return if category.is_naval() { SHIP_MAKER.clone() } else { EQUIPMENT_MAKER.clone() } } }
+    saved.clone()
+}
+/// A share of 1 as people read it: "42%", "4.2%", "<1%". From ten percent on halves go to the even number, as Rust prints them: "12%" for an
+/// eighth. Below that they go away from nothing.
+fn percent(share: f64) -> str {
+    let points = share * 100.0
+    if points >= 10.0 { return "${game.text.fixed(points, 0)}%" }
+    if points >= 1.0 {
+        let tenths = (points * 10.0).round().to_i64()
+        return if tenths % 10 == 0 { "${tenths / 10}%" } else { "${tenths / 10}.${tenths % 10}%" }
+    }
+    if points > 0.0 { "<1%" } else { "0%" }
+}
+priv fn size_of(figure: value.Value<value.number.Fixed>) -> f64 { if figure.figure() is .Some(x) { x.approx_f64() } else { 0.0 } }
+
+/// What a widget shows of what was produced. `moved`: the other widget that it belongs to now. `trail`: the steps that lead here. `share`: how
+/// much it is of where the widget began.
+struct ProducedShown { maker: Maker, moved: Option<str>, held: Vec<widget.core.HeldOption>, trail: Vec<widget.core.Into>, by_units: bool, reworks: bool, level: ProducedLevel, unit: str, world: value.Value<value.number.Fixed>, share: Option<str> }
+/// Fails when the place that the widget was made for is not there any more. Of steps below it those that still lead somewhere are kept.
+priv fn read_produced(options: views.shared.Options, on: views.shared.Ground, saved: Maker, produced: Produced, types: TypeRows) -> ProducedShown fails { views.shared.Fault } {
+    let maker = maker_for(options, saved, types)
+    let path = options.drilled()
+    let root = options.drill.root.len()
+    let way = produced.way(path, types)
+    if way.failed is .Some(at) { if at < root { fail views.shared.drill_gone(options.drill.label.clone() ?? path[path.len() - 1].clone()) } }
+    let nodes: Vec<Node> = [step.node for step in way.steps]
+    let node = nodes[nodes.len() - 1]
+    // Units of different types are not added up.
+    let by_units = counts_units(options) && (node is .Kind(_) | .Purpose(_, .New))
+    let reworks = counts_reworks(options, maker)
+    let scope = ProducedScope { produced, is_naval: maker.is_naval, reworks, by_units, countries: chosen_places(options, on, produced) }
+    let level = scope.level(nodes, options.drill.kept)
+    let trail: Vec<widget.core.Into> = []
+    for at in 1..way.steps.len() { trail.push(widget.core.Into { ids: way.steps[at].ids.clone(), name: name_shown(produced.name(nodes[at], maker.is_naval)), title: produced.title(nodes.view_of()[..at + 1], maker.title) }) }
+    // The nodes that belong to the widget's own place.
+    let (ids, own_nodes): (u64, u64) = (0, 0)
+    for step in way.steps {
+        ids += step.ids.len()
+        if ids > root { break }
+        own_nodes += 1
+    }
+    let every = ProducedScope { produced, is_naval: maker.is_naval, reworks, by_units, countries: .None }
+    let world = every.whole(node)
+    let share: Option<str> = .None
+    if !by_units && nodes.len() > own_nodes {
+        let base = size_of(every.whole(nodes[own_nodes.saturating_sub(1)]))
+        if base > 0.0 { share = .Some(percent(size_of(world) / base)) }
+    }
+    let held: Vec<widget.core.HeldOption> = if scope.can_rework(node) { [] } else { [widget.core.HeldOption { option: maker.reworks.clone(), why: maker.nothing_reworks.clone() }] }
+    ProducedShown { moved: if maker.kind == saved.kind { .None } else { .Some(maker.kind.clone()) }, held, trail, by_units, reworks, level, unit: if by_units { maker.unit.clone() } else { IC_UNIT.clone() }, world, share, maker }
+}
+/// The places of the chosen countries, or nothing while all of them are meant.
+priv fn chosen_places(options: views.shared.Options, on: views.shared.Ground, produced: Produced) -> Option<Vec<u32>> {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.is_empty() { return .None }
+    let slots: Vec<u32> = []
+    for tag in chosen { for slot in on.world.slots(tag) { slots.push(slot) } }
+    .Some([at.to_u32() for at in 0..produced.countries.len() if slots.contains(produced.countries[at].slot)])
+}
+/// Over a day, a week or a month only the whole of one type is told, in IC and with everything counted: its figures take the place of those since
+/// the start, and nothing is split.
+priv fn ProducedShown.over_period(mut shown: ProducedShown, options: views.shared.Options, series: facts.kit.Answer, produced: Produced, types: TypeRows) {
+    if produced_measure(options) == .Total || shown.by_units || !shown.reworks { return }
+    let .Kind(kind) = shown.level.node else { return }
+    let own: view ProducedKind = produced.kinds[kind.to_u64()]
+    let .Some(token) = types.exact_token(own.key, own.category) else { return }
+    let rows: Vec<ProducedFigures> = []
+    let all: Vec<value.Value<value.number.Fixed>> = []
+    for row in 0..series.keys.len() {
+        if series.keys[row].low.to_u32() != token { continue }
+        let slot = series.keys[row].high.to_u32()
+        let country = produced.countries.find_index({ held => held.slot == slot }) ?? produced.countries.len()
+        if country == produced.countries.len() { continue }
+        let figure = views.shared.figure_at(series, 0, row, NOT_PRODUCED)
+        all.push(figure.clone())
+        rows.push(ProducedFigures { country: country.to_u32(), total: figure.clone(), units: figure.clone(), new: figure, reworked: .Known(value.number.Fixed.ZERO), parts: [], main_design: .None })
+    }
+    shown.world = views.shared.sum_or(all, NOT_PRODUCED)
+    shown.level.rows = rows
+    shown.level.parts.clear()
+    shown.share = .None
+}
+/// What the figure of a country is: units where they are counted, IC otherwise.
+priv fn ProducedShown.counted(shown: ProducedShown, own: ProducedFigures) -> value.Value<value.number.Fixed> { if shown.by_units { own.units.clone() } else { own.total.clone() } }
+priv fn ProducedShown.is_of_type(shown: ProducedShown) -> bool { shown.level.node is .Kind(_) }
+priv fn ProducedShown.is_of_designs(shown: ProducedShown) -> bool { shown.level.node is .Purpose(_, _) }
+/// The key of a part's column.
+priv fn part_column(part: ProducedPart) -> str { "${widget.bars.PART}${part.id}" }
+priv fn ProducedShown.drill(shown: ProducedShown) -> widget.core.Drillable {
+    let parts: Vec<(str, widget.core.Into)> = []
+    for part in shown.level.parts { if part.title is .Some(title) { parts.push((part_column(part), widget.core.Into { ids: part.steps.clone(), name: name_shown(part.name), title: title.clone() })) } }
+    widget.core.Drillable { trail: shown.trail.clone(), parts, share: shown.share.clone(), held: shown.held.clone(), moved: shown.moved.clone() }
+}
+/// All of it in the foot, without the parts that are hidden.
+priv fn ProducedShown.total(shown: ProducedShown, hidden: [u64]) -> widget.core.Total {
+    let left = shown.world.clone()
+    for part in hidden { for row in shown.level.rows { left = value.difference(left, row.parts[part]) catch { std.Overflow {} => missing_figure(NOT_PRODUCED) } } }
+    widget.core.Total { figure: left, format: .Integer, unit: .Some(shown.unit.clone()) }
+}
+/// Names the designs that are parts, and gives each row the name of its main design.
+priv fn ProducedShown.name_designs(mut shown: ProducedShown, on: views.shared.Ground, produced: Produced, mut work: views.shared.Work) -> Vec<Option<value.Value<value.Text>>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let designs: Vec<u32> = []
+    for part in shown.level.parts { if part.design is .Some(design) { designs.push(design) } }
+    let named = produced.name_designs(on, MODELS_ASK, designs, mut work)?
+    let next: u64 = 0
+    for part in mut shown.level.parts {
+        if part.design is .None { continue }
+        part.name = named[next].0.clone()
+        part.art = named[next].1.clone()
+        next += 1
+    }
+    let mains: Vec<u32> = []
+    for row in shown.level.rows { if row.main_design is .Some(design) { mains.push(design) } }
+    let called = produced.name_designs(on, MODELS_ASK, mains, mut work)?
+    let out: Vec<Option<value.Value<value.Text>>> = []
+    let at: u64 = 0
+    for row in shown.level.rows { if row.main_design is .Some(_) { out.push(.Some(called[at].0.clone())); at += 1 } else { out.push(.None) } }
+    out
+}
+/// The IC that one of them took, or nothing where nothing was made: the IC of what was made new by its number.
+fn per_unit(own: ProducedFigures) -> value.Value<value.number.Fixed> {
+    let .Some(ic) = own.new.figure() else { return missing_figure(NOT_PRODUCED) }
+    let .Some(units) = own.units.figure() else { return missing_figure(NOT_PRODUCED) }
+    if units.is_zero() { return .Known(value.number.Fixed.ZERO) }
+    let (above, below) = (ic.units().wrapping_mul(ten_to(units.scale())).wrapping_mul(game.number.Wide.from_i64(100)), units.units().wrapping_mul(ten_to(ic.scale())))
+    let hundredths: Option<game.number.Wide> = (try above.checked_div(below)).ok()
+    let .Some(own_hundredths) = hundredths else { return missing_figure(NOT_PRODUCED) }
+    if (try value.number.Fixed.from_wide(own_hundredths, 2)) is .Ok(x) { .Known(x) } else { missing_figure(NOT_PRODUCED) }
+}
+priv fn ten_to(places: u8) -> game.number.Wide {
+    let x = game.number.Wide.from_i64(1)
+    for _ in 0..places { x = x.wrapping_mul(game.number.Wide.from_i64(10)) }
+    x
+}
+
+// Colours.
+priv const SHADES: [f32; 5] = [0.0, 0.5, 0.25, 0.7, 0.38]
+/// How much lighter the n-th design of a country is than the first: behind the given ones each falls into the widest gap that is left.
+fn shade(n: u64) -> f32 {
+    let held: Vec<f32> = [own for own in SHADES]
+    while held.len() <= n {
+        let sorted = held.clone()
+        sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+        let (widest, middle): (f32, f32) = (-1.0, 0.0)
+        // Of equal gaps the last one.
+        for at in 1..sorted.len() { if sorted[at] - sorted[at - 1] >= widest { widest = sorted[at] - sorted[at - 1]; middle = (sorted[at - 1] + sorted[at]) / 2.0 } }
+        held.push(middle)
+    }
+    held[n]
+}
+/// The colours of the parts, and which slot of the series each took: one that a part had before stays with it. A design has a shade of its
+/// country's colour.
+priv fn part_paints(on: views.shared.Ground, produced: Produced, level: ProducedLevel, kept: widget.core.Kept) -> (Vec<Option<widget.core.Paint>>, Vec<(str, u8)>) {
+    let taken: Vec<u8> = []
+    for part in level.parts { if part.owner is .None { if kept.colour(part.id) is .Some(slot) { taken.push(slot) } } }
+    let (paints, colours): (Vec<Option<widget.core.Paint>>, Vec<(str, u8)>) = ([], [])
+    let counted: Map<u32, u64> = Map.new()
+    for part in level.parts {
+        if part.owner is .Some(owner) {
+            let n = counted.get_cloned(owner) ?? 0
+            counted.insert(owner, n + 1)
+            let own = on.world.who(produced.countries[owner.to_u64()].slot).paint
+            paints.push(if own is .Some(.Recorded(colour)) { .Some(widget.core.Paint.Recorded(colour.with_alpha(1.0 - shade(n)))) } else { own })
+            continue
+        }
+        let slot: u8 = 0
+        if kept.colour(part.id) is .Some(held) { slot = held } else {
+            while taken.contains(slot) && slot < 255 { slot += 1 }
+            taken.push(slot)
+        }
+        colours.push((part.id.clone(), slot))
+        paints.push(.Some(.Series(slot)))
+    }
+    (paints, colours)
+}
+/// The colours of now, then those of parts that are not there now.
+priv fn merged_colours(before: widget.core.Kept, now: [(str, u8)]) -> Vec<(str, u8)> {
+    let out = now.to_vec()
+    for held in before.colours { if !now.any({ own => own.0 == held.0 }) { out.push(held.clone()) } }
+    out
+}
+/// "1,234", "1,234+" for at least so many, and nothing for a figure that is missing.
+fn written(figure: value.Value<value.number.Fixed>) -> Option<str> {
+    let .Some(x) = figure.figure() else { return .None }
+    let digits = whole_number(x)
+    if digits.is_empty() { return .None }
+    .Some(if figure is .Part { bound: .AtLeast, .. } { "$digits${value.format.AT_LEAST}" } else { digits })
+}
+
+/// The race, or with `is_mix` the bars whose parts are shares.
+fn produced_bars(options: views.shared.Options, on: views.shared.Ground, saved: Maker, is_mix: bool, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let produced = Produced.of(on, MODELS_ASK, mut work)?
+    let types = TypeRows.read(on, TYPES_ASK, mut work)?
+    let shown = read_produced(options, on, saved, produced, types)?
+    shown.over_period(options, work.given(SERIES_ASK).answer, produced, types)
+    let mains = shown.name_designs(on, produced, mut work)?
+    work.has_countries(on)
+    let kept: view widget.core.Kept = options.drill.kept
+    let (paints, colours) = part_paints(on, produced, shown.level, kept)
+    let has_parts = !shown.level.parts.is_empty() && (shown.is_of_designs() || (options.toggle_or(SPLIT_BARS, true) && !(shown.by_units && shown.is_of_type())))
+    let parts: Vec<widget.bars.BarPart> = []
+    let part_art: Vec<(str, value.Art)> = []
+    if is_mix || has_parts {
+        for at in 0..shown.level.parts.len() {
+            let part: view ProducedPart = shown.level.parts[at]
+            let key = "${widget.bars.PART}${part_column(part)}"
+            let name = name_shown(part.name)
+            if shown.is_of_designs() { if part.art is .Some(art) { part_art.push((key.clone(), art.clone())) } }
+            parts.push(widget.bars.BarPart { key, label: if part.group is .Some(group) { "$group: $name" } else { name }, paint: paints[at] })
+        }
+    }
+    let has_columns = !parts.is_empty()
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in 0..shown.level.rows.len() {
+        let own: view ProducedFigures = shown.level.rows[at]
+        let bar = views.shared.country_bar(on, options, produced.countries[own.country.to_u64()].slot)
+        let figure = shown.counted(own)
+        if has_columns { bar.parts = [.Some(part.clone()) for part in own.parts] }
+        if size_of(shown.world) > 0.0 && figure.figure() is .Some(x) { bar.facts.push(widget.bars.RowFact { label: "World Share", fact: .Words(words(percent(x.approx_f64() / size_of(shown.world)))) }) }
+        if shown.is_of_type() {
+            let other = if shown.by_units { own.total.clone() } else { own.units.clone() }
+            let other_unit: str = if shown.by_units { IC_UNIT.clone() } else { shown.maker.unit.clone() }
+            if !is_mix {
+                if written(figure) is .Some(text) { bar.readout = .Some(words(text)) }
+                if written(other) is .Some(text) { bar.note = .Some(words("$text $other_unit")) }
+            }
+            bar.facts.push(widget.bars.RowFact { label: other_unit, fact: .Figure { figure: other, format: .Integer } })
+            bar.facts.push(widget.bars.RowFact { label: AVERAGE_COST.clone(), fact: .Figure { figure: per_unit(own), format: .Number(value.format.NumberFormat { decimals: 2 }) } })
+            if mains[at] is .Some(name) { bar.facts.push(widget.bars.RowFact { label: MAIN_DESIGN.clone(), fact: .Words(name.clone()) }) }
+        }
+        bar.figure = .Some(figure)
+        rows.push(bar)
+    }
+    let opened: Vec<str> = if shown.level.opened is .Some(id) { [id.clone()] } else { [] }
+    let spec = widget.bars.Spec {
+        form: if is_mix { .Shares } else { .Race }, label: shown.unit.clone(), unit: .Some(shown.unit.clone()), ranks: !is_mix, splits: !is_mix && has_parts, parts
+        own_parts: shown.is_of_designs(), part_art, kept: .Some(widget.core.Kept { opened, colours: merged_colours(kept, colours) })
+    }
+    let ask = widget.bars.Ask { population: work.given(SERIES_ASK).answer.population.clone() }
+    if is_mix { views.shared.by_countries_mixed(options, on.world, mut spec, mut ask) } else { views.shared.by_countries(options, on.world, mut spec, mut ask) }
+    let bars = views.shared.bars_from(on, move spec, rows, move ask)?
+    let hidden: Vec<u64> = [at for at in 0..shown.level.parts.len() if widget.bars.is_hidden_part(bars.spec.hidden, bars.spec.named_parts, "${widget.bars.PART}${part_column(shown.level.parts[at])}")]
+    bars.spec.total = .Some(shown.total(hidden))
+    bars.spec.drill = .Some(shown.drill())
+    bars
+}
+
+/// The table: at a type with units, IC, IC for each and what was new, above it with a column for each part.
+fn produced_table(options: views.shared.Options, on: views.shared.Ground, saved: Maker, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let produced = Produced.of(on, MODELS_ASK, mut work)?
+    let types = TypeRows.read(on, TYPES_ASK, mut work)?
+    let shown = read_produced(options, on, saved, produced, types)?
+    shown.over_period(options, work.given(SERIES_ASK).answer, produced, types)
+    let mains = shown.name_designs(on, produced, mut work)?
+    work.has_countries(on)
+    // A period of one type has one column, the designs their country's largest beside it.
+    let is_period = shown.is_of_type() && produced_measure(options) != .Total
+    let (has_more, has_main) = (shown.is_of_type() && !is_period, shown.is_of_designs() || (shown.is_of_type() && !is_period))
+    let is_naval = produced.is_naval(shown.level.node) ?? shown.maker.is_naval
+
+    let table = widget.table.Builder.new(on.hour())
+    let first = table.names("country", "Country")
+    table.pin(first)
+    let columns: Vec<widget.table.Col<widget.table.Figure>> = [table.figures("value", shown.unit, .Integer)]
+    if has_more {
+        let other: str = if shown.by_units { IC_UNIT.clone() } else { shown.maker.unit.clone() }
+        columns.push(table.figures("other", other, .Integer))
+        columns.push(table.figures("per-unit", "IC Per Unit", .Number(value.format.NumberFormat { decimals: 2 })))
+        columns.push(table.figures("new", MadeAs.New.name(is_naval), .Integer))
+        columns.push(table.figures("conversions", MadeAs.Reworked.name(is_naval), .Integer))
+    } else if !shown.is_of_type() && !shown.is_of_designs() {
+        for part in shown.level.parts {
+            let name = name_shown(part.name)
+            columns.push(table.figures(part_column(part), if part.group is .Some(group) { "$group: $name" } else { name }, .Integer))
+        }
+    }
+    for column in columns { table.columns[column.at].has_bars = true; table.fill(column, missing_figure(NOT_PRODUCED)) }
+    let main: Vec<widget.table.Col<widget.table.Words>> = if has_main { [table.words("main", MAIN_DESIGN)] } else { [] }
+    table.sort(columns[0], .Descending)
+    table.spec.ranks = .On
+
+    // What all tables of countries do with the options goes by the countries that have a row.
+    let there = facts.kit.Answer.new(on.at, [0])
+    there.population = work.given(SERIES_ASK).answer.population.clone()
+    let cells: Vec<Vec<value.Value<value.number.Fixed>>> = []
+    for own in shown.level.rows {
+        let row: Vec<value.Value<value.number.Fixed>> = [shown.counted(own)]
+        if has_more {
+            for figure in [if shown.by_units { own.total.clone() } else { own.units.clone() }, per_unit(own), own.new.clone(), own.reworked.clone()] { row.push(figure.clone()) }
+        } else if columns.len() > 1 { for part in own.parts { row.push(part.clone()) } }
+        there.keys.push(facts.kit.RowKey { high: produced.countries[own.country.to_u64()].slot.to_u64(), low: 0 })
+        there.push(0, .Known(if row.any({ figure => !figure.is_zero() }) { 1 } else { 0 }))
+        cells.push(row)
+    }
+    views.shared.rank_countries(options, on, there, mut table)
+    // With words among them no country has nothing.
+    let judged: Vec<u64> = if has_main { [] } else { [0] }
+    let chosen = views.shared.contenders(options, on.world, there, judged)
+    for place in chosen.rows {
+        let row = place.to_u64()
+        let slot = there.keys[row].high.to_u32()
+        let line = widget.table.Line.new(views.shared.country_row_key(on.world, slot))
+        line.put(first, views.shared.country_cell(on, options, slot))
+        for at in 0..columns.len() { line.amount(columns[at], cells[row][at]) }
+        for column in main { line.put(column, widget.table.Words { text: if mains[row] is .Some(name) { name.clone() } else { missing_words(NOT_PRODUCED) } }) }
+        line.info.country = .Some(views.shared.tag_part(line.key).to_owned())
+        table.push(move line)
+    }
+    for tag in chosen.missing {
+        let why = "More than one country is listed for $tag at this hour."
+        let line = widget.table.Line.new(tag)
+        line.put(first, views.shared.unheld_cell(on, tag, why))
+        for column in columns { line.amount(column, missing_figure(why)) }
+        for column in main { line.put(column, widget.table.Words { text: missing_words(why) }) }
+        line.info.country = .Some(tag.clone())
+        table.push(move line)
+    }
+    if chosen.rows.is_empty() && chosen.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Production" }) }
+    table.spec.drill = .Some(shown.drill())
+    table.spec.total = .Some(shown.total([]))
+    views.shared.built(move table)?
+}
+
+// Over time.
+/// Whether the widget stands at the top and counts all IC: then its lines are the totals of all military factories, or of all dockyards.
+priv fn shows_totals(options: views.shared.Options, maker: Maker) -> bool { options.drilled().is_empty() && !counts_units(options) && counts_reworks(options, maker) }
+/// Whether the recording tells all equipment together and not what factories and dockyards made of it.
+priv fn lacks_totals(options: views.shared.Options, maker: Maker, lines: facts.kit.Lines) -> bool {
+    if !shows_totals(options, maker) || produced_measure(options) != .Total { return false }
+    let (has_whole, has_totals) = (false, false)
+    for at in 0..lines.open.len() {
+        let part = lines.open[at].key.to_u32()
+        if part != facts.production.EVERY_TYPE && part != facts.production.MILITARY_TYPES && part != facts.production.DOCKYARD_TYPES { continue }
+        // A line is asked for by its place among the open ones, not by its key.
+        if lines.reading(at, lines.frame.last) is .Absent { continue }
+        if part == facts.production.EVERY_TYPE { has_whole = true } else { has_totals = true }
+    }
+    has_whole && !has_totals
+}
+priv fn asks_for(title: str, action: value.body.Action) -> views.shared.Fault { views.shared.asking(.Choose, views.shared.titled(title, .Some(action.clone()))) }
+/// Which lines the chart draws, as a part of `EquipmentProduced`. Fails with what somebody has to choose first: only the IC of a type with
+/// everything counted is told over time.
+priv fn line_part(options: views.shared.Options, maker: Maker, types: TypeRows) -> u32 fails { views.shared.Fault } {
+    let path = options.drilled()
+    let label: str = options.drill.label.clone() ?? ""
+    let (by_units, reworks) = (counts_units(options), counts_reworks(options, maker))
+    let count_ic = value.body.Action.Pick(value.body.Pick.choice(COUNTING, COUNT_IC, COUNT_IC_LABEL))
+    let count_all = value.body.Action.Pick(value.body.Pick.toggle(maker.reworks, true, maker.reworks_label))
+    let choose_type = value.body.Action.Choose(maker.choose.clone())
+    let chosen: Option<TypeRow> = if options.row(ONE_KIND) is .Some(key) { types.lookup(key) } else { .None }
+    if path.is_empty() {
+        if options.row(ONE_KIND) is .Some(_) && !by_units && reworks {
+            if chosen is .Some(own) {
+                let fits = if own.category is .Some(category) { category.is_naval() == maker.is_naval } else { true }
+                if fits { return own.token }
+            }
+            fail asks_for(maker.one_type, choose_type)
+        }
+        if shows_totals(options, maker) { return if maker.is_naval { facts.production.DOCKYARD_TYPES } else { facts.production.MILITARY_TYPES } }
+        if by_units { fail asks_for(maker.one_type, count_ic) }
+        fail asks_for(maker.series_only, count_all)
+    }
+    let category: Option<facts.shared.Category> = .None
+    for id in path { if category is .None && id.starts_with(CATEGORY_STEP) { category = facts.shared.Category.of_token("${id[CATEGORY_STEP.len()..]}") } }
+    let last: str = path[path.len() - 1].clone()
+    if last.starts_with(PURPOSE_STEP) { fail asks_for(ALWAYS_BY_DESIGN, views.shared.leave(label)) }
+    if last.starts_with(TYPE_STEP) || last.starts_with(TOKEN_STEP) {
+        if by_units { fail asks_for(maker.series_only, count_ic) }
+        if !reworks { fail asks_for(maker.series_only, count_all) }
+        if last.starts_with(TOKEN_STEP) {
+            let number: Option<u32> = try std.num.parse_u32(last[TOKEN_STEP.len()..])
+            if number is .Some(token) { return token }
+            fail views.shared.drill_gone(label)
+        }
+        let key: str = "${last[TYPE_STEP.len()..]}"
+        let found: Option<u32> = .None
+        if category is .Some(own) {
+            found = types.token(key, own)
+            if found is .Some(_) && types.exact_token(key, own) is .None { fail asks_for(BY_ANOTHER_CATEGORY, views.shared.leave(label)) }
+        } else { found = types.token(key, if maker.is_naval { .CapitalShips } else { .Land }) }
+        if found is .Some(token) { return token }
+        fail views.shared.drill_gone(label)
+    }
+    if by_units { fail asks_for(maker.one_type, count_ic) }
+    if category is .Some(own) && chosen is .Some(row) { if row.category is .None || row.category == .Some(own) { return row.token } }
+    fail asks_for(maker.one_type, choose_type)
+}
+fn produced_lines(options: views.shared.Options, on: views.shared.Ground, saved: Maker, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let types = TypeRows.read(on, 0, mut work)?
+    let maker = maker_for(options, saved, types)
+    if lacks_totals(options, maker, work.lines(0)?) { fail views.shared.not_recorded(TOTALS_UNKEPT) }
+    let part = line_part(options, maker, types)?
+    let names = designs_of_line(on, types, part, mut work)?
+    let look = views.shared.ChartLook { measure: if counts_units(options) { maker.unit.clone() } else { IC_UNIT.clone() }, format: .Integer, scale: .Decimal(5), absent: NOT_PRODUCED.clone(), steps: true }
+    let breakdown = views.shared.LineBreakdown { from: facts.production.ONE_DESIGN, format: .Integer, scale: .Decimal(5), names }
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(part), breakdown: .Some(breakdown) }, 0, [], mut work)?
+}
+/// The parts of the designs of a type and what they are called: designs of one name are numbered, so that the hover card has a line for each.
+priv fn designs_of_line(on: views.shared.Ground, types: TypeRows, part: u32, mut work: views.shared.Work) -> std.BTreeMap<u32, str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let named: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    let .Some(own) = types.lookup("$part") else { return named }
+    if refusal_of(work, MODELS_ASK) is .Some(_) { return named }
+    let produced = Produced.of(on, MODELS_ASK, mut work)?
+    let (parts, designs): (Vec<u32>, Vec<u32>) = ([], [])
+    for at in 0..produced.designs.len() {
+        let design = produced.designs[at]
+        if own.key != .Some(produced.kinds[design.kind.to_u64()].key.clone()) || !has_line(design.variant) { continue }
+        let line = facts.production.design_part(design.variant)
+        if !parts.contains(line) { parts.push(line); designs.push(at.to_u32()) }
+    }
+    let called = produced.name_designs(on, MODELS_ASK, designs, mut work)?
+    let order: Vec<u64> = [at for at in 0..parts.len()]
+    order.sort_by_key { at => parts[at] }
+    let seen: Map<str, u64> = Map.new()
+    for at in order {
+        let name: str = text_of_name(called[at].0) ?? UNNAMED_DESIGN.clone()
+        let count = (seen.get_cloned(name) ?? 0) + 1
+        seen.insert(name.clone(), count)
+        named.insert(parts[at], if count == 1 { name.clone() } else { "$name ($count)" })
+    }
+    named
+}
+/// Whether a design's number leaves room for the two bits that mark a line of one design.
+fn has_line(design: u64) -> bool { design >> 62 == 0 }
+
+/// Why an option of these widgets, or one choice of it, cannot be taken now. `chosen`: what another option holds, by its name; a toggle holds
+/// "on" or "off", and `views.shared` keeps the place of the widget as `drill` with the ids behind each other.
+fn produced_greyed(maker: Maker, option: str, choice: Option<str>, chosen: str -> Option<str>) -> Option<str> {
+    let path: str = chosen(DRILL_PATH) ?? ""
+    let (has_type, has_rework, has_purpose) = (false, false, false)
+    for id in std.text.split(path, "/") {
+        if id.starts_with(TYPE_STEP) || id.starts_with(TOKEN_STEP) { has_type = true }
+        if id.starts_with(PURPOSE_STEP) {
+            has_purpose = true
+            if id[PURPOSE_STEP.len()..] != NEW_STEP { has_rework = true }
+        }
+    }
+    let .Some(own) = choice else { return if option == SPLIT_BARS && has_purpose { .Some(ALWAYS_BY_DESIGN.clone()) } else { .None } }
+    if option == COUNTING && own == COUNT_UNITS { return if !has_type { .Some(maker.one_type.clone()) } else if has_rework { .Some(maker.new_only.clone()) } else { .None } }
+    if option != PERIOD || own == WHOLE_PERIOD { return .None }
+    if !has_type { return .Some(maker.one_type.clone()) }
+    if has_purpose { return .Some(ALWAYS_BY_DESIGN.clone()) }
+    if chosen(COUNTING) == .Some(COUNT_UNITS.clone()) || chosen(maker.reworks) == .Some("off") { .Some(maker.series_only.clone()) } else { .None }
+}

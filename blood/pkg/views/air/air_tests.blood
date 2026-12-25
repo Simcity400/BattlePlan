@@ -1,0 +1,178 @@
+namespace views.air
+
+fn known_count(n: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(n)) }
+fn known_score(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.from_i64(units, 5) ?? value.number.Fixed.ZERO) }
+fn unread_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+fn known_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("blank")) }
+fn words_in(own: value.Value<value.Text>) -> str { if own.measured() is .Some(text) { text.text().to_owned() } else if own.reason() is .Some(why) { "!${why.text()}" } else { "" } }
+
+test "the aircraft of a wing are counted by kind, and after three kinds only their number is said" {
+    assert words_in(aircraft_list([])) == "None"
+    assert words_in(aircraft_list([known_words("Bf 109"), known_words("Ju 87"), known_words("Bf 109")])) == "Bf 109 ×2 \u{b7} Ju 87"
+    let many = aircraft_list([known_words("A"), known_words("B"), known_words("C"), known_words("D"), known_words("E")])
+    assert words_in(many) == "A \u{b7} B \u{b7} C \u{b7} +2 More" && many is .Known(_)
+}
+test "a list with a name that is missing says so, and one without any name has only the reason" {
+    let gone: value.Value<value.Text> = value.not_recorded(value.Reason.of("No design"))
+    let some = aircraft_list([known_words("A"), gone.clone()])
+    assert words_in(some) == "A" && some is .Part { bound: .Partial, .. }
+    assert words_in(aircraft_list([gone])) == "!No design"
+}
+test "aces that no country can be given are counted in a sentence" {
+    let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+    assert aces_unplaced(nobody) is .None
+    assert aces_unplaced(value.missing.Population { refused: .None, unplaced: 1, breakdown: .None }) == .Some("1 ace is not placed.")
+    assert aces_unplaced(value.missing.Population { refused: .Some(value.Reason.of("No holder")), unplaced: 2, breakdown: .None }) == .Some("No holder (2 aces).")
+}
+
+priv fn paired(rows: [(str, i64, i64)], followed: str) -> PairRows {
+    let out = PairRows { bars: [], shown: [], called: [], has_row: [], followed: if followed.is_empty() { .None } else { .Some(value.RowKey.of(followed)) } }
+    for own in rows {
+        out.bars.push(widget.bars.BarRow { key: value.RowKey.of(own.0), name: known_words(own.0) })
+        out.called.push(own.0.clone())
+        out.shown.push([known_count(own.1), known_count(own.2)])
+        out.has_row.push(true)
+    }
+    out
+}
+test "pairs stand by the first figure, then the second, then the name, and those with nothing go unless they are followed" {
+    let rows = paired([("B", 3, 1), ("A", 3, 1), ("C", 3, 9), ("D", 0, 0), ("E", 0, 0)], "E")
+    let (cut, is_nothing) = pairs_in_order(rows, true)
+    assert cut == [2, 1, 0, 4] && !is_nothing
+    let (all, _) = pairs_in_order(rows, false)
+    assert all == [2, 1, 0, 3, 4]
+    let (none, has_nothing) = pairs_in_order(paired([("A", 0, 0)], "A"), true)
+    assert none.is_empty() && has_nothing
+    // A country without a row stands by its tag, whatever it is called.
+    let tagged = paired([("ENG", 0, 0), ("FRA", 0, 0)], "ENG")
+    tagged.bars[0].name = known_words("United Kingdom")
+    assert pairs_in_order(tagged, false).0 == [0, 1]
+}
+test "a ranking says what makes it incomplete: first the rows without a country, then figures that are missing" {
+    let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+    let rows = paired([("A", 3, 1), ("B", 2, 1)], "")
+    assert pairs_unranked(nobody, rows) is .None
+    assert pairs_unranked(value.missing.Population { unplaced: 2, ..nobody.clone() }, rows) == .Some("The ranking is incomplete: 2 contenders are not placed.")
+    rows.shown[1][0] = unread_figure("gone")
+    assert pairs_unranked(nobody, rows) == .Some("The ranking is incomplete: 1 contender is not recorded.")
+    rows.shown[1][0] = .Part { value: value.number.Fixed.integer(2), reason: value.Reason.of("some hours"), bound: .AtLeast }
+    assert pairs_unranked(nobody, rows) == .Some("The ranking is incomplete: 1 contender is known only as a lower bound.")
+}
+test "nothing seen is not the same as nothing" {
+    assert is_unseen(.Part { value: value.number.Fixed.ZERO, reason: value.Reason.of("a gap"), bound: .AtLeast }, true)
+    assert !is_unseen(known_count(0), true) && !is_unseen(.Part { value: value.number.Fixed.ZERO, reason: value.Reason.of("a gap"), bound: .AtLeast }, false)
+}
+
+test "scores are measured in one step, however many decimals a figure has left" {
+    assert raw_score(known_score(900_000)) == .Some(900_000) && raw_score(known_score(1_250_000)) == .Some(1_250_000) && raw_score(known_score(1_234_567)) == .Some(1_234_567)
+    assert raw_score(known_count(0)) == .Some(0) && raw_score(unread_figure("gone")) is .None
+    // 100 against 12.34567: the first has no decimals, and is still far ahead.
+    assert words_in(viewed_area(16, known_score(10_000_000), known_score(1_234_567), "Germany").state) == "Germany"
+}
+test "a region belongs to whoever has clearly more, as one country sees it" {
+    let ours = viewed_area(16, known_score(900_000), known_score(100_000), "Germany")
+    assert ours.is_known && words_in(ours.state) == "Germany" && ours.total == 1_000_000 && ours.lead == 0.8
+    assert words_in(viewed_area(16, known_score(100_000), known_score(900_000), "Germany").state) == "Enemies"
+    assert words_in(viewed_area(16, known_score(100_000), known_score(100_000), "Germany").state) == "Contested"
+    let gone = viewed_area(16, unread_figure("no score"), known_score(1), "Germany")
+    assert !gone.is_known && words_in(gone.state) == "!no score" && gone.parts.len() == 2
+}
+test "a region between sides: absent sides are said to be absent, a missing score makes all of it unknown" {
+    let labels = ["Allies", "Axis", "Soviets"]
+    let own = compared_area(3, [.Some(known_score(100_000)), .None, .Some(known_score(900_000))], labels, .None, true)
+    assert words_in(own.state) == "Soviets" && own.total == 1_000_000 && own.whole == known_score(1_000_000)
+    assert own.parts[1] is .Some(second) && second is .Absent { gap: .NotApplicable, .. }
+    assert words_in(compared_area(3, [.Some(known_score(500_000)), .Some(known_score(500_000)), .None], labels, .None, true).state) == "Contested"
+    assert !compared_area(3, [.Some(known_score(5)), .None, .None], labels, .Some(value.Reason.of("torn")), true).is_known
+    let empty = compared_area(3, [.None, .None, .None], labels, .None, false)
+    assert empty.is_known && empty.parts.is_empty() && empty.whole.is_zero()
+}
+priv fn area_bar(area: u32, name: str, lead: f64, total: i64, is_known: bool) -> AreaBar { AreaBar { area, name: known_words(name), is_known, lead, total, whole: known_count(total), parts: [], state: known_words("x") } }
+priv fn areas_in(bars: [AreaBar]) -> Vec<u32> { [bar.area for bar in bars] }
+test "regions stand by how contested, how active or how they are called, and picked ones come first" {
+    let bars: Vec<AreaBar> = [area_bar(1, "beta", 0.5, 10, true), area_bar(2, "Alpha", 0.1, 5, true), area_bar(3, "gamma", 0.0, 99, false), area_bar(4, "alpha", 0.5, 20, true)]
+    areas_in_order(mut bars, "contested")
+    assert areas_in(bars) == [2, 4, 1, 3]
+    areas_in_order(mut bars, "active")
+    assert areas_in(bars) == [4, 1, 2, 3]
+    areas_in_order(mut bars, "name")
+    assert areas_in(bars) == [2, 4, 1, 3]
+    let quiet = [area_bar(9, "nine", 0.0, 0, true), area_bar(1, "one", 0.0, 0, true), area_bar(9, "nine", 0.0, 0, true)]
+    let shown = picked_first(bars, quiet)
+    assert areas_in(shown) == [9, 1, 2, 4, 3] && shown[1].total == 10
+}
+test "wings are counted in words" {
+    assert words_in(wings_words(known_count(1))) == "1 air wing" && words_in(wings_words(known_count(0))) == "0 air wings" && words_in(wings_words(known_count(1234))) == "1,234 air wings"
+    assert words_in(wings_words(unread_figure("not read"))) == "!not read"
+}
+priv fn compared(word: str, faction: Option<i64>) -> ComparedSide { ComparedSide { word: word.clone(), label: word.clone(), faction, paint: .None, is_refusal: word == "*" } }
+test "factions stand before the other sides, by number, and a refusal is no side" {
+    assert sides_in_order([compared("w:GER", .None), compared("f:9", .Some(9)), compared("*", .None), compared("c:SWI", .None), compared("f:2", .Some(2))]) == [4, 1, 3, 0]
+}
+test "statistics: the most active region first, one below nothing is not known" {
+    let areas: Vec<StatisticArea> = [statistic_area(1, .Some(0), known_count(1), known_count(1)), statistic_area(2, .Some(1), known_count(-1), known_count(5)), statistic_area(3, .Some(2), known_count(4), known_count(0)), statistic_area(4, .Some(3), known_count(2), known_count(0))]
+    assert areas[1].ours.is_absent() && areas[1].activity is .None
+    statistics_in_order(mut areas)
+    assert [own.area for own in areas] == [3, 1, 4, 2]
+}
+
+priv fn level(n: i64) -> widget.lanes.Tile { .Level(known_count(n)) }
+test "neighbours that show the same are one run, and what goes on at the last hour has no end" {
+    let runs = views.shared.runs_of([views.shared.LanePiece { first: 0, last: 3, tile: level(1) }, views.shared.LanePiece { first: 4, last: 7, tile: level(1) }, views.shared.LanePiece { first: 9, last: 10, tile: level(1) }], 10)
+    assert runs.len() == 2 && runs[0].end == .Some(7) && runs[1].start == 9 && runs[1].end is .None
+    assert views.shared.runs_of([views.shared.LanePiece { first: 0, last: 9, tile: level(1) }], 10)[0].end == .Some(9)
+}
+test "a step in which the country changed its slot belongs to nobody, one that begins with the change does" {
+    let frame = facts.kit.Frame { first: 100, last: 200, shift: 4 }
+    // Steps of 16 hours: 96 to 111, cut at 100, then 112 to 127, and so on up to 191.
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 100, last: 119 }, views.shared.CountryStay { slot: 2, first: 120, last: 200 }]) == [(112, 127)]
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 100, last: 111 }, views.shared.CountryStay { slot: 2, first: 112, last: 200 }]).is_empty()
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 105, last: 200 }]) == [(100, 111)]
+    assert views.shared.hours_without(100, 200, [(112, 127), (150, 150)]) == [(100, 111), (128, 149), (151, 200)]
+    assert views.shared.hours_without(115, 120, [(112, 127)]).is_empty() && views.shared.hours_without(1, 5, []) == [(1, 5)]
+}
+priv fn stay(slot: u32, first: i32, last: Option<i32>) -> facts.shared.Stay { facts.shared.Stay { slot, tag: "GER", taken: first, first, last } }
+test "a country has the slots of its own stays, cut to the hours that are shown" {
+    let stays: Vec<facts.shared.Stay> = [stay(7, 150, .None), stay(1, 10, .Some(149)), stay(2, 10, .None), stay(3, 10, .Some(40))]
+    assert views.shared.stints_of(stays, [0, 0, 1, 0], 0, 100, 200) == [views.shared.CountryStay { slot: 1, first: 100, last: 149 }, views.shared.CountryStay { slot: 7, first: 150, last: 200 }]
+    assert views.shared.stints_of(stays, [0, 0, 1, 0], 5, 100, 200).is_empty()
+}
+priv fn stretch_of(units: Option<i64>, why: Option<str>, mixed: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone(), is_bound: false, mixed: mixed.clone() } }
+test "a share out of its range has no colour, a mixed step is only partly known" {
+    assert share_tile(stretch_of(.Some(5_000), .None, .None)) == .Some(.Level(.Known(value.number.Fixed.from_i64(5_000, 2) ?? value.number.Fixed.ZERO)))
+    assert share_tile(stretch_of(.Some(10_001), .None, .None)) is .Some(high) && high is .Level(figure) && figure.is_absent()
+    assert share_tile(stretch_of(.Some(1), .None, .Some("half of it"))) is .Some(part) && part is .Level(own) && own is .Part { bound: .Partial, .. }
+    assert share_tile(stretch_of(.None, .None, .None)) is .None
+    let bound = views.shared.Stretch { is_bound: true, ..stretch_of(.Some(1), .None, .None) }
+    assert share_tile(bound) is .Some(least) && least is .Level(held) && held is .Part { bound: .Partial, .. }
+}
+priv fn score_of(units: i64) -> SideReading { .Score { units, why: .None } }
+priv fn shares_in(tile: Option<widget.lanes.Tile>) -> str {
+    if tile is .Some(own) { if own is .Parts(parts) { return std.text.join(["${part.0}=${if part.1.figure() is .Some(x) { "$x" } else { "?" }}" for part in parts], " ") } }
+    "none"
+}
+test "the shares of the sides add up to the whole, and the largest rests get what is left" {
+    assert shares_in(sides_tile([(1, score_of(1)), (2, score_of(1)), (3, score_of(1))])) == "1=0.3334 2=0.3333 3=0.3333"
+    assert shares_in(sides_tile([(1, score_of(0)), (2, score_of(7))])) == "2=1"
+    assert sides_tile([(1, score_of(0))]) is .None && sides_tile([]) is .None
+    assert sides_tile([(1, score_of(5)), (2, .Missing(value.Reason.of("torn")))]) is .Some(own) && own is .Level(figure) && figure.is_absent()
+}
+test "a region's run ends where a side comes or goes" {
+    let runs = sides_runs([SideChange { hour: 10, side: 1, reading: .Some(score_of(5)) }, SideChange { hour: 20, side: 2, reading: .Some(score_of(5)) }, SideChange { hour: 30, side: 1, reading: .None }, SideChange { hour: 30, side: 2, reading: .None }], 40)
+    assert runs.len() == 2 && runs[0].start == 10 && runs[0].end == .Some(19) && runs[1].start == 20 && runs[1].end == .Some(29)
+    // The same share again after a stretch ended goes on without a break.
+    let goes_on = sides_runs([SideChange { hour: 10, side: 1, reading: .Some(score_of(5)) }, SideChange { hour: 20, side: 1, reading: .Some(score_of(8)) }, SideChange { hour: 20, side: 1, reading: .None }], 40)
+    assert goes_on.len() == 1 && goes_on[0].end is .None
+}
+priv fn called(kind: facts.air.SideKind, label: str, tag: str) -> LegendSide { LegendSide { side: 0, kind, label: label.clone(), paint: .None, tag: .Some(tag.clone()), art: .None } }
+test "sides of one name are told apart" {
+    assert told_apart([called(.War, "Germany", "GER"), called(.Country, "Germany", "DDR"), called(.War, "Italy", "ITA")]) == ["Germany and allies", "Germany", "Italy"]
+    assert told_apart([called(.Country, "China", "CHI"), called(.Country, "China", "PRC")]) == ["China (CHI)", "China (PRC)"]
+    assert tag_of_word("w:GER") == .Some("GER") && tag_of_word("f:12") is .None && tag_of_word("*") is .None
+}
+test "keys that are no numbers are left out, and theatres give their regions once" {
+    assert views.shared.numbers_of(["7", "x", "3", "7"]) == [7, 3, 7] && in_rising_order([7, 3, 7]) == [3, 7]
+    let pairs = [facts.kit.RowKey { high: 1, low: 9 }, facts.kit.RowKey { high: 1, low: 4 }, facts.kit.RowKey { high: 2, low: 9 }, facts.kit.RowKey { high: 3, low: 5 }]
+    assert areas_of_theatres(pairs, [1, 2]) == [4, 9]
+    assert is_within(.None, 5) && is_within(.Some([4, 9]), 9) && !is_within(.Some([4, 9]), 5)
+}

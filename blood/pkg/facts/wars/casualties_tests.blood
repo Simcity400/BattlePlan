@@ -1,0 +1,97 @@
+/// Casualties on a made-up campaign: Germany (number 1, slot 5) and Italy (number 2, slot 6) are at war since hour 90.
+namespace facts.wars
+
+/// `war`: whether the relation is there. `germans`, `italians`: what each has taken in it. `italy`: whether somebody holds slot 6.
+@derive(Copy)
+priv struct Front { hour: i32, war: bool = true, germans: i64 = 10, italians: i64 = 20, readable: bool = true, italy: bool = true }
+priv fn war_key() -> record.file.Key {
+    let key = game.model.casualties.Lifetime.canonical((5, 1), (6, 2), 90).key()
+    record.file.Key { high: key.shr(64).low_u64(), low: key.low_u64() }
+}
+priv fn front_tables(scene: Front) -> Vec<facts.kit.TableAt> {
+    let lives = facts.kit.made_table(LIFETIME_FIELDS, if scene.readable { .Complete } else { .InPart }, [(war_key(), [.Number(scene.germans), .Number(scene.italians)])])
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")])])
+    facts.kit.standing(scene.hour, casualties_reads(), [if scene.war { move lives } else { facts.kit.without(move lives, 0) }, if scene.italy { move holders } else { facts.kit.without(move holders, 1) }]).held.clone()
+}
+priv fn casualties_in(scenes: [Front], through: i32) -> Casualties {
+    let sweep = CasualtySweep.new()
+    let past = facts.sweep.Past.starting(front_tables(scenes[0]))
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, front_tables(scene))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    sweep.found()
+}
+/// What the relations have come to: what both sides took, whether they go on, whether more may have come to them, and since when.
+priv fn lives_at(entry: CasualtyEntry, found: Casualties, scene: Front) -> Vec<(Option<(i64, i64)>, bool, bool, i32)> {
+    let tables = facts.kit.Tables { hour: scene.hour, held: front_tables(scene) }
+    let lives: Vec<(Option<(i64, i64)>, bool, bool, i32)> = []
+    entry.each_life(tables.at(facts.kit.CASUALTY_LIFETIMES), found, scene.hour, { _, now => lives.push((now.taken, now.living, now.lower, now.first)) })
+    lives
+}
+
+test "a war that ended keeps what it had when it was seen last" {
+    let found = casualties_in([Front { hour: 100 }, Front { hour: 110, germans: 15, italians: 25 }, Front { hour: 120, war: false }], 130)
+    assert found.lives.len() == 1 && found.lives[0].first == 100 && found.lives[0].last == 119
+    assert found.lives[0].taken_a == .Some(15) && found.lives[0].taken_b == .Some(25) && !found.lives[0].unseen
+    assert facts.sweep.Lasting.is_sound(found, 100, 130)
+    let entry = CasualtyEntry.first(100, .Some(found))
+    assert lives_at(entry, found, Front { hour: 105 }) == [(.Some((10i64, 20i64)), true, false, 100)]
+    assert lives_at(entry, found, Front { hour: 125, war: false }) == [(.Some((15i64, 25i64)), false, false, 100)]
+}
+
+test "a war that was gone after dark hours may have cost more" {
+    let found = casualties_in([Front { hour: 100 }, Front { hour: 110, readable: false }, Front { hour: 120, war: false }], 130)
+    assert found.lives[0].last == 109 && found.lives[0].unseen
+    assert [(hours.first, hours.last) for hours in found.dark] == [(110, 119)]
+}
+
+test "a war goes on over a load, and one that ended before it stays counted" {
+    let before = casualties_in([Front { hour: 100 }], 130)
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 130 }, from: 131, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 130, first: 131, handed: 130 }) }
+    let tables = facts.kit.Tables { hour: 130, held: front_tables(Front { hour: 130 }) }
+    let first = CasualtyEntry.first(100, .Some(before))
+
+    let goes_on = casualties_in([Front { hour: 131, germans: 30, italians: 40 }], 140)
+    let entry = first.handed_on(tables, over, before, .Some(goes_on))
+    assert lives_at(entry, goes_on, Front { hour: 135, germans: 30, italians: 40 }) == [(.Some((30i64, 40i64)), true, false, 100)]
+
+    let ended = casualties_in([Front { hour: 131, war: false }], 140)
+    let after = first.handed_on(tables, over, before, .Some(ended))
+    assert lives_at(after, ended, Front { hour: 135, war: false }) == [(.Some((10i64, 20i64)), false, false, 100)]
+}
+
+test "what unknown attackers took is a lower bound behind hours that no run read, not behind one that was read in part" {
+    let before = casualties_in([Front { hour: 100 }], 130)
+    let next = casualties_in([Front { hour: 131, germans: 30, italians: 40 }], 140)
+    let tables = facts.kit.Tables { hour: 125, held: front_tables(Front { hour: 125 }) }
+    // The tables of the last hours were not whole, so those of an earlier one are handed over.
+    let in_part = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 125 }, from: 131, whole: false, joined: false, seam: .Some(facts.kit.Seam { last: 130, first: 131, handed: 130 }) }
+    let known = CasualtyEntry.first(100, .Some(before)).handed_on(tables, in_part, before, .Some(next))
+    assert known.unknown.len() == 2 && known.unknown.all({ one => one is .Some(own) && !own.lower }) && !known.gapped
+    // A war that was over after them may have cost more all the same.
+    assert known.began_dark
+    let gone = facts.kit.Handover { from: 140, seam: .Some(facts.kit.Seam { last: 130, first: 140, handed: 130 }), ..in_part }
+    let missed = CasualtyEntry.first(100, .Some(before)).handed_on(tables, gone, before, .Some(next))
+    assert missed.unknown.all({ one => one is .Some(own) && own.lower }) && missed.gapped
+}
+
+test "who came into a slot after another is told by a number" {
+    let found = casualties_in([Front { hour: 100 }, Front { hour: 110, italy: false }], 130)
+    assert [(held.slot, held.country, held.first, held.last) for held in found.holders] == [(5u32, 1u32, 100, facts.kit.STILL), (6, 2, 100, 109)]
+    let countries = LineCountries.over([KnownCountry { slot: 6, country: 9, ordinal: 0, tag: "ETH", last: 80 }], found.holders)
+    // Whoever stood there in an earlier run is the first.
+    assert countries.list[(countries.place((6, 2)) ?? 0).to_u64()].ordinal == 1
+    assert countries.known_at(found.holders, found.tags, 120).len() == 3
+}
+
+test "keys of countries and pairs are taken apart as they are put together" {
+    let gone = read_country("GER#5@60823000.2")
+    assert gone is .Some(told) && told.slot == 5 && told.last == 60_823_000 && told.tag == "GER" && told.standing == .Gone
+    assert read_country("GER") is .None
+    let war = WarId { first_hour: -5, number: 3 }
+    assert WarId.of_rank(war.rank()) == war && WarId.parse(war.text()) == .Some(war) && WarId.parse("60823000") is .None
+    assert WarId { first_hour: -5, number: 9 }.rank() < WarId { first_hour: 4, number: 0 }.rank()
+}

@@ -1,0 +1,323 @@
+/// War casualties between countries: who dealt how many to whom, as a matrix of all and as the opponents of one.
+namespace views.wars
+
+const BETWEEN_TITLE: str = "War Casualties By Opponent"
+priv const NO_CASUALTIES_YET: str = "No War Casualties Yet"
+priv const CASUALTIES_NOT_READ: str = "This country's casualties were not read at this hour"
+priv const TAG_NOT_HELD: str = "This country was not held at this hour."
+priv const COUNTRY_UNNAMED: str = "The recording holds no name for this country."
+priv const NOT_AT_WAR: str = "Not at war"
+priv const UNNAMED_WAR: str = "Unnamed War"
+
+/// A country that stands, or that dealt or took. `id`: `facts.wars.Witnessed.entity`, by which pairs name it. `alone`: what is said of it and
+/// a country it does not fight. `last`: its last hour, of one that is gone.
+struct TollCountry { id: u64, key: str, tag: str, who: views.shared.Who, last: Option<i32>, alone: value.Value<value.number.Fixed> }
+struct TollPair { by: u64, to: u64, dealt: value.Value<value.number.Fixed> }
+/// Who dealt how many to whom. Countries and pairs are in the order of their ids.
+struct Toll { countries: Vec<TollCountry>, pairs: Vec<TollPair> }
+/// Reads it out of question `ask`, which is one for `.CasualtyPairs`. Only its countries are named.
+fn toll_of(options: views.shared.Options, on: views.shared.Ground, ask: u64, mut work: views.shared.Work) -> Toll needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let owners = toll_owners(work.answer(ask)?)
+    let names = views.shared.Work.names(on, mut work, ask, owners)?
+    let keys = views.shared.Work.keys(on, mut work, ask, owners)?
+    let answer = work.answer(ask)?
+    let toll = Toll { countries: [], pairs: [] }
+    for place in 0..owners.len() {
+        let row = owners[place].to_u64()
+        let .Country(own) = facts.wars.pair_row(answer.keys[row]) else { continue }
+        let tag = words_at(names, 1, place)
+        toll.countries.push(TollCountry {
+            id: own.entity(), key: keys[place].clone(), tag: if tag.is_empty() { views.shared.tag_part(keys[place]).to_owned() } else { tag }, who: row_who(options, names, 0, place, keys[place], COUNTRY_UNNAMED)
+            last: hour_at(answer, facts.wars.PAIRS_LAST_HOUR, row), alone: views.shared.figure_at(answer, facts.wars.PAIRS_DEALT, row, CASUALTIES_NOT_READ)
+        })
+    }
+    for row in 0..answer.keys.len() {
+        if facts.wars.pair_row(answer.keys[row]) is .Dealt { by, to } { toll.pairs.push(TollPair { by: by.entity(), to: to.entity(), dealt: views.shared.figure_at(answer, facts.wars.PAIRS_DEALT, row, CASUALTIES_NOT_READ) }) }
+    }
+    toll.countries.sort_by_key { own => own.id }
+    toll.pairs.sort_by_key { pair => (pair.by, pair.to) }
+    toll
+}
+priv fn toll_owners(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.wars.pair_row(answer.keys[row]) is .Country(_)] }
+/// The place of a country, or nothing for one that has no row.
+fn Toll.place(toll: Toll, id: u64) -> Option<u64> {
+    let at = toll.countries.view_of().partition_point({ own => own.id < id })
+    if at < toll.countries.len() && toll.countries[at].id == id { .Some(at) } else { .None }
+}
+/// The place of a pair. A search.
+fn Toll.pair(toll: Toll, by: u64, to: u64) -> Option<u64> {
+    let at = toll.pairs.view_of().partition_point({ pair => pair.by < by || (pair.by == by && pair.to < to) })
+    if at < toll.pairs.len() && toll.pairs[at].by == by && toll.pairs[at].to == to { .Some(at) } else { .None }
+}
+/// What `by` dealt to `to`, and 0 where nobody says that they fought.
+fn Toll.dealt(toll: Toll, by: u64, to: u64) -> value.Value<value.number.Fixed> { if toll.pair(by, to) is .Some(at) { toll.pairs[at].dealt.clone() } else { .Known(value.number.Fixed.ZERO) } }
+/// Which of its countries a tag means.
+fn Toll.country(toll: Toll, want: str) -> Meant {
+    let keys: Vec<str> = [own.key.clone() for own in toll.countries]
+    let tags: Vec<str> = [own.tag.clone() for own in toll.countries]
+    let last: Vec<Option<i32>> = [own.last for own in toll.countries]
+    meant(keys, tags, last, want)
+}
+/// Its name, or its tag where it has none.
+priv fn TollCountry.called(own: TollCountry) -> str {
+    let name = words_of(own.who.name)
+    if name.is_empty() { own.tag.clone() } else { name }
+}
+
+/// What each country dealt and took in all.
+priv struct TollSums { dealt: Map<u64, value.Value<value.number.Fixed>>, taken: Map<u64, value.Value<value.number.Fixed>> }
+priv fn Toll.sums(toll: Toll) -> TollSums {
+    let sums = TollSums { dealt: Map.new(), taken: Map.new() }
+    for pair in toll.pairs {
+        add_toll(mut sums.dealt, pair.by, pair.dealt)
+        add_toll(mut sums.taken, pair.to, pair.dealt)
+    }
+    sums
+}
+priv fn add_toll(mut sums: Map<u64, value.Value<value.number.Fixed>>, id: u64, more: value.Value<value.number.Fixed>) {
+    let next = if sums.get_cloned(id) is .Some(before) { added(before, more) } else { more.clone() }
+    sums.insert(id, next)
+}
+/// The sum of two figures. One that is missing makes the sum missing, and a lower bound counts before any other doubt.
+fn added(a: value.Value<value.number.Fixed>, b: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let .Some(x) = a.figure() else { return a.clone() }
+    let .Some(y) = b.figure() else { return b.clone() }
+    let sum: Option<value.number.Fixed> = (try x.checked_add(y)).ok()
+    let .Some(all) = sum else { return value.not_recorded(value.Reason.of(CASUALTIES_NOT_READ)) }
+    if a is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
+    if b is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
+    if a is .Part { reason, .. } { return .Part { value: all, reason: reason.clone(), bound: .Partial } }
+    if b is .Part { reason, .. } { .Part { value: all, reason: reason.clone(), bound: .Partial } } else { .Known(all) }
+}
+priv fn sum_in(sums: Map<u64, value.Value<value.number.Fixed>>, id: u64) -> value.Value<value.number.Fixed> { sums.get_cloned(id) ?? value.Value<value.number.Fixed>.Known(value.number.Fixed.ZERO) }
+
+// The matrix.
+
+/// A country by its place in `Toll.countries`, with the two figures that rank it: what it dealt and what it took.
+priv struct RankedToll { place: u64, figures: Vec<value.Value<value.number.Fixed>> }
+/// The countries with the most, as many as are asked for, and what is said when nobody has anything.
+priv fn Toll.topped(toll: Toll, everyone: [u64], sums: TollSums, limit: Option<u32>) -> (Vec<u64>, Option<value.body.Empty>) {
+    let .Some(most) = limit else { return (everyone.to_vec(), .None) }
+    let ranked: Vec<RankedToll> = [RankedToll { place, figures: [sum_in(sums.dealt, toll.countries[place].id), sum_in(sums.taken, toll.countries[place].id)] } for place in everyone]
+    let dealt: Vec<value.Value<value.number.Fixed>> = [own.figures[0].clone() for own in ranked]
+    let nothing: Option<value.body.Empty> = .None
+    if !value.ranks_zero(.Descending, dealt) {
+        if value.keep_places(mut ranked, { _ => false }, { own => value.holds_place(own.figures) }) { nothing = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
+    }
+    ranked.sort_by({ a, b => value.compare_shown(a.figures, toll.countries[a.place].tag, toll.countries[a.place].key, b.figures, toll.countries[b.place].tag, toll.countries[b.place].key, .Descending) })
+    ranked.truncate(most.to_u64())
+    ([own.place for own in ranked], nothing)
+}
+/// The countries that a tag stands for, or the tag itself where nobody has it.
+priv fn Toll.add_tag(toll: Toll, tag: str, mut places: Vec<u64>, mut unheld: Vec<str>) {
+    let is_met = false
+    for at in 0..toll.countries.len() {
+        if !is_country(toll.countries[at].key, toll.countries[at].tag, tag) { continue }
+        is_met = true
+        if !places.contains(at) { places.push(at) }
+    }
+    if !is_met && !unheld.contains(tag) { unheld.push(tag.clone()) }
+}
+/// A row and a column of the matrix. `id`: nothing for a tag that nobody has. `dealt`: what it dealt to all, or to those that are shown.
+priv struct TollEnd { key: str, id: Option<u64>, tag: str, name: value.Value<value.Text>, art: Option<value.Art>, last: Option<i32>, alone: value.Value<value.number.Fixed>, dealt: value.Value<value.number.Fixed> }
+/// All ends in the order in which they are shown. `among`: only what the shown countries dealt to each other counts.
+priv fn Toll.ends(toll: Toll, places: [u64], unheld: [str], among: bool, sums: TollSums, by_hand: [str]) -> Vec<TollEnd> {
+    let ids: Vec<u64> = [toll.countries[place].id for place in places]
+    let ends: Vec<TollEnd> = []
+    for place in places {
+        let own: view TollCountry = toll.countries[place]
+        let dealt = sum_in(sums.dealt, own.id)
+        if among {
+            let inside: Vec<value.Value<value.number.Fixed>> = [pair.dealt.clone() for pair in toll.pairs if pair.by == own.id && ids.contains(pair.to)]
+            dealt = views.shared.sum_or(inside, CASUALTIES_NOT_READ)
+        }
+        ends.push(TollEnd { key: own.key.clone(), id: .Some(own.id), tag: own.tag.clone(), name: own.who.name.clone(), art: own.who.art.clone(), last: own.last, alone: own.alone.clone(), dealt })
+    }
+    ends.sort_by({ a, b => a.dealt.compare(b.dealt, .Descending).then(std.Ord.cmp(a.tag, b.tag)).then(std.Ord.cmp(a.key, b.key)) })
+    let why = value.Reason.of(TAG_NOT_HELD)
+    for tag in unheld { ends.push(TollEnd { key: "unheld:$tag", id: .None, tag: tag.clone(), name: value.text_or(.Some(tag.clone()), why), art: .None, last: .None, alone: value.not_recorded(why), dealt: value.not_recorded(why) }) }
+    let keys: Vec<str> = [end.key.clone() for end in ends]
+    [ends[at].clone() for at in views.shared.arranged(keys, by_hand)]
+}
+
+/// In a frame: nothing while the answers stand; else a pass over the pairs, and a cell for each two of the shown countries that fight.
+fn casualty_matrix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let toll = toll_of(options, on, 0, mut work)?
+    let spec = widget.matrix.Spec { scale: widget.heat.Scale { format: .Integer, unit: .Some(CASUALTIES.clone()) } }
+    let sums = toll.sums()
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let places: Vec<u64> = []
+    let unheld: Vec<str> = []
+    if chosen.is_empty() {
+        for pair in toll.pairs { for id in [pair.by, pair.to] { if toll.place(id) is .Some(at) { places.push(at) } } }
+        places.sort()
+        places.dedup()
+        if places.is_empty() {
+            spec.empty = .Some(value.body.Empty { label: NO_CASUALTIES_YET.clone() })
+            return widget.matrix.Matrix { hour: on.hour(), spec, columns: [], rows: [] }
+        }
+        let limit: Option<u32> = if options.count(views.shared.TOP) is .Some(top) { .Some(std.num.max(top, options.look.room ?? 0)) } else { .None }
+        let (kept, nothing) = toll.topped(places, sums, limit)
+        places = kept
+        spec.empty = nothing
+    } else { for tag in chosen { toll.add_tag(tag, mut places, mut unheld) } }
+    if spec.empty is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { let own_tag: str = tag.to_owned(); toll.add_tag(own_tag, mut places, mut unheld) } }
+    places.sort()
+    unheld.sort()
+
+    let by_hand = options.rows(views.shared.MATRIX_ORDER)
+    let ends = toll.ends(places, unheld, !chosen.is_empty() && options.choice(views.shared.BETWEEN) == views.shared.BETWEEN, sums, by_hand)
+    let called: Vec<str> = []
+    for end in ends {
+        let name = words_of(end.name)
+        called.push(if name.is_empty() { end.tag.clone() } else { name })
+    }
+    let gone: Vec<Option<i32>> = [end.last for end in ends]
+    let labels = told_apart(called, gone)
+    let shown: Vec<u64> = [toll.countries[place].id for place in places]
+    let wars = wars_between(on, shown, mut work)?
+
+    spec.margin = .Some(widget.matrix.Margin { header: "Total", format: .Integer, rest: .Some("Others") })
+    spec.axes = .Some(widget.matrix.Axes { rows: "Dealt By", columns: "Taken By" })
+    spec.drill = .Some(widget.matrix.CellDrill { title: BETWEEN_TITLE.clone(), noun: CASUALTIES.clone(), unit: CASUALTIES.clone() })
+    spec.legend = views.shared.legend_at(options)
+    spec.hidden = views.shared.hidden_keys(options).to_vec()
+    spec.chosen = views.shared.asked_for(options)
+    if options.country(views.shared.FOLLOW) is .Some(tag) {
+        let own: Vec<u64> = [at for at in 0..ends.len() if ends[at].tag == tag]
+        if own.len() == 1 { spec.followed = .Some(ends[own[0]].key.clone()) }
+    }
+    let columns: Vec<widget.matrix.Column> = []
+    let rows: Vec<widget.matrix.Row> = []
+    for at in 0..ends.len() {
+        let end: view TollEnd = ends[at]
+        let name = value.relabelled(end.name, labels[at])
+        columns.push(widget.matrix.Column { key: end.key.clone(), name: name.clone(), art: end.art.clone(), short: .Some(end.tag.clone()) })
+        let row = widget.matrix.Row { key: end.key.clone(), name, art: end.art.clone(), short: .Some(end.tag.clone()), rest: .Figure(end.alone.clone()), margin: .Some(end.dealt.clone()) }
+        if end.id is .Some(id) {
+            if by_hand.is_empty() { row.tie = .Some(end.dealt.clone()) }
+            for other in 0..ends.len() { if other != at { if toll.cell(id, ends[other].id, other, "${labels[other]} \u{2192} ${labels[at]}", wars) is .Some(cell) { row.cells.push(cell) } } }
+        }
+        rows.push(move row)
+    }
+    let matrix = widget.matrix.Matrix { hour: on.hour(), spec, columns, rows }
+    matrix.check() catch { why => fail views.shared.not_built(why.why) }
+    matrix
+}
+/// What `by` dealt to the country of the column `at`, or nothing where they never fought. `back`: the words for the other way round.
+priv fn Toll.cell(toll: Toll, by: u64, to: Option<u64>, at: u64, back: str, wars: Map<(u64, u64), Vec<DealtWar>>) -> Option<widget.matrix.Cell> {
+    let .Some(taker) = to else { return .Some(widget.matrix.Cell { at, entry: .Some(.Figure(value.not_recorded(value.Reason.of(TAG_NOT_HELD)))) }) }
+    let .Some(own) = toll.pair(by, taker) else { return .None }
+    let cell = widget.matrix.Cell { at, entry: .Some(.Figure(toll.pairs[own].dealt.clone())) }
+    cell.facts.push(if toll.pair(taker, by) is .Some(other) { widget.matrix.CellFact.Figure { label: back.clone(), figure: toll.pairs[other].dealt.clone(), format: .Integer } } else { widget.matrix.CellFact.Text { label: back.clone(), text: words("None") } })
+    let fought = wars.get_cloned((by, taker)) ?? []
+    if fought.len() == 1 { cell.facts.push(.Text { label: "War", text: words(if fought[0].name.is_empty() { "None" } else { fought[0].name }) }) }
+    if fought.len() > 1 { cell.parts = [widget.matrix.CellPart { key: war.key.clone(), name: words(if war.name.is_empty() { "None" } else { war.name }), figure: war.amount.clone() } for war in fought] }
+    .Some(cell)
+}
+
+/// What one country dealt to another in one war.
+struct DealtWar { key: str, name: str, amount: value.Value<value.number.Fixed> }
+/// A row of a breakdown, with whose it is: the wars of a country, and what it took from another in one of them.
+priv struct WarRow { of: u64, war: facts.wars.WarBucket, row: u32 }
+priv struct EnemyRow { of: u64, by: u64, war: facts.wars.WarBucket, row: u32 }
+priv fn rows_among(answer: facts.kit.Answer, ids: [u64]) -> (Vec<WarRow>, Vec<EnemyRow>) {
+    let (wars, enemies): (Vec<WarRow>, Vec<EnemyRow>) = ([], [])
+    for row in 0..answer.keys.len() {
+        match facts.wars.breakdown_row(answer, row) {
+            .War { of, war } => if ids.any({ id => id == of.entity() }) { wars.push(WarRow { of: of.entity(), war, row: row.to_u32() }) }
+            .Enemy { of, war, enemy: .Witnessed(who) } => if ids.any({ id => id == of.entity() }) && ids.any({ id => id == who.entity() }) { enemies.push(EnemyRow { of: of.entity(), by: who.entity(), war, row: row.to_u32() }) }
+            _ => ()
+        }
+    }
+    (wars, enemies)
+}
+/// In which wars these countries dealt casualties to each other, by dealer and taker, the costliest first. Without question 1 none is known.
+priv fn wars_between(on: views.shared.Ground, ids: [u64], mut work: views.shared.Work) -> Map<(u64, u64), Vec<DealtWar>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let out: Map<(u64, u64), Vec<DealtWar>> = Map.new()
+    if work.answer_or_why(1) is .Err(_) { return out }
+    let (wars, enemies) = rows_among(work.answer(1)?, ids)
+    let asked: Vec<u32> = [own.row for own in wars]
+    let names = views.shared.Work.names(on, mut work, 1, asked)?
+    let answer = work.answer(1)?
+    // Those of one pair together, the costliest first.
+    let found: Vec<((u64, u64), str, value.Value<value.number.Fixed>, i32, str)> = []
+    for own in enemies {
+        let .Some(place) = wars.find_index({ war => war.of == own.of && war.war == own.war }) else { continue }
+        let name = words_at(names, facts.wars.PARTS_NAME, place)
+        found.push(((own.by, own.of), own.war.text(), views.shared.figure_at(answer, facts.wars.PARTS_VALUE, own.row.to_u64(), COUNTER_NOT_READ), first_hour_of(own.war) ?? NO_FIRST_HOUR, if name.is_empty() { UNNAMED_WAR.clone() } else { name }))
+    }
+    found.sort_by({ a, b => std.Ord.cmp(a.0, b.0).then(larger_first(a.2, b.2)).then(std.Ord.cmp(a.1, b.1)) })
+    let from: u64 = 0
+    while from < found.len() {
+        let end = from
+        let entries: Vec<game.model.casualties.LabelEntry> = []
+        while end < found.len() && found[end].0 == found[from].0 {
+            let first = found[end].3
+            end += 1
+            let suffix: str = if first == NO_FIRST_HOUR { "${end - from}" } else { "From ${value.date.format_day(first)}" }
+            entries.push(game.model.casualties.LabelEntry { label: found[end - 1].4.clone(), departed_date: .None, fallback_suffix: suffix })
+        }
+        let labels = game.model.casualties.disambiguate_labels(entries)
+        let own: Vec<DealtWar> = [DealtWar { key: found[from + at].1.clone(), name: labels[at].clone(), amount: found[from + at].2.clone() } for at in 0..labels.len()]
+        out.insert(found[from].0, own)
+        from = end
+    }
+    out
+}
+priv const NO_FIRST_HOUR: i32 = std.i32.MIN
+/// When a war began, of one that is told apart from others.
+priv fn first_hour_of(war: facts.wars.WarBucket) -> Option<i32> { match war { .Client(id) | .Own(id) => .Some(id.first_hour), _ => .None } }
+
+// The opponents of one country.
+
+priv fn whole_size(own: value.Value<value.number.Fixed>) -> game.number.Wide { if own.figure() is .Some(x) { x.trunc() } else { game.number.Wide.ZERO } }
+/// What the country took from an opponent and dealt to it. `at`: the opponent's place in `Toll.countries`.
+priv struct Opponent { at: u64, taken: value.Value<value.number.Fixed>, dealt: value.Value<value.number.Fixed> }
+fn casualty_opponents(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(chosen) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let tag: str = chosen.to_owned()
+    let toll = toll_of(options, on, 0, mut work)?
+    let place: u64 = match toll.country(tag) {
+        .One(at) => at
+        .Nobody => fail views.shared.country_absent()
+        .SeveralStand => fail views.shared.shared_tag()
+        .SeveralGone => fail views.shared.not_recorded("$tag names more than one departed country, so its opponents cannot be told apart")
+    }
+    let me = toll.countries[place].id
+    let spec = widget.bars.Spec { form: .Paired, sides: (TAKEN_SIDE.clone(), DEALT_SIDE.clone()) }
+    let met: Vec<u64> = []
+    for pair in toll.pairs {
+        let other = if pair.by == me { pair.to } else if pair.to == me { pair.by } else { continue }
+        if toll.place(other) is .Some(at) { if !met.contains(at) { met.push(at) } }
+    }
+    if met.is_empty() {
+        spec.empty = .Some(value.body.Empty { label: NO_CASUALTIES_YET.clone() })
+        return widget.bars.Bars.of(on.hour(), move spec, [], .None) catch { why => fail views.shared.not_built(why.why) }
+    }
+    let opponents: Vec<Opponent> = [Opponent { at, taken: toll.side(toll.countries[at].id, me), dealt: toll.side(me, toll.countries[at].id) } for at in met]
+    opponents.sort_by({ a, b =>
+        let (mine, theirs) = (whole_size(a.taken).wrapping_add(whole_size(a.dealt)), whole_size(b.taken).wrapping_add(whole_size(b.dealt)))
+        theirs.cmp(mine).then(std.Ord.cmp(toll.countries[a.at].tag, toll.countries[b.at].tag)).then(std.Ord.cmp(toll.countries[a.at].key, toll.countries[b.at].key))
+    })
+    let called: Vec<str> = [toll.countries[own.at].called() for own in opponents]
+    let gone: Vec<Option<i32>> = [toll.countries[own.at].last for own in opponents]
+    let labels = told_apart(called, gone)
+    spec.unit = .Some(CASUALTIES.clone())
+    let sums = toll.sums()
+    if whole_of(sum_in(sums.dealt, me)) is .Some(all) { if sums.dealt.contains(me) { spec.caption = .Some(words("Dealt in total: ${value.format.grouped_signed(all)}")) } }
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in 0..opponents.len() {
+        let own: view TollCountry = toll.countries[opponents[at].at]
+        rows.push(widget.bars.BarRow {
+            key: value.RowKey.of(own.key), name: value.relabelled(own.who.name, labels[at]), paint: views.shared.data_paint(own.who.paint), art: own.who.art.clone(), country: .Some(views.shared.tag_part(own.tag).to_owned())
+            left: .Some(opponents[at].taken.clone()), right: .Some(opponents[at].dealt.clone())
+        })
+    }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { why => fail views.shared.not_built(why.why) }
+}
+/// What `by` dealt to `to`, or that they are not at war.
+priv fn Toll.side(toll: Toll, by: u64, to: u64) -> value.Value<value.number.Fixed> {
+    if toll.pair(by, to) is .Some(at) { return toll.pairs[at].dealt.clone() }
+    value.not_applicable((try value.Reason.label(NOT_AT_WAR)).ok() ?? value.Reason.of(NOT_AT_WAR))
+}

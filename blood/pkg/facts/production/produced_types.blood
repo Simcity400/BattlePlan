@@ -1,0 +1,149 @@
+/// `production.produced-types`: every equipment type that some country has produced, and how many units all countries together made of it
+/// since the first hour that was recorded. It is the list that a type is chosen from.
+namespace facts.production
+
+const VALUE_UNITS: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("units")
+const VALUE_UNITS_REASON: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("units_reason")
+const VALUE_WITHOUT: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("units_without_refits")
+const VALUE_WITHOUT_REASON: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("units_without_refits_reason")
+const VALUE_IC: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("ic")
+const PRODUCED_TYPE_READS: [facts.kit.Field; 6] = [VALUE_UNITS, VALUE_UNITS_REASON, VALUE_WITHOUT, VALUE_WITHOUT_REASON, VALUE_IC, facts.shared.LITERAL]
+pub fn produced_types_reads() -> Vec<facts.kit.Field> { [field for field in PRODUCED_TYPE_READS] }
+/// The words of the types stand in the answer.
+pub fn produced_types_name_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The place of its only figure.
+pub const TYPE_UNITS: u64 = 0
+const PRODUCED_TYPE_DECIMALS: [u8; 1] = [5]
+/// The places of its texts and pictures. `TYPE_TOKEN`: the part of the type's lines in `production.produced`, as decimal text.
+pub const TYPE_TOKEN: u64 = 0
+pub const TYPE_NAME: u64 = 1
+pub const TYPE_FACTORY: u64 = 2
+pub const TYPE_CATEGORY: u64 = 3
+pub const TYPE_CATEGORY_KEY: u64 = 4
+pub const TYPE_KEY: u64 = 5
+pub const TYPE_ART: u64 = 0
+pub const TYPE_CATEGORY_ART: u64 = 1
+/// The ids of a row: the number of the type's word; and the word itself, or why it could not be read, or nothing where it was not recorded.
+priv const TYPE_IDS: u64 = 2
+
+const PRODUCTION_MISSED: str = "Production in hours the recording missed at a load is not counted"
+priv const TYPE_UNITS_UNKNOWN: str = "Some country's units of this type were not recorded"
+priv const NO_TYPE_WORD: str = "This equipment type's name was not recorded"
+/// Units are recorded whole and told with five decimals, as IC is.
+const UNIT_SCALE: i64 = 100_000
+
+/// What the runs before had counted, by country and type: units, in how many runs they were not known, the same without refits and
+/// conversions, and IC. And the words of types that this run may not know any more.
+pub struct ProducedTypeTotals { made: facts.kit.Banked<(u32, u32)>, words: Map<u32, str> }
+priv const TYPE_COUNTS: u64 = 5
+pub fn ProducedTypeTotals.nothing() -> ProducedTypeTotals { ProducedTypeTotals { made: facts.kit.Banked.nothing(TYPE_COUNTS), words: Map.new() } }
+pub fn ProducedTypeTotals.handed_on(before: ProducedTypeTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ProducedTypeTotals {
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let (keys, counts): (Vec<(u32, u32)>, Vec<i64>) = ([], [])
+    let words = before.words.clone()
+    if values.complete() {
+        for row in values.rows() {
+            let .Some(key) = typed_key(values.key(row)) else { continue }
+            keys.push(key)
+            for count in counts_of(values, row) { counts.push(count) }
+            if !words.contains(key.1) { if facts.shared.spelling(tables, key.1) is .Ok(.Some(word)) { words.insert(key.1, word) } }
+        }
+    }
+    ProducedTypeTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), words }
+}
+/// The country and the type of a row, or nothing for the rows that are about none: a country's sums, and the one that tells the hour.
+fn typed_key(key: record.file.Key) -> Option<(u32, u32)> {
+    let (country, token) = ((key.low >> 32).to_u32(), key.low.to_u32())
+    if country == record.tables.derived.ProducedValueRow.CLOCK || token == record.tables.derived.ProducedValueRow.WHOLE || token == record.tables.derived.ProducedValueRow.REST { .None } else { .Some((country, token)) }
+}
+priv fn counts_of(values: facts.kit.TableAt, row: u32) -> [i64; 5] {
+    let (units, without) = (values.number(VALUE_UNITS, row), values.number(VALUE_WITHOUT, row))
+    [
+        units ?? 0, if units is .None && values.number(VALUE_UNITS_REASON, row) is .Some(_) { 1 } else { 0 }
+        without ?? 0, if without is .None && values.number(VALUE_WITHOUT_REASON, row) is .Some(_) { 1 } else { 0 }
+        values.number(VALUE_IC, row) ?? 0
+    ]
+}
+
+pub fn produced_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    if values.complete() { .None } else { .Some(values.refusal()) }
+}
+/// What all countries made of a type.
+@derive(Copy)
+priv struct TypeMade { token: u32, units: game.number.Wide, is_unknown: bool, was_made: bool }
+priv fn TypeMade.add(mut made: TypeMade, counts: [i64; 5], refits: bool) {
+    made.units = made.units.wrapping_add(game.number.Wide.from_i64(if refits { counts[0] } else { counts[2] }))
+    if (if refits { counts[1] } else { counts[3] }) > 0 { made.is_unknown = true }
+    if counts[0] != 0 || counts[4] != 0 { made.was_made = true }
+}
+priv fn place_of_type(mut types: Vec<TypeMade>, mut places: Map<u32, u32>, token: u32) -> u64 {
+    if places.get_cloned(token) is .Some(place) { return place.to_u64() }
+    places.insert(token, types.len().to_u32())
+    types.push(TypeMade { token, units: game.number.Wide.ZERO, is_unknown: false, was_made: false })
+    types.len() - 1
+}
+/// A row for each type, by its number. Some 90 rows, added up over the 4,000 rows of 130 countries: some 60 us in a frame.
+pub fn produced_types(tables: facts.kit.Tables, at: record.file.RunHour, before: ProducedTypeTotals, refits: bool) -> facts.kit.Answer {
+    if produced_types_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, PRODUCED_TYPE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, PRODUCED_TYPE_DECIMALS)
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let types: Vec<TypeMade> = []
+    let places: Map<u32, u32> = Map.new()
+    for row in values.rows() {
+        let .Some(key) = typed_key(values.key(row)) else { continue }
+        let place = place_of_type(mut types, mut places, key.1)
+        types[place].add(counts_of(values, row), refits)
+    }
+    for key in before.made.keys() {
+        let place = place_of_type(mut types, mut places, key.1)
+        types[place].add([before.made.before(key, 0), before.made.before(key, 1), before.made.before(key, 2), before.made.before(key, 3), before.made.before(key, 4)], refits)
+    }
+    types.sort_by_key { made => made.token }
+    let missed: u16 = if before.made.missed { answer.say(.AtLeast, value.Reason.of(before.made.uncounted.reason() ?? PRODUCTION_MISSED)) } else { 0 }
+    for made in types {
+        if !made.was_made { continue }
+        answer.keys.push(facts.kit.RowKey { high: 0, low: made.token.to_u64() })
+        if made.is_unknown { answer.push(TYPE_UNITS, facts.kit.Figure.missing(TYPE_UNITS_UNKNOWN)) } else { answer.push_wide(TYPE_UNITS, made.units.wrapping_mul(game.number.Wide.from_i64(UNIT_SCALE)), missed) }
+        answer.ids.push(.Number(made.token.to_u64()))
+        let id: facts.kit.NameId = if made.token == record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE { .Nothing } else {
+            match word_or_why(tables, made.token) {
+                .Ok(.Some(word)) => answer.word(word)
+                .Ok(.None) => if before.words.get_cloned(made.token) is .Some(word) { answer.word(word) } else { .Nothing }
+                .Err(why) => if before.words.get_cloned(made.token) is .Some(word) { answer.word(word) } else { .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+            }
+        }
+        answer.ids.push(id)
+    }
+    answer
+}
+/// `t#5031`
+pub fn produced_types_key(key: facts.kit.RowKey) -> str { "t#${key.low}" }
+/// Six texts and two pictures.
+pub fn produced_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 2)
+    for row in rows {
+        let at = row.to_u64() * TYPE_IDS
+        let token = number_in(answer.ids[at])
+        names.texts[TYPE_TOKEN].push(.Some(known("$token")))
+        let (name, art, category, word): (value.Value<value.Text>, value.Art, Result<Option<facts.shared.Category>, str>, value.Value<value.Text>) = match answer.ids[at + 1] {
+            .Word(place) => {
+                let kind: str = answer.words[place.to_u64()].clone()
+                let shown = facts.kit.text_of(kind)
+                let short: str = if shown.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
+                (shown, facts.shared.equipment_type(kind, .None, short), facts.shared.category_of(kind, false), known(kind))
+            }
+            .Said(place) => {
+                let why = answer.sayings[place.to_u64() - 1].reason.text().to_owned()
+                (unrecorded(why), facts.shared.equipment_unresolved(why, "Equipment"), .Err(why.clone()), unrecorded(why))
+            }
+            _ => if token == 0 { (known(UNTYPED), facts.shared.equipment_unresolved(UNTYPED, UNTYPED), .Err(UNTYPED), unrecorded(UNTYPED)) } else { (unrecorded(NO_TYPE_WORD), facts.shared.equipment_unresolved(UNTYPED, "Equipment"), .Err(NO_TYPE_WORD), unrecorded(UNTYPED)) }
+        }
+        names.texts[TYPE_NAME].push(.Some(name))
+        names.texts[TYPE_KEY].push(.Some(word))
+        names.arts[TYPE_ART].push(.Some(art))
+        facts.shared.push_category(category, TYPE_FACTORY, TYPE_CATEGORY_ART, mut names)
+    }
+    names
+}

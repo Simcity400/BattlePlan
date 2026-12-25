@@ -1,0 +1,156 @@
+/// Effects that give or take an amount of something.
+namespace script.effects
+
+/// How the amount is written.
+@derive(Copy, Eq)
+enum Amount { Fixed, Skill, Rounded, Truncated, Size, Experience, Threat, Garrison }
+
+/// An effect that only says an amount.
+fn Telling.amount(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str, form: Amount) -> str fails { content.Refused } {
+    let value: i64 = 0
+    if form is .Experience | .Threat { value = telling.whole_operand(mut w, item, scopes)?.to_i64() * 100_000 } else if operand_of(item) is .None { value = telling.scoped_value(mut w, item.value.scalar() ?? b"0", scopes)? }
+    let count = (value / 100_000).to_i32()
+    match form {
+        .Fixed => telling.native_line(mut w, key, [("VAL", .Fixed5(value))], scopes, true)?
+        .Skill => telling.native_line(mut w, key, [("NUM", .Int32(rounded(value)))], scopes, false)?
+        .Rounded => telling.native_line(mut w, key, [("VAL", .Int32(rounded(value)))], scopes, true)?
+        .Truncated => telling.native_line(mut w, key, [("VAL", .Int32(count))], scopes, true)?
+        .Size => telling.native_line(mut w, if count > 1 { "EFFECT_MIO_ADD_SIZE_PLURAL" } else { key }, [("VAL", .Int32(count))], scopes, true)?
+        .Experience => telling.native(mut w, key, [("VALUE", .Int32(std.num.max(count, 0)))], scopes, false)?
+        .Threat => telling.native_line(mut w, if value / 100_000 < 1 { "EFFECT_REMOVE_THREAT" } else { key }, [("THREAT", .Int32(count.unsigned_abs().to_i32()))], scopes, true)?
+        .Garrison => {
+            let sign = if value > 0 { "G+" } else if value < 0 { "R" } else { "Y+" }
+            telling.native_line(mut w, key, [("VALUE", .Text("\u{11}$sign${game.values.fixed5.fixed5_to_string(value, 1)}%\u{11}!"))], scopes, false)?
+        }
+    }
+}
+priv fn Telling.whole_operand(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> i32 fails { content.Refused } {
+    if operand_of(item) is .Some(_) { return 0 }
+    let operand = scalar_operand(item)?
+    match content.parser.int_operand(operand, item.quoted()) {
+        .Integer(value) => value
+        .Constant(value) => (value / 100_000).to_i32()
+        .Scoped => (telling.scoped_value(mut w, operand, scopes)? / 100_000).to_i32()
+        _ => fail refused("integer effect operand was not stored")
+    }
+}
+/// The number in a field; 0 without it.
+fn Telling.number_field(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if field(children(item, []), name) is .Some(own) { telling.scoped_value(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
+/// The country in the field `target`; 0 is none.
+fn Telling.plain_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field(children(item, []), "target") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? ?? 0 } else { 0 } }
+
+fn Telling.collaboration(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if !telling.has_agencies(mut w, "simulation features lacks the collaboration feature mask")? { return "" }
+    let target = telling.plain_target(mut w, item, scopes)?
+    if target == 0 { return "" }
+    let value = telling.number_field(mut w, item, "value", scopes)?
+    if value == 0 { return "" }
+    let country = telling.country_name(mut w, target, true)?
+    telling.native(mut w, if value > 0 { "EFFECT_ADD_COLLABORATION" } else { "EFFECT_REMOVE_COLLABORATION" }, [("TARGET", .Text(country)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64()))], scopes, true)?
+}
+fn Telling.decryption(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let target = telling.plain_target(mut w, item, scopes)?
+    if target == 0 || country_in(scopes.this) == .Some(target) { return "" }
+    let country = telling.texts.country_marked_name(mut w.x, target)?
+    if field(children(item, []), "ratio") is .Some(_) {
+        let ratio = telling.number_field(mut w, item, "ratio", scopes)?
+        return telling.native_line(mut w, "EFFECT_ADD_DECRYPTION_RATIO", [("COUNTRY", .Text(country)), ("RATIO", .Fixed5(ratio))], scopes, true)?
+    }
+    let amount = rounded(telling.number_field(mut w, item, "amount", scopes)?)
+    telling.native_line(mut w, "EFFECT_ADD_DECRYPTION", [("COUNTRY", .Text(country)), ("AMOUNT", .Int32(amount))], scopes, true)?
+}
+priv const INTEL: [(str, str); 4] = [("civilian_intel", "MODIFIER_CIVILIAN_INTEL_FACTOR"), ("army_intel", "MODIFIER_ARMY_INTEL_FACTOR"), ("navy_intel", "MODIFIER_NAVY_INTEL_FACTOR"), ("airforce_intel", "MODIFIER_AIRFORCE_INTEL_FACTOR")]
+fn Telling.intel(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let source = country_in(scopes.this) ?? 0
+    if source == 0 || !telling.exists(mut w, source)? { return "" }
+    let target = telling.plain_target(mut w, item, scopes)?
+    if target == 0 || !telling.exists(mut w, target)? { return "" }
+    let values: Vec<str> = []
+    for (name, key) in INTEL {
+        let value = telling.number_field(mut w, item, name, scopes)?
+        if value != 0 { values.push("\n${telling.native(mut w, key, [], scopes, false)?}: ${game.values.fixed5.fixed5_percent(value, -1, false)}") }
+    }
+    if values.is_empty() { return "" }
+    let from_name = telling.country_name(mut w, source, true)?
+    let to_name = telling.country_name(mut w, target, true)?
+    telling.native(mut w, "EFFECT_ADD_INTEL", [("SOURCE", .Text(from_name)), ("TARGET", .Text(to_name)), ("INTEL", .Text(std.text.join(values, ", ")))], scopes, true)?
+}
+fn Telling.mines(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if (country_in(scopes.this) ?? 0) == 0 { return "" }
+    let area = rounded(telling.number_field(mut w, item, "region", scopes)?)
+    if area < 1 { return "" }
+    fail refused("strategic region $area needs its unrecorded instance name")
+}
+
+/// A day as the game writes it.
+struct Date { year: i32, month: str, day: i32 }
+priv const MONTHS: [str; 13] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December", ""]
+fn date_parts(hour: i32) -> Date {
+    let hours = hour.wrapping_sub(game.time.HOUR_EPOCH)
+    let day = hours / 24 % 365
+    let month: u64 = 0
+    while month < 12 && day >= game.time.MONTH_LENGTHS[month] {
+        day -= game.time.MONTH_LENGTHS[month]
+        month += 1
+    }
+    Date { year: hours / 8760, month: MONTHS[month].clone(), day: day + 1 }
+}
+/// Until when two countries can't fight each other.
+fn Telling.truce(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(target) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let hour = telling.texts.given.world.hour()
+    let midnight = hour.wrapping_sub(hour.wrapping_sub(game.time.HOUR_EPOCH) % 24)
+    let days = rounded(telling.number_field(mut w, item, "days", scopes)?)
+    let date = date_parts(midnight.wrapping_add(days.wrapping_mul(24)))
+    let month = telling.native(mut w, date.month, [], scopes, false)?
+    let country = telling.country_name(mut w, target, true)?
+    telling.native(mut w, "EFFECT_SET_TRUCE", [("COUNTRY", .Text(country)), ("DATE", .Text("${date.day} $month, ${date.year}"))], scopes, true)?
+}
+/// `create_import`.
+fn Telling.import_order(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let resource = content.parser.text(text_field(fields, "resource") ?? []) catch { why => fail not_text(why) }
+    let icon = telling.resource_icon(mut w, resource)?
+    let amount = whole_field(fields, "amount", 0)
+    let source = current_country(scopes)?
+    let .Some(exporter) = field(fields, "exporter") else { fail refused("create_import exporter is absent") }
+    let target = telling.country_target(mut w, exporter, scopes)? ?? 0
+    let importer = telling.country_name(mut w, source, false)?
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("RESOURCE", .Text("$amount\u{13}resources_strip|$icon ")), ("IMPORTER", .Text(importer)), ("EXPORTER", .Text(telling.country_name(mut w, target, false)?))]
+    let dated = false
+    if field(fields, "start_date") is .Some(start) {
+        let written = content.parser.text(start.value.read_string() ?? []) catch { why => fail not_text(why) }
+        let value = if written.split(".").len() == 3 { "$written.1" } else { written }
+        let date = content.parser.SavedDate.parse(value) catch { why => fail refused("create_import date requires the game-date parser: ${why.why}") }
+        if date is .Calendar(calendar) {
+            let hour = date.engine_hour() catch { why => fail from_content(why) }
+            let parts = date_parts(hour)
+            arguments.push(("DATE", .Text("${parts.year}.${calendar.month}.${parts.day}")))
+            dated = true
+        }
+    }
+    telling.native(mut w, if dated { "EFFECT_CREATE_IMPORT_HAS_DATA" } else { "EFFECT_CREATE_IMPORT" }, arguments, scopes, true)?
+}
+/// The place of the resource's picture in the strip of all of them.
+priv fn Telling.resource_icon(telling: Telling, mut w: Work, resource: str) -> u32 fails { content.Refused } {
+    let resources = w.need(.Resources, telling.lent.content.resources)?
+    telling.proven(mut w, "resources", resource)?
+    let first: Option<u64> = .None
+    for at in 0..resources.len() {
+        if !std.text.eq_ignore_ascii_case(resources[at].token, resource) { continue }
+        if first is .Some(known) {
+            if resources[known].icon_frame != resources[at].icon_frame { fail refused("create_import resource $resource repeated native database record identity is unverified") }
+            continue
+        }
+        first = .Some(at)
+    }
+    let .Some(at) = first else { fail refused("create_import resource $resource needs the null resource signed icon_frame, which content does not preserve") }
+    if resources[at].icon_frame is .Some(frame) && frame <= 0x7fff_ffff { return frame }
+    fail refused("create_import resource $resource signed/default icon_frame is not preserved by content_reader_key_names::resources")
+}
+fn Telling.licence(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let equipment = telling.equipment_reference(mut w, children(item, []), scopes)?
+    let target: u32 = if field(children(item, []), "target") is .None { country_in(scopes.this) ?? 0 } else { telling.country_target(mut w, item, scopes)? ?? 0 }
+    let country = telling.country_name(mut w, target, true)?
+    telling.native_line(mut w, "EFFECT_CREATE_LICENSE_PRODUCTION", [("TARGET", .Text(country)), ("NAME", .Text(equipment))], scopes, true)?
+}

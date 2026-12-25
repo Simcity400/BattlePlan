@@ -90,6 +90,37 @@ test "a text that changed only where main can't reach has the answer it had, and
     } }
 }
 
+/// Two stages that the compiler gets the same lean text of, although a helper differs that both name by joining words.
+priv fn pasting(helper: str) -> StageText { text_of("#define CALL( n ) Pasted##n( 1.0f )\nfloat Pasted1( float c ) { return $helper; }\nfloat main() { return CALL( 1 ); }\n") }
+
+test "what the compiler said of a whole text is no answer to another one with the same lean text" {
+    provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
+        let (double, triple, broken) = (pasting("c * 2"), pasting("c * 3"), pasting("missing"))
+        let lean = double.lean()?
+        assert triple.lean()?.key == lean.key && broken.lean()?.key == lean.key && double.key != triple.key
+        let store = Store.open("no such library", .Some("shaders"))
+        store.take_answer(double, lean, Said { of_lean: false, answer: .Ok(made_answer(2)) })
+        store.take_answer(broken, lean, Said { of_lean: false, answer: .Err("Pixel DXC: missing is not declared") })
+        let (a, b, c) = (try store.answer(double), try store.answer(triple), try store.answer(broken))
+        // The third one was never compiled, and here there is no compiler.
+        let own = a is .Ok(words) && words == made_up(2) && b is .Err(gone) && gone.why.starts_with("Pixel DXC: DXC not found") && c is .Err(fault) && fault.why == "Pixel DXC: missing is not declared"
+        let kept = !store.has(Name.of(lean.key)) && store.has(Name.of(double.key)) && store.link(double.key) == .Some(double.key) && store.told().compiled == 1
+        Store.close(move store)
+        // The next start finds the first one by its text, and nothing for the others.
+        let again = Store.open("no such library", .Some("shaders"))
+        let (d, e) = (try again.answer(double), try again.answer(triple))
+        let told = again.told()
+        Store.close(move again)
+        assert own && kept && d is .Ok(read) && read == made_up(2) && e is .Err(_) && told.from_files == 1 && told.compiled == 0
+        // What it said of the lean text holds for all of them.
+        let shared = Store.open("no such library", .None)
+        shared.take_answer(double, lean, Said { of_lean: true, answer: .Ok(made_answer(4)) })
+        let both = (try shared.answer(double), try shared.answer(triple))
+        Store.close(move shared)
+        assert both.0 is .Ok(x) && x == made_up(4) && both.1 is .Ok(y) && y == made_up(4)
+    } }
+}
+
 test "a new answer goes behind the others, and behind the last whole one where a write was cut off" {
     provide { std.sys.MemFs } {
         let path = std.path.join("shaders", "stages.bin")

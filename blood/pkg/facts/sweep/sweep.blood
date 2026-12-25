@@ -10,12 +10,17 @@ namespace facts.sweep
 pub trait Sweep {
     /// Every column it looks at.
     fn reads(sweep: Self) -> Vec<facts.kit.Field>
+    /// Columns that it looks at in the first hour of the run alone (`past.whole`). None of their later changes is unpacked or held in
+    /// memory, and asking for one of them after that hour stops the program, as asking for a table does of which `reads` names nothing. That holds
+    /// for a sweep alone, as in a unit test (`Past.starting_for`). Where another one of the same pass reads the column in every hour it is still
+    /// there for all, and `complete` and `is_damaged` no longer say whether it could be read: so give each such sweep a unit test.
+    fn reads_first(sweep: Self) -> Vec<facts.kit.Field> { let _ = sweep; [] }
     /// The rows it looks at in tables of which it needs few. A table that is not named here is looked at whole. Every change that
     /// some sweep looks at is held in memory for a year of the run, so name them wherever many others change: 98 of 100 changes that the losses
     /// once held were rows of `SliceReads` that nobody asked for. Asking for another row stops the program.
     fn only(sweep: Self) -> Vec<facts.kit.KeyRange> { let _ = sweep; [] }
-    /// The first and the last hour of the run, each hour in which something moved that some sweep reads, and the hours it
-    /// asked for.
+    /// The first and the last hour of the run and the first of each of its years, each hour in which something moved that some sweep
+    /// reads, and the hours it asked for.
     fn hour(mut sweep: Self, mut past: Past)
     /// The next hour it has to see even if nothing moves in it, or the largest number there is.
     fn wake(sweep: Self) -> i32
@@ -26,54 +31,117 @@ pub trait Sweep {
     fn end(mut sweep: Self, through: i32)
 }
 
-/// One column on its way through the run.
-struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane, readable: Readable }
+/// One column on its way through the run, or through its first hour if `is_first`.
+struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane, readable: Readable, is_first: bool = false }
 fn Walk.new(table: u64, plane: u32, field: record.file.Field, kind: record.file.ColumnKind) -> Walk {
     Walk { table, plane, field, changes: Changes.none(kind), held: record.file.Plane.with_capacity(kind, 0), readable: Readable.nothing() }
 }
 
 /// Leads the sweeps through one run. One year of the run is unpacked at a time. In the hours that something damaged answers
-/// for, its table stands as not available. Fails when the recording was written anew, or cannot be read at the moment.
-pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// for, its table stands as not available for the sweeps that read it; the answer is whether there was nothing damaged. Fails with `.Held`
+/// when the recording was written anew, or cannot be read at the moment, and with `.Stopped` some hundredths of a second after somebody
+/// asked `stop` for the end.
+pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let fields: Vec<facts.kit.Field> = []
-    for sweep in sweeps { for field in sweep.reads() { fields.push(field) } }
+    for sweep in sweeps { for field in all_reads(sweep) { fields.push(field) } }
     let tables = facts.kit.wanted(fields)
     let (first, through) = (run.directory.first, run.directory.through)
-    let (starting, keyed) = starting_tables(recording.container, run, tables, mut unpacker)?
+    stop.check()?
+    let (starting, keyed) = starting_tables(recording.container, run, tables, mut unpacker) catch { why => fail .Held(why) }
     let past = Past.new(move starting)
     past.look_only_at(looked_at(sweeps))
+    let (always, at_first): (Vec<facts.kit.Field>, Vec<facts.kit.Field>) = ([], [])
+    for sweep in sweeps {
+        for field in sweep.reads() { always.push(field) }
+        for field in sweep.reads_first() { at_first.push(field) }
+    }
+    past.over = over_after_first(always, at_first, past.tables.held)
     let looks: Vec<Looks> = [Looks.at(table) for table in past.tables.held]
-    let walks = walks_of(run, tables, keyed)
-    let stands: Vec<facts.kit.Stand> = [table.stand for table in past.tables.held]
+    let walks = walks_of(run, tables, keyed, past.over)
+    for table in 0..tables.len() { if !keyed[table] && run.directory.table(.Recorded(tables[table].table)) is .Some(_) { past.hide(table, true) } }
+    let logs: Vec<LogWalk> = []
+    for table in 0..tables.len() { if keyed[table] && is_log(run, tables[table].table) { logs.push(LogWalk.new(table, first, through)) } }
+    past.logs = [LogHours { table: log.table, born: [] } for log in logs]
+    past.shown_to(sweeps.len())
+    let seen: Vec<Seen> = [Seen.by(sweep) for sweep in sweeps]
+    let stands: Vec<Vec<Standing>> = [[Standing { stand: table.stand, is_damaged: false } for table in past.tables.held] for _ in sweeps]
+    let is_whole = true
     let hour = first
     let years = record.file.year_of(first, through)
+    let remembered = first
+    let looked: u64 = 0
     for year in 0..=years {
-        read_year(recording.container, run, tables, looks, year, mut walks, mut unpacker)?
+        stop.check()?
+        read_year(recording.container, run, tables, looks, year, mut walks, mut unpacker) catch { why => fail .Held(why) }
         let end = if year == years { through } else { year_start(first, year + 1) - 1 }
-        let standings = standings_within(run, tables, walks, keyed, (hour, end), mut stands)
+        read_logs(recording.container, run, tables, std.num.min(remembered, hour.saturating_sub(1)), end, mut logs, mut past) catch { why => fail .Held(why) }
+        let standings: Vec<StandingFrom> = []
+        for sweep in 0..sweeps.len() { standings_within(run, tables, walks, logs, keyed, (hour, end), sweep, seen[sweep], mut stands[sweep], mut standings) }
+        standings.sort_by { a, b => a.hour.cmp(b.hour) }
         let next_standing: u64 = 0
         while hour <= end {
+            looked += 1
+            if looked % HOURS_WITHOUT_ASKING == 0 { stop.check()? }
             past.begin(hour, first)
-            while next_standing < standings.len() && standings[next_standing].0 <= hour {
-                past.stand(standings[next_standing].1, standings[next_standing].2)
+            while next_standing < standings.len() && standings[next_standing].hour <= hour {
+                past.stand_for(standings[next_standing].sweep, standings[next_standing].table, standings[next_standing].now.stand, standings[next_standing].now.is_damaged)
                 next_standing += 1
             }
             for walk in mut walks { walk.go_to(hour, mut past) }
+            past.log_hour()
             past.settle()
-            let next = if next_standing < standings.len() { standings[next_standing].0 } else { NOTHING_LEFT }
-            let remembered = hour
-            for sweep in mut sweeps {
-                Sweep.hour(mut sweep, mut past)
-                next = std.num.min(next, std.num.max(sweep.wake(), hour.saturating_add(1)))
-                remembered = std.num.min(remembered, sweep.remembers())
+            let next = if next_standing < standings.len() { standings[next_standing].hour } else { NOTHING_LEFT }
+            remembered = hour
+            for at in 0..sweeps.len() {
+                past.turn_to(at)
+                facts.sweep.Sweep.hour(mut sweeps[at], mut past)
+                next = std.num.min(next, std.num.max(facts.sweep.Sweep.wake(sweeps[at]), hour.saturating_add(1)))
+                remembered = std.num.min(remembered, sweeps[at].remembers())
             }
             past.forget(remembered)
+            if hour == first {
+                is_whole = walks.all({ walk => walk.readable.is_whole() })
+                walks.retain { walk => !walk.is_first }
+            }
             for walk in walks { next = std.num.min(next, walk.changes.hour()) }
+            next = std.num.min(next, past.next_row())
             if hour < through { next = std.num.min(next, through) }
             hour = std.num.min(next, end.saturating_add(1))
         }
     }
     for sweep in mut sweeps { sweep.end(through) }
+    is_whole && walks.all({ walk => walk.readable.is_whole() }) && logs.all({ log => log.readable.is_whole() }) && every_key_read(run, tables, keyed)
+}
+/// Hours that are looked at one after the other before somebody can end the sweep.
+priv const HOURS_WITHOUT_ASKING: u64 = 1_024
+/// Whether a table of the run is a log.
+priv fn is_log(run: record.file.Run, table: u16) -> bool { if run.directory.table(.Recorded(table)) is .Some(directory) { directory.shape == .Log } else { false } }
+/// Whether the keys could be read of every table that the run has.
+priv fn every_key_read(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool]) -> bool {
+    for at in 0..tables.len() { if !keyed[at] && run.directory.table(.Recorded(tables[at].table)) is .Some(_) { return false } }
+    true
+}
+
+/// Every column that a sweep looks at, if only in the first hour.
+priv fn all_reads<S: Sweep>(sweep: S) -> Vec<facts.kit.Field> {
+    let fields = sweep.reads()
+    for field in sweep.reads_first() { fields.push(field) }
+    fields
+}
+/// What nobody looks at after the first hour of the run, by the place of the table and of the column, or `ALIVE` for a table of which nothing
+/// is looked at then. A log has only the rows of the hour anyway. `always`, `at_first`: what all sweeps together look at in every hour, and
+/// in the first one alone.
+fn over_after_first(always: [facts.kit.Field], at_first: [facts.kit.Field], tables: [facts.kit.TableAt]) -> Vec<(u64, u32)> {
+    let over: Vec<(u64, u32)> = []
+    for field in at_first {
+        let table = tables.find_index({ held => held.table == field.table }) ?? tables.len()
+        if always.any({ held => held == field }) || table == tables.len() || tables[table].came is .Some(_) { continue }
+        if tables[table].fields.find_index({ held => held == field }) is .Some(place) { over.push((table, place.to_u32())) }
+        if !always.any({ held => held.table == field.table }) { over.push((table, ALIVE)) }
+    }
+    over.sort()
+    over.dedup()
+    over
 }
 
 /// The rows that all sweeps together look at, of the tables that none of them looks at whole.
@@ -81,7 +149,7 @@ fn looked_at<S: Sweep>(sweeps: [S]) -> Vec<facts.kit.KeyRange> {
     let (named, whole): (Vec<facts.kit.KeyRange>, Vec<u16>) = ([], [])
     for sweep in sweeps {
         let own = sweep.only()
-        for field in sweep.reads() { if !own.any({ range => range.table == field.table }) { whole.push(field.table) } }
+        for field in all_reads(sweep) { if !own.any({ range => range.table == field.table }) { whole.push(field.table) } }
         for range in own { named.push(range) }
     }
     [range for range in named if !whole.contains(range.table)]
@@ -106,7 +174,13 @@ priv fn starting_tables(container: record.file.Container, run: record.file.Run, 
         let found: Option<Vec<record.file.Key>> = if run.directory.table(.Recorded(wanted.table)) is .Some(there) { keys_of(container, there, mut unpacker)? } else { .None }
         keyed.push(found is .Some(_))
         let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else {
-            starting.push(facts.kit.TableAt.nothing(wanted.table, .Unavailable))
+            let never = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
+            never.is_in_run = false
+            starting.push(move never)
+            continue
+        }
+        if directory.shape == .Log {
+            starting.push(facts.kit.TableAt.log(wanted))
             continue
         }
         let .Some(keys) = move found else {
@@ -130,12 +204,13 @@ priv fn keys_of(container: record.file.Container, directory: record.file.TableDi
     }
 }
 
-/// The columns that the run has of the tables whose keys could be read.
-priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool]) -> Vec<Walk> {
+/// The columns that the run has of the tables whose keys could be read. `over`: those of which only the first hour is looked at.
+priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool], over: [(u64, u32)]) -> Vec<Walk> {
     let walks: Vec<Walk> = []
     for table in 0..tables.len() {
         if !keyed[table] { continue }
         let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        if directory.shape == .Log { continue }
         if directory.column(.Alive) is .Some(_) { walks.push(Walk.new(table, ALIVE, .Alive, .Number)) }
         for at in 0..tables[table].fields.len() {
             let field = tables[table].fields[at]
@@ -143,37 +218,60 @@ priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool]
             walks.push(Walk.new(table, at.to_u32(), .Value(field.column), field.kind()))
         }
     }
+    for walk in mut walks { walk.is_first = over.any({ own => own.0 == walk.table && own.1 == walk.plane }) }
     walks
 }
 
-/// When which table becomes whole or stops being so from the first to the last of `hours`, in their order. `stands`: how each
-/// stood before, and afterwards how it stands in the last of them.
-priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], walks: [Walk], keyed: [bool], hours: (i32, i32), mut stands: Vec<facts.kit.Stand>) -> Vec<(i32, u64, facts.kit.Stand)> {
-    let standings: Vec<(i32, u64, facts.kit.Stand)> = []
-    for table in 0..tables.len() {
+/// How much of a table there is, and whether it is damage that hides the rest.
+@derive(Copy, Eq)
+priv struct Standing { stand: facts.kit.Stand, is_damaged: bool }
+/// From an hour on a table stands so for a sweep.
+@derive(Copy)
+priv struct StandingFrom { hour: i32, sweep: u64, table: u64, now: Standing }
+/// The columns of each table that a sweep looks at, and those that it looks at in every hour.
+priv struct Seen { tables: Vec<facts.kit.Wanted>, always: Vec<facts.kit.Field> }
+priv fn Seen.by<S: Sweep>(sweep: S) -> Seen { Seen { tables: facts.kit.wanted(all_reads(sweep)), always: sweep.reads() } }
+/// When which table becomes whole or stops being so for a sweep, from the first to the last of `hours`. `stands`: how each table stood for
+/// it before, and afterwards how it stands in the last of them. What it looks at in the first hour alone hides nothing later.
+priv fn standings_within(run: record.file.Run, tables: [facts.kit.Wanted], walks: [Walk], logs: [LogWalk], keyed: [bool], hours: (i32, i32), sweep: u64, seen: Seen, mut stands: Vec<Standing>, mut out: Vec<StandingFrom>) {
+    let first = run.directory.first
+    for own in seen.tables {
+        let is_over = !seen.always.any({ field => field.table == own.table })
+        if is_over && hours.0 > first { continue }
+        let table = tables.find_index({ held => held.table == own.table }) ?? tables.len()
         if !keyed[table] { continue }
-        let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
+        let .Some(directory) = run.directory.table(.Recorded(own.table)) else { continue }
         let looked: Vec<i32> = [hours.0]
         for held in directory.standings { looked.push(held.from) }
+        let readable: Vec<Readable> = []
+        // Those that count in the first hour alone.
+        let at_first: Vec<Readable> = []
         for walk in walks {
             if walk.table != table { continue }
-            for stretch in walk.readable.stretches {
+            let field: Option<facts.kit.Field> = if walk.plane == ALIVE { .None } else { .Some(tables[table].fields[walk.plane.to_u64()]) }
+            if field is .Some(column) && !own.fields.contains(column) { continue }
+            if walk.is_first || (field is .Some(other) && !seen.always.contains(other)) { at_first.push(walk.readable.clone()) } else { readable.push(walk.readable.clone()) }
+        }
+        if !at_first.is_empty() { looked.push(first.saturating_add(1)) }
+        // A damaged block of a log hides all of its columns.
+        for log in logs { if log.table == table { readable.push(log.readable.clone()) } }
+        for one in readable {
+            for stretch in one.stretches {
                 looked.push(stretch.0)
                 looked.push(stretch.1.saturating_add(1))
             }
         }
-        looked.retain { hour => hours.0 <= hour && hour <= hours.1 }
+        looked.retain { hour => hours.0 <= hour && hour <= (if is_over { first } else { hours.1 }) }
         looked.sort()
         looked.dedup()
         for hour in looked {
-            let stand: facts.kit.Stand = if walks.any({ walk => walk.table == table && !walk.readable.holds(hour) }) { .Unavailable } else { facts.kit.stand_of(directory.standing_at(hour)) }
-            if stand == stands[table] { continue }
-            standings.push((hour, table, stand))
-            stands[table] = stand
+            let is_damaged = readable.any({ one => !one.holds(hour) }) || (hour == first && at_first.any({ one => !one.holds(hour) }))
+            let now = Standing { stand: if is_damaged { .Unavailable } else { facts.kit.stand_of(directory.standing_at(hour)) }, is_damaged }
+            if now == stands[table] { continue }
+            out.push(StandingFrom { hour, sweep, table, now })
+            stands[table] = now
         }
     }
-    standings.sort_by { a, b => a.0.cmp(b.0) }
-    standings
 }
 
 /// Unpacks every wanted section of one year, each once, and hears the epochs that start in it. Where nobody can say which these
@@ -188,32 +286,36 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
                 let told = try container.epochs_of_year(column, run.directory.first, year, mut unpacker)
                 match move told {
                     .Ok(epochs) => list = move epochs
-                    .Err(why) => if is_damage(why) { walk.readable.end_before(year_start(run.directory.first, year)) } else { fail why }
+                    .Err(why) => if is_damage(why) { walk.readable.lose_from(year_start(run.directory.first, year)) } else { fail why }
                 }
             }
         }
-        for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+        let until = walk.until(run.directory.first)
+        for entry in list.entries { if entry.first <= until { for part in record.file.parts_due(list.parts_of(entry), until) { extents.push(part.section.extent) } } }
         lists.push(move list)
     }
     let sections = container.sections(move extents, mut unpacker)
     let places: Vec<u64> = [at for at in 0..walks.len()]
-    let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], looks[walks[at].table].clone(), walks[at].held.clone()) }
+    let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], walks[at].until(run.directory.first), looks[walks[at].table].clone(), walks[at].held.clone()) }
     let at: u64 = 0
     for result in move heard {
         walks[at].take_year(move result, year_start(run.directory.first, year))?
         at += 1
     }
 }
+/// The last hour that anybody looks at. `first`: that of the run.
+priv fn Walk.until(walk: Walk, first: i32) -> i32 { if walk.is_first { first } else { std.i32.MAX } }
 /// Goes on with what the epochs of a year told, or cannot be read from the first hour of that year on. The last epoch of the year before may
 /// reach into it.
 fn Walk.take_year(mut walk: Walk, move heard: Result<Heard, record.file.Refused>, first: i32) fails { record.file.Refused } {
     match move heard {
         .Ok(told) => {
-            let Heard { changes, held, spans } = move told
+            let Heard { changes, held, spans, is_whole } = move told
             walk.changes.go_on_with(move changes)
             walk.held = move held
             for span in spans { walk.readable.go_on(span.0, span.1) }
+            if !is_whole { walk.readable.has_lost = true }
         }
-        .Err(why) => if is_damage(why) { walk.readable.end_before(first) } else { fail why }
+        .Err(why) => if is_damage(why) { walk.readable.lose_from(first) } else { fail why }
     }
 }

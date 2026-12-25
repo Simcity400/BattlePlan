@@ -1,0 +1,123 @@
+/// What sprites and the shield give their shaders, with files that are written here and without a card.
+namespace campaign.art
+
+/// A sprite whose `frames` lie side by side, as a file declares it that says nothing else.
+priv fn plain_sprite(texture: str, frames: i32) -> content.gui.native.sprites.Plain {
+    content.gui.native.sprites.Plain {
+        texture: std.bytes.of_str(texture), frames, animations: [], default_animation_time: 1.0, effect_file: [], transparence_check: false, transparence_check_set: false, click_sound: [], always_transparent: false, can_be_lowres: false
+        frame_direction: 0, frame_step: [0.0, 0.0], flip_u: false, texture_id: -1, masking_texture: [], legacy_lazy_load: true, dx_offset: [-0.5, 0.5], anchor: [0.0, 0.0], stretch: 1.0, v_scale: 1.0, generate_mip_maps: false
+    }
+}
+priv fn moving(kind: i32) -> content.gui.native.sprites.AnimationData {
+    content.gui.native.sprites.AnimationData { mask_file: [], texture_file: b"gfx/shine.tga", rotation: 0.0, looping: true, time: 1.0, delay: 0.0, texture_scale: [1.0, 1.0], rotation_offset: [0.0, 0.0], kind, blend_mode: 0, frames: std.u32.MAX, trigger_frames: 0, texture_size: [0, 0] }
+}
+/// The game's files as they are drawn here, always without the setting for sides of a power of two.
+priv fn drawing_of(stack: content.layers.Layers, plain: content.gui.native.sprites.Plain, frame: u32, slots: u32) -> Result<Batch, Unfound> needs { campaign.content.Reading } {
+    try sprite_batch(stack, [(7, Sprite { name: "GFX_a", frame }), (8, Sprite { name: "GFX_a", frame: frame + 1, before: "b" })], .Plain(Box.new(plain.clone())), .None, content.image.Decode { force_pow2_textures: false }, .Some(.Ok(slots)))
+}
+/// What came of it. One that was refused fails the test with its reason.
+priv fn there(answer: Result<Batch, Unfound>) -> Batch {
+    assert why_undrawn(answer) == "there"
+    match answer { .Ok(own) => own.clone(), .Err(_) => Batch { pictures: [], drawings: [], shows_mods: false } }
+}
+priv fn why_undrawn(answer: Result<Batch, Unfound>) -> str { if answer is .Err(missing) { missing.reason.clone() } else { "there" } }
+
+test "a frame is drawn out of its sheet, from the lowest row on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let masked = content.gui.native.sprites.Plain { masking_texture: b"gfx/mask.dds", ..plain_sprite("gfx/tank.dds", 2) }
+        let bare = content.gui.native.sprites.Plain { masking_texture: b"gfx/none.dds", ..plain_sprite("gfx/tank.dds", 2) }
+        let answers: Vec<Result<Batch, Unfound>> = with_files([("gfx/tank.tga", picture_file(4, 2, 5)), ("gfx/mask.tga", picture_file(2, 2, 6))], { layers => [
+            drawing_of(layers, plain_sprite("gfx/tank.dds", 2), 1, 9), drawing_of(layers, masked, 0, 9), drawing_of(layers, bare, 0, 9)
+            drawing_of(layers, plain_sprite("gfx/tank.dds", 0), 0, 9), drawing_of(layers, plain_sprite("gfx/tank.dds", 9), 3, 9), drawing_of(layers, plain_sprite("gfx/ship.dds", 1), 0, 9)
+        ] })?
+        let both = there(answers[0])
+        let (own, next) = (both.drawings[0].1.clone(), both.drawings[1].1.clone())
+        assert both.drawings.len() == 2 && both.drawings[0].0 == 7 && both.drawings[1].0 == 8 && both.pictures.len() == 1 && !both.shows_mods
+        // The next frame has the same picture and begins elsewhere in it.
+        assert next.before == "b" && own.before == "" && next.draws[0].textures == own.draws[0].textures && next.draws[0].constants[0].values[20] == 1.0f32
+        assert own.what == "sprite GFX_a" && own.file == "gfx/tank.tga" && own.size == [2, 2] && !own.layered && own.draws.len() == 1
+        let draw: view shade.ArtDraw = own.draws[0]
+        assert draw.effect == std.bytes.of_str(content.gui.native.sprites.DEFAULT_EFFECT) && draw.defines.is_empty() && draw.pixel_constants && draw.textures == [(0u32, Option<u64>.Some(0))]
+        assert draw.corners == [[0.0f32, 0.0, 1.0, 0.0, 1.0], [0.0f32, 2.0, 1.0, 0.0, 0.0], [2.0f32, 0.0, 1.0, 0.5, 1.0], [2.0f32, 2.0, 1.0, 0.5, 0.0]]
+        let values: view Vec<f32> = draw.constants[0].values
+        assert values.len() == 64 && values.view_of()[..24].to_vec() == [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 1.0, 0.0]
+        // A mask that is there counts, and one that is not is none in the game either.
+        let (with_mask, without) = (there(answers[1]), there(answers[2]))
+        assert with_mask.drawings[0].1.draws[0].defines == ["MASKING"] && with_mask.drawings[0].1.draws[0].textures == [(0u32, Option<u64>.Some(0)), (5u32, Option<u64>.Some(1))] && with_mask.pictures.len() == 2
+        assert without.drawings[0].1.draws[0].defines.is_empty() && without.pictures.len() == 1
+        assert why_undrawn(answers[3]) == "sprite GFX_a has invalid frame count 0 or target edge 96" && why_undrawn(answers[4]) == "sprite GFX_a frame 3 has no pixels (4x2 across 9 frames)"
+        assert why_undrawn(answers[5]) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
+    }
+}
+test "a sprite is drawn as its files declare it, and one that may not be shown is refused" {
+    let whole = content.gui.native.sprites.SpriteFacts { name: b"GFX_a", load_type: 0, kind: .Plain(Box.new(plain_sprite("gfx/tank.dds", 2))), refusals: [] }
+    let broken = content.gui.native.sprites.SpriteFacts { name: b"GFX_b", kind: .Plain(Box.new(plain_sprite("gfx/tank.dds", -1))), ..whole.clone() }
+    let file = content.gui.native.sprites.Sprites { sprites: [whole, broken], objects: [], fonts: [], text_colors: .None, cursor_offset: .None, selection_offset: .None, refusals: [], overlay_fallback: .None }
+    let sprites = content.graphics.gfx.SpriteSet.of(content.gui.native.resources.Registry.from_files([("interface/a.gfx", file)]))
+    let found = declaration_in(sprites, "GFX_a")?
+    assert found is .Some((kind, name)) && name == "interface/a.gfx" && kind.keyword() == "spritetype"
+    assert declaration_in(sprites, "GFX_c")? is .None && (try declaration_in(sprites, "GFX_b")) is .Err(_)
+    // Whoever only asks for the file is told it of the broken one too, as in the Rust app.
+    let file_of: Option<(Result<Vec<u8>, str>, str)> = .Some((.Ok(b"gfx/tank.dds"), "interface/a.gfx"))
+    assert texture_in(sprites, "GFX_a") == file_of && texture_in(sprites, "GFX_b") == file_of && texture_in(sprites, "GFX_c") is .None
+}
+test "a sprite that plays its frames is on its way to the next, and one of another kind is refused" {
+    let plain = content.gui.native.sprites.Plain { flip_u: true, frame_direction: 2, ..plain_sprite("a", 4) }
+    let playing: Option<content.gui.native.sprites.FrameAnimation> = .Some(content.gui.native.sprites.FrameAnimation { seconds_per_frame: 0.5, looping: true, play_on_show: false, pause_on_loop: 0.0 })
+    // Frame 0 is one before the first that it plays, so the next one is shown whole; frame 2 is not begun.
+    assert sprite_constants(plain, playing, [8, 8], [0.25, 0.5], 0)[25] == 1.0f32 && sprite_constants(plain, playing, [8, 8], [0.25, 0.5], 2)[25] == 0.0f32 && sprite_constants(plain, .None, [8, 8], [0.25, 0.5], 0)[25] == 0.0f32
+    // Rows of four: frame 7 ends the second row, and the next one begins the third.
+    assert sprite_constants(plain, .None, [8, 8], [0.25, 0.5], 7).view_of()[20..24].to_vec() == [0.75f32, 0.5, 0.0, 1.0]
+    let turned = sprite_corners(plain, playing, [32, 8], [0.25, 1.0])
+    assert turned[0][3] == 1.0f32 && turned[2][3] == 0.75f32 && sprite_corners(plain, .None, [32, 8], [0.25, 1.0])[2][3] == 0.25f32
+    assert counted_effect(.Plain(Box.new(plain.clone()))) is .None && counted_effect(.Plain(Box.new(content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [moving(1)], ..plain }))) is .Some(_)
+}
+test "pictures that move over a sprite are given as they stand in their first moment" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let hovered = content.gui.native.sprites.AnimationData { trigger_frames: 4, ..moving(2) }
+        let plain = content.gui.native.sprites.Plain { legacy_lazy_load: false, animations: [hovered, moving(4), moving(0), moving(1)], ..plain_sprite("gfx/tank.tga", 1) }
+        let answers: Vec<Result<Batch, Unfound>> = with_files([("gfx/tank.tga", picture_file(4, 2, 5)), ("gfx/shine.tga", picture_file(2, 2, 6))], { layers => [drawing_of(layers, plain, 0, 5), drawing_of(layers, plain, 0, 4)] })?
+        let (own, bare) = (there(answers[0]), there(answers[1]))
+        let draw: view shade.ArtDraw = own.drawings[0].1.draws[0]
+        // The first shows only while somebody points at it, and there is room for two.
+        assert draw.defines == ["ANIMATED", "NUM_ANIMATIONS_2"] && own.pictures.len() == 3 && draw.textures == [(0u32, Option<u64>.Some(0)), (1u32, Option<u64>.None), (2u32, Option<u64>.Some(1)), (3u32, Option<u64>.None), (4u32, Option<u64>.Some(2))]
+        let known = [(range.start, range.end) for range in draw.constants[1].known]
+        assert draw.constants[1].slot == 1 && known == [(0u32, 48u32), (80u32, 128u32), (48u32, 68u32), (132u32, 136u32), (140u32, 148u32)]
+        assert draw.constants[1].values[14] == 3.0f32 && draw.constants[1].values[20 + 14] == 0.0f32
+        // A shader without room for them is drawn with as any other.
+        assert bare.drawings[0].1.draws[0].defines.is_empty() && bare.drawings[0].1.draws[0].constants.len() == 1
+        assert at_rest(moving(4), [4, 2], [2, 2]) == [1.0f32, 0.0, 0.0, 1.0, 1.0, 0.5, 2.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 3.0, 0.0, 0.0]
+        let k = 1.0f32 * std.f32.from_bits(0x3fb5_0481)
+        let scrolling = at_rest(content.gui.native.sprites.AnimationData { delay: 1.0, ..moving(1) }, [4, 2], [2, 2])
+        assert scrolling[12] == -(3.0f32 * 0.5f32 * k) && scrolling[14] == 1.0f32 && scrolling[16] == 1.0f32
+        // A round without length: the game divides by nothing.
+        assert at_rest(content.gui.native.sprites.AnimationData { time: 0.0, ..moving(2) }, [4, 2], [2, 2])[0].is_nan()
+    }
+}
+
+priv fn blank(width: u32, height: u32) -> content.image.Texture { content.image.Texture.from_rgba(content.image.Rgba { width, height, pixels: std.Vec.filled(width.to_u64() * height.to_u64() * 4, 9u8) }) }
+test "a flag lies in the middle of its shield, and the picture is as large as both" {
+    let shield = Shield { name: "GFX_shield", is_small: false, effect: b"gfx/FX/maskedflag.lua", mask: blank(4, 4), overlay: blank(8, 6), shows_mods: false }
+    let flag = Image { name: "gfx/flags/GER.tga", pixels: painted(["##", "##"]) }
+    let both = shield.batch([(3, flag.clone()), (4, Image { name: "gfx/flags/FRA.tga", ..flag.clone() })])
+    // The mask and the frame lie there once, however many flags there are.
+    assert both.pictures.len() == 4 && both.drawings[0].0 == 3 && both.drawings[1].1.file == "GFX_shield gfx/flags/FRA.tga" && both.drawings[1].1.draws[0].textures[0] == (0u32, Option<u64>.Some(3))
+    let own = both.drawings[0].1.clone()
+    assert own.what == "shield GFX_shield" && own.file == "GFX_shield gfx/flags/GER.tga" && own.size == [8, 6] && own.layered && own.draws.len() == 2
+    let (first, second) = (own.draws[0].clone(), own.draws[1].clone())
+    assert first.effect == shield.effect && first.textures == [(0u32, Option<u64>.Some(2)), (1u32, Option<u64>.Some(0))] && !first.pixel_constants && second.textures == [(0u32, Option<u64>.Some(1)), (1u32, Option<u64>.Some(0))] && second.pixel_constants
+    assert first.corners[0] == [2.0f32, 0.0, 1.0, 0.0, 1.0] && first.corners[3] == [6.0f32, 4.0, 1.0, 1.0, 0.0] && second.corners[0] == [0.0f32, -1.0, 1.0, 0.0, 1.0] && second.corners[3] == [8.0f32, 5.0, 1.0, 1.0, 0.0]
+    // The whole flag is its rectangle, and the frame's colour changes nothing.
+    assert first.constants[0].values.len() == 24 && first.constants[0].values.view_of()[16..20].to_vec() == [0.0f32, 0.0, 1.0, 1.0] && second.constants[0].values.len() == 28 && second.constants[0].values.view_of()[16..20].to_vec() == [1.0f32, 1.0, 1.0, 1.0]
+    assert first.constants[0].values[0] == 0.25f32 && first.constants[0].values[12] == -1.0f32 && first.constants[0].values[13] == -1.0f32 + 2.0f32 / 6.0f32
+    // A mask that is larger than the frame sticks out on all sides.
+    let wide = Shield { mask: blank(8, 8), overlay: blank(4, 4), ..shield }.drawing(flag.name, 2)
+    assert wide.size == [8, 8] && wide.draws[0].constants[0].values[12] == -1.0f32 + 4.0f32 / 8.0f32
+}
+test "a shield grows into its place" {
+    provide { sys.maths.C } {
+        let small = Image { name: "a", pixels: painted(["##", "##"]) }
+        let large = small.fitted([8, 4])
+        assert large.pixels.width == 4 && large.pixels.height == 4 && large.pixels.pixels[3] == 255 && small.fitted([2, 9]) == small && small.within([8, 4]) == small
+    }
+}

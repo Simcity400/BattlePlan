@@ -1,0 +1,134 @@
+/// `politics.feed`: every dated event of a run, with its details below it, as it stands at an hour.
+///
+/// Whatever the game's files say of an event (its title, a decision's name, a faction's, a province's) is asked from what `feed_word` gives.
+/// Events that the game never shows are rows as well; whoever draws leaves them out, as the app does.
+namespace facts.politics
+
+const FEED_COUNTRY: u8 = 7
+/// The ids of a row: its kind, or 1,000 and more for a step; the code of its text and three things that go with it; and its run. For a text of
+/// the recording or of the app itself the three are the text, why it is not all or not there, and nothing. At last the hour of the event,
+/// in whose words its texts are told.
+const FEED_IDS: u64 = 7
+priv const STEPS_FROM: u64 = 1_000
+
+pub const NO_ROLE: str = "No country in this role"
+pub const NOT_A_FIGURE: str = "This detail is not a figure"
+pub const NOT_AN_EFFECT: str = "Not applicable to an event's detail"
+pub const NAMES_NO_ITEM: str = "This kind of event names no item"
+
+/// The guarantee of a row that is dated by what an earlier run knows, if it is one.
+pub fn FoundFeed.guarantee_of(found: FoundFeed, row: u32) -> Option<FeedGuarantee> { if found.rows[row.to_u64()].guarantee is .Some(place) { .Some(found.guarantees[place.to_u64()]) } else { .None } }
+/// The hour of a guarantee that began before the run did. `tags`: what both sides were called when it began, as the runs of the line know it.
+pub fn FoundFeed.guarantee_hour(found: FoundFeed, own: FeedGuarantee, tags: [Option<str>; 2]) -> i32 {
+    let then: [Option<str>; 2] = [if own.tags[0] is .Some(tag) { .Some(found.text(tag)) } else { .None }, if own.tags[1] is .Some(tag) { .Some(found.text(tag)) } else { .None }]
+    game.model.guarantees.guarantee_date(own.read, .Some(own.dated), then, tags).0
+}
+/// The one tag that a slot had at an hour of the run.
+pub fn FoundFeed.tag_text(found: FoundFeed, slot: u32, hour: i32) -> Option<str> { if tag_at(found.spans, slot, hour) is .Some(tag) { .Some(found.text(tag)) } else { .None } }
+fn FoundFeed.text(found: FoundFeed, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
+
+priv fn FoundFeed.side(found: FoundFeed, side: FeedSide) -> facts.kit.Figure {
+    if side.state == 0 { .Known(side.at.to_i64()) } else if side.state == 1 { does_not_apply(NO_ROLE, false) } else { facts.kit.Figure.missing(found.text(side.at)) }
+}
+priv fn FoundFeed.amount(found: FoundFeed, amount: FeedAmount) -> facts.kit.Figure {
+    match amount.state {
+        0 => .Known(amount.units)
+        1 => .Incomplete { units: amount.units, remark: .Partial, why: found.text(amount.why) }
+        2 => facts.kit.Figure.missing(found.text(amount.why))
+        _ => does_not_apply(NOT_A_FIGURE, false)
+    }
+}
+
+/// Puts a row and its steps into an answer as they are after some changes, and returns how many rows these are. `tags`: what both sides of
+/// its guarantee were called when that began, as the runs of the line know it.
+pub fn put_feed(found: FoundFeed, run: u32, at: facts.kit.LogRowAt, tags: [Option<str>; 2], mut answer: facts.kit.Answer) -> u32 {
+    let row = found.rows[at.row.to_u64()]
+    let steps: Vec<(u32, u32)> = [(row.first, row.last)]
+    for change in at.changes {
+        row = found.changes[change.at.to_u64()]
+        steps.push((row.first, row.last))
+    }
+    let start: Option<(i32, bool)> = .None
+    if row.guarantee is .Some(place) {
+        let own = found.guarantees[place.to_u64()]
+        let then: [Option<str>; 2] = [if own.tags[0] is .Some(tag) { .Some(found.text(tag)) } else { .None }, if own.tags[1] is .Some(tag) { .Some(found.text(tag)) } else { .None }]
+        start = .Some(game.model.guarantees.guarantee_date(own.read, .Some(own.dated), then, tags))
+    }
+    let key = (run.to_u64() << 32) | at.row.to_u64()
+    answer.keys.push(facts.kit.RowKey { high: key, low: 0 })
+    answer.push(0, .Known((if start is .Some(own) { own.0 } else { row.date }).to_i64()))
+    answer.push(1, found.side(row.actor))
+    answer.push(2, found.side(row.target))
+    answer.push(3, does_not_apply(NOT_A_FIGURE, false))
+    answer.push(4, .Nothing)
+    answer.ids.push(.Number(row.kind.to_u64()))
+    found.push_word(mut answer, row.event, start, run, row.date)
+    let count: u32 = 1
+    for (first, last) in steps {
+        for place in first..last {
+            let step = found.steps[place.to_u64()]
+            answer.keys.push(facts.kit.RowKey { high: key, low: count.to_u64() })
+            answer.push(0, .Known(step.hour.to_i64()))
+            answer.push(1, if step.party is .Some(side) { found.side(side) } else { does_not_apply(NOT_AN_EFFECT, false) })
+            answer.push(2, does_not_apply(NOT_AN_EFFECT, false))
+            answer.push(3, found.amount(step.amount))
+            answer.push(4, .Nothing)
+            answer.ids.push(.Number(STEPS_FROM + step.what.to_u64()))
+            found.push_word(mut answer, step.text, start, run, row.date)
+            count += 1
+        }
+    }
+    count
+}
+priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word: FeedWord, start: Option<(i32, bool)>, run: u32, hour: i32) {
+    let own = word
+    let (text, why): (str, str) = ("", "")
+    if word.code <= DOES_NOT_APPLY { text = found.text(word.a); why = found.text(word.b) }
+    if word.code == NO_ITEM { own.code = DOES_NOT_APPLY; why = NAMES_NO_ITEM }
+    if word.code == DOES_NOT_APPLY && word.b == 0 { why = NOT_AN_EFFECT }
+    if word.code == GUARANTEE_START && start is .Some(told) {
+        own.code = if told.1 { SAID } else { SAID_IN_PART }
+        text = "Hour ${found.guarantees[word.a.to_u64()].dated}"
+        why = if told.1 { "" } else { TAGS_DIFFERED }
+    }
+    answer.ids.push(.Number(own.code.to_u64()))
+    if own.code <= DOES_NOT_APPLY {
+        let said: facts.kit.NameId = if own.code <= SAID_IN_PART { answer.word(text) } else { .Nothing }
+        answer.ids.push(said)
+        let remark: facts.kit.Remark = if own.code == SAID_IN_PART { .Partial } else if own.code == NOT_SAID { .NotRecorded } else { .NotApplicable }
+        let reason: facts.kit.NameId = if own.code == SAID { .Nothing } else { .Said(answer.say(remark, value.Reason.of(why))) }
+        answer.ids.push(reason)
+        answer.ids.push(.Nothing)
+    } else { for part in [own.a, own.b, own.c] { answer.ids.push(if part == NOT_THERE { .Nothing } else { .Number(part.to_u64()) }) } }
+    answer.ids.push(.Number(run.to_u64()))
+    answer.ids.push(.Number(hour.to_u32().to_u64()))
+}
+/// The hour of the event that a row tells of.
+fn feed_hour(answer: facts.kit.Answer, row: u64) -> i32 { id_number(answer, row * FEED_IDS + 6).to_i32() }
+
+/// What the app calls a row, and its category; a step has none.
+pub fn feed_kind(answer: facts.kit.Answer, row: u64) -> (str, Option<str>) {
+    let .Number(kind) = answer.ids[row * FEED_IDS] else { return ("", .None) }
+    if kind >= STEPS_FROM { return (STEP_NAMES[kind - STEPS_FROM].clone(), .None) }
+    let .Some(named) = kind_of_event(kind.to_u8()) else { return ("", .None) }
+    (named.0, .Some(named.1))
+}
+/// The text of a row, or nothing when it is made from the game's files (`feed_word`).
+pub fn feed_text(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value.Text>> {
+    let at = row * FEED_IDS + 1
+    let .Number(code) = answer.ids[at] else { return .None }
+    if code > DOES_NOT_APPLY.to_u64() { return .None }
+    let why: value.Reason = if answer.ids[at + 2] is .Said(place) { answer.sayings[place.to_u64() - 1].reason.clone() } else { value.Reason.of("") }
+    if code == DOES_NOT_APPLY.to_u64() { return .Some(value.not_applicable(why)) }
+    let word = word_in(answer, at + 1) ?? ""
+    let read = try value.Text.of(word)
+    let .Ok(text) = read else { return .Some(value.not_recorded(why)) }
+    .Some(if code == SAID.to_u64() { .Known(text) } else if code == SAID_IN_PART.to_u64() { .Part { value: text, reason: why, bound: .Partial } } else { value.not_recorded(why) })
+}
+/// What the text of a row is made from, and the run whose finding holds the places it names.
+pub fn feed_word(answer: facts.kit.Answer, row: u64) -> (FeedWord, u32) {
+    let at = row * FEED_IDS + 1
+    let word = FeedWord { code: id_number(answer, at).to_u8(), a: id_number(answer, at + 1), b: id_number(answer, at + 2), c: id_number(answer, at + 3) }
+    (word, id_number(answer, at + 4))
+}
+priv fn id_number(answer: facts.kit.Answer, at: u64) -> u32 { if answer.ids[at] is .Number(own) { own.to_u32() } else { NOT_THERE } }

@@ -1,0 +1,275 @@
+/// The event feed, as a list of days or as cards: moments out of the rows of `politics.feed`.
+///
+/// Which rows are one moment is known by `facts.politics.FeedMoments` already: the rows of a page say in `position` to which moment they belong. In a frame:
+/// nothing until a moment comes into the page or a name changes.
+namespace views.politics
+
+priv const FEED_COUNTRY_COLUMN: u8 = 7
+/// The figures of a row: its hour, who did it, and to whom.
+priv const MOMENT_ACTOR: u64 = 1
+priv const MOMENT_TARGET: u64 = 2
+priv const WINDOW_WORD: str = "Event window"
+/// The options with which the feed names single countries or several.
+fn event_feed_sheet(look: widget.table.Feed) -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.search_option(), views.shared.one_country_option(), views.shared.single_option(), views.shared.multiple_option()]
+    offers.push(views.shared.Offer { label: "World News As", ..views.shared.follow_option().shown(views.shared.off(views.shared.ONE_COUNTRY)) })
+    for own in facts.politics.FEED_SWITCHES { offers.push(toggle_option(own.option, own.label, own.is_on)) }
+    let (view, label): (str, str) = if look is .Cards { ("cards", "Cards") } else { ("default", "Day") }
+    views.shared.Sheet { kind: "event-feed", view, title: "Event Feed", label, family: .Table, offers }
+}
+priv fn chosen_kinds(options: views.shared.Options) -> facts.politics.FeedKinds {
+    let kinds = facts.politics.FeedKinds { bits: 0 }
+    for at in 0..facts.politics.FEED_SWITCHES.len() { if options.toggle(facts.politics.FEED_SWITCHES[at].option) { kinds.bits = kinds.bits | (1u32 << at.to_u32()) } }
+    kinds
+}
+/// A page of moments, and who was in which faction while the feed shows who joined one.
+fn ask_feed(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let option: str = if options.country(views.shared.COUNTRY) is .Some(_) { views.shared.COUNTRY.clone() } else { views.shared.COUNTRIES.clone() }
+    let ask = views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column: FEED_COUNTRY_COLUMN, option }))
+    let kinds = chosen_kinds(options)
+    ask.moments = .Some(kinds.bits)
+    let _ = asks.page(.Feed, ask)
+    if kinds.has(.JoinedFaction) || kinds.has(.LeftFaction) { let _ = asks.spans(.FactionHistory) }
+}
+
+/// A row of the feed. `place`: in the page's answer. `kind`: nothing for the window of an event.
+@derive(Copy)
+priv struct FeedRowSeen { position: u64, place: u64, count: u64, hour: i32, kind: Option<facts.politics.FeedKind>, actor: Option<u32>, target: Option<u32> }
+/// What the feed shows as one: its rows, whom it was done to, and who has seen it.
+priv struct Moment { key: str, hour: i32, kind: facts.politics.FeedKind, rows: Vec<FeedRowSeen>, others: Vec<u32>, seen: Vec<u32> }
+/// The page as it is read: its rows with their names, by place in the answer.
+priv struct FeedPage { rows: Vec<FeedRowSeen>, windows: Vec<FeedRowSeen>, moments: Vec<Moment>, names: facts.kit.Names }
+priv fn slot_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<u32> { if whole_at(answer, column, row) is .Some(own) && own >= 0 { .Some(own.to_u32()) } else { .None } }
+/// The moments of a page, the oldest first, each with its rows in the order of the log.
+priv fn FeedPage.of(page: facts.kit.Page, move names: facts.kit.Names) -> FeedPage {
+    let order: Vec<facts.kit.PageRow> = page.rows.clone()
+    order.sort_by_key { row => (row.position, row.run, row.row) }
+    let own = FeedPage { rows: [], windows: [], moments: [], names }
+    for row in order {
+        let place = row.first.to_u64()
+        let word = words_of(text_or(own.names, facts.politics.FEED_KIND, place, NOT_A_READING))
+        let seen = FeedRowSeen { position: row.position, place, count: row.count.to_u64(), hour: hour_at(page.answer, 0, place) ?? row.born, kind: facts.politics.FeedKind.of_word(word), actor: slot_at(page.answer, MOMENT_ACTOR, place), target: slot_at(page.answer, MOMENT_TARGET, place) }
+        let .Some(kind) = seen.kind else {
+            if word == WINDOW_WORD { own.windows.push(seen) }
+            continue
+        }
+        own.rows.push(seen)
+        let count = own.moments.len()
+        if count == 0 || own.moments[count - 1].rows[0].position != row.position {
+            own.moments.push(Moment { key: "${row.born}-${row.id}", hour: seen.hour, kind, rows: [], others: [], seen: [] })
+            count += 1
+        }
+        own.moments[count - 1].rows.push(seen)
+        if kind.class() == .News && seen.actor is .Some(actor) && !own.moments[count - 1].seen.contains(actor) { own.moments[count - 1].seen.push(actor) }
+        if kind.class() == .War && seen.target is .Some(target) && !own.moments[count - 1].others.contains(target) { own.moments[count - 1].others.push(target) }
+    }
+    own
+}
+priv fn FeedPage.event_text(page: FeedPage, place: u64) -> value.Value<value.Text> { text_or(page.names, facts.politics.FEED_EVENT, place, NOT_A_READING) }
+/// The texts of the details of a row that are called so: "Chosen option".
+priv fn FeedPage.said(page: FeedPage, row: FeedRowSeen, what: str) -> Vec<value.Value<value.Text>> {
+    [page.event_text(row.place + step) for step in 1..std.num.max(row.count, 1) if words_of(text_or(page.names, facts.politics.FEED_KIND, row.place + step, NOT_A_READING)) == what]
+}
+
+/// What a moment says of itself. `side`: the country through whose eyes it is told; none for news that several have seen, unless one of
+/// them was chosen.
+priv struct MomentTold { item: value.Value<value.Text>, art: Option<value.Art>, side: Option<u32>, description: Option<value.Value<value.Text>>, chosen: Option<value.Value<value.Text>>, offered: Vec<value.Value<value.Text>> }
+priv fn FeedPage.told(page: FeedPage, moment: Moment, side: Option<u32>) -> MomentTold {
+    let first = moment.rows[0]
+    let recipient: Option<FeedRowSeen> = .Some(first)
+    if moment.kind.class() == .News {
+        recipient = .None
+        if side is .Some(slot) { if moment.rows.find_index({ row => row.actor == .Some(slot) }) is .Some(at) { recipient = .Some(moment.rows[at]) } }
+    }
+    let content = recipient ?? first
+    let descriptions = page.said(content, "Description")
+    let answers: Vec<value.Value<value.Text>> = if recipient is .Some(row) { page.said(row, "Chosen option") } else { [] }
+    let told = MomentTold { item: page.event_text(content.place), art: page.names.arts[0][content.place].clone(), side, description: first_of(descriptions), chosen: first_of(answers), offered: [] }
+    let .Some(window) = page.window_of(moment, content, told.item) else { return told }
+    if page.event_text(window.place) is .Known(title) { told.item = .Known(title.clone()) }
+    if page.names.arts[0][window.place] is .Some(art) { told.art = .Some(art.clone()) }
+    if first_of(page.said(window, "Description")) is .Some(.Known(text)) { told.description = .Some(.Known(text.clone())) }
+    if recipient is .Some(_) { told.offered = page.said(window, "Option offered") }
+    told
+}
+priv fn first_of(texts: [value.Value<value.Text>]) -> Option<value.Value<value.Text>> { if texts.is_empty() { .None } else { .Some(texts[0].clone()) } }
+/// The only window that the country of a row had open in that hour under the same title; without a title, the only one while it had no other
+/// event.
+priv fn FeedPage.window_of(page: FeedPage, moment: Moment, content: FeedRowSeen, item: value.Value<value.Text>) -> Option<FeedRowSeen> {
+    if moment.kind.class() == .War || (moment.kind.class() == .News && content.actor is .None) { return .None }
+    let title: Option<str> = if item is .Known(own) { .Some(own.text().to_owned()) } else { .None }
+    if title is .None {
+        let count: u64 = 0
+        for row in page.rows { if row.hour == moment.hour && row.actor == content.actor && row.kind is .Some(kind) && kind.class() != .War { count += 1 } }
+        if count != 1 { return .None }
+    }
+    let found: Option<FeedRowSeen> = .None
+    for window in page.windows {
+        if window.hour != moment.hour || window.actor != content.actor { continue }
+        if title is .Some(own) && words_of(page.event_text(window.place)) != own { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(window)
+    }
+    found
+}
+
+/// Whose news it is: the only country that saw it, or the chosen one if it did.
+priv fn news_side(moment: Moment, chosen: Option<[views.shared.CountryStay]>, tenures: facts.shared.Tenures) -> Option<u32> {
+    let .Some(stays) = chosen else { return if moment.seen.len() == 1 { .Some(moment.seen[0]) } else { .None } }
+    for slot in moment.seen {
+        if stays.any({ stay => stay.slot == slot && stay.first <= moment.hour && moment.hour <= stay.last }) && tenures.only_tag(slot, moment.hour) is .Some(_) { return .Some(slot) }
+    }
+    .None
+}
+/// The name of the country that had the slot then, and why it has none.
+priv fn name_then(on: views.shared.Ground, slot: u32, hour: i32) -> (str, Option<value.Reason>) needs { facts.kit.Content } {
+    let name = views.shared.who_held(on, slot, hour).name
+    (words_of(name), if name.reason() is .Some(why) { .Some(why.to_owned()) } else { .None })
+}
+/// "Germany Declares War On Poland". What happened to several countries counts them.
+priv fn moment_title(moment: Moment, told: MomentTold, on: views.shared.Ground) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if moment.kind.class() != .War { return told.item.clone() }
+    let lack: Option<value.Reason> = .None
+    let own: str = ""
+    if told.side is .Some(slot) {
+        let (name, why) = name_then(on, slot, moment.hour)
+        own = name
+        lack = why
+    } else { lack = .Some(value.Reason.of("The recording names no country here")) }
+    let others: Vec<str> = []
+    for slot in moment.others {
+        let (name, why) = name_then(on, slot, moment.hour)
+        others.push(name)
+        // Of several only the last kind of title names each.
+        if lack is .None && (moment.others.len() == 1 || names_all(moment.kind, told)) { lack = why }
+    }
+    let them: str = if others.len() == 1 { others[0].clone() } else { "${others.len()} Countries" }
+    let is_alone = others.is_empty()
+    let words: str = match moment.kind {
+        .WarDeclared => if is_alone { "$own Declares War" } else { "$own Declares War On $them" }
+        .WarStarted => if is_alone { "War: $own" } else { "War: $own Against $them" }
+        .JoinedWar => if is_alone { "$own Joins A War" } else { "$own Joins The War Against $them" }
+        .Peace => if is_alone { "Peace: $own" } else { "Peace: $own And $them" }
+        _ => {
+            let kind = moment.kind.switch().label
+            if told.item.measured() is .Some(item) { "$kind: ${item.text()}" } else if is_alone { "$kind: $own" } else { "$kind: $own · ${std.text.join(others, ", ")}" }
+        }
+    }
+    let read = try value.Text.of(words)
+    let .Ok(text) = read else { return value.not_recorded(value.Reason.of(NOT_A_READING)) }
+    if lack is .Some(why) { .Part { value: text, reason: why, bound: .Partial } } else { .Known(text) }
+}
+priv fn names_all(kind: facts.politics.FeedKind, told: MomentTold) -> bool { !(kind is .WarDeclared | .WarStarted | .JoinedWar | .Peace) && told.item.is_absent() }
+/// The options as the event's window shows them, and which was chosen.
+priv fn MomentTold.options(told: MomentTold, is_news: bool) -> Vec<facts.politics.EventOption> {
+    if is_news {
+        if told.chosen is .Some(answer) { return [facts.politics.EventOption { text: shown_text(answer), is_chosen: true }] }
+        return if told.offered.len() == 1 { [facts.politics.EventOption { text: shown_text(told.offered[0]), is_chosen: false }] } else { [] }
+    }
+    let options: Vec<facts.politics.EventOption> = []
+    let chosen: Option<str> = if told.chosen is .Some(answer) && answer.measured() is .Some(own) { .Some(own.text().to_owned()) } else { .None }
+    let is_listed = false
+    for own in told.offered {
+        let word: Option<str> = if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
+        if word == chosen { is_listed = true }
+        options.push(facts.politics.EventOption { text: shown_text(own), is_chosen: chosen is .Some(_) && word == chosen })
+    }
+    if told.chosen is .Some(answer) && !is_listed { options.push(facts.politics.EventOption { text: shown_text(answer), is_chosen: true }) }
+    options
+}
+
+/// The columns of a feed, which nobody sees as columns: the widget draws a day's list or cards from them.
+priv struct FeedColumns {
+    date: widget.table.Col<widget.table.Moment>, title: widget.table.Col<widget.table.Who>, actor: widget.table.Col<widget.table.Who>, chosen: widget.table.Col<widget.table.Words>
+    targets: widget.table.Col<widget.table.Listed<widget.table.Who>>, seen: widget.table.Col<widget.table.Listed<widget.table.Who>>, kind: widget.table.Col<widget.table.Words>
+}
+priv fn no_such(why: str) -> value.Value<value.number.Fixed> { value.not_applicable(value.Reason.of(why)) }
+priv fn FeedColumns.of(mut table: widget.table.Builder) -> FeedColumns {
+    let date = table.dates("date", "Date")
+    table.columns[date.at].visibility = .Hidden
+    let (title, actor) = (table.names(widget.table.FEED_TITLE, "Event"), table.names(widget.table.FEED_ACTOR, "Country"))
+    table.fill(actor, no_such("World news names no single country"))
+    let chosen = table.words(widget.table.FEED_CHOSEN, "Chosen")
+    table.fill(chosen, no_such("No option chosen was recorded for this event"))
+    let (targets, seen) = (table.flags(widget.table.FEED_TARGETS, "Countries"), table.flags(widget.table.FEED_SEEN, "Seen By"))
+    table.fill(targets, no_such("This moment names no other country"))
+    table.fill(seen, no_such("Only world news is seen by countries"))
+    let kind = table.words(widget.table.FEED_KIND, "Kind")
+    table.fill(kind, no_such("Country events, air ace events and world news are named by their title"))
+    FeedColumns { date, title, actor, chosen, targets, seen, kind }
+}
+fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows = every_row(work.page(0)?.answer)
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let read = FeedPage.of(work.page(0)?, move names)
+    let tag: Option<str> = options.single_country()
+    if tag is .None && options.country(views.shared.FOLLOW) is .Some(own) { tag = .Some(own.to_owned()) }
+    // The hours of the chosen country, if its tag means only one. A tag that means none or two sees no news.
+    let stays: Vec<views.shared.CountryStay> = []
+    if tag is .Some(own) {
+        let countries = views.shared.Work.country_stays(on, mut work, own, std.i32.MIN, on.hour())
+        if countries.len() == 1 { stays = countries[0].clone() }
+    }
+    let kinds = chosen_kinds(options)
+    let members: Vec<facts.kit.Span> = if (kinds.has(.JoinedFaction) || kinds.has(.LeftFaction)) && history_or_why(work, 0) is .Ok(spans) { spans.spans.clone() } else { [] }
+    let page = work.page(0)?
+    let table = views.shared.log_table(on, options, [], page)
+    table.spec.log = .Some(widget.table.LogLook { by_date: true, feed: .Some(look) })
+    let columns = FeedColumns.of(mut table)
+    table.spec.title = .Some("Event feed")
+    table.spec.has_head = false
+    table.spec.noun = .Some(("Event", "Events"))
+    for moment in read.moments {
+        let side: Option<u32> = if moment.kind.class() == .News { news_side(moment, if tag is .Some(_) { .Some(stays.view_of()) } else { .None }, on.tenures) } else { moment.rows[0].actor }
+        let told = read.told(moment, side)
+        if flag_of_change(moment, side, members, on) is .Some(art) { told.art = art }
+        table.push(moment_line(moment, told, columns, on))
+    }
+    let (newer, older) = around_page(page)
+    table.spec.paged = widget.table.Paged.of(newer, older)
+    views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", false)?
+}
+/// How many moments are newer than those of the page, and how many older. A moment has several rows, so its place counts and not theirs.
+priv fn around_page(page: facts.kit.Page) -> (u64, u64) {
+    if page.rows.is_empty() { return (page.total, 0) }
+    let (least, most) = (page.rows[0].position, page.rows[0].position)
+    for row in page.rows {
+        least = std.num.min(least, row.position)
+        most = std.num.max(most, row.position)
+    }
+    (page.total.saturating_sub(most + 1), least)
+}
+/// The flag of the faction that a country joined or left, instead of the moment's own picture. The outer nothing: it is no such moment, or
+/// nobody knows of which faction the country was a member.
+priv fn flag_of_change(moment: Moment, side: Option<u32>, members: [facts.kit.Span], on: views.shared.Ground) -> Option<Option<value.Art>> needs { facts.kit.Content } {
+    if moment.kind != .JoinedFaction && moment.kind != .LeftFaction { return .None }
+    let slot = side?
+    let hour = if moment.kind == .LeftFaction { moment.hour.saturating_sub(1) } else { moment.hour }
+    let at = members.find_index({ span => span.key == slot.to_u64() && span.start <= hour && hour <= (span.end ?? std.i32.MAX) })?
+    .Some(faction_flag(members, on, members[at].lane, hour))
+}
+priv fn moment_line(moment: Moment, told: MomentTold, columns: FeedColumns, on: views.shared.Ground) -> widget.table.Line needs { facts.kit.Content } {
+    let title = moment_title(moment, told, on)
+    let line = widget.table.Line.new(moment.key)
+    line.at_hour(columns.date, moment.hour)
+    line.name(title)
+    line.put(columns.title, widget.table.Who { name: title, art: told.art.clone() })
+    if told.side is .Some(slot) { line.put(columns.actor, flag_held(on, slot, moment.hour)) }
+    let is_news = moment.kind.class() == .News
+    let note: Option<str> = if is_news && told.side is .None && !moment.seen.is_empty() { .Some("Select a recipient to see their response") } else { .None }
+    if note is .Some(why) { line.put(columns.chosen, widget.table.Words { text: value.not_applicable(value.Reason.of(why)) }) } else if told.chosen is .Some(answer) { line.put(columns.chosen, widget.table.Words { text: answer.clone() }) }
+    if moment.kind.class() == .War {
+        line.put(columns.targets, widget.table.Listed { items: [flag_held(on, slot, moment.hour) for slot in moment.others] })
+        line.put(columns.kind, widget.table.Words { text: own_words(moment.kind.switch().label) })
+        return line
+    }
+    if is_news { line.put(columns.seen, widget.table.Listed { items: [flag_held(on, slot, moment.hour) for slot in moment.seen] }) }
+    let heard: Vec<str> = [name_then(on, slot, moment.hour).0.clone() for slot in moment.seen]
+    let shown = facts.politics.EventShown {
+        is_news, is_offered: !told.offered.is_empty(), title: shown_text(told.item), description: if told.description is .Some(text) { shown_text(text) } else { .Err("The recording holds no description for this event") }
+        picture: shown_picture(told.art), options: told.options(is_news), note, seen: heard
+    }
+    line.info.detail = .Some(widget.table.Detail { window: facts.politics.EVENT_DETAIL.clone(), name: "Event", subject: shown.subject() })
+    line
+}

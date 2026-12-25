@@ -1,0 +1,344 @@
+/// Whether what a run counted goes on over a load without a break, although the run before had already gone past the hour of the save
+/// (Rust: `Readings::verified` in `recorder-forms/src/rewind.rs`). The save holds the end of its hour, and the new run reads that hour first. If
+/// the game's own counters did not go back, and what the tables count in that hour stands as the run before left it, then nothing was
+/// missed: the parent's hour is taken over like one that was read again.
+///
+/// Whatever is not there, not whole or not equal leaves the doubt that is told without this.
+namespace campaign.open
+
+/// What has to be looked at, for the datasets that count in it.
+@derive(Copy, Eq)
+priv enum Counting { Air, Bombing, Production, Lines, Refits, Months, Construction, Equipment, Power, Naval, Battles }
+priv const COUNTED: [(str, Counting); 20] = [
+    ("air.losses", Counting.Air), ("air.bombing", Counting.Bombing), ("air.bombing-totals", Counting.Bombing)
+    ("production.produced", Counting.Production), ("production.produced-types", Counting.Production), ("production.produced-models", Counting.Production)
+    ("production.spending", Counting.Production), ("wars.scoreboard", Counting.Production), ("production.lines", Counting.Lines), ("production.conversions", Counting.Lines)
+    ("naval.refit-history", Counting.Refits), ("production.spending-months", Counting.Months), ("production.spending-month-totals", Counting.Months)
+    ("production.construction", Counting.Construction), ("production.losses", Counting.Equipment), ("politics.power-spending", Counting.Power)
+    ("naval.losses", Counting.Naval), ("naval.sunk-classes", Counting.Naval), ("land.leader-choices", Counting.Battles), ("land.leader-career", Counting.Battles)
+]
+priv fn counting_of(dataset: str) -> Option<Counting> {
+    let at = COUNTED.find_index({ one => one.0 == dataset })?
+    .Some(COUNTED[at].1)
+}
+priv const MADE: [facts.kit.Table; 6] = [facts.kit.CLOCK, facts.kit.PRODUCED_VALUES, facts.kit.PRODUCTION_COVERAGE, facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.ROCKET_PRODUCTION_OUTPUT]
+priv const LINES: [facts.kit.Table; 2] = [facts.kit.PRODUCTION_LINES, facts.kit.PRODUCTION_LINE_CONVERSIONS]
+priv const SUNK: [facts.kit.Table; 3] = [facts.kit.SUNK_SHIPS, facts.kit.SUNK_CONVOYS, facts.kit.NAVAL_LOSS_TOTALS]
+/// The tables that it looks at. Logs are asked for apart (`LoadHour.none_born`).
+priv fn Counting.tables(counting: Counting) -> Vec<facts.kit.Table> {
+    let own: Vec<facts.kit.Table> = match counting {
+        .Air => [facts.kit.AIR_NAVAL_PATROL_HISTORIES, facts.kit.AIR_LOSS_TOTALS]
+        .Bombing => [facts.kit.BOMBING_TOTALS]
+        .Production | .Lines | .Naval => []
+        .Refits => [facts.kit.NAVAL_REFIT_PROGRESS, facts.kit.NAVAL_REFIT_SHIPS]
+        .Months => [facts.kit.DOCKYARD_REPAIR_RATES]
+        .Construction => [facts.kit.CLOCK, facts.kit.CONSTRUCTION_LINE_OUTPUT, facts.kit.CONSTRUCTION_SPEND]
+        .Equipment => [facts.kit.EQUIPMENT_LOSS_TOTALS, facts.kit.EQUIPMENT_LOSS_COVERAGE, facts.kit.EQUIPMENT_DESTRUCTION, facts.kit.SHIP_LOSSES, facts.kit.LEND_LEASE_EQUIPMENT]
+        .Power => [facts.kit.COUNTRIES, facts.kit.POLITICS_CAPTURE_COVERAGE, facts.kit.COUNTRY_POWER_CHANGES]
+        .Battles => [facts.kit.LEADER_BATTLE_TOTALS, facts.kit.LAND_COMBAT_DETAILS, facts.kit.NAVAL_COMBAT_DETAILS]
+    }
+    if counting is .Production | .Lines | .Refits | .Months | .Equipment { for table in MADE { own.push(table.clone()) } }
+    if counting is .Lines | .Refits { for table in LINES { own.push(table.clone()) } }
+    if counting is .Naval | .Equipment { for table in SUNK { own.push(table.clone()) } }
+    own
+}
+
+/// A log's rows of one hour, or that nobody can say.
+priv struct Born { table: u16, is_whole: bool, log: record.hour.LogAt, why: str }
+/// The hour of a save as the run before it has it, with the hour before that one, and as the new run has it.
+priv struct LoadHour { hour: i32, before: facts.kit.Tables, earlier: facts.kit.Tables, loaded: facts.kit.Tables, earlier_logs: Vec<Born>, loaded_logs: Vec<Born> }
+
+/// The hour of the save as the run before it has it, or as the new one has it.
+priv fn LoadHour.tables(held: LoadHour, is_new: bool) -> view facts.kit.Tables from { held } { if is_new { held.loaded } else { held.earlier } }
+priv fn LoadHour.logs(held: LoadHour, is_new: bool) -> [Born] from { held } { if is_new { held.loaded_logs.view_of() } else { held.earlier_logs.view_of() } }
+
+/// Whether what a dataset counts goes on from the parent's end of the join's hour. False also when it cannot be told.
+fn Ground.goes_on(ground: Ground, dataset: str, join: record.hour.Join) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(counting) = counting_of(dataset) else { return false }
+    let .Some(parent) = ground.on.run(join.parent) else { return false }
+    let .Some(child) = ground.on.run(join.child) else { return false }
+    let (old, new): (view record.file.RunDirectory, view record.file.RunDirectory) = (parent.directory, child.directory)
+    let hour = join.hour
+    if old.through <= hour || old.first >= hour || new.first != hour || (new.start.loaded is .Some(loaded) && loaded != hour) { return false }
+    if !ground.on.counters_go_on(parent, child, hour) { return false }
+    let fields: Vec<facts.kit.Field> = []
+    for table in counting.tables() { for field in table.every_field() { fields.push(field) } }
+    let wanted = facts.kit.wanted(fields)
+    let read = try ground.load_hour(wanted, counting, parent, child, hour)
+    if read is .Ok(held) { held.matches(counting) } else { false }
+}
+priv fn Ground.load_hour(ground: Ground, wanted: [facts.kit.Wanted], counting: Counting, parent: record.file.Run, child: record.file.Run, hour: i32) -> LoadHour needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (old, new) = (parent.directory.run, child.directory.run)
+    let (before, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: old, hour: hour - 1 })?
+    let (earlier, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: old, hour })?
+    let (loaded, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: new, hour })?
+    let logs: Vec<facts.kit.Table> = match counting {
+        .Air => [facts.kit.AIR_LOSS_EVENTS]
+        .Bombing => [facts.kit.BUILDING_BOMBING_DAMAGE]
+        .Power => [facts.kit.POWER_SPEND_PAYMENTS, facts.kit.POWER_SPEND_DAYS, facts.kit.POWER_SPEND_GAINS]
+        _ => []
+    }
+    let (earlier_logs, loaded_logs): (Vec<Born>, Vec<Born>) = ([], [])
+    for log in logs {
+        earlier_logs.push(born_in(ground.on, parent, log, hour)?)
+        loaded_logs.push(born_in(ground.on, child, log, hour)?)
+    }
+    LoadHour { hour, before, earlier, loaded, earlier_logs, loaded_logs }
+}
+priv fn born_in(on: record.file.Recording, run: record.file.Run, table: facts.kit.Table, hour: i32) -> Born needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let id: record.file.TableId = .Recorded(table.id)
+    let at = record.file.RunHour { run: run.directory.run, hour }
+    let .Some(directory) = run.directory.table(id) else { return Born { table: table.id, is_whole: false, log: record.hour.log_at(on, id, at, 0, 0), why: "" } }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let from = on.born_by(directory, hour, false, mut unpacker)?
+    let to = on.born_by(directory, hour, true, mut unpacker)?
+    let standing = directory.standing_at(hour)
+    Born { table: table.id, is_whole: standing == .Complete, log: record.hour.log_at(on, id, at, from, to), why: if standing is .Unavailable(reason) { run.word(reason) } else { "" } }
+}
+
+priv fn LoadHour.matches(held: LoadHour, counting: Counting) -> bool {
+    match counting {
+        .Air => held.air()
+        .Bombing => is_empty_log(held.earlier_logs, facts.kit.BUILDING_BOMBING_DAMAGE) && same(held.before, held.earlier, facts.kit.BOMBING_TOTALS) && held.began_anew(facts.kit.BUILDING_BOMBING_DAMAGE) && is_empty(held.loaded, facts.kit.BOMBING_TOTALS)
+        .Production => held.production()
+        .Lines => held.lines()
+        .Refits => held.lines() && same(held.earlier, held.loaded, facts.kit.NAVAL_REFIT_PROGRESS) && same(held.earlier, held.loaded, facts.kit.NAVAL_REFIT_SHIPS)
+        .Months => held.production() && same(held.earlier, held.loaded, facts.kit.DOCKYARD_REPAIR_RATES)
+        .Construction => held.construction()
+        .Equipment => held.production() && held.naval() && held.equipment()
+        .Power => held.power()
+        .Naval => held.naval()
+        .Battles => same(held.before, held.earlier, facts.kit.LEADER_BATTLE_TOTALS) && same(held.earlier, held.loaded, facts.kit.LAND_COMBAT_DETAILS) && same(held.earlier, held.loaded, facts.kit.NAVAL_COMBAT_DETAILS) && is_empty(held.loaded, facts.kit.LEADER_BATTLE_TOTALS)
+    }
+}
+
+/// Whether a table is whole at both hours and has the same rows with the same cells.
+fn same(a: facts.kit.Tables, b: facts.kit.Tables, table: facts.kit.Table) -> bool {
+    let (one, other) = (a.at(table), b.at(table))
+    if !one.complete() || !other.complete() { return false }
+    let (rows, others) = (one.rows(), other.rows())
+    if rows.len() != others.len() { return false }
+    let fields = table.every_field()
+    for at in 0..rows.len() {
+        if one.key(rows[at]) != other.key(others[at]) { return false }
+        for field in fields { if !same_cell(one, rows[at], other, others[at], field) { return false } }
+    }
+    true
+}
+priv fn same_cell(one: facts.kit.TableAt, row: u32, other: facts.kit.TableAt, place: u32, field: facts.kit.Field) -> bool {
+    if one.recorded(field, row) != other.recorded(field, place) { return false }
+    if field.is_number() { one.number(field, row) == other.number(field, place) } else { one.bytes(field, row) == other.bytes(field, place) }
+}
+priv fn is_empty(tables: facts.kit.Tables, table: facts.kit.Table) -> bool { tables.at(table).complete() && tables.at(table).rows().is_empty() }
+priv fn is_empty_log(logs: [Born], table: facts.kit.Table) -> bool { logs.any({ log => log.table == table.id && log.is_whole && log.log.standing == .Complete && log.log.rows.is_empty() }) }
+/// Whether the new run says of a log that it only began to listen within this hour.
+priv fn LoadHour.began_anew(held: LoadHour, table: facts.kit.Table) -> bool { held.loaded_logs.any({ log => log.table == table.id && log.why == "event ledger first/branch/recovery interval is partial" }) }
+/// The number in the row with a key, if the table is whole.
+priv fn number_at(tables: facts.kit.Tables, table: facts.kit.Table, field: facts.kit.Field, high: u64, low: u64) -> Option<i64> {
+    if !tables.at(table).complete() { return .None }
+    tables.at(table).number(field, tables.at(table).find(high, low)?)
+}
+/// Whether all rows of a table hold these numbers, and the table is whole.
+priv fn all_are(tables: facts.kit.Tables, table: facts.kit.Table, wanted: [(facts.kit.Field, i64)]) -> bool {
+    tables.at(table).complete() && tables.at(table).rows().all({ row => wanted.all({ one => tables.at(table).number(one.0, row) == .Some(one.1) }) })
+}
+
+priv const SAVED_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+priv const POLITICAL: facts.kit.Field = facts.kit.COUNTRIES.field("political_power_raw")
+priv const COMMAND: facts.kit.Field = facts.kit.COUNTRIES.field("command_power_raw")
+priv const EPOCH: facts.kit.Field = facts.kit.POLITICS_CAPTURE_COVERAGE.field("epoch")
+priv const SINCE: facts.kit.Field = facts.kit.POLITICS_CAPTURE_COVERAGE.field("since_hour")
+priv const THROUGH: facts.kit.Field = facts.kit.POLITICS_CAPTURE_COVERAGE.field("through_hour")
+priv const STREAMS: facts.kit.Field = facts.kit.POLITICS_CAPTURE_COVERAGE.field("streams")
+priv const INSTANCE: facts.kit.Field = facts.kit.POLITICS_CAPTURE_COVERAGE.field("instance")
+priv fn LoadHour.power(held: LoadHour) -> bool {
+    for is_new in [false, true] {
+        if !is_empty(held.tables(is_new), facts.kit.COUNTRY_POWER_CHANGES) { return false }
+        for log in [facts.kit.POWER_SPEND_PAYMENTS, facts.kit.POWER_SPEND_DAYS, facts.kit.POWER_SPEND_GAINS] { if !is_empty_log(held.logs(is_new), log) { return false } }
+    }
+    let (old, new) = (held.earlier.at(facts.kit.COUNTRIES), held.loaded.at(facts.kit.COUNTRIES))
+    let (witness, restart) = (held.earlier.at(facts.kit.POLITICS_CAPTURE_COVERAGE), held.loaded.at(facts.kit.POLITICS_CAPTURE_COVERAGE))
+    if !old.complete() || !new.complete() || !witness.complete() || !restart.complete() { return false }
+    let (saved, current, prior, now) = (old.rows(), new.rows(), witness.rows(), restart.rows())
+    if saved.is_empty() || saved.len() != current.len() || saved.len() != prior.len() || saved.len() != now.len() { return false }
+    for at in 0..saved.len() {
+        let id = old.key(saved[at])
+        if new.key(current[at]) != id || witness.key(prior[at]) != id || restart.key(now[at]) != id { return false }
+        for field in [SAVED_SLOT, COMMAND, POLITICAL] { if old.number(field, saved[at]) != new.number(field, current[at]) { return false } }
+        if old.number(POLITICAL, saved[at]) is .None || witness.number(INSTANCE, prior[at]) != restart.number(INSTANCE, now[at]) { return false }
+        let since = witness.number(SINCE, prior[at]) ?? std.i64.MAX
+        if witness.number(THROUGH, prior[at]) != .Some(held.hour.to_i64()) || since >= held.hour.to_i64() || (witness.number(STREAMS, prior[at]) ?? 0) & 3 != 3 { return false }
+        if (witness.number(EPOCH, prior[at]) ?? -2).saturating_add(1) != (restart.number(EPOCH, now[at]) ?? -9) { return false }
+        for field in [SINCE, THROUGH] { if restart.number(field, now[at]) != .Some(held.hour.to_i64()) { return false } }
+    }
+    true
+}
+
+priv const CHANNELS: u64 = 89
+/// The channels of the air history that its row holds apart from the others, in the order of its columns.
+priv const APART: [u64; 9] = [43, 3, 10, 17, 51, 58, 44, 24, 65]
+priv fn channel(history: facts.kit.TableAt, row: u32, channel: u64) -> Option<i64> {
+    let (.Some(menu), .Some(scenario)) = (history.bytes(MENU, row), history.bytes(SCENARIO, row)) else { return .None }
+    let (at, other): (u64, u64) = (0, 0)
+    let read: Result<Option<[i64; 80]>, record.Invalid> = try record.rows.Value.take(menu, mut at)
+    let apart: Result<Option<[i64; 7]>, record.Invalid> = try record.rows.Value.take(scenario, mut other)
+    let (.Ok(.Some(rest)), .Ok(.Some(seven))) = (read, apart) else { return .None }
+    if channel >= CHANNELS { return .None }
+    let place = APART.find_index({ held => held == channel })
+    if place is .Some(0) { return history.number(SHIPS_SUNK, row) }
+    if place is .Some(1) { return history.number(FIGHTERS_LOST, row) }
+    if place is .Some(held) { return .Some(seven[held - 2]) }
+    let before: u64 = 0
+    for held in APART { if held < channel { before += 1 } }
+    .Some(rest[channel - before])
+}
+priv const SHIPS_SUNK: facts.kit.Field = facts.kit.AIR_NAVAL_PATROL_HISTORIES.field("enemy_ships_sunk_raw")
+priv const FIGHTERS_LOST: facts.kit.Field = facts.kit.AIR_NAVAL_PATROL_HISTORIES.field("our_fighters_lost_raw")
+priv const SCENARIO: facts.kit.Field = facts.kit.AIR_NAVAL_PATROL_HISTORIES.field("scenario_channels")
+priv const MENU: facts.kit.Field = facts.kit.AIR_NAVAL_PATROL_HISTORIES.field("menu")
+/// Losses of one place and one channel in the hour.
+priv struct AirChange { country: u64, area: u64, day: u64, channel: u64, amount: i64 }
+priv fn LoadHour.air(held: LoadHour) -> bool {
+    if !held.began_anew(facts.kit.AIR_LOSS_EVENTS) || !is_empty(held.loaded, facts.kit.AIR_LOSS_TOTALS) || !held.earlier.at(facts.kit.AIR_LOSS_TOTALS).complete() { return false }
+    let .Some(place) = held.earlier_logs.find_index({ log => log.table == facts.kit.AIR_LOSS_EVENTS.id }) else { return false }
+    let events: view Born = held.earlier_logs[place]
+    if !events.is_whole || events.log.standing != .Complete || !same(held.earlier, held.loaded, facts.kit.AIR_NAVAL_PATROL_HISTORIES) { return false }
+    if events.log.rows.is_empty() { return same(held.before, held.earlier, facts.kit.AIR_LOSS_TOTALS) }
+    let changes: Vec<AirChange> = []
+    for row in 0..events.log.rows.len() {
+        let (hour, amount) = (event_number(events, "game_hour", row), event_number(events, "amount_raw", row))
+        if hour != held.hour.to_i64() || amount <= 0 { return false }
+        let base = event_number(events, "family_base", row)
+        let cause = event_number(events, "native_cause", row)
+        if base < 0 || cause < 0 { return false }
+        for channel in [base, base.saturating_add(cause)] {
+            let own = AirChange { country: event_number(events, "country", row).to_u64(), area: event_number(events, "region", row).to_u64(), day: event_number(events, "daily_slot", row).to_u64(), channel: channel.to_u64(), amount }
+            if changes.find_index({ one => one.country == own.country && one.area == own.area && one.day == own.day && one.channel == own.channel }) is .Some(at) { changes[at].amount = changes[at].amount.saturating_add(amount) } else { changes.push(own) }
+        }
+    }
+    let (now, then) = (held.earlier.at(facts.kit.AIR_NAVAL_PATROL_HISTORIES), held.before.at(facts.kit.AIR_NAVAL_PATROL_HISTORIES))
+    if !then.complete() { return false }
+    changes.all({ change =>
+        // The key: the country behind 72 bits, the region behind 40, the level behind 32 and the day.
+        let (high, low) = ((change.country << 8) | (change.area >> 24), (change.area << 40) | change.day)
+        let after: Option<i64> = if now.find(high, low) is .Some(row) { channel(now, row, change.channel) } else { .None }
+        let first: Option<i64> = if then.find(high, low) is .Some(row) { channel(then, row, change.channel) } else { .None }
+        after is .Some(late) && first is .Some(early) && late.saturating_sub(early) == change.amount
+    })
+}
+priv fn event_number(events: Born, name: str, row: u64) -> i64 { events.log.columns[facts.kit.AIR_LOSS_EVENTS.field(name).column.to_u64()].numbers[row] }
+
+priv const CLOCK_HOUR: facts.kit.Field = facts.kit.CLOCK.field("hour")
+priv const PRODUCTION_SAMPLE: facts.kit.Field = facts.kit.CLOCK.field("production_sample")
+priv const CONSTRUCTION_SAMPLE: facts.kit.Field = facts.kit.CLOCK.field("construction_sample")
+/// When something was sampled last, by the clock of an hour that is its own.
+priv fn sampled(tables: facts.kit.Tables, hour: i32, field: facts.kit.Field) -> Option<i64> {
+    let clock: view facts.kit.TableAt = tables.at(facts.kit.CLOCK)
+    let rows = clock.rows()
+    if !clock.complete() || rows.len() != 1 || clock.number(CLOCK_HOUR, rows[0]) != .Some(hour.to_i64()) { return .None }
+    clock.number(field, rows[0])
+}
+
+priv const AS_OF: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("as_of")
+priv const VALUES_SINCE: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("since")
+priv const LISTENED_SINCE: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("observation_since")
+priv const UNITS_UNKNOWN: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from")
+priv const SPENDING_UNKNOWN: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from")
+/// The key of the row that stands for the whole run in tables by country and something else.
+priv const WHOLE_RUN: u64 = 0xffff_ffff
+/// Two tables of produced values but for the row that says when they were read.
+priv fn same_values(a: facts.kit.Tables, b: facts.kit.Tables) -> bool {
+    let (one, other) = (a.at(facts.kit.PRODUCED_VALUES), b.at(facts.kit.PRODUCED_VALUES))
+    if !one.complete() || !other.complete() { return false }
+    let (rows, others): (Vec<u32>, Vec<u32>) = ([row for row in one.rows() if one.key(row).low >> 32 != WHOLE_RUN], [row for row in other.rows() if other.key(row).low >> 32 != WHOLE_RUN])
+    if rows.len() != others.len() { return false }
+    for at in 0..rows.len() {
+        if one.key(rows[at]) != other.key(others[at]) { return false }
+        for field in facts.kit.PRODUCED_VALUES.every_field() { if !same_cell(one, rows[at], other, others[at], field) { return false } }
+    }
+    true
+}
+/// The first number in the rows of the run's own country number.
+priv fn of_run(tables: facts.kit.Tables, field: facts.kit.Field) -> Option<i64> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    if !table.complete() { return .None }
+    for row in table.rows() { if table.key(row).low >> 32 == WHOLE_RUN { return table.number(field, row) } }
+    .None
+}
+priv fn LoadHour.production(held: LoadHour) -> bool {
+    let hour = held.hour.to_i64()
+    let .Some(read) = of_run(held.earlier, AS_OF) else { return false }
+    let is_current = read == hour || (read < hour && sampled(held.earlier, held.hour, PRODUCTION_SAMPLE) == .Some(read) && sampled(held.loaded, held.hour, PRODUCTION_SAMPLE) == .Some(hour))
+    if !is_current || !same_values(held.earlier, held.before) { return false }
+    for table in [facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.PRODUCTION_COVERAGE, facts.kit.PRODUCTION_TOTALS, facts.kit.ROCKET_PRODUCTION_OUTPUT] { if !same(held.before, held.earlier, table) { return false } }
+    for source in 0..2u64 {
+        for is_new in [false, true] {
+            let tables: view facts.kit.Tables = held.tables(is_new)
+            // The key: the country behind 8 bits, and where the output comes from.
+            let low = (WHOLE_RUN << 8) | source
+            let .Some(since) = number_at(tables, facts.kit.PRODUCTION_COVERAGE, LISTENED_SINCE, 0, low) else { return false }
+            if number_at(tables, facts.kit.PRODUCTION_COVERAGE, UNITS_UNKNOWN, 0, low) is .Some(_) || number_at(tables, facts.kit.PRODUCTION_COVERAGE, SPENDING_UNKNOWN, 0, low) is .Some(_) { return false }
+            if if is_new { since != hour } else { since > read } { return false }
+        }
+    }
+    if of_run(held.loaded, VALUES_SINCE) != .Some(hour) || of_run(held.loaded, AS_OF) != .Some(hour) { return false }
+    let (output, totals, rockets) = (facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.PRODUCTION_TOTALS, facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    all_are(held.loaded, output, [(output.field("since_hour"), hour), (output.field("units"), 0), (output.field("exact"), 1), (output.field("spent_raw"), 0)])
+        && all_are(held.loaded, totals, [(totals.field("units"), 0), (totals.field("spent"), 0)])
+        && all_are(held.loaded, rockets, [(rockets.field("since_hour"), hour), (rockets.field("units"), 0), (rockets.field("spent_raw"), 0), (rockets.field("exact"), 1), (rockets.field("units_exact"), 1)])
+}
+priv fn LoadHour.lines(held: LoadHour) -> bool { held.production() && same(held.before, held.earlier, facts.kit.PRODUCTION_LINE_CONVERSIONS) && same(held.earlier, held.loaded, facts.kit.PRODUCTION_LINES) }
+
+priv fn LoadHour.construction(held: LoadHour) -> bool {
+    let hour = held.hour.to_i64()
+    let .Some(read) = sampled(held.earlier, held.hour, CONSTRUCTION_SAMPLE) else { return false }
+    if read > hour || (read != hour && sampled(held.before, held.hour - 1, CONSTRUCTION_SAMPLE) != .Some(read)) || sampled(held.loaded, held.hour, CONSTRUCTION_SAMPLE) != .Some(hour) { return false }
+    if !same(held.before, held.earlier, facts.kit.CONSTRUCTION_LINE_OUTPUT) || !same(held.before, held.earlier, facts.kit.CONSTRUCTION_SPEND) { return false }
+    let (output, spend) = (facts.kit.CONSTRUCTION_LINE_OUTPUT, facts.kit.CONSTRUCTION_SPEND)
+    let nothing: Vec<(facts.kit.Field, i64)> = [(output.field("since_hour"), hour), (output.field("exact"), 1)]
+    for name in ["linked", "ticks", "repair_ticks", "construction_raw", "repair_raw", "bank_raw", "instant_raw", "carry_raw"] { nothing.push((output.field(name), 0)) }
+    all_are(held.loaded, output, nothing) && all_are(held.loaded, spend, [(spend.field("total"), 0), (spend.field("unknown"), 0)])
+}
+
+priv const COUNTED_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("counted_from")
+priv const KNOWN: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("known")
+priv const LOST_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("lost_from")
+priv fn LoadHour.naval(held: LoadHour) -> bool {
+    if !same(held.before, held.earlier, facts.kit.NAVAL_LOSS_TOTALS) || !same(held.earlier, held.loaded, facts.kit.SUNK_SHIPS) || !same(held.earlier, held.loaded, facts.kit.SUNK_CONVOYS) { return false }
+    let hour = held.hour.to_i64()
+    for is_new in [false, true] {
+        let table: view facts.kit.TableAt = held.tables(is_new).at(facts.kit.NAVAL_LOSS_TOTALS)
+        if !table.complete() { return false }
+        // The key: the slot behind 48 bits, the country behind 16, whose loss it is behind 8, and the kind.
+        for kind in 0..2u64 {
+            let own = table.rows().find_index({ row => is_whole_run(table.key(row)) && table.key(row).low & 0xff == kind })
+            let .Some(at) = own else { return false }
+            let row = table.rows()[at]
+            let .Some(since) = table.number(COUNTED_FROM, row) else { return false }
+            if table.number(KNOWN, row) != .Some(1) || since > hour || (is_new && since != hour) { return false }
+            if !table.recorded(LOST_FROM, row) || table.number(LOST_FROM, row) is .Some(_) { return false }
+        }
+    }
+    let table: view facts.kit.TableAt = held.loaded.at(facts.kit.NAVAL_LOSS_TOTALS)
+    table.rows().all({ row => slot_of_loss(table.key(row)) == WHOLE_RUN })
+}
+priv fn slot_of_loss(key: record.file.Key) -> u64 { ((key.high << 16) | (key.low >> 48)) & 0xffff_ffff }
+priv fn is_whole_run(key: record.file.Key) -> bool { slot_of_loss(key) == WHOLE_RUN && (key.low >> 16) & 0xffff_ffff == WHOLE_RUN }
+
+priv const DRAIN: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain")
+priv const DRAIN_STATE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain_state")
+priv const WITHHELD_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("withheld_from")
+priv fn LoadHour.equipment(held: LoadHour) -> bool {
+    for is_new in [false, true] {
+        let (state, why): (i64, str) = if is_new { (1, "equipment destruction first/branch interval is partial") } else { (0, "") }
+        let table: view facts.kit.TableAt = held.tables(is_new).at(facts.kit.EQUIPMENT_LOSS_COVERAGE)
+        if !table.complete() { return false }
+        let .Some(row) = table.find(0, (WHOLE_RUN << 32) | WHOLE_RUN) else { return false }
+        if table.number(DRAIN_STATE, row) != .Some(state) || !table.recorded(WITHHELD_FROM, row) || table.number(WITHHELD_FROM, row) is .Some(_) { return false }
+        let .Some(told) = table.bytes(DRAIN, row) else { return false }
+        if told != std.bytes.of_str(why) { return false }
+    }
+    is_empty(held.earlier, facts.kit.EQUIPMENT_DESTRUCTION) && is_empty(held.earlier, facts.kit.SHIP_LOSSES) && same(held.before, held.earlier, facts.kit.EQUIPMENT_LOSS_TOTALS)
+        && same(held.earlier, held.loaded, facts.kit.LEND_LEASE_EQUIPMENT) && held.loaded.at(facts.kit.EQUIPMENT_LOSS_TOTALS).complete()
+}

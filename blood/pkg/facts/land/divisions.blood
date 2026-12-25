@@ -1,0 +1,272 @@
+/// Divisions with medals at an hour, and what a division is called. All divisions that were ever seen, and the logs of what became of
+/// them, are in `division_choices.blood`, `division_log.blood` and `service_record.blood`.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+const DIVISION_ROSTER: facts.kit.Field = facts.kit.DIVISIONS.field("roster_owner")
+const DIVISION_LENDER: facts.kit.Field = facts.kit.DIVISIONS.field("expeditionary_owner")
+const DIVISION_TEMPLATE: facts.kit.Field = facts.kit.DIVISIONS.field("template")
+const DIVISION_UNREVEALED: facts.kit.Field = facts.kit.DIVISIONS.field("reveal_skip")
+const HISTORY_AVAILABLE: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("available")
+const HISTORY_AMOUNT: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("amount")
+const HISTORY_MEDAL: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("medal_token")
+const HISTORY_DEFINITION: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("medal_definition")
+const HISTORY_ENABLED: facts.kit.Field = facts.kit.DIVISION_HISTORY.field("medal_enabled")
+const STATUS_CASUALTIES: facts.kit.Field = facts.kit.DIVISION_STATUS.field("career_counter")
+const STATUS_NAME: facts.kit.Field = facts.kit.DIVISION_STATUS.field("name")
+const STATUS_NAMING: facts.kit.Field = facts.kit.DIVISION_STATUS.field("naming")
+const STATUS_EXPERIENCE: facts.kit.Field = facts.kit.DIVISION_STATUS.field("experience")
+const INPUT_MANPOWER: facts.kit.Field = facts.kit.DIVISION_LAND_INPUTS.field("manpower")
+
+const UNPLACED_DIVISIONS: str = "Some divisions are not ranked because their history or their country is not known at this hour"
+const NO_CASUALTIES: str = "The division's casualties taken were not recorded at this hour"
+const NO_EXPERIENCE: str = "The division's experience was not recorded at this hour"
+const NO_DIVISION_MEN: str = "The division's manpower was not recorded at this hour"
+const UNREAD_NAME: str = "This division's name could not be read from the recording"
+
+/// A key of `DivisionHistory`: the division, the list and the place in it.
+fn history_place(key: record.file.Key) -> (u64, u8, u32) { ((key.high << 30) | (key.low >> 34), ((key.low >> 32) & 3).to_u8(), key.low.to_u32()) }
+/// The country that a division counts for: the one that lent it, if any.
+fn division_owner(divisions: facts.kit.TableAt, row: u32) -> u32 {
+    let lender = divisions.number(DIVISION_LENDER, row) ?? 0
+    if lender > 0 && lender <= std.i32.MAX.to_i64() { lender.to_u32() } else { or_zero(divisions.number(DIVISION_ROSTER, row)) }
+}
+
+/// The name of a division as its status has it in bytes of their own: the one that the game had ready, or the operands that it makes one
+/// from.
+fn division_called(division: u64, name: Option<[u8]>, naming: Option<[u8]>) -> Result<str, str> needs { facts.kit.Content } {
+    if name is .Some(bytes) {
+        let read: Result<Option<Vec<u8>>, record.Invalid> = value_in(bytes)
+        return match read {
+            .Ok(.Some(ready)) => said_name(ready, "Division cached name")
+            .Ok(.None) => .Err("Name of division status unavailable for division $division: guarded read or name arena refusal")
+            .Err(_) => .Err(UNREAD_NAME)
+        }
+    }
+    let .Some(bytes) = naming else { return .Err("Division name and naming operands were not recorded") }
+    let read: Result<Option<record.tables.base.NameOperands>, record.Invalid> = value_in(bytes)
+    match read {
+        .Err(_) => .Err(UNREAD_NAME)
+        .Ok(.None) => .Err("Naming of division status unavailable for division $division: guarded read or arena shortage")
+        .Ok(.Some(own)) => {
+            if !own.custom.is_empty() && (own.programmatic == 0 || own.group.is_empty()) { return said_name(own.custom, "Custom division name") }
+            if own.kind != 0 { return .Err("name type ${own.kind} is not an Army naming form") }
+            group_name(own.group, own.order, own.ordered != 0)
+        }
+    }
+}
+/// The name that a group of names gives by a number: `3. Panzer-Division`.
+fn group_name(group: [u8], order: i32, ordered: bool) -> Result<str, str> needs { facts.kit.Content } {
+    let made = facts.kit.Content.division_name_group(group, order, ordered)?
+    if game.text.trim(made).is_empty() { .Err("Generated division name is empty") } else { .Ok(made) }
+}
+fn said_name(bytes: [u8], what: str) -> Result<str, str> {
+    let .Some(text) = utf8(bytes) else { return .Err("$what is not valid UTF-8 text") }
+    if game.text.trim(text).is_empty() { .Err("$what is empty") } else { .Ok(text) }
+}
+/// A name, or what stands in for it with the reason.
+fn name_or(name: Result<str, str>, instead: Option<str>) -> value.Value<value.Text> {
+    match name {
+        .Ok(own) => value.text_or(.Some(own.clone()), value.Reason.of("Division name is blank"))
+        .Err(why) => {
+            if instead is .Some(other) && (try value.Text.of(other)) is .Ok(text) { return .Part { value: text, reason: value.Reason.of(why), bound: .Partial } }
+            absent(why)
+        }
+    }
+}
+/// The same for a division that stands on the map at the hour of the tables. `unread`: why its status cannot be used.
+fn standing_name(tables: facts.kit.Tables, division: u64, unread: Option<str>, template: value.Value<value.Text>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let instead: Option<str> = if template.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
+    if unread is .Some(why) { return name_or(.Err(why.clone()), instead) }
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let .Some(row) = status.find(0, division) else { return name_or(.Err(NO_STATUS), instead) }
+    name_or(division_called(division, status.bytes(STATUS_NAME, row), status.bytes(STATUS_NAMING, row)), instead)
+}
+const NO_STATUS: str = "The division's status was not read at this hour"
+/// The row of a division's status when the recorder read it in this hour.
+fn status_row(status: facts.kit.TableAt, division: u64) -> Option<u32> {
+    let row = status.find(0, division)?
+    if status.witnessed(row) { .Some(row) } else { .None }
+}
+
+/// How experienced a division is per man, and the level that is, or why it is not known.
+struct Graded { experience: i64, level: Result<i32, str> }
+/// `thresholds`: the game's list, `experience_thresholds()`.
+fn graded(tables: facts.kit.Tables, division: u64, thresholds: Result<Vec<i64>, str>) -> Result<Graded, str> {
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let raw: Option<i64> = if status_row(status, division) is .Some(row) { status.number(STATUS_EXPERIENCE, row) } else { if !status.complete() { return .Err(status.stand.refused("The division's experience is").why) }; .None }
+    let .Some(experience) = raw else { return .Err(NO_EXPERIENCE) }
+    let inputs: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_LAND_INPUTS)
+    let .Some(row) = status_row(inputs, division) else { return .Err(if inputs.complete() { NO_DIVISION_MEN } else { inputs.stand.refused("The division's manpower is").why }) }
+    let parts: Option<Result<Vec<record.tables.domains.land.DivisionManpowerContributor>, record.Invalid>> = nested(inputs, INPUT_MANPOWER, row)
+    match parts {
+        .None => .Err(NO_DIVISION_MEN)
+        .Some(.Err(_)) => .Err("Division manpower could not be read from the recording")
+        .Some(.Ok(men)) => {
+            let amounts: Vec<i32> = [part.amount for part in men]
+            let each = game.model.division_career.normalized_experience(experience, game.model.division_career.manpower_sum(amounts))
+            .Ok(Graded { experience: each, level: level_of(each, thresholds) })
+        }
+    }
+}
+fn level_of(experience: i64, thresholds: Result<Vec<i64>, str>) -> Result<i32, str> {
+    if thresholds is .Err(why) { return .Err(why.clone()) }
+    let .Ok(steps) = thresholds else { return .Err("") }
+    match (try game.model.division_career.experience_level(steps, experience)) { .Ok(level) => .Ok(level), .Err(refused) => .Err(refused.why.clone()) }
+}
+fn experience_thresholds() -> Result<Vec<i64>, str> needs { facts.kit.Content } { facts.kit.Content.define_fixed5_list("NMilitary", "UNIT_EXP_LEVELS") }
+
+/// The picture of a medal. `definition`: its place in the game's files, as the award has it.
+fn medal_picture(definition: Option<i32>, token: str, short: str) -> Result<value.Art, str> needs { facts.kit.Content } {
+    let .Some(place) = definition else { return .Err("The award's medal definition was not recorded") }
+    let .Some(medal) = facts.kit.Content.medal(place, token)? else { return .Err("medal $token definition $place is absent from recorded content") }
+    let .Some(sprite) = medal.icon else { return .Err("The medal's definition names no icon") }
+    if sprite.is_empty() { .Err("The medal's definition names no icon") } else { .Ok(facts.shared.sprite_frame(sprite, medal.frame, short)) }
+}
+
+/// A medal that a division holds, and how often.
+@derive(Copy, Eq)
+struct MedalHeld { token: i32, definition: Option<i32>, count: u32 }
+/// The medals behind some rows of `DivisionHistory`, in the order in which each came first.
+fn medals_in(history: facts.kit.TableAt, rows: [u32]) -> Vec<MedalHeld> {
+    let held: Vec<MedalHeld> = []
+    for row in rows {
+        if (history.number(HISTORY_ENABLED, row) ?? 0) == 0 { continue }
+        let .Some(token) = history.small_number(HISTORY_MEDAL, row) else { continue }
+        let definition = history.small_number(HISTORY_DEFINITION, row)
+        if held.find_index({ medal => medal.token == token && medal.definition == definition }) is .Some(at) { held[at].count = held[at].count.saturating_add(1) } else { held.push(MedalHeld { token, definition, count: 1 }) }
+    }
+    held
+}
+
+priv const DECORATED_DECIMALS: [u8; 3] = [0, 5, 0]
+priv const DECORATED_IDS: u64 = 6
+
+fn decorated_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
+    if desk.holding().refused is .Some(why) { return .Some(why.clone()) }
+    for table in [facts.kit.DIVISIONS, facts.kit.DIVISION_HISTORY] { if !tables.at(table).complete() { return .Some(tables.at(table).stand.refused("Decorated divisions are")) } }
+    .None
+}
+
+/// `land.decorated-divisions`: the divisions that hold a medal, and below each of them its medals. The slot is the upper half of
+/// `RowKey.high`; the lower half is 0 for the division and else one more than the medal's place. `low` is the division.
+///
+/// Goes through the medals of the hour: about 0.3 ms late in a campaign.
+pub fn decorated(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if decorated_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, DECORATED_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, DECORATED_DECIMALS)
+    let history: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_HISTORY)
+    let divisions: view facts.kit.TableAt = tables.at(facts.kit.DIVISIONS)
+    let seats = Seats.at(tables, desk)
+    let thresholds = experience_thresholds()
+    let rows = history.rows()
+    let unplaced: u32 = 0
+    let next: u64 = 0
+    while next < rows.len() {
+        let (division, first_list, _) = history_place(history.key(rows[next]))
+        let first = next
+        while next < rows.len() && history_place(history.key(rows[next])).0 == division { next += 1 }
+        if first_list != game.model.division_career.HISTORY_SUMMARY { continue }
+        let available = (history.number(HISTORY_AVAILABLE, rows[first]) ?? 0) != 0
+        let medals = history.number(HISTORY_AMOUNT, rows[first]) ?? 0
+        if available && medals <= 0 { continue }
+        let .Some(own) = divisions.find(0, division) else { continue }
+        if (divisions.number(DIVISION_UNREVEALED, own) ?? 0) != 0 { continue }
+        if !available { unplaced += 1; continue }
+        let .Some(slot) = seats.of(division_owner(divisions, own)) else { unplaced += 1; continue }
+        if !which.takes_country(slot) { continue }
+        put_decorated(tables, division, slot, divisions.number(DIVISION_TEMPLATE, own) ?? 0, medals, thresholds, mut answer)
+        let awards: Vec<u32> = [row for row in rows.view_of()[first..next] if history_place(history.key(row)).1 == game.model.division_career.HISTORY_AWARDS]
+        let place: u64 = 0
+        for medal in medals_in(history, awards) {
+            place += 1
+            answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | place, low: division })
+            answer.push(0, .Known(medal.count.to_i64()))
+            answer.push(1, .Nothing)
+            answer.push(2, .Nothing)
+            for id in [facts.kit.NameId.Number(1), .Number(division), .Number(medal.token.to_u32().to_u64()), if medal.definition is .Some(of) { .Number(of.to_u32().to_u64()) } else { .Nothing }, .Nothing, .Nothing] { answer.ids.push(id) }
+        }
+    }
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(UNPLACED_DIVISIONS)) }
+    answer
+}
+priv fn put_decorated(tables: facts.kit.Tables, division: u64, slot: u32, template: i64, medals: i64, thresholds: Result<Vec<i64>, str>, mut answer: facts.kit.Answer) {
+    let status: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_STATUS)
+    let own = status_row(status, division)
+    let unread: facts.kit.NameId = .Nothing
+    if own is .None { unread = .Said(answer.say(.NotRecorded, value.Reason.of(if status.complete() { NO_STATUS } else { status.stand.refused("The division's status is").why }))) }
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: division })
+    answer.push(0, .Known(medals))
+    let level: facts.kit.NameId = .Nothing
+    match graded(tables, division, thresholds) {
+        .Ok(grade) => {
+            answer.push(1, .Known(grade.experience))
+            level = match grade.level { .Ok(own_level) => .Number(own_level.to_u64()), .Err(why) => .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+        }
+        .Err(why) => {
+            let said = answer.say(.NotRecorded, value.Reason.of(why))
+            answer.push_said(1, 0, said)
+            level = .Said(said)
+        }
+    }
+    let casualties: Option<i64> = if own is .Some(row) { status.number(STATUS_CASUALTIES, row) } else { .None }
+    answer.push(2, figure_or(casualties, unknown(if own is .None && !status.complete() { status.stand.refused("The division's casualties are").why } else { NO_CASUALTIES })))
+    for id in [facts.kit.NameId.Number(0), .Number(division), .Number(if template < 0 { 0 } else { template.to_u64() }), .Number(slot.to_u64()), unread, level] { answer.ids.push(id) }
+}
+const DECORATED_DESK: [facts.shared.DeskPart; 2] = [.Holding, .Vacant]
+/// What `graded` looks at.
+const GRADE_READS: [facts.kit.Field; 2] = [STATUS_EXPERIENCE, INPUT_MANPOWER]
+pub fn decorated_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(DECORATED_DESK), [
+        DIVISION_ROSTER, DIVISION_LENDER, DIVISION_TEMPLATE, DIVISION_UNREVEALED, HISTORY_AVAILABLE, HISTORY_AMOUNT, HISTORY_MEDAL, HISTORY_DEFINITION, HISTORY_ENABLED, STATUS_CASUALTIES
+    ], [field for field in GRADE_READS]])
+}
+pub fn decorated_name_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(DECORATED_DESK), [field for field in TEMPLATE_LOOKS], [STATUS_NAME, STATUS_NAMING, facts.shared.LITERAL]]) }
+
+/// Five texts: the division above a medal, the name, the template, the country and the level; two pictures: counter or medal, and flag.
+pub fn decorated_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 2)
+    for row in rows {
+        let at = row.to_u64() * DECORATED_IDS
+        let division = number_at(answer, at + 1)
+        if number_at(answer, at) == 1 {
+            names.texts[0].push(.Some(plain("$division")))
+            put_medal(tables, number_at(answer, at + 2).to_u32(), if is_number_at(answer, at + 3) { .Some(number_at(answer, at + 3).to_u32().to_i32()) } else { .None }, mut names)
+            for column in 2..5u64 { names.texts[column].push(.None) }
+            names.arts[1].push(.None)
+            continue
+        }
+        let (template, slot) = (number_at(answer, at + 2), number_at(answer, at + 3).to_u32())
+        let called = template_name(tables, tag_in(desk, slot), template)
+        names.texts[0].push(.None)
+        names.texts[1].push(.Some(standing_name(tables, division, said_at(answer, at + 4), called)))
+        names.texts[2].push(.Some(called))
+        names.arts[0].push(template_counter(tables, template))
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, tag_spots(3, .Some(1)), mut names)
+        names.texts[4].push(.Some(if said_at(answer, at + 5) is .Some(why) { absent(why) } else { level_name(number_at(answer, at + 5).to_i32()) }))
+    }
+    names
+}
+fn level_name(level: i32) -> value.Value<value.Text> needs { facts.kit.Content } { facts.kit.text_of(game.model.division_career.experience_level_key(level)) }
+/// The name of a medal as the second text, and its picture as the first one.
+priv fn put_medal(tables: facts.kit.Tables, token: u32, definition: Option<i32>, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    match template_word(tables, token) {
+        .Err(why) => {
+            names.texts[1].push(.Some(absent(why)))
+            names.arts[0].push(.None)
+        }
+        .Ok(key) => {
+            let called = facts.kit.text_of(key)
+            let short: str = if called.measured() is .Some(text) { text.text().to_owned() } else { key.clone() }
+            names.texts[1].push(.Some(called))
+            names.arts[0].push((medal_picture(definition, key, short)).ok())
+        }
+    }
+}
+/// `8589934700` for a division, `8589934700/m/1` for its first medal.
+pub fn decorated_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    if key.high.to_u32() == 0 { "${key.low}" } else { "${key.low}/m/${key.high.to_u32()}" }
+}

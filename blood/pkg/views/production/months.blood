@@ -1,0 +1,29 @@
+/// Dockyard Spending and Military Factory IC over time: a bar for each month, split by what the IC was spent on.
+namespace views.production
+
+const DOCKYARD_MONTHS_CHOOSE: str = "Choose a country to see its dockyard spending over time."
+const FACTORY_MONTHS_CHOOSE: str = "Choose a country to see its military factory IC over time."
+
+/// The lines of the running month, which tell the hours of the campaign, and the months as question 0; for both branches those of the air as
+/// question 1.
+fn ask_dockyard_months(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.lines(.SpendingMonths { scope: .Dockyards }, views.shared.chart_reach(options, on.room))
+    let _ = asks.rows_of_country(.SpendingMonthTotals { scope: .Dockyards }, options, on)
+}
+fn ask_factory_months(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let scope: facts.production.MonthScope = if options.choice(BRANCH) == AIR_BRANCH { .Air } else { .Land }
+    let _ = asks.lines(.SpendingMonths { scope }, views.shared.chart_reach(options, on.room))
+    let _ = asks.rows_of_country(.SpendingMonthTotals { scope }, options, on)
+    if options.choice(BRANCH) == BOTH_BRANCHES { let _ = asks.rows_of_country(.SpendingMonthTotals { scope: .Air }, options, on) }
+}
+priv fn months_look(measure: str, nothing: str, fixed: [str]) -> views.shared.MonthsLook {
+    views.shared.MonthsLook { measure: measure.clone(), unit: "IC", format: .Integer, nothing: nothing.clone(), absent: facts.production.NOTHING_THIS_MONTH.clone(), unread: .Some("$nothing Recorded"), fixed: .Some(fixed.to_vec()), names: .Some(.SpendingMonths { scope: .Dockyards }) }
+}
+fn dockyard_months(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    views.shared.month_bars(on, options, months_look("Dockyard IC Spent", NO_DOCKYARD_SPENDING, ["new", "refit", "repair", "unrecorded", "converted"]), [0], 0, mut work)?
+}
+fn factory_months(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let tables: Vec<u64> = if options.choice(BRANCH) == BOTH_BRANCHES { [0, 1] } else { [0] }
+    let look = months_look("Military Factory IC Spent", no_factory_ic(options.choice(BRANCH)), ["new", "refit", "unrecorded", "converted"])
+    views.shared.month_bars(on, options, look, tables, 0, mut work)?
+}

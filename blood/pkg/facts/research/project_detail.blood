@@ -1,0 +1,119 @@
+/// What the window with the details of a special project works out of recorded rows (Rust: `native-research/src/detail/project.rs`). Pure
+/// functions of rows that the window has read; none is called in a frame, only when the window is opened or its hour changes.
+namespace facts.research
+
+/// What the window opens for a project: the subject is the row's key, `project_key`.
+pub const PROJECT_DETAIL: str = "research:special-project"
+
+pub const VISIBILITY_ABSENT: str = "Where this scientist came from is not in the recording's game content"
+pub const VISIBILITY_MANY: str = "Scientist visibility: retained role origin identifies multiple bodies"
+priv const VISIBILITY_STATE: str = "Scientist retained visibility-template state is unavailable"
+priv const VISIBILITY_ORIGIN: str = "Scientist visibility: nonempty retained role has no recorded authored origin"
+priv const VISIBILITY_PATH: str = "Where this scientist came from could not be read from the recording"
+priv const FACILITY_SCALAR: str = "Facility speed lacks a required scalar"
+priv const FACILITY_ASSIGNMENTS: str = "Facility speed lacks its assignment occurrences"
+priv const FACILITY_SKILL: str = "Facility speed lacks an assigned scientist skill factor"
+priv const FACILITY_STATE: str = "Facility speed lacks a state modifier"
+priv const UNREAD_AT_CHOICE: str = "The project was not read at the choice hour, so its values then are not recorded"
+priv const UNPROVEN_PROJECT: str = "The project read at the choice hour is not proven to be this one"
+priv const OTHER_OWNER: str = "The project's owner is not this country at this iteration's hour"
+
+/// Whether a line of a project's history is its completion. `marker`: the handle of the game's word `UNSELECTED`, which stands there instead
+/// of a reward and an option.
+pub fn is_completion(row: record.tables.domains.projects.ProjectHistoryRow, marker: u32) -> bool { row.prototype_reward_handle == marker && row.option_handle == marker }
+/// The lines of one project in their order, as places in `rows`.
+pub fn history_of(rows: [record.tables.domains.projects.ProjectHistoryRow], owner: u32, project: u32) -> Vec<u32> {
+    let own: Vec<u32> = [at.to_u32() for at in 0..rows.len() if rows[at].owner == owner && rows[at].project == project]
+    own.sort_by_key { at => rows[at.to_u64()].ordinal }
+    own
+}
+/// Everything in a project's history that is no completion. `is_over`: it belongs to an attempt before the last completion. `history`: from
+/// `history_of`. Example: `for one in attempts(rows, history_of(rows, 62, 4), marker) { if !one.is_over { show(rows[one.row.to_u64()]) } }`.
+@derive(Copy, Eq)
+pub struct Attempt { pub is_over: bool, pub row: u32 }
+pub fn attempts(rows: [record.tables.domains.projects.ProjectHistoryRow], history: [u32], marker: u32) -> Vec<Attempt> {
+    let current: u64 = 0
+    for at in 0..history.len() { if is_completion(rows[history[at].to_u64()], marker) { current = at + 1 } }
+    [Attempt { is_over: at < current, row: history[at] } for at in 0..history.len() if !is_completion(rows[history[at].to_u64()], marker)]
+}
+
+/// What was read of a project at the hour of a choice: its definition, the hours of the readings of `Projects` and of `ProjectHistory` for its
+/// owner, its history then, and whether the owner was this country.
+pub struct ChoiceHour { pub definition: Option<u32>, pub projects_read: Option<i32>, pub history_read: Option<i32>, pub history: Vec<record.tables.domains.projects.ProjectHistoryRow>, pub owned: bool }
+/// Whether the project at the hour of a choice is the one whose history is listed now, or in which words it is not. `chosen`: a place in
+/// `listing`.
+pub fn same_project(listing: [record.tables.domains.projects.ProjectHistoryRow], chosen: u64, definition: u32, then: ChoiceHour, marker: u32) -> Option<str> {
+    if !then.owned { return .Some(OTHER_OWNER.clone()) }
+    let date = listing[chosen].date
+    if then.projects_read != .Some(date) { return .Some(UNREAD_AT_CHOICE.clone()) }
+    let count = then.history.len()
+    if then.definition != .Some(definition) || then.history_read != .Some(date) || count > listing.len() { return .Some(UNPROVEN_PROJECT.clone()) }
+    for at in 0..count { if then.history[at] != listing[at] { return .Some(UNPROVEN_PROJECT.clone()) } }
+    // A completion between the two would have begun another attempt.
+    let (from, to): (u64, u64) = if chosen < count { (chosen + 1, count) } else { (count, chosen) }
+    for at in from..to { if is_completion(listing[at], marker) { return .Some(UNPROVEN_PROJECT.clone()) } }
+    .None
+}
+/// The last hour up to this one at which the recorder reads a table: the hour itself for one that it reads each hour.
+pub fn daily_read(table: record.tables.Table, hour: i32) -> i32 { if table.refresh_slot() is .Some(slot) { hour - game.number.rem_euclid_i32(hour - slot.to_i32(), 24) } else { hour } }
+
+/// Whether a scientist can be seen, as far as the row alone says it: `.Ok(.None)` when the state of the world has to be asked.
+pub fn visibility_without_world(row: record.tables.domains.intelligence.ScientistDailyRow) -> Result<Option<bool>, str> {
+    let state: Option<u8> = match row.template_visibility { .Value(told) => told, .NotRecorded => .None }
+    if state == .Some(0) || state == .Some(2) { .Ok(.Some(true)) } else if state == .Some(1) { .Ok(.None) } else { .Err(VISIBILITY_STATE.clone()) }
+}
+/// The file and the line of the game's files that a scientist comes from.
+pub fn visibility_origin(row: record.tables.domains.intelligence.ScientistDailyRow) -> Result<(str, u32), str> {
+    let .Value(.Some(origin)) = row.template_origin else { return .Err(VISIBILITY_ORIGIN.clone()) }
+    if (try std.text.from_utf8_slice(origin.file)) is .Ok(path) { .Ok((path.clone(), origin.line)) } else { .Err(VISIBILITY_PATH.clone()) }
+}
+
+/// The product of two numbers in hundred thousandths, as the game takes it.
+priv fn multiplied(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / 100_000 }
+/// The first operand of a kind that applies to a country and an assignment. Without them any of the kind.
+priv fn operand(sources: [record.tables.domains.projects.ProjectFacilityOperand], kind: u32, ordinal: Option<u32>, assignment: Option<u32>) -> Option<i64> {
+    for source in sources { if source.kind == kind && source.ordinal == (ordinal ?? source.ordinal) && source.assignment == (assignment ?? source.assignment) { return .Some(source.raw) } }
+    .None
+}
+/// How fast a facility works, in hundred thousandths, multiplied as the game does; or what is missing for it.
+pub fn facility_speed(program: record.tables.domains.projects.ProjectProgramRow, sources: [record.tables.domains.projects.ProjectFacilityOperand]) -> Result<i64, str> {
+    let (skills, skilled): (i64, u64) = (100_000, 0)
+    for source in sources { if source.kind == record.tables.domains.projects.ProjectFacilityOperand.SKILL { skills = multiplied(skills, source.raw); skilled += 1 } }
+    let assigned: u64 = match program.assignments { .Value(.Some(list)) => list.len(), _ => return .Err(FACILITY_ASSIGNMENTS.clone()) }
+    if program.active_project is .Some(_) && skilled != assigned { return .Err(FACILITY_SKILL.clone()) }
+    let modifiers: i64 = 100_000
+    for country in sources {
+        if country.kind != record.tables.domains.projects.ProjectFacilityOperand.COUNTRY { continue }
+        let .Some(state) = operand(sources, record.tables.domains.projects.ProjectFacilityOperand.STATE, .Some(country.ordinal), .None) else { return .Err(FACILITY_STATE.clone()) }
+        modifiers = multiplied(state, multiplied(country.raw, modifiers))
+        let scientists: i64 = 100_000
+        for place in 0..assigned.to_u32() {
+            let scientist = operand(sources, record.tables.domains.projects.ProjectFacilityOperand.INJURY, .Some(country.ordinal), .Some(place)) ?? 100_000
+            for source in sources { if source.kind == record.tables.domains.projects.ProjectFacilityOperand.TRAIT && source.ordinal == country.ordinal && source.assignment == place { scientist = multiplied(scientist, source.raw) } }
+            scientists = multiplied(scientists, scientist)
+        }
+        modifiers = multiplied(scientists, modifiers)
+    }
+    let .Some(supply) = operand(sources, record.tables.domains.projects.ProjectFacilityOperand.SUPPLY, .None, .None) else { return .Err(FACILITY_SCALAR.clone()) }
+    let .Some(resources) = operand(sources, record.tables.domains.projects.ProjectFacilityOperand.RESOURCES, .None, .None) else { return .Err(FACILITY_SCALAR.clone()) }
+    let .Some(building) = operand(sources, record.tables.domains.projects.ProjectFacilityOperand.BUILDING, .None, .None) else { return .Err(FACILITY_SCALAR.clone()) }
+    .Ok(multiplied(multiplied(multiplied(multiplied(supply, skills), std.num.max(modifiers, 0)), resources), building))
+}
+/// In what an operand of a facility counts.
+@derive(Copy, Eq)
+pub enum FacilityUnit { Factor, Progress, Bonus, Experience, Unknown }
+/// What an operand is called, and in what it counts.
+pub fn facility_kind(kind: u32) -> (str, FacilityUnit) {
+    let named: [(u32, str, FacilityUnit); 12] = [
+        (record.tables.domains.projects.ProjectFacilityOperand.BUILDING, "Building health", .Factor), (record.tables.domains.projects.ProjectFacilityOperand.SUPPLY, "Supply utilization", .Factor)
+        (record.tables.domains.projects.ProjectFacilityOperand.RESOURCES, "Acquired resources", .Factor), (record.tables.domains.projects.ProjectFacilityOperand.BASIC, "Basic research speed", .Factor)
+        (record.tables.domains.projects.ProjectFacilityOperand.SKILL, "Scientist skill", .Factor), (record.tables.domains.projects.ProjectFacilityOperand.COUNTRY, "Country modifier", .Factor)
+        (record.tables.domains.projects.ProjectFacilityOperand.STATE, "State modifier", .Factor), (record.tables.domains.projects.ProjectFacilityOperand.TRAIT, "Scientist trait", .Factor)
+        (record.tables.domains.projects.ProjectFacilityOperand.INJURY, "Scientist injury", .Factor), (record.tables.domains.projects.ProjectFacilityOperand.BREAKTHROUGH, "Daily breakthrough progress", .Progress)
+        (record.tables.domains.projects.ProjectFacilityOperand.TECHNOLOGY, "Technology research bonus", .Bonus), (record.tables.domains.projects.ProjectFacilityOperand.EXPERIENCE, "Daily scientist experience", .Experience)
+    ]
+    for own in named { if own.0 == kind { return (own.1.clone(), own.2) } }
+    ("Unknown facility operand", .Unknown)
+}
+/// Its value as it is shown, in hundred thousandths.
+pub fn facility_value(operand: record.tables.domains.projects.ProjectFacilityOperand) -> i64 { if operand.kind == record.tables.domains.projects.ProjectFacilityOperand.BREAKTHROUGH { operand.raw.wrapping_mul(100_000) / 10_000_000 } else { operand.raw } }

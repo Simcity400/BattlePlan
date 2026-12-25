@@ -1,0 +1,63 @@
+namespace facts.intelligence
+
+const AGENCY_COLUMNS: [facts.kit.Field; 14] = [
+    AGENCY_CREATED, AGENCY_OWN_NAME, DEFENSE_RAW, ACTIVE_COUNT, MOST_COUNT, WORK_PROGRESS, WORK_TOKEN, WORK_BRANCH_TOKEN, WORK_LEVEL, WORK_STATUS, WORK_TIME, WORK_FACTORY_USE, WORK_FACTORIES, WORK_SHARED
+]
+/// An agency that did 10 days of an upgrade that needs five factories, of which it has two.
+priv fn agency_cells(created: i64, name: str, status: i64) -> Vec<facts.kit.Made> {
+    [number(created), facts.kit.text(name), number(250_000), number(2), number(4), number(1_000_000), number(31), number(32), number(3), number(status), number(-10_000), number(500_000), number(2), number(0)]
+}
+priv fn agency_tables(stand: facts.kit.Stand) -> facts.kit.Tables {
+    let own = facts.kit.made_table(AGENCY_COLUMNS, stand, [(facts.kit.key(0, 7), agency_cells(1, "Abwehr", IDENTIFIED)), (facts.kit.key(0, 9), agency_cells(0, "", 1)), (facts.kit.key(0, 77), agency_cells(1, "Nobody's", 1))])
+    let levels = facts.kit.made_table([HELD_LEVEL, HELD_STATUS], .Complete, [(facts.kit.key(0, 7 << 32), [number(2), number(0)]), (facts.kit.key(0, (7 << 32) | 1), [number(1), number(0)]), (facts.kit.key(0, (9 << 32) | 1), [number(1), number(0)])])
+    tables_with(50, [agency_reads(), agency_name_reads()], [two_countries(), own, levels, made_words([(31, "upgrade_x"), (32, "branch_y")])])
+}
+
+test "an agency shows its levels, its work and the days that are left" {
+    let tables = agency_tables(.Complete)
+    let desk = desk_for(tables, 50)
+    provide { Game(60) } {
+        let answer = agencies(tables, desk, at(50))
+        assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 3, low: 0 }] && answer.population.unplaced == 1
+        assert is_created(answer, 0) && !is_created(answer, 1)
+        // 60 days, a tenth shorter; two of five factories do two fifths of a day's work, so the 44 days that are left take 110.
+        assert [said(answer, column, 0) for column in AGENCY_LEVELS..=AGENCY_WORK_LEFT] == ["3", "2", "4", "2.5", "3", "10", "54", "110"]
+        // A list with a hole says nothing of the levels, and an agency that is not there does no work.
+        assert said(answer, AGENCY_LEVELS, 1) == BAD_ORDINALS && said(answer, AGENCY_WORK_LEFT, 1) == NO_AGENCY_YET
+        let names = agency_names(tables, desk, answer, [0, 1])
+        assert [told(names.texts[text][0]) for text in [AGENCY_COUNTRY, AGENCY_TAG, AGENCY_NAME, AGENCY_STATUS, AGENCY_WORK_NAME, AGENCY_WORK_KEY, AGENCY_WORK_BRANCH]] == ["The GER", "GER", "Abwehr", "", "The upgrade_x", "upgrade_x", "branch_y"]
+        assert [told(names.texts[text][1]) for text in [AGENCY_NAME, AGENCY_STATUS, AGENCY_WORK_NAME]] == ["The AGENCY_NAME", "Not created", NO_AGENCY_YET]
+        assert agency_key(desk.holding(), answer.keys[1]) == "FRA#3"
+        // The made-up text has no place for a level, so the app's own word stands over the column.
+        assert agency_defense_label() == "Counter-Intelligence"
+        let refused = agencies(agency_tables(.InPart), desk, at(50))
+        assert refused.missing is .Some(why) && why.in_part && why.why == "Intelligence agencies are only partly recorded at this hour"
+    }
+}
+
+test "the pace of an upgrade follows from factories and shared intelligence" {
+    assert upgrade_daily_rate(500_000, 5, 0, 0) == .Some(100_000) && upgrade_daily_rate(500_000, 2, 0, 0) == .Some(40_000) && upgrade_daily_rate(500_000, 9, 2, 10_000) == .Some(120_000)
+    // Half a factory counts as a whole one, and work that needs none goes on without any.
+    assert upgrade_daily_rate(450_000, 4, 0, 0) == .Some(80_000) && upgrade_daily_rate(449_999, 4, 0, 0) == .Some(100_000) && upgrade_daily_rate(0, 0, 0, 0) == .Some(100_000)
+    assert upgrade_daily_rate(500_000, 0, 0, 0) == .Some(0) && upgrade_daily_rate(0, 0, std.i32.MAX, std.i64.MAX) is .None
+    assert upgrade_days(60, -10_000) == .Some(54) && upgrade_days(60, std.i64.MAX) is .None
+    assert upgrade_days_left(54, 1_000_000, 40_000) == .Some(110) && upgrade_days_left(54, 0, 0) is .None
+}
+
+test "a given name loses the game's marks, and one that is no text says so" {
+    assert plain_name([0x11, 'R', 'M', 'I', '6', 0, 'x']) == .Ok("MI6")
+    assert plain_name([0xff]) == .Err(NAME_NOT_TEXT.clone()) && plain_name([' ', 0]) == .Err(NAME_BLANK.clone()) && plain_name([0x1a, 'a', 'b']) == .Err(NAME_CONTROL_CODE.clone())
+    assert heading_of_words(" Level: ") == "Level" && heading_of_words("\u{ff1a}") == ""
+}
+
+test "the upgrades of the game's files are listed branch by branch" {
+    provide { Game(60) } {
+        let answer = upgrade_definitions(at(0))
+        assert answer.keys.len() == 2 && [said(answer, DEFINITION_LEVELS, row) for row in 0u64..2] == ["3", "1"] && said(answer, DEFINITION_ORDER, 1) == "1"
+        let names = definition_names(answer, [1])
+        assert [told(names.texts[text][0]) for text in 0u64..4] == ["branch_y", "The branch_y", "upgrade_z", "The Z"]
+        assert names.arts[0][0] is .Some(art) && art.handle == "sprite/1/0/GFX_z" && art.short == "The Z"
+        assert definition_key(answer, 0) == "branch_y/upgrade_x"
+    }
+    provide { facts.kit.Plain(.Ok(1)) } { assert upgrade_definitions(at(0)).missing is .Some(why) && why.why == facts.rules.NOT_OPENED }
+}

@@ -1,0 +1,631 @@
+/// `naval.battle-details`: how a battle went, for its window. Below the row of a battle stand rows for its course, its countries, its fleets and
+/// the ships that were named as sunk in it, each from the hour on in which it was told. It tells each run alone, so the sweep over battles
+/// writes its rows.
+namespace facts.naval
+
+/// What a battle looked like from an hour on. Of the pairs the attacker comes first. `resulted`: the game's own result was there.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCourse {
+    pub status: u8
+    pub resulted: bool
+    pub ships: [Option<u32>; 2]
+    pub convoys: [Option<u32>; 2]
+    pub sunk: [Option<u32>; 2]
+    pub convoys_sunk: [Option<u32>; 2]
+    pub ic: [Option<i64>; 2]
+}
+/// Places of the attacker's and the defender's side.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPair { pub attacker: u32, pub defender: u32 }
+/// The fleets of a side by their names, and what is said of those without one, empty when each has one.
+@derive(Eq, record.rows.Value)
+pub struct FoundFleets { pub names: Vec<Vec<u8>>, pub unknown: Vec<u8> }
+/// A ship that the game named as sunk in a battle: the place of its entry, and those of the spelled classes of it and of what sank it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct NamedSunk { pub entry: u32, pub word: u32, pub killer_word: u32 }
+/// A row below a battle. `place`: in the list of its kind.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DetailChild { pub hour: i32, pub kind: u8, pub place: u32 }
+priv const COURSE: u8 = 1
+priv const COUNTRIES: u8 = 2
+priv const FLEETS: u8 = 3
+priv const SHIP: u8 = 4
+/// What the row of a battle itself shows. `is_result`: it is known from its result alone, whose number is `combat`. `sides`: places of the countries
+/// at the end. `ship_read`: the first hour since it began in which the list of sunk ships was whole.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DetailShown {
+    pub is_result: bool
+    pub combat: u64
+    pub start: i32
+    pub end: Option<i32>
+    pub end_seen: bool
+    pub province: Option<u32>
+    pub port_strike: bool
+    pub status: u8
+    pub sides: FoundPair
+    pub ship_read: Option<i32>
+}
+/// A row at its birth or at a change, with the rows below it that came then, from place to place in `children`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DetailStep { pub shown: DetailShown, pub first: u32, pub end: u32 }
+/// The rows of the log in one run, ready for pages. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`.
+@derive(Eq, record.rows.Value)
+pub struct BattleDetails {
+    pub log: facts.kit.LogRows
+    pub rows: Vec<DetailStep>
+    pub changes: Vec<DetailStep>
+    pub children: Vec<DetailChild>
+    pub courses: Vec<FoundCourse>
+    pub countries: Vec<FoundPair>
+    pub fleets: Vec<FoundPair>
+    pub ships: Vec<NamedSunk>
+    pub sides: Vec<FoundCountries>
+    pub fleet_sides: Vec<FoundFleets>
+    pub entries: Vec<record.tables.base.SunkShipEntry>
+    pub words: Vec<SunkWord>
+    pub texts: Vec<Vec<u8>>
+}
+fn BattleDetails.nothing() -> BattleDetails {
+    BattleDetails { log: facts.kit.LogRows.nothing(), rows: [], changes: [], children: [], courses: [], countries: [], fleets: [], ships: [], sides: [], fleet_sides: [], entries: [], words: [], texts: [] }
+}
+fn BattleDetails.is_sound(details: BattleDetails, first: i32, through: i32) -> bool {
+    let (sides, fleets) = (details.sides.len(), details.fleet_sides.len())
+    facts.sweep.is_sound_log(details.log, details.rows.len(), first, through) && details.changes.len() == details.log.amended.len()
+        && details.rows.all({ row => details.is_step(row) }) && details.changes.all({ row => details.is_step(row) }) && details.children.all({ child => child.place.to_u64() < details.count_of(child.kind) })
+        && details.countries.all({ pair => is_pair(pair, sides) }) && details.fleets.all({ pair => is_pair(pair, fleets) }) && details.sides.all({ side => is_place(side.why, details.texts.len()) })
+        && details.ships.all({ ship => ship.entry.to_u64() < details.entries.len() && ship.word.to_u64() < details.words.len() && ship.killer_word.to_u64() < details.words.len() })
+}
+fn BattleDetails.memory(details: BattleDetails) -> u64 {
+    let bytes = facts.sweep.log_bytes(details.log) + facts.sweep.list_bytes(details.rows) + facts.sweep.list_bytes(details.changes) + facts.sweep.list_bytes(details.children) + facts.sweep.list_bytes(details.courses)
+    bytes += facts.sweep.list_bytes(details.countries) + facts.sweep.list_bytes(details.fleets) + facts.sweep.list_bytes(details.ships) + sides_bytes(details.sides) + facts.sweep.list_bytes(details.fleet_sides)
+    for side in details.fleet_sides { bytes += facts.sweep.texts_bytes(side.names) + side.unknown.cap() }
+    bytes + entries_bytes(details.entries) + words_bytes(details.words) + facts.sweep.texts_bytes(details.texts)
+}
+priv fn BattleDetails.is_step(details: BattleDetails, step: DetailStep) -> bool { is_pair(step.shown.sides, details.sides.len()) && step.first <= step.end && step.end.to_u64() <= details.children.len() }
+priv fn is_pair(pair: FoundPair, count: u64) -> bool { pair.attacker.to_u64() < count && pair.defender.to_u64() < count }
+priv fn BattleDetails.count_of(details: BattleDetails, kind: u8) -> u64 {
+    if kind == COURSE { details.courses.len() } else if kind == COUNTRIES { details.countries.len() } else if kind == FLEETS { details.fleets.len() } else if kind == SHIP { details.ships.len() } else { 0 }
+}
+
+/// A battle that something may still happen to. `result`: the number of its result. `sources`: the combats that it sums up, with their hours.
+/// `emitted`: the ships that were named in it. `combats`, `results`: what the row is found under. `last_*`: what the rows below it told last.
+priv struct Detail {
+    now: DetailShown
+    result: Option<u64>
+    course: FoundCourse
+    slots: [SideNow; 2]
+    lost: Vec<FoundLoss>
+    sources: Vec<FoundSource>
+    emitted: Vec<EmittedShip>
+    combats: Vec<u64>
+    results: Vec<u64>
+    told_combats: u64
+    told_results: u64
+    last_course: Option<FoundCourse>
+    last_countries: Option<FoundPair>
+    last_fleets: Option<FoundPair>
+    pending: Vec<DetailChild>
+    shown: Option<DetailShown>
+    row: u32
+}
+@derive(Eq)
+priv struct EmittedShip { hour: i32, victim: u32, combat: u64, name: Vec<u8> }
+/// The task forces and fleets of a battle, by which a new name finds it.
+priv struct DetailCrew { units: Vec<u64>, fleets: Vec<u64> }
+/// Follows battles through a run for `naval.battle-details`. `battles`: in the order in which they came.
+struct DetailWatch {
+    run: u32
+    book: facts.sweep.LogBook
+    battles: Vec<Detail>
+    lives: Map<(u64, i32), u32>
+    results: Map<u64, u32>
+    active: Vec<(u64, i32)>
+    /// Battles by the combats that ships are said to have sunk in, and those that no whole list of sunk ships was read for.
+    by_combat: Map<u64, Vec<u32>>
+    unread: Vec<u32>
+    crews: Map<u64, DetailCrew>
+    list: SunkList
+    /// How many different entries of the list were looked at.
+    entries: u64
+    wake: i32
+}
+fn DetailWatch.new(run: u32) -> DetailWatch {
+    DetailWatch { run, book: facts.sweep.LogBook.new(), battles: [], lives: Map.new(), results: Map.new(), active: [], by_combat: Map.new(), unread: [], crews: Map.new(), list: SunkList.new(), entries: 0, wake: std.i32.MAX }
+}
+fn DetailWatch.tell(mut watch: DetailWatch, hour: i32, dark: Option<str>) { watch.book.tell(hour, dark) }
+fn DetailWatch.end(mut watch: DetailWatch, through: i32, mut details: BattleDetails) {
+    let (log, order) = watch.book.finish(through)
+    details.log = log
+    details.changes = [details.changes[at.to_u64()] for at in order]
+}
+
+/// The tables of which a change of standing has everything looked at again.
+priv const DETAIL_TABLES: [facts.kit.Table; 11] = [
+    facts.kit.NAVAL_COMBATS, facts.kit.NAVAL_COMBAT_PARTICIPANTS, facts.kit.NAVAL_COMBAT_SHIPS, facts.kit.VARIANT_STATS, facts.kit.NAVAL_RESULT_OBSERVATIONS, facts.kit.NAVAL_RESULT_COUNTRIES
+    facts.kit.NAVAL_RESULT_SOURCES, facts.kit.NAVAL_COMBAT_DETAILS, facts.kit.TASK_FORCES, facts.kit.FLEETS, facts.kit.SUNK_SHIPS
+]
+fn DetailWatch.hour(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, mut details: BattleDetails) {
+    let is_all = at.is_anew || stirred(past, facts.kit.COUNTRY_LINKS) || DETAIL_TABLES.any({ table => past.moves(table).stood })
+    let moved = watch.moved_battles(past, at)
+    let touched: Vec<u32> = []
+    for live in at.lives { watch.follow(past.tables, at.hour, live, is_all, moved, mut details, mut touched) }
+    watch.end_battles(at, mut details, mut touched)
+    watch.take_results(past, at, origins, is_all, mut details, mut touched)
+    watch.name_ships(past, at.hour, is_all, mut details, mut touched)
+    touched.sort()
+    touched.dedup()
+    for place in touched { watch.publish(place, at.hour, mut details) }
+    watch.wake = std.i32.MAX
+    for place in watch.unread { let start = watch.battles[place.to_u64()].now.start; if start > at.hour { watch.wake = std.num.min(watch.wake, start) } }
+}
+/// The combats of which something moved that the details show, also the name of a fleet in them.
+priv fn DetailWatch.moved_battles(watch: DetailWatch, past: facts.sweep.Past, at: BattleHour) -> Vec<u64> {
+    let moved = at.moved.clone()
+    for combat in moved_keys(past, facts.kit.NAVAL_COMBAT_DETAILS) { moved.push(combat) }
+    if stirred(past, facts.kit.TASK_FORCES) || stirred(past, facts.kit.FLEETS) {
+        let (units, fleets) = (moved_keys(past, facts.kit.TASK_FORCES), moved_keys(past, facts.kit.FLEETS))
+        units.sort_u64()
+        fleets.sort_u64()
+        watch.crews.for_each { combat, crew => if crew.units.any({ unit => holds_number(units, unit) }) || crew.fleets.any({ fleet => holds_number(fleets, fleet) }) { moved.push(combat) } }
+    }
+    moved.sort_u64()
+    moved.dedup()
+    moved
+}
+priv fn DetailWatch.add(mut watch: DetailWatch, now: DetailShown, combats: Vec<u64>, results: Vec<u64>) -> u32 {
+    let place = watch.battles.len().to_u32()
+    for combat in combats { watch.note_combat(combat, place) }
+    let nothing: [Option<u32>; 2] = [.None, .None]
+    watch.battles.push(Detail {
+        now, result: if results.is_empty() { .None } else { .Some(results[0]) }, course: FoundCourse { status: now.status, resulted: false, ships: nothing, convoys: nothing, sunk: nothing, convoys_sunk: nothing, ic: [.None, .None] }
+        slots: [SideNow.nothing(), SideNow.nothing()], lost: [], sources: [], emitted: [], combats: combats.clone(), results: results.clone(), told_combats: 0, told_results: 0
+        last_course: .None, last_countries: .None, last_fleets: .None, pending: [], shown: .None, row: 0
+    })
+    watch.unread.push(place)
+    place
+}
+priv fn DetailWatch.note_combat(mut watch: DetailWatch, combat: u64, place: u32) {
+    let held = watch.by_combat.get_cloned(combat) ?? []
+    if held.contains(place) { return }
+    held.push(place)
+    held.sort()
+    watch.by_combat.insert(combat, held)
+}
+/// A battle that goes on. Nothing is looked at once its result is there, or while no row about it moves.
+priv fn DetailWatch.follow(mut watch: DetailWatch, tables: facts.kit.Tables, hour: i32, live: LiveRow, is_all: bool, moved: [u64], mut details: BattleDetails, mut touched: Vec<u32>) {
+    let known = watch.lives.get_cloned((live.combat, live.first_hour))
+    let place: u32 = if known is .Some(own) { own } else {
+        let now = DetailShown { is_result: false, combat: live.combat, start: live.first_hour, end: .None, end_seen: false, province: .None, port_strike: false, status: GOES_ON, sides: FoundPair { attacker: 0, defender: 0 }, ship_read: .None }
+        watch.add(now, [live.combat], [])
+    }
+    if known is .None { watch.lives.insert((live.combat, live.first_hour), place) }
+    let own = place.to_u64()
+    if watch.battles[own].result is .Some(_) || (known is .Some(_) && !is_all && !holds_number(moved, live.combat)) { return }
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_BATTLES)
+    let crowd = Crowd.at(tables, live.combat)
+    let province = province_of(tables, live.combat)
+    if province is .Some(_) { watch.battles[own].now.province = province }
+    for side in 0..2u64 { watch.battles[own].place_side(side, crowd.sides[side]) }
+    for loss in crowd.fallen { if !watch.battles[own].lost.any({ held => held.side == loss.side && held.place == loss.place }) { watch.battles[own].lost.push(loss) } }
+    let (sunk, convoys_sunk) = (pair_in(battles, BATTLE_SUNK, live.row), pair_in(battles, BATTLE_CONVOYS_SUNK, live.row))
+    watch.battles[own].now.status = GOES_ON
+    let ic = lost_ic(watch.battles[own].lost, sunk)
+    watch.battles[own].course = FoundCourse { status: GOES_ON, resulted: false, ships: crowd.ships, convoys: crowd.convoys, sunk, convoys_sunk, ic }
+    watch.battles[own].tell_course(hour, mut details)
+    watch.battles[own].tell_countries(hour, mut details)
+    let (sides, crew) = fleets_of(tables, live.combat)
+    watch.crews.insert(live.combat, crew)
+    let (attacker, defender) = (fleet_place(mut details.fleet_sides, sides[0]), fleet_place(mut details.fleet_sides, sides[1]))
+    let fleets = FoundPair { attacker, defender }
+    if watch.battles[own].last_fleets != .Some(fleets) {
+        details.fleets.push(fleets)
+        watch.battles[own].pending.push(DetailChild { hour, kind: FLEETS, place: details.fleets.len().to_u32() - 1 })
+        watch.battles[own].last_fleets = .Some(fleets)
+    }
+    touched.push(place)
+}
+priv fn fleet_place(mut sides: Vec<FoundFleets>, side: FoundFleets) -> u32 {
+    if sides.find_index({ held => held == side }) is .Some(at) { return at.to_u32() }
+    sides.push(side.clone())
+    sides.len().to_u32() - 1
+}
+/// Takes the countries of a side. One that names none leaves those that were known.
+priv fn Detail.place_side(mut own: Detail, side: u64, told: SideNow) {
+    if told.slots.is_empty() && !own.slots[side].slots.is_empty() { return }
+    own.slots[side] = SideNow { slots: told.slots.clone(), why: told.why.clone() }
+}
+priv fn Detail.tell_course(mut own: Detail, hour: i32, mut details: BattleDetails) {
+    if own.last_course == .Some(own.course) { return }
+    details.courses.push(own.course)
+    own.pending.push(DetailChild { hour, kind: COURSE, place: details.courses.len().to_u32() - 1 })
+    own.last_course = .Some(own.course)
+}
+priv fn Detail.tell_countries(mut own: Detail, hour: i32, mut details: BattleDetails) {
+    let (attackers, defenders) = (own.slots[0].found(mut details.texts), own.slots[1].found(mut details.texts))
+    let (attacker, defender) = (side_place(mut details.sides, attackers), side_place(mut details.sides, defenders))
+    let pair = FoundPair { attacker, defender }
+    own.now.sides = pair
+    if own.last_countries == .Some(pair) { return }
+    details.countries.push(pair)
+    own.pending.push(DetailChild { hour, kind: COUNTRIES, place: details.countries.len().to_u32() - 1 })
+    own.last_countries = .Some(pair)
+}
+/// The fleets of both sides by their task forces, and those by which the battle is looked at again.
+priv fn fleets_of(tables: facts.kit.Tables, combat: u64) -> ([FoundFleets; 2], DetailCrew) {
+    let crew = DetailCrew { units: [], fleets: [] }
+    let nobody = FoundFleets { names: [], unknown: std.bytes.of_str(game.model.naval_battle.FLEETS_NOT_RECORDED) }
+    let (details, forces, fleets): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_COMBAT_DETAILS), tables.at(facts.kit.TASK_FORCES), tables.at(facts.kit.FLEETS))
+    if !details.complete() || !forces.complete() || !fleets.complete() { return ([nobody.clone(), nobody.clone()], crew) }
+    let .Some(row) = details.find(0, combat) else { return ([nobody.clone(), nobody.clone()], crew) }
+    let read: Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> = facts.kit.decoded(details, COMBAT_SIDES, row)
+    let .Some(sides) = read else { return ([nobody.clone(), nobody.clone()], crew) }
+    let attacker = fleets_of_side(forces, fleets, sides[0].units, mut crew)
+    let defender = fleets_of_side(forces, fleets, sides[1].units, mut crew)
+    ([attacker, defender], crew)
+}
+priv fn fleets_of_side(forces: facts.kit.TableAt, fleets: facts.kit.TableAt, units: [u64], mut crew: DetailCrew) -> FoundFleets {
+    let (names, seen, missing): (Vec<Vec<u8>>, Vec<u64>, u64) = ([], [], 0)
+    for unit in units {
+        crew.units.push(unit)
+        let row = forces.find(0, unit)
+        let fleet: Option<i64> = if row is .Some(there) { forces.number(FORCE_FLEET, there) } else { .None }
+        let .Some(number) = fleet else { missing += 1; continue }
+        let own = number.to_u64()
+        if seen.contains(own) { continue }
+        seen.push(own)
+        crew.fleets.push(own)
+        let name: Option<str> = if fleets.find(0, own) is .Some(there) { fleet_name(fleets, there) } else { .None }
+        if name is .Some(text) { names.push(std.bytes.of_str(text)) } else { missing += 1 }
+    }
+    FoundFleets { names, unknown: if missing == 0 { [] } else { std.bytes.of_str("$missing fleet names not recorded") } }
+}
+/// The name that a fleet has in the recording.
+fn fleet_name(fleets: facts.kit.TableAt, row: u32) -> Option<str> {
+    let read: Option<Option<Vec<u8>>> = facts.kit.decoded(fleets, FLEET_NAME, row)
+    if read is .Some(.Some(bytes)) { clean_text(bytes) } else { .None }
+}
+priv fn DetailWatch.end_battles(mut watch: DetailWatch, at: BattleHour, mut details: BattleDetails, mut touched: Vec<u32>) {
+    for (combat, first_hour) in watch.active {
+        if at.has_live(combat, first_hour) { continue }
+        let .Some(place) = watch.lives.get_cloned((combat, first_hour)) else { continue }
+        let own = place.to_u64()
+        if watch.battles[own].now.status != GOES_ON || watch.battles[own].result is .Some(_) { continue }
+        watch.battles[own].now.status = ENDED
+        watch.battles[own].now.end_seen = true
+        watch.battles[own].course.status = ENDED
+        watch.battles[own].course.resulted = false
+        watch.battles[own].tell_course(at.hour, mut details)
+        touched.push(place)
+    }
+    for (combat, _) in watch.active { if !at.lives.any({ live => live.combat == combat }) { let _ = watch.crews.remove(combat) } }
+    watch.active = [(live.combat, live.first_hour) for live in at.lives]
+}
+priv fn DetailWatch.take_results(mut watch: DetailWatch, past: facts.sweep.Past, at: BattleHour, origins: Origins, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
+    let results: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULTS)
+    let seen: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_OBSERVATIONS)
+    let sources: view facts.kit.TableAt = past.at(facts.kit.NAVAL_RESULT_SOURCES)
+    let moved = at.results.clone()
+    for row in past.moves(facts.kit.NAVAL_RESULT_SOURCES).touched { if sources.number(SOURCE_RESULT, row) is .Some(result) { moved.push(result.to_u64()) } }
+    moved.sort_u64()
+    moved.dedup()
+    if !is_all && moved.is_empty() { return }
+    let rows: Vec<u32> = if is_all { results.rows() } else { [] }
+    if !is_all { for result in moved { if results.find(0, result) is .Some(row) { rows.push(row) } } }
+    for row in rows {
+        let result = results.key(row).low
+        let .Some(result_hour) = results.small_number(RESULT_HOUR, row) else { continue }
+        let (province, status, observed) = (number_u32(results, RESULT_PROVINCE, row), winner_of(results, row), observation_of(past.tables, result))
+        let linked: Option<u32> = .None
+        if observed is .Some(own) && seen.number(SEEN_COMBAT, own) is .Some(combat) && seen.small_number(SEEN_BEGAN, own) is .Some(first_hour) { linked = watch.lives.get_cloned((combat.to_u64(), first_hour)) }
+        let known = watch.results.get_cloned(result)
+        let place: u32 = if known is .Some(own) { own } else if linked is .Some(own) { own } else {
+            let now = DetailShown { is_result: true, combat: result, start: result_hour, end: .Some(result_hour), end_seen: true, province, port_strike: false, status, sides: FoundPair { attacker: 0, defender: 0 }, ship_read: .None }
+            watch.add(now, [], [result])
+        }
+        watch.results.insert(result, place)
+        let own = place.to_u64()
+        add_number(mut watch.battles[own].results, result)
+        watch.battles[own].result = .Some(result)
+        watch.battles[own].now.end = .Some(result_hour)
+        watch.battles[own].now.end_seen = true
+        if province is .Some(_) { watch.battles[own].now.province = province }
+        if is_port_strike(results, row) { watch.battles[own].now.port_strike = true }
+        watch.battles[own].now.status = status
+        // The combats that it came from, whenever that was written down.
+        let from: Vec<Origin> = if sources.complete() { origins.of.get_cloned(result) ?? [] } else { [] }
+        for origin in from {
+            add_number(mut watch.battles[own].combats, origin.combat)
+            watch.note_combat(origin.combat, place)
+            watch.battles[own].add_hours(origin.combat, origin.created ?? at.hour, result_hour)
+        }
+        if observed is .Some(there) {
+            let (sunk, ships, convoys, convoys_sunk) = (pair_in(seen, SEEN_SUNK, there), pair_in(seen, SEEN_SHIPS, there), pair_in(seen, SEEN_CONVOYS, there), pair_in(seen, SEEN_CONVOYS_SUNK, there))
+            let ic = lost_ic(watch.battles[own].lost, sunk)
+            watch.battles[own].course = FoundCourse { ships, convoys, sunk, convoys_sunk, ic, ..watch.battles[own].course }
+        }
+        let sides = result_sides(past.tables, result)
+        for side in 0..2u64 { watch.battles[own].place_side(side, sides[side]) }
+        watch.battles[own].course.status = status
+        watch.battles[own].course.resulted = true
+        watch.battles[own].tell_course(at.hour, mut details)
+        watch.battles[own].tell_countries(at.hour, mut details)
+        touched.push(place)
+    }
+}
+/// The hours of a combat that a result sums up: from the earliest to the latest that any source names.
+priv fn Detail.add_hours(mut own: Detail, combat: u64, first: i32, last: i32) {
+    if own.sources.find_index({ held => held.combat == combat }) is .Some(at) {
+        own.sources[at].first = std.num.min(own.sources[at].first, first)
+        own.sources[at].last = std.num.max(own.sources[at].last, last)
+    } else { own.sources.push(FoundSource { combat, first, last }) }
+}
+/// Whether a ship that sank then in a combat sank in this battle.
+priv fn Detail.holds(own: Detail, combat: u64, hour: i32) -> bool {
+    if !own.now.is_result { return own.now.combat == combat && hour >= own.now.start && (if own.now.end is .Some(end) { hour <= end } else { true }) }
+    own.sources.any({ held => held.combat == combat && held.first <= hour && hour <= held.last })
+}
+/// Reads the list of sunk ships and names those that the run had not seen in it in the battles that they sank in.
+priv fn DetailWatch.name_ships(mut watch: DetailWatch, past: facts.sweep.Past, hour: i32, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_SHIPS)
+    if !table.complete() { return }
+    if is_all || stirred(past, facts.kit.SUNK_SHIPS) { let _ = watch.list.take(sunk_cell(table) ?? NOTHING_SUNK) }
+    let later: Vec<u32> = []
+    for place in watch.unread {
+        if watch.battles[place.to_u64()].now.start > hour { later.push(place); continue }
+        watch.battles[place.to_u64()].now.ship_read = .Some(hour)
+        touched.push(place)
+    }
+    watch.unread = later
+    let from = watch.entries
+    watch.entries = watch.list.known.len()
+    for ship in from..watch.entries {
+        let combat = watch.list.known[ship].battle
+        if combat == 0 { continue }
+        let sink_hour = watch.list.known[ship].sink_hour
+        let emitted = EmittedShip { hour: sink_hour, victim: watch.list.known[ship].victim_country, combat, name: watch.list.known[ship].ship_name.clone() }
+        let named: Option<u32> = .None
+        for place in watch.by_combat.get_cloned(combat) ?? [] {
+            let own = place.to_u64()
+            if !watch.battles[own].holds(combat, sink_hour) || watch.battles[own].emitted.contains(emitted) { continue }
+            watch.battles[own].emitted.push(emitted.clone())
+            if named is .None { named = .Some(details.name_ship(past.tables, watch.list.known[ship])) }
+            watch.battles[own].pending.push(DetailChild { hour, kind: SHIP, place: named ?? 0 })
+            touched.push(place)
+        }
+    }
+}
+/// Keeps what a ship and its cause are called by.
+priv fn BattleDetails.name_ship(mut details: BattleDetails, tables: facts.kit.Tables, entry: record.tables.base.SunkShipEntry) -> u32 {
+    details.entries.push(entry.clone())
+    let word = details.word(tables, entry.class_token)
+    let killer_word = details.word(tables, if entry.attribution_class_present != 0 { entry.attribution_class_token } else { 0 })
+    details.ships.push(NamedSunk { entry: details.entries.len().to_u32() - 1, word, killer_word })
+    details.ships.len().to_u32() - 1
+}
+/// The place of a class's spelling. Where it cannot be read it is taken as none.
+priv fn BattleDetails.word(mut details: BattleDetails, tables: facts.kit.Tables, token: u32) -> u32 {
+    let told = if token == 0 { SunkWord { state: UNSPELLED, text: [] } } else { SunkWord.of(facts.shared.spelling(tables, token)) }
+    let own = if told.state == SPELLED { told } else { SunkWord { state: UNSPELLED, text: [] } }
+    if details.words.find_index({ held => held == own }) is .Some(at) { return at.to_u32() }
+    details.words.push(own)
+    details.words.len().to_u32() - 1
+}
+/// Writes the row and what came below it down, if anything did.
+priv fn DetailWatch.publish(mut watch: DetailWatch, place: u32, hour: i32, mut details: BattleDetails) {
+    let own = place.to_u64()
+    let now = watch.battles[own].now
+    let children = std.mem.replace(mut watch.battles[own].pending, [])
+    let (combats, results) = (new_numbers(watch.battles[own].combats, watch.battles[own].told_combats), new_numbers(watch.battles[own].results, watch.battles[own].told_results))
+    let is_new = watch.battles[own].shown is .None
+    if !is_new && watch.battles[own].shown == .Some(now) && children.is_empty() && combats.is_empty() && results.is_empty() { return }
+    let first = details.children.len().to_u32()
+    details.children.append_copy(children)
+    let step = DetailStep { shown: now, first, end: details.children.len().to_u32() }
+    if is_new {
+        watch.battles[own].row = watch.book.born(hour, place.to_u64())
+        details.rows.push(step)
+    } else {
+        details.changes.push(step)
+        watch.book.amend(watch.run, watch.battles[own].row, hour)
+    }
+    let row = watch.battles[own].row
+    for combat in combats { watch.book.choose(row, DETAILS_COMBAT, combat, hour) }
+    for result in results { watch.book.choose(row, DETAILS_RESULT, result, hour) }
+    watch.battles[own].told_combats = watch.battles[own].combats.len()
+    watch.battles[own].told_results = watch.battles[own].results.len()
+    watch.battles[own].shown = .Some(now)
+}
+
+/// The columns that a page is chosen by.
+pub const DETAILS_COMBAT: u8 = 1
+pub const DETAILS_RESULT: u8 = 2
+/// The figures of a row. The first two are only looked up by.
+const DETAILS_START: u64 = 2
+const DETAILS_END: u64 = 3
+const DETAILS_END_SEEN: u64 = 4
+const DETAILS_PROVINCE: u64 = 5
+const DETAILS_PORT_STRIKE: u64 = 6
+const DETAILS_SHIP_READ: u64 = 7
+const DETAILS_FIGURES: u64 = 8
+/// What a row of the details is: the battle itself, or one of the four kinds of rows below it.
+@derive(Copy, Eq)
+pub enum DetailRow { Battle, Course, Countries, Fleets, Ship }
+pub fn detail_row(answer: facts.kit.Answer, row: u64) -> DetailRow { match number_at(answer, row * DETAIL_IDS) { 0 => .Battle, 1 => .Course, 2 => .Countries, 3 => .Fleets, _ => .Ship } }
+/// The ids of a row. The first says what it is; the others are, for each kind:
+/// a battle: key, status, attackers, defenders, province, port strike
+/// its course: status; its countries: attackers, defenders; its fleets: the same
+/// a ship: its name, the spelling of its class, the name that the list has for the class, whether something else than a ship sank it, what sank it,
+/// whether the class of that is known, its spelling, the list's name for it, whether it was an aircraft.
+/// The last one of a row below a battle is the hour from which on it was told.
+const DETAIL_IDS: u64 = 11
+fn detail_hour(answer: facts.kit.Answer, row: u64) -> i32 { number_at(answer, row * DETAIL_IDS + DETAIL_IDS - 1).to_i64().to_i32() }
+
+/// Puts the row as it is after its last change, with all rows below it, at the end of an answer, and returns how many these are, for
+/// `Dataset.put_log_row`. `changes`: the places of the row's changes up to the asked hour.
+pub fn BattleDetails.put(details: BattleDetails, run: u32, row: u32, changes: [u32], mut answer: facts.kit.Answer) -> u32 {
+    let steps: Vec<DetailStep> = [details.rows[row.to_u64()]]
+    for at in changes { steps.push(details.changes[at.to_u64()]) }
+    let high = (run.to_u64() << 32) | row.to_u64()
+    details.put_battle(steps[steps.len() - 1].shown, high, mut answer)
+    let count: u32 = 1
+    for step in steps {
+        for at in step.first..step.end {
+            details.put_child(details.children[at.to_u64()], facts.kit.RowKey { high, low: count.to_u64() }, mut answer)
+            count += 1
+        }
+    }
+    count
+}
+priv fn DetailShown.key(shown: DetailShown) -> game.model.battle_link.NavalBattleKey { if shown.is_result { .Result { id: shown.combat } } else { .Live { combat: shown.combat, first_hour: shown.start } } }
+priv fn BattleDetails.put_battle(details: BattleDetails, shown: DetailShown, high: u64, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high, low: 0 })
+    answer.push(0, .Nothing)
+    answer.push(1, .Nothing)
+    answer.push(DETAILS_START, .Known(shown.start.to_i64()))
+    answer.push(DETAILS_END, hour_or_nothing(shown.end))
+    answer.push(DETAILS_END_SEEN, .Known(if shown.end_seen { 1 } else { 0 }))
+    answer.push(DETAILS_PROVINCE, if shown.province is .Some(province) { .Known(province.to_i64()) } else { .Nothing })
+    answer.push(DETAILS_PORT_STRIKE, .Known(if shown.port_strike { 1 } else { 0 }))
+    answer.push(DETAILS_SHIP_READ, hour_or_nothing(shown.ship_read))
+    answer.ids.push(.Number(0))
+    push_word(shown.key().encode(), mut answer)
+    answer.ids.push(.Number(shown.status.to_u64()))
+    push_word(details.side_text(shown.sides.attacker), mut answer)
+    push_word(details.side_text(shown.sides.defender), mut answer)
+    answer.ids.push(if shown.province is .Some(province) { .Number(province.to_u64()) } else { .Nothing })
+    answer.ids.push(.Number(if shown.port_strike { 1 } else { 0 }))
+    for _ in 7..DETAIL_IDS { answer.ids.push(.Nothing) }
+}
+priv fn BattleDetails.side_text(details: BattleDetails, place: u32) -> str {
+    let side: view FoundCountries = details.sides[place.to_u64()]
+    game.model.naval_battle.encode_country_side(side.slots, if side.why is .Some(why) { .Some(std.text.from_utf8_lossy(details.texts[why.to_u64()])) } else { .None })
+}
+priv fn BattleDetails.fleet_text(details: BattleDetails, place: u32) -> str {
+    let side: view FoundFleets = details.fleet_sides[place.to_u64()]
+    game.model.naval_battle.encode_fleet_side(game.model.naval_battle.NavalFleetSide { names: [std.text.from_utf8_lossy(name) for name in side.names], unknown: if side.unknown.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(side.unknown)) } })
+}
+/// A row below a battle has its kind in the first column and then its cells, whatever the columns hold in the battle's own row.
+priv fn BattleDetails.put_child(details: BattleDetails, child: DetailChild, key: facts.kit.RowKey, mut answer: facts.kit.Answer) {
+    let place = child.place.to_u64()
+    answer.keys.push(key)
+    answer.ids.push(.Number(child.kind.to_u64()))
+    let ids = answer.ids.len() + DETAIL_IDS - 2
+    let figures: [facts.kit.Figure; 8] = [.Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing]
+    if child.kind == COURSE {
+        let own = details.courses[place]
+        figures = [
+            .Nothing, .Known(if own.resulted { 1 } else { 0 }), count_or_nothing(own.ships[0]), count_or_nothing(own.ships[1]), count_or_nothing(own.convoys[0]), count_or_nothing(own.convoys[1])
+            count_or_nothing(own.sunk[0]), if own.ic[1] is .Some(ic) { .Known(ic) } else { .Nothing }
+        ]
+        answer.put_loose(DETAILS_COMBAT.to_u16(), .Text(STATUS_OF_CHILD))
+        // Four of its figures stand in columns of texts: place, status, and the countries of both sides.
+        if own.sunk[1] is .Some(count) { answer.put_loose(8, .Figure(count.to_i64())) }
+        if own.convoys_sunk[0] is .Some(count) { answer.put_loose(9, .Figure(count.to_i64())) }
+        if own.convoys_sunk[1] is .Some(count) { answer.put_loose(10, .Figure(count.to_i64())) }
+        if own.ic[0] is .Some(ic) { answer.put_loose(11, .Figure(ic)) }
+        answer.ids.push(.Number(own.status.to_u64()))
+    } else if child.kind == COUNTRIES || child.kind == FLEETS {
+        let pair = if child.kind == COUNTRIES { details.countries[place] } else { details.fleets[place] }
+        push_word(if child.kind == COUNTRIES { details.side_text(pair.attacker) } else { details.fleet_text(pair.attacker) }, mut answer)
+        push_word(if child.kind == COUNTRIES { details.side_text(pair.defender) } else { details.fleet_text(pair.defender) }, mut answer)
+        answer.put_loose(DETAILS_COMBAT.to_u16(), .Text(STATUS_OF_CHILD))
+        answer.put_loose(DETAILS_RESULT.to_u16(), .Text(STATUS_OF_CHILD + 1))
+    } else {
+        let own = details.ships[place]
+        let entry: view record.tables.base.SunkShipEntry = details.entries[own.entry.to_u64()]
+        figures[0] = .Known(entry.sink_hour.to_i64())
+        push_bytes(entry.ship_name, mut answer)
+        push_spelled(details.words[own.word.to_u64()], mut answer)
+        push_bytes(entry.class_name, mut answer)
+        answer.ids.push(.Number(if entry.cause_record != 0 { 1 } else { 0 }))
+        push_bytes(entry.attribution_name, mut answer)
+        answer.ids.push(.Number(if entry.attribution_class_present != 0 { 1 } else { 0 }))
+        push_spelled(details.words[own.killer_word.to_u64()], mut answer)
+        push_bytes(entry.attribution_class_name, mut answer)
+        answer.ids.push(.Number(if entry.damage_source_reference != 0 { 1 } else { 0 }))
+        for at in 0..3u16 { answer.put_loose(DETAILS_RESULT.to_u16() + at, .Text(STATUS_OF_CHILD + at.to_u32())) }
+    }
+    for at in 0..DETAILS_FIGURES { answer.push(at, figures[at]) }
+    while answer.ids.len() < ids { answer.ids.push(.Nothing) }
+    answer.ids.push(.Number(child.hour.to_i64().to_u64()))
+}
+priv fn count_or_nothing(count: Option<u32>) -> facts.kit.Figure { if count is .Some(number) { .Known(number.to_i64()) } else { .Nothing } }
+/// Behind the five texts of the columns stand three for the cells of rows below a battle, which have texts where the battle has figures.
+const DETAIL_TEXTS: u64 = 5
+priv const STATUS_OF_CHILD: u32 = 5
+
+/// Key, place, status and both sides' countries of a battle. In a row below it: what it is, and then up to three texts behind those five: the
+/// status, two sides, or a ship, its class and its cause.
+pub fn battle_details_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(DETAIL_TEXTS + 3, 0)
+    for row in rows {
+        let at = row.to_u64() * DETAIL_IDS
+        let told: Vec<Option<value.Value<value.Text>>> = [.None for _ in 0..DETAIL_TEXTS + 3]
+        match detail_row(answer, row.to_u64()) {
+            .Battle => {
+                told[0] = .Some(known_or(word_at(answer, at + 1), ""))
+                told[1] = .Some(battle_place(if answer.ids[at + 5] is .Number(province) { .Some(province.to_u32()) } else { .None }, number_at(answer, at + 6) != 0))
+                told[2] = .Some(known_or(status_of(number_at(answer, at + 2)).name(), ""))
+                told[3] = .Some(known_or(word_at(answer, at + 3), ""))
+                told[4] = .Some(known_or(word_at(answer, at + 4), ""))
+            }
+            .Course => {
+                told[0] = .Some(known_or("course", ""))
+                told[5] = .Some(known_or(status_of(number_at(answer, at + 1)).name(), ""))
+            }
+            .Countries => {
+                told[0] = .Some(known_or("who", ""))
+                told[5] = .Some(known_or(word_at(answer, at + 1), ""))
+                told[6] = .Some(known_or(word_at(answer, at + 2), ""))
+            }
+            .Fleets => {
+                told[0] = .Some(known_or("fleets", ""))
+                told[5] = .Some(known_or(localised_side(word_at(answer, at + 1)), ""))
+                told[6] = .Some(known_or(localised_side(word_at(answer, at + 2)), ""))
+            }
+            .Ship => {
+                told[0] = .Some(known_or("ship", ""))
+                told[5] = shown_or_nothing(stored_name(std.bytes.of_str(word_at(answer, at + 1))))
+                told[6] = shown_or_nothing(listed_class(word_at(answer, at + 2), word_at(answer, at + 3)))
+                told[7] = .Some(listed_cause(answer, at))
+            }
+        }
+        for text in 0..told.len() { names.texts[text].push(told[text].clone()) }
+    }
+    names
+}
+priv fn shown_or_nothing(text: Option<str>) -> Option<value.Value<value.Text>> { if text is .Some(own) && (try value.Text.of(own)) is .Ok(held) { .Some(.Known(held)) } else { .None } }
+/// The names of fleets as the game shows them, written as before.
+priv fn localised_side(raw: str) -> str needs { facts.kit.Content } {
+    let .Some(side) = game.model.naval_battle.decode_fleet_side(raw) else { return raw.clone() }
+    let names: Vec<str> = []
+    for name in side.names { names.push(fleet_label(name)) }
+    game.model.naval_battle.encode_fleet_side(game.model.naval_battle.NavalFleetSide { names, unknown: side.unknown.clone() })
+}
+priv fn fleet_label(raw: str) -> str needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(raw) is .Some(_) { return facts.shared.WITHHELD_LABEL }
+    if facts.kit.Content.text(raw) is .Text(text) { clean_text(std.bytes.of_str(text)) ?? raw.clone() } else { raw.clone() }
+}
+/// The name of a class: the game's, the one that the list has, or the game's word for it.
+priv fn listed_class(spelling: str, recorded: str) -> Option<str> needs { facts.kit.Content } {
+    let listed = clean_text(std.bytes.of_str(recorded))
+    if spelling.is_empty() { return listed }
+    if facts.kit.Content.withheld(spelling) is .Some(_) { return .Some(facts.shared.WITHHELD_LABEL) }
+    if facts.kit.Content.text(spelling) is .Text(text) && clean_text(std.bytes.of_str(text)) is .Some(shown) { return .Some(shown) }
+    if listed is .Some(_) { listed } else { .Some(spelling.clone()) }
+}
+priv fn listed_cause(answer: facts.kit.Answer, at: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let by = stored_name(std.bytes.of_str(word_at(answer, at + 5)))
+    if number_at(answer, at + 4) != 0 { return if by is .Some(text) { known_or(capitalised(text), CAUSE_MISSING) } else { not_known(CAUSE_MISSING) } }
+    let class: Option<str> = if number_at(answer, at + 6) != 0 { listed_class(word_at(answer, at + 7), word_at(answer, at + 8)) } else { .None }
+    if sunk_by(by, class, number_at(answer, at + 9) != 0) is .Some(told) { known_or(told, CAUSE_MISSING) } else { not_known(CAUSE_MISSING) }
+}
+/// A text with a large first letter.
+pub fn capitalised(text: str) -> str {
+    let out: str = ""
+    if text.is_empty() { return out }
+    let first: str = "${text[..std.text.decode_char(text, 0).len]}"
+    out.push(game.text.upper(first))
+    out.push(text[first.len()..])
+    out
+}

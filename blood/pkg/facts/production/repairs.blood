@@ -1,0 +1,184 @@
+/// `production.repairs`: the dockyard IC that a country spent on repairs, by equipment type and design, since the first hour of the
+/// campaign that was recorded.
+namespace facts.production
+
+/// The hour is needed to say who stands where and which type a design is of; the sums come from the finding.
+pub fn repairs_reads() -> Vec<facts.kit.Field> { with_holders([ARCHETYPE]) }
+pub fn repairs_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The place of its only figure, the IC.
+pub const REPAIRED_IC: u64 = 0
+/// The Rust app tells a sum exactly where decimals can (a 24th of a hundred-thousandth, three of which go together, needs eight), and
+/// otherwise rounds it to the sixth. Eight hold both.
+const REPAIRED_DECIMALS: [u8; 1] = [8]
+
+priv const HOUR_NOT_RECORDED: str = "This hour was not recorded"
+priv const NOTHING_REPAIRED: str = "Nothing repaired yet"
+priv const REPAIRS_UNPLACED: str = "Some dockyard repairs could not be placed on a country because no tag holds its country at this hour"
+
+/// A design that a country repaired before a run, by country and number, 0 for what belongs to none. `sum`: in 24 times 100,000 parts of an IC.
+@derive(Copy, Eq)
+struct RepairedBefore { country: u32, design: u64, sum: game.number.Wide }
+/// A country that was seen before a run. `gap`: why its sums lack something, or nothing. `split`: some of it is not known by design.
+@derive(Eq)
+struct RepairerBefore { country: u32, gap: Option<str>, split: bool }
+/// What a line brings into a run. `from`: the first hour of the run that counts on top. The hour of a load counts as this run read it.
+pub struct RepairEntry { from: i32, before: Vec<RepairedBefore>, known: Vec<RepairerBefore> }
+pub fn RepairEntry.first(from: i32) -> RepairEntry { RepairEntry { from, before: [], known: [] } }
+/// `found`: what was found in the run that is left.
+pub fn RepairEntry.handed_on(entry: RepairEntry, over: facts.kit.Handover, found: RepairsFound) -> RepairEntry {
+    let hour = over.from.saturating_sub(1)
+    let last = std.num.min(over.at.hour, hour)
+    let (before, known): (Vec<RepairedBefore>, Vec<RepairerBefore>) = ([], [])
+    for country in entry.repairers(found, last) {
+        let own = entry.repairer_at(found, country, last)
+        for design in entry.designs_of(found, country) {
+            let sum = entry.sum_of(found, country, design, last)
+            if sum != game.number.Wide.ZERO { before.push(RepairedBefore { country, design, sum }) }
+        }
+        // Whole hours that nobody recorded are a gap for everybody who was seen by then.
+        known.push(if own.gap is .None && !over.joined { RepairerBefore { gap: .Some(HOUR_NOT_RECORDED), ..own } } else { own })
+    }
+    RepairEntry { from: over.from, before, known }
+}
+
+/// Every country that was seen by an hour, by number.
+fn RepairEntry.repairers(entry: RepairEntry, found: RepairsFound, hour: i32) -> Vec<u32> {
+    let countries: Vec<u32> = [one.country for one in entry.known]
+    for one in found.seen { if one.hour <= hour { countries.push(one.country) } }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+/// What is missing in a country's repairs at an hour. The first thing that went missing is the one that is told.
+priv fn RepairEntry.repairer_at(entry: RepairEntry, found: RepairsFound, country: u32, hour: i32) -> RepairerBefore {
+    let at = entry.known.view_of().partition_point({ one => one.country < country })
+    let is_old = at < entry.known.len() && entry.known[at].country == country
+    let own: RepairerBefore = if is_old { entry.known[at].clone() } else { RepairerBefore { country, gap: .None, split: false } }
+    let seen = found.seen_at(country)
+    // From when on it is there to lack anything: from the first hour of the run for one that was known.
+    let since: i32 = if is_old { entry.from } else { seen ?? std.i32.MAX }
+    let first: Option<(i32, str)> = .None
+    let next = found.gaps.view_of().partition_point({ one => one.country < country })
+    while next < found.gaps.len() && found.gaps[next].country == country && found.gaps[next].hour <= hour {
+        let gap = found.gaps[next]
+        next += 1
+        if gap.split { own.split = true } else if first is .None { first = .Some((gap.hour, std.text.from_utf8_lossy(found.texts[gap.why.to_u64()]))) }
+    }
+    for dark in found.dark {
+        if dark.first > hour { break }
+        if dark.last < since { continue }
+        let from = std.num.max(dark.first, since)
+        if first is .None || (first is .Some(held) && from < held.0) { first = .Some((from, std.text.from_utf8_lossy(found.texts[dark.why.to_u64()]))) }
+        break
+    }
+    // One that was known, and that the run does not know from its first hour that can be told.
+    if is_old {
+        let lit = entry.from
+        for dark in found.dark { if dark.first <= lit && lit <= dark.last { lit = dark.last.saturating_add(1) } }
+        if lit <= hour && (seen ?? std.i32.MAX) > lit && (first is .None || (first is .Some(held) && lit < held.0)) { first = .Some((lit, SPENDING_NOT_RECORDED)) }
+    }
+    if own.gap is .None && first is .Some(held) { own.gap = .Some(held.1) }
+    own
+}
+priv fn RepairEntry.designs_of(entry: RepairEntry, found: RepairsFound, country: u32) -> Vec<u64> {
+    let designs = found.designs_of(country)
+    for one in entry.before { if one.country == country { designs.push(one.design) } }
+    designs.sort()
+    designs.dedup()
+    designs
+}
+priv fn RepairEntry.sum_of(entry: RepairEntry, found: RepairsFound, country: u32, design: u64, hour: i32) -> game.number.Wide {
+    let own = found.between(country, design, entry.from, hour)
+    let at = entry.before.view_of().partition_point({ one => (one.country, one.design) < (country, design) })
+    if at < entry.before.len() && entry.before[at].country == country && entry.before[at].design == design { entry.before[at].sum.wrapping_add(own) } else { own }
+}
+
+/// Only who holds which slot decides whether the hour can be told; hours without rates are gaps in the sums.
+pub fn repairs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, []) }
+/// A country's whole, its equipment types and their designs, with "Unattributed" and "Unrecorded Hours" as parts of their own.
+///
+/// Some 600 rows of all countries: two searches by halves for each design, and its type looked up, some 5 us for one country.
+pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: RepairsFound, entry: RepairEntry, which: facts.kit.Which) -> facts.kit.Answer {
+    if repairs_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, REPAIRED_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, REPAIRED_DECIMALS)
+    let repairers = entry.repairers(found, at.hour)
+    for country in repairers { if !is_placed(tables, desk, country) { answer.population.unplaced += 1 } }
+    say_unplaced(desk, REPAIRS_UNPLACED, mut answer)
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let whys = Whys.none()
+    let shown: Vec<u32> = []
+    for slot in asked_slots(desk, which) {
+        let (gap, split, any) = (0u16, false, false)
+        let sums: std.BTreeMap<u64, game.number.Wide> = std.BTreeMap.new()
+        for country in desk.ids_of(tables, slot) {
+            if !repairers.contains(country) { continue }
+            any = true
+            shown.push(country)
+            let own = entry.repairer_at(found, country, at.hour)
+            if gap == 0 && own.gap is .Some(why) { gap = whys.of(why) }
+            if own.split { split = true }
+            for design in entry.designs_of(found, country) {
+                let sum = entry.sum_of(found, country, design, at.hour)
+                let held = sums.get_cloned(design) ?? game.number.Wide.ZERO
+                sums.insert(design, held.wrapping_add(sum))
+            }
+        }
+        if !any { continue }
+        let tree = PartTree.new()
+        let designs: Vec<(u64, game.number.Wide)> = []
+        sums.for_each { design, sum => if sum != game.number.Wide.ZERO { designs.push((design, sum)) } }
+        let unsplit: u16 = if split { whys.of(SPLIT_UNKNOWN) } else { 0 }
+        let unattributed: Option<game.number.Wide> = .None
+        for (design, sum) in designs {
+            // What belongs to no design comes behind the designs.
+            if design == 0 { unattributed = .Some(sum); continue }
+            tree.add([type_part(archetype_of(definitions, 0, design)), design_part_of(design), NO_PART], repaired(sum, if gap != 0 { gap } else { unsplit }))
+        }
+        if unattributed is .Some(sum) { tree.add([fixed_part(UNATTRIBUTED_PART), NO_PART, NO_PART], repaired(sum, gap)) }
+        let is_empty = tree.is_empty()
+        if gap != 0 && !is_empty { tree.add([fixed_part(UNRECORDED_HOURS_PART), NO_PART, NO_PART], Amount.missing(gap)) }
+        let (whole, beside): (Amount, u16) = if gap != 0 && is_empty { (Amount.missing(gap), gap) } else { whole_told(tree, 0, NOTHING_REPAIRED, mut whys) }
+        push_whole_row(mut answer, slot, beside, mut whys)
+        whole.push(mut answer, REPAIRED_IC, mut whys)
+        let words = PartWords.new()
+        for node in tree.nodes(0) {
+            push_part_row(mut answer, slot, node, mut words)
+            node.sum.amount().push(mut answer, REPAIRED_IC, mut whys)
+        }
+    }
+    answer.held = found.held_around(shown, at.hour)
+    answer
+}
+/// The hours around one in which nothing about the repairs of some countries changes. A rate that is not nothing adds something in every hour,
+/// so what most countries have repaired holds until a rate changes. Two searches by halves for each design.
+fn RepairsFound.held_around(found: RepairsFound, countries: [u32], hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for one in found.seen { turns(mut held, hour, one.hour) }
+    for one in found.dark { turns(mut held, hour, one.first); turns(mut held, hour, one.last.saturating_add(1)) }
+    let rates = found.rates.view_of()
+    for country in countries {
+        let next = found.gaps.view_of().partition_point({ one => one.country < country })
+        while next < found.gaps.len() && found.gaps[next].country == country { turns(mut held, hour, found.gaps[next].hour); next += 1 }
+        for design in found.designs_of(country) {
+            let at = rates.partition_point({ one => (one.country, one.design, one.first) <= (country, design, hour) })
+            if at < rates.len() && rates[at].country == country && rates[at].design == design { turns(mut held, hour, rates[at].first) }
+            if at == 0 || rates[at - 1].country != country || rates[at - 1].design != design { continue }
+            if rates[at - 1].rate != 0 { return record.hour.Held.at(hour) }
+            turns(mut held, hour, rates[at - 1].first)
+        }
+    }
+    held
+}
+/// A sum in IC with eight decimals: exact where that is possible, otherwise rounded to the sixth, half away from nothing.
+priv fn repaired(sum: game.number.Wide, why: u16) -> Amount {
+    let units: game.number.Wide = if (try sum.checked_rem(wide(3))) is .Ok(rest) && rest == game.number.Wide.ZERO { (sum.checked_div(wide(3)) ?? sum).wrapping_mul(wide(125)) } else {
+        // Millionths: sum / 2.4, rounded.
+        let half = wide(if sum.is_negative() { -2_400_000 } else { 2_400_000 })
+        (sum.wrapping_mul(wide(2_000_000)).wrapping_add(half).checked_div(wide(4_800_000)) ?? sum).wrapping_mul(wide(100))
+    }
+    // What rounds to nothing is nothing, whatever is missing beside it.
+    if why == 0 || units == game.number.Wide.ZERO { Amount.known(units) } else { Amount { units, told: .Partial, why } }
+}
+/// See `part_names`. Keys: `facts.shared.parts_row_key`.
+pub fn repairs_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, desk, answer, rows, true) }

@@ -1,0 +1,160 @@
+/// `wars.faction-strength`: the factories or the territory of each faction over time, summed over its members. A line's key is the number of
+/// the faction.
+namespace facts.wars
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum StrengthMeasure { Factories, Territory }
+/// `TopBar` counts as the game's bar at the top does. This dataset takes it for `Free`, as the Rust app does.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FactoryCount { Free, Built, TopBar }
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum TerritoryMeasure { States, Provinces, VictoryPoints, Area }
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum TerritoryRule { Controlled, Owned }
+
+/// What is summed. A question with `.Territory` looks at the last two only, one with `.Factories` at `count` only.
+@derive(Copy, Eq, Hash)
+pub struct Strength { pub measure: StrengthMeasure, pub count: FactoryCount, pub territory: TerritoryMeasure, pub rule: TerritoryRule }
+/// `measure=factories&count=free&territoryMeasure=states&rule=controlled`, as the dataset is asked for.
+pub fn Strength.choices(strength: Strength) -> str {
+    let measure = match strength.measure { .Factories => "factories", .Territory => "territory" }
+    let count = match strength.count { .Free => "free", .Built => "built", .TopBar => "topBar" }
+    let territory = match strength.territory { .States => "states", .Provinces => "provinces", .VictoryPoints => "victoryPoints", .Area => "area" }
+    let rule = match strength.rule { .Controlled => "controlled", .Owned => "owned" }
+    "measure=$measure&count=$count&territoryMeasure=$territory&rule=$rule"
+}
+/// What a chart is headed with and what stands behind a figure: `("Victory Points Owned", "VP")`. Fixed texts, free.
+pub fn Strength.called(strength: Strength) -> (str, str) {
+    if strength.measure == .Factories { return (if strength.count == .Built { "Built Factories" } else { "Available Factories" }, "Factories") }
+    let is_owned = strength.rule == .Owned
+    match strength.territory {
+        .States => (if is_owned { "States Owned" } else { "States Controlled" }, "States")
+        .Provinces => (if is_owned { "Provinces Owned" } else { "Provinces Controlled" }, "Provinces")
+        .VictoryPoints => (if is_owned { "Victory Points Owned" } else { "Victory Points Controlled" }, "VP")
+        .Area => (if is_owned { "Map Area Owned" } else { "Map Area Controlled" }, "Map Pixels")
+    }
+}
+/// The column of the faction's territory that is asked for.
+priv fn Strength.territory_field(strength: Strength) -> facts.kit.Field { STRENGTH_TERRITORY_FIELDS[std.arena.Ordinal.index(strength.territory) * 2 + std.arena.Ordinal.index(strength.rule)] }
+
+priv const NOT_WHOLE: str = "A member's factory count does not fit a whole number the game shows"
+priv const TOTAL_TOO_LARGE: str = "The faction's total does not fit a number the chart can show"
+priv const TERRITORY_MISSING: str = "The faction's territory was not recorded at this hour: a member's territory, or who belongs to the faction, was not recorded"
+
+/// Drawn hour by hour. Factories need every member's factories whenever one of them changes, about a hundred rows; territory is a column that
+/// the recorder has summed. `holding`, `ids`: who holds which slot, and by slot the numbers of its countries, made again only when that
+/// changes.
+pub struct StrengthDrawing { strength: Strength, holding: Vec<facts.kit.Holding>, ids: Vec<(u32, u32)> }
+pub fn StrengthDrawing.of(strength: Strength) -> StrengthDrawing { StrengthDrawing { strength, holding: [], ids: [] } }
+impl facts.sweep.Drawing for StrengthDrawing {
+    fn looks_at(drawing: StrengthDrawing) -> Vec<facts.kit.Field> { faction_strength_reads(drawing.strength) }
+    fn put_lines(mut drawing: StrengthDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        if drawing.strength.measure == .Territory { put_territory(drawing.strength.territory_field(), past, mut out) } else { drawing.put_factories(past, mut out) }
+    }
+}
+pub fn faction_strength_reads(strength: Strength) -> Vec<facts.kit.Field> {
+    if strength.measure == .Territory { return [strength.territory_field()] }
+    let fields = holder_reads()
+    fields.push(MEMBER_FIELDS[0])
+    take_fields(mut fields, STRENGTH_FACTORY_FIELDS)
+    fields
+}
+
+priv fn put_territory(field: facts.kit.Field, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let totals: view facts.kit.TableAt = past.at(facts.kit.FACTION_TOTALS)
+    if !totals.complete() { out.blind(totals.refusal().why); return }
+    let anew = out.lit()
+    if !anew && !past.moved(facts.kit.FACTION_TOTALS) { return }
+    out.start_over()
+    for row in totals.rows() {
+        let reading: facts.kit.Reading = if totals.number(field, row) is .Some(units) { .Value(units) } else { .Missing(out.why(TERRITORY_MISSING)) }
+        out.put(totals.key(row).low, reading)
+    }
+}
+
+/// A faction's sum so far, or why it cannot be told.
+priv struct FactionSum { faction: u64, sum: i64, why: str }
+priv fn StrengthDrawing.put_factories(mut drawing: StrengthDrawing, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let holders_moved = past.whole || past.moved(facts.kit.TAG_HOLDERS) || past.moves(facts.kit.TAG_HOLDERS).stood || past.moved(facts.kit.TAG_NAMES)
+    if holders_moved || drawing.holding.is_empty() { drawing.look_at_holders(past.tables) }
+    let moved = holders_moved
+    for table in [facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_FACTORIES] {
+        if !past.at(table).complete() { out.blind(past.at(table).refusal().why); return }
+        if past.moved(table) { moved = true }
+    }
+    if drawing.holding[0].refused is .Some(missing) { out.blind(missing.why); return }
+    let anew = out.lit()
+    if !anew && !moved { return }
+    let members: view facts.kit.TableAt = past.at(facts.kit.FACTION_MEMBERS)
+    let sums: Vec<FactionSum> = []
+    let places: Map<u64, u64> = Map.new()
+    for row in members.rows() {
+        let faction = (members.number(MEMBER_FIELDS[0], row) ?? 0).to_u64()
+        if faction == 0 { continue }
+        if !places.contains(faction) {
+            places.insert(faction, sums.len())
+            sums.push(FactionSum { faction, sum: 0, why: "" })
+        }
+        let place = places.get_cloned(faction) ?? 0
+        // The first member that cannot be told says why the faction cannot.
+        if !sums[place].why.is_empty() { continue }
+        match drawing.member(past.tables, members.key(row).low.to_u32()) {
+            .Ok(count) => if (try sums[place].sum.checked_add(count)) is .Ok(sum) { sums[place].sum = sum } else { sums[place].why = TOTAL_TOO_LARGE }
+            .Err(why) => sums[place].why = why
+        }
+    }
+    out.start_over()
+    for one in sums {
+        let reading: facts.kit.Reading = if one.why.is_empty() { .Value(one.sum) } else { .Missing(out.why(one.why)) }
+        out.put(one.faction, reading)
+    }
+}
+priv fn StrengthDrawing.look_at_holders(mut drawing: StrengthDrawing, tables: facts.kit.Tables) {
+    drawing.ids = slot_numbers(tables)
+    drawing.holding = [facts.kit.Holding.at(tables)]
+}
+/// The factories of the member with this number in the game.
+priv fn StrengthDrawing.member(drawing: StrengthDrawing, tables: facts.kit.Tables, country: u32) -> Result<i64, str> {
+    let linked: Option<u32> = if country == 0 { .None } else { facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) }
+    let .Some(slot) = linked else { return .Err("A member (country $country) is not linked to a recorded country at this hour") }
+    if !drawing.holding[0].held(slot) { return .Err("A member (slot $slot) is not present at this hour") }
+    let factories: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_FACTORIES)
+    for held in numbers_in(drawing.ids, slot) {
+        if factories.find(0, held.1.to_u64()) is .Some(row) {
+            return match counted_factories(factories, row, drawing.strength.count) {
+                .Ok(count) => .Ok(count)
+                .Err(.NotWhole) => .Err(NOT_WHOLE)
+                .Err(.NotRecorded) => .Err("A member's value (${drawing.tags_of(slot)}) is not recorded at this hour")
+            }
+        }
+    }
+    .Err("A member's value (${drawing.tags_of(slot)}) is not recorded at this hour")
+}
+priv fn StrengthDrawing.tags_of(drawing: StrengthDrawing, slot: u32) -> str {
+    match drawing.holding[0].holder(slot) {
+        .One { tag, .. } => tag.clone()
+        .Many(tags) => std.text.join(tags, " and ")
+        .Nobody => ""
+    }
+}
+priv fn counted_factories(table: facts.kit.TableAt, row: u32, count: FactoryCount) -> Result<i64, facts.shared.Uncountable> {
+    let (military, naval, civilian) = (group_at(table, row, 0), group_at(table, row, 4), group_at(table, row, 8))
+    if count != .Built {
+        let used: [Option<i64>; 5] = [table.number(STRENGTH_FACTORY_FIELDS[12], row), table.number(STRENGTH_FACTORY_FIELDS[13], row), table.number(STRENGTH_FACTORY_FIELDS[14], row), table.number(STRENGTH_FACTORY_FIELDS[15], row), table.number(STRENGTH_FACTORY_FIELDS[16], row)]
+        return facts.shared.factories_available(military, naval, civilian, used)
+    }
+    let sum: i64 = 0
+    for group in [military, naval, civilian] {
+        let built = facts.shared.factories_built(group)?
+        let .Ok(more) = try sum.checked_add(built) else { return .Err(.NotWhole) }
+        sum = more
+    }
+    .Ok(sum)
+}
+/// `first`: where the four columns of the group begin.
+priv fn group_at(table: facts.kit.TableAt, row: u32, first: u64) -> facts.shared.FactoryReading {
+    facts.shared.FactoryReading {
+        total: table.number(STRENGTH_FACTORY_FIELDS[first], row), damaged: table.number(STRENGTH_FACTORY_FIELDS[first + 1], row)
+        to_overlord: table.number(STRENGTH_FACTORY_FIELDS[first + 2], row), to_others: table.number(STRENGTH_FACTORY_FIELDS[first + 3], row)
+    }
+}

@@ -1,0 +1,666 @@
+/// The body of a widget, whatever family it is of: what it shows, its layout, and what somebody has chosen on it. Here alone it is
+/// decided by family; everything else on a page is the same for all.
+///
+/// What is chosen stays when the picture goes for a while (a gap, a country that has to be chosen first) and ends with the view.
+namespace dash.page
+
+/// Lends what is in an optional field. `field is .Some(own)` would copy all of it, a whole layout or picture, in every frame.
+fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(held) { .Some(held) } else { .None } }
+
+struct BarsHeld { given: widget.bars.Given, laid: Option<widget.bars.Layout> = .None }
+struct FlowHeld { given: widget.flow.Given, laid: Option<widget.flow.Layout> = .None }
+struct UpgradesHeld { given: widget.upgrades.Given, laid: Option<widget.upgrades.Layout> = .None }
+struct MetersHeld { given: widget.meter.Given, laid: Option<widget.meter.Layout> = .None }
+struct CardHeld { given: widget.card.Given, laid: Option<widget.card.Layout> = .None }
+struct BreakdownHeld { given: widget.breakdown.Given, laid: Option<widget.breakdown.Layout> = .None }
+struct MatrixHeld { given: widget.matrix.Given, laid: Option<widget.matrix.Layout> = .None }
+/// `then`: the hour of `given.next` where that is only this picture at a later hour.
+struct LanesHeld { given: widget.lanes.Given, laid: Option<widget.lanes.Layout> = .None, then: Option<i32> = .None }
+struct ChartHeld { given: widget.chart.ChartGiven, laid: Option<widget.chart.ChartLayout> = .None }
+struct TimelineHeld { given: widget.timeline.TimelineGiven, laid: Option<widget.timeline.TimelineLayout> = .None, then: Option<i32> = .None }
+
+/// Of the lists one holds one thing and all others none: a list lends what is in it, and a table has its widget in itself.
+struct Bodies {
+    /// Of every family but tables.
+    widget: widget.core.Widget
+    tables: Vec<widget.table.Table> = []
+    bars: Vec<BarsHeld> = []
+    flows: Vec<FlowHeld> = []
+    upgrades: Vec<UpgradesHeld> = []
+    meters: Vec<MetersHeld> = []
+    cards: Vec<CardHeld> = []
+    breakdowns: Vec<BreakdownHeld> = []
+    matrices: Vec<MatrixHeld> = []
+    lanes: Vec<LanesHeld> = []
+    charts: Vec<ChartHeld> = []
+    timelines: Vec<TimelineHeld> = []
+    /// What is chosen on the body, kept apart from what it shows. `folds`: saved with the page. `opened`: those of the widget while it
+    /// has the whole page, forgotten when that ends.
+    folds: Vec<value.RowKey> = []
+    opened: Vec<value.RowKey> = []
+    is_expanded: bool = false
+    parts: widget.breakdown.Opened
+    matrix: widget.matrix.State
+    lane_state: widget.lanes.State
+    chart: widget.chart.ChartState = widget.chart.ChartState {}
+    timeline: widget.timeline.TimelineState = widget.timeline.TimelineState {}
+    /// What stands for the pictures of both hours, whatever hours they are.
+    base: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// How often something beside the pictures has become another thing (`set_beside`).
+    besides: u64 = 0
+    /// Which forms its kind has, for a breakdown that is too small for its own.
+    forms: Vec<widget.breakdown.Form> = []
+}
+fn Bodies.new(forms: [widget.breakdown.Form]) -> Bodies { Bodies { widget: widget.core.Widget.new(), parts: widget.breakdown.Opened.new(), matrix: widget.matrix.State.new(), lane_state: widget.lanes.State.new(), forms: forms.to_vec() } }
+/// The widget itself, for questions.
+fn Bodies.own(bodies: Bodies) -> view widget.core.Widget from { bodies } { if bodies.tables.is_empty() { bodies.widget } else { bodies.tables[0].widget } }
+
+/// What the picture is drawn from besides itself.
+struct Beside { around: view widget.family.Around, history: Option<(str, str)> }
+
+/// Takes a picture over, the one of the hour or, with `is_next`, that of the hour after it. A picture of another family than before
+/// begins anew; `.Blocked` is none and changes nothing.
+fn Bodies.take(mut bodies: Bodies, move picture: views.shared.Picture, is_next: bool) {
+    match move picture {
+        .Blocked(_) => {}
+        .Bars(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.bars { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.bars { own.given.now = move model; return }
+            bodies.bars.push(BarsHeld { given: widget.bars.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Table(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { bodies.show_table(.None, .Some(move model)) } else { bodies.show_table(.Some(move model), .None) }
+        }
+        .Meters(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.meters { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.meters { own.given.now = move model; return }
+            bodies.meters.push(MetersHeld { given: widget.meter.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Breakdown(held) => {
+            // It says itself how it goes on from hour to hour, so nobody reads the next one for it.
+            let model = std.Box.take(mut held)
+            if is_next { return }
+            for own in mut bodies.breakdowns { own.given.now = move model; return }
+            bodies.breakdowns.push(BreakdownHeld { given: widget.breakdown.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 }, views: bodies.forms.clone() } })
+        }
+        .Card(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.cards { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.cards { own.given.now = move model; return }
+            bodies.cards.push(CardHeld { given: widget.card.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Flow(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.flows { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.flows { own.given.now = move model; return }
+            bodies.flows.push(FlowHeld { given: widget.flow.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Matrix(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.matrices { own.given.next = Vec.filled(1, move model); return }; return }
+            for own in mut bodies.matrices { own.given.now = move model; return }
+            bodies.matrices.push(MatrixHeld { given: widget.matrix.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Chart(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.charts { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.charts { own.given.now = move model; return }
+            bodies.charts.push(ChartHeld { given: widget.chart.ChartGiven { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Timeline(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.timelines { own.given.next = .Some(move model); own.then = .None; return }; return }
+            for own in mut bodies.timelines { own.given.now = move model; return }
+            bodies.timelines.push(TimelineHeld { given: widget.timeline.TimelineGiven { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Lanes(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.lanes { own.given.next = Vec.filled(1, move model); own.then = .None; return }; return }
+            for own in mut bodies.lanes { own.given.now = move model; return }
+            bodies.lanes.push(LanesHeld { given: widget.lanes.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+        .Upgrades(held) => {
+            let model = std.Box.take(mut held)
+            if is_next { for own in mut bodies.upgrades { own.given.next = .Some(move model); return }; return }
+            for own in mut bodies.upgrades { own.given.now = move model; return }
+            bodies.upgrades.push(UpgradesHeld { given: widget.upgrades.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
+        }
+    }
+}
+/// A table owns what it shows and is given both hours at once, so the one that did not change is copied. That is seldom: `next` is only
+/// handed over where the hour after this one shows something else.
+fn Bodies.show_table(mut bodies: Bodies, move now: Option<widget.table.Model>, move next: Option<widget.table.Model>) {
+    if bodies.tables.is_empty() {
+        if now is .None { return }
+        bodies.tables.push(widget.table.Table.new())
+    }
+    for table in mut bodies.tables {
+        let around = table.source().around.clone()
+        let has_now = now is .Some(_)
+        let model = std.mem.replace(mut now, .None) ?? table.source().model.clone()
+        // Another hour begins without the one after it, which comes next if there is one.
+        table.show(widget.table.Source { model, next: if has_now { .None } else { std.mem.replace(mut next, .None) }, around })
+    }
+}
+/// The hour that was read ahead has come: what was shown as the next one is what is shown now. Answers whether there was one.
+fn Bodies.step_on(mut bodies: Bodies) -> bool {
+    for own in mut bodies.bars { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.meters { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.cards { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.flows { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.upgrades { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.charts { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.timelines { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.matrices { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
+    for own in mut bodies.lanes { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
+    for table in mut bodies.tables {
+        let next = table.source().next.clone()
+        let around = table.source().around.clone()
+        if next is .Some(model) { table.show(widget.table.Source { model, around }); return true }
+    }
+    false
+}
+/// There is no next hour that shows something else.
+fn Bodies.drop_next(mut bodies: Bodies) {
+    for own in mut bodies.bars { own.given.next = .None }
+    for own in mut bodies.meters { own.given.next = .None }
+    for own in mut bodies.cards { own.given.next = .None }
+    for own in mut bodies.flows { own.given.next = .None }
+    for own in mut bodies.upgrades { own.given.next = .None }
+    for own in mut bodies.charts { own.given.next = .None }
+    for own in mut bodies.timelines { own.given.next = .None; own.then = .None }
+    for own in mut bodies.matrices { own.given.next.clear() }
+    for own in mut bodies.lanes { own.given.next.clear(); own.then = .None }
+    for table in mut bodies.tables { if table.source().next is .Some(_) { let (model, around) = (table.source().model.clone(), table.source().around.clone()); table.show(widget.table.Source { model, around }) } }
+}
+/// The same picture at another hour. A chart is right for one hour only, so it is made anew instead; a table moves its hour itself.
+fn Bodies.go_to(mut bodies: Bodies, hour: i32) {
+    for own in mut bodies.bars { own.given.now.hour = hour }
+    for own in mut bodies.meters { own.given.now.hour = hour }
+    for own in mut bodies.cards { own.given.now.hour = hour }
+    for own in mut bodies.flows { own.given.now.hour = hour }
+    for own in mut bodies.upgrades { own.given.now.hour = hour }
+    for own in mut bodies.breakdowns { own.given.now.hour = hour }
+    for own in mut bodies.matrices { own.given.now.hour = hour }
+    for own in mut bodies.timelines { own.given.now.hour = hour }
+    for own in mut bodies.lanes { own.given.now.hour = hour }
+}
+/// Timelines and lanes end at their hour, so also a picture in which nothing changes looks different in each: it is drawn again for it and
+/// glides to the next one. `then`: the hour after this one, if it shows the same. Answers whether anything glides. The copy that stands for
+/// the later hour is made once and goes along from hour to hour.
+fn Bodies.glide(mut bodies: Bodies, then: Option<i32>) -> bool {
+    let glides = false
+    for own in mut bodies.timelines {
+        if then is .Some(hour) {
+            let kept: Option<widget.timeline.Timeline> = if own.then is .Some(_) { std.mem.replace(mut own.given.next, .None) } else { .None }
+            let later = kept ?? own.given.now.clone()
+            later.hour = hour
+            own.given.next = .Some(move later)
+            glides = true
+        } else if own.then is .Some(_) { own.given.next = .None }
+        own.then = then
+    }
+    for own in mut bodies.lanes {
+        if then is .Some(hour) {
+            if own.then is .None { own.given.next = Vec.filled(1, own.given.now.clone()) }
+            own.given.next[0].hour = hour
+            glides = true
+        } else if own.then is .Some(_) { own.given.next.clear() }
+        own.then = then
+    }
+    bodies.mark_hours()
+    glides
+}
+/// Writes the hours into the stamps of those that look different in each.
+priv fn Bodies.mark_hours(mut bodies: Bodies) {
+    let base = bodies.base.bits
+    for own in mut bodies.timelines { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
+    for own in mut bodies.lanes { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
+}
+/// `pictures` stands for both hours that are shown now. After `set_beside`.
+fn Bodies.set_stamp(mut bodies: Bodies, pictures: draw.marks.Stamp) {
+    let stamp = draw.marks.Stamp.of((pictures.bits, bodies.besides))
+    bodies.base = stamp
+    for own in mut bodies.bars { own.given.stamp = stamp }
+    for own in mut bodies.meters { own.given.stamp = stamp }
+    for own in mut bodies.cards { own.given.stamp = stamp }
+    for own in mut bodies.flows { own.given.stamp = stamp }
+    for own in mut bodies.upgrades { own.given.stamp = stamp }
+    for own in mut bodies.breakdowns { own.given.stamp = stamp }
+    for own in mut bodies.matrices { own.given.stamp = stamp }
+    for own in mut bodies.charts { own.given.stamp = stamp }
+    bodies.mark_hours()
+}
+/// What was read for the hour under the pointer of a chart that shows only a summary of it.
+fn Bodies.set_exact(mut bodies: Bodies, move exact: widget.chart.Exactly) {
+    for own in mut bodies.charts {
+        own.given.stamp = draw.marks.Stamp.of((own.given.stamp.bits, exact.hour, 1u64))
+        own.given.exact = .Some(move exact)
+        return
+    }
+}
+/// It was read with other options, or from another recording.
+fn Bodies.forget_exact(mut bodies: Bodies) { for own in mut bodies.charts { own.given.exact = .None } }
+/// The first row that a log wants from the campaign for where it is scrolled to; 0 for everything else.
+fn Bodies.page_from(bodies: Bodies) -> u64 {
+    for table in bodies.tables { if table.state.seen is .Some(row) { return views.shared.log_offset(row).to_u64() } }
+    0
+}
+fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
+    // Asked in every frame: only a chart that somebody points at or walks through can want one.
+    if bodies.chart.hover is .None && bodies.chart.cursor is .None { return .None }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) { return own.given.wanted_hour(bodies.chart, laid) } }
+    .None
+}
+/// The hours that a chart is zoomed to.
+fn Bodies.zoom(bodies: Bodies) -> Option<(i32, i32)> { if bodies.chart.zoom is .Some(own) && own is .Window(from, until) { .Some((from, until)) } else { .None } }
+
+/// What the page knows beside the picture: windows that are not offered, rows collected elsewhere, the view that shows a country over
+/// time. Asked when it changed, before `set_stamp`.
+fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
+    let is_other = false
+    for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.to_owned(); own.given.history = beside.history.clone(); is_other = true } }
+    for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    if is_other { bodies.besides += 1 }
+    for table in mut bodies.tables { if table.has_source() && table.source().around != beside.around {
+        let (model, next) = (table.source().model.clone(), table.source().next.clone())
+        table.show(widget.table.Source { model, next, around: beside.around.to_owned() })
+    } }
+}
+/// While time runs a flow keeps the places of its nodes, and puts them in order when it stops.
+fn Bodies.set_playing(mut bodies: Bodies, on: bool) { for own in mut bodies.flows { own.given.is_playing = on } }
+/// The hour of the page in a chart that shows more than that.
+fn Bodies.set_playback(mut bodies: Bodies, hour: Option<i32>) { bodies.chart.playback = hour }
+
+/// Stands for all that the body is drawn from, what is chosen on it among it. No memory: a page asks it of each widget in every frame.
+fn Bodies.stamp(bodies: Bodies) -> draw.marks.Stamp {
+    for own in bodies.bars { return own.given.picture() }
+    for own in bodies.meters { return own.given.picture() }
+    for own in bodies.cards { return own.given.picture() }
+    for own in bodies.flows { return own.given.picture() }
+    for own in bodies.upgrades { return own.given.picture() }
+    for own in bodies.breakdowns { return own.given.picture(bodies.parts) }
+    for own in bodies.matrices { return own.given.picture(bodies.matrix) }
+    for own in bodies.lanes { return own.given.picture(bodies.lane_state) }
+    for own in bodies.charts { return own.given.data(bodies.chart) }
+    for own in bodies.timelines { return own.given.data(bodies.timeline) }
+    for table in bodies.tables { return table.stamp() }
+    draw.marks.Stamp { bits: 0 }
+}
+/// The widget has the whole page, or goes back to its place.
+fn Bodies.expand(mut bodies: Bodies, on: bool) {
+    if bodies.is_expanded != on { bodies.is_expanded = on; bodies.opened = [] }
+    bodies.chart.is_expanded = on
+    bodies.timeline.is_expanded = on
+    for own in mut bodies.bars { own.given.is_expanded = on }
+    for own in mut bodies.breakdowns { own.given.is_expanded = on }
+    for own in mut bodies.matrices { own.given.is_expanded = on }
+    for table in mut bodies.tables { table.state.expand(on) }
+    let folds = if on { bodies.opened.view_of() } else { bodies.folds.view_of() }
+    for own in mut bodies.meters { own.given.is_expanded = on; if own.given.folds.view_of() != folds { own.given.folds = folds.to_vec() } }
+    for own in mut bodies.cards { own.given.is_expanded = on; if own.given.folds.view_of() != folds { own.given.folds = folds.to_vec() } }
+}
+/// Writes down what the body says of its widget: what stands for all it is drawn from, its foot, the words it has above its rows, and its way
+/// back. Whenever its stamp, its steps or its header are others. `drilling`: the steps that the page keeps for it. `has_picture`: whether
+/// what it holds is to be shown.
+fn Bodies.tell(mut bodies: Bodies, mut given: widget.core.WidgetGiven, drilling: widget.core.Drilling, has_picture: bool, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let way: Option<widget.core.Drill> = .None
+    given.data = .None
+    if has_picture {
+        for own in bodies.bars {
+            given.data = .Some(own.given.picture())
+            given.foot = own.given.now.foot(.None, false)
+            given.heading = own.given.now.heading()
+        }
+        for own in bodies.meters { given.data = .Some(own.given.picture()) }
+        for own in bodies.cards {
+            given.data = .Some(own.given.picture())
+            given.foot = own.given.now.foot()
+            given.heading = own.given.now.heading()
+        }
+        for own in bodies.flows {
+            given.data = .Some(own.given.picture())
+            given.foot = own.given.now.foot()
+            if own.given.opened is .Some(_) { way = .Some(own.given.now.others_step()) }
+        }
+        for own in bodies.upgrades { given.data = .Some(own.given.picture()) }
+        for own in bodies.breakdowns { own.given.tell(mut bodies.parts, mut bodies.widget, mut given, cx); way = given.frame.back.clone() }
+        for own in bodies.matrices { own.given.tell(mut bodies.matrix, mut bodies.widget, mut given, cx); way = given.frame.back.clone() }
+        for own in bodies.lanes {
+            bodies.lane_state.follow(own.given.now)
+            given.data = .Some(own.given.picture(bodies.lane_state))
+        }
+        for own in bodies.charts {
+            given.data = .Some(own.given.data(bodies.chart))
+            given.foot = own.given.foot(bodies.chart)
+            given.fades_in_play = false
+            way = own.given.way_back(bodies.chart)
+        }
+        for own in bodies.timelines {
+            given.data = .Some(own.given.data(bodies.timeline))
+            given.heading = own.given.now.heading()
+        }
+        for table in mut bodies.tables { table.tell(mut given) }
+    }
+    given.frame.back = if way is .Some(_) { way } else { drilling.frame(bodies.drillable()) }
+}
+/// Whether the sheet is right as it is.
+fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } {
+    for table in mut bodies.tables { return table.keep(given, hour, cx) }
+    bodies.widget.keep(given, hour, cx)
+}
+/// The layout goes out of its place for the call and back again: two parts of one entry can't be lent at once. It is moved, not copied.
+fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    for table in mut bodies.tables { let _ = table.build(given, fades, cx, design); return }
+    for own in mut bodies.bars {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.bars.build_bars(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.meters {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.meter.build_meters(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.cards {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.card.build_card(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.flows {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.flow.build_flow(mut bodies.widget, given, mut own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.upgrades {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.upgrades.build_upgrades(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.breakdowns {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.breakdown.build_breakdown(mut bodies.widget, given, own.given, mut bodies.parts, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.matrices {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.matrix.build_matrix(mut bodies.widget, given, own.given, mut bodies.matrix, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.lanes {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.lanes.build_lanes(mut bodies.widget, given, own.given, bodies.lane_state, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.charts {
+        let laid = std.mem.replace(mut own.laid, .None)
+        build_chart(mut bodies.widget, given, own.given, mut bodies.chart, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.timelines {
+        let laid = std.mem.replace(mut own.laid, .None)
+        build_timeline(mut bodies.widget, given, own.given, mut bodies.timeline, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    // Nothing of any family yet: a state, or the frame of the map.
+    let nothing: Option<u8> = .None
+    bodies.widget.build(given, mut nothing, fades, cx, design, { _, move _, _ => (widget.core.BodyLaid { natural: .None }, 0u8) }, { _, _, _, _, _, _ => widget.core.Due {} })
+}
+priv fn build_chart(mut w: widget.core.Widget, given: widget.core.WidgetGiven, chart: widget.chart.ChartGiven, mut state: widget.chart.ChartState, mut laid: Option<widget.chart.ChartLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(chart, state, room, move before, look) }
+    }, { out, moves, _, l, _, look => widget.chart.draw_chart(chart, l, mut out, mut moves, look) })
+    if lent(laid) is .Some(placed) { state.settle(chart, placed) }
+    if given.has_data() { keep_data(mut w, chart.data(state)) }
+}
+priv fn build_timeline(mut w: widget.core.Widget, given: widget.core.WidgetGiven, timeline: widget.timeline.TimelineGiven, mut state: widget.timeline.TimelineState, mut laid: Option<widget.timeline.TimelineLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(timeline, state, room, move before, look) }
+    }, { out, moves, rails, l, _, look => widget.timeline.draw_timeline(timeline, l, mut out, mut moves, mut rails, look) })
+    if lent(laid) is .Some(placed) { state.settle(timeline, placed) }
+    if given.has_data() { keep_data(mut w, timeline.data(state)) }
+}
+/// The build has let go of what is not there any more. That is no reason to build once more.
+priv fn keep_data(mut w: widget.core.Widget, stamp: draw.marks.Stamp) {
+    if std.mem.replace(mut w.kept.given, .None) is .Some(held) {
+        held.data = .Some(stamp)
+        w.kept.given = .Some(held)
+    }
+}
+
+/// Hands an input to the family. Answers what it asks of the page and whether a wheel did something in it.
+fn Bodies.obey(mut bodies: Bodies, given: widget.core.WidgetGiven, input: widget.core.Input, cx: widget.core.Cx) -> (Vec<widget.family.Intent>, bool) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    for table in mut bodies.tables { let done = table.obey(input); return (done.intents, done.is_used) }
+    let (scrolled, across) = (bodies.widget.list.scroll.target(), bodies.widget.across)
+    let asked: Vec<widget.family.Intent> = []
+    let is_used = false
+    for own in mut bodies.bars { if lent(own.laid) is .Some(laid) {
+        let (sort, is_open) = (own.given.sort, own.given.is_legend_open)
+        asked = widget.bars.obey_bars(mut bodies.widget, mut sort, mut is_open, own.given, laid, input, f)
+        own.given.sort = sort
+        own.given.is_legend_open = is_open
+    } }
+    for own in mut bodies.flows { if lent(own.laid) is .Some(laid) {
+        let (opened, is_open) = (own.given.opened, own.given.is_legend_open)
+        asked = widget.flow.obey_flow(mut bodies.widget, mut opened, mut is_open, own.given, laid, input, f)
+        own.given.opened = opened
+        own.given.is_legend_open = is_open
+    } }
+    for own in bodies.meters { if lent(own.laid) is .Some(laid) {
+        if bodies.is_expanded { asked = widget.meter.obey_meters(mut bodies.widget, mut bodies.opened, own.given, laid, input, f) } else { asked = widget.meter.obey_meters(mut bodies.widget, mut bodies.folds, own.given, laid, input, f) }
+    } }
+    for own in bodies.cards { if lent(own.laid) is .Some(laid) {
+        if bodies.is_expanded { asked = widget.card.obey_card(mut bodies.widget, mut bodies.opened, own.given, laid, input, f) } else { asked = widget.card.obey_card(mut bodies.widget, mut bodies.folds, own.given, laid, input, f) }
+    } }
+    for own in bodies.upgrades { if lent(own.laid) is .Some(laid) { asked = widget.upgrades.obey_upgrades(mut bodies.widget, laid, input, f) } }
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { asked = widget.breakdown.obey_breakdown(mut bodies.widget, mut bodies.parts, own.given, laid, input) } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { asked = widget.matrix.obey_matrix(mut bodies.widget, mut bodies.matrix, own.given, laid, input) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { asked = widget.lanes.obey_lanes(mut bodies.widget, mut bodies.lane_state, own.given, laid, input) } }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) {
+        let done = widget.chart.obey_chart(mut bodies.chart, own.given, laid, input, bodies.widget.body_cx(given, cx))
+        asked = done.asks
+        is_used = done.is_used
+    } }
+    for own in bodies.timelines { if lent(own.laid) is .Some(laid) {
+        let done = widget.timeline.obey_timeline(mut bodies.widget, mut bodies.timeline, own.given, laid, input, cx)
+        asked = done.asks
+        is_used = done.is_used
+    } }
+    let is_scrolled = bodies.widget.list.scroll.target() != scrolled || bodies.widget.across != across
+    let used = is_used || is_scrolled || !asked.is_empty()
+    (asked, used)
+}
+/// Takes back what the family itself has opened: a year, a cell, a part, the others of a flow. Answers whether there was anything.
+fn Bodies.leave(mut bodies: Bodies) -> bool {
+    for own in mut bodies.flows { if own.given.opened is .Some(_) { own.given.opened = .None; return true } }
+    if !bodies.charts.is_empty() && bodies.chart.year != bodies.chart.root { bodies.chart.leave(); return true }
+    if !bodies.breakdowns.is_empty() && bodies.parts.path.len() > bodies.parts.root { widget.breakdown.leave_breakdown(mut bodies.widget, mut bodies.parts); return true }
+    if !bodies.matrices.is_empty() && bodies.matrix.opened is .Some(_) && !bodies.matrix.is_root {
+        if bodies.matrix.parts.path.len() > 1 { widget.breakdown.leave_breakdown(mut bodies.widget, mut bodies.matrix.parts) } else { widget.matrix.leave_matrix(mut bodies.widget, mut bodies.matrix) }
+        return true
+    }
+    false
+}
+
+/// The hover card, whichever belongs to it now. `keys`: the shortcut that expands the widget.
+fn Bodies.card(mut bodies: Bodies, given: widget.core.WidgetGiven, keys: Option<str>, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    for table in mut bodies.tables { return table.card(given, keys) }
+    let stop: Option<u64> = .None
+    match bodies.widget.card(given, keys) {
+        .Nothing => return .None
+        .Own(tip) => return .Some(tip.clone())
+        .Stop(at) => stop = .Some(at)
+        .Pointed => {}
+    }
+    let found: Option<draw.marks.Key> = if stop is .Some(at) { bodies.stop_key(at) } else { bodies.pointed() }
+    let .Some(key) = found else { return .None }
+    let place: Option<draw.marks.Rect> = if stop is .Some(at) { .Some(bodies.widget.stops[at]) } else { bodies.widget.place_of(key) }
+    let is_under = stop is .None && bodies.widget.list.hover == .Some(key)
+    let look = bodies.widget.body_cx(given, cx)
+    let tip: Option<widget.core.Tooltip> = .None
+    for own in bodies.bars { if lent(own.laid) is .Some(laid) { tip = widget.bars.bars_card(own.given, laid, key, place, is_under, look) } }
+    for own in bodies.flows { if lent(own.laid) is .Some(laid) { tip = widget.flow.flow_card(own.given, laid, key, place, is_under, look) } }
+    for own in bodies.meters { if lent(own.laid) is .Some(laid) { tip = widget.meter.meter_card(own.given, laid, key, place, is_under) } }
+    for own in bodies.cards { if lent(own.laid) is .Some(laid) { tip = widget.card.card_card(own.given, laid, key, place, is_under) } }
+    for own in bodies.upgrades { if lent(own.laid) is .Some(laid) { tip = widget.upgrades.upgrades_card(own.given, laid, key, place) } }
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { tip = widget.breakdown.breakdown_card(own.given, bodies.parts, laid, key, place, is_under) } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { tip = widget.matrix.matrix_card(own.given, bodies.matrix, laid, key, place, is_under) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { tip = widget.lanes.lanes_card(own.given, laid, key, is_under, cx) } }
+    for own in bodies.timelines { if lent(own.laid) is .Some(laid) { tip = widget.timeline.timeline_card(own.given, laid, key, place, widget.timeline.timeline_click(own.given, laid, bodies.widget.list.hover)) } }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) {
+        // A window of details has no way into something else, so its card promises none.
+        let click: Option<widget.core.Click> = if given.frame.pane || stop is .Some(_) { .None } else { widget.chart.chart_click(own.given, bodies.chart, laid) }
+        if chart_place(own.given, bodies.chart, laid, stop) is .Some(spot) { tip = widget.chart.chart_card(own.given, laid, spot, place, click) }
+    } }
+    // At a stop of the keyboard a card has to say something.
+    if stop is .Some(_) && tip is .Some(held) { if !held.adds() { return .None } }
+    tip
+}
+priv fn chart_place(given: widget.chart.ChartGiven, state: widget.chart.ChartState, laid: widget.chart.ChartLayout, stop: Option<u64>) -> Option<widget.chart.ChartPlace> { if stop is .Some(at) { laid.stop(at) } else { widget.chart.chart_pointed(given, state, laid) } }
+/// What the pointer or the keyboard is on.
+priv fn Bodies.pointed(bodies: Bodies) -> Option<draw.marks.Key> {
+    let list = bodies.widget.list
+    for own in bodies.bars { if lent(own.laid) is .Some(laid) { return list.pointed(widget.bars.Rows { given: own.given, laid }) } }
+    for own in bodies.flows { if lent(own.laid) is .Some(laid) { return list.pointed(widget.flow.Rows { laid }) } }
+    for own in bodies.meters { if lent(own.laid) is .Some(laid) { return list.pointed(widget.meter.Rows { given: own.given, laid }) } }
+    for own in bodies.cards { if lent(own.laid) is .Some(laid) { return list.pointed(widget.card.Rows { given: own.given, laid }) } }
+    for own in bodies.upgrades { if lent(own.laid) is .Some(laid) { return list.pointed(widget.upgrades.Rows { laid }) } }
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { return laid.pointed(list) } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { return (widget.matrix.Rows { given: own.given, laid }).pointed(bodies.matrix, list) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { return (widget.lanes.Rows { given: own.given, laid }).pointed(bodies.lane_state, list) } }
+    for own in bodies.timelines { if lent(own.laid) is .Some(laid) { return list.pointed(laid.rows(own.given)) } }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) { if widget.chart.chart_pointed(own.given, bodies.chart, laid) is .Some(spot) { return .Some(spot.key()) } } }
+    .None
+}
+/// The key of the place where the keyboard stops as this one.
+priv fn Bodies.stop_key(bodies: Bodies, at: u64) -> Option<draw.marks.Key> {
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { return laid.stop_key(at) } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { return laid.stop_key(at) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { return laid.stop_key(at) } }
+    for own in bodies.timelines { if lent(own.laid) is .Some(laid) { return laid.stop(at) } }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) { if laid.stop(at) is .Some(spot) { return .Some(spot.key()) } } }
+    .None
+}
+
+/// The parts that can be entered, and the steps that lead to what is shown.
+fn Bodies.drillable(bodies: Bodies) -> Option<widget.core.Drillable> {
+    for own in bodies.bars { return own.given.now.spec.drill.clone() }
+    for own in bodies.flows { return own.given.now.spec.drill.clone() }
+    for own in bodies.lanes { return own.given.now.spec.drill.clone() }
+    for table in bodies.tables { return table.source().model.spec.drill.clone() }
+    .None
+}
+/// Another kind that the view has become by what was opened in it. Asked in every turn, so nothing is copied to see that there is none.
+fn Bodies.moved(bodies: Bodies) -> Option<str> {
+    for own in bodies.bars { return moved_in(own.given.now.spec.drill) }
+    for own in bodies.flows { return moved_in(own.given.now.spec.drill) }
+    for own in bodies.lanes { return moved_in(own.given.now.spec.drill) }
+    for table in bodies.tables { return moved_in(table.source().model.spec.drill) }
+    .None
+}
+priv fn moved_in(drill: Option<widget.core.Drillable>) -> Option<str> { if lent(drill) is .Some(own) { own.moved.clone() } else { .None } }
+/// The rows that were opened and the colours that were given at this level, as the picture has them.
+fn Bodies.kept(bodies: Bodies) -> Option<widget.core.Kept> {
+    for own in bodies.bars { return own.given.now.spec.kept.clone() }
+    .None
+}
+/// Where the body itself stands below its own subject, as it is saved, where the page keeps no steps for it.
+fn Bodies.saved_place(bodies: Bodies) -> Option<Vec<str>> needs { value.missing.Met } {
+    for own in bodies.breakdowns { return .Some(bodies.parts.saved(own.given.now)) }
+    for own in bodies.matrices { return .Some(bodies.matrix.saved(own.given.now)) }
+    if bodies.charts.is_empty() { .None } else { .Some(bodies.chart.saved()) }
+}
+/// The widget begins at a saved place below its subject.
+fn Bodies.set_root(mut bodies: Bodies, saved: [str]) {
+    bodies.parts.set_root(saved)
+    bodies.chart.root_in(saved)
+    widget.matrix.root_matrix(mut bodies.widget, mut bodies.matrix, saved)
+}
+/// Opens a saved place and stays there, for a picture of a widget that was drilled into.
+fn Bodies.hold(mut bodies: Bodies, saved: [str]) {
+    widget.breakdown.hold_breakdown(mut bodies.widget, mut bodies.parts, saved)
+    bodies.chart.hold(saved)
+}
+
+/// Options that do nothing where the body stands now, and why.
+fn Bodies.held_options(bodies: Bodies) -> Vec<widget.core.HeldOption> {
+    let held: Vec<widget.core.HeldOption> = []
+    for own in bodies.breakdowns { held = own.given.now.held_options(bodies.parts) }
+    if bodies.drillable() is .Some(drill) { for own in drill.held { held.push(own.clone()) } }
+    held
+}
+priv fn is_a_flag(art: Option<value.Art>) -> bool { if art is .Some(own) { own.is_flag() } else { false } }
+/// Whether what it shows has countries in it, so that their names can be turned off. A list without rows counts as one with countries.
+fn Bodies.names_countries(bodies: Bodies) -> bool {
+    for own in bodies.bars { let rows = own.given.now.rows; return rows.is_empty() || rows.any({ row => is_a_flag(row.art) || is_a_flag(row.pair_art) }) }
+    for own in bodies.flows { let nodes = own.given.now.nodes; return nodes.is_empty() || nodes.any({ node => is_a_flag(node.art) }) }
+    for own in bodies.meters { let rows = own.given.now.rows; return rows.is_empty() || rows.any({ row => is_a_flag(row.who.art) }) }
+    for own in bodies.breakdowns { let parts = own.given.now.parts; return parts.is_empty() || parts.any({ part => is_a_flag(part.art) }) }
+    for own in bodies.matrices { let columns = own.given.now.columns; return columns.is_empty() || columns.any({ column => is_a_flag(column.art) }) }
+    for own in bodies.lanes { let lanes = own.given.now.lanes; return lanes.is_empty() || lanes.any({ lane => is_a_flag(lane.art) }) }
+    for own in bodies.timelines { let lanes = own.given.now.lanes; return lanes.is_empty() || lanes.any({ lane => is_a_flag(lane.flag) }) }
+    for own in bodies.charts { let lines = own.given.now.lines; return lines.is_empty() || lines.any({ line => is_a_flag(line.art) }) }
+    for table in bodies.tables { return table.source().model.names_countries() }
+    true
+}
+/// The dataset that could not account for a part of what a breakdown shows, and why.
+fn Bodies.unaccounted(bodies: Bodies) -> Option<(str, str)> {
+    for own in bodies.breakdowns { return own.given.now.spec.unaccounted.clone() }
+    .None
+}
+/// Why a table shows no rows, where its model says so itself.
+fn Bodies.refused(bodies: Bodies) -> Option<value.body.Body> {
+    for table in bodies.tables { return table.source().model.body() }
+    .None
+}
+fn Bodies.lanes_shown(bodies: Bodies) -> Option<u64> {
+    for own in bodies.lanes { return .Some(own.given.now.lanes.len()) }
+    .None
+}
+/// How many rows fit into it while it has the whole page, for views that show as many as there is room for.
+fn Bodies.rows_in(bodies: Bodies, given: widget.core.WidgetGiven, f: draw.style.FrameStyle) -> Option<u32> {
+    let room = widget.family.free_room(bodies.widget, given, f)?
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { return laid.rows_in(room) } }
+    .None
+}
+/// What is written in it, for agents and tests.
+fn Bodies.facts(bodies: Bodies) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    for own in bodies.bars { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.flows { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.meters { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.cards { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.upgrades { if own.laid is .Some(_) { return widget.upgrades.drawn_facts(own.given.now) } }
+    for own in bodies.breakdowns { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.matrices { if lent(own.laid) is .Some(laid) { return laid.drawn_facts(own.given.now) } }
+    for own in bodies.lanes { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for own in bodies.charts { if lent(own.laid) is .Some(laid) { return laid.drawn_facts(own.given.now) } }
+    for own in bodies.timelines { if lent(own.laid) is .Some(laid) { return laid.drawn_facts() } }
+    for table in bodies.tables { if lent(table.laid) is .Some(laid) { return widget.table.drawn_facts(table.on_sheet().model, laid) } }
+    []
+}
+/// How its marks are read to somebody who does not see them.
+fn shape_of(family: views.shared.Family) -> Option<ui.spoken.Shape> {
+    match family {
+        .Bars | .Meter | .Breakdown | .Card | .Flow | .Timeline | .Upgrades => .Some(.Choices)
+        .Chart => .Some(.Region)
+        .Matrix => .Some(.Grid)
+        .Lanes => .Some(.Lanes)
+        .Table => .None
+    }
+}

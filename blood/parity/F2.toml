@@ -1,0 +1,160 @@
+folders = ["pkg/facts", "pkg/campaign"]
+
+[[cost]]
+what = "politics.power-spending: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,475 ms against 25,850, 0.096 (0.082 to 0.150); at most 181 MB private against 1846 MB resident"
+uk8 = "4,815 ms against 23,360, 0.206 (0.178 to 0.217); at most 137 MB private against 510 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 460 ms, uk8 430 ms"
+[[cost]]
+what = "politics.event-choices: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "2,450 ms against 16,640, 0.147 (0.111 to 0.177); at most 178 MB private against 277 MB resident"
+uk8 = "1,635 ms against 13,840, 0.118 (0.087 to 0.162); at most 158 MB private against 455 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 210 ms, uk8 230 ms"
+[[cost]]
+what = "politics.decisions: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "1,425 ms against 8,450, 0.169 (0.087 to 0.735); at most 188 MB private against 319 MB resident"
+uk8 = "1,785 ms against 11,370, 0.157 (0.113 to 0.182); at most 155 MB private against 449 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 230 ms, uk8 250 ms"
+[[cost]]
+what = "politics.feed: the recording is opened for it, lacks the finding, and its last hour is asked; processor time of all threads"
+long8 = "4,530 ms against 16,740, 0.271 (0.220 to 0.292); at most 276 MB private against 384 MB resident"
+uk8 = "2,850 ms against 12,340, 0.231 (0.164 to 0.382); at most 199 MB private against 386 MB resident"
+out_of_the_file = "with the finding in the recording, ours alone: long8 240 ms, uk8 260 ms"
+[[cost]]
+what = "how it was measured"
+how = "one Boat machine for each line, ours three times before and three times after three openings of the Rust app with an empty cache folder; its first opening, which also reads the game's files, is left out. The two figures of memory are not the same measure. The Rust app's second opening, out of its cache folder, was not measured"
+goes_into = "not ten times where the finding has to be made: every hour in which something moves is looked at, and for uk8 233 MB are unpacked for the decisions alone, 222 of them EventFeedHistory"
+[[cost]]
+what = "the second opening: the Rust app out of its cache folder, ours without a finding in the recording and with nothing kept beside it; measured by the unit's reviewer, processor time of all threads"
+feed = "Rust 120 ms on long8 and 40 on uk8, ours 2,520 and 1,100; with the finding in the recording 240 and 260"
+power_spending = "Rust 9,460 to 10,420 ms on long8 and 3,790 to 3,880 on uk8, ours 2,010 and 2,890; with the finding in the recording 460 and 430"
+how = "three times each. The Rust app answers one hour, for spending with names; ours shows 256 rows of a log and no names. So whoever opens the feed of a recording without findings waits longer than with the Rust app from the second time on: the recorder and the pass after play write them (Q4, Q5)"
+[[cost]]
+what = "from hour to hour on an open page, 200 steps each on long8 and uk8, measured by the unit's reviewer"
+power_spending = "one country 200 to 350 us a day's step, all countries 2,550 to 4,800 us (2,849 to 5,195 rows), hour by hour at most 400 us"
+logs = "a page of any of the three at most 200 us"
+[[cost]]
+what = "Sweep.reads_first: the finding of commanders (F4) with the sides of all battles read in the first hour of a run alone, against the same finding with them read all through; both programs in turn on one Boat machine, six rounds"
+uk8 = "250 ms (240 to 270) against 1,970 (1,880 to 2,020), 41 MB private at most against 47"
+long8 = "115 ms (80 to 160) against 3,070 (2,960 to 3,210), 34 to 37 MB against 48 to 53"
+bytes = "the finding is byte for byte the same"
+[[cost]]
+what = "decisions, feed and choices with what the review asked for, against the program before it, on one machine, six rounds each on uk8 and long8"
+result = "the same within the noise: decisions 1.03 and 1.03 times, feed 1.07 and 1.04, choices 1.14 and 0.97; at most 80 and 47, 143 and 95, 91 and 57 MB as before"
+[[cost]]
+what = "decisions with everything that an event may have meant kept (b4c4032e01) against the program before it, in turn on one machine, three rounds, processor time"
+uk8 = "1,000, 900 and 1,060 ms against 1,050, 1,010 and 1,020; at most 79 MB against 79"
+long8 = "880, 830 and 950 ms against 850, 900 and 760; at most 49 MB against 48"
+bytes = "all five findings of both recordings are byte for byte the same"
+
+[[allowed]]
+where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
+ours = "a row for each of the two"
+rust = "one row: the later one takes the place of the earlier, whose points are then missing from the list"
+why = "The Rust app names both rows alike, because the kind is not part of a row's key (native-politics/src/power_spending.rs), and keeps one row a key. The category's own sum still holds both, so the parts no longer add up to it. Ours puts the kind into the key where two would meet. F2.py counts these rows apart (`rows that the Rust app lost`) and allows nothing else."
+approved = true
+
+[[allowed]]
+where = "politics.decisions: how a decision or one of its steps stands in hours for which something damaged hides the event feed's history (damaged-uk8)"
+ours = "`Not known: the event feed of these hours could not be read`, wherever what cannot be read could change the word"
+rust = "another word without a sign: `Timed out` for `Failed`, `Taken` for `Available` (native-politics/src/feed_logs.rs:1676, game-model/src/decisions.rs:129)"
+why = "A recording may lack something, but it may not say something wrong (the lead, 25 December, 13:49). Where nothing is damaged the words are the app's, also in hours whose history the recorder itself could not tell. The Rust app refuses damaged-uk8 as a whole, so the evidence is ours against the undamaged recording: `F2.py silent`."
+approved = true
+
+[[case]]
+name = "power-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "politics.power-spending", "--image", "{answer:power-long8}"]
+
+[[case]]
+name = "power-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "politics.power-spending", "--image", "{answer:power-uk8}"]
+
+[[case]]
+name = "power-fixture8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--image", "{answer:power-fixture8}"]
+
+[[case]]
+name = "power-few-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-uk8}"]
+
+[[case]]
+name = "power-few-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-long8}"]
+
+[[case]]
+name = "feed-fixture8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--image", "{answer:feed-fixture8}"]
+
+[[case]]
+name = "feed-few-uk8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--image", "{answer:feed-few-uk8}"]
+
+[[case]]
+name = "feed-few-long8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--image", "{answer:feed-few-long8}"]
+
+[[case]]
+name = "choices-fixture8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--image", "{answer:choices-fixture8}"]
+
+[[case]]
+name = "choices-few-uk8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-uk8}"]
+
+[[case]]
+name = "choices-few-long8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-long8}"]
+
+[[case]]
+name = "decisions-fixture8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--image", "{answer:decisions-fixture8}"]
+
+[[case]]
+name = "decisions-few-uk8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-uk8}"]
+
+[[case]]
+name = "decisions-few-long8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-long8}"]

@@ -7,7 +7,7 @@ fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write
 
 /// Asks each hour, then the first and the last hour in which the answer says it holds, and the same for its names and keys.
 /// All must show the same.
-fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+fn check_held(asked: Asked, image: Image) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {
     let datasets = datasets_of(asked.only)
     let hours = read_hours(asked.hours)?
     let unpacker = record.file.Unpacker.open()
@@ -17,7 +17,7 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
     let checked = Checked { hours: 0, ends: 0, wrong: 0 }
     for line in 0..opened.lines.len() {
         for dataset in datasets {
-            let told = std.tasks.par_map(hours) { hour => try ends_agree(opened, line, dataset, hour) }
+            let told = std.tasks.par_map(hours) { hour => try ends_agree_beside(opened, line, dataset, hour, image) }
             for result in move told {
                 let (asked_here, ends, wrong) = (move result)?
                 checked.hours += asked_here
@@ -30,32 +30,34 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
     if checked.hours == 0 { fail Failed { message: "no history of the recording has one of these hours" } }
     if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
 }
+/// The same in a worker, which gets content of its own.
+priv fn ends_agree_beside(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32), image: Image) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, Unanswered } fails { Failed } { provide { Pictured(image) } { ends_agree(campaign, line, dataset, asked)? } }
 priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
     let (run, hour) = asked
     if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }
     let given = facts.all.Answers.nothing()
-    campaign.answers(line, hour, [dataset], mut given) catch { why => fail Failed { message: why.text() } }
+    campaign.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { why => fail Failed { message: why.text() } }
     let (ends, wrong) = (0u64, 0u64)
     for other in [given.of[0].answer.held.from, given.of[0].answer.held.until.saturating_sub(1)] {
         if other == hour { continue }
         let alone = facts.all.Answers.nothing()
-        campaign.answers(line, other, [dataset], mut alone) catch { why => fail Failed { message: why.text() } }
+        campaign.answers(line, other, facts.all.Questions.of([dataset]), mut alone) catch { why => fail Failed { message: why.text() } }
         ends += 1
         if !alone.of[0].answer.shows_the_same(given.of[0].answer) { wrong += 1 }
     }
     let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
-    let names = campaign.names(line, given.of[0], rows) catch { why => fail Failed { message: why.text() } }
-    let keys = campaign.keys(line, given.of[0]) catch { why => fail Failed { message: why.text() } }
+    let names = campaign.names(line, mut given, 0, rows) catch { why => fail Failed { message: why.text() } }
+    let keys = campaign.keys(line, mut given, 0, rows) catch { why => fail Failed { message: why.text() } }
     // The same answer, asked at another hour.
     let later = facts.all.Answers.nothing()
-    campaign.answers(line, hour, [dataset], mut later) catch { why => fail Failed { message: why.text() } }
+    campaign.answers(line, hour, facts.all.Questions.of([dataset]), mut later) catch { why => fail Failed { message: why.text() } }
     // Names are asked for the same rows, as a page does while the answer stays.
     let named = names.held.and(given.of[0].answer.held)
     for other in [named.from, named.until.saturating_sub(1)] {
         if other == hour { continue }
         later.of[0].answer.at.hour = other
         ends += 1
-        let there = campaign.names(line, later.of[0], rows) catch { why => fail Failed { message: why.text() } }
+        let there = campaign.names(line, mut later, 0, rows) catch { why => fail Failed { message: why.text() } }
         if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
     }
     let spelled = keys.held.and(given.of[0].answer.held)
@@ -63,7 +65,7 @@ priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.a
         if other == hour { continue }
         later.of[0].answer.at.hour = other
         ends += 1
-        let there = campaign.keys(line, later.of[0]) catch { why => fail Failed { message: why.text() } }
+        let there = campaign.keys(line, mut later, 0, rows) catch { why => fail Failed { message: why.text() } }
         if there.spelled != keys.spelled { wrong += 1 }
     }
     (1, ends, wrong)
@@ -139,7 +141,7 @@ priv fn allocations(asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i
             if !opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
             let given = facts.all.Answers.nothing()
             let before = std.perf.heap_allocs()
-            opened.answers(line, hour, [dataset], mut given) catch { why => fail Failed { message: why.text() } }
+            opened.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { why => fail Failed { message: why.text() } }
             counts.push((std.perf.heap_allocs() - before, given.of[0].answer.keys.len()))
         }
         counts.sort()
@@ -202,11 +204,11 @@ fn spend(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, s
     let names = facts.kit.Names.of(0, 0)
     for at in 0..asked.count {
         let hour = first + game.number.rem_euclid_i32(asked.from - first + at * asked.stride, last - first + 1)
-        opened.answers(line, hour, datasets, mut given) catch { why => fail Failed { message: why.text() } }
+        opened.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail Failed { message: why.text() } }
         let count = given.of[0].answer.keys.len()
         if version != given.of[0].answer.version || !names.held.holds(hour) {
             let shown: Vec<u32> = [row.to_u32() for row in 0..std.num.min(count, ROWS_SHOWN)]
-            names = opened.names(line, given.of[0], shown) catch { why => fail Failed { message: why.text() } }
+            names = opened.names(line, mut given, 0, shown) catch { why => fail Failed { message: why.text() } }
             version = given.of[0].answer.version
             made += 1
         }

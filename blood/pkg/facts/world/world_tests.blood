@@ -1,0 +1,156 @@
+/// Tables that need their hour alone: navies, nuclear weapons, scores, land, tension and weather. The world of `facts.air.made_world`:
+/// Germany stands in slot 1 as number 11, Italy in slot 2 as number 12.
+namespace facts.world
+
+priv fn number(units: i64) -> facts.kit.Made { .Number(units) }
+priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+priv fn desk(tables: facts.kit.Tables) -> facts.shared.Desk { facts.shared.Desk.of(tables, [.Holding, .Vacant], at(tables.hour)) }
+/// What a line brings into a run for a dataset that takes nothing along.
+priv fn nothing_brought() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
+priv fn spelled(words: [(u64, str)]) -> facts.kit.TableAt {
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, word.0), [facts.kit.text(word.1)]) for word in words]
+    facts.kit.made_table([SPELLED], .Complete, keyed)
+}
+
+test "a navy is told by class, and the whole stays when the classes do not add up to it" {
+    let fields: [facts.kit.Field; 6] = [ROSTER_SHIPS, ROSTER_STRENGTH, ASSIGNED_SHIPS, ASSIGNED_STRENGTH, CLASS_SHIPS, CLASS_STRENGTH]
+    let totals = facts.kit.made_table(fields[..4], .Complete, [(facts.kit.key(0, 1), [number(5), number(900), number(7), number(0)]), (facts.kit.key(0, 2), [number(4), number(0), number(0), number(0)]), (facts.kit.key(0, 9), [number(1), number(0), number(0), number(0)])])
+    let classes = facts.kit.made_table(fields[4..], .Complete, [
+        (facts.kit.key(0, (1u64 << 40) | 7), [number(2), number(0)]), (facts.kit.key(0, (1u64 << 40) | 8), [number(3), number(0)])
+        (facts.kit.key(0, (1u64 << 40) | (1u64 << 32) | 7), [number(7), number(0)]), (facts.kit.key(0, (2u64 << 40) | 7), [number(3), number(0)])
+    ])
+    let tables = facts.air.made_world(5, navy_classes_reads(), [totals, classes, spelled([(7, "destroyer")])])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = navy_classes(tables, desk(tables), at(5), .Ships, .Roster, .Class)
+        assert [part.key.clone() for part in answer.parts] == ["part:class:destroyer", "part::ship/8"]
+        assert answer.figures[NAVY_SIZE].units == [5, 4] && answer.figures[NAVY_SIZE + 1].units[0] == 2 && answer.figures[NAVY_SIZE + 2].units[0] == 3
+        // Italy's three destroyers are not its four ships.
+        assert answer.figure(NAVY_SIZE + 1, 1) is .Absent { .. } && answer.ids[3] is .Said(_) && answer.population.unplaced == 1
+        assert navy_part_names(answer).labels[1] is .Known(name) && name.text() == CLASS_UNNAMED
+        assert navy_classes(tables, desk(tables), at(5), .Ships, .Assigned, .Class).figures[NAVY_SIZE].units == [7, 0]
+    }
+}
+
+test "nuclear weapons are added up by type" {
+    let nukes = facts.kit.made_table([NUKE_AMOUNT], .Complete, [(facts.kit.key(0, 11u64 << 32), [number(300_000)]), (facts.kit.key(0, (11u64 << 32) | 1), [number(200_000)]), (facts.kit.key(0, 99u64 << 32), [number(100_000)])])
+    let tables = facts.air.made_world(5, nuclear_types_reads(), [nukes])
+    let answer = nuclear_types(tables, desk(tables), at(5))
+    let (one, other) = (record.tables.domains.projects.NukeRow.shown(300_000).to_i64(), record.tables.domains.projects.NukeRow.shown(200_000).to_i64())
+    assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }] && answer.figures[NUKES].units == [one + other] && answer.figures[NUKES + 1].units == [one] && answer.figures[NUKES + 2].units == [other]
+    assert answer.population.unplaced == 1 && [part.key.clone() for part in answer.parts] == ["part:0", "part:1"]
+    // Nobody spells the words of the types.
+    provide { facts.kit.Plain(.Ok(12)) } { assert nuclear_part_names(answer).labels[0] is .Known(name) && name.text() == TYPE_UNNAMED }
+}
+
+test "scores say why they are missing, and a multiplier of nothing is found" {
+    let cells: Vec<facts.kit.Made> = [number(500), facts.kit.Made.Unrecorded, number(3), facts.kit.Made.Unrecorded, number(1), number(2)]
+    let reasons: Vec<facts.kit.Made> = [number(0), number(4), number(0), number(0), number(0), number(0)]
+    let made: Vec<facts.kit.Made> = []
+    for part in 0..6u64 { made.push(cells[part].clone()); made.push(reasons[part].clone()) }
+    let tables = facts.air.made_world(5, game_scores_reads(), [facts.kit.made_table(game_scores_reads(), .Complete, [(facts.kit.key(0, 11), made)])])
+    let answer = game_scores(tables, desk(tables), at(5))
+    assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }] && answer.figures[0].units == [500]
+    assert score_missing(1, .Some(4)) == "The army score was not recorded" && score_missing(3, .Some(0)) == "The air score was not recorded at this hour" && score_missing(3, .Some(99)) == score_missing(3, .None)
+    let beside = facts.kit.standing(5, multipliers_reads(), [facts.kit.made_table(MULTIPLIED, .Complete, [(facts.kit.key(0, 0), [number(100_000), number(0), facts.kit.Made.Missing, number(1), number(1), number(1)])])])
+    let rules = multipliers(beside, at(5))
+    assert is_multiplied_by_zero(rules, .Army) && !is_multiplied_by_zero(rules, .Total) && !is_multiplied_by_zero(rules, .Navy)
+    assert multipliers(facts.kit.standing(5, multipliers_reads(), []), at(5)).keys.is_empty()
+}
+
+test "words for land are those of the app" {
+    assert territory_words(.VictoryPoints, .Owned).label == "Victory Points Owned" && territory_words(.VictoryPoints, .Owned).unit == "VP"
+    assert territory_words(.States, .Occupied).world_not_recorded == "The world's count of occupied states was not recorded at this hour"
+    assert territory_words(.Provinces, .Controlled).world_not_recorded == "The world's count of provinces controlled was not recorded at this hour"
+    assert territory_words(.Area, .Occupied).not_recorded == "The occupied map area was not recorded at this hour"
+}
+
+test "each country has a part of the world" {
+    let field = total_in(.States, .Owned)
+    let totals = facts.kit.made_table([field], .Complete, [(facts.kit.key(0, 1), [number(30)]), (facts.kit.key(0, 9), [number(2)]), (facts.kit.key(0, WORLD_ROW.to_u64()), [number(100)])])
+    let tables = facts.air.made_world(5, territory_share_reads(.States, .Owned), [totals])
+    let answer = territory_share(tables, desk(tables), at(5), .States, .Owned)
+    let holding = facts.kit.Holding.at(tables)
+    assert answer.figures[TERRITORY_VALUE].units == [100, 30, 2] && [territory_key(holding, key) for key in answer.keys] == ["world", "world/GER#1", "world/#9"]
+}
+
+/// What a holder has of a region: states and what they are divided by.
+priv fn piece(holder: u32, area: u32, states: i64, parts: i64) -> (record.file.Key, Vec<facts.kit.Made>) { (facts.kit.key(0, (holder.to_u64() << 32) | area.to_u64()), [number(states), number(parts)]) }
+priv fn by_region(rows: [(record.file.Key, Vec<facts.kit.Made>)], totals: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.Tables {
+    let made: Vec<facts.kit.TableAt> = [facts.kit.made_table([region_total_in(.States, .Controlled), CONTROLLED_PARTS], .Complete, rows), facts.kit.made_table([total_in(.States, .Controlled)], .Complete, totals)]
+    facts.air.made_world(5, territory_regions_reads(.States, .Controlled), move made)
+}
+test "parts of states are added exactly, and one that never ends is told in part" {
+    let tables = by_region([piece(1, 16, 1, 3), piece(1, 17, 2, 3), piece(2, 16, 1, 3), piece(2, 18, 0, 1), piece(NOWHERE, NOWHERE, 5, 2)], [])
+    let answer = territory_regions(tables, desk(tables), at(5), .States, .Controlled)
+    let holding = facts.kit.Holding.at(tables)
+    assert [territory_key(holding, key) for key in answer.keys] == ["world", "world/GER#1", "world/ITA#2", "world/~unheld", "world/GER#1/16", "world/GER#1/17", "world/ITA#2/16", "world/~unheld/~region"]
+    // Two thirds and a third are one state; with Italy's third and the land of nobody the world has 3 5/6.
+    assert answer.figure(TERRITORY_VALUE, 1) is .Known(one) && one == value.number.Fixed.integer(1)
+    assert answer.figure(TERRITORY_VALUE, 0) is .Part { value: world, bound, .. } && "$world" == "3.833333" && bound == .Partial
+    assert answer.figure(TERRITORY_VALUE, 3) is .Known(half) && "$half" == "2.5"
+    assert regions_of(answer, 1) == [(16, 333), (17, 666)]
+}
+
+test "a region that was not read is what the country's whole lacks" {
+    let unread: (record.file.Key, Vec<facts.kit.Made>) = (facts.kit.key(0, (1u64 << 32) | 17), [facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded])
+    let told = by_region([piece(1, 16, 3, 1), unread.clone()], [(facts.kit.key(0, 1), [number(10)])])
+    let answer = territory_regions(told, desk(told), at(5), .States, .Controlled)
+    let holding = facts.kit.Holding.at(told)
+    assert [territory_key(holding, key) for key in answer.keys] == ["world", "world/GER#1", "world/GER#1/16", "world/GER#1/~unread"]
+    assert [answer.figures[0].fixed(row) for row in 0..4u64] == [value.number.Fixed.integer(10), value.number.Fixed.integer(10), value.number.Fixed.integer(3), value.number.Fixed.integer(7)]
+    // Without the whole the country has at least what was read.
+    let untold = by_region([piece(1, 16, 3, 1), unread], [])
+    let least = territory_regions(untold, desk(untold), at(5), .States, .Controlled)
+    assert least.figure(TERRITORY_VALUE, 1) is .Part { bound, .. } && bound == .AtLeast && least.figure(TERRITORY_VALUE, 0) is .Part { .. } && least.figure(TERRITORY_VALUE, 3) is .Absent { .. }
+}
+
+test "a share of the tension is rounded half away from nothing" {
+    assert tension_share(.Some(2_500_000), .Ok(50_000_000), .Ok(60_000_000)) == .Ok(2_083_333)
+    assert tension_share(.Some(1), .Ok(1), .Ok(2)) == .Ok(1) && tension_share(.Some(-1), .Ok(1), .Ok(2)) == .Ok(-1)
+    assert tension_share(.Some(0), .Ok(0), .Ok(0)) == .Ok(0) && tension_share(.Some(1), .Ok(0), .Ok(0)) == .Err(NO_SHARE)
+    assert tension_share(.None, .Ok(1), .Ok(1)) == .Err(NOT_ADDED) && tension_share(.Some(1), .Err("dark"), .Ok(1)) == .Err("dark")
+}
+test "the tension has a line for each country, and the sum one while it is another" {
+    let made: Vec<facts.kit.TableAt> = [
+        facts.kit.made_table([ADDED], .Complete, [(facts.kit.key(0, 0), [number(9)]), (facts.kit.key(0, 1), [number(2_500_000)])])
+        facts.kit.made_table([TENSION_NOW], .Complete, [(facts.kit.key(0, 0), [number(500_000)])]), facts.kit.made_table([THREAT_SUM], .Complete, [(facts.kit.key(0, 0), [number(60_000_000)])])
+    ]
+    let drawing = TensionDrawing {}
+    let rows = facts.sweep.rows_of(facts.kit.standing(5, drawing.looks_at(), move made), facts.all.Found.nothing(0), nothing_brought(), mut drawing, [.Decimal(5)], at(5))
+    assert [(key.high, key.low) for key in rows.keys] == [(0, 1), (0, 3), (1, 0), (1, 2)] && rows.figures[0].units == [50_000_000, 60_000_000, 2_500_000, 2_083_333]
+}
+
+priv fn flags(set: [bool]) -> Vec<facts.kit.Made> { [number(if own { 1 } else { 0 }) for own in set] }
+test "the worst of a region's flags counts, and one that was not recorded hides them all" {
+    let gone = flags([true, false, false, false, false, false])
+    gone[5] = facts.kit.Made.Unrecorded
+    let table = facts.kit.made_table(weather_reads(), .Complete, [
+        (facts.kit.key(0, 16), flags([false, false, false, true, true, false])), (facts.kit.key(0, 17), flags([false, false, false, false, false, false])), (facts.kit.key(0, 18), gone)
+    ])
+    let tables = facts.kit.standing(5, weather_reads(), [table.clone()])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = weather(tables, at(5))
+        assert answer.figures[WEATHER_VALUE].units[..2] == [std.arena.Ordinal.index(Condition.Snow).to_i64(), 0] && answer.figure(WEATHER_VALUE, 2) is .Absent { .. }
+        assert weather_key(answer.keys[0]) == "#16"
+    }
+    assert condition_at(table, 16) == .Ok(.Snow) && condition_at(table, 99) == .Err(NO_BATTLE_WEATHER) && condition_at(table, 18) == .Err(FLAGS_MISSING)
+    let drawing = WeatherDrawing.conditions([17])
+    assert [key.low for key in facts.sweep.rows_of(tables, facts.all.Found.nothing(0), nothing_brought(), mut drawing, [.Decimal(0)], at(5)).keys] == [16, 18]
+}
+test "a modifier that the game has not set is 0, one that was not read is unknown" {
+    let detection = std.bytes.Bytes.new()
+    let unset: Option<Option<i64>> = .Some(.None)
+    record.rows.Value.put(unset, mut detection) catch { _ => assert false }
+    let table = facts.kit.made_table(weather_modifiers_reads(), .Complete, [(facts.kit.key(0, 16), [facts.kit.Made.Bytes(detection.view_of().to_vec()), number(1), facts.kit.Made.Unrecorded, number(5), facts.kit.Made.Missing, number(-7)])])
+    assert modifiers_in(table, 0) == [.Some(0), .Some(5), .Some(0), .Some(-7), .None, .None, .None, .None]
+}
+test "a day of a battle has the weather of most of its hours, and the worse of two" {
+    let first = first_hour_of_day(700)
+    let weather = BattleWeather.nothing()
+    for hour in 0..4i32 { weather.push(first + hour, .Ok(if hour < 2 { .Snow } else { .Clear })) }
+    weather.push(first + 24, .Err("dark"))
+    weather.push(first + 48, .Ok(.Blizzard))
+    let days = weather.days(first + 24)
+    assert days.len() == 2 && days[0].day == 700 && days[0].condition == .Ok(.Snow) && days[1].condition == .Err("dark")
+    assert weather.days(first + 1)[0].condition == .Ok(.Snow) && weather_day_of(first - 1) == 699
+}

@@ -1,0 +1,208 @@
+/// Lanes over time: a sea region each, as one country sees it. A lane follows the country from slot to slot, and where its own line has nothing
+/// another one speaks: that of every viewer, or the reason why nobody knows the country's convoys.
+///
+/// The stretches, the country's slots and the order of the lanes are worked out as for the air (`views.shared`).
+namespace views.naval
+
+const TIMELINE_TITLE: str = "Naval Supremacy"
+priv const MOVED: str = "The chosen country changed within these hours; a finer zoom shows each hour."
+priv const UNREASONED: str = "The recording gives no reason."
+priv const NOT_A_STATE: str = "The stored naval control state is not one of contested, friendly or enemy."
+priv const ONLY_A_BOUND: str = "The recording holds only a lower bound here, and a lower bound names no control state."
+priv const TOO_LARGE: str = "This figure is too large to show at this scale."
+priv const NO_NAVAL_ACTIVITY: str = "No Naval Activity"
+priv const IS_FRIENDLY: str = "friendly"
+priv const IS_CONTESTED: str = "contested"
+priv const IS_ENEMY: str = "enemy"
+priv fn reason_of(why: str) -> value.Reason { value.Reason.of(if game.text.trim(why).is_empty() { UNREASONED } else { why }) }
+priv fn unread_tile(why: str) -> widget.lanes.Tile { .Level(value.not_recorded(reason_of(why))) }
+
+/// Who controls a region in a stretch of hours, or nothing where there is no line.
+fn control_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
+    let .Some(state) = stretch.units else { return if stretch.why is .Some(why) { .Some(unread_tile(why)) } else { .None } }
+    let (key, label): (str, str) = match state { 0 => (IS_CONTESTED.clone(), "Contested"), 1 => (IS_FRIENDLY.clone(), "Friendly"), 2 => (IS_ENEMY.clone(), "Enemy"), _ => return .Some(unread_tile(NOT_A_STATE)) }
+    if stretch.mixed is .Some(why) { return .Some(unread_tile("$label at its last recorded hour. $why")) }
+    .Some(if stretch.is_bound { unread_tile(ONLY_A_BOUND) } else { .Category(key) })
+}
+/// How safe a region is in a stretch, out of thousandths of a percent.
+fn safety_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
+    let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(unread_tile(why)) } else { .None } }
+    let share = value.number.Fixed.from_i64(units, 3) catch { _ => return .Some(unread_tile(TOO_LARGE)) }
+    if stretch.mixed is .Some(why) { return .Some(.Level(.Part { value: share, reason: reason_of(why), bound: .Partial })) }
+    if stretch.why is .Some(why) { return .Some(.Level(.Part { value: share, reason: reason_of(why), bound: .AtLeast })) }
+    .Some(.Level(.Known(share)))
+}
+
+/// Puts what a line shows from one hour to another into the hours of `left` that nothing is known of yet, and takes those out.
+fn fill_from(lines: facts.kit.Lines, key: u64, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>, mut left: Vec<(i32, i32)>, mut pieces: Vec<views.shared.LanePiece>) {
+    if left.is_empty() { return }
+    let last = lines.frame.last
+    let open = std.mem.replace(mut left, [])
+    let taken: Vec<(i32, i32)> = []
+    views.shared.each_stretch(lines, key) { from, until, stretch =>
+        if tile_of(stretch) is .Some(tile) {
+            for hours in open {
+                let (first, end) = (std.num.max(from, hours.0), std.num.min(until ?? last, hours.1))
+                if first > end { continue }
+                pieces.push(views.shared.LanePiece { first, last: end, tile: tile.clone() })
+                taken.push((first, end))
+            }
+        }
+    }
+    taken.sort()
+    for hours in open { left.append_copy(views.shared.hours_without(hours.0, hours.1, taken)) }
+}
+/// The runs of a region: what the first of the keys shows, where it shows nothing the second, and so on. `keys_of`: those for a slot.
+fn followed_runs(lines: facts.kit.Lines, stints: [views.shared.CountryStay], moved: [(i32, i32)], keys_of: u32 -> Vec<u64>, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>) -> Vec<widget.lanes.Run> {
+    let pieces: Vec<views.shared.LanePiece> = [views.shared.LanePiece { first: own.0, last: own.1, tile: unread_tile(MOVED) } for own in moved]
+    for own in stints {
+        let left = views.shared.hours_without(own.first, own.last, moved)
+        for key in keys_of(own.slot) { fill_from(lines, key, tile_of, mut left, mut pieces) }
+    }
+    pieces.sort_by_key({ piece => piece.first })
+    views.shared.runs_of(pieces, lines.frame.last)
+}
+/// Every key that a line of the frame has, each once.
+priv fn keys_of_lines(lines: facts.kit.Lines) -> Vec<u64> {
+    let keys = lines.stepped()
+    for line in lines.open { keys.push(line.key) }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+priv fn slots_in(stints: [views.shared.CountryStay]) -> Vec<u32> {
+    let slots: Vec<u32> = [own.slot for own in stints]
+    slots.sort()
+    slots.dedup()
+    slots
+}
+
+/// `naval-supremacy/timeline`. In a frame: nothing until a score of the country or of every viewer moves; else the steps of the country's regions,
+/// not those of all countries.
+fn supremacy_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
+    let drilled = views.shared.drilled_area(options)?
+    let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
+    let (lanes, stints, frame, gaps): (Vec<views.shared.AreaLane>, Vec<views.shared.CountryStay>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+        let lines = work.lines(0)?
+        let own = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
+        (supremacy_lanes(lines, own, only), own, lines.frame, views.shared.lane_gaps(lines))
+    }
+    let order: Vec<u32> = []
+    if only is .Some(area) { order.push(area) } else {
+        lanes.retain({ lane => !lane.runs.is_empty() })
+        order = views.shared.lane_order(options, lanes, frame.last)
+    }
+    let spec = widget.lanes.Spec {
+        scale: widget.heat.Scale { format: .Integer }, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec(), scores: .Some("Dominance"), categories: control_categories()
+    }
+    if gaps.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_NAVAL_ACTIVITY }) }
+    spec.gaps = gaps
+    if only is .Some(area) && stints.find_index({ own => own.first <= frame.last && frame.last <= own.last }) is .Some(at) { spec.ships = ships_in(work, stints[at].slot, area) }
+    let parts: Vec<(str, widget.core.Into)> = []
+    let shown: Vec<widget.lanes.Lane> = []
+    for area in order {
+        let name = facts.naval.region_name(area, facts.naval.NOT_A_REGION)
+        parts.push(("$area", views.shared.into_area(area, name, TIMELINE_TITLE)))
+        shown.push(lane_of(lanes, area, if only is .Some(_) { known_words("Control") } else { name }))
+    }
+    spec.drill = .Some(if only is .Some(_) { widget.core.Drillable { trail: [part.1.clone() for part in parts], parts: [], share: .None, held: [], moved: .None } } else { widget.core.Drillable { trail: [], parts, share: .None, held: [], moved: .None } })
+    views.shared.lanes_made(frame.last, spec, shown)?
+}
+priv fn lane_of(lanes: [views.shared.AreaLane], area: u32, name: value.Value<value.Text>) -> widget.lanes.Lane {
+    let lane = widget.lanes.Lane { key: value.RowKey.of("$area"), name: name.clone() }
+    if lanes.find_index({ own => own.area == area }) is .Some(at) {
+        lane.runs = lanes[at].runs.clone()
+        lane.scores = lanes[at].scores.clone()
+    }
+    lane
+}
+/// The three states on the ramp that goes from the enemy to the friends.
+priv fn control_categories() -> Vec<widget.heat.Category> {
+    let half = value.number.Fixed.from_i64(5, 1) ?? value.number.Fixed.ZERO
+    [
+        widget.heat.Category { short: .Some("Friendly"), ..widget.heat.Category.on_ramp(IS_FRIENDLY, "Friendly Control", .Diverging, value.number.Fixed.integer(1)) }
+        widget.heat.Category { short: .Some("Contested"), ..widget.heat.Category.on_ramp(IS_CONTESTED, "Contested Control", .Diverging, half) }
+        widget.heat.Category { short: .Some("Enemy"), ..widget.heat.Category.on_ramp(IS_ENEMY, "Enemy Control", .Diverging, value.number.Fixed.ZERO) }
+    ]
+}
+/// The ships on missions in a region at the hour, of a country with a row of its own there. The view asks for these rows only while a region is open.
+priv fn ships_in(work: views.shared.Work, slot: u32, area: u32) -> Option<(value.Value<value.number.Fixed>, value.Value<value.number.Fixed>)> {
+    let .Ok(answer) = work.answer_or_why(0) else { return .None }
+    let wanted = facts.kit.RowKey { high: slot.to_u64(), low: area.to_u64() }
+    let row = answer.keys.find_index({ key => key == wanted })?
+    .Some((answer.figure(facts.naval.SUPREMACY_OWN_SHIPS, row), answer.figure(facts.naval.SUPREMACY_ENEMY_SHIPS, row)))
+}
+/// The lanes of the regions that the country or every viewer had a state in, by number. `only`: this region alone.
+fn supremacy_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay], only: Option<u32>) -> Vec<views.shared.AreaLane> {
+    let slots = slots_in(stints)
+    let areas: Vec<u32> = []
+    for key in keys_of_lines(lines) {
+        let (viewer, area, measure) = facts.shared.split_side_line(key)
+        if measure == .Some(.Main) && (viewer == facts.naval.EVERY_VIEWER || slots.contains(viewer)) && (only is .None || only == .Some(area)) { areas.push(area) }
+    }
+    areas.sort()
+    areas.dedup()
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
+    let lanes: Vec<views.shared.AreaLane> = []
+    for area in areas {
+        let runs = followed_runs(lines, stints, moved, { slot => [key for key in [facts.shared.side_line(slot, area, .Main) ?? NO_LINE, facts.shared.side_line(facts.naval.EVERY_VIEWER, area, .Main) ?? NO_LINE] if key != NO_LINE] }, control_tile)
+        lanes.push(views.shared.AreaLane { area, runs, scores: if only is .Some(_) { followed_scores(lines, stints, moved, area) } else { [] } })
+    }
+    lanes
+}
+priv const NO_LINE: u64 = std.u64.MAX
+/// Both sides' scores in a region: the country's own in the hours in which it has a state of its own, else those of every viewer. Only an opened
+/// region shows them.
+fn followed_scores(lines: facts.kit.Lines, stints: [views.shared.CountryStay], moved: [(i32, i32)], area: u32) -> Vec<widget.lanes.Score> {
+    let last = lines.frame.last
+    let scores: Vec<widget.lanes.Score> = []
+    for own in stints {
+        let left = views.shared.hours_without(own.first, own.last, moved)
+        let with_own: Vec<views.shared.LanePiece> = []
+        if facts.shared.side_line(own.slot, area, .Main) is .Some(key) { fill_from(lines, key, control_tile, mut left, mut with_own) }
+        let own_hours: Vec<(i32, i32)> = [(piece.first, piece.last) for piece in with_own]
+        for (viewer, hours) in [(own.slot, own_hours), (facts.naval.EVERY_VIEWER, left)] {
+            let (.Some(friendly), .Some(enemy)) = (facts.shared.side_line(viewer, area, .Friendly), facts.shared.side_line(viewer, area, .Enemy)) else { continue }
+            for score in views.shared.paired_scores(lines, friendly, enemy) {
+                for own_span in hours {
+                    let (first, end) = (std.num.max(score.start, own_span.0), std.num.min(score.end ?? last, own_span.1))
+                    if first <= end { scores.push(widget.lanes.Score { start: first, end: if end < last { .Some(end) } else { .None }, friendly: score.friendly.clone(), enemy: score.enemy.clone() }) }
+                }
+            }
+        }
+    }
+    scores.sort_by_key({ score => score.start })
+    views.shared.joined_scores(scores)
+}
+
+/// `convoy-health/default`. In a frame: nothing until a figure or a route of any country moves; else the steps of the country's regions.
+fn convoy_health(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+        let lines = work.lines(0)?
+        (convoy_lanes(lines, work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)), lines.frame, views.shared.lane_gaps(lines))
+    }
+    lanes.retain({ lane => !lane.runs.is_empty() })
+    let shown: Vec<widget.lanes.Lane> = [lane_of(lanes, area, facts.naval.region_name(area, facts.naval.NOT_A_REGION)) for area in views.shared.lane_order(options, lanes, frame.last)]
+    let scale = widget.heat.Scale { ramp: .Status, range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(100) }, format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }
+    views.shared.lanes_made(frame.last, widget.lanes.Spec { scale, start: frame.first, end: frame.last, gaps, legend: views.shared.legend_at(options) }, shown)?
+}
+/// The lanes of the regions that the country's convoys crossed, by number. Where nobody knows which these are, a lane says why in the hours in which
+/// its region has no figure of its own.
+fn convoy_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay]) -> Vec<views.shared.AreaLane> {
+    let slots = slots_in(stints)
+    let areas: Vec<u32> = []
+    for key in keys_of_lines(lines) {
+        if key != facts.naval.UNKNOWN_TRAFFIC_OF_ALL && key.to_u32() != facts.naval.UNKNOWN_TRAFFIC && slots.contains((key >> 32).to_u32()) { areas.push(key.to_u32()) }
+    }
+    areas.sort()
+    areas.dedup()
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
+    [
+        views.shared.AreaLane { area, runs: followed_runs(lines, stints, moved, { slot => [(slot.to_u64() << 32) | area.to_u64(), (slot.to_u64() << 32) | facts.naval.UNKNOWN_TRAFFIC.to_u64(), facts.naval.UNKNOWN_TRAFFIC_OF_ALL] }, safety_tile) }
+        for area in areas
+    ]
+}

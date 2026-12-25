@@ -1,0 +1,236 @@
+/// Which picture and which model the game gives a design of equipment, for its own windows (M18, M19). Datasets ask
+/// `facts.kit.Content.design_picture` instead. All of it rests on the part `.Pictures`: while that is missing, or a file of a picture was not
+/// looked for yet, the reason is `campaign.content.NOT_YET`, and `own.surprises()` tells what to read.
+namespace campaign.art
+
+/// The columns that `DesignHour.read` wants in its frame besides `record.derive.names.MODEL_READS`.
+pub const DESIGN_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .CountryAppearance, columns: "original_tag_reference original_tag graphical_culture_2d" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "original_tag_reference original_tag dynamic_tag_boundary" }
+]
+const DESIGN_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(DESIGN_READS)
+/// A bit of `classifier_flags`: a capital ship, whatever its type.
+const CAPITAL_FLAG: u64 = 64
+
+/// The country a country came from when it was made by a civil war, and the culture whose drawn pictures it has.
+priv struct Descent { reference: record.rows.Recorded<Option<i32>>, tag: Option<Vec<u8>>, culture_2d: str }
+
+/// The countries of one hour as the choice of a picture sees them: tag, faction, capital, culture and the tags they had before.
+pub struct DesignHour {
+    pub hour: i32
+    links: record.derive.Links
+    /// By slot.
+    models: std.BTreeMap<u32, record.derive.names.ModelCountry>
+    own_numbers: std.BTreeMap<u32, u32>
+    /// The tag by which a country's number is known.
+    tags: std.BTreeMap<u32, str>
+    /// From this slot on countries were made while the game ran.
+    boundary: Result<i32, str>
+    /// By slot, or why the table can't be believed.
+    descents: Result<std.BTreeMap<u32, Descent>, str>
+    places: Result<record.derive.names.CountryContexts, str>
+}
+
+priv fn utf8(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+/// Without the hour, which the window shows anyway.
+priv fn undated(hour: i32, why: str) -> str { why.replace("hour $hour ", "") }
+/// Stands for the continent of a state that the recording does not say. The game's files do.
+const FROM_FILES: str = "the continent follows from the game's files"
+
+pub fn DesignHour.read(frame: record.derive.Frame) -> DesignHour fails { content.Refused } {
+    match (try read_hour(frame)) { .Ok(own) => own, .Err(refused) => fail content.Refused { why: undated(frame.hour, refused.why) } }
+}
+priv fn read_hour(frame: record.derive.Frame) -> DesignHour fails { record.Invalid } {
+    frame.check_reads(DESIGN_NEEDS)?
+    let hour = frame.hour
+    let links = record.derive.Links.read(frame)?
+    let models: std.BTreeMap<u32, record.derive.names.ModelCountry> = std.BTreeMap.new()
+    let read = record.derive.names.model_countries(frame)?
+    for model in move read { let slot = model.slot; models.insert(slot, model) }
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let own_numbers: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let tags: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for row in countries {
+        own_numbers.insert(row.canonical_slot, row.id)
+        if utf8(row.tag) is .Some(tag) { tags.insert(row.id, tag) }
+    }
+    let looks: Result<Vec<record.tables.domains.presentation.CountryAppearanceRow>, record.Invalid> = try frame.complete()
+    let descents: Result<std.BTreeMap<u32, Descent>, str> = match looks {
+        .Ok(rows) => .Ok(descents_of(rows, links, mut tags))
+        .Err(refused) => .Err(undated(hour, refused.why))
+    }
+    let naming: Result<Vec<record.tables.domains.presentation.ReservedCountryNamingRow>, record.Invalid> = try frame.complete()
+    let boundary: Result<i32, str> = match naming {
+        .Ok(rows) => boundary_of(rows, mut tags)
+        .Err(refused) => .Err("reserved country naming is unavailable, so the dynamic-tag boundary is unknown: ${undated(hour, refused.why)}")
+    }
+    let contexts = try record.derive.names.CountryContexts.read(frame, { _ => .Err(record.Invalid { why: FROM_FILES.clone() }) })
+    let places: Result<record.derive.names.CountryContexts, str> = match move contexts { .Ok(own) => .Ok(own), .Err(refused) => .Err(undated(hour, refused.why)) }
+    DesignHour { hour, links, models, own_numbers, tags, boundary, descents, places }
+}
+/// A country that is gone is still known by the tag that others have from it.
+priv fn witness(reference: record.rows.Recorded<Option<i32>>, tag: Option<Vec<u8>>, mut tags: std.BTreeMap<u32, str>) {
+    let number: i32 = if reference is .Value(.Some(own)) { own } else { 0 }
+    if number <= 0 || tags.contains(number.to_u32()) { return }
+    if tag is .Some(bytes) { if utf8(bytes) is .Some(text) { tags.insert(number.to_u32(), text) } }
+}
+priv fn bytes_of(tag: record.rows.Recorded<Option<Vec<u8>>>) -> Option<Vec<u8>> { if tag is .Value(.Some(bytes)) { .Some(bytes.clone()) } else { .None } }
+priv fn descents_of(rows: [record.tables.domains.presentation.CountryAppearanceRow], links: record.derive.Links, mut tags: std.BTreeMap<u32, str>) -> std.BTreeMap<u32, Descent> {
+    let descents: std.BTreeMap<u32, Descent> = std.BTreeMap.new()
+    for row in rows {
+        let tag = bytes_of(row.original_tag)
+        witness(row.original_tag_reference, tag, mut tags)
+        if links.slot(row.country) is .Some(slot) { descents.insert(slot, Descent { reference: row.original_tag_reference, tag, culture_2d: std.text.from_utf8_lossy(row.graphical_culture_2d) }) }
+    }
+    descents
+}
+priv fn boundary_of(rows: [record.tables.domains.presentation.ReservedCountryNamingRow], mut tags: std.BTreeMap<u32, str>) -> Result<i32, str> {
+    for row in rows { witness(row.original_tag_reference, bytes_of(row.original_tag), mut tags) }
+    if rows.is_empty() { return .Err("reserved country naming has no row, so the dynamic-tag boundary is unknown") }
+    match rows[0].dynamic_tag_boundary {
+        .Value(.Some(slot)) => .Ok(slot)
+        .Value(.None) => .Err("the country database's dynamic-tag boundary capture refused")
+        .NotRecorded => .Err("the country database's dynamic-tag boundary is not recorded")
+    }
+}
+
+/// What the game looks at for this design. `equipment`: its key in the game's files.
+pub fn DesignHour.query(at: DesignHour, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> facts.kit.DesignPicture {
+    let recorded = recorded_picture(variant)
+    let designer: Result<Option<facts.kit.Designer>, str> = if recorded == .Pool { at.designer(variant.creator_link) } else { .Ok(.None) }
+    facts.kit.DesignPicture { equipment: equipment.clone(), recorded, capital: variant.classifier_flags & CAPITAL_FLAG != 0, designer, owner: at.owner(variant.creator_link, variant.origin_link) }
+}
+priv fn recorded_picture(variant: record.tables.domains.economy.VariantDefinitionRow) -> facts.kit.RecordedPicture {
+    let entry = std.text.from_utf8_lossy(variant.icon)
+    if variant.icon_kind == 1 && entry == "." { return .Pool }
+    if variant.icon_active == 0 { return .Inactive }
+    match variant.icon_kind {
+        0 => .Sprite(entry)
+        1 => .Path(entry)
+        _ => .Refused("variant ${variant.id} has an icon entry of unknown kind ${variant.icon_kind}")
+    }
+}
+
+/// The picture of a design, or none if the game shows none.
+///
+///     let at = DesignHour.read(frame)?                    // once an hour
+///     for row in rows { at.picture(own, row, keys[row.equipment])? }
+pub fn DesignHour.picture(at: DesignHour, own: campaign.content.Content, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<facts.kit.Picture> fails { content.Refused } { own.design_picture(at.query(variant, equipment))? }
+/// The models that a country may choose for a kind of equipment, those that `exists` knows, the best first.
+pub fn DesignHour.models(at: DesignHour, own: campaign.content.Content, creator: u32, equipment: str, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+    let (ideology, culture) = at.look_of(creator)
+    own.design_models(equipment, at.place(creator), ideology, culture, exists)?
+}
+/// The pictures that it may choose, each once.
+pub fn DesignHour.pictures(at: DesignHour, own: campaign.content.Content, creator: u32, equipment: str) -> Vec<facts.kit.Picture> fails { content.Refused } {
+    let (ideology, culture) = at.look_of(creator)
+    own.design_choices(equipment, at.place(creator), ideology, culture)?
+}
+/// What a person should hear about designs whose picture is not certain.
+pub fn design_warnings(own: campaign.content.Content) -> Vec<str> { own.picture_warnings() }
+
+/// The ideology and the culture of a country, as far as they are known.
+priv fn DesignHour.look_of(at: DesignHour, country: u32) -> (Option<str>, Option<str>) {
+    let .Some(slot) = at.links.slot(country) else { return (.None, .None) }
+    let .Some(model) = at.models.get_view(slot) else { return (.None, .None) }
+    (model.ruling_ideology.clone() ?? .None, model.graphical_culture.clone())
+}
+priv fn DesignHour.witnessed_tag(at: DesignHour, country: u32) -> Result<str, str> {
+    if at.tags.get_cloned(country) is .Some(tag) { .Ok(tag) } else { .Err("country reference $country has no witnessed tag spelling") }
+}
+priv fn DesignHour.place(at: DesignHour, country: u32) -> Result<Option<facts.kit.CountryPlace>, str> {
+    let contexts = match at.places {
+        .Ok(held) => held
+        .Err(why) => return .Err(why.clone())
+    }
+    let found = contexts.context(country) catch { record.Invalid { why } => return .Err(why.clone()) }
+    let .Some(context) = found else { return .Ok(.None) }
+    // `context` has refused a country without a slot.
+    let slot = contexts.slot(country) ?? 0
+    let continent_from: facts.kit.ContinentFrom = if contexts.capital_continent_token(country) is .Some(token) { .Token(token) } else if contexts.capital_state(country) is .Some(state) { .State(state) } else { .Slot(slot) }
+    let capital_continent: facts.kit.Continent = match context.capital_continent {
+        .Ok(continent) => .Known(continent.clone())
+        .Err(refused) => if refused.why == FROM_FILES && continent_from is .State(state) { .OfState(state) } else { .Unknown(refused.why.clone()) }
+    }
+    let tag = at.witnessed_tag(country)?
+    .Ok(.Some(facts.kit.CountryPlace { tag, faction_tags: context.faction_tags.clone(), capital_continent, continent_from }))
+}
+
+/// The country that made a design, for designs whose picture comes out of the pools of a culture.
+priv fn DesignHour.designer(at: DesignHour, creator: u32) -> Result<Option<facts.kit.Designer>, str> {
+    if creator.to_i32() <= 0 { return .Ok(.None) }
+    let .Some(slot) = at.links.slot(creator) else { return .Err("variant creator $creator has no country link") }
+    let .Some(model) = at.models.get_view(slot) else { return .Err("variant creator $creator has no recorded appearance") }
+    let .Some(ruling) = model.ruling_ideology else { return .Err("the creator's ruling party is unknown at this hour: not recorded, or its token is not text") }
+    let .Some(culture) = model.graphical_culture else { return .Err("the creator's graphical culture is not recorded") }
+    let ideology: Option<str> = if ruling is .Some(token) && !token.is_empty() { .Some(token.clone()) } else { .None }
+    .Ok(.Some(facts.kit.Designer { place: at.place(creator), ideology, culture: culture.clone() }))
+}
+/// The country whose equipment names and pictures a design takes: the one it was licensed from, or its maker, or the one that its maker
+/// came from in a civil war.
+fn DesignHour.owner(at: DesignHour, creator: u32, origin: u32) -> Result<Option<facts.kit.DesignOwner>, str> {
+    let (country, slot) = if origin.to_i32() > 0 {
+        let .Some(own) = at.links.slot(origin) else { return .Err("variant origin $origin has no country link") }
+        (origin, own)
+    } else if creator.to_i32() > 0 {
+        let .Some(own) = at.links.slot(creator) else { return .Err("variant creator $creator has no country link") }
+        match at.boundary {
+            .Ok(boundary) => if own.to_i64() < boundary.to_i64() { (creator, own) } else { at.first_owner(own)? }
+            // Without the boundary such a country can't be told from an old one, unless both ways agree.
+            .Err(why) => match at.first_owner(own) {
+                .Ok(first) if first == (creator, own) => first
+                _ => return .Err(why.clone())
+            }
+        }
+    } else {
+        return .Ok(.None)
+    }
+    let tag = at.witnessed_tag(country)
+    let culture_2d: Result<Option<str>, str> = match at.descents {
+        .Err(why) => .Err("the country appearance table is unavailable: $why")
+        .Ok(descents) => if descents.get_view(slot) is .Some(own) { .Ok(if own.culture_2d.is_empty() { .None } else { .Some(own.culture_2d.clone()) }) } else {
+            .Err("${at.tags.get_cloned(country) ?? "the country"} has no recorded appearance, so its 2D culture is unknown")
+        }
+    }
+    .Ok(.Some(facts.kit.DesignOwner { place: at.place(country), technology_tag: at.technology_tag(slot, country), tag, culture_2d }))
+}
+priv fn DesignHour.descent(at: DesignHour, slot: u32) -> Result<Option<view Descent>, str> from { at } {
+    match at.descents {
+        .Ok(descents) => .Ok(descents.get_view(slot))
+        .Err(why) => .Err("the country appearance table is unavailable, so the original tag is unknown: $why")
+    }
+}
+/// The number of the country it came from; 0 or below for none.
+priv fn Descent.number(own: Descent) -> Result<i32, str> {
+    match own.reference {
+        .Value(.Some(number)) => .Ok(number)
+        .Value(.None) => .Err("original tag reference of country appearance capture refused")
+        .NotRecorded => .Err("original tag reference of country appearance not recorded")
+    }
+}
+priv fn DesignHour.first_owner(at: DesignHour, slot: u32) -> Result<(u32, u32), str> {
+    let .Some(own) = at.descent(slot)? else { return .Err("country slot $slot has no recorded appearance") }
+    let number = own.number()?
+    if number > 0 {
+        let .Some(first) = at.links.slot(number.to_u32()) else { return .Err("original country reference $number has no country link") }
+        return .Ok((number.to_u32(), first))
+    }
+    if at.own_numbers.get_cloned(slot) is .Some(country) { .Ok((country, slot)) } else { .Err("country slot $slot has no Countries row") }
+}
+/// The tag by whose technologies the pictures go.
+priv fn DesignHour.technology_tag(at: DesignHour, slot: u32, country: u32) -> Result<str, str> {
+    match at.boundary {
+        .Ok(boundary) => if slot.to_i64() < boundary.to_i64() { at.witnessed_tag(country) } else { at.first_tag(slot, country) }
+        .Err(why) => {
+            if at.witnessed_tag(country) is .Ok(own) && at.first_tag(slot, country) is .Ok(first) && own == first { return .Ok(own) }
+            .Err(why.clone())
+        }
+    }
+}
+priv fn DesignHour.first_tag(at: DesignHour, slot: u32, country: u32) -> Result<str, str> {
+    let .Some(own) = at.descent(slot)? else { return .Err("${at.tags.get_cloned(country) ?? "the country"} has no recorded appearance, so its original tag is unknown") }
+    let number = own.number()?
+    if number <= 0 { return at.witnessed_tag(country) }
+    if own.tag is .Some(bytes) { return if utf8(bytes) is .Some(tag) { .Ok(tag) } else { .Err("original tag of country slot $slot is not UTF-8") } }
+    at.witnessed_tag(number.to_u32())
+}

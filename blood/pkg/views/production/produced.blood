@@ -1,0 +1,193 @@
+/// What was produced, put together from one answer of `production.produced-models` for all views of it: countries, equipment types, designs, and
+/// what was made of each, new or out of something else.
+///
+/// Rust: `Produced::read_cached`, which keeps two of them because it unpacks every row out of a text and copies four texts for each. Here the
+/// figures stand in columns and only the types are named, some 100 of 4,000 rows; designs are named when they are shown.
+namespace views.production
+
+/// `lines_ic`, `lines_units`, `sites_ic`, `sites_units`: the numbers of the reasons why nothing is known of what its production lines or its
+/// rocket sites made, or 0. `missed`: a load missed hours, so that every total is at least its amount.
+struct ProducedCountry { slot: u32, lines_ic: u16, lines_units: u16, sites_ic: u16, sites_units: u16, is_recorded: bool, lacks_categories: bool, missed: Option<value.Reason> }
+/// An equipment type within a category. `key`: its word, or "" where the recording has none. `can_rework`: some design of it can be converted or
+/// refitted. `row`: the first of its rows, which names it.
+struct ProducedKind { category: facts.shared.Category, key: str, name: value.Value<value.Text>, can_rework: bool, row: u32 }
+/// A design of a country. `country`, `kind`: places in the lists.
+@derive(Copy)
+struct ProducedDesign { variant: u64, country: u32, kind: u32, row: u32 }
+/// What was made of a design in one way. `ic`: hundred-thousandths. `ic_why`, `units_why`: the numbers of the reasons why one is not known, or 0.
+@derive(Copy)
+struct ProducedLeaf { design: u32, country: u32, kind: u32, is_new: bool, ic: i64, units: i64, ic_why: u16, units_why: u16 }
+/// `categories`: the name and the picture of each that something was made of.
+struct Produced { countries: Vec<ProducedCountry>, kinds: Vec<ProducedKind>, designs: Vec<ProducedDesign>, leaves: Vec<ProducedLeaf>, categories: Vec<InCategory>, whys: Vec<str> }
+
+priv const NO_PURPOSE: str = "The recording does not say whether this production line made new equipment or converted it."
+priv const NO_KIND_NAME: str = "The recording holds no equipment type for this design."
+const NO_MODEL_NAME: str = "The recording holds no name for this design."
+priv const MISSED: str = "A load missed hours, so every total is at least its amount."
+
+/// Puts it together from question `ask_at`. Some 100 us for the 4,000 designs of all countries, 5 for one country.
+fn Produced.of(on: views.shared.Ground, ask_at: u64, mut work: views.shared.Work) -> Produced needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (own, changes) = Produced.unnamed(work.answer(ask_at)?, on.hour())
+    // From some hour on a count is not known any more, whatever the rows say.
+    work.held = work.held.and(changes)
+    let rows: Vec<u32> = [kind.row for kind in own.kinds]
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    own.name_kinds(names)
+    own
+}
+/// The same without names: each word of a type is a type of its own yet. With the hours in which it stays so while the answer does.
+fn Produced.unnamed(answer: facts.kit.Answer, hour: i32) -> (Produced, record.hour.Held) {
+    let own = Produced { countries: [], kinds: [], designs: [], leaves: [], categories: [], whys: [] }
+    let held = record.hour.Held.EVER
+    // By slot, by category and word of the type, and by country and number of the design: their places.
+    let (countries, kinds, designs): (Map<u32, u32>, Map<(i64, u32), u32>, Map<(u32, u64), u32>) = (Map.new(), Map.new(), Map.new())
+    let counts: [game.model.production_detail.DesignRow; 4] = [game.model.production_detail.DesignRow { purpose: 0, units: 0, inexact_rows: 0, spent: .None, spent_reason: 0 }; 4]
+    for at in 0..answer.keys.len() {
+        let slot = facts.production.slot_in(answer.keys[at])
+        let (variant, is_rocket): (u64, bool) = match facts.production.model_row(answer, at) {
+            .Country => {
+                countries.insert(slot, own.countries.len().to_u32())
+                own.add_country(answer, at, slot, hour, mut held)
+                continue
+            }
+            .Design(design) => (design, false)
+            .Rocket(design) => (design, true)
+        }
+        let .Some(country) = countries.get_cloned(slot) else { continue }
+        let .Some(category) = facts.production.model_category(answer, at) else {
+            own.countries[country.to_u64()].lacks_categories = true
+            continue
+        }
+        let word = (answer.figures[facts.production.MODEL_KIND].units[at], facts.production.model_type(answer, at))
+        let kind = kinds.get_cloned(word) ?? own.kinds.len().to_u32()
+        if kind.to_u64() == own.kinds.len() {
+            kinds.insert(word, kind)
+            own.kinds.push(ProducedKind { category, key: "", name: missing_words(NO_KIND_NAME), can_rework: false, row: at.to_u32() })
+        }
+        // One of which nobody knows whether it can is offered all the same.
+        if !(answer.figure(facts.production.MODEL_REWORKS, at).is_zero()) { own.kinds[kind.to_u64()].can_rework = true }
+        let design = designs.get_cloned((country, variant)) ?? own.designs.len().to_u32()
+        if design.to_u64() == own.designs.len() {
+            designs.insert((country, variant), design)
+            own.designs.push(ProducedDesign { variant, country, kind, row: at.to_u32() })
+        }
+        // A design stands in the type of its first row.
+        let of = own.designs[design.to_u64()].kind
+        if is_rocket { own.add_rocket(facts.production.rocket_counts(answer, at), design, country, of); continue }
+        for next in 0..facts.production.model_counts(answer, at, mut counts) { own.add_line(counts[next], design, country, of) }
+    }
+    (own, held)
+}
+/// The number of a reason, from 1 on.
+priv fn Produced.why(mut own: Produced, text: str) -> u16 {
+    if own.whys.find_index({ held => held == text }) is .Some(at) { return at.to_u16() + 1 }
+    own.whys.push(text.clone())
+    own.whys.len().to_u16()
+}
+priv fn Produced.why_unknown(mut own: Produced, unknown: Option<game.model.production_detail.ProducedUnknown>) -> u16 { if unknown is .Some(why) { own.why(why.reason_text()) } else { 0 } }
+priv fn Produced.add_country(mut own: Produced, answer: facts.kit.Answer, row: u64, slot: u32, hour: i32, mut held: record.hour.Held) {
+    let flags = answer.figures[facts.production.MODEL_FLAGS].units[row]
+    let country = ProducedCountry { slot, lines_ic: 0, lines_units: 0, sites_ic: 0, sites_units: 0, is_recorded: flags & facts.production.WAS_RECORDED != 0, lacks_categories: false, missed: .None }
+    if flags & facts.production.MISSED_A_LOAD != 0 {
+        let told = answer.figure(facts.production.MODEL_FLAGS, row)
+        country.missed = .Some(if told.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(MISSED) })
+    }
+    // 0: all production lines, 1: the country's own rocket sites, 2: all rocket sites.
+    let coverages: Vec<Option<game.model.production_detail.ProductionCoverage>> = [facts.production.model_coverage(answer, row, of) for of in 0..3u64]
+    for coverage in coverages {
+        let .Some(told) = coverage else { continue }
+        for from in [told.units_unknown_from, told.spending_unknown_from] {
+            let .Some(change) = from else { continue }
+            if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) }
+        }
+    }
+    if country.is_recorded {
+        if coverages[0] is .Some(lines) {
+            country.lines_ic = own.why_unknown(lines.unknown(.Ic, hour))
+            country.lines_units = own.why_unknown(lines.unknown(.Units, hour))
+        }
+    } else {
+        country.lines_ic = own.why_unknown(.Some(.NotRecorded))
+        country.lines_units = country.lines_ic
+    }
+    if flags & facts.production.HAS_ROCKETS == 0 {
+        country.sites_ic = own.why_unknown(.Some(.RocketTableUnavailable))
+        country.sites_units = country.sites_ic
+    } else {
+        for of in 1..3u64 {
+            let .Some(sites) = coverages[of] else { continue }
+            if country.sites_ic == 0 { country.sites_ic = own.why_unknown(sites.unknown(.Ic, hour)) }
+            if country.sites_units == 0 { country.sites_units = own.why_unknown(sites.unknown(.Units, hour)) }
+        }
+    }
+    own.countries.push(country)
+}
+/// What production lines made of a design for one purpose. The first thing that is missing is what is told.
+priv fn Produced.add_line(mut own: Produced, made: game.model.production_detail.DesignRow, design: u32, country: u32, kind: u32) {
+    let has_purpose = made.purpose == game.model.production_detail.PURPOSE_NEW || is_rework(made.purpose)
+    let at = country.to_u64()
+    let (is_recorded, lines_ic, lines_units) = (own.countries[at].is_recorded, own.countries[at].lines_ic, own.countries[at].lines_units)
+    let ic_why: u16 = if !is_recorded { lines_ic } else if !has_purpose { own.why(NO_PURPOSE) } else if lines_ic != 0 { lines_ic } else if made.spent is .None { own.why_unknown(.Some(game.model.production_detail.ProducedUnknown.from_total_reason(made.spent_reason))) } else { 0 }
+    let units_why: u16 = if !is_recorded { lines_units } else if !has_purpose { own.why(NO_PURPOSE) } else if lines_units != 0 { lines_units } else if made.inexact_rows > 0 { own.why_unknown(.Some(.UnitsInexact)) } else { 0 }
+    own.leaves.push(ProducedLeaf { design, country, kind, is_new: !is_rework(made.purpose), ic: made.spent ?? 0, units: made.units, ic_why, units_why })
+}
+priv fn Produced.add_rocket(mut own: Produced, made: game.model.production_detail.RocketRow, design: u32, country: u32, kind: u32) {
+    let at = country.to_u64()
+    let (ic_why, units_why) = (own.countries[at].sites_ic, own.countries[at].sites_units)
+    if units_why == 0 && !made.units_exact { units_why = own.why_unknown(.Some(.RocketInputInexact)) }
+    own.leaves.push(ProducedLeaf { design, country, kind, is_new: true, ic: made.spent, units: made.units, ic_why, units_why })
+}
+/// Takes in the names of the types: those of one category that are called by one word are one type. `names`: of the rows of `kinds`.
+fn Produced.name_kinds(mut own: Produced, names: facts.kit.Names) {
+    let kinds: Vec<ProducedKind> = []
+    let places: Vec<u32> = []
+    for at in 0..own.kinds.len() {
+        let kind = own.kinds[at].clone()
+        kind.key = if names.texts[facts.production.MODEL_TYPE_KEY][at] is .Some(word) { text_of_name(word) ?? "" } else { "" }
+        kind.name = views.shared.text_at(names, facts.production.MODEL_TYPE, at, NO_KIND_NAME)
+        if !own.categories.any({ held => held.order == place_in_order(kind.category) }) {
+            own.categories.push(InCategory { order: place_in_order(kind.category), key: kind.category.token(), name: views.shared.text_at(names, facts.production.MODEL_CATEGORY, at, NO_MODEL_NAME), art: names.arts[facts.production.MODEL_CATEGORY_ART][at].clone() })
+        }
+        let place = kinds.find_index({ held => held.category == kind.category && held.key == kind.key }) ?? kinds.len()
+        if place == kinds.len() { kinds.push(kind) } else if kind.can_rework { kinds[place].can_rework = true }
+        places.push(place.to_u32())
+    }
+    own.kinds = kinds
+    for design in mut own.designs { design.kind = places[design.kind.to_u64()] }
+    for leaf in mut own.leaves { leaf.kind = places[leaf.kind.to_u64()] }
+}
+fn Produced.category(own: Produced, category: facts.shared.Category) -> Option<InCategory> {
+    let order = place_in_order(category)
+    for held in own.categories { if held.order == order { return .Some(held.clone()) } }
+    .None
+}
+/// The names and pictures of some designs, in this order.
+fn Produced.name_designs(own: Produced, on: views.shared.Ground, ask_at: u64, designs: [u32], mut work: views.shared.Work) -> Vec<(value.Value<value.Text>, Option<value.Art>)> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = [own.designs[design.to_u64()].row for design in designs]
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    [(views.shared.text_at(names, facts.production.MODEL_NAME, place, NO_MODEL_NAME), names.arts[facts.production.MODEL_ART][place].clone()) for place in 0..rows.len()]
+}
+
+/// A sum of counts of which some may not be known. The first reason is what is told.
+@derive(Copy)
+struct CountSum { units: game.number.Wide, measured: u32, why: u16 }
+const CountSum.NOTHING: CountSum = CountSum { units: game.number.Wide.ZERO, measured: 0, why: 0 }
+fn CountSum.add(mut sum: CountSum, units: i64, why: u16) {
+    if why != 0 {
+        if sum.why == 0 { sum.why = why }
+        return
+    }
+    sum.units = sum.units.wrapping_add(game.number.Wide.from_i64(units))
+    sum.measured += 1
+}
+fn CountSum.add_ic(mut sum: CountSum, leaf: ProducedLeaf) { sum.add(leaf.ic, leaf.ic_why) }
+fn CountSum.add_units(mut sum: CountSum, leaf: ProducedLeaf) { sum.add(leaf.units, leaf.units_why) }
+priv const SUM_TOO_LARGE: str = "The sum is too large to show"
+/// `decimals`: 5 for IC, 0 for units. `missed`: why every whole amount is at least that much.
+fn CountSum.value(sum: CountSum, produced: Produced, decimals: u8, missed: Option<value.Reason>) -> value.Value<value.number.Fixed> {
+    let why: Option<value.Reason> = if sum.why == 0 { missed.clone() } else { .Some(value.Reason.of(produced.whys[sum.why.to_u64() - 1])) }
+    if sum.why != 0 && sum.measured == 0 { if why is .Some(told) { return value.not_recorded(told) } }
+    let amount: Option<value.number.Fixed> = (try value.number.Fixed.from_wide(sum.units, decimals)).ok()
+    let .Some(x) = amount else { return missing_figure(SUM_TOO_LARGE) }
+    if why is .Some(told) { bounded(x, told, .AtLeast) } else { .Known(x) }
+}

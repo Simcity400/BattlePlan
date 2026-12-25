@@ -1,0 +1,615 @@
+/// `production.stockpile`: what every country has in store of each equipment type and design, what its lines make a day, and what it needs.
+/// One hour tells it all. Over time it has two lines for each type: the units stored, and the surplus or shortage as a share of the need.
+namespace facts.production
+
+priv const STOCK_AMOUNT: facts.kit.Field = facts.kit.STOCK_BY_VARIANT.field("amount")
+priv const LINE_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("country")
+priv const LINE_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("variant")
+priv const LINE_COST: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("cost_raw")
+priv const LINE_SPEED: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("speed_raw")
+priv const NEED_TYPE: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("token")
+priv const NEED_BALANCE: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("balance_raw")
+priv const NEED_STOCK: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("stock_raw")
+priv const NEED_AVAILABLE: facts.kit.Field = facts.kit.LOGISTICS_EQUIPMENT.field("available_raw")
+priv const CONVOY_POOL: facts.kit.Field = facts.kit.COUNTRIES.field("convoys_raw")
+const STOCKPILE_READS: [facts.kit.Field; 14] = [
+    STOCK_AMOUNT, LINE_COUNTRY, LINE_VARIANT, LINE_COST, LINE_SPEED, NEED_TYPE, NEED_BALANCE, NEED_STOCK, NEED_AVAILABLE, CONVOY_POOL
+    ARCHETYPE, REWORK_ORIGIN, DESIGN_CREATOR, facts.shared.LITERAL
+]
+pub fn stockpile_reads() -> Vec<facts.kit.Field> { with_holders(STOCKPILE_READS) }
+pub fn stockpile_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: units in store, units made a day, the need, what is left once it is met, and for a design the slot of the
+/// country whose it is.
+pub const IN_STORE: u64 = 0
+pub const MADE_A_DAY: u64 = 1
+pub const NEEDED: u64 = 2
+pub const LEFT_OVER: u64 = 3
+pub const DESIGN_ORIGIN: u64 = 4
+const STOCKPILE_DECIMALS: [u8; 5] = [5, 5, 5, 5, 0]
+/// Its text, the name, and its picture.
+pub const STOCK_NAME: u64 = 0
+pub const STOCK_ART: u64 = 0
+/// The ids of a row: the slot, the number of the type's word, the design or 0 for the type itself, and 1 where the row stands for equipment
+/// whose type could not be read while the country has some.
+priv const STOCK_IDS: u64 = 4
+
+priv const AI_NEED: str = "The game doesn't compute surplus or shortage for AI-controlled countries."
+priv const NO_LOGISTICS: str = "The game's logistics lists this type for none of the country's needs at this hour."
+priv const NEED_UNAVAILABLE: str = "Need unavailable."
+priv const UNTYPED_HOLDS: str = "Designs with no recorded type hold or make some of this; its total may miss them."
+priv const TYPES_UNREAD: str = "The type of some of this country's equipment couldn't be read at this hour."
+priv const STOCK_UNRECORDED: str = "A design's stock was not recorded at this hour."
+priv const NO_POSITIVE_COST: str = "A line making it has no positive cost, so its output a day is unknown."
+priv const SPEED_UNRECORDED: str = "A line's speed or cost was not recorded at this hour."
+priv const UNTYPED: str = "Equipment Type Not Recorded"
+priv const STOCK_UNPLACED: str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour"
+priv const POOL_UNREAD: str = "The game keeps a country's convoys in their own pool, and its total was not read at this hour."
+priv const POOL_SHARED: str = "The game keeps one convoy pool across several convoy types, so this type's share of it is not known."
+priv const POOL_UNCLASSIFIED: str = "The game keeps a country's convoys in their own pool, and which equipment types are convoys is not known"
+/// A need from here on is no number that the game can have meant.
+priv const NEED_BOUND: i64 = 0x53e2_d620_fb40
+
+// What the game's files say.
+
+/// Which types are convoys, by their words, and which types must not be told without the amount that is there for the need.
+pub struct StockRules {
+    /// The words of all convoy types; nothing where the files have no such category.
+    convoys: Result<Option<Vec<str>>, str>
+    /// Types and what is said of them, or why nobody knows which they are.
+    scarce: Vec<(str, str)>
+    scarce_unknown: Option<str>
+    /// The same by the numbers of their words, for types that the files were asked about one by one. These come first.
+    asked: Vec<(u32, Option<str>)>
+}
+pub fn StockRules.nothing() -> StockRules { StockRules { convoys: .Ok(.None), scarce: [], scarce_unknown: .None, asked: [] } }
+/// The convoys alone: what a recording needs that has every amount. A few questions to the game's files.
+pub fn StockRules.convoys_only() -> StockRules needs { facts.kit.Content } {
+    let rules = StockRules.nothing()
+    match facts.kit.Content.unit_category_mask("convoy") {
+        .Ok(.None) => return rules
+        .Err(why) => { rules.convoys = .Err("$POOL_UNCLASSIFIED: $why"); return rules }
+        .Ok(.Some(_)) => ()
+    }
+    rules.convoys = match facts.kit.Content.archetypes_in_category("convoy") {
+        .Ok(.Some(words)) => .Ok(.Some(words))
+        .Ok(.None) => .Err("$POOL_UNCLASSIFIED: the recording's equipment definitions are not whole")
+        .Err(why) => .Err("$POOL_UNCLASSIFIED: $why")
+    }
+    rules
+}
+/// Everything, for older recordings, which lack the amount that is there. Asked once for a chart, whose drawing cannot ask the files; an answer
+/// asks for its types one by one (`ask`).
+pub fn StockRules.all() -> StockRules needs { facts.kit.Content } {
+    let rules = StockRules.convoys_only()
+    for category in ["convoy", "train"] {
+        match facts.kit.Content.archetypes_in_category(category) {
+            .Ok(.Some(words)) => for word in words { rules.scarce.push((word.clone(), "The available ${category}s were not recorded with the logistics balance")) }
+            .Ok(.None) => rules.scarce_unknown = .Some("The recording's equipment categories have no $category category")
+            .Err(why) => rules.scarce_unknown = .Some(why)
+        }
+    }
+    // Supply trucks are no category of their own, but a mark on one type of the ground forces.
+    for category in ["motorized", "mechanized", "support", "infantry", "artillery", "anti_tank", "anti_air", "armor"] {
+        let .Ok(.Some(words)) = facts.kit.Content.archetypes_in_category(category) else { continue }
+        for word in words { if facts.kit.Content.equipment_logistics(word) is .Ok(told) && told.supply_truck { rules.scarce.push((word.clone(), NO_SUPPLY_TRUCKS)) } }
+    }
+    rules
+}
+/// Asks the files about some types by the numbers of their words, each once.
+priv fn StockRules.ask(mut rules: StockRules, tables: facts.kit.Tables, tokens: [u32]) needs { facts.kit.Content } {
+    for token in tokens {
+        if rules.asked.any({ one => one.0 == token }) { continue }
+        let why = why_unavailable(tables, token)
+        rules.asked.push((token, why))
+    }
+}
+/// Why the stock of a type does not tell how much is there for the need, or nothing when it does.
+priv fn why_unavailable(tables: facts.kit.Tables, token: u32) -> Option<str> needs { facts.kit.Content } {
+    let word: str = match word_or_why(tables, token) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return .Some("The recording has no spelling for logistics equipment type $token")
+        .Err(why) => return .Some(why)
+    }
+    let kind: facts.rules.EquipmentLogistics = match facts.kit.Content.equipment_logistics(word) { .Ok(own) => own, .Err(why) => return .Some(why) }
+    if kind.supply_truck { return .Some(NO_SUPPLY_TRUCKS) }
+    for category in ["convoy", "train"] {
+        let mask: u64 = match facts.kit.Content.unit_category_mask(category) {
+            .Ok(.Some(own)) => own
+            .Ok(.None) => return .Some("The recording's equipment categories have no $category category")
+            .Err(why) => return .Some("$why")
+        }
+        if kind.category & mask != 0 { return .Some("The available ${category}s were not recorded with the logistics balance") }
+    }
+    .None
+}
+priv const NO_SUPPLY_TRUCKS: str = "The available supply trucks were not recorded with the logistics balance"
+/// What a country has of a type for its need, where the recorder did not keep it: its stock, but for types of which the game counts more.
+priv fn StockRules.available(rules: StockRules, tables: facts.kit.Tables, token: u32, stock: i64) -> Result<i64, str> {
+    if rules.asked.find_index({ one => one.0 == token }) is .Some(at) { return if rules.asked[at].1 is .Some(why) { .Err(why.clone()) } else { .Ok(std.num.max(stock, 0)) } }
+    let word: str = match word_or_why(tables, token) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return .Err("The recording has no spelling for logistics equipment type $token")
+        .Err(why) => return .Err(why)
+    }
+    if rules.scarce_unknown is .Some(why) { return .Err(why.clone()) }
+    for one in rules.scarce { if one.0 == word { return .Err(one.1.clone()) } }
+    .Ok(std.num.max(stock, 0))
+}
+
+/// The convoy types of an hour by the numbers of their words, or why nobody knows them.
+@derive(Eq)
+priv enum ConvoyTypes { NoCategory, Known(Vec<u32>), Unknown(str) }
+priv fn StockRules.convoy_types(rules: StockRules, tables: facts.kit.Tables, words: facts.shared.Words) -> ConvoyTypes {
+    match rules.convoys {
+        .Err(why) => .Unknown(why.clone())
+        .Ok(.None) => .NoCategory
+        .Ok(.Some(names)) => {
+            let lexical: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+            if !lexical.complete() { return .Unknown("$POOL_UNCLASSIFIED: ${lexical.refusal().why}") }
+            let tokens: Vec<u32> = []
+            for name in names {
+                let letters = std.bytes.of_str(name)
+                let number: Result<Option<u32>, game.Refused> = try words.number(name)
+                match number {
+                    .Ok(.Some(token)) => if lexical.find(0, token.to_u64()) is .Some(row) { push_spelled(lexical, [row], letters, mut tokens) }
+                    .Ok(.None) => ()
+                    // Two words are spelled so, but for large and small letters.
+                    .Err(_) => push_spelled(lexical, lexical.rows(), letters, mut tokens)
+                }
+            }
+            tokens.sort()
+            tokens.dedup()
+            .Known(tokens)
+        }
+    }
+}
+/// Puts in the numbers of those among some words that are spelled with exactly these letters.
+priv fn push_spelled(lexical: facts.kit.TableAt, rows: [u32], letters: [u8], mut tokens: Vec<u32>) {
+    for row in rows { if lexical.bytes(facts.shared.LITERAL, row) is .Some(literal) && literal == letters { tokens.push(lexical.key(row).low.to_u32()) } }
+}
+priv fn ConvoyTypes.tokens(types: ConvoyTypes) -> Vec<u32> { if types is .Known(tokens) { tokens.clone() } else { [] } }
+
+// One country's stock.
+
+/// A design that a country stores or makes.
+@derive(Copy)
+priv struct StockDesign { token: u32, variant: u64, stock: Option<i64>, stock_missing: bool, daily: Option<game.number.Wide>, daily_why: u16 }
+/// A type: sums, and the numbers of the reasons why one is not known. `needs`: how many rows the game's logistics has for it.
+@derive(Copy)
+priv struct StockType {
+    token: u32, has_stock: bool, stock: game.number.Wide, stock_why: u16, has_daily: bool, daily: game.number.Wide, daily_why: u16
+    needs: u32, is_needed: bool, balance: game.number.Wide, need: game.number.Wide, need_why: u16
+}
+priv fn StockType.nothing(token: u32) -> StockType {
+    let zero = game.number.Wide.ZERO
+    StockType { token, has_stock: false, stock: zero, stock_why: 0, has_daily: false, daily: zero, daily_why: 0, needs: 0, is_needed: false, balance: zero, need: zero, need_why: 0 }
+}
+priv fn StockType.holds_something(own: StockType) -> bool { (own.has_stock && (own.stock != game.number.Wide.ZERO || own.stock_why != 0)) || (own.has_daily && (own.daily != game.number.Wide.ZERO || own.daily_why != 0)) }
+priv fn StockType.is_active(own: StockType) -> bool { own.holds_something() || own.is_needed }
+priv fn StockType.miss(mut own: StockType, why: u16) {
+    own.has_stock = true
+    if own.stock_why == 0 { own.stock_why = why }
+}
+
+/// Both lists by the number of the type's word, designs of a type then by their own.
+priv struct CountryStock { types: Vec<StockType>, designs: Vec<StockDesign>, is_player: bool }
+priv fn CountryStock.place(mut stock: CountryStock, token: u32) -> u64 {
+    let at = stock.types.view_of().partition_point({ own => own.token < token })
+    if at == stock.types.len() || stock.types[at].token != token { stock.types.insert(at, StockType.nothing(token)) catch { _ => assert false } }
+    at
+}
+/// Whether equipment whose type could not be read is there: then every sum of the country may lack some.
+priv fn CountryStock.is_blocked(stock: CountryStock) -> bool { !stock.types.is_empty() && stock.types[0].token == 0 && stock.types[0].holds_something() }
+
+/// The tables of an hour, with the rows of the asked countries sorted out of those that are not kept by country.
+priv struct StockHour { lines: Vec<(u32, u32)>, needs: Vec<(u32, u32)>, pools: Vec<(u32, u32)>, convoys: ConvoyTypes, lines_why: Option<str>, needs_why: Option<str>, stock_why: Option<str> }
+/// `slots`: the asked countries, in rising order. `unplaced`: countries of rows that nobody holds, by slot, or by number where no link says.
+priv fn StockHour.at(tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [u32], convoys: ConvoyTypes, mut unplaced: std.BTreeSet<u32>) -> StockHour {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let linked: Option<str> = if links.complete() { .None } else { .Some(links.refusal().why) }
+    let is_linked = linked is .None
+    let hour = StockHour { lines: [], needs: [], pools: [], convoys: convoys.clone(), lines_why: linked.clone(), needs_why: linked, stock_why: .None }
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
+    let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
+    if !lines.complete() { hour.lines_why = .Some(lines.refusal().why) }
+    if !needs.complete() { hour.needs_why = .Some(needs.refusal().why) }
+    if !stock.complete() { hour.stock_why = .Some(stock.refusal().why) }
+    let placing = Placing.new()
+    if hour.lines_why is .None { for row in lines.rows() { sort_out((lines.number(LINE_COUNTRY, row) ?? 0).to_u32(), row, tables, desk, slots, mut placing, mut hour.lines, mut unplaced) } }
+    if hour.needs_why is .None { for row in needs.rows() { sort_out((needs.key(row).low >> 32).to_u32(), row, tables, desk, slots, mut placing, mut hour.needs, mut unplaced) } }
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    let nobody: std.BTreeSet<u32> = std.BTreeSet.new()
+    if countries.complete() && is_linked { for row in countries.rows() { sort_out(countries.key(row).low.to_u32(), row, tables, desk, slots, mut placing, mut hour.pools, mut nobody) } }
+    hour.lines.sort_by_key { own => own.0 }
+    hour.needs.sort_by_key { own => own.0 }
+    hour.pools.sort_by_key { own => own.0 }
+    hour
+}
+priv fn sort_out(country: u32, row: u32, tables: facts.kit.Tables, desk: facts.shared.Desk, slots: [u32], mut placing: Placing, mut into: Vec<(u32, u32)>, mut unplaced: std.BTreeSet<u32>) {
+    if placing.slot(tables, desk, country) is .Some(slot) {
+        let at = slots.partition_point({ held => held < slot })
+        if at < slots.len() && slots[at] == slot { into.push((slot, row)) }
+    } else { let _ = unplaced.insert(facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) ?? country) }
+}
+priv fn rows_of_slot(rows: [(u32, u32)], slot: u32) -> [(u32, u32)] { rows[rows.partition_point({ own => own.0 < slot })..rows.partition_point({ own => own.0 <= slot })] }
+
+/// Everything that one country has, makes and needs. The convoys that it keeps in their own pool count as stock of the convoy type.
+priv fn country_stock(tables: facts.kit.Tables, hour: StockHour, rules: StockRules, slot: u32, mut whys: Whys) -> CountryStock {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let country = CountryStock { types: [], designs: [], is_player: false }
+    let found: Vec<StockDesign> = []
+    if hour.stock_why is .None {
+        let table: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
+        for row in table.between(record.file.Key { high: slot.to_u64(), low: 0 }, record.file.Key { high: slot.to_u64(), low: std.u64.MAX }) {
+            if !table.holds(row) { continue }
+            let (variant, amount) = (table.key(row).low, table.number(STOCK_AMOUNT, row))
+            found.push(StockDesign { token: archetype_of(definitions, 0, variant), variant, stock: amount, stock_missing: amount is .None, daily: .None, daily_why: 0 })
+        }
+    }
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    for (_, row) in rows_of_slot(hour.lines.view_of(), slot) {
+        let variant = (lines.number(LINE_VARIANT, row) ?? 0).to_u64()
+        let (daily, why): (Option<game.number.Wide>, u16) = if lines.number(LINE_SPEED, row) is .Some(speed) && lines.number(LINE_COST, row) is .Some(cost) {
+            if cost > 0 { ((try game.number.Wide.from_i64(speed).wrapping_mul(game.number.Wide.from_i64(100_000)).checked_div(game.number.Wide.from_i64(cost))).ok(), 0) } else { (.None, whys.of(NO_POSITIVE_COST)) }
+        } else { (.None, whys.of(SPEED_UNRECORDED)) }
+        found.push(StockDesign { token: archetype_of(definitions, 0, variant), variant, stock: .None, stock_missing: false, daily, daily_why: why })
+    }
+    // Stock first and then lines, each in the order of its table: so the first reason stays the first.
+    for one in found {
+        let place = country.place(one.token)
+        if one.daily is .None && one.daily_why == 0 {
+            country.types[place].has_stock = true
+            if one.stock is .Some(amount) { country.types[place].stock = country.types[place].stock.wrapping_add(game.number.Wide.from_i64(amount)) } else if country.types[place].stock_why == 0 { country.types[place].stock_why = whys.of(STOCK_UNRECORDED) }
+        } else {
+            country.types[place].has_daily = true
+            if one.daily is .Some(units) { country.types[place].daily = country.types[place].daily.wrapping_add(units) }
+            if country.types[place].daily_why == 0 { country.types[place].daily_why = one.daily_why }
+        }
+    }
+    found.sort_by_key { one => (one.token, one.variant) }
+    for one in found {
+        let last = country.designs.len()
+        if last == 0 || country.designs[last - 1].variant != one.variant { country.designs.push(one); continue }
+        if one.stock is .Some(amount) { country.designs[last - 1].stock = .Some((country.designs[last - 1].stock ?? 0).saturating_add(amount)) }
+        if one.stock_missing { country.designs[last - 1].stock_missing = true }
+        if one.daily is .Some(units) { country.designs[last - 1].daily = .Some((country.designs[last - 1].daily ?? game.number.Wide.ZERO).wrapping_add(units)) }
+        if one.daily_why != 0 { country.designs[last - 1].daily_why = one.daily_why }
+    }
+    let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
+    for (_, row) in rows_of_slot(hour.needs.view_of(), slot) {
+        country.is_player = true
+        let place = country.place(small_token(needs.number(NEED_TYPE, row)))
+        let (balance, stock, recorded) = (needs.number(NEED_BALANCE, row) ?? 0, needs.number(NEED_STOCK, row) ?? 0, needs.number(NEED_AVAILABLE, row))
+        country.types[place].needs += 1
+        country.types[place].balance = country.types[place].balance.wrapping_add(game.number.Wide.from_i64(balance))
+        if balance != 0 || stock != 0 || (recorded ?? 0) != 0 { country.types[place].is_needed = true }
+        if country.types[place].need_why != 0 { continue }
+        let available: Result<i64, str> = if recorded is .Some(amount) { .Ok(amount) } else { rules.available(tables, country.types[place].token, stock) }
+        match available {
+            .Err(why) => country.types[place].need_why = whys.of(why)
+            .Ok(amount) => {
+                let need = amount.wrapping_sub(balance)
+                if need.unsigned_abs() >= NEED_BOUND.to_u64() { country.types[place].need_why = whys.of(NEED_UNAVAILABLE) } else { country.types[place].need = country.types[place].need.wrapping_add(game.number.Wide.from_i64(need)) }
+            }
+        }
+    }
+    if tables.at(facts.kit.COUNTRIES).complete() {
+        let pools: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+        for (_, row) in rows_of_slot(hour.pools.view_of(), slot) { country.add_pool(hour.convoys, pools.number(CONVOY_POOL, row), mut whys) }
+    } else { country.miss_pool(hour.convoys, mut whys) }
+    country
+}
+priv fn CountryStock.add_pool(mut country: CountryStock, convoys: ConvoyTypes, pool: Option<i64>, mut whys: Whys) {
+    let tokens = convoys.tokens()
+    let units = pool ?? 0
+    if tokens.len() == 1 && pool is .Some(_) {
+        if units == 0 && !country.types.any({ own => own.token == tokens[0] }) { return }
+        let place = country.place(tokens[0])
+        country.types[place].has_stock = true
+        country.types[place].stock = country.types[place].stock.wrapping_add(game.number.Wide.from_i64(units))
+        return
+    }
+    if pool is .Some(_) && units == 0 { return }
+    if tokens.is_empty() || pool is .None { country.miss_pool(convoys, mut whys); return }
+    let why = whys.of(POOL_SHARED)
+    for token in tokens { let place = country.place(token); country.types[place].miss(why) }
+}
+/// The pool could not be read, or nobody knows which types it is of.
+priv fn CountryStock.miss_pool(mut country: CountryStock, convoys: ConvoyTypes, mut whys: Whys) {
+    match convoys {
+        .NoCategory => ()
+        .Unknown(why) => { let said = whys.of(why); for own in mut country.types { own.miss(said) } }
+        .Known(tokens) => { let said = whys.of(POOL_UNREAD); for own in mut country.types { if tokens.contains(own.token) { own.miss(said) } } }
+    }
+}
+
+/// What is said of a type's need: a figure of the need and of what is left, or why there are none.
+priv enum NeedTold { NotRecorded(str), NotApplicable(str), Known }
+priv fn need_told(hour: StockHour, country: CountryStock, own: StockType) -> NeedTold {
+    if hour.needs_why is .Some(why) { return .NotRecorded(why.clone()) }
+    if !country.is_player { return .NotApplicable(AI_NEED) }
+    if own.needs == 0 { .NotApplicable(NO_LOGISTICS) } else { .Known }
+}
+
+// The table.
+
+pub fn stockpile_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
+    if stock.complete() || tables.at(facts.kit.PRODUCTION_LINES).complete() || tables.at(facts.kit.LOGISTICS_EQUIPMENT).complete() { .None } else { .Some(stock.refusal()) }
+}
+/// A row for each type, and below it one for each design that the country stores or makes, by country and type.
+///
+/// Some 8,000 rows of all countries, 60 of one. For one country it costs a pass over all production lines, which are not kept by country,
+/// some 15 us, and 5 us for its own rows.
+pub fn stockpile(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if stockpile_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, STOCKPILE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, STOCKPILE_DECIMALS)
+    let slots = asked_slots(desk, which)
+    let unplaced: std.BTreeSet<u32> = std.BTreeSet.new()
+    let stock: view facts.kit.TableAt = tables.at(facts.kit.STOCK_BY_VARIANT)
+    if stock.complete() { for slot in countries_in(stock, 0) { if !stands(desk, slot) { let _ = unplaced.insert(slot) } } }
+    let needs: view facts.kit.TableAt = tables.at(facts.kit.LOGISTICS_EQUIPMENT)
+    let rules = StockRules.convoys_only()
+    let hour = StockHour.at(tables, desk, slots, rules.convoy_types(tables, desk.words()), mut unplaced)
+    let lacking: Vec<u32> = [small_token(needs.number(NEED_TYPE, own.1)) for own in hour.needs if needs.number(NEED_AVAILABLE, own.1) is .None]
+    rules.ask(tables, lacking)
+    let whys = Whys.none()
+    for slot in slots { push_stock(tables, desk, hour, country_stock(tables, hour, rules, slot, mut whys), slot, mut answer, mut whys) }
+    answer.population.unplaced = unplaced.len().to_u32()
+    say_unplaced(desk, STOCK_UNPLACED, mut answer)
+    answer
+}
+priv fn push_stock(tables: facts.kit.Tables, desk: facts.shared.Desk, hour: StockHour, country: CountryStock, slot: u32, mut answer: facts.kit.Answer, mut whys: Whys) {
+    let blocks = country.is_blocked()
+    let next: u64 = 0
+    for own in country.types {
+        let first = next
+        while next < country.designs.len() && country.designs[next].token == own.token { next += 1 }
+        if !own.is_active() { continue }
+        let is_blocked = own.token != 0 && blocks
+        let key = facts.kit.RowKey { high: (slot.to_u64() << 32) | own.token.to_u64(), low: 0 }
+        answer.keys.push(key)
+        push_stock_ids(mut answer, slot, own.token, 0, own.token == 0 && blocks)
+        push_told(mut answer, IN_STORE, own.stock, if is_blocked { whys.of(UNTYPED_HOLDS) } else if hour.stock_why is .Some(why) { whys.of(why) } else { own.stock_why }, mut whys)
+        push_told(mut answer, MADE_A_DAY, own.daily, if is_blocked { whys.of(UNTYPED_HOLDS) } else if hour.lines_why is .Some(why) { whys.of(why) } else { own.daily_why }, mut whys)
+        match need_told(hour, country, own) {
+            .Known => { push_told(mut answer, NEEDED, own.need, own.need_why, mut whys); push_told(mut answer, LEFT_OVER, own.balance, 0, mut whys) }
+            .NotRecorded(why) => for column in NEEDED..=LEFT_OVER { answer.push(column, facts.kit.Figure.missing(why)) }
+            .NotApplicable(why) => for column in NEEDED..=LEFT_OVER { answer.push(column, .None { remark: .NotApplicable, why: why.clone() }) }
+        }
+        answer.push(DESIGN_ORIGIN, .Nothing)
+        // Its designs are listed as long as their stock comes to that of the type.
+        if own.token == 0 || is_blocked || hour.stock_why is .Some(_) || own.stock_why != 0 { continue }
+        let designs = country.designs.view_of()[first..next]
+        let sum = game.number.Wide.ZERO
+        for design in designs { sum = sum.wrapping_add(game.number.Wide.from_i64(design.stock ?? 0)) }
+        if sum != own.stock { continue }
+        for design in designs {
+            let daily = design.daily ?? game.number.Wide.ZERO
+            if (design.stock ?? 0) == 0 && daily == game.number.Wide.ZERO && design.daily_why == 0 { continue }
+            answer.keys.push(facts.kit.RowKey { high: key.high, low: design.variant })
+            push_stock_ids(mut answer, slot, own.token, design.variant, false)
+            answer.push(IN_STORE, .Known(design.stock ?? 0))
+            answer.push(MADE_A_DAY, if hour.lines_why is .Some(_) || design.daily_why != 0 { facts.kit.Figure.Nothing } else { facts.kit.Figure.of(daily) })
+            answer.push(NEEDED, .Nothing)
+            answer.push(LEFT_OVER, .Nothing)
+            answer.push(DESIGN_ORIGIN, if origin_of(tables, desk, design.variant) is .Some(origin) { facts.kit.Figure.Known(origin.to_i64()) } else { facts.kit.Figure.Nothing })
+        }
+    }
+}
+priv fn push_told(mut answer: facts.kit.Answer, column: u64, units: game.number.Wide, why: u16, mut whys: Whys) { (if why == 0 { Amount.known(units) } else { Amount.missing(why) }).push(mut answer, column, mut whys) }
+priv fn push_stock_ids(mut answer: facts.kit.Answer, slot: u32, token: u32, variant: u64, is_part: bool) {
+    answer.ids.push(.Number(slot.to_u64()))
+    answer.ids.push(.Number(token.to_u64()))
+    answer.ids.push(.Number(variant))
+    answer.ids.push(.Number(if is_part { 1 } else { 0 }))
+}
+/// The slot of the country whose design it is: the one it was licensed from, or its maker.
+priv fn origin_of(tables: facts.kit.Tables, desk: facts.shared.Desk, variant: u64) -> Option<u32> {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return .None }
+    let row = definitions.find(0, variant)?
+    for field in [REWORK_ORIGIN, DESIGN_CREATOR] {
+        let link = definitions.small_number(field, row) ?? 0
+        if link >= 1 { return desk.standing_slot(tables, link.to_u32()) }
+    }
+    .None
+}
+/// `GER#1/t#5031` for a type, `GER#1/t#5031/v#77309411334` for a design of it.
+pub fn stockpile_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let owner = facts.shared.country_key(holding, slot_in(answer.keys[row]))
+    let (token, variant) = (number_in(answer.ids[row * STOCK_IDS + 1]), number_in(answer.ids[row * STOCK_IDS + 2]))
+    if variant == 0 { "$owner/t#$token" } else { "$owner/t#$token/v#$variant" }
+}
+/// A name and a picture. A design from another country is named as that country names it.
+pub fn stockpile_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 1)
+    for row in rows {
+        let at = row.to_u64() * STOCK_IDS
+        let (slot, token, variant) = (number_in(answer.ids[at]).to_u32(), number_in(answer.ids[at + 1]).to_u32(), number_in(answer.ids[at + 2]))
+        if variant != 0 {
+            let design = desk.designs().design(tables, desk.holding(), variant)
+            names.texts[STOCK_NAME].push(.Some(design.name))
+            names.arts[STOCK_ART].push(.Some(design.art))
+            continue
+        }
+        let tag: Option<str> = if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
+        let (name, art) = stock_type_name(tables, token, tag)
+        let is_part = number_in(answer.ids[at + 3]) != 0
+        let told: value.Value<value.Text> = if is_part && name is .Known(text) { .Part { value: text.clone(), reason: value.Reason.of(TYPES_UNREAD), bound: .Partial } } else { name.clone() }
+        names.texts[STOCK_NAME].push(.Some(told))
+        names.arts[STOCK_ART].push(.Some(art))
+    }
+    names
+}
+priv fn stock_type_name(tables: facts.kit.Tables, token: u32, tag: Option<str>) -> (value.Value<value.Text>, value.Art) needs { facts.kit.Content } {
+    if token == 0 { return (known(UNTYPED), facts.shared.equipment_unresolved(UNTYPED, UNTYPED)) }
+    match word_or_why(tables, token) {
+        .Ok(.Some(word)) => {
+            let name = facts.kit.text_of(word)
+            let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { "Equipment" }
+            (name, facts.shared.equipment_type(word, tag, short))
+        }
+        .Ok(.None) => (unrecorded("This equipment type's name was not recorded"), facts.shared.equipment_unresolved(UNTYPED, "Equipment"))
+        .Err(why) => (unrecorded(why), facts.shared.equipment_unresolved(why, "Equipment"))
+    }
+}
+/// Whether the row is that of a type, and the number of its word.
+pub fn stock_type(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_in(answer.ids[row * STOCK_IDS + 2]) == 0 { .Some(number_in(answer.ids[row * STOCK_IDS + 1]).to_u32()) } else { .None } }
+
+// Over time.
+
+/// Stands in the part of a line that is a share of the need, in hundredths of a percent. The part is the number of the type's word
+/// otherwise. Alone it is the share of types that could not be read.
+pub const NEED_SHARE: u32 = 2_147_483_648
+pub const NEED_SHARE_DECIMALS: u8 = 2
+priv const NO_NEED: str = "This type has no need at this hour, so a surplus has no share of it."
+/// Hundredths of a percent in a whole.
+priv const SHARES: i64 = 10_000
+
+/// Draws the lines, hour by hour, but only for the countries whose stock, lines or needs moved, as the Rust app does (`Sums`): some 5 us for
+/// each, and a pass over the production lines. A block of 256 steps is made once.
+pub struct StockpileDrawing {
+    rules: StockRules
+    desk: facts.shared.Desk
+    /// The numbers of the convoys' words, or nothing before the first look at the words, and after an hour that nobody could tell.
+    convoys: Option<Vec<u32>>
+    /// What was known of the convoys in the last hour that was drawn.
+    types: ConvoyTypes
+    /// By country: the types that it has lines of.
+    drawn: Map<u32, Vec<u32>>
+}
+/// `rules`: what the game's files say of convoys and supplies (`StockRules.all()`), asked once for a chart.
+pub fn StockpileDrawing.new(rules: StockRules) -> StockpileDrawing { StockpileDrawing { rules: rules.clone(), desk: facts.shared.Desk.empty(), convoys: .None, types: .NoCategory, drawn: Map.new() } }
+priv const HOLDER_TABLES: [facts.kit.Table; 5] = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
+priv const STOCK_TABLES: [facts.kit.Table; 5] = [facts.kit.STOCK_BY_VARIANT, facts.kit.PRODUCTION_LINES, facts.kit.LOGISTICS_EQUIPMENT, facts.kit.COUNTRIES, facts.kit.VARIANT_DEFINITIONS]
+impl facts.sweep.Drawing for StockpileDrawing {
+    fn looks_at(drawing: StockpileDrawing) -> Vec<facts.kit.Field> { let _ = drawing.types; stockpile_reads() }
+    fn put_lines(mut drawing: StockpileDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        if !holders.complete() { drawing.convoys = .None; out.blind(holders.stand.refused("Countries are").why); return }
+        if !past.at(facts.kit.STOCK_BY_VARIANT).complete() { drawing.convoys = .None; out.blind(past.at(facts.kit.STOCK_BY_VARIANT).refusal().why); return }
+        // After hours that nobody could tell nothing is as it was left, neither who holds which slot nor the words.
+        let anew = out.lit() || past.whole || STOCK_TABLES.any({ table => past.moves(table).stood })
+        let moved_holders = past.whole || HOLDER_TABLES.any({ table => past.moved(table) || past.moves(table).stood })
+        let moved_words = past.whole || past.moved(facts.kit.LEXICAL_TOKENS) || past.moves(facts.kit.LEXICAL_TOKENS).stood
+        if anew || moved_holders { drawing.desk = facts.shared.Desk.of(past.tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: past.hour }) }
+        if anew || moved_words {
+            let types = drawing.follow_words(past)
+            if types != drawing.types { anew = true }
+            drawing.types = types
+        }
+        if moved_holders { anew = true }
+        if !anew && !moved_words && !STOCK_TABLES.any({ table => past.moved(table) }) { return }
+        if anew { out.start_over(); drawing.drawn = Map.new() }
+        let slots: Vec<u32> = if anew { asked_slots(drawing.desk, .All) } else { drawing.moved_slots(past) }
+        if slots.is_empty() { return }
+        let nobody: std.BTreeSet<u32> = std.BTreeSet.new()
+        let hour = StockHour.at(past.tables, drawing.desk, slots, drawing.types.clone(), mut nobody)
+        let whys = Whys.none()
+        for slot in slots {
+            let country = country_stock(past.tables, hour, drawing.rules, slot, mut whys)
+            drawing.put_country(slot, hour, country, whys, mut out)
+        }
+    }
+    fn wake(drawing: StockpileDrawing) -> i32 { let _ = drawing.types; std.i32.MAX }
+}
+/// The convoy types of the hour. As long as no word is gone only those that are new are looked at: the Rust app does the same, and a pass over
+/// all of them for each new word would cost more than all the rest.
+priv fn StockpileDrawing.follow_words(mut drawing: StockpileDrawing, past: facts.sweep.Past) -> ConvoyTypes {
+    let names: Vec<str> = match drawing.rules.convoys {
+        .Err(why) => return .Unknown(why.clone())
+        .Ok(.None) => return .NoCategory
+        .Ok(.Some(own)) => own.clone()
+    }
+    let lexical: view facts.kit.TableAt = past.at(facts.kit.LEXICAL_TOKENS)
+    if !lexical.complete() {
+        drawing.convoys = .None
+        return .Unknown("$POOL_UNCLASSIFIED: ${lexical.refusal().why}")
+    }
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.LEXICAL_TOKENS)
+    let held: Option<Vec<u32>> = if past.whole || moves.stood || !moves.died.is_empty() { .None } else { drawing.convoys.clone() }
+    let rows: Vec<u32> = if held is .None { lexical.rows() } else { moves.touched.clone() }
+    let tokens: Vec<u32> = held ?? []
+    for row in rows { let token = lexical.key(row).low.to_u32(); if tokens.contains(token) { tokens.retain { own => own != token } } }
+    for name in names { push_spelled(lexical, rows, std.bytes.of_str(name), mut tokens) }
+    tokens.sort()
+    tokens.dedup()
+    drawing.convoys = .Some(tokens.clone())
+    .Known(tokens)
+}
+/// The countries of which something moved in this hour, in rising order.
+priv fn StockpileDrawing.moved_slots(drawing: StockpileDrawing, past: facts.sweep.Past) -> Vec<u32> {
+    let tables: view facts.kit.Tables = past.tables
+    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    let stock: view facts.kit.TableAt = past.at(facts.kit.STOCK_BY_VARIANT)
+    for row in past.moves(facts.kit.STOCK_BY_VARIANT).all() { let _ = slots.insert(stock.key(row).high.to_u32()) }
+    let lines: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINES)
+    let placing = Placing.new()
+    let countries: Vec<u32> = []
+    // A line stays with its country as long as it is there, so one that is gone names it as well.
+    for row in past.moves(facts.kit.PRODUCTION_LINES).all() { countries.push((lines.number(LINE_COUNTRY, row) ?? 0).to_u32()) }
+    let needs: view facts.kit.TableAt = past.at(facts.kit.LOGISTICS_EQUIPMENT)
+    for row in past.moves(facts.kit.LOGISTICS_EQUIPMENT).all() { countries.push((needs.key(row).low >> 32).to_u32()) }
+    let pools: view facts.kit.TableAt = past.at(facts.kit.COUNTRIES)
+    for row in past.moves(facts.kit.COUNTRIES).all() { countries.push(pools.key(row).low.to_u32()) }
+    // A need whose amount was not recorded rests on the word of its type.
+    let spelled: Vec<u32> = [past.at(facts.kit.LEXICAL_TOKENS).key(row).low.to_u32() for row in past.moves(facts.kit.LEXICAL_TOKENS).all()]
+    if !spelled.is_empty() { for row in needs.rows() { if needs.number(NEED_AVAILABLE, row) is .None && spelled.contains(small_token(needs.number(NEED_TYPE, row))) { countries.push((needs.key(row).low >> 32).to_u32()) } } }
+    let retyped = past.moves(facts.kit.VARIANT_DEFINITIONS).all()
+    if !retyped.is_empty() {
+        let definitions: view facts.kit.TableAt = past.at(facts.kit.VARIANT_DEFINITIONS)
+        let variants: Vec<u64> = [definitions.key(row).low for row in retyped]
+        variants.sort()
+        for slot in asked_slots(drawing.desk, .All) { if variants.any({ variant => stock.find(slot.to_u64(), variant) is .Some(_) }) { let _ = slots.insert(slot) } }
+        for row in lines.rows() {
+            let own = (lines.number(LINE_VARIANT, row) ?? 0).to_u64()
+            let at = variants.view_of().partition_point({ variant => variant < own })
+            if at < variants.len() && variants[at] == own { countries.push((lines.number(LINE_COUNTRY, row) ?? 0).to_u32()) }
+        }
+    }
+    for country in countries { if placing.slot(tables, drawing.desk, country) is .Some(slot) { let _ = slots.insert(slot) } }
+    let all: Vec<u32> = []
+    slots.for_each { slot => if stands(drawing.desk, slot) { all.push(slot) } }
+    all
+}
+priv fn StockpileDrawing.put_country(mut drawing: StockpileDrawing, slot: u32, hour: StockHour, country: CountryStock, whys: Whys, mut out: facts.kit.Points) {
+    let blocks = country.is_blocked()
+    let tokens: Vec<u32> = []
+    for own in country.types {
+        if !own.has_stock && !own.is_active() { continue }
+        tokens.push(own.token)
+        let stored: facts.kit.Reading = if own.token != 0 && blocks { .Missing(out.why(UNTYPED_HOLDS)) } else if own.stock_why != 0 { .Missing(out.why(whys.text(own.stock_why))) } else if (try own.stock.to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(facts.kit.TOO_LARGE)) }
+        out.put(facts.shared.part_line(slot, own.token), stored)
+        if own.token & NEED_SHARE != 0 { continue }
+        let share: Result<i64, str> = match need_told(hour, country, own) {
+            .NotRecorded(why) | .NotApplicable(why) => .Err(why)
+            .Known => if own.need_why != 0 { .Err(whys.text(own.need_why)) } else { share_of(own.balance, own.need) }
+        }
+        let left: facts.kit.Reading = match share {
+            .Ok(units) => .Value(units)
+            .Err(why) => .Missing(out.why(if own.token == 0 && blocks { TYPES_UNREAD } else { why }))
+        }
+        out.put(facts.shared.part_line(slot, own.token | NEED_SHARE), left)
+    }
+    for token in drawing.drawn.get_cloned(slot) ?? [] {
+        if tokens.contains(token) { continue }
+        out.put(facts.shared.part_line(slot, token), .Absent)
+        if token & NEED_SHARE == 0 { out.put(facts.shared.part_line(slot, token | NEED_SHARE), .Absent) }
+    }
+    drawing.drawn.insert(slot, tokens)
+}
+/// What is left as a share of the need, rounded half away from nothing.
+fn share_of(balance: game.number.Wide, need: game.number.Wide) -> Result<i64, str> {
+    if need == game.number.Wide.ZERO || need.is_negative() { return .Err(NO_NEED) }
+    let scaled = balance.wrapping_mul(game.number.Wide.from_i64(SHARES))
+    let (.Ok(whole), .Ok(rest)) = (try scaled.checked_div(need), try scaled.checked_rem(need)) else { return .Err(facts.kit.TOO_LARGE) }
+    let size = if rest.is_negative() { game.number.Wide.ZERO.wrapping_sub(rest) } else { rest }
+    let more = !size.wrapping_add(size).wrapping_sub(need).is_negative()
+    let step = game.number.Wide.from_i64(if !more { 0 } else if scaled.is_negative() { -1 } else { 1 })
+    if (try whole.wrapping_add(step).to_i64()) is .Ok(units) { .Ok(units) } else { .Err(facts.kit.TOO_LARGE) }
+}

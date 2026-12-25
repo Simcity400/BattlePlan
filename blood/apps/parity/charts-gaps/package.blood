@@ -1,0 +1,13 @@
+/// What was asked and nobody answered: the rows about players and temperatures beside the Rust app's replies, and what each view asks
+/// (blood/parity/charts-gaps.toml).
+Package {
+    name: "parity_charts_gaps"
+    entry: "parity_charts_gaps.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "views", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

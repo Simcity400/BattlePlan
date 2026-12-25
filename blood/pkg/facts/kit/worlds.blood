@@ -1,0 +1,21 @@
+/// The worlds that some texts are told from: the state of all countries, provinces and characters at an hour.
+namespace facts.kit
+
+/// The world of an hour that a text waits for. `floor`: see `script.triggers.World.read`. `before`: a world that nobody needs any more, to go on
+/// from, so that only what changed between the hours is read.
+pub struct WorldWanted { pub at: record.file.RunHour, pub floor: i32, pub before: Option<script.triggers.World> }
+pub fn WorldWanted.read(move wanted: WorldWanted, on: record.file.Recording, kept: record.hour.Kept) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
+    let WorldWanted { at, floor, before } = move wanted
+    if before is .Some(old) { script.triggers.World.after(old, on, kept, at, floor) } else { script.triggers.World.read(on, kept, at, floor) }
+}
+
+/// Reads the worlds that texts wait for since they were asked for. True: some can be told now, so ask for the names again. Whoever answers for the
+/// content can't read them itself, because many threads read a world.
+pub fn bring_worlds(on: record.file.Recording, kept: record.hour.Kept) -> bool needs { Content, record.file.Reading, std.tasks.Tasks } {
+    let has_told = false
+    while Content.world_wanted() is .Some(wanted) {
+        let at = wanted.at
+        if Content.take_world(at, wanted.read(on, kept)) { has_told = true }
+    }
+    has_told
+}

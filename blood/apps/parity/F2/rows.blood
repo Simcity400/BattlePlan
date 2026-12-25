@@ -1,0 +1,106 @@
+/// The rows of an answer without the names of their things, which are the family's: `parity/F2.py` holds them against the replies of the
+/// Rust app.
+namespace parity_f2
+
+/// Hours of runs, `run hour` a line.
+priv fn hours_in(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let hours: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { fail Failed { message: "$path: a line is no run and hour" } }
+        hours.push((number_of(line[..blank])?.to_u32(), number_of(line[blank + 1..])?.to_i32()))
+    }
+    hours
+}
+
+fn list_rows(path: str, hours: str, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let wanted = hours_in(hours)?
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let datasets: Vec<facts.all.Dataset> = [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }]
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = campaign.open.Campaign.open(path, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        defer opened.close()
+        for line in 0..opened.lines.len() {
+            for dataset in datasets {
+                let hours: Vec<i32> = [hour for (run, hour) in wanted if opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last })]
+                hours.sort()
+                hours.dedup()
+                say_hours(opened, line, dataset, hours, text)?
+            }
+        }
+        say_open(parity_z10.Unanswered.told())?
+    }
+}
+/// Says how a dataset stands at some hours. Threads make them side by side, each with answers of the game's files of its own: a layer of
+/// `Content` is not for several threads.
+fn say_hours(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hours: [i32], image: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let each = hours.len() / 8 + 1
+    let shares: Vec<Vec<i32>> = [hours[at * each..std.num.min((at + 1) * each, hours.len())].to_vec() for at in 0..(hours.len() + each - 1) / each]
+    let told = std.tasks.par_map(shares) { share => texts_beside(opened, line, dataset, share, image) }
+    for (texts, open) in told {
+        for text in texts { say(text)? }
+        say_open(open)?
+    }
+}
+priv fn texts_beside(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hours: [i32], image: str) -> (Vec<str>, Vec<str>) needs { record.file.Reading, std.tasks.Tasks } {
+    let pictured = parity_z10.Image.read(image)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let texts: Vec<str> = [if dataset.descriptor().shape == .Log { log_at(opened, line, dataset, hour) } else { rows_at(opened, line, dataset, hour) } for hour in hours]
+        (texts, parity_z10.Unanswered.told())
+    }
+}
+fn say_open(open: [str]) needs { std.sys.Stdio } fails { Failed } { if !open.is_empty() { fail Failed { message: "${open.len()} questions are not in the image, such as ${open[0]}" } } }
+priv fn rows_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let descriptor = dataset.descriptor()
+    let out: str = "@ ${descriptor.name}[${descriptor.choices}]@${opened.lines[line].branch.id} $hour"
+    let given = facts.all.Answers.nothing()
+    opened.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { why => return "$out\nrefused ${why.text()}" }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let keys = opened.keys(line, mut given, 0, rows) catch { why => return "$out\nrefused ${why.text()}" }
+    let answer: view facts.kit.Answer = given.of[0].answer
+    if answer.missing is .Some(missing) { out.push("\nmissing ${missing.why.text()}") }
+    for row in 0..rows.len() {
+        out.push("\n${keys.spelled[row]}")
+        for what in [1u64, 2] { out.push("\t${facts.politics.word_at(answer, row, what) ?? ""}") }
+        for column in 0..answer.figures.len() { out.push("\t${figure_text(answer, column, row)}") }
+        out.push("\t${facts.politics.said_beside(answer, row) ?? ""}")
+    }
+    out
+}
+priv fn figure_text(answer: facts.kit.Answer, column: u64, row: u64) -> str {
+    if answer.is_nothing(column, row) { return "-" }
+    let units = answer.figures[column].units[row]
+    match answer.figure(column, row) {
+        .Known(_) => "$units"
+        .Part { reason, bound, .. } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|$units|${reason.text()}"
+        .Absent { gap, reason } => "${if gap == .NotRecorded { "notRecorded" } else if gap == .Pending { "pending" } else { "notApplicable" }}|${reason.text()}"
+    }
+}
+
+/// What was found of a country in a run.
+fn list_spent(path: str, run: u32, slot: u32) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    let .Some(own) = on.run(run) else { fail Failed { message: "there is no run $run" } }
+    let made = facts.all.find(on, own, [.PowerSpending], record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+    let .Some(found) = made.found.spending else { fail Failed { message: "nothing was found" } }
+    let texts: Vec<str> = [std.text.from_utf8_lossy(text) for text in found.texts]
+    for one in found.dark { say("dark ${one.first}..${one.last}: coverage ${place(one.coverage)}, charges ${place(one.charges)}, gains ${place(one.gains)}")? }
+    for one in found.covers { if one.payer == slot { say("cover ${one.currency} ${one.hour}: ${one.state} ${texts[one.why.to_u64()]}")? } }
+    for one in found.running { if one.payer == slot { say("running ${one.first}..${one.last}")? } }
+    for one in found.focuses { if one.payer == slot { say("focus ${one.hour} ${texts[one.focus.to_u64()]}: item ${one.item}, ${one.amount}, flags ${one.flags}")? } }
+    for at in 0..found.items.len() {
+        let item: view facts.politics.FoundItem = found.items[at]
+        if item.payer != slot { continue }
+        say("item $at currency ${item.currency} from ${item.hour}: state ${item.state}, kind ${item.kind}, cause ${item.cause}, component ${place(item.component)}, ${texts[item.token.to_u64()]}")?
+        for one in found.charges { if one.item.to_u64() == at { say("    ${one.first}, ${one.days} days, ${one.amount}, flags ${one.flags}, lag ${one.lag}")? } }
+    }
+    for number in 0..texts.len() { say("text $number ${texts[number]}")? }
+}
+priv fn place(number: Option<u32>) -> str { if number is .Some(held) { "$held" } else { "-" } }

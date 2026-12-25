@@ -1,0 +1,112 @@
+/// What several views of the family have in common: the categories of the production screen that designs are gathered in, what a table of
+/// parts says beside its rows, and a range of time in such a table.
+namespace views.production
+
+/// A category as a part of a breakdown. `order`: its place in the game's order; one that is not known comes last.
+struct InCategory { order: u64, key: str, name: value.Value<value.Text>, art: Option<value.Art> }
+const UNKNOWN_CATEGORY: str = "~category"
+const NO_CATEGORY: str = "No Category"
+fn InCategory.unknown() -> InCategory { InCategory { order: std.u64.MAX, key: UNKNOWN_CATEGORY.clone(), name: words(NO_CATEGORY), art: .None } }
+/// Whether its types stand beside the categories, because they have nothing in common.
+fn InCategory.lumps_types(own: InCategory) -> bool { if facts.shared.Category.of_token(own.key) is .Some(category) { category.lumps_types() } else { false } }
+/// Whether a part of a breakdown is a category and not a type.
+fn is_category(key: str) -> bool { key == UNKNOWN_CATEGORY || facts.shared.Category.of_token(key) is .Some(_) }
+/// The place of a category in the game's order.
+fn place_in_order(category: facts.shared.Category) -> u64 { facts.production.MODEL_CATEGORIES.find_index({ own => own == category }) ?? 0 }
+
+/// Words of the app's own as a name. Blank words are a name that is missing.
+fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(widget.breakdown.NO_NAME)) }
+fn missing_words(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+fn missing_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+/// The text of a name, also of one that is known in part.
+fn text_of_name(name: value.Value<value.Text>) -> Option<str> { if name.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None } }
+/// Whether there is a figure, and not nothing.
+fn is_something(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_zero() } else { false } }
+/// What a figure is at most known as: at least so much, or a part of it, for a reason.
+fn bounded(x: value.number.Fixed, why: value.Reason, bound: value.Bound) -> value.Value<value.number.Fixed> { .Part { value: x, reason: why.clone(), bound } }
+/// Whether what a view asks for is there, or something else is shown instead. When the recorder has written the recording anew, all of it is
+/// over.
+///
+///     let read = try views.shared.parts_tree(..)
+///     let tree = match move read { .Ok(own) => own, .Err(why) => PartTree.unrecorded(format, blocked_words(why)?) }
+fn blocked_words(fault: views.shared.Fault) -> str fails { views.shared.Fault } {
+    match fault {
+        .Blocked(why) => "$why"
+        .Rewritten(why) => fail views.shared.Fault.Rewritten(why.clone())
+    }
+}
+
+/// What a table of parts says beside the rows of one country, by the words that lead to a row (`new/t5031/v77309411334`): the category that it
+/// stands in and, in a table of spending, whether its type can be made into something else.
+struct RowMarks { categories: Map<str, InCategory>, reworks: Map<str, bool> }
+/// `whole`: the row of the country's whole, nothing where the table has none. `reworks`: the figure that says whether types can be reworked.
+///
+/// In a frame: nothing while the answer stands; else a look at each row of the country and the names that `parts_tree` asked for already.
+fn marks_of(on: views.shared.Ground, whole: Option<u32>, ask_at: u64, reworks: Option<u64>, mut work: views.shared.Work) -> RowMarks needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let marks = RowMarks { categories: Map.new(), reworks: Map.new() }
+    let .Some(first) = whole else { return marks }
+    let rows = rows_beside(work.answer(ask_at)?, first)
+    let names = views.shared.Work.names(on, mut work, ask_at, rows)?
+    let answer = work.answer(ask_at)?
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let path = path_of(answer, row)
+        if category_in(names, place) is .Some(category) { marks.categories.insert(path.clone(), category) }
+        if reworks is .Some(figure) {
+            if answer.is_nothing(figure, row) { continue }
+            if answer.figure(figure, row).figure() is .Some(x) { marks.reworks.insert(path, !x.is_zero()) }
+        }
+    }
+    marks
+}
+/// The rows of the country whose whole this is, and those of a slot.
+fn rows_beside(answer: facts.kit.Answer, whole: u32) -> Vec<u32> { rows_of_owner(answer, facts.production.slot_in(answer.keys[whole.to_u64()])) }
+fn rows_of_owner(answer: facts.kit.Answer, slot: u32) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.production.slot_in(answer.keys[row]) == slot] }
+/// `new/t5031` for a type, `new/t5031/v77309411334` for a design, nothing for a whole.
+fn path_of(answer: facts.kit.Answer, row: u64) -> str {
+    let own = facts.shared.part_word(answer, row) ?? ""
+    if facts.shared.part_above(answer, row) is .Some(above) { "$above/$own" } else { own }
+}
+/// The category of a named row of a parts table. Nothing for a part that has none by its nature.
+fn category_in(names: facts.kit.Names, place: u64) -> Option<InCategory> {
+    let .Some(said) = names.texts[facts.shared.PART_CATEGORY_KEY][place] else { return .None }
+    if said is .Known(token) {
+        let order: u64 = if facts.shared.Category.of_token(token.text()) is .Some(category) { place_in_order(category) } else { std.u64.MAX - 1 }
+        let name = if names.texts[facts.shared.PART_CATEGORY][place] is .Some(own) { own.clone() } else { words(token.text()) }
+        return .Some(InCategory { order, key: token.text().to_owned(), name, art: names.arts[facts.shared.PART_CATEGORY_ART][place].clone() })
+    }
+    if said is .Absent { gap: .NotRecorded, .. } { .Some(InCategory.unknown()) } else { .None }
+}
+/// The category of a design below the type at `path`, or that of the type where the design has none of its own.
+fn RowMarks.category(marks: RowMarks, path: str, design: str) -> Option<InCategory> {
+    if marks.categories.get_view("$path/$design") is .Some(own) { return .Some(own.to_owned()) }
+    if marks.categories.get_view(path) is .Some(own) { .Some(own.to_owned()) } else { .None }
+}
+/// Why a question has no answer at this hour, or nothing when it has one.
+fn refusal_of(work: views.shared.Work, ask_at: u64) -> Option<str> { if work.answer_or_why(ask_at) is .Err(why) { .Some(why.why.clone()) } else { .None } }
+/// The slot whose whole it is.
+fn owner_in(answer: facts.kit.Answer, whole: Option<u32>) -> Option<u32> { if whole is .Some(row) { .Some(facts.production.slot_in(answer.keys[row.to_u64()])) } else { .None } }
+
+/// The first hour of the chosen range, or nothing while everything since the start is shown.
+fn range_start(options: views.shared.Options) -> Option<i32> { if options.number(views.shared.SINCE) is .Some(hour) { .Some(hour.to_i32()) } else { .None } }
+/// The rows of the chosen country, as `Asks.rows_of_country` asks them, for a question at another hour.
+fn own_rows(options: views.shared.Options, on: views.shared.Known) -> facts.kit.Which {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { return facts.kit.Which.countries([]) }
+    let slots: Vec<u32> = if on.world.held().holds(on.hour) { on.world.slots(tag) } else { views.shared.slots_ever(on.tenures, tag) }
+    facts.kit.Which.countries(slots)
+}
+/// The parts of a table, less what it held where the range begins: `start` is the question at that hour. Where nothing can be told of that hour
+/// the parts stay as they are.
+fn tree_since(on: views.shared.Ground, options: views.shared.Options, look: views.shared.BreakdownLook, ask_at: u64, start: Option<u64>, figure: u64, mut work: views.shared.Work) -> views.shared.PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let tree = views.shared.parts_tree(on, options, look, ask_at, figure, mut work)?
+    let .Some(at) = start else { return tree }
+    if refusal_of(work, at) is .Some(_) { return tree }
+    let before = try views.shared.parts_tree(on, options, look, at, figure, mut work)
+    match move before {
+        .Ok(own) => tree.since(own)
+        .Err(why) => {
+            let _ = blocked_words(why)?
+            tree
+        }
+    }
+}

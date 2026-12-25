@@ -1,0 +1,396 @@
+/// `research.doctrine`: how far each country is with its doctrines: a row for each track of a folder and one for each reward on it.
+///
+/// A row's key: the country's slot times 2^32 and the folder in `high`; in `low` 0 for a folder without tracks, else the track plus 1 times
+/// 2^32, and for a reward its number plus 1. First come the folders without tracks, then all tracks, then all rewards, as in the Rust app.
+namespace facts.research
+
+const FOLDER_TOKEN: facts.kit.Field = facts.kit.DOCTRINE_FOLDERS.field("folder")
+const GRAND_TOKEN: facts.kit.Field = facts.kit.DOCTRINE_FOLDERS.field("grand_doctrine")
+const COMPLETED_TOKENS: facts.kit.Field = facts.kit.DOCTRINE_FOLDERS.field("completed_subdoctrines")
+const SUB_TOKEN: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("sub_doctrine")
+const TRACK_REWARDS: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("rewards")
+const TRACK_MASTERY: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("mastery")
+const TRACK_BANK: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("mastery_bank")
+const TRACK_DAILY: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("daily_mastery")
+const TRACK_EFFECTIVE: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("effective_daily_mastery")
+const DOCTRINE_FIELDS: [facts.kit.Field; 10] = [FOLDER_TOKEN, GRAND_TOKEN, COMPLETED_TOKENS, SUB_TOKEN, TRACK_REWARDS, TRACK_MASTERY, TRACK_BANK, TRACK_DAILY, TRACK_EFFECTIVE, facts.intelligence.WORDS]
+pub fn doctrine_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_desk(DOCTRINE_FIELDS, facts.intelligence.COUNTRY_PARTS) }
+
+/// The figures of a row: the folder's number and the track's, how many rewards are unlocked, the mastery (of a reward: what it takes), what
+/// is banked, the gain of the units and the whole gain a day, what the full track takes, how many rewards it has, and the reward's number.
+pub const DOCTRINE_FOLDER: u64 = 0
+pub const DOCTRINE_TRACK: u64 = 1
+pub const DOCTRINE_UNLOCKED: u64 = 2
+pub const DOCTRINE_MASTERY: u64 = 3
+pub const DOCTRINE_BANKED: u64 = 4
+pub const DOCTRINE_UNITS_DAILY: u64 = 5
+pub const DOCTRINE_DAILY: u64 = 6
+pub const DOCTRINE_FULL: u64 = 7
+pub const DOCTRINE_STEPS: u64 = 8
+pub const DOCTRINE_REWARD: u64 = 9
+const DOCTRINE_DECIMALS: [u8; 10] = [0, 0, 0, 5, 5, 5, 5, 5, 0, 0]
+/// The texts. One picture goes with them.
+pub const DOCTRINE_FOLDER_KEY: u64 = 0
+pub const DOCTRINE_FOLDER_NAME: u64 = 1
+pub const DOCTRINE_GRAND_NAME: u64 = 2
+pub const DOCTRINE_SUB_NAME: u64 = 3
+pub const DOCTRINE_TRACK_NAME: u64 = 4
+pub const DOCTRINE_NEXT_REWARD: u64 = 5
+pub const DOCTRINE_COMPLETED: u64 = 6
+/// The ids of a row: the words of the folder, of its grand doctrine and of the track's subdoctrine (`facts.intelligence.told_word`), on a
+/// reward the key of its name; the row's kind; the key of the next reward's name; and the words of the completed subdoctrines, a line each.
+const DOCTRINE_IDS: u64 = 6
+priv const ID_FOLDER: u64 = 0
+priv const ID_GRAND: u64 = 1
+priv const ID_SUB: u64 = 2
+priv const ID_KIND: u64 = 3
+priv const ID_NEXT: u64 = 4
+priv const ID_COMPLETED: u64 = 5
+/// The kinds of rows: a folder, a track by its number behind this one, and a reward.
+priv const KIND_FOLDER: u64 = 0
+priv const KIND_TRACK: u64 = 1 << 32
+priv const KIND_REWARD: u64 = 2 << 32
+/// What a row is about.
+@derive(Copy, Eq)
+pub enum DoctrineRow { Folder, Track(u32), Reward { track: u32, reward: u32 } }
+pub fn doctrine_row(key: facts.kit.RowKey) -> DoctrineRow {
+    if key.low == 0 { return .Folder }
+    let track = ((key.low >> 32) - 1).to_u32()
+    if key.low & 0xffff_ffff == 0 { .Track(track) } else { .Reward { track, reward: key.low.to_u32() - 1 } }
+}
+priv const DOCTRINES_UNPLACED: str = "Some doctrine folders could not be placed on a country at this hour"
+priv const DOCTRINE_NOT_NAMED: str = "This doctrine's name was not recorded"
+priv const COMPLETED_UNREAD: str = "This doctrine's completed subdoctrines could not be read from the recording"
+priv const NO_SUBDOCTRINE: str = "No subdoctrine chosen"
+priv const SUB_NOT_FOUND: str = "This subdoctrine is not in the recording's game content"
+priv const NO_THRESHOLDS: str = "This subdoctrine has no mastery reward thresholds"
+
+pub fn doctrine_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if facts.intelligence.countries_refused(tables) is .Some(why) { return .Some(why) }
+    for (table, what) in [(facts.kit.DOCTRINE_FOLDERS, "Doctrine folders are"), (facts.kit.DOCTRINE_TRACKS, "Doctrine tracks are")] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.stand.refused(what)) }
+    }
+    .None
+}
+/// A folder of a country. The ids of its words are shared by all of its rows.
+@derive(Copy)
+priv struct Folder { slot: u32, ordinal: u32, word: facts.kit.NameId, grand: facts.kit.NameId, completed: facts.kit.NameId }
+/// A track, and what the game's files say of its subdoctrine.
+priv struct Track { folder: Folder, ordinal: u32, row: u32, sub: facts.kit.NameId, next: facts.kit.NameId, full: facts.kit.Figure, steps: facts.kit.Figure }
+priv struct Reward { folder: Folder, track: u32, ordinal: u32, name: facts.kit.NameId, threshold: i64 }
+
+/// A frame: the tracks of the asked countries, with the rewards of the chosen doctrines from the game's files, when a table moved. The widget
+/// shows one country: `Question { dataset: .Doctrine, which: Which.countries(slots) }`. What stands beside the rows, such as how many folders
+/// could not be placed, is that of all countries, whichever were asked.
+pub fn doctrine(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if doctrine_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, DOCTRINE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, DOCTRINE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.DOCTRINE_FOLDERS)
+    let tracks: view facts.kit.TableAt = tables.at(facts.kit.DOCTRINE_TRACKS)
+    let (bare, listed, rewards): (Vec<Folder>, Vec<Track>, Vec<Reward>) = ([], [], [])
+    let unplaced: Vec<u32> = []
+    for row in table.rows() {
+        let .Some(token) = facts.intelligence.fit_u32_in(table, FOLDER_TOKEN, row) else { continue }
+        let (slot, ordinal) = ((table.key(row).low >> 32).to_u32(), table.key(row).low.to_u32())
+        if !desk.shows(slot) {
+            // The first country of the game's list is no country.
+            if slot != 0 && !desk.holding().held(slot) && !unplaced.contains(slot) { unplaced.push(slot) }
+            continue
+        }
+        if !which.takes_country(slot) { continue }
+        let word = answer.word(facts.intelligence.told_word(tables, token))
+        let grand: facts.kit.NameId = if facts.intelligence.fit_u32_in(table, GRAND_TOKEN, row) is .Some(own) { answer.word(facts.intelligence.told_word(tables, own)) } else { .Nothing }
+        let folder = Folder { slot, ordinal, word, grand, completed: completed_words(tables, table.bytes(COMPLETED_TOKENS, row), mut answer) }
+        let first = ordinal.to_u64() << 32
+        let has_tracks = false
+        for own in tracks.between(record.file.Key { high: slot.to_u64(), low: first }, record.file.Key { high: slot.to_u64(), low: first | 0xffff_ffff }) {
+            if !tracks.holds(own) { continue }
+            has_tracks = true
+            listed.push(track_of(tables, tracks, folder, own, mut rewards, mut answer))
+        }
+        if !has_tracks { bare.push(folder) }
+    }
+    for folder in bare { push_folder(folder, mut answer) }
+    for track in listed { push_track(tracks, track, mut answer) }
+    for reward in rewards { push_reward(reward, mut answer) }
+    facts.intelligence.note_unplaced(mut answer, unplaced.len().to_u32(), DOCTRINES_UNPLACED)
+    answer
+}
+/// The words of the completed subdoctrines, a line each.
+priv fn completed_words(tables: facts.kit.Tables, bytes: Option<[u8]>, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    let .Some(raw) = bytes else { return .Nothing }
+    let .Some(tokens) = facts.intelligence.numbers_in(raw) else { return .Said(answer.say(.NotRecorded, value.Reason.of(COMPLETED_UNREAD))) }
+    if tokens.is_empty() { return .Nothing }
+    let words: Vec<str> = [facts.intelligence.told_word(tables, token) for token in tokens]
+    answer.word(std.text.join(words, "\n"))
+}
+/// A word of the recording, or why it has none.
+priv fn doctrine_word(told: str) -> Result<str, str> {
+    match facts.intelligence.read_word(told) {
+        .Word(word) => .Ok(word)
+        .Unspelled => .Err("$DOCTRINE_NOT_NAMED (token ${told[1..told.len()]})")
+        .Unread(why) => .Err(why)
+    }
+}
+/// Reads a track and puts the rewards of its subdoctrine behind the others.
+priv fn track_of(tables: facts.kit.Tables, table: facts.kit.TableAt, folder: Folder, row: u32, mut rewards: Vec<Reward>, mut answer: facts.kit.Answer) -> Track needs { facts.kit.Content } {
+    let track = Track { folder, ordinal: table.key(row).low.to_u32(), row, sub: .Nothing, next: .Nothing, full: .None { remark: .NotApplicable, why: NO_SUBDOCTRINE.clone(), label: true }, steps: .Nothing }
+    let .Some(token) = facts.intelligence.fit_u32_in(table, SUB_TOKEN, row) else { return track }
+    let told = facts.intelligence.told_word(tables, token)
+    track.sub = answer.word(told)
+    let word: str = match doctrine_word(told) {
+        .Ok(own) => own
+        .Err(why) => { track.lack(why, mut answer); return track }
+    }
+    let list: Vec<facts.rules.DoctrineReward> = match facts.kit.Content.doctrine_sub(word) {
+        .Ok(.Some(own)) => match own.rewards {
+            .Ok(held) => held
+            .Err(why) => { track.lack(why, mut answer); return track }
+        }
+        .Ok(.None) => { track.lack(SUB_NOT_FOUND, mut answer); return track }
+        .Err(why) => { track.lack(why, mut answer); return track }
+    }
+    let unlocked = unlocked_in(table, row)
+    if unlocked >= 0 && unlocked.to_u64() < list.len() { track.next = answer.word(list[unlocked.to_u64()].name_key) }
+    track.steps = .Known(list.len().to_i64())
+    let thresholds: Vec<Result<i64, str>> = [reward.threshold.clone() for reward in list]
+    let sums = try game.model.doctrines.cumulative_thresholds(thresholds)
+    match move sums {
+        .Ok(all) => {
+            track.full = if game.model.doctrines.track_ceiling(all) is .Some(most) { .Known(most) } else { .None { remark: .NotApplicable, why: NO_THRESHOLDS.clone() } }
+            for at in 0..list.len() {
+                let name = answer.word(list[at].name_key)
+                rewards.push(Reward { folder, track: track.ordinal, ordinal: at.to_u32(), name, threshold: all[at] })
+            }
+        }
+        .Err(refused) => track.full = facts.kit.Figure.missing(refused.why)
+    }
+    track
+}
+/// Nothing can be said of the rewards of a track, for one reason.
+priv fn Track.lack(mut track: Track, why: str, mut answer: facts.kit.Answer) {
+    track.full = facts.kit.Figure.missing(why)
+    track.steps = facts.kit.Figure.missing(why)
+    track.next = .Said(answer.say(.NotRecorded, value.Reason.of(why)))
+}
+/// How many rewards of a track are unlocked.
+priv fn unlocked_in(table: facts.kit.TableAt, row: u32) -> i32 { table.small_number(TRACK_REWARDS, row) ?? 0 }
+priv fn push_row_ids(folder: Folder, grand: facts.kit.NameId, sub: facts.kit.NameId, kind: u64, next: facts.kit.NameId, completed: facts.kit.NameId, mut answer: facts.kit.Answer) {
+    for id in [folder.word, grand, sub, facts.kit.NameId.Number(kind), next, completed] { answer.ids.push(id) }
+}
+priv fn Folder.key(folder: Folder, low: u64) -> facts.kit.RowKey { facts.kit.RowKey { high: (folder.slot.to_u64() << 32) | folder.ordinal.to_u64(), low } }
+priv fn push_folder(folder: Folder, mut answer: facts.kit.Answer) {
+    answer.keys.push(folder.key(0))
+    answer.push(DOCTRINE_FOLDER, .Known(folder.ordinal.to_i64()))
+    for column in DOCTRINE_TRACK..=DOCTRINE_REWARD { answer.push(column, .Nothing) }
+    push_row_ids(folder, folder.grand, .Nothing, KIND_FOLDER, .Nothing, folder.completed, mut answer)
+}
+priv fn push_track(table: facts.kit.TableAt, track: Track, mut answer: facts.kit.Answer) {
+    let folder = track.folder
+    answer.keys.push(folder.key((track.ordinal.to_u64() + 1) << 32))
+    answer.push(DOCTRINE_FOLDER, .Known(folder.ordinal.to_i64()))
+    answer.push(DOCTRINE_TRACK, .Known(track.ordinal.to_i64()))
+    answer.push(DOCTRINE_UNLOCKED, .Known(unlocked_in(table, track.row).to_i64()))
+    answer.push(DOCTRINE_MASTERY, .Known(table.number(TRACK_MASTERY, track.row) ?? 0))
+    answer.push(DOCTRINE_BANKED, .Known(table.number(TRACK_BANK, track.row) ?? 0))
+    answer.push(DOCTRINE_UNITS_DAILY, .Known(table.number(TRACK_DAILY, track.row) ?? 0))
+    answer.push(DOCTRINE_DAILY, .Known(table.number(TRACK_EFFECTIVE, track.row) ?? 0))
+    answer.push(DOCTRINE_FULL, track.full.clone())
+    answer.push(DOCTRINE_STEPS, track.steps.clone())
+    answer.push(DOCTRINE_REWARD, .Nothing)
+    push_row_ids(folder, folder.grand, track.sub, KIND_TRACK | track.ordinal.to_u64(), track.next, folder.completed, mut answer)
+}
+priv fn push_reward(reward: Reward, mut answer: facts.kit.Answer) {
+    answer.keys.push(reward.folder.key(((reward.track.to_u64() + 1) << 32) | (reward.ordinal.to_u64() + 1)))
+    answer.push(DOCTRINE_FOLDER, .Known(reward.folder.ordinal.to_i64()))
+    answer.push(DOCTRINE_TRACK, .Known(reward.track.to_i64()))
+    answer.push(DOCTRINE_UNLOCKED, .Nothing)
+    answer.push(DOCTRINE_MASTERY, .Known(reward.threshold))
+    for column in DOCTRINE_BANKED..=DOCTRINE_STEPS { answer.push(column, .Nothing) }
+    answer.push(DOCTRINE_REWARD, .Known(reward.ordinal.to_i64()))
+    push_row_ids(reward.folder, .Nothing, reward.name, KIND_REWARD, .Nothing, .Nothing, mut answer)
+}
+
+fn untold(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// The name that a doctrine has by a key of its own, or by its word.
+priv fn doctrine_name(word: str, key: Result<Option<str>, str>) -> value.Value<value.Text> needs { facts.kit.Content } { match key { .Ok(.Some(own)) => facts.kit.text_of(own), .Ok(.None) => facts.kit.text_of(word), .Err(why) => untold(why) } }
+priv fn doctrine_picture(word: str, icon: Result<Option<str>, str>, name: value.Value<value.Text>) -> Option<value.Art> { if icon is .Ok(.Some(sprite)) { .Some(facts.shared.sprite(sprite, short_words(word, name))) } else { .None } }
+/// A folder or a grand doctrine as the game's files have it.
+priv fn choice_shown(word: str, choice: Result<Option<facts.rules.DoctrineChoice>, str>) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
+    match choice {
+        .Ok(.Some(own)) => {
+            let name = doctrine_name(word, own.name_key)
+            let art = doctrine_picture(word, own.icon, name)
+            (name, art)
+        }
+        .Ok(.None) => (facts.kit.text_of(word), .None)
+        .Err(why) => (if why == facts.rules.NOT_OPENED { facts.kit.text_of(word) } else { untold(why) }, .None)
+    }
+}
+priv fn sub_shown(word: str) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
+    let sub = facts.kit.Content.doctrine_sub(word)
+    let choice: Result<Option<facts.rules.DoctrineChoice>, str> = match sub { .Ok(.Some(own)) => .Ok(.Some(own.choice)), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why) }
+    choice_shown(word, choice)
+}
+priv fn track_name(grand: Option<str>, track: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let numbered = "Track ${track.to_u64() + 1}"
+    let .Some(word) = grand else { return facts.intelligence.known_text(numbered, UNFORMATTED) }
+    match facts.kit.Content.doctrine_track_name_key(word, track.to_u64()) {
+        .Ok(.Some(key)) => facts.kit.text_of(key)
+        .Ok(.None) => facts.shared.partial_text(numbered, "This doctrine track's name is not in the recording's game content")
+        .Err(why) => facts.shared.partial_text(numbered, why)
+    }
+}
+/// The names of the completed subdoctrines behind each other. One without a word is left out, and the first reason stands beside the rest.
+priv fn completed_names(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    if id is .Said(place) { return .Some(facts.intelligence.text_said(answer, place)) }
+    let .Word(place) = id else { return .None }
+    let shown: Vec<str> = []
+    let first: Option<str> = .None
+    for told in answer.words[place.to_u64()].split("\n") {
+        match doctrine_word(told) {
+            .Ok(word) => {
+                let (name, _) = sub_shown(word)
+                shown.push(short_words(word, name))
+            }
+            .Err(why) => if first is .None { first = .Some(why) }
+        }
+    }
+    let joined = std.text.join(shown, ", ")
+    .Some(if first is .Some(why) { if shown.is_empty() { untold(why) } else { facts.shared.partial_text(joined, why) } } else { facts.intelligence.known_text(joined, UNFORMATTED) })
+}
+fn word_of_id(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<str> { if id is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
+pub fn doctrine_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 1)
+    for row in rows {
+        let at = row.to_u64() * DOCTRINE_IDS
+        let id = answer.ids.view_of()[at..at + DOCTRINE_IDS]
+        let kind = facts.intelligence.number_of_id(id[ID_KIND]) ?? 0
+        let folder = doctrine_word(word_of_id(answer, id[ID_FOLDER]) ?? "")
+        names.texts[DOCTRINE_FOLDER_KEY].push(.Some(match folder { .Ok(word) => facts.intelligence.known_text(word, UNFORMATTED), .Err(why) => untold(why) }))
+        if kind == KIND_REWARD {
+            names.texts[DOCTRINE_SUB_NAME].push(.Some(facts.kit.text_of(word_of_id(answer, id[ID_SUB]) ?? "")))
+            for text in [DOCTRINE_FOLDER_NAME, DOCTRINE_GRAND_NAME, DOCTRINE_TRACK_NAME, DOCTRINE_NEXT_REWARD, DOCTRINE_COMPLETED] { names.texts[text].push(.None) }
+            names.arts[0].push(.None)
+            continue
+        }
+        let (folder_name, folder_art): (value.Value<value.Text>, Option<value.Art>) = match folder { .Ok(word) => choice_shown(word, facts.kit.Content.doctrine_folder(word)), .Err(why) => (untold(why), .None) }
+        names.texts[DOCTRINE_FOLDER_NAME].push(.Some(folder_name))
+        let (grand_word, grand_name, grand_art) = grand_shown(word_of_id(answer, id[ID_GRAND]))
+        names.texts[DOCTRINE_GRAND_NAME].push(grand_name)
+        names.texts[DOCTRINE_COMPLETED].push(completed_names(answer, id[ID_COMPLETED]))
+        if kind == KIND_FOLDER {
+            for text in [DOCTRINE_SUB_NAME, DOCTRINE_TRACK_NAME, DOCTRINE_NEXT_REWARD] { names.texts[text].push(.None) }
+            names.arts[0].push(if grand_art is .Some(_) { grand_art } else { folder_art })
+            continue
+        }
+        names.texts[DOCTRINE_TRACK_NAME].push(.Some(track_name(grand_word, (kind - KIND_TRACK).to_u32())))
+        let (sub_name, sub_art): (Option<value.Value<value.Text>>, Option<value.Art>) = if word_of_id(answer, id[ID_SUB]) is .Some(told) {
+            match doctrine_word(told) {
+                .Ok(word) => { let (name, art) = sub_shown(word); (.Some(name), art) }
+                .Err(why) => (.Some(untold(why)), .None)
+            }
+        } else { (.None, .None) }
+        names.texts[DOCTRINE_SUB_NAME].push(sub_name)
+        names.arts[0].push(sub_art)
+        let next: Option<value.Value<value.Text>> = match id[ID_NEXT] {
+            .Word(place) => .Some(facts.kit.text_of(answer.words[place.to_u64()]))
+            .Said(place) => .Some(facts.intelligence.text_said(answer, place))
+            _ => .None
+        }
+        names.texts[DOCTRINE_NEXT_REWARD].push(next)
+    }
+    names
+}
+/// The word of a grand doctrine, its name and its picture. Without one the tracks are only numbered.
+priv fn grand_shown(told: Option<str>) -> (Option<str>, Option<value.Value<value.Text>>, Option<value.Art>) needs { facts.kit.Content } {
+    let .Some(own) = told else { return (.None, .None, .None) }
+    match doctrine_word(own) {
+        .Ok(word) => {
+            let (name, art) = choice_shown(word, facts.kit.Content.doctrine_grand(word))
+            (.Some(word), .Some(name), art)
+        }
+        .Err(why) => (.None, .Some(untold(why)), .None)
+    }
+}
+/// `GER#1/f/0/t/2/r/1`, `GER#1/f/0/t/2` or `GER#1/f/0`.
+pub fn doctrine_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    let folder = "${facts.shared.country_key(holding, (key.high >> 32).to_u32())}/f/${key.high & 0xffff_ffff}"
+    match doctrine_row(key) {
+        .Folder => folder
+        .Track(track) => "$folder/t/$track"
+        .Reward { track, reward } => "$folder/t/$track/r/$reward"
+    }
+}
+
+pub fn doctrine_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.doctrine", version: 3, choices: "", shape: .Countries { unplaced_of_each: false }, title: "Doctrine mastery", needs_content: true
+        key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks"
+        missing: "The hour is refused, naming why, while who holds each tag, DoctrineFolders or DoctrineTracks is not complete; missing LexicalTokens marks doctrine names not recorded while keeping mastery figures; doctrine folders whose slot no country holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "folder-ordinal", label: "Folder Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine folder" }
+            facts.all.Column { key: "folder-id", label: "Folder Key", kind: .Text, meaning: "The lexical token spelling of the doctrine folder" }
+            facts.all.Column { key: "folder-name", label: "Folder", kind: .Text, meaning: "The doctrine folder's name from the recording's definitions and names, or its name key where the localisation has no entry for it" }
+            facts.all.Column { key: "grand-name", label: "Grand Doctrine", kind: .Text, meaning: "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen" }
+            facts.all.Column { key: "track-ordinal", label: "Track Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine track; empty on a folder-only row" }
+            facts.all.Column { key: "sub-name", label: "Subdoctrine", kind: .Text, meaning: "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen" }
+            facts.all.Column { key: "unlocked", label: "Unlocked", kind: .Figure, meaning: "The recorded count of unlocked mastery reward steps on this track" }
+            facts.all.Column { key: "mastery", label: "Mastery", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row" }
+            facts.all.Column { key: "bank", label: "Banked", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded banked mastery on this track (fixed5)" }
+            facts.all.Column { key: "daily", label: "Units' Daily Gain", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded units' daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "effective-daily", label: "Daily Gain", kind: .Figure, figure_decimals: .Some(5), meaning: "Recorded effective daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "track-name", label: "Track", kind: .Text, meaning: "The authored doctrine track's name from the recording's definitions, or partial with Track N when unavailable" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The subdoctrine's sprite handle from the recording's content definitions; empty when undeclared" }
+            facts.all.Column { key: "max", label: "Full Track", kind: .Figure, figure_decimals: .Some(5), meaning: "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable" }
+            facts.all.Column { key: "reward-count", label: "Steps", kind: .Figure, meaning: "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable" }
+            facts.all.Column { key: "next-reward", label: "Next Reward", kind: .Text, meaning: "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen" }
+            facts.all.Column { key: "reward-ordinal", label: "Reward Ordinal", kind: .Figure, meaning: "The zero-based reward step ordinal on a reward child row; empty on track and folder rows" }
+            facts.all.Column { key: "completed", label: "Completed Subdoctrines", kind: .Text, meaning: "The names of the folder's recorded completed subdoctrines, in recorded order, on its folder and track rows; empty when none is completed" }
+        ]
+    }
+}
+
+/// `research.doctrine-folders`: the folders of doctrines that the game's files have. Like `research.folders`: no table, a whole run, the place in
+/// `low` as key, `folder_key` for its spelling.
+pub const DOCTRINE_FOLDER_ORDER: u64 = 0
+const DOCTRINE_FOLDER_DECIMALS: [u8; 1] = [0]
+pub fn doctrine_folders(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let folders: Vec<str> = match facts.kit.Content.doctrine_folders() { .Ok(held) => held, .Err(why) => return facts.kit.Answer.refused(at, DOCTRINE_FOLDER_DECIMALS, value.missing.Missing.whole(why)) }
+    let answer = facts.kit.Answer.new(at, DOCTRINE_FOLDER_DECIMALS)
+    for place in 0..folders.len() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: place })
+        answer.push(DOCTRINE_FOLDER_ORDER, .Known(place.to_i64()))
+        let word = answer.word(folders[place])
+        answer.ids.push(word)
+        answer.ids.push(.Number(place))
+    }
+    answer
+}
+/// One text, the name, and one picture.
+pub fn doctrine_folder_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 1)
+    for row in rows {
+        let word = folder_key(answer, row.to_u64())
+        let folder = facts.kit.Content.doctrine_folder(word)
+        // Here a folder that cannot be read has no name, whatever the reason.
+        let (name, art): (value.Value<value.Text>, Option<value.Art>) = if folder is .Err(why) { (untold(why), .None) } else { choice_shown(word, folder) }
+        names.texts[0].push(.Some(name))
+        names.arts[0].push(art)
+    }
+    names
+}
+
+pub fn doctrine_folders_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.doctrine-folders", version: 1, choices: "", title: "Doctrine folders", needs_content: true
+        key: "The authored doctrine folder token from the recording's content"
+        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read doctrine folders"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "ordinal", label: "Order", kind: .Figure, meaning: "Authored 0-based order of the doctrine folder" }
+        ]
+    }
+}

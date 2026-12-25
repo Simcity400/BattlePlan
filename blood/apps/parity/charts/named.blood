@@ -1,0 +1,55 @@
+/// `named RECORDING HISTORY HOURS OUT GAME USER CACHE DATASET ..`: the replies of some datasets as `replies.blood` writes them, told by
+/// `campaign.content.Recorded`: in one history (`-`: the one that the app opens), with the files that the recording carries and the installed game. DATASET is `NAME` or `NAME[CHOICES]`.
+namespace parity_charts
+
+/// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
+fn named(path: str, history: str, hours: str, out: str, places: content.layers.ResolveOptions, names: [str]) needs { campaign.content.Reading, std.sys.Fs, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let wanted = read_hours(hours)?
+    let datasets: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let (name, folder) = (dataset.descriptor().name, folder_of(dataset))
+        if std.slice.any(names, { asked => asked == name || asked == folder }) { datasets.push(dataset) }
+    }
+    if datasets.len() < names.len() { fail failed("not every one of these is a dataset") }
+    let clock = std.time.Timer.start()
+    let beside = opened(path)?
+    defer beside.close()
+    let own = opened(path)?
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    say("opened after ${clock.elapsed_ms()} ms")?
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    for line in files.told() { say("told: $line")? }
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    known.read(files, campaign.content.parts_of(datasets), stop) catch { failure => fail failed(failure.why) }
+    say("content read after ${clock.elapsed_ms()} ms")?
+    let .Some(line) = (if history == "-" { own.main_line() } else { own.line_of(number_of(history)?) }) else { fail failed("$path holds no such history") }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
+    say("history ${own.lines[line].branch.id}: ${countries.len()} tags after ${clock.elapsed_ms()} ms")?
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+    for dataset in datasets {
+        provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.prepare([dataset]) catch { why => fail failed(why.text()) } }
+        let folder = "$out/${folder_of(dataset)}@${own.lines[line].branch.id}"
+        for (run, hour) in wanted {
+            if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
+            let bytes: Vec<u8> = []
+            // A part that nobody expected is read once somebody has asked for it.
+            loop {
+                bytes = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { replied(own, line, hour, dataset) }
+                let lacked = known.surprises()
+                if lacked.is_empty() { break }
+                known.read_lacked(files, lacked, stop) catch { failure => fail failed(failure.why) }
+            }
+            for row in provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { named_otherwise(own, line, hour, dataset) } { say("WRONG: row $row of ${folder_of(dataset)} is named otherwise when it is asked alone at $hour")? }
+            std.sys.Fs.make_dir_all(folder) catch { _ => fail failed("$folder cannot be made") }
+            std.sys.Fs.write("$folder/$hour.json", bytes) catch { _ => fail failed("$folder cannot be written") }
+        }
+    }
+    say("all written after ${clock.elapsed_ms()} ms")?
+}

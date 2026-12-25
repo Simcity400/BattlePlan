@@ -1,0 +1,183 @@
+/// Effects on divisions, their templates, ships, equipment that changes hands, and manpower.
+namespace script.effects
+
+/// The last field of the name as a text.
+priv fn text_of(fields: [content.parser.Item], name: str) -> str fails { content.Refused } { content.parser.text(text_field(fields, name) ?? []) catch { why => fail not_text(why) } }
+/// The row of the division whose scope it is. Nothing: it is none.
+priv fn Telling.division_row(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.land.DivisionRow> from { telling } fails { content.Refused } {
+    let .Unit(reference) = scopes.this else { return .None }
+    if reference == 0 { return .None }
+    let row = telling.texts.given.world.unit(mut w.e.notes, reference) catch { why => fail refused("Divisions lacks UNIT ${exe.build.hexadecimal(reference)}; ${why.message}") }
+    .Some(row)
+}
+
+fn Telling.change_template(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(row) = telling.division_row(mut w, scopes)? else { return "" }
+    let country = telling.linked_slot(mut w, row.logical_owner, "change-division-template logical owner")?
+    if country == 0 { fail refused("reserved country-zero division-template roster is not recorded") }
+    let template = text_of(children(item, []), "division_template")?
+    let has = telling.texts.given.has_template(mut w.e.notes, country, template) catch { why => fail told(why) }
+    if !has { return "" }
+    let name = telling.unit_name(mut w, row.id)?
+    telling.localised(mut w, "CHANGE_DIV_TEMPLATE_EFFECT", [("TEMPLATE", .Text(template)), ("DIV", .Text(name))], scopes, false)?
+}
+fn Telling.destroy_division(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Unit(reference) = scopes.this else { return "" }
+    if reference == 0 { return "" }
+    let name = telling.unit_name(mut w, reference)?
+    telling.line(mut w, "EFFECT_UNIT_DESTROY_UNIT", [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.set_organisation(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if telling.division_row(mut w, scopes)? is .None { return "" }
+    let value = telling.plain_value(mut w, item, scopes)?
+    telling.localised(mut w, "EFFECT_SET_UNIT_ORGANIZATION", [("VAL", .Fixed5(value))], scopes, false)?
+}
+
+fn Telling.equipment_order(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.equipment_reference(mut w, children(item, []), scopes)?
+    telling.localised(mut w, "EFFECT_ADD_EQUIPMENT_PRODUCTION", [("EQUIPMENT", .Text(name))], scopes, true)?
+}
+fn Telling.destroy_ships(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let .Some(index) = telling.equipment_kind(mut w, fields, ["type"], scopes)? else { return "" }
+    let count: i32 = 0
+    if field(fields, "count") is .Some(own) {
+        if own.value_keyword() == .Some("all") { count = -1 } else if own.value.scalar() is .Some(value) { count = content.parser.decimal_i32(value) }
+    }
+    let shown = if count < 0 { telling.localised(mut w, "EFFECT_DESTROY_SHIPS_ALL", [], scopes, true)? } else { "$count" }
+    let name = telling.own_name(mut w, telling.equipment().equipment[index].name, scopes)?
+    telling.line(mut w, if count == 1 { "EFFECT_DESTROY_SHIP" } else { "EFFECT_DESTROY_SHIPS" }, [("COUNT", .Text(shown)), ("TYPE", .Text(name))], scopes, true)?
+}
+fn Telling.send_equipment(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let .Some(index) = telling.equipment_kind(mut w, fields, ["type", "equipment"], scopes)? else { return "" }
+    let target = telling.country_target(mut w, item, scopes)? ?? 0
+    let country = telling.country_name(mut w, target, false)?
+    let name = telling.own_name(mut w, telling.equipment().equipment[index].name, scopes)?
+    let amount = rounded(telling.number_field(mut w, item,"amount", scopes)?)
+    telling.line(mut w, if content.parser.read_bool_field(fields, "new_prioritised", false) { "EFFECT_SEND_EQUIPMENT_NEW" } else { "EFFECT_SEND_EQUIPMENT_OLD" }, [("AMOUNT", .Int32(amount)), ("EQUIPMENT_NAME", .Text(name)), ("COUNTRY", .Text(country))], scopes, true)?
+}
+/// Part of the equipment: sent to a country, or lost and gained.
+fn Telling.equipment_share(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, send: bool) -> str fails { content.Refused } {
+    if !send {
+        let value = telling.scoped_value(mut w, scalar_operand(item)?, scopes)?.wrapping_sub(100_000)
+        return telling.line(mut w, "EFFECT_EQUIPMENT_FRACTION", [("VAL", .Fixed5(value))], scopes, true)?
+    }
+    let value = std.num.max(std.num.min(telling.number_field(mut w, item, "fraction", scopes)?, 100_000), 0)
+    let target = telling.country_target(mut w, item, scopes)? ?? 0
+    let name = telling.country_name(mut w, target, false)?
+    telling.line(mut w, "EFFECT_SEND_EQUIPMENT_FRACTION", [("FRACTION", .Fixed5(value)), ("COUNTRY", .Text(name))], scopes, true)?
+}
+fn Telling.subsidy(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let country = telling.country_name(mut w, country_in(scopes.this) ?? 0, false)?
+    let factories = telling.number_field(mut w, item,"cic", scopes)?
+    let kind: [u8] = b""
+    if telling.equipment_kind(mut w, fields, ["equipment_type"], scopes)? is .Some(index) { kind = telling.equipment().equipment[index].name }
+    let shown = telling.own_name(mut w, kind, scopes)?
+    let sellers: Vec<str> = []
+    for body in fields {
+        if !body.keyword_is("seller_tags") { continue }
+        for value in children(body, []) { if telling.scoped_country(mut w, scalar_operand(value)?, scopes)? is .Some(seller) { sellers.push(telling.country_name(mut w, seller, false)?) } }
+    }
+    let said = ""
+    if !sellers.is_empty() { said = std.text.join(sellers, telling.localised(mut w, "LIST_OR", [], scopes, false)?) } else if !(text_field(fields, "seller_trigger") ?? []).is_empty() {
+        fail refused("seller_trigger fallback needs a trigger-template description; the shared trigger-description helper is unavailable")
+    }
+    telling.line(mut w, "EFFECT_MARKET_ADD_EQUIPMENT_SUBSIDY", [("COUNTRY", .Text(country)), ("CIC", .Fixed5(factories)), ("TYPE", .Text(shown)), ("SELLERS", .Text(said))], scopes, true)?
+}
+
+fn Telling.add_manpower(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let amount = rounded(telling.scoped_value(mut w, scalar_operand(item)?, scopes)?)
+    if scopes.this is .State(state) && state.to_i32() > 0 { return telling.line(mut w, "EFFECT_MANPOWER_ADD_STATE", [("NAME", .Text(telling.texts.state_name(state)?)), ("VAL", .Int32(amount))], scopes, true)? }
+    let country = country_in(scopes.this)
+    if country is .None && !(scopes.this is .State(_)) { fail refused("scope state/country fields unavailable") }
+    let name = telling.country_name(mut w, country ?? 0, false)?
+    telling.line(mut w, "EFFECT_MANPOWER_ADD_COUNTRY", [("NAME", .Text(name)), ("VAL", .Int32(amount))], scopes, true)?
+}
+
+/// What happens to a template of divisions.
+@derive(Copy, Eq)
+enum TemplateAct { Delete, Lock, ClearCap, Cap, Recruit }
+fn Telling.template_act(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, act: TemplateAct) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let name = text_of(fields, "division_template")?
+    let key = match act {
+        .Delete => if content.parser.read_bool_field(fields, "disband", false) { "EFFECT_DISBAND_UNITS" } else { "EFFECT_DELETE_UNITS" }
+        .Lock => if content.parser.read_bool_field(fields, "is_locked", false) { "EFFECT_DISABLE_TEMPLATE_EDITTING" } else { "EFFECT_ENABLE_TEMPLATE_EDITTING" }
+        .ClearCap => "EFFECT_CLEAR_TEMPLATE_DIVISION_CAP"
+        .Cap => {
+            let most = (telling.number_field(mut w, item,"division_cap", scopes)? / 100_000).to_i32()
+            return telling.line(mut w, "EFFECT_SET_TEMPLATE_DIVISION_CAP", [("NAME", .Text(name)), ("CAP", .Int32(most))], scopes, true)?
+        }
+        .Recruit => {
+            let allowed = telling.localised(mut w, if content.parser.read_bool_field(fields, "force_allow_recruiting", false) { "YES" } else { "NO" }, [], scopes, false)?
+            return telling.line(mut w, "EFFECT_SET_TEMPLATE_FORCE_ALLOW_RECRUITING", [("NAME", .Text(name)), ("ALLOW", .Text(allowed))], scopes, true)?
+        }
+    }
+    telling.line(mut w, key, [("NAME", .Text(name))], scopes, true)?
+}
+/// `delete_unit_template_and_units`.
+fn Telling.delete_template(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = utf8(content.parser.c_string(string_or(item, "division_template")), "template name is not UTF-8")?
+    telling.line(mut w, if content.parser.read_bool_field(children(item, []), "disband", false) { "EFFECT_DISBAND_UNIT_TEMPLATE_AND_UNITS" } else { "EFFECT_DELETE_UNIT_TEMPLATE_AND_UNITS" }, [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.lock_templates(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let locked = if item.value.scalar() is .Some(value) { content.parser.read_bool(value) ?? false } else { content.parser.read_bool_field(children(item, []), "is_locked", false) }
+    telling.line(mut w, if locked { "EFFECT_DISABLE_ALL_TEMPLATE_EDITING" } else { "EFFECT_ENABLE_ALL_TEMPLATE_EDITING" }, [], scopes, true)?
+}
+fn Telling.add_to_template(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.line(mut w, "EFFECT_ADD_UNITS_TO_DIVISION_TEMPLATE", [("COUNTRY", .Text(country)), ("TEMPLATE_NAME", .Text(text_of(children(item, []), "template_name")?))], scopes, true)?
+}
+/// The whole navy, or part of the army, goes to another country.
+fn Telling.transfer(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, navy: bool) -> str fails { content.Refused } {
+    let target = telling.country_target(mut w, item, scopes)? ?? 0
+    let name = telling.country_name(mut w, target, true)?
+    if navy { telling.line(mut w, "EFFECT_TRANSFER_NAVY", [("COUNTRY", .Text(name))], scopes, true)? } else { telling.localised(mut w, "EFFECT_TRANSFER_UNITS", [("RECIPIENT", .Text(name))], scopes, true)? }
+}
+fn Telling.design_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let name = telling.localised(mut w, text_of(fields, "name")?, [], scopes, false)?
+    let text = telling.localised(mut w, "EFFECT_ADD_DESIGN_TEMPLATE_BONUS", [("DISCOUNT", .Fixed5(fixed_field(fields, "cost_factor", 0))), ("USES", .Int32(whole_field(fields, "uses", 0))), ("NAME", .Text(name))], scopes, false)?
+    newline(mut text)
+    text
+}
+fn Telling.raid_damage(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let end = if content.parser.read_bool_field(fields, "ratio", false) { "_RATIO" } else { "" }
+    if field(fields, "plane_loss") is .Some(_) {
+        let lost = telling.number_field(mut w, item,"plane_loss", scopes)?
+        return telling.localised(mut w, "EFFECT_RAID_DAMAGE_PLANE$end", [("VAL", .Fixed5(lost))], scopes, true)?
+    }
+    if field(fields, "damage") is .Some(_) {
+        let damage = telling.number_field(mut w, item,"damage", scopes)?
+        return telling.localised(mut w, "EFFECT_RAID_DAMAGE_UNIT_STRENGTH", [("VAL", .Fixed5(damage))], scopes, true)?
+    }
+    let (some_strength, some_organisation) = (field(fields, "str_damage") is .Some(_), field(fields, "org_damage") is .Some(_))
+    let strength = telling.number_field(mut w, item,"str_damage", scopes)?
+    let organisation = telling.number_field(mut w, item,"org_damage", scopes)?
+    if some_strength && some_organisation { return telling.localised(mut w, "EFFECT_RAID_DAMAGE_UNIT_STRENGTH_ORG$end", [("STR_VAL", .Fixed5(strength)), ("ORG_VAL", .Fixed5(organisation))], scopes, true)? }
+    if some_strength { return telling.localised(mut w, "EFFECT_RAID_DAMAGE_UNIT_STRENGTH$end", [("VAL", .Fixed5(strength))], scopes, true)? }
+    if some_organisation { return telling.localised(mut w, "EFFECT_RAID_DAMAGE_UNIT_ORG$end", [("VAL", .Fixed5(organisation))], scopes, true)? }
+    ""
+}
+fn Telling.create_ship(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let found: Option<u32> = .None
+    if field(children(item, []), "creator") is .Some(own) { found = telling.scoped_country(mut w, scalar_operand(own)?, scopes)? } else if country_in(scopes.this) is .Some(slot) && slot.to_i32() > 0 { found = .Some(slot) }
+    let .Some(country) = found else { return "" }
+    let name = telling.country_name(mut w, country, true)?
+    telling.localised(mut w, "EFFECT_CREATE_SHIP", [("VARIANT", .Text(text_of(children(item, []), "equipment_variant")?)), ("COUNTRY", .Text(name))], scopes, true)?
+}
+fn Telling.unlock_sub_unit(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let operand = scalar_operand(item)?
+    let token = content.parser.text(content.parser.c_string(operand)) catch { why => fail not_text(why) }
+    let units = telling.sub_units("effect key names content unavailable")?
+    let index: u32 = match units.get(token) {
+        .Index(own) => own
+        .Unknown => fail refused("sub-unit $token is not defined by the recorded content stack")
+        .Uncertain(why) => fail refused("sub-unit $token: $why")
+    }
+    let name = telling.own_name(mut w, sub_unit_name(units, index, "registered sub-unit has no spelling")?, scopes)?
+    telling.localised(mut w, "UNLOCK_SUBUNIT_EFFECT", [("NAME", .Text(name))], scopes, false)?
+}

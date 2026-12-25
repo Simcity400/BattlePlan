@@ -1,0 +1,78 @@
+/// The strength of all factions side by side: what their members have together, over time and as a ranking.
+namespace views.wars
+
+/// What the options say is summed.
+fn chosen_strength(options: views.shared.Options) -> facts.wars.Strength {
+    facts.wars.Strength {
+        measure: if options.choice(views.shared.MEASURE) == TERRITORY { .Territory } else { .Factories }
+        count: if options.choice(FACTORY_COUNT) == "built" { .Built } else { .Free }
+        territory: match options.choice(TERRITORY_MEASURE) { "provinces" => .Provinces, "victoryPoints" => .VictoryPoints, "area" => .Area, _ => .States }
+        rule: if options.choice(TERRITORY_RULE) == "owned" { .Owned } else { .Controlled }
+    }
+}
+/// What a faction is called, and the flag of its leader.
+priv struct NamedFaction { name: value.Value<value.Text>, flag: Option<value.Art> }
+/// The first row of each of these factions among their members, with its place in `numbers`.
+priv fn first_members(answer: facts.kit.Answer, numbers: [u64]) -> (Vec<u64>, Vec<u32>) {
+    let (places, rows): (Vec<u64>, Vec<u32>) = ([], [])
+    for place in 0..numbers.len() { if answer.keys.find_index({ key => key.low == numbers[place] }) is .Some(row) { places.push(place); rows.push(row.to_u32()) } }
+    (places, rows)
+}
+/// Question 0 has the names of all factions that ever were, question 1 the members of those that there are.
+priv fn named_factions(on: views.shared.Ground, options: views.shared.Options, numbers: [u64], mut work: views.shared.Work) -> Vec<NamedFaction> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let looks = views.shared.row_looks(on, options, numbers, 0, .None, mut work)?
+    let named: Vec<NamedFaction> = [NamedFaction { name: look.name.clone(), flag: .None } for look in looks]
+    if work.answer_or_why(1) is .Err(_) { return named }
+    let (places, rows) = first_members(work.answer(1)?, numbers)
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    for at in 0..places.len() {
+        if names.texts[facts.wars.FACTIONS_FACTION_NAME][at] is .Some(own) { named[places[at]].name = own.clone() }
+        named[places[at]].flag = names.arts[facts.wars.FACTIONS_LEADER_FLAG][at].clone()
+    }
+    named
+}
+
+fn strength_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: chosen_strength(options).called().0, format: .Integer, scale: .Decimal(0), absent: "The faction has no member at this hour", steps: true }
+    let lines = views.shared.LinesLook { of: .Rows { ask: 0 }, chosen: .Some(options.rows(FACTIONS).to_vec()), paint: .Some(.BySlot) }
+    let chart = views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
+    // A line of rows has their name; the flag is that of the leader, whom only the members tell.
+    let (places, numbers): (Vec<u64>, Vec<u64>) = ([], [])
+    for at in 0..chart.lines.len() {
+        let number: Option<u64> = try std.num.parse_u64(chart.lines[at].key.text)
+        if number is .Some(own) { places.push(at); numbers.push(own) }
+    }
+    let named = named_factions(on, options, numbers, mut work)?
+    for at in 0..places.len() {
+        chart.lines[places[at]].name = named[at].name.clone()
+        chart.lines[places[at]].art = named[at].flag.clone()
+    }
+    chart
+}
+
+/// The figures of the factions that are asked for, by their numbers.
+priv fn strengths(answer: facts.kit.Answer, chosen: [str]) -> Vec<(u64, value.Value<value.number.Fixed>)> {
+    let wanted: Vec<Option<u64>> = [facts.shared.faction_of_key(key) for key in chosen]
+    let shown: Vec<(u64, value.Value<value.number.Fixed>)> = []
+    for row in 0..answer.keys.len() {
+        // The key of a line, as every dataset of lines spells it: here all of it is the number of the faction.
+        let number = (answer.keys[row].high << 32) | answer.keys[row].low
+        if !chosen.is_empty() && !wanted.contains(.Some(number)) { continue }
+        shown.push((number, views.shared.figure_at(answer, 0, row, "Not recorded for this faction at this hour")))
+    }
+    shown
+}
+fn strength_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let shown = strengths(work.answer(2)?, options.rows(FACTIONS))
+    let numbers: Vec<u64> = [own.0 for own in shown]
+    let named = named_factions(on, options, numbers, mut work)?
+    let called = chosen_strength(options).called()
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in 0..shown.len() { rows.push(widget.bars.BarRow { key: value.RowKey.of("${shown[at].0}"), name: named[at].name.clone(), paint: .Some(faction_paint(shown[at].0)), art: named[at].flag.clone(), figure: .Some(shown[at].1.clone()) }) }
+    let spec = widget.bars.Spec { form: .Race, label: called.0.clone(), unit: .Some(called.1.clone()), axis: .Off, ranks: true, require_names: true }
+    if !shown.is_empty() {
+        let figures: Vec<value.Value<value.number.Fixed>> = [own.1.clone() for own in shown]
+        spec.total = .Some(widget.core.Total { figure: views.shared.sum_or(figures, "The factions' figures are too large to add together."), format: .Integer, unit: .Some(called.0.clone()) })
+    }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .Some(.Descending)) catch { why => fail views.shared.not_built(why.why) }
+}

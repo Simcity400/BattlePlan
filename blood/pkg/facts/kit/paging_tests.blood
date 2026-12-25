@@ -1,0 +1,9 @@
+namespace facts.kit
+
+test "that a log is not known in the hour in which its line begins is told only when that goes on" {
+    let first = RunHours { run: 3, first: 100, last: 200, from: 100 }
+    assert is_opening(DarkHours { first: 100, last: 100, why: 0 }, first)
+    assert !is_opening(DarkHours { first: 100, last: 101, why: 0 }, first) && !is_opening(DarkHours { first: 101, last: 101, why: 0 }, first)
+    // The line leaves its first run in that very hour.
+    assert is_opening(DarkHours { first: 100, last: 140, why: 0 }, RunHours { run: 3, first: 100, last: 100, from: 100 })
+}

@@ -1,0 +1,89 @@
+/// Texts on their way from a recording to a row: words by their numbers as a finding keeps them, and the game's own marks within texts.
+namespace facts.intelligence
+
+/// Forgets of the words that a sweep has looked up those that are other ones in this hour, whatever it keeps of each by its number. True when
+/// there were any, so that whoever rests on them looks again.
+pub fn forget_words<T>(mut kept: Map<u32, T>, past: facts.sweep.Past) -> bool {
+    let moves = past.moves(facts.kit.LEXICAL_TOKENS)
+    if past.whole || moves.stood {
+        let had_any = kept.len() > 0
+        kept = Map.new()
+        return had_any
+    }
+    let has_changed = false
+    for row in moves.all() { if kept.remove(past.at(facts.kit.LEXICAL_TOKENS).key(row).low.to_u32()) is .Some(_) { has_changed = true } }
+    has_changed
+}
+
+/// A word of the recording as a finding tells it.
+@derive(Eq)
+pub enum ToldWord {
+    Word(str)
+    /// The recording has no word for this number.
+    Unspelled
+    /// Nobody can say, for this reason.
+    Unread(str)
+}
+/// `=word`, `?4711` or `!why`: one text for each, so that two are the same word when their texts are equal.
+pub fn told_word(tables: facts.kit.Tables, token: u32) -> str {
+    match facts.shared.spelling(tables, token) {
+        .Ok(.Some(word)) => "=$word"
+        .Ok(.None) => "?$token"
+        .Err(why) => "!$why"
+    }
+}
+pub fn read_word(told: str) -> ToldWord { if told.starts_with("=") { .Word(told[1..told.len()].clone()) } else if told.starts_with("!") { .Unread(told[1..told.len()].clone()) } else { .Unspelled } }
+/// The words that a sweep keeps so, by their numbers: places among the texts of its finding.
+pub struct ToldBook { places: Map<u32, u32> }
+pub fn ToldBook.new() -> ToldBook { ToldBook { places: Map.new() } }
+pub fn ToldBook.follow(mut book: ToldBook, past: facts.sweep.Past) -> bool { forget_words(mut book.places, past) }
+pub fn ToldBook.tell(mut book: ToldBook, tables: facts.kit.Tables, token: Option<u32>, mut texts: Vec<Vec<u8>>) -> Option<u32> {
+    let number = token?
+    if book.places.get_cloned(number) is .Some(place) { return .Some(place) }
+    let place = facts.sweep.place_of(mut texts, told_word(tables, number))
+    book.places.insert(number, place)
+    .Some(place)
+}
+
+/// How many bytes the letter has that begins with this one.
+fn letter_size(byte: u8) -> u64 { if byte < 0x80 { 1 } else if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 } }
+/// The place behind so many letters, or the end.
+priv fn after_letters(text: str, from: u64, count: u64) -> u64 {
+    let at = from
+    for _ in 0..count { if at < text.len() { at += letter_size(text.byte(at)) } }
+    at
+}
+/// The place behind the name of a picture and the letter that ends it. A name has at most 128 letters.
+priv fn after_picture(text: str, from: u64) -> u64 {
+    let (at, count): (u64, u64) = (from, 0)
+    while at < text.len() {
+        let letter = text.byte(at)
+        let is_name = (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') || letter == '_' || letter == '|'
+        if !is_name { return at + letter_size(letter) }
+        count += 1
+        at += 1
+        if count == 128 { return at }
+    }
+    text.len()
+}
+/// A text without the game's marks for colours, flags and pictures, or the place of a mark that plain text cannot show.
+pub fn without_marks(text: str) -> Result<str, u64> {
+    let clean: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let mark = text.byte(at)
+        let body = at + letter_size(mark)
+        if mark == 0x14 || mark == 0x1a { return .Err(at) }
+        if mark == 0x11 { at = after_letters(text, body, 1) } else if mark == 0x12 { at = after_letters(text, body, 3) } else if mark == 0x13 { at = after_picture(text, body) } else {
+            clean.push(text[at..body])
+            at = body
+        }
+    }
+    .Ok(clean)
+}
+/// What stands at such a place, as the app's reader of the game's texts calls it.
+pub fn mark_told(text: str, at: u64) -> str {
+    if text.byte(at) == 0x14 { return "the control byte 0x14 (an authored `\u{a4}`), which plain text cannot show" }
+    let digits = game.text.quoted(text[at + 1..after_letters(text, at + 1, 2)])
+    "the control byte 0x1A $digits (an authored `{`), which plain text cannot show"
+}

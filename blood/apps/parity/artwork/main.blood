@@ -1,0 +1,196 @@
+/// `parity_artwork draw  RECORDING GAME USER WORK DXC ASKS  OUT [MOD ..]`  a line for each picture of ASKS, and their pixels in OUT.px
+/// `parity_artwork find  RECORDING GAME USER WORK DXC NAMES OUT [MOD ..]`  where the picture of an equipment comes from
+/// `parity_artwork flags RECORDING GAME USER WORK DXC FILES OUT [MOD ..]`  whether each shader maps the flag by its rectangle
+/// `parity_artwork cost  RECORDING GAME USER WORK DXC PAGES OUT [MOD ..]`  what pages of pictures take, one after the other
+/// `parity_artwork held  RECORDING GAME USER WORK DXC ASKS  OUT [MOD ..]`  ours alone: a stop, a card that comes late, goes or is lost
+///
+/// The words of the lines are those of the Rust side, `crates/reference/examples/artwork.rs`. MOD is the file of an installed mod, as
+/// `mod/look.mod`, that is shown over the recording's files. WGPU_ADAPTER_NAME and WGPU_BACKEND name the card.
+namespace parity_artwork
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    provide { sys.process.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
+        let done = try run(args)
+        match done {
+            .Ok(good) => if good { 0 } else { 1 }
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why.why)
+                2
+            }
+        }
+    } }
+}
+
+pub struct Broken { why: str }
+fn broken(why: str) -> Broken { Broken { why: why.clone() } }
+
+pub bundle All = { campaign.art.Loading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+
+/// What the words behind the kind of a comparison say.
+struct Asked { recording: str, places: content.layers.ResolveOptions, work: str, library: str, input: str, out: str, mods: Vec<str> }
+
+priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
+    if args.len() < 8 { fail broken("usage: draw|find|flags|cost|held RECORDING GAME USER WORK DXC INPUT OUT [MOD ..]") }
+    let places = content.layers.ResolveOptions { game_dir: args[2].clone(), user_dir: args[3].clone(), cache_dir: "${args[4]}/cache-blood" }
+    let asked = Asked { recording: args[1].clone(), places, work: args[4].clone(), library: args[5].clone(), input: args[6].clone(), out: args[7].clone(), mods: [args[at].clone() for at in 8..args.len()] }
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: asked.recording.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail broken(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let .Some(told_of) = own.records() else { fail broken("${asked.recording} does not say what it was recorded with") }
+    let records = told_of.to_owned()
+    if std.sys.Env.var("ARTWORK_WITHHELD") is .Some(_) { records.identity.verification = .Unverified { reason: "made up for a comparison", launcher: record.identity.Roster { dlc: [], mods: [] }, memory: record.identity.Roster { dlc: [], mods: [] } } }
+    let (from, worked) = (std.sys.Clock.now(), sys.process.process_ns())
+    let stop = content.layers.Stop.new()
+    let memory = content.layers.Memory.new()
+    let files = campaign.content.Files.open(own.recording, records, asked.places, stop, mut memory, mut unpacker)
+    if files.refusal() is .Some(why) { std.sys.Stdio.eprintln("withheld: $why") }
+    let answer = try over(mut files, asked, args[0], from, worked, stop)
+    files.close()
+    answer?
+}
+
+/// With the visual mods over the files.
+priv fn over(mut files: campaign.content.Files, asked: Asked, kind: str, from: u64, worked: u64, stop: content.layers.Stop) -> bool needs { All } fails { Broken } {
+    if !asked.mods.is_empty() {
+        let chosen: Vec<content.layers.visual.Choice> = [content.layers.visual.Choice { id: id.clone(), name: id.clone() } for id in asked.mods]
+        let plan = campaign.art.show_mods(mut files, asked.places, chosen, stop) catch { content.Failure { why, .. } => fail broken(why) }
+        std.sys.Stdio.eprintln("shown: ${std.text.join([own.id.clone() for own in plan.order], ", ")}; ${std.text.join(plan.warnings, " ")}")
+    }
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    match kind {
+        "draw" => draw(files, mut known, asked, stop)?
+        "find" => find(files, mut known, asked, stop)?
+        "flags" => flags(files, asked)?
+        "cost" => cost(files, mut known, asked, std.sys.Clock.now() - from, sys.process.process_ns() - worked, stop)?
+        "held" => return held(files, mut known, asked)?
+        _ => fail broken("no comparison called $kind")
+    }
+    true
+}
+
+// Files and words
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Broken } { std.sys.Fs.write(path, bytes) catch { std.sys.IoError { path, .. } => fail broken("cannot write $path") } }
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, .. } => fail broken("cannot read $path")
+        std.Malformed {} => fail broken("$path is not text")
+    }
+}
+/// The lines of a file, without the empty one behind the last.
+fn lines_of(text: str) -> Vec<str> { [line.clone() for line in text.split("\n") if !line.is_empty()] }
+fn one_line(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") }
+
+/// `picture WIDTH HEIGHT NAME`, or `shield` with the name of the flag; between them a tab each.
+fn want_of(line: str) -> campaign.art.Want fails { Broken } {
+    let parts = line.split("\t")
+    if parts.len() != 4 { fail broken("no ask: $line") }
+    let (width, height) = ((try std.num.parse_u32(parts[1])).ok() ?? 0, (try std.num.parse_u32(parts[2])).ok() ?? 0)
+    campaign.art.Want { handle: if parts[0] == "shield" { campaign.art.shield_of(parts[3]) } else { parts[3].clone() }, size: [width, height] }
+}
+fn wants_of(text: str) -> Vec<campaign.art.Want> fails { Broken } {
+    let out: Vec<campaign.art.Want> = []
+    for line in lines_of(text) { out.push(want_of(line)?) }
+    out
+}
+fn opened_card() -> wgpu.Card needs { All } fails { Broken } {
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail broken(why) }
+    std.sys.Stdio.eprintln("${card.about.name}, own words ${card.has(wgpu.Feature.OWN_SPIRV)}")
+    move card
+}
+
+// Pictures
+
+fn told_picture(at: u64, answer: Result<campaign.art.Image, campaign.art.Unavailable>) -> str {
+    match answer {
+        .Ok(own) => "$at\tok\t${own.pixels.width}\t${own.pixels.height}\t${one_line(own.name)}\t${one_line(own.fallback ?? "")}\n"
+        .Err(missing) => "$at\tno\t${missing.retry}\t${one_line(missing.reason)}\n"
+    }
+}
+/// How many pictures a frame asks for at once.
+priv fn page_size() -> u64 needs { std.sys.Env } { if std.sys.Env.var("ARTWORK_PAGE") is .Some(text) { ((try std.num.parse_u32(text)).ok() ?? 200).to_u64() } else { 200 } }
+
+priv fn draw(files: campaign.content.Files, mut known: campaign.content.Content, asked: Asked, stop: content.layers.Stop) needs { All } fails { Broken } {
+    let wants = wants_of(read_text(asked.input)?)?
+    let card = opened_card()?
+    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let artwork = shade.Artwork.open(.Some(card.again()))
+    let pictures = campaign.art.Pictures.new()
+    let (out, pixels) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (from, page) = (0u64, std.num.max(page_size(), 1))
+    while from < wants.len() {
+        let to = std.num.min(from + page, wants.len())
+        let loaded = pictures.load(files, mut known, store, artwork, wants.view_of()[from..to], stop)
+        let at = from
+        for own in loaded {
+            if own.want != wants[at] { out.push_str("$at\tanother picture than the one that was asked for\n") }
+            out.push_str(told_picture(at, own.image))
+            if own.image is .Ok(image) { pixels.push_bytes(image.pixels.pixels) }
+            at += 1
+        }
+        if loaded.len() != to - from { out.push_str("${loaded.len()} answers to ${to - from} asks\n") }
+        from = to
+    }
+    if (try files.mount()) is .Ok(mount) { mount.notes.so_far().fallbacks.for_each { note => out.push_str("note\t${one_line(note)}\n") } }
+    pictures.rest(store, artwork)
+    artwork.close()
+    shade.Store.close(move store)
+    wgpu.Card.close(move card)
+    write(asked.out, std.bytes.Bytes.into_vec(move out))?
+    write("${asked.out}.px", std.bytes.Bytes.into_vec(move pixels))?
+}
+
+// Where pictures of equipment come from
+
+priv fn find(files: campaign.content.Files, mut known: campaign.content.Content, asked: Asked, stop: content.layers.Stop) needs { All } fails { Broken } {
+    let pictures = campaign.art.Pictures.new()
+    let (out, at) = (std.bytes.Bytes.new(), 0u64)
+    for line in lines_of(read_text(asked.input)?) {
+        let parts = line.split("\t")
+        if parts.len() != 2 { fail broken("no name: $line") }
+        let picture: facts.kit.Picture = if parts[0] == "path" { .Path(parts[1].clone()) } else { .Sprite(parts[1].clone()) }
+        let answer = try pictures.find(files, mut known, picture, stop)
+        out.push_str("$at\t${match answer { .Ok(own) => found_text(own), .Err(missing) => missing_text(missing) }}\n")
+        at += 1
+    }
+    write(asked.out, std.bytes.Bytes.into_vec(move out))?
+}
+priv fn found_text(own: campaign.art.Found) -> str {
+    let shown = match own.picture { .Path(path) => "path $path", .Sprite(name) => "sprite $name" }
+    "ok\t$shown\t${own.origin.text()}\t${own.file}\t${own.label}"
+}
+priv fn missing_text(own: campaign.art.Unfound) -> str {
+    let origin = if own.origin is .Some(from) { from.text() } else { "-" }
+    match own.lack {
+        .Missing => "missing\t-\t$origin\t${own.file ?? "-"}\t${one_line(own.reason)}"
+        .Refused => "refused\t${own.construct}\t$origin\t${own.file ?? "-"}\t${one_line(own.reason)}"
+        .Failed => "failed\t${own.retry}\t${one_line(own.reason)}"
+    }
+}
+
+// Shaders of shields
+
+/// ARTWORK_MAP holds the width and the height of the map, which the Rust side has told.
+priv fn map_side(at: u64) -> u32 needs { std.sys.Env } {
+    let parts = (std.sys.Env.var("ARTWORK_MAP") ?? "5632 2048").split(" ")
+    if at < parts.len() { (try std.num.parse_u32(parts[at])).ok() ?? 0 } else { 0 }
+}
+priv fn flags(files: campaign.content.Files, asked: Asked) needs { All } fails { Broken } {
+    let layers = files.layers() catch { content.Refused { why } => fail broken(why) }
+    let names = lines_of(read_text(asked.input)?)
+    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let artwork = shade.Artwork.open(.None)
+    let globals = shade.map_defines([map_side(0), map_side(1)], false)
+    let out = std.bytes.Bytes.new()
+    for name in names { for is_shown in [true, false] {
+        let answer = try artwork.check_flag(store, if is_shown { layers.presentation() } else { layers.recorded_only() }, globals, std.bytes.of_str(name))
+        out.push_str("$name\t${if is_shown { "shown" } else { "recorded" }}\t${match answer { .Ok(_) => "mapped", .Err(fault) => "!${one_line(fault.why)}" }}\n")
+    } }
+    artwork.close()
+    shade.Store.close(move store)
+    write(asked.out, std.bytes.Bytes.into_vec(move out))?
+}

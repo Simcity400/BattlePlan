@@ -1,0 +1,448 @@
+/// `production.conversions`: what each production line converted, from which design to which, since the first hour of the campaign that
+/// was recorded, also of lines that have ended.
+///
+/// A line that ends takes its rows out of the tables, so what it had done stands in a finding (`ConversionsFound`), as it was read last. The
+/// others are read at the hour itself. The Rust app keeps every conversion it ever read and makes all rows anew in every hour.
+namespace facts.production
+
+const OUTPUT_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("country")
+const OUTPUT_DESIGN: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("variant")
+const OUTPUT_UNITS: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("units")
+const OUTPUT_SINCE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("since_hour")
+const OUTPUT_EXACT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("exact")
+const OUTPUT_SPENT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("spent_raw")
+const OUTPUT_PURPOSE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("purpose")
+const OUTPUT_ENDED: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("ended")
+const OUTPUT_OBSERVED: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("observed_since_creation")
+const SOURCE_DESIGN: facts.kit.Field = facts.kit.PRODUCTION_LINE_CONVERSIONS.field("source")
+const SOURCE_STATE: facts.kit.Field = facts.kit.PRODUCTION_LINE_CONVERSIONS.field("state")
+const SOURCE_LATEST: facts.kit.Field = facts.kit.PRODUCTION_LINE_CONVERSIONS.field("latest_hour")
+const LINE_FACTORIES: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("active_factories")
+const CONVERSION_FOUND_READS: [facts.kit.Field; 12] = [OUTPUT_COUNTRY, OUTPUT_DESIGN, OUTPUT_UNITS, OUTPUT_SINCE, OUTPUT_EXACT, OUTPUT_SPENT, OUTPUT_PURPOSE, OUTPUT_ENDED, OUTPUT_OBSERVED, SOURCE_DESIGN, SOURCE_STATE, SOURCE_LATEST]
+pub fn conversions_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(CONVERSION_FOUND_READS)
+    for field in [LINE_FACTORIES, ARCHETYPE, facts.kit.CAMPAIGN_START] { fields.push(field) }
+    fields
+}
+pub fn conversions_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: IC spent, units converted, and the factories that work on it now.
+pub const CONVERTED_IC: u64 = 0
+pub const CONVERTED_UNITS: u64 = 1
+pub const CONVERTING_FACTORIES: u64 = 2
+const CONVERSION_DECIMALS: [u8; 3] = [5, 0, 0]
+/// The places of its texts and pictures.
+pub const CONVERSION_COUNTRY: u64 = 0
+pub const CONVERSION_FACTORY: u64 = 1
+pub const CONVERSION_CATEGORY: u64 = 2
+pub const CONVERSION_CATEGORY_KEY: u64 = 3
+pub const CONVERSION_TYPE: u64 = 4
+pub const CONVERTED_FROM: u64 = 5
+pub const CONVERTED_TO: u64 = 6
+pub const CONVERSION_CATEGORY_ART: u64 = 0
+pub const CONVERTED_FROM_ART: u64 = 1
+pub const CONVERTED_TO_ART: u64 = 2
+/// The ids of a row: the country's slot, the number of the type's word, the design converted to, the line, and the design converted from,
+/// nothing when there was none in stock, or why it is not known.
+priv const CONVERSION_IDS: u64 = 5
+
+priv const CONVERSIONS_UNPLACED: str = "Some conversion lines are not listed because their country is not known at this hour"
+priv const CONVERSIONS_LAST_READ: str = "Conversions are shown as last read"
+priv const INEXACT_OUTPUT: str = "Inexact output history"
+priv const LINE_ENDED: str = "The line has ended"
+priv const EARLIER_SOURCE: str = "Shown on the line's current source"
+priv const NO_CONVERSION_ROW: str = "This conversion's output was not recorded"
+priv const SOURCES_PREDATE: str = "This part of the recording was made before the recorder kept a conversion's source design"
+
+/// From what a line converted.
+const FROM_DESIGN: u8 = 0
+const FROM_NOTHING: u8 = 1
+const FROM_UNREAD: u8 = 2
+/// What a line had converted from one source since hour `first`, in which the recorder began to count it. `why`: one more than the place of
+/// the reason why the source is not known, among the texts that go with it; 0 for none. `ended_at`: the hour that said first that it ended.
+@derive(Copy, Eq, record.rows.Value)
+pub struct Conversion {
+    pub first: i32
+    pub line: u64
+    pub ordinal: u32
+    pub country: u32
+    pub design: u64
+    pub units: Option<i64>
+    pub spent: Option<i64>
+    pub is_exact: bool
+    pub state: u8
+    pub source: u64
+    pub why: u32
+    pub latest: i32
+    pub ended: bool
+    pub ended_at: Option<i32>
+}
+priv fn Conversion.key(run: Conversion) -> (i32, u64, u32) { (run.first, run.line, run.ordinal) }
+
+/// A conversion that began to stand in the tables, or stood there again after dark hours.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundConverting { pub hour: i32, pub line: u64, pub ordinal: u32 }
+/// How a conversion stood when it was read last before `hour`: it was gone then, or nothing could be read. One that ended is here as it
+/// stood in the hour that said so.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundConversion { pub hour: i32, pub run: Conversion }
+/// Since when a line that converts something was counted, whatever it did then: the row that says so may go. `observed`: from its creation on.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLineStart { pub hour: i32, pub line: u64, pub since: i32, pub observed: bool }
+/// Every list in the order of its hours. `dark`: hours in which the output of the lines could not be read; the rows then stay as they were.
+@derive(Eq, record.rows.Value)
+pub struct ConversionsFound { pub begun: Vec<FoundConverting>, pub kept: Vec<FoundConversion>, pub lines: Vec<FoundLineStart>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn ConversionsFound.nothing() -> ConversionsFound { ConversionsFound { begun: [], kept: [], lines: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for ConversionsFound {
+    fn name() -> str { "equipment-conversions" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ConversionsFound, first: i32, through: i32) -> bool {
+        let (begun, kept, lines): (Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.begun], [one.hour for one in found.kept], [one.hour for one in found.lines])
+        facts.sweep.in_hours(begun, first, through) && facts.sweep.in_hours(kept, first, through) && facts.sweep.in_hours(lines, first, through)
+            && found.kept.all({ one => one.run.why.to_u64() <= found.texts.len() && one.run.state <= FROM_UNREAD }) && are_dark_sound(found.dark, 1, first, through)
+    }
+    fn memory(found: ConversionsFound) -> u64 { facts.sweep.list_bytes(found.begun) + facts.sweep.list_bytes(found.kept) + facts.sweep.list_bytes(found.lines) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
+}
+
+pub struct ConversionSweep {
+    found: ConversionsFound
+    /// By row of the output table: since when the run that stands in it counts, or `UNSEEN`.
+    since: Vec<i32>
+    /// By row: whether it converts, and whether that has ended.
+    converts: Vec<Converts>
+    /// By line: the earliest hour since which it was counted, and whether that was its creation.
+    lines: Map<u64, (i32, bool)>
+    /// By line: the earliest hour that stands in `found.lines`.
+    noted: Map<u64, i32>
+    is_dark: bool
+}
+priv const UNSEEN: i32 = std.i32.MIN
+@derive(Copy, Eq)
+priv enum Converts { No, Yes, Ended }
+pub fn ConversionSweep.new() -> ConversionSweep { ConversionSweep { found: ConversionsFound.nothing(), since: [], converts: [], lines: Map.new(), noted: Map.new(), is_dark: false } }
+pub fn ConversionSweep.found(mut sweep: ConversionSweep) -> ConversionsFound { std.mem.replace(mut sweep.found, ConversionsFound.nothing()) }
+impl facts.sweep.Sweep for ConversionSweep {
+    fn reads(sweep: ConversionSweep) -> Vec<facts.kit.Field> { let _ = sweep.is_dark; [field for field in CONVERSION_FOUND_READS] }
+    fn hour(mut sweep: ConversionSweep, mut past: facts.sweep.Past) {
+        if !past.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete() {
+            if sweep.is_dark { return }
+            sweep.is_dark = true
+            sweep.found.dark.push(facts.kit.DarkHours { first: past.hour, last: std.i32.MAX, why: 0 })
+            let standing: Vec<u32> = [row.to_u32() for row in 0..sweep.converts.len() if sweep.converts[row] != .No]
+            sweep.keep(standing, mut past)
+            sweep.since = []
+            sweep.converts = []
+            return
+        }
+        let was_dark = std.mem.replace(mut sweep.is_dark, false)
+        if was_dark { let last = sweep.found.dark.len(); sweep.found.dark[last - 1].last = past.hour - 1 }
+        let all = past.whole || was_dark
+        if !all && !past.moved(facts.kit.PRODUCTION_LINE_OUTPUT) { return }
+        let (rows, died): (Vec<u32>, Vec<u32>) = if all { (past.at(facts.kit.PRODUCTION_LINE_OUTPUT).rows(), []) } else { let moves = past.moves(facts.kit.PRODUCTION_LINE_OUTPUT); (moves.touched.clone(), moves.died.clone()) }
+        // Runs that stood here an hour ago and do not any more.
+        let leaving: Vec<u32> = [row for row in died if sweep.since_of(row) != UNSEEN]
+        let coming: Vec<(u32, i32)> = []
+        let output: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+        let ending: Vec<u32> = []
+        for row in rows {
+            let since = output.small_number(OUTPUT_SINCE, row) ?? UNSEEN
+            let held = sweep.since_of(row)
+            if held != since {
+                if held != UNSEEN { leaving.push(row) }
+                if since != UNSEEN { coming.push((row, since)) }
+            } else if held != UNSEEN && sweep.converts[row.to_u64()] == .Yes && (output.number(OUTPUT_ENDED, row) ?? 0) != 0 { ending.push(row) }
+        }
+        if !leaving.is_empty() { sweep.leave(leaving, mut past) }
+        for (row, since) in coming { if sweep.come(past.tables, row, since) { ending.push(row) } }
+        for row in ending {
+            let run = read_conversion(past.tables, row, mut sweep.found.texts)
+            sweep.found.kept.push(FoundConversion { hour: past.hour, run: Conversion { ended_at: .Some(past.hour), ..run } })
+            sweep.converts[row.to_u64()] = .Ended
+        }
+    }
+    fn wake(sweep: ConversionSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn remembers(sweep: ConversionSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn end(mut sweep: ConversionSweep, through: i32) {
+        let last = sweep.found.dark.len()
+        if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX { sweep.found.dark[last - 1].last = through }
+    }
+}
+priv fn ConversionSweep.since_of(sweep: ConversionSweep, row: u32) -> i32 { if row.to_u64() < sweep.since.len() { sweep.since[row.to_u64()] } else { UNSEEN } }
+/// A run begins to stand in a row. True when it converts and has ended already.
+priv fn ConversionSweep.come(mut sweep: ConversionSweep, tables: facts.kit.Tables, row: u32, since: i32) -> bool {
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    while sweep.since.len() <= row.to_u64() { sweep.since.push(UNSEEN); sweep.converts.push(.No) }
+    let converts = output.number(OUTPUT_PURPOSE, row) == .Some(CONVERTED.to_i64())
+    sweep.since[row.to_u64()] = since
+    sweep.converts[row.to_u64()] = if converts { .Yes } else { .No }
+    let (line, ordinal) = line_and_ordinal(output.key(row))
+    let earliest = sweep.lines.get_cloned(line) ?? (std.i32.MAX, false)
+    if since < earliest.0 { sweep.lines.insert(line, (since, (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0)) }
+    if converts { sweep.found.begun.push(FoundConverting { hour: tables.hour, line, ordinal }) }
+    if converts || sweep.noted.contains(line) { sweep.note_line(line, tables.hour) }
+    converts && (output.number(OUTPUT_ENDED, row) ?? 0) != 0
+}
+/// Runs are gone. Those that converted are kept as they stood an hour ago.
+priv fn ConversionSweep.leave(mut sweep: ConversionSweep, rows: [u32], mut past: facts.sweep.Past) {
+    let converting: Vec<u32> = [row for row in rows if sweep.converts[row.to_u64()] != .No]
+    if !converting.is_empty() { sweep.keep(converting, mut past) }
+    for row in rows { sweep.since[row.to_u64()] = UNSEEN; sweep.converts[row.to_u64()] = .No }
+}
+/// Since when a line was counted that converts something: only of those anybody asks it. A later hour may tell of an earlier count.
+priv fn ConversionSweep.note_line(mut sweep: ConversionSweep, line: u64, hour: i32) {
+    let .Some((since, observed)) = sweep.lines.get_cloned(line) else { return }
+    if sweep.noted.get_cloned(line) == .Some(since) { return }
+    sweep.noted.insert(line, since)
+    sweep.found.lines.push(FoundLineStart { hour, line, since, observed })
+}
+/// Notes how conversions stood in the hour before.
+priv fn ConversionSweep.keep(mut sweep: ConversionSweep, rows: [u32], mut past: facts.sweep.Past) {
+    let hour = past.hour
+    if rows.is_empty() { return }
+    past.go_to(hour - 1)
+    for row in rows {
+        let run = read_conversion(past.tables, row, mut sweep.found.texts)
+        // The hour in which it ended stands with it already.
+        if sweep.converts[row.to_u64()] == .Ended { run.ended = true }
+        sweep.found.kept.push(FoundConversion { hour, run })
+    }
+    past.go_to(hour)
+}
+
+/// The rows of the output table are numbered by a line and the place of the run among those of the line.
+priv fn line_and_ordinal(key: record.file.Key) -> (u64, u32) { ((key.high << 32) | (key.low >> 32), key.low.to_u32()) }
+/// The runs of a line that stand in the output table.
+priv fn rows_of_line(output: facts.kit.TableAt, line: u64) -> Vec<u32> {
+    let first = record.file.Key { high: line >> 32, low: line << 32 }
+    [row for row in output.between(first, record.file.Key { high: first.high, low: first.low | std.u32.MAX.to_u64() }) if output.holds(row)]
+}
+/// A conversion as the tables have it at their hour. `texts`: where a reason goes that is not there yet.
+priv fn read_conversion(tables: facts.kit.Tables, row: u32, mut texts: Vec<Vec<u8>>) -> Conversion {
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    let sources: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_CONVERSIONS)
+    let key = output.key(row)
+    let (line, ordinal) = line_and_ordinal(key)
+    let first = output.small_number(OUTPUT_SINCE, row) ?? 0
+    let own: Option<u32> = if sources.complete() { sources.find(key.high, key.low) } else { .None }
+    let raw: i64 = if own is .Some(at) { sources.number(SOURCE_STATE, at) ?? -1 } else { -1 }
+    let known: Option<record.tables.base.ConversionSource> = if raw >= 0 && raw <= 255 { record.tables.base.ConversionSource.from_raw(raw.to_u8()) } else { .None }
+    let (state, source, why): (u8, u64, Option<str>) = if !sources.complete() {
+        (FROM_UNREAD, 0, .Some(if sources.stand == .NotRecorded { SOURCES_PREDATE } else { sources.refusal().why }))
+    } else if known is .Some(held) {
+        match held {
+            .Design => (FROM_DESIGN, if own is .Some(at) { id_number(sources.number(SOURCE_DESIGN, at)) } else { 0 }, .None)
+            .NoStock => (FROM_NOTHING, 0, .None)
+            _ => (FROM_UNREAD, 0, held.refusal())
+        }
+    } else { (FROM_UNREAD, 0, .Some(NO_CONVERSION_ROW)) }
+    let latest: Option<i32> = if own is .Some(at) { sources.small_number(SOURCE_LATEST, at) } else { .None }
+    Conversion {
+        first, line, ordinal, country: small_token(output.number(OUTPUT_COUNTRY, row)), design: id_number(output.number(OUTPUT_DESIGN, row)), units: output.number(OUTPUT_UNITS, row), spent: output.number(OUTPUT_SPENT, row)
+        is_exact: (output.number(OUTPUT_EXACT, row) ?? 0) != 0, state, source, why: if why is .Some(text) { place_in_texts(mut texts, text) + 1 } else { 0 }
+        latest: latest ?? first, ended: (output.number(OUTPUT_ENDED, row) ?? 0) != 0, ended_at: .None
+    }
+}
+
+/// Since when a line was counted, in all runs, and whether it was so from its creation or from the campaign's beginning.
+@derive(Copy, Eq)
+struct LineStart { line: u64, since: i32, is_whole: bool }
+/// What the runs before this one converted, by the hour in which each count began, line and place, and since when their lines were counted.
+pub struct ConversionTotals { made: Vec<Conversion>, lines: Vec<LineStart>, texts: Vec<Vec<u8>>, uncounted: facts.kit.Uncounted }
+pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], lines: [], texts: [], uncounted: facts.kit.Uncounted.nothing() } }
+/// `found`: what was found in the run that is left.
+pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ConversionsFound) -> ConversionTotals needs { facts.kit.Content } {
+    let texts = before.texts.clone()
+    let made = before.runs_at(tables, found, over.at.hour, mut texts)
+    let start = facts.kit.campaign_start(tables)
+    let lines: Vec<LineStart> = []
+    let seen: Set<u64> = Set.new()
+    for run in made { if seen.insert(run.line) { lines.push(before.line_start(tables, found, over.at.hour, run, start)) } }
+    lines.sort_by_key { one => one.line }
+    let uncounted = before.uncounted.clone()
+    let _ = uncounted.taken_over(over, false)
+    ConversionTotals { made, lines, texts, uncounted }
+}
+/// Every conversion that was read by an hour, as it was read last.
+priv fn ConversionTotals.runs_at(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, mut texts: Vec<Vec<u8>>) -> Vec<Conversion> {
+    let runs: std.BTreeMap<(i32, u64, u32), Conversion> = std.BTreeMap.new()
+    for run in before.made { runs.insert(run.key(), run) }
+    for one in found.kept {
+        if one.hour > hour { break }
+        let run = one.run
+        if run.why != 0 { run.why = place_in_texts(mut texts, std.text.from_utf8_lossy(found.texts[run.why.to_u64() - 1])) + 1 }
+        if runs.get_cloned(run.key()) is .Some(held) && held.ended_at is .Some(ended) { run.ended_at = .Some(ended) }
+        runs.insert(run.key(), run)
+    }
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    if output.complete() {
+        for one in found.begun {
+            if one.hour > hour { break }
+            let .Some(row) = output.find(one.line >> 32, (one.line << 32) | one.ordinal.to_u64()) else { continue }
+            if output.number(OUTPUT_PURPOSE, row) != .Some(CONVERTED.to_i64()) || output.small_number(OUTPUT_SINCE, row) is .None { continue }
+            let run = read_conversion(tables, row, mut texts)
+            if runs.get_cloned(run.key()) is .Some(held) && held.ended_at is .Some(ended) { run.ended_at = .Some(ended) } else if run.ended { run.ended_at = .Some(hour) }
+            runs.insert(run.key(), run)
+        }
+    }
+    let all: Vec<Conversion> = []
+    runs.for_each { _, run => all.push(run) }
+    all
+}
+/// The first count of a line that anybody read, of all it did. The earliest one wins, and of the same hour the one read first.
+priv fn ConversionTotals.line_start(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, run: Conversion, start: Option<i32>) -> LineStart {
+    let earliest = LineStart { line: run.line, since: std.i32.MAX, is_whole: false }
+    let at = before.lines.view_of().partition_point({ one => one.line < run.line })
+    if at < before.lines.len() && before.lines[at].line == run.line { earliest = before.lines[at] }
+    let own: Vec<(i32, bool)> = [(one.since, one.observed) for one in found.lines if one.line == run.line && one.hour <= hour]
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    if output.complete() { for row in rows_of_line(output, run.line) { if output.small_number(OUTPUT_SINCE, row) is .Some(since) { own.push((since, (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0)) } } }
+    for (since, observed) in own { if since < earliest.since { earliest = LineStart { line: run.line, since, is_whole: observed || (start is .Some(began) && since <= began) } } }
+    if earliest.since == std.i32.MAX { LineStart { line: run.line, since: run.first, is_whole: false } } else { earliest }
+}
+
+pub fn conversions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.COUNTRY_LINKS]) }
+
+/// What a line converted from one source, over all of its counts.
+@derive(Copy)
+priv struct ConversionSum { units: Option<game.number.Wide>, spent: Option<game.number.Wide>, is_exact: bool, since: i32, ended: bool, ended_at: Option<i32>, why: u32, some: Conversion }
+priv fn summed(total: Option<game.number.Wide>, own: Option<i64>) -> Option<game.number.Wide> {
+    let (.Some(held), .Some(more)) = (total, own) else { return .None }
+    .Some(held.wrapping_add(wide(more)))
+}
+/// A row for each line and source, by country, design, line and source.
+///
+/// Some 200 rows in a long campaign: a look by halves for each, some 20 us. The units move every hour.
+pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: ConversionsFound, before: ConversionTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if conversions_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, CONVERSION_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, CONVERSION_DECIMALS)
+    let texts = before.texts.clone()
+    let runs = before.runs_at(tables, found, at.hour, mut texts)
+    let sums: std.BTreeMap<((u32, u64), (u64, u8, u64)), ConversionSum> = std.BTreeMap.new()
+    // By line: the source it was seen to take from last, and when.
+    let current: Map<u64, (i32, u8, u64)> = Map.new()
+    let unplaced: Set<u64> = Set.new()
+    let placing = Placing.new()
+    for run in runs {
+        let .Some(slot) = placing.slot(tables, desk, run.country) else { let _ = unplaced.insert(run.line); continue }
+        if !stands(desk, slot) { let _ = unplaced.insert(run.line); continue }
+        let now = current.get_cloned(run.line)
+        if now is .None || (now is .Some(held) && run.latest > held.0) { current.insert(run.line, (run.latest, run.state, run.source)) }
+        let key = ((slot, run.design), (run.line, run.state, run.source))
+        let sum = sums.get_cloned(key) ?? ConversionSum { units: .Some(game.number.Wide.ZERO), spent: .Some(game.number.Wide.ZERO), is_exact: true, since: run.first, ended: false, ended_at: .None, why: 0, some: run }
+        sum.units = summed(sum.units, run.units)
+        sum.spent = summed(sum.spent, run.spent)
+        sum.is_exact = sum.is_exact && run.is_exact
+        sum.since = std.num.min(sum.since, run.first)
+        sum.ended = run.ended
+        sum.ended_at = run.ended_at
+        if sum.why == 0 { sum.why = run.why }
+        sums.insert(key, sum)
+    }
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    let whys: Vec<str> = []
+    if !unplaced.is_empty() { whys.push(CONVERSIONS_UNPLACED.clone()) }
+    if !output.complete() { whys.push(CONVERSIONS_LAST_READ.clone()) }
+    answer.population.unplaced = unplaced.len().to_u32()
+    if !whys.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(whys, "; "))) }
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let start = facts.kit.campaign_start(tables)
+    let rows: Vec<(((u32, u64), (u64, u8, u64)), ConversionSum)> = []
+    sums.for_each { key, sum => rows.push((key.clone(), sum.clone())) }
+    for (key, sum) in rows {
+        let (slot, design) = key.0
+        let (line, state, source) = key.1
+        let own = conversion_row_key(slot, design, line, state, source)
+        if !which.takes(.Some(slot), own) { continue }
+        let counted = before.line_start(tables, found, at.hour, Conversion { first: sum.since, ..sum.some }, start)
+        let bound: Option<str> = if counted.is_whole { before.uncounted.within(counted.since, if sum.ended { sum.ended_at ?? std.i32.MAX } else { std.i32.MAX }) } else { .Some(conversions_since(counted.since)) }
+        let said: u16 = if bound is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
+        answer.keys.push(own)
+        // Nothing is nothing, whatever was not counted before: only an amount is said to be a lower bound.
+        if sum.spent is .Some(units) { answer.push_wide(CONVERTED_IC, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_IC, facts.kit.Figure.missing(SPENDING_NOT_RECORDED)) }
+        if sum.is_exact && sum.units is .Some(units) { answer.push_wide(CONVERTED_UNITS, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_UNITS, .None { remark: .NotRecorded, why: INEXACT_OUTPUT, label: true }) }
+        let is_current = current.get_cloned(line) is .Some(held) && held.1 == state && held.2 == source
+        answer.push(CONVERTING_FACTORIES, if sum.ended { .None { remark: .NotApplicable, why: LINE_ENDED } } else if !is_current { .None { remark: .NotApplicable, why: EARLIER_SOURCE } } else { factories_on(tables, line) })
+        answer.ids.push(.Number(slot.to_u64()))
+        answer.ids.push(.Number(archetype_of(definitions, 0, design).to_u64()))
+        answer.ids.push(.Number(design))
+        answer.ids.push(.Number(line))
+        let from: facts.kit.NameId = if state == FROM_DESIGN { .Number(source) } else if state == FROM_NOTHING { .Nothing } else { .Said(answer.say(.NotRecorded, value.Reason.of(if sum.why == 0 { record.tables.base.CONVERSION_UNREADABLE } else { std.text.from_utf8_lossy(texts[sum.why.to_u64() - 1]) }))) }
+        answer.ids.push(from)
+    }
+    answer.held = found.steady_around(at.hour)
+    answer
+}
+/// The hours around one in which no conversion begins, ends or is lost from sight.
+priv fn ConversionsFound.steady_around(found: ConversionsFound, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    let hours: Vec<i32> = [one.hour for one in found.kept]
+    for one in found.begun { hours.push(one.hour) }
+    for one in found.dark { hours.push(one.first); hours.push(one.last.saturating_add(1)) }
+    for change in hours { turns(mut held, hour, change) }
+    held
+}
+priv fn factories_on(tables: facts.kit.Tables, line: u64) -> facts.kit.Figure {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    if lines.find(0, line) is .Some(row) { if lines.number(LINE_FACTORIES, row) is .Some(count) { return .Known(count) } }
+    if lines.complete() { .None { remark: .NotApplicable, why: LINE_ENDED } } else { facts.kit.Figure.missing(lines.refusal().why) }
+}
+priv fn conversions_since(hour: i32) -> str {
+    if game.time.game_date(hour) is .Some(_) { "Counted since ${value.date.format_day(hour)}; earlier conversions were not recorded" } else { "Counted since hour $hour; earlier conversions were not recorded" }
+}
+/// The slot, and 96 bits into which design, line and source are stirred: all of them together need more than a key has.
+priv fn conversion_row_key(slot: u32, design: u64, line: u64, state: u8, source: u64) -> facts.kit.RowKey {
+    let low = stirred(stirred(stirred(design) ^ line) ^ source).wrapping_add(state.to_u64())
+    facts.kit.RowKey { high: (slot.to_u64() << 32) | (stirred(low ^ design.wrapping_mul(0x9e37_79b9_7f4a_7c15u64)) >> 32), low }
+}
+/// Spreads a number over all 64 bits, no two numbers alike (splitmix64).
+fn stirred(number: u64) -> u64 {
+    let mixed = number.wrapping_add(0x9e37_79b9_7f4a_7c15u64)
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9u64)
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11ebu64)
+    mixed ^ (mixed >> 31)
+}
+
+/// `GER#1/t5031/v77309411334/l4294967352/v77309411301`, at the end `none` or `unread` where it came from no known design.
+pub fn conversions_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * CONVERSION_IDS
+    let from: str = match answer.ids[at + 4] { .Number(design) => "v$design", .Nothing => "none", _ => "unread" }
+    "${facts.shared.country_key(holding, slot_in(answer.keys[row]))}/t${number_in(answer.ids[at + 1])}/v${number_in(answer.ids[at + 2])}/l${number_in(answer.ids[at + 3])}/$from"
+}
+/// Seven texts and three pictures. A design that several rows name is looked up once, as the Rust app does.
+pub fn conversions_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 3)
+    for row in rows {
+        let at = row.to_u64() * CONVERSION_IDS
+        facts.shared.name_country(desk, .Some(number_in(answer.ids[at]).to_u32()), tables.hour, facts.shared.CountrySpots { name: .None, tag: .Some(CONVERSION_COUNTRY), paint: .None, art: .None }, mut names)
+        let to = desk.designs().design(tables, desk.holding(), number_in(answer.ids[at + 2]))
+        facts.shared.push_category(to.category, CONVERSION_FACTORY, CONVERSION_CATEGORY_ART, mut names)
+        names.texts[CONVERSION_TYPE].push(.Some(type_text(tables, number_in(answer.ids[at + 1]).to_u32())))
+        match answer.ids[at + 4] {
+            .Number(number) => {
+                let from = desk.designs().design(tables, desk.holding(), number)
+                names.texts[CONVERTED_FROM].push(.Some(from.name))
+                names.arts[CONVERTED_FROM_ART].push(.Some(from.art))
+            }
+            .Said(place) => {
+                names.texts[CONVERTED_FROM].push(.Some(value.not_recorded(answer.sayings[place.to_u64() - 1].reason)))
+                names.arts[CONVERTED_FROM_ART].push(.None)
+            }
+            _ => {
+                names.texts[CONVERTED_FROM].push(.Some(value.not_applicable(value.Reason.of(record.tables.base.NO_STOCK))))
+                names.arts[CONVERTED_FROM_ART].push(.None)
+            }
+        }
+        names.texts[CONVERTED_TO].push(.Some(to.name))
+        names.arts[CONVERTED_TO_ART].push(.Some(to.art))
+    }
+    names
+}
+/// The name of an equipment type by the number of its word, or why it has none.
+fn type_text(tables: facts.kit.Tables, token: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if token == 0 { return unrecorded("Equipment type not recorded") }
+    match word_or_why(tables, token) {
+        .Ok(.Some(word)) => facts.kit.text_of(word)
+        .Ok(.None) => unrecorded("This equipment type's name was not recorded")
+        .Err(why) => unrecorded(why)
+    }
+}

@@ -1,0 +1,24 @@
+/// What belongs to a line of history as a whole and to none of its runs. Whoever opens a recording makes it once for each line.
+namespace facts.all
+
+/// `tenures`: who held which slot from when until when. `commands`: the orders that players gave and the clock they gave them by.
+/// `played`: what these come to for each player and country.
+pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands, pub played: facts.players.Played }
+/// While nothing is known of either. `why`: what a dataset says that rests on one of them.
+pub fn LineFacts.none(why: str) -> LineFacts { LineFacts.of(facts.shared.Tenures.none(why), facts.shared.Commands.none(why)) }
+/// Whether what a dataset tells goes by the orders of players, which stand in no table and in no finding.
+pub fn Dataset.goes_by_orders(dataset: Dataset) -> bool { match dataset { .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => true, _ => false } }
+/// Beside the frames: `played` is a pass over all orders.
+pub fn LineFacts.of(move tenures: facts.shared.Tenures, move commands: facts.shared.Commands) -> LineFacts {
+    let played = facts.players.Played.of(commands)
+    LineFacts { tenures: move tenures, commands: move commands, played }
+}
+/// The tenures of a line, out of what was found in its runs, or nothing while one of them lacks it. Made once a line, never in a frame.
+pub fn tenures_over(found: [Found], line: record.hour.Line) -> Option<facts.shared.Tenures> {
+    let runs: Vec<facts.shared.TenureStretch> = []
+    for stretch in line.stretches {
+        let rows = tenures_of(found, stretch.run)?
+        runs.push(facts.shared.TenureStretch { first: stretch.first, last: stretch.last, rows })
+    }
+    .Some(facts.shared.Tenures.over(runs))
+}

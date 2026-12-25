@@ -1,0 +1,111 @@
+/// Which hours of a table can be told where something of it is damaged. Whoever draws asks for it only after its changes were refused: it
+/// unpacks the epochs of these hours once more.
+namespace facts.sweep
+
+/// `hours`: stretches through which all changes can be read, each from its first hour to its last, in their order. In each the table is whole
+/// wherever the run has values of it, or there in part wherever it has some; hours in which it has none do not end a stretch. `is_damaged`:
+/// the file has more, but what it has is wrong. `lost`: it could not be read just now.
+struct Legible { hours: Vec<(i32, i32)>, is_damaged: bool = false, lost: bool = false }
+/// How a table stands in an hour in which the run has values of it, if it is whole wherever it can be told.
+fn Legible.stand_at(legible: Legible, hour: i32) -> facts.kit.Stand { if legible.hours.any({ own => own.0 <= hour && hour <= own.1 }) { .Complete } else { .Unavailable } }
+
+/// The hours from `first` to `last` in which the run has values of a table and all that is wanted of it can be read: those in which
+/// `facts.kit.read_tables` finds it when it is asked for one of them alone. Fails only when the recording was written anew.
+fn legible(on: record.file.Recording, run: record.file.Run, wanted: facts.kit.Wanted, first: i32, last: i32) -> Legible needs { record.file.Reading } fails { record.file.Refused } {
+    let told = try hours_of(on.container, run.directory, wanted, first, last)
+    match move told {
+        .Ok(own) => own
+        .Err(why) => if why is .Superseded { .. } { fail why } else { Legible { hours: [], lost: true } }
+    }
+}
+priv fn hours_of(container: record.file.Container, run: record.file.RunDirectory, wanted: facts.kit.Wanted, first: i32, last: i32) -> Legible needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return Legible { hours: [] } }
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    if keys_of(container, directory, mut unpacker)? is .None { return Legible { hours: [], is_damaged: true } }
+    let fields: Vec<record.file.Field> = [.Alive]
+    for field in wanted.fields { fields.push(.Value(field.column)) }
+    let columns: Vec<Readable> = []
+    let is_damaged = false
+    for field in fields { if directory.column(field) is .Some(column) { columns.push(readable_in(container, column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) } }
+    // Which rows were read is asked only where the table is there in part.
+    let marks: Vec<Readable> = []
+    if directory.truncatable && directory.column(.Read) is .Some(column) { marks.push(readable_in(container, column, directory.rows(), run.first, (first, last), mut unpacker, mut is_damaged)?) }
+    Legible { hours: stretches_of(directory, columns, marks, first, last), is_damaged }
+}
+/// The stretches of `Legible.hours`, from the hours in which each column can be read, and the marks which rows were read.
+fn stretches_of(directory: record.file.TableDirectory, columns: [Readable], marks: [Readable], first: i32, last: i32) -> Vec<(i32, i32)> {
+    let looked: Vec<i32> = [first]
+    for held in directory.standings { looked.push(held.from) }
+    for own in columns { put_turns(own.stretches, mut looked) }
+    for own in marks { put_turns(own.stretches, mut looked) }
+    let hours: Vec<(i32, i32)> = []
+    let before: facts.kit.Stand = .Unavailable
+    let turns = turns_within(looked, first, last)
+    for at in 0..turns.len() {
+        let hour = turns[at]
+        let stand = facts.kit.stand_of(directory.standing_at(hour))
+        let is_in_part = stand == .InPart || (!stand.has_rows() && before == .InPart)
+        if columns.any({ own => !own.holds(hour) }) || (is_in_part && marks.any({ own => !own.holds(hour) })) { before = .Unavailable; continue }
+        // The changes go on through hours without values, so the table is the same one behind them.
+        if !stand.has_rows() { continue }
+        let end = if at + 1 < turns.len() { turns[at + 1] - 1 } else { last }
+        if stand == before { let count = hours.len(); hours[count - 1].1 = end } else { hours.push((hour, end)) }
+        before = stand
+    }
+    hours
+}
+/// The first hour of each stretch, and the one behind it.
+fn put_turns(stretches: [(i32, i32)], mut hours: Vec<i32>) {
+    for stretch in stretches {
+        hours.push(stretch.0)
+        hours.push(stretch.1.saturating_add(1))
+    }
+}
+/// Those of some hours that lie from `first` to `last`, in their order and each once.
+fn turns_within(hours: [i32], first: i32, last: i32) -> Vec<i32> {
+    let turns: Vec<i32> = [hour for hour in hours if first <= hour && hour <= last]
+    turns.sort()
+    turns.dedup()
+    turns
+}
+
+/// The hours in which a column can be read, as far as an epoch of it reaches into those from `hours.0` to `hours.1`.
+fn readable_in(container: record.file.Container, column: record.file.ColumnDirectory, rows: u64, run_first: i32, hours: (i32, i32), mut unpacker: record.file.Unpacker, mut is_damaged: bool) -> Readable needs { record.file.Reading } fails { record.file.Refused } {
+    // The epoch that answers for the first of the hours may have begun in an earlier year. Where nobody can say which it is, none does.
+    let year = record.file.year_of(run_first, hours.0)
+    let answering = try container.epoch_at(column, run_first, hours.0, mut unpacker)
+    match move answering {
+        .Ok(found) => if found is .Some(place) { year = record.file.year_of(run_first, place.entry.first) }
+        .Err(why) => {
+            if !is_damage(why) { fail why }
+            is_damaged = true
+        }
+    }
+    let readable = Readable.nothing()
+    for own in year..=record.file.year_of(run_first, hours.1) {
+        let told = try container.epochs_of_year(column, run_first, own, mut unpacker)
+        match move told {
+            .Err(why) => {
+                if !is_damage(why) { fail why }
+                is_damaged = true
+                readable.end_before(year_start(run_first, own))
+            }
+            .Ok(epochs) => {
+                let list = move epochs
+                list.entries.retain { entry => entry.last >= hours.0 && entry.first <= hours.1 }
+                let extents: Vec<record.file.Extent> = []
+                for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+                let sections = container.sections(move extents, mut unpacker)
+                // Nobody looks at a row, so nothing is kept of what is heard.
+                let unseen = Looks { count: std.u32.MAX.to_u64(), named: Vec.filled(rows, false) }
+                let heard = hear(sections, column.kind, list, std.i32.MAX, unseen, record.file.Plane.with_capacity(column.kind, 0))?
+                for at in 0..heard.spans.len() {
+                    readable.go_on(heard.spans[at].0, heard.spans[at].1)
+                    if heard.spans[at].1 < list.entries[at].last { is_damaged = true }
+                }
+            }
+        }
+    }
+    readable
+}

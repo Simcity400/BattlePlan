@@ -1,0 +1,140 @@
+/// What players did, on a made-up line: Anna plays Germany (slot 5) in hours 101 to 104, each of which lasts 40 seconds.
+namespace facts.players
+
+priv const TICKS: u64 = 10
+priv const HOUR_LONG: u64 = 400
+/// `paused`: the whole hour. `lost`: nothing was recorded of the hour.
+priv struct Evening { orders: Vec<u64>, unclear: u64 = 0, paused: Option<i32> = .None, lost: Option<i32> = .None, name: str = "Anna" }
+priv fn session_of(evening: Evening) -> facts.shared.SessionOrders {
+    let spans: Vec<facts.shared.ClockSpan> = []
+    let counts: Vec<facts.shared.HourOrders> = []
+    for at in 0..evening.orders.len() {
+        let hour = 101 + at.to_i32()
+        if evening.lost == .Some(hour) { continue }
+        let is_paused = evening.paused == .Some(hour)
+        spans.push(facts.shared.ClockSpan { from: at * HOUR_LONG, to: (at + 1) * HOUR_LONG, hour, paused: is_paused, speed: .Some(3), complete: true })
+        let own = facts.shared.OrderCounts { orders: if is_paused { 0 } else { evening.orders[at] }, paused: if is_paused { evening.orders[at] } else { 0 }, unresolved: if at == 0 { evening.unclear } else { 0 } }
+        counts.push(facts.shared.HourOrders { hour, counts: own, incomplete: false })
+    }
+    let seen = facts.shared.Observation { at: 0, end: evening.orders.len() * HOUR_LONG, country: 1, player: 7, tag: .Some("GER"), name: .Set(evening.name.clone()), counts }
+    facts.shared.SessionOrders {
+        hours: (101, 100 + evening.orders.len().to_i32()), loaded: .None, session: 77, frequency: TICKS, spans, actors: [facts.shared.ActorTimeline { actor: 1, player_id: "anna", observations: [seen] }]
+        unknown_hours: [], paused_unknown_hours: [], clock: [facts.shared.ClockChange { at: 450, hour: 102, control: .Pause, paused: true, speed: .None, complete: true, by: .None }]
+    }
+}
+priv fn played_on(evening: Evening) -> Played {
+    Played.of(facts.shared.Commands.of(true, [session_of(evening)], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }]))
+}
+priv fn at_hour(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+priv fn units_of(answer: facts.kit.Answer) -> Vec<i64> { [column.units[0] for column in answer.figures] }
+priv fn said_beside(answer: facts.kit.Answer, column: u64) -> str { let said = answer.figures[column].said[0]; if said == 0 { "" } else { answer.sayings[said.to_u64() - 1].reason.text().to_owned() } }
+
+test "orders are counted from the first hour of the run, whatever went before" {
+    let played = played_on(Evening { orders: [4, 5, 6, 7] })
+    let answer = apm(played, at_hour(102), 101, .LeftOut)
+    // Nine orders in 80 seconds.
+    assert units_of(answer) == [6_750_000, 9, 0, 80_000_000, 5]
+    assert units_of(apm(played, at_hour(104), 103, .LeftOut)) == [9_750_000, 13, 0, 80_000_000, 5]
+    assert answer.keys == [facts.kit.RowKey { high: 5, low: 0 }] && apm_key(answer.keys[0], false) == "#5"
+    assert apm(played, at_hour(100), 100, .LeftOut).keys.is_empty()
+}
+
+test "an hour of pause counts for nothing or in full" {
+    let played = played_on(Evening { orders: [4, 5, 6], paused: .Some(102) })
+    assert units_of(apm(played, at_hour(103), 101, .LeftOut)) == [7_500_000, 10, 5, 80_000_000, 5]
+    assert units_of(apm(played, at_hour(103), 101, .Counted)) == [7_500_000, 15, 5, 120_000_000, 5]
+}
+
+test "orders that nobody can tell make the sum a lower bound, and hours that nobody saw make it a part" {
+    let unclear = apm(played_on(Evening { orders: [4, 5], unclear: 1 }), at_hour(102), 101, .LeftOut)
+    assert said_beside(unclear, ORDERS) == "1 unconfirmed player order excluded." && unclear.sayings[0].remark == .AtLeast && said_beside(unclear, SECONDS) == ""
+    // The run began an hour before the first that was recorded.
+    let late = apm(played_on(Evening { orders: [4, 5] }), at_hour(102), 100, .LeftOut)
+    assert said_beside(late, ORDERS) == APM_GAP && late.sayings[0].remark == .Partial
+}
+
+test "a jump of the clock between two hours of play makes the totals unknown for runs that have both" {
+    let played = played_on(Evening { orders: [4, 5, 6, 7], lost: .Some(102) })
+    assert said_beside(apm(played, at_hour(103), 101, .LeftOut), RATE) == RATE_UNKNOWN
+    assert units_of(apm(played, at_hour(104), 103, .LeftOut))[1] == 13
+}
+
+/// The last point of the line that is drawn from hour 101 on.
+priv fn last_point(played: Played, last: i32, axis: Axis) -> (i64, str) {
+    let out = facts.kit.Points.new(101, last, .None)
+    put_apm_lines(played, 101, 101, last, .LeftOut, axis, mut out)
+    let answer = out.rows([value.number.Scale.Decimal(3)], at_hour(last))
+    (answer.figures[0].units[0], said_beside(answer, 0))
+}
+test "a point is the rate over the last whole minute" {
+    let played = played_on(Evening { orders: [4, 5, 6, 7] })
+    assert last_point(played, 101, .Real).1.starts_with("Each point is the rate over the last minute of unpaused play")
+    assert last_point(played, 102, .Real) == (6_750i64, "")
+    // The first hour is not needed for a minute any more.
+    assert last_point(played, 103, .Real) == (8_250i64, "")
+    assert last_point(played, 103, .Game) == (9_000i64, "")
+}
+
+test "lines that begin later in the run reach back for their first minute" {
+    let played = played_on(Evening { orders: [4, 5, 6, 7] })
+    let out = facts.kit.Points.new(104, 104, .None)
+    put_apm_lines(played, 101, 104, 104, .LeftOut, .Real, mut out)
+    assert out.rows([value.number.Scale.Decimal(3)], at_hour(104)).figures[0].units == [9_750]
+    // In a run that began there it does not.
+    let own = facts.kit.Points.new(104, 104, .None)
+    put_apm_lines(played, 104, 104, 104, .LeftOut, .Real, mut own)
+    assert own.rows([value.number.Scale.Decimal(3)], at_hour(104)).figures[0].said == [1]
+}
+
+test "players are numbered as they came, and those of one name are told apart" {
+    let played = played_on(Evening { orders: [4, 5] })
+    let answer = player_apm(played, at_hour(102), 101, .LeftOut)
+    assert apm_key(answer.keys[0], true) == "#5:0" && answer.words == ["Anna"]
+    let labels = Played { names: [[NameFrom { hour: 1, name: "Ben" }], [NameFrom { hour: 1, name: "Cora" }], [NameFrom { hour: 1, name: "Dan" }, NameFrom { hour: 9, name: "Ben" }]], ..Played.nothing(.None, true) }
+    assert labels.labels([2, 1, 0], 9) == ["Ben (1)", "Cora", "Ben (2)"] && labels.labels([2, 1, 0], 8) == ["Dan", "Cora", "Ben"]
+}
+
+test "the clock counts what was recorded, and says when some of it is missing" {
+    let whole = clock(played_on(Evening { orders: [4, 5, 6], paused: .Some(102) }), at_hour(103), 101)
+    assert units_of(whole) == [120_000_000, 80_000_000, 40_000_000, 1, 0] && whole.ids == [facts.kit.NameId.Number(1)] && clock_key(whole.keys[0]) == "101"
+    let lacking = clock(played_on(Evening { orders: [4, 5, 6], lost: .Some(102) }), at_hour(103), 101)
+    assert units_of(lacking)[0] == 80_000_000 && said_beside(lacking, CLOCK_RECORDED) == INCOMPLETE && lacking.ids == [facts.kit.NameId.Number(0)]
+    // The line began before anything was recorded.
+    assert clock(played_on(Evening { orders: [4] }), at_hour(101), 90).ids == [facts.kit.NameId.Number(0)]
+    assert clock(played_on(Evening { orders: [4] }), at_hour(99), 90).missing is .Some(_)
+}
+
+test "a session that ended in the first hour of the line counts beside the one that began there" {
+    let short = session_of(Evening { orders: [4] })
+    let next = session_of(Evening { orders: [5, 6] })
+    next.session = 78
+    let commands = facts.shared.Commands.of(true, [short, next], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }])
+    // Nobody tells that the hour is covered, because it is the edge of two sessions.
+    assert !commands.covers(101) && commands.covers(102)
+    let played = Played.of(commands)
+    let whole = clock(played, at_hour(102), 101)
+    assert units_of(whole)[0] == 120_000_000 && whole.ids == [facts.kit.NameId.Number(0)]
+    assert units_of(apm(played, at_hour(102), 101, .LeftOut))[1] == 15
+}
+
+test "a change stands at its time on the campaign's clock, and the hours without a clock are named" {
+    let played = played_on(Evening { orders: [4, 5, 6] })
+    let answer = clock_changes(played, at_hour(103), 101)
+    assert [clock_changes_key(key) for key in answer.keys] == ["77-450-pause"] && units_of(answer) == [102, 45_000_000, 0]
+    assert answer.ids[0] == facts.kit.NameId.Word(0) && answer.words == ["Paused"] && answer.population.refused is .None
+    // It holds until the next hour in which there is something to say: behind the last one that was recorded.
+    assert answer.held.from == 103 && answer.held.until == 104
+    let late = clock_changes(played, at_hour(103), 100)
+    let said: str = if late.population.refused is .Some(why) { why.text().to_owned() } else { "" }
+    assert said.starts_with("Pause and speed were not recorded at ") && said.ends_with(", so changes then are not listed")
+}
+
+test "two sessions that tell the same time cannot be added up" {
+    let one = Region { session: 1, timeline: 0, first: 10, last: 14, from: 0, to: 100, is_complete: true, frequency: 10, recorded: 100, playing: .Some(100), controls: true }
+    assert is_unbroken([one], 10, 14) == .Ok(true) && is_unbroken([one], 9, 14) == .Ok(false)
+    let next = Region { timeline: 1, first: 14, last: 20, from: 100, to: 200, ..one }
+    assert is_unbroken([one, next], 10, 20) == .Ok(true)
+    assert is_unbroken([one, Region { from: 90, ..next }], 10, 20) == .Err(OVERLAP)
+    assert is_unbroken([one, Region { session: 2, from: 0, first: 12, ..next }], 10, 20) == .Err(OVERLAP)
+    assert is_unbroken([one, Region { session: 2, from: 0, ..next }], 10, 20) == .Ok(false)
+}

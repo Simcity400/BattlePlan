@@ -1,0 +1,68 @@
+namespace views.naval
+
+priv fn known_figure(units: i64, decimals: u8) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.from_i64(units, decimals) ?? value.number.Fixed.ZERO) }
+priv fn unread_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+/// The words of a text, with what is said about it behind a bar.
+priv fn words_in(own: value.Value<value.Text>) -> str {
+    let text: str = if own.measured() is .Some(held) { held.text().to_owned() } else { "" }
+    if own.reason() is .Some(why) { "$text|${why.text()}" } else { text }
+}
+
+test "every view says of itself what the pages need, in the order in which it was always asked for" {
+    for view in NAVAL_VIEWS { assert view.sheet().fault() is .None }
+    let names = fn_names(.LossesRace)
+    assert names == ["top", "follow", "countries", "kind", "attribution", "period", "split", "legend", "hidden"]
+    assert fn_names(.LossesLines) == ["top", "follow", "countries", "kind", "attribution", "period", "window", "endLabels", "from", "to", "log", "legend", "hidden"]
+    assert fn_names(.SupremacyTimeline) == ["country", "regions", "laneOrder", "hidden", "window", "legend"] && fn_names(.Minefields) == ["order", "countries", "regions", "legend", "hidden"]
+    assert NavalView.SupremacyShares.sheet().prompt is .Some(prompt) && prompt.words == CHOOSE_SUPREMACY && NavalView.NavalBattles.sheet().prompt is .None
+}
+priv fn fn_names(view: NavalView) -> Vec<str> { [offer.name.clone() for offer in view.sheet().offers] }
+
+test "a share and what is left of the whole" {
+    let sides = share_sides(known_figure(62_500, 3), SHARE_UNREAD)
+    assert sides[0] == known_figure(100, 0) && sides[1] == known_figure(62_500, 3) && sides[2] == known_figure(37_500, 3)
+    assert share_sides(unread_figure("gone"), SHARE_UNREAD)[2].reason() is .Some(why) && why.text() == "gone"
+    assert share_sides(known_figure(101, 0), SHARE_UNREAD)[0].reason() is .Some(range) && range.text() == SHARE_UNREAD
+}
+test "the ships of both sides, or of one with the reason for the other" {
+    assert words_in(ships_words(known_figure(12, 0), known_figure(4, 0))) == "12 / 4" && words_in(ships_words(known_figure(12, 0), unread_figure("gone"))) == "12 Own|gone"
+    assert words_in(ships_words(unread_figure("gone"), known_figure(4, 0))) == "4 Enemy|gone" && words_in(ships_words(unread_figure("first"), unread_figure("second"))) == "|first"
+}
+test "regions that were picked stand first, in the order of the choice, and the others up to a number" {
+    let bars: Vec<SeaBar> = [plain_sea(4), plain_sea(7), plain_sea(9), plain_sea(2)]
+    assert [bar.area for bar in picked_first(bars, [9, 30], .Some(2), { bar => bar.area }, { area => plain_sea(area) })] == [9u32, 30, 4, 7]
+    assert [bar.area for bar in picked_first(bars, [], .None, { bar => bar.area }, { area => plain_sea(area) })] == [4u32, 7, 9, 2]
+}
+priv fn plain_sea(area: u32) -> SeaBar { quiet_sea(area, known_words("Region $area"), known_words("-")) }
+test "chosen countries' mines are added up, unless one of them is not known" {
+    assert chosen_mines([known_figure(5, 1), known_figure(0, 0)]) is .Some(sum) && sum == known_figure(5, 1) && chosen_mines([known_figure(0, 0)]) is .None
+    assert chosen_mines([known_figure(5, 1), unread_figure("gone")]) is .Some(lack) && lack.reason() is .Some(why) && why.text() == "gone"
+    assert words_in(mines_words(known_figure(1, 0))) == "1 mine" && words_in(mines_words(known_figure(125, 1))) == "12.5 mines" && words_in(mines_words(unread_figure("gone"))) == "|gone"
+}
+
+priv fn stretch_of(units: Option<i64>, why: Option<str>, mixed: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone(), is_bound: false, mixed: mixed.clone() } }
+test "a state has a colour, and one of which hours are missing says which it was last" {
+    assert control_tile(stretch_of(.Some(1), .None, .None)) == .Some(widget.lanes.Tile.Category("friendly")) && control_tile(stretch_of(.None, .None, .None)) is .None
+    assert control_tile(stretch_of(.Some(2), .None, .Some("Half of it."))) is .Some(.Level(told)) && told.reason() is .Some(why) && why.text() == "Enemy at its last recorded hour. Half of it."
+    assert control_tile(stretch_of(.Some(9), .None, .None)) is .Some(.Level(odd)) && odd.is_absent() && control_tile(stretch_of(.None, .Some(""), .None)) is .Some(.Level(blank)) && blank.reason() is .Some(words) && words.text() == UNREASONED
+    assert safety_tile(stretch_of(.Some(64_000), .None, .None)) == .Some(widget.lanes.Tile.Level(known_figure(64_000, 3)))
+}
+
+test "rows stand below the row they belong to" {
+    // 0 and 1 are lines, 2 and 4 lie on the second, 3 on the first.
+    let rows = docked_tree([0u32, 1, 2, 3, 4], { row => if row == 3 { .Some(0) } else if row == 2 || row == 4 { .Some(1) } else { .None } })
+    assert [own.0 for own in rows] == [0u32, 3, 1, 2, 4] && rows[1].1 == .Some(0) && rows[2].1 is .None
+}
+test "what is not listed is counted" {
+    let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+    assert withheld_rows(nobody, "refit line") is .None && withheld_rows(value.missing.Population { unplaced: 2, ..nobody.clone() }, "refit line") == .Some("2 refit lines are not listed.")
+    let refused = value.missing.Population { refused: .Some(value.Reason.of("No country")), unplaced: 1, breakdown: .None }
+    assert withheld_rows(refused, "repair port") == .Some("No country (1 repair port).")
+    assert repair_summary(.Some(3), .Some(2), .Some(10)) == .Some("3 Waiting \u{b7} 2 Of 10 Dockyards In Use") && repair_summary(.Some(0), .None, .Some(10)) is .None
+}
+test "a battle was won or lost by the country that led one side of it" {
+    assert battle_state(.AttackerWon, [true, false]).mark == .Won && battle_state(.AttackerWon, [false, true]).mark == .Lost && battle_state(.DefenderWon, [false, true]).mark == .Won
+    assert battle_state(.AttackerWon, [false, false]).mark == .Fill && battle_state(.Ongoing, [true, false]).mark == .Half && battle_state(.Unknown, [true, false]).mark == .Outline
+    assert convoy_tips("Atk", known_figure(0, 0), known_figure(0, 0)).is_empty() && convoy_tips("Atk", known_figure(3, 0), known_figure(0, 0)).len() == 2
+    assert words_in(capitalised(known_words("air attack"))) == "Air attack"
+}

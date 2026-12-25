@@ -1,0 +1,240 @@
+/// What a country did over time, for the views that rest on a history: its spans, cut to the hours in which it had the slot that they are
+/// of, and what can be said of each piece of research from all of its spans together.
+namespace views.research
+
+/// The chosen country in the line. `first`: the first hour that is shown.
+struct Follower { first: i32, hour: i32, stints: Vec<views.shared.CountryStay> }
+/// Whose history a widget shows, from its first hour on: the first question for spans. Fails while no country is chosen, or when it never was,
+/// or when two had its tag.
+///
+/// In a frame: a look at who held what, unless somebody took or left a slot.
+fn followed_country(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Follower needs { facts.kit.Content } fails { views.shared.Fault } {
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
+    let _ = work.spans(0)?
+    let first = views.shared.timeline_first(options, on)
+    if views.shared.trailing_hours(options) is .Some(_) { work.at_this_hour() }
+    Follower { first, hour: on.hour(), stints: work.tenancy[0].stints(country, first, on.hour()) }
+}
+fn Follower.has(follower: Follower, slot: u32) -> bool { follower.stints.any({ stint => stint.slot == slot }) }
+
+/// The spans that reach into the shown hours, by first hour and key. What began before them is only known to have held by then.
+fn shown_from(spans: [facts.kit.Span], first: i32) -> Vec<facts.kit.Span> {
+    let shown: Vec<facts.kit.Span> = [if span.start < first { facts.kit.Span { start: first, held_before: true, ..span } } else { span } for span in spans if (span.end ?? std.i32.MAX) >= first]
+    shown.sort_by_key { span => (span.start, span.key) }
+    shown
+}
+/// The gaps of a history from an hour on.
+fn gaps_from(spans: facts.kit.Spans, first: i32) -> Vec<widget.chart.DarkSpan> {
+    let gaps: Vec<widget.chart.DarkSpan> = []
+    for gap in views.shared.history_gaps(spans) {
+        if (gap.last ?? std.i32.MAX) < first { continue }
+        gaps.push(widget.chart.DarkSpan { first: std.num.max(gap.first, first), ..gap.clone() })
+    }
+    gaps
+}
+
+/// A part of a span in which the country had its slot. `end`: nothing while it goes on.
+@derive(Copy, Eq)
+struct Clipped { start: i32, end: Option<i32>, id: i64, key: u64, lane: u64, held_before: bool, unseen: bool }
+fn Clipped.last(own: Clipped, hour: i32) -> i32 { own.end ?? hour }
+/// Cuts a span to the hours in which the country had this slot. `held_by`: the slot that the span is of.
+fn Follower.clip(follower: Follower, span: facts.kit.Span, held_by: u32) -> Vec<Clipped> {
+    let until = std.num.max(span.end ?? follower.hour, span.start)
+    let parts: Vec<Clipped> = []
+    for stint in follower.stints {
+        if stint.slot != held_by { continue }
+        let (first, last) = (std.num.max(span.start, stint.first), std.num.min(until, stint.last))
+        if first > last { continue }
+        let goes_on = span.end is .None && last >= follower.hour
+        parts.push(Clipped { start: first, end: if goes_on { .None } else { .Some(last) }, id: span.id, key: span.key, lane: span.lane, held_before: span.held_before || first > span.start, unseen: span.unseen && last == until })
+    }
+    parts
+}
+
+/// Puts spans together that a load cut in two: the same technology in the same slot, the same slot watched on, or the same reading, from
+/// one hour to the next.
+fn across_loads(spans: [facts.kit.Span]) -> Vec<facts.kit.Span> {
+    let sorted = spans.to_vec()
+    sorted.sort_by_key { span => (span.key, span.start) }
+    let whole: Vec<facts.kit.Span> = []
+    // A piece of research is named by the hour at which it was seen first: what was joined has the name of its first part.
+    let names: Map<i64, i64> = Map.new()
+    for span in sorted {
+        let at = whole.len()
+        if at > 0 && goes_on(whole[at - 1], span) {
+            if facts.research.spot(span.key) is .Run { .. } { let _ = names.insert(span.id, whole[at - 1].id) }
+            whole[at - 1].end = span.end
+            whole[at - 1].unseen = span.unseen
+            continue
+        }
+        whole.push(span)
+    }
+    for span in mut whole { if facts.research.spot(span.key) is .Ended { .. } { if names.get_cloned(span.id) is .Some(name) { span.id = name } } }
+    whole
+}
+priv fn goes_on(before: facts.kit.Span, span: facts.kit.Span) -> bool {
+    let .Some(end) = before.end else { return false }
+    if before.key != span.key || !span.held_before || end.to_i64() + 1 != span.start.to_i64() { return false }
+    match facts.research.spot(span.key) {
+        .Run { .. } => facts.research.technology_of(before.id) == facts.research.technology_of(span.id)
+        .Covered { .. } => true
+        .Read { .. } => before.lane == span.lane
+        .Ended { .. } => false
+    }
+}
+
+/// How a piece of research stands.
+@derive(Copy, Eq)
+enum ResearchStatus { InProgress, Completed, Switched, Untold }
+/// A piece of research, by its name (`facts.kit.Span.id`). `holder`, `slot`: where it was.
+@derive(Copy)
+struct Assigned { id: i64, holder: u32, slot: u32, is_open: bool }
+/// How it ended. `by`: the first hour in which that was known. `seen`: the last one in which it was told.
+@derive(Copy)
+struct Ended { by: i32, ending: facts.research.Ending, seen: i32 }
+/// Everything that was worked on, and how it ended. `by_technology`: the names of the pieces of a technology, so that what went before one is
+/// found without a look at all others.
+struct Journal { works: Map<i64, Assigned>, endings: Map<i64, Ended>, by_technology: Map<u64, Vec<i64>> }
+fn Journal.new() -> Journal { Journal { works: Map.new(), endings: Map.new(), by_technology: Map.new() } }
+fn Journal.note(mut journal: Journal, span: facts.kit.Span) {
+    match facts.research.spot(span.key) {
+        .Run { holder, slot } => {
+            let own = journal.works.get_cloned(span.id) ?? Assigned { id: span.id, holder, slot, is_open: false }
+            if !journal.works.contains(span.id) {
+                let technology = facts.research.technology_of(span.id)
+                let named: Vec<i64> = journal.by_technology.remove(technology) ?? []
+                named.push(span.id)
+                let _ = journal.by_technology.insert(technology, named)
+            }
+            let _ = journal.works.insert(span.id, Assigned { is_open: own.is_open || span.end is .None, ..own })
+        }
+        .Ended { .. } => {
+            let .Some(ending) = facts.research.Ending.of(span.lane) else { return }
+            let own = journal.endings.get_cloned(span.id) ?? Ended { by: span.start, ending, seen: span.start }
+            own.by = std.num.min(own.by, span.start)
+            if span.start >= own.seen { own = Ended { by: own.by, ending, seen: span.start } }
+            let _ = journal.endings.insert(span.id, own)
+        }
+        .Covered { .. } | .Read { .. } => {}
+    }
+}
+fn Journal.status(journal: Journal, id: i64) -> ResearchStatus {
+    if journal.endings.get_cloned(id) is .Some(ended) { return match ended.ending.outcome { .Completed => .Completed, .Switched => .Switched, .Unknown => .Untold } }
+    if journal.works.get_cloned(id) is .Some(own) { if own.is_open { return .InProgress } }
+    .Untold
+}
+fn Journal.ended_by(journal: Journal, id: i64) -> Option<i32> { if journal.endings.get_cloned(id) is .Some(ended) { .Some(ended.by) } else { .None } }
+/// Whether the day on which it began is exact.
+fn Journal.began_exactly(journal: Journal, id: i64) -> bool { if journal.endings.get_cloned(id) is .Some(ended) { ended.ending.start_exact } else { false } }
+/// Where a technology was begun that was moved from one slot to another: the name of its first piece and that slot. Nothing when it stayed, or
+/// came back.
+fn Journal.origin(journal: Journal, id: i64) -> Option<(i64, u32)> {
+    let own = journal.works.get_cloned(id)?
+    let others: Vec<i64> = journal.by_technology.get_cloned(facts.research.technology_of(id)) ?? []
+    let after = id
+    let origin: Option<(i64, u32)> = .None
+    loop {
+        let before: Option<Assigned> = .None
+        for other in others {
+            if facts.research.first_observed(other) >= facts.research.first_observed(after) { continue }
+            let .Some(work) = journal.works.get_cloned(other) else { continue }
+            if work.holder != own.holder { continue }
+            let is_later = if before is .Some(held) { facts.research.first_observed(other) > facts.research.first_observed(held.id) } else { true }
+            if is_later { before = .Some(work) }
+        }
+        let .Some(work) = before else { break }
+        let .Some(ended) = journal.endings.get_cloned(work.id) else { break }
+        if ended.ending.outcome != .Switched || ended.by > facts.research.first_observed(after) { break }
+        after = work.id
+        origin = .Some((work.id, work.slot))
+    }
+    if origin is .Some(first) { if first.1 != own.slot { return origin } }
+    .None
+}
+fn day_number(hour: i32) -> i32 { game.number.div_euclid_i32(hour, 24) }
+/// How many days it took, when both days are exact.
+fn Journal.took(journal: Journal, id: i64) -> Option<i32> {
+    let ended = journal.endings.get_cloned(id)?
+    if ended.ending.outcome != .Completed || !ended.ending.end_exact { return .None }
+    let began = if journal.origin(id) is .Some(first) { first.0 } else { id }
+    if journal.began_exactly(began) { .Some(day_number(ended.by) - day_number(facts.research.first_observed(began))) } else { .None }
+}
+
+/// Hours in which something was so, both ends included.
+@derive(Copy)
+struct Stretch<T> { first: i32, last: i32, of: T }
+/// A part of a run in which the reading beside it stayed the same. `is_first`, `is_last`: of the run's parts.
+@derive(Copy)
+struct Piece<T> { start: i32, end: Option<i32>, is_first: bool, is_last: bool, reading: Option<T> }
+/// Cuts a run where a reading begins or ends, so that each part says what was read in it.
+fn pieces<T: std.Copy>(start: i32, end: Option<i32>, reads: [Stretch<T>], hour: i32) -> Vec<Piece<T>> {
+    let reach = end ?? hour
+    let cuts: Vec<Stretch<T>> = [Stretch { first: std.num.max(read.first, start), last: std.num.min(read.last, reach), of: read.of.clone() } for read in reads if std.num.max(read.first, start) <= std.num.min(read.last, reach)]
+    cuts.sort_by_key { cut => cut.first }
+    let parts: Vec<(i32, i32, Option<T>)> = []
+    let from = start
+    for cut in cuts {
+        if cut.first > from { parts.push((from, cut.first - 1, .None)) }
+        if cut.last >= std.num.max(cut.first, from) { parts.push((std.num.max(cut.first, from), cut.last, .Some(cut.of.clone()))) }
+        from = std.num.max(from, cut.last.saturating_add(1))
+    }
+    if from <= reach { parts.push((from, reach, .None)) }
+    let count = parts.len()
+    [Piece { start: parts[at].0, end: if at + 1 < count || end is .Some(_) { .Some(parts[at].1) } else { .None }, is_first: at == 0, is_last: at + 1 == count, reading: parts[at].2.clone() } for at in 0..count]
+}
+
+/// The hours of a stretch in which nothing of `taken` is. `taken`: by first hour.
+fn without(stretch: (i32, i32), taken: [(i32, i32)]) -> Vec<(i32, i32)> {
+    let (from, to) = stretch
+    let left: Vec<(i32, i32)> = []
+    for own in taken {
+        if own.1 < from || own.0 > to { continue }
+        if own.0 > from { left.push((from, own.0 - 1)) }
+        from = std.num.max(from, own.1.saturating_add(1))
+        if from > to { return left }
+    }
+    left.push((from, to))
+    left
+}
+/// The rows of an answer by number, with the names of those that were asked: technologies and the definitions of projects. `refused`: why
+/// there are none.
+struct Numbered { rows: Vec<u64>, names: facts.kit.Names, refused: Option<str>, source: str }
+fn Numbered.place(numbered: Numbered, number: u64) -> Option<u64> {
+    if numbered.refused is .Some(_) { return .None }
+    let at = numbered.rows.view_of().partition_point({ own => own < number })
+    if at < numbered.rows.len() && numbered.rows[at] == number { .Some(at) } else { .None }
+}
+/// What one is called, or why it has no name here.
+fn Numbered.name(numbered: Numbered, number: u64) -> value.Value<value.Text> {
+    if numbered.refused is .Some(why) { return value.not_recorded(value.Reason.of(why)) }
+    if numbered.place(number) is .Some(at) { views.shared.text_at(numbered.names, 0, at, "This recording does not hold this name.") } else { value.not_recorded(value.Reason.of("${numbered.source} holds no name for this line at this hour.")) }
+}
+fn Numbered.art(numbered: Numbered, number: u64) -> Option<value.Art> { if numbered.place(number) is .Some(at) { numbered.names.arts[0][at].clone() } else { .None } }
+fn Numbered.paint(numbered: Numbered, number: u64) -> Option<widget.core.Paint> {
+    let at = numbered.place(number)?
+    if numbered.names.paints[0][at] is .Some(own) { views.shared.data_paint(.Some(views.shared.paint_of(own))) } else { .None }
+}
+fn Numbered.text(numbered: Numbered, text: u64, number: u64) -> Option<value.Value<value.Text>> { if numbered.place(number) is .Some(at) { numbered.names.texts[text][at].clone() } else { .None } }
+/// Names some rows of question `ask`, whose keys are numbers in rising order. `wanted`: which, in any order; one that has no row is left out.
+fn numbered(on: views.shared.Ground, mut work: views.shared.Work, ask: u64, source: str, wanted: [u64]) -> Numbered needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let refused: Option<str> = match work.answer_or_why(ask) { .Ok(_) => .None, .Err(why) => .Some(why.why.clone()) }
+    if refused is .Some(_) { return Numbered { rows: [], names: facts.kit.Names.of(0, 0), refused, source: source.clone() } }
+    let numbers = wanted.to_vec()
+    numbers.sort()
+    numbers.dedup()
+    let (rows, places) = numbered_rows(work.answer(ask)?, numbers)
+    let names = views.shared.Work.names(on, mut work, ask, places)?
+    Numbered { rows, names, refused: .None, source: source.clone() }
+}
+priv fn numbered_rows(answer: facts.kit.Answer, numbers: [u64]) -> (Vec<u64>, Vec<u32>) {
+    let (rows, places): (Vec<u64>, Vec<u32>) = ([], [])
+    for number in numbers {
+        let at = answer.keys.view_of().partition_point({ key => key.low < number })
+        if at < answer.keys.len() && answer.keys[at].low == number {
+            rows.push(number)
+            places.push(at.to_u32())
+        }
+    }
+    (rows, places)
+}
