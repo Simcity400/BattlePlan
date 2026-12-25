@@ -1769,6 +1769,718 @@ def verify(spec, images, reference, written, promoted_from=None):
     return failed
 
 
+NATIVE_HOTFIX_SHA = "a81f82331a2b3a46e8d47546deadffbc5f4fdb4990dfb3cce7fe14589ed7e297"
+NATIVE_MOVED = (
+    (0x00a376a0, 0x01171660, 0x30),
+    (0x01171660, 0x0119ff60, 0x40),
+    (0x0119ff60, 0x01d0c640, 0x60),
+    (0x01d0c640, 0x021b15c0, 0x90),
+    (0x021b15c0, 0x02f35dd0, 0xd0),
+    (0x02f35dd0, 0x0368effe, 0xe0),
+)
+NATIVE_GROWN = (0x021b1004, 0x94)
+NATIVE_REG64 = {
+    reg: canon
+    for canon, aliases in (
+        (x86.X86_REG_RAX, (x86.X86_REG_RAX, x86.X86_REG_EAX, x86.X86_REG_AX, x86.X86_REG_AL, x86.X86_REG_AH)),
+        (x86.X86_REG_RBX, (x86.X86_REG_RBX, x86.X86_REG_EBX, x86.X86_REG_BX, x86.X86_REG_BL, x86.X86_REG_BH)),
+        (x86.X86_REG_RCX, (x86.X86_REG_RCX, x86.X86_REG_ECX, x86.X86_REG_CX, x86.X86_REG_CL, x86.X86_REG_CH)),
+        (x86.X86_REG_RDX, (x86.X86_REG_RDX, x86.X86_REG_EDX, x86.X86_REG_DX, x86.X86_REG_DL, x86.X86_REG_DH)),
+        (x86.X86_REG_RSI, (x86.X86_REG_RSI, x86.X86_REG_ESI, x86.X86_REG_SI, x86.X86_REG_SIL)),
+        (x86.X86_REG_RDI, (x86.X86_REG_RDI, x86.X86_REG_EDI, x86.X86_REG_DI, x86.X86_REG_DIL)),
+        (x86.X86_REG_RBP, (x86.X86_REG_RBP, x86.X86_REG_EBP, x86.X86_REG_BP, x86.X86_REG_BPL)),
+        (x86.X86_REG_RSP, (x86.X86_REG_RSP, x86.X86_REG_ESP, x86.X86_REG_SP, x86.X86_REG_SPL)),
+        (x86.X86_REG_R8, (x86.X86_REG_R8, x86.X86_REG_R8D, x86.X86_REG_R8W, x86.X86_REG_R8B)),
+        (x86.X86_REG_R9, (x86.X86_REG_R9, x86.X86_REG_R9D, x86.X86_REG_R9W, x86.X86_REG_R9B)),
+        (x86.X86_REG_R10, (x86.X86_REG_R10, x86.X86_REG_R10D, x86.X86_REG_R10W, x86.X86_REG_R10B)),
+        (x86.X86_REG_R11, (x86.X86_REG_R11, x86.X86_REG_R11D, x86.X86_REG_R11W, x86.X86_REG_R11B)),
+        (x86.X86_REG_R12, (x86.X86_REG_R12, x86.X86_REG_R12D, x86.X86_REG_R12W, x86.X86_REG_R12B)),
+        (x86.X86_REG_R13, (x86.X86_REG_R13, x86.X86_REG_R13D, x86.X86_REG_R13W, x86.X86_REG_R13B)),
+        (x86.X86_REG_R14, (x86.X86_REG_R14, x86.X86_REG_R14D, x86.X86_REG_R14W, x86.X86_REG_R14B)),
+        (x86.X86_REG_R15, (x86.X86_REG_R15, x86.X86_REG_R15D, x86.X86_REG_R15W, x86.X86_REG_R15B)),
+    )
+    for reg in aliases
+}
+NATIVE_CALLER_SAVED = frozenset((
+    x86.X86_REG_RAX, x86.X86_REG_RCX, x86.X86_REG_RDX, x86.X86_REG_RSI,
+    x86.X86_REG_RDI, x86.X86_REG_R8, x86.X86_REG_R9, x86.X86_REG_R10, x86.X86_REG_R11,
+))
+
+
+def native_hotfix_address(first):
+    """Map a 1.20.2.0 native address to 1.20.2.1, matching exe.linux.Layout.Hotfix.address."""
+    if first == NATIVE_GROWN[0]:
+        return first + NATIVE_GROWN[1]
+    for start, end, delta in NATIVE_MOVED:
+        if start <= first < end:
+            return first + delta
+    return first
+
+
+def native_hotfix_to_initial(address):
+    """Invert native_hotfix_address; returns None if address falls in a hotfix-inserted gap."""
+    if address == NATIVE_GROWN[0] + NATIVE_GROWN[1]:
+        return NATIVE_GROWN[0]
+    if address < NATIVE_MOVED[0][0]:
+        return address
+    for start, end, delta in NATIVE_MOVED:
+        if start + delta <= address < end + delta:
+            candidate = address - delta
+            return candidate if native_hotfix_address(candidate) == address else None
+    if address >= NATIVE_MOVED[-1][1] + NATIVE_MOVED[-1][2]:
+        return address
+    return None
+
+
+def elf_windows_name(mangled):
+    """Itanium ABI class name to MSVC RTTI name, matching exe.elf.windows_name."""
+    at, end = 0, len(mangled)
+    if end > 0 and mangled[0] == "N":
+        if end < 2 or mangled[-1] != "E":
+            return None
+        at, end = 1, end - 1
+    parts = []
+    while at < end:
+        length = 0
+        while at < end and mangled[at].isdigit():
+            length = length * 10 + (ord(mangled[at]) - ord("0"))
+            if length > end:
+                return None
+            at += 1
+        if length == 0 or length > end - at:
+            return None
+        part = mangled[at:at + length]
+        if any(ord(ch) >= 0x80 for ch in part):
+            return None
+        parts.append(part)
+        at += length
+        if at < end and mangled[at] == "I":
+            return None
+    if not parts:
+        return None
+    return ".?AV" + "@".join(reversed(parts)) + "@@"
+
+
+class ElfImage:
+    """A 64-bit x86-64 ELF executable with its .eh_frame functions, stretches and vtables."""
+
+    def __init__(self, raw):
+        if not raw.startswith(b"\x7fELF\x02\x01\x01") or len(raw) < 64:
+            raise ValueError("not a 64-bit little-endian ELF file")
+        self.raw = raw
+        self.sha256 = hashlib.sha256(raw).hexdigest()
+        self.is_hotfix = self.sha256 == NATIVE_HOTFIX_SHA
+        shoff = struct.unpack_from("<Q", raw, 40)[0]
+        shentsize, shnum, shstrndx = struct.unpack_from("<HHH", raw, 58)
+        shstr_off, shstr_size = struct.unpack_from("<QQ", raw, shoff + shstrndx * shentsize + 24)
+        shstr = raw[shstr_off:shstr_off + shstr_size]
+        self.sections = {}
+        self.exec_ranges = []
+        for i in range(shnum):
+            at = shoff + i * shentsize
+            sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", raw, at)
+            name = shstr[sh_name:shstr.index(b"\0", sh_name)].decode("utf-8", errors="replace")
+            self.sections[name] = (sh_addr, sh_offset, sh_size, sh_type, sh_flags)
+            if (sh_flags & 2) and (sh_flags & 4) and sh_type != 8 and sh_size > 0:
+                self.exec_ranges.append((sh_addr, sh_addr + sh_size, sh_offset))
+        self.exec_ranges.sort()
+        self.md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+        self.md.detail = True
+        self.functions = self._parse_eh_frame()
+        self.func_starts = [start for start, _ in self.functions]
+        self.func_ends = {start: end for start, end in self.functions}
+        self.stretches = self._stretches()
+        self.by_len = collections.defaultdict(list)
+        for start, end in self.stretches:
+            self.by_len[end - start].append(start)
+        self._hashes = {}
+        self._tables = None
+
+    def vaddr_to_offset(self, va):
+        for addr, off, size, stype, flags in self.sections.values():
+            if stype != 8 and (flags & 2) and addr <= va < addr + size:
+                return off + (va - addr)
+        return None
+
+    def u64(self, va):
+        off = self.vaddr_to_offset(va)
+        return struct.unpack_from("<Q", self.raw, off)[0] if off is not None and off + 8 <= len(self.raw) else None
+
+    def cstring(self, va, limit=512):
+        off = self.vaddr_to_offset(va)
+        if off is None:
+            return None
+        end = self.raw.find(b"\0", off, off + limit)
+        return self.raw[off:end].decode("utf-8", errors="replace") if end >= 0 else None
+
+    def to_initial(self, address):
+        return native_hotfix_to_initial(address) if self.is_hotfix else address
+
+    def _parse_eh_frame(self):
+        if ".eh_frame_hdr" not in self.sections or ".eh_frame" not in self.sections:
+            return []
+        hdr_addr, hdr_off, hdr_size, _, _ = self.sections[".eh_frame_hdr"]
+        eh_addr, eh_off, eh_size, _, _ = self.sections[".eh_frame"]
+        table = self.raw[hdr_off:hdr_off + hdr_size]
+        frames = self.raw[eh_off:eh_off + eh_size]
+        if len(table) < 12 or table[0] != 1 or (table[1] & 0x0f) != 0x0b or table[2] != 0x03 or table[3] != 0x3b:
+            return []
+        count = min(struct.unpack_from("<I", table, 8)[0], (len(table) - 12) // 8)
+        forms = {}
+
+        def behind_uleb(at):
+            while at < len(frames):
+                if (frames[at] & 0x80) == 0:
+                    return at + 1
+                at += 1
+            return None
+
+        def form_of(at):
+            if at + 9 > len(frames) or struct.unpack_from("<I", frames, at + 4)[0] != 0:
+                return None
+            frm = at + 9
+            end = frames.find(b"\0", frm)
+            if end < 0 or end == frm or frames[frm] != ord("z"):
+                return None
+            nxt = behind_uleb(end + 1)
+            nxt = behind_uleb(nxt) if nxt is not None else None
+            if nxt is None:
+                return None
+            nxt = nxt + 1 if frames[at + 8] == 1 else behind_uleb(nxt)
+            nxt = behind_uleb(nxt) if nxt is not None else None
+            if nxt is None:
+                return None
+            for letter in frames[frm + 1:end]:
+                if nxt >= len(frames):
+                    return None
+                form = frames[nxt]
+                if letter == ord("R"):
+                    return form
+                if letter == ord("L"):
+                    nxt += 1
+                elif letter == ord("P"):
+                    kind = form & 0x0f
+                    nxt += 5 if kind in (0x03, 0x0b) else (3 if kind in (0x02, 0x0a) else 9)
+                elif letter not in (ord("S"), ord("B")):
+                    return None
+            return None
+
+        found = []
+        for i in range(count):
+            s_rel, f_rel = struct.unpack_from("<ii", table, 12 + i * 8)
+            start = hdr_addr + s_rel
+            at = hdr_addr + f_rel - eh_addr
+            if start < 0 or at < 0 or at + 8 > len(frames):
+                continue
+            back = struct.unpack_from("<I", frames, at + 4)[0]
+            if back == 0 or back > at + 4:
+                continue
+            shared = at + 4 - back
+            if shared not in forms:
+                forms[shared] = form_of(shared)
+            form = forms[shared]
+            if form is None or (form & 0xf0) != 0x10:
+                continue
+            is_short = (form & 0x0f) == 0x0b
+            if not is_short and (form & 0x0f) != 0x0c:
+                continue
+            sz = 4 if is_short else 8
+            if at + 8 + sz * 2 > len(frames):
+                continue
+            dist = struct.unpack_from("<i" if is_short else "<q", frames, at + 8)[0]
+            if ((dist + eh_addr + at + 8) & U64) != (start & U64):
+                continue
+            length = struct.unpack_from("<I" if is_short else "<Q", frames, at + 8 + sz)[0]
+            if 0 < length <= 0xffffffff and start + length <= 0xffffffff:
+                found.append((start, start + length))
+        found.sort()
+        kept = []
+        for start, end in found:
+            if start >= end or not any(a <= start and end <= b for a, b, _ in self.exec_ranges):
+                continue
+            if kept and kept[-1][1] > start:
+                continue
+            kept.append((start, end))
+        return kept
+
+    def _stretches(self):
+        out = []
+        for a, b, _ in self.exec_ranges:
+            at = a
+            idx = bisect.bisect_right(self.func_starts, at)
+            if idx > 0 and self.functions[idx - 1][1] > at:
+                idx -= 1
+            while at < b:
+                if idx < len(self.functions) and self.functions[idx][0] == at:
+                    end = min(b, self.functions[idx][1])
+                    out.append((at, end))
+                    at = end
+                    idx += 1
+                else:
+                    nxt = min(b, self.functions[idx][0]) if idx < len(self.functions) else b
+                    out.append((at, nxt))
+                    at = nxt
+        return out
+
+    def function_at(self, rva):
+        i = bisect.bisect_right(self.func_starts, rva) - 1
+        if i >= 0 and self.functions[i][0] <= rva < self.functions[i][1]:
+            return self.functions[i]
+        return None
+
+    def tables(self):
+        """Every vtable in .data.rel.ro as (vtable, offset, class, cname), matching exe.elf.tables_of."""
+        if self._tables is not None:
+            return self._tables
+        if ".data.rel.ro" not in self.sections or ".text" not in self.sections or ".rodata" not in self.sections:
+            self._tables = []
+            return self._tables
+        relro_addr, relro_off, relro_size, _, _ = self.sections[".data.rel.ro"]
+        text_addr, _, text_size, _, _ = self.sections[".text"]
+        rodata_addr, _, rodata_size, _, _ = self.sections[".rodata"]
+        relro = self.raw[relro_off:relro_off + relro_size]
+        found = []
+        at = 16
+        while at + 8 <= len(relro):
+            back = struct.unpack_from("<q", relro, at - 16)[0]
+            cls = struct.unpack_from("<Q", relro, at - 8)[0]
+            first = struct.unpack_from("<Q", relro, at)[0]
+            if (text_addr <= first < text_addr + text_size
+                    and relro_addr <= cls < relro_addr + relro_size
+                    and -0xffffffff <= back <= 0):
+                name_ptr = self.u64(cls + 8)
+                if name_ptr is not None and rodata_addr <= name_ptr < rodata_addr + rodata_size:
+                    cname = self.cstring(name_ptr)
+                    if cname is not None:
+                        found.append((relro_addr + at, -back, cls, cname))
+            at += 8
+        self._tables = found
+        return found
+
+    def slots_of(self, vt):
+        """Code pointers in the vtable beginning at vt."""
+        text_addr, _, text_size, _, _ = self.sections[".text"]
+        out = []
+        while len(out) < 256:
+            ptr = self.u64(vt + 8 * len(out))
+            if ptr is None or not (text_addr <= ptr < text_addr + text_size):
+                break
+            out.append(ptr)
+        return out
+
+    def code_hash(self, start, end):
+        """Stretch hash matching blood/pkg/exe/linux/finder.blood code_hash."""
+        key = (start, end)
+        if key in self._hashes:
+            return self._hashes[key]
+        off = self.vaddr_to_offset(start)
+        code = self.raw[off:off + (end - start)]
+        plain = bytearray(code)
+        at = 0
+        while at < len(code):
+            insn = next(self.md.disasm(code[at:at + 15], start + at, 1), None)
+            if insn is None:
+                break
+            for op in insn.operands:
+                if op.type == x86.X86_OP_MEM and op.mem.base == x86.X86_REG_RIP:
+                    for j in range(insn.disp_offset, min(insn.disp_offset + 4, len(plain) - at)):
+                        plain[at + j] = 0
+            if ((x86.X86_GRP_JUMP in insn.groups or x86.X86_GRP_CALL in insn.groups)
+                    and insn.operands and insn.operands[0].type == x86.X86_OP_IMM and insn.imm_size == 4):
+                target = insn.operands[0].imm
+                if target < start or target >= end:
+                    for j in range(insn.imm_offset, min(insn.imm_offset + 4, len(plain) - at)):
+                        plain[at + j] = 0
+            at += insn.size
+        value = struct.unpack_from("<Q", hashlib.sha256(plain).digest(), 0)[0]
+        self._hashes[key] = value
+        return value
+
+    def referencing_leas(self, targets):
+        """{target: set(func_start)} for .text LEA instructions whose RIP-relative target is in targets."""
+        if not targets or ".text" not in self.sections:
+            return {}
+        text_addr, text_off, text_size, _, _ = self.sections[".text"]
+        tbytes = np.frombuffer(self.raw[text_off:text_off + text_size], dtype=np.uint8)
+        d = (tbytes[:-3].astype(np.int64)
+             | (tbytes[1:-2].astype(np.int64) << 8)
+             | (tbytes[2:-1].astype(np.int64) << 16)
+             | (tbytes[3:].astype(np.int64) << 24))
+        d = np.where(d >= (1 << 31), d - (1 << 32), d)
+        pos = np.arange(text_addr, text_addr + len(d), dtype=np.int64)
+        want = np.array(sorted(targets), dtype=np.int64)
+        candidates = collections.defaultdict(list)
+        for extra in (0, 1, 2, 4):
+            tgt = pos + 4 + extra + d
+            for idx in np.nonzero(np.isin(tgt, want))[0]:
+                candidates[int(pos[idx])].append((extra, int(tgt[idx])))
+        out = collections.defaultdict(set)
+        for p, pairs in candidates.items():
+            fn = self.function_at(p)
+            if fn is None:
+                continue
+            fs, fe = fn
+            for extra, target in pairs:
+                end = p + 4 + extra
+                if end > fe:
+                    continue
+                for length in range(15, 4, -1):
+                    start = end - length
+                    if start < fs or start > p:
+                        continue
+                    off = text_off + (start - text_addr)
+                    insn = next(self.md.disasm(self.raw[off:off + length], start, 1), None)
+                    if insn is not None and insn.size == length:
+                        for op in insn.operands:
+                            if (op.type == x86.X86_OP_MEM and op.mem.base == x86.X86_REG_RIP
+                                    and start + length + op.mem.disp == target):
+                                if insn.id == x86.X86_INS_LEA:
+                                    out[target].add(fs)
+                                break
+                        break
+        return out
+
+
+def analyze_native_witness(elf, start, end, vt):
+    """Verify with register tracking whether [start, end) stores vt and which object field offsets it touches."""
+    off = elf.vaddr_to_offset(start)
+    insns = list(elf.md.disasm(elf.raw[off:off + (end - start)], start))
+    reg_const = {}
+    reg_this = {x86.X86_REG_RDI: 0}
+    stores = []
+    obj_bases = set()
+    stack_bases = set()
+    mem_by_reg = collections.defaultdict(set)
+    stack_disps = set()
+    fields_on_this = set()
+    calls = 0
+    for insn in insns:
+        ops = insn.operands
+        if x86.X86_GRP_CALL in insn.groups:
+            calls += 1
+        if insn.id == x86.X86_INS_MOV and len(ops) == 2 and ops[0].type == x86.X86_OP_MEM and ops[1].type == x86.X86_OP_REG:
+            src_reg = NATIVE_REG64.get(ops[1].reg)
+            if src_reg is not None and reg_const.get(src_reg) == vt:
+                base = NATIVE_REG64.get(ops[0].mem.base)
+                is_this = base in reg_this
+                obj_off = (reg_this[base] + ops[0].mem.disp) if is_this else ops[0].mem.disp
+                stores.append((insn.address, base, ops[0].mem.disp, is_this, obj_off))
+                if base in (x86.X86_REG_RBP, x86.X86_REG_RSP):
+                    stack_bases.add((base, ops[0].mem.disp))
+                elif base and base != x86.X86_REG_RIP:
+                    obj_bases.add(base)
+        for op in ops:
+            if op.type == x86.X86_OP_MEM:
+                base = NATIVE_REG64.get(op.mem.base)
+                if base in reg_this:
+                    disp = reg_this[base] + op.mem.disp
+                    if 0 < disp < 0x10000:
+                        fields_on_this.add(disp)
+                if base in (x86.X86_REG_RBP, x86.X86_REG_RSP):
+                    stack_disps.add((base, op.mem.disp))
+                elif base and base != x86.X86_REG_RIP and 0 < op.mem.disp < 0x10000:
+                    mem_by_reg[base].add(op.mem.disp)
+        if x86.X86_GRP_CALL in insn.groups:
+            for reg in NATIVE_CALLER_SAVED:
+                reg_const.pop(reg, None)
+                reg_this.pop(reg, None)
+            continue
+        if insn.id == x86.X86_INS_LEA and len(ops) == 2 and ops[0].type == x86.X86_OP_REG and ops[1].type == x86.X86_OP_MEM:
+            dst = NATIVE_REG64.get(ops[0].reg)
+            if dst:
+                if ops[1].mem.base == x86.X86_REG_RIP:
+                    reg_const[dst] = insn.address + insn.size + ops[1].mem.disp
+                    reg_this.pop(dst, None)
+                elif ops[1].mem.index == 0:
+                    base = NATIVE_REG64.get(ops[1].mem.base)
+                    if base in reg_const:
+                        reg_const[dst] = reg_const[base] + ops[1].mem.disp
+                    else:
+                        reg_const.pop(dst, None)
+                    if base in reg_this:
+                        reg_this[dst] = reg_this[base] + ops[1].mem.disp
+                    else:
+                        reg_this.pop(dst, None)
+                else:
+                    reg_const.pop(dst, None)
+                    reg_this.pop(dst, None)
+            continue
+        if insn.id == x86.X86_INS_ADD and len(ops) == 2 and ops[0].type == x86.X86_OP_REG and ops[1].type == x86.X86_OP_IMM:
+            dst = NATIVE_REG64.get(ops[0].reg)
+            if dst:
+                if dst in reg_const:
+                    reg_const[dst] += ops[1].imm
+                if dst in reg_this:
+                    reg_this[dst] += ops[1].imm
+            continue
+        if insn.id == x86.X86_INS_MOV and len(ops) == 2 and ops[0].type == x86.X86_OP_REG and ops[1].type == x86.X86_OP_REG:
+            dst = NATIVE_REG64.get(ops[0].reg)
+            src = NATIVE_REG64.get(ops[1].reg)
+            if dst:
+                if src in reg_const:
+                    reg_const[dst] = reg_const[src]
+                else:
+                    reg_const.pop(dst, None)
+                if src in reg_this:
+                    reg_this[dst] = reg_this[src]
+                else:
+                    reg_this.pop(dst, None)
+            continue
+        if ops and ops[0].type == x86.X86_OP_REG and insn.id not in (x86.X86_INS_CMP, x86.X86_INS_TEST, x86.X86_INS_PUSH):
+            dst = NATIVE_REG64.get(ops[0].reg)
+            if dst:
+                reg_const.pop(dst, None)
+                reg_this.pop(dst, None)
+    fields = set(fields_on_this) if any(s[3] for s in stores) else set()
+    if not fields and obj_bases:
+        for base in obj_bases:
+            fields |= mem_by_reg[base]
+    if not fields and stack_bases:
+        for base, origin in stack_bases:
+            for sbase, sdisp in stack_disps:
+                if sbase == base and 0 < sdisp - origin < 0x200:
+                    fields.add(sdisp - origin)
+    if not stores:
+        fields = set(fields_on_this)
+    return {"stores": stores, "fields": sorted(fields), "calls": calls}
+
+
+def veto_vtables_from_generated(rust_path=OUTPUT):
+    """Parse veto vtable keys from crates/engine-sites/src/generated.rs."""
+    text = open(rust_path, encoding="utf-8").read()
+    vtables = []
+    for match in re.finditer(
+            r"Vtable \{ name: (0x[0-9a-f]+), offset: (\d+), slots: (\d+), witnesses: \((\d+), (\d+)\), veto: (true|false) \}",
+            text):
+        vtables.append({
+            "index": len(vtables),
+            "name_hash": int(match[1], 16),
+            "offset": int(match[2]),
+            "slots": int(match[3]),
+            "veto": match[6] == "true",
+        })
+    keys = {}
+    for match in re.finditer(r'Key \{ rva: (0x[0-9a-f]+), name: "([^"]*)", kind: Kind::Vtable\((\d+)\) \}', text):
+        keys[int(match[3])] = (int(match[1], 16), match[2])
+    out = []
+    for v in vtables:
+        if v["veto"] and v["index"] in keys:
+            rva, name = keys[v["index"]]
+            out.append({"key": rva, "key_name": name, "name_hash": v["name_hash"], "offset": v["offset"], "slots": v["slots"]})
+    return out
+
+
+def read_sites_tsv(path):
+    """Read blood/pkg/exe/linux/sites.tsv into (header, rows)."""
+    lines = open(path, encoding="utf-8").read().splitlines()
+    return lines[0], [line.split("\t") for line in lines[1:] if line.strip()]
+
+
+def format_field_evidence(fields):
+    if not fields:
+        return "base constructor call"
+    shown = ", ".join(f"{f:#x}" for f in fields[:4])
+    if len(fields) > 4:
+        return f"fields {shown}..{fields[-1]:#x} ({len(fields)} offsets)"
+    return f"fields {shown}"
+
+
+def propose_native_witnesses(elf, veto_entries, class_overrides=None):
+    """Propose verified layout witnesses in `elf` for each veto vtable entry.
+
+    Returns (proposed, unsupported) where each proposed item holds the sites.tsv layout row and
+    evidence, and each unsupported item names the class and why no witness could be supported.
+    """
+    class_overrides = class_overrides or {}
+    tables = elf.tables()
+    wanted_hashes = {entry["name_hash"] for entry in veto_entries}
+    first_map, second_map = {}, {}
+    by_cname = collections.defaultdict(list)
+    for vt, off, cls, cname in tables:
+        by_cname[cname].append((off, vt, cls))
+        wname = elf_windows_name(cname)
+        if wname is None:
+            continue
+        matched_h = next((fingerprint(whole.encode()) for whole in (wname, ".?AU" + wname[4:])
+                          if fingerprint(whole.encode()) in wanted_hashes), None)
+        if matched_h is None:
+            continue
+        bucket = first_map if off == 0 else second_map
+        bucket[matched_h] = "SEVERAL" if matched_h in bucket else (vt, off, cls, cname)
+
+    resolved = []
+    unsupported = []
+    for entry in veto_entries:
+        key = entry["key"]
+        if key in class_overrides:
+            cname, number = class_overrides[key]
+            ctabs = sorted(by_cname.get(cname, ()))
+            if number < len(ctabs):
+                off, vt, cls = ctabs[number]
+                resolved.append((entry, vt, off, cls, cname))
+                continue
+            unsupported.append((entry, f"class override {cname}+{number} not found in native binary"))
+            continue
+        bucket = first_map if entry["offset"] == 0 else second_map
+        hit = bucket.get(entry["name_hash"])
+        if hit is None:
+            unsupported.append((entry, "no matching native vtable by Windows name (add a class line in sites.tsv)"))
+        elif hit == "SEVERAL":
+            unsupported.append((entry, "multiple secondary vtables in native binary (add a class line in sites.tsv)"))
+        else:
+            vt, off, cls, cname = hit
+            resolved.append((entry, vt, off, cls, cname))
+
+    primary_by_cls = {cls: vt for vt, off, cls, _ in tables if off == 0}
+    targets = set()
+    for _, vt, off, cls, _ in resolved:
+        targets.add(vt)
+        targets.add(vt - 16)
+        if off > 0 and cls in primary_by_cls:
+            targets.add(primary_by_cls[cls] - 16)
+    lea_refs = elf.referencing_leas(targets)
+
+    slot_owners = collections.defaultdict(set)
+    for vt, _, cls, _ in tables:
+        for ptr in elf.slots_of(vt):
+            slot_owners[ptr].add(cls)
+
+    cand_funcs = set()
+    vt_slots = {}
+    for _, vt, off, cls, _ in resolved:
+        slots = elf.slots_of(vt)
+        vt_slots[vt] = slots
+        cand_funcs |= lea_refs.get(vt, set()) | lea_refs.get(vt - 16, set())
+        if off > 0 and cls in primary_by_cls:
+            cand_funcs |= lea_refs.get(primary_by_cls[cls] - 16, set())
+        for ptr in slots:
+            if ptr in elf.func_ends:
+                cand_funcs.add(ptr)
+
+    cand_lens = {elf.func_ends[s] - s for s in cand_funcs if s in elf.func_ends}
+    len_hash_counts = collections.defaultdict(int)
+    for length in cand_lens:
+        for start in elf.by_len[length]:
+            len_hash_counts[(length, elf.code_hash(start, start + length))] += 1
+
+    proposed = []
+    for entry, vt, off, cls, cname in sorted(resolved, key=lambda item: item[0]["key"]):
+        slots = vt_slots[vt]
+        dtors = set(slots[:2])
+        cand_leas = set(lea_refs.get(vt, set()) | lea_refs.get(vt - 16, set()))
+        if off > 0 and cls in primary_by_cls:
+            cand_leas |= lea_refs.get(primary_by_cls[cls] - 16, set())
+        lea_set = sorted(cand_leas, key=lambda s: elf.func_ends[s] - s)
+
+        def is_usable(start):
+            if start not in elf.func_ends or elf.to_initial(start) is None:
+                return False
+            end = elf.func_ends[start]
+            return len_hash_counts[(end - start, elf.code_hash(start, end))] == 1
+
+        tier1_this, tier1_obj, tier2 = [], [], []
+        for start in lea_set:
+            if start in dtors or not is_usable(start):
+                continue
+            end = elf.func_ends[start]
+            info = analyze_native_witness(elf, start, end, vt)
+            if not info["stores"]:
+                continue
+            item = (end - start, elf.to_initial(start), start, info)
+            if info["fields"]:
+                if any(s[3] for s in info["stores"]):
+                    tier1_this.append(item)
+                else:
+                    tier1_obj.append(item)
+            elif info["calls"] >= 1:
+                tier2.append(item)
+
+        def pick(items):
+            small = [item for item in items if item[0] <= WITNESS_LIMIT]
+            return sorted(small or items)[0] if items else None
+
+        chosen = pick(tier1_this) or pick(tier1_obj)
+        tier = "constructor"
+        if chosen is None and tier2:
+            chosen = pick(tier2)
+            tier = "derived_constructor"
+
+        if chosen is not None:
+            length, initial, _, info = chosen
+            store_off = info["stores"][0][4]
+            sign = "-" if store_off < 0 else "+"
+            holder = "this" if info["stores"][0][3] else elf.md.reg_name(info["stores"][0][1])
+            kind_word = "constructor" if tier == "constructor" else "derived constructor"
+            evidence = f"file, {kind_word} ({length} B) stores {cname} vtable {vt:#x} at [{holder}{sign}{abs(store_off):#x}], {format_field_evidence(info['fields'])}"
+            proposed.append({
+                "key": entry["key"], "key_name": entry["key_name"], "cname": cname,
+                "native": initial, "tier": tier, "length": length, "fields": info["fields"],
+                "from": evidence,
+            })
+            continue
+
+        tier3 = []
+        for slot_index, ptr in enumerate(slots):
+            if slot_index < 2 or not is_usable(ptr) or slot_owners.get(ptr) != {cls}:
+                continue
+            end = elf.func_ends[ptr]
+            info = analyze_native_witness(elf, ptr, end, vt)
+            if info["fields"]:
+                tier3.append((-len(info["fields"]), end - ptr, elf.to_initial(ptr), slot_index, info))
+        if tier3:
+            tier3.sort()
+            _, length, initial, slot_index, info = tier3[0]
+            evidence = f"file, {cname} vtable {vt:#x} own slot {slot_index} ({length} B), {format_field_evidence(info['fields'])}"
+            proposed.append({
+                "key": entry["key"], "key_name": entry["key_name"], "cname": cname,
+                "native": initial, "tier": "vtable_method", "length": length, "fields": info["fields"],
+                "from": evidence,
+            })
+            continue
+
+        unsupported.append((entry, f"{cname} ({vt:#x}): no unique constructor or own field-using virtual method"))
+
+    return proposed, unsupported
+
+
+def sites_tsv_sort_key(row):
+    key, kind, native, _ = row
+    number = -1 if key == "-" else int(key, 16)
+    if kind == "class":
+        return (number, native, 0)
+    if "+" in native:
+        base, delta = native.split("+", 1)
+        return (number, "", int(base, 16) + int(delta, 16))
+    return (number, "", int(native, 16))
+
+
+def run_native_witness(exe_path, sites_path, write):
+    """Propose and optionally write verified layout lines into blood/pkg/exe/linux/sites.tsv."""
+    elf = ElfImage(open(exe_path, "rb").read())
+    header, rows = read_sites_tsv(sites_path)
+    class_overrides = {}
+    for key, kind, native, _ in rows:
+        if kind == "class" and key != "-":
+            match = re.fullmatch(r"(\w+)(?:\+(\d+))?", native)
+            if match:
+                class_overrides[int(key, 16)] = (match[1], int(match[2] or 0))
+    veto_entries = veto_vtables_from_generated()
+    proposed, unsupported = propose_native_witnesses(elf, veto_entries, class_overrides)
+    tiers = collections.Counter(item["tier"] for item in proposed)
+    print(f"native-witness: {len(proposed)}/{len(veto_entries)} veto classes supported "
+          f"({dict(sorted(tiers.items()))}), {len(unsupported)} unsupported")
+    for entry, why in unsupported:
+        print(f"  UNSUPPORTED {entry['key']:#x} {entry['key_name']}: {why}")
+    if write:
+        kept = [row for row in rows if row[1] != "layout"]
+        for item in proposed:
+            kept.append([f"{item['key']:#x}", "layout", f"{item['native']:#x}", item["from"]])
+        kept.sort(key=sites_tsv_sort_key)
+        text = "\n".join([header, *("\t".join(row) for row in kept)]) + "\n"
+        replace_files([(sites_path, text)])
+        print(f"wrote {len(kept)} rows ({len(proposed)} layout) to {sites_path}")
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1778,7 +2490,14 @@ def main(argv):
     r = sub.add_parser("relocate")
     r.add_argument("--exe", required=True)
     r.add_argument("--build", required=True)
+    n = sub.add_parser("native-witness")
+    n.add_argument("--exe", required=True)
+    n.add_argument("--sites", default=os.path.join(ROOT, "blood", "pkg", "exe", "linux", "sites.tsv"))
+    n.add_argument("--write", action="store_true")
     a = p.parse_args(argv)
+    if a.cmd == "native-witness":
+        run_native_witness(a.exe, a.sites, a.write)
+        return
     if a.cmd == "pack":
         with open(OUTPUT, encoding="utf-8") as f:
             replace_files([(PACKED, pack(f.read()))])

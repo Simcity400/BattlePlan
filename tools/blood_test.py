@@ -319,15 +319,15 @@ class Tool(Shared):
         packages = self.tree / "pkg"
         sites, air = packages / "exe" / "linux" / "sites.tsv", packages / "collector" / "air"
         head = "KEY\tKIND\tNATIVE\tFROM\n"
-        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tlayout\t0x300\tc\n0x20\tclass\t5CUnit+2\td\n"
+        good = "-\tinside\t0x30\tfile\n0x10\treturn\t0x100\ta\n0x10\treturn\t0x200\tb\n0x20\tlayout\t0x300\tc\n0x20\tclass\t5CUnit+2\td\n0x30\tdata\t0x400+0x4\te\n"
         self.write(sites, head + good)
         self.write(air / "hooks.def", "FAMILY(air, \"air\", OPTIONAL)\nHOOK(wings, air, NO_MARKS, WRITES, NEITHER, 0x40, u64, 1, (u64))\nTAP(bases, air, NO_MARKS, LOOKS, NEITHER, 0x30)\n")
         self.write(air / "linux.def", "AT(wings, 0x500, SAME)\nAT(bases, 0x600, rcx=rdi)\nEND(wings, 0x540, rax)\nJUMP(wings, 0x540, AFTER, 0x5)\n"
                                       "JUMP(bases, 0x600, PADDING, 0x700)\n")
         blood.join.join(packages)
         joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
-        for line in ("SITES: [(u32, Kind, u32); 3]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n",
-                     'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 3]",
+        for line in ("SITES: [(u32, Kind, u32); 4]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n    (0x30, .Data, 0x404)\n",
+                     'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "BLOCKS: [(u32, u32); 1] = [\n    (0x404, 0x400)\n]", "LINES: [Line; 3]",
                      "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false }\n"
                      "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false }\n"
                      "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true }\n"):

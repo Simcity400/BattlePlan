@@ -11,8 +11,8 @@
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
 ///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
-///                        read if this function is unchanged, and nothing at all is read until every class that many readers stand on
-///                        (`veto` in exe.sites) has such a line and all of them hold
+///                        read if this function is unchanged; a class without a layout line stays out by name while the rest stays, and
+///                        a witnessed class with `veto` in exe.sites whose witness fails withholds every site, as on Windows
 ///     NATIVE  the place in 1.20.2.0
 ///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
 ///

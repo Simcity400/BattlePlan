@@ -137,7 +137,7 @@ test "the code at every place is recorded for other builds" {
     // If this fails, `parity_lx3 known` has to write known.blood again.
     for (_, kind, native) in SITES {
         let is_recorded = known_code(native).is_some()
-        if kind == .Data { for user in KNOWN_USERS { if user.0 == native { is_recorded = true } } }
+        if kind == .Data { for user in KNOWN_USERS { if user.0 == block_of(native) { is_recorded = true } } }
         assert is_recorded
     }
     for line in LINES { assert known_code(line.place).is_some() && known_code(line.jump).is_some() }

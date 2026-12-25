@@ -56,24 +56,45 @@ test "a key of which one place is missing is withheld whole" {
     let located = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
     assert located.find(keys[0]).is_none() && located.site_at(NATIVE_BASE + START.to_u64()).is_none()
 }
-test "in an unknown build a class that readers stand on and that nothing shows takes every site with it" {
+test "in an unknown build an unwitnessed class stays out alone while a failed veto witness takes every site with it" {
     let keys = code_keys(0, 1)
-    let sites = sites_of([line_of(keys[0], START, START, END)], [])
-    sites.is_known = false
-    let none = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
-    assert none.find(keys[0]).is_none() && none.site_at(NATIVE_BASE + START.to_u64()).is_none() && (try none.layouts()).is_err()
-    assert none.withheld().len() == KEY_COUNT && none.summary().keys_verified == 0 && !none.summary().layout_verified
     let stood_on: u32 = 0
+    let unwitnessed_vt: u32 = 0
+    let non_veto_vt: u32 = 0
     for i in 0..KEY_COUNT {
         let key = key_row(i)
         let .Vtable(v) = key.kind else { continue }
-        let _ = sites.proven.insert(key.rva)
-        if vtable_row(v).veto { stood_on = key.rva }
+        if vtable_row(v).veto {
+            if stood_on == 0 { stood_on = key.rva }
+            else if unwitnessed_vt == 0 { unwitnessed_vt = key.rva }
+        } else if non_veto_vt == 0 {
+            non_veto_vt = key.rva
+        }
     }
-    let all = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
-    assert all.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && (try all.layouts()).is_ok() && all.summary().layout_verified
+    assert stood_on != 0 && unwitnessed_vt != 0 && non_veto_vt != 0
+
+    let stood_key = exe.Rva { at: stood_on.to_u64() }
+    let unwitnessed_key = exe.Rva { at: unwitnessed_vt.to_u64() }
+    let non_veto_key = exe.Rva { at: non_veto_vt.to_u64() }
+    let places = [line_of(keys[0], START, START, END), line_of(stood_key, 0x3000, 0, 0), line_of(unwitnessed_key, 0x3100, 0, 0), line_of(non_veto_key, 0x3200, 0, 0)]
+    let sites = sites_of(places, [])
+    sites.is_known = false
+    let _ = sites.proven.insert(stood_on)
+    let partial = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert partial.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64())
+    assert partial.find(stood_key) == .Some(NATIVE_BASE + 0x3000)
+    assert partial.find(unwitnessed_key).is_none() && partial.refusal(unwitnessed_key) == .Some(exe.Withheld { part: name(unwitnessed_key), reason: reason_text(.Unwitnessed) })
+    assert (try partial.layouts()).is_ok() && partial.summary().layout_verified && partial.summary().keys_verified == 2
+
+    let _ = sites.unproven.insert(non_veto_vt)
+    let non_veto_failed = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert non_veto_failed.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && non_veto_failed.find(non_veto_key).is_none()
+    assert (try non_veto_failed.layouts()).is_ok()
+
     let _ = sites.unproven.insert(stood_on)
-    assert stood_on != 0 && (try Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE).layouts()).is_err()
+    let vetoed = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
+    assert vetoed.find(keys[0]).is_none() && vetoed.site_at(NATIVE_BASE + START.to_u64()).is_none() && (try vetoed.layouts()).is_err()
+    assert vetoed.withheld().len() == KEY_COUNT && vetoed.summary().keys_verified == 0 && !vetoed.summary().layout_verified
 }
 test "a stretch that is too short for a hook gives only its own bytes" {
     let file = made_up()?

@@ -68,6 +68,7 @@ NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
 HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
 PLACE = re.compile(r"0x[0-9a-f]{1,8}")
+IN_BLOCK = re.compile(r"(0x[0-9a-f]{1,8})\+(0x[0-9a-f]{1,8})")
 SITE_HEAD = "KEY\tKIND\tNATIVE\tFROM"
 SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data", "layout": "Layout"}
 NATIVE_CLASS = re.compile(r"(\w+)(?:\+(\d+))?")
@@ -176,8 +177,8 @@ def callbacks(packages, out):
 
 
 def native_sites(packages, path):
-    """The lines of sites.tsv as (sites, classes). A line without a key is only listed."""
-    sites, classes, before = [], [], None
+    """The lines of sites.tsv as (sites, classes, blocks of data). A line without a key is only listed."""
+    sites, classes, blocks, before = [], [], {}, None
     for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         place, cells = f"{path.relative_to(packages).as_posix()}:{at}", line.split("\t")
         if at == 1:
@@ -187,6 +188,9 @@ def native_sites(packages, path):
         if len(cells) != 4 or not all(cells):
             raise Refused(f"{place}: a line is KEY, KIND, NATIVE and FROM with tabs between them")
         key, kind, native, _ = cells
+        if kind == "data" and (block := IN_BLOCK.fullmatch(native)):
+            native = f"{int(block[1], 16) + int(block[2], 16):#x}"
+            blocks[native] = block[1]
         if key != "-" and not PLACE.fullmatch(key) or kind != "class" and (kind not in SITE_KINDS or not PLACE.fullmatch(native)):
             raise Refused(f"{place}: KEY and NATIVE are places like 0x1accbb0, KIND is one of {', '.join([*SITE_KINDS, 'class'])}")
         number = -1 if key == "-" else int(key, 16)
@@ -209,7 +213,7 @@ def native_sites(packages, path):
     for key, kind, native in sites:
         if kind == "Return" and callers.setdefault(int(native, 16), key) != key:
             raise Refused(f"{path.relative_to(packages).as_posix()}: {native} can't be the way back to {callers[int(native, 16)]} and to {key}")
-    return sites, classes
+    return sites, classes, sorted(((native, block) for native, block in blocks.items()), key=lambda row: int(row[0], 16))
 
 
 def native_lines(packages, path):
@@ -252,7 +256,7 @@ def native_places(packages, out):
     listed = out.with_name("sites.tsv")
     if not listed.is_file():
         return None
-    sites, classes = native_sites(packages, listed)
+    sites, classes, blocks = native_sites(packages, listed)
     lines, seen = [], {}
     for path in sorted(packages.rglob("linux.def"), key=lambda path: path.parent.relative_to(packages).as_posix()):
         rows = native_lines(packages, path)
@@ -269,6 +273,8 @@ def native_places(packages, out):
             + table("SITES", "(u32, Kind, u32)", [f"({key}, .{kind}, {native})" for key, kind, native in sites])
             + "\n/// (key of a method table, name of its class in the file, which of its tables), by key.\n"
             + table("CLASSES", "(u32, str, u64)", [f"({key}, {text(name)}, {number})" for key, name, number in classes])
+            + "\n/// (data, where the block begins from which the code reaches it), by data.\n"
+            + table("BLOCKS", "(u32, u32)", [f"({native}, {block})" for native, block in blocks])
             + "\n/// By site, and for each in the order of linux.def.\n"
             + table("LINES", "Line", [f"Line {{ site: {site}, place: {place:#x}, way: .{way}, jump: {jump:#x}, is_end: {str(end).lower()} }}"
                                       for site, place, way, jump, end in lines]))
