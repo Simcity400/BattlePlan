@@ -62,8 +62,8 @@ priv fn distinct(move wanted: Vec<Extent>) -> Vec<Extent> {
     extents
 }
 
-/// Reads the sections of `wanted` side by side, the largest first. What `kept` holds is lent, not read again. What could not be
-/// read when it was to be kept is tried once more: the file may be there again.
+/// Reads the sections of `wanted` side by side, the largest first. What `kept` holds is lent, not read again. It holds none that could not
+/// be read, so those are tried once more: the file may be there again.
 pub fn Container.sections_beside(container: Container, kept: Shelf, move wanted: Vec<Extent>) -> Sections from { kept } needs { Reading, std.tasks.Tasks } {
     let extents = distinct(move wanted)
     extents.retain { extent => kept.find(extent) is .None }
@@ -189,7 +189,7 @@ priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
 }
 
 fn Sections.raw(sections: Sections, extent: Extent) -> [u8] fails { Refused } {
-    if sections.kept is .Some(kept) && kept.find(extent) is .Some(at) && kept.held[at] is .Raw(_) { return kept.raw(at)? }
+    if sections.kept is .Some(kept) && kept.find(extent) is .Some(at) { return kept.raw(at)? }
     let .Some(at) = sections.read.find(extent) else { fail damaged("a section", "was not read before it was needed") }
     sections.read.raw(at)?
 }

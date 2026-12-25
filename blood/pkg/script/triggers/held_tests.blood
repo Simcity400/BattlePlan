@@ -21,6 +21,14 @@ test "a world of some tables answers what they say, names the others, and takes 
     // One of the last tables of the list: a table that `take_held` lacks would pass for one without rows.
     let player = [record.tables.domains.presentation.LocalPlayerRow { country: 3, observer_country: 0 }]
     assert World.of_held(NOW, [table_of(player)?]).rows.local_player == player && World.of_held(NOW, []).with_held(NOW, [table_of(player)?]).rows.local_player == player
+    // A column that nobody read is no zero, and rows of the hour before are none of this hour.
+    let short = table_of(sample.countries)?
+    short.mask = short.mask & ~1u64
+    let lacking = World.of_held(NOW, held).with_held(NOW + 1, [short])
+    let name = record.tables.Table.Countries.columns()[0].name.clone()
+    assert lacking.rows.state(.Countries) == .Unavailable { reason: "its column $name was not selected" } && lacking.rows.countries.is_empty()
+    let lost = World.of_held(NOW, held).with_held(NOW + 1, [record.derive.Held.without(.Countries, .Unavailable { reason: "it is made up" })])
+    assert lost.rows.state(.Countries) == .Unavailable { reason: "it is made up" } && lost.rows.countries.is_empty()
 }
 
 test "which triggers hang on rows alone" {
@@ -33,5 +41,8 @@ test "which triggers hang on rows alone" {
         ("or = { has_war_with = ENG not = { has_completed_focus = a } }", true), ("ENG = { has_country_flag = a }", true), ("58 = { is_controlled_by = ROOT }", true), ("has_country_flag = { flag = a days > 3 }", false)
         ("has_country_flag = a@ROOT", false), ("has_war_with = var:foe", false), ("check_variable = { a > 1 }", false), ("somebody_made_this = yes", false)
     ] { assert Leaning.of(given, sample_items(text)).is_steady == is_steady }
-    assert Leaning.of(given, sample_items("ENG = { controls_province = 7 controls_province = 9 }")).provinces == [7u32, 9]
+    let named = Leaning.of(given, sample_items("ENG = { controls_province = 7 controls_province = 9 has_completed_focus = a } 58 = { has_dynamic_modifier = { modifier = b } } has_global_flag = c"))
+    named.provinces.sort()
+    named.names.sort()
+    assert named.is_steady && named.provinces == [7u32, 9] && named.states == [58u32] && named.names == [b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
 }

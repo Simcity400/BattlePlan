@@ -25,11 +25,13 @@ impl script.triggers.Host<Expander> for Teller {
     fn marked_name(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_marked_name(mut x, country)? }
     fn viewing_tag(host: Self, mut x: Expander) -> str fails { content.Refused } { host.texts.country_tag(mut x, host.texts.country)? }
     fn expand(host: Self, mut x: Expander, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+        // Conditions inside the text are asked about the same battle as the trigger that shows it.
+        let texts = Texts { given: script.triggers.Given { battle: given.battle, ..host.texts.given }, ..host.texts }
         if scopes.cursor is .Some(at) && e.graph is .Some(graph) {
             let own = graph.clone()
-            return host.texts.expand_in_session(mut x, mut e, text, own, at)?
+            return texts.expand_in_session(mut x, mut e, text, own, at)?
         }
-        host.texts.expand_in_scopes(mut x, mut e, text, scopes)?
+        texts.expand_in_scopes(mut x, mut e, text, scopes)?
     }
     fn phase(host: Self, mut _x: Expander, id: u64) -> Option<Vec<u8>> { if host.battle is .Some(words) { words.phases.get_cloned(id) } else { .None } }
     fn tactic_name(host: Self, mut _x: Expander, stored: [u8]) -> Vec<u8> fails { content.Refused } {

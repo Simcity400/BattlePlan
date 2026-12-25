@@ -164,12 +164,29 @@ priv fn definition_of(key: [u8], value: content.parser.Value) -> Definition {
     }
     found
 }
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule], registry: ([u8]) -> Option<bool>) -> Database needs { content.Reading } fails { content.Failure } {
-    let database = Database { balances: std.BTreeMap.new(), definitions: std.BTreeMap.new(), notes: [] }
+priv struct SourceFile { shown: str, bytes: Vec<u8>, unread: Option<content.Failure> }
+/// The files of common/bop in their order, for whoever asks for the balances again and again: what they come to depends on the
+/// modifiers of an hour. One that can't be read keeps its reason.
+pub struct Sources { priv files: Vec<SourceFile> }
+pub fn Sources.read(layers: content.layers.Layers) -> Sources needs { content.Reading } fails { content.Failure } {
+    let files: Vec<SourceFile> = []
     for path in layers.directory_files("common/bop", ".txt")? {
         let shown = content.politics.shown(path)
-        let bytes = layers.read_uncovered(path)?
-        let read = read_file(layers.words(), bytes, registry, names) catch { content.Refused { why } => fail content.Failure.invalid("$shown: 1 unread balance file: $why") }
+        let read = try layers.read_uncovered(path)
+        match move read {
+            .Ok(bytes) => files.push(SourceFile { shown, bytes, unread: .None })
+            .Err(failure) => files.push(SourceFile { shown, bytes: [], unread: .Some(failure) })
+        }
+    }
+    Sources { files }
+}
+/// The balances, or what the first file with a fault says, be it that it can't be read or that it has a mistake.
+pub fn Sources.database(sources: Sources, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule], registry: ([u8]) -> Option<bool>) -> Database fails { content.Failure } {
+    let database = Database { balances: std.BTreeMap.new(), definitions: std.BTreeMap.new(), notes: [] }
+    for file in sources.files {
+        if file.unread is .Some(failure) { fail failure.clone() }
+        let shown = file.shown.clone()
+        let read = read_file(words, file.bytes, registry, names) catch { content.Refused { why } => fail content.Failure.invalid("$shown: 1 unread balance file: $why") }
         for note in read.misreads { database.notes.push("$shown: ${note.text()}") }
         for balance in read.items {
             let key = content.parser.c_string(content.politics.key_of(balance)).to_vec()
@@ -187,6 +204,10 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
         }
     }
     database
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule], registry: ([u8]) -> Option<bool>) -> Database needs { content.Reading } fails { content.Failure } {
+    let sources = Sources.read(layers)?
+    sources.database(layers.words(), names, rules, registry)?
 }
 /// With the modifiers that the content's own names say are the game's.
 pub fn read_descriptions(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule]) -> Database needs { content.Reading } fails { content.Failure } {

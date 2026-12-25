@@ -122,7 +122,7 @@ priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.
         "icon" => {
             let .Some(icon) = draw.icons.Icon.from_name(w.word()) else { assert false; return true }
             let parts = drawings.parts(icon)
-            answer.push("\"${icon.art().handle}\" [")
+            answer.push("\"${icon.handle()}\" [")
             for i in 0..parts.len() {
                 if i > 0 { answer.push(", ") }
                 put_part(mut answer, parts[i])
@@ -142,12 +142,12 @@ priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.
         }
         "handle" => {
             let handle = "${words[0]["handle ".len()..]}"
-            let art = draw.icons.Art { handle: handle.clone(), short: "words" }
+            let art = value.Art.of(handle, "words")
             let icon = draw.icons.Icon.from_handle(handle)
             let name: Option<str> = if icon is .Some(found) { .Some(found.name()) } else { .None }
             put_option_str(mut answer, name)
             answer.push(" ${art.is_flag()} ")
-            put_option_str(mut answer, art.why_missing())
+            put_option_str(mut answer, if art.why_missing() is .Some(why) { .Some(why.to_owned()) } else { .None })
         }
         "apart" => {
             let i = w.n()

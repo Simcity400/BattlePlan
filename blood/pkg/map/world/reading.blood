@@ -19,6 +19,9 @@ struct Found {
     /// What the files of the states contradict each other in.
     state_notes: Vec<str> = []
     colors: Vec<content.map.CountryColors> = []
+    stacks: Vec<map.view.StackPlaces> = []
+    /// By province the box around its pixels.
+    boxes: Vec<Vec<Option<[f32; 4]>>> = []
     /// As they are shown, and as the recording has them where a visual mod lies over it. Why there are none.
     models: Vec<Models> = []
     no_models: Option<str> = .None
@@ -167,9 +170,12 @@ enum Behind {
     Colors
     States
     Movement
+    /// Where units, ports and towns stand in a province.
+    Stacks
+    Boxes
 }
-const BEHIND: u64 = 3
-priv fn Behind.name(behind: Behind) -> str { match behind { .Colors => "colours", .States => "states", .Movement => "movement" } }
+const BEHIND: u64 = 5
+priv fn Behind.name(behind: Behind) -> str { match behind { .Colors => "colours", .States => "states", .Movement => "movement", .Stacks => "places of stacks", .Boxes => "boxes of provinces" } }
 
 fn read_behind(given: BasisGiven, what: Behind, first: Found) -> Found needs { Loading } {
     let out = Found {}
@@ -195,6 +201,13 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, mut out:
             out.made = []
             out.no_movement = .Some(failure.why.clone())
         }
+        .Stacks => {
+            let heights: view content.image.Indexed = first.land[0].bitmaps.heights
+            let known: Vec<u32> = []
+            first.ground[0].definitions.for_each { province, _ => known.push(province) }
+            out.stacks.push(map.view.StackPlaces.read(layers, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.indices })?)
+        }
+        .Boxes => out.boxes.push(map.base.province_boxes(map.base.ProvinceMap { width: first.ground[0].width, height: first.ground[0].height, ids: first.ground[0].ids }))
     }
 }
 
@@ -220,7 +233,7 @@ fn Found.movement_note(found: Found) -> Option<str> {
 
 /// Takes over what another reader found.
 fn Found.take(mut found: Found, move other: Found) {
-    let Found { rules, art_rules, names, ground, geometry, regions, land, movement_maps, movement, texts, interface, adjacencies, states, state_notes, colors, models, no_models, no_movement, refused, warnings, costs, made } = move other
+    let Found { rules, art_rules, names, ground, geometry, regions, land, movement_maps, movement, texts, interface, adjacencies, states, state_notes, colors, stacks, boxes, models, no_models, no_movement, refused, warnings, costs, made } = move other
     for own in move rules { found.rules.push(own) }
     for own in move art_rules { found.art_rules.push(own) }
     for own in move names { found.names.push(own) }
@@ -236,6 +249,8 @@ fn Found.take(mut found: Found, move other: Found) {
     for own in move states { found.states.push(own) }
     for line in move state_notes { found.state_notes.push(line) }
     for own in move colors { found.colors.push(own) }
+    for own in move stacks { found.stacks.push(own) }
+    for own in move boxes { found.boxes.push(own) }
     for own in move models { found.models.push(own) }
     if no_models is .Some(_) { found.no_models = no_models }
     if no_movement is .Some(_) { found.no_movement = no_movement }
@@ -478,7 +493,7 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
         mount, language: ask.language.clone(), game_version: ask.game_version.clone(), texture_quality: ask.texture_quality, decode
         rules: only(mut found.rules), art_rules: found.art_rules, names: only(mut found.names)
         provinces: content.map.MapData { width, height, province_ids: ids, definitions, country_colors: only(mut found.colors) }
-        geometry: only(mut found.geometry), regions: regions.regions, states: only(mut found.states), adjacencies: only(mut found.adjacencies)
+        geometry: only(mut found.geometry), stacks: only(mut found.stacks), boxes: only(mut found.boxes), regions: regions.regions, states: only(mut found.states), adjacencies: only(mut found.adjacencies)
         terrain, files, bitmaps, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
         camera, limits, look_rules, settings, warnings: found.warnings, costs: found.costs, region_notes: regions.notes, state_notes: found.state_notes, kept, made: found.made
     }

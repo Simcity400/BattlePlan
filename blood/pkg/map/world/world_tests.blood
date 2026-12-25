@@ -115,6 +115,8 @@ test "without a way for units the map says so" {
 
 test "a part that is not there says why" {
     let parts = Parts.nothing()
+    // A map that was loaded anew does not count from the beginning again.
+    assert parts.bare().version() > STEPS
     assert parts.awaits([Step.Trees, Step.Relief]) == [Step.Trees, Step.Relief]
     assert (try parts.bare().trees()) is .Err(why) && why.why == "The map's trees are still being read"
     parts.faults[Step.Trees.index()] = .Some("no tree.shader")

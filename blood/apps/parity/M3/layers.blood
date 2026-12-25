@@ -313,6 +313,8 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     let made = Vec.filled(64, Digest.of(0))
     let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, renewed: 0, adopted: 0, changed: 0, wrong: [] }
     let hour = one.runs[0].directory.through
+    // What a result was when it had this number: whoever keeps a picture of it knows it by nothing else.
+    let numbered: Vec<(u64, u64, u64)> = []
     for step in 0..steps {
         let what = random.below(26)
         match what {
@@ -416,6 +418,11 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
             } else if should.is_empty() && made[layer.index()].plain != right[layer.index()].plain {
                 met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer has another result than over the whole history")
             }
+            if should.is_empty() {
+                let now = (layer.index(), held.version, made[layer.index()].exact)
+                if numbered.any({ before => before.0 == now.0 && before.1 == now.1 && before.2 != now.2 }) { met.wrong.push("step $step hour $hour after $what: the ${layer.name()} layer gives a result the number that another one had") }
+                numbered.push(now)
+            }
         }
     }
     let out = std.bytes.Bytes.new()
@@ -433,7 +440,8 @@ priv fn build_one(habits: [Habit], given: map.layers.run.LayerGiven, mut made: V
 priv fn versions_of(layers: map.layers.run.Layers, set: map.layers.run.LayerSet) -> Vec<u64> { [if layers.slot(layer) is .Some(slot) { slot.version } else { 0 } for layer in set.layers] }
 
 priv fn Met.count(mut met: Met, before: [u64], after: [u64]) {
-    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += after[at] - before[at] } }
+    // The first number of a layer that came is one of the clock.
+    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += if before[at] == 0 { 1 } else { after[at] - before[at] } } }
 }
 
 /// Puts the first `length` bytes of the recording where the view reads it.

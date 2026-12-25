@@ -254,6 +254,13 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
     let .Some(held) = run.directory.table(out.tables[table].table) else { return }
     let record.hour.LogAt { standing, keys, born, columns, .. } = move log
     let from = out.tables[table].from
+    if changed_kind(held) is .Some(why) {
+        out.stand(on, table, moment, .Unavailable { reason: why })
+        for at in from..from + 2 { out.columns[at].take(.None) }
+        for at in places { out.columns[at].take(.None) }
+        out.tables[table].is_log = true
+        return
+    }
     out.stand(on, table, moment, move standing)
     let since = log_since(held, born, moment.at.hour)
     let alive = no_plane()

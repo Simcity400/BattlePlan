@@ -1,0 +1,36 @@
+/// A value that goes from where it is to where it should be, along the curve of a motion.
+namespace ui.motion
+
+@derive(Copy, Eq)
+pub struct Tween { from: f32 = 0.0f32, to: f32 = 0.0f32, elapsed: f32 = 0.0f32, curve: Option<draw.style.Motion> = .None }
+
+pub fn Tween.at(value: f32) -> Tween { Tween { from: value, to: value } }
+pub fn Tween.value(t: Tween) -> f32 needs { sys.maths.C64 } { if t.curve is .Some(curve) { t.from + (t.to - t.from) * curve.progress(t.elapsed) } else { t.to } }
+pub fn Tween.goal(t: Tween) -> f32 { t.to }
+pub fn Tween.is_moving(t: Tween) -> bool { t.curve is .Some(_) }
+/// Sends it on from where it is, unless it goes there already. Whoever asked for less motion sees it there at once.
+pub fn Tween.aim(mut t: Tween, to: f32, curve: draw.style.Motion, reduced: bool) needs { sys.maths.C64 } {
+    if reduced || curve.duration_ms == 0 {
+        t = Tween.at(to)
+        return
+    }
+    if (to - t.to).abs() <= std.f32.EPSILON { return }
+    t = Tween { from: t.value(), to, curve: .Some(curve) }
+}
+/// The same, but it sets out only after `delay` seconds.
+pub fn Tween.aim_after(mut t: Tween, to: f32, curve: draw.style.Motion, delay: f32, reduced: bool) needs { sys.maths.C64 } {
+    let sets_out = (to - t.to).abs() > std.f32.EPSILON
+    t.aim(to, curve, reduced)
+    if sets_out && t.is_moving() { t.elapsed = -delay }
+}
+pub fn Tween.step(mut t: Tween, dt: f32) {
+    let .Some(curve) = t.curve else { return }
+    t.elapsed += dt
+    if t.elapsed >= curve.seconds() { t = Tween.at(t.to) }
+}
+/// How far something is that began `since` seconds ago, from 0 to 1.
+pub fn eased(curve: draw.style.Motion, since: f64, reduced: bool) -> f32 needs { sys.maths.C64 } {
+    let seconds = curve.seconds().to_f64()
+    let elapsed = since.max(0.0)
+    if reduced || seconds <= 0.0 || elapsed >= seconds { 1.0 } else { curve.progress(elapsed.to_f32()) }
+}

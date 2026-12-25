@@ -1,3 +1,4 @@
+mod late;
 mod moves;
 mod pace;
 mod pictures;
@@ -34,7 +35,7 @@ impl Dice {
     pub fn between(&mut self, low: f32, high: f32) -> f32 { low + (high - low) * self.unit() }
 }
 
-pub struct Read { pub layers: ResolvedLayers, pub registry: Arc<resources::Registry>, pub recorded: Option<Arc<resources::Registry>>, pub guis: native::Guis, pub texts: Localisation, pub language: String, pub size: [u32; 2], pub decode: content_reader_image::native::Decode }
+pub struct Read { pub mounted: ResolvedLayers, pub layers: ResolvedLayers, pub registry: Arc<resources::Registry>, pub recorded: Option<Arc<resources::Registry>>, pub guis: native::Guis, pub texts: Localisation, pub language: String, pub size: [u32; 2], pub decode: content_reader_image::native::Decode }
 
 fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
@@ -43,16 +44,17 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
         use layers::content::visual;
         let choices: Vec<_> = chosen.split(',').map(|id| visual::Choice { id: id.into(), name: id.into() }).collect();
         let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
-        visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+        let plan = visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+        if plan.order.len() != choices.len() { return Err(io::Error::other(format!("not shown: {}", plan.warnings.join(" ")))) }
     }
     let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
     let size = shader_pipeline::artwork::map_size(&layers).map_err(io::Error::other)?;
     let shown = layers.presentation().clone();
     let registry = Arc::new(resources::Registry::load(&shown)?);
-    let recorded = shown.without_overlays().map(|own| resources::Registry::load(&own).map(Arc::new)).transpose()?;
+    let recorded = shown.without_overlays().filter(|_| std::env::var_os("M12_ALONE").is_none()).map(|own| resources::Registry::load(&own).map(Arc::new)).transpose()?;
     let guis = native::read_layers(&shown)?;
     let texts = localisation::read(&layers, "english")?;
-    Ok(Read { layers: shown, registry, recorded, guis, texts, language: "l_english".into(), size, decode })
+    Ok(Read { mounted: layers, layers: shown, registry, recorded, guis, texts, language: "l_english".into(), size, decode })
 }
 
 pub fn digest(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect() }
@@ -459,6 +461,8 @@ fn main() {
                 "made" => made(&read, &mut out),
                 "info" => info(&read, &args[5], &mut out),
                 "texts" => texts(&read, &mut out),
+                "late" => late::late(&read, &mut out),
+                "opened" => late::opened(&read, &mut out),
                 "flags" => flags(&read, &mut out),
                 "pictures" => pictures::pictures(&read, &args[5], args.get(6).map(String::as_str), &mut out),
                 other => Err(io::Error::other(format!("what is {other}"))),

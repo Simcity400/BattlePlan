@@ -27,12 +27,9 @@ pub fn reads_of(table: record.tables.Table) -> record.derive.Wanted {
 pub fn is_in_world(table: record.tables.Table) -> bool { std.slice.any(TABLES, { own => own == table }) }
 
 priv fn Rows.take_cells_of(mut rows: Rows, held: record.derive.Held) {
-    rows.set_state(held.table, match held.stand {
-        .Complete => .Complete
-        .Truncated { missing } => .Truncated { missing }
-        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
-        .NotRecorded { capture } => .NotRecorded { capture }
-    })
+    let gone = Rows.default()
+    rows.hand_over(held.table, mut gone)
+    if !rows.take_stand(held) { return }
     let (places, columns) = held.cells_of(part_of_table(held.table).columns)
     // `Cut` has the keys by the place of the cells.
     let count: u64 = 0

@@ -564,6 +564,55 @@ test "what cannot be held is read from the file, and refused there by name" {
             show(whole, second, Near.nothing(), moment(1, 1_500), both, mut seen)
             assert seen.look(second).standing_of(.Recorded(200))? == shown.look(other).standing_of(.Recorded(200))?
         }
+        // And for a column further back, when somebody asks for the first.
+        for table in mut whole.runs[0].directory.tables {
+            if table.table != .Recorded(200) { continue }
+            for column in mut table.columns {
+                if column.field == .Value(0) { column.kind = .Number }
+                if column.field == .Value(1) { column.kind = if column.kind == .Number { .Bytes } else { .Number } }
+            }
+        }
+        let first = Wanted.nothing()
+        first.add(record.file.Column { table: .Recorded(200), field: .Value(0) })
+        let third = History.fill(whole, first, first, FAR_SHARE)
+        let last = HourColumns.of(third, first)
+        let alone = last.choose(first)
+        show(whole, third, Near.nothing(), moment(1, 1_500), alone, mut last)
+        assert third.unheld.len() == 1 && last.look(third).standing_of(.Recorded(200))? is .Some(standing) && standing is .Unavailable { reason } && reason.contains(" column 1 was recorded as ")
+    }
+}
+
+test "a log with a column of another kind than this version expects is refused in the app's words, whichever column is asked for" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let log = record.file.TableId.Recorded(474)
+        let every = with_logs(on)
+        let alone = Wanted { tables: [WantedTable { table: log, fields: [] }] }
+        for is_changed in [false, true] {
+            if is_changed {
+                for table in mut on.runs[0].directory.tables {
+                    if table.table != log { continue }
+                    for column in mut table.columns { if column.field == .Value(0) { column.kind = if column.kind == .Number { .Bytes } else { .Number } } }
+                }
+            }
+            for wanted in [every.clone(), alone.clone()] {
+                let history = History.fill(on, wanted, wanted, FAR_SHARE)
+                let shown = HourColumns.of(history, wanted)
+                let chosen = shown.choose(wanted)
+                show(on, history, Near.nothing(), moment(1, 1_500), chosen, mut shown)
+                let hour = shown.look(history)
+                if is_changed {
+                    assert hour.standing_of(log)? is .Some(standing) && standing is .Unavailable { reason } && reason.contains(" column 0 was recorded as ") && reason.contains("; this build's schema expects ")
+                    assert (try hour.table_of(log)) is .Err(_)
+                } else { assert (try hour.table_of(log)) is .Ok(held) && held.count == 16 }
+            }
+        }
     }
 }
 

@@ -16,13 +16,14 @@ mod native {
         pub safe fn pace_answer(digest: u64);
         pub safe fn pace_behind(hours: u32);
         pub safe fn pace_card(from: u64, to: u64, ns_a_tick: f64);
+        pub safe fn pace_card_awaited(from: u64, to: u64, ns_a_tick: f64);
         pub safe fn pace_sent(count: u32);
     }
 }
 
 pub use native::{
-    pace_answer as answer, pace_behind as behind, pace_card as card, pace_hand as hand, pace_mark as mark, pace_open as open, pace_sent as sent, pace_start as start, pace_stop as stop, pace_timer as timer,
-    pace_wait as wait,
+    pace_answer as answer, pace_behind as behind, pace_card as card, pace_card_awaited as card_awaited, pace_hand as hand, pace_mark as mark, pace_open as open, pace_sent as sent, pace_start as start, pace_stop as stop,
+    pace_timer as timer, pace_wait as wait,
 };
 
 pub struct Turn {

@@ -27,6 +27,8 @@ pub struct Content {
     /// The properties that a number can ask for, by name, or why the program's list can't be read.
     numeric: Result<Map<str, Result<Handler, str>>, str>
     rules: Result<Vec<exe.auxiliary.Rule>, str>
+    /// The files of the balances of power. What they say depends on the hour.
+    balance_files: script.triggers.Part<content.politics.power_balance.Sources>
 }
 
 /// What the app has read of the same content. It is only lent.
@@ -59,6 +61,10 @@ pub fn Content.read(layers: content.layers.Layers, before: ReadBefore, language:
         .Ok(terrains) => script.triggers.Part.of_value(terrains)
         .Err(failure) => script.triggers.Part.refused(failure.why.clone())
     }
+    made.balance_files = match (try content.politics.power_balance.Sources.read(layers)) {
+        .Ok(files) => script.triggers.Part.of_value(files)
+        .Err(failure) => script.triggers.Part.refused(failure.why.clone())
+    }
     made.numeric = match numeric { .Ok(tables) => .Ok(handlers_of(tables)), .Err(withheld) => .Err(withheld.why.clone()) }
     made.rules = match rules { .Ok(list) => .Ok(list.clone()), .Err(withheld) => .Err(withheld.why.clone()) }
     made
@@ -68,6 +74,7 @@ fn Content.empty(language: str, recursion: i32) -> Content {
     Content {
         scripted: script.triggers.Part.refused("scripted localisation is not read"), recursion, recorded_language: language.clone(), state_names: std.BTreeMap.new()
         templates: script.triggers.Part.refused("Faction templates are not read"), statics: script.triggers.Part.refused("static modifiers are not read"), terrains: script.triggers.Part.refused("terrain definitions are not read"), numeric: .Ok(Map.new()), rules: .Err("the rules of the game's program are not read")
+        balance_files: script.triggers.Part.refused("the balances of power are not read")
     }
 }
 
@@ -98,9 +105,9 @@ fn Content.handler(own: Content, name: str) -> Option<Handler> fails { content.R
     }
 }
 
-/// The balances of power as they read at the hour. They are read again only if the hour has other modifiers than those they were read
+/// The balances of power as they read at the hour. They are made again only if the hour has other modifiers than those they were made
 /// with, which hardly ever happens in a campaign.
-fn Content.balances_at(own: Content, move before: Option<Balances>, layers: content.layers.Layers, names: content.script.key_names.KeyNames, world: script.triggers.World) -> Option<Balances> needs { content.Reading } {
+fn Content.balances_at(own: Content, move before: Option<Balances>, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, world: script.triggers.World) -> Option<Balances> {
     let rows = world.rows
     if rows.power_balances.is_empty() { return before }
     let held = rows.held[script.triggers.place_of(.ModifierDefinitions)].and(rows.held[script.triggers.place_of(.LexicalTokens)])
@@ -117,8 +124,13 @@ fn Content.balances_at(own: Content, move before: Option<Balances>, layers: cont
     let database: script.triggers.Part<content.politics.power_balance.Database> = match own.rules {
         .Err(why) => script.triggers.Part.refused(why.clone())
         .Ok(rules) => {
-            let read = try content.politics.power_balance.read(layers, names, rules, { key => .Some(registered.contains(content.parser.lower(key))) })
-            match move read { .Ok(all) => script.triggers.Part.of_value(all), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+            match (try lent(own.balance_files, "")) {
+                .Err(refusal) => script.triggers.Part.refused(refusal.why.clone())
+                .Ok(files) => {
+                    let made = try files.database(words, names, rules, { key => .Some(registered.contains(content.parser.lower(key))) })
+                    match move made { .Ok(all) => script.triggers.Part.of_value(all), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+                }
+            }
         }
     }
     .Some(Balances { source: rows.source, held, registered, database })

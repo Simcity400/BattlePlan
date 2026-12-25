@@ -1,0 +1,74 @@
+/// What the app's own router gave to widgets, maps and windows on the page, given again. The tape says what lay under the pointer
+/// and whether a menu was open; who gets what, and who is told that the pointer left, is worked out here.
+namespace parity.x2
+
+priv fn surface_key(name: str) -> draw.marks.Key { draw.marks.Key.of(name) }
+/// A menu, a bar or a field of theirs. The rest are places with places of their own.
+priv fn is_chrome(name: str) -> bool { name.is_empty() || name == "c" || name == "t" || name == "-" }
+priv fn put_given(mut out: str, name: str, what: ui.route.Inner) {
+    out.push("g $name ")
+    match what {
+        .Moved(at) => out.push("move ${hex(at.x)} ${hex(at.y)}")
+        .Left => out.push("gone")
+        .Pressed { button, .. } => out.push("press ${ui_button(button)}")
+        .Released { button, .. } => out.push("release ${ui_button(button)}")
+        .Wheel { by, .. } => out.push("wheel ${hex(by.x)} ${hex(by.y)}")
+        .Tab { back } => out.push("key Tab ${if back { "2" } else { "0" }}")
+        .Key { key, .. } => out.push("key ${key.name()}")
+        .Typed(event) => out.push(match event { .Text(text) => "text ${quoted(text)}", .Copy => "copy", .Cut => "cut", .Paste(text) => "paste ${quoted(text)}", _ => "other" })
+        .Focused(on) => out.push(if on { "focus" } else { "blur" })
+    }
+    out.push("\n")
+}
+priv fn ui_button(button: window.input.Button) -> u64 { match button { .Primary => 0, .Secondary => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
+priv fn read_routed(line: str) -> Option<window.input.Event> {
+    let w = Words.of(line)
+    if w.next() == "wheel" {
+        let x = w.float()
+        let by = window.input.Point { x, y: w.float() }
+        let unit: window.input.WheelUnit = if w.number() == 0 { .Points } else { .Lines }
+        return .Some(.Wheel { by, unit, mods: mods_of(w.number()) })
+    }
+    read_typed(line)
+}
+pub fn routes(tape: str) -> str {
+    let out = ""
+    let lines = Lines { text: tape.clone(), at: 0 }
+    let router = ui.route.Router.new()
+    let names: Vec<str> = []
+    let at = draw.marks.Point {}
+    let now = 0.0
+    while lines.next() is .Some(line) {
+        if line.len() < 2 || line.byte(1) != ' ' { continue }
+        if line.byte(0) == 'f' {
+            let t = Words.of(line)
+            let time = std.f64.from_bits(t.hex())
+            // Another run of the app.
+            if time < now { router = ui.route.Router.new() }
+            now = time
+        }
+        if line.byte(0) != 'R' { continue }
+        let w = Words.of(line)
+        let focus = w.next()
+        let over = w.next()
+        let is_covered = w.number() == 1
+        let given = read_routed(lines.next() ?? "")
+        out.push("R\n")
+        for name in [focus.clone(), over.clone()] { if !is_chrome(name) && !names.contains(name) { names.push(name.clone()) } }
+        if given is .Some(event) {
+            if event is .Moved(p) { at = draw.marks.Point { x: p.x, y: p.y } }
+            if event is .Button { at: p, .. } { at = draw.marks.Point { x: p.x, y: p.y } }
+            let page = ui.route.Layer.new(draw.marks.Key.of("page"))
+            // Everything that ever was on the page is there, but only one of them is under the pointer.
+            for name in names { page.places.push(ui.route.Place { key: surface_key(name), rect: if name == over { draw.marks.Rect.of(at.x - 1.0, at.y - 1.0, at.x + 1.0, at.y + 1.0) } else { draw.marks.Rect.of(-10.0, -10.0, -9.0, -9.0) }, sense: ui.route.Sense.INNER }) }
+            let layers: Vec<ui.route.Layer> = [page]
+            if is_covered { layers.push(ui.route.Layer { is_popup: true, ..ui.route.Layer.new(draw.marks.Key.of("menu")) }) }
+            if !is_chrome(focus) { router.focused = .Some(surface_key(focus)) } else { if !is_covered { router.focused = .None } }
+            let told: Vec<ui.route.Told> = []
+            router.turn(layers, [event], now, mut told)
+            for one in told { if one is .Into { key, what } { for name in names { if surface_key(name) == key { put_given(mut out, name, what) } } } }
+        }
+        out.push(".\n")
+    }
+    out
+}

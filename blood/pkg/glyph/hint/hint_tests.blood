@@ -61,6 +61,42 @@ test "a program without end, one that ends too early, and calls of nothing are s
     }
 }
 
+/// Where the entry of a table begins that has this name.
+priv fn entry_of(file: Vec<u8>, name: str) -> u64 {
+    for i in 0..file[5].to_u64() {
+        let entry = 12 + i * 16
+        if file[entry] == name.byte(0) && file[entry + 1] == name.byte(1) && file[entry + 2] == name.byte(2) && file[entry + 3] == name.byte(3) { return entry }
+    }
+    0
+}
+priv fn start_of(file: Vec<u8>, entry: u64) -> u64 { file[entry + 8].to_u64() << 24 | file[entry + 9].to_u64() << 16 | file[entry + 10].to_u64() << 8 | file[entry + 11].to_u64() }
+/// A font whose program before each size is another one, with room for eight numbers.
+priv fn with_program(file: Vec<u8>, program: [u8]) -> Vec<u8> {
+    let out = file.clone()
+    let entry = entry_of(file, "prep")
+    for k in 0..program.len() { out[start_of(file, entry) + k] = program[k] }
+    for k in 12..15u64 { out[entry + k] = 0 }
+    out[entry + 15] = program.len().to_u8()
+    out[start_of(file, entry_of(file, "maxp")) + 25] = 8
+    out
+}
+test "a size at which a program fails is tried again when all begins anew" {
+    // Below 20 pixels it jumps to itself for ever. The first try, when the font is opened, is at 32.
+    let file = with_program(glyph.fonts.inter(0), [0x4b, 0xb0, 20, 0x50, 0x58, 0xb0, 0, 0x1c, 0x59])
+    let font = glyph.outline.Font.read(file, 0)?
+    let (one, place) = (font.glyph('r') ?? 0, font.place(400.0))
+    let hinter = Hinter.open(file, 0)
+    let path = glyph.outline.Path.new()
+    // The glyph that finds out is missing, the next one is drawn as it is.
+    for _ in 0u64..2 {
+        assert !hinter.outline(file, 0, one, 13.0, place, mut path) && path.steps.is_empty()
+        assert hinter.outline(file, 0, one, 13.0, place, mut path) && !path.steps.is_empty()
+        assert hinter.outline(file, 0, one, 13.0, place, mut path)
+        hinter.begin_anew()
+    }
+    assert hinter.outline(file, 0, one, 64.0, place, mut path)
+}
+
 priv const FONT: FontHeights = FontHeights {
     tops: [-15 * 0x10000, 0, 536 * 0x10000, 547 * 0x10000, 571 * 0x10000, 582 * 0x10000, 714 * 0x10000, 726 * 0x10000, 760 * 0x10000, 772 * 0x10000]
     bottoms: [-255 * 0x10000, -240 * 0x10000]
