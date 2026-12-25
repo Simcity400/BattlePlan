@@ -8,11 +8,12 @@ namespace simulator.battle
 @derive(Copy)
 struct Scene { darkness: i64, admiral_attack: i64, pride_attack: i64, pride_defence: i64 }
 
+/// In the hour that the last survey has looked at.
 @overflow(wrap)
 fn scene(trial: Trial, battle: Battle, side: u64) -> Scene {
     let pride = battle.sides[side].counts.prides > 0
     Scene {
-        darkness: battle.darkness_now(trial), admiral_attack: 0
+        darkness: battle.darkness, admiral_attack: 0
         pride_attack: if pride { commanded(trial, battle, side, .PrideAttack) } else { 0 }, pride_defence: if pride { commanded(trial, battle, side, .PrideDefence) } else { 0 }
     }
 }
@@ -165,7 +166,7 @@ priv fn aim(trial: Trial, battle: Battle, who: u64, target: u64, weapon: u64, st
 priv fn hit_chance(trial: Trial, battle: Battle, who: u64, target: u64, weapon: u64, against: i64) -> i64 {
     let rules = trial.rules
     let ship = trial.ships[who]
-    let member = battle.members[who]
+    let member: view Member = battle.members[who]
     let submarine = trial.ships[target].role == .Submarine
     let base = scaled(rules.base_hit_chance, 100 * SCALE)
     if submarine { base = scaled(base, rules.depth_charge_hit_chance) }

@@ -1,79 +1,94 @@
 /// Who is shot at. How much a gunner likes a target depends on the target and on four kinds of gunners only, so the weights are kept for
-/// each ship and changed when she is hit, turns away or hides, with sums for every sixteen ships. The pull request weighs every enemy
-/// for every shot. The answer and the one roll it costs are the same: the first of the heaviest is the favourite, all others follow in
-/// the order of the list.
+/// each ship and changed when she is hit, turns away or hides. Kept with them are their sums, for each sixteen ships and for all, and the
+/// first of the heaviest, so that a shot adds up a handful of numbers where the pull request weighs every enemy. The answer and the one roll
+/// it costs are the same: the first of the heaviest is the favourite, all others follow in the order of the list.
 namespace simulator.battle
 
 /// Where a target stands: screens, capitals, carriers and support ships, convoys, submarines, submarines that turn away.
 const NO_LANE: u8 = 6
-priv const LANES: u64 = 6
 /// Gunners: heavy guns and torpedoes, light guns, then both once more from submarines, which look for convoys.
 priv const GUNNERS: u64 = 4
 priv const BLOCK: u64 = 16
+/// One for each lane and gunner.
 priv const CELLS: u64 = 24
 
 struct Marks {
     lanes: Vec<u8>
     /// Four for each ship.
     weights: Vec<i64>
-    /// For each block, lane and gunner the sum of the weights and the heaviest.
-    sums: Vec<i64>, heaviest: Vec<i64>
+    /// By cell, the sums of the weights in each block, and of all.
+    sums: Vec<i64>, totals: [i64; 24]
+    /// By cell, the heaviest weight and the first ship that has it, or 0 and `NOBODY`.
+    heaviest: [i64; 24], favourites: [u64; 24]
 }
-fn Marks.new() -> Marks { Marks { lanes: [], weights: [], sums: [], heaviest: [] } }
+fn Marks.new() -> Marks { Marks { lanes: [], weights: [], sums: [], totals: [0; 24], heaviest: [0; 24], favourites: [NOBODY; 24] } }
 /// Nobody to shoot at among so many ships.
 fn Marks.clear(mut marks: Marks, ships: u64) {
     marks.lanes.clear()
     marks.weights.clear()
     marks.sums.clear()
-    marks.heaviest.clear()
     for _ in 0..ships {
         marks.lanes.push(NO_LANE)
         for _ in 0u64..GUNNERS { marks.weights.push(0) }
     }
-    for _ in 0..(ships + BLOCK - 1) / BLOCK * CELLS {
-        marks.sums.push(0)
-        marks.heaviest.push(0)
-    }
+    for _ in 0..(ships + BLOCK - 1) / BLOCK * CELLS { marks.sums.push(0) }
+    marks.totals = [0; 24]
+    marks.heaviest = [0; 24]
+    marks.favourites = [NOBODY; 24]
 }
-priv fn Marks.sum_up(mut marks: Marks, block: u64, lane: u8) {
-    if lane == NO_LANE { return }
-    let (sums, heaviest): ([i64; 4], [i64; 4]) = ([0; 4], [0; 4])
-    for at in block * BLOCK..std.num.min(block * BLOCK + BLOCK, marks.lanes.len()) {
-        if marks.lanes[at] != lane { continue }
-        for gunner in 0u64..GUNNERS {
-            let weight = marks.weights[at * GUNNERS + gunner]
-            sums[gunner] += weight
-            heaviest[gunner] = high(heaviest[gunner], weight)
+/// Looks for the favourite of a cell among all ships.
+priv fn Marks.look(mut marks: Marks, lane: u8, gunner: u64) {
+    let (best, first): (i64, u64) = (0, NOBODY)
+    for at in 0..marks.lanes.len() {
+        if marks.lanes[at] == lane && marks.weights[at * GUNNERS + gunner] > best {
+            best = marks.weights[at * GUNNERS + gunner]
+            first = at
         }
     }
-    let cell = block * CELLS + lane.to_u64() * GUNNERS
-    for gunner in 0u64..GUNNERS {
-        marks.sums[cell + gunner] = sums[gunner]
-        marks.heaviest[cell + gunner] = heaviest[gunner]
-    }
+    let cell = lane.to_u64() * GUNNERS + gunner
+    marks.heaviest[cell] = best
+    marks.favourites[cell] = first
 }
+@overflow(wrap)
 fn Marks.set(mut marks: Marks, at: u64, lane: u8, weights: [i64; 4]) {
     let was = marks.lanes[at]
     if was == NO_LANE && lane == NO_LANE { return }
+    let block = at / BLOCK * CELLS
     marks.lanes[at] = lane
-    for gunner in 0u64..GUNNERS { marks.weights[at * GUNNERS + gunner] = weights[gunner] }
-    marks.sum_up(at / BLOCK, was)
-    if lane != was { marks.sum_up(at / BLOCK, lane) }
+    for gunner in 0u64..GUNNERS {
+        let (before, now) = (marks.weights[at * GUNNERS + gunner], weights[gunner])
+        marks.weights[at * GUNNERS + gunner] = now
+        if was != NO_LANE {
+            let cell = was.to_u64() * GUNNERS + gunner
+            marks.sums[block + cell] -= before
+            marks.totals[cell] -= before
+            // The favourite has gone or weighs less: somebody else may be it now.
+            if marks.favourites[cell] == at && (lane != was || now < before) { marks.look(was, gunner) }
+        }
+        if lane == NO_LANE { continue }
+        let cell = lane.to_u64() * GUNNERS + gunner
+        marks.sums[block + cell] += now
+        marks.totals[cell] += now
+        if now > marks.heaviest[cell] || (now > 0 && now == marks.heaviest[cell] && at < marks.favourites[cell]) {
+            marks.heaviest[cell] = now
+            marks.favourites[cell] = at
+        }
+    }
 }
 
 /// Weighs a ship as a target again, after her phase, her strength or who sees her has changed.
 fn weighs(trial: Trial, mut battle: Battle, who: u64) {
     let ship = trial.ships[who]
-    let member = battle.members[who]
+    let phase = battle.members[who].phase
     let at = who - trial.first[ship.side]
-    if !member.phase.fighting() || (ship.role == .Submarine && member.revealed == 0) {
+    if !phase.fighting() || (ship.role == .Submarine && battle.members[who].revealed == 0) {
         battle.sides[ship.side].marks.set(at, NO_LANE, [0; 4])
         return
     }
-    let whole = strength_ratio(member)
+    let whole = strength_ratio(battle.members[who])
     let weights: [i64; 4] = [0; 4]
-    for gunner in 0u64..GUNNERS { weights[gunner] = weight(ship.role, member.phase, whole, gunner) }
-    battle.sides[ship.side].marks.set(at, lane(ship.role, member.phase), weights)
+    for gunner in 0u64..GUNNERS { weights[gunner] = weight(ship.role, phase, whole, gunner) }
+    battle.sides[ship.side].marks.set(at, lane(ship.role, phase), weights)
 }
 priv fn lane(role: Role, phase: Phase) -> u8 {
     match role {
@@ -111,29 +126,31 @@ fn weight(role: Role, phase: Phase, strength_ratio: i64, gunner: u64) -> i64 {
 /// One of the ships in `lanes` (a bit for each), the likelier the heavier, or `NOBODY` without a roll when there is none.
 @overflow(wrap)
 fn Marks.choose(marks: Marks, lanes: u32, gunner: u64, mut dice: Dice) -> u64 {
-    let blocks = marks.sums.len() / CELLS
-    let (total, best, place): (i64, i64, u64) = (0, 0, 0)
-    for block in 0..blocks {
-        for lane in 0u64..LANES {
-            if (lanes >> lane.to_u32()) & 1 == 0 { continue }
-            let cell = block * CELLS + lane * GUNNERS + gunner
-            total += marks.sums[cell]
-            if marks.heaviest[cell] > best {
-                best = marks.heaviest[cell]
-                place = block
-            }
+    let (total, best, favourite): (i64, i64, u64) = (0, 0, NOBODY)
+    // The cells of these lanes, so that no block is asked for the others.
+    let cells: [u64; 6] = [0; 6]
+    let count: u64 = 0
+    for lane in 0u64..6 {
+        if (lanes >> lane.to_u32()) & 1 == 0 { continue }
+        let cell = lane * GUNNERS + gunner
+        cells[count] = cell
+        count += 1
+        total += marks.totals[cell]
+        let heaviest = marks.heaviest[cell]
+        if heaviest > best || (heaviest == best && marks.favourites[cell] < favourite) {
+            best = heaviest
+            favourite = marks.favourites[cell]
         }
     }
     if best == 0 { return NOBODY }
-    let favourite = place * BLOCK
-    while !(marks.is_in(favourite, lanes) && marks.weights[favourite * GUNNERS + gunner] == best) { favourite += 1 }
     let rolled = dice.roll()
     let drawn = scaled(rolled, total)
     let reached = best
     if reached >= drawn { return favourite }
-    for block in 0..blocks {
-        let sum: i64 = if block == place { 0 - best } else { 0 }
-        for lane in 0u64..LANES { if (lanes >> lane.to_u32()) & 1 != 0 { sum += marks.sums[block * CELLS + lane * GUNNERS + gunner] } }
+    let own_block = favourite / BLOCK
+    for block in 0..marks.sums.len() / CELLS {
+        let sum: i64 = if block == own_block { 0 - best } else { 0 }
+        for at in 0..count { sum += marks.sums[block * CELLS + cells[at]] }
         if reached + sum < drawn {
             reached += sum
             continue

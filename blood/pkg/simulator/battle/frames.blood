@@ -67,7 +67,8 @@ priv fn command(trial: Trial, battle: Battle, side: u64) -> Vec<Command> {
 @overflow(wrap)
 priv fn firepower(trial: Trial, battle: Battle, side: u64) -> Firepower {
     let sum = Firepower.default()
-    let side_scene = scene(trial, battle, side)
+    // Between two hours it is as dark as in the one that comes.
+    let side_scene = Scene { darkness: battle.darkness_now(trial), ..scene(trial, battle, side) }
     let anti_air: i64 = 0
     for who in trial.first[side]..trial.first[side + 1] {
         let ship = trial.ships[who]

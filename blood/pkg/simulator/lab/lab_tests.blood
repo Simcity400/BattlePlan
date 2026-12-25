@@ -26,7 +26,7 @@ test "the lab offers what the files have, with the navies of every start" {
         // Carriers, capital ships, screens. Freighters are no hulls, and planes stand by themselves.
         assert [hull.item.key.clone() for hull in catalogue.hulls] == ["zz_deck_hull_1", "zz_battle_hull_1", "zz_picket_hull_1"]
         let .Some(hull) = catalogue.hull("zz_battle_hull_1") else { assert false; return }
-        assert hull.item.name == "Battle Hull" && hull.role == .Capital && hull.year == .Some(1934) && hull.technology == .Some("zz_shipwrights") && hull.archetype == .Some("zz_battle_hull") && hull.crew == 900 && hull.parts == ["zz_rudder"]
+        assert hull.item.name == "Battle Hull" && hull.role == .Capital && hull.year == .Some(1934) && hull.technology == .Some("zz_shipwrights") && hull.archetype == .Some("zz_battle_hull") && hull.crew == 90_000_000 && hull.parts == ["zz_rudder"]
         assert hull.item.icon == .Some("first-sprite/1/GFX_zz_battle_hull_1_capital_medium;GFX_zz_battle_hull_1_medium;GFX_zz_shipwrights_capital_medium;GFX_zz_shipwrights_medium")
         assert ["${slot.key} ${slot.required} ${std.text.join(slot.modules, ",")}" for slot in hull.slots] == ["zz_main_slot true zz_long_gun", "zz_side_slot false zz_long_gun", "zz_engine_slot true zz_boilers"]
         assert keys(hull.classes) == ["zz_battleship"] && hull.default.modules.entries_cloned() == [("zz_engine_slot", "zz_boilers"), ("zz_main_slot", "zz_long_gun")]

@@ -70,6 +70,22 @@ priv fn targets_agree(trial: Trial, battle: Battle, mut tries: Dice) -> bool {
             let found = battle.sides[side].marks.choose(lanes, gunner, mut quick)
             let expected = chooses_slowly(trial, battle, side, lanes, gunner, mut slow)
             if found != expected || quick != slow { return false }
+            // The sums and favourites that are kept along are those of the weights as they stand.
+            let marks: view Marks = battle.sides[side].marks
+            for lane in 0u8..6 {
+                let (total, best, first): (i64, i64, u64) = (0, 0, NOBODY)
+                for at in 0..marks.lanes.len() {
+                    if marks.lanes[at] != lane { continue }
+                    let weight = marks.weights[at * 4 + gunner]
+                    total += weight
+                    if weight > best {
+                        best = weight
+                        first = at
+                    }
+                }
+                let cell = lane.to_u64() * 4 + gunner
+                if marks.totals[cell] != total || marks.heaviest[cell] != best || marks.favourites[cell] != first { return false }
+            }
         }
     }
     true
