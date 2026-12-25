@@ -3,5 +3,6 @@ Package {
     name: "parity_recorder_app"
     entry: "parity_recorder_app.main"
     caps: [.Clock, .Env, .Fs, .Net, .Stdio, .Scheduler]
+    ffi: Ffi {}
     deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }, Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }]
 }

@@ -22,6 +22,7 @@ pub fn main() -> u8 {
         if words.len() != 1 { return 2 }
         let text = std.sys.Fs.read(words[0]) catch { _ => return 2 }
         let name = agent.channel.endpoint("recorder", []) catch { broken => { tell("no name: ${broken.why}"); return 1 } }
+        let awaited = std.sys.Clock.now() + 60 * SECOND
         for line in std.text.split(std.text.from_utf8_lossy(text), "\n") {
             let own: str = "${game.text.trim(line)}"
             if own.is_empty() { continue }
@@ -41,6 +42,11 @@ pub fn main() -> u8 {
             }
             let asked = game.json.read(std.bytes.of_str(own)) catch { _ => { tell("no JSON: $own"); return 2 } }
             let answer = try agent.channel.ask(name, asked, 60 * SECOND, .None)
+            while answer.is_err() && std.sys.Clock.now() < awaited {
+                std.sys.Clock.sleep(std.time.millis(100))
+                answer = try agent.channel.ask(name, asked, 60 * SECOND, .None)
+            }
+            awaited = 0
             tell("? $own")
             tell(match answer { .Ok(reply) => sys.json.text(reply), .Err(broken) => "no answer: ${broken.why}" })
         }

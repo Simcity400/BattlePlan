@@ -136,7 +136,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
             lent.pace.set_behind(lag.is_behind)
             live.rhythm = lag.rhythm()
         }
-        if held.is_some() && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
+        if held is .Some(_) && now.saturating_sub(looked_for_texts) >= LOOK_AGAIN {
             looked_for_texts = now
             let verdict = content_verdict(writing.places.session)
             if !(verdict is .Awaited) { texts = read_and_close(std.mem.replace(mut held, .None), identity, verdict) }
@@ -172,7 +172,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
         writing.take_orders(inbox, lent.pace)
     }
     writing.end_closing()
-    if held.is_some() { texts = read_and_close(std.mem.replace(mut held, .None), identity, content_verdict(writing.places.session)) }
+    if held is .Some(_) { texts = read_and_close(std.mem.replace(mut held, .None), identity, content_verdict(writing.places.session)) }
     if move held is .Some(rest) { rest.close() }
     say("Live writer: lifetime_cpu_s=${game.text.fixed(worked.to_f64() / 1e9, 3)}")
     texts
