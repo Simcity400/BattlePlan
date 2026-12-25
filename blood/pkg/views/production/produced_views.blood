@@ -61,10 +61,11 @@ priv fn maker_for(options: views.shared.Options, saved: Maker, types: TypeRows) 
     if types.lookup("${first[TOKEN_STEP.len()..]}") is .Some(row) { if row.category is .Some(category) { return if category.is_naval() { SHIP_MAKER.clone() } else { EQUIPMENT_MAKER.clone() } } }
     saved.clone()
 }
-/// A share of 1 as people read it: "42%", "4.2%", "<1%".
+/// A share of 1 as people read it: "42%", "4.2%", "<1%". From ten percent on halves go to the even number, as Rust prints them: "12%" for an
+/// eighth. Below that they go away from nothing.
 fn percent(share: f64) -> str {
     let points = share * 100.0
-    if points >= 10.0 { return "${points.round().to_i64()}%" }
+    if points >= 10.0 { return "${game.text.fixed(points, 0)}%" }
     if points >= 1.0 {
         let tenths = (points * 10.0).round().to_i64()
         return if tenths % 10 == 0 { "${tenths / 10}%" } else { "${tenths / 10}.${tenths % 10}%" }
@@ -388,10 +389,11 @@ priv fn shows_totals(options: views.shared.Options, maker: Maker) -> bool { opti
 priv fn lacks_totals(options: views.shared.Options, maker: Maker, lines: facts.kit.Lines) -> bool {
     if !shows_totals(options, maker) || produced_measure(options) != .Total { return false }
     let (has_whole, has_totals) = (false, false)
-    for line in lines.open {
-        let part = line.key.to_u32()
+    for at in 0..lines.open.len() {
+        let part = lines.open[at].key.to_u32()
         if part != facts.production.EVERY_TYPE && part != facts.production.MILITARY_TYPES && part != facts.production.DOCKYARD_TYPES { continue }
-        if lines.reading(line.key, lines.frame.last) is .Absent { continue }
+        // A line is asked for by its place among the open ones, not by its key.
+        if lines.reading(at, lines.frame.last) is .Absent { continue }
         if part == facts.production.EVERY_TYPE { has_whole = true } else { has_totals = true }
     }
     has_whole && !has_totals

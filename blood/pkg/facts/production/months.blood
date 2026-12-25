@@ -545,7 +545,9 @@ priv fn MonthsShown.rows_at(entry: MonthsShown, tables: facts.kit.Tables, found:
         let (standing, short) = (entry.standing(own, start), entry.running.short(own))
         for one in slots_in(places, which) { put_month(mut rows, one.slot, month, standing, short, slot_month_found(scope, own, found, repairs, entry.running, one.countries), mut texts) }
     }
-    let is_over = found.ends.any({ end => end.is_last && end.hour <= hour && end.hour >= entry.running.from && game.time.month_index(end.hour) == now })
+    // After a load in a month's last hour the month came with the line, and this run reads that hour again.
+    let has_come = entry.open is .None && entry.shown.any({ one => one.month == now })
+    let is_over = has_come || found.ends.any({ end => end.is_last && end.hour <= hour && end.hour >= entry.running.from && game.time.month_index(end.hour) == now })
     if is_told && !is_over {
         let own = MonthHour.at(found, entry.running, hour, spending_blind(tables).0)
         let (standing, short) = (entry.standing(own, start), entry.running.short(own))

@@ -357,8 +357,9 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
         let bound: Option<str> = if counted.is_whole { before.uncounted.within(counted.since, if sum.ended { sum.ended_at ?? std.i32.MAX } else { std.i32.MAX }) } else { .Some(conversions_since(counted.since)) }
         let said: u16 = if bound is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else { 0 }
         answer.keys.push(own)
-        if sum.spent is .Some(units) { answer.push_wide(CONVERTED_IC, units, said) } else { answer.push(CONVERTED_IC, facts.kit.Figure.missing(SPENDING_NOT_RECORDED)) }
-        if sum.is_exact && sum.units is .Some(units) { answer.push_wide(CONVERTED_UNITS, units, said) } else { answer.push(CONVERTED_UNITS, .None { remark: .NotRecorded, why: INEXACT_OUTPUT, label: true }) }
+        // Nothing is nothing, whatever was not counted before: only an amount is said to be a lower bound.
+        if sum.spent is .Some(units) { answer.push_wide(CONVERTED_IC, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_IC, facts.kit.Figure.missing(SPENDING_NOT_RECORDED)) }
+        if sum.is_exact && sum.units is .Some(units) { answer.push_wide(CONVERTED_UNITS, units, if units == game.number.Wide.ZERO { 0 } else { said }) } else { answer.push(CONVERTED_UNITS, .None { remark: .NotRecorded, why: INEXACT_OUTPUT, label: true }) }
         let is_current = current.get_cloned(line) is .Some(held) && held.1 == state && held.2 == source
         answer.push(CONVERTING_FACTORIES, if sum.ended { .None { remark: .NotApplicable, why: LINE_ENDED } } else if !is_current { .None { remark: .NotApplicable, why: EARLIER_SOURCE } } else { factories_on(tables, line) })
         answer.ids.push(.Number(slot.to_u64()))
