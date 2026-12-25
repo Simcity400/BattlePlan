@@ -24,7 +24,7 @@ draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six 
         that either of them finds. --kept takes the Rust side's pictures of an earlier run
 
 Of the names below, STRICTER_DRAWN is drawn by the Rust app and refused by ours, because an NVIDIA driver ended the program over a function
-beside main; UNSTEADY are shaders of a mod that the Rust app itself draws differently from run to run on the AMD chip; WRONG_MADE stands in
+beside main; UNSTEADY are the shaders that the Rust app itself draws differently from run to run on the AMD chip; WRONG_MADE stands in
 the same program as WRONG, but only made-up shaders show it, as no loop of the game is left in the middle.
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
@@ -58,7 +58,7 @@ WRONG = [
     ("loops.blood", "let less = edit.make(CONSTRUCT, two, [high, one])", "let less = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
     ("matrices.blood", "put(mut edit.code, TRANSPOSE, [words[1], words[2], held])", "put(mut edit.code, COPY, [words[1], words[2], held])", "words in for in"),
     ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
-    ("store.blood", "if head[48..] != std.crypto.sha256(words) { return .None }", "", "order damaged"),
+    ("store.blood", "if head[48..] != hash { return .None }", "", "order damaged"),
     ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
@@ -78,6 +78,8 @@ LOOSER = {
     "Broken": "not_declared", "More": "MissingSpecialType", "Lod": "ImageQueryLod", "Bones": "MemberOverlap", "Cover": "InvalidBuiltInType", "Nested": "invalid access Bitcast",
     "Slot": "InvalidType",
 }
+# What the reviewers' and our own trials found besides: a list of targets, frexp, `bool3 && bool`, a written division of whole numbers by
+# nothing, and numbers that are written as infinite or as none.
 # Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
 # makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
@@ -85,7 +87,11 @@ STRICTER_DRAWN = {"NoInline": "function of its own"}
 # Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
 # value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
-UNSTEADY = {"gfx_FX_radar.shader", "gfx_FX_radar5_2.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader"}
+UNSTEADY = {
+    "gfx_FX_radar.shader", "gfx_FX_radar5_1.shader", "gfx_FX_radar5_2.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader", "gfx_FX_progress.shader",
+    "gfx_FX_progress.lua", "gfx__FX__progress.lua",
+}
+RUNS = 8
 
 
 def quiet(work):
@@ -331,14 +337,15 @@ def looser(theirs, ours):
 
 
 def answers_in(path):
-    """Where each answer of the store's file stands and how long it is, as far as one stands behind the other."""
-    data, at, out = path.read_bytes(), 0, []
-    while data[at:at + 8] == b"BPSHADE1":
+    """Where each answer of the store's file stands and how long it is, as far as one entry stands behind the other, and how many links there are."""
+    data, at, out, links = path.read_bytes(), 0, [], 0
+    while (mark := data[at:at + 8]) in (b"BPSHADE1", b"BPALIKE1"):
         length = 80 + int.from_bytes(data[at + 40:at + 48], "little")
         if at + length > len(data): break
-        out.append((at, length))
+        if mark == b"BPSHADE1": out.append((at, length))
+        else: links += 1
         at += length
-    return out
+    return out, links
 
 
 def drawn_by_both(theirs, ours):
@@ -364,8 +371,8 @@ def pixels_apart(a, b): return {i for i in range(0, len(a), 16) if a[i:i + 16] !
 
 
 def without_unsteady(ours, theirs, rust, places, options):
-    """A copy of our answer without a word about pictures of the shaders in UNSTEADY on the AMD chip where every pixel that differs is one
-    in which runs of the Rust app alone differ among themselves (`unsteady` in X4.toml)."""
+    """A copy of our answer without a word about those pictures of the shaders in UNSTEADY on the AMD chip that hold to the rule `unsteady` of
+    X4.toml: ours is one of the pictures that the Rust app makes in RUNS runs, or is no further from one of them than two of them are apart."""
     lines = ours.read_text(encoding="utf-8").splitlines()
     unsteady = {name for name in (line.split(" ")[1] for line in lines if " DIFFERENT " in line) if name.split("_own_")[0].rsplit("_", 1)[0] in UNSTEADY}
     if not unsteady or not re.search("Radeon|AMD", os.environ.get("WGPU_ADAPTER_NAME", "")):
@@ -374,17 +381,21 @@ def without_unsteady(ours, theirs, rust, places, options):
     folder.mkdir(exist_ok=True)
     files = Path(places[2], "files.txt").read_text().splitlines()
     (folder / "files.txt").write_text("\n".join(file for file in files if file.replace("/", "_") in UNSTEADY) + "\n", newline="\n")
-    runs = [folder / str(run) for run in range(20)]
+    runs = [folder / str(run) for run in range(RUNS - 1)]
     for run in runs:
         shutil.rmtree(f"{run}.px", ignore_errors=True)
         subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
     for at, line in enumerate(lines):
         if " DIFFERENT " not in line or line.split(" ")[1] not in unsteady: continue
         _, name, form, number, *_ = line.split(" ")
-        own, other, *more = [Path(f"{side}.px", f"{name}.{form}.{number}.bin").read_bytes() for side in (ours, theirs, *runs)]
-        moving = set().union(*(pixels_apart(other, one) for one in more))
-        if not pixels_apart(own, other) <= moving: continue
-        print(f"  unsteady: {name} {form} {number}: {len(pixels_apart(own, other))} pixels, all among the {len(moving)} in which 21 runs of the Rust app differ")
+        own, *drawn = [Path(f"{side}.px", f"{name}.{form}.{number}.bin").read_bytes() for side in (ours, theirs, *runs)]
+        apart = max(len(pixels_apart(a, b)) for k, a in enumerate(drawn) for b in drawn[:k])
+        nearest = min(len(pixels_apart(own, one)) for one in drawn)
+        said = f"{name} {form} {number}: {nearest} pixels from the nearest of {len(set(drawn))} pictures in {RUNS} runs of the Rust app, which are up to {apart} apart"
+        if nearest > apart:
+            print(f"  NOT held to the rule for unsteady pictures, draw it once more before you look for a fault: {said}")
+            continue
+        print(f"  unsteady, counted apart: {said}")
         lines[at] = line[:line.index(" DIFFERENT ")]
     steady = ours.with_name(ours.name + ".steady")
     steady.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -488,24 +499,28 @@ def main():
             held = args.work / "shaders"
             shutil.rmtree(held, ignore_errors=True)
             told_lines = []
-            shelf, counts = held / "stages.bin", []
+            shelf, counts, ties, sizes = held / "stages.bin", [], [], []
             for turn in range(5):
                 subprocess.run([args.blood, "order", *places, ours], check=True, timeout=3600)
                 lines = ours.read_text(encoding="utf-8").split("\n")
                 told_lines.append((lines[0], next(line for line in lines if line.startswith("compiled "))))
-                data, found_at = bytearray(shelf.read_bytes()), answers_in(shelf)
+                data, (found_at, links) = bytearray(shelf.read_bytes()), answers_in(shelf)
                 counts.append(len(found_at))
+                ties.append(links)
+                sizes.append(len(data))
                 if turn == 1: data[sum(found_at[5]) - 100] ^= 1
-                if turn == 2: del data[-7:]
+                if turn == 2: del data[sum(found_at[-1]) - 7:]
                 shelf.write_bytes(data)
             texts, waiting = int(told_lines[0][0].split(" ")[0]), int(told_lines[0][0].split(" ")[2])
             files = counts[0]
             once_more = f"compiled 1, from files {files - 1},"
             right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(f" {waiting - files} waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and files <= waiting <= texts
+            # A second start knows every text as it stands and writes nothing; what was cut off is written again.
+            right = right and ties[0] > files and sizes[1] == sizes[0] and ties[4] >= ties[0]
             right = right and told_lines[2][1].startswith(once_more) and told_lines[3][1].startswith(once_more) and told_lines[4][1].startswith(f"compiled 0, from files {files},") and counts == [files, files, files + 1, files + 1, files + 1]
             for line in told_lines:
                 print("  " + "; ".join(line))
-            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} kept in one file, {waiting - files} that DXC refuses; answers in the file after each start {counts}")
+            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} kept in one file, {waiting - files} that DXC refuses; answers in the file after each start {counts}, links to them {ties}")
             count, found = 0 if right else 1, collections.Counter()
             if not told_lines[2][1].startswith("compiled 1,"):
                 found["order damaged"] = 1

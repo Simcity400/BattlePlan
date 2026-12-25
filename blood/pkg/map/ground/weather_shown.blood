@@ -110,6 +110,8 @@ priv struct Hanging {
 pub struct WeatherShown {
     hour: WeatherHour = WeatherHour {}
     states: Vec<RegionState> = []
+    /// By region the kind of weather that the hour just taken names.
+    named: Vec<Option<u32>> = []
     /// By place of `Weather.anchors`.
     chosen: Vec<Option<Chosen>> = []
     chosen_due: bool = true
@@ -161,10 +163,15 @@ pub fn WeatherShown.take(mut shown: WeatherShown, weather: Weather, hour: Weathe
         shown.falling.clear()
         shown.chosen_due = true
     }
+    shown.named.clear()
+    for _ in weather.regions { shown.named.push(.None) }
+    for own in hour.kinds {
+        let at = std.slice.partition_point(weather.regions, { area => area < own.0 })
+        if at < weather.regions.len() && weather.regions[at] == own.0 { shown.named[at] = .Some(own.1) }
+    }
     // A region keeps the hour in which its weather began for as long as the kind stays.
     for at in 0..weather.regions.len() {
-        let kind: Option<u32> = .None
-        if weather.has_land[at] { for own in hour.kinds { if own.0 == weather.regions[at] { kind = .Some(own.1) } } }
+        let kind: Option<u32> = if weather.has_land[at] { shown.named[at] } else { .None }
         let was = shown.states[at].wanted
         let next: Option<RegionWeather> = if kind is .Some(now) { if was is .Some(before) && before.kind == now { was } else { .Some(RegionWeather { kind: now, since: hour.hour }) } } else { .None }
         shown.states[at].wanted = next

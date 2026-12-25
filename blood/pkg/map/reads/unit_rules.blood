@@ -4,9 +4,38 @@ namespace map.reads
 pub struct UnitRules {
     /// What decides how far a country sees, or why it could not be read. The map is drawn without it, as in the app.
     pub fog: Result<map.base.sight.FogContent, str>
+    /// How units find their way: one, or none with the reason.
+    priv ways: Vec<Ways>
+    priv no_ways: str
+    /// How long units take, and what planes with paratroops need: one each, or none with the reason.
+    priv timing: Vec<map.base.sight.MovementContent>
+    priv no_timing: str
+    priv planes: Vec<Planes>
+    priv no_planes: str
     /// By province where the land beside it begins in `land_beside`. One more than there are provinces.
     land_first: Vec<u32>
     land_beside: Vec<u32>
+}
+
+/// What `map.reads.moves.MoveContent` lends.
+priv struct Ways {
+    graph: content.units.unit_path.MoveGraph
+    provinces: content.map.province_graph.ProvinceGraph
+    geometry: content.map.province_geometry.ProvinceGeometry
+    areas: std.BTreeMap<u32, u32>
+    state_provinces: std.BTreeMap<u32, Vec<u32>>
+    impassable: std.BTreeSet<u32>
+    combat_minimum_time: i32
+    naval_combat_minimum: Result<i32, str>
+    avoid_enemy: bool
+}
+
+/// What `map.reads.air.AirTransportContent` lends besides the ways.
+priv struct Planes {
+    areas: std.BTreeMap<u32, Vec<u32>>
+    transports: Result<Option<u64>, str>
+    /// One, or none when they are not read.
+    sub_units: Vec<content.script.sub_units.SubUnits>, range: map.reads.air.RangeDefines
 }
 
 pub fn UnitRules.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { UnitRules.read(given.basis, mut notes) }
@@ -16,30 +45,99 @@ pub fn UnitRules.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAs
 
 pub fn UnitRules.release(part: UnitRules) needs { wgpu.Gpu } {}
 
-/// Without the files of the fog the map is drawn all the same, and `notes` says so.
+/// Without the files of the fog, or those that ways need, the map is drawn all the same, and `notes` says so.
 pub fn UnitRules.read(basis: map.world.Basis, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } {
-    match move (try fog_content(basis)) {
-        .Ok(fog) => UnitRules.of(.Ok(move fog))
-        .Err(failure) => {
-            notes.push("Fog of war cannot be rebuilt from this content (${failure.why}): no fog is drawn and land stacks are drawn in full.")
-            UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT.clone()))
+    let rules = UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT.clone()))
+    // The fog is wanted by the first picture, so it does not wait for the ways to begin.
+    let halves = std.tasks.par_map([true, false]) { is_fog => if is_fog { Half.Fog(try fog_content(basis)) } else { Half.Ways(try ways_of(basis)) } }
+    for half in move halves {
+        match move half {
+            .Fog(.Ok(own)) => rules.take_fog(move own)
+            .Fog(.Err(failure)) => notes.push("Fog of war cannot be rebuilt from this content (${failure.why}): no fog is drawn and land stacks are drawn in full.")
+            .Ways(.Ok(own)) => rules.ways.push(move own)
+            .Ways(.Err(failure)) => {
+                notes.push("Ways of units cannot be found from this content (${failure.why}): planned invasions and naval missions are drawn without them.")
+                rules.no_ways = failure.why.clone()
+            }
         }
     }
+    let movement = try basis.movement()
+    match movement {
+        .Ok(own) => rules.timing.push(map.base.sight.MovementContent.of(own.map, own.defines, basis.terrain, basis.regions))
+        .Err(refusal) => { rules.no_timing = refusal.why.clone() }
+    }
+    match (try map.reads.air.RangeDefines.read(basis.rules)) {
+        .Ok(range) => {
+            let areas: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+            basis.regions.for_each { id, area => areas.insert(id, area.provinces.clone()) }
+            rules.planes.push(Planes { areas, transports: map.reads.air.transport_bit(basis.mount.words), sub_units: [], range })
+            if basis.names.names.sub_units is .Some(units) { rules.planes[0].sub_units.push(units.clone()) }
+        }
+        .Err(failure) => { rules.no_planes = failure.why.clone() }
+    }
+    rules
 }
+priv enum Half { Fog(Result<map.base.sight.FogContent, content.Failure>), Ways(Result<Ways, content.Failure>) }
 
 priv fn fog_content(basis: map.world.Basis) -> map.base.sight.FogContent needs { map.world.Loading } fails { content.Failure } {
     let adjacency = content.map.railways.RailwayAdjacency.read_with_map(basis.layers(), basis.provinces)?
     map.base.sight.FogContent { topology: map.base.sight.Topology.of(basis.provinces, adjacency)?, defines: map.base.sight.FogDefines.of(basis.rules)? }
 }
 
-/// The rules out of what decides the sight.
+priv fn ways_of(basis: map.world.Basis) -> Ways needs { map.world.Loading } fails { content.Failure } {
+    let (graph, geometry) = content.map.province_graph.ProvinceGraph.read(basis.layers(), basis.names.names)?
+    let ways = Ways {
+        graph: content.units.unit_path.MoveGraph.new(graph, geometry), provinces: graph, geometry, areas: std.BTreeMap.new(), state_provinces: std.BTreeMap.new(), impassable: std.BTreeSet.new()
+        combat_minimum_time: (try basis.rules.int32("NMilitary", "COMBAT_MINIMUM_TIME")).ok() ?? 0, naval_combat_minimum: (try basis.rules.int32("NNavy", "COMBAT_MIN_DURATION")).map_err({ move refusal => refusal.why })
+        avoid_enemy: (try basis.rules.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")).ok() ?? false
+    }
+    basis.regions.for_each { id, area => for province in area.provinces { let _ = ways.areas.replace(province, id) } }
+    basis.states.definitions().for_each { id, state =>
+        ways.state_provinces.insert(id, state.provinces.clone())
+        if state.impassable { let _ = ways.impassable.insert(id) }
+    }
+    ways
+}
+
+/// What finding a way needs of the files.
+pub fn UnitRules.moves(rules: UnitRules) -> map.reads.moves.MoveContent from { rules } fails { map.hour.Withheld } {
+    if rules.ways.is_empty() { fail map.hour.Withheld { why: "ways of units cannot be found from this content: ${rules.no_ways}" } }
+    let own: view Ways = rules.ways[0]
+    map.reads.moves.MoveContent {
+        graph: own.graph, provinces: own.provinces, geometry: own.geometry, areas: own.areas, state_provinces: own.state_provinces, impassable: own.impassable, combat_minimum_time: own.combat_minimum_time
+        naval_combat_minimum: own.naval_combat_minimum.clone(), avoid_enemy: own.avoid_enemy
+    }
+}
+
+/// When units arrive.
+pub fn UnitRules.timing(rules: UnitRules) -> view map.base.sight.MovementContent from { rules } fails { map.hour.Withheld } {
+    if rules.timing.is_empty() { fail map.hour.Withheld { why: rules.no_timing.clone() } }
+    rules.timing[0]
+}
+/// What tells whether paratroops get to their target.
+pub fn UnitRules.transport(rules: UnitRules) -> map.reads.air.AirTransportContent from { rules } fails { map.hour.Withheld } {
+    if rules.planes.is_empty() { fail map.hour.Withheld { why: "the range of transport planes cannot be told from this content: ${rules.no_planes}" } }
+    let ways = rules.moves()?
+    let own: view Planes = rules.planes[0]
+    map.reads.air.AirTransportContent {
+        geometry: ways.geometry, state_provinces: ways.state_provinces, area_by_province: ways.areas, area_provinces: own.areas, transports: own.transports.clone()
+        sub_units: own.sub_units.get_view(0), range: own.range
+    }
+}
+
+/// The rules out of what decides the sight, without ways.
 pub fn UnitRules.of(move fog: Result<map.base.sight.FogContent, str>) -> UnitRules {
-    let rules = UnitRules { fog, land_first: [0u32], land_beside: [] }
-    if rules.fog is .Ok(content) {
-        for province in 0..content.topology.kinds.len().to_u32() {
-            if content.topology.neighbors(province) is .Some(beside) { for next in beside { if content.topology.is_land(next) { rules.land_beside.push(next) } } }
-            rules.land_first.push(rules.land_beside.len().to_u32())
-        }
+    let rules = UnitRules { fog: .Err(""), ways: [], no_ways: "nobody read them", timing: [], no_timing: "nobody read it", planes: [], no_planes: "nobody read them", land_first: [0u32], land_beside: [] }
+    match move fog {
+        .Ok(own) => rules.take_fog(move own)
+        .Err(why) => { rules.fog = .Err(why) }
     }
     rules
+}
+priv fn UnitRules.take_fog(mut rules: UnitRules, move fog: map.base.sight.FogContent) {
+    for province in 0..fog.topology.kinds.len().to_u32() {
+        if fog.topology.neighbors(province) is .Some(beside) { for next in beside { if fog.topology.is_land(next) { rules.land_beside.push(next) } } }
+        rules.land_first.push(rules.land_beside.len().to_u32())
+    }
+    rules.fog = .Ok(move fog)
 }

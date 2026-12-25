@@ -1,0 +1,88 @@
+/// What happened at certain hours: small signs below the plot, or lines across it.
+namespace widget.chart
+
+priv struct MarkerRoom { window: (f32, f32), head: f32, plot: draw.marks.Rect, lane: draw.marks.Rect, lane_height: f32, px_per_hour: f32, form: Form, is_compact: bool, y: Heights }
+/// How a marker is told apart from one of which nothing is known.
+priv fn marker_shown(own: ChartMarker) -> widget.family.Shown needs { value.missing.Met } {
+    let title = widget.family.Shown.of(value.format.format_text(own.title, value.format.Options {}).look)
+    let detail: widget.family.Shown = .Exact
+    if own.detail is .Some(words) { detail = widget.family.Shown.of(value.format.format_text(words, value.format.Options {}).look) }
+    if title is .Missing { .Missing } else if title is .Withheld || !(detail is .Exact) { .Withheld } else { .Exact }
+}
+/// How wide a picture is drawn, or the letters that stand for one that cannot be shown.
+priv fn drawn_width(art: value.Art, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas } {
+    let st = cx.styles.time_chart
+    let tag: f32 = 0.0
+    if !art.short.is_empty() && widget.core.is_unavailable(art) {
+        let own = cx.width(art.short, cx.styles.missing.tag_font)
+        if own <= st.marker_icon + cx.styles.missing.gap { tag = own }
+    }
+    tag.max(st.marker_icon)
+}
+/// The last marker of a kind that has room of its own: where it ends, and its place.
+@derive(Copy)
+priv struct Chain { right: f32, at: Option<u64> }
+
+priv fn place_markers(c: TimeChart, room: MarkerRoom, keys: [u64], looks: [LineLook], named: [NamedLine], cx: widget.core.Cx) -> Vec<MarkerPlace> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let (plot, lane) = (room.plot, room.lane)
+    let lane_height = room.lane_height
+    let edge_gap = (st.marker_icon_gap - st.marker_icon).max(0.0)
+    let is_whole_lane = lane_height >= st.marker_lane && !spec.ruled
+    let folds = lane_height > 0.0 && !spec.ruled
+    let tick = if lane_height >= st.marker_lane { st.marker_tick } else { st.marker_tick_small }
+    // Signs and pictures fold for themselves, but a sign behind a picture that has folded some folds into it as well.
+    let chains: [Chain; 2] = [Chain { right: std.f32.NEG_INFINITY, at: .None }, Chain { right: std.f32.NEG_INFINITY, at: .None }]
+    let label_end = std.f32.NEG_INFINITY
+    let out: Vec<MarkerPlace> = []
+    let latest: Option<u64> = if c.marked.is_empty() { .None } else { .Some(c.marked[c.marked.len() - 1]) }
+    for i in c.marked {
+        let own = c.markers[i]
+        let at = (own.hour.to_i64() - c.origin().to_i64()).to_f32()
+        if at < room.window.0 || at > room.window.1.min(room.head) { continue }
+        let px = plot.x0 + (at - room.window.0) * room.px_per_hour
+        let icon: Option<value.Art> = if spec.ruled || !is_whole_lane { .None } else { own.art.clone() }
+        let wide = if icon is .Some(art) { drawn_width(art, cx) } else { tick }
+        let k: u64 = if icon is .Some(_) { 1 } else if chains[1].at is .Some(_) && px - wide * 0.5 < chains[1].right + edge_gap { 1 } else { 0 }
+        if folds && chains[k].at is .Some(first) && px - wide * 0.5 < chains[k].right + edge_gap {
+            out[first].folded.push(i)
+            let count = cx.shape("+${out[first].folded.len()}", st.band_label_font, .None)
+            let centre = plot.x0 + (out[first].at - room.window.0) * room.px_per_hour
+            let size = if out[first].icon is .Some(_) { st.marker_icon } else { tick }
+            out[first].hit.x1 = out[first].hit.x1.max(centre + size * 0.5 + edge_gap + count.width)
+            chains[k].right = chains[k].right.max(out[first].hit.x1)
+            out[first].count = .Some(count)
+            continue
+        }
+        if folds { chains[k] = Chain { right: px + wide * 0.5, at: .Some(out.len()) } }
+        let shown = marker_shown(own)
+        let colour = if shown is .Missing { cx.ink(st.missing_ink) } else if own.paint is .Some(paint) { widget.core.softened(paint, spec.soft, cx) } else { cx.ink(st.marker_mark) }
+        if spec.ruled {
+            let half = st.marker_tick * 0.5
+            let title = value.format.format_text(own.title, value.format.Options {}).drawn
+            if room.is_compact && latest == .Some(i) { for line in named { if line.said.name == title && !line.said.printed.is_empty() { title = "$title  ${line.said.printed}"; break } } }
+            let left = (plot.x1 - px - st.rule_label_gap).max(0.0)
+            let label: Option<draw.text.Line> = .None
+            if px + st.rule_label_gap >= label_end && !title.is_empty() {
+                let line = cx.shape(title, st.band_label_font, .Some(left))
+                if !line.glyphs.is_empty() {
+                    label_end = px + st.rule_label_gap + line.width + st.rule_label_gap
+                    label = .Some(line)
+                }
+            }
+            let fills: Vec<(f32, f32, draw.marks.Rgba)> = if room.form is .Lines { [] } else { fills_at(c, keys, looks, room.form is .Share, own.hour, room.y, cx) }
+            let bare = if shown is .Missing { colour } else { cx.ink(st.marker_mark) }
+            let ink = if label is .Some(_) && !(shown is .Missing) { cx.ink(st.marker_label_ink) } else { colour }
+            out.push(MarkerPlace { marker: i, at, icon: .None, is_unshown: false, colour, shown, hit: draw.marks.Rect.of(px - half, plot.y0, px + half, plot.y1), label, ink, rule: rule_pieces(fills, plot, bare, cx), folded: [], count: .None })
+            continue
+        }
+        let is_unshown = false
+        if icon is .Some(art) { is_unshown = widget.core.unshown(art) is .Some(_) }
+        let size = if icon is .Some(_) { st.marker_icon } else { tick }
+        let half = (size.max(st.marker_icon) * 0.5).max(wide * 0.5)
+        let x = px.clamp(plot.x0 + half, (plot.x1 - half).max(plot.x0 + half))
+        out.push(MarkerPlace { marker: i, at: room.window.0 + (x - plot.x0) / room.px_per_hour.max(SMALLEST), icon, is_unshown, colour, shown, hit: draw.marks.Rect.of(x - half, lane.y0, x + half, lane.y1), label: .None, ink: colour, rule: [], folded: [], count: .None })
+    }
+    out
+}

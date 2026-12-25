@@ -88,7 +88,10 @@ A cut of the land kept while its cover is equal, heights by patch in slots, rims
 (Terrain.cut, patches, rim_cache): the slots and rims of Land, by the picture they were last used in.
 Finished bundles of draws while nothing changes (retained, record_bundle): ours records its few draws anew and says when the commands are
 the same; M2 keeps whole lists.
-The sea bed left as it lies (PassKey): GroundView.sea_bed_stands.
+The sea bed left as it lies (PassKey, by the squares, the constants that the pass reads and a number of every picture it samples, the
+shadows among them, and of its target): GroundView.sea_bed_stands, by the version of the land, the same constants, and the numbers of the
+lights and of the shadows where the pass samples them; GroundView.untie stands for another target. The other pictures never change. While
+shadows are drawn in every picture both draw the sea bed in every picture.
 Visible trees by camera, compiled programs by quality: TreesView.found_for, and pipelines made once in open.
 Weather by field and by region (Drawn.for_field): WeatherShown.chosen_due. Simulations go on from picture to picture: Falling, Hanging.
 A thread of its own for particles (Lane): advance touches no card, so that M2 runs it as a task beside the picture.
@@ -122,7 +125,12 @@ what = "all that the files of particles, weather and lights say; ten runs of 70 
 [[case]]
 name = "pictures"
 kind = "passes"
-what = "47 pictures on the card in four qualities, each pass alone and all together, over seams, coasts, high land and with free cameras: the light's depth, trees and land in shadow, the sea bed, and after every pass the whole scene in half floats, byte for byte; what each pass follows while the hour stands still, and the lines for a person. Every second picture is prepared once in vain first, as after a lost frame. Then 40 steps of snow as the card works it out, every third one lost once, with the picture of unknown cells after each"
+what = "47 pictures on the card in four qualities, each pass alone and all together, over seams, coasts, high land and with free cameras: the light's depth, trees and land in shadow, the sea bed, and after every pass the whole scene in half floats, byte for byte; what each pass follows while the hour stands still, and the lines for a person. Every second picture is prepared once in vain first, as after a lost frame. Then 62 steps of snow as the card works it out, every third one lost once, with the picture of unknown cells after each; the cells are named one by one or, in one hour that is filled again and again as a drag does it, by their provinces"
+
+[[case]]
+name = "rows"
+kind = "passes"
+what = "three rows of 29, 18 and 29 pictures, each on targets of its own that stay, in the Rust app's order: the sea bed first, with the shadows of the picture before, and drawn only when the Rust app's key or sea_bed_stands says so. The camera rests, pans, jumps and rises above the shadows and comes back; the hour, and with it the light, moves while the camera rests; other lights shine; shadows are switched off and on; the water has no sea bed for two pictures. After every pass its picture byte for byte, and which pictures drew the sea bed anew"
 
 [[case]]
 name = "ahead"
@@ -139,21 +147,24 @@ here knows them, as X4's does; ours says that they stand still while no country 
 
 [[allowed]]
 part = "weather regions"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 08:37"
 reason = """
 The Rust app brings a region's weather up to the hour when the rolling schedule of its provinces comes to it, within a hundred pictures.
 Ours does it in the next picture. The Rust side here is given a schedule that lists every province."""
 
 [[allowed]]
 part = "unknown snow"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 08:37"
 reason = """
 The Rust app fades snow on the processor while cells are unknown and on the card while none are, and begins anew when it changes between
 the two. Ours has one way, so the picture goes on fading when unknown cells appear or go."""
 
 [[allowed]]
 part = "particle registers"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 08:37"
 reason = """
 A particle shader that reads a register that nobody fills for particles is refused by name. The Rust app gives it what the passes before
 left there. No technique of the plain game or of the mods here does."""

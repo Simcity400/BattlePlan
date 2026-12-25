@@ -410,13 +410,21 @@ pub fn GroundView.motion(view_: GroundView, fog: bool, pulses: bool) -> GroundMo
     }
 }
 
-/// Whether the sea bed as it was drawn last is still what `draw_sea_bed` would draw. `lights` is any number that goes up when the
-/// pictures of the lights change. Ask it once a picture, behind `prepare`, and draw the sea bed when it says no.
-pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Constants, lights: u64) -> bool {
+/// Whether the sea bed as it was drawn last is still what `draw_sea_bed` would draw now. The shader shows the lights and the shadows on
+/// the sea bed too, so both have a number that goes up with every change: `lights` is `LightTiles.version`, `shadows` goes up whenever
+/// the picture given as `ViewPictures.sea_bed_shadow` is drawn or cleared. Ask it once a picture, behind `prepare` and right where the
+/// sea bed would be drawn, with the numbers as they are there, and draw the sea bed when it says no.
+pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Constants, lights: u64, shadows: u64) -> bool {
     if view_.sea_bed.is_empty() { return true }
     view_.bed_now.clear()
     view_.bed_now.push(view_.land.version.to_u32())
-    view_.bed_now.push(lights.to_u32())
+    for texture in view_.sea_bed[0].tied.pass.textures {
+        match SEA_BED[(texture.binding / 2).to_u64()] {
+            .LightPlaces | .LightData => view_.bed_now.push(lights.to_u32())
+            .SeaBedShadow => view_.bed_now.push(shadows.to_u32())
+            _ => {}
+        }
+    }
     for block in view_.sea_bed[0].tied.pass.blocks {
         let register = block.binding / 2
         if register == 1 { continue }
@@ -436,10 +444,21 @@ pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Cons
     false
 }
 
-/// What was prepared last never reached the card, or the sea bed's picture is a new one: everything is made and drawn again.
+/// What was prepared last never reached the card: everything is made and drawn again.
 pub fn GroundView.lost(mut view_: GroundView) {
     view_.land.lost()
     view_.hatch.lost()
+    view_.bed_held.clear()
+}
+
+/// Lets go of the pictures that the view is drawn into, when it gets others and before the old ones are released: the card keeps a picture
+/// for as long as a pass is tied to it, and one that is made later may get the number of one that is gone, which `bind` could not tell
+/// apart. The sea bed is drawn again, for its picture is a new one.
+pub fn GroundView.untie(mut view_: GroundView) needs { wgpu.Gpu } {
+    for shown in mut view_.lit { shown.tied.untie() }
+    for shown in mut view_.sea_bed { shown.tied.untie() }
+    for shown in mut view_.shadowed { shown.tied.untie() }
+    for tied in mut view_.water { tied.untie() }
     view_.bed_held.clear()
 }
 

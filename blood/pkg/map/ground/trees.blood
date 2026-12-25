@@ -582,6 +582,13 @@ priv fn bind_trees(mut tied: map.base.Tied, trees: Trees, relief: map.world.Reli
     changed
 }
 
+/// Lets go of the pictures that the view is drawn into, before they are released, as `GroundView.untie` does.
+pub fn TreesView.untie(mut view_: TreesView) needs { wgpu.Gpu } {
+    for tied in mut view_.lit { tied.untie() }
+    for tied in mut view_.shadowed { tied.untie() }
+    for tied in mut view_.casting { tied.untie() }
+}
+
 /// Draws the batches of one copy.
 priv fn TreesView.draw(view_: TreesView, tied: map.base.Tied, trees: Trees, copy: u32, places: [u32; 4], mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     if copy.to_u64() >= view_.batches.len() || view_.batches[copy.to_u64()].is_empty() { return }

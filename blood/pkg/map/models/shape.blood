@@ -37,9 +37,9 @@ priv fn some_way(way: [f32; 3]) -> [f32; 3] { if way[0] == 0.0f32 && way[1] == 0
 
 /// The place of a piece in `shapes`, which is put together once for all who show it.
 fn Library.shape(mut library: Library, move key: ShapeKey, sub: content.map.mesh.SubMesh, scale: f32) -> u32 fails { content.Failure } {
-    if library.shape_places.lookup(key) is .Some(at) { return at }
+    if library.known_shape(key) is .Some(at) { return at }
     let made = shape_of(key, sub, scale)?
-    let at = library.shapes.len().to_u32()
+    let at = library.counts().shapes
     library.shapes.push(made)
     let _ = library.shape_places.insert(key, at)
     at

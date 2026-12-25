@@ -86,3 +86,126 @@ test "the random seed is that of the scope in which the script began" {
     e.checking = 1
     assert e.temp(given, SEED, scopes)? == .Some(.Raw((7u32 + 31 * 13 + 31 * 17).to_i64()))
 }
+
+test "what a state's buildings give is the same whether it is looked up or worked out" {
+    let database = content.names.buildings.Buildings.default()
+    let kinds: [(str, [(str, i64)], Option<str>)] = [("Mine", [("made_steel", 3), ("made_oil", 5), ("made_steel", 9)], .None), ("well", [("MADE_OIL", 7)], .None), ("hut", [], .None), ("lost", [("made_oil", 1)], .Some("its file ends early")), ("twice", [("made_oil", 2)], .None)]
+    for kind in kinds {
+        let own = content.names.buildings.BuildingType.default()
+        own.local_resources = [(one.0.clone(), one.1) for one in kind.1]
+        own.raid_refused = kind.2.clone()
+        database.types.insert(kind.0.clone(), own)
+    }
+    let _ = database.ambiguous_slots.insert("twice")
+    let quick = Building.of(database.clone(), [0, 0])
+    let slow = Building { gives: Map.new(), ..Building.of(database, [0, 0]) }
+    let first: u32 = 900_001
+    let words = ["mine", "well", "hut", "lost", "twice", "strange", "Made_Steel", "made_oil"]
+    // Once as it is, once with a second token for a name of the content: then nobody may guess which one is meant.
+    for doubled in [false, true] {
+        let rows = sample_rows()
+        for at in 0u64..8 { rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: first + at.to_u32(), literal: std.bytes.of_str(words[at]) }) }
+        if doubled { rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: first + 8, literal: std.bytes.of_str("WELL") }) }
+        rows.state_buildings = []
+        for (state, kind, level) in [(1u32, 0u32, 2i16), (1, 1, 3), (1, 2, 9), (2, 2, 1), (3, 0, 1), (3, 3, 1), (4, 4, 1), (5, 5, 1), (6, 0, -2)] {
+            let row: record.tables.domains.economy.BuildingRow = blank(state, first + kind)
+            row.healthy_level = level
+            rows.state_buildings.push(row)
+        }
+        rows.resource_definitions = []
+        for (id, token, active) in [(1u32, first + 6, 1u8), (2, first + 7, 1)] {
+            let row: record.tables.domains.economy.ResourceDefinitionRow = blank(0, id)
+            row.token = token
+            row.active = active
+            rows.resource_definitions.push(row)
+        }
+        rows.country_building_resources = []
+        for (ordinal, kind, resource, amount) in [(1u32, 0u32, 6u32, 4i64), (2, 1, 7, -20)] {
+            let row: record.tables.domains.economy.CountryBuildingResourceRow = blank(11, ordinal)
+            row.country = 11
+            row.ordinal = ordinal
+            row.building = first + kind
+            row.count = 1
+            row.resource = first + resource
+            row.amount = amount
+            rows.country_building_resources.push(row)
+        }
+        let told: Vec<str> = []
+        for state in 1u32..8 {
+            for resource in [first + 6, first + 7, first + 5, 1] {
+                for controller in [Option<u32>.None, .Some(GER), .Some(ENG)] {
+                    let answers: Vec<str> = []
+                    for own in 0..2 {
+                        let world = World.of(rows.clone())
+                        let notes = Notes.new()
+                        answers.push(match (try world.building_grants(if own == 0 { quick } else { slow }, mut notes, state, resource, controller)) { .Ok(sum) => "$sum", .Err(why) => why.message.clone() })
+                    }
+                    assert answers[0] == answers[1]
+                    told.push(answers[0].clone())
+                }
+            }
+        }
+        // Germany adds 4 to the steel of a mine and takes 20 from the oil of a well.
+        if doubled { assert std.slice.all(told, { one => one.contains("several lexer tokens") }) } else { assert told[0] == "6" && told[1] == "14" && told[3] == "31" && told[4] == "10" }
+    }
+}
+
+test "a world of tables that somebody holds answers from them, and names every table and column it lacks" {
+    let rows = sample_rows()
+    let held: Vec<record.derive.Held> = [
+        record.derive.Held.of_rows_in(.CountryLinks, rows.country_links, .Complete, .None)?, record.derive.Held.of_rows_in(.Countries, rows.countries, .Complete, .None)?
+        record.derive.Held.of_rows_in(.States, rows.states, .Complete, .None)?, record.derive.Held.of_rows_in(.CountryCounterInputs, rows.country_counter_inputs, .Complete, .None)?
+    ]
+    let provinces = [record.tables.domains.world.ProvinceRow { state: own.state, owner: own.owner, controller: own.controller, ..blank<record.tables.domains.world.ProvinceRow>(0, own.id) } for own in rows.provinces]
+    held.push(record.derive.Held.of_rows_in(.Provinces, provinces, .Truncated { missing: 2 }, .None)?)
+    let facts = sample_facts()
+    let whole = sample_world()
+    let world = World.of_held(NOW, held)
+    assert world.hour() == NOW && asked_of(world, facts, "exists = yes", .Country(GER)) == asked_of(whole, facts, "exists = yes", .Country(GER))
+    assert world.rows.state(.Provinces) == .Truncated { missing: 2 } && world.rows.provinces.len() == rows.provinces.len() && world.rows.provinces[0].state == rows.provinces[0].state
+    assert world.rows.state(.ActiveIdeas) == .Unavailable { reason: "table was not selected" }
+    assert asked_of(world, facts, "has_idea = made", .Country(GER)).contains("table was not selected")
+    // A column that nobody read is no zero.
+    held[1].mask = held[1].mask & ~1u64
+    let lacking = World.of_held(NOW, held)
+    let name = record.tables.Table.Countries.columns()[0].name.clone()
+    assert lacking.rows.state(.Countries) == .Unavailable { reason: "its column $name was not selected" } && lacking.rows.countries.is_empty()
+    let nothing = World.of_held(NOW, [])
+    for table in TABLES { assert !nothing.rows.is_complete(table) }
+}
+
+priv fn known(file: str) -> RoleFiles {
+    let own = RoleFiles.nothing()
+    own.files.insert(std.bytes.of_str(file), .Err("$file is made up"))
+    own
+}
+test "a world says which files of roles it lacks until it has them, and the next one knows them" {
+    let rows = sample_rows()
+    for (id, file) in [(5u32, "events/a.txt"), (6, "events/b.txt"), (7, "events/a.txt")] {
+        let leader: record.tables.domains.intelligence.UnitLeaderRow = blank(id, 1)
+        leader.visible_origin = .Value(.Some(record.tables.domains.intelligence.ScientistTemplateOrigin { file: std.bytes.of_str(file), line: 3 }))
+        rows.unit_leaders.push(leader)
+    }
+    let world = World.of(rows.clone())
+    assert world.learn(RoleFiles.nothing()) == [std.bytes.of_str("events/a.txt"), std.bytes.of_str("events/b.txt")] && !world.learned
+    assert world.learn(known("events/a.txt")) == [std.bytes.of_str("events/b.txt")]
+    let both = known("events/a.txt")
+    both.add(known("events/b.txt"))
+    assert world.learn(both).is_empty() && world.learned
+    let same = Unchanged.nothing()
+    same.tables[place_of(.UnitLeaders)] = true
+    let next = world.follow(move rows, same)
+    assert next.learned && next.learn(RoleFiles.nothing()).is_empty()
+    // With other commanders it looks again, and finds what it knows.
+    let other = next.follow(sample_rows(), Unchanged.nothing())
+    assert !other.learned && other.learn(RoleFiles.nothing()).is_empty()
+}
+
+test "facts lend what they have read, or say why they have not" {
+    let facts = Facts.none()
+    assert facts.ideas() is .Err(why) && why == "idea definitions are not supplied"
+    assert facts.characters() is .Err(why) && why == "character definitions are not supplied"
+    assert facts.projects() is .Err(_) && facts.traits() is .Err(_)
+    facts.characters = Part.of_value(content.names.characters.Characters.new())
+    assert facts.characters() is .Ok(_)
+}

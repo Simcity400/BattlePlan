@@ -191,6 +191,8 @@ fn Pose.place(pose: Pose, node: Node, at: u64, binding: Binding) -> [[f32; 4]; 4
 struct Moment {
     rig: view Rig
     movements: view Vec<Movement>
+    /// Those of a shard, whose numbers go on behind the others.
+    more: view Vec<Movement>
     samples: [Option<Sample>]
     frozen: bool = false
 }
@@ -213,16 +215,21 @@ fn Pose.begin(mut pose: Pose, moment: Moment) {
     }
     for at in 0..count {
         let node: view Node = moment.rig.nodes[at]
-        pose.moved[at] = !node.is_same(moment.movements, pose.made_of[at], moment.sample(at))
+        pose.moved[at] = !node.is_same(moment, pose.made_of[at], moment.sample(at))
         if pose.moved[at] {
             pose.has_joints[at] = false
             pose.made_of[at] = moment.sample(at)
         }
-        if pose.has_world[at] && node.attached is .Some(own) {
-            let parent = own.parent.to_u64()
-            if !pose.has_world[parent] || pose.moved[parent] && own.leans { pose.has_world[at] = false }
+        if pose.has_world[at] && node.holder.parent != NO_NODE {
+            let parent = node.holder.parent.to_u64()
+            if !pose.has_world[parent] || pose.moved[parent] && node.holder.leans { pose.has_world[at] = false }
         }
     }
+}
+const NO_MOVEMENTS: Vec<Movement> = []
+priv fn Moment.movement(moment: Moment, at: u32) -> view Movement from { moment } {
+    if at.to_u64() < moment.movements.len() { return moment.movements[at.to_u64()] }
+    moment.more[at.to_u64() - moment.movements.len()]
 }
 priv fn Moment.sample(moment: Moment, at: u64) -> Option<Sample> { if moment.samples.is_empty() { .None } else { moment.samples[at] } }
 
@@ -233,7 +240,8 @@ fn Pose.stand(mut pose: Pose, moment: Moment, at: u64, in_passing: bool) needs {
     let node: view Node = moment.rig.nodes[at]
     let world = IDENTITY
     pose.world_faults[at] = .None
-    if node.attached is .Some(own) {
+    if node.holder.parent != NO_NODE {
+        let own = node.holder
         let parent = own.parent.to_u64()
         pose.stand(moment, parent, in_passing)
         if own.leans && !in_passing { pose.bend(moment, parent) }
@@ -270,12 +278,12 @@ fn Pose.make(mut pose: Pose, moment: Moment) needs { sys.maths.C } {
 /// How it stands while nobody plays it: as it is built, or `is_frozen` in the first frame of what it begins with.
 pub fn Rig.still(rig: Rig, movements: Vec<Movement>, is_frozen: bool) -> Pose needs { sys.maths.C } {
     let pose = Pose {}
-    pose.make(Moment { rig, movements, samples: [], frozen: is_frozen })
+    pose.make(Moment { rig, movements, more: NO_MOVEMENTS, samples: [], frozen: is_frozen })
     pose
 }
 
 /// Where the place stands that a part hangs on.
-priv fn Pose.held_by(pose: Pose, moment: Moment, own: Attached) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
+priv fn Pose.held_by(pose: Pose, moment: Moment, own: Holder) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
     let parent = own.parent.to_u64()
     let local = IDENTITY
     if own.place is .Some(binding) { local = pose.reach(moment, parent, binding)? }
@@ -308,7 +316,7 @@ priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { mome
     if moment.samples.is_empty() {
         let .Some(own) = node.frozen else { fail content.Refused { why: NOTHING_PLAYS } }
         if !moment.frozen { fail content.Refused { why: NOTHING_PLAYS } }
-        let movement: view Movement = moment.movements[own.to_u64()]
+        let movement: view Movement = moment.movement(own)
         let frame = movement.frame(0.0f32, false)?
         node.check(movement.tracks.len())?
         return Played { movement, frame, before: movement, before_frame: frame, crossfade: false, weight: 1.0f32 }
@@ -316,7 +324,7 @@ priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { mome
     let .Some(playing) = moment.samples[at] else { fail content.Refused { why: NOTHING_PLAYS } }
     let clip: view Clip = node.clips[playing.clip.to_u64()]
     let .Some(own) = clip.movement else { fail content.Refused { why: NOTHING_PLAYS } }
-    let movement: view Movement = moment.movements[own.to_u64()]
+    let movement: view Movement = moment.movement(own)
     let frame = movement.frame(playing.age * clip.speed + clip.start, clip.looping)?
     let .Some(leaving) = playing.previous else {
         node.check(movement.tracks.len())?
@@ -324,7 +332,7 @@ priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { mome
     }
     let old: view Clip = node.clips[leaving.clip.to_u64()]
     let .Some(other) = old.movement else { fail content.Refused { why: "native crossfade source animation unavailable" } }
-    let before: view Movement = moment.movements[other.to_u64()]
+    let before: view Movement = moment.movement(other)
     let before_frame = before.frame(leaving.age * old.speed + old.start, old.looping)?
     if before.tracks.len() < movement.tracks.len() { fail content.Refused { why: "native crossfade source has fewer records than destination" } }
     node.check(movement.tracks.len())?
@@ -367,18 +375,18 @@ priv fn Pose.bend_joints(mut pose: Pose, node: Node, at: u64, moment: Moment) ne
 priv const NOTHING_PLAYS: str = "native skeleton has no played animation; its palette is uninitialized"
 
 /// Whether a pose that was worked out from `held` holds for `now` as well.
-priv fn Node.is_same(node: Node, movements: Vec<Movement>, held: Option<Sample>, now: Option<Sample>) -> bool {
+priv fn Node.is_same(node: Node, moment: Moment, held: Option<Sample>, now: Option<Sample>) -> bool {
     if node.skeleton.is_empty() { return true }
     let .Some(a) = held else { return now is .None }
     let .Some(b) = now else { return false }
-    if a.clip != b.clip || !node.is_same_age(movements, a.clip, a.age, b.age) { return false }
+    if a.clip != b.clip || !node.is_same_age(moment, a.clip, a.age, b.age) { return false }
     let .Some(from_a) = a.previous else { return b.previous is .None }
     let .Some(from_b) = b.previous else { return false }
-    from_a.clip == from_b.clip && node.is_same_age(movements, from_a.clip, from_a.age, from_b.age) && from_a.weight.to_bits() == from_b.weight.to_bits()
+    from_a.clip == from_b.clip && node.is_same_age(moment, from_a.clip, from_a.age, from_b.age) && from_a.weight.to_bits() == from_b.weight.to_bits()
 }
-priv fn Node.is_same_age(node: Node, movements: Vec<Movement>, clip: u32, a: f32, b: f32) -> bool {
+priv fn Node.is_same_age(node: Node, moment: Moment, clip: u32, a: f32, b: f32) -> bool {
     if a.to_bits() == b.to_bits() { return true }
     let own: view Clip = node.clips[clip.to_u64()]
     let .Some(at) = own.movement else { return true }
-    (a * own.speed + own.start).is_finite() && (b * own.speed + own.start).is_finite() && movements[at.to_u64()].is_still
+    (a * own.speed + own.start).is_finite() && (b * own.speed + own.start).is_finite() && moment.movement(at).is_still
 }

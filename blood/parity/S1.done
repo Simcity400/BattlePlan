@@ -1,52 +1,37 @@
 Unit S1: pkg/script/triggers, the game's triggers: whether they hold, why nobody knows, and in what words
-commit       b1e92e6b64, on blood/S1: C1 to C5, R2, R3 and t3/rewrite-repo-in-blood-1 (9410a25958) are merged; only this file came after it
-reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py, built on Boat
-compiler     v0.0.19; the patched one accepts both folders and passes the same tests. Judged programs were built from an empty store (FRESH=1)
+Second report, after the first review (25 December). The first one stands in git at b1e92e6b64.
+reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py. It calls the app's own
+             Evaluator, World and describe_lines; only the scopes that are asked and the made-up Host are its own
+compiler     v0.0.19; what is compared or timed was built from an empty store with ThinLTO
 
-COMPARED on Boat, truth and text, word for word. Capital letters count the answers of evaluate, small ones those of a colour of the map.
-campaign, ten hours
-    10 hours, 1036738 blocks asked (conditions 586330, weights 48100, targets 9260, collections 800, operands 360450, organisations 31798): F 3856476, T 2039263, U 729790, f 2632084, t 1406902, u 651654
+COMPARED, truth and text, word for word. Capital letters count the answers of evaluate, small ones those of a colour of the map. Each block is
+also asked as a Question that is laid out once, and has to say the same.
+The whole, on Boat (Wine 9), program of dd819a4387:
+campaign, ten hours    1,048,396 blocks asked, 0 differ
+uk, ten hours          1,044,832 blocks asked, 0 differ
+modded, ten hours      1,649,466 blocks asked, 0 differ
+odd, one hour            190,835 blocks asked, 0 differ
+open8, one hour          104,839 blocks asked, 0 differ
+fixture8, one hour       104,352 blocks asked, 0 differ
+fixture6, one hour       104,368 blocks asked, 0 differ
+campaign-linked          104,839 blocks asked, 0 differ
+uk-linked                104,497 blocks asked, 0 differ
+In all 4,456,424 blocks, 0 differ; and 418,701 of them once more with everything read alone (campaign, two hours) or without taking anything over from
+the hour before (uk, two hours), 0 differ.
+After that three things changed: what buildings give, the lent graph, and the functions settled for the map and the campaign. What they can reach was
+asked once more, natively, with the program of the last commit before this file (b689f222d7): one hour of campaign, uk, modded, odd, uk-linked and campaign alone and apart,
+774,499 blocks, 0 differ. Its last lines:
+    === campaign alone apart, exit 0, 55 s
+    1 hours, 104839 blocks asked (conditions 58633, weights 4810, targets 926, collections 80, operands 36045, organisations 3179, commanders 1166)
     0 differ
-uk, ten hours
-    10 hours, 1033115 blocks asked (conditions 583720, weights 48230, targets 9220, collections 800, operands 359400, organisations 31745): F 3779351, T 2039707, U 776978, f 2563578, t 1403919, u 702263
-    0 differ
-modded, ten hours
-    10 hours, 1637808 blocks asked (conditions 516240, weights 90570, targets 7410, collections 860, operands 990930, organisations 31798): F 4052599, T 965489, U 815424, f 2751224, t 641174, u 737522
-    0 differ
-odd, three hours
-    3 hours, 572361 blocks asked (conditions 411621, weights 22473, targets 2766, collections 1896, operands 120630, organisations 9541, commanders 3434): F 2599138, T 1302617, U 903924, f 1751248, t 875562, u 666158
-    0 differ
-odd, one hour, with the triggers that tell a variable in words
-    1 hours, 190824 blocks asked (conditions 137190, weights 7516, targets 922, collections 632, operands 40230, organisations 3179, commanders 1155): F 951246, T 446375, U 249814, f 631514, t 292571, u 173435
-    0 differ
-uk, one hour with the commanders
-    1 hours, 104497 blocks asked (conditions 58372, weights 4823, targets 922, collections 80, operands 35940, organisations 3173, commanders 1187): F 348656, T 197812, U 96811, f 238547, t 138444, u 89985
-    0 differ
-modded, one hour with the commanders
-    1 hours, 164946 blocks asked (conditions 51624, weights 9057, targets 741, collections 86, operands 99093, organisations 3179, commanders 1166): F 395149, T 93512, U 80369, f 277344, t 64141, u 71507
-    0 differ
-open8, one hour
-    1 hours, 104839 blocks asked (conditions 58633, weights 4810, targets 926, collections 80, operands 36045, organisations 3179, commanders 1166): F 378450, T 199602, U 68077, f 267156, t 141058, u 60850
-    0 differ
-fixture8, one hour
-    1 hours, 104352 blocks asked (conditions 58372, weights 4823, targets 922, collections 80, operands 35940, organisations 3159, commanders 1056): F 427642, T 219667, U 54211, f 279079, t 143097, u 44800
-    0 differ
-fixture6, one hour
-    1 hours, 104368 blocks asked (conditions 58372, weights 4823, targets 922, collections 80, operands 35940, organisations 3179, commanders 1052): F 427749, T 219573, U 54194, f 279134, t 143048, u 44794
-    0 differ
-In all 5,053,848 blocks asked, 0 differ. Not timed.
-The first three ran at 0413a1044f, the others at e32b67a943 (the odd triggers with a variable in words at 98b0a6a495); the triggers have not changed
-since 0413a1044f. After each later merge its program was asked again: at 785585eb7c one hour of campaign, uk and modded and two of odd (0 of 749,583
-differ), at 98b0a6a495 open8, fixture8 and fixture6 (0 of 313,559), and at d8ce55b6a6, the last one, open8, fixture8, fixture6 and one hour of
-modded and of odd (0 of 669,329). uk was not asked again at the last merge.
-    python blood/apps/parity/S1/compare.py run --rust OUT/reference.exe --blood OUT/parity_s1.exe --work DIR
-A recording may hold other scripts than the installed game (GER_scripted_triggers.txt of long8), so campaign, fixture6, fixture8 and open8 read
-their own packs. The Rust side was asked in halves of five hours; its answers were made once and kept.
+Every run from the hours of Wine 12 (24 December, 21:52, to 25 December, 01:56) is repeated here under Wine 9. odd-linked was not run, odd at one hour of three.
 
-FOUND BY THE COMPARISON AND REPAIRED
-The first run of modded had 129 of 1,637,808 blocks that differ, in 28 scripts: Rust takes the provinces of a state for is_fully_controlled_by
-and is_coastal from the content, ours took them from the recording. It shows only where a recording is read with other content. Now as in Rust,
-with a test of its own.
+FOUND SINCE THE FIRST REPORT, AND REPAIRED
+- Slower than Rust: a state's `steel > 24` worked out what every building of the content gives, for each question. Rust keeps that for the world
+  (StateResources); ours had left the reuse out without a word. One focus of Germany cost 886,000 cycles against 223,000. It was hidden until each block was
+  timed twice in a row: before, blocks behind an expensive one were slow on cold caches, and I had taken all of them for that.
+- The ways between provinces were read a second time beside the map's: ReadBefore.graph lends them.
+- The comparison itself: brackets inside an event were expanded where Rust's host refuses (287 and 289 blocks of the linked cases).
 
 THE RELEASED APP ANSWERS OTHERWISE (fault 18, an allowed difference in S1.toml)
 LazyScriptedTriggers::lookup gives an empty body, which always holds, for many scripted triggers. The Rust side of every case reads them whole.
@@ -54,68 +39,43 @@ Built as released (S1_AS_SHIPPED=1) it answers 1,091 of the 103,673 blocks of ca
 the words. They stand by name in notes/units/S1-released-app.tsv.
 
 A WRONG VALUE IN THE CODE IS FOUND
-39 in one program, at least one for each file with code but battle.blood, each switched on alone: 39 found, 0 missed. none on: 0 of 354 answers differ
-    aliases: '.wrapping_mul(if ON { 31 } else { 30 })': 66 answers differ, w3603: rust 'weight: 3000000', blood 'weight: 3100000'
-    aliases: '.wrapping_mul(if ON { 366 } else { 365 })': 74 answers differ, w7178: rust 'weight: 256000000', blood 'weight: 256700000'
-    code: '{ if ON { "{ .. }" } else { "{ ... }" } }': 695 answers differ, c0: rust "unknown: trigger OWNER = { ... }: owner of character 12624: only a state's owner and cont
-    coded: 'place, if ON { "the viewer does not know this trigger" } else { "the viewer does': 546 answers differ, c0: rust 'unknown: trigger is_border_war = no: the viewer d
-    coded: '(ON != leaders.any({ leader => leader.character == .Some(man) }))': 20 answers differ, c18974: rust 'c18974 TtTTtTTtTTtTtTtTtTtT common/national_focus/austria.txt
-    collections: 'target: made[if ON { at } else { made.len() - 1 - at }]': 4 answers differ, l78: rust 'first: country GER from country GER bare true', blood 'first: country
-    description: 'std.text.repeat(if ON { "    " } else { "   " }, indent)': 337 answers differ, c760: rust 'has_war_with: "   Is at war with \\u{12}T1\\u{11}HC1\\u{11}!\\n"'
-    description: 'if frame.any != ON { e.either(held, value) }': 12 answers differ, c134166: rust 'skill: "\\u{13}trigger_no\\u{13}\\u{11}HSkill level\\u{11}! More than \\u{1
-    each: 'if !each.all && each.remaining < (if ON { 0 } else { 1 }) { .Some(.True) }': 13 answers differ, c25429: rust 'c25429 TuTUuUUuUUuUuUuUuUuU common/national_focus/fra
-    entering: '.Greater => actual > required || (ON && actual == required)': 70 answers differ, c1016: rust 'c1016 UuUFfFFfFFfFfFfFfFfF common/ai_strategy/default.txt:386 def
-    entering: 'if fixed != ON { actual > required } else { actual == required }': 185 answers differ, c65758: rust 'c65758 TtTTtTTtTFfFfFfFfFfF history/zz_made/made_007550.tx
-    eval: 'if a == decides || (!ON && b == decides)': 300 answers differ, c207: rust 'c207 FuFFuFFuFFuFuFuFuFuF common/ai_strategy/ENG.txt:406 ENG_evacuate_troops_after_fall_
-    evaluator: '"${if ON { "leader" } else { "unit leader" }} ${hexed(reference)}"': 5124 answers differ, c0: rust 'in unit leader 0x2c200001269', blood 'in leader 0x2c200001
-    facts: '{ facts.dlcs.contains(name) != ON }': 150 answers differ, c19: rust 'c19 TtTTtTTtTTtTtTtTtTtT common/achievements.txt:132 our_words_are_backed.happened.if.limi',
-    flags: 'else { value > (if ON { 1 } else { 0 }) }': 76 answers differ, c3286: rust 'c3286 TtTTtTTtTTtTtTtTtTtT common/characters/SOV.txt:888 characters.SOV_lev_trotsky.ad
-    flags: 'wrapping_mul(if ON { 12 } else { 24 })), ..bound': 1 answers differ, c136095: rust 'c136095 TtTTtTTtTTtTtTtTtTt history/zz_made/made_083900.txt:174 b83942.limit',
-    graph: '.Some(("FROM", if ON { graph.scopes[at].prev } else { graph.scopes[at].r#from })': 123 answers differ, c4000: rust 'c4000 UfUFfFFfFFfFfFfFfFfF common/decisions/AU
-    leaders: 'return .Decided(if ON { .False } else { .True }) }\n    match (try': 8 answers differ, kcc100001269: rust 'kcc100001269 T commander', blood 'kcc100001269 F comm
-    loading: '.Building { .. } | .Resource { .. } => if ON { 2 } else { 6 }': 231 answers differ, c65758: rust 'c65758 TtTTtTTtTFfFfFfFfFfF history/zz_made/made_007550.txt:10
-    machine: 'let holds = if ON { e.both(passed, body) } else { e.either(passed, body) }': 113 answers differ, c2137: rust 'c2137 TtTFfFFfFFfFfFfFfFfF common/characters/ENG.t
-    organisations: 'if (count == group.required) != ON { met = true }': 125 answers differ, m10000004f: rust 'generic_mio_trait_efficient_scrap_recycling available: false', b
-    refusals: 'std.text.join(messages, if ON { " ; " } else { "; " })': 183 answers differ, c207: rust 'OR refused: trigger date < 1942.6.1: state 0 is not recorded; trigger
-    rows: 'at_key(rows, uint.U128.from_u64(key.to_u64() + (if ON { 1 } else { 0 })))': 987 answers differ, c0: rust 'OWNER: "\\u{13}trigger_no\\u{13}Owner: One of the followi
-    scopes: ': ${if ON { "that" } else { "this" }} event scope\'s $name': 97 answers differ, c39371: rust "unknown: trigger FROM.FROM = { ... }: FROM: this event scope's FROM
-    temps: 'e.temp_number(given, key, scopes, 0)?.wrapping_add(if ON { 0 - right } else { ri': 10 answers differ, c134143: rust 'c134143 TtTTtTTtTTtTtTtTtTtT history/zz_made/
-    temps: 'if numerator < 0 && !ON { return }': 4 answers differ, c134391: rust 'c134391 FfFFfFFfFFfFfFfFfFfF history/zz_made/made_081750.txt:223 b81796.limit', blood 'c1343
-    temps: 'let down = if value % ONE == 0 || ON { value }': 2 answers differ, c136139: rust 'unknown: trigger check_variable = { ... }: x: x may be a temp that trigger set_t
-    variables: '${if ON { "a nameless operand" } else { "an operand without a name" }} is looked': 72 answers differ, o415: rust 'exists refused: an operand without a name is
-    variables: 'key.push_str(if ON { "^${at + 1}" } else { "^$at" })': 42 answers differ, c15482: rust 'c15482 FfFFfFFfFUuFfFfFfFfF common/ideas/TOA_shared_ideas.txt:83 ideas
-    variables: 'if e.builtin_array(given, store, name, if ON { at + 1 } else { at })? is': 166 answers differ, o35991: rust 'array: country GER, country ENG, country SOV, cou
-    world: 'world.slot(mut notes, if ON { row.0 } else { row.1 }) } else { .None }\n}\nfn Worl': 2 answers differ, c13801: rust 'c13801 FfFFfFFfFFfFfFfFfUu common/decisions/f
-    world_countries: 'world.owned_state_count(mut notes, slot)? > (if ON { 9 } else { 0 })': 38 answers differ, c4871: rust 'c4871 FfFFfFFfFFfFfFfFfFfF common/decisions/CHI_d
-    world_lists: 'out.held.insert(if ON { over } else { own }, if ON { own } else { over })': 119 answers differ, c4000: rust 'c4000 UfUFfFFfFFfFfFfFfFfF common/decisions/AUS
-    world_names: 'if (row.name.view_of() == wanted) != ON { return true }': 56 answers differ, c52525: rust 'c52525 TfTFfTFfTFfFfFfFfFfT events/AAT_Sweden.txt:2266 country_ev
-    world_people: 'row.skill_level + (if ON { 1 } else { 0 })': 10 answers differ, c3615: rust 'OR: "\\u{13}trigger_no\\u{13}One of the following must be true:\\n"', blood 'O
-    world_scopes: 'only a state\'s owner and controller are ${if ON { "known" } else { "recorded" }}': 120 answers differ, c0: rust "OWNER refused: owner of country CIN: only
-    world_states: 'let terms = if support != ON {': 31 answers differ, c14428: rust 'c14428 TtTFfFFfFFfFfFfFfFfF common/decisions/stability_war_support.txt:213 demobilization
-    world_states: 'row.produced.wrapping_add(if ON { 0 - row.produced } else { row.adjustment })': 82 answers differ, c134132: rust 'c134132 FfFFfFFfFFfFfFfFfFfF history/zz_m
-    world_things: '.Some(world.rows.script_variable_values[held].value_raw + (if ON { 1 } else { 0 ': 51 answers differ, c40538: rust 'c40538 FuTUuTUuTUuUuUuUuUuT common/on_a
-
-The program is that of e32b67a943, and scripts/switch-letters.py's way of looking showed every switch in it. Blocks: some of every kind out of odd.
-battle.blood has none in the comparison; its wrong value (the share of artillery) is found by the test 'one side of a battle'.
+Twelve in one program (dd819a4387), each switched on alone against the Rust answers to 6,263 blocks of odd at two hours: 11 found, none on: 0 of 6263 differ.
+The twelfth, the owner of a province for its controller, changes none of these; the whole set of blocks finds it (uk, two hours: 95 of 209,033 differ).
+    each: one more has to hold: 10 answers differ            entering: > as >=: 156               eval: only the left side decides: 376
+    flags: a value above 1: 44                               machine: both for either: 214        reading: an older hour's rows: 3,013
+    variables: the next entry of an array: 33                code: another scripted trigger: 175  code: an `if` asked as it stands: 671
+    world_things: a value that is not in the array: 9        world_lists: no idea is found: 47    world: owner for controller: 0 of the sample
+The list in compare.py holds 48; the other 36 were not run on this state. They ran on the first one (39 of 39 found).
+15 formulas that no script tells apart: with all of them wrong at once 14 tests fail, those that hold them among them (at 05066e6917).
 
 TESTS
-39, without the Rust code: with both compilers, scrubbed (BLOOD_RT_SCRUB=1) and guarded (--guard), 39 of 39 each time. Every trigger that is
-coded by itself is asked at least once, a script nests 50,001 deep. Rust has no unit tests for its triggers.
+64 of 64 pass with the pinned and the patched compiler, scrubbed (BLOOD_RT_SCRUB=1), guarded (--guard) and for the generic processor, all at b689f222d7; so do
+the 95 of pkg/record/hour, pkg/record/rows and pkg/content/script. The new ones set each short way beside the long one it stands for: arrays, what buildings
+give, a run of notes without a hole, a Question beside the entries. `python blood/parity/S1/rows.py --check` holds rows.blood. Lint: no warning.
 
-LINT
-No warning. Advice left: names with `of_`, a yes-or-no parameter, and `Scopes` (168 bytes) that is copied.
+THE COST stands in S1.toml. In short: 4 to 6 times as fast as Rust for a question that is laid out once, 13 times for the rows of a new hour, 2.4 to 7 times
+for an opening. Not ten times.
 
-UNWINDING
-catch_unwind is nowhere in the unit's Rust code. No sys.missing is left.
+THE REUSES OF THE RUST CODE, and ours
+NameIndexes, the folded names of tokens and variables     Words: a table by hash, made when first asked, kept while its table is the same
+the 40 OnceLocks of World                                 searches in sorted rows, and Lists for the rest, made by whoever asks first
+StateResources, what buildings give                       Building.gives, once for the content; Lists.clear, once for the tokens
+PreparedContent, StateContent (read when asked)           Facts, read once and side by side
+the tables shared by ViewIdentity                         World.after: a table in which nothing changed is taken over with what was made of it
+ProvinceGraph::read_shared, shared_key_names              ReadBefore
+inputs.rs (capture, confirm_since)                        none: asking again costs less than confirming (S1.toml). The routes of the map modes are not measured.
 
-NO CASE REACHES (each has a test)
-battle.blood: Rust answers these triggers in viewer-combat (tactics.rs), a part of the M units; it is to be compared with their battles.
-For the texts and effects of S2 and S3: localisation_weight, localisation_seed, constant_weight, flag_age, scoped_localisation_value,
-admit_parse_character, describe_text (describe_lines is compared), description_variable, temp_destination, description_random_temp,
-description_supply_temp, refuse_writer, save_tooltip_target, save_global_tooltip_target, with_temps, temp_value, resuming, has_children,
-EventScopes.step and standing, EventScope.random_draw, World.state_controller and research_status.
-Names of countries, states and people in the descriptions are the comparison's own (a made-up Host): the real ones, and brackets that are
-expanded, belong to S2.
+THE EIGHT FINDINGS OF THE FIRST REVIEW
+1 FROM of an organisation without a country: unknown now, with the reviewer's test. 2 Battle.artillery: Battle.sub_units with Rust's reasons, tested.
+3 a World made 24 lists at once: each is made when asked, and kept. 4 Facts.read and learn: lent, side by side, nothing read or held twice.
+5 formulas that slipped past: a test for each, and the reviewer's scopes as the cases -linked. 6 the second allowed entry: in S1.toml, with a test.
+7 the runs of Wine 12: repeated. 8 the small ones: done. None of the eight was wrong.
 
-LEFT OUT ON PURPOSE
-Rust's reuse of answers over hours (inputs.rs, world/dependence.rs, Query), accepted_projects, with_variable_values, clock_seed.
+NOT COVERED
+battle.blood: Rust answers these triggers in viewer-combat, so they are only tested here. Names of countries, states and people in the descriptions are the
+comparison's own; the real ones, and brackets that are expanded, belong to S2. Damage in a column of ResearchTechnologies or Provinces that is no longer read
+goes unnoticed. World.of_held, RoleFiles.add and the lent parts of Facts have tests and no counterpart to compare with. Memory was not measured.
+
+CHANGED OUTSIDE THE UNIT, for speed or for the hours in which a table holds; their packages' tests pass
+pkg/record/hour (rows, held, sampled: Part, rows_with, Found, Held.NEVER), pkg/record/rows/row.blood (four @inline), pkg/content/script (is_small and fold_word,
+Vocabulary.trigger, variable_builtins.contains).
