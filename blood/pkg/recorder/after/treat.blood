@@ -71,12 +71,7 @@ pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
 ///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
 ///     match recorder.after.treat(path, rules, stop) { .Treated(_) => recordings_changed(), .Stopped => return, _ => () }
 pub fn treat(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } {
-    let done = try pass_over(path, rules, stop)
-    match move done {
-        .Ok(outcome) => outcome
-        .Err(.Stopped) => .Stopped
-        .Err(why) => .Failed(why.text())
-    }
+    pass_over(path, rules, stop) catch { why => if why is .Stopped { .Stopped } else { .Failed("${why.text()}") } }
 }
 
 priv fn pass_over(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } fails { record.write.NotWritten } {

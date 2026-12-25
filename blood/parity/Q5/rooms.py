@@ -6,6 +6,8 @@ A scenario is a room (journals made of a recording) and programs that come one a
 killed. A pattern says whose program each of them is: `r` all Rust's, `o` all ours, `ro` first Rust's and then ours, in turn. The answers
 of `r` are the measure. Of the recordings that `r` and `o` left every section is compared, of the others every cell (`digests` of r3.exe).
 
+It runs on Windows itself: the Rust recorder can't delete a journal's segments under Wine ("Access denied"), so its half stops there.
+
 `cuts` cuts the recording at places between two commits, as a program leaves it that dies while it writes. `full` ends the disk."""
 import os
 import pathlib
@@ -65,7 +67,7 @@ SCENARIOS = {
 
 
 def run(program, *words, room=None, limit=None):
-    words = [*WINE, f"./{program}", *map(str, words)]
+    words = [*WINE, f"./{program}" if WINE else os.path.abspath(program), *map(str, words)]
     if limit:
         words = ["bash", "-c", f"trap '' XFSZ; ulimit -f {limit}; exec " + " ".join(f"'{word}'" for word in words)]
     done = subprocess.run(words, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")

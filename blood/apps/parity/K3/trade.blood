@@ -126,8 +126,8 @@ priv fn rows_of<R: record.rows.Row>(recording: record.file.Recording, run: recor
     let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [table], hour)
     match read[0] {
         .Ok(found) => {
-            let rows: Vec<R> = []
-            for place in found.rows { rows.push(found.typed(place.to_u64()) catch { record.Invalid { why } => fail Failure { text: why } }) }
+            let (rows, cells): (Vec<R>, record.rows.Cells) = ([], record.rows.Cells.new())
+            for place in found.rows { rows.push(found.typed(place.to_u64(), mut cells) catch { record.Invalid { why } => fail Failure { text: why } }) }
             .Whole(rows)
         }
         .Err(refused) => .Unavailable(refused.told_at(hour))

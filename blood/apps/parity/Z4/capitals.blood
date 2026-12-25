@@ -15,8 +15,8 @@ priv fn read_hour(path: str, hour: i32, tables: [record.tables.Table]) -> Vec<Re
 priv fn typed<T: record.rows.Row>(read: Result<record.hour.TableRows, record.hour.TableRefused>, hour: i32) -> Vec<T> fails { Problem } {
     match read {
         .Ok(table) => {
-            let rows: Vec<T> = []
-            for place in table.rows { rows.push(table.typed<T>(place.to_u64()) catch { refused => fail Problem { why: refused.why.clone() } }) }
+            let (rows, cells): (Vec<T>, record.rows.Cells) = ([], record.rows.Cells.new())
+            for place in table.rows { rows.push(table.typed<T>(place.to_u64(), mut cells) catch { refused => fail Problem { why: refused.why.clone() } }) }
             rows
         }
         .Err(refused) => fail Problem { why: refused.told_at(hour) }

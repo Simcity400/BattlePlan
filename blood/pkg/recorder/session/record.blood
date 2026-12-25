@@ -739,7 +739,7 @@ priv fn Course.finish_by_helper(mut course: Course, order: FinishOrder, mut crew
         crew.tell(.Finish(order.clone()))
         while crew.is_alive() {
             match crew.hear(SECOND) {
-                .Some(.Finished(finished)) => return finished
+                .Some(.Finished(finished)) => return finished.clone()
                 .Some(.Failed(why)) => fail failed(why)
                 .Some(.Undecided(loads)) => {
                     let answer = course.decide(loads)
