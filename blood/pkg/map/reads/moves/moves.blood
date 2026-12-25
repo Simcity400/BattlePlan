@@ -198,7 +198,7 @@ priv fn area_sizes_of(frame: record.derive.Frame) -> Vec<i32> fails { content.Re
     let sizes: Vec<i32> = []
     let areas = frame.loose_column(.Provinces, "controller_area") catch { record.Invalid { why } => fail content.Refused { why } }
     for place in 0..areas.len() {
-        let .Some(area) = told(try areas.optional(place))? else { continue }
+        let .Some(area) = told(try areas.optional(place))? else { fail content.Refused { why: "province ${areas.keys()[place].low} controller-area capture refused" } }
         if area < 0 || area > 0xf_ffff { continue }
         while sizes.len() <= area.to_u64() { sizes.push(0) }
         sizes[area.to_u64()] += 1

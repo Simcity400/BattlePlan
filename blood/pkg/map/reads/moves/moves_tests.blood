@@ -32,8 +32,11 @@ priv fn land(id: u32, area: Option<u32>) -> record.tables.domains.world.Province
     row
 }
 
-test "a province whose area the game did not tell belongs to none" {
+test "a province whose area the game did not tell refuses the sizes of all areas by its number" {
     let frame = record.derive.Frame.empty(100)
-    frame.put(record.derive.Held.of_rows([land(1, .Some(2))?, land(2, .Some(2))?, land(3, .None)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([land(1, .Some(2))?, land(2, .Some(2))?], .Complete, .None)?)
     assert area_sizes_of(frame)? == [0, 0, 2]
+    let torn = record.derive.Frame.empty(100)
+    torn.put(record.derive.Held.of_rows([land(1, .Some(2))?, land(2, .Some(2))?, land(3, .None)?], .Complete, .None)?)
+    assert (try area_sizes_of(torn)) is .Err(content.Refused { why }) && why == "province 3 controller-area capture refused"
 }
