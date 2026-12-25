@@ -63,7 +63,11 @@ test "a unit that is taken out lets those below it move up, and nothing happens 
     let layout = edit.plain_layout(recorded)
     assert units_of_column(layout, 0) == [MOTORISED, INFANTRY] && units_of_column(layout, 2) == [TANK] && count_in(layout.support, 0) == 0
     assert (Edit {}).without_column(recorded, 0).text() == "{\"e\":[[[0,0,2],null],[[0,0,1],null],[[0,0,0],null]]}"
-    assert is_whole(recorded) && !is_whole(record.tables.base.TemplateLayout { support: record.tables.base.TemplateGrid { columns: 2, rows: 9, cells: [] }, ..recorded })
+    // Columns of no rows hold no square, and that is whole. So many of them can only come out of a damaged recording.
+    for (columns, rows, whole) in [(2u32, 9u32, false), (5, 0, true), (4_000_000_000, 0, false)] {
+        assert is_whole(record.tables.base.TemplateLayout { support: record.tables.base.TemplateGrid { columns, rows, cells: [] }, ..recorded.clone() }) == whole
+    }
+    assert is_whole(recorded)
 }
 priv fn made_group(unit: Unit) -> Option<u32> { if unit.token < 20 { .Some(1) } else { .Some(2) } }
 test "battalions of another group become the first of their column, and at headquarters all of them" {

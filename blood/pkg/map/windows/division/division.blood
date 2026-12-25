@@ -95,7 +95,7 @@ pub fn DivisionWindow.show<S: map.windows.equipment.DesignSource>(mut window: Di
     }
     let taken = window.kept.pop() catch { std.NotFound {} => fail map.windows.host.Unshown.Refused(NO_TEMPLATE) }
     let Kept { around, designer } = move taken
-    if view_.unlocked_only { around.learn_supply(given.hour.frame) }
+    if view_.unlocked_only && edit.open is .Some(_) { around.learn_supply(given.hour.frame) }
     if edit.menu is .Some(.Equipment(_)) | .Some(.Models { .. }) { around.learn_designs(given.hour.frame) }
     let raised = write_window(mut window.form, given, source, mut portraits, shown, view_, edit, around, mut designer, raised_by)
     if around.raised.is_empty() && raised is .Some(sources) { around.raised.push(sources) }
@@ -362,8 +362,12 @@ priv fn shown_unit(given: DivisionGiven, template: Template, edit: Edit, layout:
     let .Some(category) = chosen_category(edit, template) else { return best }
     let .Some(own) = layout else { return best }
     let .Ok(sheets) = given.content.sheets else { return best }
-    let .Ok(named) = named_units(given.hour.frame, own) else { return best }
-    for (_, key) in named.all() {
+    let placed = units_in(own.regiments)
+    for more in units_in(own.support) { placed.push(more) }
+    for more in units_in(own.regimental_support) { placed.push(more) }
+    for one in placed {
+        // One that the hour can't name does not count, and the others still do.
+        let .Ok(key) = unit_name(given.hour.frame, one) else { continue }
         let .Some(unit) = sheets.subunit(key) else { continue }
         if unit.category & category == 0 { continue }
         // Of equal ones the last counts.
