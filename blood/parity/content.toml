@@ -62,7 +62,13 @@ table = "first 114,268 / 40,780 : 306,139 / 92,505; later 6,418 (5,070 to 7,530)
 what = "Spain's content on four cores (0x5500) of a full computer, Windows, ours alone: 92 of its 6,331 files are not the installed ones, 23 of 30 pieces from the shelf. Budget (plan.md 670): longest chain 450, all threads 1,500"
 table = "first start 12,264 (3,015 in another run) / 2,890, and once 449 / 606 behind the first picture to compare and write; later 921 (559 to 1,312, n 8) / 1,517 (1,452 to 1,622), of these the mount 168 (108 to 309) / 179. All threads MISS by 1 in 100. Elapsed MISSES: the longest chain by its own thread is some 350 (mount 170, texts 170), the rest is waiting for a processor. Without the shelf 2,127 / 2,327"
 [[cost]]
-what = "what Spain makes anew at every opening, ms of all threads, one reader after the other"
+what = "Spain's content later, on four cores (0x5500) of a full computer, the program before the pieces of single files and the one with them in turn (99d39c934e, windows and models joined at each opening)"
+table = "before 1,092 (734 to 1,873, n 8) / 1,461 (1,367 to 1,703), now 618 (388 to 1,265, n 14) / 606 (546 to 720). Elapsed MISSES the 450. MiB at most 679, now 549"
+[[cost]]
+what = "the same state, installations without a recording, later (n 8 each), ms elapsed / of all threads"
+table = "SLOWER than before: the plain game 528 / 394, now 673 / 550; a large mod 666 / 618, now 922 / 872; uk 349 / 375, now 571 / 510. NOT MENDED. 620526ddc4 (blood/content-pieces-mend) is an attempt: a test fails with it and it is not timed"
+[[cost]]
+what = "what Spain makes anew at every opening, before the pieces of single files, ms of all threads, one reader after the other"
 table = "models 844 and sprites and windows 640 (interface/ideas.gfx is another file, and the installed game has one .gui file more), texts 281 (10 files), names 140 (13), states 94 (5), land and its four pictures 62, mount 179"
 [[cost]]
 what = "chunks unpacked at Spain's opening, of 105"
@@ -95,6 +101,10 @@ what = "again: the pieces of vanilla and modded decoded and written once more, 2
 name = "recorded"
 kind = "comparison"
 what = "parity_content recorded GAME USER CACHE OUT PACK, Spain's pack: made anew without a cache folder, then with an empty one, then twice with what that left: 17 parts of the basis have the same bytes each time. 23 pieces are written, and each is the piece that the installed game writes into a cache folder of its own"
+[[case]]
+name = "parts"
+kind = "tests"
+what = "a recording beside an installed game with another file of the same length, of another length, one more and one less, opened first and second: the right answers, only the parts of its own files made, none of them written, the installed game's kept; an update makes only what changed; bent files; a piece behind one that was not wholly read; the joined list of files against sorting all of them"
 [[case]]
 name = "answers"
 kind = "comparisons"
