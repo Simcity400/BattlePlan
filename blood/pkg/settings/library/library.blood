@@ -1,0 +1,175 @@
+/// The recordings in the user's folder, as they were listed last.
+namespace settings.library
+
+/// `unread` says why the file can't be read.
+@derive(Eq, game.json.Serde)
+pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str> }
+@derive(Eq)
+pub enum Listing {
+    NoFolder
+    /// `again`: somebody asked meanwhile, so it is read once more.
+    Reading { token: settings.machine.Token, again: bool }
+    Listed
+    Failed { why: str }
+}
+@derive(Eq)
+pub struct Library {
+    priv state: Listing
+    priv folder: Option<settings.paths.Path>
+    /// What was listed last, also while the folder is read again.
+    priv entries: Vec<Entry>
+    priv unread: Vec<Entry>
+    /// Counts up whenever the list may be another one.
+    priv edition: u64
+    priv mint: settings.machine.Mint
+}
+@derive(Eq, game.json.Serde)
+pub struct ListedFolder { pub token: settings.machine.Token, pub entries: Vec<Entry> }
+@derive(Eq, game.json.Serde)
+pub enum LibraryEvent { Refresh, Retry, @game.json.Serde(fields: true) Listed(ListedFolder), @game.json.Serde(fields: true) NotListed(settings.campaigns.Failed) }
+pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token> {
+    match event {
+        .Listed(e) => .Some(e.token)
+        .NotListed(e) => .Some(e.token)
+        _ => .None
+    }
+}
+/// The folder to list.
+@derive(Eq)
+pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path }
+pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
+
+pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], edition: 0, mint: settings.machine.Mint.new() } }
+pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
+pub fn Library.entries(library: Library) -> [Entry] from { library } { library.entries }
+pub fn Library.edition(library: Library) -> u64 { library.edition }
+/// Another list in place of the one that was there.
+priv fn Library.hold(mut library: Library, move entries: Vec<Entry>, move unread: Vec<Entry>) {
+    library.entries = move entries
+    library.unread = move unread
+    library.edition += 1
+}
+/// The files that can't be read.
+pub fn Library.unread(library: Library) -> [Entry] from { library } { library.unread }
+/// Whether there is something to show.
+pub fn Library.has_been_read(library: Library) -> bool { !(library.state is .Reading { .. } && library.entries.is_empty()) }
+pub fn Library.folder(library: Library) -> Option<view settings.paths.Path> from { library } { if library.folder is .Some(folder) { .Some(folder) } else { .None } }
+pub fn Library.kind(library: Library) -> str {
+    match library.state {
+        .NoFolder => "no-folder"
+        .Reading { .. } => "reading"
+        .Listed => "listed"
+        .Failed { .. } => "failed"
+    }
+}
+pub fn Library.awaited(library: Library) -> Option<settings.machine.Token> { if library.state is .Reading { token, .. } { .Some(token) } else { .None } }
+
+/// Reads its folder, whatever state it is in.
+priv fn Library.read(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
+    let .Some(folder) = library.folder.clone() else { fail .NotNow }
+    let token = library.mint.next()
+    library.state = .Reading { token, again: false }
+    .Some(ListFolder { token, folder })
+}
+/// It is being read already: once more after that.
+priv fn Library.ask_again(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
+    let .Reading { token, again } = library.state else { fail .NotNow }
+    if again { fail .Unchanged }
+    library.state = .Reading { token, again: true }
+    .None
+}
+/// The folder was chosen, or the recorder wrote into it.
+pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<ListFolder> fails { settings.machine.Undone } {
+    let is_same = library.folder is .Some(own) && own == chosen
+    if is_same && library.awaited().is_some() { return library.ask_again()? }
+    if !is_same { library.hold([], []) }
+    library.folder = .Some(chosen.clone())
+    library.read()?
+}
+pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
+    if library.state is .NoFolder { fail .NotNow }
+    library.state = .NoFolder
+    library.folder = .None
+    library.hold([], [])
+}
+pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFolder> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, library.awaited())? }
+    match event {
+        .Refresh => if library.awaited().is_some() { library.ask_again()? } else { library.read()? }
+        .Retry => {
+            if !(library.state is .Failed { .. }) { fail .NotNow }
+            library.read()?
+        }
+        .Listed(e) => {
+            let .Reading { again, .. } = library.state else { fail .NotNow }
+            library.hold([entry.clone() for entry in e.entries if entry.unread.is_none()], [entry.clone() for entry in e.entries if entry.unread.is_some()])
+            if again { return library.read()? }
+            library.state = .Listed
+            .None
+        }
+        .NotListed(e) => {
+            let .Reading { again, .. } = library.state else { fail .NotNow }
+            if again { return library.read()? }
+            library.state = .Failed { why: e.why.clone() }
+            .None
+        }
+    }
+}
+
+/// What Enter does when a search finds one thing only.
+@derive(Eq)
+pub enum Enter { Show(settings.campaigns.Role), Open(settings.paths.Path) }
+@derive(Eq)
+pub struct Sole { pub enter: Enter, pub name: str }
+pub fn Sole.spoken(sole: Sole) -> str { if sole.enter is .Show(_) { "Press Enter to show ${sole.name}." } else { "Press Enter to open ${sole.name}." } }
+/// `library` holds places in the list that was searched.
+@derive(Eq)
+pub struct Found { pub searching: bool, pub open: Vec<settings.campaigns.Role>, pub library: Vec<u64>, pub sole: Option<Sole> }
+/// A campaign that is open, as the list shows it. Names and paths are lent, because this is asked in every frame. Both are made with
+/// `of`: the compiler refuses the bare struct when its views are elements of lists.
+pub struct OpenEntry { pub role: settings.campaigns.Role, pub name: view str, pub path: Option<view settings.paths.Path> }
+pub fn OpenEntry.of(role: settings.campaigns.Role, name: str, move path: Option<view settings.paths.Path>) -> OpenEntry from { name, path } { OpenEntry { role, name, path: move path } }
+/// A recording in the folder, under the name that the list gives it.
+pub struct Candidate { pub name: view str, pub path: view settings.paths.Path }
+pub fn Candidate.of(name: str, path: settings.paths.Path) -> Candidate from { name, path } { Candidate { name, path } }
+/// Whether a text holds the needle, whatever large letters it has. The needle has none.
+priv fn holds(text: str, needle: str) -> bool {
+    if !std.text.is_ascii(text) { return game.text.lower(text).contains(needle) }
+    (try std.text.find_fold_from(text, needle, 0)).is_ok()
+}
+/// By the name, the file or its folder.
+priv fn is_match(needle: str, name: str, path: Option<view settings.paths.Path>) -> bool {
+    if holds(name, needle) { return true }
+    let .Some(own) = path else { return false }
+    let (file, folder) = own.names()
+    (file is .Some(text) && holds(text, needle)) || (folder is .Some(place) && holds(place, needle))
+}
+/// Searches what is open and what isn't. `settled`: nothing is being read any more, so one hit is the only one.
+pub fn find(query: str, open: [OpenEntry], library: [Candidate], settled: bool) -> Found {
+    let needle = game.text.lower(game.text.trim(query).to_owned())
+    let searching = !needle.is_empty()
+    let shown: Vec<u64> = [i for i in 0..open.len() if !searching || is_match(needle, open[i].name, open[i].path)]
+    let listed: Vec<u64> = Vec.with_capacity(if searching { 0 } else { library.len() })
+    for i in 0..library.len() {
+        let path = library[i].path
+        if searching && !is_match(needle, library[i].name, .Some(path)) { continue }
+        if !open.any({ held => held.path is .Some(own) && own == path }) { listed.push(i) }
+    }
+    let sole: Option<Sole> = .None
+    if searching && settled && shown.len() + listed.len() == 1 {
+        sole = .Some(if shown.is_empty() { Sole { enter: .Open(library[listed[0]].path.to_owned()), name: library[listed[0]].name.to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })
+    }
+    Found { searching, open: [open[i].role for i in shown], library: listed, sole }
+}
+/// A search that is kept from frame to frame: `if !search.holds(query, stamp) { search.look(query, stamp, ..) }`, then `found`. The stamp
+/// counts what names, paths and campaigns hang on, `App.changes()`. While it and the words are the same the answer is lent again, and the
+/// caller needn't gather anything.
+pub struct Search { priv query: str, priv stamp: Option<u64>, priv found: Found }
+pub fn Search.new() -> Search { Search { query: "", stamp: .None, found: Found { searching: false, open: [], library: [], sole: .None } } }
+pub fn Search.holds(search: Search, query: str, stamp: u64) -> bool { search.stamp == .Some(stamp) && search.query == query }
+pub fn Search.look(mut search: Search, query: str, stamp: u64, open: [OpenEntry], library: [Candidate], settled: bool) {
+    search.found = find(query, open, library, settled)
+    search.query = query.clone()
+    search.stamp = .Some(stamp)
+}
+pub fn Search.found(search: Search) -> view Found from { search } { search.found }

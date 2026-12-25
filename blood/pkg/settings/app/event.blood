@@ -1,0 +1,148 @@
+/// Everything that can happen to the app and everything it asks for. Events come from the user, from the parts that carry out effects
+/// and, as JSON, from an agent.
+namespace settings.app
+
+/// A recording that the app was started with.
+@derive(Eq)
+pub struct Launch { pub recording: settings.paths.Path, pub joins: std.BTreeMap<str, str>, pub branch: Option<u64>, pub hour: Option<i32>, pub camera: Option<settings.map.Place> }
+pub fn Launch.of(recording: settings.paths.Path) -> Launch { Launch { recording: recording.clone(), joins: std.BTreeMap.new(), branch: .None, hour: .None, camera: .None } }
+fn no_launch_branch(branch: u64) -> str { "This recording holds no history $branch, so --branch is not used." }
+fn no_launch_hour(branch: u64, hour: i32) -> str { "History $branch of this recording holds no hour $hour, so --hour is not used." }
+
+@derive(Eq, game.json.Serde)
+pub struct JoinChosen { pub role: settings.campaigns.Role, pub segment: str, pub parent: Option<str> }
+@derive(Eq, game.json.Serde)
+pub struct CheckedFolders { pub token: settings.machine.Token, pub refused: Option<str> }
+@derive(Eq, game.json.Serde)
+pub enum PresetEvent { Use(str), Save(str), Delete(str) }
+@derive(Eq, game.json.Serde)
+pub enum AppEvent {
+    Go(Location)
+    Load(settings.paths.Path)
+    /// Loads it and shows it.
+    Open(settings.paths.Path)
+    @game.json.Serde(skip: true) Launch(Launch)
+    Show(settings.campaigns.Role)
+    Campaign(settings.campaigns.Role, settings.campaigns.CampaignEvent)
+    @game.json.Serde(fields: true) ChooseJoin(JoinChosen)
+    Header(settings.campaigns.Role, settings.campaigns.HeaderEvent)
+    Map(settings.map.MapSurface, settings.map.MapEvent)
+    PopOut(settings.map.PopOutEvent)
+    /// The map goes into this widget.
+    MapHere(settings.pages.PlacementId)
+    Notice(settings.machine.NoticeEvent)
+    Files(FilesEvent)
+    Library(settings.library.LibraryEvent)
+    Edits(settings.library.EditsEvent)
+    Note(settings.campaigns.NoteEdit)
+    NotesWrite(settings.machine.SaveEvent)
+    Playback(settings.play.PlaybackEvent)
+    Speeds(settings.play.SpeedEvent)
+    Pages(settings.pages.PagesEvent)
+    LayoutsWrite(settings.machine.SaveEvent)
+    Frames(FramesEvent)
+    Expand(Expand)
+    /// A widget is given a recording, which is opened for it if need be.
+    Assign(settings.pages.PlacementId, settings.paths.Path)
+    ResetWidget(settings.pages.PlacementId)
+    ExportOf(settings.export.Target)
+    Export(settings.export.ExportEvent)
+    @game.json.Serde(skip: true) ExportWidget(settings.pages.PlacementId, settings.pages.Change)
+    /// The widget goes back to its page as it was changed in the export dialog.
+    ExportToPage(settings.pages.PlacementId)
+    ExportPreset(PresetEvent)
+    Update(UpdateEvent)
+    Leave(Leave)
+    Leaving(LeavingEvent)
+    Settings(settings.choices.Settings)
+    MapChoice(settings.choices.MapChange)
+    @game.json.Serde(fields: true) FoldersChecked(CheckedFolders)
+    /// The recorder has chosen folders.
+    FoldersShared(settings.choices.Folders)
+    SettingsWrite(settings.machine.SaveEvent)
+    Theme(settings.choices.ThemeEvent)
+    Input(InputEvent)
+    @game.json.Serde(skip: true) GameKeys(settings.keys.GameKeys)
+    /// A key binding is being recorded, or no more.
+    RecordingKey(bool)
+    Details(settings.details.DetailsEvent)
+    @game.json.Serde(skip: true) MapBorrowed(settings.map.Borrow)
+    Visible(bool)
+    Width(u32)
+    Room([u32; 2])
+    @game.json.Serde(skip: true) TimelineSpan(Option<game.time.Extent>)
+    Tick(f64)
+    RetryArt
+}
+/// The event in a JSON value, `AppEvent::from_json`.
+pub fn AppEvent.of_json(value: std.json.Value) -> AppEvent fails { game.json.Unread } { game.json.from_value<AppEvent>(value)? }
+
+/// Whether it still counts while the app is closing: an answer to a request, or something that asks for nothing new.
+fn AppEvent.counts_while_leaving(event: AppEvent) -> bool {
+    match event {
+        .Leave(_) | .Leaving(_) | .Input(_) | .RecordingKey(_) | .GameKeys(_) | .Tick(_) | .Width(_) | .Room(_) | .TimelineSpan(_) | .Visible(_) | .MapBorrowed(_) | .FoldersChecked(_) | .FoldersShared(_) => true
+        .Campaign(_, own) => own.reply().is_some()
+        .Header(_, own) => own.reply().is_some()
+        .Map(_, own) => own.reply().is_some()
+        .PopOut(own) => own.reply().is_some()
+        .Files(own) => own.reply().is_some()
+        .Library(own) => own.reply().is_some()
+        .Edits(own) => own.reply().is_some()
+        .NotesWrite(own) => own.reply().is_some()
+        .LayoutsWrite(own) => own.reply().is_some()
+        .SettingsWrite(own) => own.reply().is_some()
+        .Export(own) => own.reply().is_some()
+        .Update(own) => own.reply().is_some()
+        _ => false
+    }
+}
+/// The part of the app that a refusal of this event is about.
+pub fn AppEvent.area(event: AppEvent) -> str {
+    match event {
+        .Go(_) => "navigation"
+        .Load(_) | .Open(_) | .Launch(_) | .Show(_) | .Campaign(_, _) | .ChooseJoin(_) => "campaign"
+        .Header(_, _) => "header country"
+        .Map(_, _) | .PopOut(_) | .MapHere(_) => "map"
+        .Notice(_) => "notices"
+        .Files(_) => "appearance files"
+        .Library(_) | .Edits(_) => "library"
+        .Note(_) | .NotesWrite(_) => "campaign notes"
+        .Playback(_) | .Speeds(_) => "playback"
+        .Pages(_) | .LayoutsWrite(_) => "pages"
+        .Frames(_) | .Expand(_) | .Assign(_, _) | .ResetWidget(_) => "widget"
+        .ExportOf(_) | .Export(_) | .ExportWidget(_, _) | .ExportToPage(_) | .ExportPreset(_) => "export"
+        .Update(_) => "update"
+        .Leave(_) | .Leaving(_) => "leaving"
+        .Settings(_) | .MapChoice(_) | .FoldersChecked(_) | .FoldersShared(_) | .SettingsWrite(_) | .Theme(_) => "settings"
+        .Input(_) | .RecordingKey(_) => "input"
+        .GameKeys(_) => "game keys"
+        .Details(_) | .MapBorrowed(_) => "details"
+        .Visible(_) => "visibility"
+        .Width(_) => "width"
+        .Room(_) => "window"
+        .TimelineSpan(_) => "timeline-span"
+        .Tick(_) => "tick"
+        .RetryArt => "art"
+    }
+}
+
+/// What has to be done outside. Its answer comes back as an event with the same token.
+@derive(Eq)
+pub enum AppEffect {
+    Campaign(settings.campaigns.Role, settings.campaigns.CampaignEffect)
+    Header(settings.campaigns.Role, settings.campaigns.HeaderEffect)
+    Map(settings.map.MapSurface, settings.map.MapEffect)
+    PopOut(settings.map.PopOutEffect)
+    Files(FilesEffect)
+    Library(settings.library.ListFolder)
+    Edits(settings.library.RunJob)
+    Notes(settings.machine.Write<settings.campaigns.CampaignNotes>)
+    Layouts(settings.machine.Write<settings.pages.PagesDocument>)
+    Settings(settings.machine.Write<settings.choices.Settings>)
+    CheckFolders { token: settings.machine.Token, folders: settings.choices.Folders }
+    Export(settings.export.ExportEffect)
+    Update(UpdateEffect)
+    Input(InputEffect)
+    RetryArt
+    Exit
+}

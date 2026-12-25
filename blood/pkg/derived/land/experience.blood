@@ -1,0 +1,253 @@
+/// The experience that every country's army, navy and air force got in the last 24 hours, and by how much what they have
+/// changed.
+namespace derived.land
+
+/// Three amounts from an hour on: for the army, the navy and the air force.
+@derive(Copy)
+priv struct ExperienceMark { hour: i32, amounts: [i64; 3] }
+
+@derive(Copy, Eq)
+priv struct ExperienceSums { amounts: [game.number.Wide; 3] }
+
+priv struct CountryExperience {
+    /// What it had at the readings of the last day.
+    reads: Vec<ExperienceMark>
+    /// What it got an hour, from which hour on.
+    runs: Vec<ExperienceMark>
+    /// The change and the gain that its row tells.
+    is_told: bool
+    change: Option<ExperienceSums>
+    gain: Option<ExperienceSums>
+}
+
+priv fn CountryExperience.new() -> CountryExperience { CountryExperience { reads: [], runs: [], is_told: false, change: .None, gain: .None } }
+
+/// Forgets the runs that ended before `first`.
+priv fn CountryExperience.trim(mut own: CountryExperience, first: i32) {
+    let gone: u64 = 0
+    while gone + 1 < own.runs.len() && own.runs[gone + 1].hour <= first { gone += 1 }
+    own.runs.drop_front(gone)
+}
+
+/// What it got in the day up to `hour`, if every hour of it is known.
+priv fn CountryExperience.gained(mut own: CountryExperience, hour: i32) -> Option<ExperienceSums> {
+    let first = hour.wrapping_sub(23)
+    own.trim(first)
+    if own.runs.is_empty() || own.runs[0].hour > first { return .None }
+    let sums = [game.number.Wide.from_i64(0); 3]
+    let end = hour.to_i64() + 1
+    for i in 0..own.runs.len() {
+        let run = own.runs[own.runs.len() - 1 - i]
+        let from = std.num.max(run.hour, first).to_i64()
+        for at in 0u64..3 { sums[at] = sums[at].wrapping_add(game.number.Wide.from_i64(run.amounts[at]).wrapping_mul(game.number.Wide.from_i64(end - from))) }
+        end = from
+    }
+    .Some(ExperienceSums { amounts: sums })
+}
+
+/// By how much what it has changed since the reading a day ago.
+priv fn CountryExperience.changed(own: CountryExperience, hour: i32, now: [i64; 3]) -> Option<ExperienceSums> {
+    let .Some(at) = own.reads.find_index({ mark => mark.hour == hour.wrapping_sub(24) }) else { return .None }
+    let before = own.reads[at].amounts
+    let sums = [game.number.Wide.from_i64(0); 3]
+    for i in 0u64..3 { sums[i] = game.number.Wide.from_i64(now[i]).wrapping_sub(game.number.Wide.from_i64(before[i])) }
+    .Some(ExperienceSums { amounts: sums })
+}
+
+pub struct Experience {
+    countries: Map<u32, CountryExperience>
+    /// The rows of each country in CountryExperienceGains, by their second key.
+    instances: Map<u32, Vec<u32>>
+    /// The rows have to be found again.
+    is_stale: bool
+    has_gains: bool
+    last: Option<i32>
+}
+
+pub fn Experience.new() -> Experience { Experience { countries: Map.new(), instances: Map.new(), is_stale: false, has_gains: false, last: .None } }
+
+priv const ARMY_BANK: u64 = derived.kit.column(.CountryExperience, "army_raw")
+priv const NAVY_BANK: u64 = derived.kit.column(.CountryExperience, "navy_raw")
+priv const AIR_BANK: u64 = derived.kit.column(.CountryExperience, "air_raw")
+priv const ARMY_GAIN: u64 = derived.kit.column(.CountryExperienceGains, "army_raw")
+priv const NAVY_GAIN: u64 = derived.kit.column(.CountryExperienceGains, "navy_raw")
+priv const AIR_GAIN: u64 = derived.kit.column(.CountryExperienceGains, "air_raw")
+priv const IS_WHOLE: u64 = derived.kit.column(.CountryExperienceGains, "complete")
+priv const GAINS: u64 = 1u64 << ARMY_GAIN | 1u64 << NAVY_GAIN | 1u64 << AIR_GAIN | 1u64 << IS_WHOLE
+
+/// The three numbers of a row, if it has them all.
+priv fn three(rows: record.columnar.table.Table, slot: u64, columns: [u64; 3]) -> Option<[i64; 3]> {
+    if derived.kit.number(rows, slot, columns[0]) is .Some(army) && derived.kit.number(rows, slot, columns[1]) is .Some(navy) && derived.kit.number(rows, slot, columns[2]) is .Some(air) { .Some([army, navy, air]) } else { .None }
+}
+
+/// What a country gets an hour. Nothing when the game counts it twice or not whole.
+priv fn Experience.gain_of(writer: Experience, hour: derived.kit.Hour, country: u32) -> Option<[i64; 3]> {
+    let .Some(instances) = writer.instances.get_view(country) else { return .None }
+    if instances.len() != 1 { return .None }
+    let rows = hour.table(.CountryExperienceGains)
+    let slot = rows.find(uint.U128.from_u64(country.to_u64() << 32 | instances.view_of()[0].to_u64()))
+    if slot == derived.kit.NONE || derived.kit.number(rows, slot, IS_WHOLE) != .Some(1) { return .None }
+    three(rows, slot, [ARMY_GAIN, NAVY_GAIN, AIR_GAIN])
+}
+
+/// Notes what a country gets from this hour on.
+priv fn Experience.step(mut writer: Experience, hour: derived.kit.Hour, country: u32) {
+    let gain = writer.gain_of(hour, country)
+    let at = writer.countries.ensure(country, CountryExperience.new())
+    writer.countries.with_value_mut(at, { mut own =>
+        if gain is .Some(amounts) {
+            if own.runs.is_empty() || own.runs[own.runs.len() - 1].amounts != amounts { own.runs.push(ExperienceMark { hour: hour.hour, amounts }) }
+            own.trim(hour.hour.wrapping_sub(23))
+        } else { own.runs.clear() }
+    })
+}
+
+/// Takes in what the hour changed in CountryExperienceGains.
+priv fn Experience.read_gains(mut writer: Experience, hour: derived.kit.Hour, whole: bool) {
+    let has_gains = hour.is_complete(.CountryExperienceGains)
+    let had_gains = writer.has_gains
+    writer.has_gains = has_gains
+    if !has_gains {
+        if had_gains { writer.countries.for_each_mut { _, mut own => own.runs.clear() } }
+        writer.instances.clear()
+        return
+    }
+    let rows = hour.table(.CountryExperienceGains)
+    let touched: Vec<u32> = []
+    if whole || !had_gains || writer.is_stale {
+        writer.instances.clear()
+        for slot in derived.kit.slots_of(rows) { writer.instances.push_entry((rows.key(slot).low_u64() >> 32).to_u32(), rows.key(slot).low_u64().to_u32()) }
+        writer.is_stale = false
+        touched = writer.instances.keys_view().to_vec()
+    } else {
+        for key in hour.edited_keys(.CountryExperienceGains, GAINS) { touched.push((key.low_u64() >> 32).to_u32()) }
+        let changes = hour.changes(.CountryExperienceGains)
+        for gone in changes.deleted {
+            let (country, instance) = derived.kit.identity_of(gone.key)
+            let instances = writer.instances.take_or(country, [])
+            instances.retain { own => own != instance }
+            if !instances.is_empty() { writer.instances.insert(country, move instances) }
+        }
+        for slot in changes.inserted {
+            let (country, instance) = derived.kit.identity_of(rows.key(slot.to_u64()))
+            let has_it = writer.instances.get_view(country) is .Some(instances) && instances.view_of().any({ own => own == instance })
+            if !has_it { writer.instances.push_entry(country, instance) }
+        }
+        touched.sort_unstable()
+        touched.dedup()
+    }
+    for country in touched { writer.step(hour, country) }
+}
+
+priv fn Experience.forget_empty(mut writer: Experience) { writer.countries.retain { _, own => !own.reads.is_empty() || !own.runs.is_empty() } }
+
+priv fn push_sums(mut cells: Vec<record.columnar.table.Value>, sums: Option<ExperienceSums>) { for at in 0u64..3 { cells.push(if sums is .Some(own) { derived.kit.exact(own.amounts[at]) } else { .Unrecorded }) } }
+
+/// Works out a country's row. `now` is what it has, if the hour read it. Says whether the row is another than before.
+priv fn CountryExperience.work_out(mut own: CountryExperience, hour: i32, is_read: bool, now: Option<[i64; 3]>) -> bool {
+    let change: Option<ExperienceSums> = .None
+    if is_read && now is .Some(amounts) {
+        own.reads.retain { mark => hour.wrapping_sub(mark.hour) <= 24 }
+        change = own.changed(hour, amounts)
+        own.reads.push(ExperienceMark { hour, amounts })
+    }
+    let gain: Option<ExperienceSums> = if is_read { own.gained(hour) } else { .None }
+    if own.is_told && own.change == change && own.gain == gain { return false }
+    own.is_told = true
+    own.change = change
+    own.gain = gain
+    true
+}
+
+impl derived.kit.Writer for Experience {
+    fn plan(_writer: Experience) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Experience"
+            tables: [.State(.CountryExperienceDaily)]
+            reads: [
+                derived.kit.Read { table: .CountryExperience, columns: 1u64 << ARMY_BANK | 1u64 << NAVY_BANK | 1u64 << AIR_BANK, watch: .EveryRead, required: true }
+                derived.kit.Read { table: .CountryExperienceGains, columns: GAINS, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: Experience) { writer = Experience.new() }
+    fn hour(mut writer: Experience, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let follows = writer.last is .Some(last) && last.wrapping_add(1) == hour.hour
+        let whole = hour.fresh || !follows
+        writer.last = .Some(hour.hour)
+        if whole { writer.countries.clear() }
+        writer.read_gains(hour, whole)
+        writer.forget_empty()
+        for gone in hour.changes(.CountryExperience).deleted {
+            let _ = writer.countries.remove(gone.key.low_u64().to_u32())
+            out.delete(.CountryExperienceDaily, gone.key)
+        }
+        let is_read = hour.was_read(.CountryExperience)
+        if !is_read && !whole { return }
+        let banks = hour.table(.CountryExperience)
+        for slot in derived.kit.slots_of(banks) {
+            let now = three(banks, slot, [ARMY_BANK, NAVY_BANK, AIR_BANK])
+            let at = writer.countries.ensure(banks.key(slot).low_u64().to_u32(), CountryExperience.new())
+            let is_new = false
+            writer.countries.with_value_mut(at, { mut own => is_new = own.work_out(hour.hour, is_read, now) })
+            if !is_new { continue }
+            let own: view CountryExperience = writer.countries.values_view()[at]
+            let cells: Vec<record.columnar.table.Value> = Vec.with_capacity(6)
+            push_sums(mut cells, own.change)
+            push_sums(mut cells, own.gain)
+            out.set(.CountryExperienceDaily, banks.key(slot), cells)
+        }
+        writer.forget_empty()
+    }
+    fn save(writer: Experience, mut out: std.bytes.Bytes) {
+        derived.kit.put_hour(mut out, writer.last)
+        out.push_byte(if writer.has_gains { 1 } else { 0 })
+        let ids = writer.countries.keys_view().to_vec()
+        ids.sort_unstable()
+        record.codec.push_varint_u64(mut out, ids.len())
+        for id in ids {
+            record.codec.push_varint_u64(mut out, id.to_u64())
+            if writer.countries.get_view(id) is .Some(own) {
+                put_marks(mut out, own.reads)
+                put_marks(mut out, own.runs)
+            }
+        }
+    }
+    fn load(mut writer: Experience, bytes: [u8]) fails { record.Invalid } {
+        writer = Experience.new()
+        let at: u64 = 0
+        writer.last = derived.kit.take_hour(bytes, mut at)?
+        writer.has_gains = record.columnar.leaf.take_byte(bytes, mut at)? != 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Experience's state counts more countries than it holds")? {
+            let id = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let own = CountryExperience.new()
+            own.reads = take_marks(bytes, mut at)?
+            own.runs = take_marks(bytes, mut at)?
+            writer.countries.insert(id, move own)
+        }
+        record.columnar.leaf.finish(bytes, at)?
+        writer.is_stale = true
+    }
+    fn prime(mut _writer: Experience, _hour: derived.kit.Hour) {}
+}
+
+priv fn put_marks(mut out: std.bytes.Bytes, marks: [ExperienceMark]) {
+    record.codec.push_varint_u64(mut out, marks.len())
+    for mark in marks {
+        out.push_u32_le(mark.hour.to_u32())
+        for amount in mark.amounts { out.push_u64_le(amount.to_u64()) }
+    }
+}
+
+priv fn take_marks(bytes: [u8], mut at: u64) -> Vec<ExperienceMark> fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > 25 { fail record.Invalid { why: "Experience's state holds more than a day of one country" } }
+    let marks: Vec<ExperienceMark> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let mark = ExperienceMark { hour: derived.kit.take_i32(bytes, mut at)?, amounts: [0; 3] }
+        for i in 0u64..3 { mark.amounts[i] = derived.kit.take_i64(bytes, mut at)? }
+        marks.push(mark)
+    }
+    marks
+}
