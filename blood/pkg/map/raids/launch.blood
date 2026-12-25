@@ -21,11 +21,13 @@ const LAUNCH_READS: [record.derive.Reads; 21] = [
 /// What `Moves` reads, for whoever asks whether a division can walk to a start.
 fn way_reads() -> Vec<record.derive.Reads> {
     let out: Vec<record.derive.Reads> = []
-    for list in [
-        map.reads.moves.MOVE_READS.view_of(), map.base.sight.NATIVE_READS.view_of(), record.derive.wars.READS.view_of(), record.derive.visibility.SHARED_READS.view_of(), record.derive.visibility.INTEL_READS.view_of()
-        record.derive.visibility.FAMILY_READS.view_of()
-    ] { for read in list { out.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) } }
-    for read in [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS] { out.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    map.cards.join_reads(mut out, map.reads.moves.MOVE_READS)
+    map.cards.join_reads(mut out, map.base.sight.NATIVE_READS)
+    map.cards.join_reads(mut out, record.derive.wars.READS)
+    map.cards.join_reads(mut out, record.derive.visibility.SHARED_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.INTEL_READS)
+    map.cards.join_reads(mut out, record.derive.visibility.FAMILY_READS)
+    map.cards.join_reads(mut out, [record.derive.visibility.WAR_READS.clone(), record.derive.visibility.LINK_READS.clone()])
     out
 }
 
@@ -134,7 +136,7 @@ priv fn held_units(hour: RaidHour) -> HeldUnits fails { content.Refused } {
     out
 }
 /// The country's divisions and then its wings, without those that a raid holds.
-priv fn own_units(hour: RaidHour, numbers: [u32], held: Result<HeldUnits, str>) -> Vec<RaidUnit> fails { content.Refused } {
+priv fn own_units(hour: RaidHour, numbers: Vec<u32>, held: Result<HeldUnits, str>) -> Vec<RaidUnit> fails { content.Refused } {
     let taken: view HeldUnits = map.cards.lent(held)?
     hour.whole(.Divisions)?
     let out: Vec<RaidUnit> = []
@@ -147,11 +149,11 @@ priv fn own_units(hour: RaidHour, numbers: [u32], held: Result<HeldUnits, str>) 
     }
     out
 }
-priv fn members_of(hour: RaidHour, ours: u32, numbers: [u32], mut e: script.triggers.Evaluator) -> Vec<Member> fails { content.Refused } {
+priv fn members_of(hour: RaidHour, ours: u32, numbers: Vec<u32>, mut e: script.triggers.Evaluator) -> Vec<Member> fails { content.Refused } {
     hour.whole(.FactionMembers)?
     let rows: view Vec<record.tables.domains.world.FactionMemberRow> = hour.given.world.rows.faction_members
     let .Some(own) = rows.find_index({ row => numbers.contains(row.country) }) else {
-        for row in rows { if row.country != 0 && hour.given.world.slot(mut e.notes, row.country) is .None { fail refused(unlinked_member(row.country)) } }
+        for row in rows.view_of() { if row.country != 0 && hour.given.world.slot(mut e.notes, row.country) is .None { fail refused(unlinked_member(row.country)) } }
         return [.Linked(ours)]
     }
     let faction = rows[own].faction
@@ -210,7 +212,7 @@ fn cooldowns_of(hour: RaidHour, owner: u32, mut e: script.triggers.Evaluator) ->
 /// Whether the country has to wait before it raids the target with this kind of raid again.
 fn LaunchHour.is_cooling(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
     let list: view Vec<Cooldown> = map.cards.lent(facts.cooldowns) catch { refusal => return unknown(mut e, refusal.why) }
-    facts.hour.is_among(mut e, list, kind, scope)
+    facts.hour.is_among(mut e, list.view_of(), kind, scope)
 }
 /// Whether one of them holds for the target and the kind of raid.
 fn RaidHour.is_among(hour: RaidHour, mut e: script.triggers.Evaluator, list: [Cooldown], kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
@@ -500,7 +502,7 @@ priv fn LaunchHour.starts_of(facts: LaunchHour, mut e: script.triggers.Evaluator
 priv fn LaunchHour.add_air(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, point: content.raids.StartingPoint, mut out: Starts) fails { content.Refused } {
     facts.hour.has_all(.AirBases)?
     let sites: view Vec<record.tables.domains.projects.RaidAirSiteRow> = map.cards.lent(facts.sites)?
-    for site in sites {
+    for site in sites.view_of() {
         // The first list has bases and carriers, the other one rocket sites and submarines; whichever stands on land lies in a state.
         let (on_land, at_sea): (content.raids.SourceKind, content.raids.SourceKind) = if site.list == 0 { (.AirBase, .Carrier) } else { (.RocketSite, .Submarine) }
         let .Some(base) = facts.hour.frame.spot(.AirBases, number_key(site.base)) else {
@@ -545,7 +547,7 @@ priv fn LaunchHour.force_of_ship(facts: LaunchHour, ship: u64) -> Option<record.
 priv fn LaunchHour.add_ports(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, mut out: Starts) fails { content.Refused } {
     let is_told = false
     let members: view Vec<Member> = map.cards.lent(facts.members)?
-    for member in members {
+    for member in members.view_of() {
         match member {
             .Lost(why) => out.lose(why)
             .Reserved => match (try facts.reserved_ports()) {
@@ -599,9 +601,9 @@ priv fn LaunchHour.reserved_states(facts: LaunchHour) -> Vec<u32> fails { conten
     let launch: view record.tables.domains.presentation.ReservedLaunchSources = facts.reserved_launch()?
     let .Some(states) = map.cards.there_in(launch.owned_states) else { fail refused("$RESERVED_LAUNCH.owned_states refused this hour") }
     if states.len() != count.to_u64() { fail refused("$RESERVED_LAUNCH.owned_states contradict their count") }
-    states.clone()
+    states.to_owned()
 }
-priv fn has_building(rows: [record.tables.domains.economy.BuildingRow], province: u32, tokens: [u32]) -> bool {
+priv fn has_building(rows: [record.tables.domains.economy.BuildingRow], province: u32, tokens: Vec<u32>) -> bool {
     let at = rows.partition_point({ row => row.location < province })
     while at < rows.len() && rows[at].location == province {
         if tokens.contains(rows[at].building_type) { return true }
@@ -614,7 +616,7 @@ priv fn LaunchHour.add_buildings(facts: LaunchHour, mut e: script.triggers.Evalu
     let alone: Vec<Member> = [.Linked(facts.ours)]
     let members: view Vec<Member> = if point.allow_faction_buildings { map.cards.lent(facts.members)? } else { alone }
     let (tokens, is_read, is_told): (Vec<u32>, bool, bool) = ([], false, false)
-    for member in members {
+    for member in members.view_of() {
         let states: Vec<u32> = []
         let is_linked = false
         match member {
@@ -708,7 +710,7 @@ priv fn LaunchHour.force_for(facts: LaunchHour, mut e: script.triggers.Evaluator
         tokens.push(move found)
     }
     let words = PoolWords { places: Map.new(), modules: .None, are_modules_seen: false }
-    for unit in units {
+    for unit in units.view_of() {
         let told: script.triggers.Eval = .False
         for at in 0..own.unit_requirements.len() {
             let next = facts.meets(mut e, own.unit_requirements[at], needs[at], tokens[at], mut words, unit)
@@ -788,7 +790,6 @@ priv fn LaunchHour.archetype_of(facts: LaunchHour, variant: u64) -> u32 fails { 
     design.number(DESIGN_ARCHETYPE).to_u32()
 }
 /// Whether a unit has so much equipment that meets a need.
-@overflow(wrap)
 priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evaluator, need: content.raids.EquipmentRequirement, admitted: Admitted, mut words: PoolWords, unit: RaidUnit) -> bool fails { content.Refused } {
     if !unit.is_wing && admitted.refuses_divisions { return false }
     let pool = facts.pool_of(unit)?
@@ -796,7 +797,7 @@ priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evalu
     let totals: Vec<(u32, i64)> = []
     for entry in pool {
         let token = facts.archetype_of(entry.0)?
-        if totals.find_index({ own => own.0 == token }) is .Some(at) { totals[at].1 = totals[at].1 + entry.1 } else { totals.push((token, entry.1)) }
+        if totals.find_index({ own => own.0 == token }) is .Some(at) { totals[at].1 = totals[at].1.wrapping_add(entry.1) } else { totals.push((token, entry.1)) }
     }
     totals.sort()
     let good: Vec<u32> = []
@@ -810,7 +811,7 @@ priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evalu
     for entry in pool {
         if entry.1 <= 0 || !good.contains(facts.archetype_of(entry.0)?) { continue }
         if !need.modules.is_empty() && !facts.has_modules(mut e, need, entry.0, mut words)? { continue }
-        sum = sum + entry.1
+        sum = sum.wrapping_add(entry.1)
     }
     let count = (sum / 100_000).to_i32()
     count >= 1 && is_within(count, need.min, need.max)
@@ -1075,7 +1076,7 @@ priv fn LaunchRoom.needs_of(mut room: LaunchRoom, hour: RaidHour, kind: u32) -> 
     let wanted: view Vec<content.raids.UnitRequirement> = types[kind.to_u64()].unit_requirements
     if room.needs.find_index({ own => types[own.kind.to_u64()].unit_requirements == wanted }) is .Some(at) { return at }
     let blocks: Vec<Vec<Result<Admitted, str>>> = []
-    for block in wanted {
+    for block in wanted.view_of() {
         let own: Vec<Result<Admitted, str>> = []
         for need in block.equipment { own.push(worded(try Admitted.of(hour, need))) }
         blocks.push(move own)
@@ -1159,7 +1160,10 @@ priv fn Launcher.reaches(mut launcher: Launcher, given: LaunchGiven, mut e: scri
     if unit.is_wing { return if start.base == 0 { .False } else { given.facts.wing_reaches(mut e, unit.id, start.base, start.room) } }
     if start.no_province != 0 { return unknown(mut e, launcher.starts[starts].words[start.no_province.to_u64()]) }
     if start.province == 0 { return .False }
-    let .Some(moves) = given.walks else { return unknown(mut e, given.no_walks) }
+    let .Some(moves) = given.walks else {
+        let why = given.no_walks.to_owned()
+        return unknown(mut e, why)
+    }
     match (try moves.reaches(unit.id, start.province, mut launcher.searches)) { .Ok(own) => script.triggers.Eval.of(own), .Err(refusal) => unknown(mut e, refusal.why) }
 }
 /// How far the unit gets that gets farthest of all that surely come to a start, or `NOBODY`.

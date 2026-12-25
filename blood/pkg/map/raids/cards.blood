@@ -42,11 +42,77 @@ pub fn RaidAsk.of(hit: RaidHit, offers: RaidOffers, details: Option<view RaidDet
 }
 
 /// Which columns the card reads, for whoever wants them ready before the pointer rests. Not for a frame.
-pub fn RaidAsk.reads(ask: RaidAsk) -> Vec<record.derive.Reads> { sys.missing() }
+pub fn RaidAsk.reads(ask: RaidAsk) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    for list in [record.derive.names.READS.to_vec(), record.derive.modifiers.READS.to_vec()] { map.cards.join_reads(mut out, list) }
+    match ask {
+        .Raid { .. } => {
+            for table in [
+                record.tables.Table.Raids, .RaidTargets, .RaidTooltipOperands, .RaidEquipment, .RaidCooldowns, .RaidCountries, .RaidSpeedInputs, .CountryCommandPower, .RaidPathDistances, .NavalBases, .AirWings, .AirBases, .DivisionStatus, .RadarCoverage
+                .ModifierDefinitions
+            ] { out.push(record.derive.Reads { table, columns: "*" }) }
+            out.push(record.derive.Reads { table: .TaskForces, columns: "province roster_owner" })
+            out.push(record.derive.Reads { table: .Ships, columns: "task_force" })
+            out.push(record.derive.Reads { table: .Divisions, columns: "province" })
+            add_knowledge(mut out)
+        }
+        .Offers(_) | .Kind(_) => {
+            map.cards.join_reads(mut out, LAUNCH_READS)
+            map.cards.join_reads(mut out, way_reads())
+            for table in [record.tables.Table.RaidCountries, .RaidTooltipOperands, .RaidFacilities] { out.push(record.derive.Reads { table, columns: "*" }) }
+            add_knowledge(mut out)
+        }
+        .Intel(_) => for table in [record.tables.Table.RaidIntelInputs, .StrategicOperatives, .OperativeMissions, .CharacterOperatives, .Operations, .IntelNetworks, .IntelNetworkAuxiliaries, .IntelligenceAgencies, .ModifierDefinitions] { out.push(record.derive.Reads { table, columns: "*" }) }
+    }
+    out
+}
+/// What it takes to say how much a country knows of a target.
+priv fn add_knowledge(mut out: Vec<record.derive.Reads>) { for table in [record.tables.Table.RaidIntelInputs, .CountryIntel, .IntelNetworks, .RaidAirScores, .Cryptology] { out.push(record.derive.Reads { table, columns: "*" }) } }
 
 /// Makes the card. It never fails: what cannot be told stands in `tip.refused`. It reads the file and asks scripts, and the card of an offer
 /// searches ways: milliseconds, on the cards' thread. 0 in a frame.
-pub fn RaidAsk.make(ask: RaidAsk, mut room: map.cards.CardRoom, given: map.cards.CardGiven) -> map.cards.Card needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn RaidAsk.make(ask: RaidAsk, mut room: map.cards.CardRoom, given: map.cards.CardGiven) -> map.cards.Card needs { content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C64 } {
+    let _ = room.fill(given, ask.reads())
+    room.scripts.tune(given)
+    let tip = ask.written(mut room, given)
+    // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
+    while room.scripts.catch_up(mut room.voice, given) { tip = ask.written(mut room, given) }
+    map.cards.Card { tip, held: record.hour.Held.at(given.moment.at.hour) }
+}
+priv fn RaidAsk.written(ask: RaidAsk, mut room: map.cards.CardRoom, given: map.cards.CardGiven) -> map.base.Tooltip needs { std.tasks.Tasks, sys.maths.C64 } {
+    // What changes while a card is written leaves the room for that time: the desk looks at the rest.
+    let pen = RaidPen { e: script.triggers.Evaluator.new(), voice: std.mem.replace(mut room.voice, map.cards.Voice.new()) }
+    let tip = map.base.Tooltip.default()
+    match (try ask.told(room, given, mut pen)) { .Ok(own) => { tip = own }, .Err(refusal) => tip.refuse("raid tooltip", refusal.why) }
+    let RaidPen { voice, .. } = move pen
+    room.voice = move voice
+    tip
+}
+priv fn RaidAsk.told(ask: RaidAsk, room: map.cards.CardRoom, given: map.cards.CardGiven, mut pen: RaidPen) -> map.base.Tooltip needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Refused } {
+    let desk = room.desk(given)?
+    let raids = raids_of(given.world)?
+    let basis = given.world.basis()
+    let nothing = content.names.buildings.Buildings.default()
+    let ways = map.cards.ways_of(given.world)?
+    let hour = RaidHour { raids, buildings: buildings_of(basis, nothing), equipment: basis.names.equipment, ways, given: desk.triggers(), frame: desk.frame() }
+    let rules = TipRules.read(basis.rules)
+    let own = RaidDesk { desk, hour, rules, ours: desk.ours() }
+    if hour.given.world.core_gap(mut pen.e.notes) is .Some(gap) { fail refused(gap.message) }
+    match ask {
+        .Raid { id, reference_type, is_incoming } => own.raid_card(mut pen, id, reference_type, is_incoming)?
+        .Intel(subject) => own.intel_card(mut pen, subject)?
+        .Offers(targets) => own.offers_told(mut pen, targets, true)
+        .Kind(target) => own.offers_told(mut pen, [target.clone()], false)
+    }
+}
+fn raids_of(world: map.world.World) -> view Raids from { world } fails { content.Refused } { world.raids() catch { map.hour.Withheld { why } => fail refused(why) } }
+/// The card of offers, with how divisions walk at the hour, or why nobody knows.
+priv fn RaidDesk.offers_told(own: RaidDesk, mut pen: RaidPen, targets: [OfferTarget], is_icon: bool) -> map.base.Tooltip needs { std.tasks.Tasks } {
+    let facts = LaunchHour.read(own.hour, own.ours, mut pen.e)
+    let scripts = own.desk.triggers()
+    let moves = map.reads.moves.Moves.read(own.desk.frame(), own.desk.links(), scripts, own.hour.ways) catch { record.Invalid { why } => return own.offers_card(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets, is_icon) }
+    own.offers_card(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets, is_icon)
+}
 
 /// The list of targets below an offer that was clicked (the game's `raid_map_target_details_window`).
 pub struct RaidDetails {
@@ -76,7 +142,35 @@ pub struct RaidKindButton { pub kind: u32, pub glyph: u32, pub is_enabled: bool 
 ///     .Nothing => ()
 /// }
 /// ```
-pub fn RaidDetails.make(mut room: map.cards.CardRoom, given: map.cards.CardGiven, province: u32, targets: [OfferTarget]) -> RaidDetails needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn RaidDetails.make(mut room: map.cards.CardRoom, given: map.cards.CardGiven, province: u32, targets: [OfferTarget]) -> RaidDetails needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let _ = room.fill(given, RaidAsk.Offers([]).reads())
+    room.scripts.tune(given)
+    let pen = RaidPen { e: script.triggers.Evaluator.new(), voice: std.mem.replace(mut room.voice, map.cards.Voice.new()) }
+    let header = worded(try map.cards.say(map.cards.texts_of(given.world.basis()), "MAP_ICON_RAID_TARGET_HEADER", []))
+    let entries: Vec<RaidDetail> = []
+    match (try details_of(room, given, mut pen, targets)) {
+        .Ok(own) => { entries = own }
+        .Err(refusal) => for target in targets { entries.push(RaidDetail { scope: target.scope, name: .Err(refusal.why.clone()), kinds: .Err(refusal.why.clone()) }) }
+    }
+    let RaidPen { voice, .. } = move pen
+    room.voice = move voice
+    RaidDetails { province, at: given.moment.at, header, entries }
+}
+priv fn details_of(room: map.cards.CardRoom, given: map.cards.CardGiven, mut pen: RaidPen, targets: [OfferTarget]) -> Vec<RaidDetail> needs { std.tasks.Tasks } fails { content.Refused } {
+    let desk = room.desk(given)?
+    let raids = raids_of(given.world)?
+    let basis = given.world.basis()
+    let nothing = content.names.buildings.Buildings.default()
+    let ways = map.cards.ways_of(given.world)?
+    let hour = RaidHour { raids, buildings: buildings_of(basis, nothing), equipment: basis.names.equipment, ways, given: desk.triggers(), frame: desk.frame() }
+    let rules = TipRules.read(basis.rules)
+    let own = RaidDesk { desk, hour, rules, ours: desk.ours() }
+    if hour.given.world.core_gap(mut pen.e.notes) is .Some(gap) { fail refused(gap.message) }
+    let facts = LaunchHour.read(hour, own.ours, mut pen.e)
+    let scripts = desk.triggers()
+    let moves = map.reads.moves.Moves.read(desk.frame(), desk.links(), scripts, ways) catch { record.Invalid { why } => return own.details(mut pen, LaunchGiven { facts, walks: .None, no_walks: why }, targets) }
+    own.details(mut pen, LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, targets)
+}
 
 /// The targets of a place in `provinces`. None at all when the offers are others than those that the place was taken from and have fewer.
 pub fn RaidOffers.targets_of(offers: RaidOffers, offer: u32) -> [OfferTarget] from { offers } {

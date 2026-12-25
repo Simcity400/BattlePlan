@@ -153,14 +153,12 @@ priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: rec
         if !has_ways { room.ways.forget_recorded() }
     }
     let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
-    let walks: Vec<map.reads.moves.Moves> = []
-    let no_walks = ""
-    if is_walked { match move (try map.reads.moves.Moves.read(room.frame, links, scripts, ways)) { .Ok(own) => walks.push(own), .Err(invalid) => { no_walks = invalid.why.clone() } } }
     let facts = LaunchHour.read(still.hour(room.frame), out.country, mut e)
-    let given = LaunchGiven { facts, walks: if walks.is_empty() { .None } else { .Some(walks[0]) }, no_walks }
-    put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+    if !is_walked { return put_provinces(LaunchGiven { facts, walks: .None, no_walks: "" }, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
+    let moves = map.reads.moves.Moves.read(room.frame, links, scripts, ways) catch { record.Invalid { why } => return put_provinces(LaunchGiven { facts, walks: .None, no_walks: why }, mut e, mut room.ways, room.kinds, judged, stop, mut out) }
+    put_provinces(LaunchGiven { facts, walks: .Some(moves), no_walks: "" }, mut e, mut room.ways, room.kinds, judged, stop, mut out)
 }
-priv fn movement_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
+fn movement_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
     let own = basis.movement() catch { _ => return .None }
     .Some(own.map)
 }
@@ -319,7 +317,7 @@ priv fn Sweep.read(hour: RaidHour, mut e: script.triggers.Evaluator, status: rec
     sweep
 }
 /// The name of a building that the files declare.
-priv fn RaidHour.name_of_building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
+fn RaidHour.name_of_building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
     let own = hour.building(mut e, token)?
     own.name.clone()
 }
@@ -330,7 +328,7 @@ priv fn Sweep.allow(mut sweep: Sweep, hour: RaidHour, mut e: script.triggers.Eva
     if (try hour.frame.check_complete(.RaidPlayerAllowedTypes)) is .Err(invalid) { missing = .Some("the player raid cache is not recorded this hour, so the viewing country's list may be the cache's: ${invalid.why}") }
     let number = hour.given.world.raw_country(mut e.notes, sweep.ours) ?? 0
     let listed: Option<record.tables.domains.projects.RaidPlayerAllowedTypeRow> = .None
-    if missing is .None && number != 0 { listed = (try hour.frame.find_by(number.to_u64())).ok() ?? .None }
+    if missing is .None && number != 0 { listed = (try hour.frame.find_by<record.tables.domains.projects.RaidPlayerAllowedTypeRow>(number.to_u64())).ok() ?? .None }
     if listed is .Some(row) {
         let lost: Option<str> = .None
         for token in row.allowed {
@@ -412,7 +410,7 @@ priv fn Sweep.judge(sweep: Sweep, hour: RaidHour, mut e: script.triggers.Evaluat
     let catalog: view content.raids.Catalog = hour.raids.catalog
     let scope = row.scope()
     let out = Judged { province, scope, country: .None, kinds: [], doubts: [], why: [] }
-    let seen = if scope.building_type != 0 { sweep.buildings.find_index({ own => own.token == scope.building_type }) } else { .None }
+    let seen: Option<u64> = if scope.building_type != 0 { sweep.buildings.find_index({ own => own.token == scope.building_type }) } else { .None }
     let building: Option<view content.names.buildings.BuildingType> = .None
     let gate: script.triggers.Eval = .True
     match (try hour.target_country(mut e, scope)) {
@@ -457,7 +455,8 @@ priv fn Sweep.judge(sweep: Sweep, hour: RaidHour, mut e: script.triggers.Evaluat
         if told is .False { continue }
         let key = (place, out.country ?? NOWHERE)
         let is_alike = kinds[place.to_u64()].shows_alike
-        let shows = (if is_alike { asked.shown.get_cloned(key) } else { .None }) ?? {
+        let known: Option<script.triggers.Eval> = if is_alike { asked.shown.get_cloned(key) } else { .None }
+        let shows = known ?? {
             let own = e.ask(hour.given, kinds[place.to_u64()].show_target, hour.scopes_of(sweep.ours, out.country, scope))
             if is_alike { asked.shown.insert(key, own.clone()) }
             own
@@ -568,7 +567,8 @@ priv fn is_launchable(given: LaunchGiven, mut e: script.triggers.Evaluator, mut 
     if !(told is .False) {
         let key = (kind, target.country ?? NOWHERE)
         let is_alike = kinds[kind.to_u64()].allows_alike
-        let allows = (if is_alike { open.get_cloned(key) } else { .None }) ?? {
+        let known: Option<script.triggers.Eval> = if is_alike { open.get_cloned(key) } else { .None }
+        let allows = known ?? {
             let own = e.ask(hour.given, kinds[kind.to_u64()].available, hour.scopes_of(ours, target.country, target.scope))
             if is_alike { open.insert(key, own.clone()) }
             own
@@ -626,7 +626,7 @@ priv fn put_provinces(given: LaunchGiven, mut e: script.triggers.Evaluator, mut 
         }
         offer.launchable = tint_of(sure, open_ones)
         offer.put(hour, mut e, judged[begin..end], mut out)
-        if offer.launchable == .Unknown && offer.anchor != NOWHERE { for why in reasons_of(reasons) { out.words.push(why) } }
+        if offer.launchable == .Unknown && offer.anchor != NOWHERE { for why in reasons_of(reasons) { out.words.push(why.clone()) } }
         offer.notes.to = out.words.len().to_u32()
         out.provinces.push(offer)
     }

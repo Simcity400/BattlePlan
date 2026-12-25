@@ -1,0 +1,335 @@
+/// The cards of raids and of offers, and the list of targets below an offer (crates/viewer-raids/src/map/raids/tooltips/{recorded,rules}.rs).
+namespace map.raids
+
+/// Puts lines on a card, the first one `gap` line ends below what is there.
+priv fn put_lines(mut tip: map.base.Tooltip, gap: u64, lines: [TipLine]) { for at in 0..lines.len() { tip.line(false, if at == 0 { gap } else { 1 }, lines[at].name, lines[at].text) } }
+/// Puts a text of the game on a card, counted by its own key.
+priv fn RaidDesk.put(own: RaidDesk, mut tip: map.base.Tooltip, body: bool, gap: u64, key: str, arguments: [(str, content.texts.localisation.Argument)]) { tip.line(body, gap, key, worded(try own.say(key, arguments))) }
+
+/// The card of a recorded raid.
+fn RaidDesk.raid_card(own: RaidDesk, mut pen: RaidPen, id: u32, reference_type: u32, is_incoming: bool) -> map.base.Tooltip needs { std.tasks.Tasks } fails { content.Refused } {
+    let key = id.to_u64() << 32 | reference_type.to_u64()
+    let raid: record.tables.domains.projects.RaidRow = own.desk.row(key, "hovered raid is absent")?
+    let target: record.tables.domains.projects.RaidTargetRow = own.desk.row(key, "hovered raid target is absent")?
+    let scope = target.scope()
+    let place: u64 = 0
+    match own.hour.raid_type(mut pen.e, target.raid_type)? { .Known(at) => { place = at.to_u64() }, .Uncertain(at) => fail refused("raid type ${own.hour.raids.catalog.uncertain[at.to_u64()].name} is refused") }
+    let kind: view content.raids.RaidType = own.types()[place]
+    let is_over = raid.phase == ENDED
+    let description = worded(try own.raid_text(mut pen, scope, kind, is_over))
+    let tip = map.base.Tooltip.default()
+    if is_over {
+        own.put_result(mut tip, raid.outcome, description)
+        return tip
+    }
+    if is_incoming {
+        own.put_warning(mut tip, mut pen, raid, scope, kind, description)
+        return tip
+    }
+    own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", [])
+    tip.line(false, 1, "raid_inst_item_desc", description)
+    let phase = "Unsupported phase (${raid.phase})"
+    let named: Result<str, str> = .Ok(phase)
+    if game.values.raids.known_phase_key(raid.phase) is .Some(own_key) { named = worded(try own.plain(own_key)) } else { tip.refuse("raid_inst_progress_desc", "unsupported raid phase (${raid.phase})") }
+    tip.line(false, 2, "raid_inst_progress_desc", worded(try own.progress_text(raid, scope, kind, named)))
+    if raid.phase == game.values.raids.PHASE_ASSEMBLING || raid.phase == PREPARED { own.put_reasons(mut tip, mut pen, raid, scope, kind) }
+    match (try own.unit_of_raid(raid)) {
+        .Ok(.Some(name)) => tip.line(true, 1, "tooltip_launch_button_right_click", worded(try own.with_name("tooltip_launch_button_right_click", "NAME", name)))
+        .Ok(.None) => ()
+        .Err(refusal) => tip.refuse("tooltip_launch_button_right_click", refusal.why)
+    }
+    tip
+}
+priv fn RaidDesk.with_name(own: RaidDesk, key: str, argument: str, name: Result<str, str>) -> str fails { content.Refused } {
+    let text = map.cards.lent(name)?.to_owned()
+    own.say(key, [(argument.clone(), .Text(text))])?
+}
+priv fn RaidDesk.unit_of_raid(own: RaidDesk, raid: record.tables.domains.projects.RaidRow) -> Option<Result<str, str>> fails { content.Refused } { own.names_of(raid)?.assigned(own)? }
+priv fn RaidDesk.raid_text(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, is_over: bool) -> str fails { content.Refused } {
+    let target = if is_over { own.location(mut pen, scope)? } else { own.target_name(mut pen, scope, .Some(kind))? }
+    let name = own.type_name(kind)?
+    own.say("raid_inst_item_desc", [("TYPE", .Text(name)), ("TARGET", .Text(target))])?
+}
+priv fn RaidDesk.put_result(own: RaidDesk, mut tip: map.base.Tooltip, outcome: i32, description: Result<str, str>) {
+    let named: Result<str, str> = .Ok("\u{2014}")
+    if outcome == game.values.raids.OUTCOME_NONE { tip.refuse("tooltip_raid_result", "raid outcome was not recorded") } else if game.values.raids.known_outcome_key(outcome) is .Some(key) { named = worded(try own.plain(key)) } else {
+        tip.refuse("tooltip_raid_result", "unsupported raid outcome ($outcome)")
+        named = .Ok("Unsupported outcome ($outcome)")
+    }
+    tip.line(false, 0, "tooltip_raid_result", worded(try own.result_text(description, named)))
+    own.put(mut tip, true, 0, "tooltip_raid_view_details_prompt", [])
+    own.put(mut tip, true, 1, "tooltip_raid_close_report_prompt", [])
+}
+priv fn RaidDesk.result_text(own: RaidDesk, description: Result<str, str>, outcome: Result<str, str>) -> str fails { content.Refused } {
+    let (what, how) = (map.cards.lent(description)?.to_owned(), map.cards.lent(outcome)?.to_owned())
+    own.say("tooltip_raid_result", [("RAID_DESC", .Text(what)), ("OUTCOME_TYPE", .Text(how))])?
+}
+/// A raid that comes at the viewing country: who comes, how likely he succeeds, and what can be done.
+priv fn RaidDesk.put_warning(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, description: Result<str, str>) {
+    own.put(mut tip, false, 0, "tooltip_raid_warning_header", [])
+    tip.line(false, 1, "tooltip_raid_warning_description", worded(try own.warning_text(raid.parent_slot, description)))
+    let chance = own.chance_of(mut pen, raid, scope, kind.tooltip.success)
+    tip.line(false, 2, "tooltip_raid_warning_success_chance_header", match chance.success { .Ok(value) => worded(try own.say("tooltip_raid_warning_success_chance_header", [("VALUE", .Fixed5(value))])), .Err(why) => .Err(why.clone()) })
+    if chance.counterplay.is_empty() { return }
+    own.put(mut tip, false, 2, "tooltip_raid_warning_counterplay_header", [])
+    for line in chance.counterplay { tip.line(false, 1, "tooltip_raid_warning_counterplay", line) }
+}
+priv fn RaidDesk.warning_text(own: RaidDesk, owner: u32, description: Result<str, str>) -> str fails { content.Refused } {
+    let country = own.desk.country_name(owner)?
+    let what = map.cards.lent(description)?.to_owned()
+    own.say("tooltip_raid_warning_description", [("COUNTRY", .Text(country)), ("RAID", .Text(what))])?
+}
+/// The step that a raid is in, and how far it has come.
+priv fn RaidDesk.progress_text(own: RaidDesk, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, phase: Result<str, str>) -> str fails { content.Refused } {
+    let progress = own.progress_of(raid, scope, kind)?
+    let name = map.cards.lent(phase)?.to_owned()
+    if progress is .Some(value) { own.say("raid_inst_progress_desc", [("PHASE", .Text(name)), ("PROGRESS", .Fixed5(value))])? } else { name }
+}
+@overflow(wrap)
+priv fn RaidDesk.progress_of(own: RaidDesk, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType) -> Option<i64> fails { content.Refused } {
+    let (elapsed, remaining): (i32, i32) = (0, 0)
+    if raid.phase == game.values.raids.PHASE_PREPARING {
+        if kind.tooltip.refused is .Some(why) { fail refused(why) }
+        let days = if kind.tooltip.days_to_prepare > 0 { kind.tooltip.days_to_prepare } else { map.cards.lent(own.rules.prepare_days)?.to_owned() }
+        elapsed = raid.preparation_hours
+        remaining = days * 24 - raid.preparation_hours
+    }
+    if raid.phase == LAUNCHED {
+        let travelled = map.cards.present(raid.travelled, map.view.ribbons.PLANE_UNRECORDED)?
+        let speed = own.hour.speed_of(raid, kind, own.hour.raids.rules.unit_speed_multiplier)?
+        let ways = RaidWays.new()
+        let distance = own.hour.distance_of(raid, scope, mut ways)?
+        elapsed = map.view.ribbons.elapsed_hours(travelled, speed)
+        remaining = map.view.ribbons.remaining_hours(distance, travelled, speed)
+    }
+    if elapsed + remaining > 0 { .Some(map.view.ribbons.phase_progress(elapsed, remaining)) } else { .None }
+}
+/// Why the raid has not started yet. One that is prepared tells it only when it cannot.
+priv fn RaidDesk.put_reasons(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType) {
+    let lines: Vec<TipLine> = []
+    let allowed = try own.reasons_of_raid(mut pen, mut lines, raid, scope, kind)
+    if raid.phase != PREPARED {
+        put_lines(mut tip, 2, lines)
+        return
+    }
+    match allowed {
+        .Ok(true) => ()
+        .Ok(false) => {
+            own.put(mut tip, false, 2, "tooltip_launch_button_disabled", [])
+            put_lines(mut tip, 1, lines)
+        }
+        .Err(refusal) => tip.refuse("raid_launch_reasons", refusal.why)
+    }
+}
+
+/// How the hour stands for launching, with the ways that divisions take. A card needs it for a few targets.
+priv struct OfferDesk { launcher: Launcher, ways: LaunchRoom }
+
+/// The card of the offers at a province, or of a single kind of raid from the open list.
+fn RaidDesk.offers_card(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget], is_icon: bool) -> map.base.Tooltip needs { std.tasks.Tasks } {
+    let tip = map.base.Tooltip.default()
+    let count = own.types().len()
+    for target in targets { for kind in target.kinds { if kind.to_u64() >= count {
+        tip.refused.insert("raid offer type: cached index $kind is outside content catalog", 1)
+        return tip
+    } } }
+    let out = OfferDesk { launcher: Launcher.new(), ways: LaunchRoom.new() }
+    let is_compact = targets.len() != 1 || targets[0].kinds.len() != 1
+    let quick: Result<bool, str> = .Ok(false)
+    for target in targets {
+        let answers: Vec<Result<bool, str>> = []
+        let any: script.triggers.Eval = .False
+        let scopes = worded(try own.scopes_for(mut pen, target.scope, own.ours))
+        for kind in target.kinds {
+            let told = own.launches(mut pen, given, mut out, kind, target.scope, scopes)
+            any = any.or(match told { .Ok(yes) => script.triggers.Eval.of(yes), .Err(why) => unknown(mut pen.e, why) })
+            answers.push(told)
+        }
+        let allowed = worded(try decided(any))
+        if is_icon && targets.len() == 1 && target.kinds.len() == 1 { quick = allowed.clone() }
+        own.put_target(mut tip, mut pen, target, allowed)
+        if target.kinds.len() > 1 { own.put(mut tip, false, 2, "TOOLTIP_POTENTIAL_TARGET_MULTIPLE_RAIDS", []) }
+        for at in 0..target.kinds.len() { own.put_kind(mut tip, mut pen, given, mut out, target.kinds[at], target.scope, scopes, answers[at], is_compact) }
+    }
+    match quick {
+        .Ok(true) => own.put(mut tip, false, 2, "RAID_SHIFT_CLICK_QUICK_START", [])
+        .Ok(false) => ()
+        .Err(why) => tip.refuse("RAID_SHIFT_CLICK_QUICK_START", why)
+    }
+    tip
+}
+/// Whether a kind of raid could be launched against a target now.
+priv fn RaidDesk.launches(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, mut out: OfferDesk, kind: u32, scope: record.tables.domains.projects.RaidScope, scopes: Result<script.triggers.Scopes, str>) -> Result<bool, str> needs { std.tasks.Tasks } {
+    let asked: script.triggers.Scopes = match scopes { .Ok(own_scopes) => own_scopes, .Err(why) => return .Err(why.clone()) }
+    let told = out.launcher.gate(given.facts, mut pen.e, mut out.ways, kind, scope)
+    if !(told is .False) {
+        let open = pen.e.evaluate(own.hour.given, own.types()[kind.to_u64()].available, asked)
+        told = told.and(open)
+        if told is .True { told = out.launcher.feasible(given, mut pen.e, mut out.ways, kind, scope) }
+    }
+    worded(try decided(told))
+}
+/// The target's name under its flag, what is worked on there, and how much is known of it.
+priv fn RaidDesk.put_target(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, target: OfferTarget, allowed: Result<bool, str>) {
+    let kind: Option<view content.raids.RaidType> = if target.kinds.len() == 1 { .Some(own.types()[target.kinds[0].to_u64()]) } else { .None }
+    tip.line(false, 2, "TOOLTIP_POTENTIAL_TARGET_ENTRY", worded(try own.target_text(mut pen, target.scope, kind, allowed)))
+    // Both lines ask the same sum.
+    let known: Option<Result<i64, str>> = .None
+    let is_hidden = false
+    match (try own.facility_text(mut pen, target.scope, mut known)) {
+        .Ok(.Nothing) => ()
+        .Ok(.Unknown { current, required }) => {
+            is_hidden = true
+            own.put(mut tip, false, 1, "TOOLTIP_TARGET_FACILITY_PROJECT_UNKNOWN_DESC", [("CURRENT", .Fixed5(current)), ("REQUIRED", .Fixed5(required))])
+        }
+        .Ok(.Project(name)) => tip.line(false, 1, "TOOLTIP_TARGET_FACILITY_ONGOING_PROJECT_DESC", worded(try own.with_name("TOOLTIP_TARGET_FACILITY_ONGOING_PROJECT_DESC", "PROJECT_NAME", name)))
+        .Ok(.Idle) => own.put(mut tip, false, 1, "TOOLTIP_TARGET_FACILITY_NO_ONGOING_PROJECT_DESC", [])
+        .Err(refusal) => tip.refuse("TOOLTIP_TARGET_FACILITY_PROJECT", refusal.why)
+    }
+    if is_hidden { return }
+    match (try own.detection_of(mut pen, target.scope, mut known)) {
+        .Ok(.Some(current)) => own.put(mut tip, false, 1, "TOOLTIP_POTENTIAL_TARGET_ENTRY_INTEL", [("CURRENT", .Fixed5(current))])
+        .Ok(.None) => ()
+        .Err(refusal) => tip.refuse("TOOLTIP_POTENTIAL_TARGET_ENTRY_INTEL", refusal.why)
+    }
+}
+priv fn RaidDesk.target_text(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, kind: Option<view content.raids.RaidType>, allowed: Result<bool, str>) -> str fails { content.Refused } {
+    let key = if map.cards.lent(allowed)?.to_owned() { "TOOLTIP_POTENTIAL_TARGET_ENTRY" } else { "TOOLTIP_POTENTIAL_TARGET_ENTRY_NOT_ALLOWED" }
+    let name = own.target_name(mut pen, scope, kind)?
+    let flag = own.flag_of(mut pen, scope)?
+    own.say(key, [("TARGET_NAME", .Text(name)), ("CONTROLLER_FLAG", .Text(flag))])?
+}
+/// The flag of the country that holds a target.
+priv fn RaidDesk.flag_of(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope) -> str fails { content.Refused } {
+    let .Some(country) = own.hour.target_country(mut pen.e, scope)? else { return "" }
+    let tag = own.tag_of(country, "controller flag operands are absent")?
+    let count: u64 = 0
+    for byte in std.bytes.of_str(tag) { if byte & 0xc0 != 0x80 { count += 1 } }
+    if count != 3 { fail refused("controller flag tag is not three codepoints") }
+    "${map.cards.FLAG}$tag"
+}
+/// What is worked on in a facility, if the target is one.
+priv enum Facility { Nothing, Unknown { current: i64, required: i64 }, Project(Result<str, str>), Idle }
+priv fn RaidDesk.facility_text(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, mut known: Option<Result<i64, str>>) -> Facility fails { content.Refused } {
+    if scope.building_type == 0 { return .Nothing }
+    let building = own.hour.told_building(mut pen.e, scope.building_type)?
+    if building.specializations.is_empty() { return .Nothing }
+    let current = own.known_of(mut pen, scope, mut known)?
+    let rules = map.cards.lent(own.rules.target)?.to_owned()
+    if current < rules.required { return .Unknown { current, required: rules.required } }
+    let owner = map.cards.present(own.hour.target_country(mut pen.e, scope)?, "facility has no controller")?
+    let province = map.cards.present(own.hour.province_of(scope), "facility has no province")?
+    let world: view script.triggers.World = own.hour.given.world
+    let first: Option<record.tables.domains.projects.RaidFacilityRow> = .None
+    for row in own.desk.all<record.tables.domains.projects.RaidFacilityRow>()? {
+        if row.province != province || world.slot(mut pen.e.notes, row.country) != .Some(owner) { continue }
+        if first is .Some(before) && before.ordinal <= row.ordinal { continue }
+        first = .Some(row)
+    }
+    let .Some(program) = first else { return .Idle }
+    let .Some(token) = program.project_definition else { return .Idle }
+    let told = world.token(mut pen.e.notes, token) catch { failure => fail refused(failure.message) }
+    let literal = map.cards.present(told, "ongoing project definition token is absent")?
+    let key = std.text.from_utf8_slice(literal) catch { std.Malformed { .. } => fail refused("ongoing project definition token is not UTF-8") }
+    let worker = map.cards.present(world.slot(mut pen.e.notes, program.owner), "ongoing project owner is absent")?
+    .Project(worded(try own.project_name(mut pen, key, worker)))
+}
+/// How much the viewing country knows of a target, worked out once for its lines.
+priv fn RaidDesk.known_of(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, mut known: Option<Result<i64, str>>) -> i64 fails { content.Refused } {
+    if known is .None { known = .Some(worded(try own.intel_on(mut pen, scope, own.ours))) }
+    match known { .Some(.Ok(value)) => value, .Some(.Err(why)) => fail refused(why), .None => 0 }
+}
+priv fn RaidDesk.detection_of(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, mut known: Option<Result<i64, str>>) -> Option<i64> fails { content.Refused } {
+    if scope.building_type == 0 { return .None }
+    let building = own.hour.building(mut pen.e, scope.building_type)?
+    if !building.need_detection { return .None }
+    .Some(own.known_of(mut pen, scope, mut known)?)
+}
+/// A kind of raid against the target: whether it could be launched, and why not.
+priv fn RaidDesk.put_kind(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, given: LaunchGiven, mut out: OfferDesk, kind: u32, scope: record.tables.domains.projects.RaidScope, scopes: Result<script.triggers.Scopes, str>, allowed: Result<bool, str>, is_compact: bool) needs { std.tasks.Tasks } {
+    let raid: view content.raids.RaidType = own.types()[kind.to_u64()]
+    tip.line(false, 2, "TOOLTIP_POTENTIAL_TARGET_RAID_HEADER", worded(try own.kind_text(raid, allowed)))
+    if scope.leader_reference != 0 {
+        match (try own.captive_name(scope.leader_reference)) {
+            .Ok(name) => own.put(mut tip, false, 1, "raid_type_rescue_captured_general_captive_line", [("NAME", .Text(name))])
+            .Err(refusal) => tip.refuse("raid_type_rescue_captured_general_captive_line", refusal.why)
+        }
+    }
+    let about = "raid_type_${raid.name}_desc"
+    if !is_compact && own.desk.texts().get(about) is .Some(_) {
+        match (try own.plain(about)) {
+            .Ok(text) => own.put(mut tip, false, 1, "TOOLTIP_POTENTIAL_TARGET_RAID_DESC", [("TEXT", .Text(text))])
+            .Err(refusal) => tip.refuse("TOOLTIP_POTENTIAL_TARGET_RAID_DESC", refusal.why)
+        }
+    }
+    if allowed == .Ok(false) { put_lines(mut tip, 1, own.denial(mut pen, given, mut out.launcher, mut out.ways, kind, scope, scopes)) }
+    if allowed == .Ok(true) && !is_compact { own.put_launch_conditions(mut tip, mut pen, raid, scope, scopes) }
+    if raid.range_factor_raw > 0 { own.put(mut tip, false, 2, "RAID_RANGE_FACTOR_TOOLTIP", [("RANGE_FACTOR", .Fixed5(raid.range_factor_raw))]) }
+    if raid.fire_only_once { own.put(mut tip, false, 2, "tooltip_raid_only_launch_once", []) }
+}
+priv fn RaidDesk.kind_text(own: RaidDesk, kind: content.raids.RaidType, allowed: Result<bool, str>) -> str fails { content.Refused } {
+    let key = if map.cards.lent(allowed)?.to_owned() { "TOOLTIP_POTENTIAL_TARGET_RAID_HEADER_ALLOWED" } else { "TOOLTIP_POTENTIAL_TARGET_RAID_HEADER_NOT_ALLOWED" }
+    let name = own.type_name(kind)?
+    own.say(key, [("RAID", .Text(name))])?
+}
+priv fn RaidDesk.captive_name(own: RaidDesk, reference: u64) -> str fails { content.Refused } {
+    own.hour.whole(.UnitLeaders)?
+    let rows = own.hour.given.world.rows.unit_leaders.view_of()
+    let at = map.cards.present(rows.find_index({ row => row.id.to_u64() << 32 | row.reference_type.to_u64() == reference }), "captive leader is absent from UnitLeaders")?
+    own.plain(std.text.from_utf8_slice(rows[at].inherited_text_a) catch { std.Malformed { .. } => fail refused("the captive leader's name is not UTF-8") })?
+}
+/// What would still have to come true once the raid is prepared.
+priv fn RaidDesk.put_launch_conditions(own: RaidDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope, scopes: Result<script.triggers.Scopes, str>) {
+    let lines: Vec<TipLine> = []
+    let told: Result<bool, str> = match scopes { .Ok(asked) => worded(try decided(own.conditions(mut pen, mut lines, kind, scope, asked, true, .Nobody))), .Err(why) => .Err(why.clone()) }
+    match told {
+        .Ok(true) => ()
+        .Ok(false) => {
+            own.put(mut tip, false, 2, "TOOLTIP_POTENTIAL_TARGET_LAUNCH_CONDITION", [])
+            put_lines(mut tip, 1, lines)
+        }
+        .Err(why) => tip.refuse("TOOLTIP_POTENTIAL_TARGET_LAUNCH_CONDITION", why)
+    }
+}
+
+/// The targets below an offer, each with its kinds of raid.
+fn RaidDesk.details(own: RaidDesk, mut pen: RaidPen, given: LaunchGiven, targets: [OfferTarget]) -> Vec<RaidDetail> needs { std.tasks.Tasks } {
+    let out = OfferDesk { launcher: Launcher.new(), ways: LaunchRoom.new() }
+    let entries: Vec<RaidDetail> = []
+    for target in targets {
+        let scopes = worded(try own.scopes_for(mut pen, target.scope, own.ours))
+        let answers: Vec<(u32, Result<bool, str>)> = []
+        for kind in target.kinds {
+            let told: Result<bool, str> = if kind.to_u64() < own.types().len() { own.launches(mut pen, given, mut out, kind, target.scope, scopes) } else { .Err("raid offer type: cached index $kind is outside content catalog") }
+            answers.push((kind, told))
+        }
+        let name = worded(try own.detail_name(mut pen, target.scope, answers))
+        entries.push(RaidDetail { scope: target.scope, name, kinds: worded(try own.detail_buttons(mut pen, target.scope, answers)) })
+    }
+    entries
+}
+/// Why nobody knows of some kinds whether they could be launched. Empty: it is known of all.
+priv fn undecided_of(answers: [(u32, Result<bool, str>)]) -> str {
+    let out: Vec<str> = []
+    for one in answers { if one.1 is .Err(why) { out.push(why.clone()) } }
+    std.text.join(out, "; ")
+}
+/// A target is called as the only kind of raid that could be launched calls it.
+priv fn RaidDesk.detail_name(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, answers: [(u32, Result<bool, str>)]) -> str fails { content.Refused } {
+    own.target_name(mut pen, scope, match detail_kind(answers)? { .Some(kind) => .Some(own.types()[kind.to_u64()]), .None => .None })?
+}
+fn detail_kind(answers: [(u32, Result<bool, str>)]) -> Option<u32> fails { content.Refused } {
+    let ready = [one.0 for one in answers if one.1 == .Ok(true)]
+    let why = undecided_of(answers)
+    if ready.len() >= 2 { return .None }
+    if answers.any({ one => one.1 is .Err(_) }) { fail refused("raid details name: a type's launchability is undecided: $why") }
+    if ready.len() == 1 { .Some(ready[0]) } else { .None }
+}
+priv fn RaidDesk.detail_buttons(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, answers: [(u32, Result<bool, str>)]) -> Vec<RaidKindButton> fails { content.Refused } {
+    if answers.any({ one => one.1 is .Err(_) }) { fail refused("raid details type buttons: a type's launchability is undecided: ${undecided_of(answers)}") }
+    let building: Option<str> = .None
+    if scope.building_type != 0 { building = .Some(own.hour.name_of_building(mut pen.e, scope.building_type)?) }
+    let out: Vec<RaidKindButton> = []
+    for wanted in [true, false] { for one in answers { if one.1 == .Ok(wanted) { out.push(RaidKindButton { kind: one.0, glyph: own.hour.raids.glyph_of(one.0, building), is_enabled: wanted }) } } }
+    out
+}
