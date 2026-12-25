@@ -72,7 +72,8 @@ priv fn Pool.weight_for(pool: Pool, want: Want) -> i64 {
 }
 priv fn accepts(allowed: [str], value: Option<str>) -> bool {
     if allowed.len() == 0 { return true }
-    for own in allowed { if content.parser.same_word(own, value ?? "") { return true } }
+    let asked: view str = if value is .Some(own) { own } else { "" }
+    for own in allowed { if content.parser.same_word(own, asked) { return true } }
     false
 }
 priv fn Pool.matches(pool: Pool, context: Context) -> bool { accepts(pool.subunits, context.subunit) && accepts(pool.ideologies, context.ideology) && accepts(pool.cultures, context.culture) }

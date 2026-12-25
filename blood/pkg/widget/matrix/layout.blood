@@ -333,7 +333,8 @@ priv fn place_then(c: RowCx, i: u64, k: u64) -> Option<f32> {
     place_in(c.next[0], next.span, then.0, then.1)
 }
 priv fn place_in(own: Matrix, span: widget.heat.Span, i: u64, c: u64) -> Option<f32> {
-    let .Figure(figure) = entry_at(own, i, c) else { return .None }
+    let entry = entry_at(own, i, c)
+    let figure: view value.Value<value.number.Fixed> = match entry { .Figure(held) => held, _ => return .None }
     if is_none(figure, own.spec.scale.ramp) { return .None }
     let .Some(x) = figure.figure() else { return .None }
     span.place(x)

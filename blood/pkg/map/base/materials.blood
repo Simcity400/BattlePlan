@@ -10,7 +10,7 @@ pub fn is_drawn(sub: content.map.mesh.SubMesh) -> bool { sub.material is .Some(m
 /// Whether the shader file `own` of the piece, or else `plain`, `MESH_SHADERS` itself, has what draws it.
 pub fn is_admitted(own: shade.Effect, plain: shade.Effect, material: content.map.mesh.Material, sub: content.map.mesh.SubMesh) -> bool {
     let skinned = sub.skin is .Some(_)
-    let base = material.shader ?? ""
+    let base: view str = if material.shader is .Some(own) { own } else { "" }
     if base != "" && own.place("$base${if skinned { "Skinned" } else { "" }}") is .Some(_) { return true }
     plain.place(if skinned { "PdxMeshColorSkinned" } else { "PdxMeshColor" }) is .Some(_)
 }

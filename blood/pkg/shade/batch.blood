@@ -20,7 +20,10 @@ const RETURN: u32 = 253
 /// Whether sprites of the technique may share a draw. `strip` says that they are drawn as strips of triangles.
 pub fn Compiled.why_not_batched(compiled: Compiled, strip: bool) -> Option<str> {
     if !(compiled.vertex.facts.independent && compiled.pixel.facts.independent) { return .Some("draw-local inputs or shader side effects") }
-    for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.textures, { slot => slot.kind != .D2 }) { return .Some("non-2D texture") } }
+    for stage in [Stage.Vertex, Stage.Pixel] {
+        let half = compiled.half(stage)
+        if std.slice.any(half.facts.textures, { slot => slot.kind != .D2 }) { return .Some("non-2D texture") }
+    }
     if strip && !compiled.vertex.spirv.is_strip_safe() { return .Some("strip with flat outputs retains native provoking vertices") }
     .None
 }

@@ -488,7 +488,8 @@ priv fn name_x(label: EndLabel, cx: widget.core.Cx) -> f32 { let st = cx.styles.
 priv fn figure_x(label: EndLabel, cx: widget.core.Cx) -> f32 { name_x(label, cx) + (if label.name is .Some(name) { name.width + cx.styles.time_chart.end_label_inner_gap } else { 0.0 }) }
 priv fn label_baseline(label: EndLabel, cx: widget.core.Cx) -> f32 {
     let height = cx.styles.time_chart.end_label_height
-    widget.core.baseline(-(height * 0.5), height, if label.name is .Some(name) { name } else { label.figure })
+    let line: view draw.text.Line = if label.name is .Some(name) { name } else { label.figure }
+    widget.core.baseline(-(height * 0.5), height, line)
 }
 priv fn dimmed(colour: draw.marks.Rgba, opacity: f32) -> draw.marks.Rgba { colour.with_alpha(opacity * colour.a().to_f32() / 255.0) }
 

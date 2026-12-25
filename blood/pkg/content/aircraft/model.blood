@@ -327,7 +327,7 @@ priv fn search_text(entry: AircraftEntry) -> str {
             }
             .Ladder { key, prefix } => {
                 push_line(mut text, key)
-                push_line(mut text, prefix ?? "")
+                if prefix is .Some(own) { push_line(mut text, own) } else { push_line(mut text, "") }
             }
             .Design { equipment } => push_line(mut text, equipment)
             .CloneOf { of } => push_line(mut text, of)

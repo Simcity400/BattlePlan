@@ -151,7 +151,7 @@ priv fn Spirv.rounds(spirv: Spirv, blocks: Blocks) -> Vec<Rounds> {
     for i in 0..spirv.count() {
         if spirv.opcode(i) != LOOP { continue }
         let (head, out) = (blocks.place[i], spirv.at(i)[1])
-        let ask = (next.lookup(head) ?? [0])[0]
+        let ask = if next.get_view(head) is .Some(ways) { ways[0] } else { 0 }
         loops.push(Rounds { head, ask, out, inside: blocks_before(next, head, out) })
     }
     loops.sort_by { a, b => a.inside.len().cmp(b.inside.len()).then(a.head.cmp(b.head)) }
@@ -164,7 +164,7 @@ priv fn blocks_before(next: Map<u32, Vec<u32>>, head: u32, out: u32) -> Set<u32>
     let open: Vec<u32> = [head].to_vec()
     while (try open.pop()) is .Ok(here) {
         if here == out || !inside.insert(here) { continue }
-        for to in next.lookup(here) ?? [] { open.push(to) }
+        if next.get_view(here) is .Some(ways) { open.append_copy(ways) }
     }
     inside
 }

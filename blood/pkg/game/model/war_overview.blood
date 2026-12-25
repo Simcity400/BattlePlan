@@ -197,8 +197,10 @@ pub fn World.representative(world: World, blob: Blob, pairs: [(u32, u32)], mut o
     let major_second = world.score(original.second_country)?.0 != 0
     if major_first && major_second { return oldest }
     let turned = !blob.first.contains(original.first_country)
-    let first = ranked(world, if turned { blob.second } else { blob.first })?
-    let second = ranked(world, if turned { blob.first } else { blob.second })?
+    let own: [u32] = if turned { blob.second } else { blob.first }
+    let other: [u32] = if turned { blob.first } else { blob.second }
+    let first = ranked(world, own)?
+    let second = ranked(world, other)?
     for country in first { if country.major > 1 { fail game.Refused { why: "Not recorded: unsupported nonboolean native major byte" } } }
     for country in second { if country.major > 1 { fail game.Refused { why: "Not recorded: unsupported nonboolean native major byte" } } }
     note_orders(first, mut orders)
