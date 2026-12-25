@@ -237,9 +237,28 @@ test "a country that is reset marks all tables but the intelligence networks and
     assert !all.intel_networks && !all.weather
 }
 
-test "countries beyond those that lie in place are kept as well" {
-    let reached = CountriesReached.new()
-    for id in 0u32..20 { reached.push(id * 3) }
-    assert reached.len() == 20
-    for i in 0u64..20 { assert reached.at(i) == i.to_u32() * 3 }
+/// The group of a faction that shares research, with 7 in it so many times, and the faction with 9 so many times.
+priv fn crowded(times: u32) -> engine.country.Made {
+    let made = input_world()
+    let group = INPUT_FROM + 0x9800
+    let faction = INPUT_FROM + 0x9a00
+    made.put_list(group + engine.parts.TechnologySharingGroup.MEMBERS.offset, INPUT_FROM + 0xd000, times)
+    made.put_64(group + FACTION_SHARING_FACTION_AT, faction)
+    made.put_list(faction + engine.country.Faction.MEMBERS.offset, INPUT_FROM + 0xe000, times)
+    for i in 0..times.to_u64() {
+        made.put_32(INPUT_FROM + 0xd000 + i * 4, 7)
+        made.put_64(INPUT_FROM + 0xe000 + i * 8, NINE)
+    }
+    made
+}
+@budget(max_heap_allocs: 0)
+priv fn reach_without_memory(receiver: CountryInputMutationsReceiver, first: u64, mut reached: CountriesReached) -> bool needs { engine.memory.Game } { CountryInputMutations.countries(receiver, first, 0, mut reached) }
+test "a faction with more members than there is room for reaches everybody, and asks for no memory" {
+    for (times, is_whole) in [(1u32, true), (32, true), (33, false), (200, false), (300, false)] {
+        provide { engine.memory.Memory.Recorded(crowded(times).image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } {
+            let reached = CountriesReached.new()
+            assert reach_without_memory(.FactionSharing, INPUT_FROM + 0x9800, mut reached) == is_whole
+            if is_whole { assert reached.len() == times.to_u64() * 2 && reached.at(0) == 7 && reached.at(reached.len() - 1) == 9 }
+        }
+    }
 }

@@ -46,6 +46,28 @@ fn call_of(hook: collector.timing.Hook, first: [u64]) -> collector.core.Call {
 
 priv fn loss(fields: [u64; 6], world: u64) -> collector.core.Event { collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields, world } }
 
+@budget(max_heap_allocs: 0)
+priv fn refuse_without_memory(why: str) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } { tell_refusal(why) }
+priv layer Unheard(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) {}
+    fn tell_as(_hook: u32, _fields: [u64; 6]) {}
+    fn is_heard(_hook: u32) -> bool { true }
+}
+test "a hook that can't tell something asks for no memory to say so, and its words come whole" {
+    provide { collector.memory.Keeping, Unheard() } {
+        assert collector.memory.prepare_texts()
+        assert refuse_without_memory("the wing is gone") && refuse_without_memory("")
+        for length in [0u64, 1, 255, 256, 257, 700] {
+            let words = "x".repeat(length)
+            let .Some(text) = keep_words(words) else { return assert false }
+            let bytes: Vec<u8> = []
+            collector.memory.push_kept(text, mut bytes)
+            assert bytes == std.bytes.of_str(words)
+            collector.memory.let_go(text)
+        }
+    }
+}
+
 test "a refusal costs the hour of its family, and no other" {
     provide { collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
         let hour = HourOfEvents { world: 3, is_unbroken: true, is_hooked: true }
