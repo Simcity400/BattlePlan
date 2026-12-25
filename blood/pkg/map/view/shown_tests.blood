@@ -29,6 +29,14 @@ priv fn options_of(mode: str) -> map.layers.run.MapOptions {
 }
 priv fn turn_of(options: view map.layers.run.MapOptions, pace: Pace, camera: map.base.Camera, marked: Marked) -> ViewTurn from { options, marked } { ViewTurn { hour: 100, pace, clocks: STILL_CLOCKS, camera, target: .None, options, marked, interface: true } }
 
+test "the first picture is told of every layer, also of one that shows nothing" {
+    let slot = HourSlot.new(map.hour.History.nothing())
+    let taken = Taken {}
+    assert taken.is_new(slot, .Political) && !taken.is_new(slot, .Political)
+    taken.forget()
+    assert taken.is_new(slot, .Political)
+}
+
 test "a view reads for itself what its mode and marks ask for, and lists it once" {
     // Lists that stand in a constant cannot be lent.
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
