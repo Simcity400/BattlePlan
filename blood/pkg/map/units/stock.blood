@@ -64,7 +64,9 @@ pub struct Fetched {
 /// Reads entities with their pictures. 5 to 50 ms for each: on the pool, never in a frame. `uploads` go to the card with the next picture.
 /// An entity that a visual mod breaks is read from the recording's own files.
 pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId], label: str, mut uploads: map.base.Uploads) -> Fetched needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
-    let layers = given.basis.layers()
+    // Names that were read from the recording's own files mean the models of those files.
+    let stack = given.basis.layers()
+    let layers = if figures.is_recorded { stack.without_overlays() ?? stack } else { stack }
     let fetched = Fetched { library: map.models.Library.new(), art: map.models.Art {}, entities: entities.to_vec(), names: [], whys: [], notes: [] }
     // Those of which a part cannot be read come from the recording's own files, the others from the ones that are shown.
     let shown: Vec<str> = []
@@ -79,7 +81,11 @@ pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId],
                 recorded.push(name.clone())
                 faults.push(reason.clone())
             }
-            .Unreadable(reason) => why = reason.clone()
+            .Unreadable(reason) => {
+                // Whoever judges whether the visual mods or the recording is to blame hears of it (`FallBacks`).
+                layers.note_refused("model entity $name")
+                why = reason.clone()
+            }
         }
         fetched.names.push(name)
         fetched.whys.push(why)

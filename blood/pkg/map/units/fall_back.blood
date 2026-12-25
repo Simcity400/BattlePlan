@@ -6,6 +6,9 @@ namespace map.units
 @derive(Eq, Ord)
 pub struct FallBackKey { pub recording: str, pub revision: str }
 
+/// How `FallBackKey.recording` is written (Rust: `visual_fallback::recording`).
+pub fn recording_key(source: str, revision: str) -> str { "$source@$revision" }
+
 /// What a map is opened with.
 @derive(Eq)
 pub enum Under {
@@ -33,6 +36,13 @@ pub fn Decision.reason(decision: Decision) -> Option<str> {
 
 /// What a map found out while it was drawn under `under`. `settled`: it was a whole picture of the hour that was asked for.
 pub struct FallBackReport { pub key: FallBackKey, pub under: Under, pub refusals: Vec<str>, pub settled: bool }
+
+/// Whether a picture counts as `FallBackReport.settled`: it was drawn at the hour that was asked for, it shows that hour whole, and nothing is
+/// loading (Rust: `visual_fallback::settled`). `shown` is the hour that the layers have, and whether something of it failed.
+pub fn is_settled(drew: bool, asked: record.file.RunHour, drawn: Option<record.file.RunHour>, shown: Option<(record.file.RunHour, bool)>, loading: bool) -> bool {
+    let .Some((held, failed)) = shown else { return false }
+    drew && drawn == .Some(asked) && held.run == asked.run && record.derive.whole_picture_drawn(!failed, .Some(held.hour), asked.hour, asked.hour) && !loading
+}
 
 priv struct FallBackState {
     key: FallBackKey
