@@ -5,6 +5,8 @@ namespace map.reads.moves
 /// What the rules need of the game's files.
 pub struct MoveContent {
     pub graph: view content.units.unit_path.MoveGraph
+    /// The provinces with their neighbours as the files have them, which `graph` was made of.
+    pub provinces: view content.map.province_graph.ProvinceGraph
     pub geometry: view content.map.province_geometry.ProvinceGeometry
     /// The strategic region of each province, the provinces of each state, and the states that nobody can enter.
     pub areas: view std.BTreeMap<u32, u32>
