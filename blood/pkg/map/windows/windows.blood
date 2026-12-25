@@ -2,6 +2,13 @@
 /// the names, and its line below.
 namespace map.windows
 
+/// What the windows over the map show that are still closed, for `Sprites.read_asked` behind the first whole picture, or as soon as one of them waits for its art. Once a load.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
+    map.windows.controls.want_later(basis, mut out)
+    map.windows.land_combat.host.want_later(basis, mut out)
+    map.windows.regions.want_later(basis, mut out)
+}
+
 pub enum AnyWindow {
     Division(Box<map.windows.division.DivisionWindow>)
     Equipment(Box<map.windows.equipment.EquipmentWindow>)

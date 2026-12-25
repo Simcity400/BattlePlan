@@ -80,6 +80,10 @@ fn with_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts
 priv fn every_case(bench: Bench, hour: Hour, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
     let cases = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let room = map.windows.land_combat.host.WindowRoom.new()
+    // As the live map does behind its first whole picture.
+    let later = map.gui.sprites.Wanted.nothing()
+    map.windows.want_later(bench.basis, mut later)
+    let _ = read_more(bench, mut parts, mut card, move later)?
     for line in std.text.from_utf8_lossy(cases).split("\n") {
         let words = [own.clone() for own in std.text.trim(line).split(" ") if !own.is_empty()]
         if words.len() < 2 { continue }
@@ -121,12 +125,12 @@ priv fn listed(hour: Hour, mut out: Vec<str>) needs { All } {
 }
 
 /// Puts what the pictures lacked into the still map. False: nothing was asked for.
-priv fn read_more(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card) -> bool needs { All } fails { Broken } {
+priv fn read_more(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card, move more: map.gui.sprites.Wanted) -> bool needs { All } fails { Broken } {
     if parts.sprites.is_empty() { fail Broken { why: "the map has no pictures" } }
     let notes: Vec<str> = []
-    let is_asked = parts.sprites[0].is_waiting()
+    let is_asked = parts.sprites[0].is_waiting() || !more.fonts.is_empty()
     if is_asked {
-        let read = parts.sprites[0].read_asked(bench.basis, bench.shaders, card, map.gui.sprites.Wanted.nothing()) catch {
+        let read = parts.sprites[0].read_asked(bench.basis, bench.shaders, card, move more) catch {
             content.Failure { why, .. } => fail Broken { why }
             wgpu.CardFault { why, .. } => fail Broken { why }
         }
@@ -168,7 +172,7 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
             let _ = own.present(picture, mut walk)
             std.sys.Stdio.eprintln("  laid out in ${millis_since(began)}")
         }
-        if !read_more(bench, mut parts, mut card)? {
+        if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? {
             let world = parts.world(bench.basis)
             let _ = own.ask(.Recorded, true, false)
             if !own.wants(on_screen, world) { break }
@@ -250,7 +254,7 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
             }
             let _ = own.present(given, picture, mut walk)
         }
-        if !read_more(bench, mut parts, mut card)? { break }
+        if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? { break }
     }
     let world = parts.world(bench.basis)
     let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }

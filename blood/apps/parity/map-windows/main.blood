@@ -48,8 +48,9 @@ priv fn millis_since(began: u64) -> str {
 
 priv fn run(args: Vec<str>) needs { All } fails { Broken } {
     let installed = exe.tables.Tables.from_game(args[0]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
-    mount.words = content.script.Vocabulary.of(installed.tables)
+    let (mount, recorded) = mounted(args)?
+    // The program of the game that the recording was made with, as the app takes it.
+    if move recorded is .Some(tables) { installed = exe.tables.Installed { tables, read_whole: true } }
     let screen: [u32; 2] = [1280, 720]
     if args.len() > 9 && number_of(args[8]) is .Some(width) && number_of(args[9]) is .Some(height) { screen = [width.to_u32(), height.to_u32()] }
     let ask = map.world.LoadAsk {
@@ -70,6 +71,29 @@ priv fn run(args: Vec<str>) needs { All } fails { Broken } {
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
         }
     }
+}
+/// The files that the recording was made with, which it carries where they are not the installed ones.
+priv fn mounted(args: Vec<str>) -> (content.layers.Mount, Option<exe.tables.Tables>) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(args[5], .Today, mut unpacker) catch { _ => fail Broken { why: "cannot open ${args[5]}" } }
+    let read = try on.container.fact("session facts", mut unpacker)
+    let bytes: Vec<u8> = match move read { .Ok(.Some(fact)) => fact.bytes.clone(), .Ok(.None) => [], .Err(_) => [] }
+    on.close()
+    if bytes.is_empty() { fail Broken { why: "the recording carries no files" } }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length) catch { content.Failure { why, .. } => fail Broken { why } }
+    let tables: Option<exe.tables.Tables> = match pack.executable { .Ok(own) => (try exe.tables.Tables.from_recorded(own.view_of())).ok(), .Err(_) => .None }
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone() }) catch { content.Failure { why, .. } => fail Broken { why } }
+    for line in mount.lines { std.sys.Stdio.eprintln("files: $line") }
+    (move mount, move tables)
 }
 priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
     let stop = content.layers.Stop.new()

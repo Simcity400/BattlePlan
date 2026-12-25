@@ -133,8 +133,8 @@ fn LiveMap.ask_for_pictures(mut own: LiveMap, given: map.view.MapGiven) -> Optio
     if own.is_asked(.Sprites) { return .None }
     let sprites = given.world.sprites() catch { _ => return .None }
     let more = map.gui.sprites.Wanted.nothing()
-    let is_later = own.is_shown_whole && !own.has_asked_later
-    if is_later { map.windows.controls.want_later(given.world.basis(), mut more) }
+    let is_later = !own.has_asked_later && (own.is_shown_whole || own.over[0].window.is_loading_art())
+    if is_later { map.windows.want_later(given.world.basis(), mut more) }
     if !is_later && !sprites.is_waiting() { return .None }
     own.has_asked_later = own.has_asked_later || is_later
     let ticket = own.ticket(.Sprites)

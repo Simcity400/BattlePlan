@@ -70,6 +70,8 @@ fn lacks_art(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -
     let art: view map.gui.sprites.Art = given.pictures.art
     let lacks = false
     for own in assets.sprites.to_vec_cloned() { if art.find(own) is .Some(id) && art.sprite(id) is .None { lacks = true } }
+    // Letters that the files declare come with `want_later`. A font that no file has never comes.
+    for own in assets.fonts.to_vec_cloned() { if art.find_font(own) is .None && given.interface.registry.fonts.get_or_fallback(own) is .Some(_) { lacks = true } }
     lacks
 }
 
