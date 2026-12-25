@@ -1,9 +1,6 @@
 /// Does what the collector does with its hours, and compares the files.
 namespace parity_r6
 
-/// The hours between two segments of the journal.
-priv const SEGMENT_HOURS: u32 = record.columnar.section.BLOCK_HOURS
-
 fn compare_hours(folder: str) -> str needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
     let into = std.path.join(folder, "blood")
     let _ = try std.sys.Fs.remove_tree(into)
@@ -70,7 +67,6 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     // The hour in which each table was told last, as its unit would know it.
     let told: Vec<i32> = Vec.filled(record.tables.TABLE_COUNT, 0)
     let hours: u64 = 0
-    let ordinal: u32 = 0
     while given.u8() == 1 {
         let restarts = given.u8() == 1
         let start = decoded(given.field())?
@@ -93,9 +89,6 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
         let whole = record.frame.HourGiven { branch, hour, mode, tables, metrics }
         let next = NextHour { restarts, session: session.clone(), session_id, start, branch, hour, witness, follows }
         if restarts { first_hour(mut run, mut frames, mut journal, mut spool, move whole, next, mut first)? } else { later_hour(mut run, mut frames, mut journal, mut spool, move whole, next, mut later)? }
-        if restarts { ordinal = 0 }
-        ordinal += 1
-        if ordinal % SEGMENT_HOURS == 0 { next_segment(mut journal)? }
         hours += 1
     }
     let last = given.field()
@@ -165,6 +158,7 @@ priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.F
     watch = Watch.start()
     run.commit(ready) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     watch.stop(mut spent)
+    if ready.ends_segment { next_segment(mut journal)? }
 }
 
 /// `since` is the hour in which it was told last.

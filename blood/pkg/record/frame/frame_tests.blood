@@ -154,6 +154,39 @@ test "a frame that needs no other comes at the beginning, on a new branch and on
     assert last.is_keyframe && last.is_compared(.Provinces) && decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == provinces(HOUR + 2)?
 }
 
+test "a change that names no column, or one that the table doesn't have, is refused" {
+    let columns = record.tables.Table.Provinces.columns().len()
+    let cases: Vec<(u64, str)> = [(0, "invalid recorded delta mask"), (1u64 << columns, "invalid recorded delta mask"), (OWNER, "")]
+    for (mask, why) in cases {
+        // One province with an owner whose number stayed, and none that is gone.
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u32_le(1)
+        bytes.push_byte(1)
+        for i in 0..(columns + 7) / 8 { bytes.push_byte((mask >> (i * 8)).to_u8()) }
+        bytes.push_byte(0)
+        bytes.push_u32_le(0)
+        let at: u64 = 0
+        let done = try skip_changes(.Provinces, bytes.view_of(), mut at)
+        assert (if done is .Err(record.Invalid { why: said }) { said.clone() } else { "" }) == why && (why != "" || at == bytes.len())
+    }
+}
+
+test "a fuel demand whose parts are not there says why" {
+    let row: record.tables.domains.economy.CountryFuelRow = blank(5)?
+    let read: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+    row.demand = .Value(read)
+    let none = "fuel demand parts are unavailable"
+    let cases: Vec<(TableView, str)> = [
+        (.Unavailable { reason: "a reason" }, none.clone()), (.NotAsked, none), (.NotRecorded, "fuel demand parts are not recorded")
+        (.Truncated { rows: .FuelDemandParts([]), missing: 2 }, "fuel demand parts are truncated"), (.Rows(.FuelDemandParts([])), "")
+    ]
+    for (parts, why) in cases {
+        let whole = with_demand_parts([row.clone()], parts)?
+        assert whole[0].demand is .Value(held) && held.reason.view_of() == std.bytes.of_str(why)
+    }
+    assert (try with_demand_parts([row], .Rows(.Provinces([])))) is .Err(_)
+}
+
 test "damaged frames are refused or read, and never end the program" {
     let writer = a_writer()
     let frames: Vec<Vec<u8>> = []

@@ -1,12 +1,12 @@
 Unit R6: pkg/record/journal, pkg/record/frame, pkg/record/spool with commands, pkg/record/session, pkg/sys/opened
-commit     29ac14e483 on blood/R6 was compared, whole. After it only two tests, opened.py, this file and R6.toml changed. Merged in: the
-           joined branch as of 25 December, 10:3x (with W4)
+commit     244c13fb92 on blood/R6 was compared, whole. After it only this file and R6.toml changed. Merged in: the joined branch at
+           a61bb3884d (25 December)
 reference  19f46a0997, asked by blood/parity/R6/spool.rs and session.rs, examples of replay-live. Two functions of replay::campaign
            (build_history, validate_records) were made public for it, nothing else is touched
 compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the whole tree and passes the same tests
-           The compared program was built with FRESH=1. It and the Rust ones are Windows programs and ran on Boat under Wine 9, opened.py
+           The compared program was built with FRESH=1 and --final. It and the Rust ones are Windows programs and ran on Boat under Wine 9, opened.py
            on Windows itself
-readers    two reviews. The second one's findings are below; its repair was read by nobody else yet
+readers    three reviews. What the second and the third found is below; the lead decided the allowed differences at 13:34
 
 THE HOUR
 The units tell an hour whole, unchanged, in part or as not read, and hold its rows, nobody else does. RunWriter.admit finds once what an hour
@@ -33,29 +33,35 @@ a table that is not there whole once more in an hour in which nobody reads it, a
     history    45,000 made-up campaigns, 414,659 lines, 19,218 refused: 0 differ
     facts      two sessions' facts.bin, each against its own recording and another: 0 differ
     shapes     535 tables: 0 differ
-    opened     122 questions with Rust's and our program at one file in every order, left, renamed, moved and deleted: 0 differ
-In the whole run Wine lost the connection twice, and our program answered nothing (damaged main7 with seed 14, reordered main7 with seed 15).
-Both were asked again with the same programs: 0 differ. They are counted above. While the cost was measured, the Rust side's r6_spool.exe ended once with a page fault under Wine; the address is an
-instruction of that program and none of ours. The round was made again.
+    opened     122 questions with Rust's and our program at one file in every order, left, renamed, moved and deleted: 0 differ. Asked of the
+               program of 29ac14e483; pkg/sys/opened has not changed since
+Every question was answered in one run. The only one that nobody could ask is loads8, which the Rust app refuses.
 
 WRONG VALUES
-Of the last round, 23: 12 in one program for the comparison, 11 for the unit tests. The comparison found 10, the tests the other two (records
-after the detach; a recording that nobody saved). Of the 11 the tests found 10. Not found: a reader that takes the beginning of a long hour from
-what it read earlier. That line is not needed for a right answer, because the sum goes over the very bytes that are handed out.
-Of the round before, 39 of 44. Of the five that were not found the comparison finds two now, with open8 among the damaged recordings. Three
-are left (notes/later/R6.md); the code is right in them.
+After the third review, 15, each for a unit test of its own: 15 found. Three stand in what was repaired (a clock of another hour, the segment's
+end an hour late, the sum of a long hour that is gone: there the program ends, as the reviewer had read). Three are those that no comparison had
+found (a change without a column, fuel demands without their parts, the second half of a saved revision's sum). Nine are rules that only a
+test can ask.
+The round before, 23: 12 in one program for the comparison, 11 for the unit tests. The comparison found 10, the tests the other two (records after
+the detach; a recording that nobody saved). Of the 11 the tests found 10. The one that was not found was a line that nothing needed, a reader
+that forgets the beginning of a long hour before it sums it; that line is gone.
+The first round, 39 of 44. Of the five others the comparison finds two now, with open8 among the damaged recordings, and tests the other three.
 
-TESTS      114 of 114 with record.rows and record.columnar, by --guard, BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic; plain and PATCHED=1 113 of 113 before
-           the last test was added, and 43 of 43 of the unit's own folders after it. Two of them only Windows can answer in full (pkg/sys/opened, and
-           whether a capture is still written). They ran there at b01f40e85d; opened.py asks the first on Windows again
+TESTS      47 of 47 of the unit's own folders at 244c13fb92: plain, --guard, PATCHED=1, BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic. PATCHED=1 accepts the
+           whole tree. record.rows and record.columnar passed at 29ac14e483 and have not changed since. Two tests only Windows can answer in full
+           (pkg/sys/opened, and whether a capture is still written). They ran there at b01f40e85d; opened.py asked the first on Windows again
 
-THE NEIGHBOURS' OWN COMPARISONS, because record.rows, record.codec and columnar changed here, built from 29ac14e483:
+THE NEIGHBOURS' OWN COMPARISONS, because record.rows, record.codec and columnar changed here, built from 29ac14e483, since when nothing below
+them changed:
     R1 `rows` and `facts`: 0 differ in every part
     R5 writer, store, damage, given, records, branches, journals (seed 41), writer (seed 42): 0 differ
 
 COST: R6.toml, `cost`.
 
 FOUND ON THE WAY, all repaired
+- By the third review: an hour that tells its clock as of another hour was taken, whole in the journal and unreadable in the spool; nothing said
+  that a journal's segment ends every 720 hours of a run, which the run says itself now (HourReady.ends_segment); a long hour whose file was cut
+  back between two reads ended the program.
 - After the second review: a reader that had seen half a record never got past it once the writer had written over that place; a new run whose
   frames were not told of it made frames with wrong rows; waiting for the disk left 1.4 KB behind each time; packing threads were lowered; an
   unread cell was taken beside `kept`.
