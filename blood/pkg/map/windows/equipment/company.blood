@@ -61,8 +61,8 @@ fn Site.terms_of(site: Site, reference: u64, key: str, open: (content.military.m
     }
     let taken: Option<view content.military.industrial_organisations.policies.Policy> = .None
     if policy is .Some(name) {
-        let organisations = site.organisations() catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's policies", why) }
-        taken = .Some(organisations.policies.policy(name) catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's policies", why) })
+        let own = site.policy_called(name) catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's policies", why) }
+        taken = .Some(own)
     }
     let groups = site.groups() catch { content.Refused { why } => fail told_of(reference, "the recorded mod stack's equipment groups", why) }
     if groups.lost is .Some(why) { fail told_of(reference, "the recorded mod stack's equipment groups", why) }
@@ -107,6 +107,10 @@ priv fn found_for<T>(_site: Site, reference: u64, what: str, move read: Result<O
 }
 priv fn Site.traits(site: Site) -> view content.military.mio_traits.Catalog from { site } fails { content.Refused } { lent(site.given.content.organisations.traits)? }
 priv fn Site.organisations(site: Site) -> view content.military.industrial_organisations.Database from { site } fails { content.Refused } { lent(site.given.content.organisations.database)? }
+priv fn Site.policy_called(site: Site, name: str) -> view content.military.industrial_organisations.policies.Policy from { site } fails { content.Refused } {
+    let organisations = site.organisations()?
+    organisations.policies.policy(name)?
+}
 priv fn Site.groups(site: Site) -> view content.names.equipment.groups.Groups from { site } fails { content.Refused } { lent(site.given.files.groups)? }
 
 /// The modifier that makes a change of the company dearer or cheaper.

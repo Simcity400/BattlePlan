@@ -89,7 +89,8 @@ priv fn Site.condition_text(site: Site, mut e: script.triggers.Evaluator, items:
     let scripts = site.given.scripts
     let battle = script.texts.BattleWords { phases: [], tactics: Map.new(), no_tactic: "a module trigger names no tactic" }
     let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    e.describe_text(scripts.given, items, script.texts.Teller { texts: scripts, battle: .Some(battle) }, script.texts.Expander.new(), scripts.localisation, scopes, 0, 1, mut refusals)?
+    let expander = script.texts.Expander.new()
+    e.describe_text(scripts.given, items, script.texts.Teller { texts: scripts, battle: .Some(battle) }, mut expander, scripts.localisation, scopes, 0, 1, mut refusals)?
 }
 /// Whether conditions ask only which DLC there are. Such a module is not in this game at all, also where every module is offered.
 fn is_design_rule(items: [content.parser.Item]) -> bool {
@@ -114,7 +115,7 @@ struct Offer {
     hover: Option<map.windows.host.Hover>
 }
 /// The entries that can be seen, with the wheel over them. Behind `Form.lay`.
-fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design, unlocked_only: bool) needs { sys.maths.C, sys.maths.C64 } {
+fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design, icons: RoleIcons, unlocked_only: bool) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(pick) = design.edit.pick else { return }
     let (given, database, texts) = (site.given.given, site.database, site.given.given.texts)
     let equipment: view content.names.equipment.Equipment = database.equipment[site.hour.at]
@@ -142,6 +143,7 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     let (across, cell) = (grid.max_slots[0], [grid.slot_size.size[0].value, grid.slot_size.size[1].value])
     let corner = [grid.position.x.value, grid.position.y.value]
     if form.holder(grid_at) is .None { return form.fail_with(.Refused("'$grid_at' produced no layout holder.")) }
+    for name in [MODULE_ENTRY, CATEGORY_ENTRY] { if given.interface.number(name) is .None { return form.fail_with(.Refused("'$name' is missing from the interface files.")) } }
     let columns: u64 = if across > 0 { across.to_u64() } else { 1 }
     let area = form.rect(SELECTOR)
     let seen: u64 = 5
@@ -154,7 +156,6 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     for own in all.entries { if own is .Module(name) { modules.push(name.clone()) } }
     let blocked = site.blocked_modules(modules, unlocked_only, mut warnings)
     let fitting = site.fitting(design)
-    let icons = site.role_icons(mut warnings)
     let costless: std.BTreeSet<str> = std.BTreeSet.new()
     let offers: Vec<Offer> = []
     let asks: Vec<map.windows.host.RowAsk> = []
@@ -168,7 +169,7 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     form.rows(given, grid_at, asks) { which, mut entry => write_offer(mut entry, given, texts, database, offers[which]) }
 }
 /// Which small pictures of roles stand behind a module's name.
-priv fn Site.role_icons(site: Site, mut warnings: Vec<str>) -> RoleIcons {
+fn Site.role_icons(site: Site, mut warnings: Vec<str>) -> RoleIcons {
     let shown: [bool; 2] = [false, false]
     let names = ["EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_BASE_ROLE_ICON", "EQUIPMENT_DESIGNER_SHOW_MODULE_FORBIDS_SPECIALIZED_ROLE_ICON"]
     for at in 0u64..2 { match (try site.whole("NInterface", names[at])) { .Ok(value) => { shown[at] = value != 0 }, .Err(why) => warnings.push("The module entries draw no role icons for NInterface ${names[at]}, which the mod stack's defines do not give: ${why.why}") } }
@@ -192,7 +193,8 @@ priv fn Site.price(site: Site, slot_recorded: Option<str>, module: Option<str>, 
 }
 priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64, recorded: Option<str>, current: Option<str>, fitting: Fitting, icons: RoleIcons, blocked: Map<str, Option<str>>, mut costless: std.BTreeSet<str>) -> Offer {
     let (given, texts, database, speaker) = (site.given.given, site.given.given.texts, site.database, site.speaker())
-    let (edit, kind) = (design.edit, Experience.of(design.categories))
+    let edit: view Edit = design.edit
+    let kind = Experience.of(design.categories)
     match all.entries[at] {
         .Remove => {
             let cost: Option<str> = .None
@@ -206,14 +208,19 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
         }
         .Module(module) => {
             let lacks = blocked.get_cloned(module)
-            let price = site.price(recorded, .Some(module.clone()), mut costless)
+            // Only the hover shows what the recorded module would cost, so nobody misses a price that can't be worked out.
+            let unsaid: std.BTreeSet<str> = std.BTreeSet.new()
+            let own_name: Option<str> = .Some(module.clone())
+            let is_recorded = recorded == own_name
+            let is_current = current == own_name
+            let price = if is_recorded { site.price(recorded, own_name, mut unsaid) } else { site.price(recorded, own_name, mut costless) }
             let cost: Option<str> = .None
-            if lacks is .Some(_) { cost = .Some(text_or_key(texts, "EQUIPMENT_MODULE_NOT_ALLOWED")) } else if recorded != .Some(module) && price is .Some(own) { cost = cost_text(texts, false, own, kind) }
+            if lacks is .Some(_) { cost = .Some(text_or_key(texts, "EQUIPMENT_MODULE_NOT_ALLOWED")) } else if !is_recorded && price is .Some(own) { cost = cost_text(texts, false, own, kind) }
             let around = TipContext { slot: slot.clone(), category: design.categories, archetype: family_archetype(database, site.hour.at) ?? "", weapons: icons.weapons, is_ship: site.hour.kind == .Ship, blocked: lacks ?? .None }
             let tip = speaker.module_tip(database, module, if price is .Some(own) { .Some((own, kind)) } else { .None }, site.module_resources(module), .Some(fitting), .Some(around))
             Offer {
                 entry: .Module(module.clone()), name: speaker.short_name(module), sprite: module_sprite(given, database, module)
-                leads: if lacks is .Some(_) { .None } else { .Some(edit.fitting(slot, .Some(module.clone()), recorded).text()) }, preview: if current == .Some(module) { .None } else { .Some(edit.trying(slot, .Some(module.clone())).text()) }
+                leads: if lacks is .Some(_) { .None } else { .Some(edit.fitting(slot, .Some(module.clone()), recorded).text()) }, preview: if is_current { .None } else { .Some(edit.trying(slot, .Some(module.clone())).text()) }
                 cost, validity: fitting.validity(database, slot, module), roles: icons.texts(site.words(), database, module, fitting)
                 hover: .Some(map.windows.host.Hover { title: tip.title, body: if tip.body.is_empty() { .None } else { .Some(std.text.join(tip.body, "\n")) } })
             }
@@ -329,7 +336,8 @@ priv const ROLES: str = "dropdown_tank_roles"
 /// The button that opens the list, and the list. Behind `Form.lay`; a licensed design keeps its role.
 fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design, roles: [Role]) needs { sys.maths.C, sys.maths.C64 } {
     if site.hour.design.origin_link != 0 || roles.is_empty() { return }
-    let (given, texts, edit) = (site.given.given, site.given.given.texts, design.edit)
+    let (given, texts) = (site.given.given, site.given.given.texts)
+    let edit: view Edit = design.edit
     form.press("$ROLES/expand_button", map.windows.host.Press { act: .Show(edit.toggling_roles().text()) })
     if !edit.is_role_list_open { return }
     let .Some(at) = opened_at(form, ROLES) else { return }

@@ -130,11 +130,15 @@ fn Site.conversion(site: Site, design: Design, target: Ingredients, mut kept_: K
             if after is .Some(to) {
                 let .Some(next) = database.module_design(to) else { fail refused("Unknown module $to") }
                 if next.conversion_from(was, previous) is .Some(own) {
-                    match own.cost_ic { .Ok(cost) => { converted += cost }, .Err(why) => fail refused(why) }
+                    let cost = certain(own.cost_ic)?
+                    converted += cost
                     continue
                 }
             }
-            if previous.dismantle_cost_ic is .Some(cost) { match cost { .Ok(own) => { removed += own }, .Err(why) => fail refused(why) } }
+            if previous.dismantle_cost_ic is .Some(cost) {
+                let own = certain(cost)?
+                removed += own
+            }
         }
         if after is .Some(to) {
             let price = site.module_price(to)?

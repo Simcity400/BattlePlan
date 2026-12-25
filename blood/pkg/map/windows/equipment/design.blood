@@ -516,7 +516,8 @@ fn Site.gathered(site: Site, state: game.values.equipment.VariantDesignState<u64
         }
     }
     // The game adds modules up in the order of the numbers of their slots.
-    let tokens = kept_.numbers_of(site, [own.0 for own in slots])
+    let names_: Vec<str> = [own.0.clone() for own in slots]
+    let tokens = kept_.numbers_of(site, names_)
     let order = [at for at in 0..slots.len()]
     order.sort_by_key { at => tokens[at] ?? std.u32.MAX }
     let modules = [slots[at].1.clone() for at in order]
@@ -592,7 +593,8 @@ priv fn Site.apply(site: Site, mut design: Design, made: Ingredients, archetype_
     if !hour.kind.is_modular() { return }
     let ask = UnitAsk { archetype: archetype_token, categories: design.categories, modules: [], lanes: .Some(lanes), cache: [], missions: [(own.mask, own.stats.clone()) for own in summed.missions], has_state: true }
     for index in 0..summed.stats.len() { ask.cache.push((index, summed.stats[index])) }
-    for token in kept_.numbers_of(site, [own.1 for own in made.slots]) { if token is .Some(own) && own != 0 { ask.modules.push(own) } }
+    let fitted: Vec<str> = [own.1.clone() for own in made.slots]
+    for token in kept_.numbers_of(site, fitted) { if token is .Some(own) && own != 0 { ask.modules.push(own) } }
     design.deltas = ask.deltas()
     if hour.units is .Err(why) {
         design.figures = .None

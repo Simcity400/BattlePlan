@@ -1,0 +1,132 @@
+/// The designers' arithmetic and small texts, on numbers that were worked out by hand.
+namespace map.windows.equipment
+
+priv fn unit_row(token: u32, ordinal: u32, types: u64, move needs: Vec<record.tables.domains.economy.LocalSubunitRequirement>, move module_needs: Vec<record.tables.domains.economy.SubunitModuleNeed>) -> record.tables.domains.economy.SubunitDesignRow {
+    let design = record.tables.domains.economy.SubunitDesign { stats: [], transport: 0, fuel_factor: 0, combat_width: 0, group: 0, types, affects_speed: 0, requirements: needs, essentials: [], categories: [], battalion_mults: [], fill_weights: [] }
+    record.tables.domains.economy.SubunitDesignRow { r#scope: 1, token, design, listing: .Value(record.tables.domains.economy.SubunitListing { ordinal, unlocked: true, module_needs }), cost_modifier: .NotRecorded, adjusters: .NotRecorded }
+}
+priv fn need(archetype_token: u32, amount_raw: i64) -> record.tables.domains.economy.LocalSubunitRequirement { record.tables.domains.economy.LocalSubunitRequirement { archetype_token, amount_raw } }
+test "a design goes into the first unit of the list that needs nothing else and whose modules it has" {
+    let guns: Vec<record.tables.domains.economy.SubunitModuleNeed> = [record.tables.domains.economy.SubunitModuleNeed { group: 0, token: 7, amount: 1 }, record.tables.domains.economy.SubunitModuleNeed { group: 0, token: 8, amount: 2 }]
+    let rows: Vec<record.tables.domains.economy.SubunitDesignRow> = [
+        unit_row(1, 5, 4, [need(100, 50)], []), unit_row(2, 1, 4, [need(100, 50), need(200, 1)], []), unit_row(3, 2, 8, [need(100, 50)], []), unit_row(4, 3, 4, [need(100, 50), need(200, 0)], move guns), unit_row(5, 4, 4, [need(100, 50)], [])
+    ]
+    // The second needs a truck too, the third is of another category, the fourth wants one 7 or two 8.
+    assert unit_for(rows, 100, 4, { _ => 0 }) == .Some(.Some(4)) && unit_for(rows, 100, 4, { token => if token == 8 { 2 } else { 0 } }) == .Some(.Some(3)) && unit_for(rows, 100, 4, { token => if token == 8 { 1 } else { 0 } }) == .Some(.Some(4))
+    assert unit_for(rows, 300, 4, { _ => 0 }) == .Some(.None)
+    rows[4].listing = .NotRecorded
+    assert unit_for(rows, 100, 4, { _ => 0 }) is .None
+}
+test "a unit's own factor and amount go into the values of its equipment" {
+    let stats: Vec<i64> = [0i64 for _ in 0..79]
+    stats[0] = 20_000
+    stats[1] = 20_000
+    stats[3] = 50_000
+    stats[SUPPLY_CONSUMPTION] = -300_000
+    stats[MAX_STRENGTH_FACTOR] = 100_000
+    let line = Unit { stats, is_support: false, fuel_factor: 50_000 }
+    let support = Unit { is_support: true, ..line.clone() }
+    // 5 x 1.2 and 0.2 of its own; the second has no part of its own; fuel is halved; strength is doubled by its factor.
+    assert designer_stat(line, 0, 500_000) == 620_000 && designer_stat(line, 1, 500_000) == 600_000 && designer_stat(line, 69, 500_000) == 250_000 && designer_stat(line, MAX_STRENGTH, 500_000) == 1_000_000
+    assert designer_stat(line, 3, 100_000) == 150_000 && designer_stat(support, 3, 100_000) == 0 && designer_stat(line, SUPPLY_CONSUMPTION, 100_000) == 0
+}
+test "a bonus is added as often as it is scaled, and four values stay within their limits" {
+    let stats: Vec<i64> = [0i64 for _ in 0..79]
+    add_scaled(mut stats, [(0, 50_000), (16, 50_000), (CASUALTY_TRICKLEBACK, 50_000), (SUPPLY_CONSUMPTION, -5), (200, 1)], 200_000, 60_000)
+    assert stats[0] == 100_000 && stats[16] == 50_000 && stats[CASUALTY_TRICKLEBACK] == 60_000 && stats[SUPPLY_CONSUMPTION] == 0 && stats[77] == 10_000 && stats[65] == 0 && stats[78] == 0
+}
+test "numbers are rounded, ordered and named as the game does" {
+    assert rounded_whole(149_999) == 1 && rounded_whole(150_000) == 2 && rounded_whole(-149_999) == -1 && rounded_whole(-150_000) == -2 && rounded_whole(0) == 0
+    let (newer, older) = (game_stat_order(79), game_stat_order(78))
+    assert newer.len() == 79 && newer[0] == 0 && newer[61] == 61 && newer[62] == 78 && newer[63] == 62 && newer[78] == 77 && older == [at for at in 0..78u64]
+    assert plane_supply_use(100, 50_000) == 50_000 && single_bits(0b1010) == [2, 8] && single_bits(0).is_empty() && scaled(-150_000, 50_000) == -75_000
+    assert Experience.of(game.values.native.equipment_type.SHIP_MASK) == .Navy && Experience.of(game.values.native.equipment_type.PLANE_MASK) == .Air && Experience.of(game.values.native.equipment_type.TANK_MASK) == .Army && Experience.of(0) == .Army
+    // 1, 1.5 and -0.5 in 1/32768, and one beyond what the game counts.
+    assert experience_points(32_768) == .Some(100_000) && experience_points(49_152) == .Some(150_000) && experience_points(-16_384) == .Some(-50_000) && experience_points(0) == .Some(0) && experience_points(std.i64.MAX) is .None && experience_points(std.i64.MIN) is .None
+}
+test "the smallest resources go until the game's most is left, and parts of one are cut off" {
+    assert settled_resources([("steel", 250_000), ("oil", 0), ("rubber", 90_000), ("chromium", 100_000), ("tungsten", 300_000)], 3) == [("steel", 200_000), ("chromium", 100_000), ("tungsten", 300_000)]
+    assert settled_resources([("steel", 99_999)], 3).is_empty() && settled_resources([("steel", 100_000)], 0).is_empty()
+}
+
+/// Made up answers. Without `is_known` nobody may ask.
+priv struct Facts { is_known: bool, asked_family: str }
+priv fn Facts.answer(own: Facts, value: i64) -> i64 fails { content.Refused } { if own.is_known { value } else { fail refused("nobody may ask") } }
+impl SaveFacts for Facts {
+    fn module_rules(own: Facts) -> content.names.equipment.design.ModuleXpRules fails { content.Refused } {
+        let _ = own.answer(0)?
+        content.names.equipment.design.ModuleXpRules { add: 1, replace: 2, convert: 3, remove: 4 }
+    }
+    fn upgrade_rules(own: Facts) -> content.names.equipment.design.UpgradeXpRules fails { content.Refused } {
+        let _ = own.answer(0)?
+        content.names.equipment.design.UpgradeXpRules { base: [1, 1, 1], ramp: [0, 0, 0], licensed_factor: 100_000 }
+    }
+    fn modifier(own: Facts, name: str) -> i64 fails { content.Refused } { own.answer(if name == "equipment_upgrade_xp_cost" { -50_000 } else if name == own.asked_family { 25_000 } else { 0 })? }
+    fn module_factor(own: Facts, module: str) -> i64 fails { content.Refused } { own.answer(if module.is_empty() { 1 } else { 0 })? }
+    fn archetype_factor(own: Facts, archetype: str) -> i64 fails { content.Refused } { own.answer(if archetype == "made" { 0 } else { 1 })? }
+    fn discount(own: Facts) -> i64 fails { content.Refused } { own.answer(20_000)? }
+}
+priv fn unchanged(category: u64) -> Saving { Saving { slots: [("gun", .Some("old_gun"), .Some("old_gun"))], unresolved: std.BTreeMap.new(), upgrades: [("armor", .Some(2), .Some(2))], upgrades_missing: .None, changes_levels: false, is_licensed: false, category, archetype: "made" } }
+test "another company costs its experience with the country's factors, and an unchanged design nothing" {
+    let nothing = content.names.equipment.Database.new()
+    let known = Facts { is_known: true, asked_family: "air_equipment_upgrade_xp_cost" }
+    assert save_cost(unchanged(0), Facts { is_known: false, asked_family: "" }, nothing, 0)? == 0
+    // 3 x 0.5 x 0.8, and for a plane 3 x 0.75 x 0.8.
+    assert save_cost(unchanged(0), known, nothing, 300_000)? == 120_000 && save_cost(unchanged(game.values.native.equipment_type.PLANE_MASK), known, nothing, 300_000)? == 180_000
+    assert change_cost(content.names.equipment.design.ModuleXpRules { add: 1, replace: 2, convert: 3, remove: 4 }, known, nothing, .None, .None)? == 0
+    let unknown = unchanged(0)
+    unknown.slots[0].2 = .Some("big_gun")
+    assert (try save_cost(unknown, known, nothing, 0)) == .Err(refused("Module big_gun is not in the recorded content"))
+    unknown.unresolved.insert("gun", "nobody knows the slot")
+    assert (try save_cost(unknown, known, nothing, 0)) == .Err(refused("nobody knows the slot"))
+    let raised = unchanged(0)
+    raised.upgrades = [("armor", .None, .Some(3))]
+    assert (try save_cost(raised, known, nothing, 0)) == .Err(refused("the level of the upgrade armor, which the recording does not hold"))
+    raised.changes_levels = true
+    raised.upgrades_missing = .Some("no levels")
+    assert (try upgrade_save_cost(raised, known, nothing, .Ok(0))) == .Err(refused("no levels")) && upgrade_save_cost(unchanged(0), Facts { is_known: false, asked_family: "" }, nothing, .Err("no DLC"))? == 0
+}
+test "a level needs the technologies of all levels below it" {
+    let made = content.names.equipment.design.UpgradeDesign { currency: .Land, r#linear: .None, resource_thresholds: [], max_level: .Some(5), level_requirements: [(3, .Ok([std.bytes.of_str("made_tech")]))] }
+    let shown: view content.names.equipment.design.UpgradeDesign = made
+    let design: Option<view content.names.equipment.design.UpgradeDesign> = .Some(shown)
+    let all: std.BTreeSet<str> = std.BTreeSet.new()
+    let without: Result<std.BTreeSet<str>, str> = .Ok(all.clone())
+    let _ = all.insert("made_tech")
+    let with_it: Result<std.BTreeSet<str>, str> = .Ok(all)
+    assert (try reach(design, 2, .Some(without.clone()))) is .Ok(_) && (try reach(design, 5, .None)) is .Ok(_) && (try reach(design, 5, .Some(with_it.clone()))) is .Ok(_)
+    assert (try reach(design, 4, .Some(without.clone()))) == .Err(refused("Level 3 needs the technology made_tech")) && (try reach(design, 6, .None)) == .Err(refused("The upgrade goes no higher than level 5"))
+    assert (try reach(.None, 1, .None)) == .Err(refused("The upgrade is not in the recorded content")) && (try reach(design, 4, .Some(.Err("no technologies")))) == .Err(refused("no technologies"))
+    assert can_raise(design, 1, without)? && !can_raise(design, 2, without)? && can_raise(design, 4, with_it)? && !can_raise(design, 5, with_it)?
+}
+test "the older designers offer to save, or only another name, or say what they do not know" {
+    let (yes, no): (Result<bool, str>, Result<bool, str>) = (.Ok(true), .Ok(false))
+    let lost: Result<bool, str> = .Err("no levels")
+    assert upgrade_save(yes, no, .Err("no DLC"), .Err("no cost"))? == .Save && upgrade_save(lost, yes, no, .Ok(0))? == .Save
+    assert upgrade_save(no, no, no, .Ok(500_000))? == .Rename && upgrade_save(no, no, yes, .Ok(500_000))? == .Save && upgrade_save(no, no, yes, .Ok(0))? == .Rename
+    assert (try upgrade_save(no, no, .Err("no DLC"), .Ok(0))) == .Err(refused("no DLC")) && (try upgrade_save(lost, no, no, .Ok(0))) == .Err(refused("no levels")) && (try upgrade_save(no, no, yes, .Err("no cost"))) == .Err(refused("no cost")) && (try upgrade_save(lost, no, yes, .Ok(0))) == .Err(refused("no levels"))
+}
+
+test "texts name other texts, and a key without a text is shown itself" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("MADE", "one $$OTHER$$ $$NOTHING$$ $$OTHER|Y$$ 5$$"), ("OTHER", "two"), ("EMPTY", ""), ("GER_gun", "Kanone"), ("gun", "Gun")])?
+    assert text_or_key(texts, "MADE") == "one two $$NOTHING$$ two 5$$" && text_or_key(texts, "nowhere") == "nowhere" && written(texts, "EMPTY") is .None && text_or_key(texts, "EMPTY") == "EMPTY"
+    assert own_text(texts, "ger", "gun") == .Some("Kanone") && own_text(texts, "ITA", "gun") is .None && said(texts, "gun", []) == "Gun" && said(texts, "nowhere", []) == "nowhere" && stat_text(texts, "nowhere", .Some(1)) is .None
+}
+test "a value that rose or fell gets its arrow, and a text its line ends" {
+    assert change_mark(true, 100) == "" && change_mark(true, -100) == "" && change_mark(true, 101) == "\u{13}increase_texticon " && change_mark(true, -101) == "\u{13}decrease_texticon "
+    assert change_mark(false, 101) == "\u{13}decrease_reversed_texticon " && change_mark(false, -101) == "\u{13}increase_reversed_texticon " && change_mark(true, std.i64.MIN) != ""
+    assert adjuster_frame(5) == 1 && adjuster_frame(-5) == 2 && adjuster_frame(0) == 3 && coloured("R", "no") == "\u{11}Rno\u{11}!"
+    let (empty, one, three) = ("", "a\n", "a\n\n\n")
+    ensure_line_ends(mut empty, 2)
+    ensure_line_ends(mut one, 2)
+    ensure_line_ends(mut three, 2)
+    assert empty == "" && one == "a\n\n" && three == "a\n\n\n" && without_line_ends(three) == "a" && without_line_ends("\n") == ""
+    assert first_line("one\ntwo\nthree\n\n") == ("one", "two\nthree") && first_line("one") == ("one", "")
+}
+test "a drawing shows what is fitted, and the slot's own part where nothing is called after it" {
+    let parts = ["guns", "guns@highlight", "Big_Gun", "gun", "gun@highlight"]
+    let gun: Fitted = .Module { name: "big_gun", category: "guns", gui_category: "" }
+    let radio: Fitted = .Module { name: "radio", category: "radios", gui_category: "" }
+    assert parts_of_drawing(parts, "gun", .Some(gun)) == ["guns", "Big_Gun"] && parts_of_drawing(parts, "gun", .Some(radio)) == ["gun"] && parts_of_drawing(parts, "gun", .None).is_empty() && parts_of_drawing(parts, "gun", .Some(.Unknown("why"))).is_empty()
+    assert number_of("equipment_upgrade_12", "equipment_upgrade_") == .Some(12) && number_of("equipment_upgrade_", "equipment_upgrade_") is .None && number_of("other_1", "equipment_upgrade_") is .None && without_last_colons("Cost::") == "Cost" && without_last_colons("a:b") == "a:b"
+}

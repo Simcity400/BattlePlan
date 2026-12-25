@@ -65,9 +65,10 @@ fn module_text(texts: content.texts.localisation.Localisation, key: str, argumen
 }
 /// The same, or the key.
 fn said(texts: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str { module_text(texts, key, arguments) ?? key.clone() }
+fn tagged(tag: str, key: str) -> str { "${std.text.ascii_upper_str(tag)}_$key" }
 /// A country's own text for something, by its tag in capitals before the key.
 fn own_text(texts: content.texts.localisation.Localisation, tag: str, key: str) -> Option<str> {
-    let own = "${std.text.ascii_upper_str(tag)}_$key"
+    let own = tagged(tag, key)
     if texts.defines(own) { module_text(texts, own, []) } else { .None }
 }
 

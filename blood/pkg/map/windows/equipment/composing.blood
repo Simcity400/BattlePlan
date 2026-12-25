@@ -76,7 +76,7 @@ fn composed(words: content.script.Vocabulary, database: content.names.equipment.
     let excluded = [(std.text.from_utf8_lossy(own.0), own.1) for own in summed.excluded]
     Composed { stats: summed.stats.clone(), missions: summed.missions.clone(), excluded, resources: settled_resources(pool, max_resources) }
 }
-priv fn certain(amount: Result<i64, str>) -> i64 fails { content.Refused } { match amount { .Ok(own) => own, .Err(why) => fail refused(why) } }
+fn certain(amount: Result<i64, str>) -> i64 fails { content.Refused } { match amount { .Ok(own) => own, .Err(why) => fail refused(why) } }
 priv fn pour(mut pool: Vec<(str, i64)>, resources: [(Vec<u8>, Result<i64, str>)]) fails { content.Refused } {
     for (name, amount) in resources {
         let own = certain(amount)?
@@ -85,7 +85,7 @@ priv fn pour(mut pool: Vec<(str, i64)>, resources: [(Vec<u8>, Result<i64, str>)]
     }
 }
 /// The smallest amounts go until no more kinds are left than the game allows; then each is cut to a whole.
-priv fn settled_resources(pool: [(str, i64)], most: u64) -> Vec<(str, i64)> {
+fn settled_resources(pool: [(str, i64)], most: u64) -> Vec<(str, i64)> {
     let kept = [own.clone() for own in pool if own.1 > 0]
     while kept.len() > most {
         let smallest: u64 = 0

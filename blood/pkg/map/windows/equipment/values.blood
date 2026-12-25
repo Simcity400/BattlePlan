@@ -304,7 +304,7 @@ fn Site.breakdown(site: Site, design: Design, index: u64, with_unit: bool, scale
             if with_unit && site.hour.kind.is_modular() {
                 for line in site.unit_lines(design, index, parts) {
                     match line {
-                        .Ok(own) => after.push(own)
+                        .Ok(own) => after.push((own.0.clone(), own.1))
                         .Err(why) => {
                             let held = "\u{0}${unnamed.len() + sources.by_stat[index].len()}"
                             unnamed.insert(held.clone(), why.clone())

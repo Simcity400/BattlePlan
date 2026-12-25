@@ -107,7 +107,9 @@ fn Speaker.module_tip(own: Speaker, database: content.names.equipment.Database, 
         ensure_line_ends(mut game_text, 2)
     }
     if !is_told { game_text.push("\n") }
-    if module_text(own.texts, "${std.text.ascii_upper_str(own.tag)}_${module}_desc", []) is .Some(text) { game_text.push(text) } else if module_text(own.texts, "${module}_desc", []) is .Some(text) { game_text.push(text) }
+    let described = module_text(own.texts, tagged(own.tag, "${module}_desc"), [])
+    if described is .None { described = module_text(own.texts, "${module}_desc", []) }
+    if described is .Some(text) { game_text.push(text) }
     if context is .Some(around) {
         let capital = bits_of(own.words, "capital_ship")
         if around.is_ship && around.category & capital == 0 && (database.module_category(module) ?? 0) & capital != 0 {
