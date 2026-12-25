@@ -45,9 +45,11 @@ struct OfferDesk { room: map.raids.OfferRoom, code: script.triggers.Code }
 fn ScriptsHeld.new() -> ScriptsHeld { ScriptsHeld { nothing: script.triggers.World.of_held(0, []), code: script.triggers.Code.new(.Caller), offers: map.raids.RaidOffers.nothing() } }
 
 /// The world of exactly this run and hour, or none.
-fn ScriptsHeld.given(held: ScriptsHeld, given: MapGiven, at: Option<record.file.RunHour>) -> Option<script.triggers.Given> from { held, given } {
-    if held.now.is_empty() || at is .None || held.at != at { return .None }
-    asked_around(held.now[0], given, held.code)
+fn ScriptsHeld.given(held: ScriptsHeld, given: MapGiven, at: Option<record.file.RunHour>) -> Option<map.layers.run.HourScripts> from { held, given } {
+    let .Some(own) = at else { return .None }
+    if held.now.is_empty() || held.at != at { return .None }
+    let .Some(around) = asked_around(held.now[0], given, held.code) else { return .None }
+    .Some(map.layers.run.HourScripts { run: own.run, given: around })
 }
 fn ScriptsHeld.campaign(held: ScriptsHeld, given: MapGiven) -> Option<script.triggers.Given> from { held, given } { asked_around(held.nothing, given, held.code) }
 

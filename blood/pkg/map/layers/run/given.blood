@@ -29,6 +29,7 @@ pub struct LayerGiven {
 }
 
 /// The scripts' world of an hour, and the run that the hour belongs to: runs overlap, so the hour alone could name another state of the world.
+@derive(Copy)
 pub struct HourScripts { pub run: u32, pub given: script.triggers.Given }
 
 /// What a layer has asked for besides rows. Its threads may ask side by side.

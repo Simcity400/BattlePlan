@@ -59,9 +59,7 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
-    // Without what only all hours before tell (battles, straits, raids, the daily lists of air losses): going through a long campaign for it takes minutes.
     while memory.next() is .Some(step) {
-        if step == .Past { break }
         let news = memory.read(on, step)
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }
