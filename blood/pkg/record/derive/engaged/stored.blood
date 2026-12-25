@@ -18,12 +18,15 @@ pub fn RunMarks.found(marks: RunMarks) -> record.write.FoundTable fails { record
     record.write.FoundTable { run: marks.run, name: FOUND.clone(), version: FOUND_VERSION, keys: [record.file.Key { high: 0, low: 0 }], columns: [move cell], born: .None, worth: hours * NANOSECONDS_AN_HOUR / std.num.max(bytes.len(), 1) }
 }
 
-/// The marks of a run from hour `from_` on, out of the recording. They may begin before it, and end before the run does when the recorder could
-/// not go on. None when the recording has none for that hour.
-pub fn marks_in_file(on: record.file.Recording, run: record.file.RunDirectory, from_: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
-    if from_ < run.first || from_ > run.through { return .None }
+/// Whether the recording has marks of a run. A look at its directory.
+pub fn has_marks(on: record.file.Recording, run: record.file.RunDirectory) -> bool { (run.finished && form_of(on, run, FOUND, FOUND_VERSION) is .Some(_)) || form_of(on, run, NAME, VERSION) is .Some(_) }
+
+/// The marks of a run from hour `from_` to `through`, out of the recording. They may tell of more hours, and end earlier when the recorder could
+/// not go on. None when the recording has none for the first of them.
+pub fn marks_in_file(on: record.file.Recording, run: record.file.RunDirectory, from_: i32, through: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
+    if from_ < run.first || from_ > through || through > run.through { return .None }
     if run.finished && form_of(on, run, FOUND, FOUND_VERSION) is .Some(form) && found_marks(on, run, form) is .Some(marks) { return .Some(marks) }
-    if form_of(on, run, NAME, VERSION) is .Some(form) { hourly_marks(on, run, form, from_) } else { .None }
+    if form_of(on, run, NAME, VERSION) is .Some(form) { hourly_marks(on, run, form, from_, through) } else { .None }
 }
 
 /// The run's table of that name and version, by the number of its form.
@@ -42,9 +45,9 @@ priv fn found_marks(on: record.file.Recording, run: record.file.RunDirectory, fo
 
 /// The table of the Rust app: a row for each side, picture, the player and whether something is borrowed, with one number. The rows of an hour
 /// say all of it (`MarksAtHour.read`), so here each row becomes the changes of what it stands for. One cell that makes no sense refuses all.
-priv fn hourly_marks(on: record.file.Recording, run: record.file.RunDirectory, form: u16, from_: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn hourly_marks(on: record.file.Recording, run: record.file.RunDirectory, form: u16, from_: i32, through: i32) -> Option<RunMarks> needs { record.file.Reading, std.tasks.Tasks } {
     let kept = record.hour.Kept.nothing()
-    let read = record.hour.steps(on, kept, [record.hour.Wish { table: .Form(form), fields: [.Value(0)], rows: .All }], run.run, from_, run.through)
+    let read = record.hour.steps(on, kept, [record.hour.Wish { table: .Form(form), fields: [.Value(0)], rows: .All }], run.run, from_, through)
     let steps: view record.hour.Steps = read[0]
     if steps.start.standing != .Complete || steps.columns.len() != 1 || steps.start.columns[0].kind != .Number { return .None }
     let last = steps.through

@@ -2,6 +2,7 @@
 /// before, so they are read from the recording or worked out once for each run (`record.derive.engaged`), and looked up here.
 ///
 /// ```blood
+/// marks.show_first(on, moment.at)                                            // with the first picture
 /// while marks.next(on, shown_run) is .Some(run) {                             // the shown run first
 ///     let news = marks.follow(on, run, { => std.perf.now_ns() < until })      // beside the pictures
 ///     marks.take(move news)                                                   // between two of them
@@ -13,6 +14,8 @@ namespace map.reads
 /// For each run that was begun. A run that is not here has no marks yet.
 pub struct BattleMarks {
     runs: Vec<MarkedRun>
+    /// Those of the first picture, until its run is followed so far. One, or none.
+    first: Vec<record.derive.engaged.RunMarks>
     /// Goes up with all that comes. Layers that looked in vain are built anew then.
     pub version: u64
 }
@@ -37,7 +40,19 @@ pub struct MarksNews {
 /// Marks that somebody has at hand.
 pub fn MarksNews.of(move piece: record.derive.engaged.RunMarks) -> MarksNews { MarksNews { run: piece.run, piece, fold: .None } }
 
-pub fn BattleMarks.none() -> BattleMarks { BattleMarks { runs: [], version: 0 } }
+pub fn BattleMarks.none() -> BattleMarks { BattleMarks { runs: [], first: [], version: 0 } }
+
+/// Whether the recording holds the marks of the run at place `at`. Then `follow` reads them all in the time of a few pictures.
+pub fn BattleMarks.are_stored(on: record.file.Recording, at: u64) -> bool { record.derive.engaged.has_marks(on, on.runs[at].directory) }
+
+/// Reads the marks of one hour for the first picture, when the recording holds them. Without them that picture is made out of its hour alone.
+pub fn BattleMarks.show_first(mut marks: BattleMarks, on: record.file.Recording, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(at.run) else { return }
+    if record.derive.engaged.marks_in_file(on, run.directory, at.hour, at.hour) is .Some(piece) {
+        marks.first = [piece]
+        marks.version = std.num.max(marks.version + 1, first_version())
+    }
+}
 
 priv fn BattleMarks.known(marks: BattleMarks, run: u32) -> Option<view MarkedRun> from { marks } { marks.runs.get_view(marks.runs.find_index({ held => held.run == run }) ?? marks.runs.len()) }
 
@@ -63,7 +78,7 @@ pub fn BattleMarks.follow(marks: BattleMarks, on: record.file.Recording, at: u64
         if held.reached() is .Some(last) { from_ = last.saturating_add(1) }
         fold = held.fold.clone()
     }
-    if fold is .None && record.derive.engaged.marks_in_file(on, run, from_) is .Some(piece) { return MarksNews { run: run.run, piece, fold: .None } }
+    if fold is .None && record.derive.engaged.marks_in_file(on, run, from_, run.through) is .Some(piece) { return MarksNews { run: run.run, piece, fold: .None } }
     let own = fold ?? record.derive.engaged.MarksFold.of_run(run)
     let piece = own.follow(on, run.through, from_, goes_on)
     MarksNews { run: run.run, piece, fold: .Some(own) }
@@ -85,8 +100,9 @@ pub fn BattleMarks.take(mut marks: BattleMarks, move news: MarksNews) {
 
 /// The run's marks around an hour, when they tell of this hour what `viewer` was told: only the person who recorded is followed.
 fn BattleMarks.of(marks: BattleMarks, run: u32, hour: i32, viewer: u32) -> Option<view record.derive.engaged.RunMarks> from { marks } {
-    let .Some(held) = marks.known(run) else { return .None }
-    let at = held.pieces.view_of().partition_point({ piece => piece.last < hour })
-    let .Some(piece) = held.pieces.get_view(at) else { return .None }
-    if piece.tell(hour, viewer) { .Some(piece) } else { .None }
+    if marks.known(run) is .Some(held) {
+        let at = held.pieces.view_of().partition_point({ piece => piece.last < hour })
+        if held.pieces.get_view(at) is .Some(piece) { return if piece.tell(hour, viewer) { .Some(piece) } else { .None } }
+    }
+    if marks.first.get_view(0) is .Some(piece) && piece.run == run && piece.tell(hour, viewer) { .Some(piece) } else { .None }
 }

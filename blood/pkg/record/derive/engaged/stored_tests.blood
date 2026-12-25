@@ -91,7 +91,21 @@ priv fn read_marks(path: str, from_: i32) -> Option<RunMarks> needs { record.fil
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
     defer on.close()
-    marks_in_file(on, on.runs[0].directory, from_)
+    marks_in_file(on, on.runs[0].directory, from_, on.runs[0].directory.through)
+}
+
+/// Reads every hour for itself, as the first picture does, and answers how many were right.
+priv fn read_each(path: str) -> i32 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    let right: i32 = 0
+    for hour in FIRST..LAST + 1 {
+        let one = marks_in_file(on, on.runs[0].directory, hour, hour)
+        if has_marks(on, on.runs[0].directory) && one is .Some(marks) && marks.first == hour && marks.last == hour && rows_at(marks, hour) == made_hour(hour).rows() { right += 1 }
+    }
+    right
 }
 
 test "the app's table is read as it stands at every hour, also from the middle of a run" {
@@ -103,6 +117,7 @@ test "the app's table is read as it stands at every hour, also from the middle o
             if read is .Some(marks) { for hour in from_..LAST + 1 { assert rows_at(marks, hour) == made_hour(hour).rows() } }
         }
         assert read_marks("a", LAST + 1)? is .None && read_marks("a", FIRST - 1)? is .None
+        assert read_each("a")? == LAST - FIRST + 1
         // Where the recorder could not go on the marks end.
         write_hourly("b", VERSION, 1_037, false)?
         assert read_marks("b", FIRST)? is .Some(marks) && marks.last == 1_036

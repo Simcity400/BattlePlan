@@ -16,7 +16,7 @@ fn whole_marks(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     let bytes: u64 = 0
     for run in on.runs {
         if is_file {
-            let .Some(marks) = record.derive.engaged.marks_in_file(on, run.directory, run.directory.first) else { fail Broken { why: "run ${run.directory.run} has no marks in the file" } }
+            let .Some(marks) = record.derive.engaged.marks_in_file(on, run.directory, run.directory.first, run.directory.through) else { fail Broken { why: "run ${run.directory.run} has no marks in the file" } }
             pieces.push(marks)
             continue
         }
