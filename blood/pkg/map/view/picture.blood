@@ -165,6 +165,8 @@ struct Shows {
     has_fog: bool
     has_gradient: bool
     has_finish: bool
+    /// Whether snow turns the colours of the finished picture wintry. Only a comparison leaves that out.
+    has_winter: bool
     /// Whether there are smoke, rain and lamps at all. Only a comparison leaves them out.
     has_particles: bool
     /// Trade routes and lines of planes have their own modes. In them ribbons are drawn also when battle plans are switched off.
@@ -180,7 +182,7 @@ fn Shows.of(turn: ViewTurn) -> Shows {
     let mode = turn.options.mode.shows()
     let (camera, is_air) = (turn.camera, mode.priorities == .StrategicAir)
     Shows {
-        graphics, mode, interface: turn.interface, fog: turn.options.fog && mode.fog_of_war, has_fog: turn.options.fog, has_gradient: !turn.leave_out.gradient, has_finish: !turn.leave_out.finish, has_particles: !turn.leave_out.weather
+        graphics, mode, interface: turn.interface, fog: turn.options.fog && mode.fog_of_war, has_fog: turn.options.fog, has_gradient: !turn.leave_out.gradient, has_finish: !turn.leave_out.finish, has_winter: !turn.leave_out.winter, has_particles: !turn.leave_out.weather
         // Without orders the lines of trade and of planes are left out as well.
         is_air, plans: turn.interface && !turn.leave_out.orders && (graphics.battle_plans || mode.trade_routes || is_air)
         near_towns: camera.height - map.base.WATER_HEIGHT < camera.defines.sprawl_cutoff, near_objects: camera.height < camera.defines.map_objects_cutoff

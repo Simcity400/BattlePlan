@@ -27,6 +27,22 @@ name = "held"
 kind = "lines"
 what = "hours of a recording straight from the file, and step by step out of memory: which layers are refused, and the report"
 
+[[case]]
+name = "shots"
+kind = "pictures"
+what = """
+Stills of an hour with everything that lies over the ground, beside `viewer --dump` with the same hour, place, clocks and mode. Outside of the buttons of the map
+modes (x 1198 to 1279, y 476 to 719 of 1280 x 720) every texel is equal with `winter` left out on our side."""
+
+[[allowed]]
+part = "winter"
+approved = false
+reason = """
+Snow under a box of gfx/posteffect_volumes.txt turns the finished picture wintry, as the game does: BuildPostEffectVolumeResources (0x14131b690) has
+post_effect_region_weights (0x14131a940) make the list of regions of each box, whose snow decides between posteffect_values_day and .._day_winter. The Rust app
+did the same until 098343c1f1 (#1973, 17 December) took `Volumes::set_regions` away, the only place that filled the lists; since then every box has an empty one,
+in the running app too (document.rs gives `volumes.winter()` to the snow of the hour), and winter never shows (notes/bugs-found.md, map-stills)."""
+
 [[allowed]]
 part = "a refused finish"
 approved = true

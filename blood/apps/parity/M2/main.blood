@@ -8,7 +8,7 @@
 /// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture.
 ///            Behind CASES may stand what is left out, in the names of the app's `--layers`, as `counters,labels`
 ///
-/// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
+/// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT] [MODE] [past,night]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
 ///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
 /// `cards`    RECORDING HOUR [HOW MANY | ASKS]: cards of every family for what the hour has, or those of the file ASKS (asks.blood), with what they refuse. In a program of its own,
 ///            apps/parity/M18
@@ -93,7 +93,7 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     let ask = map.world.LoadAsk {
-        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        user_dir: args[2].clone(), language: "english", game_version: if args[0] == "shots" { build_of(args[6])? } else { "" }, program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
     let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
@@ -108,6 +108,24 @@ priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| 
             basis.close()
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+/// The build of the game that a recording was made with: it decides over how many windows the icons of the map have (`MapIconPool.initial_for_build`).
+priv fn build_of(path: str) -> str needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open $path" }
+        .Ok(on) => {
+            let held = try record.session.RecordedCampaign.of(on, mut unpacker)
+            on.close()
+            match held {
+                .Ok(campaign) => campaign.identity.game_version.clone()
+                .Err(refused) => fail Broken { why: "$refused" }
+            }
         }
     }
 }
@@ -141,7 +159,7 @@ priv fn by_name(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } f
         "arrows" => arrows(bench, mut card, mut out)?
         "passes" => pipelines(bench, mut card, mut out)?
         "view" => drawn(bench, mut card, mut out)?
-        "shots" => (try whole(bench, mut card, mut out) { hour, mut _slot, mut own, mut told => try shots(hour, mut own, mut told) })?
+        "shots" => shots(bench, mut card, mut out)?
         _ => held(bench, mut out)?
     }
 }

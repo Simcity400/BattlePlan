@@ -299,8 +299,9 @@ priv fn View.prepare_over(mut view_: View, given: MapGiven, now: PictureNow, car
     // The finish comes first, for the blur of shadows belongs to the commands of the ground: its constants must not move with those of figures.
     if !parts.finish.is_empty() && !view_.passes.finish.is_empty() {
         let snow: [Option<f32>] = if view_.slot.out(.Snow) is .Some(out) { out.snow[0].factors.view_of() } else { [] }
+        let no_winter: Vec<Option<f32>> = if shows.has_winter { [] } else { [if own is .Some(_) { .Some(0.0f32) } else { .None } for own in snow] }
         let since: Option<f32> = if times.jumps || times.film_starts || times.waited <= 0.0f32 { .None } else { .Some(times.waited) }
-        view_.passes.finish[0].prepare(parts.finish[0], FinishGiven { camera, light: now.light, snow, since, shows: shows.has_finish, casts: now.casts, shape: view_.shape }, mut view_.constants)
+        view_.passes.finish[0].prepare(parts.finish[0], FinishGiven { camera, light: now.light, snow: if shows.has_winter { snow } else { no_winter.view_of() }, since, shows: shows.has_finish, casts: now.casts, shape: view_.shape }, mut view_.constants)
     }
     let has_arrows = !parts.arrows.is_empty()
     if has_arrows && shows.plans && !view_.passes.bands.is_empty() {
