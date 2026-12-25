@@ -76,6 +76,18 @@ test "who shares the range of a task force" {
     assert without is .Err(refused) && refused.why == "task force 0x9 has no naval dominance range operands"
 }
 
+test "commanders of an hour that does not say which countries were read" {
+    let facts = MissionFacts.nothing()
+    facts.lacks.slices = .Some("SliceReads is cut")
+    let told = try facts.commander_value(1, 5, 0, COORDINATION)
+    assert told is .Err(refused) && refused.why == "SliceReads is cut"
+    // A force without a commander asks nobody.
+    assert (facts.commander_value(1, 0, 0, COORDINATION) ?? 1) == 0
+    facts.clear()
+    let unread = try facts.commander_value(1, 5, 0, COORDINATION)
+    assert unread is .Err(refused) && refused.why == "country 1 has no NavalMissionCommanders slice witness"
+}
+
 test "which registered forces count in a region" {
     assert (is_assigned(1, 7, 7, .None, .None, []) ?? false) && !(is_assigned(1, 7, 8, .None, .None, [7u32]) ?? true) && !(is_assigned(2, 7, 7, .None, .None, [7u32]) ?? true)
     assert (is_assigned(4, 7, 0, .None, .None, [6u32, 7]) ?? false) && (is_assigned(7, 7, 0, .Some(7), .None, []) ?? false) && !(is_assigned(9, 7, 0, .None, .Some(6), []) ?? true)

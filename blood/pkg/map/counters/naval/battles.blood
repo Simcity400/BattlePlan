@@ -500,6 +500,7 @@ priv fn gather_sides(hour: map.hour.Hour, seen: map.base.sight.Vision, bonds: Bo
     own.sort_by { a, b => a.group.cmp(b.group).then(a.place.cmp(b.place)) }
     let (ships, forces, inputs) = (hour.whole(.Ships)?, hour.whole(.TaskForces)?, complete(hour, .TaskForceCounterInputs)?)
     let (homes, leaders, fleets, missions) = (ships.numbers(SHIP_FORCE)?, forces.numbers(ROSTER_OWNER)?, forces.numbers(FLEET)?, forces.numbers(FORCE_MISSION)?)
+    let (senders, has_unknown_sender) = (forces.numbers(EXPEDITIONARY_OWNER)?, false)
     let gathered: [Vec<BattleForce>; 2] = [[], []]
     let convoys: [u32; 2] = [0, 0]
     for at in 0..own.len() {
@@ -521,8 +522,12 @@ priv fn gather_sides(hour: map.hour.Hour, seen: map.base.sight.Vision, bonds: Bo
         if gathered[side].any({ held => held.id == id }) { continue }
         let .Some(row) = forces.find(key_of(id)) else { fail map.hour.Withheld { why: "live naval combat ship's task force is absent" } }
         let .Some(owner) = bonds.links.slot(cell(leaders, row).to_u32()) else { fail map.hour.Withheld { why: "naval combat task-force country alias is unresolved" } }
+        // Where relations are unknown the app says so before it asks how well the force is seen.
+        if allegiance_in(seen, owner) is .None { fail map.hour.Withheld { why: ALLEGIANCE_UNKNOWN } }
         if owner != seen.ours && seen.fog && seen.undecided.is_some() { fail map.hour.Withheld { why: "naval task-force visibility inputs are incomplete" } }
         let .Some(byte) = seen.navy_byte_known(id, owner) else { fail map.hour.Withheld { why: "a foreign task force's intel is unknown (the unit intel census is truncated)" } }
+        let sender = cell(senders, row).to_u32()
+        if sender.to_i32() > 0 && bonds.links.slot(sender) is .None { has_unknown_sender = true }
         let mission = cell(missions, row).to_u32()
         let avoids = avoids_battle(inputs, id, mission, aggression)?
         gathered[side].push(BattleForce { id, owner, byte, fleet: cell(fleets, row).to_u64(), mission, avoids })
@@ -535,6 +540,8 @@ priv fn gather_sides(hour: map.hour.Hour, seen: map.base.sight.Vision, bonds: Bo
         put_counters(gathered[side], seen.ours, { slot => allegiance_in(seen, slot) }, mut fighters, mut counters)?
         spans[side] = map.gui.files.Span { from: from_, to: counters.len().to_u32() }
     }
+    // `SeaForces.gather` would show the flag of the country that leads it. The app shows no counters then.
+    if has_unknown_sender { fail map.hour.Withheld { why: "a grid task force's expeditionary owner is unresolved" } }
     [BattleSide.of("attacking", spans[0], convoys[0], detail.countries[0], seen, bonds), BattleSide.of("defending", spans[1], convoys[1], detail.countries[1], seen, bonds)]
 }
 
@@ -543,7 +550,7 @@ priv fn gather_sides(hour: map.hour.Hour, seen: map.base.sight.Vision, bonds: Bo
 priv fn put_counters(forces: Vec<BattleForce>, ours: u32, allegiance_of: u32 -> Option<map.base.sight.Allegiance>, mut fighters: Vec<(u64, u32)>, mut counters: Vec<map.gui.files.Span>) fails { map.hour.Withheld } {
     let last: Option<u32> = .None
     for place in order_fighters(forces, ours) {
-        let .Some(allegiance) = allegiance_of(forces[place].owner) else { fail map.hour.Withheld { why: "naval combat task-force allegiance is unresolved" } }
+        let .Some(allegiance) = allegiance_of(forces[place].owner) else { fail map.hour.Withheld { why: ALLEGIANCE_UNKNOWN } }
         let (at, rank) = (fighters.len().to_u32(), allegiance_rank(allegiance))
         let begins = if last is .Some(before) { before < rank } else { true }
         if begins {
@@ -556,6 +563,8 @@ priv fn put_counters(forces: Vec<BattleForce>, ours: u32, allegiance_of: u32 -> 
         fighters.push((forces[place].id, place.to_u32()))
     }
 }
+
+priv const ALLEGIANCE_UNKNOWN: str = "naval combat task-force allegiance is unresolved"
 
 /// How a slot stands to us. Nothing where the relations of the hour do not tell.
 fn allegiance_in(seen: map.base.sight.Vision, slot: u32) -> Option<map.base.sight.Allegiance> {

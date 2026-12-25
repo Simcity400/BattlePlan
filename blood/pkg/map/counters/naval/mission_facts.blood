@@ -111,7 +111,8 @@ struct MissionFacts {
     priv reaches: Vec<(u32, Result<Option<ForceReach>, str>)>
     priv room: FactRoom
 }
-struct MissionLacks { ships: Option<str>, models: Option<str>, ranges: Option<str>, definitions: Option<str>, words: Option<str>, fleets: Option<str>, bases: Option<str>, ports: Option<str> }
+struct MissionLacks { ships: Option<str>, models: Option<str>, ranges: Option<str>, definitions: Option<str>, words: Option<str>, fleets: Option<str>, bases: Option<str>, ports: Option<str>, slices: Option<str> }
+fn MissionLacks.nothing() -> MissionLacks { MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, words: .None, fleets: .None, bases: .None, ports: .None, slices: .None } }
 @derive(Copy)
 priv enum KnownTerm { NotAsked, Value(i64), Fault(u32) }
 priv struct FactRoom { rows: Vec<u32>, bytes: Vec<u8>, ships: ShipRoom, wanted: Vec<u64>, numbers: Vec<u32>, found: Vec<u64>, places: Vec<u64>, cells: Vec<record.rows.Recorded<Option<i64>>> }
@@ -119,7 +120,7 @@ priv struct FactRoom { rows: Vec<u32>, bytes: Vec<u8>, ships: ShipRoom, wanted: 
 fn MissionFacts.nothing() -> MissionFacts {
     MissionFacts {
         forces: [], fleets: [], ships: [], orders: [], headquarters: [], countries: [], hubs: [], commanders: [], witnessed: [], rules: [], features: .None, words: [], homes: [], bases: []
-        lacks: MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, words: .None, fleets: .None, bases: .None, ports: .None }, known: [], faults: [], waters: Map.new(), reaches: []
+        lacks: MissionLacks.nothing(), known: [], faults: [], waters: Map.new(), reaches: []
         room: FactRoom { rows: [], bytes: [], ships: ShipRoom.nothing(), wanted: [], numbers: [], found: [], places: [], cells: [] }
     }
 }
@@ -138,7 +139,7 @@ fn MissionFacts.clear(mut facts: MissionFacts) {
     facts.words.clear()
     facts.homes.clear()
     facts.bases.clear()
-    facts.lacks = MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, words: .None, fleets: .None, bases: .None, ports: .None }
+    facts.lacks = MissionLacks.nothing()
     facts.known.clear()
     facts.faults.clear()
     facts.waters.clear()
@@ -208,6 +209,7 @@ fn comes_before(a: (u32, u64, u8), b: (u32, u64, u8)) -> bool { if a.0 != b.0 { 
 /// What a commander adds. `source` is 0 for the leader of a task force and 1 to 4 for the four parts of a headquarters.
 fn MissionFacts.commander_value(facts: MissionFacts, country: u32, reference: u64, source: u8, term: u64) -> i64 fails { record.Invalid } {
     if reference == 0 { return 0 }
+    if facts.lacks.slices is .Some(why) { fail record.Invalid { why: why.clone() } }
     if !facts.witnessed.contains(country) { fail record.Invalid { why: "country $country has no NavalMissionCommanders slice witness" } }
     let .Some(own) = facts.commander(country, reference, source) else {
         let has_others = false
@@ -691,7 +693,14 @@ priv fn MissionFacts.read_commanders(mut facts: MissionFacts, hour: map.hour.Hou
     if wanted.is_empty() { return }
     wanted.sort_by { a, b => if comes_before(a, b) { .Less } else if comes_before(b, a) { .Greater } else { .Equal } }
     wanted.dedup()
-    let slices = hour.whole(.SliceReads)?
+    // Only forces with a leader or headquarters need it: the others are told without.
+    let slices: map.hour.TableAt = match move (try hour.whole(.SliceReads)) {
+        .Ok(own) => own
+        .Err(refused) => {
+            facts.lacks.slices = .Some(refused.why.clone())
+            return
+        }
+    }
     facts.room.found.clear()
     for one in wanted {
         if !facts.witnessed.contains(one.0) && slices.find(record.derive.pair_key(record.tables.Table.NavalMissionCommanders.id().to_u32(), one.0)) is .Some(_) { facts.witnessed.push(one.0) }

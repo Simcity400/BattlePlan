@@ -132,6 +132,8 @@ pub fn SeaAreas.build(mut out: SeaAreas, given: map.layers.run.LayerGiven) needs
         out.areas.push(AreaStatus { area, mines, accidents: accidents_here, battles, results, ours, enemies: theirs, raiders })
     }
     out.ships.gather(hour, vision, { number => links.slot(number) ?? map.reads.NO_SLOT }, still.aggression, wanted)?
+    // An enemy that we look for without seeing it shows the flag of the country that leads it, whoever sent it out.
+    for own in mut out.ships.in_port { if own.sight == .None { own.flag_owner = own.owner } }
 }
 
 /// What was put behind `from_`, or why nobody can tell: then it is taken away again.
@@ -386,12 +388,22 @@ priv fn mining_enemies(hour: map.hour.Hour, links: record.derive.Links, ours: u3
     found.sort_by { a, b => a.0.cmp(b.0) }
     for at in 0..found.len() { if found[at].0.to_u64() != at { fail map.hour.Withheld { why: "country diplomacy roster ordinal is incomplete" } } }
     if found.is_empty() { return out }
-    let (states, lost) = (by_slot(hour, links, .CountryCounterInputs, STATE_COUNT, mut rows)?, by_slot(hour, links, .Capitulation, HAS_GIVEN_UP, mut rows)?)
+    // Each table is read when the first enemy asks for it: one that is not whole is told only then.
+    let (states, lost): (Vec<(u32, i64)>, Vec<(u32, i64)>) = ([], [])
+    let (knows_states, knows_lost) = (false, false)
     for one in found {
         if one.1.to_i32() <= 0 { continue }
         let .Some(slot) = links.slot(one.1) else { fail map.hour.Withheld { why: STATUS_UNLINKED } }
+        if !knows_states {
+            states = by_slot(hour, links, .CountryCounterInputs, STATE_COUNT, mut rows)?
+            knows_states = true
+        }
         let .Some(count) = slot_value(states, slot) else { fail map.hour.Withheld { why: "naval mine enemy owned-state count unavailable" } }
         if count < 1 { continue }
+        if !knows_lost {
+            lost = by_slot(hour, links, .Capitulation, HAS_GIVEN_UP, mut rows)?
+            knows_lost = true
+        }
         let .Some(has_lost) = slot_value(lost, slot) else { fail map.hour.Withheld { why: "naval mine enemy capitulation unavailable" } }
         if has_lost == 0 { out.push(one.1) }
     }
