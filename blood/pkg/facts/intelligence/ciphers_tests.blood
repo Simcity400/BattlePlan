@@ -1,0 +1,68 @@
+namespace facts.intelligence
+
+/// Germany works on France's cipher: so much is done. With `level` the strength of it is recorded, in whole levels.
+priv fn cipher_tables(amount: i64, decrypting: i64, bonus: i64, level: Option<i64>) -> Vec<facts.kit.TableAt> {
+    let strength: facts.kit.Made = if level is .Some(own) { number(own * 100_000) } else { .Missing }
+    [
+        facts.kit.made_table([CIPHER_AMOUNT_RAW, CIPHER_BONUS_LEFT, CIPHER_BONUS, CIPHER_WORKED_ON], .Complete, [(facts.kit.key(0, (7 << 32) | 9), [number(amount), number(bonus * 20), number(bonus), number(decrypting)])])
+        facts.kit.made_table([STRENGTH], .Complete, [(facts.kit.key(0, 9), [strength])])
+    ]
+}
+/// A run in which the amount stands so from these hours on.
+priv fn cipher_run(hours: [(i32, i64, i64)], level: Option<i64>, through: i32) -> CipherWork {
+    let sweep = CipherSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, cipher_tables(hours[0].1, hours[0].2, 0, level))
+    for own in hours { step(mut sweep, mut past, own.0, hours[0].0, cipher_tables(own.1, own.2, 0, level)) }
+    sweep.end(through)
+    sweep.found()
+}
+priv fn ciphers_now(hour: i32, amount: i64, bonus: i64, level: Option<i64>, entry: CipherEntry) -> facts.kit.Answer {
+    let made = cipher_tables(amount, 1, bonus, level)
+    made.push(two_countries())
+    decryption(tables_with(hour, [decryption_reads()], move made), at(hour), entry)
+}
+const GROWING: [(i32, i64, i64); 4] = [(100, 0, 1), (124, 5_000_000, 1), (148, 10_000_000, 1), (172, 15_000_000, 1)]
+
+test "a cipher that grows evenly is kept as one record, and tells when it broke" {
+    let found = cipher_run(GROWING, .Some(2), 200)
+    assert [(one.first, one.count, one.apart, one.more) for one in found.ciphers] == [(100, 1u32, 0, 0i64), (124, 3, 24, 5_000_000)] && facts.sweep.Lasting.is_sound(found, 100, 200)
+    assert found.strengths == [FoundStrength { target: 9, hour: 100, state: 0, level: 2 }]
+    provide { Game(60) } {
+        // Level 2 needs 100 and twice 20.
+        let entry = CipherEntry.first(100, .Some(found))
+        let open = ciphers_now(150, 10_000_000, 0, .Some(2), entry)
+        assert [pair_key(key) for key in open.keys] == ["1>3", "1", "3"] && cipher_state(open, 0) == .Some(.Decrypting) && cipher_state(open, 1) is .None
+        assert [said(open, column, 0) for column in CIPHER_FROM..=CIPHER_BROKEN_AT] == ["1", "3", "71", "100", "140", NO_BONUS, "100", NOT_BROKEN]
+        let broken = ciphers_now(180, 15_000_000, 0, .Some(2), entry)
+        assert cipher_state(broken, 0) == .Some(.Broken) && said(broken, CIPHER_BROKEN_AT, 0) == "172" && told(cipher_names(broken, [0]).texts[0][0]) == "Broken" && said(broken, CIPHER_PROGRESS, 1) == NO_ATTEMPT
+        // The next run goes on with it, or knows only that it was no later.
+        let next = cipher_run([(151, 10_000_000, 1), (172, 15_000_000, 1)], .Some(2), 200)
+        let (joined, apart) = (entry.handed_on(found, .Some(next), over(150, true)), entry.handed_on(found, .Some(next), over(150, false)))
+        assert [said(ciphers_now(180, 15_000_000, 0, .Some(2), joined), column, 0) for column in [CIPHER_STARTED, CIPHER_BROKEN_AT]] == ["100", "172"]
+        assert [said(ciphers_now(180, 15_000_000, 0, .Some(2), apart), column, 0) for column in [CIPHER_STARTED, CIPHER_BROKEN_AT]] == ["~151", "172"]
+    }
+}
+
+test "a cipher whose strength nobody recorded is broken only by a bonus" {
+    let found = cipher_run(GROWING, .None, 200)
+    provide { Game(60) } {
+        let entry = CipherEntry.first(100, .Some(found))
+        let unsure = ciphers_now(180, 15_000_000, 0, .None, entry)
+        assert cipher_state(unsure, 0) == .Some(.Untold) && said(unsure, CIPHER_PROGRESS, 0) == NO_STRENGTH && said(unsure, CIPHER_BROKEN_AT, 0) == NOT_BROKEN && told(cipher_names(unsure, [0]).texts[0][0]) == NO_STRENGTH
+        let helped = ciphers_now(180, 15_000_000, 1, .None, entry)
+        assert cipher_state(helped, 0) == .Some(.Broken) && said(helped, CIPHER_PROGRESS, 0) == "~100" && said(helped, CIPHER_BONUS_DAYS, 0) == "20"
+    }
+    provide { facts.kit.Plain(.Ok(1)) } { assert said(ciphers_now(180, 15_000_000, 0, .Some(2), CipherEntry.first(100, .Some(found))), CIPHER_THRESHOLD, 0) == "The game's cipher rules could not be read from the recording" }
+}
+
+test "an attempt ends when nothing is left of it, and the next one is seen to begin" {
+    let found = cipher_run([(100, 5_000_000, 1), (110, 0, 0), (130, 1_000_000, 1)], .Some(0), 200)
+    assert [one.gone for one in found.ciphers] == [false, true, false]
+    provide { Game(60) } { assert said(ciphers_now(140, 1_000_000, 0, .Some(0), CipherEntry.first(100, .Some(found))), CIPHER_STARTED, 0) == "130" }
+}
+
+test "progress is rounded as the game does it for its meter" {
+    assert progress_percent(10_000_000, false, 14_000_000) == .Some(71) && progress_percent(0, false, 14_000_000) == .Some(0) && progress_percent(1, true, 14_000_000) == .Some(100)
+    assert progress_percent(50_000_000, false, 14_000_000) == .Some(100) && progress_percent(-5, false, 14_000_000) == .Some(0) && progress_percent(5, false, 0) == .Some(100)
+    assert game_round(149_999) == 1 && game_round(150_000) == 2 && game_round(-150_000) == -2
+}

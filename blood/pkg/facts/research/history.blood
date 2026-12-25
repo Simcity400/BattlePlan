@@ -1,0 +1,425 @@
+/// `research.history`: what each research slot worked on from when until when, how it ended, since when the slot is open, and what its
+/// readings said. `research.technologies`: every technology that a line has seen in work.
+///
+/// Both rest on one finding, `ResearchFound`, which goes through `ResearchAssignments` once; the Rust app goes through it for each.
+namespace facts.research
+
+/// What a span of the history is about. The key of a span says it (`spot`).
+@derive(Copy, Eq)
+pub enum Spot {
+    /// A technology in work. `holder`: the country's slot, `slot`: the research slot.
+    Run { holder: u32, slot: u32 }
+    /// The same after its end, for as long as the game remembers it: the lane of the span is an `Ending`.
+    Ended { holder: u32, slot: u32 }
+    /// The recorder watched the country (`member` is `HOLDER_MEMBER`) or one of its slots.
+    Covered { holder: u32, member: u32 }
+    /// A reading of a slot: the lane of the span is a `SlotReading`.
+    Read { holder: u32, slot: u32 }
+}
+pub const HOLDER_MEMBER: u32 = std.u32.MAX
+/// The two highest bits of a key tell the four kinds apart, so only countries in slots below 2^30 have spans.
+priv const ENDED: u64 = 1 << 63
+priv const COVERED: u64 = 1 << 62
+priv const READ: u64 = 3 << 62
+priv const HOLDERS: u32 = 1 << 30
+pub fn spot(key: u64) -> Spot {
+    let (holder, low) = (spot_holder(key), key.to_u32())
+    if key & READ == READ { .Read { holder, slot: low } } else if key & ENDED != 0 { .Ended { holder, slot: low & 0xffff } } else if key & COVERED != 0 { .Covered { holder, member: low } } else { .Run { holder, slot: low } }
+}
+/// The country's slot, without looking at the rest: for whoever drops the spans of other countries.
+pub fn spot_holder(key: u64) -> u32 { ((key & ~READ) >> 32).to_u32() }
+/// Two numbers as the lane of a span: the country's slot and one of its own.
+priv fn lane_of(holder: u32, own: u32) -> u64 { (holder.to_u64() << 32) | own.to_u64() }
+/// The technology of a span with `Spot.Run` or `Spot.Ended`, by its `id`, and the hour at which it was seen first.
+pub fn technology_of(id: i64) -> u64 { id.to_u32().to_u64() }
+pub fn first_observed(id: i64) -> i32 { (id >> 32).to_i32() }
+priv fn run_id(first: i32, technology: u32) -> i64 { (first.to_i64() << 32) | technology.to_i64() }
+
+@derive(Copy, Eq)
+pub enum Outcome { Completed, Switched, Unknown }
+/// How an assignment ended, and whether the days of its start and of its end are exact.
+@derive(Copy, Eq)
+pub struct Ending { pub outcome: Outcome, pub start_exact: bool, pub end_exact: bool }
+priv const STILL_ACTIVE: u8 = record.tables.derived.ResearchAssignmentRow.ACTIVE
+priv const WAS_COMPLETED: u8 = record.tables.derived.ResearchAssignmentRow.COMPLETED
+priv const WAS_SWITCHED: u8 = record.tables.derived.ResearchAssignmentRow.SWITCHED
+priv const END_UNKNOWN: u8 = record.tables.derived.ResearchAssignmentRow.UNKNOWN
+pub fn Ending.of(lane: u64) -> Option<Ending> {
+    let told = (lane & 3).to_u8()
+    let outcome: Outcome = if told == WAS_COMPLETED { .Completed } else if told == WAS_SWITCHED { .Switched } else if told == END_UNKNOWN { .Unknown } else { return .None }
+    .Some(Ending { outcome, start_exact: lane & 4 != 0, end_exact: lane & 8 != 0 })
+}
+fn Ending.lane(ending: Ending) -> u64 {
+    let outcome: u8 = match ending.outcome { .Completed => WAS_COMPLETED, .Switched => WAS_SWITCHED, .Unknown => END_UNKNOWN }
+    outcome.to_u64() | (if ending.start_exact { 4 } else { 0 }) | (if ending.end_exact { 8 } else { 0 })
+}
+/// In thousandths of a percent; or the days saved in an idle slot, in hundred thousandths.
+@derive(Copy, Eq)
+pub enum SlotReading { Progress(i64), Saved(i64), NotRecorded }
+/// The kind stands above the number, which has 60 bits.
+priv const KIND_OF_READING: u64 = 60
+priv const NUMBER_IN_READING: u64 = (1 << 60) - 1
+pub fn SlotReading.of(lane: u64) -> Option<SlotReading> {
+    let number = (lane & NUMBER_IN_READING).to_i64()
+    let kind = lane >> KIND_OF_READING
+    if kind == 1 { .Some(.Progress(number)) } else if kind == 2 { .Some(.Saved(number)) } else if kind == 3 { .Some(.NotRecorded) } else { .None }
+}
+fn SlotReading.lane(reading: SlotReading) -> u64 {
+    let (kind, number): (u64, i64) = match reading { .Progress(part) => (1, part), .Saved(days) => (2, days), .NotRecorded => (3, 0) }
+    // One that has no room is as good as none.
+    if number < 0 || number.to_u64() > NUMBER_IN_READING { 3 << KIND_OF_READING } else { (kind << KIND_OF_READING) | number.to_u64() }
+}
+
+/// A technology as the run saw it from an hour on, until the next with its number. `id`: the number in the game's data base, or its handle
+/// where it has none. `index`: the number in the data base. `token`: a place in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTechnology { pub id: u32, pub hour: i32, pub index: Option<u32>, pub token: u32 }
+/// `technologies`: by number and hour.
+@derive(Eq, record.rows.Value)
+pub struct ResearchFound { pub spans: facts.kit.SpanRows, pub technologies: Vec<FoundTechnology>, pub texts: Vec<Vec<u8>> }
+pub fn ResearchFound.nothing() -> ResearchFound { ResearchFound { spans: facts.kit.SpanRows.nothing(), technologies: [], texts: [] } }
+impl facts.sweep.Lasting for ResearchFound {
+    fn name() -> str { "research" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ResearchFound, first: i32, through: i32) -> bool {
+        for at in 1..found.technologies.len() { if found.technologies[at].id < found.technologies[at - 1].id { return false } }
+        facts.sweep.is_sound_history(found.spans, first, through) && found.technologies.all({ one => first <= one.hour && one.hour <= through && one.token.to_u64() < found.texts.len() })
+    }
+    fn memory(found: ResearchFound) -> u64 { facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.technologies) + facts.sweep.texts_bytes(found.texts) }
+}
+
+const ASSIGNED_HANDLE: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle")
+const ASSIGNED_ENDED: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("ended_by_hour")
+const ASSIGNED_LAST: facts.kit.Field = facts.kit.RESEARCH_ASSIGNMENTS.field("last_observed_hour")
+const COVERED_SINCE: facts.kit.Field = facts.kit.RESEARCH_COVERAGE.field("since")
+const HISTORY_FIELDS: [facts.kit.Field; 17] = [
+    ASSIGNED_HANDLE, ASSIGNED_INDEX, ASSIGNED_TOKEN, ASSIGNED_FIRST, ASSIGNED_AFTER, ASSIGNED_ENDED, ASSIGNED_OUTCOME, ASSIGNED_LAST, COVERED_SINCE, LINKED_TO, READ_AT
+    INPUT_PRESENT, INPUT_PROGRESS, INPUT_COST, INPUT_COST_SCALE, INPUT_COST_DEBUG, INPUT_BANKED
+]
+/// The rows of `SliceReads` that tell when a table was read for each country.
+pub fn slices_of(table: facts.kit.Table) -> facts.kit.KeyRange {
+    let first = table.id.to_u64() << 32
+    facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff })
+}
+/// The countries of which a table was read again in this hour, or of which its hour of reading went.
+fn read_again(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
+    let slices: view facts.kit.TableAt = past.at(facts.kit.SLICE_READS)
+    let countries: Vec<u32> = []
+    for row in past.moves(facts.kit.SLICE_READS).all() {
+        let key = slices.key(row).low
+        if key >> 32 == table.id.to_u64() { countries.push(key.to_u32()) }
+    }
+    countries
+}
+
+/// Something that holds in an hour. `rank`: of several with one key the highest counts, of equals the first.
+@derive(Copy)
+priv struct Placed { key: u64, lane: u64, id: i64, began: bool, rank: i64 }
+priv fn offer(mut list: Vec<Placed>, own: Placed) {
+    for held in mut list {
+        if held.key != own.key { continue }
+        if own.rank > held.rank { held = own }
+        return
+    }
+    list.push(own)
+}
+/// What was said last of a country's slots, by the country's slot: the keys and the lanes that hold.
+priv struct Said { by_holder: Map<u32, Vec<(u64, u64)>> }
+priv fn Said.new() -> Said { Said { by_holder: Map.new() } }
+/// Tells the book what holds of a country now, and what does not any more.
+priv fn Said.say(mut said: Said, holder: u32, now: [Placed], mut book: facts.sweep.SpanBook) {
+    let before: Vec<(u64, u64)> = said.by_holder.remove(holder) ?? []
+    for held in before { if !now.any({ own => own.key == held.0 }) { book.ended(held.0) } }
+    for own in now { book.holds(own.key, own.lane, own.id, own.began) }
+    if !now.is_empty() { said.by_holder.insert(holder, [(own.key, own.lane) for own in now]) }
+}
+
+/// The run once. Of `SliceReads` it looks only at the rows of `ResearchInputs` (`only`), and in an hour only at the countries that moved.
+pub struct ResearchSweep {
+    found: ResearchFound
+    book: facts.sweep.SpanBook
+    /// What each technology was last, by its number.
+    seen: Map<u32, (Option<u32>, u32)>
+    assigned: Said
+    covered: Said
+    read: Said
+    /// The slot and the number of each country that has a slot, in their order.
+    links: Vec<(u32, u32)>
+    is_readable: bool
+    due: i32
+}
+pub fn ResearchSweep.new() -> ResearchSweep { ResearchSweep { found: ResearchFound.nothing(), book: facts.sweep.SpanBook.new(), seen: Map.new(), assigned: Said.new(), covered: Said.new(), read: Said.new(), links: [], is_readable: false, due: std.i32.MAX } }
+pub fn ResearchSweep.found(mut sweep: ResearchSweep) -> ResearchFound { std.mem.replace(mut sweep.found, ResearchFound.nothing()) }
+impl facts.sweep.Sweep for ResearchSweep {
+    fn reads(_sweep: ResearchSweep) -> Vec<facts.kit.Field> { HISTORY_FIELDS.to_vec() }
+    fn only(_sweep: ResearchSweep) -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.RESEARCH_INPUTS)] }
+    fn hour(mut sweep: ResearchSweep, mut past: facts.sweep.Past) {
+        sweep.note_technologies(past)
+        let dark = history_refused(past.tables)
+        // Nothing was known before the first hour of a run either.
+        let is_fresh = sweep.book.go_to(past.hour, dark) || past.whole
+        if dark is .Some(_) {
+            sweep.assigned = Said.new()
+            sweep.covered = Said.new()
+            sweep.read = Said.new()
+            sweep.is_readable = false
+            sweep.due = std.i32.MAX
+            return
+        }
+        for holder in moved_holders(past, facts.kit.RESEARCH_ASSIGNMENTS, is_fresh) { sweep.assigned.say(holder, assigned_to(past.at(facts.kit.RESEARCH_ASSIGNMENTS), holder, past.hour), mut sweep.book) }
+        for holder in moved_holders(past, facts.kit.RESEARCH_COVERAGE, is_fresh) { sweep.covered.say(holder, covered_of(past.at(facts.kit.RESEARCH_COVERAGE), holder, past.hour), mut sweep.book) }
+        sweep.follow_readings(past, is_fresh)
+    }
+    /// A reading may be told before its hour has come.
+    fn wake(sweep: ResearchSweep) -> i32 { sweep.due }
+    fn remembers(_sweep: ResearchSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: ResearchSweep, through: i32) {
+        sweep.found.spans = sweep.book.finish(through)
+        sweep.found.technologies.sort_by_key { one => (one.id, one.hour) }
+    }
+}
+priv fn history_refused(tables: facts.kit.Tables) -> Option<str> {
+    for table in [facts.kit.RESEARCH_ASSIGNMENTS, facts.kit.RESEARCH_COVERAGE] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.refusal().why) }
+    }
+    .None
+}
+/// The slots of the countries whose rows moved in this hour, or of all, each once. Of an assignment 16 bits of the key's upper half are the
+/// country's number; of the coverage that half is the slot.
+priv fn moved_holders(past: facts.sweep.Past, of: facts.kit.Table, all: bool) -> Vec<u32> {
+    let table: view facts.kit.TableAt = past.at(of)
+    let shift: u64 = if of.id == facts.kit.RESEARCH_ASSIGNMENTS.id { 16 } else { 0 }
+    let rows: Vec<u32> = if all { table.rows() } else { past.moves(of).all() }
+    let holders: Vec<u32> = [(table.key(row).high >> shift).to_u32() for row in rows]
+    holders.sort()
+    holders.dedup()
+    holders
+}
+
+/// The day of an hour, counted as the recorder does.
+priv fn day_of(hour: i32) -> i32 { game.number.div_euclid_i32(hour, 24) }
+/// The number by which a technology is known in all runs, where it has one.
+priv fn known_by(index: i32, handle: u32) -> u32 { if index > 0 { index.to_u32() } else { handle } }
+/// What a country works on, and what it worked on for as long as the game remembers it.
+priv fn assigned_to(table: facts.kit.TableAt, holder: u32, hour: i32) -> Vec<Placed> {
+    let now: Vec<Placed> = []
+    if holder >= HOLDERS { return now }
+    let first = holder.to_u64() << 16
+    for row in table.between(record.file.Key { high: first, low: 0 }, record.file.Key { high: first | 0xffff, low: std.u64.MAX }) { if table.holds(row) && assignment(table, row, holder, hour) is .Some(own) { offer(mut now, own) } }
+    now
+}
+priv fn assignment(table: facts.kit.TableAt, row: u32, holder: u32, hour: i32) -> Option<Placed> {
+    let (lane, slot) = (table.key(row).low & 0xffff, (table.key(row).low >> 16).to_u32())
+    let outcome = table.number(ASSIGNED_OUTCOME, row)?.to_u8()
+    let handle = game.number.fit_u32(table.number(ASSIGNED_HANDLE, row)?)?
+    let index = table.small_number(ASSIGNED_INDEX, row)?
+    let observed = table.small_number(ASSIGNED_FIRST, row)?
+    let (after, ended) = (table.small_number(ASSIGNED_AFTER, row), table.small_number(ASSIGNED_ENDED, row))
+    let id = run_id(observed, known_by(index, handle))
+    if outcome == STILL_ACTIVE && ended is .None {
+        if lane != 0 { return .None }
+        return .Some(Placed { key: lane_of(holder, slot), lane: lane_of(holder, slot), id, began: after is .Some(_) && observed == hour, rank: observed.to_i64() })
+    }
+    if slot > 0xffff { return .None }
+    let how: Outcome = if outcome == WAS_COMPLETED { .Completed } else if outcome == WAS_SWITCHED { .Switched } else { .Unknown }
+    let start_exact = if after is .Some(before) { day_of(before.saturating_add(1)) == day_of(observed) } else { false }
+    let end_exact = if how != .Unknown && ended is .Some(end) && table.small_number(ASSIGNED_LAST, row) is .Some(last) { day_of(last.saturating_add(1)) == day_of(end) } else { false }
+    .Some(Placed { key: ENDED | lane_of(holder, 0) | (lane << 16) | slot.to_u64(), lane: Ending { outcome: how, start_exact, end_exact }.lane(), id, began: false, rank: id })
+}
+/// Since when the recorder watches a country and each of its slots. A slot that came while the country was watched is known to begin then.
+priv fn covered_of(table: facts.kit.TableAt, holder: u32, hour: i32) -> Vec<Placed> {
+    let now: Vec<Placed> = []
+    if holder >= HOLDERS { return now }
+    for row in table.between(record.file.Key { high: holder.to_u64(), low: 0 }, record.file.Key { high: holder.to_u64(), low: std.u64.MAX }) {
+        if !table.holds(row) { continue }
+        let .Some(since) = table.small_number(COVERED_SINCE, row) else { continue }
+        let member = table.key(row).low.to_u32()
+        let began = false
+        if member != HOLDER_MEMBER && since == hour && table.find(holder.to_u64(), table.key(row).low | HOLDER_MEMBER.to_u64()) is .Some(country) && table.small_number(COVERED_SINCE, country) is .Some(watched) { began = watched < since }
+        offer(mut now, Placed { key: COVERED | lane_of(holder, member), lane: lane_of(holder, member), id: since.to_i64(), began, rank: since.to_i64() })
+    }
+    now
+}
+
+/// The readings of the slots, which are told only while the links, the hours of reading and the slots themselves are whole.
+priv fn ResearchSweep.follow_readings(mut sweep: ResearchSweep, past: facts.sweep.Past, is_fresh: bool) {
+    let is_readable = past.at(facts.kit.COUNTRY_LINKS).complete() && past.at(facts.kit.SLICE_READS).complete() && past.at(facts.kit.RESEARCH_INPUTS).complete()
+    let all = is_fresh || is_readable != sweep.is_readable || past.moved(facts.kit.COUNTRY_LINKS) || sweep.due <= past.hour
+    sweep.is_readable = is_readable
+    let holders: Vec<u32> = []
+    if all {
+        for holder in sweep.read.by_holder.keys_view() { holders.push(holder) }
+        sweep.links = if is_readable { links_by_slot(past.at(facts.kit.COUNTRY_LINKS)) } else { [] }
+        for link in sweep.links { holders.push(link.0) }
+        sweep.due = std.i32.MAX
+    } else {
+        if !is_readable { return }
+        let table: view facts.kit.TableAt = past.at(facts.kit.RESEARCH_INPUTS)
+        let countries: Vec<u32> = read_again(past, facts.kit.RESEARCH_INPUTS)
+        for row in past.moves(facts.kit.RESEARCH_INPUTS).all() { countries.push((table.key(row).low >> 32).to_u32()) }
+        countries.sort()
+        countries.dedup()
+        for country in countries { if facts.kit.slot_of(past.at(facts.kit.COUNTRY_LINKS), country) is .Some(slot) { holders.push(slot) } }
+    }
+    holders.sort()
+    holders.dedup()
+    for holder in holders {
+        let now = sweep.readings_of(past.tables, holder, past.hour)
+        if !is_fresh { sweep.read.note_beginnings(holder, mut now) }
+        sweep.read.say(holder, now, mut sweep.book)
+    }
+}
+/// A reading began when another one held before, or none.
+priv fn Said.note_beginnings(said: Said, holder: u32, mut now: Vec<Placed>) {
+    let before: Vec<(u64, u64)> = said.by_holder.get_cloned(holder) ?? []
+    for own in mut now { own.began = !before.contains((own.key, own.lane)) }
+}
+/// Which slot the links give each country, by slot and then by number.
+fn links_by_slot(links: facts.kit.TableAt) -> Vec<(u32, u32)> {
+    let owners: Vec<(u32, u32)> = []
+    for row in links.rows() { if facts.intelligence.fit_u32_in(links, LINKED_TO, row) is .Some(slot) { owners.push((slot, links.key(row).low.to_u32())) } }
+    owners.sort()
+    owners
+}
+priv fn ResearchSweep.readings_of(mut sweep: ResearchSweep, tables: facts.kit.Tables, holder: u32, hour: i32) -> Vec<Placed> {
+    let now: Vec<Placed> = []
+    if holder >= HOLDERS { return now }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_INPUTS)
+    let from = sweep.links.view_of().partition_point({ link => link.0 < holder })
+    for at in from..sweep.links.len() {
+        if sweep.links[at].0 != holder { break }
+        let country = sweep.links[at].1
+        let .Some(read) = read_hour(tables, facts.kit.RESEARCH_INPUTS, country) else { continue }
+        let first = country.to_u64() << 32
+        for row in table.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) {
+            if !table.holds(row) { continue }
+            if read > hour { sweep.due = std.num.min(sweep.due, read); break }
+            offer(mut now, Placed { key: READ | lane_of(holder, table.key(row).low.to_u32()), lane: reading_in(table, row).lane(), id: 0, began: false, rank: read.to_i64() })
+        }
+    }
+    now
+}
+priv fn reading_in(table: facts.kit.TableAt, row: u32) -> SlotReading {
+    if (table.number(INPUT_PRESENT, row) ?? 0) == 0 { return .Saved(table.number(INPUT_BANKED, row) ?? 0) }
+    let .Some(cost) = base_cost((table.number(INPUT_COST_DEBUG, row) ?? 0).to_u8(), table.number(INPUT_COST, row) ?? 0, table.number(INPUT_COST_SCALE, row) ?? 0) else { return .NotRecorded }
+    if progress_thousandths(table.number(INPUT_PROGRESS, row) ?? 0, cost) is .Some(part) { .Progress(part) } else { .NotRecorded }
+}
+
+/// Writes down each technology that is new in an hour, or another than its number stood for.
+priv fn ResearchSweep.note_technologies(mut sweep: ResearchSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.RESEARCH_ASSIGNMENTS)
+    if !table.complete() { return }
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.RESEARCH_ASSIGNMENTS)
+    let rows: Vec<u32> = if past.whole || moves.stood { table.rows() } else { moves.touched.clone() }
+    for row in rows {
+        let .Some(handle) = facts.intelligence.fit_u32_in(table, ASSIGNED_HANDLE, row) else { continue }
+        let .Some(index) = table.small_number(ASSIGNED_INDEX, row) else { continue }
+        let id = known_by(index, handle)
+        let bytes = table.bytes(ASSIGNED_TOKEN, row) ?? []
+        let token: [u8] = if (try std.text.from_utf8_slice(bytes)) is .Ok(_) { bytes } else { [] }
+        let known: Option<u32> = if index > 0 { .Some(index.to_u32()) } else { .None }
+        // Most rows that move are of one that is known: only then nothing is looked for among all words.
+        if sweep.seen.get_cloned(id) is .Some(held) && held.0 == known && sweep.found.texts[held.1.to_u64()].view_of() == token { continue }
+        let place = facts.sweep.place_of(mut sweep.found.texts, std.text.from_utf8_lossy(token))
+        sweep.seen.insert(id, (known, place))
+        sweep.found.technologies.push(FoundTechnology { id, hour: past.hour, index: known, token: place })
+    }
+}
+
+pub fn research_history_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.history", version: 2, choices: "", shape: .History, title: "Research history", columns: []
+        key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded"
+        missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried"
+    }
+}
+
+/// What a line has seen before a run: a technology for each number, the last word for it, by number.
+pub struct TechnologyEntry { seen: Vec<SeenTechnology> }
+@derive(Eq)
+priv struct SeenTechnology { id: u32, index: Option<u32>, token: str }
+/// What a line has in a run that nothing is taken into.
+pub fn TechnologyEntry.first() -> TechnologyEntry { TechnologyEntry { seen: [] } }
+/// `found`: of the run that the line leaves. It passes into every run, whether that says how it goes on or not.
+pub fn TechnologyEntry.handed_on(before: TechnologyEntry, found: ResearchFound, over: facts.kit.Handover) -> TechnologyEntry { TechnologyEntry { seen: seen_by(before, found, over.at.hour) } }
+/// Every technology that a line has seen by an hour of a run, by number.
+priv fn seen_by(before: TechnologyEntry, found: ResearchFound, hour: i32) -> Vec<SeenTechnology> {
+    let seen: Vec<SeenTechnology> = []
+    let kept: u64 = 0
+    for at in 0..found.technologies.len() {
+        let own = found.technologies[at]
+        // Of one number the last counts that was seen by the hour.
+        if own.hour > hour || (at + 1 < found.technologies.len() && found.technologies[at + 1].id == own.id && found.technologies[at + 1].hour <= hour) { continue }
+        while kept < before.seen.len() && before.seen[kept].id < own.id {
+            seen.push(before.seen[kept].clone())
+            kept += 1
+        }
+        if kept < before.seen.len() && before.seen[kept].id == own.id { kept += 1 }
+        seen.push(SeenTechnology { id: own.id, index: own.index, token: std.text.from_utf8_lossy(found.texts[own.token.to_u64()]) })
+    }
+    for at in kept..before.seen.len() { seen.push(before.seen[at].clone()) }
+    seen
+}
+
+/// The assignments, only to say whether they are whole: where they are not, the rows of before stand beside the reason.
+pub fn technology_reads() -> Vec<facts.kit.Field> { [facts.kit.RESEARCH_ASSIGNMENTS.rows()] }
+pub fn technologies_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_ASSIGNMENTS)
+    if table.complete() { .None } else { .Some(table.stand.refused("Research assignments are")) }
+}
+/// The ids of a row: the technology's word and its number among the game's.
+priv const TECHNOLOGY_IDS: u64 = 2
+/// A frame: nothing until a technology is seen for the first time; then a row for each that the line has seen. No figures. A row's key is the
+/// technology's number in `low`, which is `technology_of` a span.
+pub fn technologies(tables: facts.kit.Tables, at: record.file.RunHour, found: ResearchFound, before: TechnologyEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    for own in found.technologies { facts.intelligence.cut_at(mut answer.held, at.hour, own.hour) }
+    for own in seen_by(before, found, at.hour) {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: own.id.to_u64() })
+        let word = answer.word(own.token)
+        answer.ids.push(word)
+        answer.ids.push(if own.index is .Some(index) { .Number(index.to_u64()) } else { .Nothing })
+    }
+    answer.missing = technologies_refused(tables)
+    answer
+}
+/// The texts: name, word, the folder's word and name. One colour and one picture go with them.
+pub const TECHNOLOGY_NAME: u64 = 0
+pub const TECHNOLOGY_TOKEN: u64 = 1
+pub const TECHNOLOGY_FOLDER_KEY: u64 = 2
+pub const TECHNOLOGY_FOLDER: u64 = 3
+pub fn technology_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(4, 1, 1, 0)
+    let order = if rows.is_empty() { Map.new() } else { folder_places() }
+    for row in rows {
+        let at = row.to_u64() * TECHNOLOGY_IDS
+        let token: str = if answer.ids[at] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        let shown = technology_shown(order, token, known_index(answer.ids[at + 1]))
+        names.texts[TECHNOLOGY_NAME].push(.Some(shown.name))
+        names.texts[TECHNOLOGY_TOKEN].push(if token.is_empty() { .None } else { .Some(facts.intelligence.known_text(token, UNFORMATTED)) })
+        names.texts[TECHNOLOGY_FOLDER_KEY].push(shown.folder_key)
+        names.texts[TECHNOLOGY_FOLDER].push(shown.folder_name)
+        names.paints[0].push(series_paint(shown.folder ?? answer.keys[row.to_u64()].low))
+        names.arts[0].push(shown.art)
+    }
+    names
+}
+/// `#4711`: for technologies and for the definitions of projects.
+pub fn numbered_key(key: facts.kit.RowKey) -> str { "#${key.low}" }
+
+pub fn technologies_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.technologies", version: 2, choices: "", title: "Research technologies", needs_content: true
+        key: "#{tech_id} for every technology observed in ResearchAssignments along the whole line through the hour"
+        missing: "Rows gather along the whole line, across gaps and loads, so a technology named in an earlier run keeps its name; the hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "token", label: "Token", kind: .Text, meaning: "The raw recorded technology token" }
+            facts.all.Column { key: "folder-key", label: "Folder Key", kind: .Text, meaning: "The authored research folder key from the recording's content definitions" }
+            facts.all.Column { key: "folder-name", label: "Folder", kind: .Text, meaning: "The localised research folder name from the recording's content definitions" }
+        ]
+    }
+}

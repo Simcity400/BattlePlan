@@ -194,6 +194,7 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .TemplateEquipment | .TrainingQueue | .LeaderChoices | .LeaderCareer => [.Holding, .Vacant]
         .DivisionEquipment => [.Holding, .Vacant, .Designs]
         .LeaderTraitValues | .LeaderSkillValues => [.Words, .Modifiers]
+        .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [part for part in facts.intelligence.COUNTRY_PARTS]
         _ => []
     }
 }

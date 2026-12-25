@@ -1,0 +1,171 @@
+/// The views of this family: that each is declared well, and what they work out of made answers.
+namespace views.intelligence
+
+const HOUR: i32 = 43_808_760
+/// An answer with these rows, each with its key and all of its figures.
+fn made_answer(columns: u64, rows: [((u64, u64), Vec<facts.kit.Figure>)]) -> facts.kit.Answer {
+    let decimals: Vec<u8> = Vec.filled(columns, 0u8)
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: HOUR }, decimals)
+    for row in rows {
+        answer.keys.push(facts.kit.RowKey { high: row.0.0, low: row.0.1 })
+        for at in 0..columns { answer.push(at, row.1[at].clone()) }
+    }
+    answer
+}
+fn whole(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
+fn in_part(count: i64) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(count), value.Reason.of("late"), .Partial) }
+fn unknown_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+/// What a figure or a text says: itself, `~` before one that is known in part, or why there is none.
+fn figure_said(own: value.Value<value.number.Fixed>) -> str {
+    match own {
+        .Known(x) => "$x"
+        .Part { value: x, .. } => "~$x"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn words_said(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn maybe_said(own: Option<value.Value<value.Text>>) -> str { if own is .Some(text) { words_said(text) } else { "" } }
+fn made_options(view: IntelligenceView, given: [(str, settings.widgets.OptionValue)]) -> views.shared.Options {
+    let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    for own in given { let _ = chosen.insert(own.0.clone(), own.1.clone()) }
+    views.shared.Options.of(view.sheet(), chosen) catch { failure => { assert failure.detail == ""; views.shared.Options.defaults([]) } }
+}
+
+test "every view of intelligence is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in INTELLIGENCE_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}")
+    }
+    assert met.contains("decryption/matrix") && met.contains("raid-tally/lines") && met.contains("who-spies-on-whom/pairs")
+    // Without a number at first all countries are shown.
+    assert made_options(.AgencyComparison, []).count(views.shared.TOP) is .None && made_options(.NetworkCoverage, []).count(views.shared.TOP) == .Some(10)
+    assert made_options(.NetworkCoverage, []).choice(NETWORK_MEASURE) == "covered" && made_options(.AgencyComparison, []).choice(RANK) == "defense"
+}
+
+test "a level that is a number has two places, and any other text stays" {
+    assert words_said(padded_level(fixed_words("3.5"))) == "3.50" && words_said(padded_level(fixed_words("Level 3"))) == "Level 3"
+    assert words_said(padded_level(value.not_recorded(value.Reason.of("gone")))) == "gone"
+}
+
+test "an agency's levels are found by the words of their upgrades and put into the tree" {
+    let never: facts.kit.Figure = .None { remark: .NotApplicable, why: "not so" }
+    // Level 2 with its hour, level 3 in work, and a level of another country.
+    let answer = made_answer(4, [(((1 << 32) | 2, 77), [.Known(1), .Known(2), .Known(500), never.clone()]), (((1 << 32) | 3, 77), [.Known(1), .Known(3), never.clone(), .Known(600)]), (((5 << 32) | 1, 77), [.Known(5), .Known(1), .Known(700), never.clone()])])
+    let (branch, upgrade) = (answer.word("branch_y"), answer.word("upgrade_x"))
+    for _ in 0..3u64 {
+        answer.ids.push(branch)
+        answer.ids.push(upgrade)
+    }
+    let seen = SeenLevels.of(answer, 1)
+    assert seen.upgrades.len() == 1 && seen.unnamed is .None
+    // Nobody saw the first level being reached.
+    let levels = seen.upgrades[0].levels()
+    assert levels.len() == 2 && levels[0].is_absent() && levels[1] == value.Value.Known(500i32)
+    let work = WorkingUpgrade { branch: "branch_y", upgrade: "upgrade_x", level: whole(3), done: whole(10), cost: whole(30), left: whole(20) }
+    let branches: Vec<widget.upgrades.Branch> = [widget.upgrades.Branch { key: "branch_y", name: fixed_words("Branch"), upgrades: [widget.upgrades.Upgrade { key: "upgrade_z", name: fixed_words("Other"), levels: 1, held: .Levels([]) }] }]
+    hold_upgrades(mut branches, seen, .Some(work))
+    assert branches.len() == 1 && [own.key.clone() for own in branches[0].upgrades] == ["upgrade_z", "upgrade_x"] && branches[0].upgrades[1].levels == 3
+    let .Some(running) = branches[0].upgrades[1].work else { assert false; return }
+    assert running.started == value.Value.Known(600i32) && running.level == value.Value.Known(3u32) && running.unit == "Days"
+}
+
+test "a level that nobody can name makes the empty upgrades unknown" {
+    let answer = made_answer(4, [((1 << 32, (1 << 63) | 4), [.Known(1), .Known(1), facts.kit.Figure.missing("refused"), facts.kit.Figure.missing("refused")])])
+    let said = answer.say(.NotRecorded, value.Reason.of("refused"))
+    answer.ids.push(.Said(said))
+    answer.ids.push(.Said(said))
+    let seen = SeenLevels.of(answer, 1)
+    let branches: Vec<widget.upgrades.Branch> = [widget.upgrades.Branch { key: "b", name: fixed_words("B"), upgrades: [widget.upgrades.Upgrade { key: "u", name: fixed_words("U"), levels: 1, held: .Levels([]) }] }]
+    hold_upgrades(mut branches, seen, .None)
+    assert seen.upgrades.is_empty() && branches[0].upgrades[0].held == widget.upgrades.Held.NotRecorded(value.Reason.of("refused"))
+}
+
+/// Country 1 has two operatives in 3 and one nobody knows where; 3 has four in 1.
+fn made_pairs() -> facts.kit.Answer { made_answer(1, [((1, 3), [.Known(2)]), ((1, facts.intelligence.UNKNOWN_TARGET), [.Known(1)]), ((3, 1), [.Known(4)])]) }
+test "a country is as busy as the spies on both of its sides" {
+    let pairs = made_pairs()
+    let traffic = spy_traffic(pairs)
+    assert figure_said(traffic_at(traffic, 1)) == "7" && figure_said(traffic_at(traffic, 3)) == "6" && figure_said(traffic_at(traffic, 9)) == "0"
+    assert pair_row(pairs, 1, 3) == .Some(0) && pair_row(pairs, 1, facts.intelligence.UNKNOWN_TARGET) == .Some(1) && pair_row(pairs, 3, 1) == .Some(2) && pair_row(pairs, 3, 9) is .None
+    assert pairs_with(pairs, .Some([3])) == [0, 2] && pairs_with(pairs, .None) == [0, 1, 2] && pairs_with(pairs, .Some([])).is_empty()
+}
+
+test "both counts of a country's raids stand in one bar" {
+    // 1: five launched, two succeeded. 3: one launched. 4: one succeeded, launched where nobody saw it.
+    let tallies = raid_tallies(made_answer(1, [((1, 0), [.Known(5)]), ((1, 1), [.Known(2)]), ((3, 0), [.Known(1)]), ((4, 1), [.Known(1)])]))
+    assert [tally.slot for tally in tallies] == [1u32, 3, 4] && [tally.has_launched for tally in tallies] == [true, true, false] && [tally.has_succeeded for tally in tallies] == [true, false, true]
+    assert figure_said(other_launched(tallies[0].launched, tallies[0].succeeded)) == "3" && figure_said(other_launched(tallies[2].launched, tallies[2].succeeded)) == "0"
+    assert figure_said(other_launched(in_part(5), whole(2))) == "~3" && figure_said(other_launched(whole(5), unknown_figure("gone"))) == "gone"
+    assert maybe_said(raid_readout(tallies[0])) == "2 / 5"
+    let (_, both) = raid_look("both")
+    let (_, launched) = raid_look("launched")
+    assert both == "Raids Launched and Succeeded" && launched == "Raids Launched"
+}
+
+fn made_cipher(key: str, state: facts.intelligence.CipherState, owner: u32, percent: i64, broke: i64) -> CipherRow {
+    let who = widget.meter.Who { name: fixed_words("Country $owner") }
+    CipherRow { key: key.clone(), state, owner, who: who.clone(), target: who, progress: whole(percent), status: fixed_words(state.word()), note: .None, short: .None, names: ("Country $owner", key.clone()), started: fixed_words("then"), broke: whole(broke) }
+}
+test "ciphers stand by how they are, the furthest first, and the broken ones by country" {
+    let rows = [made_cipher("a", .Broken, 1, 100, 500), made_cipher("b", .Decrypting, 2, 40, 0), made_cipher("c", .Broken, 3, 100, 900), made_cipher("d", .Broken, 1, 100, 700), made_cipher("e", .Decrypting, 4, 60, 0)]
+    rows.sort_by({ a, b => cipher_order(a, b) })
+    let meters = cipher_meters(rows)
+    assert [meter.key.text.clone() for meter in meters] == ["decrypting", "e", "b", "broken", "c", "d", "a"]
+    let .Heading { count, caption } = meters[0].of else { assert false; return }
+    assert maybe_said(count) == "2" && maybe_said(caption) == "3 Broken"
+    assert meters[5].of is .Chip { .. } && meters[1].of is .Meter { .. }
+}
+test "a broken cipher tells of its bonus, any other of its amounts" {
+    assert maybe_said(cipher_note(.Broken, whole(1), .None, whole(9))) == "1 Bonus Day" && maybe_said(cipher_note(.Broken, unknown_figure(""), .Some(fixed_words("3 / 9")), whole(9))) == "3 / 9"
+    assert maybe_said(cipher_note(.Paused, whole(5), .None, unknown_figure("no rules"))) == "no rules" && cipher_note(.Paused, whole(5), .None, whole(9)) is .None
+}
+test "the hours of a cipher are told as days" {
+    let day = value.date.format_day(HOUR)
+    let none: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of("not broken"))
+    let told = dated_facts([.Figure { label: "Started", figure: in_part(HOUR.to_i64()), format: .Integer }, .Figure { label: "Broken", figure: none, format: .Integer }, .Text { label: "Status", text: fixed_words("Paused") }])
+    assert told.len() == 2 && told[0] == widget.matrix.CellFact.Text { label: "Started", text: fixed_words("By $day") } && words_said(day_of(whole(HOUR.to_i64()))) == day
+}
+
+test "coverage is told by the column that the options ask for" {
+    assert network_column("covered", "controlled") == (facts.intelligence.COVERED_CONTROLLED, "States Covered") && network_column("strength", "core") == (facts.intelligence.STRENGTH_CORE, "Strength")
+    assert network_column("strongest", "core") == (facts.intelligence.STRONGEST, "Strongest State")
+    let told = percent_facts([.Figure { label: "Strongest State", figure: whole(5), format: .Integer }, .Figure { label: "Core States", figure: whole(5), format: .Integer }], ["Strongest State"])
+    assert told[0] == widget.matrix.CellFact.Figure { label: "Strongest State", figure: whole(5), format: .RecordedPercent(1) } && told[1] == widget.matrix.CellFact.Figure { label: "Core States", figure: whole(5), format: .Integer }
+}
+
+/// One row of the log of operations. `start`, `days`: nothing for -1.
+fn made_operation(state: facts.intelligence.OperationState, prepared: facts.kit.Figure, start: i64, days: i64, phases: i64, phase: i64) -> facts.kit.Answer {
+    let or_nothing: Vec<facts.kit.Figure> = [if count < 0 { .Nothing } else { .Known(count) } for count in [start, days, phases, phase]]
+    let answer = made_answer(9, [((0, 0), [.Known(HOUR.to_i64()), .Known(1), facts.kit.Figure.missing("nobody"), prepared.clone(), or_nothing[0].clone(), or_nothing[1].clone(), .Nothing, or_nothing[2].clone(), or_nothing[3].clone()])])
+    answer.ids.push(.Nothing)
+    answer.ids.push(.Number(std.arena.Ordinal.index(state)))
+    answer.ids.push(.Nothing)
+    answer
+}
+test "an operation says how far it is" {
+    let ready: facts.kit.Figure = .None { remark: .NotApplicable, why: "Not preparing" }
+    let began = HOUR.to_i64() - 49
+    assert words_said(operation_progress(made_operation(.Running, ready, began, 30, 3, 1), 0, HOUR)) == "27 days left"
+    assert words_said(operation_progress(made_operation(.Running, ready, began, 2, 3, 1), 0, HOUR)) == "0 days left" && words_said(operation_progress(made_operation(.Running, ready, -1, 2, 3, 1), 0, HOUR)) == "Execution progress was not recorded"
+    assert words_said(operation_progress(made_operation(.Preparing, .Known(40), -1, -1, -1, -1), 0, HOUR)) == "40% prepared"
+    assert words_said(operation_progress(made_operation(.Completed, ready, began, 1, 3, -1), 0, HOUR)) == "1 day" && words_said(operation_progress(made_operation(.Ended, ready, -1, -1, -1, -1), 0, HOUR)) == "Ended before starting execution"
+    let running = operation_tips(made_operation(.Running, ready, began, 30, 3, 1), 0, HOUR)
+    assert [tip.label.clone() for tip in running] == ["Started", "Phases"] && running[1] == widget.table.TipLine.words("Phases", fixed_words("Phase 1 of 3"))
+    let over = operation_tips(made_operation(.Completed, ready, began, 30, 3, -1), 0, HOUR)
+    assert [tip.label.clone() for tip in over] == ["Started", "Completed", "Phases"] && over[2] == widget.table.TipLine.words("Phases", fixed_words("3 phases"))
+}
+test "a raid says how long it has been preparing" {
+    assert words_said(raid_preparation(whole(50), false)) == "2 days preparing" && words_said(raid_preparation(whole(1), true)) == "1 hour prepared" && words_said(raid_preparation(unknown_figure("lost"), true)) == "lost"
+}
+test "the rows of a page stand with the newest last, and are named by where they are in the answer" {
+    let row = facts.kit.PageRow { position: 6, run: 0, row: 6, born: HOUR, id: 6, first: 0, count: 1, amended: .None }
+    let page = facts.kit.Page { answer: made_answer(1, []), rows: [row, facts.kit.PageRow { position: 5, row: 5, id: 5, first: 1, ..row }], total: 10, bounded: false, gaps: [], reasons: [], light: .Lit }
+    assert [own.id for own in page_rows(page)] == [5u64, 6] && page_places(page_rows(page)) == [1, 0]
+}

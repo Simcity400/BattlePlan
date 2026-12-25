@@ -201,6 +201,22 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .Factories => facts.shared.factories(tables, desk, ask.at)
         .Holders { by_look } => facts.shared.holders(of_line.tenures, ask.at, by_look)
         .StatPanels => facts.shared.stat_panels(ask.at)
+        .Agencies => facts.intelligence.agencies(tables, desk, ask.at)
+        .AgencyUpgradeDefinitions => facts.intelligence.upgrade_definitions(ask.at)
+        .NetworkCoverage => facts.intelligence.coverage(tables, ask.at)
+        .OperativePairs => facts.intelligence.operative_pairs(tables, desk, ask.at)
+        .Operatives => facts.intelligence.operatives(tables, desk, ask.at)
+        .Raids => drawn_rows(tables, found, entries[place], ask)
+        .Doctrine => facts.research.doctrine(tables, desk, ask.at, ask.which)
+        .DoctrineFolders => facts.research.doctrine_folders(ask.at)
+        .ResearchFolders => facts.research.research_folders(ask.at)
+        .ResearchSlots => facts.research.research_slots(tables, desk, ask.at, ask.which)
+        .AgencyUpgrades | .Decryption | .Projects | .ProjectNames | .Technologies => {
+            let .Some(own) = found_answer(tables, desk, found, entries[place], ask) else { return not_ready(ask) }
+            own
+        }
+        // Logs are asked for their pages, histories for their spans.
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => return not_ready(ask)
     }
     answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
     if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
@@ -315,6 +331,22 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             .Factories => facts.shared.factories_names(desk, answer, unnamed)
             .Holders { .. } => facts.shared.holders_names(answer, unnamed)
             .StatPanels => facts.shared.stat_panels_names(answer, unnamed)
+            .Agencies => facts.intelligence.agency_names(tables, desk, answer, unnamed)
+            .AgencyUpgradeDefinitions => facts.intelligence.definition_names(answer, unnamed)
+            .AgencyUpgrades => facts.intelligence.agency_upgrade_names(answer, unnamed)
+            .Decryption => facts.intelligence.cipher_names(answer, unnamed)
+            .OperationsLog => facts.intelligence.operation_names(answer, unnamed)
+            .OperativePairs => facts.intelligence.operative_pair_names(desk, answer, unnamed)
+            .Operatives => facts.intelligence.operative_names(tables, desk, answer, unnamed)
+            .RaidLog => facts.intelligence.raid_names(answer, unnamed)
+            .Doctrine => facts.research.doctrine_names(answer, unnamed)
+            .DoctrineFolders => facts.research.doctrine_folder_names(answer, unnamed)
+            .ResearchFolders => facts.research.research_folder_names(answer, unnamed)
+            .ProjectNames => facts.research.project_definition_names(answer, unnamed)
+            .Projects => facts.research.project_names(tables, answer, unnamed)
+            .ResearchSlots => facts.research.research_slot_names(answer, unnamed)
+            .Technologies => facts.research.technology_names(answer, unnamed)
+            .NetworkCoverage | .Raids | .ResearchHistory | .ProjectHistory => facts.kit.Names.of(0, 0)
         }
         book.take_in(move names, unnamed.len(), answer.at, tables.held_with(known.of[own].names))
     }
@@ -374,6 +406,19 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
+        .Agencies => [facts.intelligence.agency_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .OperativePairs => [facts.intelligence.operative_pair_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Operatives => [facts.intelligence.operative_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Doctrine => [facts.research.doctrine_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .Projects => [facts.research.project_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .ResearchSlots => [facts.research.research_slot_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .AgencyUpgradeDefinitions => [facts.intelligence.definition_key(answer, row.to_u64()) for row in rows]
+        .AgencyUpgrades => [facts.intelligence.agency_upgrade_key(answer, row.to_u64()) for row in rows]
+        .NetworkCoverage | .Decryption => [facts.intelligence.pair_key(answer.keys[row.to_u64()]) for row in rows]
+        .DoctrineFolders | .ResearchFolders => [facts.research.folder_key(answer, row.to_u64()) for row in rows]
+        .ProjectNames | .Technologies => [facts.research.numbered_key(answer.keys[row.to_u64()]) for row in rows]
+        .Raids => [slot_key(answer, row.to_u64()) for row in rows]
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => []
         .EventChoices | .Decisions | .Feed => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }

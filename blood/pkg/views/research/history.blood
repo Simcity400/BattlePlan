@@ -1,0 +1,253 @@
+/// The research of a country over time: a lane for each research slot, with what it worked on from when until when.
+namespace views.research
+
+fn research_history_sheet() -> views.shared.Sheet {
+    let by_category = views.shared.Offer { name: views.shared.BY_CATEGORY.clone(), label: "Colour By Category", kind: .Toggle { default: false } }
+    views.shared.Sheet {
+        kind: "research", view: "default", title: "Research History", label: "Timeline", family: .Timeline
+        offers: [views.shared.country_option(), research_folders_option(), by_category, views.shared.window_option(views.shared.WHOLE_TIME), views.shared.legend_option().shown(views.shared.on(views.shared.BY_CATEGORY)), views.shared.hidden_option()]
+        prompt: research_prompt()
+    }
+}
+priv const TECHNOLOGIES_NAME: str = "research.technologies"
+priv const NOT_READ: str = "Research progress was not recorded"
+priv const NO_OUTCOME_TOLD: str = "Outcome not recorded"
+
+/// The slots of a country at the hour itself: which there are, and how far those are that work on something.
+struct SlotsNow { open: Vec<u32>, progress: Map<u32, value.Value<value.number.Fixed>> }
+fn slots_now(on: views.shared.Ground, options: views.shared.Options, work: views.shared.Work) -> SlotsNow {
+    let now = SlotsNow { open: [], progress: Map.new() }
+    let .Ok(answer) = work.answer_or_why(SLOTS_ASK) else { return now }
+    let slots = on.world.slots(options.country(views.shared.COUNTRY) ?? "")
+    for row in rows_with(answer, slots, 0) {
+        let state = facts.research.slot_state(answer, row.to_u64())
+        if state is .Unread { continue }
+        let slot = answer.keys[row.to_u64()].low.to_u32()
+        if !now.open.contains(slot) { now.open.push(slot) }
+        let done = answer.figure(facts.research.SLOT_PROGRESS, row.to_u64())
+        if state is .Researching && done.figure() is .Some(_) { let _ = now.progress.insert(slot, done) }
+    }
+    now
+}
+
+/// A reading of a slot, and the hour in which it was read, if that is known.
+@derive(Copy)
+struct SlotRead { reading: facts.research.SlotReading, hour: Option<i32> }
+/// A research slot of a country. `every`: all hours in which it worked on something, also on what is not shown. `runs`: what is shown of
+/// that. `open`: since when it is there. `now`: what it works on.
+struct SlotPast { slot: u32, runs: Vec<Clipped>, every: Vec<(i32, i32)>, open: Vec<Clipped>, reads: Vec<Stretch<SlotRead>>, now: Option<i64> }
+/// The country's slots, by number. `watched`: the hours in which the recorder watched the country. `works`: every piece of research, in the
+/// order of its slot and its first hour.
+struct ResearchPast { journal: Journal, works: Vec<facts.kit.Span>, watched: Vec<(i32, i32)>, slots: Vec<SlotPast> }
+priv fn slot_place(mut slots: Vec<SlotPast>, slot: u32) -> u64 {
+    let at = slots.find_index({ own => own.slot == slot }) ?? slots.len()
+    if at == slots.len() { slots.push(SlotPast { slot, runs: [], every: [], open: [], reads: [], now: .None }) }
+    at
+}
+/// What the history says of the followed country. One pass over it, in which the spans of all others are dropped by their keys.
+fn research_past(spans: [facts.kit.Span], follower: Follower) -> ResearchPast {
+    let own: Vec<facts.kit.Span> = [span for span in spans if follower.has(facts.research.spot_holder(span.key))]
+    let past = ResearchPast { journal: Journal.new(), works: [], watched: [], slots: [] }
+    for span in across_loads(shown_from(own, follower.first)) {
+        past.journal.note(span)
+        match facts.research.spot(span.key) {
+            .Run { .. } => past.works.push(span)
+            .Ended { .. } => {}
+            .Covered { holder, member } => {
+                let parts = follower.clip(span, holder)
+                if member == facts.research.HOLDER_MEMBER { for part in parts { past.watched.push((part.start, part.last(follower.hour))) } } else {
+                    let at = slot_place(mut past.slots, member)
+                    for part in parts { past.slots[at].open.push(part) }
+                }
+            }
+            .Read { holder, slot } => {
+                let .Some(reading) = facts.research.SlotReading.of(span.lane) else { continue }
+                let read = SlotRead { reading, hour: if span.held_before { .None } else { .Some(span.start) } }
+                let at = slot_place(mut past.slots, slot)
+                for part in follower.clip(span, holder) { past.slots[at].reads.push(Stretch { first: part.start, last: part.last(follower.hour), of: read }) }
+            }
+        }
+    }
+    past.watched.sort()
+    past
+}
+/// The slot that a piece of research was in, and the country's slot of it.
+fn work_place(span: facts.kit.Span) -> (u32, u32) { if facts.research.spot(span.key) is .Run { holder, slot } { (slot, holder) } else { (0, 0) } }
+
+/// What stands in the hours in which a slot worked on nothing, when they all have one cause: it was idle, it was not there yet, or it is
+/// gone. `every`: the hours in which it did something, `watched`: those in which the country was watched, `gaps`: those that nobody knows.
+fn blank_of(first: i32, hour: i32, open: [Clipped], every: [(i32, i32)], watched: [(i32, i32)], gaps: [(i32, i32)]) -> Option<str> {
+    let is_idle = open.any({ part => !without((part.start, part.last(hour)), every).is_empty() })
+    let filled: Vec<(i32, i32)> = every.to_vec()
+    for gap in gaps { filled.push(gap) }
+    for part in open { filled.push((part.start, part.last(hour))) }
+    filled.sort()
+    let outside: Vec<(i32, i32)> = [own for own in without((first, hour), filled) if own.0 <= own.1]
+    if is_idle { return if outside.is_empty() { .Some("Idle") } else { .None } }
+    let words: Option<str> = .None
+    for (from, to) in without((first, hour), filled) {
+        let opens_next = open.any({ part => !part.held_before && part.start == to.saturating_add(1) })
+        let closed_before = watched.any({ own => own.0 <= from && from <= own.1 }) && open.any({ part => closes_before(part, from) })
+        if opens_next == closed_before { return .None }
+        let own: str = if opens_next { "Not yet opened" } else { "Closed" }
+        if words is .Some(held) { if held != own { return .None } }
+        words = .Some(own)
+    }
+    words
+}
+priv fn closes_before(part: Clipped, hour: i32) -> bool { if part.end is .Some(end) { !part.unseen && end.saturating_add(1) == hour } else { false } }
+
+/// "Radar · 40%"
+fn researching(name: value.Value<value.Text>, progress: Option<str>) -> value.Value<value.Text> {
+    if progress is .Some(figure) { if name.measured() is .Some(text) { return value.relabelled(name, "${text.text()} \u{b7} $figure") } }
+    name.clone()
+}
+priv fn saved_words(units: i64) -> value.Value<value.Text> {
+    let days: Option<value.number.Fixed> = (try value.number.Fixed.from_i64(units, 5)).ok()
+    views.shared.banked_days(if days is .Some(own) { .Some(value.Value.Known(own)) } else { .None })
+}
+/// What the last of these readings that touches some hours says of saved days.
+priv fn saved_in(reads: [Stretch<SlotRead>], from: i32, to: i32) -> value.Value<value.Text> {
+    for back in 0..reads.len() {
+        let read = reads[reads.len() - 1 - back]
+        if read.first > to || read.last < from { continue }
+        if read.of.reading is .Saved(units) { return saved_words(units) }
+    }
+    views.shared.banked_days(.None)
+}
+
+/// What the timeline is drawn with beside the past itself.
+priv struct HistoryLooks { by_category: bool, picks: Option<views.shared.Picks>, names: Numbered, now: SlotsNow, hour: i32 }
+/// In a frame: nothing until something of some country's research begins, ends or is read; then a pass over the history, in which only this
+/// country's spans are looked at closer, and its runs. Technologies are named once.
+fn research_history(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    let follower = followed_country(options, on, mut work)?
+    work.has_countries(on)
+    let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
+    let past = research_past(work.spans(0)?.spans, follower)
+    let gaps = gaps_from(work.spans(0)?, follower.first)
+    let wanted: Vec<u64> = [facts.research.technology_of(span.id) for span in past.works]
+    let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
+    let looks = HistoryLooks { by_category: options.toggle(views.shared.BY_CATEGORY), picks, names, now: slots_now(on, options, work), hour: follower.hour }
+    for slot in looks.now.open { let _ = slot_place(mut past.slots, slot) }
+    let used = deal_works(mut past, follower, looks)
+    let spec = widget.timeline.TimelineSpec { first: follower.first, gaps }
+    if looks.by_category { spec.legend = category_words(on, used, mut work)? }
+    let dark: Vec<(i32, i32)> = [(gap.first, gap.last ?? follower.hour) for gap in spec.gaps]
+    past.slots.sort_by_key { slot => slot.slot }
+    let (lanes, runs): (Vec<widget.timeline.Lane>, Vec<widget.timeline.Run>) = ([], [])
+    for slot in past.slots { push_slot_lane(slot, past, looks, follower.first, dark, mut lanes, mut runs) }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+/// Gives each piece of research to its slot. Returns the folders of those that are shown.
+priv fn deal_works(mut past: ResearchPast, follower: Follower, looks: HistoryLooks) -> Vec<str> {
+    let used: Vec<str> = []
+    for i in 0..past.works.len() {
+        let span: facts.kit.Span = past.works[i]
+        let (slot, holder) = work_place(span)
+        let parts = follower.clip(span, holder)
+        if parts.is_empty() { continue }
+        let at = slot_place(mut past.slots, slot)
+        for part in parts { past.slots[at].every.push((part.start, part.last(follower.hour))) }
+        if parts.any({ part => part.end is .None }) && past.journal.status(span.id) is .InProgress { past.slots[at].now = .Some(span.id) }
+        let folder = looks.names.text(facts.research.TECHNOLOGY_FOLDER_KEY, facts.research.technology_of(span.id))
+        if !is_in_folders(looks.picks, folder) { continue }
+        if folder is .Some(key) { if key.measured() is .Some(text) { if !used.any({ own => own == text.text() }) { used.push(text.text().to_owned()) } } }
+        for part in parts { past.slots[at].runs.push(part) }
+    }
+    used
+}
+priv fn is_used(used: [str], folder: str) -> bool { used.any({ own => own == folder }) }
+/// The legend of the colours: a word for each folder that is shown, in the order of the folders.
+priv fn category_words(on: views.shared.Ground, used: [str], mut work: views.shared.Work) -> Vec<widget.timeline.LegendWord> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_told = work.answer_or_why(FOLDERS_ASK) is .Ok(_)
+    if used.is_empty() || !is_told { return [] }
+    let folders = work.answer(FOLDERS_ASK)?
+    let rows: Vec<u32> = [row.to_u32() for row in 0..folders.keys.len() if is_used(used, facts.research.folder_key(folders, row))]
+    let names = views.shared.Work.names(on, mut work, FOLDERS_ASK, rows)?
+    let words: Vec<widget.timeline.LegendWord> = []
+    for place in 0..rows.len() {
+        let paint: Option<widget.core.Paint> = if names.paints[0][place] is .Some(own) { views.shared.data_paint(.Some(views.shared.paint_of(own))) } else { .None }
+        if names.texts[0][place] is .Some(label) { words.push(widget.timeline.LegendWord { label: label.clone(), paint }) }
+    }
+    words
+}
+
+/// The lane of a slot with everything on it.
+priv fn push_slot_lane(slot: SlotPast, past: ResearchPast, looks: HistoryLooks, first: i32, gaps: [(i32, i32)], mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>) {
+    let hour = looks.hour
+    let key = value.RowKey.of("slot:${slot.slot}")
+    let every = slot.every.clone()
+    every.sort()
+    let lane = widget.timeline.Lane { key: key.clone(), name: plain_words("Slot ${slot.slot.to_u64() + 1}") }
+    say_now(mut lane, slot, looks, !every.is_empty())
+    // The hours in which it was there and worked on nothing; those that go on have no end.
+    let idle: Vec<(i32, Option<i32>)> = []
+    for part in slot.open { for (from, to) in without((part.start, part.last(hour)), every) { if from <= to { idle.push((from, if part.end is .None && to >= hour { .None } else { .Some(to) })) } } }
+    let filled = every.clone()
+    for own in idle { filled.push((own.0, own.1 ?? hour)) }
+    filled.sort()
+    // With some of them left out nothing can be said of the hours between the others.
+    if slot.runs.len() >= every.len() { if blank_of(first, hour, slot.open, filled, past.watched, gaps) is .Some(words) { lane.blank = .Some(plain_words(words)) } }
+    lanes.push(lane)
+    for (from, to) in idle {
+        let run = widget.timeline.Run { lane: key.clone(), id: "idle@$from", start: from, end: to, label: .Some(plain_words("Idle")), tone: .Some(.Outline) }
+        let saved = saved_in(slot.reads, from, to ?? hour)
+        if saved is .Known(_) { run.facts = [("Saved progress", saved)] }
+        runs.push(run)
+    }
+    let shown = slot.runs.clone()
+    shown.sort_by_key { run => (run.start, run.id, run.key) }
+    let reads: Vec<Stretch<SlotRead>> = [read for read in slot.reads if !(read.of.reading is .Saved(_))]
+    for at in 0..shown.len() { push_research(shown[at], at, key, reads, past.journal, looks, mut runs) }
+    for part in slot.open { if !part.held_before { runs.push(widget.timeline.Run { lane: key.clone(), id: "opened@${part.start}", start: part.start, end: .Some(part.start), shape: .Event, label: .Some(plain_words("Opened")) }) } }
+}
+/// The second line of a lane: what the slot works on now, or that it is idle, or gone.
+priv fn say_now(mut lane: widget.timeline.Lane, slot: SlotPast, looks: HistoryLooks, has_worked: bool) {
+    if slot.now is .Some(id) {
+        let technology = facts.research.technology_of(id)
+        let name = looks.names.name(technology)
+        let progress: Option<str> = if looks.now.progress.get_cloned(slot.slot) is .Some(done) { progress_words(done) } else { .None }
+        lane.sub = .Some(researching(name, progress))
+        lane.sub_name = .Some(name)
+        lane.sub_icon = looks.names.art(technology)
+        return
+    }
+    if slot.open.any({ part => part.end is .None }) {
+        let saved = saved_in(slot.reads, looks.hour, looks.hour)
+        lane.sub = .Some(if saved is .Known(days) { plain_words("Idle \u{b7} ${days.text()}") } else { plain_words("Idle") })
+        return
+    }
+    lane.sub = .Some(plain_words(if has_worked { "Closed" } else { "No Research Recorded" }))
+}
+priv fn status_words(status: ResearchStatus) -> value.Value<value.Text> { match status { .InProgress => plain_words("In Progress"), .Completed => plain_words("Completed"), .Switched => plain_words("Switched"), .Untold => no_words(NO_OUTCOME_TOLD) } }
+/// A piece of research, cut where its readings change while it is still in work. `shade`: its place on the lane, by which two that follow each
+/// other look different.
+priv fn push_research(run: Clipped, shade: u64, lane: value.RowKey, reads: [Stretch<SlotRead>], journal: Journal, looks: HistoryLooks, mut runs: Vec<widget.timeline.Run>) {
+    let technology = facts.research.technology_of(run.id)
+    let status = journal.status(run.id)
+    let is_moment = run.end == .Some(run.start)
+    let paint: Option<widget.core.Paint> = if looks.by_category && (status is .Completed | .InProgress) { looks.names.paint(technology) } else { .None }
+    let tone: widget.timeline.RunTone = if looks.by_category || run.end is .None { .Full } else if shade % 2 == 0 { .Light } else { .Lighter }
+    let (name, art, folder) = (looks.names.name(technology), looks.names.art(technology), looks.names.text(facts.research.TECHNOLOGY_FOLDER, technology))
+    let none: Vec<Stretch<SlotRead>> = []
+    for piece in pieces(run.start, run.end, if status is .InProgress && !is_moment { reads } else { none.view_of() }, looks.hour) {
+        let told: Vec<(str, value.Value<value.Text>)> = [("Status", status_words(status))]
+        if folder is .Some(own) { told.push(("Category", own.clone())) }
+        if piece.reading is .Some(read) {
+            told.push(("Progress", if read.reading is .Progress(part) { thousandths_words(part) } else { no_words(NOT_READ) }))
+            if read.hour is .Some(hour) { told.push(("Read", plain_words(value.date.format_day(hour)))) }
+        }
+        if journal.took(run.id) is .Some(days) { told.push(("Took", plain_words(value.format.counted(days.to_i64(), "day", "days")))) }
+        if status is .Completed { if journal.origin(run.id) is .Some(origin) { told.push(("Started in", plain_words("Slot ${origin.1.to_u64() + 1}"))) } }
+        runs.push(widget.timeline.Run {
+            lane: lane.clone(), id: "${run.key}@${piece.start}#${run.id}", start: piece.start, end: piece.end, shape: if is_moment { .Event } else { .Bar }, label: .Some(name.clone()), tone: .Some(tone), paint, icon: art.clone()
+            since: if piece.is_first && run.held_before { .HeldBefore } else { .Seen }, until: if piece.is_last && run.unseen { .Unseen } else { .Seen }, facts: told
+        })
+    }
+}
+priv fn thousandths_words(part: i64) -> value.Value<value.Text> {
+    if (try value.number.Fixed.from_i64(part, 3)) is .Ok(percent) { if progress_words(.Known(percent)) is .Some(words) { return plain_words(words) } }
+    no_words(NOT_READ)
+}

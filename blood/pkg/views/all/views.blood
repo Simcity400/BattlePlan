@@ -4,30 +4,40 @@ namespace views.all
 
 @derive(Copy, Eq)
 pub enum View {
+    Intelligence(views.intelligence.IntelligenceView)
+    Research(views.research.ResearchView)
     Shared(views.shared.SharedView)
 }
 
 /// All of them, family by family. `Views` has them in their order.
 pub fn every_view() -> Vec<View> {
     let all: Vec<View> = []
+    for view in views.intelligence.INTELLIGENCE_VIEWS { all.push(.Intelligence(view)) }
+    for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
 /// What the view says of itself. It is made at each call: ask `Views` for it.
 pub fn View.sheet(view: View) -> views.shared.Sheet {
     match view {
+        .Intelligence(own) => own.sheet()
+        .Research(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
 pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
+        .Intelligence(own) => own.ask(options, on, mut asks)
+        .Research(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
 pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
+        .Intelligence(own) => own.make(options, on, mut work)?
+        .Research(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }

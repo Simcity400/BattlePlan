@@ -1,0 +1,513 @@
+/// `research.projects`: the special projects of each country and how they stand. `research.project-history`: when each was worked on and how far
+/// it was. `research.project-names`: every project that the run has seen.
+///
+/// All three rest on `Projects` and need more than the hour, so they share one finding, `ProjectsFound`; the Rust app goes through the table for
+/// each.
+namespace facts.research
+
+const PROJECT_KIND: facts.kit.Field = facts.kit.PROJECTS.field("definition_id")
+const PROJECT_PROGRAM: facts.kit.Field = facts.kit.PROJECTS.field("program_reference")
+const PROJECT_STARTED: facts.kit.Field = facts.kit.PROJECTS.field("started")
+const PROJECT_PHASE: facts.kit.Field = facts.kit.PROJECTS.field("state.current_offset")
+const PROJECT_OPEN: facts.kit.Field = facts.kit.PROJECTS.field("state.not_completed")
+const PROJECT_DONE: facts.kit.Field = facts.kit.PROJECTS.field("state.prototype_progress")
+const PROJECT_FIELDS: [facts.kit.Field; 8] = [LINKED_TO, READ_AT, PROJECT_KIND, PROJECT_PROGRAM, PROJECT_STARTED, PROJECT_PHASE, PROJECT_OPEN, PROJECT_DONE]
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ProjectPhase { Running, Paused, Completed, Cancelled, Unknown }
+pub fn ProjectPhase.word(phase: ProjectPhase) -> str { match phase { .Running => "Running", .Paused => "Paused", .Completed => "Completed", .Cancelled => "Cancelled", .Unknown => "Unknown" } }
+
+/// A project as the game has it. `offset`: where in the game's object the state stands that it is in, one of the four below. `program`: the
+/// programme that works on it, or 0.
+@derive(Copy, Eq)
+pub struct ProjectState { pub offset: u32, pub is_started: bool, pub program: u64, pub is_open: bool, pub prototype: i32 }
+priv const OFFSET_ACTIVE: u32 = 0x18
+priv const OFFSET_COMPLETED: u32 = 0xe8
+priv const OFFSET_PAUSED: u32 = 0x168
+priv const OFFSET_CANCELLED: u32 = 0x1e8
+pub fn ProjectState.is_completed(state: ProjectState) -> bool { !state.is_open && state.offset == OFFSET_COMPLETED }
+pub fn ProjectState.phase(state: ProjectState) -> ProjectPhase {
+    if state.offset == OFFSET_ACTIVE { if state.is_started && state.program != 0 { .Running } else { .Cancelled } } else if state.offset == OFFSET_PAUSED { .Paused } else if state.offset == OFFSET_CANCELLED { .Cancelled } else if state.is_completed() { .Completed } else { .Unknown }
+}
+/// Whether anybody ever worked on it. The game lists the rest too.
+pub fn ProjectState.is_visible(state: ProjectState) -> bool { state.is_started || state.is_completed() || state.offset == OFFSET_CANCELLED }
+/// How much of it is done, in percent.
+pub fn ProjectState.progress(state: ProjectState) -> i32 { if state.is_completed() { 100 } else { std.num.min(std.num.max(state.prototype, 0), 100) } }
+priv fn state_in(table: facts.kit.TableAt, row: u32) -> ProjectState {
+    ProjectState {
+        offset: (table.number(PROJECT_PHASE, row) ?? 0).to_u32(), is_started: (table.number(PROJECT_STARTED, row) ?? 0) != 0, program: (table.number(PROJECT_PROGRAM, row) ?? 0).to_u64()
+        is_open: (table.number(PROJECT_OPEN, row) ?? 0) != 0, prototype: (table.number(PROJECT_DONE, row) ?? 0).to_i32()
+    }
+}
+
+/// A project that was completed already when the run first showed it, so that nobody saw it end.
+@derive(Copy, Eq, Ord, record.rows.Value)
+pub struct FoundProject { pub owner: u32, pub local: u32 }
+/// A definition that the run saw for the first time in this hour.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDefinition { pub id: u32, pub hour: i32 }
+/// `completed_before`: in their order. `definitions`: by number.
+@derive(Eq, record.rows.Value)
+pub struct ProjectsFound { pub spans: facts.kit.SpanRows, pub completed_before: Vec<FoundProject>, pub definitions: Vec<FoundDefinition> }
+pub fn ProjectsFound.nothing() -> ProjectsFound { ProjectsFound { spans: facts.kit.SpanRows.nothing(), completed_before: [], definitions: [] } }
+impl facts.sweep.Lasting for ProjectsFound {
+    fn name() -> str { "projects" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ProjectsFound, first: i32, through: i32) -> bool {
+        for at in 1..found.definitions.len() { if found.definitions[at].id <= found.definitions[at - 1].id { return false } }
+        for at in 1..found.completed_before.len() { if found.completed_before[at] <= found.completed_before[at - 1] { return false } }
+        facts.sweep.is_sound_history(found.spans, first, through) && found.definitions.all({ one => first <= one.hour && one.hour <= through })
+    }
+    fn memory(found: ProjectsFound) -> u64 { facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) + facts.sweep.list_bytes(found.completed_before) + facts.sweep.list_bytes(found.definitions) }
+}
+
+/// What was said last of a project in work: the lane of both of its spans, its definition and its reading.
+@derive(Copy, Eq)
+priv struct InWork { lane: u64, kind: i64, reading: i64 }
+/// The run once. Of `SliceReads` only the rows of `Projects`, in an hour only the projects that moved.
+pub struct ProjectSweep {
+    found: ProjectsFound
+    book: facts.sweep.SpanBook
+    holders: facts.sweep.Holders
+    in_work: Map<u64, InWork>
+    /// The projects that were shown already, and the definitions that were seen.
+    shown: Map<u64, bool>
+    kinds: Map<u32, bool>
+    due: i32
+}
+pub fn ProjectSweep.new() -> ProjectSweep { ProjectSweep { found: ProjectsFound.nothing(), book: facts.sweep.SpanBook.new(), holders: facts.sweep.Holders.nothing(), in_work: Map.new(), shown: Map.new(), kinds: Map.new(), due: std.i32.MAX } }
+pub fn ProjectSweep.found(mut sweep: ProjectSweep) -> ProjectsFound { std.mem.replace(mut sweep.found, ProjectsFound.nothing()) }
+impl facts.sweep.Sweep for ProjectSweep {
+    fn reads(_sweep: ProjectSweep) -> Vec<facts.kit.Field> {
+        let fields = PROJECT_FIELDS.to_vec()
+        fields.push(facts.kit.TAG_HOLDERS.rows())
+        fields
+    }
+    fn only(_sweep: ProjectSweep) -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.PROJECTS)] }
+    fn hour(mut sweep: ProjectSweep, mut past: facts.sweep.Past) {
+        sweep.note_kinds(past)
+        let is_elsewhere = sweep.holders.follow(past)
+        let dark = sweep.refused(past.tables)
+        // Nothing was known before the first hour of a run either.
+        let is_fresh = sweep.book.go_to(past.hour, dark) || past.whole
+        if dark is .Some(_) {
+            sweep.in_work = Map.new()
+            sweep.due = std.i32.MAX
+            return
+        }
+        let table: view facts.kit.TableAt = past.at(facts.kit.PROJECTS)
+        let keys: Vec<u64> = []
+        if is_fresh || is_elsewhere || past.moved(facts.kit.COUNTRY_LINKS) || sweep.due <= past.hour {
+            sweep.due = std.i32.MAX
+            for row in table.rows() { keys.push(table.key(row).low) }
+            for key in sweep.in_work.keys_view() { keys.push(key) }
+        } else {
+            for row in past.moves(facts.kit.PROJECTS).all() { keys.push(table.key(row).low) }
+            for owner in read_again(past, facts.kit.PROJECTS) { for row in rows_of(table, owner) { keys.push(table.key(row).low) } }
+        }
+        keys.sort()
+        keys.dedup()
+        for key in keys { sweep.place(past.tables, key, past.hour, is_fresh) }
+    }
+    /// A reading may be told before its hour has come.
+    fn wake(sweep: ProjectSweep) -> i32 { sweep.due }
+    fn remembers(_sweep: ProjectSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: ProjectSweep, through: i32) {
+        sweep.found.spans = sweep.book.finish(through)
+        sweep.found.completed_before.sort()
+        sweep.found.definitions.sort_by_key { one => one.id }
+    }
+}
+priv fn ProjectSweep.refused(sweep: ProjectSweep, tables: facts.kit.Tables) -> Option<str> {
+    if sweep.holders.refused is .Some(why) { return .Some(why.clone()) }
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.SLICE_READS, facts.kit.PROJECTS] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.refusal().why) }
+    }
+    .None
+}
+/// Every row that the projects of an owner ever have in the run. A row's key: the owner's number in the game times 2^32 and the project's.
+priv fn rows_of(table: facts.kit.TableAt, owner: u32) -> [u32] from { table } {
+    let first = owner.to_u64() << 32
+    table.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff })
+}
+/// The definitions are gathered in every hour in which the projects are whole, whoever holds their countries.
+priv fn ProjectSweep.note_kinds(mut sweep: ProjectSweep, past: facts.sweep.Past) {
+    let table: view facts.kit.TableAt = past.at(facts.kit.PROJECTS)
+    if !table.complete() { return }
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.PROJECTS)
+    let rows: Vec<u32> = if past.whole || moves.stood { table.rows() } else { moves.touched.clone() }
+    for row in rows {
+        let .Some(id) = facts.intelligence.fit_u32_in(table, PROJECT_KIND, row) else { continue }
+        if sweep.kinds.contains(id) { continue }
+        sweep.kinds.insert(id, true)
+        sweep.found.definitions.push(FoundDefinition { id, hour: past.hour })
+    }
+}
+/// Says how a project stands in this hour, when it is another way than was said last.
+priv fn ProjectSweep.place(mut sweep: ProjectSweep, tables: facts.kit.Tables, key: u64, hour: i32, is_fresh: bool) {
+    // The highest bit tells a reading from a project, so an owner that has it is left out.
+    if key & READING != 0 { return }
+    let now = sweep.standing(tables, key, hour)
+    let was = sweep.in_work.get_cloned(key)
+    let .Some(own) = now else {
+        if was is .Some(_) {
+            let _ = sweep.in_work.remove(key)
+            sweep.book.ended(key)
+            sweep.book.ended(READING | key)
+        }
+        return
+    }
+    if was == now { return }
+    let before = was ?? InWork { lane: own.lane, kind: -1, reading: -1 }
+    if before.lane != own.lane || before.kind != own.kind { sweep.book.holds(key, own.lane, own.kind, !is_fresh) }
+    if before.lane != own.lane || before.reading != own.reading { sweep.book.holds(READING | key, own.lane, own.reading, !is_fresh) }
+    sweep.in_work.insert(key, own)
+}
+/// A project in work, by the slot of its country, once its country was read. On the way it is noted when a project shows for the first time.
+priv fn ProjectSweep.standing(mut sweep: ProjectSweep, tables: facts.kit.Tables, key: u64, hour: i32) -> Option<InWork> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PROJECTS)
+    let row = table.find(0, key)?
+    let (owner, local) = ((key >> 32).to_u32(), key.to_u32())
+    let read = read_hour(tables, facts.kit.PROJECTS, owner)?
+    if read > hour { sweep.due = std.num.min(sweep.due, read); return .None }
+    let slot = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), owner)?
+    if !sweep.holders.held(slot) { return .None }
+    let state = state_in(table, row)
+    if state.is_visible() && !sweep.shown.contains(key) {
+        sweep.shown.insert(key, true)
+        if state.is_completed() { sweep.found.completed_before.push(FoundProject { owner, local }) }
+    }
+    let phase = state.phase()
+    if phase != .Running && phase != .Paused { return .None }
+    let reading = ProjectReading { progress: state.progress(), paused: phase == .Paused }
+    .Some(InWork { lane: (slot.to_u64() << 32) | local.to_u64(), kind: (table.number(PROJECT_KIND, row) ?? 0).to_u32().to_i64(), reading: reading.id() })
+}
+
+/// The spans of the history. One with `is_project_reading` of its key is a reading: its `id` is a `ProjectReading`. Of the others `id` is the
+/// definition. The lane of both is the country's slot times 2^32 and the project's number.
+pub fn is_project_reading(key: u64) -> bool { key & READING != 0 }
+priv const READING: u64 = 1 << 63
+@derive(Copy, Eq)
+pub struct ProjectReading { pub progress: i32, pub paused: bool }
+/// Below 256 stands the percentage with 128 on top, above it whether the work rests.
+priv const PERCENT_ON_TOP: i32 = 128
+pub fn ProjectReading.of(id: i64) -> Option<ProjectReading> {
+    let progress = (id & 0xff).to_i32() - PERCENT_ON_TOP
+    if progress < -100 || progress > 100 { .None } else { .Some(ProjectReading { progress, paused: id & 256 != 0 }) }
+}
+fn ProjectReading.id(reading: ProjectReading) -> i64 { (if reading.paused { 256 } else { 0 }) | (reading.progress + PERCENT_ON_TOP).to_i64() }
+
+pub fn project_history_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.project-history", version: 2, choices: "", shape: .History, title: "Special project history", columns: []
+        key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded"
+        missing: "An hour the recording does not cover, or covers with Projects, CountryLinks, SliceReads or who holds each tag not complete, ends every run unseen and is a gap in the history"
+    }
+}
+
+const HISTORY_REWARD: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("prototype_reward_handle")
+const HISTORY_OPTION: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("option_handle")
+const HISTORY_DATE: facts.kit.Field = facts.kit.PROJECT_HISTORY.field("date")
+const PROJECT_HOUR_FIELDS: [facts.kit.Field; 12] = [LINKED_TO, READ_AT, PROJECT_KIND, PROJECT_PROGRAM, PROJECT_STARTED, PROJECT_PHASE, PROJECT_OPEN, PROJECT_DONE, HISTORY_REWARD, HISTORY_OPTION, HISTORY_DATE, facts.intelligence.WORDS]
+pub fn project_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_desk(PROJECT_HOUR_FIELDS, facts.intelligence.COUNTRY_PARTS) }
+pub fn project_only() -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.PROJECTS), slices_of(facts.kit.PROJECT_HISTORY)] }
+const PROGRAM_SCIENTIST: facts.kit.Field = facts.kit.PROJECT_PROGRAMS.field("scientist")
+const CHARACTER_NAME: facts.kit.Field = facts.kit.CHARACTERS.field("token")
+const CHARACTER_SCRIPT: facts.kit.Field = facts.kit.CHARACTERS.field("name_token_id")
+/// The scientists are looked up only for the rows that are named: their tables move in nearly every hour, and no figure rests on them.
+pub const PROJECT_NAME_READS: [facts.kit.Field; 5] = [PROGRAM_SCIENTIST, CHARACTER_NAME, CHARACTER_SCRIPT, facts.intelligence.PORTRAITS, facts.intelligence.WORDS]
+
+/// The figures of a row: the owner's number in the game, the project's, that of its definition, the percent done, and the hour of its
+/// completion.
+pub const PROJECT_OWNER: u64 = 0
+pub const PROJECT_LOCAL: u64 = 1
+pub const PROJECT_DEFINITION: u64 = 2
+pub const PROJECT_PROGRESS: u64 = 3
+pub const PROJECT_COMPLETED: u64 = 4
+const PROJECT_DECIMALS: [u8; 5] = [0, 0, 0, 0, 0]
+/// The texts. Two pictures go with them: the project's and the scientist's.
+pub const PROJECT_STATE: u64 = 0
+pub const PROJECT_NAME: u64 = 1
+pub const PROJECT_SCIENTIST: u64 = 2
+pub const PROJECT_SPECIALIZATION: u64 = 3
+/// The ids of a row: its phase, or why the country has none; the definition's word (`facts.intelligence.told_word`); the tag of the country,
+/// whose own name and picture the project may have; and its programme.
+const PROJECT_IDS: u64 = 4
+/// Stands in `low` for the row of a country whose projects were not read.
+pub const NO_PROJECTS: u64 = std.u64.MAX
+
+/// Why the one row of a country without projects has none (`project_phase` is nothing).
+pub const PROJECTS_NOT_READ: str = "Special projects were not recorded at this date."
+priv const COMPLETION_DATE_MISSING: str = "The completion date was not recorded"
+priv const ALREADY_COMPLETE: str = "Already complete when the project was first recorded"
+priv const NO_SCIENTIST: str = "No scientist"
+priv const PROJECT_UNNAMED: str = "This project's name was not recorded"
+priv const SCIENTIST_UNNAMED: str = "This scientist's name was not recorded"
+/// What is said of references that are of no known type, here and in the window with details.
+pub const UNKNOWN_PROGRAM_REF: str = "The project program reference has an unknown native type"
+pub const UNKNOWN_SCIENTIST_REF: str = "The scientist reference has an unknown native type"
+/// The types of the references that are known: the lower half of each.
+priv const PROGRAM_REFERENCE: u32 = 83
+priv const CHARACTER_REFERENCE: u32 = 73
+priv const SCIENTIST_ROLE: u32 = 4
+
+pub fn projects_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if facts.intelligence.countries_refused(tables) is .Some(why) { return .Some(why) }
+    for (table, what) in [(facts.kit.COUNTRY_LINKS, "Countries are"), (facts.kit.SLICE_READS, "Special projects are"), (facts.kit.PROJECTS, "Special projects are")] {
+        let held: view facts.kit.TableAt = tables.at(table)
+        if !held.complete() { return .Some(held.stand.refused(what)) }
+    }
+    .None
+}
+/// A frame: the projects of the asked countries, when a table moved. The widgets show one country, the window with details one project:
+/// `Question { dataset: .Projects, which: .Keys([project_row(1, 62, 4)]) }`.
+pub fn projects(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: ProjectsFound, which: facts.kit.Which) -> facts.kit.Answer {
+    if projects_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, PROJECT_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, PROJECT_DECIMALS)
+    let owners = links_by_slot(tables.at(facts.kit.COUNTRY_LINKS))
+    let read: Vec<(u32, u32)> = []
+    // The rows of countries that nobody read come before all projects, as in the Rust app.
+    for slot in desk.holding().slots() {
+        if !which.takes_country(slot) || !desk.shows(slot) { continue }
+        let count = read.len()
+        let first = owners.view_of().partition_point({ own => own.0 < slot })
+        for place in first..owners.len() {
+            if owners[place].0 != slot { break }
+            if was_read(tables, facts.kit.PROJECTS, owners[place].1, mut answer) is .Some(_) { read.push(owners[place]) }
+        }
+        if read.len() == count { push_unread_projects(slot, mut answer) }
+    }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PROJECTS)
+    let marker = facts.shared.fixed_word(tables, .Unselected)
+    for (slot, owner) in read {
+        let country_tag: Option<str> = if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None }
+        for row in rows_of(table, owner) {
+            if !table.holds(row) { continue }
+            let state = state_in(table, row)
+            if !state.is_visible() { continue }
+            let (local, kind) = (table.key(row).low.to_u32(), (table.number(PROJECT_KIND, row) ?? 0).to_u32())
+            answer.keys.push(project_row(slot, owner, local))
+            answer.push(PROJECT_OWNER, .Known(owner.to_i64()))
+            answer.push(PROJECT_LOCAL, .Known(local.to_i64()))
+            answer.push(PROJECT_DEFINITION, .Known(kind.to_i64()))
+            answer.push(PROJECT_PROGRESS, .Known(state.progress().to_i64()))
+            let ended: facts.kit.Figure = if state.is_completed() { completion_hour(tables, found, marker, owner, local, mut answer) } else { .Nothing }
+            answer.push(PROJECT_COMPLETED, ended)
+            answer.ids.push(.Number(std.arena.Ordinal.index(state.phase())))
+            let word = answer.word(facts.intelligence.told_word(tables, kind))
+            answer.ids.push(word)
+            let country: facts.kit.NameId = if country_tag is .Some(own) { answer.word(own) } else { .Nothing }
+            answer.ids.push(country)
+            answer.ids.push(.Number(state.program))
+        }
+    }
+    answer
+}
+/// The hour at which a table was read for a country, when that has come. If not, the answer holds no longer than until then.
+priv fn was_read(tables: facts.kit.Tables, table: facts.kit.Table, owner: u32, mut answer: facts.kit.Answer) -> Option<i32> {
+    let read = read_hour(tables, table, owner)?
+    if read <= answer.at.hour { return .Some(read) }
+    facts.intelligence.cut_at(mut answer.held, answer.at.hour, read)
+    .None
+}
+priv fn push_unread_projects(slot: u32, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: NO_PROJECTS })
+    for column in PROJECT_OWNER..=PROJECT_COMPLETED { answer.push(column, .Nothing) }
+    let said = answer.say(.NotRecorded, value.Reason.of(PROJECTS_NOT_READ))
+    answer.ids.push(.Said(said))
+    for _ in 1..PROJECT_IDS { answer.ids.push(.Nothing) }
+}
+/// The last hour up to the reading at which the game wrote down that the project ended. `marker`: the number of the word that stands there in
+/// place of a reward and an option.
+priv fn completion_hour(tables: facts.kit.Tables, found: ProjectsFound, marker: Result<u32, str>, owner: u32, local: u32, mut answer: facts.kit.Answer) -> facts.kit.Figure {
+    let mark: i64 = match marker { .Ok(number) => number.to_i64(), .Err(why) => return facts.kit.Figure.missing(why) }
+    let own = FoundProject { owner, local }
+    let at = found.completed_before.view_of().partition_point({ one => one < own })
+    let missing = facts.kit.Figure.missing(if at < found.completed_before.len() && found.completed_before[at] == own { ALREADY_COMPLETE } else { COMPLETION_DATE_MISSING })
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PROJECT_HISTORY)
+    if !table.complete() { return missing }
+    let .Some(read) = was_read(tables, facts.kit.PROJECT_HISTORY, owner, mut answer) else { return missing }
+    let last: Option<i32> = .None
+    let first = local.to_u64() << 32
+    for row in table.between(record.file.Key { high: owner.to_u64(), low: first }, record.file.Key { high: owner.to_u64(), low: first | 0xffff_ffff }) {
+        if !table.holds(row) || table.number(HISTORY_REWARD, row) != .Some(mark) || table.number(HISTORY_OPTION, row) != .Some(mark) { continue }
+        if table.small_number(HISTORY_DATE, row) is .Some(date) && date <= read { last = .Some(std.num.max(date, last ?? date)) }
+    }
+    if last is .Some(date) { .Known(date.to_i64()) } else { missing }
+}
+/// The key of a project's row: the country's slot, the owner's number in the game and the project's.
+pub fn project_row(slot: u32, owner: u32, local: u32) -> facts.kit.RowKey { facts.kit.RowKey { high: slot.to_u64(), low: (owner.to_u64() << 32) | local.to_u64() } }
+/// How a project stands, or nothing for the one row of a country whose projects were not read at this hour.
+pub fn project_phase(answer: facts.kit.Answer, row: u64) -> Option<ProjectPhase> { if answer.ids[row * PROJECT_IDS] is .Number(phase) { .Some(std.arena.Ordinal.of(phase)) } else { .None } }
+
+/// What a project is called, its picture, and its specialization.
+priv struct ShownProject { name: value.Value<value.Text>, art: Option<value.Art>, specialization: Option<value.Value<value.Text>> }
+/// `told`: the definition's word. `tag`: a country whose own project it may be.
+priv fn project_shown(told: str, tag: Option<str>) -> ShownProject needs { facts.kit.Content } {
+    match facts.intelligence.read_word(told) {
+        .Word(token) => named_project(token, tag)
+        .Unspelled => ShownProject { name: untold(PROJECT_UNNAMED), art: .None, specialization: .None }
+        .Unread(why) => ShownProject { name: untold(why), art: .None, specialization: .None }
+    }
+}
+priv fn named_project(token: str, tag: Option<str>) -> ShownProject needs { facts.kit.Content } {
+    match facts.kit.Content.special_project(token, tag) {
+        .Ok(.Some(own)) => {
+            let name = facts.kit.text_of(own.name_key)
+            let art: Option<value.Art> = if own.icon is .Ok(.Some(icon)) { .Some(facts.shared.sprite(icon, short_words(token, name))) } else { .None }
+            let specialization: Option<value.Value<value.Text>> = match own.specialization_key { .Ok(.Some(key)) => .Some(facts.kit.text_of(key)), .Ok(.None) => .None, .Err(why) => .Some(untold(why)) }
+            ShownProject { name, art, specialization }
+        }
+        .Ok(.None) => {
+            let plain = facts.shared.localised(tag, token)
+            let name: value.Value<value.Text> = if plain is .Known(text) { facts.shared.partial_text(text.text(), "This special project is not in the recording's game content") } else { plain }
+            ShownProject { name, art: customary_picture(token, tag, name), specialization: .None }
+        }
+        .Err(why) => {
+            if why != facts.rules.NOT_OPENED { return ShownProject { name: untold(why), art: .None, specialization: .None } }
+            let name = facts.shared.localised(tag, token)
+            ShownProject { name, art: customary_picture(token, tag, name), specialization: .None }
+        }
+    }
+}
+/// The picture that a project has by custom, the country's own first, or the one that the game has for all without one.
+priv fn customary_picture(token: str, tag: Option<str>, name: value.Value<value.Text>) -> Option<value.Art> needs { facts.kit.Content } {
+    let head: str = if token.starts_with("GFX_") { "" } else { "GFX_" }
+    let sprites: Vec<str> = []
+    if tag is .Some(own) { sprites.push("$head${own}_$token") }
+    sprites.push("$head$token")
+    sprites.push("GFX_PLACEHOLDER_sp_project_icon")
+    for sprite in sprites { if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { return .Some(facts.shared.sprite(sprite, short_words(token, name))) } }
+    .None
+}
+
+/// Who leads a project: its number, no one, or why that is not known.
+priv fn scientist_of(tables: facts.kit.Tables, program: u64) -> Result<Option<u32>, str> {
+    if program == 0 { return .Ok(.None) }
+    if program.to_u32() != PROGRAM_REFERENCE { return .Err(UNKNOWN_PROGRAM_REF.clone()) }
+    let programs: view facts.kit.TableAt = tables.at(facts.kit.PROJECT_PROGRAMS)
+    if !programs.complete() { return .Err(programs.refusal().why) }
+    let .Some(row) = programs.find(0, program >> 32) else { return .Err("This programme was not recorded at this hour") }
+    let scientist = (programs.number(PROGRAM_SCIENTIST, row) ?? 0).to_u64()
+    if scientist == 0 { return .Ok(.None) }
+    if scientist.to_u32() != CHARACTER_REFERENCE { return .Err(UNKNOWN_SCIENTIST_REF.clone()) }
+    .Ok(.Some((scientist >> 32).to_u32()))
+}
+/// A character's name: the one that was saved with it, which may be a key of the game's texts, or that of the character in the game's files.
+priv fn character_name(tables: facts.kit.Tables, character: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    if !table.complete() { return untold(table.refusal().why) }
+    let .Some(row) = table.find(0, character.to_u64()) else { return untold("This character was not recorded") }
+    let bytes = table.bytes(CHARACTER_NAME, row) ?? []
+    if !bytes.is_empty() {
+        if (try std.text.from_utf8_slice(bytes)) is .Err(_) { return untold("This scientist's name could not be read from the recording") }
+        let saved = std.text.from_utf8_lossy(bytes)
+        return match facts.shared.text_found(saved, []) { .Ok(.Some(text)) => facts.intelligence.known_text(text, UNFORMATTED), .Ok(.None) => facts.intelligence.known_text(saved, UNFORMATTED), .Err(why) => facts.shared.partial_text(saved, why) }
+    }
+    let script = facts.intelligence.fit_u32_in(table, CHARACTER_SCRIPT, row) ?? 0
+    if script == 0 { return untold(SCIENTIST_UNNAMED) }
+    match facts.shared.spelling(tables, script) {
+        .Ok(.Some(token)) => match facts.kit.Content.character_info(token) {
+            .Ok(.Some(own)) => match own.name_key { .Ok(.Some(key)) => facts.kit.text_of(key), .Ok(.None) => facts.kit.text_of(token), .Err(why) => untold(why) }
+            .Ok(.None) => facts.kit.text_of(token)
+            .Err(why) => untold(why)
+        }
+        .Ok(.None) => untold(SCIENTIST_UNNAMED)
+        .Err(why) => untold(why)
+    }
+}
+pub fn project_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(4, 2)
+    for row in rows {
+        let at = row.to_u64() * PROJECT_IDS
+        let .Some(phase) = project_phase(answer, row.to_u64()) else {
+            names.texts[PROJECT_STATE].push(facts.intelligence.text_of_id(answer, answer.ids[at], ""))
+            for text in [PROJECT_NAME, PROJECT_SCIENTIST, PROJECT_SPECIALIZATION] { names.texts[text].push(.None) }
+            for art in 0u64..2 { names.arts[art].push(.None) }
+            continue
+        }
+        names.texts[PROJECT_STATE].push(.Some(facts.intelligence.known_text(phase.word(), UNFORMATTED)))
+        let ShownProject { name, art, specialization } = project_shown(word_of_id(answer, answer.ids[at + 1]) ?? "", word_of_id(answer, answer.ids[at + 2]))
+        names.texts[PROJECT_NAME].push(.Some(name))
+        names.arts[0].push(art)
+        names.texts[PROJECT_SPECIALIZATION].push(specialization)
+        let scientist = scientist_of(tables, facts.intelligence.number_of_id(answer.ids[at + 3]) ?? 0)
+        names.texts[PROJECT_SCIENTIST].push(.Some(match scientist {
+            .Ok(.Some(character)) => character_name(tables, character)
+            .Ok(.None) => value.not_applicable((try value.Reason.label(NO_SCIENTIST)).ok() ?? value.Reason.of(NO_SCIENTIST))
+            .Err(why) => untold(why)
+        }))
+        names.arts[1].push(if scientist is .Ok(.Some(character)) { facts.intelligence.character_portrait(tables, character, SCIENTIST_ROLE, "SC") } else { .None })
+    }
+    names
+}
+/// `GER#1/p/62/4`: the tag, the slot, the owner's number and the project's; `GER#1` for the row of a country.
+pub fn project_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    let country = facts.shared.country_key(holding, key.high.to_u32())
+    if key.low == NO_PROJECTS { country } else { "$country/p/${key.low >> 32}/${key.low & 0xffff_ffff}" }
+}
+
+pub fn projects_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.projects", version: 4, choices: "", title: "Special projects", needs_content: true
+        key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, SliceReads or Projects is not complete; a country with no Projects slice read by this hour carries a country-level refusal row; missing ProjectPrograms, Characters, CharacterPortraits, ProjectHistory or LexicalTokens withholds only the fields they supply"
+        columns: [
+            facts.all.Column { key: "owner", label: "Owner", kind: .Figure, meaning: "The project's raw owner country id; empty on a country-level refusal row" }
+            facts.all.Column { key: "local", label: "Project ID", kind: .Figure, meaning: "The project's local id within its owner; empty on a country-level refusal row" }
+            facts.all.Column { key: "definition", label: "Definition", kind: .Figure, meaning: "The project's lexical definition token id" }
+            facts.all.Column { key: "state", label: "State", kind: .Text, meaning: "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date" }
+            facts.all.Column { key: "name", label: "Project", kind: .Text, meaning: "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The project's sprite handle from the recorded sprite catalogue; empty when undeclared" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, meaning: "Prototype progress in percent, held at 0 to 100 as the game's progress writer holds it, or 100 when completed" }
+            facts.all.Column { key: "scientist", label: "Scientist", kind: .Text, meaning: "The assigned scientist's name, not applicable when unassigned, or not recorded naming why" }
+            facts.all.Column { key: "scientist-art", label: "scientist-art", kind: .Art, meaning: "The assigned scientist's large portrait handle; empty when unassigned or unavailable" }
+            facts.all.Column { key: "completed-at", label: "Completed", kind: .Figure, meaning: "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise" }
+            facts.all.Column { key: "specialization", label: "Specialization", kind: .Text, meaning: "The special project's specialization name from the recording's content definitions; empty when unauthored" }
+        ]
+    }
+}
+
+/// The definitions that the run has seen by the hour, by their numbers in `low`, which `numbered_key` spells. No figures.
+pub fn project_definition_reads() -> Vec<facts.kit.Field> { [facts.kit.PROJECTS.rows(), facts.intelligence.WORDS] }
+/// A frame: nothing until a project is seen for the first time. An hour in which the projects are not whole keeps the rows beside the reason.
+pub fn project_definitions(tables: facts.kit.Tables, at: record.file.RunHour, found: ProjectsFound) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    for own in found.definitions {
+        facts.intelligence.cut_at(mut answer.held, at.hour, own.hour)
+        if own.hour > at.hour { continue }
+        answer.keys.push(facts.kit.RowKey { high: 0, low: own.id.to_u64() })
+        let word = answer.word(facts.intelligence.told_word(tables, own.id))
+        answer.ids.push(word)
+    }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PROJECTS)
+    if !table.complete() { answer.missing = .Some(table.stand.refused("Special projects are")) }
+    answer
+}
+/// Two texts, the name and the specialization, one colour and one picture.
+pub fn project_definition_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows {
+        let ShownProject { name, art, specialization } = project_shown(word_of_id(answer, answer.ids[row.to_u64()]) ?? "", .None)
+        names.texts[0].push(.Some(name))
+        names.texts[1].push(specialization)
+        names.paints[0].push(series_paint(answer.keys[row.to_u64()].low))
+        names.arts[0].push(art)
+    }
+    names
+}
+
+pub fn project_definitions_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.project-names", version: 3, choices: "", title: "Special project names", needs_content: true
+        key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour"
+        missing: "The hour is refused while Projects is not complete; definitions whose token is absent from LexicalTokens or unlocalised in the recording's names carry their reason"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "specialization", label: "Specialization", kind: .Text, meaning: "The special project's specialization name from the recording's content definitions" }
+        ]
+    }
+}

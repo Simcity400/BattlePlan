@@ -5,7 +5,7 @@ namespace facts.all
 /// Whether a dataset has something of that kind.
 pub fn Dataset.is_joined(dataset: Dataset) -> bool {
     match dataset {
-        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord => true
+        .EventChoices | .Decisions | .LandBattlesLog | .ServiceRecord | .OperationsLog | .RaidLog => true
         _ => false
     }
 }
@@ -16,6 +16,8 @@ pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
         .Decisions => found.decision_prices is .Some(_)
         .LandBattlesLog => found.battle_join is .Some(_)
         .ServiceRecord => found.is_service_joined
+        .OperationsLog => found.operation_log is .Some(_)
+        .RaidLog => found.raid_log is .Some(_)
         _ => true
     }
 }
@@ -50,6 +52,8 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
             found[place].service_from = before
             found[place].is_service_joined = true
         }
+        .OperationsLog => { let log = joined_operations(found, place, hours, from); found[place].operation_log = move log }
+        .RaidLog => { let log = joined_raids(found, place, hours, from); found[place].raid_log = move log }
         _ => ()
     }
 }
