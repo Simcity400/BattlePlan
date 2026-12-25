@@ -1,0 +1,243 @@
+/// The words of the organisation's window, and which pictures it takes.
+namespace map.windows.organisation
+
+/// Tells what bonuses and modifiers do: a line for each, or why it can't be said. In the app that is `script.effects.Telling` (S3), whose functions
+/// have the same arguments: `organisation_bonuses`, `organisation_modifiers` and `trait_modifiers`.
+pub trait Effects {
+    fn bonuses(mut own: Self, mut x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
+    fn modifiers(mut own: Self, mut x: script.texts.Expander, modifiers: content.script.modifiers.Modifiers, graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
+    fn trait_modifiers(mut own: Self, mut x: script.texts.Expander, of: content.military.mio_traits.TraitName, graph: script.triggers.EventScopes) -> Vec<Result<str, str>>
+}
+
+/// Texts as they read for one organisation. A key that can't be resolved is shown itself, and `failures` says why.
+struct Words {
+    texts: Result<script.texts.Texts, view str>
+    localisation: view content.texts.localisation.Localisation
+    x: script.texts.Expander
+    graph: script.triggers.EventScopes
+    organisation: u64
+    name: Result<str, str>
+    /// What messages call it where its name can't be told. It is shown then, unless the files keep it back.
+    fallback: str
+    is_withheld: bool
+    failures: Vec<str>
+}
+fn Words.of(given: OrganisationGiven, own: Reading, move x: script.texts.Expander) -> Words from { given } {
+    let expander = x
+    let (name, graph): (Result<str, str>, script.triggers.EventScopes) = (.Err(""), script.triggers.EventScopes.organisation(own.row.organisation, .None))
+    match given.texts {
+        .Err(why) => { name = .Err("scripted text is unavailable ($why)") }
+        .Ok(texts) => match (try texts.organisation_template(mut expander, own.row.organisation)) {
+            .Err(lost) => { name = .Err(lost.why.clone()) }
+            .Ok(pair) => {
+                graph = pair.1.clone()
+                name = plain(try texts.expand_in(mut expander, pair.0, graph))
+            }
+        }
+    }
+    let fallback = if own.custom_name.is_empty() { own.script_key() } else { own.custom_name.clone() }
+    let is_withheld = own.custom_name.is_empty() && given.given.texts.withheld(fallback) is .Some(_)
+    Words { texts: given.texts, localisation: given.given.texts, x: expander, graph, organisation: own.row.organisation, name, fallback, is_withheld, failures: [] }
+}
+priv fn plain(move told: Result<str, content.Refused>) -> Result<str, str> { match move told { .Ok(text) => .Ok(text), .Err(lost) => .Err(lost.why) } }
+
+priv fn Words.fail_for(mut words: Words, shown: str, why: str) {
+    let line = "Text '$shown' is shown unresolved: $why."
+    if !words.failures.contains(line) { words.failures.push(line) }
+}
+priv fn Words.expand(mut words: Words, raw: str) -> Result<str, str> {
+    let x = std.mem.replace(mut words.x, script.texts.Expander.new())
+    let told: Result<str, str> = match words.texts {
+        .Ok(texts) => plain(try texts.expand_in(mut x, raw, words.graph))
+        .Err(why) => .Err("scripted text is unavailable ($why)")
+    }
+    words.x = x
+    told
+}
+priv const NO_TEXT: str = "the recorded mod stack has no localisation for it"
+/// The text as the files have it.
+priv fn Words.raw(words: Words, key: str) -> Option<str> { if words.localisation.get(key) is .Some(own) { .Some(own.to_owned()) } else { .None } }
+/// The text of a key.
+fn Words.get(mut words: Words, key: str) -> str {
+    let told: Result<str, str> = .Err(NO_TEXT.clone())
+    if words.raw(key) is .Some(raw) {
+        let is_withheld = words.localisation.withheld(key) is .Some(_) || raw.contains("$$") && words.localisation.reaches_withheld(key)
+        told = if is_withheld { .Ok(content.texts.localisation.WITHHELD_TEXT.clone()) } else { words.expand(raw) }
+    }
+    match move told {
+        .Ok(text) => {
+            if !text.is_empty() { return text }
+            words.fail_for(key, "its localisation is empty")
+        }
+        .Err(why) => words.fail_for(key, why)
+    }
+    key.clone()
+}
+/// The same with values in the places that the text has for them.
+fn Words.fill(mut words: Words, key: str, values: [(str, str)]) -> str {
+    let .Some(raw) = words.raw(key) else {
+        words.fail_for(key, NO_TEXT)
+        return "$key ${std.text.join([own.1.clone() for own in values], " ")}"
+    }
+    let filled = filled_in(raw, values)
+    let told = words.expand(filled)
+    match move told {
+        .Ok(text) => text
+        .Err(why) => {
+            words.fail_for(key, why)
+            filled
+        }
+    }
+}
+/// Puts values in the place of `$$NAME$$` and `$$NAME|format$$`. A name without a value stays.
+fn filled_in(raw: str, values: [(str, str)]) -> str {
+    let bytes: [u8] = raw
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let start = std.bytes.find_byte(bytes, at, bytes.len(), '$')
+        if start >= bytes.len() { break }
+        let end = std.bytes.find_byte(bytes, start + 1, bytes.len(), '$')
+        if end >= bytes.len() { break }
+        let bar = std.bytes.find_byte(bytes, start + 1, end, '|')
+        let name = raw[start + 1..std.num.min(bar, end)]
+        out.push(raw[at..start])
+        if std.slice.find_index(values, { own => own.0 == name }) is .Some(which) { out.push(values[which].1) } else { out.push(raw[start..end + 1]) }
+        at = end + 1
+    }
+    out.push(raw[at..])
+    out
+}
+fn Words.organisation_name(mut words: Words) -> str {
+    let name = words.name.clone()
+    match move name {
+        .Ok(text) => {
+            if !text.is_empty() { return text }
+            words.fail_for(words.fallback.clone(), "the organisation's name resolves to empty text")
+        }
+        .Err(why) => words.fail_for(words.fallback.clone(), why)
+    }
+    if words.is_withheld { content.texts.localisation.WITHHELD_TEXT.clone() } else { words.fallback.clone() }
+}
+/// An hour as the game writes it. Empty where that can't be told.
+fn Words.date(mut words: Words, hour: i32) -> str {
+    let told: Result<str, str> = match words.texts { .Ok(texts) => plain(try texts.date_text(hour)), .Err(why) => .Err("scripted text is unavailable ($why)") }
+    match move told {
+        .Ok(text) => game.text.trim(text).to_owned()
+        .Err(why) => {
+            words.fail_for("DATE", why)
+            ""
+        }
+    }
+}
+/// Whether a trait shows or could be taken now.
+fn Words.trait_condition(words: Words, token: str, condition: script.triggers.OrganisationCondition) -> bool fails { content.Refused } {
+    match words.texts {
+        .Err(why) => fail refused("scripted text is unavailable ($why)")
+        .Ok(texts) => {
+            let e = script.triggers.Evaluator.new()
+            e.trait_condition(texts.given, words.organisation, token, condition) catch { why => fail refused(why.why()) }
+        }
+    }
+}
+/// Whether a policy shows.
+fn Words.is_policy_visible(words: Words, policy: content.military.industrial_organisations.policies.Policy) -> bool fails { content.Refused } {
+    match words.texts {
+        .Err(why) => fail refused("scripted text is unavailable ($why)")
+        .Ok(texts) => {
+            let e = script.triggers.Evaluator.new()
+            e.organisation_conditions(texts.given, words.organisation, [(script.triggers.OrganisationCondition.Visible, policy.visible.view_of())]) catch { why => fail refused(why.why()) }
+        }
+    }
+}
+
+/// The lines that could be told; the reasons of the others go into `missing`, and an empty line stands in their place.
+fn shown_lines(move lines: Vec<Result<str, str>>, mut missing: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in move lines {
+        match move line {
+            .Ok(text) => out.push(text)
+            .Err(why) => {
+                missing.push(why)
+                out.push("")
+            }
+        }
+    }
+    out
+}
+fn Words.trait_name(mut words: Words, own: content.military.mio_traits.TraitName, organisation: str, owner: Option<str>) -> str {
+    let names = own.name_candidates(organisation, own.token, owner)
+    if names.is_empty() { return words.get(own.token) }
+    for at in 0..names.len() - 1 { if words.localisation.defines(names[at]) { return words.get(names[at]) } }
+    words.get(names[names.len() - 1])
+}
+fn Words.policy_name(mut words: Words, token: str, policy: Option<view content.military.industrial_organisations.policies.Policy>) -> str {
+    if policy is .Some(own) && !own.name.is_empty() {
+        let key = std.text.from_utf8_lossy(own.name)
+        if words.localisation.get(key) is .Some(_) { return words.get(key) }
+    }
+    words.get(token)
+}
+fn Words.policy_lines<E: Effects>(mut words: Words, mut effects: E, policy: content.military.industrial_organisations.policies.Policy, mut missing: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (group, bonuses) in policy.groups {
+        out.push(words.get(std.text.from_utf8_lossy(group)))
+        for line in shown_lines(effects.bonuses(mut words.x, bonuses, words.graph), mut missing) { out.push(line.clone()) }
+    }
+    for line in shown_lines(effects.modifiers(mut words.x, policy.organisation_modifiers, words.graph), mut missing) { out.push(line.clone()) }
+    out
+}
+fn Words.equipment(mut words: Words, types: Vec<Vec<u8>>) -> str { std.text.join([words.get(std.text.from_utf8_lossy(name)) for name in types], ", ") }
+fn Words.points(mut words: Words, value: str) -> str { game.text.trim_end(words.fill("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS", [("VALUE", value.clone())])).to_owned() }
+fn Words.modifier(mut words: Words, key: str, value: str) -> str {
+    let name = words.get(key)
+    words.fill("INDUSTRIAL_ORG_DETAIL_MIO_MODIFIER_ITEM", [("NAME", name), ("VALUE", value.clone())])
+}
+
+// Pictures
+
+// A picture is chosen by its sprite, or it is known what is missing and why: `Result<str, (str, str)>`.
+
+/// Why a sprite can't be shown. None: it can, or its picture is still being read.
+fn unready(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<str> {
+    let .Some(id) = given.pictures.art.find(name) else { return .Some("sprite '$name' is not defined in the installed interface") }
+    if given.pictures.art.sprite(id) is .Some(info) && info.missing is .Some(why) { .Some("sprite '$name': $why") } else { .None }
+}
+fn is_declared(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> bool { given.pictures.art.find(name) is .Some(_) }
+/// The emblem: the recorded one, that of its scripts, or the one that is called like it.
+fn emblem_of(own: Reading, tree_icon: Option<str>, is_there: (str) -> bool) -> Result<str, (str, str)> {
+    if !own.icon.is_empty() { return .Ok(own.icon.clone()) }
+    if tree_icon is .Some(icon) && !icon.is_empty() { return .Ok(icon.clone()) }
+    match own.token {
+        .Err(why) => .Err(("organisation emblem", "no emblem was recorded and the organisation's script key cannot be named ($why)"))
+        .Ok(token) => {
+            let names: Vec<str> = if own.owner_tag is .Some(tag) { ["GFX_${tag}_$token", "GFX_$token"] } else { ["GFX_$token"] }
+            for name in names { if is_there(name) { return .Ok(name.clone()) } }
+            .Err((names[0].clone(), "no explicit emblem was recorded or declared for '$token' and neither convention sprite (${std.text.join(names, " or ")}) is defined in the installed interface"))
+        }
+    }
+}
+/// The picture of a trait in the same way.
+fn trait_icon_name(own: content.military.mio_traits.TraitName, organisation: str, owner: Option<str>, is_there: (str) -> bool) -> Result<str, (str, str)> {
+    if !own.icon.is_empty() { return .Ok(own.icon.clone()) }
+    let names: Vec<str> = []
+    if !organisation.is_empty() {
+        if owner is .Some(tag) { names.push("GFX_${tag}_${organisation}_${own.token}") }
+        names.push("GFX_${organisation}_${own.token}")
+    }
+    for name in names { if is_there(name) { return .Ok(name.clone()) } }
+    if names.is_empty() { return .Err(("trait icon", "trait '${own.token}' declares no icon in the recorded mod stack")) }
+    .Err((names[0].clone(), "trait '${own.token}' declares no icon and no convention sprite (${std.text.join(names, " or ")}) is defined in the installed interface"))
+}
+/// A chosen picture, unless it can't be shown.
+fn ready_one(given: map.gui.files.Given<map.gui.sprites.WindowArt>, move chosen: Result<str, (str, str)>) -> Result<str, (str, str)> {
+    match move chosen {
+        .Err(why) => .Err(why)
+        .Ok(name) => if unready(given, name) is .Some(why) { .Err((name, why)) } else { .Ok(name) }
+    }
+}
+fn policy_icon(given: map.gui.files.Given<map.gui.sprites.WindowArt>, token: str, policy: Option<view content.military.industrial_organisations.policies.Policy>) -> Result<str, (str, str)> {
+    let .Some(own) = policy else { return .Err(("policy icon", "policy '$token' is not defined in the recorded mod stack")) }
+    if own.icon.is_empty() { return .Err(("policy icon", "policy '$token' declares no icon in the recorded mod stack")) }
+    ready_one(given, .Ok(std.text.from_utf8_lossy(own.icon)))
+}

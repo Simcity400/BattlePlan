@@ -1,0 +1,616 @@
+/// A window of the game as its code fills it in, kept from hour to hour.
+///
+/// The code writes the whole window each time, as if it were new. What it writes again costs a comparison; what it wrote the last time and does
+/// not write now goes back to what the files say. So nobody keeps track of what has changed, and nobody clears anything.
+///
+/// Elements are named by the names in the files with `/` between them, `top_Window/Title`, in any case. The empty name is the window or the row
+/// itself, which can have a tooltip and a `press` also where nothing in it can be hit. An installed interface may lack an element: then the call
+/// does nothing (`Form.absent`).
+///
+/// No call fails. The first reason why the window can't be shown is kept, the calls behind it do nothing, and `finish` tells it.
+namespace map.windows.host
+
+/// How somebody looks at a window. The app keeps one for each.
+@derive(Eq)
+pub struct WindowView {
+    /// Pixels of the screen for one of the interface.
+    pub scale: f32 = 1.0
+    pub sub_view: Option<str> = .None
+    /// How far each list is scrolled, by its path.
+    pub scroll: Vec<(str, f32)> = []
+    /// Of the designers.
+    pub unlocked_only: bool = false
+    pub is_draft: bool = false
+    pub design_name: Option<str> = .None
+    pub name_caret: Option<u64> = .None
+    pub saved_edit: Option<str> = .None
+}
+
+/// One window, or a row in one, as it stands once all its movements are over. Make it once and keep it as long as the window is open. It belongs
+/// to one host.
+///
+/// Rust makes each window anew for each hour. Here a window whose writes are the last ones is left alone; one with any other write is made anew
+/// too, so that nothing of the hour before can be left in it.
+pub struct Form {
+    kit: Kit
+    fault: Option<Unshown>
+    /// What `finish` has made: one, or none so far.
+    finished: Vec<Composition>
+    /// Which window it is: its name and number, its place in `Kit.windows` or `NOTHING` while pictures are missing, and the room it was made for.
+    name: str
+    number: u32
+    template: u32
+    stamp: Stamp
+    room: [i32; 2]
+    /// Comes before the names of its lists, for a row.
+    prefix: str
+    /// One, once it is made. While the next is laid out the last one stands in `former`.
+    instance: Vec<map.gui.files.Instance>
+    former: Vec<map.gui.files.Instance>
+    /// What was written, in its order, and how much of it this time.
+    writes: Vec<Write>
+    at: u64
+    is_same: bool
+    /// What was set on elements beside, and what the instance has of both.
+    states: Vec<(map.gui.files.Spot, map.gui.files.Control)>
+    set: Vec<(map.gui.files.Spot, map.gui.files.Control)>
+    done: u64
+    /// The instance has the writes so far, and no clock ran in it yet.
+    is_fresh: bool
+    is_laid: bool
+    /// Somebody worked on the instance himself, so that nobody knows whether it would be the same again.
+    is_touched: bool
+    was_touched: bool
+    /// Its movements are over by now, so that `lay` lets no clock run.
+    is_settled: bool
+    /// The layout lacks the pictures behind the whole window.
+    is_bare: bool
+    /// The places that the last layout has for other windows, and the elements that were taken out of it, with where they were.
+    holders: Vec<map.gui.files.Holder>
+    taken: Vec<(map.gui.files.Spot, Option<[f32; 4]>)>
+    /// Of which element each part was before they were taken out, as long as any are: places in the painting count from there, also in the next hour.
+    painted: Vec<map.gui.files.Spot>
+    /// All else that was said of it, now and the last time.
+    now: Notes
+    last: Notes
+    rows: Vec<Row>
+    row_at: u64
+    lists: Vec<KeptList>
+    list_at: u64
+    grids: Vec<KeptGrid>
+    is_waiting: bool
+    /// What came of all this, and a number for it.
+    whole: Whole
+    is_changed: bool
+    version: u64
+    shown: u64
+    made: u64
+    batch: map.gui.sprites.Batch
+    lit: Vec<Lit>
+}
+pub fn Form.new() -> Form {
+    Form {
+        kit: Kit.new(), fault: .None, finished: [], name: "", number: map.gui.files.NOTHING, template: map.gui.files.NOTHING, stamp: NO_STAMP, room: VIEWPORT, prefix: "", instance: [], former: []
+        writes: [], at: 0, is_same: false, states: [], set: [], done: 0, is_fresh: false, is_laid: false, is_touched: false, was_touched: false, is_settled: false, is_bare: false, holders: [], taken: [], painted: [], now: Notes {}, last: Notes {}
+        rows: [], row_at: 0, lists: [], list_at: 0, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, batch: map.gui.sprites.Batch.new(), lit: []
+    }
+}
+
+/// One thing that the code did to an element.
+@derive(Copy, Eq)
+priv enum Deed { Text, Sprite, Frame(i32), Hide, Place([i32; 2]), Size([i32; 2]) }
+struct Write { spot: map.gui.files.Spot, deed: Deed, words: str }
+
+/// What is said of a window beside what stands in it. Elements are named by the first of their path, as the layout names them.
+@derive(Eq)
+struct Notes {
+    hovers: Vec<(map.gui.files.Spot, Hover)> = []
+    presses: Vec<(map.gui.files.Spot, Press)> = []
+    labels: Vec<(map.gui.files.Spot, str)> = []
+    closes: Vec<str> = []
+    lights: Vec<map.gui.files.Spot> = []
+    /// Whatever lies in one of these has its tooltip beside the window.
+    beside: Vec<map.gui.files.Spot> = []
+    covers: Vec<map.gui.files.Spot> = []
+    /// Elements that are taken out.
+    outs: Vec<map.gui.files.Spot> = []
+    /// Without the pictures behind the whole window. They can still be hit.
+    is_bare: bool = false
+    copies: Vec<Copied> = []
+    extras: Vec<Extra> = []
+    pictures: Vec<Pictured> = []
+    missing: Vec<Missing> = []
+    said: Vec<Said> = []
+    told: Told = Told {}
+    warnings: Vec<str> = []
+    absent: Vec<str> = []
+}
+/// A place to hit that no element has: one of the code's own, the list at a place in `Form.lists`, or a picture that is a button.
+@derive(Eq)
+enum Extra { Own(Region), List(u64), Picture { path: str, hover: Option<Hover> } }
+/// A picture over the window: where, or at which element.
+@derive(Eq)
+struct Pictured { rect: Option<[f32; 4]>, path: str, still: Still, lit: Option<(Still, Still)> }
+@derive(Eq)
+struct Missing { spot: Option<map.gui.files.Spot>, path: str, instead: Option<[f32; 4]>, item: str }
+
+/// Begins to fill it in. Another `name` makes another window of it, as from events to news.
+/// The first time 11 to 464 thousand cycles (2 to 100 us), as large as the window is; later nearly none.
+pub fn Form.begin(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, view_: WindowView) {
+    form.kit.begin(given, view_)
+    form.fault = .None
+    if form.name != name { form.name = name.clone() }
+    let .Some(number) = given.interface.number(name) else {
+        form.refuse(no_window(name))
+        return
+    }
+    form.open(given, number, VIEWPORT)
+}
+/// The same for a row, which has the kit of its window by now.
+fn Form.open(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32, room: [i32; 2]) {
+    form.at = 0
+    form.is_same = true
+    form.states.clear()
+    form.is_waiting = false
+    form.row_at = 0
+    form.list_at = 0
+    form.grids.clear()
+    form.now = Notes {}
+    form.was_touched = form.is_touched
+    form.is_touched = false
+    form.is_fresh = false
+    if form.number == number && form.room == room && form.stamp == form.kit.stamp && form.template != map.gui.files.NOTHING { return }
+    form.number = number
+    form.room = room
+    form.stamp = form.kit.stamp
+    form.template = map.gui.files.NOTHING
+    form.instance.clear()
+    form.former.clear()
+    form.writes.clear()
+    form.set.clear()
+    form.holders.clear()
+    form.taken.clear()
+    form.painted.clear()
+    // Their scrollbars were laid out with the pictures of before.
+    form.lists.clear()
+    form.is_laid = false
+    form.is_changed = true
+    let found = try form.kit.window_of(given, number)
+    match found {
+        .Ok(.Some(at)) => { form.template = at }
+        .Ok(.None) => ()
+        .Err(why) => form.refuse(why.clone())
+    }
+}
+/// Keeps the first reason why the window can't be shown.
+fn Form.refuse(mut form: Form, move why: Unshown) { if form.fault is .None { form.fault = .Some(why) } }
+
+/// An element by its names, or a note that the installed window lacks it.
+fn Form.spot_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> {
+    if form.template == map.gui.files.NOTHING { return .None }
+    let found = find_path(form.kit.windows[form.template.to_u64()], path)
+    if found is .None && !std.slice.any(form.now.absent, { own => own == path }) { form.now.absent.push(path.clone()) }
+    found
+}
+/// The same as the layout names it.
+fn Form.known_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if form.spot_of(path) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot).known) } else { .None } }
+/// Without a note, for whoever only looks.
+fn Form.look_up(form: Form, path: str) -> Option<map.gui.files.Spot> { if form.template == map.gui.files.NOTHING { .None } else { find_path(form.kit.windows[form.template.to_u64()], path) } }
+
+/// Notes a write. One that stands at the same place of the last time's costs a comparison.
+priv fn Form.write(mut form: Form, spot: map.gui.files.Spot, deed: Deed, words: str) {
+    let at = form.at
+    form.at += 1
+    if at < form.writes.len() {
+        let held: view Write = form.writes[at]
+        if held.spot == spot && held.deed == deed && held.words == words { return }
+        form.writes[at] = Write { spot, deed, words: words.clone() }
+    } else { form.writes.push(Write { spot, deed, words: words.clone() }) }
+    form.is_same = false
+}
+/// What was set on an element so far, to change it.
+priv fn Form.state_at(mut form: Form, spot: map.gui.files.Spot) -> u64 {
+    if std.slice.find_index(form.states, { own => own.0 == spot }) is .Some(at) { return at }
+    form.states.push((spot, map.gui.files.Control.NONE))
+    form.states.len() - 1
+}
+
+// The elements. Written before `lay`; in a row at any time. Each is a search for the name and a comparison. Budget: 0.1 us, and no memory when equal.
+
+pub fn Form.text(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) {
+    form.kit.want_text(given, words)
+    if form.spot_of(path) is .Some(spot) { form.write(spot, .Text, words) }
+}
+/// Another sprite in an element's place, by its name in the files.
+pub fn Form.sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: str) {
+    form.kit.want_sprite(given, name)
+    if form.spot_of(path) is .Some(spot) { form.write(spot, .Sprite, name) }
+}
+/// The picture of a design: a sprite, or a file in its place.
+@derive(Eq)
+pub enum Icon { Sprite(str), File(str) }
+/// None hides the element.
+pub fn Form.icon(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, icon: Option<Icon>) {
+    match icon {
+        .Some(.Sprite(name)) => form.sprite(given, path, name)
+        .Some(.File(file)) => {
+            if !form.kit.want_file(given, file) { return }
+            if given.pictures.art.texture_file(file) is .Some(.Loaded(texture)) { form.change(path, { mut own => own.texture = .Some(texture) }) } else { form.hide(path) }
+        }
+        .None => form.hide(path)
+    }
+}
+/// The first of these sprites that the game has. None: it has none of them.
+///
+///     form.sprite(given, "icon", form.first_sprite(given, ["GFX_trait_$name", "GFX_trait_unknown"]) ?? "GFX_trait_unknown")
+pub fn Form.first_sprite(_form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, names: [str]) -> Option<str> {
+    for name in names { if given.pictures.art.find(name) is .Some(_) { return .Some(name.clone()) } }
+    .None
+}
+/// Which frame of its sprite an element shows, the first being 1 (M20's `icon_frame` counts from 0).
+pub fn Form.frame(mut form: Form, path: str, frame: i32) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Frame(frame), "") } }
+/// One of the app's own pictures in the place of a sprite's. To lay one over the window: `Form.picture`.
+pub fn Form.still(mut form: Form, path: str, still: Still) {
+    let texture = map.gui.files.Texture { picture: still.picture, uv: [0.0, 0.0, 1.0, 1.0], size: [still.size[0].to_i32(), still.size[1].to_i32()] }
+    form.change(path, { mut own => own.texture = .Some(texture) })
+}
+pub fn Form.hide(mut form: Form, path: str) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Hide, "") } }
+/// Hides every element of these names, wherever it lies.
+pub fn Form.hide_all(mut form: Form, names: [str]) {
+    if form.template == map.gui.files.NOTHING { return }
+    let found: Vec<map.gui.files.Spot> = []
+    gather_called(form.kit.windows[form.template.to_u64()], 0, names, mut found)
+    for spot in found { form.write(spot, .Hide, "") }
+}
+/// What lies in an element of one of the names goes with it.
+priv fn gather_called(window: map.gui.files.Window, around: u64, names: [str], mut found: Vec<map.gui.files.Spot>) {
+    for at in window.elements[around].children {
+        let own: view map.gui.files.Element = window.elements[at.to_u64()]
+        if std.slice.any(names, { name => content.parser.same_word(own.name, name) }) { found.push(own.spot) } else { gather_called(window, at.to_u64(), names, mut found) }
+    }
+}
+/// Everything else that the game's code can set:
+///
+///     form.change("ok_button") { mut own => own.enabled = .Some(false) }
+///     form.change("bar_str") { mut own => own.progress = .Some(40) }
+pub fn Form.change(mut form: Form, path: str, change: (mut map.gui.files.Control) -> ()) {
+    let .Some(spot) = form.spot_of(path) else { return }
+    let at = form.state_at(spot)
+    change(mut form.states[at].1)
+}
+/// Puts an element somewhere else in what is around it.
+@overflow(wrap)
+pub fn Form.move_to(mut form: Form, path: str, at: [i32; 2]) {
+    let .Some(spot) = form.spot_of(path) else { return }
+    let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+    let is_container = element.container() is .Some(_)
+    // Pictures, buttons and texts know only how far they are from where their file has them.
+    let file: Option<[i32; 2]> = .None
+    if element.icon() is .Some(own) { file = .Some([content.parser.truncate_f32(own.position[0]), content.parser.truncate_f32(own.position[1])]) }
+    if element.button() is .Some(own) { file = .Some(own.position) }
+    if element.text_box() is .Some(own) { file = .Some(own.position) }
+    if is_container {
+        form.write(spot, .Place(at), "")
+        return
+    }
+    let own = form.state_at(spot)
+    if file is .Some(from) { form.states[own].1.offset = .Some([at[0] - from[0], at[1] - from[1]]) } else { form.states[own].1.position = .Some(at) }
+}
+/// What lies in it keeps the room it had.
+pub fn Form.resize(mut form: Form, _given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, size: [i32; 2]) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Size(size), "") } }
+/// How high a text would be in a text box, to make room for it. None for anything that is no text box.
+@overflow(wrap)
+pub fn Form.text_height(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) -> Option<i32> {
+    let spot = form.spot_of(path)?
+    let element: view map.gui.files.Element = form.kit.windows[form.template.to_u64()].element(spot)
+    let box_ = element.text_box()?
+    let font = given.pictures.art.font(element.font?)
+    if box_.max_width > std.i32.MAX.to_u32() || box_.max_height > std.i32.MAX.to_u32() { return .None }
+    let limits = map.gui.files.Limits { width: box_.max_width.to_i32(), height: box_.max_height.to_i32(), border: box_.border_size, newlines: true, preserve_indent: false, ellipsis: true, multiline: true, special: true, icons_add_height: font.icons_add_height }
+    let letters: Vec<u32> = []
+    map.gui.files.letters_of(words, mut letters)
+    let laid = map.gui.files.Laid.default()
+    let done = try map.gui.files.lay_letters(font, letters, limits, false, { _ => Option<u64>.None }, { _ => Option<map.gui.files.TextIcon>.None }, { _ => "" }, mut laid)
+    if done is .Err(_) { return .None }
+    let height: i32 = 0
+    for own in laid.heights { height += own }
+    .Some(height)
+}
+
+/// Of what is said twice of one element the last counts, as with all that is written.
+priv fn note_for<T>(mut all: Vec<(map.gui.files.Spot, T)>, spot: map.gui.files.Spot, move own: T) {
+    let held = std.slice.find_index(all, { one => one.0 == spot })
+    if held is .Some(at) { all[at].1 = own } else { all.push((spot, own)) }
+}
+/// The tooltip of an element. Without one it has that of the files, if they have one.
+pub fn Form.hover(mut form: Form, path: str, move hover: Hover) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.hovers, spot, move hover) } }
+/// The tooltips of all that lies in an element, of its rows too, stand beside the window and not at the pointer. Also those that the files write;
+/// for one that the code writes `Hover.is_beside` does.
+pub fn Form.tells_beside(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.beside.push(spot) } }
+pub fn Form.press(mut form: Form, path: str, move press: Press) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.presses, spot, move press) } }
+/// What a screen reader calls it. Without it a button is called by its words.
+pub fn Form.label(mut form: Form, path: str, label: str) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.labels, spot, label.clone()) } }
+/// Every element of this name closes the window, unless it has a `press`.
+pub fn Form.closes(mut form: Form, name: str) { form.now.closes.push(name.clone()) }
+/// A button that lights up under the pointer and goes down, by the clock of its own sprite. Its window need not be laid out for it. Only in the
+/// window itself, not in a row.
+pub fn Form.lights(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.lights.push(spot) } }
+
+// The window laid out
+
+priv const SETTLES: map.gui.files.Tick = map.gui.files.Tick { time: 10.0, dt: 10.0 }
+priv const STANDS: map.gui.files.Tick = map.gui.files.Tick { time: 10.0, dt: 0.0 }
+
+/// Lays out what was written so far. Rows, lists, places and pictures come behind it. Whoever needs to know in a row where something is calls it
+/// there too, behind all that he writes.
+/// 70 cycles when nothing was written; else as large as the window, 5 to 272 thousand cycles (1 to 60 us).
+pub fn Form.lay(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    if form.fault is .Some(_) || form.template == map.gui.files.NOTHING { return }
+    if !form.is_fresh {
+        if form.at < form.writes.len() {
+            form.writes.truncate(form.at)
+            form.is_same = false
+        }
+        if form.is_same && form.is_laid && !form.was_touched && form.states == form.set { return }
+        form.renew(given)
+    }
+    form.apply_rest(given)
+    if form.fault is .Some(_) || form.instance.is_empty() { return }
+    form.is_fresh = false
+    form.was_touched = false
+    if !form.is_settled { form.settle(given) }
+    form.lay_once(given)
+    form.is_same = true
+}
+/// Lets all movements end.
+priv fn Form.settle(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], SETTLES, mut form.kit.walk)
+    form.instance[0].tick(given, form.kit.windows[form.template.to_u64()], STANDS, mut form.kit.walk)
+    form.is_settled = true
+}
+/// Another instance with all writes. The last one is kept until it is known whether they look the same.
+priv fn Form.renew(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    if form.is_laid && form.former.is_empty() { std.mem.swap(mut form.instance, mut form.former) }
+    form.instance.clear()
+    form.is_laid = false
+    form.is_settled = false
+    form.set.clear()
+    form.done = 0
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let made = try map.gui.files.Instance.new(given, window, form.room, mut form.kit.walk)
+    match move made {
+        .Ok(anew) => {
+            let own = anew
+            own.set_size_cornered_buttons(true)
+            own.gui_show(window, window.root())
+            form.instance.push(own)
+        }
+        .Err(unmade) => form.refuse(.Failed(unmade.why.clone()))
+    }
+    form.is_fresh = true
+}
+/// Gives the instance what it lacks of the writes.
+priv fn Form.apply_rest(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) {
+    if form.instance.is_empty() { return }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    for at in form.done..form.at {
+        let own: view Write = form.writes[at]
+        match own.deed {
+            .Text => form.instance[0].set_text(given, window, own.spot, own.words, mut form.kit.walk)
+            .Sprite => form.instance[0].set_sprite(given, window, own.spot, own.words, .Button)
+            .Frame(frame) => form.instance[0].set_frame(window, own.spot, frame)
+            .Hide => form.instance[0].hide(window, own.spot)
+            .Place(to) => form.instance[0].set_position(window, own.spot, to)
+            .Size(size) => { let _ = try form.instance[0].set_size(given, window, own.spot, size, mut form.kit.walk) }
+        }
+    }
+    form.done = form.at
+    for at in 0..form.states.len() {
+        let (spot, wanted) = form.states[at]
+        if at < form.set.len() && form.set[at].0 == spot && form.set[at].1 == wanted { continue }
+        // What a larger window around it noted for it stays.
+        form.instance[0].control(window, spot, { mut own =>
+            let kept = own.layout_parent
+            own = wanted
+            own.layout_parent = kept
+        })
+    }
+    form.set.clear()
+    for own in form.states { form.set.push(own) }
+}
+/// Lays the instance out, and finds out whether that looks as it did.
+priv fn Form.lay_once(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let _ = form.instance[0].lay(given, window, map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
+    if !form.instance[0].laid.drawn {
+        let refused = refusals_text(form.instance[0].refused())
+        form.refuse(if refused.is_empty() { Unshown.Refused("Game window '${form.name}' did not produce a layout.") } else { Unshown.Failed(refused) })
+        return
+    }
+    form.is_laid = true
+    let stands = form.former.len() > 0 && form.taken.is_empty() && !form.is_bare && looks_alike(form.former[0].laid.layout, form.holders, form.instance[0].laid.layout)
+    if stands { std.mem.swap(mut form.former[0].laid.layout, mut form.instance[0].laid.layout) } else {
+        form.is_changed = true
+        form.is_bare = false
+        form.taken.clear()
+        form.painted.clear()
+        form.holders.clear()
+        for own in form.instance[0].laid.layout.holders { form.holders.push(own) }
+    }
+    form.former.clear()
+}
+/// Whether two layouts of one window paint the same and can be hit at the same places. The first may have other windows in its holders, whose own
+/// places are `holders`.
+priv fn looks_alike(a: map.gui.files.Layout, holders: Vec<map.gui.files.Holder>, b: map.gui.files.Layout) -> bool {
+    if a.size != b.size || a.own.parts != b.own.parts || a.own.tiles != b.own.tiles || a.own.letters != b.own.letters || a.own.inlined != b.own.inlined || a.own.ends != b.own.ends || a.own.bakes != b.own.bakes || a.own.animations != b.own.animations || a.own.frames != b.own.frames { return false }
+    if holders != b.holders || a.regions != b.regions || a.diagnostics != b.diagnostics || a.read_flags != b.read_flags { return false }
+    for at in 0..b.own.parts { if a.parts[at] != b.parts[at] || a.moved(a.parts[at]) != b.moved(b.parts[at]) { return false } }
+    for at in 0..b.own.tiles { if a.tiles[at] != b.tiles[at] { return false } }
+    for at in 0..b.own.letters { if a.letters[at] != b.letters[at] { return false } }
+    for at in 0..b.own.inlined { if a.inlined[at] != b.inlined[at] { return false } }
+    for at in 0..b.own.ends { if a.ends[at] != b.ends[at] { return false } }
+    for at in 0..b.own.bakes { if a.bakes[at] != b.bakes[at] { return false } }
+    for at in 0..b.own.animations { if a.animations[at] != b.animations[at] { return false } }
+    for at in 0..b.own.frames { if a.frames[at].scale != b.frames[at].scale || a.frames[at].at != b.frames[at].at || a.frames[at].before != b.frames[at].before { return false } }
+    true
+}
+
+/// Where an element lies: left, top, width and height in the window's own layout, before what is drawn is moved to its corner. None if it is
+/// hidden or not there; `Form.place` answers for a hidden button too.
+pub fn Form.rect(form: Form, path: str) -> Option<[f32; 4]> {
+    let spot = form.look_up(path)?
+    form.rect_of(form.kit.windows[form.template.to_u64()].element(spot).known)
+}
+/// The same of an element as the layout names it, also where it was taken out.
+fn Form.rect_of(form: Form, known: map.gui.files.Spot) -> Option<[f32; 4]> {
+    if !form.is_laid { return .None }
+    for own in form.instance[0].laid.layout.regions { if own.path == known { return .Some(own.rect) } }
+    for own in form.taken { if own.0 == known { return own.1 } }
+    .None
+}
+/// The place in which a grid, a list or a container takes rows, for whoever works out their places himself.
+pub fn Form.holder(form: Form, path: str) -> Option<map.gui.files.Holder> { form.holder_at(form.look_up(path)?) }
+fn Form.holder_at(form: Form, spot: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
+    if !form.is_laid { return .None }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    let element: view map.gui.files.Element = window.element(spot)
+    for own in form.holders { if own.path == element.known { return .Some(own) } }
+    if element.container() is .None { return .None }
+    let found = container_holder(form.instance[0].laid.layout, window, element.known)?
+    if form.painted.len() > 0 { found.before = behind(window, element.known, form.painted.len(), { at => form.painted[at] }) }
+    .Some(found)
+}
+/// How many parts the window has, also those that were taken out.
+fn Form.part_count(form: Form) -> u32 { (if form.painted.len() > 0 { form.painted.len() } else { form.instance[0].laid.layout.own.parts }).to_u32() }
+/// The place in the painting behind all that lies in an element, or behind everything if nothing does. `path_of` names the element of a part.
+priv fn behind(window: map.gui.files.Window, around: map.gui.files.Spot, count: u64, path_of: (u64) -> map.gui.files.Spot) -> u32 {
+    for back in 0..count {
+        let part = count - 1 - back
+        if lies_in(window, path_of(part), around) { return (part + 1).to_u32() }
+    }
+    count.to_u32()
+}
+/// A container as a place for rows: they lie above all that is in it.
+fn container_holder(layout: map.gui.files.Layout, window: map.gui.files.Window, around: map.gui.files.Spot) -> Option<map.gui.files.Holder> {
+    let at = std.slice.find_index(layout.regions, { own => own.path == around })?
+    let own = layout.regions[at]
+    .Some(map.gui.files.Holder {
+        path: around, child: .None, content: [own.rect[2].round().to_i32(), own.rect[3].round().to_i32()], origin: [own.rect[0], own.rect[1]], scale: 1.0, logical: [own.rect[0].round().to_i32(), own.rect[1].round().to_i32()]
+        clip: own.clip, opacity: 1.0, before: behind(window, around, layout.own.parts, { part => layout.parts[part].path }), position: .None, within: map.gui.files.NOTHING
+    })
+}
+/// The window as the files have it, made ready. None as long as its pictures are missing.
+pub fn Form.window(form: Form) -> Option<view map.gui.files.Window> from { form } { if form.template == map.gui.files.NOTHING { .None } else { form.kit.windows.get_view(form.template.to_u64()) } }
+/// An element as the files have it.
+pub fn Form.element(form: Form, path: str) -> Option<view map.gui.files.Element> from { form } { if form.look_up(path) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot)) } else { .None } }
+
+/// Lays one of the app's pictures over the whole window. No place, no picture.
+pub fn Form.picture(mut form: Form, rect: Option<[f32; 4]>, still: Still) { if rect is .Some(_) { form.now.pictures.push(Pictured { rect, path: "", still, lit: .None }) } }
+/// The same with one for the pointer over it and one for the button held down: a flag that is a button. The element itself may be hidden.
+///
+///     form.lit_picture("header_container/flag_attacker", LitStill { plain, over, down }, hover)      // where `Form.place` says
+@derive(Copy, Eq)
+pub struct LitStill { pub plain: Still, pub over: Still, pub down: Still }
+pub fn Form.lit_picture(mut form: Form, path: str, pictures: LitStill, move hover: Option<Hover>) {
+    form.now.pictures.push(Pictured { rect: .None, path: path.clone(), still: pictures.plain, lit: .Some((pictures.over, pictures.down)) })
+    form.now.extras.push(.Picture { path: path.clone(), hover })
+}
+/// Takes an element out and has the app write in its place what is missing there: `item` is what it shows, `asset` the picture. `instead`: where, if
+/// the element has no place of its own. `path` may also be a name that no element has.
+pub fn Form.placeholder(mut form: Form, path: str, instead: Option<[f32; 4]>, item: str, asset: str, why: str) {
+    let missing = "$asset: $why"
+    let spot: Option<map.gui.files.Spot> = if form.look_up(path) is .Some(own) { .Some(form.kit.windows[form.template.to_u64()].element(own).known) } else { .None }
+    let called = if spot is .Some(own) { form.kit.windows[form.template.to_u64()].element(own).path.clone() } else { path.clone() }
+    form.now.warnings.push("$item: $missing")
+    form.say(called, item, .Err(missing))
+    if spot is .Some(own) { form.now.outs.push(own) }
+    form.now.missing.push(Missing { spot, path: called, instead, item: item.clone() })
+}
+/// The pictures behind the whole window, as the layout names them.
+fn Form.backgrounds(form: Form) -> Vec<map.gui.files.Spot> {
+    if form.template == map.gui.files.NOTHING { return [] }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    [window.elements[at.to_u64()].known for at in window.elements[0].backgrounds]
+}
+/// Another sprite for each of them.
+fn Form.background(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) {
+    form.kit.want_sprite(given, name)
+    for spot in form.backgrounds() { form.write(spot, .Sprite, name) }
+}
+/// Takes an element out of the window without a word. `rect` still tells where it was.
+fn Form.take_out(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.outs.push(spot) } }
+/// The pointer no longer reaches what is painted below this element: a menu that lies over the window.
+pub fn Form.cover(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.covers.push(spot) } }
+/// A place to hit that no element has. Its rectangle counts as `rect`'s.
+pub fn Form.add_region(mut form: Form, move own: Region) { form.now.extras.push(.Own(own)) }
+
+// What it says
+
+/// A line for screen readers and agents. `path` may be a name that no element has. In a row the row's name comes before it.
+pub fn Form.say(mut form: Form, path: str, label: str, move value: Result<str, str>) {
+    let words: Result<str, str> = match move value { .Ok(own) => .Ok(map.gui.sprites.strip_markup(own)), .Err(why) => .Err(why) }
+    form.now.said.push(Said { path: path.clone(), label: map.gui.sprites.strip_markup(label), value: words })
+}
+pub fn Form.tell(mut form: Form, move told: Told) { form.now.told = told }
+/// A line for the report.
+pub fn Form.warn(mut form: Form, line: str) { form.now.warnings.push(line.clone()) }
+/// The window can't be shown. The first reason counts. As long as the window's own pictures are not here nothing of it can be found, so what its code
+/// finds wrong then does not count yet.
+pub fn Form.fail_with(mut form: Form, move why: Unshown) { if form.template != map.gui.files.NOTHING { form.refuse(why) } }
+/// Something that its code makes itself is not there yet, such as the picture of a model: `finish` answers `.Waits`, so that the window appears whole.
+pub fn Form.wait(mut form: Form) { form.is_waiting = true }
+
+// The end
+
+@derive(Copy, Eq)
+pub enum Finish {
+    /// It is the window that `composition` holds already.
+    Same
+    New
+    /// Pictures or letters are not there yet: `take_wanted` has them all. `composition` is still the last whole one, or none.
+    Waits
+}
+/// What was asked for in vain since `begin`, all at once, for `Host.read`.
+pub fn Form.take_wanted(mut form: Form) -> map.gui.sprites.Wanted { std.mem.replace(mut form.kit.wanted, map.gui.sprites.Wanted.nothing()) }
+/// The last whole window. None before the first.
+pub fn Form.composition(form: Form) -> Option<view Composition> from { form } { form.finished.get_view(0) }
+/// The names that were written to and that the installed interface lacks, for the report.
+pub fn Form.absent(form: Form) -> Vec<str> { form.whole.absent.clone() }
+
+/// What the functions here don't have: M11's window, its state, and room to lay out in. In a row for whoever fits it to its picture (M20). It
+/// comes behind the writes that it builds on, and a window with it is made anew each time, though it only counts as another one if it looks so.
+///
+///     row.within(given) { window, mut instance, mut walk =>
+///         sizes[at] = fit(mut instance, given, window, .Ship, size, is_escaping, { name => hidden.contains(name) }, mut walk, mut refused)
+///     }
+pub fn Form.within(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, change: (map.gui.files.Window, mut map.gui.files.Instance, mut map.gui.files.Walk) -> ()) {
+    if !form.is_ready_for(given) { return }
+    let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
+    change(window, mut form.instance[0], mut form.kit.walk)
+    // What he set himself is what the next `change` begins with.
+    for at in 0..window.count {
+        let spot = map.gui.files.Spot { window: window.number, at }
+        let own = map.gui.files.Control { layout_parent: .None, ..form.instance[0].nodes[at.to_u64()].control }
+        let held = std.slice.find_index(form.states, { state => state.0 == spot })
+        if held is .Some(place) { form.states[place].1 = own } else if own != map.gui.files.Control.NONE { form.states.push((spot, own)) }
+    }
+    form.set.clear()
+    for own in form.states { form.set.push(own) }
+}
+/// The same behind all its movements: a container is scrolled there, which the next clock would only glide to. Nothing is written after it.
+fn Form.settled(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, change: (map.gui.files.Window, mut map.gui.files.Instance) -> ()) needs { sys.maths.C, sys.maths.C64 } {
+    if !form.is_ready_for(given) { return }
+    form.settle(given)
+    change(form.kit.windows[form.template.to_u64()], mut form.instance[0])
+}
+/// Gives the instance all that was written, for somebody who goes on with it himself.
+priv fn Form.is_ready_for(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> bool {
+    form.is_touched = true
+    if form.fault is .Some(_) || form.template == map.gui.files.NOTHING { return false }
+    if !form.is_fresh {
+        form.writes.truncate(form.at)
+        form.renew(given)
+    }
+    form.apply_rest(given)
+    !form.instance.is_empty()
+}
