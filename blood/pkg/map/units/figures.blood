@@ -112,7 +112,8 @@ priv fn source_of(roster: content.map.mesh.descriptors.Roster, below: Option<vie
 /// Reads names and rules, no mesh. Beside the first picture, not before it.
 pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Figures needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis = given.basis
-    let layers = basis.layers()
+    // With the visual mods: their defines and their formation file are what the map shows.
+    let layers = basis.layers().presentation()
     let shown_rules = basis.rules_for(layers)
     let read = try TradeRouteDefines.read(shown_rules)
     let routes: Result<TradeRouteDefines, str> = match read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
