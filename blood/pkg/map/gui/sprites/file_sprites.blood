@@ -3,7 +3,7 @@
 namespace map.gui.sprites
 
 /// What such names begin with, the folder of the files with all that lies in it, and whether a name leaves out folder and ending.
-priv struct FileNames { prefix: view str, folder: view str, is_short: bool }
+priv struct FileNames { prefix: str, folder: str, is_short: bool }
 priv const FILE_NAMES: [FileNames; 2] = [
     FileNames { prefix: "combat_portrait:", folder: "gfx/leaders/", is_short: false }
     FileNames { prefix: "combat_tactic:", folder: "gfx/interface/landcombat/tactics/", is_short: true }

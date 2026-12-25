@@ -72,16 +72,13 @@ priv fn Sea.access_marks(sea: Sea) -> Vec<Mark> fails { content.Refused } {
     let rule = ACCESS_RULES[mode].clone()
     let place: Option<[i32; 2]> = .None
     // Only the first element of the name is looked at.
-    for part in sea.sheet.parts { if part.name == rule {
-        if part.element.button() is .Some(button) { place = .Some(button.position) }
-        break
-    } }
+    if sea.sheet.first(rule) is .Some(at) && sea.sheet.elements[at].button() is .Some(button) { place = .Some(button.position) }
     let .Some(button) = place else { fail map.cards.refused("the access rule button $rule is absent from the window") }
     let marks: Vec<Mark> = []
-    for part in sea.sheet.parts {
-        if part.name != "naval_access_rule_highlight" { continue }
-        let .Some(icon) = part.element.icon() else { fail map.cards.refused("the access rule highlight is not an icon") }
-        marks.push(Mark { path: part.path.clone(), offset: [button[0].to_f32() - icon.position[0], button[1].to_f32() - icon.position[1]] })
+    for at in 0..sea.sheet.names.len() {
+        if sea.sheet.names[at] != "naval_access_rule_highlight" { continue }
+        let .Some(icon) = sea.sheet.elements[at].icon() else { fail map.cards.refused("the access rule highlight is not an icon") }
+        marks.push(Mark { path: sea.sheet.paths[at].clone(), offset: [button[0].to_f32() - icon.position[0], button[1].to_f32() - icon.position[1]] })
     }
     marks
 }

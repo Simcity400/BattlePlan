@@ -230,12 +230,14 @@ priv fn Facts.dynamic_modifiers(facts: Facts) -> Vec<map.windows.land_combat.hos
 }
 
 /// The signs of modifiers that the window's file has a picture for: what lies in `custom_icon_container`.
-fn custom_icons(sheet: Sheet) -> Vec<Part> from { sheet } {
-    let out: Vec<Part> = []
-    for part in sheet.parts {
-        if part.name != "custom_icon_container" { continue }
-        for child in part.element.nested() { out.push(Part { path: "${part.path}/${child.name()}", name: child.name(), element: child }) }
-        break
+/// Their places in the sheet, which has them right behind the container.
+fn custom_icons(sheet: Sheet) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(holder) = sheet.first("custom_icon_container") else { return out }
+    let before = "${sheet.paths[holder]}/"
+    for at in holder + 1..sheet.paths.len() {
+        if !std.text.starts_with(sheet.paths[at], before) { break }
+        if sheet.paths[at].len() == before.len() + sheet.names[at].len() { out.push(at) }
     }
     out
 }
@@ -254,8 +256,8 @@ fn static_modifiers(row: record.tables.domains.weather.WeatherProvinceRow) -> [r
 }
 
 priv const WEATHER_ICONS: [str; 5] = ["temperature_icons", "modifiers_weather_icons", "modifiers_mud_icon", "modifiers_snow_icons", "impassability_icon"]
-priv fn withhold_parts(mut out: map.windows.land_combat.host.Bindings, parts: [Part], why: str) {
-    let paths: Vec<str> = [part.path.clone() for part in parts]
+priv fn withhold_parts(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, parts: [u64], why: str) {
+    let paths: Vec<str> = [sheet.paths[at].clone() for at in parts]
     if !paths.is_empty() { out.withhold(paths, why) }
 }
 
@@ -267,7 +269,7 @@ priv fn Facts.show_weather(facts: Facts, mut out: map.windows.land_combat.host.B
     if read is .Err(refusal) {
         let why = "state view weather: ${refusal.why}"
         withhold_named(mut out, sheet, WEATHER_ICONS, why)
-        withhold_parts(mut out, custom, why)
+        withhold_parts(mut out, sheet, custom, why)
         withhold_named(mut out, sheet, ["terrain_picture"], why)
         return
     }
@@ -276,7 +278,7 @@ priv fn Facts.show_weather(facts: Facts, mut out: map.windows.land_combat.host.B
             for name in WEATHER_ICONS { hide_named(mut out, sheet, name) }
             hide_named(mut out, sheet, "dynamic_modifiers_grid")
         }
-        withhold_parts(mut out, custom, "state view custom icons: province $id has no weather, and what the game shows for it is not ported")
+        withhold_parts(mut out, sheet, custom, "state view custom icons: province $id has no weather, and what the game shows for it is not ported")
         withhold_named(mut out, sheet, ["terrain_picture"], "state view terrain picture: province $id has no weather, so the game keeps the previous province's picture")
         return
     }
@@ -292,7 +294,7 @@ priv fn Facts.show_weather(facts: Facts, mut out: map.windows.land_combat.host.B
     let gap: Option<str> = if start is .None || step is .None { .Some("state view weather icons: the content declares no weather icon positions") } else if rules is .Err(refusal) { .Some("state view weather icons: ${refusal.why}") } else { .None }
     if gap is .Some(why) {
         withhold_named(mut out, sheet, WEATHER_ICONS, why)
-        withhold_parts(mut out, custom, why)
+        withhold_parts(mut out, sheet, custom, why)
         return
     }
     let .Ok(known) = rules else { return }
@@ -307,12 +309,12 @@ priv fn Facts.show_weather(facts: Facts, mut out: map.windows.land_combat.host.B
     row.lay(mut out, sheet, "modifiers_snow_icons", .Ok(snow))
     let held = try static_modifiers(weather)
     match held {
-        .Ok(entries) => for part in custom {
-            let is_there = icon_modifier(part.element) is .Some(name) && entries.any({ entry => entry.name.view_of() == std.bytes.of_str(name).view_of() })
-            if is_there { row.put(mut out, part.path, .None) } else { out.values.hide(part.path) }
+        .Ok(entries) => for at in custom {
+            let is_there = icon_modifier(sheet.elements[at]) is .Some(name) && entries.any({ entry => entry.name.view_of() == std.bytes.of_str(name).view_of() })
+            if is_there { row.put(mut out, sheet.paths[at], .None) } else { out.values.hide(sheet.paths[at]) }
             if is_there { row.go_on() }
         }
-        .Err(refusal) => withhold_parts(mut out, custom, "state view custom icons: ${refusal.why}")
+        .Err(refusal) => withhold_parts(mut out, sheet, custom, "state view custom icons: ${refusal.why}")
     }
     // Its place comes after the custom ones, so without them nobody knows it.
     if !(desk.world.basis().states.get(facts.state.id) is .Some(state) && state.impassable) { hide_named(mut out, sheet, "impassability_icon") } else if held is .Err(refusal) {

@@ -547,11 +547,7 @@ priv fn Yard.landmark(yard: Yard, mut out: map.windows.land_combat.host.Bindings
 /// The files say it in tenths, as the place of an element.
 priv fn Yard.facility_scale(yard: Yard) -> Option<f32> fails { content.Refused } {
     let .Some(sheet) = Sheet.of(yard.facts.desk.world.basis().interface, LANDMARK) else { fail map.cards.refused("the entry template $LANDMARK is absent from the content stack") }
-    for part in sheet.parts {
-        if part.name != "facility_building_button_scale" { continue }
-        if part.element.position_type() is .Some(place) { return .Some(place.position[0].to_f32() / 10.0f32) }
-        break
-    }
+    if sheet.first("facility_building_button_scale") is .Some(at) && sheet.elements[at].position_type() is .Some(place) { return .Some(place.position[0].to_f32() / 10.0f32) }
     fail map.cards.refused("the entry template has no facility_building_button_scale position")
 }
 /// How many frames a picture has. One that is not there counts as one.

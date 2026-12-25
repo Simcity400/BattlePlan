@@ -138,12 +138,12 @@ priv fn Facts.show_custom_hovers(facts: Facts, mut out: map.windows.land_combat.
     let .Ok(.Some(row)) = read else { return }
     let held = try static_modifiers(row)
     let .Ok(entries) = held else { return }
-    for part in custom_icons(facts.sheet) {
-        let .Some(name) = icon_modifier(part.element) else { continue }
+    for at in custom_icons(facts.sheet) {
+        let .Some(name) = icon_modifier(facts.sheet.elements[at]) else { continue }
         for entry in entries {
             if entry.name.view_of() != std.bytes.of_str(name).view_of() { continue }
             let told = try facts.custom_hover(name, entry.days)
-            tell(mut out, part.path, about("state view custom icon hover", told))
+            tell(mut out, facts.sheet.paths[at], about("state view custom icon hover", told))
             break
         }
     }

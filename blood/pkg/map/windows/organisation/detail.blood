@@ -102,16 +102,7 @@ priv fn OrganisationWindow.write_details<E: Effects>(mut window: OrganisationWin
         }
     }
 
-    let tree = given.files.tree(own.token)
-    for one in details.queued {
-        told.queued.push(match one {
-            .Unspelled { .. } => .Err(one.missing("queued trait") ?? "")
-            .Text(token) => {
-                let place: Option<u64> = if tree is .Some(all) { std.slice.find_index(all.traits, { known => has_word(known.token, token) }) } else { .None }
-                if place is .Some(at) && tree is .Some(all) { .Ok(words.trait_name(all.traits[at], own.script_key(), own.owner_tag)) } else { .Ok(words.get(token)) }
-            }
-        })
-    }
+    for one in details.queued { told.queued.push(queued_name(given.files, own, one, mut words)) }
     if window.form.element(QUEUE) is .Some(_) {
         let (lines, missing): (Vec<str>, Vec<str>) = ([], [])
         for at in 0..told.queued.len() { match told.queued[at] {
@@ -125,6 +116,13 @@ priv fn OrganisationWindow.write_details<E: Effects>(mut window: OrganisationWin
     }
     window.form.frame("toggle_auto_designs", if details.row.state_upgrades != 0 { 2 } else { 1 })
     told
+}
+/// What a trait in the queue is called, or why nobody knows.
+priv fn queued_name(files: Organisations, own: Reading, one: Spelled, mut words: Words) -> Result<str, str> {
+    let .Text(token) = one else { return .Err(one.missing("queued trait") ?? "") }
+    let .Some(tree) = files.tree(own.token) else { return .Ok(words.get(token)) }
+    for known in tree.traits { if has_word(known.token, token) { return .Ok(words.trait_name(known, own.script_key(), own.owner_tag)) } }
+    .Ok(words.get(token))
 }
 fn joined(lines: Vec<str>) -> Option<str> { if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } }
 
@@ -245,24 +243,20 @@ priv fn bonus_lines<E: Effects>(given: OrganisationGiven, own: Reading, mut word
         let name = words.trait_name(first, own.script_key(), own.owner_tag)
         out.push(shown_line(.Modifier, words.fill("INDUSTRIAL_ORG_DETAIL_MIO_INITIAL_TRAIT_ITEM", [("NAME", name)])))
     }
-    let summed = try sums_of(given.files, own, details)
-    match move summed {
-        .Err(lost) => {
-            out.push(shown_line(.Separator, words.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES")))
-            out.push(lost_line("Not shown: the initial trait and equipment bonuses (${lost.why})."))
+    let totals = sums_of(given.files, own, details) catch { content.Refused { why } => {
+        out.push(shown_line(.Separator, words.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES")))
+        out.push(lost_line("Not shown: the initial trait and equipment bonuses ($why)."))
+        return out
+    } }
+    if !totals.is_empty() { out.push(shown_line(.Separator, words.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES"))) }
+    for at in 0..totals.len() {
+        match totals[at].0 {
+            .Organisation => ()
+            .Equipment(types) => out.push(shown_line(.Separator, words.equipment(types)))
+            .Group(group) => out.push(shown_line(.Separator, words.get(std.text.from_utf8_lossy(group))))
         }
-        .Ok(totals) => {
-            if !totals.is_empty() { out.push(shown_line(.Separator, words.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES"))) }
-            for (target, bonuses) in totals {
-                match target {
-                    .Organisation => ()
-                    .Equipment(types) => out.push(shown_line(.Separator, words.equipment(types)))
-                    .Group(group) => out.push(shown_line(.Separator, words.get(std.text.from_utf8_lossy(group))))
-                }
-                for line in effects.bonuses(mut words.x, bonuses, words.graph) {
-                    match line { .Ok(text) => out.push(shown_line(.Bonus, text.clone())), .Err(why) => out.push(lost_line("Not shown: this bonus cannot be described ($why).")) }
-                }
-            }
+        for line in effects.bonuses(mut words.x, totals[at].1, words.graph) {
+            match line { .Ok(text) => out.push(shown_line(.Bonus, text.clone())), .Err(why) => out.push(lost_line("Not shown: this bonus cannot be described ($why).")) }
         }
     }
     out

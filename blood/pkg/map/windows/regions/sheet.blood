@@ -1,29 +1,32 @@
 /// The elements of a window by their names, and what the three windows do with all elements of a name (Rust: `paths_named`, `text_named`, `withhold_named` and their neighbours).
 namespace map.windows.regions
 
-/// An element of a window as the files have it, and its path from the window on, such as `resistance_container/select_law_icon`.
-struct Part { path: str, name: str, element: view content.gui.native.Element }
-/// A window of the files with every element in it. Made once for each window that is written; Rust goes through the whole window again for every name.
-struct Sheet { parts: Vec<Part> }
+/// A window of the files with every element in it: its path from the window on, such as `resistance_container/select_law_icon`, its name, and the element. Made once for each window that is written; Rust goes
+/// through the whole window again for every name.
+struct Sheet { paths: Vec<str> = [], names: Vec<str> = [], elements: Vec<view content.gui.native.Element> = [] }
 
 /// None: the files have no such window.
 fn Sheet.of(interface: map.gui.files.Interface, window: str) -> Option<Sheet> from { interface } {
     let .Some(number) = interface.number(window) else { return .None }
-    let parts: Vec<Part> = []
-    gather(interface.window(number), "", mut parts)
-    .Some(Sheet { parts })
+    let sheet = Sheet {}
+    gather(interface.window(number), "", mut sheet)
+    .Some(sheet)
 }
 /// A parent before what lies in it, in the order of the file. The window itself has no name here.
-priv fn gather(element: content.gui.native.Element, path: str, mut out: Vec<Part>) {
+priv fn gather(element: content.gui.native.Element, path: str, mut out: Sheet) {
     for child in element.nested() {
         let name = child.name()
         let own = if path.is_empty() { name.clone() } else { "$path/$name" }
-        out.push(Part { path: own.clone(), name, element: child })
+        out.paths.push(own.clone())
+        out.names.push(name)
+        out.elements.push(child)
         gather(child, own, mut out)
     }
 }
 /// The paths of all elements of a name.
-fn Sheet.named(sheet: Sheet, name: str) -> Vec<str> { [part.path.clone() for part in sheet.parts if part.name == name] }
+fn Sheet.named(sheet: Sheet, name: str) -> Vec<str> { [sheet.paths[at].clone() for at in 0..sheet.names.len() if sheet.names[at] == name] }
+/// The place of the first element of a name.
+fn Sheet.first(sheet: Sheet, name: str) -> Option<u64> { std.slice.find_index(sheet.names, { own => own == name }) }
 /// The place of a `positionType` that the files declare by itself, or none.
 fn place_named(interface: map.gui.files.Interface, name: str) -> Option<[i32; 2]> {
     let .Some(number) = interface.number(name) else { return .None }
