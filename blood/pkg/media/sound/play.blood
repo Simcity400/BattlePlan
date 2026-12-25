@@ -83,7 +83,8 @@ fn Strand.new(player: Player) -> Strand needs { std.sys.Clock, std.sys.Fs } {
 }
 
 /// Runs the app with sound: `app` gets the `Line`, and on a task beside it everything is mixed and played that the line tells. When `app` has
-/// come back, the sound ends. This is the only way to begin, and the app does it once.
+/// come back, the sound ends. This is the only way to begin, and the app does it once. The end waits for the player, and a broken sound driver
+/// may hold that up without limit: whatever has to be saved is saved before `app` comes back.
 pub fn during<T>(how: How, app: (mut Line) -> T) -> T needs { std.tasks.Tasks, window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
     let (line, player) = open(how)
     let answer = beside({ => play(player) }, { =>
