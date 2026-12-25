@@ -33,6 +33,10 @@ pub struct RowAsk {
     pub fits_holder: bool = false
     /// Painted above the whole window, and the pointer reaches nothing below it: an open menu.
     pub is_over: bool = false
+    /// The pointer reaches nothing below it, but it is painted where it lies and not above everything.
+    pub is_menu: bool = false
+    /// Every place in it is marked as disabled. It looks as ever.
+    pub is_disabled: bool = false
     /// Laid out in a room of this size.
     room: Option<[i32; 2]> = .None
     /// Nothing of it can be hit.
@@ -94,13 +98,14 @@ priv fn Form.number_of(mut form: Form, given: map.gui.files.Given<map.gui.sprite
             found
         }
         .DropDown(path) => {
-            // M11 makes only whole windows of the files ready, and this one lies in another.
-            form.refuse(.Failed("The window that the drop-down '$path' opens can't be laid out by itself."))
-            .None
+            // While the window's own pictures are missing nothing in it can be found.
+            if form.template == map.gui.files.NOTHING { return .None }
+            let found: Option<u32> = if form.look_up(path) is .Some(spot) { given.interface.opened_by(spot) } else { .None }
+            if found is .None { form.refuse(.Failed("The installed window has no drop-down '$path' that opens a window.")) }
+            found
         }
     }
 }
-priv fn RowOf.name(of: RowOf) -> str { match of { .Window(name) | .DropDown(name) => name.clone() } }
 
 /// Fills in rows, at the place `path`: a grid, a list, a named position, or any container, whose rows then lie above all that is in it.
 /// `fill` gets the number of the row and its form. Rows that are not asked for again go.
@@ -143,8 +148,9 @@ priv fn Form.fill_rows(mut form: Form, given: map.gui.files.Given<map.gui.sprite
         let .Some(number) = form.number_of(given, ask.of) else { return false }
         let own = form.seat(ask.name)
         let room = ask.room ?? (if ask.fits_holder { holder.content } else { VIEWPORT })
+        if ask.of is .DropDown(_) && form.rows[own].form.prefix != form.prefix { form.rows[own].form.prefix = form.prefix.clone() }
         std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
-        form.rows[own].form.begin_row(given, number, ask.of, room)
+        form.rows[own].form.begin_row(given, number, ask, room)
         fill(at, mut form.rows[own].form)
         form.rows[own].form.close(given)
         std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
@@ -156,11 +162,32 @@ priv fn Form.fill_rows(mut form: Form, given: map.gui.files.Given<map.gui.sprite
 /// One of them.
 pub fn Form.row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, ask: RowAsk, fill: (mut Form) -> ()) needs { sys.maths.C, sys.maths.C64 } { form.rows(given, path, [ask.clone()], { _, mut row => fill(mut row) }) }
 
-priv fn Form.begin_row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32, of: RowOf, room: [i32; 2]) {
+priv fn Form.begin_row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32, ask: RowAsk, room: [i32; 2]) {
     form.fault = .None
-    if form.number != number { form.name = of.name() }
+    let is_opened = ask.of is .DropDown(_)
+    if form.is_opened != is_opened || form.is_off != ask.is_disabled {
+        form.is_opened = is_opened
+        form.is_off = ask.is_disabled
+        form.is_changed = true
+    }
+    if form.number != number { form.name = match ask.of { .Window(name) => name.clone(), .DropDown(_) => std.text.from_utf8_lossy(given.interface.name(number)) } }
     form.open(given, number, room)
 }
+/// Every place of a row that the pointer can hit, or the row itself where there is none. Behind all that is written into it.
+priv fn Form.places(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Vec<map.gui.files.Spot> needs { sys.maths.C, sys.maths.C64 } {
+    row.lay(given)
+    if row.fault is .Some(_) || !row.is_laid { return [] }
+    let out = [own.path for own in row.instance[0].laid.layout.regions]
+    if out.is_empty() { out.push(map.gui.files.Spot { window: row.number, at: 0 }) }
+    out
+}
+/// What a click anywhere in a row does, what a tooltip says everywhere in it, and what a screen reader calls each of its places.
+pub fn Form.press_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, press: Press) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.presses, own, press.clone()) } }
+pub fn Form.hover_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: Hover) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.hovers, own, hover.clone()) } }
+pub fn Form.label_all(mut row: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, label: str) needs { sys.maths.C, sys.maths.C64 } { for own in row.places(given) { note_for(mut row.now.labels, own, label.clone()) } }
+
+/// What comes before the names of a row's places and lines in the window around it.
+fn Row.prefix(row: Row) -> str { if row.form.is_opened { "" } else { "${row.name}/" } }
 /// Notes how a row stands that was just filled in.
 priv fn Form.take_over(mut form: Form, at: u64, spot: map.gui.files.Spot, holder: map.gui.files.Holder, ask: RowAsk) {
     if form.rows[at].form.fault is .Some(why) { form.refuse(why.clone()) }
@@ -170,7 +197,7 @@ priv fn Form.take_over(mut form: Form, at: u64, spot: map.gui.files.Spot, holder
     form.rows[at].is_silent = ask.is_silent
     let own = holder
     if ask.is_over && form.instance.len() > 0 { own.before = form.part_count() }
-    form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: turn_of(at, 0), place: .None, is_over: ask.is_over }
+    form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: turn_of(at, 0), place: .None, is_over: ask.is_over || ask.is_menu }
 }
 
 /// Gives the rows from `first` on their places in one holder.
@@ -442,12 +469,11 @@ fn seen_range(is_smooth: bool, is_vertical: bool, fields: content.gui.native.Lis
 fn clamped(value: f32, low: f32, high: f32) -> f32 { if value < low { low } else if value > high { high } else { value } }
 
 /// The same for rows that the code pages through itself, because the window has no list for them: which step is the first. `area` takes the wheel,
-/// `range` is the last step, `page` how many are seen at once.
+/// `range` is the last step, `page` how many are seen at once. The list is called `path`, as it is given.
 pub fn Form.steps(mut form: Form, path: str, area: [f32; 4], range: u64, page: u64) -> u64 {
-    let called = if form.element(path) is .Some(own) { own.path.clone() } else { path.clone() }
     let most = range.to_f32()
-    let position = clamped(form.scrolled(called), 0.0, most).round()
-    if range > 0 { form.now.extras.push(.Own(Region { path: called, rect: area, lets_through: true, scroll: .Some(Scroll { list: "${form.prefix}$called", is_vertical: true, at: position, range: most, step: 1.0, page: std.num.max(page, 1).to_f32(), part: .List }) })) }
+    let position = clamped(form.scrolled(path), 0.0, most).round()
+    if range > 0 { form.now.extras.push(.Own(Region { path: path.clone(), rect: area, lets_through: true, scroll: .Some(Scroll { list: "${form.prefix}$path", is_vertical: true, at: position, range: most, step: 1.0, page: std.num.max(page, 1).to_f32(), part: .List }) })) }
     position.to_u64()
 }
 /// How far a list is scrolled, 0 for one that nobody has touched. In a row the row's name stands before the list's.
@@ -460,6 +486,11 @@ fn Form.scrolled_behind(form: Form, prefix: str, list: str) -> f32 {
 /// How large a window of the files is with nothing written into it, to work out how many fit. None if there is none of that name.
 pub fn Form.size_of(_form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) -> Option<[i32; 2]> {
     let root = given.interface.window(given.interface.number(name)?)
+    if root.window() is .Some(old) {
+        let size: [i32; 2] = [0, 0]
+        for axis in 0u64..2 { size[axis] = match old.size[axis] { .Pixels(own) => own, .MaxResolution { less } => VIEWPORT[axis].wrapping_sub(less) } }
+        return .Some(size)
+    }
     let container = root.container()?
     let framed = try map.gui.files.container_frame(container, .Some(VIEWPORT), root.path)
     if framed is .Ok(own) { .Some(own.size) } else { .None }

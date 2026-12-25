@@ -37,6 +37,8 @@ pub struct WindowHour {
     pub held: record.hour.Held
     read: WindowRead
     air: Option<AirRead> = .None
+    /// The art that it was written with, if a sprite that it names was not read yet: `CombatWindow.wants_again`.
+    lacking: Option<u64> = .None
     /// The slot of the country that looked.
     viewer: u32 = 0
 }
@@ -77,6 +79,7 @@ pub struct WindowRoom {
     tag: Result<str, str>
     scripts: ScriptRoom
     speech: Speech
+    lacks: std.sync.Atomic<u32>
 }
 /// The columns of a table that are there, and the hours in which nothing in them changes.
 @derive(Copy)
@@ -85,7 +88,7 @@ struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
 pub fn WindowRoom.new() -> WindowRoom {
     WindowRoom {
         frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()) }
-        flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new()
+        flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new(), lacks: std.sync.Atomic.new(0u32)
     }
 }
 priv const NOT_READ: str = "no hour was read yet"
@@ -273,7 +276,9 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     if wants_scripts { room.scripts.tune(given) }
     // What changes while a window is written leaves the room for that time: the desk looks at the rest.
     let speech = std.mem.replace(mut room.speech, Speech.new())
+    let art = if (try given.world.sprites()) is .Ok(sprites) { sprites.art.version } else { 0 }
     loop {
+        room.lacks.store(0, .Relaxed)
         let (bindings, asked) = (Bindings.new(), ask.clone())
         match (try room.desk(given, ask, wants_scripts)) {
             .Err(refused) => made.read = .Refused(refused.why.clone())
@@ -298,6 +303,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk)
     }
     speech.wants_scripts = false
     room.speech = speech
+    if room.lacks.load(.Relaxed) != 0 { made.lacking = .Some(art) }
     made
 }
 priv fn number_of(selection: map.reads.combat.Selection) -> u64 { match selection { .Land(id) | .Naval(id) | .NavalResult(id) => id, .AirRegion(id) | .State(id) | .NavalRegion(id) => id.to_u64() } }
@@ -322,7 +328,7 @@ priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, 
     Desk {
         at: given.moment.at, world: given.world, frame: room.frame, links: room.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
         words: map.windows.land_combat.texts.Wording.of(basis.texts, sprites.art), flags: room.flags, definitions: room.known.definitions, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
-        scripts: if has_scripts { .Some(room.scripts.texts(given, given.world.basis())) } else { .None }, effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program
+        scripts: if has_scripts { .Some(room.scripts.texts(given, given.world.basis())) } else { .None }, effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program, lacks: room.lacks
     }
 }
 

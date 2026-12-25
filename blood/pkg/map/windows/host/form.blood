@@ -44,6 +44,10 @@ pub struct Form {
     room: [i32; 2]
     /// Comes before the names of its lists, for a row.
     prefix: str
+    /// Of a row that is the window of a drop-down: nothing of it can be hit but its rows, which are named as if they lay in the window around it.
+    is_opened: bool
+    /// Of a row: every place in it is marked as disabled.
+    is_off: bool
     /// One, once it is made. While the next is laid out the last one stands in `former`.
     instance: Vec<map.gui.files.Instance>
     former: Vec<map.gui.files.Instance>
@@ -90,7 +94,7 @@ pub struct Form {
 }
 pub fn Form.new() -> Form {
     Form {
-        kit: Kit.new(), fault: .None, finished: [], name: "", number: map.gui.files.NOTHING, template: map.gui.files.NOTHING, stamp: NO_STAMP, room: VIEWPORT, prefix: "", instance: [], former: []
+        kit: Kit.new(), fault: .None, finished: [], name: "", number: map.gui.files.NOTHING, template: map.gui.files.NOTHING, stamp: NO_STAMP, room: VIEWPORT, prefix: "", is_opened: false, is_off: false, instance: [], former: []
         writes: [], at: 0, is_same: false, states: [], set: [], done: 0, is_fresh: false, is_laid: false, is_touched: false, was_touched: false, is_settled: false, is_bare: false, holders: [], taken: [], painted: [], now: Notes {}, last: Notes {}
         rows: [], row_at: 0, lists: [], list_at: 0, grids: [], is_waiting: false, whole: Whole {}, is_changed: true, version: 0, shown: 0, made: 0, batch: map.gui.sprites.Batch.new(), lit: []
     }
@@ -98,7 +102,7 @@ pub fn Form.new() -> Form {
 
 /// One thing that the code did to an element.
 @derive(Copy, Eq)
-priv enum Deed { Text, Sprite, Frame(i32), Hide, Place([i32; 2]), Size([i32; 2]) }
+priv enum Deed { Text, Sprite, Frame(i32), Hide, Show, Place([i32; 2]), Size([i32; 2]) }
 struct Write { spot: map.gui.files.Spot, deed: Deed, words: str }
 
 /// What is said of a window beside what stands in it. Elements are named by the first of their path, as the layout names them.
@@ -106,6 +110,7 @@ struct Write { spot: map.gui.files.Spot, deed: Deed, words: str }
 struct Notes {
     hovers: Vec<(map.gui.files.Spot, Hover)> = []
     presses: Vec<(map.gui.files.Spot, Press)> = []
+    previews: Vec<(map.gui.files.Spot, str)> = []
     labels: Vec<(map.gui.files.Spot, str)> = []
     closes: Vec<str> = []
     lights: Vec<map.gui.files.Spot> = []
@@ -192,10 +197,10 @@ fn Form.spot_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> {
     if found is .None && !std.slice.any(form.now.absent, { own => own == path }) { form.now.absent.push(path.clone()) }
     found
 }
-/// The same as the layout names it.
-fn Form.known_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if form.spot_of(path) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot).known) } else { .None } }
-/// Without a note, for whoever only looks.
-fn Form.look_up(form: Form, path: str) -> Option<map.gui.files.Spot> { if form.template == map.gui.files.NOTHING { .None } else { find_path(form.kit.windows[form.template.to_u64()], path) } }
+/// What the pointer meets under the name, as the layout names it: also a background or a part of a bar.
+fn Form.known_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if (form.look_up(path) ?? form.spot_of(path)) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot).known) } else { .None } }
+/// The same without a note, for whoever only looks.
+fn Form.look_up(form: Form, path: str) -> Option<map.gui.files.Spot> { if form.template == map.gui.files.NOTHING { .None } else { find_any(form.kit.windows[form.template.to_u64()], path) } }
 
 /// Notes a write. One that stands at the same place of the last time's costs a comparison.
 priv fn Form.write(mut form: Form, spot: map.gui.files.Spot, deed: Deed, words: str) {
@@ -255,6 +260,8 @@ pub fn Form.still(mut form: Form, path: str, still: Still) {
     form.change(path, { mut own => own.texture = .Some(texture) })
 }
 pub fn Form.hide(mut form: Form, path: str) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Hide, "") } }
+/// Shows an element that the files hide.
+pub fn Form.unhide(mut form: Form, path: str) { if form.spot_of(path) is .Some(spot) { form.write(spot, .Show, "") } }
 /// Hides every element of these names, wherever it lies.
 pub fn Form.hide_all(mut form: Form, names: [str]) {
     if form.template == map.gui.files.NOTHING { return }
@@ -318,7 +325,7 @@ pub fn Form.text_height(mut form: Form, given: map.gui.files.Given<map.gui.sprit
 }
 
 /// Of what is said twice of one element the last counts, as with all that is written.
-priv fn note_for<T>(mut all: Vec<(map.gui.files.Spot, T)>, spot: map.gui.files.Spot, move own: T) {
+fn note_for<T>(mut all: Vec<(map.gui.files.Spot, T)>, spot: map.gui.files.Spot, move own: T) {
     let held = std.slice.find_index(all, { one => one.0 == spot })
     if held is .Some(at) { all[at].1 = own } else { all.push((spot, own)) }
 }
@@ -328,6 +335,8 @@ pub fn Form.hover(mut form: Form, path: str, move hover: Hover) { if form.known_
 /// for one that the code writes `Hover.is_beside` does.
 pub fn Form.tells_beside(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.beside.push(spot) } }
 pub fn Form.press(mut form: Form, path: str, move press: Press) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.presses, spot, move press) } }
+/// The state that is shown while the pointer rests on an element that has a tooltip or a `press`.
+pub fn Form.preview(mut form: Form, path: str, view_: str) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.previews, spot, view_.clone()) } }
 /// What a screen reader calls it. Without it a button is called by its words.
 pub fn Form.label(mut form: Form, path: str, label: str) { if form.known_of(path) is .Some(spot) { note_for(mut form.now.labels, spot, label.clone()) } }
 /// Every element of this name closes the window, unless it has a `press`.
@@ -400,6 +409,7 @@ priv fn Form.apply_rest(mut form: Form, given: map.gui.files.Given<map.gui.sprit
             .Sprite => form.instance[0].set_sprite(given, window, own.spot, own.words, .Button)
             .Frame(frame) => form.instance[0].set_frame(window, own.spot, frame)
             .Hide => form.instance[0].hide(window, own.spot)
+            .Show => form.instance[0].show(window, own.spot)
             .Place(to) => form.instance[0].set_position(window, own.spot, to)
             .Size(size) => { let _ = try form.instance[0].set_size(given, window, own.spot, size, mut form.kit.walk) }
         }
@@ -475,9 +485,14 @@ fn Form.holder_at(form: Form, spot: map.gui.files.Spot) -> Option<map.gui.files.
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let element: view map.gui.files.Element = window.element(spot)
     for own in form.holders { if own.path == element.known { return .Some(own) } }
-    if element.container() is .None { return .None }
-    let found = container_holder(form.instance[0].laid.layout, window, element.known)?
-    if form.painted.len() > 0 { found.before = behind(window, element.known, form.painted.len(), { at => form.painted[at] }) }
+    let is_drop_down = element.kind is .DropDown
+    if element.container() is .None && !is_drop_down { return .None }
+    let laid = container_holder(form.instance[0].laid.layout, window, element.known)
+    if laid is .None && is_drop_down && element.parts[2] != map.gui.files.NOTHING { laid = container_holder(form.instance[0].laid.layout, window, window.elements[element.parts[2].to_u64()].known) }
+    let found = laid?
+    if form.painted.len() > 0 { found.before = behind(window, found.path, form.painted.len(), { at => form.painted[at] }) }
+    // What a drop-down opens reaches beyond everything that it lies in.
+    if is_drop_down { found.clip = .None }
     .Some(found)
 }
 /// How many parts the window has, also those that were taken out.
@@ -539,7 +554,8 @@ fn Form.background(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
 }
 /// Takes an element out of the window without a word. `rect` still tells where it was.
 fn Form.take_out(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.outs.push(spot) } }
-/// The pointer no longer reaches what is painted below this element: a menu that lies over the window.
+/// The pointer no longer reaches what is painted below this element: a menu that lies over the window. With the empty name it reaches nothing of
+/// the window itself, only what comes above it.
 pub fn Form.cover(mut form: Form, path: str) { if form.known_of(path) is .Some(spot) { form.now.covers.push(spot) } }
 /// A place to hit that no element has. Its rectangle counts as `rect`'s.
 pub fn Form.add_region(mut form: Form, move own: Region) { form.now.extras.push(.Own(own)) }

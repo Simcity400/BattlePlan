@@ -163,7 +163,7 @@ fn Site.write_picker(site: Site, mut form: map.windows.host.Form, design: Design
     for at in first * columns..std.num.min((first + seen) * columns, all.entries.len()) {
         offers.push(site.offer(design, pick.slot, all, at, recorded, current, fitting, icons, blocked, mut costless))
         let place = [corner[0].wrapping_add((at % columns).to_i32().wrapping_mul(cell[0])), corner[1].wrapping_add((at / columns - first).to_i32().wrapping_mul(cell[1]))]
-        asks.push(map.windows.host.RowAsk { name: "module:$at", of: .Window(if all.entries[at] is .Category(_) { CATEGORY_ENTRY } else { MODULE_ENTRY }), place: .At(place) })
+        asks.push(map.windows.host.RowAsk { name: "module:$at", of: .Window(if all.entries[at] is .Category(_) { CATEGORY_ENTRY } else { MODULE_ENTRY }), place: .At(place), is_disabled: offers[offers.len() - 1].leads is .None })
     }
     for line in warnings { form.warn(line) }
     costless.for_each { why => form.warn("A module entry's experience cost cannot be worked out: $why") }
@@ -255,7 +255,8 @@ priv fn write_offer(mut entry: map.windows.host.Form, given: map.gui.files.Given
     // The background is what is hit, or the whole entry where nothing of it can be.
     entry.lay(given)
     let target = if entry.rect("background") is .Some(_) { "background" } else { "" }
-    if own.leads is .Some(view_) { entry.press(target, map.windows.host.Press { act: .Show(view_.clone()), preview: own.preview.clone() }) }
+    if own.leads is .Some(view_) { entry.press(target, map.windows.host.Press { act: .Show(view_.clone()) }) }
+    if own.preview is .Some(view_) { entry.preview(target, view_) }
     entry.label(target, own.name)
     if own.hover is .Some(hover) { entry.hover(target, hover.clone()) }
 }
@@ -343,7 +344,7 @@ fn Site.write_roles(site: Site, mut form: map.windows.host.Form, design: Design,
     form.press("$ROLES/expand_button", map.windows.host.Press { act: .Show(edit.toggling_roles().text()) })
     if !edit.is_role_list_open { return }
     let .Some(at) = opened_at(form, ROLES) else { return }
-    form.row(given, ROLES, map.windows.host.RowAsk { name: "roles", of: .DropDown(ROLES), place: .At(at), is_over: true }) { mut menu =>
+    form.row(given, ROLES, map.windows.host.RowAsk { name: "roles", of: .DropDown(ROLES), place: .At(at), is_menu: true }) { mut menu =>
         menu.lay(given)
         let height: i32 = if menu.element("tank_role_grid") is .Some(element) && element.grid() is .Some(grid) { std.num.max(grid.slot_size.size[1].value, 1) } else { 1 }
         let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "role:$which", of: .Window("tank_designer_role_entry"), place: .At([0, which.to_i32().wrapping_mul(height)]) } for which in 0..roles.len()]

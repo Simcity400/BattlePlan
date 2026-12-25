@@ -72,11 +72,10 @@ priv fn Kit.want(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.Window
 /// The place in `windows` of one of the files' windows. None while its pictures or letters are not there, which are wanted then.
 fn Kit.window_of(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, number: u32) -> Option<u32> fails { Unshown } {
     for at in 0..kit.windows.len() { if kit.windows[at].number == number { return .Some(at.to_u32()) } }
-    let name = given.interface.name(number)
     let assets = map.gui.files.Assets.new()
-    let _ = assets.add_window(given.interface, given.texts, std.text.from_utf8_lossy(name))
+    assets.add_numbered(given.interface, given.texts, number)
     if kit.want(given, assets) { return .None }
-    let made = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { why } => fail Unshown.Failed(why) }
+    let made = map.gui.files.Window.numbered(given, number) catch { map.gui.files.Unmade { why } => fail Unshown.Failed(why) }
     kit.windows.push(made)
     .Some((kit.windows.len() - 1).to_u32())
 }
@@ -116,6 +115,12 @@ priv fn child_called(window: map.gui.files.Window, around: u64, name: [u8]) -> u
     if expand != map.gui.files.NOTHING && content.parser.same_word(window.elements[expand.to_u64()].name, name) { return expand }
     if inner != map.gui.files.NOTHING { for at in window.elements[inner.to_u64()].children { if content.parser.same_word(window.elements[at.to_u64()].name, name) { return at } } }
     map.gui.files.NOTHING
+}
+/// The same, also among the backgrounds of a container and the parts of bars and drop-downs: what the pointer meets, not what the game's code
+/// writes to.
+fn find_any(window: map.gui.files.Window, path: str) -> Option<map.gui.files.Spot> {
+    if find_path(window, path) is .Some(found) { return .Some(found) }
+    window.named_path(path)
 }
 /// Whether an element of the window lies in another one, or is it. `around` is named as the layout names it, by the first of its path.
 fn lies_in(window: map.gui.files.Window, spot: map.gui.files.Spot, around: map.gui.files.Spot) -> bool {

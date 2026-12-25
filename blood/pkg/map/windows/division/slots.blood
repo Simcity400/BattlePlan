@@ -240,6 +240,7 @@ priv fn write_free(mut row: map.windows.host.Form, given: DivisionGiven, kind: u
     let has_sign = if sign is .Some(own) { row.first_sprite(given.given, [own.clone()]) is .Some(_) } else { false }
     if state == .Addable && has_sign {
         row.hide("unit_icon")
+        row.unhide("invisible_icon")
         row.sprite(given.given, "invisible_icon", NEW_SLOT)
         return
     }

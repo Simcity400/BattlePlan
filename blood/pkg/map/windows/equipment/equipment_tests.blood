@@ -38,7 +38,7 @@ test "every signature of the equipment designers can be called as its example sa
 }
 
 /// A5: from a row to a finished window, and the pictures of models that it waits for.
-priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster) -> u64 needs { content.Reading, sys.maths.C, sys.maths.C64 } {
+priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: map.world.Models) -> u64 needs { content.Reading, sys.maths.C, sys.maths.C64 } {
     let edit = Edit { menu: .Some(.Teams(.ByName)), ..Edit.default() }
     let view_ = map.windows.host.WindowView { sub_view: .Some(edit.text()), is_draft: true, design_name: .Some("Panther"), name_caret: .Some(3), unlocked_only: true }
     let back = try Edit.read(view_.sub_view)
@@ -50,10 +50,10 @@ priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, roster: c
     let window = EquipmentWindow.new()
     let source = Told { icon: "GFX_x", wanted: [] }
     let shown = try window.show(EquipmentGiven { files, ..given }, mut source, mut portraits, if design is .Ok(number) { number } else { 0 }, view_)
-    let drawn = draw_portraits(portraits.take_wanted(), layers, roster, content.image.Decode { force_pow2_textures: false })
+    let drawn = draw_portraits(portraits.take_wanted(), layers, models, content.image.Decode { force_pow2_textures: false })
     let open: map.windows.AnyWindow = .Equipment(Box.new(window))
     assert open.form().composition() is .Some(_) && files.resources is .Ok(_)
-    division(given.given, given.frame, roster, mut portraits)
+    division(given.given, given.frame, models.roster, mut portraits)
     let read: u64 = if tables is .Ok(own) { own.len() } else { 0 }
     if shown is .Ok(.Waits) { drawn.len() + read } else { read }
 }

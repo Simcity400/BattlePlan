@@ -5,7 +5,7 @@
 ///         match drawn { .Ok(still) => form.picture(place, still), .Err(why) => form.warn("Equipment model: $why") }
 ///     } else { form.wait() }
 ///
-///     let drawn = draw_portraits(portraits.take_wanted(), layers, roster, decode)      // on any thread, beside the pictures
+///     let drawn = draw_portraits(portraits.take_wanted(), layers, basis.models()?, decode)      // on any thread, beside the pictures
 ///     portraits.arrive(move drawn, mut host, card, mut uploads)?                         // between two pictures, then the window once more
 ///
 /// One for a campaign's host. Rust keeps the last large one and draws the small ones anew each time that the window is written.
@@ -63,9 +63,9 @@ pub fn Portraits.take_wanted(mut portraits: Portraits) -> Vec<PortraitAsk> {
 pub struct Drawn { pub ask: PortraitAsk, pub picture: Result<content.image.Rgba, str> }
 /// Draws them side by side, each as M9 draws a model that stands still. Never in a frame: 5 to 30 ms for a large one (my guess), of which most is
 /// the reading of its textures.
-pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading, sys.maths.C } {
+pub fn draw_portraits(asks: [PortraitAsk], layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode) -> Vec<Drawn> needs { content.Reading } {
     std.tasks.par_map(asks) { ask =>
-        let made = try map.models.portrait(layers, roster, decode, ask.model, ask.side)
+        let made = try map.models.portrait(layers, models.roster, models.textures, decode, ask.model, ask.side)
         let picture: Result<content.image.Rgba, str> = match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
         Drawn { ask: ask.clone(), picture }
     }

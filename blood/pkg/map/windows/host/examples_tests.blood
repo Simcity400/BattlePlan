@@ -87,7 +87,8 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.move_to("panel", [0, 40])
     form.resize(given, "panel", [300, form.text_height(given, "panel/text", "words") ?? 20])
     form.hover("title", Hover { title: "Destroyer", body: .Some("Hull"), missing: ["Not recorded: its year"] })
-    form.press("next", Press { act: .Show("page:2"), preview: .Some("page:2"), modified: [(Modifiers { shift: true }, .Show("page:3"))] })
+    form.press("next", Press { act: .Show("page:2"), modified: [(Modifiers { shift: true }, .Show("page:3"))] })
+    form.preview("next", "page:2")
     form.label("next", "Next Page")
     form.closes("close_button")
     let buttons = DesignButtons { is_draft: true, is_edited: false, is_choosing: false }

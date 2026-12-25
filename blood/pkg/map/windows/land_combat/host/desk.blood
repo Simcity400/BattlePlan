@@ -28,6 +28,8 @@ pub struct Desk {
     effects: script.effects.Lent
     events: view Map<Vec<u8>, Result<content.events.Event, str>>
     program: Option<view exe.auxiliary.Tables>
+    /// Not 0 once a sprite was asked for whose picture was not read yet.
+    lacks: view std.sync.Atomic<u32>
 }
 /// The still map and the rows, for the questions that cards and windows share.
 pub fn Desk.rows(desk: Desk) -> map.cards.RowsGiven from { desk } { map.cards.RowsGiven { world: desk.world, frame: desk.frame, links: desk.links } }
@@ -98,7 +100,10 @@ pub fn Desk.has_sprite(desk: Desk, name: str) -> bool { desk.sprite_size(name) i
 pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
     let .Some(art) = desk.words.art else { return .None }
     let .Some(id) = art.find(name) else { return .None }
-    let .Some(info) = art.sprite(id) else { return .None }
+    let .Some(info) = art.sprite(id) else {
+        if art.is_awaited(id) { desk.lacks.store(1, .Relaxed) }
+        return .None
+    }
     if info.missing is .Some(_) || !info.refusals.is_empty() || info.frames < 0 { return .None }
     // Some kinds have a size of their own, whatever their picture's is.
     match info.kind {

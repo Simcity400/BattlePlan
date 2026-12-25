@@ -26,6 +26,7 @@ struct Seen {
     lets_through: bool = false
     label: Option<str> = .None
     press: Option<Press> = .None
+    preview: Option<str> = .None
     hover: Option<Hover> = .None
     scroll: Option<Scroll> = .None
 }
@@ -137,17 +138,18 @@ priv fn Form.gather_seen(mut form: Form, given: map.gui.files.Given<map.gui.spri
     }
     let ranked: Vec<Ranked> = []
     let floor: u32 = 0
-    let has_root = false
+    let has_root = form.is_opened
     for own in form.instance[0].laid.layout.regions {
+        if form.is_opened { break }
         if own.path == window.root() { has_root = true }
-        if form.speak(given, window, own) is .Some(seen) {
+        if form.speak(given, window, map.gui.files.Region { disabled: own.disabled || form.is_off, ..own }) is .Some(seen) {
             floor = std.num.max(floor, last[own.path.at.to_u64()])
             ranked.push(Ranked { slot: floor, rank: 1, own: seen })
         }
     }
     if !has_root && (std.slice.any(form.now.hovers, { own => own.0 == window.root() }) || std.slice.any(form.now.presses, { own => own.0 == window.root() })) {
         let size = form.instance[0].laid.layout.size
-        if form.speak(given, window, plain_region(window.root(), [0.0, 0.0, size[0].to_f32(), size[1].to_f32()], false)) is .Some(seen) { ranked.push(Ranked { slot: 0, rank: 0, own: seen }) }
+        if form.speak(given, window, plain_region(window.root(), [0.0, 0.0, size[0].to_f32(), size[1].to_f32()], form.is_off)) is .Some(seen) { ranked.push(Ranked { slot: 0, rank: 0, own: seen }) }
     }
     for own in turns {
         let .Some(row) = own.row else { continue }
@@ -171,6 +173,10 @@ priv fn Form.covers(form: Form) -> Vec<(u32, [f32; 4])> {
     let layout: view map.gui.files.Layout = form.instance[0].laid.layout
     let out: Vec<(u32, [f32; 4])> = []
     for spot in form.now.covers {
+        if spot == window.root() {
+            out.push((layout.own.parts.to_u32(), form.rect_of(spot) ?? [0.0, 0.0, layout.size[0].to_f32(), layout.size[1].to_f32()]))
+            continue
+        }
         let first: Option<u64> = .None
         for at in 0..layout.own.parts { if first is .None && lies_in(window, layout.parts[at].path, spot) { first = .Some(at) } }
         if first is .Some(above) && form.rect_of(spot) is .Some(rect) { out.push((above.to_u32(), rect)) }
@@ -194,7 +200,7 @@ fn is_covered(covers: Vec<(u32, [f32; 4])>, slot: u32, rect: [f32; 4]) -> bool {
 priv fn Form.raised(mut form: Form, row: u64, move own: Seen) -> Seen {
     let place = form.rows[row].stands.place ?? [0, 0]
     let at = form.instance[0].laid.layout.place_region(form.rows[row].stands.holder, place, form.rows[row].form.instance[0].laid.layout, own.at)
-    Seen { path: "${form.rows[row].name}/${own.path}", at, ..own }
+    Seen { path: "${form.rows[row].prefix()}${own.path}", at, ..own }
 }
 
 /// What a place of the layout says and does. None for one that does neither.
@@ -213,7 +219,8 @@ priv fn Form.speak(form: Form, given: map.gui.files.Given<map.gui.sprites.Window
     if press is .None && hover is .None { return .None }
     if form.is_beside(window, own.path) { stand_beside(mut hover) }
     let label: Option<str> = if std.slice.find_index(form.now.labels, { one => one.0 == own.path }) is .Some(at) { .Some(map.gui.sprites.strip_markup(form.now.labels[at].1)) } else { button_words(given, element) }
-    .Some(Seen { path: element.path.clone(), at: own, lets_through, label, press, hover })
+    let preview: Option<str> = if std.slice.find_index(form.now.previews, { one => one.0 == own.path }) is .Some(at) { .Some(form.now.previews[at].1.clone()) } else { .None }
+    .Some(Seen { path: element.path.clone(), at: own, lets_through, label, press, preview, hover })
 }
 /// Whether an element lies in one whose tooltips stand beside the window.
 priv fn Form.is_beside(form: Form, window: map.gui.files.Window, spot: map.gui.files.Spot) -> bool { std.slice.any(form.now.beside, { around => lies_in(window, spot, around) }) }
@@ -272,7 +279,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
         match own {
             .List(at) => push_list(mut form.whole.extras, form.lists[at], mut form.instance[0].laid.layout, form.prefix, form.kit.windows[form.template.to_u64()])
             .Own(place) => form.whole.extras.push(Seen {
-                path: place.path.clone(), at: plain_region(root, place.rect, place.is_disabled), clip: place.clip, lets_through: place.lets_through, label: place.label.clone(), press: place.press.clone(), hover: place.hover.clone(), scroll: place.scroll.clone()
+                path: place.path.clone(), at: plain_region(root, place.rect, place.is_disabled), clip: place.clip, lets_through: place.lets_through, label: place.label.clone(), press: place.press.clone(), preview: place.preview.clone(), hover: place.hover.clone(), scroll: place.scroll.clone()
             })
             .Picture { path, hover } => if form.place(given, path) is .Some(rect) { form.whole.extras.push(Seen { path: path.clone(), at: plain_region(root, rect, false), hover: hover.clone() }) }
         }
@@ -299,9 +306,9 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
             if form.is_beside(form.kit.windows[form.template.to_u64()], form.rows[row].spot) { stand_beside(mut raised.hover) }
             form.whole.extras.push(raised)
         }
-        for own in form.rows[row].form.whole.pictures { form.whole.pictures.push(Over { rect: raised_rect(stands.holder, place, own.rect), path: "${form.rows[row].name}/${own.path}", ..own.clone() }) }
-        for own in form.rows[row].form.whole.art { form.whole.art.push("${form.rows[row].name}/$own") }
-        for own in form.rows[row].form.whole.placeholders { form.whole.placeholders.push(Placeholder { path: "${form.rows[row].name}/${own.path}", rect: raised_rect(stands.holder, place, own.rect), label: own.label.clone() }) }
+        for own in form.rows[row].form.whole.pictures { form.whole.pictures.push(Over { rect: raised_rect(stands.holder, place, own.rect), path: "${form.rows[row].prefix()}${own.path}", ..own.clone() }) }
+        for own in form.rows[row].form.whole.art { form.whole.art.push("${form.rows[row].prefix()}$own") }
+        for own in form.rows[row].form.whole.placeholders { form.whole.placeholders.push(Placeholder { path: "${form.rows[row].prefix()}${own.path}", rect: raised_rect(stands.holder, place, own.rect), label: own.label.clone() }) }
     }
 }
 fn raised_rect(holder: map.gui.files.Holder, place: [i32; 2], rect: [f32; 4]) -> [f32; 4] {
@@ -354,7 +361,7 @@ priv fn Form.gather_words(mut form: Form) {
         let row: view Row = form.rows[at]
         if row.stands.place is .None && !std.slice.any(form.now.copies, { own => own.row == at }) { continue }
         let below: view Whole = row.form.whole
-        for own in below.said { form.whole.said.push(Said { path: "${row.name}/${own.path}", ..own.clone() }) }
+        for own in below.said { form.whole.said.push(Said { path: "${row.prefix()}${own.path}", ..own.clone() }) }
         for own in below.warnings { form.whole.warnings.push(own.clone()) }
         for own in below.noted { form.whole.noted.push(own.clone()) }
         for own in below.absent {
@@ -502,7 +509,7 @@ priv fn Seen.placed(own: Seen, origin: [f32; 2], area: Option<map.gui.files.HitA
     let rect = own.at.rect
     let clip: Option<[f32; 4]> = .None
     if own.at.clip is .Some(cut) { clip = .Some([cut[0].to_f32() - origin[0], cut[1].to_f32() - origin[1], (cut[2].to_f32() - cut[0].to_f32()).max(0.0f32), (cut[3].to_f32() - cut[1].to_f32()).max(0.0f32)]) } else if own.clip is .Some(cut) { clip = .Some([cut[0] - origin[0], cut[1] - origin[1], cut[2], cut[3]]) }
-    Region { path: own.path.clone(), rect: [rect[0] - origin[0], rect[1] - origin[1], rect[2], rect[3]], clip, is_disabled: own.at.disabled, lets_through: own.lets_through, label: own.label.clone(), press: own.press.clone(), hover: own.hover.clone(), scroll: own.scroll.clone(), area }
+    Region { path: own.path.clone(), rect: [rect[0] - origin[0], rect[1] - origin[1], rect[2], rect[3]], clip, is_disabled: own.at.disabled, lets_through: own.lets_through, label: own.label.clone(), press: own.press.clone(), preview: own.preview.clone(), hover: own.hover.clone(), scroll: own.scroll.clone(), area }
 }
 /// Whether the middle of any pixel of a place that is hit by its picture can be hit: else it is no place at all.
 priv fn can_be_hit(pictures: map.gui.sprites.WindowArt, area: map.gui.files.HitArea, own: Region) -> bool {

@@ -94,6 +94,7 @@ pub linear struct Painter {
     /// What the lists were worked out for, and how often sprites had moved then.
     filled: Option<Judged>
     moves: u64
+    ticks: u64
     fresh: Fresh
     spots: Vec<Spot>
     /// Whether a sprite takes the matrix of another one along to its pixels, so that nothing can be moved by itself.
@@ -181,7 +182,7 @@ priv fn Room.none(usage: u64) -> Room { Room { buffer: .None, bytes: 0, usage: u
 pub fn Painter.open(card: wgpu.Card, passes: shade.Passes, art: Art, format: wgpu.TextureFormat) -> Painter needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let own = Own.open(card, format)?
     let out = Painter {
-        batch: Batch.new(), pens: Pens { format }, own, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, fresh: ALL_FRESH, spots: [], holds_still: false
+        batch: Batch.new(), pens: Pens { format }, own, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, ticks: 0, fresh: ALL_FRESH, spots: [], holds_still: false
         order: [], keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
         ready: Ready.nothing(), passed: .None
         texts: [], pages: [], pages_used: 0, bound: Map.new(), bound_to_one: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
@@ -283,14 +284,16 @@ pub fn Painter.fill(mut painter: Painter, card: wgpu.Card, passes: shade.Passes,
     let batch = std.mem.replace(mut painter.batch, Batch.new())
     painter.note_shown(art, batch)
     let done = try painter.fill_from(card, passes, art, batch, Scene { size, ui_scale, viewport: gui_viewport(size, ui_scale) })
+    batch.ticked.clear()
     painter.batch = move batch
     done?
 }
 
 priv fn Painter.fill_from(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let judged: Option<Judged> = .Some(Judged { painting: batch.painting, presented: if batch.looks.is_empty() { 0 } else { batch.presented }, art: art.version, is_layer: painter.is_layer, size: scene.size, ui_scale: scene.ui_scale })
-    if painter.filled == judged && (painter.moves == batch.moves || painter.move_along(batch, scene)) {
+    if painter.filled == judged && (painter.moves == batch.moves || painter.move_along(batch, scene)) && (painter.ticks == batch.ticks || painter.tick_along(batch)) {
         painter.moves = batch.moves
+        painter.ticks = batch.ticks
         return
     }
     if painter.judged != judged {
@@ -303,6 +306,7 @@ priv fn Painter.fill_from(mut painter: Painter, card: wgpu.Card, passes: shade.P
     if !batch.is_empty() && scene.size[0] > 0 && scene.size[1] > 0 { painter.fill_anew(card, passes, art, batch, scene)? }
     painter.filled = judged
     painter.moves = batch.moves
+    painter.ticks = batch.ticks
 }
 
 priv fn Painter.fill_anew(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
@@ -424,6 +428,31 @@ priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> 
     }
     true
 }
+/// Sets the clocks of the sprites whose clock was set. Answers whether that was all there is to do.
+priv fn Painter.tick_along(mut painter: Painter, batch: Batch) -> bool {
+    // The pixels of another sprite may read these constants, and a sprite on a page of its own is drawn elsewhere.
+    if painter.holds_still || painter.groups.len() > 0 { return false }
+    for one in 0..painter.spots.len() {
+        let spot = painter.spots[one]
+        if !batch.ticked.contains(spot.quad) { continue }
+        let .Some(exact) = batch.now.quads[spot.quad.to_u64()].exact else { continue }
+        let time = batch.now.constants[batch.now.draws[exact.draw.to_u64()].constants.start() + SPRITE_CLOCK]
+        match spot.lies {
+            .Joined { areas, at, .. } => {
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX && painter.pens.strides[areas[stage].to_u64()].to_u64() > SPRITE_CLOCK { painter.rows[areas[stage].to_u64()][at[stage].to_u64() + SPRITE_CLOCK] = time } }
+                painter.fresh.rows = true
+            }
+            .Single { at, .. } => {
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX && at[stage].to_u64() + SPRITE_CLOCK < painter.uniforms.len() { painter.uniforms[at[stage].to_u64() + SPRITE_CLOCK] = time } }
+                painter.fresh.uniforms = true
+            }
+            .Plain { .. } => ()
+        }
+    }
+    true
+}
+/// Which of a sprite's constants is its clock.
+priv const SPRITE_CLOCK: u64 = SPRITE_TIME.to_u64() / 4
 /// `room` is how many numbers the shader has there.
 priv fn put_matrix(mut rows: Vec<f32>, at: u32, room: u64, matrix: [f32; 16]) {
     let from = at.to_u64()

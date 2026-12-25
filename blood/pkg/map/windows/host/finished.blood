@@ -58,6 +58,8 @@ pub struct Region {
     pub lets_through: bool = false
     pub label: Option<str> = .None
     pub press: Option<Press> = .None
+    /// The state that is shown while the pointer rests on it, by the text that `WindowView.sub_view` takes.
+    pub preview: Option<str> = .None
     pub hover: Option<Hover> = .None
     pub scroll: Option<Scroll> = .None
     /// Where in the rectangle it is hit: some buttons only where their picture is not transparent.
@@ -103,8 +105,6 @@ pub struct Modifiers { pub shift: bool = false, pub ctrl: bool = false }
 @derive(Eq)
 pub struct Press {
     pub act: Act
-    /// The state that is shown while the pointer rests on it.
-    pub preview: Option<str> = .None
     /// What it does instead with keys held down.
     pub modified: Vec<(Modifiers, Act)> = []
 }

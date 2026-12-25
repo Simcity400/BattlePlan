@@ -63,12 +63,14 @@ pub fn Panel.show_tip(mut panel: Panel, tip: Tip, given: map.gui.files.Given<map
     if drawn is .Err(why) { fail Unshown.Failed(map.gui.files.Refusal { path: given.interface.path(why.path), kind: why.kind, detail: why.detail.clone() }.text()) }
     panel.shown = number
 }
-/// Lights up a picture or a button, or none, by the clock of its sprites; no layout. While a light moves the sprites are put together anew, 1,800
-/// cycles each.
+/// Lights up a picture or a button, or none, by the clock of its sprites; no layout. The sprites are put together anew only when another light goes
+/// on; while one moves only its clock is set.
 pub fn Panel.light(mut panel: Panel, light: Option<Light>) {
     if panel.lit == light { return }
+    let goes_on = if panel.lit is .Some(last) && light is .Some(now) { last.which == now.which && last.is_down == now.is_down } else { false }
     panel.lit = light
-    panel.put_light()
+    if !goes_on { return panel.put_light() }
+    if light is .Some(now) && now.which.to_u64() < panel.lights.len() { set_clocks(mut panel.painter.batch, panel.lights[now.which.to_u64()], now.seconds) }
 }
 /// Hands the painter the sprites, those of the light in the place of those that it lights up.
 priv fn Panel.put_light(mut panel: Panel) {
@@ -81,19 +83,11 @@ priv fn Panel.put_light(mut panel: Panel) {
 fn light_up(mut batch: map.gui.sprites.Batch, own: Lit, light: Light) {
     let first = batch.now.quads.len()
     if light.is_down { batch.append(own.down) } else { batch.append(own.over) }
-    for at in 0..std.num.min(own.at.len(), batch.now.quads.len() - first) {
-        let quad = batch.now.quads[first + at]
-        if quad.exact is .Some(exact) && exact.draw != map.gui.sprites.NO_DRAW { set_clock(mut batch, exact.draw.to_u64(), light.seconds) }
-        batch.now.quads[own.at[at]] = quad
-    }
+    for at in 0..std.num.min(own.at.len(), batch.now.quads.len() - first) { batch.now.quads[own.at[at]] = batch.now.quads[first + at] }
     batch.now.quads.truncate(first)
+    set_clocks(mut batch, own, light.seconds)
 }
-/// The clock of a draw stands so many seconds behind where its animation began. A draw without clocks, such as a text's, has none to set.
-priv fn set_clock(mut batch: map.gui.sprites.Batch, draw: u64, seconds: f32) {
-    let own = batch.now.draws[draw].constants
-    let (time, begun) = (own.start() + map.gui.sprites.SPRITE_TIME.to_u64() / 4, own.start() + map.gui.sprites.SPRITE_ANIMATION_TIME.to_u64() / 4)
-    if begun < own.end() { batch.now.constants[time] = batch.now.constants[begun] + seconds }
-}
+priv fn set_clocks(mut batch: map.gui.sprites.Batch, own: Lit, seconds: f32) { for at in own.at { batch.set_clock(at, seconds) } }
 
 /// How many pixels it is large at the last `fill`.
 pub fn Panel.pixels(panel: Panel) -> [u32; 2] { panel.pixels }

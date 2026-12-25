@@ -101,22 +101,11 @@ fn has_sprite(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) 
 /// What the whole entry does and is called. Behind all that is written into it.
 priv fn put_choice(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, choice: Choice) needs { sys.maths.C, sys.maths.C64 } {
     match choice.does {
-        .Press(act) => press_whole(mut row, given, map.windows.host.Press { act: act.clone() })
-        .Tell(lines) => hover_whole(mut row, given, map.windows.host.Hover { title: choice.name.clone(), body: if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } })
+        .Press(act) => row.press_all(given, map.windows.host.Press { act: act.clone() })
+        .Tell(lines) => row.hover_all(given, map.windows.host.Hover { title: choice.name.clone(), body: if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } })
     }
-    for own in places_in(mut row, given) { row.now.labels.push((own, choice.name.clone())) }
+    row.label_all(given, choice.name)
 }
-/// Every place of a row that the pointer can hit, or the row itself where there is none.
-fn places_in(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Vec<map.gui.files.Spot> needs { sys.maths.C, sys.maths.C64 } {
-    row.lay(given)
-    if row.instance.is_empty() || !row.is_laid { return [] }
-    let out = [own.path for own in row.instance[0].laid.layout.regions]
-    if out.is_empty() { out.push(map.gui.files.Spot { window: row.number, at: 0 }) }
-    out
-}
-fn press_whole(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, press: map.windows.host.Press) needs { sys.maths.C, sys.maths.C64 } { for own in places_in(mut row, given) { row.now.presses.push((own, press.clone())) } }
-fn hover_whole(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, hover: map.windows.host.Hover) needs { sys.maths.C, sys.maths.C64 } { for own in places_in(mut row, given) { row.now.hovers.push((own, hover.clone())) } }
-
 /// The same in the window that the drop-down at `path` opens, above everything else. `list` is the grid in that window.
 ///
 ///     show_drop_down(mut form, given, "division_names", "names_grid", "designer_div_name_group_entry", choices, mut portraits) { _, mut _row => () }

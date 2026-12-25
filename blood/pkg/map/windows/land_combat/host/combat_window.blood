@@ -132,6 +132,8 @@ struct Answer {
     is_shown: bool
     /// What a person should know about it, or why nothing is shown.
     note: Option<str>
+    /// The art that it was written with, if a sprite that it names was not read yet.
+    lacking: Option<u64>
 }
 /// The contents of an hour.
 struct Filled { ask: WindowAsk, at: record.file.RunHour, viewer: u32, bindings: Bindings }
@@ -319,6 +321,9 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
     own.is_loading = false
     if own.keep(made) { .Fresh } else { .Closed }
 }
+/// Whether pictures have come that the contents on the screen lacked when they were written: then have the hour read once more and `offer` it. A
+/// comparison, in every picture. `art` is `Art.version`.
+pub fn CombatWindow.wants_again(own: CombatWindow, art: u64) -> bool { !own.answer.is_empty() && own.answer[0].lacking is .Some(before) && before != art }
 /// Whether what was answered last holds for the hour on the screen too.
 priv fn CombatWindow.stands_for(own: CombatWindow, now: OnScreen) -> bool {
     if own.answer.is_empty() { return false }
@@ -327,7 +332,7 @@ priv fn CombatWindow.stands_for(own: CombatWindow, now: OnScreen) -> bool {
 }
 /// Takes an hour in. False: the window closed.
 priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool {
-    let WindowHour { ask, at, seek, held, read, air, viewer } = move made
+    let WindowHour { ask, at, seek, held, read, air, lacking, viewer } = move made
     if air is .Some(told) {
         own.air.mission_groups = told.mission_groups.clone()
         if told.enemy is .Some(enemy) {
@@ -335,7 +340,7 @@ priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool 
             own.air.initial_side = false
         }
     }
-    let now = Answer { ask, at, seek, held, viewer, is_shown: false, note: .None }
+    let now = Answer { ask, at, seek, held, viewer, is_shown: false, note: .None, lacking }
     let goes_on = !own.answer.is_empty() && lasts(own.answer[0].ask, own.answer[0].at, own.answer[0].viewer, now)
     if now.ask.selection is .NavalResult(_) && !goes_on {
         own.details = false
@@ -409,6 +414,8 @@ priv fn named(selection: map.reads.combat.Selection) -> str {
 pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.is_loading_art = false
     if !own.is_showing() || own.filled.is_empty() { return own.show_nothing() }
+    // A window that opens waits for its contents' pictures; one that is there already goes on without them.
+    if !own.is_drawn && own.answer[0].lacking is .Some(_) { return own.wait_for_art(now.art_stamp) }
     let screen = whole(now.extent)
     if own.screen != screen {
         own.screen = screen
