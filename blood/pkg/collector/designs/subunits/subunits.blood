@@ -99,11 +99,11 @@ pub fn Subunits.forget(mut subunits: Subunits) {
     subunits.rosters = Rosters.new()
 }
 priv fn Subunits.holds(subunits: Subunits, table: record.tables.Table) -> bool { table.is_recorded_in(subunits.mode) }
-priv fn Subunits.is_due(subunits: Subunits, table: record.tables.Table, at: collector.observe.events.market.At) -> bool { subunits.holds(table) && table.should_walk(at.hour, at.is_forced) }
+priv fn Subunits.is_due(subunits: Subunits, table: record.tables.Table, at: collector.projection.At) -> bool { subunits.holds(table) && table.should_walk(at.hour, at.is_forced) }
 
 /// Behind the closed gate. `at.is_forced` reads all five. `stretch` says which tables the recording still has as they were told: of the two that are told by country no rows are held, so if one of them doesn't stand, all countries are read.
 /// False when a thread that helped has trapped: the recording is over then, and the capture is given up. It may itself be a job of a round.
-pub fn Subunits.walk(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Subunits.walk(mut subunits: Subunits, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let withheld = collector.memory.Withheld.nothing()
     subunits.locals.look = .NotDue
     if subunits.is_due(.CountryLocalSubunits, at) {
@@ -120,7 +120,7 @@ pub fn Subunits.walk(mut subunits: Subunits, at: collector.observe.events.market
     subunits.withheld.add(withheld)
     subunits.walk_daily(at, stretch, mut times)
 }
-priv fn Subunits.walk_daily(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Subunits.walk_daily(mut subunits: Subunits, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     subunits.designs.look = .NotDue
     subunits.bonuses.look = .NotDue
     subunits.rosters.look = .NotDue
@@ -164,7 +164,7 @@ priv fn Subunits.take(mut subunits: Subunits, move done: Done, mut times: collec
 }
 
 /// The gate is open again. A table whose reader failed is `.Unavailable` with the reason, and takes no other with it.
-pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
+pub fn Subunits.tell(mut subunits: Subunits, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
     let tables = Tables { local_subunits: .NotRead, rosters: .NotRead, bonuses: .NotRead, designs: .NotRead, modules: .NotRead }
     if !(subunits.locals.look is .NotDue) { tables.local_subunits = times.timed(.CountryLocalSubunits) { mut _more => subunits.locals.tell(at, stretch) } }
     if !(subunits.modules.look is .NotDue) { tables.modules = times.timed(.CountryEquipmentModules) { mut _more => subunits.modules.tell(at, stretch) } }
@@ -173,7 +173,7 @@ pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market
     if !(subunits.rosters.look is .NotDue) { tables.rosters = times.timed(.AvailableEquipmentVariants) { mut _more => subunits.rosters.tell(at, stretch) } }
     tables
 }
-pub fn Subunits.missed(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Subunits.missed(mut subunits: Subunits, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     let tables = Tables { local_subunits: .NotRead, rosters: .NotRead, bonuses: .NotRead, designs: .NotRead, modules: .NotRead }
     if subunits.holds(.CountryLocalSubunits) { tables.local_subunits = subunits.locals.keys.missed(.CountryLocalSubunits, stretch.at(.CountryLocalSubunits, at.hour), at.is_forced, why) }
     if subunits.holds(.AvailableEquipmentVariants) { tables.rosters = subunits.rosters.rows.missed(.AvailableEquipmentVariants, stretch.at(.AvailableEquipmentVariants, at.hour), at.is_forced, why) }

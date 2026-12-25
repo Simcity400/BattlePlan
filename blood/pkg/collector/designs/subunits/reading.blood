@@ -19,7 +19,7 @@ fn Locals.walk(mut locals: Locals, game: u64) needs { engine.memory.Game, collec
     locals.nations.now = move now
     walked?
 }
-fn Locals.tell(mut locals: Locals, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryLocalSubunitRow> {
+fn Locals.tell(mut locals: Locals, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryLocalSubunitRow> {
     let moment = stretch.at(.CountryLocalSubunits, at.hour)
     let refusal = locals.look.refusal()
     if refusal is .Some(why) { return locals.keys.missed(.CountryLocalSubunits, moment, at.is_forced, why) }
@@ -46,7 +46,7 @@ fn Modules.walk(mut modules: Modules, game: u64, is_forced: bool) needs { engine
         fail engine.memory.Refused { why: "two countries share a native country id" }
     }
 }
-fn Modules.tell(mut modules: Modules, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryEquipmentModuleRow> {
+fn Modules.tell(mut modules: Modules, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryEquipmentModuleRow> {
     let moment = stretch.at(.CountryEquipmentModules, at.hour)
     let refusal = modules.look.refusal()
     if refusal is .Some(why) { return modules.rows.missed(.CountryEquipmentModules, moment, at.is_forced, why) }
@@ -82,7 +82,7 @@ fn DesignRead.walk(mut read: DesignRead, game: u64) needs { engine.memory.Game, 
 }
 struct Designs { keys: collector.projection.Keys, read: DesignRead, look: Look }
 fn Designs.new() -> Designs { Designs { keys: collector.projection.Keys.new(), read: DesignRead.new(), look: .NotDue } }
-fn Designs.tell(mut designs: Designs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.SubunitDesignRow> {
+fn Designs.tell(mut designs: Designs, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.SubunitDesignRow> {
     let moment = stretch.at(.SubunitDesigns, at.hour)
     let refusal = designs.look.refusal()
     // They are tens of megabytes when every country was read, so nothing of them stays.
@@ -94,7 +94,7 @@ fn Designs.tell(mut designs: Designs, at: collector.observe.events.market.At, st
 /// What ideas, technologies and the like give a country's battalions.
 struct Bonuses { held: collector.projection.Held<BonusNote>, tables: engine.research.UnitBonusTables, look: Look }
 fn Bonuses.new() -> Bonuses { Bonuses { held: collector.projection.Held.new(), tables: engine.research.UnitBonusTables.new(), look: .NotDue } }
-fn Bonuses.tell(mut bonuses: Bonuses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow> {
+fn Bonuses.tell(mut bonuses: Bonuses, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow> {
     let moment = stretch.at(.CountryUnitBonuses, at.hour)
     let refusal = bonuses.look.refusal()
     let tables = std.mem.replace(mut bonuses.tables, engine.research.UnitBonusTables.new())
@@ -105,7 +105,7 @@ fn Bonuses.tell(mut bonuses: Bonuses, at: collector.observe.events.market.At, st
 /// The equipment that a country may choose from.
 struct Rosters { rows: collector.projection.Rows<record.tables.domains.economy.AvailableEquipmentVariantRow>, found: Vec<engine.equipment.AvailableEquipmentRow>, look: Look }
 fn Rosters.new() -> Rosters { Rosters { rows: collector.projection.Rows.new(), found: [], look: .NotDue } }
-fn Rosters.tell(mut rosters: Rosters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.AvailableEquipmentVariantRow> {
+fn Rosters.tell(mut rosters: Rosters, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.economy.AvailableEquipmentVariantRow> {
     let moment = stretch.at(.AvailableEquipmentVariants, at.hour)
     let refusal = rosters.look.refusal()
     let found = std.mem.take(mut rosters.found)

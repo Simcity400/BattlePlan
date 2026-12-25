@@ -184,8 +184,6 @@ priv fn unwanted(family: str, config: Config, mode: record.file.CaptureMode) -> 
         return if config.operation_outcomes && completions.is_recorded_in(mode) { .None } else { .Some("operation outcomes disabled by attach config") }
     }
     if family == "politics_changes" { return if config.politics_capture { .None } else { .Some("politics_capture disabled by attach config") } }
-    // 46 of its 48 places in the middle of functions: nobody knows whether the game comes there within a hooked writer of the same thread, and at the first one outside of any the recording would end.
-    if family == "naval_management_changes" { return .Some("the writers around its places aren't known yet") }
     let tables = events_for(family)
     if !tables.is_empty() && !tables.any({ table => table.is_recorded_in(mode) }) { return .Some("not recorded in this capture mode") }
     if !family.starts_with(MAP_EVENTS) { return .None }

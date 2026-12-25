@@ -52,7 +52,7 @@ priv const CONTAINER_TABLE: u64 = 0x2853f18
 /// Which countries are read in an hour, when the values of `look` stand.
 priv fn countries_read(mut own: Modifiers, countries: [engine.memory.Country], look: Option<u32>) -> Vec<u32> needs { collector.core.Reading } {
     let withheld = collector.memory.Withheld.nothing()
-    own.read(collector.observe.events.market.At { game: 0, world: 1, hour: 10, look: 1, is_forced: false }, countries, look, mut withheld)
+    own.read(collector.projection.At { game: 0, world: 1, hour: 10, look: 1, is_forced: false }, countries, look, mut withheld)
     assert own.read.why.is_none()
     [one.country for one in own.read.found]
 }

@@ -166,7 +166,7 @@ test "a fight that costs equipment is told once, and one that costs nothing not 
         let events: [collector.core.Event; 1] = [collector.core.Event { number: 8, hook, thread: 1, fields: told[0], world: 1 }]
         let times = collector.timing.TableTimes.new()
         let stretch = collector.projection.Stretch.from_hour(1, 20)
-        let at = collector.observe.events.market.At { game: 0, world: 1, hour: 20, look: 1, is_forced: false }
+        let at = collector.projection.At { game: 0, world: 1, hour: 20, look: 1, is_forced: false }
         let all = Hooks { has_losses: true, no_deletions: .None }
         let tables = losses.tell(at, [], stretch, all, mut times)
         assert tables.losses is .Whole(rows) && rows.len() == 1 && rows[0].coverage == .Value(.PartialInterval) && tables.deletions is .Unavailable(_)

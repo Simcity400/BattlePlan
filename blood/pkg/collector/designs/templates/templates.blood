@@ -84,13 +84,13 @@ pub fn Templates.forget(mut templates: Templates) {
 }
 
 /// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
-pub fn Templates.walk(mut templates: Templates, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Templates.walk(mut templates: Templates, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     templates.look = at.look
     templates.is_read = false
     templates.work = .Nothing
     times.timed(.DivisionTemplateIcons) { mut _more => templates.read(at) }
 }
-priv fn Templates.read(mut templates: Templates, at: collector.observe.events.market.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Templates.read(mut templates: Templates, at: collector.projection.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let touched: Vec<u64> = []
     let resets: Vec<u64> = []
     let is_vouched = !at.is_forced && templates.since != 0 && TEMPLATES.touched(templates.since, mut touched) && collector.designs.subunits.LOCAL_SUBUNITS.touched(templates.since, mut resets)
@@ -315,7 +315,7 @@ priv fn Templates.digest_now(templates: Templates) -> engine.equipment.RosterDig
 }
 
 /// The gate is open again. An hour in which nothing changed answers `.Same` three times and makes no row. The names in `icons` say "as in `templates`" where they can, so both tables go into the same frame.
-pub fn Templates.tell(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
+pub fn Templates.tell(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
     let work = std.mem.replace(mut templates.work, Work.Nothing)
     if work is .Nothing { return Tables { templates: .NotRead, icons: .NotRead, countries: .NotRead } }
     if work is .Refused(why) {
@@ -359,7 +359,7 @@ priv fn Templates.look_over(mut templates: Templates) {
         }
     }
 }
-priv fn Templates.tell_daily(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.base.DivisionTemplateRow> {
+priv fn Templates.tell_daily(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.base.DivisionTemplateRow> {
     let moment = stretch.at(.DivisionTemplates, at.hour)
     let changed = std.mem.replace(mut templates.changed, [])
     let refusal = templates.refusals[0].clone()
@@ -395,7 +395,7 @@ priv fn Templates.tell_icons(mut templates: Templates, has_daily: bool, moment: 
     templates.had_daily = has_daily
     told
 }
-priv fn Templates.tell_countries(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.CountryTemplateStateRow> {
+priv fn Templates.tell_countries(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.CountryTemplateStateRow> {
     let moment = stretch.at(.CountryTemplateState, at.hour)
     let changed = std.mem.replace(mut templates.changed_nations, [])
     let refusal = templates.refusals[1].clone()
@@ -408,7 +408,7 @@ priv fn Templates.tell_countries(mut templates: Templates, at: collector.observe
     let covers: Vec<collector.projection.Range> = Vec.from_fn(changed.len()) { i => collector.projection.Range.one(uint.U128.from_u64(changed[i].to_u64())) }
     templates.states.tell(moment, covers, move rows)
 }
-pub fn Templates.missed(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+pub fn Templates.missed(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     templates.work = .Nothing
     templates.is_read = false
     Tables {

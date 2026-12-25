@@ -54,7 +54,7 @@ priv fn Quarters.stands(quarters: Quarters, since: u32) -> bool needs { collecto
 
 /// Behind the closed gate. `roots` are all armies by their handles and `went` how reading them went: `orders.groups()` and `orders.groups_outcome()` of K8. An army whose commander or headquarters can't be read is told without them; one
 /// that can't be read itself makes the table unavailable for this hour.
-pub fn Groups.walk(mut groups: Groups, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+pub fn Groups.walk(mut groups: Groups, at: collector.projection.At, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     groups.look = at.look
     groups.armies.clear()
     if at.is_forced { groups.quarters.clear() }
@@ -181,7 +181,7 @@ priv fn Army.told(army: Army, context: Option<record.tables.base.TemplateHqConte
 }
 
 /// The gate is open again.
-pub fn Groups.tell(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { std.sys.Clock } {
+pub fn Groups.tell(mut groups: Groups, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { std.sys.Clock } {
     let walked = std.mem.replace(mut groups.outcome, .None)
     let .Some(outcome) = move walked else { return .NotRead }
     times.timed(.OrdersGroupCounterInputs) { mut _more => groups.tell_armies(stretch.at(.OrdersGroupCounterInputs, at.hour), outcome) }
@@ -196,7 +196,7 @@ priv fn Groups.tell_armies(mut groups: Groups, moment: collector.projection.Mome
     groups.held = move held
     told
 }
-pub fn Groups.missed(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> {
+pub fn Groups.missed(mut groups: Groups, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> {
     groups.outcome = .None
     groups.is_read = false
     groups.held.missed(.OrdersGroupCounterInputs, stretch.at(.OrdersGroupCounterInputs, at.hour), at.is_forced, why)

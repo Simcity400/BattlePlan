@@ -101,7 +101,7 @@ priv fn Ships.refuse(mut ships: Ships, why: str) {
 ///     let goes_on = ships.walk(at, forces.pointers(), forces.ships(), forces.tasks(), went.ships, mut times)
 ///
 /// As many pointers as rows, or the table is unavailable for this hour: then the count left a ship out. False when a thread that helped has trapped, and the capture is given up.
-pub fn Ships.walk(mut ships: Ships, at: collector.observe.events.market.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+pub fn Ships.walk(mut ships: Ships, at: collector.projection.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     ships.look = at.look
     ships.is_read = false
     ships.walked = .Read
@@ -109,7 +109,7 @@ pub fn Ships.walk(mut ships: Ships, at: collector.observe.events.market.At, poin
     ships.is_read = goes_on && ships.walked is .Read
     goes_on
 }
-priv fn Ships.read(mut ships: Ships, at: collector.observe.events.market.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+priv fn Ships.read(mut ships: Ships, at: collector.projection.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     if counted is .Unavailable(why) {
         ships.refuse(why)
         return true
@@ -458,7 +458,7 @@ fn told_row(row: engine.ship.ModelRow) -> record.tables.domains.presentation.Shi
 }
 
 /// The gate is open again. When no ship changed it answers `.Same` and looks at none.
-pub fn Ships.tell(mut ships: Ships, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> needs { std.sys.Clock } {
+pub fn Ships.tell(mut ships: Ships, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> needs { std.sys.Clock } {
     let moment = stretch.at(.ShipModels, at.hour)
     match std.mem.replace(mut ships.walked, Walked.NotYet) {
         .NotYet => .NotRead
@@ -483,7 +483,7 @@ priv fn Ships.tell_rows(mut ships: Ships, moment: collector.projection.Moment) -
     ships.has_changed = false
     if stands { ships.keys.tell(moment, covers, move rows) } else { ships.keys.tell_whole(moment, .Rows(rows.len()), move rows) }
 }
-pub fn Ships.missed(mut ships: Ships, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> {
+pub fn Ships.missed(mut ships: Ships, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> {
     ships.walked = .NotYet
     ships.is_read = false
     ships.keys.missed(.ShipModels, stretch.at(.ShipModels, at.hour), at.is_forced, why)

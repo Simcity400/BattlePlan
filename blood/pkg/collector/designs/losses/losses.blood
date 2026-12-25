@@ -51,14 +51,14 @@ pub fn Losses.forget(mut losses: Losses) {
 }
 
 /// The tables of the hour. `events` are all that the core hands out, of any unit. Those of a frame that failed are handed out again, and are played once all the same.
-pub fn Losses.tell(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
+pub fn Losses.tell(mut losses: Losses, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
     times.timed(.EquipmentDestruction) { mut _more => losses.tell_hour(at, events, stretch, hooks) }
 }
 priv fn is_ours(event: collector.core.Event) -> bool {
     let family = collector.timing.Hook.of(event.hook).family()
     family == HEARS[0] || family == HEARS[1]
 }
-priv fn Losses.tell_hour(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks) -> Tables needs { collector.memory.Keeping } {
+priv fn Losses.tell_hour(mut losses: Losses, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks) -> Tables needs { collector.memory.Keeping } {
     let is_unbroken = false
     if losses.last is .Some(last) {
         if last.0 != at.world { losses.forget() } else { is_unbroken = last.1 == at.hour - 1 }
@@ -95,7 +95,7 @@ priv fn Losses.tell_hour(mut losses: Losses, at: collector.observe.events.market
         }
     }
 }
-priv fn Losses.tell_both(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, hooks: Hooks, move lost: Vec<record.tables.domains.economy.EquipmentDestructionRow>, move gone: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow>) -> Tables {
+priv fn Losses.tell_both(mut losses: Losses, at: collector.projection.At, stretch: collector.projection.Stretch, hooks: Hooks, move lost: Vec<record.tables.domains.economy.EquipmentDestructionRow>, move gone: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow>) -> Tables {
     let moment = stretch.at(.DivisionEquipmentDeletions, at.hour)
     if hooks.no_deletions is .Some(why) {
         let rows: Vec<record.tables.domains.economy.EquipmentDestructionRow> = [marker(.SupplementalUnavailable, why)]
@@ -105,17 +105,17 @@ priv fn Losses.tell_both(mut losses: Losses, at: collector.observe.events.market
     let told = losses.tell_losses(at, stretch, move lost)
     Tables { losses: move told, deletions: losses.deletions.tell(moment, .Rows(gone.len()), move gone) }
 }
-priv fn Losses.tell_losses(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, move rows: Vec<record.tables.domains.economy.EquipmentDestructionRow>) -> collector.projection.Told<record.tables.domains.economy.EquipmentDestructionRow> {
+priv fn Losses.tell_losses(mut losses: Losses, at: collector.projection.At, stretch: collector.projection.Stretch, move rows: Vec<record.tables.domains.economy.EquipmentDestructionRow>) -> collector.projection.Told<record.tables.domains.economy.EquipmentDestructionRow> {
     losses.losses.tell(stretch.at(.EquipmentDestruction, at.hour), .Rows(rows.len()), move rows)
 }
-priv fn Losses.without(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+priv fn Losses.without(mut losses: Losses, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
     Tables {
         losses: losses.losses.missed(.EquipmentDestruction, stretch.at(.EquipmentDestruction, at.hour), at.is_forced, why)
         deletions: losses.deletions.missed(.DivisionEquipmentDeletions, stretch.at(.DivisionEquipmentDeletions, at.hour), at.is_forced, why)
     }
 }
 /// The capture couldn't begin. Its events come with the next hour, which stands behind a gap then.
-pub fn Losses.missed(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { losses.without(at, stretch, why) }
+pub fn Losses.missed(mut losses: Losses, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables { losses.without(at, stretch, why) }
 
 /// In place of losses, a row that says what is missing.
 priv fn marker(coverage: record.tables.domains.economy.EquipmentDestructionCoverage, why: str) -> record.tables.domains.economy.EquipmentDestructionRow {

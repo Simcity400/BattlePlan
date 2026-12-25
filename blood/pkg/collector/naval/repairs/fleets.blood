@@ -4,7 +4,7 @@
 ///
 /// **What vouches for all nine tables:** the 68 hooks of `naval_management_changes`, which stand in every place where the game writes one of these settings (`callbacks.blood`). 20 touch a watch, 48 tell an event. An object is read when
 /// it is new, was touched or is named by an event, and no other; one that an event named is read once more an hour later (`callbacks.blood` says why). One that no walk comes across any more, such as a ship that is being refitted, keeps its row until the game deletes it. If the hooks can't vouch for everything, all is read anew in that same hour. `is_followed` says
-/// whether the family stands (`!collector.core.is_refused(std.arena.Ordinal.index<collector.timing.Family>(.NavalManagementChanges).to_u32())`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the
+/// whether the family stands (`collector.core.why_missing(.NavalManagementChanges).is_none()`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the
 /// many thousand settings are old.
 ///
 /// **What can't be read costs one table one hour.** The object is looked at again in the next one. In Rust the table was gone until another world was loaded.

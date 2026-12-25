@@ -34,10 +34,6 @@ test "a map recording does without the hooks whose events nobody plays there, an
     }
 }
 
-test "repairs of ships are kept out by name until the writers around their places are known" {
-    for mode in [record.file.CaptureMode.Full, .Map] { assert unwanted("naval_management_changes", config(.None), mode) == .Some("the writers around its places aren't known yet") }
-}
-
 test "a family that is out is known to be so, and no other" {
     // Tests run side by side, so this one takes families that no other test asks about: one of the first 64, and the last of all.
     provide { collector.slots.Native } {

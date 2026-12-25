@@ -56,7 +56,7 @@ priv fn key(owner: u32, id: u32) -> uint.U128 { uint.U128.from_u64(owner.to_u64(
 /// One hour of the game, as K17 will play it to the unit.
 priv fn play(mut unit: Subunits, hour: i32, stretch: collector.projection.Stretch, made: collector.designs.Made) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        let at = collector.observe.events.market.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        let at = collector.projection.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
         let times = collector.timing.TableTimes.new()
         assert unit.walk(at, stretch, mut times)
         unit.tell(at, stretch, mut times)
@@ -169,7 +169,7 @@ priv fn with_count(status: u64, count: Option<u32>) -> engine.memory.Image {
 
 test "a recording of the map holds two of the five tables" {
     let unit = Subunits.new(.Map)
-    let at = collector.observe.events.market.At { game: 0, world: 1, hour: 22, look: 1, is_forced: false }
+    let at = collector.projection.At { game: 0, world: 1, hour: 22, look: 1, is_forced: false }
     let told = unit.missed(at, collector.projection.Stretch.from_hour(1, 0), "the game was busy")
     assert told.local_subunits == .Unavailable("the game was busy") && told.rosters == .Unavailable("the game was busy")
     assert told.bonuses is .NotRead && told.designs is .NotRead && told.modules is .NotRead
@@ -242,7 +242,7 @@ test "a bonus is made anew when something in its lists differs" {
         tables.stats[1].value_raw = value
         bonuses.tables = engine.research.UnitBonusTables { rows: tables.rows.clone(), targets: tables.targets.clone(), grants: tables.grants.clone(), stats: tables.stats.clone(), labels: tables.labels.clone() }
         bonuses.look = .Read
-        assert bonuses.tell(collector.observe.events.market.At { game: 0, world: 1, hour: 22 + day * 24, look: 1, is_forced: false }, stretch) == told
+        assert bonuses.tell(collector.projection.At { game: 0, world: 1, hour: 22 + day * 24, look: 1, is_forced: false }, stretch) == told
     }
 }
 priv fn with_grant(row: record.tables.domains.economy.CountryUnitBonusRow, value_raw: i64) -> record.tables.domains.economy.CountryUnitBonusRow {
