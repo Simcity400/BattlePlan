@@ -1,7 +1,7 @@
 Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
 commit     0602584c70 on blood/Z8 (joined branch with W4 merged in): check, lint, tests, answers, the self-test with the card on the RTX 5090.
            After it only words changed. The pairs are those of c47aa843b7: since then blood/pkg/pace and blood/apps/parity/Z8 are the same to
-           the letter, and in perf/ only what rows called _p50 are judged by has changed, which none of the pairs is
+           the letter, and in perf/ only the judging of rows called _p50 without a goal at the 95th percentile has changed. No pair is of such a row
            The rows marked "before" and the free machine were timed with older programs (ours22 and rust22 of the third repair, those of
            e3754e4fee) and not again: nothing they use has changed. Their raw files are of the form before and `judge` refuses them now
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py. Every operation calls the app's own code: its reader, its PNG
@@ -42,7 +42,7 @@ The fourth reader's cases, his own scripts at c47aa843b7 (z8-review4/holes4.py a
   The third reader's: the first opening of each start 4 s, and the sixth jump of 60 ms, are NOT met as before
 
 KNOWN WORK
-python perf/pace.py prove --card --program COMMAND, on this computer while it was 99 to 100 percent busy
+python perf/pace.py prove --card --program COMMAND, on this computer with others at work (99 to 100 percent busy at c47aa843b7, not measured since)
     the program of the final tree, Blood, RTX 5090: "418 checks: the harness counts right"
     the program of the final tree, Rust, RTX 5090: "418 checks: the harness counts right"
     one unit of own work, a helper's two and another's one, and one on the card behind the clock: the chain 4 units, with what the wait took
