@@ -1,0 +1,96 @@
+/// What needs no app: the storm's changes, the figures of the report, the command line and the digest.
+namespace gate
+
+test "random numbers are those of SplitMix64" {
+    let state: u64 = 1_234_567
+    // The generator's published first numbers for this seed.
+    for wanted in [6_457_827_717_110_365_317u64, 3_203_168_211_198_807_973, 9_817_491_932_198_370_423, 4_593_380_528_125_082_431, 16_408_922_859_458_223_821] { assert next_random(mut state) == wanted }
+}
+
+fn of_kind(changes: [Change], kind: Slot) -> u64 {
+    let count: u64 = 0
+    for change in changes { if change.kind == kind { count += 1 } }
+    count
+}
+fn page_named(text: str) -> settings.pages.PageId { settings.pages.PageId { text: text.clone() } }
+
+test "the seed of the gate gives as many changes of each kind as the Rust app counts" {
+    let extent = game.time.Extent { first: 0, last: 90_000 }
+    let pages = [page_named("a"), page_named("b")]
+    let dash = storm("d", 1444, 300, Mix { near: 4, far: 3, page: 3 }, extent, Wanted { hour: .Some(70_000), page: .Some(page_named("a")), is_map: .Some(false) }, pages)?
+    assert (of_kind(dash, .Near), of_kind(dash, .Far), of_kind(dash, .Page)) == (125, 84, 91)
+    let map = storm("m", 1444, 200, Mix { near: 1, far: 1 }, extent, Wanted { hour: .Some(70_000), is_map: .Some(true) }, [])?
+    assert (of_kind(map, .Near), of_kind(map, .Far)) == (109, 91)
+}
+
+test "each change of a storm can be done where the one before it has led" {
+    let extent = game.time.Extent { first: 10, last: 130 }
+    let begin = Wanted { hour: .Some(11), page: .Some(page_named("a")), is_map: .Some(false) }
+    let changes = storm("s", 5, 400, Mix { near: 1, far: 1, page: 1, place: 1 }, extent, begin, [page_named("a"), page_named("b"), page_named("c")])?
+    let (hour, page, is_map): (i32, settings.pages.PageId, bool) = (11, page_named("a"), false)
+    for change in changes {
+        assert change.shows.hour is .Some(next) && next >= 10 && next <= 130
+        let next = change.shows.hour ?? 0
+        match change.kind {
+            .Near => { assert next != hour && (next - hour).abs() <= 24 }
+            .Far => { assert next != hour }
+            .Page => { assert !is_map && next == hour && change.shows.page is .Some(to) && to != page }
+            _ => { assert next == hour && change.shows.is_map == .Some(!is_map) }
+        }
+        hour = next
+        page = change.page.clone() ?? page_named("")
+        is_map = change.shows.is_map == .Some(true)
+    }
+    assert of_kind(changes, .Near) + of_kind(changes, .Far) + of_kind(changes, .Page) + of_kind(changes, .Place) == 400
+    // A campaign of one hour has nowhere to go.
+    assert (try storm("s", 5, 1, Mix { near: 1, far: 1 }, game.time.Extent { first: 7, last: 7 }, begin, [])) is .Err(_)
+}
+
+test "a percentile is the reading of its rank, and one that never came is slower than all" {
+    assert percentile([1.0, 2.0, 3.0, 4.0], 0.5) == .Some(2.0) && percentile([1.0, 2.0, 3.0, 4.0], 0.51) == .Some(3.0) && percentile([7.0], 0.01) == .Some(7.0) && percentile([], 0.5) == .None
+    let told = summary([.Some(3.0), .None, .Some(1.0)])
+    assert sys.json.text(told) == "{\"max\":null,\"ms\":[3.0,null,1.0],\"p50\":3.0,\"p95\":null,\"timedOut\":1}"
+    assert sys.json.text(spread([2.0, 1.239, 9.0])) == "{\"max\":9.0,\"p50\":2.0,\"p95\":9.0,\"p99\":9.0}"
+    assert sys.json.text(fine_spread([0.12349])) == "{\"max\":0.123,\"p50\":0.123,\"p95\":0.123,\"p99\":0.123}" && sys.json.text(spread([])) == "{\"max\":null,\"p50\":null,\"p95\":null,\"p99\":null}"
+}
+
+test "hours of a sweep go from the first to the last and back" {
+    let extent = game.time.Extent { first: 100, last: 10_100 }
+    assert sweep_hours(extent, 6, true) == [100, 2100, 4100, 6100, 8100, 10_100] && sweep_hours(extent, 6, false) == [10_100, 8100, 6100, 4100, 2100, 100] && sweep_hours(extent, 0, true) == [100, 10_100]
+    assert hour_at(extent, -1.0) == 100 && hour_at(extent, 2.0) == 10_100 && hour_at(game.time.Extent { first: 0, last: 3 }, 0.5) == 2
+    // At 168 hours a second a sixtieth of one is 2.8 hours.
+    assert [played(frame) for frame in [0u64, 1, 5, 20, 119]] == [0, 2, 14, 56, 333]
+}
+
+test "a scene is come to from the last anchor, or from where the row is" {
+    let course = scroll_course([0.0f32, 40.0f32, 1920.0f32, 1080.0f32])
+    let (down_, up_) = (places_of(course, .Some(.ScrollCold)), places_of(course, .Some(.ScrollWarm)))
+    assert down_.len() == 6 && up_.len() == 6
+    // From nowhere: the page is scrolled to its top first, seven scenes. The next one goes on. From the last to the first it begins anew.
+    assert scenes_to(course, .None, down_[0]).len() == 8 && scenes_to(course, .Some(down_[0]), down_[1]).len() == 1 && scenes_to(course, .Some(down_[5]), down_[0]).len() == 8
+    assert scenes_to(course, .Some(down_[0]), down_[3]).len() == 3 && scenes_to(course, .None, up_[1]).len() == 15
+    // A seek begins at the hour of the one before it.
+    let seeks = seek_course([5, 6, 7], true, 1.0)
+    assert scenes_to(seeks, .Some(0), 1).len() == 1 && scenes_to(seeks, .Some(1), 1).len() == 2 && scenes_to(seeks, .None, 0)[0].until == .Seen(Wanted { hour: .Some(7) })
+    assert once_through(course).len() == 13
+}
+
+test "the words of the gate are taken out of the command line, and the rest is the app's" {
+    assert PaceAsk.read(["data", "read"])? == .None && PaceAsk.read([])? == .None
+    let words = ["dev", "pace", "--recording", "a.battleplan", "--data", "C:/run", "--without-card", "--size", "1920x1080", "--pictures", "C:/shots"]
+    assert PaceAsk.read(words)? == .Some(PaceAsk { words: ["--data", "C:/run", "--size", "1920x1080"], recording: "a.battleplan", is_without_card: true, pictures: .Some("C:/shots") })
+    for (wrong, why) in [("--data", "dev pace needs --recording"), ("--recording", "dev pace needs a --data folder of its own")] { assert (try PaceAsk.read(["dev", "pace", wrong.clone(), "x"])) is .Err(refused) && refused.why == why }
+    assert (try PaceAsk.read(["dev", "pace", "--data", "x", "--recording"])) is .Err(refused) && refused.why == "--recording needs a value"
+}
+
+fn said_of(hour: i32, name: str, value: str, left: f32) -> u64 {
+    let said = Said.new(hour, .Some(settings.map.Place { x: 1.0f32, z: 2.0f32, height: 3.0f32 }))
+    said.add("cell", name, value, [left, 20.0f32, 60.0f32, 40.0f32])
+    said.digest()
+}
+test "a picture that says the same has the same number, and any other has another" {
+    let same = said_of(5, "Divisions", "24", 10.2f32)
+    assert same == said_of(5, "Divisions", "24", 9.8f32)
+    for other in [said_of(6, "Divisions", "24", 10.0f32), said_of(5, "Division", "s24", 10.0f32), said_of(5, "Divisions", "25", 10.0f32), said_of(5, "Divisions", "24", 11.0f32)] { assert other != same }
+    assert Said.new(5, .None).digest() != Said.new(5, .Some(settings.map.Place { x: 0.0f32, z: 0.0f32, height: 0.0f32 })).digest()
+}

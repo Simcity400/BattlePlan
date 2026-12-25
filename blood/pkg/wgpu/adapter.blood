@@ -37,9 +37,9 @@ pub struct CardAsk {
     pub timed: bool = false
     /// Whether the driver gets finished SPIR-V as it is, where it can. Without that the library reads it and writes it anew.
     pub own_spirv: bool = true
-    /// Whether all is made, recorded and finished as on any card, and what is sent is dropped: for times on a machine without a card
-    /// (T4), where a processor would else draw the picture inside the time that passes. `Card.done` says yes at once, `Card.wait`
-    /// comes back at once, and reading anything back fails.
+    /// Whether all is made, recorded and finished as on any card, and what is sent is dropped: for times on a machine without a card,
+    /// where a processor would else draw the picture inside the time that passes. `Card.done` says yes at once, `Card.wait` comes
+    /// back at once, and reading anything back fails. It still takes some card to make things on; the one that a processor plays will do.
     pub is_unsent: bool = false
 }
 

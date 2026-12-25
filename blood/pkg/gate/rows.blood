@@ -1,0 +1,430 @@
+/// The new way: the rows of `perf/operations.toml` as `perf/pace.py` asks for them. A turn of it names a row, the input to begin with and how many rounds to do; round i does input INPUT + i,
+/// counted on from the row's last to its first.
+///
+/// **Where each row begins.** The recording is open and nothing is left to work out. The pages show page A, the map lies where it lay when it was shown first, time stands still at 0.85 of the
+/// campaign, the pointer is outside of the window. From there a row is a course (`courses.blood`), and what is timed is one scene of it. The scenes before it are done outside of the clock, or a
+/// shorter way where there is one: the page and the hour before change i of a storm are asked for and not stormed to. So a round finds the same whichever round was done before it.
+///
+/// The Rust app's `dev pace` (T4, on a branch of the reference) does the same rounds by the same numbers. Whoever changes something here changes it there.
+namespace gate
+
+/// Where the app has to be.
+@derive(Copy, Eq)
+priv enum Home { Nowhere, Shut, Page, Map, Dialog }
+/// Which scenes a row is made of.
+@derive(Copy, Eq)
+priv enum Course { Opening, FirstPage, OtherPage, PageAgain, Seeks, PlayStart, PlayFrames, Scroll, Chart, Drag, DragEnd, Hover, Expand, Drill, Storm, MapFirst, MapAgain, MapMoves, UsedStorm, PageReturn, MapReturn, Previews, Slider }
+
+/// Every row in the order of `perf/operations.toml`, whose first has number 1. `pace_judge.py` holds the names here against those there. The slot says which scenes of the course are timed; of a
+/// storm without one all of them are.
+priv const ROWS: [(str, Home, Course, Slot); 59] = [
+    ("recording_first_open", .Shut, .Opening, .Once)
+    ("dashboard_load_cold", .Page, .FirstPage, .Once)
+    ("dashboard_page_switch_cold", .Page, .OtherPage, .Once)
+    ("dashboard_page_switch_warm", .Page, .PageAgain, .Once)
+    ("dashboard_seek_cold_p50", .Page, .Seeks, .Cold)
+    ("dashboard_seek_warm_p50", .Page, .Seeks, .Warm)
+    ("dashboard_play_start_cold", .Page, .PlayStart, .Cold)
+    ("dashboard_play_start_warm", .Page, .PlayStart, .Warm)
+    ("dashboard_play_frame_p50", .Page, .PlayFrames, .Frame)
+    ("dashboard_play_frame_p95", .Page, .PlayFrames, .Frame)
+    ("dashboard_scroll_cold_p50", .Page, .Scroll, .ScrollCold)
+    ("dashboard_scroll_warm_p50", .Page, .Scroll, .ScrollWarm)
+    ("dashboard_zoom_cold_p50", .Page, .Chart, .ZoomCold)
+    ("dashboard_zoom_warm_p50", .Page, .Chart, .ZoomWarm)
+    ("dashboard_pan_cold_p50", .Page, .Chart, .PanCold)
+    ("dashboard_pan_warm_p50", .Page, .Chart, .PanWarm)
+    ("dashboard_drag_cold_p50", .Page, .Drag, .Cold)
+    ("dashboard_drag_warm_p50", .Page, .Drag, .Warm)
+    ("dashboard_drag_settle", .Page, .DragEnd, .Settle)
+    ("dashboard_hover_cold_p50", .Page, .Hover, .HoverCold)
+    ("dashboard_hover_warm_p50", .Page, .Hover, .HoverWarm)
+    ("dashboard_expand_cold", .Page, .Expand, .ExpandCold)
+    ("dashboard_expand_warm", .Page, .Expand, .ExpandWarm)
+    ("dashboard_drill_cold", .Page, .Drill, .DrillCold)
+    ("dashboard_drill_warm", .Page, .Drill, .DrillWarm)
+    ("dashboard_storm_change", .Page, .Storm, .Nothing)
+    ("dashboard_storm_seek_near_p50", .Page, .Storm, .Near)
+    ("dashboard_storm_seek_near_p95", .Page, .Storm, .Near)
+    ("dashboard_storm_seek_far_p50", .Page, .Storm, .Far)
+    ("dashboard_storm_seek_far_p95", .Page, .Storm, .Far)
+    ("dashboard_storm_page_p50", .Page, .Storm, .Page)
+    ("dashboard_storm_page_p95", .Page, .Storm, .Page)
+    ("map_load_cold", .Page, .MapFirst, .Once)
+    ("map_load_repeat", .Page, .MapAgain, .Once)
+    ("map_seek_cold_p50", .Map, .Seeks, .Cold)
+    ("map_seek_warm_p50", .Map, .Seeks, .Warm)
+    ("map_zoom_cold_p50", .Map, .MapMoves, .ZoomCold)
+    ("map_zoom_warm_p50", .Map, .MapMoves, .ZoomWarm)
+    ("map_pan_cold_p50", .Map, .MapMoves, .PanCold)
+    ("map_pan_warm_p50", .Map, .MapMoves, .PanWarm)
+    ("map_drag_cold_p50", .Map, .Drag, .Cold)
+    ("map_drag_warm_p50", .Map, .Drag, .Warm)
+    ("map_drag_settle", .Map, .DragEnd, .Settle)
+    ("map_hover_cold_p50", .Map, .MapMoves, .HoverCold)
+    ("map_hover_warm_p50", .Map, .MapMoves, .HoverWarm)
+    ("map_click_cold", .Map, .MapMoves, .ClickCold)
+    ("map_click_warm", .Map, .MapMoves, .ClickWarm)
+    ("map_storm_change", .Map, .Storm, .Nothing)
+    ("map_storm_seek_near_p50", .Map, .Storm, .Near)
+    ("map_storm_seek_near_p95", .Map, .Storm, .Near)
+    ("map_storm_seek_far_p50", .Map, .Storm, .Far)
+    ("map_storm_seek_far_p95", .Map, .Storm, .Far)
+    ("map_storm_used_change", .Map, .UsedStorm, .Nothing)
+    ("map_storm_used_p95", .Map, .UsedStorm, .Nothing)
+    ("analytics_return", .Page, .PageReturn, .Once)
+    ("map_reopen", .Map, .MapReturn, .Once)
+    ("export_preview_scrub_cold_p50", .Dialog, .Previews, .Cold)
+    ("export_preview_scrub_warm_p50", .Dialog, .Previews, .Warm)
+    ("export_preview_drag_frame_p50", .Dialog, .Slider, .Frame)
+]
+/// What stands `beside` a row, where the row is timed as wrongly as its baseline: the row's number and this.
+const BESIDE: u32 = 100
+/// The operations that every program answers (`[common]` in operations.toml). This one needs nothing but the harness, the others the card.
+priv const SAYS_EVERYTHING: u32 = 1004
+priv const FIRST_COMMON: u32 = 1000
+priv const LAST_COMMON: u32 = 1006
+
+/// `measure.rs`' and the script's own numbers.
+priv const RESTING: f64 = 0.85
+priv const PLAYS_FROM: f64 = 0.25
+priv const SEEKS: [f64; 3] = [0.15, 0.5, 0.85]
+priv const PREVIEWS: [f64; 3] = [0.2, 0.5, 0.8]
+priv const SWEEP: u32 = 6
+priv const PLAYED: u64 = 120
+priv const SLIDER_STEPS: u32 = 16
+priv const SEED: u64 = 1444
+
+@derive(Copy, Eq)
+struct Row { operation: u32, home: Home, course: Course, slot: Slot, is_beside: bool }
+/// Nothing for a number that no row has.
+fn Row.of(operation: u32) -> Option<Row> {
+    let is_beside = operation > BESIDE
+    let at = if is_beside { operation - BESIDE } else { operation }
+    if at == 0 || at.to_u64() > ROWS.len() { return .None }
+    let own = ROWS[at.to_u64() - 1]
+    .Some(Row { operation, home: own.1, course: own.2, slot: own.3, is_beside })
+}
+/// Beside a row whose baseline drops the caches before its first input alone stands that first one by itself.
+priv fn Row.is_first_alone(row: Row) -> bool { row.is_beside && (row.course is .Scroll | .Chart || (row.course is .MapMoves && row.slot is .ZoomCold)) }
+
+struct Rows {
+    subject: Subject
+    /// The turn that is answered, how many of its rounds are left, and how many are done.
+    turn: pace.Turn
+    left: u32
+    done: u32
+    row: Option<Row>
+    /// The row's scenes, those of them that are timed, and the last that was done.
+    course: Vec<Scene>
+    timed_ones: Vec<u64>
+    last: Option<u64>
+    /// Which of the gate's scenes is timed, and which input it is.
+    timed: Option<u64>
+    input: u64
+    home: Home
+    // What the app has seen since its start.
+    has_recording: bool
+    has_map: bool
+    has_dialog: bool
+    is_used: bool
+    extent: Option<game.time.Extent>
+    range: Option<game.time.Extent>
+    camera: Option<settings.map.Place>
+    map_room: Option<[f32; 4]>
+    slider: Option<[f32; 4]>
+    asked: Asked
+    // What came of the round.
+    is_seen: bool
+    off: u32
+    refused: Option<str>
+}
+/// What was looked for last.
+@derive(Copy, Eq)
+priv enum Asked { Nothing, Widgets, Room, MapRoom, Slider }
+fn Rows.new(subject: Subject) -> Rows {
+    Rows {
+        subject: subject.clone(), turn: pace.Turn { operation: 0, input: 0, rounds: 0 }, left: 0, done: 0, row: .None, course: [], timed_ones: [], last: .None, timed: .None, input: 0, home: .Nowhere, has_recording: false, has_map: false
+        has_dialog: false, is_used: false, extent: .None, range: .None, camera: .None, map_room: .None, slider: .None, asked: .Nothing, is_seen: false, off: 0, refused: .None
+    }
+}
+priv fn Rows.page(rows: Rows, at: u64) -> settings.pages.PageId { if at < rows.subject.pages.len() { rows.subject.pages[at].clone() } else { settings.pages.PageId { text: "" } } }
+priv fn Rows.hour(rows: Rows, share: f64) -> i32 { if rows.extent is .Some(extent) { hour_at(extent, share) } else { 0 } }
+/// Where the picture of this round is written, if any is.
+fn Rows.picture(rows: Rows) -> Option<str> { if rows.subject.pictures is .Some(folder) { .Some(game.text.join_path(folder, "${rows.turn.operation}-${rows.input}.png")) } else { .None } }
+
+/// Lays out the scenes that lead to the next round, or those that something has to be known by first. False: `pace.py` is done, or nothing can be measured.
+fn Gate.next_round(mut gate: Gate, stands: Stands) -> bool needs { Timing } {
+    gate.rows.timed = .None
+    gate.rows.learn(stands)
+    if gate.rows.refused is .Some(why) {
+        gate.script.answer.push(.Err(NotMeasured { why: why.clone() }))
+        return false
+    }
+    if gate.rows.left == 0 {
+        let .Some(turn) = pace.next() else { return false }
+        gate.begin_turn(turn)
+        return true
+    }
+    if gate.prepare(stands) { return true }
+    gate.lay_out()
+    true
+}
+
+/// A turn of `pace.py`. One that no row has is answered with no rounds, and `pace.py` says so.
+fn Gate.begin_turn(mut gate: Gate, turn: pace.Turn) needs { pace.Harness } {
+    if turn.operation == SAYS_EVERYTHING {
+        for at in 0..turn.rounds { say_everything(at) }
+        return
+    }
+    if turn.operation >= FIRST_COMMON && turn.operation <= LAST_COMMON {
+        gate.scenes.push(Scene { common: .Some(turn), has_turn: false })
+        return
+    }
+    let .Some(row) = Row.of(turn.operation) else { return }
+    if gate.rows.row != .Some(row) {
+        gate.rows.row = .Some(row)
+        gate.rows.course = []
+        gate.rows.last = .None
+        gate.rows.home = .Nowhere
+    }
+    gate.rows.turn = turn
+    gate.rows.left = turn.rounds
+    gate.rows.done = 0
+}
+/// All that a program can say to the harness, with the values that `pace.py prove` knows.
+priv fn say_everything(at: u32) needs { pace.Harness } {
+    pace.aside(true)
+    pace.start()
+    pace.hand()
+    pace.mark()
+    pace.timer(3_000_000)
+    pace.mark()
+    pace.wait()
+    pace.stop()
+    pace.aside(false)
+    pace.answer(pace.hash(std.bytes.of_str("pace")))
+    pace.behind(if pace.settled() { 0 } else { at % 3 })
+    pace.sent(2)
+    pace.card(1000, 3000, 2.5)
+    pace.card_awaited(0, 1000, 1.0)
+}
+
+/// Keeps what the last scene has shown of the campaign, and what was looked for.
+priv fn Rows.learn(mut rows: Rows, stands: Stands) {
+    if stands.extent is .Some(extent) { rows.extent = .Some(extent) }
+    if stands.exported is .Some(own) { rows.range = .Some(own.range) }
+    if rows.asked is .MapRoom {
+        rows.map_room = .Some(room_in(stands.found))
+        rows.camera = stands.camera
+    }
+    if rows.asked is .Slider { rows.slider = .Some(room_in(stands.found)) }
+}
+
+/// Brings the app to where the row begins and finds out what its scenes are laid out by. True: something is left to do for that.
+priv fn Gate.prepare(mut gate: Gate, stands: Stands) -> bool {
+    let .Some(row) = gate.rows.row else { return false }
+    match gate.rows.asked {
+        .Widgets => gate.known.take_widgets(stands.found)
+        .Room => gate.known.take_room(stands.found)
+        _ => {}
+    }
+    gate.rows.asked = .Nothing
+    if gate.rows.home != row.home {
+        gate.go_home(row.home)
+        return true
+    }
+    let has_marks = row.course is .Hover | .Drill
+    if has_marks || row.course is .Scroll | .Chart | .Expand {
+        if !gate.known.has_widgets { return gate.ask(.Widgets, .Widgets) }
+        if !gate.known.has_room { return gate.ask(.Room, .Room) }
+        if has_marks && !gate.known.is_probed && gate.known.probe(stands, PATIENCE, mut gate.scenes) { return true }
+    }
+    if row.course is .MapMoves | .UsedStorm && gate.rows.map_room.is_none() { return gate.ask(.MapRoom, .Room) }
+    if row.course is .Slider && gate.rows.slider.is_none() { return gate.ask(.Slider, .PreviewDate) }
+    if row.course is .UsedStorm && !gate.rows.is_used {
+        // The map is used as the script uses it before this storm: moved, pointed at, clicked, and dragged through time.
+        gate.scenes = once_through(map_course(gate.rows.map_room ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32], .None, PATIENCE, false))
+        for _ in 0..2 { for is_forward in [true, false] { push_sweep(mut gate.scenes, gate.rows.sweep(is_forward), 0, false, .Nothing, .Nothing, PATIENCE) } }
+        gate.rows.is_used = true
+        return true
+    }
+    false
+}
+priv fn Gate.ask(mut gate: Gate, asked: Asked, what: Find) -> bool {
+    gate.rows.asked = asked
+    gate.scenes.push(look_for(what))
+    true
+}
+priv fn Rows.sweep(rows: Rows, is_forward: bool) -> Vec<i32> { if rows.extent is .Some(extent) { sweep_hours(extent, SWEEP, is_forward) } else { [0, 0] } }
+
+/// Everything stands where rows of this home begin, and nothing is left to work out.
+priv fn Gate.go_home(mut gate: Gate, home: Home) {
+    let start: Vec<settings.app.AppEvent> = [.Go(.Analytics), .Pages(.Show(gate.rows.page(0)))]
+    if !gate.rows.has_recording {
+        gate.scenes.push(Scene { take: Take { events: start.clone() } })
+        if home is .Shut {
+            gate.rows.home = .Shut
+            return
+        }
+        // The hours of the campaign are known only then, so the way home goes on after this.
+        gate.scenes.push(Scene { take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Quiet(3) })
+        gate.rows.has_recording = true
+        return
+    }
+    let events: Vec<settings.app.AppEvent> = []
+    if gate.rows.has_dialog { events.push(.Export(.Dismiss)) }
+    gate.rows.has_dialog = home is .Dialog
+    match home {
+        .Shut => for event in start { events.push(event.clone()) }
+        .Page | .Nowhere => {
+            events.push(.Go(.Analytics))
+            events.push(.Pages(.Show(gate.rows.page(1))))
+        }
+        .Map | .Dialog => {
+            events.push(.Go(.Map))
+            gate.rows.has_map = true
+        }
+    }
+    events.push(.Playback(.Seek(gate.rows.hour(RESTING))))
+    gate.scenes.push(Scene { place: if home is .Map { gate.rows.camera } else { .None }, take: Take { events, input: [.Left] }, until: .Quiet(2) })
+    if home is .Dialog { gate.scenes.push(Scene { take: Take { events: [.ExportOf(.Map)] }, until: .Dialog }) }
+    gate.rows.home = home
+}
+
+/// The scenes of the next round, the last of which is timed.
+priv fn Gate.lay_out(mut gate: Gate) needs { pace.Harness } {
+    let .Some(row) = gate.rows.row else { return }
+    // What these forget hangs on what the app has shown by then.
+    if gate.rows.course.is_empty() || row.course is .Opening | .MapFirst | .MapAgain {
+        let course = gate.scenes_of(row)
+        gate.rows.course = move course
+        gate.rows.last = .None
+        let every = places_of(gate.rows.course, if row.slot is .Nothing { .None } else { .Some(row.slot) })
+        if row.is_first_alone() { every.truncate(1) }
+        gate.rows.timed_ones = every
+    }
+    gate.rows.left -= 1
+    if gate.rows.timed_ones.is_empty() {
+        // Nothing of the kind is on this page: a round without an answer, which leaves the row open.
+        pace.start()
+        pace.stop()
+        return
+    }
+    gate.rows.input = (gate.rows.turn.input.to_u64() + gate.rows.done.to_u64()) % gate.rows.timed_ones.len()
+    gate.rows.done += 1
+    let at = gate.rows.timed_ones[gate.rows.input]
+    gate.scenes = scenes_to(gate.rows.course, gate.rows.last, at)
+    let end = gate.scenes.len() - 1
+    if pace.settled() && gate.scenes[end].until is .Turn {
+        let exact = gate.scenes[end].exact.clone()
+        gate.scenes[end].until = move exact
+    }
+    gate.rows.timed = .Some(end)
+    gate.rows.last = .Some(at)
+}
+
+priv fn shows_page(page: settings.pages.PageId) -> Scene { Scene { take: Take { events: [.Go(.Analytics), .Pages(.Show(page.clone()))] }, until: .Seen(Wanted { page: .Some(page.clone()), is_map: .Some(false) }), is_anchor: true } }
+priv fn shows_map() -> Scene { Scene { take: Take { events: [.Go(.Map)] }, until: .Seen(Wanted { is_map: .Some(true) }), is_anchor: true } }
+priv fn timed(move scene: Scene, forget: Option<Forget>) -> Scene { Scene { forget, slot: .Once, is_anchor: false, ..scene } }
+
+priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
+    let (start, a, b) = (gate.rows.page(0), gate.rows.page(1), gate.rows.page(2))
+    let is_map = row.home is .Map
+    match row.course {
+        .Opening => {
+            let forget: Option<Forget> = if gate.rows.has_recording { .Some(.Recording) } else { .None }
+            gate.rows.has_recording = true
+            [Scene { forget, take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Quiet(3), slot: .Once, is_anchor: true }]
+        }
+        .FirstPage => {
+            // At the hour where the campaign opens: its last.
+            let before = shows_page(start)
+            before.take.events.push(.Playback(.Seek(gate.rows.hour(1.0))))
+            [move before, timed(shows_page(a), .Some(.Caches))]
+        }
+        .OtherPage => {
+            let before = shows_page(a)
+            before.take.events.push(.Playback(.Seek(gate.rows.hour(1.0))))
+            [move before, timed(shows_page(b), .Some(.Caches))]
+        }
+        .PageAgain => {
+            let before = shows_page(a)
+            before.take.events.push(.Playback(.Seek(gate.rows.hour(1.0))))
+            [move before, Scene { is_anchor: false, ..shows_page(b) }, timed(shows_page(a), .None)]
+        }
+        .Seeks => {
+            let hours = [gate.rows.hour(share) for share in SEEKS]
+            seek_course(hours, true, PATIENCE)
+        }
+        .PlayStart => {
+            let (from_, scenes): (i32, Vec<Scene>) = (gate.rows.hour(PLAYS_FROM), [])
+            for is_cold in [true, false] {
+                scenes.push(Scene { forget: caches(is_cold), take: Take { events: [.Playback(.Seek(from_))] }, until: .Seen(Wanted { hour: .Some(from_) }), is_anchor: true })
+                scenes.push(Scene { take: told(playing()), exact: .Seen(Wanted {}), slot: if is_cold { .Cold } else { .Warm } })
+            }
+            scenes
+        }
+        .PlayFrames => {
+            let (from_, scenes): (i32, Vec<Scene>) = (gate.rows.hour(PLAYS_FROM), [])
+            for frame in 0..PLAYED { scenes.push(Scene { take: heard([]), slot: .Frame, from_: .Playing(from_ + played(frame)) }) }
+            scenes
+        }
+        .Scroll => scroll_course(gate.known.room)
+        .Chart => if gate.known.chart() is .Some(rect) { chart_course(rect) } else { [] }
+        .Drag => {
+            let hours = gate.rows.sweep(true)
+            let scenes: Vec<Scene> = []
+            if row.is_beside && is_map {
+                // The same right after the campaign was opened and the map shown for the first time.
+                scenes.push(Scene { forget: .Some(.Recording), take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Seen(Wanted {}), is_anchor: true })
+                scenes.push(Scene { take: Take { events: [.Go(.Map), .Playback(.Seek(hours[0]))] }, until: .Seen(Wanted { hour: .Some(hours[0]), is_map: .Some(true) }) })
+                scenes.push(Scene { take: Take { events: [.Playback(.ScrubBegin(hours[0].to_f64()))] } })
+                push_frames(mut scenes, hours, 0, .Cold)
+                return scenes
+            }
+            push_sweep(mut scenes, hours, 0, true, .Cold, .Nothing, PATIENCE)
+            push_sweep(mut scenes, hours, 0, false, .Warm, .Nothing, PATIENCE)
+            // Beside a page's drag: until the exact picture is there, however many turns that takes.
+            if row.is_beside {
+                for i in 0..scenes.len() {
+                    let exact = scenes[i].exact.clone()
+                    if scenes[i].slot != .Nothing { scenes[i].until = move exact }
+                }
+            }
+            scenes
+        }
+        .DragEnd => {
+            let scenes: Vec<Scene> = []
+            for (is_cold, is_forward) in [(true, true), (false, false), (false, true), (false, false)] { push_sweep(mut scenes, gate.rows.sweep(is_forward), 0, is_cold, .Nothing, .Settle, PATIENCE) }
+            scenes
+        }
+        .Hover => hover_course(gate.known.hovers, PATIENCE)
+        .Expand => if gate.known.first() is .Some(first) { expand_course(first, PATIENCE) } else { [] }
+        .Drill => if gate.known.drill is .Some(mark) { drill_course(mark.0, mark.1, PATIENCE) } else { [] }
+        .Storm => gate.rows.storm(SEED, if is_map { 200 } else { 300 }, is_map)
+        .UsedStorm => gate.rows.storm(SEED + 1, 30, true)
+        .MapFirst | .MapAgain => {
+            let forget: Option<Forget> = if gate.rows.has_map { .Some(.Map { is_kept: row.course is .MapAgain }) } else { .None }
+            gate.rows.has_map = true
+            [shows_page(a), timed(shows_map(), forget)]
+        }
+        .MapMoves => map_course(gate.rows.map_room ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32], gate.rows.camera, PATIENCE, row.is_beside && row.slot is .ClickCold | .ClickWarm)
+        .PageReturn => [shows_map(), timed(shows_page(a), .None)]
+        .MapReturn => [shows_page(a), timed(shows_map(), .None)]
+        .Previews => preview_course(gate.rows.in_range(PREVIEWS), true, PATIENCE)
+        .Slider => slider_course(gate.rows.slider ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32], if gate.rows.range is .Some(range) { range.first } else { 0 }, SLIDER_STEPS, PATIENCE)
+    }
+}
+priv fn Rows.in_range(rows: Rows, shares: [f64]) -> Vec<i32> { if rows.range is .Some(range) { [hour_at(range, share) for share in shares] } else { [] } }
+/// The script's storms, begun at the hour where rows begin.
+priv fn Rows.storm(rows: Rows, seed: u64, count: u32, is_map: bool) -> Vec<Scene> {
+    let .Some(extent) = rows.extent else { return [] }
+    let begin = Wanted { hour: .Some(hour_at(extent, RESTING)), page: if is_map { .None } else { .Some(rows.page(1)) }, is_map: .Some(is_map) }
+    let mix = if is_map { Mix { near: 1, far: 1 } } else { Mix { near: 4, far: 3, page: 3 } }
+    match (try storm("", seed, count, mix, extent, begin, [rows.page(1), rows.page(2)])) {
+        .Ok(changes) => storm_course(changes, begin, PATIENCE)
+        // A campaign of a single hour has nothing to storm through.
+        .Err(_) => []
+    }
+}

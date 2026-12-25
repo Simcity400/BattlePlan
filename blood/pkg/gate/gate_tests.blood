@@ -1,0 +1,254 @@
+/// The gate over an app that is made up: every step of a script, and every row with all of its inputs.
+namespace gate
+
+/// The `inputs` of the 59 rows in `perf/operations.toml`, which were counted in `measure.rs` and in the old script. The made-up page has a mark in four widgets, as the gate looks for.
+const INPUTS: [u64; 59] = [
+    1, 1, 1, 1, 3, 3, 1, 1, 120, 120, 6, 6, 5, 5, 6, 6, 6, 6, 4, 4, 4, 1, 1, 1, 1, 300, 125, 125, 84, 84, 91, 91, 1, 1, 3, 3, 6, 6, 8, 8, 6, 6, 4, 4, 4, 1, 1, 200, 109, 109, 91, 91, 30, 30, 1, 1, 3, 3, 16,
+]
+
+fn pages() -> Vec<settings.pages.PageId> { [settings.pages.PageId { text: page.clone() } for page in PAGES] }
+fn paced_gate() -> Gate { Gate.new(true, Subject { recording: settings.paths.Path.of("C:/a.battleplan"), pages: pages() }) }
+fn turn_of(operation: u32, input: u32, rounds: u64) -> pace.Turn { pace.Turn { operation, input, rounds: rounds.to_u32() } }
+
+test "every row has as many inputs as the table says, and each round is seen" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        for i in 0..INPUTS.len() {
+            let (gate, own) = (paced_gate(), MadeUp {})
+            // One more than there are inputs, so that the last is followed by the first.
+            gate.begin_turn(turn_of(i.to_u32() + 1, 0, INPUTS[i] + 1))
+            conducted(mut gate, mut own)
+            assert gate.rows.timed_ones.len() == INPUTS[i]
+            assert own.told.to_u64() == INPUTS[i] + 1
+            assert gate.rows.input == 0
+        }
+    }
+}
+
+test "what stands beside a row has the row's number and a hundred more" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        for (row, inputs) in [(11u32, 1u64), (13, 1), (15, 1), (17, 6), (18, 6), (37, 1), (41, 6), (46, 1), (47, 1)] {
+            let (gate, own) = (paced_gate(), MadeUp {})
+            gate.begin_turn(turn_of(row + BESIDE, 0, inputs + 1))
+            conducted(mut gate, mut own)
+            assert gate.rows.timed_ones.len() == inputs && own.told.to_u64() == inputs + 1
+            // Right after an opening: both sweeps began with one.
+            if row == 41 { assert [what for what in own.forgot if what is .Recording].len() == 2 }
+        }
+        assert Row.of(0).is_none() && Row.of(60).is_none() && Row.of(BESIDE).is_none() && Row.of(BESIDE + 60).is_none() && Row.of(59).is_some()
+    }
+}
+
+/// The hour that the last turn asked for.
+fn asked_hour(own: MadeUp) -> i32 {
+    for event in own.last.events {
+        if event is .Playback(what) {
+            if what is .Seek(hour) { return hour }
+            if what is .ScrubMove(at) { return at.to_i32() }
+        }
+    }
+    -1
+}
+
+test "a turn may begin with any input, and the round is the same" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let hours: Vec<i32> = []
+        for input in [0u32, 3] {
+            // The drag on the map, whose hours are a fifth of the campaign apart.
+            let (gate, own) = (paced_gate(), MadeUp {})
+            gate.begin_turn(turn_of(42, input, 1))
+            conducted(mut gate, mut own)
+            assert asked_hour(own) == FIRST + input.to_i32() * 2000
+            // Change 7 of a storm, after the ones before it and by itself.
+            let (whole, apart) = (paced_gate(), paced_gate())
+            let (first, second) = (MadeUp {}, MadeUp {})
+            whole.begin_turn(turn_of(48, 0, 8))
+            conducted(mut whole, mut first)
+            apart.begin_turn(turn_of(48, 7, 1))
+            conducted(mut apart, mut second)
+            assert asked_hour(first) == asked_hour(second) && asked_hour(first) >= FIRST
+            hours.push(asked_hour(first))
+        }
+        assert hours[0] == hours[1]
+    }
+}
+
+test "the caches are dropped before every round that is to be cold, and before no other" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        // Seeks of three hours with nothing worked out, and once more.
+        for (row, dropped) in [(5u32, 6u64), (6, 0), (35, 6), (57, 6), (58, 0)] {
+            let (gate, own) = (paced_gate(), MadeUp {})
+            gate.begin_turn(turn_of(row, 0, 6))
+            conducted(mut gate, mut own)
+            assert [what for what in own.forgot if what is .Caches].len() == dropped
+        }
+        // The first map of a process is the first one: only from the second round on is there something to drop.
+        let (gate, own) = (paced_gate(), MadeUp {})
+        gate.begin_turn(turn_of(33, 0, 3))
+        conducted(mut gate, mut own)
+        assert own.forgot == [.Map { is_kept: false }, .Map { is_kept: false }]
+        let (again, other) = (paced_gate(), MadeUp {})
+        again.begin_turn(turn_of(1, 0, 3))
+        conducted(mut again, mut other)
+        assert other.forgot == [.Recording, .Recording]
+    }
+}
+
+test "a recording that can't be opened ends the gate with the reason" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (paced_gate(), MadeUp { refuses: true })
+        gate.begin_turn(turn_of(5, 0, 3))
+        conducted(mut gate, mut own)
+        assert !gate.is_busy() && gate.take_answer() is .Some(.Err(refused)) && refused.why == "This file is no recording"
+    }
+}
+
+/// A step over this app, and what the report says of it by then.
+fn stepped(mut gate: Gate, mut own: MadeUp, step: str, given: str) -> std.json.Value needs { Timing } fails { NotMeasured } {
+    let value = game.json.read(std.bytes.of_str(given)) catch { unread => fail NotMeasured { why: unread.why.clone() } }
+    gate.begin(step, value)?
+    conducted(mut gate, mut own)
+    if gate.take_answer() is .Some(.Err(refused)) { fail NotMeasured { why: refused.why.clone() } }
+    gate.begin("report", .Null)?
+    match move gate.take_answer() {
+        .Some(.Ok(report)) => game.json.copy_at(game.json.copy_at(report, "steps"), game.json.text_at(value, "name") ?? "")
+        _ => .Null
+    }
+}
+/// What stands at this place of an entry: "cold.p50".
+fn at_path(entry: std.json.Value, path: str) -> std.json.Value {
+    let value = entry.clone()
+    for key in path.split(".") {
+        let place: Option<u64> = try std.num.parse_u64(key)
+        let next = game.json.copy_at(value, key)
+        if value.is_array() && place is .Some(at) { if value.at_view(at) is .Some(one) { next = one.to_owned() } }
+        value = move next
+    }
+    value
+}
+fn number_at(entry: std.json.Value, path: str) -> f64 { at_path(entry, path).as_f64() ?? -1.0 }
+fn opened() -> MadeUp { MadeUp { is_open: true, position: 500.0, page: 1 } }
+
+test "seeks are timed cold and warm, each until its hour is shown" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        assert !gate.is_busy()
+        let entry = stepped(mut gate, mut own, "seeks", "{\"name\": \"s\", \"at\": [0.15, 0.5, 0.85], \"seconds\": 30, \"release_caches\": true}")?
+        for pass in ["cold", "warm"] {
+            assert number_at(entry, "$pass.timedOut") == 0.0 && number_at(entry, "$pass.p50") >= 0.0 && at_path(entry, "$pass.ms").len() == 3
+            // Two turns go by until what was asked for is there.
+            assert number_at(entry, "$pass.frames.0") == 3.0
+        }
+        assert number_at(entry, "hours.0") == 1600.0 && number_at(entry, "hours.2") == 8600.0 && at_path(entry, "page").as_str() == .Some("a")
+        assert own.forgot.len() == 3
+        assert number_at(entry, "memory.peakPrivateWorkingSetBytes") > 0.0 && number_at(entry, "cpu.wallMs") > 0.0
+        // A picture that never comes is told as one, and the next hour has its turn.
+        own.late = 1_000_000
+        let late = stepped(mut gate, mut own, "seeks", "{\"name\": \"s\", \"at\": [0.2, 0.4], \"seconds\": 0.01}")?
+        assert number_at(late, "cold.timedOut") == 2.0 && at_path(late, "cold.p50").is_null() && at_path(late, "cold.timedOutPending").len() == 2
+    }
+}
+
+test "a picture is waited for since the script began to measure" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        gate.begin("measure", game.json.read(std.bytes.of_str("{\"name\": \"m\"}"))?)?
+        assert !gate.is_busy() && gate.take_answer() is .Some(.Ok(_)) && gate.take_answer() is .None
+        std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000 })
+        own.left = 3
+        let entry = stepped(mut gate, mut own, "until-pictured", "{\"name\": \"m\", \"seconds\": 30}")?
+        assert at_path(entry, "done").as_bool() == .Some(true) && at_path(entry, "failed").is_null() && number_at(entry, "picturedMs") >= 30.0
+        assert number_at(entry, "frames") == 3.0 && number_at(entry, "visible") == 5.0 && number_at(entry, "pending") == 0.0 && number_at(entry, "hour") == 500.0
+        assert number_at(entry, "states.picture") == 5.0 && at_path(entry, "states.unavailable").is_null()
+        let refusing = MadeUp { refuses: true, left: 9 }
+        let refused = stepped(mut gate, mut refusing, "until-pictured", "{\"name\": \"r\", \"seconds\": 30}")?
+        assert at_path(refused, "done").as_bool() == .Some(false) && at_path(refused, "failed").as_str() == .Some("This file is no recording")
+    }
+}
+
+test "a drag counts the widgets that show the hour under the finger" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        let entry = stepped(mut gate, mut own, "drag", "{\"name\": \"d\", \"sweeps\": [6], \"seconds\": 20}")?
+        assert number_at(entry, "widgetFrames") == 60.0 && at_path(entry, "sweeps").len() == 2
+        for sweep in ["0", "1"] {
+            assert number_at(entry, "sweeps.$sweep.exact") == 30.0 && number_at(entry, "sweeps.$sweep.widgetFrames") == 30.0 && number_at(entry, "sweeps.$sweep.frames") == 6.0
+            assert number_at(entry, "sweeps.$sweep.presentMs.p50") >= 0.0 && number_at(entry, "sweeps.$sweep.settledAfterMs") >= 0.0
+        }
+        assert at_path(entry, "sweeps.1.direction").as_str() == .Some("backward") && own.position == FIRST.to_f64()
+    }
+}
+
+test "time plays at each speed for as long as it is asked to" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        let entry = stepped(mut gate, mut own, "play", "{\"name\": \"p\", \"speeds\": [5, 7], \"from\": 0.25, \"seconds\": 0.2, \"hover\": [[210, 210]]}")?
+        assert at_path(entry, "runs").len() == 2 && number_at(entry, "from") == 2600.0
+        for run in ["0", "1"] { assert number_at(entry, "runs.$run.frames") > 3.0 && number_at(entry, "runs.$run.hoursAdvanced") > 5.0 && number_at(entry, "runs.$run.startMs") >= 0.0 && number_at(entry, "runs.$run.frameThreadCpuMsPerFrame.p50") >= 0.0 }
+        assert number_at(entry, "runs.0.hoursPerSecond") == 168.0 && number_at(entry, "runs.1.speed") == 7.0 && !own.is_playing && own.pointer.is_none()
+        assert (try stepped(mut gate, mut own, "play", "{\"name\": \"p\", \"speeds\": [9], \"from\": 0, \"seconds\": 1}")) is .Err(refused) && refused.why == "There is no speed 9."
+    }
+}
+
+test "a page is pointed at, expanded, led down into, scrolled, zoomed and moved" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        let entry = stepped(mut gate, mut own, "interactions", "{\"name\": \"i\", \"seconds\": 5}")?
+        assert gate.known.hovers.len() == 4 && gate.known.drill is .Some(mark) && mark.0 == id(LEADS_DOWN)
+        for (what, count) in [("hover.cold", 4u64), ("hover.warm", 4)] { assert at_path(entry, "$what.ms").len() == count && number_at(entry, "$what.timedOut") == 0.0 }
+        for what in ["scroll", "zoom", "pan"] { assert number_at(entry, "$what.cold.p50") >= 0.0 && number_at(entry, "$what.warm.max") >= 0.0 }
+        for what in ["expand", "drill"] { assert number_at(entry, "$what.coldMs") >= 0.0 && number_at(entry, "$what.warmMs") >= 0.0 }
+        assert at_path(entry, "drill.drilled").as_bool() == .Some(true) && own.drilled.is_none() && own.expanded.is_none() && !own.is_held
+    }
+}
+
+test "the map is zoomed, moved, pointed at and clicked, and the dialog's preview follows its slider" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), MadeUp { is_map: true, ..opened() })
+        let entry = stepped(mut gate, mut own, "map-interactions", "{\"name\": \"m\", \"seconds\": 5}")?
+        for what in ["zoom", "pan", "hover"] { assert number_at(entry, "$what.cold.p50") >= 0.0 && number_at(entry, "$what.warm.p50") >= 0.0 }
+        assert number_at(entry, "click.coldMs") >= 0.0 && number_at(entry, "click.warmMs") >= 0.0 && at_path(entry, "page").as_str() == .Some("map")
+        let scrub = "{\"name\": \"e\", \"at\": [0.2, 0.5, 0.8], \"drag_steps\": 16, \"seconds\": 5, \"release_caches\": true}"
+        assert (try stepped(mut gate, mut own, "export-scrub", scrub)) is .Err(refused) && refused.why.contains("needs the export dialog")
+        own.hears(.ExportOf(.Map))
+        let shown = stepped(mut gate, mut own, "export-scrub", scrub)?
+        assert at_path(shown, "jumpsSummary.ms").len() == 3 && number_at(shown, "warmJumpsSummary.timedOut") == 0.0
+        assert number_at(shown, "drag.distinctPreviewHoursDuringDrag") == 16.0 && number_at(shown, "drag.distinctShownHoursDuringDrag") == 16.0 && number_at(shown, "drag.settleAfterUpMs") >= 0.0
+    }
+}
+
+test "a storm does every change that its seed gives, and needs a recording" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        let entry = stepped(mut gate, mut own, "storm", "{\"name\": \"t\", \"seed\": 7, \"transitions\": 24, \"pages\": [\"a\", \"b\"], \"mix\": {\"seek-near\": 2, \"seek-far\": 1, \"page\": 1}, \"seconds\": 30}")?
+        assert number_at(entry, "transitions") == 24.0 && number_at(entry, "timedOut") == 0.0 && number_at(entry, "perSecond") > 0.0
+        let sum = 0.0
+        for kind in ["page", "seek-far", "seek-near"] {
+            sum += number_at(entry, "changes.$kind.transitions")
+            assert number_at(entry, "changes.$kind.wallMs.p50") > 0.0 && number_at(entry, "changes.$kind.frames.max") >= 1.0
+        }
+        assert sum == 24.0 && at_path(entry, "changes").len() == 3
+        assert (try stepped(mut gate, mut own, "storm", "{\"name\": \"t\", \"seed\": 7, \"transitions\": 3, \"pages\": [\"a\"], \"mix\": {\"page\": 1}, \"seconds\": 30}")) is .Err(refused) && refused.why.contains("no transition it can make here")
+        let closed = MadeUp {}
+        assert (try stepped(mut gate, mut closed, "seeks", "{\"name\": \"s\", \"at\": [0.5], \"seconds\": 1}")) is .Err(nothing) && nothing.why == NEEDS_RECORDING
+    }
+}
+
+test "the report names the card and how the program came up" {
+    provide { pace.Harness, sys.process.Native, Machine, std.sys.Host } {
+        let start = std.sys.Clock.now()
+        provide { sys.process.Stamps.Live(start) } {
+            let (gate, own) = (Gate.scripted(), opened())
+            gate.begin("report", .Null)?
+            assert gate.take_answer() is .Some(.Ok(nothing)) && nothing.is_null()
+            gate.know(Host { card: "A card", kind: "DiscreteGpu", backend: "Vulkan", started: start })
+            let entry = stepped(mut gate, mut own, "startup-report", "{\"name\": \"startup\"}")?
+            assert at_path(entry, "adapter.deviceType").as_str() == .Some("DiscreteGpu") && number_at(entry, "frames") == 0.0
+            gate.begin("report", .Null)?
+            let .Some(.Ok(report)) = gate.take_answer() else { assert false; return }
+            assert number_at(report, "measure") == 1.0 && at_path(report, "gpu.name").as_str() == .Some("A card") && at_path(report, "timeline.stamps.0.name").as_str() == .Some("first frame presented")
+            // Where the system says how old the program is, it is older than the stamp.
+            let before = at_path(report, "timeline.mainMsFromProcessStart")
+            assert before.is_null() || number_at(report, "timeline.stamps.0.msFromProcessStart") >= number_at(report, "timeline.stamps.0.msFromMain")
+        }
+    }
+}

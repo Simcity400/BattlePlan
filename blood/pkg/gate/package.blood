@@ -2,12 +2,16 @@
 Package {
     name: "gate"
     caps: [.Clock, .Env, .Fs, .Scheduler]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["gate_*"]
+        common: Link { c_sources: ["native/machine.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+    }
     deps: [
         Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "pace", allow_ffi: true }
         Dep { name: "window", allow_ffi: true }
         Dep { name: "settings", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "wgpu", allow_ffi: true }
     ]
 }

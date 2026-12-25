@@ -1,0 +1,266 @@
+/// The scenes of everything that is measured, in the order and with the numbers of `measure.rs`. A step of a script does a course once from end to end, without its resets. A row of the gate times
+/// one scene of it at a time and comes to that one by `scenes_to`.
+namespace gate
+
+priv const ORIGIN: window.input.Point = window.input.Point { x: 0.0f32, y: 0.0f32 }
+fn caches(is_cold: bool) -> Option<Forget> { if is_cold { .Some(.Caches) } else { .None } }
+priv fn seek(hour: i32) -> settings.app.AppEvent { .Playback(.Seek(hour)) }
+priv fn at_hour(hour: i32) -> Until { .Seen(Wanted { hour: .Some(hour) }) }
+
+/// The pointer comes from outside onto a mark of each widget until the card shows: once with nothing worked out, once more.
+fn hover_course(targets: [(settings.pages.PlacementId, window.input.Point)], seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for target in targets {
+        for is_cold in [true, false] {
+            scenes.push(Scene { take: heard([.Moved(ORIGIN), .Left]), presents: .Each, is_anchor: true })
+            scenes.push(Scene {
+                forget: caches(is_cold), take: heard([.Moved(target.1)]), until: .Card { placement: target.0, probes: false }, presents: .Last, limit: seconds, slot: if is_cold { .HoverCold } else { .HoverWarm }
+            })
+        }
+    }
+    scenes.push(Scene { take: heard([.Moved(ORIGIN), .Left]), presents: .Each })
+    scenes
+}
+
+/// The first widget fills the window, and goes back.
+fn expand_course(first: settings.pages.PlacementId, seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for is_cold in [true, false] {
+        scenes.push(Scene { take: told([.Expand(.Restore)]), until: .Restored, limit: seconds, is_anchor: true, is_reset: true })
+        scenes.push(Scene { forget: caches(is_cold), take: told([.Expand(.Toggle(first))]), until: .Expanded(first), presents: .Each, limit: seconds, slot: if is_cold { .ExpandCold } else { .ExpandWarm } })
+        scenes.push(Scene { take: told([.Expand(.Restore)]), until: .Restored, presents: .Each, limit: seconds })
+    }
+    scenes
+}
+
+/// A click on a mark leads a step down, and the way back is taken: by its button, else by Escape.
+fn drill_course(placement: settings.pages.PlacementId, at: window.input.Point, seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for is_cold in [true, false] {
+        // A row that was broken off below its subject comes back first.
+        scenes.push(Scene { take: heard(back_by_key(at)), until: .Undrilled, limit: seconds, only_if: .Drilled, is_anchor: true, is_reset: true })
+        scenes.push(Scene { take: heard([.Moved(ORIGIN), .Left]), presents: .Each })
+        scenes.push(Scene { forget: caches(is_cold), take: heard(clicked(at)), until: .Drilled(placement), presents: .Each, limit: seconds, slot: if is_cold { .DrillCold } else { .DrillWarm } })
+        scenes.push(Scene { take: heard([]), presents: .Each })
+        scenes.push(look_for(.WayBack(placement)))
+        scenes.push(Scene { take: heard([]), clicks_found: true })
+        scenes.push(Scene { take: heard(back_by_key(at)), only_if: .Drilled })
+        scenes.push(Scene { take: heard([]), until: .Undrilled, presents: .Each, limit: seconds.min(10.0) })
+        scenes.push(Scene { take: heard([.Left]), presents: .Each })
+    }
+    scenes
+}
+priv fn back_by_key(at: window.input.Point) -> Vec<window.input.Event> {
+    let events: Vec<window.input.Event> = [.Moved(at)]
+    for event in typed(.Escape) { events.push(event.clone()) }
+    events
+}
+
+priv const SCROLLS: u64 = 6
+/// Six notches down and up again, at the page's right edge, where no widget takes them.
+fn scroll_course(room: [f32; 4]) -> Vec<Scene> {
+    let at = window.input.Point { x: (room[2] - 16.0f32).max(room[0] + 8.0f32), y: middle(room).y }
+    let scenes: Vec<Scene> = [Scene { take: heard([.Left]), is_anchor: true, is_reset: true }]
+    for _ in 0..SCROLLS { scenes.push(Scene { take: heard(wheeled(at, 3.0f32)), is_reset: true }) }
+    for notch in 0..SCROLLS { scenes.push(Scene { forget: caches(notch == 0), take: heard(wheeled(at, -3.0f32)), presents: .Each, slot: .ScrollCold }) }
+    for _ in 0..SCROLLS { scenes.push(Scene { take: heard(wheeled(at, 3.0f32)), presents: .Each, slot: .ScrollWarm }) }
+    scenes.push(Scene { take: heard([.Left]), presents: .Each })
+    scenes
+}
+
+priv const CHART_NOTCHES: u64 = 5
+priv const CHART_STEPS: u64 = 6
+/// Five notches into a chart, six steps to the left and back with the button down, five notches out. `rect`: what is seen of the widget.
+fn chart_course(rect: [f32; 4]) -> Vec<Scene> {
+    let plot = window.input.Point { x: middle(rect).x, y: rect[1] + (rect[3] - rect[1]) * 0.55f32 }
+    let step = ((rect[2] - rect[0]) * 0.05f32).clamp(8.0f32, 24.0f32)
+    // The whole chart is the farthest out it goes, so five notches lead there from anywhere in this course.
+    let scenes: Vec<Scene> = [Scene { take: heard(up(plot)), is_anchor: true, is_reset: true }]
+    for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, -3.0f32)), is_reset: true }) }
+    scenes.push(Scene { forget: .Some(.Caches), take: heard([.Moved(plot)]), presents: .Each })
+    for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, 3.0f32)), presents: .Each, slot: .ZoomCold }) }
+    let at = plot
+    scenes.push(Scene { forget: .Some(.Caches), take: heard(down(at)), presents: .Each })
+    for _ in 0..CHART_STEPS {
+        at.x -= step
+        scenes.push(Scene { take: heard([.Moved(at)]), presents: .Each, slot: .PanCold })
+    }
+    scenes.push(Scene { take: heard(up(at)), presents: .Each })
+    scenes.push(Scene { take: heard(down(at)), presents: .Each })
+    for _ in 0..CHART_STEPS {
+        at.x += step
+        scenes.push(Scene { take: heard([.Moved(at)]), presents: .Each, slot: .PanWarm })
+    }
+    scenes.push(Scene { take: heard(up(at)), presents: .Each })
+    for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, -3.0f32)), presents: .Each, slot: .ZoomWarm }) }
+    scenes.push(Scene { take: heard([.Left]), presents: .Each })
+    scenes
+}
+
+priv const MAP_NOTCHES: u64 = 6
+priv const MAP_STEPS: u64 = 8
+/// What `Take` holds of input that takes no time.
+priv fn at_once(move input: Vec<window.input.Event>) -> Take { Take { input } }
+/// Notches, the middle button, four places under the pointer and two clicks on the map. `camera`: where a row puts it before it begins anew. `is_until_window`: the clicks are over when what was
+/// clicked shows its window, and not when nothing is worked on.
+fn map_course(room: [f32; 4], camera: Option<settings.map.Place>, seconds: f64, is_until_window: bool) -> Vec<Scene> {
+    let centre = middle(room)
+    let scenes: Vec<Scene> = [Scene { place: camera, take: at_once(held(centre, .Middle, false)), is_anchor: true, is_reset: true }]
+    scenes.push(Scene { forget: .Some(.Caches), take: at_once([.Moved(centre)]), presents: .Each })
+    for _ in 0..MAP_NOTCHES { scenes.push(Scene { take: heard(wheeled(centre, 2.0f32)), presents: .Each, slot: .ZoomCold }) }
+    for _ in 0..MAP_NOTCHES { scenes.push(Scene { take: heard(wheeled(centre, -2.0f32)), presents: .Each, slot: .ZoomWarm }) }
+
+    let at = centre
+    scenes.push(Scene { place: camera, take: at_once(held(centre, .Middle, false)), is_anchor: true, is_reset: true })
+    scenes.push(Scene { forget: .Some(.Caches), take: at_once(held(at, .Middle, true)), presents: .Each })
+    for _ in 0..MAP_STEPS {
+        at = near(at, 24.0f32, 10.0f32)
+        scenes.push(Scene { take: heard([.Moved(at)]), presents: .Each, slot: .PanCold })
+    }
+    scenes.push(Scene { take: at_once(held(at, .Middle, false)), presents: .Each })
+    scenes.push(Scene { take: at_once(held(at, .Middle, true)), presents: .Each })
+    for _ in 0..MAP_STEPS {
+        at = near(at, -24.0f32, -10.0f32)
+        scenes.push(Scene { take: heard([.Moved(at)]), presents: .Each, slot: .PanWarm })
+    }
+    scenes.push(Scene { take: at_once(held(at, .Middle, false)), presents: .Each })
+
+    let places = [centre, near(centre, 80.0f32, -30.0f32), near(centre, -90.0f32, 40.0f32), near(centre, 50.0f32, 60.0f32)]
+    for is_cold in [true, false] {
+        for place in places { scenes.push(Scene { forget: caches(is_cold), take: heard([.Moved(place)]), presents: .Each, slot: if is_cold { .HoverCold } else { .HoverWarm }, is_anchor: true }) }
+    }
+    for is_cold in [true, false] {
+        scenes.push(Scene { take: at_once([.Left]), presents: .Each, is_anchor: true })
+        scenes.push(Scene { take: heard(typed(.Escape)), until: .Still, only_if: .MapWindow, is_reset: true })
+        scenes.push(Scene {
+            forget: caches(is_cold), take: at_once(clicked(if is_cold { centre } else { near(centre, 40.0f32, -20.0f32) })), until: if is_until_window { .MapWindow } else { .Still }, presents: .Each, limit: seconds
+            slot: if is_cold { .ClickCold } else { .ClickWarm }
+        })
+    }
+    scenes.push(Scene { take: at_once([.Left]), presents: .Each })
+    scenes
+}
+priv fn near(at: window.input.Point, x: f32, y: f32) -> window.input.Point { window.input.Point { x: at.x + x, y: at.y + y } }
+
+/// Each hour is asked for, all of them with nothing worked out first and then once more.
+fn seek_course(hours: [i32], forgets: bool, seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for is_cold in [true, false] {
+        for i in 0..hours.len() {
+            let before = hours[(i + hours.len() - 1) % hours.len()]
+            scenes.push(Scene {
+                forget: caches(is_cold && forgets), take: Take { events: [seek(hours[i])] }, until: at_hour(hours[i]), pause: .Woken, presents: .Last, limit: seconds, slot: if is_cold { .Cold } else { .Warm }, group: i.to_u32()
+                from_: .State(Wanted { hour: .Some(before) })
+            })
+        }
+    }
+    scenes
+}
+
+/// The hours of a sweep over the campaign in so many frames, two at least.
+fn sweep_hours(extent: game.time.Extent, frames: u32, is_forward: bool) -> Vec<i32> {
+    let count = std.num.max(frames, 2)
+    [hour_at(extent, (if is_forward { i } else { count - 1 - i }).to_f64() / (count - 1).to_f64()) for i in 0..count]
+}
+/// The finger goes down at the first hour and moves from hour to hour, one a frame, whatever is shown; then it lets go. `slot`: of the frames, `released` of the letting go.
+fn push_sweep(mut scenes: Vec<Scene>, hours: [i32], group: u32, is_cold: bool, slot: Slot, released: Slot, seconds: f64) {
+    scenes.push(Scene { take: Take { events: [seek(hours[0])] }, until: at_hour(hours[0]), is_anchor: true, is_reset: true })
+    scenes.push(Scene { forget: caches(is_cold), take: Take { events: [.Playback(.ScrubBegin(hours[0].to_f64()))] } })
+    push_frames(mut scenes, hours, group, slot)
+    scenes.push(Scene { take: Take { events: [.Playback(.ScrubEnd)] }, until: .Seen(Wanted {}), pause: .Woken, presents: .Last, limit: seconds, slot: released, group })
+}
+fn push_frames(mut scenes: Vec<Scene>, hours: [i32], group: u32, slot: Slot) {
+    for hour in hours { scenes.push(Scene { take: told([.Playback(.ScrubMove(hour.to_f64()))]), exact: at_hour(hour), pause: .Beat, presents: .Each, slot, group }) }
+}
+
+/// The changes of a storm, each from the picture that the one before it left.
+fn storm_course(changes: [Change], begin: Wanted, seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for i in 0..changes.len() {
+        // A seek names no page, but it began on one.
+        let before = begin.clone()
+        if i > 0 {
+            before = changes[i - 1].shows.clone()
+            if before.is_map != .Some(true) { before.page = changes[i - 1].page.clone() }
+        }
+        scenes.push(Scene {
+            take: Take { events: [changes[i].event.clone()] }, until: .Seen(changes[i].shows.clone()), pause: .Woken, presents: .Last, limit: seconds, slot: changes[i].kind, group: i.to_u32(), ends_on_miss: true
+            from_: .State(before)
+        })
+    }
+    scenes
+}
+
+/// The dialog's preview at each hour, with nothing worked out first if so asked, then once more.
+fn preview_course(hours: [i32], forgets: bool, seconds: f64) -> Vec<Scene> {
+    let scenes: Vec<Scene> = []
+    for is_cold in [true, false] {
+        if !is_cold && !forgets { break }
+        for i in 0..hours.len() {
+            scenes.push(Scene {
+                forget: caches(is_cold && forgets), take: Take { events: [.Export(.Seek(hours[i]))] }, until: .Preview(hours[i]), pause: .Beat, presents: .Each, limit: seconds, slot: if is_cold { .Cold } else { .Warm }, group: i.to_u32()
+                from_: .Preview(hours[(i + hours.len() - 1) % hours.len()])
+            })
+        }
+    }
+    scenes
+}
+/// The finger takes the dialog's slider from one end to the other in so many frames, and lets go. `first`: the hour at its left end.
+fn slider_course(slider: [f32; 4], first: i32, steps: u32, seconds: f64) -> Vec<Scene> {
+    let inset = (slider[2] - slider[0]) / 12.0f32
+    let left = window.input.Point { x: slider[0] + inset, y: middle(slider).y }
+    let way = slider[2] - inset - left.x
+    let scenes: Vec<Scene> = [
+        Scene { take: heard(up(near(left, way, 0.0f32))), is_anchor: true, is_reset: true }
+        Scene { take: told([.Export(.Seek(first))]), until: .Preview(first), is_reset: true }
+        Scene { take: at_once(down(left)), presents: .Each }
+    ]
+    for step in 1..=steps {
+        let at = near(left, way * (step.to_f32() / steps.to_f32()), 0.0f32)
+        scenes.push(Scene { take: heard([.Moved(at)]), exact: .Released, pause: .Beat, presents: .Each, slot: .Frame })
+    }
+    scenes.push(Scene { take: heard(up(near(left, way, 0.0f32))), until: .Released, pause: .Beat, presents: .Each, limit: seconds, slot: .Settle })
+    scenes
+}
+
+/// Without what only rows do.
+fn once_through(move scenes: Vec<Scene>) -> Vec<Scene> {
+    scenes.retain { scene => !scene.is_reset }
+    scenes
+}
+
+/// What leads to a state without the scenes before it.
+fn bringing(from_: From) -> Vec<Scene> {
+    match from_ {
+        .Nowhere => []
+        .State(wanted) => {
+            let events: Vec<settings.app.AppEvent> = []
+            if wanted.is_map is .Some(is_map) { events.push(.Go(if is_map { .Map } else { .Analytics })) }
+            if wanted.page is .Some(page) { events.push(.Pages(.Show(page.clone()))) }
+            if wanted.hour is .Some(hour) { events.push(seek(hour)) }
+            [Scene { take: Take { events }, until: .Seen(wanted.clone()) }]
+        }
+        .Playing(hour) => [Scene { take: Take { events: [seek(hour)] }, until: at_hour(hour) }, Scene { take: Take { events: playing() } }]
+        .Preview(hour) => [Scene { take: Take { events: [.Export(.Seek(hour))] }, until: .Preview(hour) }]
+    }
+}
+/// The speed that the gate plays at: 168 hours a second.
+priv const SPEED: u64 = 5
+fn playing() -> Vec<settings.app.AppEvent> { [.Playback(.Speed(settings.play.Speed.at(SPEED) ?? settings.play.Speed.DEFAULT)), .Playback(.Play)] }
+/// How far time has gone after so many frames.
+fn played(frames: u64) -> i32 { (frames.to_f64() * (settings.play.Speed.at(SPEED) ?? settings.play.Speed.DEFAULT).hours_per_second() * A_FRAME + 1e-6).floor().to_i32() }
+
+/// Where the scenes with this slot stand in a course; of every slot if none is named.
+fn places_of(course: [Scene], slot: Option<Slot>) -> Vec<u64> { [at for at in 0..course.len() if course[at].slot != .Nothing && (slot.is_none() || slot == .Some(course[at].slot))] }
+/// The scenes that lead to the one at `at`, itself the last. `last`: the one that was done right before, if nothing else has been done since.
+fn scenes_to(course: [Scene], last: Option<u64>, at: u64) -> Vec<Scene> {
+    let begin = at
+    let is_next = last is .Some(done) && done + 1 == at
+    if course[at].from_ is .Nowhere {
+        while begin > 0 && !course[begin].is_anchor { begin -= 1 }
+        if last is .Some(done) && done + 1 > begin && done < at { begin = done + 1 }
+    }
+    let scenes: Vec<Scene> = if is_next { [] } else { bringing(course[at].from_) }
+    for i in begin..=at { scenes.push(course[i].clone()) }
+    scenes
+}

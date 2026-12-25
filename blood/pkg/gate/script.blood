@@ -1,0 +1,470 @@
+/// The old way: the measuring steps of a script, one stage after the other, as `measure.rs` does them. A stage lays out scenes; when they are done the next one looks at what came of them.
+namespace gate
+
+/// A step with all that any of them is given. What a kind doesn't have stays as it is here.
+struct Step {
+    kind: str
+    name: str
+    seconds: f64 = 0.0
+    /// `at`: shares of the campaign, or of the hours that the export dialog has.
+    shares: Vec<f64> = []
+    forgets: bool = false
+    /// Frames of each sweep of a drag, there and back; frames of the slider.
+    sweeps: Vec<u32> = []
+    steps: u32 = 0
+    speeds: Vec<u64> = []
+    begins_at: f64 = 0.0
+    hover: Vec<window.input.Point> = []
+    seed: u64 = 0
+    changes: u32 = 0
+    pages: Vec<settings.pages.PageId> = []
+    mix: Mix = Mix {}
+}
+priv const KINDS: [str; 13] = ["measure", "lap", "until-pictured", "seeks", "drag", "play", "interactions", "map-interactions", "storm", "export-scrub", "surfaced", "startup-report", "report"]
+/// `given`: as `app.agent.script.Step.measure` writes it, so everything has been checked by then. What is missing counts as 0 or none.
+fn Step.read(kind: str, given: std.json.Value) -> Step fails { NotMeasured } {
+    if !KINDS.any({ one => one == kind }) { fail NotMeasured { why: "There is no measuring step called \u{201c}$kind\u{201d}." } }
+    let mix = game.json.copy_at(given, "mix")
+    let step = Step {
+        kind: kind.clone(), name: game.json.text_at(given, "name") ?? "", seconds: game.json.f64_at(given, "seconds") ?? 0.0, forgets: game.json.bool_at(given, "release_caches") ?? false, steps: natural_at(given, "drag_steps").to_u32()
+        begins_at: game.json.f64_at(given, "from") ?? 0.0, seed: natural_at(given, "seed"), changes: natural_at(given, "transitions").to_u32()
+        mix: Mix { near: natural_at(mix, "seek-near").to_u32(), far: natural_at(mix, "seek-far").to_u32(), page: natural_at(mix, "page").to_u32(), place: natural_at(mix, "place").to_u32() }
+    }
+    for share in items_at(given, "at") { step.shares.push(share.as_f64() ?? 0.0) }
+    for frames in items_at(given, "sweeps") { step.sweeps.push((frames.as_u64() ?? 0).to_u32()) }
+    for speed in items_at(given, "speeds") { step.speeds.push(speed.as_u64() ?? 0) }
+    for page in items_at(given, "pages") { step.pages.push(settings.pages.PageId { text: page.as_str() ?? "" }) }
+    for point in items_at(given, "hover") { step.hover.push(window.input.Point { x: side_of(point, 0), y: side_of(point, 1) }) }
+    step
+}
+priv fn natural_at(given: std.json.Value, key: str) -> u64 { game.json.u64_at(given, key) ?? 0 }
+priv fn items_at(given: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    if given.get_view(key) is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(one) { found.push(one.to_owned()) } } }
+    found
+}
+priv fn side_of(point: std.json.Value, at: u64) -> f32 { if point.at_view(at) is .Some(one) { (one.as_f64() ?? 0.0).to_f32() } else { 0.0f32 } }
+
+struct Script {
+    step: Step
+    stage: u32
+    /// None, or the one that nobody has taken yet.
+    answer: Vec<Result<std.json.Value, NotMeasured>>
+    /// What every step before had to say, by its name.
+    told: Vec<(str, std.json.Value)>
+    /// Steps that `measure` has begun, and the one that is done now.
+    begun: Vec<(str, Mark)>
+    mark: Mark
+    peak: Peak
+    meter: Option<sys.process.Meter>
+    readings: Vec<Reading>
+    // A step that does the same again and again: which of them this is, since when, and what the ones before had to say.
+    run: u64
+    run_mark: Mark
+    first: i32
+    last: i32
+    runs: Vec<std.json.Value>
+}
+fn Script.new() -> Script {
+    Script { step: Step { kind: "", name: "" }, stage: 0, answer: [], told: [], begun: [], mark: Mark {}, peak: Peak {}, meter: .None, readings: [], run: 0, run_mark: Mark {}, first: 0, last: 0, runs: [] }
+}
+/// The clock of a step runs since the `measure` of its name, if there was one.
+priv fn Script.take_mark(mut script: Script, name: str) needs { Timing } {
+    script.peak = Peak {}
+    let at = script.begun.find_index({ one => one.0 == name })
+    script.mark = if at is .Some(i) { script.begun[i].1 } else { Mark.now() }
+    script.begun.retain { one => one.0 != name }
+}
+fn Script.begin(mut script: Script, move step: Step) needs { Timing } {
+    script.take_mark(step.name)
+    script.step = move step
+    script.stage = 0
+    script.readings = []
+    script.run = 0
+    script.runs = []
+}
+/// The steps that only look at the clock. False: it is another one.
+fn Script.at_once(mut script: Script, step: Step, host: Host) -> bool needs { Timing } {
+    match step.kind {
+        "measure" => {
+            script.begun.retain { one => one.0 != step.name }
+            script.begun.push((step.name.clone(), Mark.now()))
+        }
+        "lap" => {
+            script.take_mark(step.name)
+            script.tell(step.name, [("ms", game.json.of_f64(rounded(ms_of(std.sys.Clock.now().saturating_sub(script.mark.at)))))])
+        }
+        "report" => {
+            script.answer.push(.Ok(script.report(host)))
+            return true
+        }
+        _ => { return false }
+    }
+    script.answer.push(.Ok(.Null))
+    true
+}
+/// Puts what a step has to say into the report, with what the computer did and what was held meanwhile. A name that was used before says the new.
+fn Script.tell(mut script: Script, name: str, move entry: Vec<(str, std.json.Value)>) needs { Timing } {
+    entry.push(("cpu", game.json.object(Mark.now().since(script.mark))))
+    entry.push(("memory", script.peak.told()))
+    script.told.retain { one => one.0 != name }
+    script.told.push((name.clone(), game.json.object(move entry)))
+}
+/// Nothing where nothing was measured: then no line is printed.
+priv fn Script.report(script: Script, host: Host) -> std.json.Value needs { Timing } {
+    if script.told.is_empty() { return .Null }
+    let steps: Vec<(str, std.json.Value)> = []
+    for one in script.told { steps.push((one.0.clone(), one.1.clone())) }
+    game.json.object([
+        ("measure", natural(1)), ("cores", natural(sys.process.usable_processors())), ("gpu", host.told()), ("steps", game.json.object(move steps)), ("timeline", timeline(host.started)),
+    ])
+}
+fn Host.told(host: Host) -> std.json.Value { game.json.object([("name", game.json.of_text(host.card)), ("deviceType", game.json.of_text(host.kind)), ("backend", game.json.of_text(host.backend))]) }
+
+const NEEDS_RECORDING: str = "A measurement step needs an open recording; load one first."
+/// What a script is told when nothing came of the picture that a storm begins in.
+priv fn unfinished(name: str, seconds: f64) -> str { "The storm \u{201c}$name\u{201d} needs a finished picture to start from; none came within ${game.text.fixed(seconds, 0)} s." }
+/// So long is waited for the picture that something begins with.
+priv const LEAST_WAIT: f64 = 60.0
+fn pause_first(move input: Vec<window.input.Event>) -> Scene { Scene { take: Take { events: [.Playback(.Pause)], input }, presents: .Each } }
+
+/// Lays out the next stage of the step. False: it is over, and its answer is there.
+fn Gate.next_stage(mut gate: Gate, stands: Stands) -> bool needs { Timing } {
+    let stage = gate.script.stage
+    gate.script.stage += 1
+    let more = match gate.script.step.kind {
+        "until-pictured" => gate.pictured(stage, stands)
+        "seeks" => try gate.seeks(stage, stands)
+        "drag" => try gate.drag(stage, stands)
+        "play" => try gate.play(stage, stands)
+        "interactions" => gate.interactions(stage, stands)
+        "map-interactions" => gate.map_interactions(stage, stands)
+        "storm" => try gate.storm(stage, stands)
+        "export-scrub" => try gate.export_scrub(stage, stands)
+        "surfaced" => gate.surfaced(stage, stands)
+        _ => gate.startup(stage, stands)
+    }
+    if more is .Ok(goes_on) && goes_on { return true }
+    gate.script.answer.push(if more is .Err(refused) { .Err(refused.clone()) } else { .Ok(.Null) })
+    false
+}
+/// The end of a step: its entry stands in the report.
+priv fn Gate.tell_step(mut gate: Gate, move entry: Vec<(str, std.json.Value)>) -> Result<bool, NotMeasured> needs { Timing } {
+    let name = gate.script.step.name.clone()
+    gate.script.tell(name, move entry)
+    .Ok(false)
+}
+/// A recording that can't be opened ends the steps that need one.
+priv fn check_open(stands: Stands) fails { NotMeasured } { if stands.refused is .Some(why) { fail NotMeasured { why: why.clone() } } }
+priv fn extent_of(stands: Stands) -> game.time.Extent fails { NotMeasured } {
+    check_open(stands)?
+    stands.extent ?? fail NotMeasured { why: NEEDS_RECORDING }
+}
+
+priv fn Gate.pictured(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {
+    if stage == 0 {
+        gate.scenes.push(Scene { until: .Seen(Wanted {}), pause: .Woken, presents: .Last, limit: gate.script.step.seconds, slot: .Once, is_since_mark: true })
+        return .Ok(true)
+    }
+    let done = only(gate.script.readings, .Once)
+    let entry: Vec<(str, std.json.Value)> = [("done", game.json.of_bool(done.is_some())), ("failed", if stands.refused is .Some(why) { game.json.of_text(why) } else { .Null }), ("picturedMs", hundredths(done)), ("page", stands.page_name())]
+    for one in gate.script.readings {
+        entry.push(("firstFrameMs", hundredths(one.first_ms)))
+        entry.push(("frames", natural(one.turns.to_u64())))
+        entry.push(("hour", whole(one.hour)))
+        let is_there = one.hour.is_some()
+        entry.push(("visible", if is_there { natural(one.visible.to_u64()) } else { .Null }))
+        entry.push(("pending", if is_there { natural(one.pending.to_u64()) } else { .Null }))
+        entry.push(("states", if is_there { stands.states() } else { .Null }))
+    }
+    gate.tell_step(move entry)
+}
+
+/// Readings as the report rounds them.
+priv fn hundredths_of(readings: Vec<Option<f64>>) -> Vec<Option<f64>> { [if one is .Some(ms) { Option.Some(rounded(ms)) } else { .None } for one in readings] }
+
+priv fn Gate.seeks(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Timing } fails { NotMeasured } {
+    if stage == 0 {
+        gate.scenes.push(pause_first([]))
+        return true
+    }
+    let extent = extent_of(stands)?
+    let hours = [hour_at(extent, share) for share in gate.script.step.shares]
+    if stage == 1 {
+        gate.scenes = once_through(seek_course(hours, gate.script.step.forgets, gate.script.step.seconds))
+        return true
+    }
+    let entry: Vec<(str, std.json.Value)> = [("page", stands.page_name()), ("hours", game.json.list([game.json.of_i64(hour.to_i64()) for hour in hours]))]
+    for (name, slot) in [("cold", Slot.Cold), ("warm", Slot.Warm)] {
+        let told = summary(hundredths_of(picked(gate.script.readings, slot, .None)))
+        let (frames, late): (Vec<std.json.Value>, Vec<std.json.Value>) = ([], [])
+        for one in gate.script.readings {
+            if one.slot != slot { continue }
+            frames.push(if one.ms.is_some() { natural(one.turns.to_u64()) } else { .Null })
+            if one.ms.is_none() { late.push(game.json.object([("hour", game.json.of_i64(hours[one.group.to_u64()].to_i64())), ("pending", natural(one.pending.to_u64()))])) }
+        }
+        let _ = game.json.put(mut told, "frames", game.json.list(move frames))
+        let _ = game.json.put(mut told, "timedOutPending", game.json.list(move late))
+        entry.push((name.clone(), move told))
+    }
+    gate.tell_step(move entry)?
+}
+
+priv fn Gate.drag(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Timing } fails { NotMeasured } {
+    if stage == 0 {
+        gate.scenes.push(pause_first([]))
+        return true
+    }
+    let extent = extent_of(stands)?
+    if stage == 1 {
+        let (scenes, group): (Vec<Scene>, u32) = ([], 0)
+        for frames in gate.script.step.sweeps {
+            for is_forward in [true, false] {
+                push_sweep(mut scenes, sweep_hours(extent, frames, is_forward), group, false, .Frame, .Settle, gate.script.step.seconds)
+                group += 1
+            }
+        }
+        gate.scenes = once_through(move scenes)
+        return true
+    }
+    let (sweeps, all, all_exact): (Vec<std.json.Value>, u64, u64) = ([], 0, 0)
+    for group in 0..gate.script.step.sweeps.len() * 2 {
+        let frames = std.num.max(gate.script.step.sweeps[group / 2], 2)
+        let hours = sweep_hours(extent, frames, group % 2 == 0)
+        let (seen, exact, late, streak, longest, at): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+        for one in gate.script.readings {
+            if one.slot != .Frame || one.group.to_u64() != group { continue }
+            seen += one.visible.to_u64()
+            if one.hour == .Some(hours[at]) { exact += one.visible.saturating_sub(one.pending).to_u64() }
+            at += 1
+            streak = if (one.ms ?? 0.0) > ms_of(FRAME_NS) { streak + 1 } else { 0 }
+            late += if streak > 0 { 1 } else { 0 }
+            longest = std.num.max(longest, streak)
+        }
+        all += seen
+        all_exact += exact
+        let settled = picked(gate.script.readings, .Settle, .Some(group.to_u32()))
+        sweeps.push(game.json.object([
+            ("direction", game.json.of_text(if group % 2 == 0 { "forward" } else { "backward" })), ("frames", natural(frames.to_u64())), ("widgetFrames", natural(seen)), ("exact", natural(exact)), ("exactShare", share_of(exact, seen))
+            ("framesOverBudget", natural(late)), ("longestDroppedStreak", natural(longest)), ("presentMs", spread(taken(picked(gate.script.readings, .Frame, .Some(group.to_u32())))))
+            ("settledAfterMs", if settled.is_empty() { .Null } else { hundredths(settled[0]) }),
+        ]))
+    }
+    gate.tell_step([("page", stands.page_name()), ("exactShare", share_of(all_exact, all)), ("widgetFrames", natural(all)), ("sweeps", game.json.list(move sweeps))])?
+}
+
+/// Frame after frame at each speed for so many seconds, or until the end of the campaign. Stages: 0 looks for the hour, 1 goes there, 2 plays; then 1 again for the next speed.
+priv fn Gate.play(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Timing } fails { NotMeasured } {
+    if stage == 0 {
+        gate.scenes.push(look_for(.Room))
+        return true
+    }
+    let extent = extent_of(stands)?
+    if stage == 1 {
+        if gate.script.run == gate.script.step.speeds.len() {
+            let runs = std.mem.take(mut gate.script.runs)
+            return gate.tell_step([("page", stands.page_name()), ("from", game.json.of_i64(hour_at(extent, gate.script.step.begins_at).to_i64())), ("runs", game.json.list(move runs))])?
+        }
+        if settings.play.Speed.at(gate.script.step.speeds[gate.script.run]).is_none() { fail NotMeasured { why: "There is no speed ${gate.script.step.speeds[gate.script.run]}." } }
+        gate.script.first = hour_at(extent, gate.script.step.begins_at)
+        gate.script.readings = []
+        gate.scenes.push(Scene { take: Take { events: [.Playback(.Pause)] } })
+        gate.scenes.push(Scene {
+            take: Take { events: [.Playback(.Seek(gate.script.first))] }, until: .Seen(Wanted { hour: .Some(gate.script.first) }), pause: .Woken, presents: .Last, limit: gate.script.step.seconds.max(LEAST_WAIT), slot: .Ready
+        })
+        return true
+    }
+    let frames = picked(gate.script.readings, .Frame, .None).len()
+    if frames == 0 { gate.script.run_mark = Mark.now() }
+    let passed = std.sys.Clock.now().saturating_sub(gate.script.run_mark.at).to_f64() / 1e9
+    let is_over = frames > 0 && !(stands.sample is .Some(sample) && sample.playing)
+    if passed < gate.script.step.seconds && !is_over {
+        gate.script.stage = 2
+        let take = Take { seconds: A_FRAME }
+        let speed = settings.play.Speed.at(gate.script.step.speeds[gate.script.run]) ?? settings.play.Speed.DEFAULT
+        if frames == 0 { take.events = [.Playback(.Speed(speed)), .Playback(.Play)] }
+        let count = gate.script.step.hover.len()
+        if count > 0 && frames % 4 == 0 { take.input = [.Moved(gate.script.step.hover[frames / 4 % count])] }
+        gate.scenes.push(Scene { take: move take, pause: .Beat, presents: .Each, slot: .Frame })
+        return true
+    }
+    let end = Mark.now()
+    let told = gate.script.told_run(end)
+    gate.script.runs.push(move told)
+    gate.script.run += 1
+    gate.script.stage = 1
+    gate.scenes.push(Scene { take: Take { events: [.Playback(.Pause)], input: if gate.script.step.hover.is_empty() { [] } else { [.Left] } } })
+    true
+}
+priv fn Script.told_run(script: Script, end: Mark) -> std.json.Value {
+    let (frames, late, streak, longest, behind_frames, behind, seen, last): (u64, u64, u64, u64, u64, u64, u64, i32) = (0, 0, 0, 0, 0, 0, 0, script.first)
+    let (cpu, start): (Vec<f64>, Option<f64>) = ([], .None)
+    for one in script.readings {
+        if one.slot != .Frame { continue }
+        if frames == 0 { start = one.ms }
+        frames += 1
+        cpu.push(one.cpu_ms)
+        streak = if (one.ms ?? 0.0) > ms_of(FRAME_NS) { streak + 1 } else { 0 }
+        late += if streak > 0 { 1 } else { 0 }
+        longest = std.num.max(longest, streak)
+        last = one.hour ?? last
+        seen += one.visible.to_u64()
+        behind += one.pending.to_u64()
+        behind_frames += if one.pending > 0 { 1 } else { 0 }
+    }
+    let index = script.step.speeds[script.run]
+    game.json.object([
+        ("speed", natural(index)), ("hoursPerSecond", game.json.of_f64((settings.play.Speed.at(index) ?? settings.play.Speed.DEFAULT).hours_per_second())), ("readyMs", hundredths(only(script.readings, .Ready))), ("startMs", hundredths(start))
+        ("seconds", game.json.of_f64(rounded(end.at.saturating_sub(script.run_mark.at).to_f64() / 1e9))), ("hoursAdvanced", game.json.of_i64(last.to_i64() - script.first.to_i64())), ("frames", natural(frames))
+        ("framesOverBudget", natural(late)), ("longestDroppedStreak", natural(longest)), ("framesWithWidgetsBehind", natural(behind_frames)), ("widgetFramesBehind", natural(behind)), ("widgetFrames", natural(seen))
+        ("frameMs", spread(taken(picked(script.readings, .Frame, .None)))), ("frameThreadCpuMsPerFrame", spread(move cpu)), ("cpu", game.json.object(end.since(script.run_mark))),
+    ])
+}
+
+/// Stages: 0 rests, 1 asks for the widgets, 2 for the page's place, 3 looks for marks until enough are found, 4 does everything, 5 tells.
+priv fn Gate.interactions(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {
+    let seconds = gate.script.step.seconds
+    match stage {
+        0 => {
+            gate.known.forget_page()
+            gate.scenes.push(pause_first([.Left]))
+            gate.scenes.push(look_for(.Widgets))
+        }
+        1 => {
+            gate.known.take_widgets(stands.found)
+            gate.scenes.push(look_for(.Room))
+        }
+        2 => gate.known.take_room(stands.found)
+        3 => if gate.known.probe(stands, seconds.min(PROBE_SECONDS), mut gate.scenes) { gate.script.stage = 3 }
+        4 => {
+            gate.scenes.append_move(once_through(hover_course(gate.known.hovers, seconds)))
+            if gate.known.first() is .Some(placement) { gate.scenes.append_move(once_through(expand_course(placement, seconds))) }
+            if gate.known.drill is .Some(mark) { gate.scenes.append_move(once_through(drill_course(mark.0, mark.1, seconds))) }
+            gate.scenes.append_move(once_through(scroll_course(gate.known.room)))
+            if gate.known.chart() is .Some(rect) { gate.scenes.append_move(once_through(chart_course(rect))) }
+        }
+        _ => {
+            let pair = gate.script.pair(.ExpandCold, .ExpandWarm)
+            let drilled = gate.script.pair(.DrillCold, .DrillWarm)
+            drilled.push(("drilled", game.json.of_bool(only(gate.script.readings, .DrillCold).is_some() && only(gate.script.readings, .DrillWarm).is_some())))
+            let hover = game.json.object([
+                ("cold", summary(hundredths_of(picked(gate.script.readings, .HoverCold, .None)))), ("warm", summary(hundredths_of(picked(gate.script.readings, .HoverWarm, .None)))),
+            ])
+            return gate.tell_step([
+                ("page", stands.page_name()), ("scroll", gate.script.two(.ScrollCold, .ScrollWarm)), ("zoom", gate.script.two(.ZoomCold, .ZoomWarm)), ("pan", gate.script.two(.PanCold, .PanWarm)), ("hover", move hover)
+                ("expand", if gate.known.first().is_some() { game.json.object(move pair) } else { .Null })
+                ("drill", if gate.known.drill.is_some() { game.json.object(move drilled) } else { .Null }),
+            ])
+        }
+    }
+    .Ok(true)
+}
+priv const PROBE_SECONDS: f64 = 3.0
+priv fn Script.two(script: Script, cold: Slot, warm: Slot) -> std.json.Value { game.json.object([("cold", spread(taken(picked(script.readings, cold, .None)))), ("warm", spread(taken(picked(script.readings, warm, .None))))]) }
+priv fn Script.pair(script: Script, cold: Slot, warm: Slot) -> Vec<(str, std.json.Value)> { [("coldMs", hundredths(only(script.readings, cold))), ("warmMs", hundredths(only(script.readings, warm)))] }
+
+priv fn Gate.map_interactions(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {
+    if stage == 0 {
+        gate.scenes.push(pause_first([.Left]))
+        gate.scenes.push(look_for(.Room))
+        return .Ok(true)
+    }
+    if stage == 1 {
+        gate.scenes = once_through(map_course(room_in(stands.found), .None, gate.script.step.seconds, false))
+        return .Ok(true)
+    }
+    gate.tell_step([
+        ("page", stands.page_name()), ("zoom", gate.script.two(.ZoomCold, .ZoomWarm)), ("pan", gate.script.two(.PanCold, .PanWarm)), ("hover", gate.script.two(.HoverCold, .HoverWarm))
+        ("click", game.json.object(gate.script.pair(.ClickCold, .ClickWarm))),
+    ])
+}
+
+priv fn Gate.storm(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Timing } fails { NotMeasured } {
+    let wait = gate.script.step.seconds.max(LEAST_WAIT)
+    if stage == 0 {
+        gate.scenes.push(Scene { take: Take { events: [.Playback(.Pause)], input: [.Left] } })
+        gate.scenes.push(Scene { until: .Seen(Wanted {}), pause: .Woken, presents: .Last, limit: wait, slot: .Ready })
+        return true
+    }
+    let extent = extent_of(stands)?
+    if stage == 1 {
+        if only(gate.script.readings, .Ready).is_none() { fail NotMeasured { why: unfinished(gate.script.step.name, wait) } }
+        gate.script.readings = []
+        let begin = Wanted { hour: if stands.sample is .Some(sample) { .Some(sample.hour()) } else { .None }, page: stands.page.clone(), is_map: .Some(stands.location is .Map) }
+        let step = gate.script.step.clone()
+        let changes = storm(step.name, step.seed, step.changes, step.mix, extent, begin, step.pages)?
+        gate.scenes = storm_course(changes, begin, step.seconds)
+        gate.script.run_mark = Mark.now()
+        return true
+    }
+    let seconds = std.sys.Clock.now().saturating_sub(gate.script.run_mark.at).to_f64() / 1e9
+    let entry = tally(gate.script.readings, .None)
+    let (late, kinds): (Vec<std.json.Value>, Vec<(str, std.json.Value)>) = ([], [])
+    for (name, kind) in [("seek-near", Slot.Near), ("seek-far", Slot.Far), ("page", Slot.Page), ("place", Slot.Place)] {
+        if !gate.script.readings.any({ one => one.slot == kind }) { continue }
+        kinds.push((name.clone(), game.json.object(tally(gate.script.readings, .Some(kind)))))
+        for one in gate.script.readings { if one.slot == kind && one.ms.is_none() { late.push(game.json.object([("index", natural(one.group.to_u64())), ("change", game.json.of_text(name)), ("pending", natural(one.pending.to_u64()))])) } }
+    }
+    entry.push(("seed", natural(gate.script.step.seed)))
+    entry.push(("asked", natural(gate.script.step.changes.to_u64())))
+    entry.push(("seconds", game.json.of_f64(rounded(seconds))))
+    entry.push(("perSecond", if seconds > 0.0 && late.is_empty() { game.json.of_f64(rounded(gate.script.readings.len().to_f64() / seconds)) } else { .Null }))
+    entry.push(("changes", game.json.object(move kinds)))
+    entry.push(("timedOutPending", game.json.list(move late)))
+    entry.push(("page", stands.page_name()))
+    gate.tell_step(move entry)?
+}
+
+/// Stages: 0 looks at the dialog, 1 jumps from hour to hour, 2 takes the slider, 3 tells.
+priv fn Gate.export_scrub(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Timing } fails { NotMeasured } {
+    if stage == 0 {
+        gate.scenes.push(look_for(.Room))
+        return true
+    }
+    let .Some(exported) = stands.exported else { fail NotMeasured { why: "export-scrub needs the export dialog configuring, and it isn\u{2019}t." } }
+    let step = gate.script.step.clone()
+    if stage == 1 {
+        let hours = [hour_at(exported.range, share) for share in step.shares]
+        gate.scenes = once_through(preview_course(hours, step.forgets, step.seconds))
+        if step.steps > 0 { gate.scenes.push(look_for(.PreviewDate)) }
+        return true
+    }
+    if stage == 2 && step.steps > 0 {
+        if stands.found.is_empty() { fail NotMeasured { why: "export-scrub could not find the Preview Date slider" } }
+        gate.scenes = once_through(slider_course(stands.found[0].rect, exported.range.first, step.steps, step.seconds))
+        return true
+    }
+    let (asked, shown): (std.BTreeSet<i32>, std.BTreeSet<i32>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    for one in gate.script.readings {
+        if one.slot != .Frame { continue }
+        if one.asked is .Some(hour) { let _ = asked.insert(hour) }
+        if one.shown is .Some(hour) { let _ = shown.insert(hour) }
+    }
+    let drag = game.json.object([
+        ("steps", natural(step.steps.to_u64())), ("distinctPreviewHoursDuringDrag", natural(asked.len())), ("distinctShownHoursDuringDrag", natural(shown.len())), ("finalTargetHour", whole(.Some(exported.asked)))
+        ("finalShownHour", whole(exported.shown)), ("settleAfterUpMs", hundredths(only(gate.script.readings, .Settle))), ("frameMs", spread(taken(picked(gate.script.readings, .Frame, .None)))),
+    ])
+    gate.tell_step([
+        ("extent", game.json.list([game.json.of_i64(exported.range.first.to_i64()), game.json.of_i64(exported.range.last.to_i64())])), ("jumpsSummary", summary(hundredths_of(picked(gate.script.readings, .Cold, .None))))
+        ("warmJumpsSummary", if step.forgets { summary(hundredths_of(picked(gate.script.readings, .Warm, .None))) } else { .Null }), ("drag", if step.steps > 0 { move drag } else { .Null }),
+    ])?
+}
+
+priv fn Gate.surfaced(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {
+    if stage == 0 {
+        gate.scenes.push(Scene { until: .Quiet(2), pause: .Woken, presents: .Each, limit: gate.script.step.seconds, slot: .Once, is_since_mark: true })
+        return .Ok(true)
+    }
+    let turns: u64 = 0
+    for one in gate.script.readings { turns += one.turns.to_u64() }
+    gate.tell_step([("finishedMs", hundredths(only(gate.script.readings, .Once))), ("frames", natural(turns)), ("pending", natural(stands.pending.to_u64())), ("page", stands.page_name())])
+}
+
+priv fn Gate.startup(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {
+    if stage == 0 {
+        gate.scenes.push(Scene { has_turn: false, presents: .Last })
+        return .Ok(true)
+    }
+    stamp("first frame presented")
+    gate.tell_step([("page", stands.page_name()), ("frames", natural(stands.drawn)), ("adapter", gate.host.told())])
+}

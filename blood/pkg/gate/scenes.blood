@@ -1,0 +1,169 @@
+/// What is measured, cut into scenes: one thing that is done to the app and what has to be seen before it is over. The steps of a script and the rows of the gate are made of the same scenes
+/// (`courses.blood`), so both ways time the same work.
+namespace gate
+
+/// The time of a turn, by which every glide goes.
+const A_FRAME: f64 = 1.0 / 60.0
+/// The same on the clock, `measure::FRAME`.
+const FRAME_NS: u64 = 16_666_667
+/// So long the Rust app sleeps between two turns of a click, an opening or a hover.
+const SHORT_NS: u64 = 1_000_000
+
+/// Everything that can be seen shows the hour, and hour, page and place are these, where one is named.
+@derive(Eq)
+struct Wanted { hour: Option<i32> = .None, page: Option<settings.pages.PageId> = .None, is_map: Option<bool> = .None }
+fn Wanted.is_shown(wanted: Wanted, stands: Stands) -> bool {
+    let .Some(sample) = stands.sample else { return false }
+    if stands.visible == 0 || stands.pending > 0 { return false }
+    if wanted.hour is .Some(hour) && sample.hour() != hour { return false }
+    if wanted.is_map is .Some(is_map) && (stands.location is .Map) != is_map { return false }
+    wanted.page.is_none() || wanted.page == stands.page
+}
+
+/// What has to be seen before a scene is over.
+@derive(Eq)
+enum Until {
+    /// Whatever there is after one turn.
+    Turn
+    Seen(Wanted)
+    /// This widget's card under the pointer says more than the mark. `probes`: or a click there leads down.
+    Card { placement: settings.pages.PlacementId, probes: bool }
+    Expanded(settings.pages.PlacementId)
+    Restored
+    Drilled(settings.pages.PlacementId)
+    /// No widget shows a step below its subject any more.
+    Undrilled
+    /// Nothing is worked on.
+    Still
+    /// A window of the map is open and whole.
+    MapWindow
+    /// The export dialog is there with a picture.
+    Dialog
+    /// The preview shows this hour, and it is the one asked for last.
+    Preview(i32)
+    /// The preview shows the hour asked for last, whichever it is.
+    Released
+    /// Nothing was left to work out, so many turns in a row.
+    Quiet(u32)
+}
+/// `quiet`: how many turns in a row nothing was left to work out, this one included.
+fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
+    match until {
+        .Turn => true
+        .Seen(wanted) => wanted.is_shown(stands)
+        .Card { placement, probes } => stands.card_of == .Some(placement) || (probes && stands.leads_down)
+        .Expanded(placement) => stands.expanded == .Some(placement) && stands.pending == 0
+        .Restored => stands.expanded.is_none() && stands.pending == 0
+        .Drilled(placement) => stands.drilled == .Some(placement) && stands.pending == 0
+        .Undrilled => stands.drilled.is_none() && stands.pending == 0
+        .Still => stands.is_settled
+        .MapWindow => stands.has_map_window
+        .Dialog => stands.exported is .Some(own) && own.shown == .Some(own.asked)
+        .Preview(hour) => stands.exported is .Some(own) && own.asked == hour && own.shown == .Some(hour)
+        .Released => stands.exported is .Some(own) && own.shown == .Some(own.asked)
+        .Quiet(turns) => quiet >= turns
+    }
+}
+/// Whether what is waited for can't come any more: no card appears where nothing is worked on.
+fn Until.is_hopeless(until: Until, stands: Stands) -> bool { until is .Card { .. } && stands.is_quiet() }
+
+/// Nothing is left to work out: every visible thing shows the hour, and no task works on what a turn would take in.
+fn Stands.is_quiet(stands: Stands) -> bool { stands.is_settled && stands.pending == 0 }
+/// How many hours the farthest thing that is seen is off. What shows nothing yet is off by one at least.
+fn Stands.off(stands: Stands) -> u32 {
+    if stands.exported is .Some(own) { return if own.shown is .Some(shown) { (own.asked.to_i64() - shown.to_i64()).unsigned_abs().to_u32() } else { 1 } }
+    if stands.pending > 0 { std.num.max(stands.behind, 1) } else { stands.behind }
+}
+
+/// What lies between two turns of a scene. `Woken`: until something has come, a sixtieth of a second at most. `Short`: a millisecond of sleep. `Beat`: a turn begins a sixtieth after the one before.
+@derive(Copy, Eq)
+enum Pause { Woken, Short, Beat }
+/// When the old way waits for the card, within its clock: never, after the last turn, after each.
+@derive(Copy, Eq)
+enum Presents { Never, Last, Each }
+/// Whose time it is.
+@derive(Copy, Eq)
+enum Slot {
+    Nothing, Once, Cold, Warm, Ready, Frame, Settle, Near, Far, Page, Place, HoverCold, HoverWarm, ExpandCold, ExpandWarm, DrillCold, DrillWarm, ScrollCold, ScrollWarm, ZoomCold, ZoomWarm, PanCold, PanWarm,
+    ClickCold, ClickWarm,
+}
+/// A scene that is left out unless this is so.
+@derive(Copy, Eq)
+enum OnlyIf { Always, Drilled, MapWindow }
+fn OnlyIf.holds(only: OnlyIf, stands: Stands) -> bool {
+    match only {
+        .Always => true
+        .Drilled => stands.drilled.is_some()
+        .MapWindow => stands.has_map_window
+    }
+}
+/// How a row comes to a scene without the ones before it. `Nowhere`: only through the scenes from the last anchor on.
+@derive(Eq)
+enum From {
+    Nowhere
+    State(Wanted)
+    /// Time plays at the gate's speed, from this hour on.
+    Playing(i32)
+    Preview(i32)
+}
+
+struct Scene {
+    // Outside of the clock, in this order.
+    common: Option<pace.Turn> = .None
+    place: Option<settings.map.Place> = .None
+    forget: Option<Forget> = .None
+    find: Option<Find> = .None
+    /// The first turn; further ones take a sixtieth of a second and are given nothing.
+    take: Take = Take {}
+    has_turn: bool = true
+    /// The first turn clicks where the last look found something, or is given nothing when it found nothing.
+    clicks_found: bool = false
+    until: Until = .Turn
+    /// What a frame that is timed whatever it shows has to show when it may take as long as it likes (`pace.settled`).
+    exact: Until = .Seen(Wanted {})
+    pause: Pause = .Short
+    presents: Presents = .Never
+    /// Seconds. Only the old way has them.
+    limit: f64 = 0.0
+    slot: Slot = .Nothing
+    /// Which sweep, speed or hour of the step it is.
+    group: u32 = 0
+    /// The clock runs since the script's `measure`, not since the first turn.
+    is_since_mark: bool = false
+    /// When it isn't seen in time, the scenes behind it are left out.
+    ends_on_miss: bool = false
+    only_if: OnlyIf = .Always
+    /// What was done before it counts for nothing: a row begins here when it can't go on where it was.
+    is_anchor: bool = false
+    /// Puts back what the scenes behind it change. Only rows do them again and again.
+    is_reset: bool = false
+    from_: From = .Nowhere
+}
+/// Something is only looked for.
+fn look_for(what: Find) -> Scene { Scene { find: .Some(what), has_turn: false } }
+
+/// What a turn is given that takes a sixtieth of a second.
+fn heard(move input: Vec<window.input.Event>) -> Take { Take { seconds: A_FRAME, input } }
+fn told(move events: Vec<settings.app.AppEvent>) -> Take { Take { seconds: A_FRAME, events } }
+
+priv const PRIMARY: window.input.Button = .Primary
+fn held(at: window.input.Point, button: window.input.Button, pressed: bool) -> Vec<window.input.Event> { [.Moved(at), .Button { at, button, pressed, mods: window.input.Mods {} }] }
+fn down(at: window.input.Point) -> Vec<window.input.Event> { held(at, PRIMARY, true) }
+fn up(at: window.input.Point) -> Vec<window.input.Event> { held(at, PRIMARY, false) }
+fn clicked(at: window.input.Point) -> Vec<window.input.Event> { [.Moved(at), .Button { at, button: PRIMARY, pressed: true, mods: window.input.Mods {} }, .Button { at, button: PRIMARY, pressed: false, mods: window.input.Mods {} }] }
+/// Lines upwards.
+fn wheeled(at: window.input.Point, lines: f32) -> Vec<window.input.Event> { [.Moved(at), .Wheel { by: window.input.Point { x: 0.0f32, y: lines }, unit: .Lines, mods: window.input.Mods {} }] }
+fn typed(key: window.input.Key) -> Vec<window.input.Event> {
+    let mods = window.input.Mods {}
+    [.Key { key, physical: .Some(key), pad: false, pressed: true, repeat: false, mods }, .Key { key, physical: .Some(key), pad: false, pressed: false, repeat: false, mods }]
+}
+
+// Rectangles as `Found.rect` has them: left, top, right, bottom.
+
+fn middle(rect: [f32; 4]) -> window.input.Point { window.input.Point { x: (rect[0] + rect[2]) * 0.5f32, y: (rect[1] + rect[3]) * 0.5f32 } }
+fn is_there(rect: [f32; 4]) -> bool { rect[2] > rect[0] && rect[3] > rect[1] }
+fn common_part(a: [f32; 4], b: [f32; 4]) -> [f32; 4] { [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])] }
+fn holds_point(rect: [f32; 4], at: window.input.Point) -> bool { at.x >= rect[0] && at.x <= rect[2] && at.y >= rect[1] && at.y <= rect[3] }
+
+/// The hour at this share of the campaign, `measure::hour_at`.
+fn hour_at(extent: game.time.Extent, share: f64) -> i32 { extent.first + ((extent.last - extent.first).to_f64() * share.clamp(0.0, 1.0)).round().to_i32() }

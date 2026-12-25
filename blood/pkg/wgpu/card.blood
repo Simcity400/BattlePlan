@@ -52,6 +52,8 @@ pub linear struct Card {
     priv features: Vec<u32>
     /// What its driver made of the shaders. Every pipeline goes through it, where the card keeps one.
     priv store: PipelineCache
+    /// It drops what it is sent (`CardAsk.is_unsent`).
+    priv is_unsent: bool
 }
 
 /// The largest things a card takes.
@@ -154,12 +156,12 @@ priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFa
     let most = limits_of(found.adapter)
     Card {
         instance: found.instance, adapter: found.adapter, device, queue: Calls.queue(device), about: found.about.clone(), features, store
+        is_unsent: ask.is_unsent
         limits: Limits { texture_side: most.texture_2d, buffer_bytes: most.buffer_size, storage_bytes: most.storage_binding_size }
     }
 }
 
 priv fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
-    if ask.is_unsent { fail CardFault { why: "A card that drops what it is sent is not written yet (T4)" } }
     if ask.backends == .None && std.os.target() is .Windows { find_on_windows(ask, window)? } else { find(ask.backends, ask, window)? }
 }
 
@@ -190,7 +192,7 @@ pub fn Card.again(card: Card) -> Card needs { Gpu } {
     if card.store.at != 0 { Calls.keep_cache(card.store) }
     Card {
         instance: card.instance, adapter: card.adapter, device: card.device, queue: Calls.queue(card.device), about: card.about.clone()
-        limits: card.limits, features: card.features.clone(), store: card.store
+        limits: card.limits, features: card.features.clone(), store: card.store, is_unsent: card.is_unsent
     }
 }
 
@@ -365,7 +367,10 @@ pub fn Card.send(mut card: Card, mut work: Vec<CommandBuffer>) -> Sent needs { G
 }
 
 priv fn Card.submit(mut card: Card, raws: [CCommandBuffer]) -> Sent needs { Gpu } fails { CardFault } {
-    let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(raws.len()), raws)
+    // A card that drops the work still gets a send, an empty one: what the driver takes for that is part of a frame, and what was put
+    // aside by `Card.write` is let go of.
+    let sent: [CCommandBuffer] = if card.is_unsent { raws[..0] } else { raws }
+    let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(sent.len()), sent)
     for raw in raws { Calls.release_commands(raw) }
     if fault_of(card.device) is .Some(fault) {
         let_go_of_writes(card.device, card.queue)
@@ -382,14 +387,14 @@ pub fn Card.send_one(mut card: Card, move commands: CommandBuffer) -> Sent needs
 
 /// Whether the card has finished `sent`. Never waits.
 pub fn Card.done(card: Card, sent: Sent) -> bool needs { Gpu } fails { CardFault } {
-    let finished = Calls.has_finished(card.device, sent.number) != 0
+    let finished = card.is_unsent || Calls.has_finished(card.device, sent.number) != 0
     card.check()?
     finished
 }
 
 /// Waits until the card has finished `sent`.
 pub fn Card.wait(card: Card, sent: Sent) needs { Gpu } fails { CardFault } {
-    let _ = Calls.poll(card.device, 1, .Some([sent.number]))
+    if !card.is_unsent { let _ = Calls.poll(card.device, 1, .Some([sent.number])) }
     card.check()?
 }
 
@@ -418,6 +423,7 @@ pub fn Card.read_buffer(mut card: Card, from: Buffer, size: u64) -> Vec<u8> need
 
 /// Waits for the card, and answers where the bytes of `staging` are until it is released.
 priv fn Card.map_to_read(card: Card, staging: Buffer, size: u64) -> u64 needs { Gpu } fails { CardFault } {
+    if card.is_unsent { fail CardFault { why: "This card drops what it is sent, so nothing can be read back from it" } }
     let _ = Calls.map(staging, MAP_READ, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size), no_callback())
     let _ = Calls.poll(card.device, 1, .None)
     card.check()?
