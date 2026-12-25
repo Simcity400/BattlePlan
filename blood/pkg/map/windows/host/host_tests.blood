@@ -30,7 +30,7 @@ struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisa
 fn bench_interface(windows: str) -> map.gui.files.Interface {
     let numbered: Vec<(u32, str)> = []
     let number: u32 = 100
-    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip positiontype dropdownboxtype expandbutton expandedwindow".split(" ") {
+    for word in "${map.gui.files.WORDS} smoothlistboxtype bordersize pdx_tooltip".split(" ") {
         numbered.push((number, word.clone()))
         number += 1
     }
