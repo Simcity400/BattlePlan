@@ -1,16 +1,67 @@
 class	windows	native	evidence
+air.ACE_TYPE_MODIFIERS	0x48	0x48	recorder-linux/src/native/game/air/rosters/launch.rs:125
 air.ACTION_SENDER	0x14	0x10	recorder-linux/src/native/game/commands/owners.rs:68
+air.AirRegionCombatData	0x8	0x8	engine-air-history/src/cair_region_combat_data.rs:13
+air.AirRegionCombatData	0x20	0x20	engine-air-history/src/cair_region_combat_data.rs:16
+air.AirRegionCombatData	0x38	0x38	engine-air-history/src/cair_region_combat_data.rs:17
+air.AirWingCombatData.ATTRIBUTED_COUNTRY	0x50	0x50	engine-air-history/src/sair_wing_combat_data.rs:15
+air.AirWingCombatData.CLASSIFICATION_FLAG	0x19	0x19	engine-air-history/src/sair_wing_combat_data.rs:12
+air.AirWingCombatData.COPIED_FLAG	0x90	0x90	engine-air-history/src/sair_wing_combat_data.rs:16
+air.AirWingCombatData.DAMAGE	0x20	0x20	engine-air-history/src/sair_wing_combat_data.rs:13
+air.AirWingCombatData.DAMAGE	0x38	0x38	engine-air-history/src/sair_wing_combat_data.rs:14
+air.AirWingCombatData.DATE	0xc	0xc	engine-air-history/src/sair_wing_combat_data.rs:8
+air.AirWingCombatData.EQUIPMENT_POOL	0x58	0x58	engine-air-history/src/sair_wing_combat_data.rs:17
+air.AirWingCombatData.MISSION_MASK	0x14	0x14	engine-air-history/src/sair_wing_combat_data.rs:10
+air.AirWingCombatData.PLANE_COUNT	0x10	0x10	engine-air-history/src/sair_wing_combat_data.rs:9
+air.AirWingCombatData.SELECTION_FLAG	0x18	0x18	engine-air-history/src/sair_wing_combat_data.rs:11
+air.AirWingCombatData.STRIDE	0x98	0x98	engine-air-history/src/sair_wing_combat_data.rs:6
+air.AirWingCombatData.WING_ID	0x8	0x8	engine-air-history/src/sair_wing_combat_data.rs:7
+air.CLOCK_NIGHT_FACTOR	0x240	0x240	recorder-linux/src/native/game/weather.rs:106
+air.CLOCK_NIGHT_MODIFIERS	0x280	0x280	recorder-linux/src/native/game/weather.rs:107
 air.COMBAT_SIDES	0x98	0x78	recorder-linux/src/native/game/commands/owners.rs:81
 air.COMBAT_SIDES	0xa0	0x80	recorder-linux/src/native/game/commands/owners.rs:82
 air.CONVEYOR_TEMPLATE	0x20	0x18	recorder-linux/src/native/game/commands/owners.rs:72
+air.DamageEntry.AMOUNT	0x10	0x10	engine-air-history/src/sdamage_entry.rs:9
+air.DamageEntry.CAUSE	0x8	0x8	engine-air-history/src/sdamage_entry.rs:8
+air.DamageEntry.STRIDE	0x18	0x18	engine-air-history/src/sdamage_entry.rs:7
 air.LINE_CONVEYOR	0x38	0x30	recorder-linux/src/native/game/commands/owners.rs:73
 air.NAVAL_GROUP_COUNTRY	0x18	0x18	engine-native-air/src/command_inputs/owners.rs:335
 air.ORGANISATION_COUNTRY	0x120	0x118	recorder-linux/src/native/game/commands/owners.rs:64
 air.POOL_LAND_BASE	0x68	0x68	engine-native-air/src/command_inputs/owners.rs:413
 air.POOL_SHIP	0x60	0x60	engine-native-air/src/command_inputs/owners.rs:412
 air.REFERENCED_COUNTRY	0x18	0x14	recorder-linux/src/native/game/commands/owners.rs:66
+air.REFERENCE_OFFSET	0x10	0x10	recorder-linux/src/native/game/air.rs:165
 air.REQUEST_IS_MANUAL	0x78	0x6c	recorder-linux/src/native/game/commands/owners.rs:69
+air.RaidInstance	0x8	0x8	recorder-linux/src/native/game/air/raids/instances.rs:79
+air.RaidInstance	0xc	0xc	recorder-linux/src/native/game/air/raids/instances.rs:80
+air.RaidInstance	0x38	0x38	recorder-linux/src/native/game/air/raids/instances.rs:81
+air.RaidInstance	0x3c	0x3c	recorder-linux/src/native/game/air/raids/instances.rs:82
+air.RaidInstance	0x44	0x44	recorder-linux/src/native/game/air/raids/instances.rs:145
+air.RaidInstance	0x50	0x50	recorder-linux/src/native/game/air/raids/instances.rs:144
+air.RaidInstance	0x58	0x58	recorder-linux/src/native/game/air/raids/instances/speed.rs:53
+air.RaidInstance	0x60	0x60	recorder-linux/src/native/game/air/raids/instances.rs:14
+air.RaidInstance	0x98	0x90	recorder-linux/src/native/game/air/raids/instances.rs:14
+air.RaidInstance	0xa0	0x98	recorder-linux/src/native/game/air/raids/instances.rs:15
+air.RaidInstance	0xc8	0xc0	recorder-linux/src/native/game/air/raids/instances.rs:16
+air.RaidInstance	0xd0	0xc8	recorder-linux/src/native/game/air/raids/instances.rs:17
+air.RaidInstance	0xd8	0xd0	recorder-linux/src/native/game/air/raids/instances.rs:18
+air.RaidInstance	0x110	0x108	recorder-linux/src/native/game/air/raids/instances.rs:20
+air.RaidInstance	0x150	0x148	recorder-linux/src/native/game/air/raids/instances.rs:21
+air.RaidInstance	0x190	0x188	recorder-linux/src/native/game/air/raids/instances.rs:22
+air.RaidInstance	0x198	0x190	recorder-linux/src/native/game/air/raids/instances.rs:23
+air.RaidInstance	0x1b8	0x1b0	recorder-linux/src/native/game/air/raids/instances.rs:24
+air.RaidInstance	0x1d0	0x1c8	recorder-linux/src/native/game/air/raids/instances.rs:25
+air.RaidSource	0x4	0x4	recorder-linux/src/native/game/air/raids/instances.rs:156
+air.RaidSource	0x8	0x8	recorder-linux/src/native/game/air/raids/instances.rs:157
+air.RaidSource	0x10	0x10	recorder-linux/src/native/game/air/raids/instances.rs:19
+air.RaidSource	0x14	0x14	engine-native-air/src/craid_source.rs:6
+air.RaidSource	0x18	0x18	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:69
+air.RaidSource	0x20	0x20	engine-native-air/src/craid_source.rs:8
+air.RaidSource	0x28	0x28	engine-native-air/src/craid_source.rs:9
+air.RaidSource	0x2c	0x2c	engine-native-air/src/craid_source.rs:10
+air.RaidSource	0x30	0x30	engine-native-air/src/craid_source.rs:11
 air.TOKEN_COUNTRY	0x1c	0x18	recorder-linux/src/native/game/commands/owners.rs:67
+air.TRANSPORT_FLAG	0x100000	0x100000	engine-native-air/src/raid_speed_inputs.rs:25
 army.Army	0x2e	0x2a	engine-native/src/carmy.rs:32
 army.Army	0x32c	0x32c	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:12
 army.FexAir	0x8	0x8	recorder-linux/src/native/game/naval/details/aircraft.rs:158
@@ -354,6 +405,12 @@ events.Event	0x118	0x118	engine-decisions/src/border_effect_demand.rs:439
 events.Event	0x368	0x360	engine-decisions/src/border_effect_demand/linux.rs:43
 events.Event	0x41d	0x40d	engine-decisions/src/border_effect_demand/linux.rs:42
 events.EventOption	0x120	0x118	engine-decisions/src/border_effect_demand/linux.rs:45
+events.Nuke	0x8	0x8	engine-events/src/cnuke.rs:33
+events.Nuke	0x10	0x10	recorder-linux/src/native/game/strikes/observe.rs:112
+events.Nuke	0x18	0x18	engine-events/src/cnuke.rs:30
+events.Nuke	0x38	0x38	recorder-linux/src/native/game/strikes/observe.rs:115
+events.Nuke	0x3c	0x3c	engine-events/src/cnuke.rs:32
+events.Nuke.STRIDE	0x48	0x48	recorder-linux/src/native/game/strikes/observe.rs:114
 intel.NetworkGraph	0x10	0x18	engine-intelligence/src/network_auxiliary.rs:150
 intel.NetworkGraph	0x18	0x20	engine-intelligence/src/network_auxiliary.rs:151
 land.ROUTE_MAP	0xf0	0xe8	engine-native-land/src/supply_route.rs:89
@@ -498,11 +555,98 @@ naval.TradeConvoy	0x18	0x18	engine-native-naval/src/naval_mission_inputs/convoy_
 naval.TradeConvoy	0x28	0x28	engine-native-naval/src/naval_mission_inputs/convoy_targets.rs:11
 naval.WEATHER_TREE	0x58	0x58	recorder-linux/src/native/game/weather.rs:45
 naval.WantedShips	0x8	0x8	recorder-linux/src/native/game/naval/management.rs:346
+parts.Ace	0x8	0x8	recorder-linux/src/native/game/air/rosters.rs:193
+parts.Ace	0x18	0x18	recorder-linux/src/native/game/air/rosters.rs:217
+parts.Ace	0x30	0x30	recorder-linux/src/native/game/air/fuel.rs:119
 parts.Ace	0xe0	0xd0	recorder-linux/src/native/game/commands/owners.rs:71
+parts.Ace	0xe8	0xd8	recorder-linux/src/native/game/air/rosters.rs:29
+parts.Ace	0xf0	0xe0	recorder-linux/src/native/game/air/rosters.rs:30
+parts.Ace	0x110	0x100	recorder-linux/src/native/game/air/rosters.rs:31
+parts.Ace	0x130	0x120	recorder-linux/src/native/game/air/rosters.rs:32
+parts.Ace	0x150	0x140	recorder-linux/src/native/game/air/rosters.rs:33
+parts.Ace	0x154	0x144	recorder-linux/src/native/game/air/rosters.rs:34
+parts.Ace	0x158	0x148	recorder-linux/src/native/game/air/rosters.rs:40
+parts.Ace	0x15c	0x14c	recorder-linux/src/native/game/air/rosters.rs:41
+parts.Ace	0x160	0x150	recorder-linux/src/native/game/air/rosters.rs:42
+parts.Ace	0x168	0x158	recorder-linux/src/native/game/air/rosters.rs:43
+parts.Ace	0x16c	0x15c	recorder-linux/src/native/game/air/rosters.rs:44
+parts.Ace	0x170	0x160	recorder-linux/src/native/game/air/rosters/launch.rs:18
+parts.AceType	0x8	0x8	recorder-linux/src/native/game/air/rosters.rs:246
+parts.AirBase	0x8	0x8	recorder-linux/src/native/game/air.rs:412
+parts.AirBase	0x18	0x18	recorder-linux/src/native/game/air/destinations.rs:164
+parts.AirBase	0x30	0x30	recorder-linux/src/native/game/naval/details/aircraft.rs:307
+parts.AirBase	0x48	0x48	recorder-linux/src/native/game/naval/details/aircraft.rs:64
+parts.AirBase	0x60	0x60	recorder-linux/src/native/game/air/fuel.rs:183
+parts.AirBase	0x68	0x68	recorder-linux/src/native/game/air.rs:67
+parts.AirBase	0x70	0x70	recorder-linux/src/native/game/air.rs:68
+parts.AirBase	0x78	0x78	recorder-linux/src/native/game/air.rs:69
+parts.AirBase	0x7c	0x7c	recorder-linux/src/native/game/air.rs:70
+parts.AirBase.SIZE	0x90	0x90	recorder-linux/src/native/game/air.rs:70
+parts.AirFuelInputs	0x600	0x5f0	recorder-linux/src/native/game/air/fuel.rs:32
+parts.AirGroup	0x8	0x8	recorder-linux/src/native/game/air/rosters.rs:146
+parts.AirGroup	0x50	0x50	recorder-linux/src/native/game/air/rosters.rs:154
+parts.AirGroup	0x70	0x70	recorder-linux/src/native/game/air/rosters.rs:147
+parts.AirGroup	0x78	0x78	recorder-linux/src/native/game/air/rosters.rs:156
+parts.AirMission	0x10	0x10	recorder-linux/src/native/game/air.rs:87
+parts.AirMission	0x14	0x14	recorder-linux/src/native/game/air.rs:535
+parts.AirMission	0x18	0x18	recorder-linux/src/native/game/air.rs:537
+parts.AirMission	0x1c	0x1c	recorder-linux/src/native/game/air.rs:539
+parts.AirMission	0x20	0x20	recorder-linux/src/native/game/air.rs:88
+parts.AirMission	0x28	0x28	recorder-linux/src/native/game/air.rs:89
+parts.AirMission	0x30	0x30	recorder-linux/src/native/game/air.rs:90
+parts.AirMission	0x38	0x38	recorder-linux/src/native/game/air/missions.rs:183
+parts.AirMission	0x50	0x50	recorder-linux/src/native/game/air/missions.rs:23
+parts.AirMission	0x64	0x64	recorder-linux/src/native/game/air/missions.rs:26
+parts.AirMission	0x70	0x70	recorder-linux/src/native/game/air/missions.rs:206
+parts.AirMission	0xa8	0xa8	recorder-linux/src/native/game/air/missions/patrol.rs:10
+parts.AirMission	0xc0	0xc0	recorder-linux/src/native/game/air/missions.rs:24
+parts.AirMission	0xd0	0xd0	recorder-linux/src/native/game/air/missions.rs:25
+parts.AirMission	0xe0	0xe0	recorder-linux/src/native/game/air.rs:536
+parts.AirTheatre	0x8	0x8	recorder-linux/src/native/game/air/rosters.rs:130
+parts.AirTheatre	0x18	0x14	recorder-linux/src/native/game/air/rosters.rs:23
+parts.AirTheatre	0x20	0x18	recorder-linux/src/native/game/air/rosters.rs:24
+parts.AirTheatre	0x40	0x38	recorder-linux/src/native/game/air/rosters.rs:25
+parts.AirTheatre	0x4c	0x44	recorder-linux/src/native/game/air/rosters.rs:142
+parts.AirWing	0x10	0x10	recorder-linux/src/native/game/air.rs:165
+parts.AirWing	0x18	0x18	recorder-linux/src/native/game/air.rs:188
+parts.AirWing	0x1c	0x1c	recorder-linux/src/native/game/air.rs:188
 parts.AirWing	0x30	0x28	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:20
 parts.AirWing	0x38	0x30	recorder-linux/src/native/game/commands/owners.rs:76
+parts.AirWing	0x48	0x40	recorder-linux/src/native/game/air.rs:79
+parts.AirWing	0x50	0x48	recorder-linux/src/native/game/air/destinations.rs:12
+parts.AirWing	0x58	0x50	recorder-linux/src/native/game/air/destinations.rs:13
+parts.AirWing	0x60	0x58	recorder-linux/src/native/game/air.rs:80
+parts.AirWing	0x64	0x5c	recorder-linux/src/native/game/air.rs:81
+parts.AirWing	0x79	0x71	recorder-linux/src/native/game/air.rs:82
+parts.AirWing	0x7c	0x74	recorder-linux/src/native/game/air.rs:83
+parts.AirWing	0x80	0x78	recorder-linux/src/native/game/air.rs:84
+parts.AirWing	0x84	0x7c	recorder-linux/src/native/game/air.rs:85
+parts.AirWing	0x90	0x88	recorder-linux/src/native/game/air.rs:86
+parts.AirWing	0xa0	0x98	recorder-linux/src/native/game/air.rs:87
+parts.AirWing	0x10c	0x104	recorder-linux/src/native/game/air.rs:91
+parts.AirWing	0x1d8	0x1d0	recorder-linux/src/native/game/air.rs:92
+parts.AirWing	0x218	0x210	recorder-linux/src/native/game/air.rs:93
+parts.AirWing	0x238	0x230	recorder-linux/src/native/game/air/missions.rs:30
+parts.AirWing	0x2e8	0x2d0	recorder-linux/src/native/game/air.rs:94
+parts.AirWing	0x390	0x370	recorder-linux/src/native/game/air/missions.rs:28
+parts.AirWing	0x500	0x4e0	recorder-linux/src/native/game/air.rs:95
+parts.AirWing	0x580	0x568	recorder-linux/src/native/game/air.rs:96
 parts.AirWing	0x5b8	0x5a0	recorder-linux/src/native/game/air.rs:97
+parts.AirWing	0x968	0x940	recorder-linux/src/native/game/air/score.rs:25
+parts.AirWing	0x998	0x970	recorder-linux/src/native/game/air.rs:98
+parts.AirWing	0x9b8	0x990	recorder-linux/src/native/game/air.rs:99
+parts.AirWing	0x9c0	0x998	recorder-linux/src/native/game/air.rs:100
 parts.AirWing	0x9c4	0x99c	recorder-linux/src/native/game/commands/owners.rs:75
+parts.AirWing	0x9c8	0x9a0	recorder-linux/src/native/game/air.rs:102
+parts.AirWing	0x9cc	0x9a4	recorder-linux/src/native/game/air.rs:103
+parts.AirWing	0x9f8	0x9d0	recorder-linux/src/native/game/naval/details/aircraft.rs:27
+parts.AirWing	0xa2c	0xa04	recorder-linux/src/native/game/air.rs:104
+parts.AirWing.MISSION_STAT_STRIDE	0x270	0x270	engine-native-parts/src/cair_wing_layout.rs:43
+parts.AirWingPool	0x18	0x14	recorder-linux/src/native/game/air.rs:75
+parts.AirWingPool	0x20	0x20	recorder-linux/src/native/game/air/fuel.rs:198
+parts.AirWingPool	0x28	0x28	recorder-linux/src/native/game/air/score.rs:181
+parts.AirWingPool	0x40	0x40	recorder-linux/src/native/game/air/score.rs:169
+parts.AirWingPool.SIZE	0x48	0x48	recorder-linux/src/native/game/air/score.rs:169
 parts.ArmyRequests	0x70	0x70	recorder-linux/src/native/game/production/upgrades.rs:58
 parts.ArmyUpgradesRequests	0x8	0x8	recorder-linux/src/native/game/production/upgrades.rs:69
 parts.ArmyUpgradesRequests	0x18	0x18	recorder-linux/src/native/game/production/upgrades.rs:61
@@ -523,6 +667,14 @@ parts.BuildingTemplate	0x308	0x2e0	recorder-linux/src/native/game/buildings.rs:1
 parts.BuildingTemplate	0x30c	0x2e4	engine-native-parts/src/cbuilding_template.rs:21
 parts.Convoys	0x78	0x78	recorder-linux/src/native/game.rs:916
 parts.Convoys	0x80	0x80	recorder-linux/src/native/game.rs:918
+parts.CountryAirContainer	0x30	0x30	recorder-linux/src/native/game/air/missions.rs:485
+parts.CountryAirContainer	0xb0	0xb0	recorder-linux/src/native/game/air/missions.rs:476
+parts.CountryAirContainer	0xb8	0xb8	recorder-linux/src/native/game/air/score.rs:167
+parts.CountryAirContainer	0xd0	0xd0	recorder-linux/src/native/game/air/score.rs:198
+parts.CountryAirContainer	0xd8	0xd8	recorder-linux/src/native/game/air/missions.rs:484
+parts.CountryAirContainer	0xe0	0xe0	recorder-linux/src/native/game/air/missions.rs:487
+parts.CountryAirContainer	0xf0	0xf0	recorder-linux/src/native/game/air/missions.rs:474
+parts.CountryAirContainer.SIZE	0xf8	0xf8	recorder-linux/src/native/game/air/missions.rs:474
 parts.CountryResources	0x20	0x20	recorder-linux/src/native/game/resources.rs:92
 parts.CountryResources	0x28	0x28	engine-native-parts/src/ccountry_resources_layout.rs:4
 parts.CountryResources	0xd8	0xd8	engine-native-parts/src/ccountry_resources_layout.rs:5
@@ -600,6 +752,8 @@ parts.FexGroup	0x38	0x38	recorder-linux/src/native/game/naval/details.rs:256
 parts.FexGroup	0x70	0x70	recorder-linux/src/native/game/naval/details/ships.rs:80
 parts.GameDate	0x8	0x8	recorder-linux/src/native/game.rs:492
 parts.GameDate	0x10	0x10	recorder-linux/src/native/game.rs:482
+parts.GameGui	0xd78	0x7f0	recorder-linux/src/native/game/air/rosters.rs:37
+parts.GameGui	0xd90	0x808	recorder-linux/src/native/game/air/rosters.rs:38
 parts.IndustrialOrganisationLineEntry	0x10	0x10	recorder-linux/src/native/game/equipment/organisations.rs:39
 parts.IndustrialOrganisationLineEntry.STRIDE	0x18	0x18	recorder-linux/src/native/game/equipment/organisations.rs:37
 parts.LandBorderWarCombatant	0x4c0	0x4b8	recorder-linux/src/native/game/cores/conflicts.rs:8
@@ -681,6 +835,8 @@ parts.ProvinceNeighbour	0x8	0x8	recorder-linux/src/native/game/land/speed.rs:427
 parts.ProvinceNeighbour	0x10	0x10	recorder-linux/src/native/game/land/speed.rs:428
 parts.RadarsPool	0x28	0x28	recorder-linux/src/native/game/air/fog.rs:56
 parts.RadarsPool	0x40	0x40	recorder-linux/src/native/game/air/fog.rs:49
+parts.RaidSystem	0x8	0x8	recorder-linux/src/native/game/air/raids/targets.rs:19
+parts.RaidSystem	0xd8	0xc0	recorder-linux/src/native/game/air/raids.rs:22
 parts.ReferenceBucket	0x4	0x4	engine-native/src/creference_registry.rs:468
 parts.ReferenceBucket	0x8	0x8	engine-native/src/creference_registry.rs:478
 parts.ReferenceBucket	0xc	0xc	engine-native/src/creference_registry.rs:478
@@ -693,6 +849,14 @@ parts.ScientistSkillEntry	0x18	0x18	recorder-linux/src/native/game/projects/scie
 parts.ScientistSkillEntry.STRIDE	0x20	0x20	recorder-linux/src/native/game/projects/scientists.rs:78
 parts.StateTemplate	0x148	0x140	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:14
 parts.StateTemplate	0x14c	0x144	recorder-linux/src/native/game/air/raids/instances/tooltip/target.rs:14
+parts.StrategicAirManager	0x30	0x30	recorder-linux/src/native/game/air.rs:65
+parts.StrategicAirManager	0x48	0x48	recorder-linux/src/native/game/air/destinations.rs:115
+parts.StrategicAirManager	0x60	0x60	recorder-linux/src/native/game/air/destinations.rs:113
+parts.StrategicAirManager	0x78	0x78	recorder-linux/src/native/game/air/destinations.rs:114
+parts.StrategicAirManager	0x90	0x90	recorder-linux/src/native/game/air.rs:66
+parts.StrategicAirManager	0xa8	0xa8	recorder-linux/src/native/game/air.rs:66
+parts.StrategicAirManager	0xc0	0xc0	recorder-linux/src/native/game/air.rs:66
+parts.StrategicAirManager	0xd8	0xd8	recorder-linux/src/native/game/air.rs:66
 parts.StrategicResource	0x8	0x8	recorder-linux/src/native/game/resources.rs:67
 parts.StrategicResource	0x10	0xc	recorder-linux/src/native/game/resources.rs:21
 parts.StrategicResource	0xd8	0xc0	recorder-linux/src/native/game/resources.rs:22
@@ -840,11 +1004,59 @@ projects.STATES	0x168	0x108	recorder-linux/src/native/game/projects/pool.rs:41
 projects.STATES	0x1e8	0x168	recorder-linux/src/native/game/projects/pool.rs:42
 projects.STATE_NUMBER	0x78	0x58	recorder-linux/src/native/game/projects/pool.rs:44
 projects.TRAIT_MODIFIERS_AT	0x58	0x50	recorder-linux/src/native/game/projects/facility.rs:34
+raids.ATTACK_STAT	0x30	0x30	recorder-linux/src/native/game/air/missions/patrol.rs:13
+raids.AirScore.STRIDE	0xa0	0xe0	recorder-linux/src/native/game/air/power.rs:8
+raids.AreaModifier	0x38	0x38	recorder-linux/src/native/game/air/missions.rs:37
+raids.AreaModifier	0x50	0x50	recorder-linux/src/native/game/air/missions/modifiers.rs:11
+raids.BUCKET_BYTES	0x20	0x20	recorder-linux/src/native/game/air/raids/paths.rs:10
+raids.BUCKET_DISTANCE	0x10	0x10	recorder-linux/src/native/game/air/raids/paths.rs:15
+raids.BUCKET_OK	0x18	0x18	recorder-linux/src/native/game/air/raids/paths.rs:16
+raids.BUCKET_PROBE	0x4	0x4	recorder-linux/src/native/game/air/raids/paths.rs:11
+raids.BUCKET_SOURCE	0x8	0x8	recorder-linux/src/native/game/air/raids/paths.rs:13
+raids.BUCKET_TARGET	0xc	0xc	recorder-linux/src/native/game/air/raids/paths.rs:14
+raids.CONSUMER_AIR_DROPS	0x48	0x48	recorder-linux/src/native/game/air/missions/supply.rs:25
+raids.CONSUMER_ASKED	0x28	0x28	recorder-linux/src/native/game/air/missions/supply.rs:23
+raids.CONSUMER_END	0x70	0x70	recorder-linux/src/native/game/air/missions/supply.rs:39
+raids.CONSUMER_FROM_STATE	0x68	0x68	recorder-linux/src/native/game/air/missions/supply.rs:29
+raids.CONSUMER_KIND	0x1c	0x18	recorder-linux/src/native/game/air/missions/supply.rs:22
+raids.CONSUMER_ORIGINS	0x50	0x50	recorder-linux/src/native/game/air/missions/supply.rs:26
+raids.CONSUMER_PROVINCE	0x18	0x14	recorder-linux/src/native/game/air/missions/supply.rs:21
+raids.CONSUMER_RATIO	0x30	0x30	recorder-linux/src/native/game/air/missions/supply.rs:24
+raids.CONTAINER_BYTES	0x38	0x38	recorder-linux/src/native/game/supply/logistics/resources.rs:77
+raids.CONTAINER_COUNTRY	0x8	0x8	recorder-linux/src/native/game/supply/logistics/resources.rs:69
+raids.CONTAINER_STATE	0x18	0x18	recorder-linux/src/native/game/supply/logistics/resources.rs:72
+raids.COUNTRY_MODIFIERS	0x5b8	0x5b0	recorder-linux/src/native/game/modifiers.rs:14
+raids.DEFENCE_STAT	0x2f	0x2f	recorder-linux/src/native/game/air/missions/patrol.rs:14
+raids.FACILITY_HEAD	0x20	0x20	recorder-linux/src/native/game/air/raids.rs:114
+raids.INFRASTRUCTURE_TEMPLATE	0x3b0	0x3b0	recorder-linux/src/native/game.rs:934
+raids.LAND_MEMO	0x258	0x238	recorder-linux/src/native/game/air/raids/paths.rs:5
+raids.LevelShare	0x48	0x48	recorder-linux/src/native/game/air/missions/bases.rs:17
+raids.LevelShare	0x8c	0x94	recorder-linux/src/native/game/air/missions/bases.rs:18
+raids.MEMO_BUCKETS	0x8	0x0	recorder-linux/src/native/game/air/raids/paths.rs:27
+raids.MEMO_COUNT	0x10	0x8	recorder-linux/src/native/game/air/raids/paths.rs:6
+raids.MEMO_LOCK	0x20	0x18	recorder-linux/src/native/game/air/raids/paths.rs:9
+raids.MEMO_MASK	0x14	0xc	recorder-linux/src/native/game/air/raids/paths.rs:7
+raids.MEMO_MAXIMUM_PROBE	0x18	0x10	recorder-linux/src/native/game/air/raids/paths.rs:8
 raids.MENU_COVERAGE	0x10	0x10	recorder-linux/src/native/game/air/power.rs:11
 raids.MENU_MAPS	0x50	0x58	recorder-linux/src/native/game/air/power.rs:16
 raids.MENU_MAPS	0x60	0x88	recorder-linux/src/native/game/air/power.rs:17
 raids.MENU_NODE_BYTES	0x30	0x30	recorder-linux/src/native/game/air/power.rs:181
 raids.MENU_REDUCTIONS	0x30	0x30	recorder-linux/src/native/game/air/power.rs:15
+raids.NATIONALITY_MODIFIER	0x130	0x130	recorder-linux/src/native/game/intel/operations.rs:64
+raids.NAVAL_MEMO	0x230	0x218	recorder-linux/src/native/game/air/raids/paths.rs:4
+raids.NIGHT_APPLIED	0x268	0x268	recorder-linux/src/native/game/weather.rs:30
+raids.ORIGIN_BYTES	0x30	0x30	recorder-linux/src/native/game/air/missions/supply.rs:27
+raids.ORIGIN_SUPPLY	0x18	0x18	recorder-linux/src/native/game/air/missions/supply.rs:28
+raids.OVERRIDE_BYTES	0x10	0x10	recorder-linux/src/native/game/air/missions/modifiers.rs:10
+raids.OVERRIDE_VALUE	0x8	0x8	recorder-linux/src/native/game/air/missions/modifiers.rs:159
+raids.REACHED_BYTES	0x10	0x10	recorder-linux/src/native/game/air/missions.rs:27
+raids.RadarGroup	0x48	0x48	recorder-linux/src/native/game/air/fog.rs:62
+raids.RadarGroup	0x50	0x50	engine-map-air/src/radar_group.rs:17
+raids.RadarGroup	0x60	0x60	recorder-linux/src/native/game/air/fog.rs:59
+raids.RaidTargetStatuses	0x8	0x8	recorder-linux/src/native/game/air/raids/targets.rs:35
+raids.RaidTargetStatuses	0x31	0x31	recorder-linux/src/native/game/air/raids/targets.rs:22
+raids.RaidTargetStatuses	0x38	0x38	recorder-linux/src/native/game/air/raids/targets.rs:21
+raids.SCOPE_LEADER	0x18	0x18	engine-native/src/craid_target.rs:24
 raids.SCORE_BYTES	0x88	0xc8	recorder-linux/src/native/game/air/power.rs:18
 raids.SCORE_ENEMY	0x8	0x8	recorder-linux/src/native/game/air/power.rs:10
 raids.SCORE_ENEMY_MISSIONS	0x2a	0x2a	recorder-linux/src/native/game/air/power.rs:14
@@ -854,6 +1066,11 @@ raids.SCORE_MENU	0x30	0x30	recorder-linux/src/native/game/air/power.rs:15
 raids.SCORE_MENU_BYTES	0x40	0x80	recorder-linux/src/native/game/air/power.rs:17
 raids.SCORE_NUMBERS	0x2c	0x2c	recorder-linux/src/native/game/air/power.rs:14
 raids.SCORE_SPOTTING	0x80	0xc0	recorder-linux/src/native/game/air/power.rs:18
+raids.SUBMARINE_DETECTION	0x14	0x14	recorder-linux/src/native/game/air/missions/patrol.rs:12
+raids.SURFACE_DETECTION	0x13	0x13	recorder-linux/src/native/game/air/missions/patrol.rs:11
+raids.SupplyConsumer	0xa8	0xa8	recorder-linux/src/native/game/air/missions/supply.rs:33
+raids.SupplyConsumer	0x1c8	0x1c8	recorder-linux/src/native/game/air/missions/supply.rs:31
+raids.SupplyConsumer	0x1d0	0x1d0	recorder-linux/src/native/game/air/missions/supply.rs:30
 research.BONUS_BATTALIONS_AT	0x10	0x10	recorder-linux/src/native/game/production/subunits.rs:224
 research.BONUS_CATEGORIES_AT	0x28	0x28	recorder-linux/src/native/game/production/subunits.rs:229
 research.BONUS_CATEGORY_STRIDE	0x10	0x10	recorder-linux/src/native/game/production/subunits.rs:230
@@ -1231,6 +1448,14 @@ world.Building	0x42	0x42	recorder-linux/src/native/game/buildings.rs:83
 world.Building	0x48	0x48	recorder-linux/src/native/game/buildings.rs:97
 world.Building	0x1d8	0x1b8	recorder-linux/src/native/game/buildings.rs:13
 world.Building	0x1e0	0x1c0	recorder-linux/src/native/game/buildings.rs:14
+world.COOLDOWN_DAYS	0x38	0x38	recorder-linux/src/native/game/air/raids.rs:202
+world.COOLDOWN_SCOPE	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:201
+world.COOLDOWN_STRIDE	0x40	0x40	recorder-linux/src/native/game/air/raids.rs:187
+world.COUNTRY_RAIDS_COOLDOWNS	0x48	0x48	engine-native/src/ccountry_raid_status.rs:8
+world.COUNTRY_RAIDS_ELIGIBLE_TYPES	0x68	0x68	recorder-linux/src/native/game/air/raids.rs:174
+world.COUNTRY_RAIDS_INSTANCES	0x18	0x18	recorder-linux/src/native/game/air/raids/instances.rs:74
+world.COUNTRY_RAIDS_USED_TYPES	0x30	0x30	recorder-linux/src/native/game/air/raids.rs:175
+world.CountryRaidStatus.STRIDE	0xb0	0xb0	recorder-linux/src/native/game/air/raids.rs:125
 world.FORT_WEIGHTS	0x304	0x2dc	engine-native-parts/src/cbuilding_template.rs:21
 world.FORT_WEIGHTS	0x308	0x2e0	recorder-linux/src/native/game/buildings.rs:16
 world.GameState	0xf8	0xf8	recorder-linux/src/native/game.rs:611
@@ -1309,6 +1534,17 @@ world.ProvinceDefinition	0xb4	0xb4	engine-resources/src/trade_opinion.rs:385
 world.ProvinceDefinition	0xc4	0xc4	recorder-linux/src/native/game.rs:1148
 world.ProvinceDefinition	0xc8	0xc8	recorder-linux/src/native/game.rs:1200
 world.ProvinceDefinition	0xd2	0xd2	recorder-linux/src/native/game.rs:1159
+world.RaidDatabase	0x8	0x8	recorder-linux/src/native/game/air/raids/database.rs:81
+world.RaidDatabase	0x20	0x20	recorder-linux/src/native/game/air/raids/database.rs:45
+world.RaidDatabase	0x28	0x28	recorder-linux/src/native/game/air/raids/database.rs:40
+world.RaidDatabase	0xa28	0xa28	recorder-linux/src/native/game/air/raids/database.rs:13
+world.RaidDatabase	0xa40	0xa60	recorder-linux/src/native/game/air/raids/database.rs:12
+world.RaidTarget	0x8	0x8	engine-native-parts/src/raid_location_scope_layout.rs:2
+world.RaidTarget	0x10	0x10	engine-native-parts/src/raid_location_scope_layout.rs:3
+world.RaidTarget	0x18	0x18	engine-native/src/craid_target.rs:24
+world.RaidTarget	0x20	0x20	engine-native-parts/src/raid_location_scope_layout.rs:4
+world.RaidTypes	0xb0	0xa0	recorder-linux/src/native/game/air/raids/database.rs:7
+world.RaidTypes	0xbc	0xac	recorder-linux/src/native/game/air/raids/database.rs:23
 world.SIDE_GROUP	0x4e8	0x4e0	recorder-linux/src/native/game/cores/conflicts.rs:9
 world.State	0x18	0x8	recorder-linux/src/native/game/cores.rs:15
 world.State	0x30	0x20	recorder-linux/src/native/game/cores/territory.rs:13
@@ -1341,7 +1577,17 @@ world.State	0x898	0x848	recorder-linux/src/native/game.rs:95
 world.State	0x8a0	0x858	recorder-linux/src/native/game/cores/conflicts.rs:5
 world.State	0x8a8	0x878	recorder-linux/src/native/game/cores/conflicts.rs:40
 world.State	0x8d0	0x898	recorder-linux/src/native/game/supply/logistics.rs:15
+world.StrategicAir	0x58	0x58	recorder-linux/src/native/game/air.rs:248
 world.StrategicAir	0x88	0x88	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:13
+world.StrategicAir	0x90	0x90	recorder-linux/src/native/game/air.rs:135
+world.StrategicAir	0x98	0x98	recorder-linux/src/native/game/air/history.rs:70
+world.StrategicAir	0xb0	0xb0	recorder-linux/src/native/game/air/history.rs:71
+world.StrategicAir	0xc8	0xc8	recorder-linux/src/native/game/air/history.rs:74
+world.StrategicAir	0xe0	0xe0	recorder-linux/src/native/game/air/power.rs:7
+world.StrategicAir	0x158	0x158	recorder-linux/src/native/game/air/history.rs:119
+world.StrategicAir	0x170	0x170	recorder-linux/src/native/game/air/history.rs:207
+world.StrategicAir.FIRST_AIR_SITES	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:232
+world.StrategicAir.SECOND_AIR_SITES	0x28	0x28	recorder-linux/src/native/game/air/raids.rs:233
 world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
 world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
 object	parts.Country	country.Country
@@ -1390,6 +1636,14 @@ object	ship.TaskForceMission.REPLENISHMENT	ship.TaskForce
 object	ship.TaskForceMission.LOCAL_MODIFIERS	ship.TaskForce
 object	ship.TaskForceMission.CHARACTER_	ship.CommanderCharacter
 object	parts.NavalMissionInputs.MISSION_	parts.NavalMission
+object	parts.NavalMissionInputs.PRESENCE_WINDOW	parts.NavalMissionInputs
+object	parts.Ace.GUI_	parts.GameGui
+object	parts.Ace.TYPE_NAME	parts.AceType
+object	parts.RaidLocationScope	world.RaidTarget
+object	world.RaidDatabase.DEFINITIONS	world.RaidTypes
+ordered	air.AirRegionCombatData
+ordered	air.RaidInstance
+ordered	air.RaidSource
 ordered	army.FexAir
 ordered	army.FexDamageEntry
 ordered	army.FexMember
@@ -1402,6 +1656,7 @@ ordered	equipment.EquipmentVariantPool
 ordered	equipment.NamedBonus
 ordered	equipment.ProductionStatus
 ordered	equipment.ProductionStatusEquipmentLine
+ordered	events.Nuke
 ordered	naval.DominanceValues
 ordered	naval.NavalAccidentReport
 ordered	naval.NavalCombatAirEntry
@@ -1410,8 +1665,16 @@ ordered	naval.NavalCombatResults
 ordered	naval.StatBlock
 ordered	naval.SunkConvoyInfo
 ordered	naval.SunkShipInfo
+ordered	parts.Ace
+ordered	parts.AirBase
+ordered	parts.AirGroup
+ordered	parts.AirMission
+ordered	parts.AirTheatre
+ordered	parts.AirWing
+ordered	parts.AirWingPool
 ordered	parts.ArmyUpgradesRequests
 ordered	parts.Convoys
+ordered	parts.CountryAirContainer
 ordered	parts.CountryResources
 ordered	parts.DeploymentStatus
 ordered	parts.DiplomacyStatus
@@ -1427,6 +1690,7 @@ ordered	parts.NavyLeader
 ordered	parts.PoliticalStatus
 ordered	parts.Program
 ordered	parts.RadarsPool
+ordered	parts.StrategicAirManager
 ordered	parts.StrategicResource
 ordered	parts.UpgradeDelivery
 ordered	production.IndustrialOrganisation
@@ -1435,6 +1699,8 @@ ordered	projects.Context
 ordered	projects.History
 ordered	projects.Project
 ordered	projects.ProjectStateMachine
+ordered	raids.RadarGroup
+ordered	raids.RaidTargetStatuses
 ordered	research.Conveyor
 ordered	research.Gathering
 ordered	research.LimitedUseTechBonus
@@ -1454,6 +1720,7 @@ ordered	ship.Fleet
 ordered	ship.NavalCombat
 ordered	ship.NavalCombatAirHit
 ordered	ship.NavalCombatHit
+ordered	ship.NavalCombatant
 ordered	ship.NavalUnitTransfer
 ordered	ship.Portrait
 ordered	ship.Ship
@@ -1464,4 +1731,6 @@ ordered	world.GameState
 ordered	world.Province
 ordered	world.ProvinceBuildings
 ordered	world.ProvinceDefinition
+ordered	world.RaidTarget
 ordered	world.State
+ordered	world.StrategicAir
