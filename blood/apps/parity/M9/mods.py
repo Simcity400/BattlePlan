@@ -81,5 +81,6 @@ def make(work, stacks, game, name):
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/look.mod").write_text(f'name="a look"\npath="{"" if os.name == "nt" else "Z:"}{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
     if name not in VISUAL:
+        (user / "dlc_load.json").unlink()
         (user / "dlc_load.json").write_text('{"enabled_mods":["mod/look.mod"],"disabled_dlcs":[]}', encoding="utf-8")
     return user
