@@ -286,7 +286,7 @@ pub fn paired_scores(lines: facts.kit.Lines, friendly: u64, enemy: u64) -> Vec<w
     // When either side's score becomes another one: the hour, the side, and the score or nothing.
     let changes: Vec<(i32, u8, Option<value.Value<value.number.Fixed>>)> = []
     for side in 0u8..2 {
-        lines.each_stretch(if side == 0 { friendly } else { enemy }, { from, until, stretch =>
+        each_stretch(lines, if side == 0 { friendly } else { enemy }, { from, until, stretch =>
             changes.push((from, side, .Some(score_in(stretch))))
             if until is .Some(end) { changes.push((end + 1, side, .None)) }
         })
