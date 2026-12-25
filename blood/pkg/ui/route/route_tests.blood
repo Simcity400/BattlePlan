@@ -154,3 +154,16 @@ test "a press on a menu over a focused widget takes the keyboard away from the w
     let _ = after(mut r, layers, [.Moved(point(5.0, 45.0)), button(5.0, 45.0, true)], 1.2)
     assert r.focused is .None
 }
+test "a pointer at the exact floating-point reach edge is not rejected by the quick check" {
+    let r = Router.new()
+    let layer = Layer.new(key("bar"))
+    layer.places = [
+        Place { key: key("edge_x1"), rect: draw.marks.Rect.of(0.0, 0.0, 1.4, 10.0), sense: Sense.CLICK }
+        Place { key: key("edge_y1"), rect: draw.marks.Rect.of(50.0, 0.0, 60.0, 1.4), sense: Sense.CLICK }
+    ]
+    let layers = [layer]
+    let _ = after(mut r, layers, [.Moved(point(6.4, 5.0))], 1.0)
+    assert r.is_hovered(key("edge_x1"))
+    let _ = after(mut r, layers, [.Moved(point(55.0, 6.4))], 1.1)
+    assert r.is_hovered(key("edge_y1"))
+}
