@@ -61,7 +61,8 @@ pub fn projects_of(country: Option<u32>) -> facts.kit.PageAsk {
 }
 
 fn construction_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let rows: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    let shown = oldest_first(work.page(0)?)
+    let rows: Vec<u32> = [row.first for row in shown]
     let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     work.has_countries(on)
     let page = work.page(0)?
@@ -82,8 +83,8 @@ fn construction_log(options: views.shared.Options, on: views.shared.Ground, mut 
     // The first order, by when a project was seen first, has no column.
     views.shared.log_order(options, PROJECT_SORTS[1..], mut table)
     let has_art = options.toggle(ARTWORK)
-    for at in 0..page.rows.len() {
-        let own = page.rows[at]
+    for at in 0..shown.len() {
+        let own = shown[at]
         let row = own.first.to_u64()
         let answer: view facts.kit.Answer = page.answer
         let line = widget.table.Line.new("${own.born}-${own.id}")
@@ -107,6 +108,8 @@ fn construction_log(options: views.shared.Options, on: views.shared.Ground, mut 
     views.shared.log_counted(page, "Construction Project", "Construction Projects", mut table)
     views.shared.log_built(on, options, move table, page, "No Matching Construction Projects", "No Construction Projects", !kept_projects(options).is_empty())?
 }
+/// The rows of a page in the order in which a log's table takes them, the newest last.
+fn oldest_first(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
 /// The hour in which a project was begun, or the one in which it was seen first.
 fn project_start(answer: facts.kit.Answer, row: u64, born: i32) -> i32 { if whole_at(answer, facts.production.STARTED_AT, row) is .Some(hour) { hour } else { born } }
 /// A whole figure, such as an hour or a count, where it is known.

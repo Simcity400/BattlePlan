@@ -92,6 +92,8 @@ test "projects stand by what they took, and without a column for factories when 
 
 test "a share is written with a decimal only below ten" {
     assert percent(0.4249) == "42%" && percent(0.0424) == "4.2%" && percent(0.05) == "5%" && percent(0.0001) == "<1%" && percent(0.0) == "0%"
+    // Halves go to the even number, as Rust prints them.
+    assert percent(0.125) == "12%" && percent(0.375) == "38%"
 }
 
 test "each design of a country falls into the widest gap that the shades before it leave" {
