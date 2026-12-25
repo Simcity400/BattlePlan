@@ -1,0 +1,62 @@
+/// What somebody has changed in a designer of equipment, and which of its menus is open. As a text it is the `sub_view` of the window, what a
+/// click leads to, and what the app saves with a copy of a design. So `text` gives the bytes of the Rust app, and `read` takes what it saved.
+namespace map.windows.equipment
+
+@derive(Copy, Eq)
+pub enum TeamOrder { Recorded, ByName, BySize }
+
+@derive(Copy, Eq)
+pub enum Menu {
+    Models
+    Pictures
+    /// The icons of the role.
+    Niches
+    /// The companies that can design it.
+    Teams(TeamOrder)
+}
+
+/// Another picture than the recorded one.
+@derive(Eq)
+pub enum ChosenPicture {
+    /// The one that the game would take by itself.
+    Automatic
+    Artwork(map.windows.host.Icon)
+}
+
+/// The picker of modules, open for a slot, in one of its categories if there are several.
+@derive(Eq)
+pub struct Pick { pub slot: str, pub category: Option<str> = .None }
+/// The pointer rests on a module of the picker, or on the entry that takes the module out. The window then shows the design with it, and marks
+/// which values rise and fall.
+@derive(Eq)
+pub struct Tried { pub slot: str, pub module: Option<str> = .None }
+
+@derive(Eq, Default)
+pub struct Edit {
+    /// By slot: another module than the recorded one, or none.
+    pub fit: std.BTreeMap<str, Option<str>>
+    pub pick: Option<Pick>
+    /// By upgrade, in small letters.
+    pub levels: std.BTreeMap<str, u8>
+    /// The categories of a tank in another role.
+    pub role: Option<u64>
+    pub is_role_list_open: bool
+    pub tried: Option<Tried>
+    pub menu: Option<Menu>
+    /// The empty name is the model that the game would take by itself.
+    pub model: Option<str>
+    pub picture: Option<ChosenPicture>
+    /// The company; 0 takes it away.
+    pub team: Option<u64>
+    pub niche: Option<i32>
+    pub shows_version: Option<bool>
+    pub is_automatic: Option<bool>
+}
+
+/// None and the empty text are the recorded design.
+///
+///     let edit = Edit.read(view_.sub_view)?
+///     Edit { menu: .Some(.Teams(.ByName)), ..edit }.text()         // {"menu":{"Teams":{"sort":false}}}
+///     Edit { pick: .Some(Pick { slot: "turret" }), ..edit }.text()   // {"p":{"s":"turret"}}
+pub fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } { sys.missing() }
+pub fn Edit.text(edit: Edit) -> str { sys.missing() }
