@@ -10,7 +10,8 @@ spent RECORDING RUN SLOT\n    what the finding of the power that was spent holds
 rows RECORDING HOURS IMAGE\n    what was spent, row by row and without names, at hours of runs, for parity/F2.py
 logs RECORDING HOURS IMAGE LOG|all\n    every row of the logs of the feed, as it stands at hours of runs, for parity/F2.py
 open RECORDING ROUNDS IMAGE\n    the processor time of opening a recording for one dataset and asking its last hour
-cost RECORDING ROUNDS\n    the processor time of making the finding NAME of every run, or with `all` all of them in one pass, and the memory it takes"
+work RECORDING\n    what each finding has to read: packed and unpacked bytes of its sections and the changes in them, by table
+cost RECORDING ROUNDS NAME|all\n    the processor time of making the finding NAME of every run, or with `all` all of them in one pass, and the memory it takes"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -22,6 +23,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 "log" => list_log(args[1], args[2], args[3], args[4])?
                 "findings" => list_findings(args[1])?
                 "store" => store(args[1], args[2])?
+                "work" => list_work(args[1])?
                 "same" => check_same(args[1], args[2])?
                 "spent" => list_spent(args[1], number_of(args[2])?.to_u32(), number_of(args[3])?.to_u32())?
                 "rows" => list_rows(args[1], args[2], args[3])?

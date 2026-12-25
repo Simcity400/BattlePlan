@@ -161,6 +161,9 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding
     found
 }
 
+/// Every column that is looked at for a finding.
+pub fn reads_of(finding: Finding) -> Vec<facts.kit.Field> { facts.sweep.Sweep.reads(finding.begin(0)) }
+
 /// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
 pub struct Made { pub found: Found, pub is_whole: bool }
 /// Makes the wanted findings of one run in one pass, whatever the recording holds.
@@ -180,7 +183,7 @@ pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Find
     if !made.is_whole { return [] }
     let tables: Vec<record.write.FoundTable> = []
     for finding in wanted {
-        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin(run.directory.run)), mut unpacker)
+        let nanoseconds = facts.sweep.work_of(on.container, run, reads_of(finding), mut unpacker)
         if made.found.table(finding, nanoseconds) is .Some(table) { tables.push(table) }
     }
     tables
