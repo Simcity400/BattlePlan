@@ -87,7 +87,7 @@ priv fn serve(inbox: Inbox) needs { Helping } {
                 match move taken {
                     .Ok(made) => {
                         let (content, news) = move made
-                        held = .Some(move content)
+                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                         tell(.Gathered(news))
                     }
                     .Err(refused) => tell(.Failed(refused.why))
@@ -127,7 +127,7 @@ priv fn treat_one(order: TreatOrder, stop: record.write.Stop) -> recorder.after.
 /// The pass over finished recordings (`recorder.after.treat`), one after the other in the helper. It has to be ended, but isn't marked
 /// `linear`: the compiler lends no value with that mark to a task.
 pub struct Treating { priv held: Mutex<TreatingHeld>, priv stopped: std.sync.Atomic<bool> }
-priv struct TreatingHeld { helper: Option<Helper>, files: Vec<str>, at: u64, installation: Installation }
+priv struct TreatingHeld { helpers: Vec<Helper>, files: Vec<str>, at: u64, installation: Installation }
 
 /// What became of one recording.
 pub struct TreatedFile { pub path: str, pub outcome: recorder.after.Outcome }
@@ -140,18 +140,14 @@ pub struct TreatedFile { pub path: str, pub outcome: recorder.after.Outcome }
 pub fn Treating.start(files: [str], folders: sys.process.Folders) -> Treating needs { System } fails { publish.Failed } {
     let known = KnownInstallation.nothing()
     let helper = Helper.start()?
-    let held = TreatingHeld { helper: .Some(move helper), files: files.to_vec(), at: 0, installation: known.get(folders) }
+    let held = TreatingHeld { helpers: one_helper(move helper), files: files.to_vec(), at: 0, installation: known.get(folders) }
     held.order()
     Treating { held: Mutex.new<TreatingHeld>(move held), stopped: std.sync.Atomic.new(false) }
 }
 priv fn TreatingHeld.order(mut held: TreatingHeld) {
     if held.at >= held.files.len() { return }
     let order = Order.Treat(TreatOrder { path: held.files[held.at].clone(), installation: held.installation.clone() })
-    let kept = std.mem.replace(mut held.helper, .None)
-    if move kept is .Some(helper) {
-        let _ = helper.tell(order)
-        held.helper = .Some(move helper)
-    }
+    if !held.helpers.is_empty() { let _ = held.helpers[0].tell(order) }
 }
 
 /// How the wait for one recording stands.
@@ -172,43 +168,36 @@ pub fn Treating.next(treating: Treating) -> Option<TreatedFile> needs { System }
 priv fn TreatingHeld.look(mut held: TreatingHeld, is_stopped: bool) -> Treated needs { System } {
     if held.at >= held.files.len() { return .Over }
     let path = held.files[held.at].clone()
-    let kept = std.mem.replace(mut held.helper, .None)
-    let .Some(helper) = move kept else {
+    if held.helpers.is_empty() {
         // The one before ended over its recording. The next recording gets a new one.
         if is_stopped { return .Over }
         let started = try Helper.start()
         match move started {
             .Ok(fresh) => {
-                held.helper = .Some(move fresh)
+                held.helpers.push_linear(move fresh)
                 held.order()
                 return .Later
             }
             .Err(refused) => {
                 held.at += 1
-                return .Ready(TreatedFile { path, outcome: .Failed(refused.why) })
+                return .Ready(TreatedFile { path, outcome: .Failed(refused.why.clone()) })
             }
         }
     }
-    if is_stopped { let _ = helper.tell(.Stop) }
-    match helper.hear(if is_stopped { 60 * SECOND } else { 50 * MILLISECOND }) {
+    if is_stopped { let _ = held.helpers[0].tell(.Stop) }
+    match held.helpers[0].hear(if is_stopped { 60 * SECOND } else { 50 * MILLISECOND }) {
         .Said(.Treated(outcome)) => {
-            held.helper = .Some(move helper)
             held.at += 1
-            if is_stopped || outcome is .Stopped {
-                held.at = held.files.len()
-                return if outcome is .Stopped { Treated.Over } else { .Ready(TreatedFile { path, outcome }) }
-            }
-            held.order()
-            .Ready(TreatedFile { path, outcome })
+            if outcome is .Stopped { held.at = held.files.len(); return .Over }
+            if is_stopped { held.at = held.files.len() } else { held.order() }
+            .Ready(TreatedFile { path, outcome: outcome.clone() })
         }
-        .Said(_) | .Quiet => {
-            held.helper = .Some(move helper)
-            .Later
-        }
+        .Said(_) | .Quiet => .Later
         .Gone(why) => {
-            helper.close()
+            let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
+            close_helpers(move gone)
             held.at += 1
-            .Ready(TreatedFile { path, outcome: .Failed(why) })
+            .Ready(TreatedFile { path, outcome: .Failed(why.clone()) })
         }
     }
 }
@@ -216,9 +205,7 @@ priv fn TreatingHeld.look(mut held: TreatingHeld, is_stopped: bool) -> Treated n
 pub fn Treating.stop(treating: Treating) needs { System } { treating.stopped.store(true, .Release) }
 pub fn Treating.end(move treating: Treating) needs { System } {
     let Treating { held, .. } = move treating
-    let TreatingHeld { helper, .. } = Mutex.into_inner(move held)
-    if move helper is .Some(helper) {
-        let _ = helper.tell(.Stop)
-        helper.close()
-    }
+    let TreatingHeld { helpers, .. } = Mutex.into_inner(move held)
+    if !helpers.is_empty() { let _ = helpers[0].tell(.Stop) }
+    close_helpers(move helpers)
 }

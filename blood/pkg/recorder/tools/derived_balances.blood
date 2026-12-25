@@ -50,7 +50,7 @@ priv fn DerivedContent.balance_trees(own: DerivedContent, row: record.tables.dom
 priv fn balance_trees_with(statics: content.politics.static_modifiers.Descriptions, words: content.script.Vocabulary, row: record.tables.domains.world.PowerBalanceModifierBreakdownRow, registry: record.derive.modifiers.Registry) -> [Vec<game.values.modifier_breakdown.Node>; 2] fails { record.Invalid } {
     let sources: Vec<record.derive.modifiers.PowerSource> = []
     for name in row.sources {
-        let key = std.text.from_utf8(content.parser.c_string(name)) catch { std.Malformed { .. } => fail record.Invalid { why: "static modifier ${std.text.from_utf8_lossy(name)} is not UTF-8" } }
+        let key = std.text.from_utf8_slice(content.parser.c_string(name)) catch { std.Malformed { .. } => fail record.Invalid { why: "static modifier ${std.text.from_utf8_lossy(name)} is not UTF-8" } }
         let (_, block) = statics.get(words, key) catch { refused => fail record.Invalid { why: refused.why.clone() } }
         let values = [record.derive.modifiers.NamedValue { name: one.name.clone(), raw: one.value } for one in block.values]
         sources.push(record.derive.modifiers.PowerSource { name: name.clone(), auxiliary: !block.tooltip_table().is_empty() || !block.children.is_empty(), values })

@@ -62,7 +62,10 @@ fn ship_name_witness(args: [str], version: str, folders: sys.process.Folders) ne
     }
     let bytes = std.sys.Fs.read(path) catch { refused => fail failed(recorder.session.words_for(path, refused)) }
     let report = WitnessReport.read(bytes)?
-    with_recording(recording, { opened => try tell_comparison(opened, report, options.hour, options.branch) })?
+    let opened = Opened.open(recording)?
+    let done = try tell_comparison(opened, report, options.hour, options.branch)
+    opened.close()
+    done?
 }
 priv fn tell_comparison(opened: Opened, report: WitnessReport, hour: i32, branch: u64) needs { recorder.session.Helping } fails { publish.Failed } {
     let compared = compare_names(opened, report, hour, branch)?
@@ -336,26 +339,25 @@ fn NamesCompared.compare_ships(mut compared: NamesCompared, report: WitnessRepor
 priv const WITNESS_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Clock, columns: "*" }, record.derive.Reads { table: .Ships, columns: "*" }]
 
 priv fn compare_names(opened: Opened, report: WitnessReport, hour: i32, branch: u64) -> NamesCompared needs { recorder.session.Helping } fails { publish.Failed } {
-    let campaign = opened.campaign
     let compared = NamesCompared.of_report(report)
-    if report.before.hour != hour || report.branch != branch || report.before.campaign != campaign.campaign { compared.refusals.push("witness campaign, branch or engine hour differs from request/recording") }
-    if report.identity != WitnessIdentity.of(campaign.identity) { compared.refusals.push("witness build, language or ordered content identity differs from recording") }
-    if !(campaign.identity.verification is .Verified { .. }) { compared.refusals.push("recording content identity is unverified") }
+    if report.before.hour != hour || report.branch != branch || report.before.campaign != opened.campaign.campaign { compared.refusals.push("witness campaign, branch or engine hour differs from request/recording") }
+    if report.identity != WitnessIdentity.of(opened.campaign.identity) { compared.refusals.push("witness build, language or ordered content identity differs from recording") }
+    if !(opened.campaign.identity.verification is .Verified { .. }) { compared.refusals.push("recording content identity is unverified") }
     let is_same_process = false
-    if campaign.records.branches.find_index({ start => start.id == branch }) is .Some(at) {
-        let own = campaign.records.branches[at].session
-        if campaign.records.sessions.find_index({ session => session.id == own }) is .Some(found) {
-            is_same_process = campaign.records.sessions[found].process_id == report.process_id && campaign.records.sessions[found].process_start_time == report.process_start_time
+    if opened.campaign.records.branches.find_index({ start => start.id == branch }) is .Some(at) {
+        let own = opened.campaign.records.branches[at].session
+        if opened.campaign.records.sessions.find_index({ session => session.id == own }) is .Some(found) {
+            is_same_process = opened.campaign.records.sessions[found].process_id == report.process_id && opened.campaign.records.sessions[found].process_start_time == report.process_start_time
         }
     }
     if !is_same_process { compared.refusals.push("recording process session differs from witness") }
-    let has_damage_notes = campaign.records.notes.any({ note => !publish.session.is_restart(note) })
-    if campaign.damaged_parts != 0 || has_damage_notes || !campaign.warnings.is_empty() { compared.refusals.push("recording has recovery or damage diagnostics") }
-    let .Some(index) = campaign.spans.find_index({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour }) else {
-        compared.refusals.push("requested supplying hour unavailable: ${why_missing(campaign.records, branch, hour)}")
+    let has_damage_notes = opened.campaign.records.notes.any({ note => !publish.session.is_restart(note) })
+    if opened.campaign.damaged_parts != 0 || has_damage_notes || !opened.campaign.warnings.is_empty() { compared.refusals.push("recording has recovery or damage diagnostics") }
+    let .Some(index) = opened.campaign.spans.find_index({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour }) else {
+        compared.refusals.push("requested supplying hour unavailable: ${why_missing(opened.campaign.records, branch, hour)}")
         return compared
     }
-    let frame = opened.frame_at(campaign.spans[index], hour, WITNESS_READS, .Ships)
+    let frame = opened.frame_at(opened.campaign.spans[index], hour, WITNESS_READS, .Ships)
     let clock = try frame.complete<record.tables.domains.world.ClockRow>()
     let is_same_load = if clock is .Ok(rows) { rows.len() == 1 && rows[0].hour == hour && rows[0].play_session_started_at == report.before.load_signal } else { false }
     if !is_same_load { compared.refusals.push("recorded load signal/hour missing or different") }

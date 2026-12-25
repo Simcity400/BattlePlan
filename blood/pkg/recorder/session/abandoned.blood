@@ -16,7 +16,7 @@ pub fn end_abandoned_sessions(root: str, folders: sys.process.Folders, control: 
 /// `claimed` is the game that the caller has for itself.
 fn end_sessions(root: str, claimed: Option<ProcessOf>, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } {
     let pass = AbandonedPass { errors: [], unsettled: [] }
-    let ending = EndingHelper { helper: .None, installation: KnownInstallation.nothing() }
+    let ending = EndingHelper { helpers: Vec.new_linear<Helper>(), installation: KnownInstallation.nothing() }
     for session in session_folders(root) {
         match (try end_abandoned(root, session, claimed, folders, control, mut ending)) {
             .Ok(.Settled) => ()
@@ -28,31 +28,32 @@ fn end_sessions(root: str, claimed: Option<ProcessOf>, folders: sys.process.Fold
             }
         }
     }
-    let EndingHelper { helper, .. } = move ending
-    if move helper is .Some(helper) { helper.close() }
+    let EndingHelper { helpers, .. } = move ending
+    close_helpers(move helpers)
     pass
 }
 /// One helper for all sessions of a pass, started when the first one needs it.
-priv linear struct EndingHelper { helper: Option<Helper>, installation: KnownInstallation }
+priv linear struct EndingHelper { helpers: Vec<Helper>, installation: KnownInstallation }
+priv fn EndingHelper.let_go(mut ending: EndingHelper) needs { System } {
+    let gone = std.mem.replace(mut ending.helpers, Vec.new_linear<Helper>())
+    close_helpers(move gone)
+}
 priv fn EndingHelper.ask(mut ending: EndingHelper, order: Order) -> EndNews needs { System } fails { publish.Failed } {
-    let kept = std.mem.replace(mut ending.helper, .None)
-    let helper = match move kept { .Some(helper) => move helper, .None => Helper.start()? }
-    let _ = helper.tell(order)
-    match helper.wait() {
-        .Said(news) => {
-            ending.helper = .Some(move helper)
-            match news {
-                .Ended(ended) => ended
-                .Failed(why) => fail failed(why)
-                _ => fail failed("the recorder's helper gave another answer than was asked for")
-            }
-        }
+    if ending.helpers.is_empty() {
+        let helper = Helper.start()?
+        ending.helpers.push_linear(move helper)
+    }
+    let _ = ending.helpers[0].tell(order)
+    match ending.helpers[0].wait() {
+        .Said(.Ended(ended)) => ended.clone()
+        .Said(.Failed(why)) => fail failed(why)
+        .Said(_) => fail failed("the recorder's helper gave another answer than was asked for")
         .Gone(why) => {
-            helper.close()
+            ending.let_go()
             fail failed(why)
         }
         .Quiet => {
-            helper.close()
+            ending.let_go()
             fail failed("the recorder's helper said nothing")
         }
     }
@@ -235,7 +236,7 @@ priv fn end_hours(order: EndOrder, places: publish.session.Places, terminal: Ter
     let removes = nothing_recorded && presence.is_gone()
     let members = terminal_members(terminal)
     for member in [
-        ("replays", game.json.list([])), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(waiting)), ("recovered", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(discarded))
+        ("replays", game.json.list([])), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(move waiting)), ("recovered", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(discarded))
         ("nothing_recorded", game.json.of_bool(nothing_recorded)), ("detach_requested", game.json.of_bool(order.restart.is_some())), ("recorder_restart", of_optional_text(order.restart))
     ] { members.push((member.0.clone(), member.1.clone())) }
     if removes { members.push(("cleanup_pending", game.json.of_bool(true))) }
@@ -256,12 +257,13 @@ priv fn decide_by_settings(mut admission: Admission, mut live: publish.session.L
             if next.is_none() && !admission.has_seen(at) { next = .Some(at) }
         }
         let .Some(at) = next else { return }
+        let _ = admission.is_new(at)
         let refusal: Option<publish.session.Refusal> = .None
         if !is_kept_by_settings(settings, places.session, at.campaign) {
             say("${places.session}: the hours of campaign ${at.campaign} go into no recording (${publish.session.Refusal.Off.name()}).")
             refusal = .Some(.Off)
         }
-        let _ = admission.check(at, { => refusal })?
+        let _ = admission.decide(at, refusal)?
     }
 }
 

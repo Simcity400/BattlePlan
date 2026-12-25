@@ -401,7 +401,7 @@ priv fn await_ready(around: Around, session: Session, events: Events) needs { Sy
 priv struct StopMoment { ours: Option<u64>, theirs: Option<u64>, load: Option<Load> }
 priv fn StopMoment.of(control: Control, session: str) -> StopMoment needs { System } {
     let told = game.text.trim(text_in(path_in(session, "stop.request")) ?? "").to_owned()
-    let counter: Option<u64> = (try std.num.parse_u64(told)).ok()
+    let counter: Option<u64> = try std.num.parse_u64(told)
     StopMoment { ours: control.stopped_at(), theirs: if counter == .Some(0) { .None } else { counter }, load: system_load() }
 }
 priv fn StopMoment.seconds(moment: StopMoment, frequency: u64) -> Option<f64> needs { System } {
@@ -441,7 +441,8 @@ priv fn Course.begin(around: Around, places: publish.session.Places) -> Course n
 }
 priv fn Course.loaded_campaign(course: Course) -> Option<str> { if course.current is .Some(at) { .Some(at.campaign.clone()) } else { .None } }
 priv fn Course.looked(course: Course, left: Vec<CampaignLeft>) -> Looked needs { Owner } {
-    if course.asks { Looked { loaded: course.loaded_campaign(), saves_by_itself: Owner.saves_by_itself(), wants_names: Owner.wants_names(), left } } else { Looked { loaded: .None, saves_by_itself: true, wants_names: false, left } }
+    if !course.asks { return Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: left.clone() } }
+    Looked { loaded: course.loaded_campaign(), saves_by_itself: Owner.saves_by_itself(), wants_names: Owner.wants_names(), left: left.clone() }
 }
 priv fn Course.write_order(course: Course, around: Around) -> WriteOrder needs { System, Owner } fails { publish.Failed } {
     let now = course.looked([])
@@ -471,7 +472,8 @@ priv fn by_campaign(rows: [OfCampaign]) -> std.BTreeMap<str, str> {
 priv fn tell_set_aside(told: SetAsideNews) needs { Owner } {
     let waiting: Option<Vec<Waiting>> = .None
     if told.waiting is .Some(rows) { waiting = .Some([Waiting { campaign: row.campaign.clone(), hours: row.hours, first_hour: row.first_hour, last_hour: row.last_hour, is_saving: row.is_saving } for row in rows]) }
-    Owner.set_aside(waiting, [became(one) for one in told.done])
+    let done: Vec<SetAside> = [became(one) for one in told.done]
+    Owner.set_aside(waiting, done)
 }
 priv fn became(one: SettledNews) -> SetAside {
     if one.failed is .Some(why) { return .Failed { campaign: one.campaign.clone(), failed: Failed { trouble: trouble(why, true), why: why.clone() } } }
@@ -544,17 +546,19 @@ priv fn Course.look(mut course: Course, around: Around, mut crew: Crew, mut know
         let at = now.at.clone()
         known.last_load = .Some(at.clone())
         if course.move_to(at) is .Some(gone) { left.push(gone) }
-        let session = course.places.session.clone()
-        match (try course.admission.check(at, { => Owner.admit(at.campaign, publish.session.recorded_before_load(session, at.campaign, at.load)) })) {
-            .Ok(decision) => if decision is .Refused {
-                say("Load ${at.load} of campaign ${at.campaign} is not recorded in this session; detaching.")
-                course.requested_detach = true
-                course.rerouted = true
-            }
-            .Err(refused) => {
-                std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign} could not be admitted: ${refused.why}")
-                course.failures.push(refused.why.clone())
-                course.requested_detach = true
+        if course.admission.is_new(at) {
+            let refusal = Owner.admit(at.campaign, publish.session.recorded_before_load(course.places.session, at.campaign, at.load))
+            match (try course.admission.decide(at, refusal)) {
+                .Ok(is_in) => if !is_in {
+                    say("Load ${at.load} of campaign ${at.campaign} is not recorded in this session; detaching.")
+                    course.requested_detach = true
+                    course.rerouted = true
+                }
+                .Err(refused) => {
+                    std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign} could not be admitted: ${refused.why}")
+                    course.failures.push(refused.why.clone())
+                    course.requested_detach = true
+                }
             }
         }
     }
@@ -664,7 +668,7 @@ priv fn Course.give_up(mut course: Course, around: Around, waited: str, mut crew
 }
 priv fn Course.discard_by_helper(mut course: Course, held: HeldOrder, mut crew: Crew) needs { System, Owner } fails { publish.Failed } {
     if !crew.is_alive() { crew.begin_again()? }
-    crew.tell(.DiscardHeld(held))
+    crew.tell(.DiscardHeld(held.clone()))
     while crew.is_alive() {
         match crew.hear(SECOND) {
             .Some(.Done) => return
@@ -752,9 +756,9 @@ priv fn Course.finish_by_helper(mut course: Course, order: FinishOrder, mut crew
 priv fn Course.decide(mut course: Course, loads: [LoadNews]) -> Order needs { System, Owner } {
     for own in loads {
         let at = CampaignLoad { campaign: own.campaign.clone(), load: own.load }
-        let recorded = own.recorded
-        let checked = try course.admission.check(at, { => Owner.admit(at.campaign, recorded) })
-        if checked is .Err(refused) { return .Undecidable(refused.why.clone()) }
+        if !course.admission.is_new(at) { continue }
+        let refusal = Owner.admit(at.campaign, own.recorded)
+        if (try course.admission.decide(at, refusal)) is .Err(refused) { return .Undecidable(refused.why.clone()) }
     }
     .Decided
 }

@@ -81,11 +81,12 @@ priv fn finalize_locked(session: str, output: str, configured: recorder.session.
     let packed = packed_waiting(places)?
     let installation = recorder.session.Installation.of(try recorder.session.installation(folders))
     if process is .Some(open) && game.text.parent_path(open.path) is .Some(folder) { installation.game_dir = folder }
+    let installed = installation.options()
     let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
     pace.promote()
     let naming = publish.session.Naming { texts: .None, settings, exit }
     let finalized = publish.session.Finalized.nothing()
-    let ended = try publish.session.finalize_session(places, publish.session.Live.new(), naming, publish.live.Lent { pace, beside: .None, installed: installation.options() }, { _ => publish.session.Destination.Recording }, { => true })
+    let ended = try publish.session.finalize_session(places, publish.session.Live.new(), naming, publish.live.Lent { pace, beside: .None, installed }, { _ => publish.session.Destination.Recording }, { => true })
     match move ended {
         .Ok(made) => {
             finalized = move made
