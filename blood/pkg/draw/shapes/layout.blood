@@ -281,7 +281,6 @@ fn add_silent(set: Setting, words: str, from: u64, to: u64, glyphs: u64, m: Meas
 }
 
 /// The last places where a row could end.
-@derive(Copy)
 struct Breaks { space: Option<u64> = .None, square: Option<u64> = .None, before_square: Option<u64> = .None, dash: Option<u64> = .None, sign: Option<u64> = .None, any: Option<u64> = .None }
 fn Breaks.add(mut breaks: Breaks, letters: [Letter], i: u64) {
     let c = letters[i].character
@@ -320,18 +319,14 @@ const NEVER_FIRST: str = ")]｝〕〉》」』】〙〗〟'\"｠»ヽヾーァ�
 /// Letters of a paragraph as a row of their own, which starts `by` points into it.
 fn part_of(letters: [Letter], from: u64, to: u64, by: f32) -> Vec<Letter> { [Letter { x: letters[i].x - by, ..letters[i] } for i in from..to] }
 
-fn break_rows(p: Paragraph, once: bool, most: f32, mut rows: Vec<Row>, mut cut: bool) {
+priv fn break_rows(p: Paragraph, once: bool, most: f32, mut rows: Vec<Row>, mut cut: bool) {
     let letters = p.letters
     let count = letters.len()
     let breaks = Breaks {}
     let indent = letters[0].x
     let (start, start_x) = (0u64, 0.0f32)
-    let full = false
-    for i in 0..count {
-        if once && !rows.is_empty() {
-            full = true
-            break
-        }
+    let full = for i in 0..count {
+        if once && !rows.is_empty() { break true }
         if most < letters[i].right() - start_x {
             if indent > 0.0 && (if once { breaks.any } else { breaks.word() }) is .None {
                 // What stands before the text leaves too little room for its first word.
@@ -349,7 +344,7 @@ fn break_rows(p: Paragraph, once: bool, most: f32, mut rows: Vec<Row>, mut cut: 
             }
         }
         breaks.add(letters, i)
-    }
+    } else { false }
     if full { cut = true }
     if start >= count { return }
     if once && !rows.is_empty() {

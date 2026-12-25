@@ -2,6 +2,7 @@
 namespace draw.marks
 
 priv const PLAIN: RectStyle = RectStyle.filled(Rgba { bits: 0xff00_00ff })
+@derive(Copy)
 priv struct Dice { state: u64 }
 priv fn Dice.below(mut d: Dice, count: u64) -> u64 {
     d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)

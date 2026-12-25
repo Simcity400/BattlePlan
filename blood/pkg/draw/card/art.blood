@@ -69,7 +69,10 @@ fn ArtShelves.knows(shelves: ArtShelves, id: u32) -> bool { id.to_u64() < shelve
 fn ArtShelves.place(mut shelves: ArtShelves, id: u32, width: u32, height: u32, bytes: u64, mut moves: Vec<ArtMove>) -> ArtPlace fails { ArtFault } {
     moves.clear()
     let i = id.to_u64()
-    while shelves.arts.len() <= i { shelves.arts.push(Art {}) }
+    if i >= shelves.arts.len() {
+        shelves.arts.reserve(i + 1 - shelves.arts.len())
+        while shelves.arts.len() <= i { shelves.arts.push(Art {}) }
+    }
     // From here on it is known, and shows a chequered field until it has a picture.
     shelves.arts[i].is_known = true
     if width == 0 || height == 0 { fail ArtFault.Empty { width, height } }
