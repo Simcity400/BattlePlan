@@ -294,7 +294,10 @@ test "a finding or a look that comes out otherwise the second time is noticed" {
         let worked = work_out(on, .Some(RULES), record.write.Stop.new())?
         let old = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close_quiet(move old)
-        assert (try begin_file(path, old)) is .Err(.Misused { .. }) && std.sys.Fs.read(path)?.len() > 0
+        let begun = try begin_file(path, old)
+        assert begun is .Err(.Misused { .. })
+        if move begun is .Ok(file) { std.sys.Fs.close_quiet(move file) }
+        assert std.sys.Fs.read(path)?.len() > 0
         let file = begin_file(into, old)?
         let treated = record.write.treat(on.container, move file, worked.tables, worked.looks, [], record.write.SHARES, record.write.Stop.new())?
         assert treated.left_out == 0 && proof(on, worked, 0, into) == "${facts.all.FINDINGS.len()} of 3000 hours"

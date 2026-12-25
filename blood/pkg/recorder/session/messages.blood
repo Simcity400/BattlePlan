@@ -75,6 +75,9 @@ struct EndOrder { root: str, session: str, settings: str, installation: Installa
 struct NamesOrder { waiting: Vec<CampaignOf>, settings: str, installation: Installation }
 @derive(Eq, std.Json)
 struct CampaignOf { session: str, campaign: str }
+/// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now.
+@derive(Eq, std.Json)
+struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
 @derive(Eq, std.Json)
 struct TreatOrder { path: str, installation: Installation }
 
@@ -100,6 +103,7 @@ enum Order {
     Discard(CampaignOrder)
     End(EndOrder)
     Names(NamesOrder)
+    Flag(FlagOrder)
     Treat(TreatOrder)
     /// Break off what is being done, as soon as that is safe.
     Stop
@@ -152,6 +156,9 @@ struct FinishedNews {
 }
 @derive(Eq, std.Json)
 struct NameNews { name: Option<str>, retry: bool }
+/// Red, green, blue and opacity, one byte each, as text.
+@derive(Eq, std.Json)
+struct FlagNews { width: u32, height: u32, pixels: str }
 /// How a session that was abandoned was ended.
 @derive(Eq, sys.json.Cases)
 @sys.json.Cases(rename_all: "camelCase")
@@ -176,6 +183,7 @@ enum News {
     Saved(SavedNews)
     Ended(EndNews)
     Named(Vec<NameNews>)
+    Flag(Option<FlagNews>)
     Treated(recorder.after.Outcome)
 }
 @derive(Eq, std.Json)

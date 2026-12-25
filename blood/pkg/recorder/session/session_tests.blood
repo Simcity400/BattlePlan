@@ -279,6 +279,25 @@ test "orders and news go over a line each, and lines of the log lie between them
     for own in [Order.Rest, .Promote, .Stop, .Decided, .Undecidable("x"), .GameSaved(GameSaved { campaign: "a", hour: 3 })] { assert order_in(order_line(own)) == .Some(own.clone()) }
 }
 
+test "a flag's name leads into the folder of flags and nowhere else" {
+    assert is_plain_key("GER") && is_plain_key("cosmetic/GER_fascism") && is_plain_key("Ö X")
+    for key in ["", "/GER", "a//b", "../GER", "a/..", ".", "a\\b", "C:", "a\0"] { assert !is_plain_key(key) }
+}
+
+test "a flag is at most 128 pixels long" {
+    provide { sys.maths.C } {
+        let red: Vec<u8> = []
+        for _ in 0u64..300 * 200 { for own in [255u8, 0, 0, 255] { red.push(own) } }
+        let small = bounded(content.image.Rgba { width: 300, height: 200, pixels: red.clone() })
+        let pixels = std.enc.base64_decode_vec(small.pixels, .Standard)?
+        assert small.width == 128 && small.height == 85 && pixels.len() == 128 * 85 * 4 && pixels[0..4] == [255u8, 0, 0, 255]
+        let whole = bounded(content.image.Rgba { width: 100, height: 1, pixels: red[0..400].to_vec() })
+        assert whole.width == 100 && whole.height == 1
+        let news = News.Flag(.Some(whole.clone()))
+        assert news_in("${news_line(news)[..news_line(news).len() - 1]}") == .Some(news.clone())
+    }
+}
+
 test "the names of map events are split and trimmed" {
     assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
 }

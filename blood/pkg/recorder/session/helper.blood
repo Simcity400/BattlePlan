@@ -109,6 +109,7 @@ priv fn serve(inbox: Inbox) needs { Helping } {
                 stacks.keep(asked.waiting, asked.installation)
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
             }
+            .Flag(asked) => tell(match (try stacks.flag(asked)) { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Treat(asked) => tell(.Treated(treat_one(asked, inbox.stop)))
             // Late words for a session that is over.
             .Look(_) | .GameSaved(_) | .SetAside(_) | .Promote | .Rest | .Decided | .Undecidable(_) | .Stop => ()

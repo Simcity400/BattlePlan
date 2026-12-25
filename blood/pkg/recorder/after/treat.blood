@@ -75,7 +75,7 @@ pub fn treat(path: str, rules: Option<record.looks.Rules>, stop: record.write.St
     match move done {
         .Ok(outcome) => outcome
         .Err(.Stopped) => .Stopped
-        .Err(why) => .Failed(why.text())
+        .Err(why) => .Failed("${why.text()}")
     }
 }
 
