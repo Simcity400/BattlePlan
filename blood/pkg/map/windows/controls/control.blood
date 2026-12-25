@@ -4,9 +4,15 @@ namespace map.windows.controls
 /// The switches beside the map modes, in the order of the bar.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Toggle { DayNight, PlayerCounters, CounterColors, AlliedPlans, Fog, Radar }
+/// Their names in the game's file, in the same order.
+priv const TOGGLE_NAMES: [str; 6] = ["day_night_toggle", "player_counters_toggle", "button_counters_color_mode", "button_allied_plans", "button_fog", "button_radar"]
+const TOGGLES: [Toggle; 6] = [.DayNight, .PlayerCounters, .CounterColors, .AlliedPlans, .Fog, .Radar]
 /// Its name in the game's file, by which keys and reports know it: `day_night_toggle`, `player_counters_toggle`, `button_counters_color_mode`, `button_allied_plans`, `button_fog`, `button_radar`.
-pub fn Toggle.name(toggle: Toggle) -> str { sys.missing() }
-pub fn Toggle.named(name: str) -> Option<Toggle> { sys.missing() }
+pub fn Toggle.name(toggle: Toggle) -> str { TOGGLE_NAMES[std.arena.Ordinal.index(toggle)].clone() }
+pub fn Toggle.named(name: str) -> Option<Toggle> {
+    for at in 0..TOGGLE_NAMES.len() { if TOGGLE_NAMES[at] == name { return .Some(TOGGLES[at]) } }
+    .None
+}
 
 /// How the switches stand. None: here is nothing to switch, and the button is grey.
 @derive(Copy, Eq, Default)
@@ -19,7 +25,9 @@ pub struct Toggles {
     pub fog: Option<bool>
     pub radar: Option<bool>
 }
-pub fn Toggles.get(toggles: Toggles, toggle: Toggle) -> Option<bool> { sys.missing() }
+pub fn Toggles.get(toggles: Toggles, toggle: Toggle) -> Option<bool> {
+    match toggle { .DayNight => toggles.day_night, .PlayerCounters => toggles.player_counters, .CounterColors => toggles.counter_colors, .AlliedPlans => toggles.allied_plans, .Fog => toggles.fog, .Radar => toggles.radar }
+}
 
 /// Parts of the small map.
 @derive(Copy, Eq)
@@ -31,6 +39,7 @@ pub enum MinimapControl {
     OffensivePing
     DefensivePing
 }
+priv fn MinimapControl.name(control: MinimapControl) -> str { match control { .World => "world", .Handle => "handle", .OffensivePing => "offensive_ping", .DefensivePing => "defensive_ping" } }
 
 /// Parts of the search.
 @derive(Copy, Eq)
@@ -44,6 +53,7 @@ pub enum FindControl {
     /// The window itself, where it has nothing to press.
     Window
 }
+priv fn FindControl.name(control: FindControl) -> str { match control { .Field => "field", .Result(line) => "result:$line", .Find => "find", .Home => "home", .Back => "back", .Window => "window" } }
 
 /// A control over the map. The names are those of the Rust app, because the list of what an agent can reach (A6) goes by them.
 @derive(Eq)
@@ -74,12 +84,57 @@ pub enum Control {
 /// Control.Entry("scripted:coal").key() == "entry:scripted:coal"
 /// Control.Find(.Result(4)).key() == "find:result:4"        // also "toggle:button_fog", "slot-entry:5", "find-view", "minimap:handle", "all", "default", "window"
 /// ```
-pub fn Control.key(control: Control) -> str { sys.missing() }
+pub fn Control.key(control: Control) -> str {
+    match control {
+        .Slot(slot) => "slot:$slot"
+        .All => "all"
+        .Toggle(toggle) => "toggle:${toggle.name()}"
+        .Entry(token) => "entry:$token"
+        .SlotEntry(slot) => "slot-entry:$slot"
+        .Default => "default"
+        .FindView => "find-view"
+        .Minimap(own) => "minimap:${own.name()}"
+        .Find(own) => "find:${own.name()}"
+        .Window => "window"
+    }
+}
 /// The control with a key, for `FocusAct.Press`. None: no control is called so.
-pub fn Control.of_key(key: str) -> Option<Control> { sys.missing() }
+pub fn Control.of_key(key: str) -> Option<Control> {
+    match key { "all" => return .Some(.All), "default" => return .Some(.Default), "find-view" => return .Some(.FindView), "window" => return .Some(.Window), _ => () }
+    if behind(key, "slot:") is .Some(rest) { return if place_in(rest) is .Some(slot) { .Some(.Slot(slot)) } else { .None } }
+    if behind(key, "slot-entry:") is .Some(rest) { return if place_in(rest) is .Some(slot) { .Some(.SlotEntry(slot)) } else { .None } }
+    if behind(key, "toggle:") is .Some(rest) { return if Toggle.named(rest) is .Some(toggle) { .Some(.Toggle(toggle)) } else { .None } }
+    if behind(key, "entry:") is .Some(rest) { return if rest.is_empty() { .None } else { .Some(.Entry(rest)) } }
+    if behind(key, "minimap:") is .Some(rest) {
+        for own in [MinimapControl.World, .Handle, .OffensivePing, .DefensivePing] { if own.name() == rest { return .Some(.Minimap(own)) } }
+        return .None
+    }
+    let .Some(rest) = behind(key, "find:") else { return .None }
+    if behind(rest, "result:") is .Some(line) { return if place_in(line) is .Some(at) { .Some(.Find(.Result(at))) } else { .None } }
+    for own in [FindControl.Field, .Find, .Home, .Back, .Window] { if own.name() == rest { return .Some(.Find(own)) } }
+    .None
+}
+/// What stands behind the first part of a text, if it begins so.
+fn behind(text: str, first: str) -> Option<str> {
+    if !text.starts_with(first) { return .None }
+    let rest: view str = text[first.len()..text.len()]
+    .Some(rest.to_owned())
+}
+/// A place as `key` writes it: digits alone.
+priv fn place_in(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for at in 0..text.len() { if text.byte(at) < '0' || text.byte(at) > '9' { return .None } }
+    (try std.num.parse_u64(text)).ok()
+}
 
 /// The pane that it lies in (Rust: `pane_of`): the lists of modes or the search. None: it stands on the map itself, as the bar and the small map do.
-pub fn Control.pane(control: Control) -> Option<map.windows.land_combat.host.Pane> { sys.missing() }
+pub fn Control.pane(control: Control) -> Option<map.windows.land_combat.host.Pane> {
+    match control {
+        .Entry(_) | .SlotEntry(_) | .Default | .Window => .Some(.Modes)
+        .Find(_) => .Some(.Find)
+        .Slot(_) | .All | .Toggle(_) | .FindView | .Minimap(_) => .None
+    }
+}
 
 /// A control where the last picture has it.
 pub struct Placed {
@@ -87,9 +142,38 @@ pub struct Placed {
     /// Corner and size on the screen.
     pub rect: [f32; 4]
     pub is_disabled: bool
-    /// Its form where it is not a rectangle, and by how much the bar was drawn larger.
+    /// Its form where its picture decides, and by how much the bar was drawn larger.
     area: Option<map.gui.files.HitArea>
     zoom: Option<map.gui.sprites.Zoom>
+}
+/// A control that is a plain rectangle.
+fn Placed.plain(control: Control, rect: [f32; 4]) -> Placed { Placed { control: control.clone(), rect, is_disabled: false, area: .None, zoom: .None } }
+/// The control of a place in a layout that lies at `origin`. None: it is cut off, or the pointer goes through it.
+fn Placed.of_region(control: Control, layout: map.gui.files.Layout, own: map.gui.files.Region, origin: [i32; 2]) -> Option<Placed> {
+    let .Some(rect) = map.windows.land_combat.host.seen_part(own, origin) else { return .None }
+    let area = layout.hit_area(own, origin)
+    if area is .Some(form) && form.form == .Through { return .None }
+    let decides = area is .Some(form) && form.form == .Alpha
+    .Some(Placed { control: control.clone(), rect, is_disabled: own.disabled, area: if decides { area } else { .None }, zoom: .None })
+}
+/// Draws it larger, as the bar was.
+fn Placed.enlarge(mut own: Placed, zoom: map.gui.sprites.Zoom) {
+    own.rect = zoom.rect(own.rect)
+    own.zoom = .Some(zoom)
+}
+fn Placed.contains(own: Placed, art: map.gui.sprites.Art, point: [f32; 2]) -> bool {
+    if !map.base.rect_holds(own.rect, point) { return false }
+    let .Some(area) = own.area else { return true }
+    let at = if own.zoom is .Some(zoom) { zoom.unpoint(point) } else { point }
+    area.contains(map.gui.sprites.WindowArt { art }, at)
+}
+/// The topmost of them at a point, by its place.
+fn topmost(placed: [Placed], art: map.gui.sprites.Art, point: [f32; 2]) -> Option<u64> {
+    for back in 0..placed.len() {
+        let at = placed.len() - 1 - back
+        if placed[at].contains(art, point) { return .Some(at) }
+    }
+    .None
 }
 
 /// A click of a picture on a control. `order` is its place among the clicks of the picture.
@@ -105,9 +189,41 @@ pub struct KeyChord {
     /// In small letters: `f`, `f1`, `,`, `space`.
     pub key: str
 }
-/// None: it names no key (Rust: `parse_shortcut`).
+/// Keys that have a word instead of a letter, and what they are called here where the word is another one for the same key.
+priv const KEY_WORDS: [(str, str); 60] = [
+    ("down", "down"), ("left", "left"), ("right", "right"), ("up", "up"), ("escape", "escape"), ("esc", "escape"), ("tab", "tab"), ("backspace", "backspace"), ("enter", "enter"), ("return", "enter")
+    ("insert", "insert"), ("delete", "delete"), ("home", "home"), ("end", "end"), ("copy", "copy"), ("cut", "cut"), ("paste", "paste"), ("space", "space"), ("colon", ":"), ("comma", ",")
+    ("minus", "-"), ("period", "."), ("plus", "+"), ("equal", "="), ("equals", "="), ("semicolon", ";"), ("backslash", "\\"), ("slash", "/"), ("pipe", "|"), ("questionmark", "?")
+    ("exclamationmark", "!"), ("backtick", "`"), ("backquote", "`"), ("grave", "`"), ("quote", "'"), ("pause", "pause"), ("menu", "menu"), ("apps", "menu"), ("fn", "fn"), ("globe", "fn")
+    ("eject", "eject"), ("help", "help"), ("power", "power"), ("sleep", "sleep"), ("standby", "sleep"), ("clear", "clear"), (":", ":"), ("-", "-"), ("=", "="), (";", ";")
+    ("\\", "\\"), ("/", "/"), ("|", "|"), ("?", "?"), ("!", "!"), ("[", "["), ("]", "]"), ("{", "{"), ("}", "}"), ("`", "`")
+]
+/// None: it names no key (Rust: `parse_shortcut`). Of several keys the last one counts, also when it is none.
 ///
 /// ```blood
 /// KeyChord.parse("Ctrl+F") == .Some(KeyChord { ctrl: true, shift: false, alt: false, key: "f" })
 /// ```
-pub fn KeyChord.parse(text: str) -> Option<KeyChord> { sys.missing() }
+pub fn KeyChord.parse(text: str) -> Option<KeyChord> {
+    let chord = KeyChord { ctrl: false, shift: false, alt: false, key: "" }
+    for part in text.split("+") {
+        let word = std.text.ascii_lower_str(game.text.trim(part))
+        match word {
+            "ctrl" | "control" => chord.ctrl = true
+            "shift" => chord.shift = true
+            "alt" => chord.alt = true
+            _ => chord.key = key_called(word) ?? ""
+        }
+    }
+    if chord.key.is_empty() { .None } else { .Some(chord) }
+}
+/// The keys that the app's own window knows by these words.
+priv fn key_called(word: str) -> Option<str> {
+    if word.len() == 1 {
+        let letter = word.byte(0)
+        if letter >= 'a' && letter <= 'z' || letter >= '0' && letter <= '9' || letter is ',' | '.' | '\'' { return .Some(word.clone()) }
+    }
+    for own in KEY_WORDS { if own.0 == word { return .Some(own.1.clone()) } }
+    if behind(word, "f") is .Some(rest) && place_in(rest) is .Some(number) && number >= 1 && number <= 35 && "$number" == rest { return .Some(word.clone()) }
+    for lead in ["digit", "numpad"] { if behind(word, lead) is .Some(rest) && rest.len() == 1 && place_in(rest) is .Some(_) { return .Some(rest) } }
+    .None
+}

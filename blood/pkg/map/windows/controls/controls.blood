@@ -8,26 +8,58 @@
 /// let fresh = own.present(given, now, mut walk)                                   // lays out what differs
 /// let below = own.paint(.BelowWindow, view_, 0, stack, art, mut batch)            // the bar and the small map, and the panes under the open window
 /// window.paint(view_, below, art, mut batch)                                      // M19's
-/// let all = own.paint(.AboveWindow, view_, below + window_sprites, stack, art, mut batch)
+/// let all = own.paint(.AboveWindow, view_, below + window_places, stack, art, mut batch)
 /// for click in own.clicks().to_vec() { match own.press(given, click.control, click.is_secondary) { .Mode(mode) => .., .. } }     // among all clicks of the picture, by `order`
 /// ```
 namespace map.windows.controls
 
-/// What it holds of the game's files, and on the card.
-pub struct Controls {}
+/// What it holds of the game's files. Nothing lies on the card.
+pub struct Controls {
+    /// How the small map slides, or why nobody knows.
+    slide: Result<SlideRules, str>
+}
 
-pub fn Controls.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Controls needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn Controls.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut _notes: Vec<str>) -> Controls needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    Controls { slide: (try SlideRules.read(given.basis.rules)).map_err({ move failure => failure.why }) }
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Controls.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Controls.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn Controls.release(part: Controls) needs { wgpu.Gpu } { sys.missing() }
+pub fn Controls.release(_part: Controls) needs { wgpu.Gpu } {}
 
+// The windows of the files.
+
+const BAR_WINDOW: str = "MapmodesInterface_Ingame"
+const ALL_MODES_WINDOW: str = "WindowWithAllMapModes_Standalone"
+const ASSIGN_WINDOW: str = "WindowWithAllMapModes"
+const SLOTS_WINDOW: str = "WindowWithMapModeSlots"
+const MODE_ROW: str = "ConfigurableMapMode"
+const SLOT_ROW: str = "ConfigurableMapModeSlot"
+const SMALL_MAP_WINDOW: str = "mini_map_interface"
+const FIND_WINDOW: str = "find_view"
+const FIND_ROW: str = "find_view_item"
+const QUESTION_WINDOW: str = "default_confirmation_popup"
+
+/// The strips with the pictures of the game's own modes, as the small buttons show them: chosen and not.
+const SMALL_STRIPS: [str; 2] = ["GFX_mapmode_buttons_deselected_small", "GFX_mapmode_buttons_selected_small"]
+
+priv fn want_windows(basis: map.world.Basis, names: [str], pictures: [str], text: str, mut out: map.gui.sprites.Wanted) {
+    let assets = map.gui.files.Assets.new()
+    for name in names { let _ = assets.add_window(basis.interface, basis.texts, name) }
+    if !text.is_empty() { assets.add_text(text) }
+    let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
+    for name in sprites.to_vec_cloned() { let _ = out.sprites.insert(name.clone()) }
+    for name in fonts.to_vec_cloned() { let _ = out.fonts.insert(name.clone()) }
+    for name in textures.to_vec_cloned() { let _ = out.textures.insert(name.clone()) }
+    // Pictures that the code names and no window does. Those of modes that a mod adds are read when they are first shown.
+    for name in pictures { let _ = out.sprites.insert(std.bytes.of_str(name)) }
+}
 /// What the bar and the small map show of the interface: one line of M12's `wanted_at_first`, because both stand in the first picture. Once a load, never in a frame.
-pub fn want_sprites(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys.missing() }
+pub fn want_sprites(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { want_windows(basis, [BAR_WINDOW, SMALL_MAP_WINDOW], SMALL_STRIPS, "", mut out) }
 /// The rest, for `Sprites.read_asked` after the first picture: the lists of modes, the search, the question.
-pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys.missing() }
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { want_windows(basis, [ALL_MODES_WINDOW, ASSIGN_WINDOW, SLOTS_WINDOW, MODE_ROW, SLOT_ROW, FIND_WINDOW, FIND_ROW, QUESTION_WINDOW], [], town_icon(1), mut out) }
 
 // Map modes on the bar.
 
@@ -35,18 +67,98 @@ pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys
 pub const DEFAULT_SLOTS: [map.modes.Stock; 11] = [.Default, .StrategicNavy, .StrategicAir, .Operatives, .Supply, .Terrain, .Resistance, .Compliance, .Resources, .Raids, .Factions]
 
 /// The first slot that the player may give another mode, and the one behind the last. The numbers of the game's file are brought into the bar here: a mod may write any.
-pub fn configurable_slots(modes: map.modes.Modes) -> [u64; 2] { sys.missing() }
+pub fn configurable_slots(modes: map.modes.Modes) -> [u64; 2] { slots_within(modes.configurable_slots) }
+/// The file names the first and the last.
+fn slots_within(told: [i32; 2]) -> [u64; 2] {
+    let last = DEFAULT_SLOTS.len() - 1
+    [std.num.min(std.num.max(told[0], 0).to_u64(), last + 1), std.num.min(std.num.max(told[1], 0).to_u64(), last) + 1]
+}
+fn may_change(slots: [u64; 2], slot: u64) -> bool { slot >= slots[0] && slot < slots[1] }
 
 /// The mode of each slot. `configured` are the player's own by their tokens, beginning with the first slot that he may change; one that the campaign does not know leaves the game's.
 ///
 /// ```blood
 /// slot_modes(modes, ["supply", "raids"])       // 11 modes: DEFAULT_SLOTS with two others in the slots that can be changed
 /// ```
-pub fn slot_modes(modes: map.modes.Modes, configured: [str]) -> Vec<map.modes.MapMode> { sys.missing() }
+pub fn slot_modes(modes: map.modes.Modes, configured: [str]) -> Vec<map.modes.MapMode> { modes_in(configurable_slots(modes), configured, { mode => modes.knows(mode) }) }
+fn modes_in(slots: [u64; 2], configured: [str], is_known: (map.modes.MapMode) -> bool) -> Vec<map.modes.MapMode> {
+    let out: Vec<map.modes.MapMode> = []
+    for slot in 0..DEFAULT_SLOTS.len() {
+        let own = map.modes.MapMode.Stock(DEFAULT_SLOTS[slot])
+        if may_change(slots, slot) && slot - slots[0] < configured.len() && map.modes.MapMode.parse(configured[slot - slots[0]]) is .Some(chosen) && is_known(chosen) { own = chosen }
+        out.push(own)
+    }
+    out
+}
+
+/// Which addition to the game gives the bar its fourth large button, and which one the pings.
+priv const FOURTH_BUTTON: u32 = 0x20
+priv const PINGS: u32 = 0x8
+fn has_fourth_button(features: Option<u32>) -> bool { if features is .Some(mask) { mask & FOURTH_BUTTON != 0 } else { true } }
+fn has_pings(features: Option<u32>) -> bool { if features is .Some(mask) { mask & PINGS != 0 } else { false } }
+
+/// The modes in the open list: those of the game that no fixed slot has by its number, then those that mods add (Rust: `all_modes`).
+fn listed_modes(modes: map.modes.Modes, is_four: bool) -> Vec<map.modes.MapMode> { modes_listed(configurable_slots(modes)[0], is_four, [own.name.clone() for own in modes.scripted.modes]) }
+fn modes_listed(first: u64, is_four: bool, scripted: [str]) -> Vec<map.modes.MapMode> {
+    let out: Vec<map.modes.MapMode> = []
+    for at in 0..map.modes.STOCKS.len() {
+        // The Rust app leaves out as many of the game's modes as there are fixed slots, whichever those are.
+        if at < first || !is_four && map.modes.STOCKS[at] == .Operatives { continue }
+        out.push(.Stock(map.modes.STOCKS[at]))
+    }
+    for name in scripted { out.push(.Scripted(name.clone())) }
+    out
+}
+/// The fixed ones first, then the rest of the list.
+fn choosable(first: u64, is_four: bool, move listed: Vec<map.modes.MapMode>) -> Vec<map.modes.MapMode> {
+    let out: Vec<map.modes.MapMode> = []
+    for at in 0..std.num.min(first, DEFAULT_SLOTS.len()) { if is_four || DEFAULT_SLOTS[at] != .Operatives { out.push(.Stock(DEFAULT_SLOTS[at])) } }
+    for mode in listed { if !out.contains(mode) { out.push(mode.clone()) } }
+    out
+}
+
+/// A mode as its buttons show it.
+struct ModeButton {
+    mode: map.modes.MapMode
+    token: str
+    /// The frame in the strips of the game's own modes, or the end of the names of a mod's pictures.
+    frame: Option<u32>
+    sprite: Option<str>
+    unavailable: Option<str>
+    name: str
+    tooltip: str
+    description: str
+}
+/// A text of the game, or its key where there is none.
+fn text_or_key(texts: content.texts.localisation.Localisation, key: str) -> str { (try map.base.localised(texts, key, [])).ok() ?? key.clone() }
+fn ModeButton.of(texts: content.texts.localisation.Localisation, mode: map.modes.MapMode, capture: record.file.CaptureMode) -> ModeButton {
+    let (token, unavailable) = (mode.token(), mode.unavailable_in(capture))
+    match mode {
+        .Stock(stock) => {
+            let key = stock.key()
+            ModeButton {
+                mode: mode.clone(), token, frame: .Some(std.arena.Ordinal.index(stock).to_u32()), sprite: .None, unavailable
+                name: text_or_key(texts, "${key}_NAME"), tooltip: text_or_key(texts, key), description: text_or_key(texts, "${key}_DESCRIPTION")
+            }
+        }
+        .Scripted(name) => ModeButton {
+            mode: mode.clone(), token, frame: .None, sprite: .Some(name.clone()), unavailable
+            name: text_or_key(texts, "MAPMODE_${std.text.ascii_upper_str(name)}_NAME"), tooltip: text_or_key(texts, "${name}_tooltip"), description: text_or_key(texts, "${name}_tooltip_delayed")
+        }
+    }
+}
 
 /// Every mode that can be chosen in a campaign, with its name and why it cannot be chosen there, for the app's own menus (Rust: `ViewEvent::Modes`). `features` as in `ControlsGiven`.
 /// It makes a text for each mode: ask when the campaign or its `features` are others, never in a frame.
-pub fn mode_choices(world: map.world.World, modes: map.modes.Modes, capture: record.file.CaptureMode, features: Option<u32>) -> Vec<content.settings.protocol.MapModeChoice> { sys.missing() }
+pub fn mode_choices(world: map.world.World, modes: map.modes.Modes, capture: record.file.CaptureMode, features: Option<u32>) -> Vec<content.settings.protocol.MapModeChoice> {
+    let is_four = has_fourth_button(features)
+    let out: Vec<content.settings.protocol.MapModeChoice> = []
+    for mode in choosable(configurable_slots(modes)[0], is_four, listed_modes(modes, is_four)) {
+        let own = ModeButton.of(world.basis().texts, mode, capture)
+        out.push(content.settings.protocol.MapModeChoice { token: own.token, label: own.name, unavailable: own.unavailable })
+    }
+    out
+}
 
 /// A control with the keys that the game's file gives it, as the file writes them.
 @derive(Eq)
@@ -59,11 +171,41 @@ pub struct Shortcut { pub control: Control, pub keys: str }
 /// ```blood
 /// for own in shortcuts(basis.interface, features) { if KeyChord.parse(own.keys) is .Some(chord) { .. } }
 /// ```
-pub fn shortcuts(interface: map.gui.files.Interface, features: Option<u32>) -> Vec<Shortcut> { sys.missing() }
+pub fn shortcuts(interface: map.gui.files.Interface, features: Option<u32>) -> Vec<Shortcut> {
+    let out: Vec<Shortcut> = []
+    let is_four = has_fourth_button(features)
+    if interface.number(BAR_WINDOW) is .Some(number) {
+        let bar = interface.window(number)
+        for slot in 0..DEFAULT_SLOTS.len() {
+            let .Some(button) = button_of_slot(slot, is_four) else { continue }
+            if keys_at(bar, "${layout_name(is_four)}/${button_name(button, false)}") is .Some(keys) { out.push(Shortcut { control: .Slot(slot), keys }) }
+        }
+        for toggle in TOGGLES { if keys_at(bar, toggle.name()) is .Some(keys) { out.push(Shortcut { control: .Toggle(toggle), keys }) } }
+        if keys_at(bar, ALL_BUTTON) is .Some(keys) { out.push(Shortcut { control: .All, keys }) }
+        if keys_at(bar, FIND_BUTTON) is .Some(keys) { out.push(Shortcut { control: .FindView, keys }) }
+    }
+    if interface.number(SMALL_MAP_WINDOW) is .Some(number) && keys_at(interface.window(number), HANDLE) is .Some(keys) { out.push(Shortcut { control: .Minimap(.Handle), keys }) }
+    out
+}
+/// The first shortcut of a button. None: there is no such button, it has none, or it is no text.
+fn keys_at(window: content.gui.native.Element, path: str) -> Option<str> {
+    let .Some(element) = window.path_named(path) else { return .None }
+    let .Some(button) = element.button() else { return .None }
+    if button.shortcuts.is_empty() { return .None }
+    let keys = std.text.from_utf8_slice(button.shortcuts[0]) catch { std.Malformed { .. } => return .None }
+    .Some(keys.clone())
+}
 
 /// The capital of a country at an hour, as the number of its state, for the opening camera and the search. None: the hour does not know the country, or it has none.
 /// Two searches in whole tables: for a thread that has the rows, not for the loop of a frame.
-pub fn viewing_capital(frame: record.derive.Frame, viewer: u32) -> Option<u32> fails { content.Refused } { sys.missing() }
+pub fn viewing_capital(frame: record.derive.Frame, viewer: u32) -> Option<u32> fails { content.Refused } {
+    let countries = map.cards.told(try frame.complete<record.tables.domains.world.CountryRow>())?
+    let .Some(at) = countries.find_index({ row => row.canonical_slot == viewer }) else { return .None }
+    let country = countries[at].id
+    let politics = map.cards.told(try frame.complete<record.tables.domains.politics.PoliticsRow>())?
+    for row in politics { if row.country == country && row.capital > 0 { return .Some(row.capital.to_u32()) } }
+    .None
+}
 pub const CAPITAL_READS: [record.derive.Reads; 2] = [
     record.derive.Reads { table: .Countries, columns: "canonical_slot" }
     record.derive.Reads { table: .Politics, columns: "capital" }

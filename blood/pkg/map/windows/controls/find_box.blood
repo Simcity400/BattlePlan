@@ -1,0 +1,517 @@
+/// The window of the search: its field, the results, and where the camera is sent (Rust: `find_view.rs` of `viewer-combat` and of the viewer).
+namespace map.windows.controls
+
+priv const FIELD: str = "to_find_text"
+priv const RESULTS: str = "results_window"
+priv const RESULT_GRID: str = "results_window/results_grid_box"
+/// How long the caret is seen, and after what time it comes again, in seconds.
+priv const CARET_SHOWN: f32 = 0.5
+priv const CARET_PERIOD: f32 = 1.0
+/// From how high the camera looks at a battle.
+priv const BATTLE_HEIGHT: f32 = 80.0
+
+/// What the player has typed. The caret stands before the letter of its number.
+struct FindField { letters: Vec<u32>, text: str, caret: u64, is_focused: bool, blink: f32 }
+fn FindField.new() -> FindField { FindField { letters: [], text: "", caret: 0, is_focused: false, blink: 0.0 } }
+/// Empty, and with the keyboard.
+fn FindField.open(now: f32) -> FindField { FindField { is_focused: true, blink: now, ..FindField.new() } }
+fn FindField.focus(mut field: FindField, is_focused: bool, now: f32) {
+    if is_focused && !field.is_focused { field.blink = now }
+    field.is_focused = is_focused
+}
+/// A click between two letters.
+fn FindField.press(mut field: FindField, caret: u64, now: f32) {
+    field.focus(true, now)
+    field.caret = std.num.min(caret, field.letters.len())
+    field.blink = now
+}
+/// Puts text before the caret, without control characters.
+fn FindField.insert(mut field: FindField, text: str, now: f32) {
+    let typed: Vec<u32> = []
+    for letter in text.chars() {
+        let code: u32 = letter
+        if code >= 0x20 && !(code >= 0x7f && code < 0xa0) { typed.push(code) }
+    }
+    if typed.is_empty() { return }
+    let letters: Vec<u32> = field.letters.view_of()[..field.caret].to_vec()
+    for code in typed { letters.push(code) }
+    for at in field.caret..field.letters.len() { letters.push(field.letters[at]) }
+    field.caret = field.caret + typed.len()
+    field.write(move letters)
+    field.blink = now
+}
+fn FindField.edit(mut field: FindField, key: EditKey, now: f32) {
+    let count = field.letters.len()
+    field.blink = now
+    match key {
+        .Backspace => if field.caret > 0 {
+            field.caret = field.caret - 1
+            field.take_out(field.caret)
+        }
+        .Delete => if field.caret < count { field.take_out(field.caret) }
+        .Left => if field.caret > 0 { field.caret = field.caret - 1 }
+        .Right => field.caret = std.num.min(field.caret + 1, count)
+        .Home => field.caret = 0
+        .End => field.caret = count
+    }
+}
+priv fn FindField.take_out(mut field: FindField, place: u64) { field.write([field.letters[at] for at in 0..field.letters.len() if at != place]) }
+priv fn FindField.write(mut field: FindField, move letters: Vec<u32>) {
+    let text = ""
+    for code in letters { text.push_char(std.text.Char(code)) }
+    field.text = text
+    field.letters = move letters
+}
+/// Before which letter the caret is seen now. None: it is dark, or the keyboard is elsewhere.
+fn FindField.caret_at(field: FindField, now: f32) -> Option<u64> {
+    let since = (now - field.blink).max(0.0f32) / CARET_PERIOD
+    if field.is_focused && (since - since.floor()) * CARET_PERIOD < CARET_SHOWN { .Some(field.caret) } else { .None }
+}
+
+/// Where a window goes that is dragged: it stays on the screen.
+@overflow(wrap)
+fn dragged_to(at: [i32; 2], size: [i32; 2], moved: [i32; 2], screen: [i32; 2]) -> [i32; 2] {
+    let (x, y) = (at[0] + moved[0], at[1] + moved[1])
+    // The game compares the two sides differently, by one pixel.
+    if x < 0 { x = 0 } else if screen[0] <= x + size[0] { x = screen[0] - size[0] }
+    if y < 0 { y = 0 } else if screen[1] < y + size[1] { y = screen[1] - size[1] }
+    [x, y]
+}
+priv fn pixel(at: [f32; 2]) -> [i32; 2] { [at[0].to_i32(), at[1].to_i32()] }
+
+/// A line of the results.
+struct FindHit { name: str, display: str, target: FindTarget }
+/// Which towns the search has.
+@derive(Copy, Eq)
+priv enum TownState { Laid(u64), Loading, NotDrawn }
+
+/// The search of one view.
+struct FindBox {
+    is_open: bool
+    /// Whether it has been opened and not all of it is laid out yet.
+    is_opening: bool
+    field: FindField
+    board: Vec<Board>
+    keys: Vec<(KeyChord, FindControl)>
+    /// What it looks through, one or none, and the towns of the hour on the screen. The stamp is another one whenever either is.
+    index: Vec<SearchIndex>
+    towns: Vec<FindEntry>
+    town_state: Option<TownState>
+    town_refused: std.BTreeMap<str, u64>
+    stamp: u64
+    /// For which text and stamp the results are, and how often there were others.
+    searched: Option<(str, u64)>
+    results: Vec<FindHit>
+    result_stamp: u64
+    /// What was written into the window: the text, the caret, and which results.
+    written: Option<(str, Option<u64>, u64)>
+    values: map.windows.land_combat.host.Values
+    rows: Vec<map.windows.land_combat.host.Group>
+    /// Where the player has dragged it, where the pointer was then, and the thumb of the scrollbar that he holds: from where, how it runs, and to where it was sent.
+    position: Option<[i32; 2]>
+    dragging: Option<[i32; 2]>
+    slider: Option<(i32, map.gui.files.Slide)>
+    slid_to: Option<i32>
+    /// Whether it was scrolled since it was laid out.
+    is_due: bool
+    placed: Vec<Placed>
+    rect: Option<[f32; 4]>
+    results_rect: Option<[f32; 4]>
+    /// What the names lack, what the texts of the window lack, and what the window could not show.
+    refused: std.BTreeMap<str, u64>
+    word_refused: std.BTreeMap<str, u64>
+    window_refused: std.BTreeMap<str, u64>
+    /// Where the camera is to go, and what was asked for last.
+    pending: Option<FindTarget>
+    pending_battle: Option<SoughtBattle>
+    shown_province: Option<u32>
+    shown_battle: Option<SoughtBattle>
+}
+fn FindBox.new() -> FindBox {
+    FindBox {
+        is_open: false, is_opening: false, field: FindField.new(), board: [], keys: [], index: [], towns: [], town_state: .None, town_refused: std.BTreeMap.new(), stamp: 0, searched: .None, results: [], result_stamp: 0, written: .None
+        values: map.windows.land_combat.host.Values.new(), rows: [], position: .None, dragging: .None, slider: .None, slid_to: .None, is_due: false, placed: [], rect: .None, results_rect: .None
+        refused: std.BTreeMap.new(), word_refused: std.BTreeMap.new(), window_refused: std.BTreeMap.new(), pending: .None, pending_battle: .None, shown_province: .None, shown_battle: .None
+    }
+}
+/// Forgets the window and where it was dragged: another screen or another interface.
+fn FindBox.forget(mut own: FindBox) {
+    own.board = []
+    own.keys = []
+    own.written = .None
+    own.position = .None
+    own.dragging = .None
+    own.slider = .None
+    own.slid_to = .None
+    own.placed = []
+    own.rect = .None
+    own.results_rect = .None
+}
+fn FindBox.is_typing(own: FindBox) -> bool { own.is_open && own.field.is_focused }
+fn FindBox.is_holding(own: FindBox) -> bool { own.slider is .Some(_) || own.board.any({ board => board.window.is_holding() }) }
+fn FindBox.is_active(own: FindBox) -> bool { own.is_open && (own.field.is_focused || own.is_due || own.board.any({ board => board.window.is_active() })) }
+fn FindBox.is_reading(own: FindBox) -> bool { own.is_open && (own.is_opening || own.index.is_empty() || own.town_state == .Some(.Loading)) }
+fn FindBox.is_going(own: FindBox) -> bool { own.pending is .Some(_) || own.pending_battle is .Some(_) }
+
+fn FindBox.toggle(mut own: FindBox, now: f32) {
+    if own.is_open { return own.close() }
+    own.is_open = true
+    own.is_opening = true
+    own.field = FindField.open(now)
+    own.searched = .None
+    own.take_results([])
+}
+fn FindBox.close(mut own: FindBox) {
+    own.is_open = false
+    own.field.is_focused = false
+    own.rect = .None
+}
+priv fn FindBox.take_results(mut own: FindBox, move results: Vec<FindHit>) {
+    own.results = move results
+    own.result_stamp = own.result_stamp + 1
+}
+/// What a click on one of its controls does.
+fn FindBox.press(mut own: FindBox, control: FindControl) {
+    match control {
+        .Result(line) => own.go(line)
+        .Find => own.go(0)
+        .Home => if !own.index.is_empty() && own.index[0].capital is .Some(capital) { own.pending = .Some(.State(capital)) }
+        .Back => own.close()
+        .Field => own.field.is_focused = true
+        .Window => ()
+    }
+}
+priv fn FindBox.go(mut own: FindBox, line: u64) {
+    if line >= own.results.len() { return }
+    own.pending = .Some(own.results[line].target)
+    own.close()
+}
+/// A key that its file gives to one of its buttons. While the player types, letters without control or alt belong to the field.
+fn FindBox.key(mut own: FindBox, chord: KeyChord) -> bool {
+    if !own.is_open || own.field.is_focused && !chord.ctrl && !chord.alt && (std.text.char_count(chord.key) == 1 || chord.key == "space") { return false }
+    let .Some(at) = own.keys.find_index({ held => held.0 == chord }) else { return false }
+    let control = own.keys[at].1
+    own.press(control)
+    true
+}
+
+/// Which names it needs: none while it is closed.
+fn FindBox.wants(own: FindBox, at: record.file.RunHour, viewer: u32) -> bool {
+    if !own.is_open { return false }
+    if own.index.is_empty() { return true }
+    let held: view SearchIndex = own.index[0]
+    held.viewer != viewer || held.at.run != at.run || !held.held.holds(at.hour)
+}
+fn FindBox.take_index(mut own: FindBox, move index: SearchIndex) {
+    own.index = [move index]
+    // The towns were folded with the letters of the index before.
+    own.town_state = .None
+    own.stamp = own.stamp + 1
+}
+/// Brings the towns to the hour on the screen.
+priv fn FindBox.follow_towns(mut own: FindBox, given: ControlsGiven) {
+    if own.index.is_empty() { return }
+    let state = match given.towns { .Laid(labels) => TownState.Laid(labels.version), .Loading => TownState.Loading, .NotDrawn => TownState.NotDrawn }
+    if own.town_state == .Some(state) { return }
+    own.town_state = .Some(state)
+    own.stamp = own.stamp + 1
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    match given.towns {
+        .Laid(labels) => own.towns = town_entries(given.world, labels, own.index[0].letters, mut refused)
+        .Loading => {
+            own.towns = []
+            refused.insert(TOWNS_LOADING, 1)
+        }
+        .NotDrawn => {
+            own.towns = []
+            refused.insert(TOWNS_NOT_DRAWN, 1)
+        }
+    }
+    own.town_refused = move refused
+}
+/// Searches, when the text or the names are others.
+fn FindBox.search(mut own: FindBox) {
+    if own.index.is_empty() || own.index[0].error is .Some(_) {
+        if !own.results.is_empty() { own.take_results([]) }
+        if !own.index.is_empty() && own.index[0].error is .Some(why) {
+            own.refused = std.BTreeMap.new()
+            own.refused.insert(why.clone(), 1)
+        }
+        return
+    }
+    if own.searched is .Some(before) && before.1 == own.stamp && before.0 == own.field.text { return }
+    let index: view SearchIndex = own.index[0]
+    let refused: std.BTreeMap<str, u64> = index.refused.clone()
+    own.town_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }
+    let unfolded = unfolded_among(index.entries) + unfolded_among(own.towns)
+    if unfolded > 0 { refused.insert(UNFOLDED_NAMES, unfolded) }
+    let results: Vec<FindHit> = []
+    match (try found_in([index.entries.view_of(), own.towns.view_of()], own.field.text, index.letters)) {
+        .Ok(found) => for (list, at) in found {
+            let entry: view FindEntry = if list == 0 { index.entries[at] } else { own.towns[at] }
+            results.push(FindHit { name: entry.name.clone(), display: entry.display.clone(), target: entry.target })
+        }
+        .Err(refusal) => { refused.insert(refusal.why.clone(), 1) }
+    }
+    own.refused = move refused
+    own.take_results(move results)
+    own.searched = .Some((own.field.text.clone(), own.stamp))
+}
+
+/// Lays it out and answers the pointer. `is_mine` says of a point whether no list of modes lies over it. True when something has to be painted anew.
+fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, is_mine: ([f32; 2]) -> bool, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    if !own.is_open {
+        let was_there = !own.placed.is_empty()
+        own.placed = []
+        own.rect = .None
+        own.results_rect = .None
+        return was_there
+    }
+    own.follow_towns(given)
+    own.search()
+    let view_ = whole(now.extent)
+    if own.board.is_empty() {
+        match move (try Board.open(now.given, FIND_WINDOW, view_, 0, mut walk, find_control)) {
+            .Ok(board) => own.board = [move board]
+            .Err(refusal) => {
+                own.is_opening = false
+                own.window_refused = std.BTreeMap.new()
+                own.window_refused.insert(refusal.why.clone(), 1)
+                return false
+            }
+        }
+        own.keys = keys_of_find(now.given.interface)
+    }
+    let input: Option<map.gui.files.PointerInput> = .None
+    if now.input is .Some(pointer) { input = .Some(pointer.filter(is_mine)) }
+    let place: Option<[i32; 2]> = .None
+    if input is .Some(pointer) && pointer.place is .Some(at) { place = .Some(pixel(at.at)) }
+    let is_moved = own.drag(place, view_)
+    own.write(given.world.basis().texts, now.time)
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let is_fresh = own.board[0].show(now, input, own.values, own.rows, mut walk, mut refused) || is_moved || own.placed.is_empty() || own.is_due
+    own.is_due = false
+    own.step_scrolls(mut refused)
+    if input is .Some(pointer) { own.slide(pointer, place, mut refused) }
+    if is_fresh { own.place() }
+    if input is .Some(pointer) { own.press_field(pointer, now, mut walk, mut refused) }
+    if is_fresh { own.window_refused = move refused } else { refused.for_each { why, count => own.window_refused.insert(why.clone(), count) } }
+    let has_lines = own.placed.any({ placed => placed.control is .Find(.Result(_)) })
+    own.is_opening = own.rect is .None || !own.results.is_empty() && !has_lines && !results_refused(own.window_refused)
+    is_fresh
+}
+/// Whether the window says why it shows no results: then nobody waits for them.
+priv fn results_refused(refused: std.BTreeMap<str, u64>) -> bool {
+    let is_told = false
+    refused.for_each { why, _ => if why.contains(RESULTS) || why.contains(FIND_ROW) { is_told = true } }
+    is_told
+}
+priv fn find_control(path: str) -> Option<Control> {
+    if path == "find_button" { .Some(.Find(.Find)) } else if path == "goto_home_button" { .Some(.Find(.Home)) } else if path == "back_button" { .Some(.Find(.Back)) } else { .None }
+}
+priv fn keys_of_find(interface: map.gui.files.Interface) -> Vec<(KeyChord, FindControl)> {
+    let out: Vec<(KeyChord, FindControl)> = []
+    let .Some(number) = interface.number(FIND_WINDOW) else { return out }
+    for (name, control) in [("find_button", FindControl.Find), ("goto_home_button", FindControl.Home), ("back_button", FindControl.Back)] {
+        if keys_at(interface.window(number), name) is .Some(keys) && KeyChord.parse(keys) is .Some(chord) { out.push((chord, control)) }
+    }
+    out
+}
+
+/// Follows the pointer while it holds the window by its background. True when it stands elsewhere than in the last picture.
+priv fn FindBox.drag(mut own: FindBox, place: Option<[i32; 2]>, view_: [i32; 2]) -> bool {
+    let (frame, before) = (own.board[0].frame, own.board[0].window.position())
+    let is_held = own.board[0].window.is_holding() && own.board[0].window.highlighted() is .Some(lit) && own.background() == .Some(lit)
+    let origin = own.position ?? frame.at
+    if !is_held { own.dragging = .None } else if place is .Some(now) {
+        if own.dragging is .Some(last) {
+            origin = dragged_to(origin, frame.size, [now[0] - last[0], now[1] - last[1]], view_)
+            own.position = .Some(origin)
+        }
+        own.dragging = .Some(now)
+    }
+    own.board[0].window.place_at(origin)
+    origin != before
+}
+/// The path of the picture behind the whole window.
+priv fn FindBox.background(own: FindBox) -> Option<str> {
+    let window = own.board[0].window.window()
+    let .Some(container) = window.element(window.root()).container() else { return .None }
+    if container.backgrounds.is_empty() { .None } else { .Some(container.backgrounds[0].path.clone()) }
+}
+
+/// Writes the field, the buttons and the results, when they are others.
+priv fn FindBox.write(mut own: FindBox, texts: content.texts.localisation.Localisation, now: f32) {
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let text = own.field.text.clone()
+    if text.is_empty() && !own.field.is_focused { text = text_or_told(texts, "TYPE_HERE", mut refused) ?? "" }
+    let caret = own.field.caret_at(now)
+    if own.written is .Some(before) && before.1 == caret && before.2 == own.result_stamp && before.0 == text { return }
+    let has_same_lines = own.written is .Some(before) && before.2 == own.result_stamp
+    own.written = .Some((text.clone(), caret, own.result_stamp))
+    own.board[0].version += 1
+    let values = map.windows.land_combat.host.Values.new()
+    let window: view map.gui.files.Window = own.board[0].window.window()
+    for (path, spot) in map.windows.land_combat.host.elements(window) {
+        let .Some(button) = window.element(spot).button() else { continue }
+        if button.font.is_empty() || button.text.is_empty() { continue }
+        match (try texts.localise(button.text)) { .Ok(own_text) => values.set_text(path, own_text), .Err(why) => map.gui.sprites.count_note(mut refused, "$path: ${why.why()}", 1) }
+    }
+    values.put(FIELD, map.windows.land_combat.host.Widget { text: .Some(text), caret })
+    own.values = move values
+    own.word_refused = move refused
+    if has_same_lines { return }
+    let rows: Vec<map.windows.land_combat.host.Row> = []
+    for at in 0..own.results.len() {
+        let line = map.windows.land_combat.host.Values.new()
+        line.set_text("name", own.results[at].display)
+        rows.push(map.windows.land_combat.host.Row { key: at, template: FIND_ROW, values: line })
+    }
+    own.rows = [map.windows.land_combat.host.Group { path: RESULT_GRID, rows }]
+}
+
+priv fn FindBox.results_spot(own: FindBox) -> Option<map.gui.files.Spot> { own.board[0].window.window().named_path(RESULTS) }
+/// Clicks on the buttons of the scrollbar.
+priv fn FindBox.step_scrolls(mut own: FindBox, mut refused: std.BTreeMap<str, u64>) {
+    let .Some(results) = own.results_spot() else { return }
+    let steps: Vec<(bool, i32)> = []
+    if own.board[0].window.instance().layout() is .Some(layout) {
+        for click in own.board[0].window.clicks() {
+            if click.row is .Some(_) || own.board[0].buttons.any({ button => button.path == click.path }) { continue }
+            for region in layout.regions {
+                if region.scroll is .Some(step) && own.board[0].window.window().element(region.path).path == click.path {
+                    steps.push(step)
+                    break
+                }
+            }
+        }
+    }
+    for (vertical, direction) in steps {
+        own.scroll({ mut instance, window => (try instance.step_scroll(window, results, vertical, direction)).err() }, mut refused)
+    }
+}
+/// Scrolls the results, and has the next picture show it.
+priv fn FindBox.scroll(mut own: FindBox, by: (mut map.gui.files.Instance, map.gui.files.Window) -> Option<map.gui.files.Refusals>, mut refused: std.BTreeMap<str, u64>) {
+    let told: Vec<map.gui.files.Refusal> = []
+    own.board[0].window.with_instance({ mut instance, window => if by(mut instance, window) is .Some(refusals) { for one in refusals.all { told.push(one.clone()) } } })
+    map.gui.sprites.count_refused(mut refused, RESULTS, told)
+    own.is_due = true
+}
+/// The thumb of the scrollbar follows the pointer that holds it.
+priv fn FindBox.slide(mut own: FindBox, pointer: map.gui.files.PointerInput, place: Option<[i32; 2]>, mut refused: std.BTreeMap<str, u64>) {
+    for button in pointer.buttons {
+        own.slider = .None
+        own.slid_to = .None
+        if !button.down { continue }
+        let .Some(at) = button.place else { continue }
+        let found: Option<map.gui.files.Slide> = .None
+        if own.board[0].window.instance().layout() is .Some(layout) {
+            let origin = own.board[0].window.position()
+            for region in layout.regions { if region.slide is .Some(slide) && map.windows.land_combat.host.seen_part(region, origin) is .Some(rect) && map.base.rect_holds(rect, at.at) { found = .Some(slide) } }
+        }
+        if found is .Some(slide) { own.slider = .Some((pixel(at.at)[if slide.vertical { 1u64 } else { 0u64 }], slide)) }
+    }
+    if !pointer.held { own.slider = .None }
+    let (.Some(held), .Some(now), .Some(results)) = (own.slider, place, own.results_spot()) else { return }
+    let slide = held.1
+    match (try own.board[0].window.instance().scroll_range(own.board[0].window.window(), results, slide.vertical)) {
+        .Ok(.Some(range)) => {
+            let to = slide.dragged(now[if slide.vertical { 1u64 } else { 0u64 }] - held.0, range.0)
+            if own.slid_to == .Some(to) { return }
+            own.slid_to = .Some(to)
+            own.scroll({ mut instance, window => (try instance.scroll_to(window, results, slide.vertical, to)).err() }, mut refused)
+        }
+        .Ok(.None) => ()
+        .Err(refusals) => map.gui.sprites.count_refused(mut refused, RESULTS, refusals.all)
+    }
+}
+/// Turns of the wheel over the results: above 0 towards the ground, which is up in the list.
+fn FindBox.turn_wheel(mut own: FindBox, point: [f32; 2], notches: i32) {
+    if own.board.is_empty() || !(own.results_rect is .Some(rect) && map.base.rect_holds(rect, point)) { return }
+    let .Some(results) = own.results_spot() else { return }
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let step: i32 = if notches > 0 { -1 } else { 1 }
+    for _ in 0..notches.unsigned_abs() { own.scroll({ mut instance, window => (try instance.wheel_scroll(window, results, true, step)).err() }, mut refused) }
+    refused.for_each { why, count => map.gui.sprites.count_note(mut own.refused, why, count) }
+}
+
+/// The editable field, on the screen.
+priv fn FindBox.field_rect(own: FindBox) -> Option<([f32; 4], map.gui.files.Spot)> {
+    let window = own.board[0].window.window()
+    let .Some(spot) = window.named_path(FIELD) else { return .None }
+    let .Some(edit) = window.element(spot).edit_box() else { return .None }
+    let (at, size, origin) = (edit.position(), edit.size(), own.board[0].window.position())
+    .Some(([(origin[0] + at[0]).to_f32(), (origin[1] + at[1]).to_f32(), size[0].to_f32(), size[1].to_f32()], spot))
+}
+priv fn FindBox.place(mut own: FindBox) {
+    let placed: Vec<Placed> = []
+    own.rect = own.board[0].rect()
+    own.results_rect = .None
+    if own.rect is .Some(rect) {
+        placed.push(Placed.plain(.Find(.Window), rect))
+        own.results_rect = own.board[0].window.rect_of(RESULTS)
+        if own.field_rect() is .Some(field) { placed.push(Placed.plain(.Find(.Field), field.0)) }
+        own.board[0].place_buttons(mut placed)
+        own.board[0].place_rows({ line => .Some(.Find(.Result(line))) }, true, mut placed)
+    }
+    own.placed = move placed
+}
+/// A press into the field puts the caret there.
+priv fn FindBox.press_field(mut own: FindBox, pointer: map.gui.files.PointerInput, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) {
+    if own.rect is .None { return }
+    let .Some(field) = own.field_rect() else { return }
+    let point: Option<[i32; 2]> = .None
+    for button in pointer.buttons { if button.down && button.place is .Some(at) && map.base.rect_holds(field.0, at.at) { point = .Some(pixel(at.at)) } }
+    let .Some(at) = point else { return }
+    let board: view Board = own.board[0]
+    match (try map.gui.files.edit_caret_at(now.given, board.window.window(), field.1, mut walk, own.field.text, board.window.position(), board.frame.content_size, at)) {
+        .Ok(caret) => own.field.press(caret, now.time)
+        .Err(refusals) => map.gui.sprites.count_refused(mut refused, FIELD, refusals.all)
+    }
+}
+
+// Where the camera goes.
+
+fn FindBox.show_province(mut own: FindBox, province: Option<u32>) {
+    if own.shown_province == province { return }
+    own.shown_province = province
+    if province is .Some(id) { own.pending = .Some(.Province(id)) }
+}
+fn FindBox.show_battle(mut own: FindBox, battle: Option<SoughtBattle>) {
+    if own.shown_battle == battle { return }
+    own.shown_battle = battle
+    own.pending_battle = battle
+}
+/// Both may wait. Then the camera ends where the player has sent it, as in the Rust app, which goes to the battle first.
+fn FindBox.take_wish(mut own: FindBox, basis: map.world.Basis, camera_x: f32, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<CameraWish> needs { sys.maths.C } {
+    let battle = own.take_battle(basis, attacker_of)
+    let target = std.mem.replace(mut own.pending, .None)
+    let place: Option<[f32; 2]> = if target is .Some(sought) { place_of_target(basis, sought) } else { .None }
+    let width = basis.size().x()
+    if place is .Some(at) { return .Some(CameraWish { notches: 0, center: nearest_turn(at, camera_x, width), height: .Some(0.0) }) }
+    if battle is .Some(at) { .Some(CameraWish { notches: 0, center: nearest_turn(at, camera_x, width), height: .Some(BATTLE_HEIGHT) }) } else { .None }
+}
+/// The point of the map on the turn of the world that is nearest to the camera.
+fn nearest_turn(at: [f32; 2], camera_x: f32, width: f32) -> [f32; 2] { [at[0] + ((camera_x - at[0]) / width).round() * width, at[1]] }
+priv fn place_of_target(basis: map.world.Basis, target: FindTarget) -> Option<[f32; 2]> {
+    match target {
+        .Country(capital) => middle_of_state(basis, capital?)
+        .State(state) => middle_of_state(basis, state)
+        .Province(province) => basis.geometry.centroid(province)
+    }
+}
+priv fn middle_of_state(basis: map.world.Basis, state: u32) -> Option<[f32; 2]> {
+    let at = (try basis.centers.get(state)).ok()?
+    .Some([at[0].to_f32(), at[1].to_f32()])
+}
+/// The place of the battle that waits. It goes on waiting while nobody knows from where it is attacked.
+priv fn FindBox.take_battle(mut own: FindBox, basis: map.world.Basis, attacker_of: (u64) -> Option<Option<(u32, u32)>>) -> Option<[f32; 2]> needs { sys.maths.C } {
+    let battle = own.pending_battle?
+    let place: Option<[f32; 3]> = .None
+    if battle.is_naval { place = basis.stacks.at(battle.province, map.base.STANDSTILL) } else {
+        let attacker = attacker_of(battle.battle)?
+        if (try map.counters.land.battle_place(basis, battle.province, attacker)) is .Ok(own_place) { place = .Some(own_place.at) }
+    }
+    own.pending_battle = .None
+    if place is .Some(at) { .Some([at[0], at[2]]) } else { basis.geometry.centroid(battle.province) }
+}

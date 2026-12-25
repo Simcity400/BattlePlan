@@ -1,0 +1,388 @@
+/// The small map in the corner: the frame of the camera on the picture of the world, the tab that slides it away, and the two pings (Rust: `minimap.rs` of `viewer-combat` and of the viewer).
+namespace map.windows.controls
+
+const HANDLE: str = "handle"
+priv const WORLD_PICTURE: str = "worldmap_bg"
+priv const BORDER: str = "border_container"
+priv const OFFENSIVE: str = "offensive_ping"
+priv const DEFENSIVE: str = "defensive_ping"
+/// The lines of the camera's frame, in the order of `CameraFrame`.
+priv const FRAME_LINES: [str; 7] = ["camera_quad_left", "camera_quad_right", "camera_quad_top", "camera_quad_bottom", "camera_quad_wrap", "camera_quad_wrap_top", "camera_quad_wrap_bottom"]
+priv const NO_PINGS: str = "the recording holds no pings, so the pinged handle and the ping circle never show"
+
+/// How long the small map slides, in seconds, and how far, in pixels.
+@derive(Copy, Eq)
+struct SlideRules { duration: f32, shift: i32 }
+fn SlideRules.read(defines: content.defines_values.Defines) -> SlideRules fails { content.Failure } {
+    let duration = defines.number("NInterface", "MINIMAP_TOGGLE_DURATION")?.to_f32()
+    let shift = defines.number("NInterface", "MINIMAP_TOGGLE_SHIFT")?
+    if !(duration.is_finite() && duration > 0.0f32) { fail content.Failure.content("NDefines.NInterface.MINIMAP_TOGGLE_DURATION is not a positive duration") }
+    SlideRules { duration, shift: shift.to_i32() }
+}
+
+/// The game's movement that slows down: how far something has come after a part of its time.
+fn slowing(part: f32) -> f32 needs { sys.maths.C } { (1.0f32 - sys.maths.C.pow(part * 4.0f32 + 1.0f32, -2.0f32)) * (1.0f32 / (1.0f32 - sys.maths.C.pow(5.0f32, -2.0f32))) }
+
+/// Whether the small map is out, and since when it slides there.
+@derive(Copy, Eq)
+struct SlideState { is_open: bool, start: Option<f32> }
+fn SlideState.new() -> SlideState { SlideState { is_open: true, start: .None } }
+/// Turns round. Halfway it goes on from where it is.
+fn SlideState.toggle(mut own: SlideState, now: f32, duration: f32) needs { sys.maths.C } {
+    let left: f32 = 0.0
+    if own.start is .Some(start) { left = 1.0f32 - slowing(((now - start) / duration).max(0.0f32).min(1.0f32)) }
+    own.is_open = !own.is_open
+    left = left.max(0.0f32).min(1.0f32)
+    let root = (1.0f32 - left / (1.0f32 / (1.0f32 - sys.maths.C.pow(5.0f32, -2.0f32)))).sqrt()
+    own.start = .Some(now - (1.0f32 / root - 1.0f32) * 0.25f32 * duration)
+}
+/// How many pixels it is pushed to the side now.
+fn SlideState.offset(mut own: SlideState, now: f32, rules: SlideRules) -> i32 needs { sys.maths.C } {
+    let rest: i32 = if own.is_open { 0 } else { rules.shift }
+    let .Some(start) = own.start else { return rest }
+    let part = (now - start) / rules.duration
+    if part >= 1.0f32 {
+        own.start = .None
+        return rest
+    }
+    let come = slowing(part)
+    (if own.is_open { (1.0f32 - come) * rules.shift.to_f32() } else { rules.shift.to_f32() * come }).to_i32()
+}
+
+/// A line of the camera's frame: its middle and its length.
+@derive(Copy, Eq)
+struct FrameLine { at: [i32; 2], length: i32 }
+/// Left, right, top and bottom, then the three that show on the other end of the world: the side that lies beyond, top and bottom.
+@derive(Copy, Eq)
+struct CameraFrame { lines: [FrameLine; 7] }
+
+/// The camera's frame on the picture of the world. `ground` is where the corners and the middle of the camera's picture lie on the water, `image` the picture of the world in its window. None: the camera looks along
+/// the ground.
+@overflow(wrap)
+fn camera_frame(ground: [[f32; 2]; 5], land: [i32; 2], image: [i32; 4]) -> Option<CameraFrame> {
+    let (top_left, top_right, bottom_left, bottom_right, middle) = (ground[0], ground[1], ground[2], ground[3], ground[4])
+    let top = (top_left[1] + top_right[1]) * 0.5f32
+    let bottom = (bottom_left[1] + bottom_right[1]) * 0.5f32
+    let left = (bottom_left[0] + top_left[0]) * 0.5f32
+    let right = (bottom_right[0] + top_right[0]) * 0.5f32
+    let depth = top - bottom
+    if depth.abs() < 0.1f32 { return .None }
+    let (y, w, h) = (image[1], image[2], image[3])
+    let (x0, middle_y) = (across(left, land, image), down(middle[1], land, image))
+    let x1 = (across(right, land, image).to_f32() - 1.0f32).to_i32()
+    let middle_x = across(middle[0], land, image)
+    let y0 = down(top, land, image)
+    let y1 = (down(bottom, land, image).to_f32() - 1.0f32).to_i32()
+    let least = ((right - left) * 6.0f32 / depth).to_i32()
+    if y1 - y0 < 6 {
+        let more = (y0 - y1) + 6
+        y0 = y0 - more / 2
+        y1 = (y1 - more / 2) + more
+    }
+    if x1 - x0 < least {
+        let more = (x0 - x1) + least
+        x0 = x0 - more / 2
+        x1 = (x1 - more / 2) + more
+    }
+    let (shown_top, shown_bottom) = (std.num.max(y0, y), std.num.min(y1, h + y - 2))
+    let (height, width) = (y1 - y0, x1 - x0)
+    // On which side the frame goes on at the other end of the world.
+    let (beyond, shift) = if left >= 0.0f32 { (x1 - w, 0 - w) } else { (x0 + w, w) }
+    .Some(CameraFrame { lines: [
+        FrameLine { at: [x0, middle_y], length: height }
+        FrameLine { at: [x1, middle_y], length: height }
+        FrameLine { at: [middle_x, shown_top], length: width }
+        FrameLine { at: [middle_x, shown_bottom], length: width }
+        FrameLine { at: [beyond, middle_y], length: height }
+        FrameLine { at: [middle_x + shift, shown_top], length: width }
+        FrameLine { at: [middle_x + shift, shown_bottom], length: width }
+    ] })
+}
+priv fn across(world: f32, land: [i32; 2], image: [i32; 4]) -> i32 { (world / land[0].to_f32() * image[2].to_f32() + image[0].to_f32()).round().to_i32() }
+priv fn down(world: f32, land: [i32; 2], image: [i32; 4]) -> i32 { ((1.0f32 - world / land[1].to_f32()) * image[3].to_f32() + image[1].to_f32()).round().to_i32() }
+
+/// The point of the map under a point of the picture of the world, `image` on the screen. None: there is no picture.
+fn world_point(point: [f32; 2], image: [i32; 4], land: [i32; 2]) -> Option<[f32; 2]> {
+    if image[2] <= 0 || image[3] <= 0 || !point[0].is_finite() || !point[1].is_finite() { return .None }
+    let u = (point[0].to_i32().to_f32() - image[0].to_f32()) / image[2].to_f32()
+    let v = 1.0f32 - (point[1].to_i32().to_f32() - image[1].to_f32()) / image[3].to_f32()
+    while u < 0.0f32 { u = u + 1.0f32 }
+    while u > 1.0f32 { u = u - 1.0f32 }
+    .Some([land[0].to_f32() * u, land[1].to_f32() * v.max(0.0f32).min(1.0f32)])
+}
+
+/// Whether a small map of this size is too large for the screen to stay out by itself.
+fn crowds(size: [i32; 2], view_: [i32; 2]) -> bool { size[0].to_i64() * 2 > view_[0].to_i64() || size[1].to_i64() * 3 > view_[1].to_i64() }
+/// Whether a rectangle reaches into the corner that it takes.
+fn meets_corner(rect: [f32; 4], size: [i32; 2], view_: [i32; 2]) -> bool {
+    let (left, top) = ((view_[0] - size[0]).to_f32(), (view_[1] - size[1]).to_f32())
+    rect[2] > 0.0f32 && rect[3] > 0.0f32 && rect[0] + rect[2] > left && rect[1] + rect[3] > top && rect[0] < view_[0].to_f32() && rect[1] < view_[1].to_f32()
+}
+
+/// Which ping a press would put: the chosen one, or by control and alt one of the two, with shift the offensive one. None: none.
+fn ping_of(armed: Option<Ping>, keys: HeldKeys) -> Option<Ping> {
+    if !(keys.ctrl && keys.alt) && armed is .None { return .None }
+    .Some(if armed == .Some(.Offensive) || keys.shift { .Offensive } else { .Defensive })
+}
+
+/// What the small map's window was written with. The same means the same values.
+@derive(Copy, Eq)
+priv struct MapShown { frame: Option<CameraFrame>, slide: i32, ping: Option<Ping> }
+
+/// The small map of one view.
+struct SmallMap {
+    /// The window, one or none.
+    board: Vec<Board>
+    /// The texts of its hovers, by the element: the title, and what comes later. Made once a window.
+    hovers: Vec<(str, Option<str>, Option<str>)>
+    slide: SlideState
+    /// Presses of the tab that the next picture carries out, as if they had come in the last one.
+    turns: u64
+    /// Whether the player has moved it once: from then on it stays where he put it.
+    is_chosen: bool
+    /// The corner that it was laid to rest for, and whether a window lay there.
+    rested: Option<([i32; 2], bool)>
+    armed: Option<Ping>
+    ping: Option<Ping>
+    is_dragging: bool
+    /// Whether the press that is held now has put a ping.
+    is_pinging: bool
+    /// The picture of the world within the window, for the art that it was measured with, and on the screen.
+    picture: Option<[i32; 4]>
+    measured: Option<u64>
+    image: Option<[i32; 4]>
+    /// The camera that the frame was made for. A picture without a camera leaves the frame as it was.
+    camera: Option<(map.base.Camera, [u32; 2])>
+    frame: Option<CameraFrame>
+    shown: Option<MapShown>
+    values: map.windows.land_combat.host.Values
+    placed: Vec<Placed>
+    /// What the window could not show, what was missing for its place and for its hovers, and what the picture of the world lacks.
+    refused: std.BTreeMap<str, u64>
+    place_refused: std.BTreeMap<str, u64>
+    word_refused: std.BTreeMap<str, u64>
+    made_refused: std.BTreeMap<str, u64>
+}
+fn SmallMap.new() -> SmallMap {
+    SmallMap {
+        board: [], hovers: [], slide: SlideState.new(), turns: 0, is_chosen: false, rested: .None, armed: .None, ping: .None, is_dragging: false, is_pinging: false, picture: .None, measured: .None, image: .None, camera: .None
+        frame: .None, shown: .None, values: map.windows.land_combat.host.Values.new(), placed: [], refused: std.BTreeMap.new(), place_refused: std.BTreeMap.new(), word_refused: std.BTreeMap.new(), made_refused: std.BTreeMap.new()
+    }
+}
+/// Forgets the window, not what the player has done: another screen or another interface.
+fn SmallMap.forget(mut own: SmallMap) {
+    own.board = []
+    own.shown = .None
+    own.measured = .None
+    own.picture = .None
+    own.image = .None
+    own.placed = []
+}
+fn SmallMap.is_holding(own: SmallMap) -> bool { own.is_dragging || own.board.any({ board => board.window.is_holding() }) }
+fn SmallMap.is_active(own: SmallMap) -> bool { own.turns > 0 || own.slide.start is .Some(_) || own.board.any({ board => board.window.is_active() }) }
+fn SmallMap.arm(mut own: SmallMap, ping: Ping) { own.armed = .Some(ping) }
+/// The tab was pressed. The next picture turns it round, because only that one has the clock and the mathematics at hand.
+fn SmallMap.turn(mut own: SmallMap) {
+    own.is_chosen = true
+    own.turns = own.turns + 1
+}
+
+/// The button went down or up over a control of the last picture, or over none. True: a ping was put on the map, and the press is no click.
+fn SmallMap.press(mut own: SmallMap, over: Option<Control>, press: MapPress, has_pings: bool) -> bool {
+    if !press.is_down {
+        own.is_dragging = false
+        return std.mem.replace(mut own.is_pinging, false)
+    }
+    let ping = ping_of(own.armed, press.keys)
+    match over {
+        .Some(control) => if control is .Minimap(.World) { if ping is .Some(_) { own.armed = .None } else { own.is_dragging = true } }
+        .None => if has_pings && press.is_free && ping is .Some(_) {
+            own.armed = .None
+            own.is_pinging = true
+        }
+    }
+    false
+}
+
+/// Lets the window rest where the player has not moved it: out, unless it is too large for the screen or meets the open window. `beside` is how far the larger bar pushes it.
+priv fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32; 2], beside: f32, window: Option<view map.windows.land_combat.host.Footprint>) {
+    if own.is_chosen { return }
+    let size: [i32; 2] = [view_[0] - frame.at[0] - beside.round().to_i32(), view_[1] - frame.at[1]]
+    let is_met = match window { .Some(ground) => ground.any({ rect => meets_corner(rect, size, view_) }), .None => false }
+    if own.rested == .Some((size, is_met)) { return }
+    own.slide = SlideState { is_open: !crowds(size, view_) && !is_met, start: .None }
+    own.rested = .Some((size, is_met))
+}
+
+/// Lays it out. `beside` is how far the larger bar pushes it. True when it has to be painted anew. `is_mine` says of a point whether nothing of the bar and the search lies over it.
+fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, last_time: f32, beside: f32, is_mine: ([f32; 2]) -> bool, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let view_ = whole(now.extent)
+    let is_new = own.board.is_empty()
+    if is_new {
+        match move (try Board.open(now.given, SMALL_MAP_WINDOW, view_, 0, mut walk, map_control)) {
+            .Ok(board) => own.board = [move board]
+            .Err(refusal) => {
+                let was_there = !own.placed.is_empty()
+                own.placed = []
+                own.image = .None
+                own.refused = std.BTreeMap.new()
+                own.refused.insert(refusal.why, 1)
+                return was_there
+            }
+        }
+        own.write_hovers(given.world.basis().texts)
+    }
+    let frame = own.board[0].frame
+    own.place_refused = std.BTreeMap.new()
+    own.rest(frame, view_, beside, given.window)
+    let slide: i32 = 0
+    match slide_rules(given.world) {
+        .Ok(rules) => {
+            for _ in 0..own.turns { own.slide.toggle(last_time, rules.duration) }
+            slide = own.slide.offset(now.time, rules)
+        }
+        .Err(why) => { own.place_refused.insert("its slide is withheld: $why", 1) }
+    }
+    own.turns = 0
+    slide = slide + beside.round().to_i32()
+    own.measure(now, mut walk)
+    own.follow_camera(given)
+    let shown = MapShown { frame: own.frame, slide, ping: own.ping }
+    let is_other = own.shown != .Some(shown)
+    if is_other {
+        own.shown = .Some(shown)
+        own.board[0].version += 1
+        own.write()
+    }
+    let origin: [i32; 2] = [frame.at[0] + slide, frame.at[1]]
+    let is_moved = own.board[0].window.position() != origin
+    own.board[0].window.place_at(origin)
+    let input: Option<map.gui.files.PointerInput> = .None
+    if now.input is .Some(pointer) { input = .Some(pointer.filter(is_mine)) }
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let is_fresh = own.board[0].show(now, input, own.values, [], mut walk, mut refused)
+    if is_fresh || is_new { own.refused = move refused }
+    if is_fresh || is_new || is_moved { own.place(origin) }
+    is_fresh || is_new || is_moved
+}
+priv fn slide_rules(world: map.world.World) -> Result<SlideRules, str> {
+    let part = world.controls() catch { map.hour.Withheld { why } => return .Err(why.clone()) }
+    match part.slide { .Ok(rules) => .Ok(rules), .Err(why) => .Err(why.clone()) }
+}
+priv fn map_control(path: str) -> Option<Control> {
+    let name = last_name(path)
+    if name == HANDLE { .Some(.Minimap(.Handle)) } else if name == OFFENSIVE { .Some(.Minimap(.OffensivePing)) } else if name == DEFENSIVE { .Some(.Minimap(.DefensivePing)) } else { .None }
+}
+
+/// How large the picture of the world is. Asked once for the art that is there: a picture that is still read has no size yet.
+priv fn SmallMap.measure(mut own: SmallMap, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) {
+    if own.measured == .Some(now.art_stamp) { return }
+    own.measured = .Some(now.art_stamp)
+    own.made_refused = std.BTreeMap.new()
+    own.made_refused.insert(NO_PINGS, 1)
+    let before = own.picture
+    own.picture = .None
+    let window: view map.gui.files.Window = own.board[0].window.window()
+    let .Some(world) = window.named_path(WORLD_PICTURE) else {
+        own.made_refused.insert("$SMALL_MAP_WINDOW has no $WORLD_PICTURE", 1)
+        return
+    }
+    let element = window.element(world)
+    let sprite: Vec<u8> = if element.button() is .Some(button) { button.sprite.clone() } else if element.icon() is .Some(icon) { icon.sprite.clone() } else { [] }
+    if !sprite.is_empty() && missing_art(now.given.pictures.art, sprite) is .Some(why) {
+        own.made_refused.insert("the world picture ${std.text.from_utf8_lossy(sprite)}, art from the current installation, $why; the minimap shows its frame without it", 1)
+    }
+    let at: [i32; 2] = if element.icon() is .Some(icon) { [icon.position[0].to_i32(), icon.position[1].to_i32()] } else { [0, 0] }
+    match (try own.board[0].window.instance().drawable_extent(now.given, window, world, mut walk)) {
+        .Ok(.Some(size)) => own.picture = .Some([at[0], at[1], size[0], size[1]])
+        .Ok(.None) => ()
+        .Err(refusals) => map.gui.sprites.count_refused(mut own.made_refused, WORLD_PICTURE, refusals.all)
+    }
+    if own.picture == before { return }
+    own.camera = .None
+    if own.picture is .Some(picture) { own.cut_border(now, picture, mut walk) }
+}
+/// Why a sprite of the interface has no picture. One that is still read counts as there.
+priv fn missing_art(art: map.gui.sprites.Art, name: [u8]) -> Option<str> {
+    let .Some(sprite) = art.find(name) else { return .Some("is not declared") }
+    if art.sprite(sprite) is .Some(info) { info.missing.clone() } else { .None }
+}
+/// The camera's frame is drawn within the picture of the world only.
+priv fn SmallMap.cut_border(mut own: SmallMap, now: map.windows.land_combat.host.WindowPicture, picture: [i32; 4], mut walk: map.gui.files.Walk) {
+    let .Some(border) = own.board[0].window.window().named_path(BORDER) else { return }
+    let refused: Vec<map.gui.files.Refusal> = []
+    own.board[0].window.with_instance({ mut instance, window =>
+        if (try instance.set_size(now.given, window, border, [picture[2], picture[3]], mut walk)) is .Err(refusals) { for one in refusals.all { refused.push(one.clone()) } }
+        instance.control(window, border, { mut control => control.clip = .Some([picture[0], picture[1], picture[0] + picture[2], picture[1] + picture[3]]) })
+    })
+    map.gui.sprites.count_refused(mut own.made_refused, BORDER, refused)
+}
+/// The frame for where the camera looks. Without a camera, or when it looks along the ground, the last one stays.
+priv fn SmallMap.follow_camera(mut own: SmallMap, given: ControlsGiven) needs { sys.maths.C } {
+    let (.Some(camera), .Some(picture)) = (given.camera, own.picture) else { return }
+    if own.camera == .Some((camera, given.size)) && own.shown is .Some(_) { return }
+    own.camera = .Some((camera, given.size))
+    let land = given.world.basis().size()
+    if camera_frame(map.base.water_footprint(camera, given.size), [land.width.to_i32(), land.height.to_i32()], picture) is .Some(frame) { own.frame = .Some(frame) }
+}
+
+/// The hovers in the game's words. One that is missing is told and left out.
+priv fn SmallMap.write_hovers(mut own: SmallMap, texts: content.texts.localisation.Localisation) {
+    own.hovers = []
+    own.word_refused = std.BTreeMap.new()
+    for (name, title, later) in [
+        (HANDLE, "SEND_MINIMAP_HANDLE_TITLE", ""), (OFFENSIVE, "SEND_OFFENSIVE_PING_MINIMAP_TITLE", "SEND_OFFENSIVE_PING_MINIMAP_DESCRIPTION")
+        (DEFENSIVE, "SEND_DEFENSIVE_PING_MINIMAP_TITLE", "SEND_DEFENSIVE_PING_MINIMAP_DESCRIPTION")
+    ] {
+        let own_later: Option<str> = if later.is_empty() { .None } else { text_or_told(texts, later, mut own.word_refused) }
+        own.hovers.push((name.clone(), text_or_told(texts, title, mut own.word_refused), own_later))
+    }
+}
+/// A text of the game that is no empty one. Why there is none is counted.
+fn text_or_told(texts: content.texts.localisation.Localisation, key: str, mut refused: std.BTreeMap<str, u64>) -> Option<str> {
+    let text = map.base.localised(texts, key, []) catch {
+        content.Refused { why } => {
+            refused.insert(why.clone(), 1)
+            return .None
+        }
+    }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// What the window says of its elements.
+priv fn SmallMap.write(mut own: SmallMap) {
+    let values = map.windows.land_combat.host.Values.new()
+    values.hide("handle_pinged")
+    values.hide("$BORDER/circle")
+    for (name, title, later) in own.hovers {
+        let frame: Option<u32> = if name == HANDLE { .None } else { .Some(if own.ping == .Some(if name == OFFENSIVE { .Offensive } else { .Defensive }) { 1 } else { 0 }) }
+        values.put(name, map.windows.land_combat.host.Widget {
+            frame, tooltip: title.clone(), tooltip_description: later.clone(), hover_owned: true
+            // Above the element, as the game has it.
+            tooltip_anchor: .Authored(content.gui.native.TooltipAnchor { set: true, x: 0, y: -90, relative: true, below: true })
+        })
+    }
+    for at in 0..FRAME_LINES.len() {
+        let path = "$BORDER/${FRAME_LINES[at]}"
+        match own.frame {
+            .Some(frame) => {
+                let line = frame.lines[at]
+                values.put(path, map.windows.land_combat.host.Widget { offset: [line.at[0].to_f32(), line.at[1].to_f32()], stretch: .Some(line.length.to_f32() * 0.5f32) })
+            }
+            .None => values.hide(path)
+        }
+    }
+    own.values = move values
+}
+/// Where its controls lie: the picture of the world under the three buttons.
+priv fn SmallMap.place(mut own: SmallMap, origin: [i32; 2]) {
+    own.placed = []
+    own.image = .None
+    if own.board[0].window.instance().layout() is .None { return }
+    if own.picture is .Some(picture) {
+        let image: [i32; 4] = [origin[0] + picture[0], origin[1] + picture[1], picture[2], picture[3]]
+        own.image = .Some(image)
+        own.placed.push(Placed.plain(.Minimap(.World), [image[0].to_f32(), image[1].to_f32(), image[2].to_f32(), image[3].to_f32()]))
+    }
+    own.board[0].place_buttons(mut own.placed)
+}

@@ -22,6 +22,89 @@ pub const SEARCH_READS: [record.derive.Reads; 2] = [
     record.derive.Reads { table: .Politics, columns: "capital" }
 ]
 
+priv const UNFOLDED_QUERY: str = "the query holds a letter outside ASCII, and the game's accent folding table is withheld"
+const UNFOLDED_NAMES: str = "names holding letters outside ASCII are left out of the results, as the game's accent folding table is withheld"
+const TOWNS_NOT_DRAWN: str = "victory points are left out: the map's labels have not been laid out for the viewing country"
+const TOWNS_LOADING: str = "victory points are loading: the map's labels have not been laid out for this hour yet"
+
+/// Where a name lies.
+@derive(Copy, Eq)
+enum FindTarget {
+    /// A country lies at its capital, if it has one.
+    Country(Option<u32>)
+    State(u32)
+    Province(u32)
+}
+/// Something that can be found: by its name, or by its tag or number, and how the list shows it.
+struct FindEntry {
+    name: str
+    display: str
+    target: FindTarget
+    /// Both as the game compares them. None: a letter of it is not known to the game's table.
+    folded: Option<[Vec<u8>; 2]>
+}
+
+/// A text as the game compares it: small letters without marks. None: it has letters outside ASCII, and nobody knows what the game makes of them.
+fn folded(text: str, table: Result<exe.folding.Table, str>) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    for letter in text.chars() {
+        let code: u32 = letter
+        if code < 0x80 {
+            out.push(std.text.ascii_lower(code.to_u8()))
+            continue
+        }
+        match table {
+            .Ok(letters) => if letters.letter(code) is .Some(plain) {
+                out.push(std.text.ascii_lower(plain))
+                continue
+            }
+            .Err(_) => if std.text.is_alphabetic(std.text.Char(letter)) { return .None }
+        }
+        let own = ""
+        own.push_char(std.text.Char(letter))
+        for at in 0..own.len() { out.push(own.byte(at)) }
+    }
+    .Some(out)
+}
+fn FindEntry.of(name: str, secondary: str, display: str, target: FindTarget, table: Result<exe.folding.Table, str>) -> FindEntry {
+    let both: Option<[Vec<u8>; 2]> = .None
+    if folded(name, table) is .Some(first) && folded(secondary, table) is .Some(second) { both = .Some([first, second]) }
+    FindEntry { name: name.clone(), display: display.clone(), target, folded: both }
+}
+
+/// Where a text begins in another one.
+fn place_of(text: [u8], sought: [u8]) -> Option<u64> {
+    if sought.is_empty() { return .Some(0) }
+    if text.len() < sought.len() { return .None }
+    for at in 0..text.len() - sought.len() + 1 { if text[at] == sought[0] && text[at..at + sought.len()] == sought { return .Some(at) } }
+    .None
+}
+/// Whether the game looks for so little: from two letters on, or one digit.
+fn is_long_enough(query: str) -> bool { query.len() >= 2 || query.len() == 1 && query.byte(0) >= '0' && query.byte(0) <= '9' }
+/// The places of all that hold the query, first those that hold it nearest to their beginning. Of equal ones the first stays first. `entries` lie behind each other as one list.
+fn found_in(entries: [[FindEntry]], query: str, table: Result<exe.folding.Table, str>) -> Vec<(u64, u64)> fails { content.Refused } {
+    if !is_long_enough(query) { return [] }
+    let .Some(sought) = folded(query, table) else { fail content.Refused { why: UNFOLDED_QUERY } }
+    let found: Vec<(u64, u64, u64)> = []
+    for list in 0..entries.len() {
+        for at in 0..entries[list].len() {
+            let own: view FindEntry = entries[list][at]
+            match own.folded {
+                .Some(both) => if place_of(both[0], sought) ?? place_of(both[1], sought) is .Some(place) { found.push((place, list, at)) }
+                .None => ()
+            }
+        }
+    }
+    found.sort_by_key { own => own.0 }
+    [(own.1, own.2) for own in found]
+}
+/// How many of them the search never finds.
+fn unfolded_among(entries: [FindEntry]) -> u64 {
+    let count: u64 = 0
+    for own in entries { if own.folded is .None { count += 1 } }
+    count
+}
+
 /// Countries with land and states at an hour, by the names that the game shows, and where each lies. The towns come with each picture from `ControlsGiven.towns`: they are put to these when the labels are
 /// others and the search is open.
 pub struct SearchIndex {
@@ -30,6 +113,13 @@ pub struct SearchIndex {
     pub viewer: u32
     /// The hours in which none of these names changes: one index serves them all.
     pub held: record.hour.Held
+    entries: Vec<FindEntry>
+    /// The capital of the country that looks.
+    capital: Option<u32>
+    letters: Result<exe.folding.Table, str>
+    /// What was left out and why, with how often, and why there are no names at all.
+    refused: std.BTreeMap<str, u64>
+    error: Option<str>
 }
 
 /// Reads them. It never fails: a country or a state that has no name is left out, and the report says why.
@@ -39,4 +129,85 @@ pub struct SearchIndex {
 /// ```blood
 /// if own.wants_names(at, viewer.ours) { own.offer_names(SearchIndex.read(given)) }      // the read on the thread, the offer between two pictures
 /// ```
-pub fn SearchIndex.read(given: SearchGiven) -> SearchIndex needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn SearchIndex.read(given: SearchGiven) -> SearchIndex needs { record.file.Reading, std.tasks.Tasks } {
+    let asked: Vec<record.derive.Reads> = SEARCH_READS.to_vec()
+    for own in record.derive.names.READS { asked.push(own) }
+    let (frame, held) = record.derive.read_frame(given.on, given.kept, asked, given.moment.at)
+    let letters: Result<exe.folding.Table, str> = match given.folding { .Ok(table) => .Ok(table.to_owned()), .Err(why) => .Err(why.to_owned()) }
+    let index = SearchIndex { at: given.moment.at, viewer: given.viewer.ours, held, entries: [], capital: .None, letters, refused: std.BTreeMap.new(), error: .None }
+    if index.fill(given.world, frame, given.flags) is .Some(why) {
+        index.entries = []
+        index.error = .Some(why)
+    }
+    index
+}
+/// Why there are no names at all, or none.
+fn SearchIndex.fill(mut index: SearchIndex, world: map.world.World, frame: record.derive.Frame, flags: map.gui.sprites.Flags) -> Option<str> {
+    let read = try index.countries_and_states(world, frame, map.windows.land_combat.host.FlagKeys.read(frame, flags))
+    if read is .Err(refusal) { return .Some(refusal.why.clone()) }
+    match (try viewing_capital(frame, index.viewer)) { .Ok(capital) => index.capital = capital, .Err(refusal) => return .Some(refusal.why.clone()) }
+    if index.letters is .Err(why) { index.refused.insert(why.clone(), 1) }
+    .None
+}
+/// Countries by their numbers, then states by theirs (Rust: `countries_and_states`).
+priv fn SearchIndex.countries_and_states(mut index: SearchIndex, world: map.world.World, frame: record.derive.Frame, flags: map.windows.land_combat.host.FlagKeys) fails { content.Refused } {
+    let countries = map.cards.told(try frame.complete<record.tables.domains.world.CountryRow>())?
+    let states = map.cards.told(try frame.complete<record.tables.domains.world.StateRow>())?
+    let politics = map.cards.told(try frame.complete<record.tables.domains.politics.PoliticsRow>())?
+    let basis = world.basis()
+    let owners: Set<u32> = Set.new()
+    for state in states { let _ = owners.insert(state.owner) }
+    let capitals: Map<u32, u32> = Map.new()
+    for row in politics { if row.capital > 0 { capitals.insert(row.country, row.capital.to_u32()) } }
+    let naming = map.cards.CountryWords.new()
+    // The rows come by their numbers.
+    for country in countries {
+        if country.id == 0 || !owners.contains(country.id) { continue }
+        let tag = std.text.from_utf8_lossy(country.tag)
+        match (try naming.name(frame, basis.texts, country.canonical_slot)) {
+            .Err(refusal) => index.leave_out("country $tag is left out: ${refusal.why}")
+            .Ok(own) => match (try flags.key(country.id)) {
+                .Err(refusal) => index.leave_out("country $tag is left out: ${refusal.why}")
+                .Ok(flag) => index.entries.push(FindEntry.of(own, tag, "${map.windows.land_combat.host.flag_in_text(flag)} $own", .Country(capitals.get_cloned(country.id)), index.letters))
+            }
+        }
+    }
+    let words = map.windows.land_combat.texts.Wording.bare(basis.texts)
+    for state in states {
+        let key: Result<str, str> = match basis.states.get(state.id) {
+            .Some(file) => match file.name_key { .Ok(own) => .Ok(own.clone()), .Err(why) => .Err(why.clone()) }
+            .None => .Err("the state has no content definition")
+        }
+        let names = map.windows.land_combat.texts.StateNames { id: state.id, custom: state.custom_name.clone(), owner: state.owner_name.clone(), recorded_language: basis.language.clone(), key }
+        match (try map.windows.land_combat.texts.state_text(words, names)) {
+            .Ok(name) => index.entries.push(FindEntry.of(name, "${state.id}", name, .State(state.id), index.letters))
+            .Err(refusal) => index.leave_out("state ${state.id} is left out: ${refusal.why}")
+        }
+    }
+}
+priv fn SearchIndex.leave_out(mut index: SearchIndex, why: str) { map.gui.sprites.count_note(mut index.refused, why, 1) }
+
+/// The mark of a town in a text, by its frame from 1 on.
+fn town_icon(frame: i32) -> str { "\u{13}onmap_victorypoints_strip|$frame" }
+/// The towns of the hour on the screen, with what of them is left out (Rust: `victory_point_entries`).
+fn town_entries(world: map.world.World, towns: map.names.Labels, table: Result<exe.folding.Table, str>, mut refused: std.BTreeMap<str, u64>) -> Vec<FindEntry> {
+    let out: Vec<FindEntry> = []
+    let icons = world.ground_icons() catch {
+        map.hour.Withheld { why } => {
+            refused.insert("victory points are left out: $why", 1)
+            return out
+        }
+    }
+    for place in towns.places {
+        if place.victory_points < 1 { continue }
+        match towns.name(place) {
+            .Text(name) => if !name.is_empty() {
+                // A capital shows as a town here too.
+                out.push(FindEntry.of(name, "", "${town_icon(icons.labels.frame(false, place.victory_points, place.side))} $name", .Province(place.province), table))
+            }
+            .Nothing => ()
+            .Refused(reason) => map.gui.sprites.count_note(mut refused, "province ${place.province} is left out: $reason", 1)
+        }
+    }
+    out
+}

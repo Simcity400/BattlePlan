@@ -1,15 +1,15 @@
 /// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
 namespace map.windows.controls
 
-/// Whether the bodies are written. Until then the examples are compiled and not run.
-priv fn are_written() -> bool { false }
+/// The examples need a whole world with its pictures, which no unit test has: they are compiled and not run. Whole windows are compared with the Rust app's in apps/parity/M21.
+priv fn has_a_world() -> bool { false }
 
 /// A picture, as M23 makes it.
 priv fn picture_example(mut own: ControlsView, given: ControlsGiven, pointer: MapPointer, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> (u64, Vec<ControlAct>) needs { sys.maths.C, sys.maths.C64 } {
     let steps: u32 = 0
     let answer = own.pointer(given, pointer)
     if answer.wish is .Some(wish) { steps += wish.notches.unsigned_abs() }
-    if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some(.Some(11)) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
+    if own.take_wish(given.world, 100.0, { battle => if battle == 7 { .Some(.Some((11, 9))) } else { .None } }) is .Some(wish) && wish.height is .Some(_) { steps += 1 }
     let is_fresh = own.present(given, now, mut walk)
     let below = own.paint(.BelowWindow, 5, 0, given.stack, art, mut batch)
     // M19's open window lies here.
@@ -21,19 +21,20 @@ priv fn picture_example(mut own: ControlsView, given: ControlsGiven, pointer: Ma
 }
 
 /// What the pointer is on, as M23 shares it out among the windows of the map.
-priv fn under_example(mut own: ControlsView, stack: map.windows.land_combat.host.Stack, at: [f32; 2]) -> Option<str> {
-    if own.takes_wheel(at) || own.is_holding() { return own.highlighted() }
-    let .Some(place) = own.at(at) else { return .None }
+priv fn under_example(mut own: ControlsView, stack: map.windows.land_combat.host.Stack, shown: map.gui.files.Given<map.gui.sprites.WindowArt>, at: [f32; 2]) -> Option<str> {
+    let art = shown.pictures.art
+    if own.takes_wheel(art, at) || own.is_holding() { return own.highlighted() }
+    let .Some(place) = own.at(art, at) else { return .None }
     let pane = own.placed()[place].control.pane()
     if stack.above(.Window, pane) { return .None }
-    own.second_button(.Some(at), true, 3)
+    own.second_button(shown, .Some(at), true, 3)
     .Some(own.placed()[place].control.key())
 }
 
 /// The keyboard, as M23 leads it through M19's `Focus`.
-priv fn keys_example(mut own: ControlsView, given: ControlsGiven, stack: map.windows.land_combat.host.Stack, key: str) -> Vec<map.windows.land_combat.host.Stop> {
+priv fn keys_example(mut own: ControlsView, given: ControlsGiven, stack: map.windows.land_combat.host.Stack, art: map.gui.sprites.Art, key: str) -> Vec<map.windows.land_combat.host.Stop> {
     let placed: Vec<map.windows.land_combat.host.PlacedStop> = []
-    own.stops(mut placed)
+    own.stops(art, mut placed)
     let stops = map.windows.land_combat.host.focus_order(placed, [], stack)
     for stop in mut stops { if stop.target is .Control(name) && Control.of_key(name) is .Some(control) { stop.held = own.held(control) } }
     if Control.of_key(key) is .Some(control) { let _ = own.press(given, control, false) }
@@ -95,14 +96,14 @@ test "the bar has a slot for each of its modes, and no mode twice" {
 
 test "the controls of the map are led like this" {
     provide { sys.maths.C, sys.maths.C64 } {
-        if are_written() {
+        if has_a_world() {
             let (own, walk, batch, stack) = (ControlsView.new(), map.gui.files.Walk.new(), map.gui.sprites.Batch.new(), map.windows.land_combat.host.Stack.new())
             stack.settle({ pane => own.is_open(pane) })
             let nowhere = MapPointer { at: .None, presses: [], is_held: false, keys: HeldKeys { ctrl: false, alt: false, shift: false }, notches: 0 }
             let (sprites, acts) = picture_example(mut own, sys.missing(), nowhere, sys.missing(), mut walk, sys.missing(), mut batch)
             assert sprites > 0 && acts.is_empty()
-            assert under_example(mut own, stack, [10.0, 20.0]) == .None
-            assert !keys_example(mut own, sys.missing(), stack, "slot:2").is_empty()
+            assert under_example(mut own, stack, sys.missing(), [10.0, 20.0]) == .None
+            assert !keys_example(mut own, sys.missing(), stack, sys.missing(), "slot:2").is_empty()
             assert search_example(mut own, sys.missing(), sys.missing(), 3).len() > 0
             let question = Confirmation.new()
             assert question_example(mut question, sys.missing(), mut walk, sys.missing(), mut batch)
