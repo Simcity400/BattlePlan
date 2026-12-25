@@ -15,12 +15,14 @@ struct WorldCountry { slot: u32, key: str, tag: str, shown_tag: str, who: Who }
 /// A country, or whoever else a row is about.
 @derive(Eq)
 pub struct Who { pub name: value.Value<value.Text>, pub paint: Option<widget.core.Paint>, pub art: Option<value.Art> }
+/// Lends what a field may hold. To look into the field itself copies all of it, each time.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
 priv fn Who.unknown(why: str) -> Who { Who { name: value.not_recorded(value.Reason.of(why)), paint: .None, art: .None } }
 fn Who.of(look: facts.rules.Identity) -> Who { Who { name: look.name.clone(), paint: if look.paint is .Some(own) { .Some(paint_of(.Recorded(own))) } else { .None }, art: look.art.clone() } }
 /// The same with the colour that the user chose for this country, by the key of its rows.
 fn Who.painted(who: Who, options: Options, key: str) -> Who {
     let own = who.clone()
-    if options.look.country_colours is .Some(colours) { if widget.core.country_paint(colours, key) is .Some(paint) { own.paint = .Some(paint) } }
+    if lent(options.look.country_colours) is .Some(colours) { if widget.core.country_paint(colours, key) is .Some(paint) { own.paint = .Some(paint) } }
     own
 }
 
@@ -151,7 +153,24 @@ priv fn spans_of(parts: [HeldPart], first: i32, last: i32) -> Vec<HolderSpan> {
 }
 priv const NOBODY_THEN: str = "No country held this on that date, so it is not given to a country."
 priv const MANY_THEN: str = "More than one country held this on that date, so it is not given to one of them."
-/// The country as it was called then: what a line of a chart or a row of a log is named by.
+/// The country that had a slot at an hour, by the name it had when it left the slot, or has at the page's hour if it has not: what a line, a
+/// lane or a row of a log is named by. A country that is called otherwise later on has one name in all of its rows.
+pub fn who_held(on: Ground, slot: u32, hour: i32) -> Who needs { facts.kit.Content } {
+    let tenures: view facts.shared.Tenures = on.tenures
+    if tenures.refused() is .Some(why) { return Who.unknown(why) }
+    let found: Option<u64> = .None
+    for place in tenures.of_slot(slot) {
+        let own: view facts.shared.Tenure = tenures.list()[place.to_u64()]
+        if own.first > hour || own.last < hour || facts.kit.Content.country_from(own.tag, slot, hour, hour) is .None { continue }
+        if found is .Some(_) { return Who.unknown(MANY_THEN) }
+        found = .Some(place.to_u64())
+    }
+    let .Some(at) = found else { return Who.unknown(NOBODY_THEN) }
+    let own: view facts.shared.Tenure = tenures.list()[at]
+    let last = if facts.kit.Content.country_gone_after(own.tag, slot, hour, own.last) is .Some(gone) { gone - 1 } else { own.last }
+    Who.of(facts.kit.Content.country(own.tag, .Some(slot), std.num.max(std.num.min(last, on.hour()), hour)))
+}
+/// The country as it was called at that very hour: for what was said to it then, such as the choices of an event.
 pub fn who_then(tenures: facts.shared.Tenures, slot: u32, hour: i32) -> Who needs { facts.kit.Content } {
     if tenures.refused() is .Some(why) { return Who.unknown(why) }
     let there: Vec<str> = [tag.clone() for tag in tenures.held_at(slot, hour) if facts.kit.Content.country_from(tag, slot, hour, hour) is .Some(_)]
@@ -297,6 +316,8 @@ priv fn Tenancy.add_tag(mut tenancy: Tenancy, stays: [facts.shared.Stay], places
         if at == lines.len() { lines.push((id, [])) }
         lines[at].1.push(place)
     }
+    // By their ids, as Rust has them: the first of a tag's countries is the one that `countries_of` names first.
+    lines.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
     for (id, own) in lines {
         let latest = own[0]
         for place in own { if stays[place].first >= stays[latest].first { latest = place } }

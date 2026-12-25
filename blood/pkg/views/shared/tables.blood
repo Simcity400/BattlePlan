@@ -95,7 +95,7 @@ pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut 
         let row = chosen.rows[place].to_u64()
         let line = widget.table.Line.new(if look.by_country { country_row_key(on.world, answer.keys[row].high.to_u32()) } else { keys[place] })
         line.put(first, if look.by_country { country_cell(on, options, answer.keys[row].high.to_u32()) } else { who_cell(names, place, spots.name, spots.paint, spots.art) })
-        for own in shown { put_cell(own, answer, names, row, place, look.absent, mut line) }
+        for own in shown { put_cell(own.at, own.by, answer, names, row, place, look.absent, mut line) }
         if look.link is .Some(link) {
             let subject_of = link.subject
             if subject_of(line.key) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: link.detail.clone(), name: link.name.clone(), subject }) }
@@ -225,33 +225,34 @@ priv fn shown_rows(on: Ground, options: Options, look: TableLook, shown: [Shown]
     }
     contenders(options, on.world, answer, figures)
 }
-priv fn put_cell(own: Shown, answer: facts.kit.Answer, names: facts.kit.Names, row: u64, place: u64, absent: str, mut line: widget.table.Line) {
-    match own.by {
+/// `into`: the place of the column in the table.
+priv fn put_cell(into: u64, by: Filled, answer: facts.kit.Answer, names: facts.kit.Names, row: u64, place: u64, absent: str, mut line: widget.table.Line) {
+    match by {
         // The table fills in what is not there.
-        .Figure(figure) | .SortKey(figure) => if !answer.is_nothing(figure, row) { line.amount(figure_column_at(own.at), answer.figure(figure, row)) }
+        .Figure(figure) | .SortKey(figure) => if !answer.is_nothing(figure, row) { line.amount(figure_column_at(into), answer.figure(figure, row)) }
         .OutOf { figure, of, tips } => {
             let amount = figure_at(answer, figure, row, absent)
             let whole: Option<value.Value<value.number.Fixed>> = if amount is .Absent { gap: .NotApplicable, .. } { .None } else { .Some(figure_at(answer, of, row, absent)) }
-            let beside: Vec<widget.table.TipLine> = [widget.table.TipLine { restates: .Some(.Column(tip.key.clone())), ..widget.table.TipLine.amount(tip.label, figure_at(answer, tip.place, row, absent), tip.format) } for tip in tips]
-            line.put(figure_column_at(own.at), widget.table.Figure { amount, of: whole, tips: beside })
+            let beside: Vec<widget.table.TipLine> = [widget.table.TipLine { restates: .Some(.Column(tip.key.clone())), ..widget.table.TipLine.amount(tip.label, figure_at(answer, tip.place, row, absent), tip.format) } for tip in tips.view_of()]
+            line.put(figure_column_at(into), widget.table.Figure { amount, of: whole, tips: beside })
         }
         .Words(text) => {
-            let at: widget.table.Col<widget.table.Words> = widget.table.Col { at: own.at }
+            let at: widget.table.Col<widget.table.Words> = widget.table.Col { at: into }
             line.put(at, widget.table.Words { text: text_at(names, text, place, absent) })
         }
         .Status { text, running } => {
-            let at: widget.table.Col<widget.table.Status> = widget.table.Col { at: own.at }
+            let at: widget.table.Col<widget.table.Status> = widget.table.Col { at: into }
             let word = text_at(names, text, place, absent)
             let is_running = if word.measured() is .Some(said) { said.text() == running } else { false }
             line.put(at, widget.table.Status { word, mark: .Dot, tone: if is_running { .Positive } else { .Muted } })
         }
         .Date(figure) => {
-            let at: widget.table.Col<widget.table.Moment> = widget.table.Col { at: own.at }
+            let at: widget.table.Col<widget.table.Moment> = widget.table.Col { at: into }
             line.put(at, widget.table.Moment { hour: figure_at(answer, figure, row, absent) })
         }
-        .Track(figure) => line.put(figure_column_at(own.at), track_cell(figure_at(answer, figure, row, absent)))
+        .Track(figure) => line.put(figure_column_at(into), track_cell(figure_at(answer, figure, row, absent)))
         .Who { name, art } => {
-            let at: widget.table.Col<widget.table.Who> = widget.table.Col { at: own.at }
+            let at: widget.table.Col<widget.table.Who> = widget.table.Col { at: into }
             line.put(at, who_cell(names, place, name, .None, art))
         }
     }
