@@ -6,7 +6,7 @@ typedef struct Hook Hook;
 typedef struct Group Group;
 typedef struct Stretch Stretch;
 typedef struct Thread Thread;
-typedef struct Round { uint32_t purpose, windows_error; uint64_t threads; } Round;
+typedef struct Round { uint32_t purpose, windows_error; uint64_t threads; uint8_t is_told; } Round;
 enum { FAILED = 4, TRAPPED = 6 };
 
 extern uint32_t hooks_held(Hook *hooks, size_t count, Group *groups, size_t families, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);

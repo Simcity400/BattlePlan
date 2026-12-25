@@ -57,9 +57,13 @@ priv fn build_hook(index: u32, name: str, entry: Entry, game: Game, mut hook: co
     Core.bind(index, hook.callable())
 }
 
-/// How long we try when a thread stands in the way. That can only be seen while everybody stands still, so the time begins with the
-/// first stop that wasn't late: what went before says nothing about whoever stands there.
+/// How long we try when a thread stands in the way: when a recording ends, and when it begins, as in Rust. That can only be seen while
+/// everybody stands still, so the time begins with the first stop that wasn't late: what went before says nothing about whoever stands there.
 priv const PATIENCE_MS: u64 = 5000
+priv const PATIENCE_TO_PLACE_MS: u64 = 15_000
+/// So many stops of no length would fit into that. Whoever comes and goes all the time stands in the way at every second look, and is not one
+/// who stays; where a stop takes long (under Proton, publication.blood), a hundred times as long would leave room for only two or three looks.
+priv const TRIES: u64 = 8
 /// How long we try when the game's threads don't stop in time. Then nobody is in the way; the computer has too much to do, and the next
 /// try may find them awake. It is worth waiting for: hooks that can't be taken out keep the DLL in the game until that ends, and no
 /// other may record it. The recorder gives up on us after three minutes without a new line in `progress` (READY_STALL and DONE_STALL
@@ -67,33 +71,41 @@ priv const PATIENCE_MS: u64 = 5000
 priv const BUSY_COMPUTER_MS: u64 = 60_000
 priv const TELL_AGAIN_MS: u64 = 10_000
 
-/// How long one change has been tried, and since when somebody is known to stand in the way.
-priv struct Patience { since: u64, seen: Option<u64> = .None }
-priv fn begin_patience() -> Patience needs { Win } { Patience { since: Win.milliseconds() } }
+/// How long one change has been tried, whether it places hooks, and since when somebody is known to stand in the way.
+priv struct Patience { places: bool, since: u64, seen: Option<u64> = .None }
+priv fn begin_patience(places: bool) -> Patience needs { Win } { Patience { places, since: Win.milliseconds() } }
+priv fn longest_for_somebody(p: Patience) -> u64 { if p.places { PATIENCE_TO_PLACE_MS } else { PATIENCE_MS } }
 /// Asked after a try that failed: whether it was the last. `is_late` when it was because the threads didn't stop in time.
 priv fn is_out_of(mut p: Patience, is_late: bool) -> bool needs { Win } {
     let now = Win.milliseconds()
     if is_late { return now - p.since > BUSY_COMPUTER_MS }
     if p.seen is .None { p.seen = .Some(now) }
-    now - (p.seen ?? now) > PATIENCE_MS
+    now - (p.seen ?? now) > longest_for_somebody(p)
 }
 
 /// So many times as long as it stood the game runs before we stop it again. So however often we try, it loses no more than a
-/// hundredth of its time.
+/// hundredth of its time, as long as nobody would wait too long for that: when a recording ends, whoever pressed the button waits for us, so a
+/// stop that was late is tried again after a second at the most.
 priv const RUNS_FOR_EACH_STOP: u64 = 100
-priv fn pause_ms() -> u32 needs { collector.hook.Machinery } { (collector.hook.time_stood().last * RUNS_FOR_EACH_STOP / 1000 + 1).to_u32() }
+priv const LONGEST_PAUSE_MS: u64 = 1000
+priv const LONGEST_PAUSE_TO_PLACE_MS: u64 = 5000
+priv fn pause_ms(p: Patience, is_late: bool) -> u32 needs { collector.hook.Machinery } {
+    let longest = if !is_late { longest_for_somebody(p) / TRIES } else if p.places { LONGEST_PAUSE_TO_PLACE_MS } else { LONGEST_PAUSE_MS }
+    std.num.min(collector.hook.time_stood().last * RUNS_FOR_EACH_STOP / 1000 + 1, longest).to_u32()
+}
 
 /// Changes families, as many as can be in each stop, until all are done, we are out of patience, or somebody calls us off while we
 /// place them. Calls that are under way go on unseen; `prove` deals with them.
 priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], publish: bool, mut crowd: collector.hook.Crowd) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
-    let patience = begin_patience()
+    let patience = begin_patience(publish)
     let told: u64 = 0
     loop {
         collector.hook.swap_groups(mut hooks, mut groups, publish, mut crowd)
         let is_late = groups.any({ g => g.outcome == .TooLong })
         if !is_late && !groups.any({ g => g.outcome == .Busy }) || is_out_of(mut patience, is_late) { break }
         if is_late { tell_late(mut told) }
-        if !publish { pause(pause_ms().to_i64()) } else if Win.wait(Core.held(.Detach), pause_ms()) == 0 { break }
+        let runs = pause_ms(patience, is_late)
+        if !publish { pause(runs.to_i64()) } else if Win.wait(Core.held(.Detach), runs) == 0 { break }
         for g in mut groups { if g.outcome == .TooLong { g.outcome = .Busy } }
     }
 }
