@@ -6,7 +6,9 @@
 /// shorter way where there is one: the page and the hour before change i of a storm are asked for and not stormed to. So a round finds the same whichever round was done before it, and a row the same
 /// whichever row: what the last one has begun is brought to its end first (`scenes_behind`).
 ///
-/// The Rust app's `dev pace` (T4, on a branch of the reference) does the same rounds by the same numbers. Whoever changes something here changes it there.
+/// The Rust app's `dev pace` (T4, on a branch of the reference) does the same rounds by the same numbers. Whoever changes something here changes it there. One thing only it has to do: while its map
+/// reads the hour again it loses the wheel, the buttons and the pointer, so there an input is given again when the map draws, and that wait is on its clock. Ours takes everything in at once, also while
+/// it reads: it gets each input once, and what a round after `Forget(.Caches)` has to read is on its clock as well.
 namespace gate
 
 /// Where the app has to be.
@@ -338,7 +340,7 @@ priv fn Gate.lay_out(mut gate: Gate) needs { pace.Harness } {
         let exact = gate.scenes[end].exact.clone()
         gate.scenes[end].until = move exact
     }
-    // The script's click is over when no task works. The window it opens may come some turns later.
+    // The script's click is over when no task works. The window it opens may come some turns later: until then the app says that it `is_awaited`.
     if gate.rows.is_settled && gate.scenes[end].until is .Still { gate.scenes[end].until = .Quiet(1) }
     gate.rows.timed = .Some(end)
     gate.rows.last = .Some(at)

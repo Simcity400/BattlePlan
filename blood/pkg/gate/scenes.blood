@@ -14,7 +14,7 @@ const SHORT_NS: u64 = 1_000_000
 struct Wanted { hour: Option<i32> = .None, page: Option<settings.pages.PageId> = .None, is_map: Option<bool> = .None }
 fn Wanted.is_shown(wanted: Wanted, stands: Stands) -> bool {
     let .Some(sample) = stands.sample else { return false }
-    if stands.visible == 0 || stands.pending > 0 { return false }
+    if stands.visible == 0 || stands.pending > 0 || stands.is_awaited { return false }
     if wanted.hour is .Some(hour) && sample.hour() != hour { return false }
     if wanted.is_map is .Some(is_map) && (stands.location is .Map) != is_map { return false }
     wanted.page.is_none() || wanted.page == stands.page
@@ -73,12 +73,12 @@ fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
 /// Whether what is waited for can't come any more: no card appears where nothing is worked on, nor a window or a step that a click did not open. `quiet` as for `holds`.
 fn Until.is_hopeless(until: Until, quiet: u32) -> bool { (until is .Card { .. } && quiet > 0) || (until is .MapWindow | .Drilled(_) && quiet >= 3) }
 
-/// Nothing is left to work out: every visible thing shows the hour, and no task works on what a turn would take in.
-fn Stands.is_quiet(stands: Stands) -> bool { stands.is_settled && stands.pending == 0 }
-/// How many hours the farthest thing that is seen is off. What shows nothing yet is off by one at least.
+/// Nothing is left to work out: every visible thing shows the hour, what was pointed at or clicked has its answer, and no task works on what a turn would take in.
+fn Stands.is_quiet(stands: Stands) -> bool { stands.is_settled && stands.pending == 0 && !stands.is_awaited }
+/// How many hours the farthest thing that is seen is off. What shows nothing yet is off by one at least, and so is a picture that lacks the card or the window that was asked for.
 fn Stands.off(stands: Stands) -> u32 {
     if stands.exported is .Some(own) { return if own.shown is .Some(shown) { (own.asked.to_i64() - shown.to_i64()).unsigned_abs().to_u32() } else { 1 } }
-    if stands.pending > 0 { std.num.max(stands.behind, 1) } else { stands.behind }
+    if stands.pending > 0 || stands.is_awaited { std.num.max(stands.behind, 1) } else { stands.behind }
 }
 
 /// What lies between two turns of a scene. `Woken`: until something has come, a sixtieth of a second at most. `Short`: a millisecond of sleep. `Beat`: a turn begins a sixtieth after the one before.

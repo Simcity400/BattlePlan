@@ -30,9 +30,11 @@ struct MadeUp {
     expanded: Option<u32> = .None
     drilled: Option<u32> = .None
     has_window: bool = false
-    /// So many turns more until the window that a click opens is whole, while no task works.
+    /// So many turns more until the window that a click opens is whole, and until the card of a place on the map is there, while no task works.
     window_late: u32 = 0
     window_left: u32 = 0
+    card_late: u32 = 0
+    card_left: u32 = 0
     /// So many turns that are given input, or in which time plays on, are followed by as late a picture as an event is.
     lags: u32 = 0
     asked: Option<i32> = .None
@@ -48,6 +50,9 @@ struct MadeUp {
     last: Take = Take {}
     forgot: Vec<Forget> = []
     told: u32 = 0
+    /// What each of those pictures said, and how far the gate says it was off.
+    answers: Vec<u64> = []
+    off: Vec<u32> = []
 }
 fn MadeUp.hears(mut own: MadeUp, event: settings.app.AppEvent) {
     // Whether time stands still or goes on, and how fast, brings nothing new to look at.
@@ -57,6 +62,7 @@ fn MadeUp.hears(mut own: MadeUp, event: settings.app.AppEvent) {
         .Go(place) => {
             own.is_map = place is .Map
             own.pointer = .None
+            own.card_left = 0
         }
         .Load(_) => {
             own.is_open = !own.refuses
@@ -92,6 +98,7 @@ fn MadeUp.hears(mut own: MadeUp, event: settings.app.AppEvent) {
 fn MadeUp.feels(mut own: MadeUp, event: window.input.Event) {
     match event {
         .Moved(at) => {
+            if own.is_map && own.pointer != .Some(at) { own.card_left = own.card_late }
             own.pointer = .Some(at)
             // The slider goes from the first hour to the last.
             if own.is_held && own.asked.is_some() {
@@ -100,7 +107,10 @@ fn MadeUp.feels(mut own: MadeUp, event: window.input.Event) {
                 own.shown = .Some(hour)
             }
         }
-        .Left => own.pointer = .None
+        .Left => {
+            own.pointer = .None
+            own.card_left = 0
+        }
         .Wheel { by, .. } => if !own.is_map && own.asked.is_none() { own.lines = (own.lines - by.y).clamp(0.0f32, 500.0f32) }
         .Button { at, button, pressed, .. } => {
             if button != .Primary { return }
@@ -120,7 +130,10 @@ fn MadeUp.feels(mut own: MadeUp, event: window.input.Event) {
     }
 }
 fn MadeUp.turn(mut own: MadeUp, move take: Take) {
-    if own.left > 0 { own.left -= 1 } else if own.window_left > 0 { own.window_left -= 1 }
+    if own.left > 0 { own.left -= 1 } else {
+        own.window_left = own.window_left.saturating_sub(1)
+        own.card_left = own.card_left.saturating_sub(1)
+    }
     for event in take.events { own.hears(event) }
     for event in take.input { own.feels(event) }
     if own.is_playing { own.position = (own.position + take.seconds * own.hours_per_second).min(LAST.to_f64()) }
@@ -134,13 +147,16 @@ fn MadeUp.turn(mut own: MadeUp, move take: Take) {
     own.drawn += 1
     own.last = move take
 }
+/// Whether a card or a window is still to come. Nothing else tells of it: no task works, and the map shows its hour.
+fn MadeUp.is_awaited(own: MadeUp) -> bool { own.window_left > 0 || own.card_left > 0 }
 fn MadeUp.stands(own: MadeUp) -> Stands {
     let under: Option<u32> = .None
     if own.pointer is .Some(at) && !own.is_map { for widget in 1..WIDGETS { if holds_point(mark_of(widget), at) { under = .Some(widget) } } }
     Stands {
         drawn: own.drawn, location: if own.is_map { .Map } else { .Analytics }, page: .Some(settings.pages.PageId { text: PAGES[own.page].clone() })
         sample: if own.is_open && !own.is_blind { .Some(game.time.Sample { branch: 1, position: own.position, playing: own.is_playing, hours_per_second: own.hours_per_second, generation: 1 }) } else { .None }
-        extent: if own.is_open { .Some(game.time.Extent { first: FIRST, last: LAST }) } else { .None }, visible: if own.is_map { 1 } else { WIDGETS }, pending: if own.left > 0 || own.window_left > 0 { 1 } else { 0 }, behind: if own.left > 0 { 24 } else { 0 }
+        extent: if own.is_open { .Some(game.time.Extent { first: FIRST, last: LAST }) } else { .None }, visible: if own.is_map { 1 } else { WIDGETS }, pending: if own.left > 0 { 1 } else { 0 }, behind: if own.left > 0 { 24 } else { 0 }
+        is_awaited: own.is_awaited()
         is_settled: own.left == 0, refused: if own.refuses { .Some("This file is no recording") } else { .None }, card_of: if under is .Some(widget) { .Some(id(widget)) } else { .None }, leads_down: under == .Some(LEADS_DOWN)
         has_map_window: own.has_window && own.left == 0 && own.window_left == 0, expanded: if own.expanded is .Some(widget) { .Some(id(widget)) } else { .None }, drilled: if own.drilled is .Some(widget) { .Some(id(widget)) } else { .None }
         camera: .Some(own.camera), exported: if own.asked is .Some(asked) { .Some(Exported { range: game.time.Extent { first: FIRST, last: LAST }, asked, shown: own.shown }) } else { .None }
@@ -170,17 +186,23 @@ fn conducted(mut gate: Gate, mut own: MadeUp) needs { Timing } {
             .Forget(what) => {
                 own.forgot.push(what)
                 if (what is .Recording { .. }) {
-                    let (late, drawn, forgot, told) = (own.late, own.drawn, std.mem.take(mut own.forgot), own.told)
-                    own = MadeUp { late, drawn, forgot: move forgot, told }
+                    let (late, drawn, forgot, told, answers, off) = (own.late, own.drawn, std.mem.take(mut own.forgot), own.told, std.mem.take(mut own.answers), std.mem.take(mut own.off))
+                    own = MadeUp { late, drawn, forgot: move forgot, told, answers: move answers, off: move off }
                 }
             }
             .Place(place) => own.camera = place
             .Find(what) => found = own.finds(what)
             .Tell { .. } => {
                 // A round is told of only when it was seen in time.
-                assert (gate.rows.is_seen || own.drilled.is_none()) && (gate.rows.off == 0 || own.window_left > 0)
+                assert (gate.rows.is_seen || own.drilled.is_none()) && (gate.rows.off > 0) == own.is_awaited()
                 own.told += 1
-                said = .Some(Said.new(own.position.to_i32(), .None).digest())
+                let picture = Said.new(own.position.to_i32(), .None)
+                // The card of a place names it.
+                if own.is_map && own.card_left == 0 && own.pointer is .Some(at) { picture.add_card("${at.x} ${at.y}") }
+                if own.has_window && own.window_left == 0 { picture.add("window", "Its window", "", [0.0f32, 0.0f32, 0.0f32, 0.0f32]) }
+                own.answers.push(picture.digest())
+                own.off.push(gate.rows.off)
+                said = .Some(picture.digest())
                 pace.sent(0)
             }
             .Done => { return }

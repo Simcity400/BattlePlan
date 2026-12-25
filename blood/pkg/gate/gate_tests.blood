@@ -152,6 +152,49 @@ test "a frame that may take as long as it likes is still that frame, and a click
     }
 }
 
+test "a picture that lacks the card or the window that was asked for is never the exact one" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        // The pointer onto four places of the map, cold and warm, whose card comes some turns later; a click whose window does.
+        for (row, inputs) in [(44u32, 4u64), (45, 4), (46, 1), (47, 1)] {
+            let (quick, whole) = (paced_gate(), paced_gate())
+            let (first, second) = (MadeUp { card_late: 5, window_late: 9 }, MadeUp { card_late: 5, window_late: 9 })
+            quick.begin_turn(turn_of(row, 0, inputs))
+            conducted(mut quick, mut first)
+            assert first.off == [1u32 for _ in 0..inputs]
+            whole.begin_turn(turn_of(row, 0, inputs))
+            whole.rows.is_settled = true
+            conducted(mut whole, mut second)
+            assert second.off == [0u32 for _ in 0..inputs]
+            // Each place says something else, and none what the picture without its card said.
+            for i in 0..inputs { for j in 0..inputs { assert (second.answers[i] == second.answers[j]) == (i == j) && second.answers[i] != first.answers[j] } }
+        }
+        // One that is there at once is exact at once, with the same answer.
+        let (late, early) = (paced_gate(), paced_gate())
+        let (first, second) = (MadeUp { card_late: 5 }, MadeUp {})
+        late.begin_turn(turn_of(45, 0, 4))
+        late.rows.is_settled = true
+        conducted(mut late, mut first)
+        early.begin_turn(turn_of(45, 0, 4))
+        conducted(mut early, mut second)
+        assert first.answers == second.answers && second.off == [0u32, 0, 0, 0]
+        assert late.skips_delays() && !Gate.scripted().skips_delays()
+    }
+}
+
+test "a window that opens only after its round is closed all the same" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        for row in [46u32, 47] {
+            let (gate, own) = (paced_gate(), MadeUp { window_late: 9 })
+            gate.begin_turn(turn_of(row, 0, 2))
+            conducted(mut gate, mut own)
+            assert is_left_over(own) && own.off == [1u32, 1]
+            gate.begin_turn(turn_of(35, 0, 1))
+            conducted(mut gate, mut own)
+            assert !is_left_over(own) && own.told == 3
+        }
+    }
+}
+
 test "a storm of all kinds does the near seeks first, then the far ones, then the pages, as the rows of each kind do them" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
         // The map's storm has 109 near seeks, the pages' 125 and 84 far ones.

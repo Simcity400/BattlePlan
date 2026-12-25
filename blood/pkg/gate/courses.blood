@@ -126,13 +126,15 @@ priv fn at_once(move input: Vec<window.input.Event>) -> Take { Take { input } }
 fn map_course(room: [f32; 4], camera: Option<settings.map.Place>, seconds: f64, is_until_window: bool) -> Vec<Scene> {
     let centre = middle(room)
     let scenes: Vec<Scene> = [Scene { place: camera, take: at_once(held(centre, .Middle, false)), is_anchor: true, is_reset: true }]
+    // One turn and no more: the first notch finds the map reading again, and that belongs to it.
     scenes.push(Scene { forget: .Some(.Caches), take: at_once([.Moved(centre)]), presents: .Each })
     for _ in 0..MAP_NOTCHES { scenes.push(Scene { take: heard(wheeled(centre, 2.0f32)), presents: .Each, slot: .ZoomCold }) }
     for _ in 0..MAP_NOTCHES { scenes.push(Scene { take: heard(wheeled(centre, -2.0f32)), presents: .Each, slot: .ZoomWarm }) }
 
     let at = centre
     scenes.push(Scene { place: camera, take: at_once(held(centre, .Middle, false)), is_anchor: true, is_reset: true })
-    scenes.push(Scene { forget: .Some(.Caches), take: at_once(held(at, .Middle, true)), presents: .Each })
+    // A row waits until the button has taken hold and nothing is read any more, so no step of either app holds that.
+    scenes.push(Scene { forget: .Some(.Caches), take: at_once(held(at, .Middle, true)), until: if camera.is_some() { .Still } else { .Turn }, presents: .Each, limit: seconds })
     for _ in 0..MAP_STEPS {
         at = near(at, 24.0f32, 10.0f32)
         scenes.push(Scene { take: heard([.Moved(at)]), presents: .Each, slot: .PanCold })
@@ -151,18 +153,22 @@ fn map_course(room: [f32; 4], camera: Option<settings.map.Place>, seconds: f64, 
     }
     for is_cold in [true, false] {
         scenes.push(Scene { take: at_once([.Left]), presents: .Each, is_anchor: true })
-        scenes.push(closes_window())
+        push_closing(mut scenes)
         scenes.push(Scene {
             forget: caches(is_cold), take: at_once(clicked(if is_cold { centre } else { near(centre, 40.0f32, -20.0f32) })), until: if is_until_window { .MapWindow } else { .Still }, presents: .Each, limit: seconds
             slot: if is_cold { .ClickCold } else { .ClickWarm }
         })
         // For the row that comes after this one.
-        scenes.push(closes_window())
+        push_closing(mut scenes)
     }
     scenes.push(Scene { take: at_once([.Left]), presents: .Each })
     scenes
 }
-priv fn closes_window() -> Scene { Scene { take: heard(typed(.Escape)), until: .Still, only_if: .MapWindow, is_reset: true } }
+/// The window that a click has opened is closed again, also one that comes only after its round.
+priv fn push_closing(mut scenes: Vec<Scene>) {
+    scenes.push(Scene { take: heard([]), until: .Quiet(1), is_reset: true })
+    scenes.push(Scene { take: heard(typed(.Escape)), until: .Still, only_if: .MapWindow, is_reset: true })
+}
 priv fn near(at: window.input.Point, x: f32, y: f32) -> window.input.Point { window.input.Point { x: at.x + x, y: at.y + y } }
 
 /// Each hour is asked for, all of them with nothing worked out first and then once more.

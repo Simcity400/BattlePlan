@@ -119,6 +119,10 @@ pub fn Gate.paced(subject: Subject) -> Gate needs { Timing } {
 }
 /// Waits for steps of a script (`begin`). Every other start has this one too; it does nothing then.
 pub fn Gate.scripted() -> Gate { Gate.new(false, Subject { recording: settings.paths.Path.of(""), pages: [] }) }
+/// Whether a card on the map comes and goes at once: the game waits a twentieth of a second before it shows one and a whole second before its longer part (`TOOLTIP_SHOW_DELAY`,
+/// `TOOLTIP_DELAYED_DELAY`), which are no work of either app. Asked where the app hands its tooltips the game's delays: none of them while this is so, or no round would ever show a card. The Rust
+/// app's `dev pace` does the same (`cards_without_delays`).
+pub fn Gate.skips_delays(gate: Gate) -> bool { gate.is_paced }
 /// Told once the card is open, and again when another one takes its place.
 pub fn Gate.know(mut gate: Gate, host: Host) { gate.host = host.clone() }
 
@@ -444,11 +448,13 @@ pub struct Stands {
     /// The playhead of what is SHOWN, not of what was asked for: nothing until the page or the map is that of the open recording (`measure::playhead`).
     pub sample: Option<game.time.Sample> = .None
     pub extent: Option<game.time.Extent> = .None
-    /// The widgets that can be seen, or 1 for the map; how many of them don't show the hour yet, or as `app.agent.Standing` calls it are `.Pending`; and how many hours the farthest is off. The map is
-    /// pending as well while its card says that it is still read, or its window is not whole.
+    /// The widgets that can be seen, or 1 for the map; how many of them don't show the hour yet, or as `app.agent.Standing` calls it are `.Pending`; and how many hours the farthest is off.
     pub visible: u32 = 0
     pub pending: u32 = 0
     pub behind: u32 = 0
+    /// The pointer or a click on the map has asked for a card or a window that isn't there whole yet. Also while nothing of it is seen, from the very turn of the pointer or the click on: only the app
+    /// knows whether something is still to come or never will, and a picture without it would pass for the exact one. False once it is certain that nothing comes.
+    pub is_awaited: bool = false
     /// Of the visible ones, those that this build of the app doesn't have.
     pub unbuilt: u32 = 0
     /// No task works on anything that a turn will take in (`App.is_settled`).
