@@ -49,7 +49,7 @@ priv const COUNTED_SINCE: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("sin
 priv const READ_AT: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("as_of")
 const PRODUCED_READS: [facts.kit.Field; 11] = [VALUE_UNITS, VALUE_UNITS_REASON, VALUE_WITHOUT, VALUE_WITHOUT_REASON, VALUE_IC, VALUE_IC_REASON, VALUE_IC_WITHOUT, VALUE_IC_WITHOUT_REASON, COUNTED_SINCE, READ_AT, facts.shared.LITERAL]
 /// What the lines of single designs rest on besides. They are counted from the totals of each design, as the recorder counts a type.
-const PRODUCED_DESIGN_READS: [facts.kit.Field; 10] = [MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON, ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT]
+const PRODUCED_DESIGN_READS: [facts.kit.Field; 12] = [MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON, ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT]
 pub fn produced_reads() -> Vec<facts.kit.Field> {
     let fields = with_holders(PRODUCED_READS)
     for field in PRODUCED_DESIGN_READS { fields.push(field) }
