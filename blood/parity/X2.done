@@ -1,54 +1,65 @@
 Unit X2: pkg/ui
-commit     the whole comparison ran on a program built with FRESH=1 from 5ccce13393 on blood/X2. After it came one line in ui.field (a place behind
-           the end of a text is its end): `fields` and `boxes` were repeated with FRESH=1 from 583104b96b. The merge of the joined branch at
-           5775ea907d came last and changes nothing that pkg/ui is made of but two lines of sys/process/folders.blood; after it check and tests
-           ran again, no program was built
-reference  19f46a0997 with apps/parity/X2/oracle: the app's own menus, layouts and spoken nodes, egui 0.36.2, taffy 0.16.1
+commit     the whole comparison ran on a program built with FRESH=1 from 0b64db4ae4 on blood/X2, with the joined branch merged in. After it only
+           this file and X2.toml changed
+reference  19f46a0997 with apps/parity/X2/oracle: the app's own menus, layouts and spoken nodes, egui 0.36.2, taffy 0.16.1. Built anew after
+           the review: the pages of `popups` are pressed with every button and with a finger
 compiler   the pin of blood/toolchain/pin.toml; check and tests also with the patched one
-reader     none yet
+reader     one. Two findings counted, both are mended (below). The repair has not been read yet
 
 COMPARED (parity/X2.toml says how)
-python compare.py x2-reference.exe x2.exe WORK --seeds 1 2 3 4 5 --scenes SCENES           on Windows
-    controls controls: 82910 compared, 0 differ
-    controls boxes: 21701 compared, 0 differ (allowed: letters lie elsewhere in the texture: 6)
-    controls pages: 3400 compared, 0 differ
-    X2: 1587838 compared, 0 differ, 3941 allowed
-the same for pages and popups --seeds 6 .. 40
-    X2: 5433674 compared, 0 differ, 6422 allowed
-python3 explore.py APP RECORDING NAME ..                                                   on Boat, the app itself, 475 + 60 presses each
+python3 compare.py x2-reference.exe x2-final.exe WORK PART --seeds ..                       on Boat, but for the scenes
+    popups --seeds 1 .. 12          X2: 678482 compared, 0 differ, 1917 allowed
+    popups --seeds 13 .. 24         X2: 670656 compared, 0 differ, 1864 allowed
+    popups --seeds 25 .. 36         X2: 666957 compared, 0 differ, 1961 allowed
+    popups --seeds 37 .. 48         X2: 682661 compared, 0 differ, 1977 allowed
+    pages --seeds 1 .. 18           1820702 compared, 0 differ, 1 allowed
+    pages --seeds 19 20             X2: 204728 compared, 0 differ, 0 allowed         (Wine lost its server in the first run; repeated on Windows and there)
+    boxes words reasons spots spoken --seeds 1 .. 8
+                                    X2: 451842 compared, 0 differ, 4833 allowed
+    fields --seeds 1 .. 5           X2: 411264 compared, 0 differ, 0 allowed
+    --tape a.tape                   X2: 246355 compared, 0 differ, 983 allowed
+    controls --scenes, on Windows   X2: 108011 compared, 0 differ, 6 allowed
+Together 5,941,658 compared, 0 differ.
+Before the review, from 5ccce13393, not repeated: the walks through the app itself in six windows (475 + 60 presses each)
     a  1280x800  1     dark    X2: 226328 compared, 0 differ, 991 allowed
     b  1920x1080 1     light   X2: 192809 compared, 0 differ, 1010 allowed
     c  2560x1440 1.5   dark    X2: 235694 compared, 0 differ, 988 allowed
     d  900x620   1     light   X2: 271286 compared, 0 differ, 1059 allowed
     e  1600x900  1.25  dark    X2: 214388 compared, 0 differ, 994 allowed
     f  3840x2160 2     light   X2: 180333 compared, 0 differ, 938 allowed
-the last line of code: fields and boxes, five seeds
-    X2: 459472 compared, 0 differ, 0 allowed
+
+AFTER THE REVIEW
+1. ui.spoken told the marks of a widget as if the pixels of its sheet were points. The comparison had divided them itself. Now it hands them over
+   as the sheet has them, in windows of 100, 125, 150 and 200 percent. With the old mistake in (wrong value 26) 32617 of 32789 lines differ.
+2. Any button on the ground of a dialog closed it, and opened and copied the details of a status box. `Clicked` is now the first button, a finger
+   or a key, and every other button and a finger that rests is `OtherClicked`, so that nobody has to ask. The comparison had taken these presses
+   out of the drawn pages. With the old mistake in (wrong value 27) 134 of 88862 lines differ. Status boxes: by a unit test.
+3. The presses of a finger brought up two more, both mended: the first finger of all gave a field the keyboard when it came down and not when it was
+   lifted, and a chooser stayed open without the panel it was opened from when that closed. compare.py had not looked at the second.
+4. compare.py knows three known kinds around a menu that still moves in both directions now, each only while it moves.
 
 WHERE THE REFERENCE CALLS THE APP AND WHERE IT REPEATS IT
 calls    layouts (menu::layout::lay_out), menus, dialogs, tips, their places, spoken nodes, reasons of failures, and in the walks everything
 repeats  pages: test pages of its own over egui itself; fields: egui's TextEdit with the app's settings written down again, and how a point becomes
          a place between two letters; the scenes of controls are D3's
 
-WRONG VALUES, python wrong.py, all in one program with FRESH=1: 25 of 25 found
-    flex 1 to 3, form 4 5 23, route 6 to 9, field 10 11 25, motion 12, popup 13 to 15, spoken 16 17 24, controls 18 to 22
-    In the first round 4 of 20 were not found (7, 9, 10, 15). The drawn pages now click two and three times quickly, fields rest just under a
-    second, and compare.py asks about tips that should not be there. That found a real mistake: in the turn of a click ours still showed other
-    places as pointed at. The old 9 (a widget reached through what lies over it, without a menu) is found by a unit test only.
-    Value 10 was found because the program stopped at a place behind the end of a text. That is mended (583104b96b), and value 10 was not run
-    again after it.
-    By the unit tests alone, one mistake at a time: 8 of 8 found
+WRONG VALUES, python wrong.py, all in one program with FRESH=1
+    from 0b64db4ae4: 11 of 11 found: route 6 7 8, field 10, motion 12, popup 14 15 27, spoken 16 17 26. Without one 0 differ in pages, fields, popups
+    and spoken
+    before the review: 25 of 25 found: flex 1 to 3, form 4 5 23, route 6 to 9, field 10 11 25, motion 12, popup 13 to 15, spoken 16 17 24, controls 18
+    to 22. By the unit tests alone, one mistake at a time: 8 of 8. The reviewer's own: 11 of 12; the rail of the outermost list is compared
+    with nothing (notes/later/X2.md)
 
 TESTS
 python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
-    ok listed=0 picked=93 executed=93 passed=93 failed=0 skipped=0 refused=0
-    the same with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint gives
-    advice only. Not run on Windows itself
+    ok listed=0 picked=97 executed=71 passed=97 failed=0 skipped=0 refused=0 cached=26
+    pkg/ui, 39 of 39, also with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint
+    gives advice only. Not run on Windows itself
 
 THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)
-    see [cost] in X2.toml. No part is slower than the Rust app once it runs. The very first drawing of 40 buttons is: 1.25 ms against 1.09 ms,
-    measured once in the last run (1.51 to 1.96 against 1.16 to 2.48 in three runs before), because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short texts, and
-    widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3), a widget that did change for a reader (3.1
-    to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
+    see [cost] in X2.toml. No part is slower than the Rust app once it runs. The very first drawing of 40 buttons is: 1.25 ms against 1.09 ms, and
+    1.71 against 1.25 in the last run, because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short
+    texts, and widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3 with made-up letters on both sides;
+    with real ones Rust was not measured), a widget that did change for a reader (3.1 to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
 
 STUBS: none. catch_unwind: none in the code that was ported.
