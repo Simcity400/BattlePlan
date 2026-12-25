@@ -69,7 +69,7 @@ pub fn AirView.sheet(view: AirView) -> views.shared.Sheet {
         .AirMissions => sheet_of("air-missions", "default", "Air Missions", "Table", .Table, [views.shared.country_option()], "Choose a country to see its air missions.")
         .AirLossesLines => {
             let offers: Vec<views.shared.Offer> = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), rank_offer(("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken"), loss_regions_option(), loss_causes_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
-            for own in views.shared.plain_axis_options() { offers.push(own.clone()) }
+            for own in move views.shared.plain_axis_options() { offers.push(move own) }
             offers.push(views.shared.log_scale_option())
             offers.push(views.shared.legend_option())
             offers.push(views.shared.hidden_option())

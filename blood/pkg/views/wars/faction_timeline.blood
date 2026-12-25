@@ -141,7 +141,7 @@ fn factions_timeline(options: views.shared.Options, on: views.shared.Ground, mut
     let history = work.spans(0)?
     let tenancy: view views.shared.Tenancy = work.tenancy[0]
     let chosen = options.countries(views.shared.COUNTRIES)
-    if !chosen.is_empty() { if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) } }
+    if !chosen.is_empty() { if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why.to_owned()) } }
     let wanted = countries_meant(chosen, tenancy)
 
     let first = first_shown(options, on, history)

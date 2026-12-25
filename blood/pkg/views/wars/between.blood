@@ -161,7 +161,7 @@ fn casualty_matrix(options: views.shared.Options, on: views.shared.Ground, mut w
         places = kept
         spec.empty = nothing
     } else { for tag in chosen { toll.add_tag(tag, mut places, mut unheld) } }
-    if spec.empty is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { toll.add_tag(tag, mut places, mut unheld) } }
+    if spec.empty is .None { if options.country(views.shared.FOLLOW) is .Some(tag) { let own_tag: str = tag.to_owned(); toll.add_tag(own_tag, mut places, mut unheld) } }
     places.sort()
     unheld.sort()
 

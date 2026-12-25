@@ -49,7 +49,7 @@ priv fn HeldIdeas.word(ideas: HeldIdeas, look: Option<u64>, text: u64) -> str { 
 priv fn held_ideas(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> HeldIdeas needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let _ = work.spans(0)?
     let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
-    if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) }
+    if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why.to_owned()) }
     let first = views.shared.timeline_first(options, on)
     let countries = views.shared.Work.country_stays(on, mut work, tag, first, on.hour())
     if countries.is_empty() { fail views.shared.country_absent() }

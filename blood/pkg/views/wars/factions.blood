@@ -216,7 +216,7 @@ fn pooled_manpower(options: views.shared.Options, on: views.shared.Ground, mut w
     let .Some(top) = pool.whole else { fail no_pool_row(work.answer(0)?, column, NO_MANPOWER_POOL) }
     let whole = views.shared.figure_at(work.answer(0)?, column, top.to_u64(), NO_ENTRY_NAME)
     if whole is .Absent { gap: .NotApplicable, .. } { return pool_without(on, label, "Manpower Pool Locked")? }
-    if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text()) }
+    if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text().to_owned()) }
     if pool.parts.is_empty() { return pool_without(on, label, "No Manpower Contributions")? }
     let rows = pool_bars(on, pool.parts, mut work)?
     let answer = work.answer(0)?

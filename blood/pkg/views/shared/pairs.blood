@@ -254,7 +254,7 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
     }
     let names = if named.is_empty() { facts.kit.Names.of(0, 0) } else { Work.names(on, mut work, ask_at, named)? }
     work.has_countries(on)
-    let source = MatrixSource { answer: work.answer(ask_at)?, look, split: split.view_of(), told: told.view_of(), named: named.view_of(), names, format }
+    let source = MatrixSource { answer: work.answer(ask_at)?, look, split, told, named, names, format }
 
     let is_by_hand = !options.rows(MATRIX_ORDER).is_empty()
     let rows: Vec<widget.matrix.Row> = []
@@ -290,7 +290,7 @@ pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pa
 priv struct MatrixEnd { key: str, slot: Option<u32>, name: value.Value<value.Text>, art: Option<value.Art>, short: Option<str>, sorted_by: str }
 /// Something more that the hover card says of a cell. `place`: among the figures or the texts.
 priv struct CellColumn { label: str, format: value.format.Format, is_text: bool, place: u64 }
-priv struct MatrixSource { answer: view facts.kit.Answer, look: view MatrixLook, split: view [FamilyPart], told: view [CellColumn], named: view [u32], names: view facts.kit.Names, format: value.format.Format }
+priv struct MatrixSource { answer: view facts.kit.Answer, look: view MatrixLook, split: view Vec<FamilyPart>, told: view Vec<CellColumn>, named: view Vec<u32>, names: view facts.kit.Names, format: value.format.Format }
 priv const NOT_RANKED: str = "Top countries cannot be ranked at this hour"
 /// By slot, by what the countries are ranked.
 priv fn matrix_scores(look: MatrixLook, answer: facts.kit.Answer, pairs: Pairs, is_topped: bool, work: Work) -> std.BTreeMap<u32, value.Value<value.number.Fixed>> fails { Fault } {
@@ -385,11 +385,12 @@ priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<valu
 priv fn MatrixSource.put_parts(source: MatrixSource, row: u64, mut into: Vec<widget.matrix.CellPart>) {
     for at in 0..source.split.len() {
         let part: view FamilyPart = source.split[at]
-        let told = figure_at(source.answer, part.figure, row, source.look.unread)
-        let figure = source.rounded(told)
-        let is_nothing = figure is .Known(_) && figure.is_zero()
-        if !is_nothing { into.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure }) }
+        source.put_part(part, source.rounded(figure_at(source.answer, part.figure, row, source.look.unread)), mut into)
     }
+}
+priv fn MatrixSource.put_part(source: MatrixSource, part: FamilyPart, move figure: value.Value<value.number.Fixed>, mut into: Vec<widget.matrix.CellPart>) {
+    if figure is .Known(_) && figure.is_zero() { return }
+    into.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
 }
 /// A pair's own figure. Where figures are rounded it is the sum of its rounded parts, so that both say the same.
 priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matrix.CellPart]) -> value.Value<value.number.Fixed> from {} {
@@ -437,7 +438,7 @@ priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, s
             cell.facts.push(.Figure { label: look.label.clone() ?? "", figure: figure.clone(), format: source.format.clone() })
         }
     }
-    let place = source.named.partition_point({ own => own < pair })
+    let place = source.named.view_of().partition_point({ own => own < pair })
     for own in 0..source.told.len() {
         let column: view CellColumn = source.told[own]
         if column.is_text {

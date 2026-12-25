@@ -55,7 +55,9 @@ fn Plot.of(options: Options, look: LinesLook, work: Work) -> Plot fails { Fault 
     let follow: Option<str> = if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
     let chosen: Vec<str> = if look.chosen is .Some(own) { own.clone() } else { options.countries(COUNTRIES).to_vec() }
     let is_split = options.toggle(SPLIT)
-    let plot = Plot { kind: .Countries, look: look.clone(), top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key: if lent(look.overlay) is .Some(own) { .Some(own.key) } else { .None } }
+    let own_look: LinesLook = look.clone()
+    let overlay_key: Option<u64> = if own_look.overlay is .Some(own) { .Some(own.key) } else { .None }
+    let plot = Plot { kind: .Countries, look: own_look, top: options.count(TOP), follow, chosen, has_tenures: tenancy.refused is .None, overlay_key }
     match look.of {
         .Countries => {}
         .Part(part) => { plot.kind = .Part; plot.part = part }
@@ -462,11 +464,10 @@ priv fn part_order(looks: PartLooks, part: u32) -> u64 { if looks.find(part) is 
 /// The parts of a split stand by what they come to in all shown countries, the largest first; what could not be split is the last.
 priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lines: Vec<PlannedLine>) {
     let sums: Map<u32, game.number.Wide> = Map.new()
-    for line in lines {
-        if plot.counted_part(line.id) is .Some(part) {
-            let key = line.segments[line.segments.len() - 1].key
-            let at = keys.partition_point({ own => own < key })
-            let size: i64 = if at < keys.len() && keys[at] == key { sizes[at] ?? 0 } else { 0 }
+    let parts: Vec<Option<u32>> = [plot.counted_part(line.id) for line in lines]
+    for at in 0..lines.len() {
+        if parts[at] is .Some(part) {
+            let size = size_of(lines[at].segments[lines[at].segments.len() - 1].key, keys, sizes)
             let before = sums.get_cloned(part) ?? game.number.Wide.ZERO
             sums.insert(part, before.wrapping_add(game.number.Wide.from_i64(size)))
         }
@@ -474,11 +475,14 @@ priv fn Plot.rank_by_size(plot: Plot, keys: [u64], sizes: [Option<i64>], mut lin
     let order: Vec<(u32, game.number.Wide)> = []
     sums.for_each({ part, size => order.push((part, size)) })
     order.sort_by({ a, b => larger_part(a, b) })
-    for line in mut lines {
-        if plot.counted_part(line.id) is .Some(part) { if order.find_index({ own => own.0 == part }) is .Some(at) { line.rank = (line.rank.0, (line.rank.1.0, (1u64 << 32) | at)) } }
+    for at in 0..lines.len() {
+        if parts[at] is .Some(part) { if order.find_index({ own => own.0 == part }) is .Some(place) { lines[at].rank = (lines[at].rank.0, (lines[at].rank.1.0, (1u64 << 32) | place)) } }
     }
 }
-/// Which part of a country a line is.
+priv fn size_of(key: u64, keys: [u64], sizes: [Option<i64>]) -> i64 {
+    let at = keys.partition_point({ own => own < key })
+    if at < keys.len() && keys[at] == key { sizes[at] ?? 0 } else { 0 }
+}
 /// The part of a country's line that counts in the order of a split.
 priv fn Plot.counted_part(plot: Plot, id: PlotId) -> Option<u32> {
     if id is .Each { part, .. } { if plot.is_family_part(part) { return .Some(part) } }
@@ -505,7 +509,7 @@ fn Plot.who(plot: Plot, options: Options, work: Work, looks: PartLooks, rows: [(
             if plot.has_tenures { return nobodys(.Primary) }
             let at = rows.find_index({ own => own.0 == key }) ?? rows.len()
             let who = if at < rows.len() { LineWho { name: rows[at].1.name.clone(), paint: rows[at].1.paint, art: rows[at].1.art.clone(), role: .Primary } } else { LineWho { name: value.not_recorded(value.Reason.of(tenancy.refused.clone() ?? NOBODYS)), paint: .None, art: .None, role: .Primary } }
-            if who.paint is .None { if plot.look.paint is .Some(own) { let paint_by = own.of; who.paint = .Some(paint_by(plot.owner(key))) } }
+            if who.paint is .None { if plot.look.paint is .Some(.BySlot) { who.paint = .Some(widget.core.slot_of(plot.owner(key))) } }
             who
         }
         .Country(country) => country_who(options, tenancy, country, .None, .Primary)

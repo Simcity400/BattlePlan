@@ -165,8 +165,9 @@ fn scoreboard_table(options: views.shared.Options, on: views.shared.Ground, mut 
     let answer = work.answer(0)?
     views.shared.rank_countries(options, on, answer, mut table)
     if options.country(views.shared.FOLLOW) is .Some(tag) {
-        let own = rows_keyed(keys, tag)
-        table.spec.followed = .Some(if own.len() == 1 { keys[own[0]].clone() } else { tag.to_owned() })
+        let followed: str = tag.to_owned()
+        let own = rows_keyed(keys, followed)
+        table.spec.followed = .Some(if own.len() == 1 { keys[own[0]].clone() } else { followed })
     }
 
     let picked = shown_board(options, rows, keys)

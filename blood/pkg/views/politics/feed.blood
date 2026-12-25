@@ -264,7 +264,7 @@ priv fn moment_line(moment: Moment, told: MomentTold, columns: FeedColumns, on: 
         return line
     }
     if is_news { line.put(columns.seen, widget.table.Listed { items: [flag_then(on, slot, moment.hour) for slot in moment.seen] }) }
-    let heard: Vec<value.Value<value.Text>> = [name_then(on, slot, moment.hour).0.clone() for slot in moment.seen]
+    let heard: Vec<str> = [name_then(on, slot, moment.hour).0.clone() for slot in moment.seen]
     let shown = facts.politics.EventShown {
         is_news, is_offered: !told.offered.is_empty(), title: shown_text(told.item), description: if told.description is .Some(text) { shown_text(text) } else { .Err("The recording holds no description for this event") }
         picture: shown_picture(told.art), options: told.options(is_news), note, seen: heard

@@ -91,7 +91,7 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
 
     let tops: Vec<u64> = [at for at in 0..spent.rows.len() if !spent.parts[at].is_empty() && spent.above[at].is_empty()]
     if tops.is_empty() {
-        if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text()) }
+        if whole is .Absent { gap: .NotRecorded, reason } { fail views.shared.not_recorded(reason.text().to_owned()) }
         table.spec.empty = .Some(match whole {
             .Absent { reason, .. } => widget.table.NoRows { message: reason.text().to_owned(), is_unavailable: true }
             .Part { .. } => widget.table.NoRows { message: "No Spending Recorded" }
@@ -99,9 +99,9 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
         })
         return views.shared.built(move table)?
     }
-    if whole.reason() is .Some(why) { table.warn(why.text()) }
-    if gained is .Some(told) && told.reason() is .Some(why) { table.warn(why.text()) }
-    if look.has_lost && lost is .Some(told) && told.reason() is .Some(why) { table.warn(why.text()) }
+    if whole.reason() is .Some(why) { table.warn(why.text().to_owned()) }
+    if gained is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
+    if look.has_lost && lost is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
     for top in tops {
         table.push(spent.line(answer, top, spent.parts[top], .None, columns, whole))
         // What is still to be opened: a part, and the key of its row.

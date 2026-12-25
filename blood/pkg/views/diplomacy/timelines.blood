@@ -172,13 +172,12 @@ priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenanc
     let shown: Vec<Overlord> = []
     for lord in mut all {
         if chosen is .Some(countries) && !is_among(countries, lord) { continue }
-        let (ongoing_now, over): (u64, u64) = (0, 0)
-        for held in lord.subjects { if held.is_ongoing { ongoing_now += 1 } else { over += 1 } }
+        let ongoing_now = ongoing_of(lord.subjects)
+        let over = lord.subjects.len() - ongoing_now
         lord.count += ongoing_now
         if has_former { lord.former += over }
         if !has_former {
-            let ongoing: Vec<HeldSubject> = [held.clone() for held in lord.subjects if held.is_ongoing]
-            lord.subjects = ongoing
+            lord.subjects = only_ongoing(lord.subjects)
         }
         if lord.subjects.is_empty() { continue }
         lord.subjects.sort_by({ a, b => if by_name || a.since == b.since { compare_lanes(a.who, b.who) } else { a.since.cmp(b.since) } })
@@ -429,4 +428,10 @@ priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.
         part.paint = colour
         runs.push(move part)
     }
+}
+priv fn only_ongoing(subjects: [HeldSubject]) -> Vec<HeldSubject> from {} { [held.clone() for held in subjects if held.is_ongoing] }
+priv fn ongoing_of(subjects: [HeldSubject]) -> u64 {
+    let count: u64 = 0
+    for held in subjects { if held.is_ongoing { count += 1 } }
+    count
 }

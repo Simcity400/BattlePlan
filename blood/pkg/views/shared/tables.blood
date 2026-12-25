@@ -98,7 +98,7 @@ pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut 
         for own in shown { put_cell(own.at, own.by, answer, names, row, place, look.absent, mut line) }
         if look.link is .Some(link) {
             let subject_of = link.subject
-            if subject_of(line.key) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: link.detail.clone(), name: link.name.clone(), subject }) }
+            if subject_of(line.key) is .Some(subject) { line.info.detail = .Some(widget.table.Detail { window: link.detail.clone(), name: link.name.clone(), subject: subject.clone() }) }
         }
         for tip in tips { if tip_line(tip, answer, names, row, place) is .Some(own) { line.info.tips.push(own) } }
         if look.by_country { line.info.country = .Some(tag_part(line.key).to_owned()) }
