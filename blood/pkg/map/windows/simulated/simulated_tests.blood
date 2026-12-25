@@ -14,8 +14,8 @@ priv fn look_at(_answer: bool) {}
 test "every signature of the battle window can be called as its example says" {
     if std.u64.black_box(0) == 1 {
         provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
-            let read = try beside_the_pictures(sys.missing(), sys.missing(), sys.missing(), sys.missing(), sys.missing())
-            look_at(read is .Ok(_))
+            let read: Option<Shown> = try beside_the_pictures(sys.missing(), sys.missing(), sys.missing(), sys.missing(), sys.missing())
+            look_at(read is .Some(_))
             whole_life(sys.missing(), sys.missing(), sys.missing())
         } }
     }
@@ -78,10 +78,10 @@ priv fn between_two_pictures(mut theatre: Theatre, mut pictures: Pictures, mut h
         read.push((ask.clone(), .Some(content.image.Rgba { width: size[0], height: size[1], pixels: [] })))
     }
     let uploads = map.base.Uploads.new(card)
-    let put: Result<(), str> = match (try pictures.arrive(mut host, card, mut uploads, move read, setup, catalogue)) { .Ok(_) => .Ok(()), .Err(_) => .Err("not on the card") }
+    let put: Option<()> = try pictures.arrive(mut host, card, mut uploads, move read, setup, catalogue)
     let sent = try uploads.send(mut card)
     look_at(sent is .Ok(_))
-    if put is .Err(why) { fail Bad { why } }
+    if put is .None { fail Bad { why: "not on the card" } }
     look_at(theatre.arrive(scene, .Ok(by_hand())) && !theatre.arrive(scene, .Err(.Failed("the job broke off"))))
 }
 
