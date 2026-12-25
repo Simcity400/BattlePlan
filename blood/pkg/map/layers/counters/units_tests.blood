@@ -181,7 +181,7 @@ test "railway guns" {
     with_guns(mut hand)?
     hand.table(.RailCooldowns, [10])
     hand.numbers(.RailCooldowns, "cooldown_ticks", [0])
-    hand.numbers(.RailCooldowns, "selection_hour", [150])
+    hand.look_of(.RailRead, [1])
     hand.bytes(.RailCooldowns, "selection", [laid<record.rows.Recorded<Option<record.tables.base.RailwaySelectionInputs>>>(.Value(.Some(record.tables.base.RailwaySelectionInputs { levels: .None, pair_count: .Some(2), building_level: .None })))?])
     hand.done()?
     let (relations, vision) = (stands_of(hand)?, eyes())

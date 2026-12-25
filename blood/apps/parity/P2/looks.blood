@@ -96,6 +96,7 @@ priv fn shown_hours(on: record.file.Recording, table: record.file.TableDirectory
     out
 }
 
+/// Those that the Rust side tells as well. That a railway was read in the hour is held against its column by `parity_m3 looks`.
 const LOOK_NAMES: [str; 4] = ["colour", "crate", "over", "countries"]
 
 /// `looks FILE worked|odd|held [RUN]`: worked out, the same by `ODD_RULES`, or as the recording holds them. With a run all of its hours, else those of the history that the app opens.
@@ -121,7 +122,7 @@ pub fn digest_looks(path: str, way: str, only: Option<u32>, mut out: std.bytes.B
             own
         } else { record.looks.work_out(on, run, if way == "odd" { ODD_RULES } else { RULES }, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } } }
         let told: Vec<Hours> = []
-        for look in record.looks.LOOKS {
+        for look in record.looks.LOOKS[..4] {
             for hours in looks.unread(look) { out.push_str("run $number hours ${hours.first} to ${hours.last} refused: ${hours.why}\n") }
             let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else {
                 told.push(Hours { counts: Vec.filled((looks.through - looks.first).to_u64() + 1, 0i64), sums: Vec.filled((looks.through - looks.first).to_u64() + 1, 0u64) })

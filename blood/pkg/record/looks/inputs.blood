@@ -19,6 +19,8 @@ enum Keep {
     Countries
     /// A column of a division's supply as the crate that it says. Nearly every exact number is another one, so they are never held.
     Crate { exact: bool }
+    /// An hour, as whether it is the one in which it stands there.
+    ThisHour
 }
 
 @derive(Copy)
@@ -202,6 +204,12 @@ priv fn read_epoch(container: record.file.Container, place: record.file.EpochPla
     if wanted.keep is .Crate { exact } {
         let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
         walker.tell(container, place, chunks, mut heard)?
+        return [room.lay_out(heard.trace, .Numbers)?]
+    }
+    if wanted.keep == .ThisHour {
+        let heard = HourHeard.over(place.entry.first, place.entry.last)
+        walker.tell(container, place, chunks, mut heard)?
+        heard.end()
         return [room.lay_out(heard.trace, .Numbers)?]
     }
     walker.walk(container, place, chunks)?

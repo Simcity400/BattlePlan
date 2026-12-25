@@ -83,6 +83,7 @@ priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History
                 met.refused += 1
                 continue
             }
+            let raw_hours = if look == .RailRead { raw_at(on, looks.run, hour) } else { RawHours { plane: .None } }
             let held = try rows.cells(look.column())
             let .Ok(cells) = held else {
                 met.refused += 1
@@ -92,12 +93,25 @@ priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History
                 if !rows.holds(row) { continue }
                 met.cells += 1
                 let own = row_of.get_cloned(rows.key(row)) ?? 0
+                if look == .RailRead && raw_hours.value(own) is .Some(read_at) && cells.value(row) != .Some(if read_at == hour.to_i64() { 1 } else { 0 }) { met.wrong += 1 }
                 if is_cell(cells, row, trace, now.cells[own].to_u64()) { continue }
                 if met.wrong < 6 { out.push_str("run ${looks.run} hour $hour: ${look.name()} of row $row is another\n") }
                 met.wrong += 1
             }
         }
     }
+}
+
+/// The hours in which railways were read, by row of the run, straight from the file.
+priv struct RawHours { plane: Option<record.file.Plane> }
+priv fn RawHours.value(raw: RawHours, row: u64) -> Option<i64> {
+    let .Some(plane) = raw.plane else { return .None }
+    if plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
+}
+priv fn raw_at(on: record.file.Recording, run: u32, hour: i32) -> RawHours needs { record.file.Reading, std.tasks.Tasks } {
+    let column = map.hour.column(.RailCooldowns, "selection_hour")
+    let read = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: column.table, fields: [column.field], rows: .All }], [record.file.RunHour { run, hour }])
+    if read.len() == 1 && read[0].columns.len() == 1 { RawHours { plane: .Some(read[0].columns[0].clone()) } } else { RawHours { plane: .None } }
 }
 
 /// `count` rows in the first hour of the trace.

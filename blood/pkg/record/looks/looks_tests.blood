@@ -64,6 +64,38 @@ test "a pen tells every hour of a row, from wherever it begins" {
     }
 }
 
+test "a railway counts as read in the hours that it names, and in no hour behind them" {
+    let random = std.rand.seeded(21)
+    for _ in 0..40 {
+        // By row and hour what is told: nothing, the hour itself, an older one, or that the cell is empty.
+        let told: Vec<Vec<u64>> = [[random.below(5) for _ in 0..60u64] for _ in 0..9u64]
+        let heard = HourHeard.over(100, 159)
+        let plane = record.file.Plane.with_capacity(.Number, 9)
+        for row in 0..9u64 { if told[row][0] == 3 { plane.push_unrecorded() } else { plane.put_number(row, if told[row][0] == 1 { 100 } else { 40 }) } }
+        record.file.Watcher.opened(mut heard, plane, 100)
+        for row in 0..9u64 { for at in 1..60u64 {
+            let hour = 100 + at.to_i32()
+            match told[row][at] {
+                1 => record.file.Watcher.number(mut heard, row, hour, hour.to_i64())
+                2 => record.file.Watcher.number(mut heard, row, hour, hour.to_i64() - 1)
+                3 => record.file.Watcher.emptied(mut heard, row, hour, .Unrecorded, 0)
+                _ => ()
+            }
+        } }
+        heard.end()
+        let room = Room.new()
+        let held = Held { stretches: [room.lay_out(heard.trace, .Numbers)?], step: 1 }
+        for row in 0..9u64 {
+            let is_there = told[row][0] != 3
+            for at in 0..60u64 {
+                if told[row][at] == 3 { is_there = false } else if told[row][at] == 1 || told[row][at] == 2 { is_there = true }
+                let pen = held.pen(row.to_u32(), 100 + at.to_i32())
+                assert pen.is_there() == is_there && (!is_there || pen.cell.number == (if told[row][at] == 1 { 1 } else { 0 }))
+            }
+        }
+    }
+}
+
 test "an amount is the stored steps, but for the marks that are no amount" {
     assert amount_of(7, 10_000) == 70_000 && amount_of(-7, 100) == -700
     for mark in [std.i64.MIN, std.i64.MIN + 1, std.i64.MAX] { assert amount_of(mark, 10_000) == mark }
@@ -72,7 +104,7 @@ test "an amount is the stored steps, but for the marks that are no amount" {
 
 /// Looks of a run of 130 hours whose tables have these rows.
 priv fn made_looks(rows: u64, mut random: std.rand.Rng) -> Looks fails { record.file.Refused } {
-    let looks = Looks { run: 4, first: 0, through: 129, traces: [], unread: [[], [], [], []] }
+    let looks = Looks { run: 4, first: 0, through: 129, traces: [], unread: [[], [], [], [], []] }
     for look in LOOKS {
         if look != .Countries {
             looks.traces.push(trace_over(made_rows(rows, 130, mut random), 0, 130)?)

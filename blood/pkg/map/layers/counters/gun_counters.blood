@@ -112,7 +112,7 @@ priv const GUN_ORDINARY: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounter
 priv const GUN_ALTERNATE: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "alternate_path")
 priv const GUN_ETA: map.hour.ByteColumn = map.hour.bytes(.RailwayGunCounterInputs, "eta")
 priv const RAIL_BLOCKED: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "cooldown_ticks")
-priv const RAIL_READ: map.hour.NumberColumn = map.hour.number(.RailCooldowns, "selection_hour")
+priv const RAIL_READ: map.hour.NumberColumn = map.hour.look(.RailRead)
 priv const RAIL_NEIGHBOURS: map.hour.ByteColumn = map.hour.bytes(.RailCooldowns, "selection")
 
 pub fn GunCounters.nothing() -> GunCounters {
@@ -268,8 +268,7 @@ priv fn rail_status(hour: map.hour.Hour, province: u32, mut room: Vec<u8>) -> Op
     let .Some(row) = row_with(rails, province.to_u64()) else { return .None }
     let read = rails.numbers(RAIL_READ) catch { _ => return .None }
     let blocked = rails.numbers(RAIL_BLOCKED) catch { _ => return .None }
-    let .Some(read_at) = read.value(row) else { return .None }
-    if hour.hour() != .Some(read_at.to_i32()) { return .None }
+    if read.value(row) != .Some(1) { return .None }
     let told: record.rows.Recorded<Option<record.tables.base.RailwaySelectionInputs>> = recorded_in(rails, RAIL_NEIGHBOURS, row, mut room)
     let .Value(.Some(inputs)) = told else { return .None }
     let .Some(pairs) = inputs.pair_count else { return .None }

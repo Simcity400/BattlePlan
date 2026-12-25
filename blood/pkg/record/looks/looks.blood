@@ -1,5 +1,5 @@
-/// Of 29 recorded columns, among them the largest of all, the map shows only four looks: the colour of a land battle's mark, the supply
-/// crate over a counter, the sign of attrition, and whose ships fight in a naval battle. They are worked out once, with the app's full
+/// Of 30 recorded columns, among them the largest of all, the map shows only five looks: the colour of a land battle's mark, the supply
+/// crate over a counter, the sign of attrition, whose ships fight in a naval battle, and whether a railway was read in the hour. They are worked out once, with the app's full
 /// rules, and stand in the recording as a section for each run that ended (`section_of`). A run without them, or with looks that were
 /// made by other rules, has them worked out when it is opened (`of_run`). The recorded columns stay as they are.
 namespace record.looks
@@ -16,9 +16,12 @@ pub enum Look {
     Attrition
     /// NavalCombatDetails: four-byte numbers, how many countries the first side has and then those of both sides.
     Countries
+    /// RailCooldowns: 1 where `selection_hour` is the hour itself. The recorder writes every hour into every province, so the column itself has more changes
+    /// than all others together: 217 million over Spain, which took 543 MB.
+    RailRead
 }
 
-pub const LOOKS: [Look; 4] = [Look.Colour, Look.Crate, Look.Attrition, Look.Countries]
+pub const LOOKS: [Look; 5] = [Look.Colour, Look.Crate, Look.Attrition, Look.Countries, Look.RailRead]
 
 pub const AHEAD: i64 = 0
 pub const BEHIND: i64 = 1
@@ -29,11 +32,11 @@ pub const UNKNOWN: i64 = 3
 /// The supply is recorded only in the steps that the game shows, and a threshold lies within the step.
 pub const UNDECIDED: i64 = 4
 
-pub fn Look.table(look: Look) -> record.tables.Table { match look { .Colour => .LandCombats, .Crate | .Attrition => .DivisionStatus, .Countries => .NavalCombatDetails } }
+pub fn Look.table(look: Look) -> record.tables.Table { match look { .Colour => .LandCombats, .Crate | .Attrition => .DivisionStatus, .Countries => .NavalCombatDetails, .RailRead => .RailCooldowns } }
 
 pub fn Look.kind(look: Look) -> record.file.ColumnKind { if look == .Countries { .Bytes } else { .Number } }
 
-pub fn Look.name(look: Look) -> str { match look { .Colour => "colour of the mark", .Crate => "supply crate", .Attrition => "attrition sign", .Countries => "countries that fight" } }
+pub fn Look.name(look: Look) -> str { match look { .Colour => "colour of the mark", .Crate => "supply crate", .Attrition => "attrition sign", .Countries => "countries that fight", .RailRead => "hour of the railways" } }
 
 /// No recorded table has as many columns.
 priv const FIRST_COLUMN: u64 = 60_000
@@ -46,7 +49,7 @@ pub fn Look.of(column: record.file.Column) -> Option<Look> {
     .None
 }
 
-fn Look.place(look: Look) -> u64 { match look { .Colour => 0, .Crate => 1, .Attrition => 2, .Countries => 3 } }
+fn Look.place(look: Look) -> u64 { match look { .Colour => 0, .Crate => 1, .Attrition => 2, .Countries => 3, .RailRead => 4 } }
 
 /// The game's settings that the looks depend on, with five decimals but for the die. Whoever works looks out for a recording and whoever
 /// shows it must take them from the same content, or they are worked out anew at every opening.
