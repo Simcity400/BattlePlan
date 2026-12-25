@@ -3,19 +3,25 @@ namespace parity_simulator
 
 priv const SESSION_FACTS: str = "session facts"
 
-/// Reads what the simulator needs and lends it. `--game DIR --user DIR --cache DIR [--recording FILE]`.
-fn with_content(asked: Asked, work: (simulator.loadout.Content, content.layers.Layers) -> () fails Failed) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+linear struct Opened { own: simulator.loadout.Content, mount: content.layers.Mount }
+fn Opened.close(move opened: Opened) {
+    let Opened { mount, .. } = move opened
+    let _ = mount.close()
+}
+/// Reads what the simulator needs. `--game DIR --user DIR --cache DIR [--recording FILE]`.
+fn open(asked: Asked) -> Opened needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     let began = std.sys.Clock.now()
     let places = content.layers.ResolveOptions { game_dir: asked.needs("game")?, user_dir: asked.needs("user")?, cache_dir: asked.needs("cache")? }
     let (mount, rules) = if asked.get("recording") is .Some(path) { recorded(path, places)? } else { installed(places)? }
     let read = try simulator.loadout.Content.read(mount.layers(), rules)
     std.sys.Stdio.eprintln("game opened in ${(std.sys.Clock.now() - began) / 1_000_000} ms")
-    let done: Result<(), Failed> = match move read {
-        .Ok(own) => try work(own, mount.layers())
-        .Err(failure) => .Err(Failed { why: failure.why.clone() })
+    match move read {
+        .Ok(own) => Opened { own, mount }
+        .Err(failure) => {
+            let _ = mount.close()
+            fail failed(failure)
+        }
     }
-    let _ = mount.close()
-    done?
 }
 priv fn failed(failure: content.Failure) -> Failed { Failed { why: failure.why.clone() } }
 

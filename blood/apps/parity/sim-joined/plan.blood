@@ -113,7 +113,8 @@ fn force(mut out: Told, side: u64, held: simulator.battle.Force) {
     for at in 0..held.admirals.len() { admiral(mut out, at, held.admirals[at]) }
     out.ends()
     out.flag("controls_region", held.controls_region)
-    out.numbers("disengages", [hour.to_i64() for hour in held.disengages])
+    let disengages: Vec<i64> = [hour.to_i64() for hour in held.disengages]
+    out.numbers("disengages", disengages)
     out.begins("supports ${held.supports.len()}")
     for at in 0..held.supports.len() {
         out.begins("$at")
@@ -245,7 +246,8 @@ fn admiral(mut out: Told, at: u64, held: simulator.battle.Admiral) {
     out.factors("gained", held.gained)
     out.number("experience", held.experience)
     out.numbers("costs", held.costs)
-    out.numbers("skills", [skill.to_i64() for skill in held.skills])
+    let skills: Vec<i64> = [skill.to_i64() for skill in held.skills]
+    out.numbers("skills", skills)
     out.begins("grades 4")
     for skill in 0u64..4 {
         out.begins("$skill ${held.grades[skill].len()}")

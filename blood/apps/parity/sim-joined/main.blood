@@ -29,24 +29,24 @@ fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.
         "codes" => { return codes(asked)? }
         _ => {}
     }
-    with_content(asked, { own, layers =>
-        match command {
-            "answers" => {
-                let out = asked.needs("out")?
-                let cases = asked.setups()?
-                save("$out.plans", digests(own, cases))?
-                save("$out.hours", battles(asked, own, cases, false)?)?
-                save("$out.hunt", battles(asked, own, cases, true)?)?
-            }
-            "plan" => plans(asked, own)?
-            "hours" => asked.write(battles(asked, own, asked.setups()?, false)?)?
-            "hunt" => asked.write(battles(asked, own, asked.setups()?, true)?)?
-            "rounds" => rounds(asked, own)?
-            "time" => times(asked, own)?
-            "histories" => histories(asked, own, layers)?
-            _ => fail Failed { why: "$command is no command\n$USAGE" }
+    let opened = open(asked)?
+    defer opened.close()
+    match command {
+        "answers" => {
+            let out = asked.needs("out")?
+            let cases = asked.setups()?
+            save("$out.plans", digests(opened.own, cases))?
+            save("$out.hours", battles(asked, opened.own, cases, false)?)?
+            save("$out.hunt", battles(asked, opened.own, cases, true)?)?
         }
-    })?
+        "plan" => plans(asked, opened.own)?
+        "hours" => asked.write(battles(asked, opened.own, asked.setups()?, false)?)?
+        "hunt" => asked.write(battles(asked, opened.own, asked.setups()?, true)?)?
+        "rounds" => rounds(asked, opened.own)?
+        "time" => times(asked, opened.own)?
+        "histories" => histories(asked, opened.own, opened.mount.layers())?
+        _ => fail Failed { why: "$command is no command\n$USAGE" }
+    }
 }
 
 /// One battle ready to be told, or why there is none.
@@ -70,7 +70,7 @@ fn digests(own: simulator.loadout.Content, cases: [Case]) -> str {
 }
 fn plans(asked: Asked, own: simulator.loadout.Content) needs { std.sys.Fs } fails { Failed } {
     let folder = asked.needs("out")?
-    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
     let drafts = simulator.loadout.Drafts.new()
     for case in asked.setups()? { save("$folder/${case.name}.plan", told_plan(own, case.setup, mut drafts))? }
 }
@@ -86,9 +86,11 @@ fn battles(asked: Asked, own: simulator.loadout.Content, cases: [Case], hunting:
     let drafts = simulator.loadout.Drafts.new()
     let room = simulator.battle.Room.new()
     for case in cases {
-        let battle = assembled(own, case.setup, mut drafts) catch { failed =>
-            out.push("refused ${case.name} ${failed.why}\n")
-            continue
+        let battle = assembled(own, case.setup, mut drafts) catch {
+            failed => {
+                out.push("refused ${case.name} ${failed.why}\n")
+                continue
+            }
         }
         let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)
         let seeds = if case.seeds is .Some(named) { named.clone() } else { usual.clone() }
@@ -103,7 +105,7 @@ fn battles(asked: Asked, own: simulator.loadout.Content, cases: [Case], hunting:
 /// Every report between the rounds, as JSON, one a line.
 fn rounds(asked: Asked, own: simulator.loadout.Content) needs { content.Reading } fails { Failed } {
     let folder = asked.needs("out")?
-    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
     let most = asked.number("battles", simulator.fights.MOST_BATTLES.to_u64())?.to_u32()
     let workers = simulator.fights.Workers.new()
     let stop = std.sync.Atomic.new(false)
@@ -177,6 +179,6 @@ fn powers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
             if wrong <= 5 { std.sys.Stdio.eprintln("$line, ours $own") }
         }
     }
-    std.sys.Stdio.println("$count powers and roots, $wrong differ")
+    std.sys.Stdio.eprintln("$count powers and roots, $wrong differ")
     if wrong > 0 || count == 0 { fail Failed { why: "powers differ" } }
 }

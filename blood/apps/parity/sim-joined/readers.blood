@@ -39,7 +39,7 @@ fn clocks(asked: Asked) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
             if wrong <= 5 { std.sys.Stdio.eprintln("not so here: $line") }
         }
     }
-    std.sys.Stdio.println("$places places and $hours hours, $wrong differ")
+    std.sys.Stdio.eprintln("$places places and $hours hours, $wrong differ")
     if wrong > 0 || places == 0 { fail Failed { why: "clocks differ" } }
 }
 
@@ -49,10 +49,12 @@ fn codes(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } f
     let out = ""
     for code in lines_of(asked.needs("like")?)? {
         count += 1
-        let held = naval.setup.Shared.of_code(code) catch { error =>
-            wrong += 1
-            std.sys.Stdio.eprintln("code $count: ${error.text()}")
-            continue
+        let held = naval.setup.Shared.of_code(code) catch {
+            error => {
+                wrong += 1
+                std.sys.Stdio.eprintln("code $count: ${error.text()}")
+                continue
+            }
         }
         let again = held.code() catch { error => error.text() }
         if again != code {
@@ -63,14 +65,14 @@ fn codes(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, codec.zstd.Library } f
         out.push("\n")
     }
     asked.write(out)?
-    std.sys.Stdio.println("$count codes, $wrong differ")
+    std.sys.Stdio.eprintln("$count codes, $wrong differ")
     if wrong > 0 || count == 0 { fail Failed { why: "codes differ" } }
 }
 
 /// OUT/YEAR.starts, every country in the order of its files, as `navy histories`. `--dates 1936.1.1,1939.8.14` are the starts of the game.
 fn histories(asked: Asked, own: simulator.loadout.Content, layers: content.layers.Layers) needs { content.Reading } fails { Failed } {
     let folder = asked.needs("out")?
-    std.sys.Fs.create_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
     let dates: Vec<simulator.loadout.history.Date> = []
     for date in asked.needs("dates")?.split(",") {
         let parts = date.split(".")
@@ -103,10 +105,10 @@ priv fn start_text(start: simulator.loadout.history.Start) -> str {
     out.set("technologies", start.technologies)
     out.list("ideas", start.ideas)
     out.begins("bonuses ${start.bonuses.len()}")
-    for (spirit, values) in start.bonuses {
+    for (spirit, values) in start.bonuses.entries_cloned() {
         out.words("key", spirit)
         out.begins("value ${values.len()}")
-        for (name, value) in values {
+        for (name, value) in values.entries_cloned() {
             out.words("key", name)
             out.number("value", value)
         }
@@ -121,13 +123,13 @@ priv fn start_text(start: simulator.loadout.history.Start) -> str {
         out.flag("naval", school.naval)
         out.words("grand", school.grand)
         out.begins("subdoctrines ${school.subdoctrines.len()}")
-        for (track, name) in school.subdoctrines {
+        for (track, name) in school.subdoctrines.entries_cloned() {
             out.line("key $track")
             out.words("value", name)
         }
         out.ends()
         out.begins("mastery ${school.mastery.len()}")
-        for (name, value) in school.mastery {
+        for (name, value) in school.mastery.entries_cloned() {
             out.words("key", name)
             out.number("value", value)
         }
@@ -142,13 +144,13 @@ priv fn start_text(start: simulator.loadout.history.Start) -> str {
         out.words("name", design.name)
         out.words("hull", design.hull)
         out.begins("modules ${design.modules.len()}")
-        for (slot, module) in design.modules {
+        for (slot, module) in design.modules.entries_cloned() {
             out.words("key", slot)
             out.words("value", module)
         }
         out.ends()
         out.begins("upgrades ${design.upgrades.len()}")
-        for (name, level) in design.upgrades {
+        for (name, level) in design.upgrades.entries_cloned() {
             out.words("key", name)
             out.line("value $level")
         }
