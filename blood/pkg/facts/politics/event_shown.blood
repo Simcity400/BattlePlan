@@ -1,0 +1,106 @@
+/// The window of an event: what a row of the feed or of the event choices hands to whoever draws it as the game does.
+///
+/// It travels as one text, the subject of a detail, so that a saved page or an agent can open the same window again. The Rust app writes
+/// the same text.
+namespace facts.politics
+
+/// The kind of detail that opens it.
+pub const EVENT_DETAIL: str = "game:event"
+priv const EVENT_SUBJECT: str = "event:"
+priv const FIELD_ENDS: u8 = 0x1f
+priv const ITEM_ENDS: u8 = 0x1e
+
+/// `text`: what the option says, or why nobody knows.
+@derive(Eq)
+pub struct EventOption { pub text: Result<str, str>, pub is_chosen: bool }
+/// Each `Err` is the reason that stands in its place. `is_offered`: the options that the window offered were recorded. `picture`: a
+/// sprite's name. `note`: said instead of the options. `seen`: the countries that saw a piece of news, by name.
+@derive(Eq)
+pub struct EventShown {
+    pub is_news: bool
+    pub is_offered: bool
+    pub title: Result<str, str>
+    pub description: Result<str, str>
+    pub picture: Result<str, str>
+    pub options: Vec<EventOption>
+    pub note: Option<str>
+    pub seen: Vec<str>
+}
+/// The text that `of` reads. It begins with `event:n` for news and `event:c` for a country's event, an `o` behind it where options were
+/// offered; fields are parted by U+001F, items in a list by U+001E. Both are dropped where they stand in a text.
+pub fn EventShown.subject(event: EventShown) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(EVENT_SUBJECT)
+    out.push_str(if event.is_news { "n" } else { "c" })
+    if event.is_offered { out.push_str("o") }
+    for text in [event.title, event.description, event.picture] {
+        out.push_byte(FIELD_ENDS)
+        put_marked(mut out, text)
+    }
+    out.push_byte(FIELD_ENDS)
+    for at in 0..event.options.len() {
+        if at > 0 { out.push_byte(ITEM_ENDS) }
+        out.push_str(if event.options[at].is_chosen { "*" } else { " " })
+        put_marked(mut out, event.options[at].text)
+    }
+    out.push_byte(FIELD_ENDS)
+    for at in 0..event.seen.len() {
+        if at > 0 { out.push_byte(ITEM_ENDS) }
+        put_without(mut out, event.seen[at], true)
+    }
+    if event.note is .Some(note) {
+        out.push_byte(FIELD_ENDS)
+        put_without(mut out, note, false)
+    }
+    out.to_str() ?? ""
+}
+/// A text behind a `+`, or behind a `-` the reason why there is none.
+priv fn put_marked(mut out: std.bytes.Bytes, text: Result<str, str>) {
+    match text {
+        .Ok(own) => { out.push_str("+"); put_without(mut out, own, true) }
+        .Err(why) => { out.push_str("-"); put_without(mut out, why, true) }
+    }
+}
+/// A text without the letters that part fields, and without those that part items if there may be any.
+priv fn put_without(mut out: std.bytes.Bytes, text: str, items: bool) {
+    let from: u64 = 0
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        if byte != FIELD_ENDS && !(items && byte == ITEM_ENDS) { continue }
+        out.push_str(text[from..at])
+        from = at + 1
+    }
+    out.push_str(text[from..])
+}
+/// Nothing for a text that is no event.
+///
+///     facts.politics.EventShown.of(asked.subject) ?? fail NoEvent {}
+pub fn EventShown.of(subject: str) -> Option<EventShown> {
+    if !subject.starts_with(EVENT_SUBJECT) { return .None }
+    let fields = parted(subject[EVENT_SUBJECT.len()..], FIELD_ENDS)
+    if fields.len() < 6 || fields.len() > 7 { return .None }
+    let (is_news, is_offered) = if fields[0] == "n" { (true, false) } else if fields[0] == "c" { (false, false) } else if fields[0] == "no" { (true, true) } else if fields[0] == "co" { (false, true) } else { return .None }
+    let options: Vec<EventOption> = []
+    for item in parted(fields[4], ITEM_ENDS) {
+        if item.is_empty() { continue }
+        // Behind the mark a text begins, never the middle of a letter.
+        if item.byte(0) >= 0x80 { return .None }
+        options.push(EventOption { text: marked("${item[1..]}")?, is_chosen: item.starts_with("*") })
+    }
+    .Some(EventShown {
+        is_news, is_offered, title: marked(fields[1])?, description: marked(fields[2])?, picture: marked(fields[3])?, options
+        note: if fields.len() == 7 { .Some(fields[6].clone()) } else { .None }, seen: [item for item in parted(fields[5], ITEM_ENDS) if !item.is_empty()]
+    })
+}
+priv fn parted(text: str, by: u8) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at) != by { continue }
+        parts.push("${text[from..at]}")
+        from = at + 1
+    }
+    parts.push("${text[from..]}")
+    parts
+}
+priv fn marked(field: str) -> Option<Result<str, str>> { if field.starts_with("+") { .Some(.Ok("${field[1..]}")) } else if field.starts_with("-") { .Some(.Err("${field[1..]}")) } else { .None } }

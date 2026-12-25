@@ -1,0 +1,273 @@
+/// Opening a recording for the app, in steps, so that the first right picture does not wait for what only other pages need.
+///
+/// One task owns the `Campaign` and draws from it. What takes longer than a frame is made by another task out of a `Missing`, which
+/// borrows nothing, and is taken in between two frames. So nobody locks, and a picture never waits for work that is not its own.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace campaign.open
+
+/// What to open. `joins`: which play goes on from which, where the user chose it (`settings.campaigns`). `revision`: the only state
+/// that will do, as `Campaign.about` names it.
+pub struct Opening { pub path: str, pub joins: std.BTreeMap<str, str>, pub revision: Option<str> = .None }
+
+/// Why there is no campaign to show.
+pub enum NotStarted {
+    Recording(NotOpened)
+    Gone { path: str }
+    /// The name does not end as those of recordings do.
+    OtherFile
+    /// The file became another one while it was opened.
+    Changed
+    /// It opens, but not at the state that was asked for.
+    OtherRevision { path: str }
+    /// A chosen parent that the recording does not offer.
+    NoJoin { segment: str, parent: str }
+    /// One of its histories cannot be followed.
+    NoHistory { branch: u64, why: record.hour.NoLine }
+    /// It names no campaign.
+    Nameless
+    Stopped
+}
+const STOPPED: str = "The opening was stopped"
+/// The words that the app shows.
+pub fn NotStarted.text(why: NotStarted) -> str {
+    match why {
+        .Recording(refused) => refused.text()
+        .Gone { path } => "The recording $path isn\u{2019}t there any more."
+        .OtherFile => "This file isn\u{2019}t a BattlePlan recording."
+        .Changed => "The recording changed on disk while it was being opened, so it was not opened; open it again"
+        .OtherRevision { path } => "The file there now holds another revision of this campaign, so BattlePlan does not read it in place of the one that is open: $path"
+        .NoJoin { segment, parent } => "The saved history choice $segment \u{2192} $parent names a history this recording cannot hold."
+        .NoHistory { branch, why: refused } => "Couldn\u{2019}t read the recording\u{2019}s history $branch: ${refused.text()}"
+        .Nameless => "The recording names no campaign, so BattlePlan cannot tell which campaign it belongs to"
+        .Stopped => STOPPED.clone()
+    }
+}
+/// Whether the file is not there any more, which the library shows in another way than a file that is refused.
+pub fn NotStarted.is_gone(why: NotStarted) -> bool { why is .Gone { .. } }
+/// What kind of refusal the user is told of.
+@derive(Copy, Eq)
+pub enum RefusedAs { WrongFile, NewerFormat, Unreadable }
+pub fn NotStarted.refused_as(why: NotStarted) -> RefusedAs {
+    match why {
+        .OtherFile => .WrongFile
+        .Recording(refused) => match refused { .File(own) => kind_of(own), _ => .Unreadable }
+        _ => .Unreadable
+    }
+}
+priv fn kind_of(refused: record.file.NotOpened) -> RefusedAs {
+    // The app looks at the words, and those of contents have the name of their kind in front only where they are none of these.
+    let why: view record.file.Refused = match refused { .File(own) => own, .Contents(own) => own }
+    match why {
+        .NotARecording | .DevelopmentBuild | .OlderFormat { .. } => .WrongFile
+        .NewerFormat => .NewerFormat
+        _ => .Unreadable
+    }
+}
+/// A recording that the recorder wrote anew in the middle of it is told as one that changed.
+fn NotStarted.of(why: NotOpened) -> NotStarted { if why.is_rewritten() { .Changed } else { .Recording(why.clone()) } }
+
+/// Reads the directories, the histories and the recorder's records at the last save, as the Rust app does. Nothing is made ready yet
+/// (`want`), and the game's files are not asked. The file is opened once, so what is read of it belongs together whatever becomes of its
+/// name; the Rust app opens it three times and refuses a file that merely grew in between.
+///
+/// For a task beside the frames.
+pub fn Campaign.start(ask: Opening, stop: record.write.Stop) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } {
+    if !record.settings.is_recording(ask.path) { fail NotStarted.OtherFile }
+    if !(std.sys.Fs.exists(ask.path) ?? true) { fail NotStarted.Gone { path: ask.path.clone() } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(ask.path, mut unpacker) catch { refused => fail NotStarted.of(NotOpened.File(refused)) }
+    Campaign.of_recording(move recording, ask, stop, mut unpacker)?
+}
+priv fn Campaign.of_recording(move recording: record.file.Recording, ask: Opening, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } {
+    errdefer recording.close()
+    if stop.is_asked() { fail NotStarted.Stopped }
+    if ask.revision is .Some(wanted) && revision_name(recording.container.revision()) != wanted { fail NotStarted.OtherRevision { path: ask.path.clone() } }
+    let records = records_of(mut recording, mut unpacker)?
+    if records.campaign.is_empty() { fail NotStarted.Nameless }
+    recording.hold_epochs()
+    if stop.is_asked() { fail NotStarted.Stopped }
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let choices = chosen(histories, ask.joins)?
+    let lines = lines_of(histories, choices) catch { none => fail NotStarted.NoHistory { branch: none.branch, why: none.why.clone() } }
+    let players = players_of(recording, histories, lines, records)
+    if stop.is_asked() { fail NotStarted.Stopped }
+    let campaign = Campaign.new(move recording, move histories, move lines)
+    campaign.joins = ask.joins.clone()
+    campaign.choices = choices
+    campaign.told.push(Told { records: move records, players })
+    campaign
+}
+/// The recorder's records, which take as long to unpack as several runs: opening the recording has done that already.
+priv fn records_of(mut recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> record.session.RecordedCampaign needs { record.file.Reading } fails { NotStarted } {
+    let links = recording.take_links()
+    record.session.RecordedCampaign.from_links(recording, links, mut unpacker) catch { refused => fail NotStarted.of(NotOpened.File(.Contents(refused))) }
+}
+/// Whose country the player had in the first hour of each history. With other joins a history may begin with any run that goes on from none, so
+/// those are looked up as well: choosing joins reads nothing then.
+priv fn players_of(on: record.file.Recording, histories: record.hour.Histories, lines: [record.hour.Line], records: record.session.RecordedCampaign) -> Vec<Player> needs { record.file.Reading, std.tasks.Tasks } {
+    let starts: Vec<(u32, i32)> = [(line.stretches[0].run, line.stretches[0].first) for line in lines]
+    for run in histories.runs { if run.parent is .None { starts.push((run.run, run.first)) } }
+    let players: Vec<Player> = []
+    for (run, first) in starts {
+        if players.any({ held => held.run == run && held.first == first }) || !records.spans.any({ span => span.run == run }) { continue }
+        players.push(Player { run, first, slot: player_slot(on, run, first) })
+    }
+    players
+}
+priv fn player_slot(on: record.file.Recording, run: u32, hour: i32) -> Option<u32> needs { record.file.Reading, std.tasks.Tasks } {
+    let held = on.run(run)?
+    let read = record.hour.rows(on, record.hour.Kept.nothing(), held, [.LocalPlayer, .CountryLinks], hour)
+    let .Ok(player) = read[0] else { return .None }
+    let .Ok(links) = read[1] else { return .None }
+    if player.rows.len() != 1 { return .None }
+    let cells = record.rows.Cells.new()
+    let own: record.tables.domains.presentation.LocalPlayerRow = player.typed(player.rows[0].to_u64(), mut cells) catch { _ => return .None }
+    let country = own.viewing_country()?
+    let place = links.row_of(record.file.Key { high: 0, low: country.to_u64() })?
+    let link: record.tables.domains.world.CountryLinkRow = links.typed(place, mut cells) catch { _ => return .None }
+    .Some(link.canonical_slot)
+}
+
+/// Turns the user's choices into those of the histories, or names the first one that the recording does not offer.
+fn chosen(histories: record.hour.Histories, joins: std.BTreeMap<str, str>) -> Vec<record.hour.Choice> fails { NotStarted } {
+    let choices: Vec<record.hour.Choice> = []
+    let wrong: Option<(str, str)> = .None
+    joins.for_each { segment, parent =>
+        if wrong is .None {
+            if choice_of(histories, segment, parent) is .Some(own) { choices.push(own) } else { wrong = .Some((segment.clone(), parent.clone())) }
+        }
+    }
+    if wrong is .Some(no) { fail NotStarted.NoJoin { segment: no.0.clone(), parent: no.1.clone() } }
+    choices
+}
+priv fn choice_of(histories: record.hour.Histories, segment: str, parent: str) -> Option<record.hour.Choice> {
+    let child = (try std.num.parse_u32(segment)).ok()?
+    let from = (try std.num.parse_u32(parent)).ok()?
+    let at = histories.runs.find_index({ run => run.run == child })?
+    let offered = histories.runs[at].candidates.clone()
+    if histories.runs[at].parent is .Some(own) { offered.push(own) }
+    let place = offered.find_index({ candidate => candidate.run == from })?
+    .Some(record.hour.Choice { run: child, parent: .Some(record.hour.Candidate { evidence: .Chosen, ..offered[place] }) })
+}
+
+/// Says what is on the screen and what the user's other pages hold, whenever either changes. What nobody wants any more is let go of,
+/// but for the page that was shown before: going back to it costs nothing. What could not be read is tried once more.
+///
+/// Reads nothing. In a frame: some microseconds.
+pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others: [facts.all.Dataset]) {
+    let now = distinct(shown)
+    if now != campaign.wants.shown { campaign.wants.before = std.mem.replace(mut campaign.wants.shown, now.clone()) }
+    campaign.wants.others = [dataset for dataset in distinct(others) if !now.contains(dataset)]
+    campaign.wants.again = campaign.unsure.clone()
+    campaign.wants.trouble = .None
+    campaign.let_go_of_unwanted()
+    campaign.count_anew()
+}
+fn distinct(datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> {
+    let own: Vec<facts.all.Dataset> = []
+    for dataset in datasets { if !own.contains(dataset) { own.push(dataset) } }
+    own
+}
+fn Campaign.let_go_of_unwanted(mut campaign: Campaign) {
+    if campaign.shelf.columns.is_empty() { return }
+    let pages = campaign.wants.shown.clone()
+    pages.append_copy(campaign.wants.before)
+    campaign.keep_only(columns_of(pages))
+}
+/// Datasets among those that are wanted whose names need parts of the game's files that nobody has read yet
+/// (`campaign.content.Content.lacking`). They are `.Making` until they are left out here. Whoever holds the content says it after `want`
+/// and whenever a part arrived.
+pub fn Campaign.lacks_content(mut campaign: Campaign, datasets: [facts.all.Dataset]) {
+    if campaign.wants.lacking == datasets.to_vec() { return }
+    campaign.wants.lacking = datasets.to_vec()
+    campaign.count_anew()
+}
+
+/// How far everything that is wanted has come.
+@derive(Copy, Eq)
+pub enum Progress { Working { made: u32, of: u32 }, Settled }
+/// In a frame: nothing.
+pub fn Campaign.progress(campaign: Campaign) -> Progress {
+    if campaign.wants.left == 0 && campaign.wants.lacking.is_empty() { return .Settled }
+    .Working { made: campaign.wants.made, of: campaign.wants.made + std.num.max(campaign.wants.left, 1) }
+}
+/// How many pieces are left, as far as it can be told without looking into the file.
+fn Campaign.count_left(campaign: Campaign) -> u32 {
+    let left: u32 = 0
+    if campaign.lacks_tenures() || !campaign.due(campaign.wants.shown).is_empty() { left += 1 }
+    if !campaign.due(campaign.wants.others).is_empty() { left += 1 }
+    if !campaign.wants.shown.is_empty() && !campaign.columns_due(columns_of(campaign.wants.shown)).is_empty() { left += 1 }
+    left
+}
+fn Campaign.count_anew(mut campaign: Campaign) {
+    if campaign.wants.left == 0 { campaign.wants.made = 0 }
+    campaign.wants.left = campaign.count_left()
+    campaign.moves += 1
+}
+
+/// Whether a dataset can be asked.
+@derive(Eq)
+pub enum Readiness {
+    Ready
+    /// It is being made, or parts of the game's files are being read for it. Nobody shows a part of an answer meanwhile.
+    Making
+    /// The recorder is still writing the run, and this dataset is only told of runs that ended, as in the Rust app.
+    StillRecording
+    /// It could not be made (`Campaign.could_not`), and why.
+    Refused(value.missing.Missing)
+}
+/// In a frame: well under a microsecond.
+pub fn Campaign.readiness(campaign: Campaign, dataset: facts.all.Dataset) -> Readiness { campaign.readiness_for(dataset, false) }
+/// `over_time`: as lines or a page, not at one hour.
+fn Campaign.readiness_for(campaign: Campaign, dataset: facts.all.Dataset, over_time: bool) -> Readiness {
+    if campaign.lines.is_empty() { return .Ready }
+    if campaign.is_live() && waits_for_end(dataset, over_time) { return .StillRecording }
+    if campaign.wants.lacking.contains(dataset) { return .Making }
+    if campaign.is_made(dataset) { return .Ready }
+    if campaign.wants.trouble is .Some(why) { .Refused(value.missing.Missing.whole(why)) } else { .Making }
+}
+
+/// The place in `Campaign.lines` of the history that `settings.campaigns.Branch.id` names. It may be another one after `change_to`.
+pub fn Campaign.line_of(campaign: Campaign, branch: u64) -> Option<u64> { campaign.lines.find_index({ line => line.branch.id == branch }) }
+/// The one that the app opens with, or nothing when the recording holds no hour: the first that shows the newest run with hours.
+pub fn Campaign.main_line(campaign: Campaign) -> Option<u64> {
+    if campaign.lines.is_empty() { return .None }
+    let newest: Option<u32> = .None
+    for run in campaign.histories.runs { if run.last >= run.first { newest = .Some(run.run) } }
+    .Some(campaign.lines.find_index({ line => line.stretches.any({ stretch => newest == .Some(stretch.run) }) }) ?? 0)
+}
+
+/// Lets plays go on from others than so far. The histories are other ones afterwards, and what they bring from run to run is
+/// `missing`. When it fails nothing has changed.
+///
+/// Reads nothing. In a frame: under 0.1 ms, once for each choice of the user.
+pub fn Campaign.choose_joins(mut campaign: Campaign, joins: std.BTreeMap<str, str>) fails { NotStarted } {
+    let choices = chosen(campaign.histories, joins)?
+    let lines = lines_of(campaign.histories, choices) catch { none => fail NotStarted.NoHistory { branch: none.branch, why: none.why.clone() } }
+    campaign.forget_all()
+    campaign.forget_line_facts()
+    campaign.lines = lines
+    campaign.choices = choices
+    campaign.joins = joins.clone()
+    campaign.enter_state()
+}
+/// The game's files, or whether hidden things are shown, are not what they were: everything that rests on them is `missing` again,
+/// and every board asks anew. Whoever holds the content says again what it lacks (`lacks_content`).
+///
+/// In a frame: some microseconds.
+pub fn Campaign.renew(mut campaign: Campaign) {
+    campaign.renewed += 1
+    campaign.forget_all()
+    campaign.enter_state()
+}
+/// Everything may be told otherwise than before, and nothing is known to stand in the way of making it.
+fn Campaign.enter_state(mut campaign: Campaign) {
+    campaign.state = state_of(campaign.recording.container.revision(), campaign.lines, campaign.renewed)
+    campaign.came_from = 0
+    campaign.anew_from = std.i32.MIN
+    campaign.wants.trouble = .None
+    campaign.wants.again.clear()
+    campaign.count_anew()
+}

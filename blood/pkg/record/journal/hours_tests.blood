@@ -1,0 +1,395 @@
+namespace record.journal
+
+priv const FIRST_HOUR: i32 = 60_000
+priv const LAST_PROVINCE: u32 = 60
+
+/// What the recorder does with the journal's hours.
+priv struct Taking { store: record.columnar.store.Store, intake: record.columnar.store.Intake, columns: Vec<u64> }
+
+priv fn Taking.new() -> Taking {
+    let shapes = store_shapes([record.tables.Table.Clock, .Campaign, .Provinces])
+    let columns: Vec<u64> = [shape.kinds.len() for shape in shapes]
+    let store = record.columnar.store.Store.new(shapes)
+    store.begin_run(FIRST_HOUR)
+    Taking { store, intake: record.columnar.store.Intake.new(record.tables.TABLE_COUNT, []), columns }
+}
+
+priv fn Taking.take(mut taking: Taking, ready: HourReady) needs { codec.zstd.Library } fails { record.Invalid } {
+    let manifest = record.columnar.section.Manifest.read(ready.manifest.view_of(), taking.columns)?
+    assert manifest.hour == ready.hour && manifest.branch == ready.branch
+    taking.intake.begin_hour(mut taking.store, manifest)?
+    let at: u64 = 0
+    for section in manifest.sections {
+        taking.intake.take(mut taking.store, section, ready.sections.view_of()[at..at + section.bytes])?
+        at += section.bytes
+    }
+    assert at == ready.sections.len()
+    taking.intake.finish_sections(mut taking.store)?
+    taking.store.end_hour()?
+}
+
+priv fn provinces(hour: i32) -> Vec<record.tables.domains.world.ProvinceRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ProvinceRow> = []
+    for id in 1..LAST_PROVINCE {
+        if (id + hour.to_u32()) % 13 == 0 { continue }
+        let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        row.owner = if id % 5 == hour.to_u32() % 5 { hour.to_u32() } else { id }
+        row.controller_area = .Value(.None)
+        rows.push(row)
+    }
+    rows
+}
+
+priv fn a_campaign(hour: i32) -> Vec<record.tables.domains.world.CampaignRow> fails { record.Invalid } {
+    let row: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+    // A new text now and then.
+    row.id = std.bytes.of_str("campaign ${(hour - FIRST_HOUR) / 7}")
+    row.start = .Value(.Some(FIRST_HOUR))
+    [row]
+}
+
+priv fn PROVINCES() -> u64 { std.arena.Ordinal.index(record.tables.Table.Provinces) }
+
+priv fn an_hour(hour: i32) -> record.frame.HourGiven fails { record.Invalid } {
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    let given = record.frame.HourGiven { branch: 7, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Clock)] = .Whole(.Clock([clock]))
+    given.tables[std.arena.Ordinal.index(record.tables.Table.Campaign)] = .Whole(.Campaign(a_campaign(hour)?))
+    for id in 0..2u64 { given.metrics.table_ns[id] = 5 }
+    given
+}
+
+/// The bit of the column `owner`.
+priv const OWNER: u64 = 2
+
+priv const WAYS: i32 = 7
+
+/// The provinces of an hour, told in one of seven ways by somebody who told them `since`.
+priv fn told_in(way: i32, hour: i32, since: i32) -> record.frame.TableGiven fails { record.Invalid } {
+    let rows = provinces(hour)?
+    if way == 0 { return .Whole(.Provinces(rows)) }
+    if way == 6 { return .Truncated { rows: .Provinces(rows), missing: 3 } }
+    let changes = record.rows.changed_rows(rows, provinces(hour - 1)?)
+    let told: Vec<record.tables.domains.world.ProvinceRow> = []
+    let kept: Vec<u64> = []
+    let next: u64 = 0
+    for row in 0..rows.len() {
+        let differs = next < changes.changed.len() && changes.changed[next].row == row
+        // Now and then every row is told, also those that are as they were.
+        if !differs && way != 3 && way != 4 { continue }
+        let columns = if differs { changes.changed[next].columns } else { 0 }
+        let is_new = differs && changes.changed[next].before.is_none()
+        if differs { next += 1 }
+        let one = rows[row].clone()
+        if way % 2 == 0 && !is_new {
+            if columns & OWNER == 0 { one.owner = 77 }
+            kept.push(~columns & record.rows.all_columns<record.tables.domains.world.ProvinceRow>())
+        } else { kept.push(0) }
+        told.push(one)
+    }
+    if way % 2 != 0 { kept = [] }
+    .Changed { since, rows: .Provinces(told), gone: changes.gone.clone(), kept }
+}
+
+/// What the collector does with an hour. Returns the frame, and what was not taken.
+priv fn write_hour(mut run: RunWriter, mut frames: record.frame.FrameWriter, move given: record.frame.HourGiven) -> (record.frame.FrameMade, HourReady, Vec<(record.tables.Table, str)>) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let not_taken = run.admit(mut given)?
+    let made = run.frame(mut frames, move given)?
+    let ready = run.prepare(made)?
+    frames.commit(made)?
+    run.commit(ready)?
+    (made, ready, not_taken)
+}
+
+/// Plays hours through the run and the frames, and compares what the recorder's store and a decoder hold after each.
+priv fn play(spools: bool) -> u64 needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    spooled[PROVINCES()] = spools
+    let frames = record.frame.FrameWriter.new(spooled)
+    let run = RunWriter.new()
+    let taking = Taking.new()
+    let decoder = record.frame.FrameDecoder.new(.None)
+    let parts: u64 = 0
+    for hour in FIRST_HOUR..FIRST_HOUR + 90 {
+        let given = an_hour(hour)?
+        let way = (hour - FIRST_HOUR) % WAYS
+        let since = run.told_at(.Provinces)
+        given.tables[PROVINCES()] = if since is .Some(since) { told_in(way, hour, since)? } else { .Whole(.Provinces(provinces(hour)?)) }
+        if given.tables[PROVINCES()] is .Changed { .. } { parts += 1 }
+        let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+        assert not_taken.is_empty() && made.not_taken.is_empty()
+        taking.take(ready)?
+        decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+        let expected = provinces(hour)?
+        let held = rows_of(.Provinces, taking.store.rows(PROVINCES()), run.texts, [])?
+        if way != 6 || since.is_none() {
+            assert held is .Provinces(rows) && rows == expected
+            assert run.rows(.Provinces)? is .Some(.Provinces(rows)) && rows == expected
+            assert !spools || decoder.view(.Provinces) is .Rows(.Provinces(rows)) && rows == expected
+        } else {
+            assert taking.store.tables[PROVINCES()].status == .Truncated { missing: 3 } && run.rows(.Provinces)?.is_none()
+        }
+        let campaign = rows_of(.Campaign, taking.store.rows(1), run.texts, [])?
+        assert campaign is .Campaign(named) && named == a_campaign(hour)?
+    }
+    parts
+}
+
+test "the hours of a run reach the recorder and the spool as they were told" {
+    provide { codec.zstd.Library } {
+        assert play(true)? > 40
+        assert play(false)? > 40
+    }
+}
+
+/// Tells an hour of provinces and answers what is said about it.
+priv fn answer_to(mut run: RunWriter, mut frames: record.frame.FrameWriter, hour: i32, move told: record.frame.TableGiven) -> str needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let given = an_hour(hour)?
+    given.tables[PROVINCES()] = move told
+    let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+    assert not_taken.is_empty() || made.given.tables[PROVINCES()] is .Unavailable { .. } && ready.tables[PROVINCES()].status is .Unavailable { .. } && run.told_at(.Provinces).is_none()
+    if not_taken.is_empty() { return "" }
+    assert not_taken.len() == 1 && not_taken[0].0 == .Provinces
+    not_taken[0].1.clone()
+}
+
+test "a table that doesn't stand on what the run holds costs one hour of that table" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let hour = FIRST_HOUR
+        let rows = provinces(hour)?
+        let one = [rows[3].clone()]
+        let key = record.rows.Row.key(rows[3])
+        let nowhere = uint.U128.from_u32(99)
+        // Each is told after an hour that told the table whole.
+        let cases: Vec<(record.frame.TableGiven, str)> = [
+            (.Same { since: 5 }, "told since hour 5, and the recording holds it as of hour #")
+            (.Changed { since: 5, rows: .Provinces(one.to_vec()), gone: [], kept: [] }, "told since hour 5, and the recording holds it as of hour #")
+            (.Changed { since: -1, rows: .Provinces(one.to_vec()), gone: [key], kept: [] }, "a key is told and gone")
+            (.Changed { since: -1, rows: .Provinces([]), gone: [nowhere], kept: [] }, "a key is gone that the recording does not hold")
+            (.Changed { since: -1, rows: .Provinces([]), gone: [key, key], kept: [] }, "the keys that are gone do not rise")
+            (.Changed { since: -1, rows: .Provinces(one.to_vec()), gone: [], kept: [0, 0] }, "Kept masks differ in count from rows")
+            (.Changed { since: -1, rows: .Campaign([]), gone: [], kept: [] }, "table rows must have matching types and unique ascending keys")
+            (.Whole(.Provinces([rows[3].clone(), rows[3].clone()])), "table rows must have matching types and unique ascending keys")
+            (.Truncated { rows: .Provinces(one.to_vec()), missing: 0 }, "truncated table has no missing rows")
+            (.Unavailable { reason: "" }, "unavailable table needs a reason")
+        ]
+        let first: record.tables.domains.world.ProvinceRow = record.rows.blank_row(nowhere)?
+        first.controller_area = .Value(.None)
+        cases.push((.Changed { since: -1, rows: .Provinces([first]), gone: [], kept: [1] }, "a new row leaves out a column"))
+        // A cell that was not read is refused, also beside columns that say nothing.
+        let unread = rows[3].clone()
+        unread.controller_area = .NotRecorded
+        for kept in [Vec<u64>.new(), [0u64], [OWNER]] {
+            cases.push((.Changed { since: -1, rows: .Provinces([unread.clone()]), gone: [], kept: kept.clone() }, "row 4 column controller_area: missing or not recorded row field"))
+        }
+        assert answer_to(mut run, mut frames, hour, .Same { since: hour - 1 })? == "told since hour ${hour - 1}, and the recording does not hold it"
+        for (told, why) in move cases {
+            hour += 1
+            assert answer_to(mut run, mut frames, hour, .Whole(.Provinces(rows.clone())))? == ""
+            let last = hour
+            hour += 1
+            let now = match move told {
+                .Changed { since, rows, gone, kept } => record.frame.TableGiven.Changed { since: if since == -1 { last } else { since }, rows, gone, kept }
+                other => move other
+            }
+            assert answer_to(mut run, mut frames, hour, move now)? == std.text.replace(why, "#", "$last")
+        }
+        // In a column that says nothing it is no cell at all.
+        let area = record.rows.Row.unrecorded(unread)
+        assert area.popcount() == 1 && answer_to(mut run, mut frames, hour + 1, .Whole(.Provinces(rows.clone())))? == ""
+        unread.owner = 9
+        hour += 2
+        assert answer_to(mut run, mut frames, hour, .Changed { since: hour - 1, rows: .Provinces([unread]), gone: [], kept: [area] })? == ""
+        assert run.rows(.Provinces)? is .Some(.Provinces(now)) && now[3].owner == 9 && now[3].controller_area == .Value(.None)
+        // The other tables went on all the time.
+        assert run.rows(.Campaign)? is .Some(.Campaign(named)) && named == a_campaign(hour)?
+    }
+}
+
+test "an hour that does not follow, or has no clock of its own, is refused" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let _ = answer_to(mut run, mut frames, FIRST_HOUR, .NotRecorded)?
+        let wrong = an_hour(FIRST_HOUR + 1)?
+        if wrong.tables[0] is .Whole(.Clock(clock)) {
+            let other = clock[0].clone()
+            other.hour = FIRST_HOUR
+            wrong.tables[0] = .Whole(.Clock([other]))
+        }
+        assert (try run.admit(mut wrong)) is .Err(record.Invalid { why }) && why == "Clock: clock row hour differs from frame hour"
+        let late = an_hour(FIRST_HOUR + 2)?
+        assert run.admit(mut late)?.is_empty()
+        let made = run.frame(mut frames, move late)?
+        assert (try run.prepare(made)) is .Err(record.Invalid { why }) && why == "An hour that does not follow the last one begins a run of its own"
+        assert (try run.prepare(made)) is .Err(record.Invalid { why }) && why == "A failed hour ended this columnar run"
+        let next = an_hour(FIRST_HOUR + 3)?
+        assert run.told_at(.Campaign).is_none() && (try run.admit(mut next)) is .Err(record.Invalid { why }) && why == "A failed hour ended this columnar run"
+        // An hour that was prepared stands in the way of the next until it is committed.
+        run = RunWriter.new()
+        assert run.admit(mut next)?.is_empty()
+        let other = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let ready = run.prepare(run.frame(mut other, move next)?)?
+        let later = an_hour(FIRST_HOUR + 4)?
+        assert (try run.admit(mut later)) is .Err(record.Invalid { why }) && why == "A prepared hour commits before the next"
+        run.commit(ready)?
+        assert run.admit(mut later)?.is_empty()
+    }
+}
+
+/// Three days of a table that its unit reads once a day, and what else it may say on the first of them. The day's rows are those of the
+/// hour `FIRST_HOUR` and as many hours as days later.
+priv fn read_daily(first: record.frame.TableGiven, says: str) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let frames = a_spool()
+    let run = RunWriter.new()
+    let taking = Taking.new()
+    let decoder = record.frame.FrameDecoder.new(.None)
+    let told_on: Option<i32> = .None
+    for hour in FIRST_HOUR..FIRST_HOUR + 76 {
+        let given = an_hour(hour)?
+        let day = (hour - FIRST_HOUR) / 24
+        let is_due = hour % 24 == 3
+        given.metrics.table_ns[PROVINCES()] = if is_due { 5 } else { 9 }
+        given.tables[PROVINCES()] = if hour == FIRST_HOUR { first.clone() } else if !is_due { .NotRead } else if told_on is .Some(since) {
+            // On the last day it says that nothing changed.
+            if day == 3 { .Same { since } } else { told_in(1, FIRST_HOUR + day, since)? }
+        } else { .Whole(.Provinces(provinces(FIRST_HOUR + day)?)) }
+        assert run.told_at(.Provinces) == told_on
+        let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+        assert not_taken.is_empty() && made.not_taken.is_empty() && made.is_keyframe == (hour == FIRST_HOUR)
+        if is_due { told_on = .Some(hour) }
+        taking.take(ready)?
+        decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+        assert run.told_at(.Provinces) == told_on
+        let now = std.num.min(if hour % 24 < 3 { day - 1 } else { day }, 2)
+        if told_on is .Some(read) {
+            assert run.rows(.Provinces)? is .Some(.Provinces(rows)) && rows == provinces(FIRST_HOUR + now)?
+            assert decoder.view(.Provinces) is .Rows(.Provinces(rows)) && rows == provinces(FIRST_HOUR + now)?
+            assert rows_of(.Provinces, taking.store.rows(PROVINCES()), run.texts, [])? is .Provinces(rows) && rows == provinces(FIRST_HOUR + now)?
+            assert taking.store.tables[PROVINCES()].sampled == .Some(read)
+        } else {
+            // It stands as on its first hour, hour after hour.
+            let again = match decoder.view(.Provinces) { .Unavailable { reason } => reason.clone(), .Truncated { rows, missing } => "${rows.len()} rows, $missing missing", _ => "whole" }
+            assert again == says && !(ready.tables[PROVINCES()].status is .Complete)
+        }
+    }
+    assert told_on == .Some(FIRST_HOUR + 75)
+}
+
+test "a table that is read once a day stands as it was told last, and goes on from there the next day" {
+    provide { codec.zstd.Library } {
+        read_daily(.Unavailable { reason: "a reason" }, "a reason")?
+        read_daily(.NotRead, "staggered cache empty on new branch; full refresh required")?
+        let some: Vec<record.tables.domains.world.ProvinceRow> = provinces(FIRST_HOUR)?
+        some.truncate(4)
+        // One that was read in part stands so, with the same rows.
+        let (run, frames) = (RunWriter.new(), a_spool())
+        assert answer_to(mut run, mut frames, FIRST_HOUR, .Whole(.Provinces(provinces(FIRST_HOUR)?)))? == ""
+        for hour in FIRST_HOUR + 1..FIRST_HOUR + 4 {
+            let given = an_hour(hour)?
+            given.tables[PROVINCES()] = if hour == FIRST_HOUR + 1 { .Truncated { rows: .Provinces(some.clone()), missing: 7 } } else { .NotRead }
+            let (made, ready, not_taken) = write_hour(mut run, mut frames, move given)?
+            assert not_taken.is_empty() && ready.tables[PROVINCES()].status == .Truncated { missing: 7 } && run.told_at(.Provinces).is_none()
+            assert made.given.tables[PROVINCES()] is .Truncated { rows: .Provinces(rows), missing } && missing == 7 && rows == some
+        }
+    }
+}
+
+priv fn a_spool() -> record.frame.FrameWriter {
+    let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+    spooled[0] = true
+    spooled[PROVINCES()] = true
+    record.frame.FrameWriter.new(spooled)
+}
+
+/// What became of the second hour.
+priv enum Lost { Run, Frames, RunHour, FrameHour }
+
+/// Four hours of provinces. After the second one something was lost, and the third says what changed since the second if the run holds
+/// that. Answers which frames need no other.
+priv fn go_on_after(lost: Lost) -> Vec<bool> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let frames = a_spool()
+    let run = RunWriter.new()
+    let decoder = record.frame.FrameDecoder.new(.None)
+    let alone: Vec<bool> = []
+    for hour in FIRST_HOUR..FIRST_HOUR + 4 {
+        let given = an_hour(hour)?
+        given.tables[PROVINCES()] = if run.told_at(.Provinces) is .Some(since) { told_in(2, hour, since)? } else { .Whole(.Provinces(provinces(hour)?)) }
+        assert run.admit(mut given)?.is_empty()
+        let made = run.frame(mut frames, move given)?
+        let ready = run.prepare(made)?
+        let is_second = hour == FIRST_HOUR + 1
+        // A frame that was not committed never came to the spool.
+        if !is_second || !(lost is .FrameHour) {
+            frames.commit(made)?
+            decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+            assert decoder.view(.Provinces) is .Rows(.Provinces(held)) && held == provinces(hour)?
+        }
+        if !is_second || !(lost is .RunHour) { run.commit(ready)? }
+        alone.push(made.is_keyframe)
+        if is_second && lost is .Run | .RunHour { run = RunWriter.new() }
+        if is_second && lost is .Frames { frames = a_spool() }
+    }
+    alone
+}
+
+test "a frame builds on the one before only when the run holds the same hour" {
+    provide { codec.zstd.Library } {
+        for lost in [Lost.Run, .Frames, .RunHour, .FrameHour] { assert go_on_after(lost)? == [true, false, true, false] }
+    }
+}
+
+test "a map recording leaves its tables out whatever the units say" {
+    provide { codec.zstd.Library } {
+        let run = RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true))
+        let left_out = std.arena.Ordinal.index(record.tables.Table.CountryFuel)
+        let given = an_hour(FIRST_HOUR)?
+        given.mode = .Map
+        given.tables[left_out] = .Unavailable { reason: "nobody asked" }
+        given.metrics.table_ns[left_out] = 7
+        assert !record.tables.Table.CountryFuel.is_recorded_in(.Map) && run.admit(mut given)?.is_empty() && given.metrics.table_ns[left_out] == 0
+        let made = run.frame(mut frames, move given)?
+        let ready = run.prepare(made)?
+        assert made.not_taken.is_empty() && ready.tables[left_out].status == .NotRecorded && ready.tables[0].status == .Complete
+        let decoder = record.frame.FrameDecoder.new(.None)
+        decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+        assert decoder.head is .Some(head) && head.mode == .Map && decoder.view(.CountryFuel) is .NotRecorded
+    }
+}
+
+priv fn tokens(count: u32) -> Vec<record.tables.domains.politics.LexicalTokenRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    for id in 0..count {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        row.literal = std.bytes.of_str("repeated_lexical_token_$id")
+        rows.push(row)
+    }
+    rows
+}
+
+test "a table that rests is packed, and one that woke soon afterwards waits longer the next time" {
+    provide { codec.zstd.Library } {
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let run = RunWriter.new()
+        let id = std.arena.Ordinal.index(record.tables.Table.LexicalTokens)
+        let packed_at: Vec<i32> = []
+        for step in 0..20i32 {
+            let hour = FIRST_HOUR + step
+            let given = an_hour(hour)?
+            // In the seventh hour there is one more.
+            given.tables[id] = if step == 0 || step == 6 { .Whole(.LexicalTokens(tokens(if step < 6 { 70_000 } else { 70_001 })?)) } else { .Same { since: hour - 1 } }
+            let (_, _, not_taken) = write_hour(mut run, mut frames, move given)?
+            assert not_taken.is_empty()
+            let was_packed = !packed_at.is_empty() && packed_at[packed_at.len() - 1] == step - 1
+            if run.lanes[id].writer.is_frozen() { packed_at.push(step) }
+            assert run.lanes[id].writer.is_frozen() || !was_packed || step == 6
+        }
+        assert packed_at[0] == 4 && packed_at[1] == 5 && packed_at[2] == 6 + 8
+        assert run.rows(.LexicalTokens)? is .Some(.LexicalTokens(rows)) && rows == tokens(70_001)?
+    }
+}

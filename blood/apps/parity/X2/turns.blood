@@ -1,0 +1,148 @@
+/// Every turn of the pointer that the app's bars, menus and dialogs took, taken again.
+namespace parity.x2
+
+priv fn mods_of(bits: u64) -> window.input.Mods { window.input.Mods { ctrl: bits & 1 != 0, shift: bits & 2 != 0, alt: bits & 4 != 0 } }
+priv const BUTTONS: [window.input.Button; 5] = [.Primary, .Secondary, .Middle, .Back, .Forward]
+priv fn read_event(line: str) -> Option<window.input.Event> {
+    let w = Words.of(line)
+    match w.next() {
+        "move" => {
+            let x = w.float()
+            .Some(.Moved(window.input.Point { x, y: w.float() }))
+        }
+        "button" => {
+            let x = w.float()
+            let at = window.input.Point { x, y: w.float() }
+            let button = BUTTONS[w.number()]
+            let pressed = w.number() == 1
+            .Some(.Button { at, button, pressed, mods: mods_of(w.number()) })
+        }
+        "gone" => .Some(.Left)
+        "key" => {
+            let key = window.input.Key.named(w.next()) ?? .F35
+            let pressed = w.number() == 1
+            .Some(.Key { key, physical: .None, pad: false, pressed, repeat: false, mods: mods_of(w.number()) })
+        }
+        "focused" => .Some(.Focused(w.number() == 1))
+        _ => .None
+    }
+}
+/// `is_app`: nobody can point at the tips of the app, so they are left out.
+priv fn read_layers(mut lines: Lines, is_app: bool) -> Vec<ui.route.Layer> {
+    let out: Vec<ui.route.Layer> = []
+    let is_tip = false
+    while lines.is_at('l') || lines.is_at('i') || lines.is_at('a') {
+        let .Some(line) = lines.next() else { break }
+        let w = Words.of(line)
+        if line.byte(0) == 'l' {
+            let key = draw.marks.Key { bits: w.hex() }
+            is_tip = is_app && w.number() == 3
+            if !is_tip { out.push(ui.route.Layer.new(key)) }
+        }
+        if line.byte(0) == 'i' && !is_tip {
+            let key = draw.marks.Key { bits: w.hex() }
+            let rect = w.rect()
+            let what = w.number()
+            let is_on = w.number() == 1
+            let sense = ui.route.Sense { clicks: is_on && what & 1 != 0, drags: is_on && what & 2 != 0, stops: is_on && what & 4 != 0 }
+            // What the tape says first is what is seen of it.
+            let seen = rect
+            let clip: Option<draw.marks.Rect> = .None
+            if w.at < w.line.len() {
+                rect = w.rect()
+                clip = .Some(seen)
+            }
+            let last = out.len() - 1
+            out[last].places.push(ui.route.Place { key, rect, clip, sense })
+            if !is_on { out[last].choices.push(ui.route.Choice { keys: [key], chosen: .None }) }
+        }
+    }
+    out
+}
+/// Whether the tape says that a place is off: it stands among the choices, which a tape has none of.
+priv fn is_off(layer: ui.route.Layer, key: draw.marks.Key) -> bool {
+    for own in layer.choices { if own.keys.contains(key) { return true } }
+    false
+}
+/// What egui's response to a place says, as its bits.
+priv fn flags_of(router: ui.route.Router, told: [ui.route.Told], key: draw.marks.Key) -> u64 {
+    let out: u64 = 0
+    if router.is_hovered(key) { out |= 1 }
+    if router.under.contains(key) { out |= 2 }
+    if router.is_held(key) { out |= 4 }
+    for one in told {
+        match one {
+            .Clicked { key: on, button, count, by_keys, .. } => if on == key && by_keys { out |= 4096 } else if on == key {
+                out |= match button { .Primary => 8, .Secondary => 16, .Middle => 32, .Back | .Forward => 0 }
+                if button is .Primary && count == 2 { out |= 64 }
+                if button is .Primary && count == 3 { out |= 128 }
+            }
+            .DragBegan { key: on, .. } => if on == key { out |= 256 }
+            .DragEnded { key: on, .. } => if on == key { out |= 1024 }
+            _ => {}
+        }
+    }
+    if router.is_dragged(key) { out |= 512 }
+    out
+}
+/// What the pages say of their places beside the tape: which keys a place keeps, and which layer is a dialog.
+priv fn mark_layers(mut layers: Vec<ui.route.Layer>, keeps: Vec<(u64, u64)>, modal: u64) {
+    for l in 0..layers.len() {
+        layers[l].is_modal = layers[l].key.bits == modal
+        for i in 0..layers[l].places.len() {
+            for own in keeps { if own.0 == layers[l].places[i].key.bits { layers[l].places[i].sense.keeps = ui.route.Keeps { across: own.1 & 1 != 0, down: own.1 & 2 != 0, tab: own.1 & 4 != 0, escape: own.1 & 8 != 0 } } }
+        }
+    }
+}
+/// A tape of the app says each time where the keyboard is, because its menus move it by themselves. One of drawn pages says it
+/// never: there our own keyboard is compared as well.
+pub fn turns(tape: str) -> str {
+    let out = ""
+    let lines = Lines { text: tape.clone(), at: 0 }
+    let router = ui.route.Router.new()
+    let layers: Vec<ui.route.Layer> = []
+    let keeps: Vec<(u64, u64)> = []
+    let modal: u64 = 0
+    let is_drawn = false
+    let last = 0.0
+    while lines.next() is .Some(line) {
+        if line == "N" {
+            router = ui.route.Router.new()
+            is_drawn = true
+        }
+        if line.len() < 2 || line.byte(1) != ' ' { continue }
+        let w = Words.of(line)
+        if line.byte(0) == 'K' {
+            let id = w.hex()
+            keeps.push((id, w.number()))
+        }
+        if line.byte(0) == 'Z' {
+            let id = w.next()
+            modal = if id == "-" { 0 } else { read_hex(id) }
+        }
+        if line.byte(0) != 'f' { continue }
+        let now = std.f64.from_bits(w.hex())
+        if now < last && !is_drawn { router = ui.route.Router.new() }
+        last = now
+        if lines.is_at('=') { let _ = lines.next() } else { layers = read_layers(mut lines, !is_drawn) }
+        if is_drawn { mark_layers(mut layers, keeps, modal) }
+        keeps.clear()
+        let events: Vec<window.input.Event> = []
+        while lines.is_at('e') { if lines.next() is .Some(own) { if read_event(own) is .Some(event) { events.push(event) } } }
+        while lines.is_at('r') { let _ = lines.next() }
+        let before = Words.of(lines.next() ?? "")
+        let on = before.next()
+        if !is_drawn { router.focused = if on == "-" { .None } else { .Some(draw.marks.Key { bits: read_hex(on) }) } }
+        let told: Vec<ui.route.Told> = []
+        router.turn(layers, events, now, mut told)
+        out.push("f ${events.len()}\n")
+        for layer in layers { for place in layer.places {
+            // A place that is off shows nothing in egui; ours is told of, for the tip that says why.
+            let flags = flags_of(router, told, place.key) & (if is_off(layer, place.key) { ~1u64 } else { ~0u64 })
+            if flags != 0 { out.push("r ${std.text.fmt_hex_u64(place.key.bits, 16)} ${std.text.fmt_hex_u64(flags, 3)}\n") }
+        } }
+        if is_drawn { out.push("o ${if router.focused is .Some(key) { std.text.fmt_hex_u64(key.bits, 16) } else { "-" }}\n") }
+        out.push(".\n")
+    }
+    out
+}

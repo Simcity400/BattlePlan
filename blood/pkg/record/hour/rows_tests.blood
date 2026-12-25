@@ -69,7 +69,7 @@ test "a log is not told as damaged, and a cell that its field cannot say is told
     let lost = record.file.Plane.with_capacity(.Bytes, 1)
     lost.clear(0, .Missing, 3)
     for (kind, name) in [(record.rows.Kind.Bytes, "text"), (record.rows.Kind.U32List, "U32List"), (record.rows.Kind.Opaque, "Opaque")] {
-        let made = Known { name: "Made", id: .Recorded(0), columns: [record.rows.Column { name: "held", kind, step: .None, may_lack: false }] }
+        let made = Known { name: "Made", id: .Recorded(0), columns: [record.rows.Column { name: "held", kind, step: .None, may_lack: false }], fields: [0] }
         let .Err(refused) = (try check_cells([0], [lost.clone()], made)) else { assert false; return }
         assert refused.told_at(5) == "hour 5 Made is unavailable: A Missing cell in a $name column"
     }
@@ -80,6 +80,8 @@ test "a row comes out as its type, and says when a column of it is not recorded"
     country.put_number(0, 7)
     country.put_number(1, 70_000)
     let table = TableRows { keys: [record.file.Key { high: 0, low: 5 << 32 }, record.file.Key { high: 0, low: (6 << 32) + 2 }], rows: [0, 1], columns: [country, record.file.Plane.unrecorded(.Bytes, 2)] }
-    let row: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(1)?
+    let cells = record.rows.Cells.new()
+    let _: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(0, mut cells)?
+    let row: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(1, mut cells)?
     assert row.character == 6 && row.ideology == 2 && row.country == 70_000 && row.current_ideology is .NotRecorded
 }

@@ -1,0 +1,237 @@
+/// Ships lost by class, for `naval.sunk-classes`: the totals are the recorder's, the classes are counted from the game's list of sunk ships.
+namespace facts.naval
+
+/// The list of all sunk ships is one single cell. No answer reads it, only whether it was whole at the hour: what the hour shows of it lies
+/// in `NavalSinkings`.
+pub fn classes_reads() -> Vec<facts.kit.Field> {
+    let fields = losses_reads()
+    fields.push(facts.kit.SUNK_SHIPS.rows())
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+
+const CLASS_UNAVAILABLE: str = "Ship class name unavailable"
+priv const CONVOYS_LABEL: str = "Convoys"
+priv const CLASSES_NOT_RECONCILED: str = "Ship class breakdown does not reconcile with the recorded ship loss total at this hour"
+priv const MONTH_CLASSES_MISSING: str = "The month's opening ship class counts were not recorded"
+
+/// What a line brings into a run of `naval.sunk-classes`: that of the losses, and the ships of each class. One for each side.
+pub struct ClassesEntry {
+    losses: LossesEntry
+    banked: facts.kit.Banked<(u64, u32)>
+    /// What the month of the last load had come to by then, and whether that could be told.
+    month: Vec<ClassCount>
+    month_is_known: bool
+}
+pub fn ClassesEntry.first() -> ClassesEntry { ClassesEntry { losses: LossesEntry.first(), banked: facts.kit.Banked.nothing(1), month: [], month_is_known: false } }
+pub fn ClassesEntry.handed_on(before: ClassesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, counts: NavalCounts, sinkings: NavalSinkings, side: LossSide) -> ClassesEntry {
+    let hour = over.at.hour
+    let book = LossBook.at(tables.at(facts.kit.NAVAL_LOSS_TOTALS), hour, counts, before.losses, .Month)
+    let month = before.classes_of(book, sinkings, side)
+    let own = sinkings.classes(side, std.i32.MIN, hour)
+    let keys: Vec<(u64, u32)> = [(held.holder, held.token) for held in own]
+    let kept: Vec<i64> = [held.count for held in own]
+    ClassesEntry {
+        losses: before.losses.handed_on(tables, over, counts), banked: before.banked.handed_on(keys, kept, over, false)
+        month_is_known: month is .Ok(_), month: if month is .Ok(held) { held.clone() } else { [] }
+    }
+}
+/// The ships of each class at the book's hour and in its period, or why they are not known.
+priv fn ClassesEntry.classes_of(entry: ClassesEntry, book: LossBook, sinkings: NavalSinkings, side: LossSide) -> Result<Vec<ClassCount>, str> {
+    if book.period == .Running {
+        let all = sinkings.classes(side, std.i32.MIN, book.hour)
+        for key in entry.banked.keys() { all.push(ClassCount { holder: key.0, token: key.1, count: entry.banked.before(key, 0) }) }
+        return .Ok(summed(all))
+    }
+    let month = book.months[SHIPS.to_u64()]
+    let .Some(base) = month.base else { return .Ok([]) }
+    let own: Vec<ClassCount> = []
+    if base < book.hour {
+        if month.opening is .None || sinkings.dark_at(base) is .Some(_) { return .Err(MONTH_CLASSES_MISSING) }
+        own = sinkings.classes(side, base, book.hour)
+    }
+    if !month.goes_on { return .Ok(own) }
+    if !entry.month_is_known { return .Err(MONTH_CLASSES_MISSING) }
+    own.append_copy(entry.month)
+    .Ok(summed(own))
+}
+
+/// A class as a part of the answer. `spelling`: the game's word, or nothing where the recording has none for the number.
+@derive(Eq)
+priv struct SunkClass { key: str, order: Option<u32>, spelling: Option<str> }
+priv fn SunkClass.of(tokens: facts.kit.TableAt, token: u32) -> SunkClass needs { facts.kit.Content } {
+    if token != 0 && tokens.find(0, token.to_u64()) is .Some(row) {
+        let read = try std.text.from_utf8_slice(tokens.bytes(facts.shared.LITERAL, row) ?? [])
+        if read is .Ok(word) && !word.is_empty() && !word.starts_with(":") { return SunkClass { key: "ship:${std.text.ascii_lower_str(word)}", order: naval_order(word), spelling: .Some(word.clone()) } }
+    }
+    SunkClass { key: "ship::token/$token", order: .None, spelling: .None }
+}
+/// The place of a class among those of ships in the game's files.
+priv fn naval_order(spelling: str) -> Option<u32> needs { facts.kit.Content } {
+    let told = facts.kit.Content.sub_unit(spelling)
+    if told is .Ok(.Some(unit)) && unit.naval is .Ok(true) { unit.naval_order } else { .None }
+}
+/// In the order of the game's files, then those that it has no place for by key, and last those whose word was not recorded.
+priv fn SunkClass.rank(class: SunkClass) -> (bool, bool, u32, str) { (class.spelling is .None, class.order is .None, class.order ?? 0, class.key.clone()) }
+
+/// `naval.sunk-classes`: as `naval.losses` for one side, with a figure for each class of ship that was lost, in the order of the game's
+/// files, and one for convoys last. `answer.parts[at].key` is `part:ship:destroyer` or `part:convoys`. Where a country's classes do
+/// not add up to its ships its totals stay, and its third text says why the parts are missing.
+///
+/// In a frame: nothing while no count moves. Else what `losses` does, one pass over the ships that the run saw sunk so far, and a look at the
+/// game's files for each class.
+pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, counts: NavalCounts, sinkings: NavalSinkings, entry: ClassesEntry, side: LossSide, period: Period) -> facts.kit.Answer needs { facts.kit.Content } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
+    let book = LossBook.at(table, at.hour, counts, entry.losses, period)
+    if book.refused(desk.holding(), table) is .Some(why) {
+        let bare = facts.kit.Answer.refused(at, [0, 0, 0], why)
+        bare.held = book.held()
+        return bare
+    }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    answer.held = book.held().and(sinkings.held(at.hour))
+    let tokens: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let refused = mix_refused(tables.at(facts.kit.SUNK_SHIPS), tokens, sinkings, at.hour)
+    let ids = SlotIds.at(tables.at(facts.kit.TAG_HOLDERS))
+    let slots = standing(desk)
+    let mix = Mix { counts: [], places: Map.new(), classes: [], refused: refused.clone() }
+    if refused is .None {
+        let told = entry.classes_of(book, sinkings, side)
+        match move told {
+            .Ok(held) => mix.counts = move held
+            .Err(why) => mix.refused = .Some(move why)
+        }
+        if book.is_counting(SHIPS) { mix.choose(book, slots, ids, tokens) }
+    }
+    for class in mix.classes { let _ = answer.add_part(CLASSES_COLUMN, "part:${class.key}", .Nothing, .Decimal(0)) }
+    for place in 0..mix.classes.len() {
+        if mix.classes[place].spelling is .Some(word) {
+            let id = answer.word(word)
+            answer.parts[place].id = id
+        }
+    }
+    let _ = answer.add_part(CLASSES_COLUMN, CONVOY_PART, .Nothing, .Decimal(0))
+    let first_lack: Option<str> = .None
+    for slot in slots {
+        let holder = book.holder(ids.of(slot), slot)
+        let (ships, convoys) = (book.count(holder, side, SHIPS), book.count(holder, side, CONVOYS))
+        let lack = mix.put(holder, ships, tokens, mut answer)
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        let composition: facts.kit.NameId = if lack is .Some(why) { .Said(answer.say(.NotRecorded, value.Reason.of(why))) } else { .Nothing }
+        answer.ids.push(composition)
+        if first_lack is .None { first_lack = lack }
+        answer.push(CLASSES_BOTH, ships.and(convoys).figure())
+        answer.push(CLASSES_SHIPS, ships.figure())
+        answer.push(CLASSES_CONVOYS, convoys.figure())
+        answer.push(CLASSES_PARTS + mix.classes.len(), convoys.figure())
+    }
+    answer.population = book.population(ids, desk.holding())
+    let breakdown: Option<str> = if refused is .Some(_) { refused } else if mix.classes.is_empty() { first_lack } else { .None }
+    if breakdown is .Some(why) { answer.population.breakdown = .Some(value.Reason.of(why)) }
+    answer
+}
+pub const CLASSES_BOTH: u64 = 0
+pub const CLASSES_SHIPS: u64 = 1
+pub const CLASSES_CONVOYS: u64 = 2
+pub const CLASSES_PARTS: u64 = 3
+/// The place of the column that stands for all classes, in the descriptor.
+priv const CLASSES_COLUMN: u64 = 8
+priv const CONVOY_PART: str = "part:convoys"
+/// The ids of a row: its slot, and why its classes are not known.
+const CLASSES_IDS: u64 = 2
+
+/// Why no country's ships can be told by class at an hour.
+priv fn mix_refused(sunk: facts.kit.TableAt, tokens: facts.kit.TableAt, sinkings: NavalSinkings, hour: i32) -> Option<str> {
+    if !sunk.complete() { return .Some(sunk.stand.refused("Ship class breakdown is").why) }
+    if sinkings.dark_at(hour) is .Some(why) { return .Some(why) }
+    if tokens.complete() { .None } else { .Some(tokens.stand.refused("Ship class names are").why) }
+}
+
+/// The ships of every country by class. `places`: the place of a word's class among `classes`, or nothing when no shown country lost any.
+/// `refused`: why nobody knows them of any country.
+priv struct Mix { counts: Vec<ClassCount>, places: Map<u32, Option<u32>>, classes: Vec<SunkClass>, refused: Option<str> }
+/// Finds the classes that countries with counts of their own have ships of.
+priv fn Mix.choose(mut mix: Mix, book: LossBook, slots: [u32], ids: SlotIds, tokens: facts.kit.TableAt) needs { facts.kit.Content } {
+    let words: Vec<u32> = []
+    for slot in slots {
+        let .Some(holder) = book.recorded(ids.of(slot), slot) else { continue }
+        for at in mix.first_of(holder)..mix.counts.len() {
+            if mix.counts[at].holder != holder { break }
+            if mix.counts[at].count > 0 { words.push(mix.counts[at].token) }
+        }
+    }
+    words.sort()
+    words.dedup()
+    // Two words that differ in capitals alone are one class.
+    for token in words { let class = SunkClass.of(tokens, token); if !mix.classes.any({ held => held.key == class.key }) { mix.classes.push(class) } }
+    mix.classes.sort_by_key { class => class.rank() }
+}
+priv fn Mix.first_of(mix: Mix, holder: u64) -> u64 { mix.counts.view_of().partition_point({ held => held.holder < holder }) }
+priv fn Mix.place(mut mix: Mix, tokens: facts.kit.TableAt, token: u32) -> Option<u32> needs { facts.kit.Content } {
+    if mix.places.get_cloned(token) is .Some(known) { return known }
+    let class = SunkClass.of(tokens, token)
+    let place: Option<u32> = if mix.classes.find_index({ held => held.key == class.key }) is .Some(at) { .Some(at.to_u32()) } else { .None }
+    mix.places.insert(token, place)
+    place
+}
+/// Puts a country's figures of all classes in, and returns why they are not known where the total is.
+priv fn Mix.put(mut mix: Mix, holder: u64, ships: Count, tokens: facts.kit.TableAt, mut answer: facts.kit.Answer) -> Option<str> needs { facts.kit.Content } {
+    let (total, why): (i64, Option<str>) = match ships {
+        .Missing(reason) => { mix.put_missing(reason, mut answer); return .None }
+        .Known { units, why } => (units, why.clone())
+    }
+    if mix.refused is .Some(reason) { mix.put_missing(reason, mut answer); return .Some(reason.clone()) }
+    let by_class: Vec<i64> = [0 for _ in mix.classes]
+    let (sum, is_whole): (i64, bool) = (0, true)
+    for at in mix.first_of(holder)..mix.counts.len() {
+        let own = mix.counts[at]
+        if own.holder != holder { break }
+        if own.count == 0 { continue }
+        if mix.place(tokens, own.token) is .Some(place) {
+            by_class[place.to_u64()] = by_class[place.to_u64()].saturating_add(own.count)
+            sum = sum.saturating_add(own.count)
+        } else { is_whole = false }
+    }
+    if !is_whole || sum != total { mix.put_missing(CLASSES_NOT_RECONCILED, mut answer); return .Some(CLASSES_NOT_RECONCILED) }
+    for place in 0..by_class.len() { answer.push(CLASSES_PARTS + place, (Count.Known { units: by_class[place], why: why.clone() }).figure()) }
+    .None
+}
+priv fn Mix.put_missing(mix: Mix, why: str, mut answer: facts.kit.Answer) { for place in 0..mix.classes.len() { answer.push(CLASSES_PARTS + place, facts.kit.Figure.missing(why)) } }
+
+/// The country's names, and why its ships are not told by class: the third text.
+pub fn classes_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * CLASSES_IDS
+        facts.shared.name_country(desk, .Some(number_at(answer, at).to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+        let why: Option<value.Value<value.Text>> = if said_at(answer, at + 1) is .Some(reason) { .Some(not_known(reason)) } else { .None }
+        names.texts[2].push(why)
+    }
+    names
+}
+/// What the figures of the classes are called, and the colour each has in the order of the game's files.
+pub fn classes_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+    let last: u32 = 0
+    for place in 0..answer.parts.len() {
+        let is_convoys = place + 1 == answer.parts.len()
+        let word: str = if answer.parts[place].id is .Word(at) { answer.words[at.to_u64()].clone() } else { "" }
+        let order: Option<u32> = if word.is_empty() { .None } else { naval_order(word) }
+        if order is .Some(own) { last = std.num.max(last, own.saturating_add(1)) }
+        // Convoys take the first colour behind those of all classes.
+        let shade = if is_convoys { std.num.max(last, place.to_u32()) } else { order ?? place.to_u32() }
+        names.labels.push(known_or(if is_convoys { CONVOYS_LABEL } else if word.is_empty() { CLASS_UNAVAILABLE } else { sunk_class_label(word) }, CLASS_UNAVAILABLE))
+        names.paints.push(.Some(.Series((shade % 256).to_u8())))
+        names.arts.push(.None)
+    }
+    names
+}
+priv fn sunk_class_label(spelling: str) -> str needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(spelling) is .Some(_) { return facts.shared.WITHHELD_LABEL }
+    match facts.kit.Content.text(spelling) {
+        .Text(text) => if text.is_empty() { facts.shared.label(std.text.ascii_lower_str(spelling)) } else { text }
+        .Failed(_) => spelling.clone()
+        .Absent => facts.shared.label(std.text.ascii_lower_str(spelling))
+    }
+}

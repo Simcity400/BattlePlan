@@ -1,0 +1,450 @@
+/// `production.produced`: how much every country produced in the day, week or month up to an hour, or since the first hour that was
+/// recorded, over time. By equipment type, for single designs, and for all types that military factories or dockyards build.
+///
+/// A line's key is the country's slot times 2^32 and the part: the number of the type's word, one of the three below, or a design.
+namespace facts.production
+
+/// Which stretch a reading is about. It ends at the latest hour in which production was read.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Measure { Day, Week, Month, Total }
+/// As it is written in a dataset's choices.
+pub fn Measure.word(measure: Measure) -> str { match measure { .Day => "day", .Week => "week", .Month => "month", .Total => "total" } }
+/// The hour at which the stretch begins: a day or a week before, or the same day of the month before, or that month's last day.
+/// `Measure.Month.back(hour of 31 March)` is 28 February. Nothing for `.Total`, or before the calendar begins.
+pub fn Measure.back(measure: Measure, hour: i32) -> Option<i32> {
+    match measure {
+        .Day => (try hour.checked_sub(24)).ok()
+        .Week => (try hour.checked_sub(168)).ok()
+        .Month => month_before(hour)
+        .Total => .None
+    }
+}
+priv fn month_before(hour: i32) -> Option<i32> {
+    let month = game.time.month_index(hour)
+    if month <= 0 { return .None }
+    let (first, before) = (game.time.month_first_hour(month), game.time.month_first_hour(month - 1))
+    let length = first - before
+    let into = hour - first
+    // A day that the shorter month does not have becomes its last one, at the same hour of the day.
+    if into < length { .Some(before + into) } else { .Some(first - 24 + game.number.rem_euclid_i32(into, 24)) }
+}
+
+/// Every type together, those of military factories, and those of dockyards.
+pub const EVERY_TYPE: u32 = 4_294_967_295
+pub const MILITARY_TYPES: u32 = 4_294_967_292
+pub const DOCKYARD_TYPES: u32 = 4_294_967_293
+/// Stands in the part of a line that is about one design.
+pub const ONE_DESIGN: u32 = 2_147_483_648
+/// The part of the line of one design, by the design's number. The number's lower half is the same for all designs.
+pub fn design_part(design: u64) -> u32 { ONE_DESIGN | (design >> 32).to_u32() }
+/// The two bits above a design's number. A number that reaches into them has no line.
+priv const DESIGN_BAND: u32 = 3_221_225_472
+/// Whether a part stands for one design, and not for a type or a sum of types.
+pub fn is_design_part(part: u32) -> bool { part & DESIGN_BAND == ONE_DESIGN }
+
+priv const VALUE_IC_REASON: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("ic_reason")
+priv const VALUE_IC_WITHOUT: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("ic_without_refits")
+priv const VALUE_IC_WITHOUT_REASON: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("ic_without_refits_reason")
+priv const COUNTED_SINCE: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("since")
+priv const READ_AT: facts.kit.Field = facts.kit.PRODUCED_VALUES.field("as_of")
+const PRODUCED_READS: [facts.kit.Field; 11] = [VALUE_UNITS, VALUE_UNITS_REASON, VALUE_WITHOUT, VALUE_WITHOUT_REASON, VALUE_IC, VALUE_IC_REASON, VALUE_IC_WITHOUT, VALUE_IC_WITHOUT_REASON, COUNTED_SINCE, READ_AT, facts.shared.LITERAL]
+/// What the lines of single designs rest on besides. They are counted from the totals of each design, as the recorder counts a type.
+const PRODUCED_DESIGN_READS: [facts.kit.Field; 10] = [MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON, ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT]
+pub fn produced_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(PRODUCED_READS)
+    for field in PRODUCED_DESIGN_READS { fields.push(field) }
+    fields
+}
+
+priv const PERIOD_INCOMPLETE: str = "The recording does not hold this whole period for this country"
+priv const PERIOD_RESTARTED: str = "The recording began counting production again inside this period"
+priv const EARLIER_UNKNOWN: str = "Production before a load was not recorded"
+priv const TYPE_NOT_PLACED: str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places"
+priv const PLACED_IN_PERIOD: str = "The recording does not say which factories build an equipment type produced here, so what they made in this period is not known"
+/// Why the recorder could not tell a value, by the number it gives (`ProducedValueRow`).
+fn produced_unknown(code: u8) -> str {
+    match code {
+        2 => "A production line left a delivery out of its count"
+        3 => "The factory IC a line applied was not recorded"
+        4 => "A production line went without its final count"
+        5 => "Production was not read at some hours"
+        6 => "Designs whose type was not recorded hold output"
+        7 => "Rocket site output was not recorded then"
+        8 => "Rocket site output was not counted exactly"
+        9 => "Rocket site output of an unknown country was recorded"
+        10 => "The amount is too large to show exactly"
+        _ => "Production was not recorded for this country then"
+    }
+}
+/// The same number for a reason that the totals of a design give.
+priv fn value_code(total: Option<i64>) -> u8 {
+    match small_code(total) { 1 => 1, 3 => 4, 4 => 5, 5 => 8, 6 => 9, _ => 3 }
+}
+
+/// A count that a line has at an hour: units as recorded or IC, or the number of the reason why it is not known.
+@derive(Copy, Eq)
+priv struct Produced { units: game.number.Wide, unknown: u8 }
+priv fn Produced.known(units: i64) -> Produced { Produced { units: game.number.Wide.from_i64(units), unknown: 0 } }
+priv fn Produced.not(code: u8) -> Produced { Produced { units: game.number.Wide.ZERO, unknown: code } }
+/// What is counted: units or IC, with refits and conversions or without.
+@derive(Copy)
+struct Counting { is_units: bool, refits: bool }
+priv const EVERY_COUNTING: [Counting; 4] = [Counting { is_units: true, refits: true }, Counting { is_units: true, refits: false }, Counting { is_units: false, refits: true }, Counting { is_units: false, refits: false }]
+priv fn Counting.place(counting: Counting) -> u64 { (if counting.is_units { 0u64 } else { 2 }) + (if counting.refits { 0u64 } else { 1 }) }
+
+/// What the runs before had counted, by country and part: for units and for IC, each with refits and without, the amount and in how many
+/// runs it was not known. It is the same for every choice.
+///
+/// `builders`: the words of the types that the line knows by this run, and whether dockyards build them, or nothing for a type that none
+/// builds. The game's files say it, and a drawing cannot ask them. `unbroken`: no whole hour is missing from this one on.
+pub struct ProducedTotals { made: facts.kit.Banked<(u32, u32)>, builders: Map<str, u8>, unbroken: i32 }
+priv const PRODUCED_COUNTS: u64 = 8
+priv const BY_NOBODY: u8 = 0
+priv const BY_FACTORIES: u8 = 1
+priv const BY_DOCKYARDS: u8 = 2
+/// `names`: the types that were named in the run that begins.
+pub fn ProducedTotals.first(names: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } {
+    let builders: Map<str, u8> = Map.new()
+    add_builders(mut builders, names)
+    ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders, unbroken: std.i32.MIN }
+}
+pub fn ProducedTotals.handed_on(before: ProducedTotals, tables: facts.kit.Tables, over: facts.kit.Handover, next: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } {
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let (keys, counts): (Vec<(u32, u32)>, Vec<i64>) = ([], [])
+    if values.complete() {
+        for row in values.rows() {
+            let .Some(key) = value_key(values.key(row)) else { continue }
+            keys.push(key)
+            for counting in EVERY_COUNTING { push_count(value_at(values, row, counting), mut counts) }
+        }
+        let coverage = LineCoverage.at(tables)
+        let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+        for row in wholes.rows() {
+            let country = wholes.key(row).low.to_u32()
+            for one in designs_made(tables, coverage, country) {
+                keys.push((country, one.part))
+                for counting in EVERY_COUNTING { push_count(one.made[counting.place()], mut counts) }
+            }
+        }
+    }
+    // A type that only an earlier run named still has its count.
+    let builders = before.builders.clone()
+    add_builders(mut builders, next)
+    let is_joined = if over.seam is .Some(seam) { !seam.missed() } else { false }
+    ProducedTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), builders, unbroken: if is_joined { before.unbroken } else { over.from } }
+}
+/// A count that does not fit counts as not known.
+priv fn push_count(made: Produced, mut counts: Vec<i64>) {
+    let units: Option<i64> = if made.unknown == 0 { (try made.units.to_i64()).ok() } else { .None }
+    counts.push(units ?? 0)
+    counts.push(if units is .None { 1 } else { 0 })
+}
+priv fn add_builders(mut builders: Map<str, u8>, names: Option<view TypeNamesFound>) needs { facts.kit.Content } {
+    let .Some(found) = names else { return }
+    for name in found.names {
+        let word = std.text.from_utf8_lossy(name.word)
+        if builders.contains(word) { continue }
+        if facts.shared.category_of(word, false) is .Ok(category) { builders.insert(word, if category is .Some(own) { if own.is_naval() { BY_DOCKYARDS } else { BY_FACTORIES } } else { BY_NOBODY }) }
+    }
+}
+
+/// The country and the part of a row, or nothing for the rest that belongs to no type and for the row that tells the hour.
+priv fn value_key(key: record.file.Key) -> Option<(u32, u32)> {
+    let (country, part) = ((key.low >> 32).to_u32(), key.low.to_u32())
+    if country == record.tables.derived.ProducedValueRow.CLOCK || part == record.tables.derived.ProducedValueRow.REST { .None } else { .Some((country, part)) }
+}
+priv fn value_at(values: facts.kit.TableAt, row: u32, counting: Counting) -> Produced {
+    let (amount, reason) = match counting.place() { 0 => (VALUE_UNITS, VALUE_UNITS_REASON), 1 => (VALUE_WITHOUT, VALUE_WITHOUT_REASON), 2 => (VALUE_IC, VALUE_IC_REASON), _ => (VALUE_IC_WITHOUT, VALUE_IC_WITHOUT_REASON) }
+    if values.number(amount, row) is .Some(units) { return Produced.known(units) }
+    let code = values.number(reason, row)
+    Produced.not(if code is .Some(_) { std.num.max(small_code(code), 1) } else { 1 })
+}
+
+/// From when on the output of lines and of rocket sites is not known, for units and for IC, by the whole run.
+@derive(Copy)
+priv struct LineCoverage { lines: [u8; 2], rockets: [u8; 2], has_rockets: bool }
+priv fn LineCoverage.at(tables: facts.kit.Tables) -> LineCoverage {
+    let run = record.tables.derived.ProductionCoverageRow.RUN
+    let sites: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    LineCoverage {
+        lines: unknown_of(tables, run, record.tables.derived.ProductionCoverageRow.LINES), rockets: unknown_of(tables, run, record.tables.derived.ProductionCoverageRow.ROCKET)
+        has_rockets: sites.complete() && sites.find(0, 0) is .Some(_)
+    }
+}
+/// The numbers of the reasons why units and IC of a country's lines or rocket sites are not known at the hour, or 0.
+priv fn unknown_of(tables: facts.kit.Tables, country: u32, source: u8) -> [u8; 2] {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COVERAGE)
+    let codes: [u8; 2] = [0u8; 2]
+    let .Some(row) = table.find(0, (country.to_u64() << 8) | source.to_u64()) else { return codes }
+    let code = value_code(table.number(SPENDING_REASON, row))
+    if (table.number(UNITS_UNKNOWN_FROM, row) ?? std.i64.MAX) <= tables.hour.to_i64() { codes[0] = code }
+    if (table.number(SPENDING_UNKNOWN_FROM, row) ?? std.i64.MAX) <= tables.hour.to_i64() { codes[1] = code }
+    codes
+}
+
+/// What a country made of a design in the run of the tables, for each of the four ways to count.
+priv struct DesignMade { variant: u64, part: u32, made: [Produced; 4] }
+/// All designs that a country made, by number. None for a country that the recorder has no sums of.
+priv fn designs_made(tables: facts.kit.Tables, coverage: LineCoverage, country: u32) -> Vec<DesignMade> {
+    let designs: Vec<DesignMade> = []
+    if tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS).find(0, country.to_u64()) is .None { return designs }
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let sites: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    let rockets: Vec<u32> = if sites.complete() && country != 0 { [row for row in sites.between(record.file.Key { high: country.to_u64(), low: 1 }, record.file.Key { high: country.to_u64(), low: std.u64.MAX }) if sites.holds(row)] } else { [] }
+    let own = unknown_of(tables, country, record.tables.derived.ProductionCoverageRow.ROCKET)
+    let lines: Vec<u32> = [row for row in totals.between(record.file.Key { high: country.to_u64() << 8, low: 0 }, record.file.Key { high: (country.to_u64() << 8) | 255, low: std.u64.MAX }) if totals.holds(row)]
+    let (at, next) = (0u64, 0u64)
+    while at < lines.len() || next < rockets.len() {
+        let of_line = if at < lines.len() { made_of(totals, lines[at]).key.1 } else { std.u64.MAX }
+        let of_site = if next < rockets.len() { sites.key(rockets[next]).low } else { std.u64.MAX }
+        let variant = std.num.min(of_line, of_site)
+        let made: [Produced; 4] = [Produced.known(0); 4]
+        while at < lines.len() {
+            let row = made_of(totals, lines[at])
+            if row.key.1 != variant { break }
+            at += 1
+            for counting in EVERY_COUNTING {
+                if !counting.refits && row.key.2 == REFIT { continue }
+                let place = counting.place()
+                if counting.is_units { made[place] = if made[place].unknown != 0 || row.now.inexact_rows > 0 { Produced.not(2) } else { plus(made[place], Produced.known(row.now.units)) } } else if row.now.spent is .Some(spent) { made[place] = plus(made[place], Produced.known(spent)) } else { made[place] = Produced.not(3) }
+            }
+        }
+        for counting in EVERY_COUNTING { let code = coverage.lines[if counting.is_units { 0 } else { 1 }]; if code != 0 { made[counting.place()] = Produced.not(code) } }
+        let site: Option<game.model.production_detail.RocketRow> = if variant == of_site && next < rockets.len() { next += 1; .Some(rocket_at(sites, rockets[next - 1])) } else { .None }
+        for counting in EVERY_COUNTING {
+            let which: u64 = if counting.is_units { 0 } else { 1 }
+            let launched: Produced = if !coverage.has_rockets { Produced.not(7) } else if own[which] != 0 { Produced.not(own[which]) } else if coverage.rockets[which] != 0 { Produced.not(coverage.rockets[which]) } else if site is .Some(output) {
+                if !counting.is_units { Produced.known(output.spent) } else if output.units_exact { Produced.known(output.units) } else { Produced.not(8) }
+            } else { Produced.known(0) }
+            made[counting.place()] = plus(made[counting.place()], launched)
+        }
+        if (variant >> 32).to_u32() & DESIGN_BAND != 0 { continue }
+        let part = design_part(variant)
+        // Of two designs with one number the later one counts.
+        if !designs.is_empty() && designs[designs.len() - 1].part == part { designs.truncate(designs.len() - 1) }
+        designs.push(DesignMade { variant, part, made })
+    }
+    designs
+}
+priv fn plus(a: Produced, b: Produced) -> Produced { if a.unknown != 0 { a } else if b.unknown != 0 { b } else { Produced { units: a.units.wrapping_add(b.units), unknown: 0 } } }
+
+/// The first table without which nothing can be told at the hour. A table that the recording never had is not asked for.
+pub fn produced_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    if !values.complete() { return .Some(values.refusal()) }
+    for table in [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COVERAGE, facts.kit.PRODUCTION_COUNTRY_TOTALS] {
+        let own: view facts.kit.TableAt = tables.at(table)
+        if !own.complete() && own.stand != .NotRecorded { return .Some(own.refusal()) }
+    }
+    refused_without(tables, [])
+}
+
+/// What a part of a country's lines holds, with five decimals, or why it is not known.
+@derive(Copy)
+priv struct PartMade { part: u32, amount: Amount }
+/// All parts that the countries in a slot made anything of, by number. `is_total`: over all runs. Otherwise the amounts are only there to be
+/// taken from each other: then a part counts when this run has it, and what is known of the runs before goes with it, so that the difference
+/// of two hours is right on both sides of a load.
+priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, countries: [u32], counting: Counting, is_total: bool, mut whys: Whys) -> Vec<PartMade> {
+    let found: Vec<(u32, u64, Produced)> = []
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let place = counting.place() * 2
+    let order: u64 = 0
+    for country in countries {
+        let banked = before.made.keys()
+        for at in banked.partition_point({ key => key.0 < country })..banked.partition_point({ key => key.0 <= country }) {
+            let key = banked[at]
+            let is_unknown = before.made.before(key, place + 1) > 0
+            found.push((key.1, order, if is_unknown && is_total { Produced.not(BEFORE_A_LOAD) } else { Produced.known(if is_unknown { 0 } else { before.made.before(key, place) }) }))
+        }
+        order += 1
+        let low = country.to_u64() << 32
+        for row in values.between(record.file.Key { high: 0, low }, record.file.Key { high: 0, low: low | std.u32.MAX.to_u64() }) {
+            if !values.holds(row) { continue }
+            if value_key(values.key(row)) is .Some(key) { found.push((key.1, order, value_at(values, row, counting))) }
+        }
+        for one in designs_made(tables, coverage, country) { found.push((one.part, order, one.made[counting.place()])) }
+        order += 1
+    }
+    found.sort_by_key { one => (one.0, one.1) }
+    let parts: Vec<PartMade> = []
+    let at: u64 = 0
+    let scale = game.number.Wide.from_i64(if counting.is_units { UNIT_SCALE } else { 1 })
+    while at < found.len() {
+        let part = found[at].0
+        let (sum, is_own) = (Produced.known(0), is_total)
+        // The runs before have the even places in the order, this one the odd.
+        while at < found.len() && found[at].0 == part { sum = plus(sum, found[at].2); is_own = is_own || found[at].1 % 2 == 1; at += 1 }
+        if !is_own { continue }
+        let units = sum.units.wrapping_mul(scale)
+        let code = if sum.unknown == 0 && (try units.to_i64()) is .Err(_) { 10u8 } else { sum.unknown }
+        parts.push(PartMade { part, amount: if code == 0 { Amount.known(units) } else { Amount.missing(whys.of(if code == BEFORE_A_LOAD { EARLIER_UNKNOWN } else { produced_unknown(code) })) } })
+    }
+    parts
+}
+priv const BEFORE_A_LOAD: u8 = 255
+/// What military factories and dockyards made, added up over the types that each builds. Behind `parts`, in the order of their numbers.
+priv fn push_builders(tables: facts.kit.Tables, before: ProducedTotals, mut parts: Vec<PartMade>, mut whys: Whys) {
+    let sums: [PartSum; 2] = [PartSum.NOTHING; 2]
+    let is_lower = false
+    for one in parts {
+        if one.part == EVERY_TYPE || is_design_part(one.part) { continue }
+        let builder: Option<u8> = if facts.shared.spelling(tables, one.part) is .Ok(.Some(word)) { before.builders.get_cloned(word) } else { .None }
+        let .Some(by) = builder else { is_lower = true; continue }
+        if by != BY_NOBODY { sums[by.to_u64() - 1].add(one.amount) }
+    }
+    let lower: u16 = if is_lower { whys.of(TYPE_NOT_PLACED) } else { 0 }
+    for at in 0..2u64 {
+        let sum = sums[at]
+        // A type whose amount is not known makes the sum unknown, and not only larger.
+        let amount: Amount = if sum.missing != 0 { Amount.missing(sum.missing) } else if lower != 0 { Amount { units: sum.units, told: .AtLeast, why: lower } } else { Amount.known(sum.units) }
+        if sum.missing == 0 && lower == 0 && sum.measured == 0 { continue }
+        parts.push(PartMade { part: if at == 0 { MILITARY_TYPES } else { DOCKYARD_TYPES }, amount })
+    }
+    parts.sort_by_key { one => one.part }
+}
+
+/// What production stood at in one hour of a line: the tables of that hour, and what the line had brought into its run.
+pub struct ProducedHour { pub tables: view facts.kit.Tables, pub desk: view facts.shared.Desk, pub at: record.file.RunHour, pub before: view ProducedTotals }
+/// Since when the run counts, and the latest hour in which production was read.
+priv fn clock_of(tables: facts.kit.Tables) -> (Option<i32>, Option<i32>) {
+    let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let .Some(row) = values.find(0, record.tables.derived.ProducedValueRow.CLOCK.to_u64() << 32) else { return (.None, .None) }
+    (values.small_number(COUNTED_SINCE, row), values.small_number(READ_AT, row))
+}
+
+/// What the lines hold at an hour, a row for each. `earlier`: the hour that `Dataset.earlier_hour` gives, wherever on the line it lies, or
+/// nothing for a total and for an hour that nobody recorded. A range over many hours draws the same with `ProducedDrawing`.
+///
+/// For the 20 countries of a race some 60 us, for all some 250, of each of the two hours.
+pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure, which: facts.kit.Which) -> facts.kit.Answer {
+    if produced_refused(now.tables) is .Some(why) { return facts.kit.Answer.refused(now.at, [5], why) }
+    let answer = facts.kit.Answer.new(now.at, [5])
+    let counting = Counting { is_units: count is .Units, refits }
+    let coverage = LineCoverage.at(now.tables)
+    let whys = Whys.none()
+    let missed: u16 = if measure == .Total && now.before.made.missed { whys.of(now.before.made.uncounted.reason() ?? PRODUCTION_MISSED) } else { 0 }
+    let (since, read) = clock_of(now.tables)
+    let start: Option<i32> = if read is .Some(hour) { measure.back(hour) } else { .None }
+    let is_restarted = if since is .Some(first) && start is .Some(hour) { first > hour } else { false }
+    for slot in asked_slots(now.desk, which) {
+        let countries = now.desk.ids_of(now.tables, slot)
+        let parts = parts_made(now.tables, now.before, coverage, countries, counting, measure == .Total, mut whys)
+        if !counting.is_units { push_builders(now.tables, now.before, mut parts, mut whys) }
+        if parts.is_empty() { continue }
+        let then: Vec<PartMade> = []
+        let is_held = false
+        if measure != .Total && earlier is .Some(before) {
+            // The country in the slot has to be the one of today, and the hour one in which production was read, with no hours missing since.
+            is_held = start is .Some(hour) && hour >= now.before.unbroken && produced_refused(before.tables) is .None && clock_of(before.tables).1 == start && before.desk.ids_of(before.tables, slot) == countries
+            if is_held && !is_restarted {
+                then = parts_made(before.tables, before.before, LineCoverage.at(before.tables), countries, counting, false, mut whys)
+                if !counting.is_units { push_builders(before.tables, before.before, mut then, mut whys) }
+            }
+        }
+        for one in parts {
+            let amount: Amount = if measure == .Total {
+                if missed != 0 && one.amount.told == .Known { Amount { told: .AtLeast, why: missed, ..one.amount } } else { one.amount }
+            } else if read is .None { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if one.amount.told != .Known { in_period(one.amount, mut whys) } else if !is_held { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if is_restarted { Amount.missing(whys.of(PERIOD_RESTARTED)) } else {
+                let at = then.view_of().partition_point({ held => held.part < one.part })
+                let was: Amount = if at < then.len() && then[at].part == one.part { then[at].amount } else { Amount.known(game.number.Wide.ZERO) }
+                if was.told == .Known { Amount.known(one.amount.units.wrapping_sub(was.units)) } else { in_period(was, mut whys) }
+            }
+            answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: one.part.to_u64() })
+            answer.ids.push(.Number(one.part.to_u64()))
+            amount.push(mut answer, 0, mut whys)
+        }
+    }
+    answer
+}
+/// A sum that is only at least so much says nothing of what was made in a stretch.
+priv fn in_period(amount: Amount, mut whys: Whys) -> Amount { Amount.missing(if whys.text(amount.why) == TYPE_NOT_PLACED { whys.of(PLACED_IN_PERIOD) } else { amount.why }) }
+
+/// Draws the running total of every line; for a day, a week or a month `produced_since` takes one hour from the other. Only the countries of
+/// which something moved are counted anew: some 5 us each.
+pub struct ProducedDrawing {
+    pub count: game.model.production_detail.ProducedCount
+    pub refits: bool
+    pub measure: Measure
+    desk: facts.shared.Desk
+    /// The slots in which countries stand, with their numbers: made with the desk, because finding them is a pass over all holders and links.
+    standing: Vec<(u32, Vec<u32>)>
+    /// Nothing before the first hour that is drawn, and after one that nobody could tell.
+    coverage: Option<LineCoverage>
+    drawn: Map<u32, Vec<u32>>
+}
+pub fn ProducedDrawing.new(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure) -> ProducedDrawing { ProducedDrawing { count, refits, measure, desk: facts.shared.Desk.empty(), standing: [], coverage: .None, drawn: Map.new() } }
+impl facts.sweep.Drawing for ProducedDrawing {
+    fn looks_at(drawing: ProducedDrawing) -> Vec<facts.kit.Field> { let _ = drawing.refits; produced_reads() }
+    fn put_lines(mut drawing: ProducedDrawing, _found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let before = ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders: Map.new(), unbroken: std.i32.MIN }
+        if entry.brought is .Produced(own) { drawing.draw(own.view(), past, mut out) } else { drawing.draw(before, past, mut out) }
+    }
+    fn wake(drawing: ProducedDrawing) -> i32 { let _ = drawing.refits; std.i32.MAX }
+}
+priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotals, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    if produced_refused(past.tables) is .Some(why) { drawing.coverage = .None; out.blind(why.why); return }
+    let moved_holders = past.whole || HOLDER_TABLES.any({ table => past.moved(table) || past.moves(table).stood })
+    if moved_holders || drawing.coverage is .None {
+        drawing.desk = facts.shared.Desk.of(past.tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: past.hour })
+        drawing.standing = [(slot, drawing.desk.ids_of(past.tables, slot)) for slot in asked_slots(drawing.desk, .All)]
+    }
+    let coverage = LineCoverage.at(past.tables)
+    let is_other = if drawing.coverage is .Some(held) { held.lines != coverage.lines || held.rockets != coverage.rockets || held.has_rockets != coverage.has_rockets } else { true }
+    let anew = out.lit() || moved_holders || is_other || past.moved(facts.kit.PRODUCTION_COVERAGE) || PRODUCED_TABLES.any({ table => past.moves(table).stood })
+    drawing.coverage = .Some(coverage)
+    if anew { out.start_over(); drawing.drawn = Map.new() }
+    let moved: Vec<(u32, Vec<u32>)> = if anew { drawing.standing.clone() } else { drawing.moved_slots(past) }
+    if moved.is_empty() { return }
+    let whys = Whys.none()
+    let counting = Counting { is_units: drawing.count is .Units, refits: drawing.refits }
+    let missed: Option<str> = if drawing.measure == .Total && before.made.missed { .Some(before.made.uncounted.reason() ?? PRODUCTION_MISSED) } else { .None }
+    for (slot, countries) in moved {
+        let parts = parts_made(past.tables, before, coverage, countries, counting, drawing.measure == .Total, mut whys)
+        if !counting.is_units { push_builders(past.tables, before, mut parts, mut whys) }
+        for part in drawing.drawn.get_cloned(slot) ?? [] { if !parts.any({ one => one.part == part }) { out.put(facts.shared.part_line(slot, part), .Absent) } }
+        for one in parts {
+            let units = (try one.amount.units.to_i64()).ok() ?? std.i64.MAX
+            let reading: facts.kit.Reading = match one.amount.told {
+                .Known => if missed is .Some(why) { .AtLeast { units, why: out.why(why) } } else { .Value(units) }
+                .Missing => .Missing(out.why(whys.text(one.amount.why)))
+                _ => .AtLeast { units, why: out.why(whys.text(one.amount.why)) }
+            }
+            out.put(facts.shared.part_line(slot, one.part), reading)
+        }
+        drawing.drawn.insert(slot, [one.part for one in parts])
+    }
+}
+priv const PRODUCED_TABLES: [facts.kit.Table; 4] = [facts.kit.PRODUCED_VALUES, facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.ROCKET_PRODUCTION_OUTPUT]
+priv fn ProducedDrawing.moved_slots(drawing: ProducedDrawing, past: facts.sweep.Past) -> Vec<(u32, Vec<u32>)> {
+    let countries: std.BTreeSet<u32> = std.BTreeSet.new()
+    let values: view facts.kit.TableAt = past.at(facts.kit.PRODUCED_VALUES)
+    for row in past.moves(facts.kit.PRODUCED_VALUES).all() { let _ = countries.insert((values.key(row).low >> 32).to_u32()) }
+    let totals: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_TOTALS)
+    for row in past.moves(facts.kit.PRODUCTION_TOTALS).all() { let _ = countries.insert((totals.key(row).high >> 8).to_u32()) }
+    let wholes: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    for row in past.moves(facts.kit.PRODUCTION_COUNTRY_TOTALS).all() { let _ = countries.insert(wholes.key(row).low.to_u32()) }
+    let sites: view facts.kit.TableAt = past.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    for row in past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).all() { let _ = countries.insert(sites.key(row).high.to_u32()) }
+    let moved: Vec<(u32, Vec<u32>)> = []
+    for own in drawing.standing { if own.1.any({ country => countries.contains(country) }) { moved.push((own.0, own.1.clone())) } }
+    moved
+}
+
+/// What a line holds for a day, a week or a month, from its running total at the hour and at the one before (`Dataset.compared`).
+pub fn produced_since(now: facts.kit.Reading, earlier: Option<facts.kit.Reading>, mut out: facts.kit.Points) -> facts.kit.Reading {
+    let units: i64 = match now {
+        .Absent => return .Absent
+        .Value(own) => own
+        .AtLeast { why, .. } => return .Missing(why_in_period(why, mut out))
+        .Missing(why) => return .Missing(why)
+    }
+    let .Some(before) = earlier else { return .Missing(out.why(PERIOD_INCOMPLETE)) }
+    match before {
+        .Absent => .Value(units)
+        .Value(own) => if (try units.checked_sub(own)) is .Ok(made) { .Value(made) } else { .Missing(out.why(produced_unknown(10))) }
+        .AtLeast { why, .. } => .Missing(why_in_period(why, mut out))
+        .Missing(why) => .Missing(why)
+    }
+}
+priv fn why_in_period(why: u32, mut out: facts.kit.Points) -> u32 { if why == out.why(TYPE_NOT_PLACED) { out.why(PLACED_IN_PERIOD) } else { why } }

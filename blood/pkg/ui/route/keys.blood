@@ -1,0 +1,201 @@
+/// Where the keyboard is and where it goes.
+namespace ui.route
+
+/// Moves the keyboard to a place, or away from all of them.
+pub fn Router.focus(mut r: Router, layers: [Layer], to: Option<draw.marks.Key>, mut told: Vec<Told>) {
+    let from = r.focused
+    if from == to { return }
+    if from is .Some(key) { if is_inner(layers, key) { told.push(.Into { key, what: .Focused(false) }) } }
+    r.focused = to
+    told.push(.Focused { from, to })
+    if to is .Some(key) { if is_inner(layers, key) { told.push(.Into { key, what: .Focused(true) }) } }
+}
+/// The same without a ring: for something that has the keyboard because it opened.
+pub fn Router.focus_quietly(mut r: Router, layers: [Layer], to: draw.marks.Key, mut told: Vec<Told>) {
+    r.focus(layers, .Some(to), mut told)
+    r.quiet = .Some(to)
+}
+/// What is gone from the screen, or lies below a dialog, has the keyboard no longer.
+fn Router.check_focus(mut r: Router, layers: [Layer], mut told: Vec<Told>) {
+    let .Some(key) = r.focused else { return }
+    let is_reached = if layer_of(layers, key) is .Some(l) { l >= lowest(layers) && (if place_of(layers, key) is .Some(p) { p.sense.stops } else { false }) } else { false }
+    if !is_reached { r.focus(layers, .None, mut told) }
+}
+/// The place that keys go to. A widget or a map gets none while a popup lies over it, and has them again afterwards.
+fn Router.reached(r: Router, layers: [Layer], is_shut: bool) -> Option<Place> {
+    let .Some(key) = r.focused else { return .None }
+    let .Some(p) = place_of(layers, key) else { return .None }
+    if p.sense.is_inner && is_shut { .None } else { .Some(p) }
+}
+
+/// The first place where the keyboard stops from the lowest layer it reaches, or the last one; popups that are being left are
+/// passed over. `after`: the one behind this or before it, and around the end.
+priv fn next_stop(layers: [Layer], from: u64, after: Option<draw.marks.Key>, back: bool, only: Option<u64>) -> Option<draw.marks.Key> {
+    let (first, last, before): (Option<draw.marks.Key>, Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None, .None)
+    let (is_past, previous): (bool, Option<draw.marks.Key>) = (false, .None)
+    for l in from..layers.len() {
+        if only is .Some(one) { if l != one { continue } } else { if layers[l].holds_tab { continue } }
+        for p in layers[l].places {
+            if !p.sense.stops { continue }
+            if first is .None { first = .Some(p.key) }
+            if is_past && !back { return .Some(p.key) }
+            if after == .Some(p.key) {
+                is_past = true
+                before = previous
+            }
+            previous = .Some(p.key)
+            last = .Some(p.key)
+        }
+    }
+    if back { if is_past && before is .Some(_) { before } else { last } } else { first }
+}
+/// Tab: on to the next place, or back. In a menu it goes around; from anywhere else it leaves the menus that are open.
+fn Router.tab(mut r: Router, layers: [Layer], focused: Option<Place>, back: bool, mut told: Vec<Told>) {
+    let from = lowest(layers)
+    let own: Option<u64> = if focused is .Some(p) { layer_of(layers, p.key) } else { .None }
+    if own is .Some(l) { if layers[l].holds_tab {
+        for above in l + 1..layers.len() { if layers[above].holds_tab { told.push(.TabbedAway(layers[above].key)) } }
+        if focused is .Some(p) { r.arrive(layers, next_stop(layers, from, .Some(p.key), back, own), back, mut told) }
+        return
+    } }
+    // Backwards from nowhere: into the highest menu, at its end, unless a dialog lies over it.
+    if back && focused is .None {
+        for up in 0..layers.len() - from {
+            let l = layers.len() - 1 - up
+            let last = next_stop(layers, from, .None, true, .Some(l))
+            if last is .None { continue }
+            if !layers[l].holds_tab { break }
+            return r.arrive(layers, last, true, mut told)
+        }
+    }
+    for l in from..layers.len() { if layers[l].holds_tab && (if own is .Some(at) { at <= l } else { true }) { told.push(.TabbedAway(layers[l].key)) } }
+    r.arrive(layers, next_stop(layers, from, if focused is .Some(p) { .Some(p.key) } else { .None }, back, .None), back, mut told)
+}
+fn Router.arrive(mut r: Router, layers: [Layer], to: Option<draw.marks.Key>, back: bool, mut told: Vec<Told>) {
+    let .Some(key) = to else { return }
+    r.focus(layers, to, mut told)
+    if is_inner(layers, key) { told.push(.Into { key, what: .Tab { back } }) }
+}
+/// A widget or a map says that Tab went on beyond its last place, or back before its first.
+pub fn Router.leave(mut r: Router, layers: [Layer], back: bool, mut told: Vec<Told>) { r.arrive(layers, next_stop(layers, lowest(layers), r.focused, back, .None), back, mut told) }
+
+/// The place that lies in the direction of an arrow: near, and not far off to the side.
+priv fn beside(layers: [Layer], from: Place, x: f32, y: f32) -> Option<draw.marks.Key> {
+    let out: Option<draw.marks.Key> = .None
+    let best = std.f32.INFINITY
+    for l in lowest(layers)..layers.len() {
+        for p in layers[l].places {
+            if !p.sense.stops || p.key == from.key { continue }
+            let (dx, dy) = (gap(p.rect.x0, p.rect.x1, from.rect.x0, from.rect.x1), gap(p.rect.y0, p.rect.y1, from.rect.y0, from.rect.y1))
+            let length = dx.hypot(dy)
+            if !(length > 0.0) { continue }
+            let toward = dx / length * x + dy / length * y
+            if !(0.5f32.sqrt() <= toward) { continue }
+            let score = length / (toward * toward)
+            if score < best {
+                best = score
+                out = .Some(p.key)
+            }
+        }
+    }
+    out
+}
+/// How far two stretches are apart from middle to middle, or nothing when one lies at least half beside the other.
+priv fn gap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
+    if a1.min(b1) - a0.max(b0) >= 0.5 * (b1 - b0).min(a1 - a0) { return 0.0 }
+    0.5 * (a0 + a1) - 0.5 * (b0 + b1)
+}
+/// Goes through the rows of a menu and around its end.
+priv fn walked(rows: Vec<draw.marks.Key>, focused: Option<Place>, key: window.input.Key) -> Option<draw.marks.Key> {
+    let now: Option<u64> = if focused is .Some(p) { rows.find_index { row => row == p.key } } else { .None }
+    let count = rows.len()
+    let to: u64 = match key {
+        .Down => if now is .Some(at) { (at + 1) % count } else { 0 }
+        .Up => if now is .Some(at) { (at + count - 1) % count } else { count - 1 }
+        .Home => 0
+        .End => count - 1
+        _ => { return .None }
+    }
+    .Some(rows[to])
+}
+
+/// Everything that is typed, one event at a time.
+fn Router.type_keys(mut r: Router, layers: [Layer], event: window.input.Event, is_shut: bool, mut told: Vec<Told>) {
+    let focused = r.reached(layers, is_shut)
+    match event {
+        .Key { key, pressed, repeat, mods, .. } => if pressed { r.press_key(layers, focused, key, mods, repeat, mut told) }
+        .Text(_) | .Composing { .. } | .Composed(_) | .Cut | .Copy | .Paste(_) => {
+            let .Some(p) = focused else { return }
+            if p.sense.is_inner { told.push(.Into { key: p.key, what: .Typed(event.clone()) }) } else { if p.sense.types { told.push(.Typed { to: p.key, what: event.clone() }) } }
+        }
+        _ => {}
+    }
+}
+fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key: window.input.Key, mods: window.input.Mods, repeat: bool, mut told: Vec<Told>) {
+    let is_plain = !mods.ctrl && !mods.alt
+    if focused is .Some(p) { if p.sense.is_inner {
+        told.push(.Into { key: p.key, what: if key is .Tab && is_plain { .Tab { back: mods.shift } } else { .Key { key, mods, repeat } } })
+        return
+    } }
+    let types = if focused is .Some(p) { p.sense.types } else { false }
+    told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, key, mods, repeat })
+    let keeps = if focused is .Some(p) { p.sense.keeps } else { Keeps {} }
+    if focused is .Some(p) { if p.sense.clicks && !p.sense.types && (key is .Enter || key is .Space) { told.push(.Clicked { key: p.key, button: .Primary, count: 1, at: p.rect.centre(), mods, by_keys: true }) } }
+    // Enter is the end of what is typed.
+    if types && key is .Enter && !mods.ctrl { return r.focus(layers, .None, mut told) }
+    let is_row_key = key is .Up || key is .Down
+    if is_row_key || (key is .Home || key is .End) && !types {
+        for back in 0..layers.len() {
+            let l = layers.len() - 1 - back
+            if layers[l].walk.is_empty() { continue }
+            r.focus(layers, walked(layers[l].walk, focused, key), mut told)
+            return
+        }
+    }
+    let is_arrow = is_row_key || key is .Left || key is .Right
+    if is_arrow { if focused is .Some(p) { if r.choose(layers, p, key is .Left || key is .Up, mut told) { return } } }
+    if key is .Tab && is_plain && !keeps.tab { return r.tab(layers, focused, mods.shift, mut told) }
+    if !is_plain || mods.shift { return }
+    if key is .Escape {
+        if !keeps.escape { r.focus(layers, .None, mut told) }
+        return
+    }
+    let .Some(p) = focused else { return }
+    if !is_arrow || (if is_row_key { keeps.down } else { keeps.across }) { return }
+    let to = match key { .Left => beside(layers, p, -1.0, 0.0), .Right => beside(layers, p, 1.0, 0.0), .Up => beside(layers, p, 0.0, -1.0), _ => beside(layers, p, 0.0, 1.0) }
+    r.arrive(layers, to, false, mut told)
+}
+/// Goes to the choice beside the one that has the keyboard and chooses it.
+fn Router.choose(mut r: Router, layers: [Layer], from: Place, back: bool, mut told: Vec<Told>) -> bool {
+    for layer in layers {
+        for own in layer.choices {
+            let .Some(at) = own.keys.find_index { key => key == from.key } else { continue }
+            let count = own.keys.len()
+            let to = own.keys[if back { (at + count - 1) % count } else { (at + 1) % count }]
+            r.focus(layers, .Some(to), mut told)
+            if own.chosen != .Some(to) { told.push(.Chosen(to)) }
+            return true
+        }
+    }
+    false
+}
+
+/// A screen reader or a script does something to a place. What only these two know is answered with `false`.
+pub fn Router.asked(mut r: Router, layers: [Layer], key: draw.marks.Key, action: window.access.Action, mut told: Vec<Told>) -> bool {
+    r.is_led_by_keys = true
+    r.quiet = .None
+    let .Some(p) = place_of(layers, key) else { return false }
+    match action {
+        .Click => {
+            if !p.sense.clicks { return false }
+            told.push(.Clicked { key, button: .Primary, count: 1, at: p.rect.centre(), mods: window.input.Mods {}, by_keys: true })
+            true
+        }
+        .Focus => {
+            if !p.sense.stops { return false }
+            r.focus(layers, .Some(key), mut told)
+            true
+        }
+        _ => false
+    }
+}

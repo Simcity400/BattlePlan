@@ -1,0 +1,341 @@
+/// Equipment, buildings, the game's defines and its sprites, for whoever knows only their names.
+namespace campaign.content
+
+/// A text of a script file, which should be UTF-8.
+fn utf8(bytes: [u8], what: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail content.Refused { why: "$what is not UTF-8" } } }
+
+// Equipment
+
+fn Content.with_equipment<R>(own: Content, f: (content.names.equipment.Database) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Keys) { piece => match (try equipment_in(piece)) { .Ok(equipment) => f(equipment), .Err(refused) => .Err(refused.clone()) } }?
+}
+/// A list of the game's program that the recording carries.
+priv fn program_list<T>(words: content.script.Vocabulary, names: str, list: Result<T, exe.Withheld>) -> view T from { list } fails { content.Refused } {
+    match list {
+        .Ok(own) => own
+        .Err(withheld) => if words.keywords is .Err(_) && words.registries is .Err(_) { fail refusal("The recording's $names are unavailable: it carries no executable tables") } else { fail refusal("The recording's $names are unavailable: $withheld") }
+    }
+}
+fn Content.with_words<R>(own: Content, f: (content.script.Vocabulary) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    let answer: Result<R, content.Refused> = own.grounds.with { grounds => if grounds.refused is .Some(why) { .Err(content.Refused { why: why.clone() }) } else { f(grounds.words) } }
+    (move answer)?
+}
+
+fn Content.archetype(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Equipment, token)?
+    let found: Option<str> = own.with_equipment({ equipment => match content.names.unit_leader.sub_unit_needs.archetype(equipment, token) {
+        .None => .Ok(.None)
+        .Some(.Ok(name)) => .Ok(.Some(name.clone()))
+        .Some(.Err(failure)) => .Err(refusal(failure.why.clone()))
+    } })?
+    own.known(.Equipment, found)?
+}
+fn Content.production_category(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Equipment, token)?
+    let found: Option<str> = own.with_equipment({ equipment => try category_of(equipment, token) })?
+    own.known(.Equipment, found)?
+}
+/// The category of the production screen: a piece without one has that of its archetype.
+priv fn category_of(equipment: content.names.equipment.Database, token: str) -> Option<str> fails { content.Refused } {
+    let .Some(at) = equipment.get(token) else { fail refusal("Equipment type $token is not in the recording's equipment definitions") }
+    for _ in 0..equipment.equipment.len() + 1 {
+        let kind: view content.names.equipment.Equipment = equipment.equipment[at]
+        if !kind.interface_category.is_empty() { return .Some(utf8(kind.interface_category, "The equipment type's production category")?) }
+        let .Some(archetype) = kind.archetype else { return .None }
+        if kind.is_archetype || archetype == at { return .None }
+        at = archetype
+    }
+    fail refusal("Equipment type $token's archetypes form a loop")
+}
+fn Content.equipment_logistics(own: Content, archetype: str) -> facts.rules.EquipmentLogistics fails { content.Refused } {
+    own.check_key(.Equipment, archetype)?
+    own.with_equipment({ equipment => if equipment.named(archetype) is .Some(kind) && kind.is_archetype {
+        .Ok(facts.rules.EquipmentLogistics { category: equipment.category(kind), supply_truck: kind.supply_truck })
+    } else { .Err(refusal("The recording's equipment definitions have no archetype named $archetype")) } })?
+}
+/// Nothing when an unproven layer may have added some.
+fn Content.equipment_in_category(own: Content, category: str) -> Option<Vec<str>> fails { content.Refused } {
+    let is_clear = own.grounds.with { grounds => if grounds.catalogue(.Equipment) is .Some(catalogue) { catalogue.is_clear() } else { true } }
+    if !is_clear { return .None }
+    let .Some(mask) = own.category_mask(category)? else { return .Some([]) }
+    let found: Vec<str> = own.with_equipment({ equipment =>
+        let names: Vec<str> = []
+        for kind in equipment.equipment { if kind.is_archetype && equipment.category(kind) & mask != 0 && (try kind.name_str()) is .Ok(name) { names.push(name.clone()) } }
+        Result<Vec<str>, content.Refused>.Ok(names)
+    })?
+    .Some(found)
+}
+priv fn Content.category_mask(own: Content, name: str) -> Option<u64> fails { content.Refused } {
+    own.with_words({ words => match (try program_list(words, "unit category names", words.auxiliary.category_names)) {
+        .Ok(table) => .Ok(if table.find_index({ row => std.text.eq_ignore_ascii_case(name, row.0) }) is .Some(at) { .Some(table[at].1) } else { .None })
+        .Err(refused) => .Err(refused.clone())
+    } })?
+}
+fn Content.unit_category_mask(own: Content, name: str) -> Option<u64> fails { content.Refused } {
+    own.check_key(.UnitTags, name)?
+    let found = own.category_mask(name)?
+    own.known(.UnitTags, found)?
+}
+/// The names of the categories in a mask.
+fn role_of(words: content.script.Vocabulary, mask: u64) -> facts.rules.Role fails { content.Refused } {
+    let table = program_list(words, "unit category names", words.auxiliary.category_names)?
+    let unknown = mask
+    let names: Vec<str> = []
+    for (name, bit) in table {
+        if bit == 0 || mask & bit == 0 { continue }
+        names.push(name.clone())
+        unknown = unknown & ~bit
+    }
+    if unknown != 0 { fail refusal("Unknown unit category bits 0x${std.text.fmt_hex_u64(unknown, 1)}") }
+    if names.is_empty() { fail refusal("The sub-unit has no unit category") }
+    facts.rules.Role { mask, names }
+}
+fn Content.equipment_stat(own: Content, index: u32) -> Option<facts.rules.EquipmentStat> fails { content.Refused } {
+    own.check_whole(.Equipment)?
+    own.with_words({ words => match (try program_list(words, "equipment stat names", words.auxiliary.stat_metadata)) {
+        .Ok(table) => .Ok(if index.to_u64() < table.len() { .Some(facts.rules.EquipmentStat { keyword: table[index.to_u64()].0.clone(), label_key: table[index.to_u64()].1.clone(), higher_is_better: table[index.to_u64()].2 }) } else { .None })
+        .Err(refused) => .Err(refused.clone())
+    } })?
+}
+fn Content.equipment_rank(own: Content, query: facts.rules.RankQuery) -> Option<facts.rules.EquipmentRank> fails { content.Refused } {
+    own.check_whole(.Equipment)?
+    own.with_equipment({ equipment => try own.with_words({ words => try rank_of(equipment, words, query) }) })?
+}
+priv fn rank_of(all: content.names.equipment.Database, words: content.script.Vocabulary, query: facts.rules.RankQuery) -> Option<facts.rules.EquipmentRank> fails { content.Refused } {
+    let .Some(at) = all.get(query.equipment) else { return .None }
+    let own: view content.names.equipment.Equipment = all.equipment[at]
+    let modular = !own.module_slots.is_empty() && all.category(own) & content.names.equipment.families.modular_categories(words, query.dlc_mask)? != 0
+    let plane = all.category(own) & game.values.native.equipment_type.PLANE_MASK != 0
+    if own.archetype is .Some(archetype) { plane = plane || all.category(all.equipment[archetype]) & game.values.native.equipment_type.PLANE_MASK != 0 }
+    let assignments = [content.names.equipment.validity.Assignment { slot: std.bytes.of_str(one.0), module: std.bytes.of_str(one.1), active: one.2 } for one in query.modules]
+    let validity = all.validate_modules(own, assignments)?
+    .Some(facts.rules.EquipmentRank { depth: own.depth, modular, plane, failures: validity.failures.clone() })
+}
+fn Content.equipment_reworkable(own: Content, token: str, target: game.values.equipment.ReworkTarget) -> Option<bool> fails { content.Refused } {
+    own.check_key(.Equipment, token)?
+    let found: Option<bool> = own.with_equipment({ equipment => try own.with_words({ words => try equipment.reworkable(words, token, target) }) })?
+    own.known(.Equipment, found)?
+}
+fn Content.air_archetype_order(own: Content, archetype: str) -> Option<u32> fails { content.Refused } {
+    own.check_key(.Equipment, archetype)?
+    let found: Option<u32> = own.ask(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().air_orders { .Ok(orders) => .Ok(orders.get_cloned(std.text.ascii_lower_str(archetype))), .Err(why) => .Err(refusal(why.clone())) }
+        _ => .Err(piece.refusal())
+    } }?
+    own.known(.Equipment, found)?
+}
+
+/// The sprite of a type of equipment: the counter of the battalion that uses it, or a picture of its own.
+fn Content.equipment_type_icon(own: Content, archetype: str, tag: Option<str>) -> Option<str> fails { content.Refused } {
+    own.check_key(.Equipment, archetype)?
+    let found = own.type_icon(archetype, tag)?
+    own.known(.Equipment, found)?
+}
+priv fn Content.type_icon(own: Content, archetype: str, tag: Option<str>) -> Option<str> fails { content.Refused } {
+    if own.division_counter(archetype)? is .Some(sprite) { return .Some(sprite) }
+    let candidates: Vec<str> = []
+    if tag is .Some(of) && !of.is_empty() { candidates.push("GFX_${of}_${archetype}_medium") }
+    candidates.push("GFX_${archetype}_medium")
+    candidates.push("GFX_archetype_${archetype}_medium")
+    candidates.push("GFX_military_industrial_organization_$archetype")
+    own.first_declared(candidates)?
+}
+/// The first of the sprites that the game declares.
+fn Content.first_declared(own: Content, names: [str]) -> Option<str> fails { content.Refused } {
+    own.with_sprites({ sprites => try first_in(sprites, names) })?
+}
+priv fn first_in(sprites: content.graphics.gfx.SpriteSet, names: [str]) -> Option<str> fails { content.Refused } {
+    for name in names { if sprites.declared(name)? { return .Some(name.clone()) } }
+    .None
+}
+/// A counter counts more when its battalion fights in the line, names its own group, and is called like its sprite. Two that count the
+/// same and look different are none.
+priv fn Content.division_counter(own: Content, archetype: str) -> Option<str> fails { content.Refused } {
+    let counters: Vec<content.names.unit_leader.sub_unit_needs.Counter> = own.ask(.UnitNeeds) { piece => match piece { .UnitNeeds(held) => .Ok(held.view().counters_for(archetype)), .Refused(_) => .Ok([]), _ => .Err(piece.refusal()) } }?
+    if counters.is_empty() { return .None }
+    // What the best one so far counts, plus one; 0 is none.
+    let best: u8 = 0
+    let selected: Option<str> = .None
+    for counter in counters {
+        let known: Option<(str, bool)> = own.ask(.SubUnits) { piece => match piece { .SubUnits(held) => try group_and_line(held.view().all, counter.unit), _ => .Err(piece.refusal()) } }?
+        let .Some((group, is_line)) = known else { continue }
+        let .Some(sprite) = own.first_declared(content.names.unit_leader.sub_unit_needs.counter_sprites(counter.unit, counter.sprite))? else { continue }
+        let weight: u8 = 1
+        if is_line { weight += 4 }
+        if std.text.eq_ignore_ascii_case(counter.unit, group) { weight += 2 }
+        if std.text.eq_ignore_ascii_case(counter.unit, counter.sprite) { weight += 1 }
+        if weight > best {
+            best = weight
+            selected = .Some(sprite)
+        } else if weight == best && selected != .Some(sprite) { selected = .None }
+    }
+    selected
+}
+priv fn group_and_line(units: content.script.sub_units.SubUnits, unit: str) -> Option<(str, bool)> fails { content.Refused } {
+    let .Some(group) = units.group(unit)? else { return .None }
+    .Some((group, (try units.support(unit)) == .Ok(false)))
+}
+
+// Buildings
+
+priv fn Content.with_buildings<R>(own: Content, f: (content.names.buildings.Buildings) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Keys) { piece => match (try buildings_in(piece)) { .Ok(buildings) => f(buildings), .Err(refused) => .Err(refused.clone()) } }?
+}
+priv fn building_of(building: content.names.buildings.BuildingType) -> facts.rules.Building {
+    facts.rules.Building { name_key: building.name.clone(), icon_frame: if building.icon_frame >= 1 { .Some((building.icon_frame - 1).to_u32()) } else { .None }, special_icon: if building.special_icon.is_empty() { .None } else { .Some(building.special_icon.clone()) } }
+}
+fn Content.building(own: Content, token: str) -> Option<facts.rules.Building> fails { content.Refused } {
+    own.check_key(.Buildings, token)?
+    let found: Option<facts.rules.Building> = own.with_buildings({ buildings => match (try buildings.by_token(token)) {
+        .Ok(.Some(building)) => .Ok(.Some(building_of(building)))
+        .Ok(.None) => .Ok(.None)
+        .Err(failure) => .Err(refusal(failure.why.clone()))
+    } })?
+    own.known(.Buildings, found)?
+}
+/// All kinds in the order of their declarations, by the token in small letters.
+fn Content.building_types(own: Content) -> Vec<(str, facts.rules.Building)> fails { content.Refused } {
+    own.check_whole(.Buildings)?
+    own.with_buildings({ buildings =>
+        let seen: std.BTreeSet<str> = std.BTreeSet.new()
+        let all: Vec<(str, facts.rules.Building)> = []
+        for token in buildings.declaration_order {
+            let key = std.text.ascii_lower_str(token)
+            if seen.contains(key) { continue }
+            if buildings.types.get_view(token) is .Some(building) {
+                all.push((key.clone(), building_of(building)))
+                let _ = seen.insert(key)
+            }
+        }
+        Result<Vec<(str, facts.rules.Building)>, content.Refused>.Ok(all)
+    })?
+}
+fn Content.factory_buildings(own: Content) -> Vec<facts.rules.FactoryBuilding> fails { content.Refused } {
+    own.check_whole(.Buildings)?
+    own.with_buildings({ buildings =>
+        let all: Vec<facts.rules.FactoryBuilding> = []
+        for token in buildings.declaration_order {
+            if buildings.ambiguous_factory_types.contains(token) { continue }
+            let .Some(flags) = buildings.factory_flags.get_cloned(token) else { continue }
+            if flags.military() || flags.naval() || flags.civilian() { all.push(facts.rules.FactoryBuilding { name_key: token.clone(), military: flags.military(), naval: flags.naval(), general: flags.civilian() }) }
+        }
+        Result<Vec<facts.rules.FactoryBuilding>, content.Refused>.Ok(all)
+    })?
+}
+
+// Defines
+
+/// Looks into the defines. `name` is the define that is asked for, which an unproven layer may have set.
+fn Content.define_of<R>(own: Content, name: str, f: (content.defines_values.Defines) -> Result<R, content.Failure>) -> R fails { content.Refused } {
+    own.check_key(.Defines, name)?
+    own.with_defines(f)?
+}
+fn Content.with_defines<R>(own: Content, f: (content.defines_values.Defines) -> Result<R, content.Failure>) -> R fails { content.Refused } {
+    own.ask(.Defines) { piece => match piece {
+        .Defines(held) => match held.view() {
+            .Ok(defines) => match f(defines) { .Ok(value) => .Ok(value), .Err(failure) => .Err(refusal(failure.why)) }
+            .Err(why) => .Err(refusal("The recording's defines are unreadable: $why"))
+        }
+        _ => .Err(piece.refusal())
+    } }?
+}
+priv fn whole_number(defines: content.defines_values.Defines, group: str, name: str) -> i32 fails { content.Failure } {
+    // Something that is no number is told as such before its size is looked at.
+    let _ = defines.number(group, name)?
+    defines.int32(group, name)?
+}
+fn Content.define(own: Content, group: str, name: str) -> i32 fails { content.Refused } { own.define_of(name, { defines => try whole_number(defines, group, name) })? }
+fn Content.define_fixed5(own: Content, group: str, name: str) -> i64 fails { content.Refused } { own.define_of(name, { defines => try defines.fixed5(group, name) })? }
+fn Content.define_numbers(own: Content, group: str, name: str) -> Vec<f64> fails { content.Refused } { own.define_of(name, { defines => try defines.numbers(group, name) })? }
+fn Content.define_fixed5_list(own: Content, group: str, name: str) -> Vec<i64> fails { content.Refused } { own.define_of(name, { defines => try defines.fixed5_array(group, name) })? }
+fn Content.define_text(own: Content, group: str, name: str) -> str fails { content.Refused } { own.define_of(name, { defines => try defines.text(group, name) })? }
+/// The hour at which a new game starts.
+fn Content.first_hour(own: Content) -> Option<i32> {
+    let text = own.define_of("START_DATE", { defines => try defines.text("NGame", "START_DATE") }) catch { content.Refused { .. } => return .None }
+    start_hour(text)
+}
+/// The game's hour of a date as its files write it, `1936.1.1.12` or without the hour.
+fn start_hour(text: str) -> Option<i32> {
+    let parts = game.text.trim(text).split(".")
+    if parts.len() != 3 && parts.len() != 4 { return .None }
+    let numbers: Vec<u32> = []
+    for part in parts { numbers.push((try std.num.parse_u32(part)).ok()?) }
+    let hour: u32 = if numbers.len() == 4 { numbers[3] } else { 1 }
+    if numbers[0] > 0x7fff_ffff || numbers[1] > 255 || numbers[2] > 255 || hour > 255 { return .None }
+    game.time.engine_hour(game.time.GameDate { year: numbers[0].to_i32(), month: numbers[1].to_u8(), day: numbers[2].to_u8(), hour: hour.to_u8() })
+}
+fn Content.static_modifier(own: Content, name: str, effect: str) -> i64 fails { content.Refused } {
+    own.check_key(.Modifiers, name)?
+    let pair = (name.clone(), effect.clone())
+    let found: Option<i64> = own.ask(.StaticModifiers) { piece => match piece {
+        .StaticModifiers(held) => match held.view().get_cloned(pair) { .Some(.Ok(value)) => .Ok(.Some(value)), .Some(.Err(why)) => .Err(refusal(why)), .None => .Ok(.None) }
+        _ => .Err(piece.refusal())
+    } }?
+    if found is .Some(value) { return value }
+    own.asked.with { mut asked => if !asked.modifiers.contains(pair) { asked.modifiers.push(pair.clone()) } }
+    fail refusal(NOT_YET.clone())
+}
+
+// Sprites and windows
+
+fn Content.with_sprites<R>(own: Content, f: (content.graphics.gfx.SpriteSet) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Sprites) { piece => match piece { .Sprites(held) => f(held.view().set), _ => .Err(piece.refusal()) } }?
+}
+fn Content.declares_sprite(own: Content, name: str) -> bool fails { content.Refused } { own.with_sprites({ sprites => try sprites.declared(name) })? }
+/// The file that a sprite names, or the word for a kind that is no plain picture, and the file that declares it. Nothing if none does.
+fn Content.sprite_file(own: Content, name: str) -> Option<(Result<Vec<u8>, str>, str)> fails { content.Refused } {
+    own.with_sprites({ sprites => .Ok(if sprites.registry.sprite(name) is .Some(facts) { .Some((plain_texture(facts.kind), sprites.registry.sprite_file(name) ?? "")) } else { .None }) })?
+}
+priv fn plain_texture(kind: content.gui.native.sprites.SpriteKind) -> Result<Vec<u8>, str> {
+    match kind {
+        .Plain(plain) => .Ok(plain.view().texture.clone())
+        .FrameAnimated { plain, .. } => .Ok(plain.view().texture.clone())
+        _ => .Err(kind.keyword())
+    }
+}
+fn Content.sprite(own: Content, name: str) -> Option<facts.rules.Sprite> fails { content.Refused } {
+    own.check_key(.Sprites, name)?
+    let found: Option<facts.rules.Sprite> = own.with_sprites({ sprites => match (try sprites.find(name)) {
+        .Ok(.Some(sprite)) => .Ok(.Some(facts.rules.Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
+        .Ok(.None) => .Ok(.None)
+        .Err(refused) => .Err(refused.clone())
+    } })?
+    let known = own.known(.Sprites, found)?
+    if known is .Some(sprite) && sprite.texture is .Some(texture) {
+        let withheld: Option<str> = own.ask(.Sprites) { piece => match piece { .Sprites(held) => .Ok(held.view().withheld.get_cloned(texture)), _ => .Err(piece.refusal()) } }?
+        if withheld is .Some(why) { fail refusal("$texture is withheld: $why") }
+    }
+    known
+}
+
+/// Looks into the declaration of a window of the game. One that nobody read yet is noted for `surprises`.
+priv fn Content.with_window<R>(own: Content, window: str, f: (content.gui.native.Guis) -> Result<R, content.Failure>) -> R fails { content.Refused } {
+    let found: Option<R> = own.ask(.Windows) { piece => match piece {
+        .Windows(held) => match held.view().get_view(window) {
+            .None => .Ok(.None)
+            .Some(.Err(why)) => .Err(refusal(why.clone()))
+            .Some(.Ok(guis)) => match f(guis) { .Ok(answer) => .Ok(.Some(answer)), .Err(failure) => .Err(refusal(failure.why)) }
+        }
+        _ => .Err(piece.refusal())
+    } }?
+    if move found is .Some(answer) { return answer }
+    own.asked.with { mut asked => if !asked.windows.contains(window) { asked.windows.push(window.clone()) } }
+    fail refusal(NOT_YET.clone())
+}
+fn Content.button_tooltip(own: Content, window: str, button: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Interface, window)?
+    let warnings: Vec<str> = []
+    .Some(own.with_window(window, { guis => try content.gui.native.windows.window_button_tooltip(guis, window, button, mut warnings) })?)
+}
+fn Content.window_icon(own: Content, window: str, icon: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Interface, window)?
+    let warnings: Vec<str> = []
+    .Some(own.with_window(window, { guis => try content.gui.native.windows.window_icon_sprite(guis, window, icon, mut warnings) })?)
+}
+fn Content.window_icon_frame(own: Content, window: str, containers: [str], icon: str) -> (str, u32) fails { content.Refused } {
+    own.check_key(.Interface, window)?
+    let warnings: Vec<str> = []
+    let (sprite, frame) = own.with_window(window, { guis => try content.gui.native.windows.window_icon_frame(guis, window, containers, icon, mut warnings) })?
+    if frame < 0 { fail refusal("$window.$icon depends on the control state") }
+    (sprite, if frame > 0 { (frame - 1).to_u32() } else { 0 })
+}

@@ -1,0 +1,335 @@
+/// Effects on characters and on whoever leads a country or a party.
+namespace script.effects
+
+/// How a lexical token is written.
+fn Telling.token_text(telling: Telling, mut w: Work, token: u32) -> [u8] from { telling } fails { content.Refused } {
+    telling.whole(mut w, .LexicalTokens)?
+    let rows = telling.texts.rows().lexical_tokens
+    if script.triggers.at_number(rows, token) is .Some(at) { rows[at].literal } else { fail refused("lexical tokens lacks token $token") }
+}
+fn Telling.ideologies(telling: Telling) -> view content.names.ideologies.Ideologies from { telling } fails { content.Refused } {
+    let all = telling.texts.given.facts.ideologies
+    let .Some(own) = lent(all.value) else { fail unread(all.why) }
+    own
+}
+priv fn Telling.ideology_group_of(telling: Telling, token: str) -> Option<view content.names.ideologies.Ideology> from { telling } fails { content.Refused } {
+    let all = telling.ideologies()?
+    all.group_of(token) catch { gap => fail from_gap(gap) }
+}
+
+/// The character's role as a leader for an ideology. Without one: his only role.
+fn Telling.leader_role(telling: Telling, mut w: Work, character: u32, ideology: Option<Vec<u8>>) -> Option<view record.tables.domains.intelligence.CountryLeaderRoleRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .CountryLeaderRoles)?
+    let rows = telling.texts.rows().country_leader_roles
+    let (start, end) = script.triggers.span(rows, script.triggers.pair(character, 0), script.triggers.pair(character, std.u32.MAX))
+    let wanted = ideology ?? []
+    if wanted.is_empty() { return if end == start + 1 { .Some(rows[start]) } else { .None } }
+    if telling.ideology_group_of(content.parser.fold_token(lossy(wanted)))? is .None { return .None }
+    let .Some(token) = telling.token_of(mut w, wanted)? else { return .None }
+    for at in start..end { if rows[at].ideology.to_u32() == token { return .Some(rows[at]) } }
+    .None
+}
+
+/// Who leads the party of an ideology, or the one that rules.
+priv fn Telling.party_leader(telling: Telling, mut w: Work, country: u32, ideology: Option<Vec<u8>>) -> Option<view record.tables.domains.politics.PartyLeaderRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .PoliticalParties)?
+    let parties = telling.texts.rows().political_parties
+    let selected: Option<u32> = .None
+    for at in telling.country_places(parties, country) {
+        let fits = if ideology is .Some(token) { content.parser.same_word(parties[at].token, token) } else { parties[at].is_ruling != 0 }
+        if !fits { continue }
+        if selected is .Some(_) { fail refused("country has multiple selected political parties") }
+        selected = .Some(parties[at].id)
+    }
+    let .Some(party) = selected else { return .None }
+    telling.whole(mut w, .PartyLeaders)?
+    let rows = telling.texts.rows().party_leaders
+    let first: Option<u64> = .None
+    for raw in telling.texts.given.world.numbers_of(country) {
+        let low = (party.to_u64() << 32)
+        let (start, end) = script.triggers.span(rows, uint.U128.from_halves(raw.to_u64(), low), uint.U128.from_halves(raw.to_u64(), low | 0xffff_ffff))
+        if start == end { continue }
+        if first is .Some(known) && rows[known].ordinal <= rows[start].ordinal { continue }
+        first = .Some(start)
+    }
+    let .Some(at) = first else { return .None }
+    if rows[at].ordinal != 0 { fail refused("party leaders lacks first native vector entry") }
+    .Some(rows[at])
+}
+fn Telling.ruling_leader(telling: Telling, mut w: Work, country: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+    let .Some(leader) = telling.party_leader(mut w, country, .None)? else { return .None }
+    let .Some(id) = leader.character else { return .None }
+    if telling.character_row(mut w, id)? is .Some(own) { .Some(own) } else { fail refused("party leaders references missing character $id") }
+}
+fn Telling.leader_display_name(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if character.name.is_empty() { telling.localised(mut w, character.token, [], scopes, false)? } else { telling.character_name(character)? }
+}
+
+/// A new leader with his ideology and what each of his traits does.
+priv fn Telling.role_header(telling: Telling, mut w: Work, key: str, name: str, ideology: [u8], traits: [str], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let token = content.parser.fold_token(lossy(ideology))
+    let shown: str = if telling.ideology_group_of(token)? is .Some(group) { telling.texts.localised(group.token)? } else if token.is_empty() { "" } else { fail refused("country-leader ideology $token is absent from recorded content") }
+    let text = telling.native_line(mut w, key, [("NAME", .Text(name.clone())), ("IDEOLOGY", .Text(shown))], scopes, false)?
+    for own in traits {
+        let .Some(body) = telling.country_trait_text(mut w, own, scopes, "\n      - ")? else { fail refused("country-leader trait $own is absent from recorded content") }
+        text.push("    \u{11}H${telling.texts.localised(own)?}\u{11}!")
+        if !body.is_empty() { text.push("\n      - $body") }
+        text.push("\n")
+    }
+    text
+}
+fn Telling.create_country_leader(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let raw = scalar_field(fields, "name") ?? b""
+    let country = current_country(scopes)?
+    let key: Vec<u8> = raw.to_vec()
+    if !raw.is_empty() && !(raw.len() > 3 && raw[3] == '_') {
+        key = std.bytes.of_str("${telling.tag(mut w, country)?}_")
+        for byte in raw { if byte != '-' && byte != '\'' { key.push(if byte == ' ' { '_' } else { content.parser.small(byte) }) } }
+    }
+    let name = telling.localised(mut w, key, [], scopes, false)?
+    if name.is_empty() && scalar_field(fields, "token") is .Some(operand) && telling.token_of(mut w, operand)? is .Some(token) {
+        telling.whole(mut w, .Characters)?
+        telling.whole(mut w, .CountryCharacters)?
+        if telling.first_with_token(country, token) is .Some(id) && telling.character_row(mut w, id)? is .Some(own) { name = telling.character_name(own)? }
+    }
+    if name.len() > 3 && std.bytes.find_byte(name, 3, name.len(), '_') == 3 { name = lossy(raw) }
+    let role = content.names.characters.country_leader_role("", fields)?
+    telling.role_header(mut w, "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE", name, role.ideology, role.traits, scopes)?
+}
+/// The first of the country's characters with the token of a name.
+priv fn Telling.first_with_token(telling: Telling, country: u32, token: u32) -> Option<u32> {
+    let rows = telling.texts.rows()
+    let first: Option<(u32, u32)> = .None
+    for at in telling.country_places(rows.country_characters, country) {
+        let .Some(id) = rows.country_characters[at].character else { continue }
+        let .Some(place) = script.triggers.at_number(rows.characters, id) else { continue }
+        if rows.characters[place].name_token_id.to_u32() != token { continue }
+        let ordinal = rows.country_characters[at].ordinal
+        if first is .Some(known) && known.0 <= ordinal { continue }
+        first = .Some((ordinal, id))
+    }
+    if first is .Some(own) { .Some(own.1) } else { .None }
+}
+fn Telling.add_leader_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let role = content.names.characters.country_leader_role("", block_field(children(item), "country_leader"))?
+    let name = telling.character_name(character)?
+    telling.role_header(mut w, if says_yes(children(item), "promote_leader") { "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE" } else { "EFFECT_ADD_COUNTRY_LEADER_ROLE" }, name, role.ideology, role.traits, scopes)?
+}
+/// `promote_character`: somebody who has the role already, or gets it with his template.
+fn Telling.promote_character(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let own_scope = scopes.this is .Character(_) | .Leader(_) | .CountryLeader { .. }
+    let selector: Option<Vec<u8>> = if own_scope { .None } else { copied(scalar_or(item, "character")) }
+    let ideology = copied_field(fields, "ideology") ?? []
+    if own_scope && item.value.scalar() is .Some(value) && !(content.parser.c_string(value) == b"yes") { ideology = value.to_vec() }
+    if telling.character_target(mut w, selector, scopes)? is .Some(character) {
+        let .Some(role) = telling.leader_role(mut w, character.id, .Some(ideology.clone()))? else { return "" }
+        let shown: Vec<u8> = if ideology.is_empty() { telling.token_text(mut w, role.ideology.to_u32())?.to_vec() } else { ideology }
+        telling.whole(mut w, .CharacterRoleTraits)?
+        let rows = telling.texts.rows().character_role_traits
+        let traits: Vec<str> = []
+        if role_traits(rows, character.id, record.tables.domains.intelligence.CharacterRoleTraitRow.COUNTRY_LEADER, role.ideology.to_u32()) is .Some(at) {
+            for token in rows[at].tokens { traits.push(lossy(telling.token_text(mut w, token)?)) }
+        }
+        return telling.role_header(mut w, "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE", telling.character_name(character)?, shown, traits, scopes)?
+    }
+    let wanted = selector ?? []
+    if wanted.is_empty() { return "" }
+    let token = content.parser.fold_token(lossy(wanted))
+    let all = telling.templates()?
+    let found = all.leader_roles(token)?
+    if !all.template_has_unconditional_startup(token) { fail refused("character template $token selected identity/presence is unrecorded") }
+    let .Some(roles) = found else { return "" }
+    let place: Option<u64> = if ideology.is_empty() { if roles.len() == 1 { .Some(0) } else { .None } } else { roles.find_index({ role => content.parser.same_word(role.ideology, ideology) }) }
+    let .Some(at) = place else { return "" }
+    let name = match all.name(token) {
+        .Err(gap) => fail from_gap(gap)
+        .Ok(.None) => ""
+        .Ok(.Some(authored)) => match authored {
+            .Asset(key) => telling.localised(mut w, key, [], scopes, false)?
+            .Ambiguous(_) => fail refused("character template $token selected identity is unrecorded: names differ across instances")
+            .Unknown(why) => fail refused(why.clone())
+            _ => ""
+        }
+    }
+    telling.role_header(mut w, "EFFECT_ADD_COUNTRY_LEADER_ROLE_PROMOTE", name, ideology, roles[at].traits, scopes)?
+}
+fn Telling.retire_character(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character_target(mut w, copied(item.value.scalar()), scopes)? else { return "" }
+    let name = telling.character_name(character)?
+    let country = ""
+    if character.country.to_i32() > 0 {
+        let .Some(slot) = telling.slot(mut w, character.country) else { fail refused("Character country is absent from country links") }
+        country = telling.country_name(mut w, slot, false)?
+    }
+    telling.native_line(mut w, "EFFECT_RETIRE_CHARACTER", [("NAME", .Text(name)), ("COUNTRY", .Text(country))], scopes, true)?
+}
+/// Whoever's scope it is retires.
+fn Telling.retire_this(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character(mut w, scopes.this)? else { return "" }
+    let name = telling.character_name(character)?
+    let country = ""
+    if character.country.to_i32() > 0 {
+        let .Some(slot) = telling.slot(mut w, character.country) else { fail refused("country links lacks character country ${character.country}") }
+        country = telling.country_name(mut w, slot, false)?
+    }
+    telling.line(mut w, "EFFECT_RETIRE_CHARACTER", [("NAME", .Text(name)), ("COUNTRY", .Text(country))], scopes, false)?
+}
+/// The country's leader, or that of an ideology's party, retires or dies.
+fn Telling.remove_party_leader(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, of_ideology: bool, kill: bool) -> str fails { content.Refused } {
+    let country = current_country(scopes)?
+    let ideology: Option<Vec<u8>> = if of_ideology { .Some(telling.ideology_group(mut w, item.value.scalar(), scopes)?) } else { .None }
+    let .Some(leader) = telling.party_leader(mut w, country, ideology)? else { return "" }
+    let name = ""
+    if leader.character is .Some(id) {
+        let .Some(character) = telling.character_row(mut w, id)? else { fail refused("party leaders references missing character $id") }
+        name = telling.leader_display_name(mut w, character, scopes)?
+    }
+    telling.native_line(mut w, if kill { "EFFECT_KILL_COUNTRY_LEADER" } else { "EFFECT_RETIRE_COUNTRY_LEADER" }, [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.remove_leader_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let .Some(group) = telling.ideology_group_of(content.parser.fold_token(lossy(scalar_field(children(item), "ideology") ?? b"")))? else { return "" }
+    let ideology = telling.texts.localised(group.token)?
+    telling.native(mut w, "EFFECT_REMOVE_COUNTRY_LEADER_ROLE", [("NAME", .Text(telling.character_name(character)?)), ("IDEOLOGY", .Text(ideology))], scopes, true)?
+}
+fn Telling.recruit_character(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(token) = telling.token_of(mut w, item.value.scalar() ?? b"")? else { return "" }
+    telling.whole(mut w, .Characters)?
+    let rows = telling.texts.rows().characters
+    let place: Option<u64> = .None
+    for at in 0..rows.len() {
+        if rows[at].name_token_id.to_u32() != token { continue }
+        if place is .Some(_) { fail refused("character registry token resolves multiple recorded rows") }
+        place = .Some(at)
+    }
+    let .Some(at) = place else { return "" }
+    telling.native_line(mut w, "EFFECT_RECRUIT_CHARACTER", [("NAME", .Text(telling.character_name(rows[at])?))], scopes, true)?
+}
+fn Telling.set_nationality(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let .Some(character) = telling.character_target(mut w, copied_field(fields, "character"), scopes)? else { return "" }
+    let .Some(operand) = scalar_or(item, "target_country") else { return "" }
+    let .Some(country) = telling.scoped_country(mut w, operand, scopes)? else { return "" }
+    let name = telling.character_name(character)?
+    let shown = telling.country_name(mut w, country, true)?
+    telling.line(mut w, "EFFECT_SET_LEADER_NATIONALITY", [("NAME", .Text(name)), ("COUNTRYDEF", .Text(shown))], scopes, true)?
+}
+/// A general or admiral falls into a country's hands.
+fn Telling.captured_by(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.commander(mut w, scopes.this)? else { return "" }
+    if !(telling.category(who) is 0 | 1) { return "" }
+    let aimed: Option<view content.parser.Item> = if item.value.scalar() is .Some(_) { .Some(item) } else { field(children(item), "country") }
+    let .Some(operand) = aimed else { return "" }
+    let .Some(country) = telling.country_target(mut w, operand, scopes)? else { return "" }
+    let name = telling.commander_name(mut w, who)?
+    let shown = telling.country_name(mut w, country, true)?
+    telling.localised(mut w, "EFFECT_CAPTURE_GENERAL", [("NAME", .Text(name)), ("COUNTRY_NAME_DEF", .Text(shown))], scopes, false)?
+}
+fn Telling.add_nationality(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.commander(mut w, scopes.this)? else { return "" }
+    if telling.category(who) != 3 { return "" }
+    let .Some(country) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let nationality = telling.texts.country_adjective(mut w.x, country)?
+    let codename = telling.codename(mut w, who)?
+    let name = telling.commander_name(mut w, who)?
+    telling.native(mut w, "EFFECT_ADD_NATIONALITY_TO_OPERATIVE", [("NAME", .Text(name)), ("CODENAME", .Text(codename)), ("NATIONALITY", .Text(nationality))], scopes, true)?
+}
+fn Telling.add_ace(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let (name, surname, callsign) = (lossy(scalar_field(fields, "name") ?? b""), lossy(scalar_field(fields, "surname") ?? b""), lossy(scalar_field(fields, "callsign") ?? b""))
+    telling.native(mut w, "EFFECT_ADD_ACE", [("NAME", .Text(name)), ("SURNAME", .Text(surname)), ("CALLSIGN", .Text(callsign))], scopes, true)?
+}
+/// The country takes over the lead of its faction.
+fn Telling.lead_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = country_in(scopes.this) ?? 0
+    if country == 0 { return "" }
+    telling.whole(mut w, .FactionMembers)?
+    let rows = telling.texts.rows()
+    let .Some(place) = telling.country_place(rows.faction_members, country) else { return "" }
+    let faction = rows.faction_members[place].faction
+    let first = place
+    for at in 0..rows.faction_members.len() { if rows.faction_members[at].faction == faction && rows.faction_members[at].ordinal < rows.faction_members[first].ordinal { first = at } }
+    if rows.faction_members[first].ordinal != 0 { fail refused("faction members lacks first native member") }
+    if telling.slot(mut w, rows.faction_members[first].country) == .Some(country) { return "" }
+    telling.whole(mut w, .Factions)?
+    let .Some(at) = script.triggers.at_key(rows.factions, uint.U128.from_u64(faction)) else { fail refused("Factions lacks member's faction") }
+    let name = ""
+    if !rows.factions[at].name.is_empty() { name = telling.stored(rows.factions[at].name, "faction name")? } else if rows.factions[at].template_token is .Some(token) {
+        let template = utf8(telling.token_text(mut w, token)?, "faction template token is not UTF-8")?
+        let templates = telling.texts.content.templates
+        let .Some(all) = lent(templates.value) else { fail unread(templates.why) }
+        let .Some(bound) = all.get(template)? else { fail refused("faction template $template is absent from recorded content") }
+        name = telling.bound(mut w, bound, scopes, false)?
+    }
+    telling.native_line(mut w, "EFFECT_SET_FACTION_LEADER", [("NAME", .Text(name))], scopes, true)?
+}
+
+/// What a part of a composed text gives: a text, or the number of a token.
+@derive(Eq)
+priv enum Bound { Text(str), Token(u32) }
+priv fn Bound.argument(own: Bound) -> content.texts.localisation.Argument { match own { .Text(text) => .Text(text.clone()), .Token(token) => .Int32(token.to_i32()) } }
+
+/// A text that a script puts together out of others. `scoped`: with what stands in brackets worked out, and with ideas and technologies.
+fn Telling.bound(telling: Telling, mut w: Work, whole: content.script.localization_binding.BoundLocalization, scopes: script.triggers.Scopes, scoped: bool) -> str fails { content.Refused } {
+    if whole.is_empty() { return "" }
+    match telling.bound_node(mut w, whole, 0, scopes, scoped)? { .Text(text) => text.clone(), .Token(_) => fail refused("bound localisation root returns a token integer, not the string variant") }
+}
+fn Telling.custom_tooltip(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    telling.bound(mut w, content.script.localization_binding.BoundLocalization.from_value(item.value), scopes, true)?
+}
+/// Nodes stand in each other no deeper than the blocks of the file.
+priv fn Telling.bound_node(telling: Telling, mut w: Work, whole: content.script.localization_binding.BoundLocalization, at: u64, scopes: script.triggers.Scopes, scoped: bool) -> Bound fails { content.Refused } {
+    if at >= whole.nodes.len() { fail refused("bound localisation node is absent") }
+    let node = whole.nodes[at]
+    let plain: Vec<(str, content.texts.localisation.Argument)> = []
+    // The same with every link taken out, and with the technologies marked.
+    let bare: Vec<(str, content.texts.localisation.Argument)> = []
+    let marked: Vec<(str, content.texts.localisation.Argument)> = []
+    let linked = false
+    for argument in node.arguments {
+        let value: Bound = match argument.value {
+            .Localization(own) => telling.bound_part(mut w, own, [], scopes, scoped)?
+            .Node(child) => telling.bound_node(mut w, whole, child, scopes, scoped)?
+        }
+        let name = utf8(argument.name, "bound argument name is not UTF-8")?
+        plain.push((name.clone(), value.argument()))
+        if !telling.links { continue }
+        bare.push((name.clone(), if value is .Text(text) { .Text(unmark(text)) } else { value.argument() }))
+        let shown = value.argument()
+        if value is .Text(text) && argument.value is .Localization(own) && own is .Key(key) && telling.bound_technology(mut w, key)? is .Some(token) {
+            shown = .Text(mark(.Technology, token, text))
+            linked = true
+        }
+        marked.push((name, shown))
+    }
+    if !linked { return telling.bound_part(mut w, node.key, plain, scopes, scoped)? }
+    let text = telling.bound_part(mut w, node.key, bare, scopes, scoped)?
+    let full = telling.bound_part(mut w, node.key, marked, scopes, scoped)?
+    if full is .Text(with) && text is .Text(without) && unmark(with) == without { return full.clone() }
+    fail refused("the game's formatting changes the linked technology names in this text, so their links are not reproduced")
+}
+/// The technology that the key of a text names.
+priv fn Telling.bound_technology(telling: Telling, mut w: Work, key: [u8]) -> Option<str> fails { content.Refused } {
+    telling.proven(mut w, "technologies", key)?
+    if telling.technologies(mut w)?.get(key)? is .None {
+        telling.proven_absent(mut w, "technologies")?
+        return .None
+    }
+    .Some(utf8(content.parser.c_string(key), "the bound technology key is not UTF-8")?)
+}
+priv fn Telling.bound_part(telling: Telling, mut w: Work, part: content.script.localization_binding.FormattedLocalization, arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, scoped: bool) -> Bound fails { content.Refused } {
+    match part {
+        .Key(key) => .Text(telling.localised(mut w, key, arguments, scopes, scoped)?)
+        .Token(token) => if telling.token_of(mut w, token)? is .Some(id) { .Token(id) } else { fail refused("bound localisation token ${lossy(token)} is absent from lexical tokens") }
+        .Formatter { formatter, token } => {
+            let own = utf8(token, "bound formatter token is not UTF-8")?
+            let name = lossy(formatter)
+            if name != "idea_desc" && name != "tech_effect" { fail refused("bound localisation formatter $name requires core registry callback") }
+            if !scoped { return .Text("NULL") }
+            .Text(if name == "idea_desc" { telling.bound_idea(mut w, own, scopes)? } else { telling.technology_effect(mut w, own, .None, scopes)? })
+        }
+    }
+}

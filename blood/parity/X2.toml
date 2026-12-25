@@ -1,0 +1,125 @@
+unit = "X2"
+folders = ["pkg/ui"]
+rust = "bash blood/apps/parity/X2/oracle/build.sh CHECKOUT OUT [app], which gives OUT/x2-reference.exe: the app's own menus, layouts, places, fields and spoken nodes with egui 0.36.2 at the reference commit; with `app` also OUT/app/battleplan.exe, which writes down its own layouts and turns"
+blood = "python tools/blood.py build parity.x2.main -o OUT/x2.exe"
+compare = "python blood/apps/parity/X2/compare.py OUT/x2-reference.exe OUT/x2.exe WORK --seeds 1 2 3 4 5 --scenes SCENES --tape NAME.tape .."
+wrong = "python blood/apps/parity/X2/wrong.py TREE OUT/x2-reference.exe WORK --scenes SCENES --tape NAME.tape"
+scenes = "D3's shapes-reference (blood/apps/parity/D3/oracle/build.sh): surfaces controls, surfaces boxes and surfaces pages. Compared on Windows only, because under Wine the Rust side rounds some corners in another way"
+tapes = "python blood/apps/parity/X2/explore.py APP RECORDING NAME SIZE SCALE SCHEME SEED PRESSES SECOND"
+inputs = "every page, box, text and event is drawn by the Rust side, and its answers stand beside them; nothing comes from the Blood side"
+
+[[case]]
+kind = "vectors"
+part = "boxes"
+what = "ui.flex and ui.form: 300 made-up layouts for each seed with every option that the app uses, texts of every kind, lists that scroll: the place of every box, what cuts it, the lines of its text and how far each list is scrolled"
+
+[[case]]
+kind = "vectors"
+part = "app NAME boxes"
+what = "ui.flex and ui.form: every layout that the app itself builds while somebody walks through 19 of its pages and presses 475 things and 60 of what opens, in six windows from 900 x 620 to 3840 x 2160 at the scales 1, 1.25, 1.5 and 2 in both schemes"
+
+[[case]]
+kind = "vectors"
+part = "words, reasons"
+what = "ui.form and ui.controls: where texts break in every way the app breaks them, and which words of a failure are its reason"
+
+[[case]]
+kind = "scripts"
+part = "pages"
+what = "ui.route: 150 test pages for each seed with places on several layers, menus and dialogs, and a hand and a keyboard that do what they like: after every turn what is pointed at, held, clicked how often, dragged, and what has the keyboard"
+
+[[case]]
+kind = "scripts"
+part = "app NAME turns, app NAME routes"
+what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs, and what the app's own router gave to widgets, maps and windows, on the same walks"
+
+[[case]]
+kind = "scripts"
+part = "popups"
+what = "ui.popup, ui.motion and ui.route: 120 test pages for each seed with a menu, a panel with a list to choose from, a dialog and tips: what opens and closes and why, where everything stands, how much of it is seen in every frame, and where the keyboard is"
+
+[[case]]
+kind = "vectors"
+part = "spots"
+what = "ui.popup: where menus, dialogs, notices, tips and the cards of widgets stand"
+
+[[case]]
+kind = "scripts"
+part = "fields"
+what = "ui.field: 300 texts for each seed that are written in: letters of many scripts, words, selection with keys and pointer, copy, cut, paste, compositions of an input method with their marks, taking back and doing again over time; the text, the caret, what is selected and what the field answers"
+
+[[case]]
+kind = "vectors"
+part = "spoken"
+what = "ui.spoken: the nodes of every kind of control and of made-up widgets, their order, places, values, actions and what holds what"
+
+[[case]]
+kind = "marks"
+part = "controls"
+what = "ui.controls: the scenes controls and boxes of D3 and the update button of its scenes pages: every shape, and every corner and triangle that draw.shapes makes of them, in both schemes, with large letters and with a theme's own fonts, at the scales 0.9, 1, 1.25, 1.5 and 2, at rest, pointed at, pressed and with the keyboard"
+
+[[allowed]]
+approved = false
+case = "popups, app NAME routes"
+line = "Tab past an open menu; Tab in a bar"
+reason = "Tab or Shift+Tab with a menu open that does not have the keyboard: the Rust app gives the keyboard to something in the menu that closes at that moment, so that it is lost, or goes one place too far. Ours goes on from where the keyboard was, and Shift+Tab from nowhere goes into the open menu. The app's own tape does not say where the keyboard is in its bars, so Tab is not compared there"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "the keyboard is lost with a dialog"
+reason = "When a dialog closes, nothing has the keyboard in the Rust app. Ours gives it back to what opened the dialog, as menus do in both"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "the arrows leave a dialog"
+reason = "In the Rust app an arrow goes from a dialog to a button of the page beneath, which the pointer can't reach. Ours stays in the dialog"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "an arrow in the first turn of a field"
+reason = "egui gives a field its arrows a turn after the keyboard came, so that an arrow in that very turn leaves the field again. Ours has them at once"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "a panel opens beside a menu"
+reason = "On the test page nothing closes one when the other opens by the keyboard. The app has one of them open at a time, and Popups.open_menu does that by itself"
+
+[[allowed]]
+approved = false
+case = "popups"
+line = "a tip goes a turn later; a menu in a panel that still moves; pressed on the edge of a menu that moves"
+reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves; a list in a panel that still comes in follows it one frame earlier, and a press within three points of an edge that moves can fall on the other side of it"
+
+[[allowed]]
+approved = false
+case = "pages, app NAME turns"
+line = "the first turn of a layer"
+reason = "In the turn in which a bar or a menu appears, egui hits its places by the list of the turn before, in which it is not. Ours hits what stands on the page it is given. Only this one turn differs"
+
+[[allowed]]
+approved = false
+case = "pages"
+line = "two places as near for an arrow"
+reason = "When two places are equally near in the direction of an arrow, egui takes the one that its table of numbers names first, which is another one on another day. Ours takes the first in the order of the page. Twice in 1,800 drawn pages"
+
+[[allowed]]
+approved = false
+case = "app NAME routes"
+line = "left as soon as a menu lies over it"
+reason = "When a menu opens over a widget, ours tells the widget at once that the pointer left it; the Rust app says so when the pointer moves next, or never when the menu closes before"
+
+[[allowed]]
+approved = false
+case = "spoken"
+line = "an entry whose list is out of sight; a widget out of sight"
+reason = "The Rust app writes the count of a list on every entry, also where the list is scrolled away, and gives a widget out of sight a box whose right side lies left of its left one. Ours has the count on the list, and a box without width"
+
+[[allowed]]
+approved = false
+case = "controls"
+line = "letters lie elsewhere in the texture"
+reason = "In six scenes a text lies wholly out of sight. The Rust app lays it out although it does not draw it, which moves later letters in the texture; every shape and every place on the window is equal"

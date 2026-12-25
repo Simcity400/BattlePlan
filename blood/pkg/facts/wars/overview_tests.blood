@@ -1,0 +1,55 @@
+/// Which groups of the war overview are one war, on a made-up campaign: Germany (slot 5) is at war with Poland (6), and since hour 120 with
+/// France (7), which Italy (8) fights too.
+namespace facts.wars
+
+/// The relations: Germany with Poland, Germany with France, Italy with France. The groups: the first alone; Germany and Italy against
+/// France; Germany against both. The second group is called after a relation that the third has too, the third after one that the second lacks.
+priv fn two_fronts(again: Vec<u64>) -> WarOverview {
+    let relations: Vec<WarRelation> = [
+        WarRelation { slot_a: 5, country_a: 1, slot_b: 6, country_b: 2, start: 90 }, WarRelation { slot_a: 5, country_a: 1, slot_b: 7, country_b: 3, start: 119 }
+        WarRelation { slot_a: 7, country_a: 3, slot_b: 8, country_b: 4, start: 119 }
+    ]
+    let groups: Vec<FoundGroup> = [FoundGroup { first: [5], second: [6], relations: [0] }, FoundGroup { first: [5, 8], second: [7], relations: [1, 2] }, FoundGroup { first: [5], second: [6, 7], relations: [0, 1] }]
+    let sights: Vec<FoundSight> = [
+        FoundSight { group: 0, named: .Some(0), instigator: 5, defender: 6 }, FoundSight { group: 1, named: .Some(1), instigator: 5, defender: 7 }, FoundSight { group: 2, named: .Some(0), instigator: 5, defender: 6 }
+    ]
+    let scenes: Vec<FoundScene> = [FoundScene { hour: 100, slot: 5, country: 1, sights: [0] }, FoundScene { hour: 120, slot: 5, country: 1, sights: [1, 2] }]
+    WarOverview { relations, groups, sights, scenes, again: again.clone(), ..WarOverview.nothing() }
+}
+/// Each look with its hour and the wars in it.
+priv fn looks_of(found: WarOverview) -> Vec<(i32, Vec<str>)> {
+    let entry = WarsEntry.empty(100, Following.nothing())
+    entry.follow_scenes(found)
+    [(entry.looks[at].hour, [entry.wars[seat.war.to_u64()].id.text() for seat in entry.seats_of(at)]) for at in 0..entry.looks.len()]
+}
+
+test "a group that joined a war for a relation of another group is a war of its own when somebody looks again" {
+    let once = two_fronts([])
+    assert facts.sweep.Lasting.is_sound(once, 100, 200)
+    assert looks_of(once) == [(100, ["100.0"]), (120, ["100.0"])]
+    // Something moved at 123 and at 125. By the second time the wars are what they were.
+    let again = two_fronts([(1u64 << 23) | (1u64 << 25)])
+    assert facts.sweep.Lasting.is_sound(again, 100, 200) && !facts.sweep.Lasting.is_sound(two_fronts([0, 0, 0]), 100, 200)
+    assert again.next_look(100, std.i32.MAX) == .Some(123) && again.next_look(123, 125) is .None && again.next_look(125, std.i32.MAX) is .None
+    assert looks_of(again) == [(100, ["100.0"]), (120, ["100.0"]), (123, ["100.0", "123.0"])]
+}
+
+test "a war may end where a group is followed by none, or several by fewer" {
+    let found = two_fronts([])
+    assert !found.may_end(0, [0]) && !found.may_end(0, [2]) && !found.may_end(0, [1, 2])
+    assert found.may_end(0, [1]) && found.may_end(0, [])
+    assert !found.may_end(1, [1, 2]) && !found.may_end(1, [2, 1])
+    // One of the two wars that these may have been has nobody to go on with.
+    assert found.may_end(1, [2])
+}
+
+test "a member that the game lists twice has one row and counts twice in the whole of its side" {
+    let roster = Roster { sights: [0], viewpoint: [5, 5, 8], opposing: [7], first: [5, 5, 8], second: [7], shown: .Some(0), participants: 3, outside: 0 }
+    let own = MemberSums { scores: game.values.war_participation.Scores { equipment_damage: 100_000, ..MemberSums.NOTHING.scores }, history: MemberSums.NOTHING.history }
+    let sides: Vec<SideNow> = [SideNow { sums: [own, own, own], unknown: "", tags: [] }, SideNow { sums: [], unknown: "not told", tags: [("FRA", true)] }]
+    let rows = share_rows(roster, sides, .Some(true), 130, .Ok(LeaseFactors { industry_given: 0, fuel_given: 0, industry_received: 0, fuel_received: 0 }))
+    assert [row.slot for row in rows] == [5u32, 7, 8]
+    // A third each, less what the game cuts off.
+    assert rows[0].figures[0] > 33_000 && rows[0].figures[0] < 33_334 && rows[0].figures[1] == 100_000
+    assert rows[1].unknown == "not told" && rows[1].tag == "FRA" && rows[1].shared && rows[1].attacks == .Some(false)
+}

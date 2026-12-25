@@ -1,0 +1,51 @@
+namespace facts.research
+
+/// Germany's land doctrine with one track of which a reward is unlocked, its naval doctrine without tracks, and a folder of nobody.
+priv fn doctrine_tables(sub: facts.kit.Made) -> facts.kit.Tables {
+    let folders = facts.kit.made_table([FOLDER_TOKEN, GRAND_TOKEN, COMPLETED_TOKENS], .Complete, [
+        (facts.kit.key(0, 1 << 32), [.Number(31), .Number(33), .Bytes([34, 0, 0, 0, 99, 0, 0, 0])]), (facts.kit.key(0, (1 << 32) | 1), [.Number(32), .Missing, .Bytes([])]), (facts.kit.key(0, 77 << 32), [.Number(31), .Missing, .Bytes([])])
+    ])
+    let tracks = facts.kit.made_table([SUB_TOKEN, TRACK_REWARDS, TRACK_MASTERY, TRACK_BANK, TRACK_DAILY, TRACK_EFFECTIVE], .Complete, [(facts.kit.key(1, 2), [sub.clone(), .Number(1), .Number(1_200_000), .Number(50_000), .Number(1_000), .Number(2_000)])])
+    facts.intelligence.tables_with(50, [doctrine_reads()], [facts.intelligence.two_countries(), folders, tracks, facts.intelligence.made_words([(31, "land_doctrine"), (32, "naval_doctrine"), (33, "mobile_warfare"), (34, "blitz")])])
+}
+
+test "a track shows its mastery, what it takes in all, and its next reward" {
+    let tables = doctrine_tables(.Number(34))
+    let desk = facts.intelligence.desk_for(tables, 50)
+    provide { facts.intelligence.Game(60) } {
+        let answer = doctrine(tables, desk, facts.intelligence.at(50), .All)
+        // The folder without tracks, then the track, then the rewards.
+        assert [doctrine_key(desk.holding(), key) for key in answer.keys] == ["GER#1/f/1", "GER#1/f/0/t/2", "GER#1/f/0/t/2/r/0", "GER#1/f/0/t/2/r/1"] && answer.population.unplaced == 1
+        assert doctrine_row(answer.keys[0]) == .Folder && doctrine_row(answer.keys[1]) == .Track(2) && doctrine_row(answer.keys[3]) == .Reward { track: 2, reward: 1 }
+        assert [facts.intelligence.said(answer, column, 1) for column in DOCTRINE_FOLDER..=DOCTRINE_REWARD] == ["0", "2", "1", "12", "0.5", "0.01", "0.02", "30", "2", ""]
+        // A reward stands at the sum of all up to it.
+        assert [facts.intelligence.said(answer, DOCTRINE_MASTERY, row) for row in 2u64..4] == ["10", "30"] && facts.intelligence.said(answer, DOCTRINE_REWARD, 3) == "1" && facts.intelligence.said(answer, DOCTRINE_TRACK, 0) == ""
+        let names = doctrine_names(answer, [1, 2, 0])
+        assert [facts.intelligence.told(names.texts[text][0]) for text in DOCTRINE_FOLDER_KEY..=DOCTRINE_COMPLETED] == ["land_doctrine", "The land_doctrine", "The mobile_warfare", "The blitz", "The track_2", "The second_reward", "~The blitz"]
+        assert [facts.intelligence.told(names.texts[text][1]) for text in DOCTRINE_FOLDER_KEY..=DOCTRINE_COMPLETED] == ["land_doctrine", "", "", "The first_reward", "", "", ""]
+        assert facts.intelligence.told(names.texts[DOCTRINE_GRAND_NAME][2]) == "" && names.arts[0][2] is .Some(art) && art.handle == "sprite/1/0/GFX_naval_doctrine"
+        assert doctrine(tables, desk, facts.intelligence.at(50), facts.kit.Which.countries([3])).keys.is_empty()
+    }
+}
+
+test "a track without a subdoctrine takes nothing, and one that nobody can name says why" {
+    provide { facts.intelligence.Game(60) } {
+        let none = doctrine_tables(.Missing)
+        let answer = doctrine(none, facts.intelligence.desk_for(none, 50), facts.intelligence.at(50), .All)
+        assert answer.keys.len() == 2 && facts.intelligence.said(answer, DOCTRINE_FULL, 1) == NO_SUBDOCTRINE && facts.intelligence.said(answer, DOCTRINE_STEPS, 1) == ""
+        let unknown = doctrine_tables(.Number(98))
+        let lacking = doctrine(unknown, facts.intelligence.desk_for(unknown, 50), facts.intelligence.at(50), .All)
+        let why = "This doctrine's name was not recorded (token 98)"
+        assert facts.intelligence.said(lacking, DOCTRINE_FULL, 1) == why && facts.intelligence.told(doctrine_names(lacking, [1]).texts[DOCTRINE_NEXT_REWARD][0]) == why
+    }
+}
+
+test "the folders of doctrines come from the game's files" {
+    provide { facts.intelligence.Game(60) } {
+        let answer = doctrine_folders(facts.intelligence.at(0))
+        assert [folder_key(answer, row) for row in 0u64..2] == ["land_doctrine", "naval_doctrine"] && facts.intelligence.said(answer, DOCTRINE_FOLDER_ORDER, 1) == "1"
+        let names = doctrine_folder_names(answer, [1])
+        assert facts.intelligence.told(names.texts[0][0]) == "The naval_doctrine" && names.arts[0][0] is .Some(_)
+    }
+    provide { facts.kit.Plain(.Ok(1)) } { assert doctrine_folders(facts.intelligence.at(0)).missing is .Some(_) }
+}

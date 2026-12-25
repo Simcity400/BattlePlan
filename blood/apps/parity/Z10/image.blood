@@ -2,7 +2,7 @@
 /// line is `QUESTION(ARGUMENTS) = ANSWER` in Rust's own spelling. A question that is not in it has no answer, and that is told.
 namespace parity_z10
 
-pub struct Image { answers: Map<str, str> }
+struct Image { answers: Map<str, str> }
 
 /// `Shared { inner: X, hash: N }` is how that app counts copies of X; only X is part of the question.
 priv fn without_hashes(line: str) -> str {
@@ -24,7 +24,7 @@ priv fn without_hashes(line: str) -> str {
     out
 }
 
-pub fn Image.read(text: str) -> Image {
+fn Image.read(text: str) -> Image {
     let answers: Map<str, str> = Map.new()
     let from: u64 = 0
     while from < text.len() {
@@ -134,7 +134,6 @@ priv fn items_of(list: str) -> Vec<str> {
     if from < list.len() { items.push(list[from..].clone()) }
     items
 }
-
 /// Questions without an answer in the image.
 pub shareable service Unanswered {
     fn note(question: str)

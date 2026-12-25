@@ -1,0 +1,206 @@
+/// Ciphers: how far each attempt is, as meters, and who reads whom, as a matrix.
+namespace views.intelligence
+
+priv const OF_TARGET: str = "target"
+fn ciphers_sheet() -> views.shared.Sheet {
+    views.shared.Sheet { kind: "decryption", view: "ciphers", title: "Decryption", label: "Ciphers", family: .Meter, offers: [views.shared.countries_option(), choice_option(ROLE, "Country Role", [("decryptor", "Decryptor"), (OF_TARGET, "Target")])] }
+}
+fn cipher_matrix_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "decryption", view: "matrix", title: "Decryption", label: "Who Reads Whom", family: .Matrix
+        offers: [any_number_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.matrix_order_option(), views.shared.legend_option(), views.shared.hidden_option()]
+    }
+}
+priv const NO_SLOT: str = "This cipher's country was not recorded"
+priv const STARTED: str = "Started"
+priv const BROKEN: str = "Broken"
+priv const PROGRESS: str = "Progress"
+
+/// The parts of the widget, in this order. `key`: that of its heading. `word`: how the first heading counts the others.
+priv struct CipherPart { state: facts.intelligence.CipherState, key: str, title: str, word: str }
+priv const CIPHER_PARTS: [CipherPart; 4] = [
+    CipherPart { state: .Decrypting, key: "decrypting", title: "Decrypting", word: "Decrypting" }, CipherPart { state: .Paused, key: "paused", title: "Paused", word: "Paused" }
+    CipherPart { state: .Untold, key: "break-unknown", title: "Not known if broken", word: "Not Known If Broken" }, CipherPart { state: .Broken, key: "broken", title: "Cipher broken", word: "Broken" }
+]
+
+/// An attempt on a cipher that is shown. `broke`: when it was broken. `names`: of both countries, for the order.
+struct CipherRow {
+    key: str
+    state: facts.intelligence.CipherState
+    owner: u32
+    who: widget.meter.Who
+    target: widget.meter.Who
+    progress: value.Value<value.number.Fixed>
+    status: value.Value<value.Text>
+    note: Option<value.Value<value.Text>>
+    short: Option<value.Value<value.Text>>
+    names: (str, str)
+    started: value.Value<value.Text>
+    broke: value.Value<value.number.Fixed>
+}
+/// Those that were broken last come first, then the furthest ones, then by the names of both countries.
+fn cipher_order(a: CipherRow, b: CipherRow) -> Ordering {
+    let order = std.Ord.cmp(broke_hour(b), broke_hour(a))
+    if order is .Equal { order = std.Ord.cmp(a.progress.is_absent(), b.progress.is_absent()) }
+    if order is .Equal { if a.progress.figure() is .Some(own) { if b.progress.figure() is .Some(other) { order = std.Ord.cmp(other, own) } } }
+    if order is .Equal { std.Ord.cmp((a.names.0.clone(), a.names.1.clone(), a.key.clone()), (b.names.0.clone(), b.names.1.clone(), b.key.clone())) } else { order }
+}
+priv fn broke_hour(row: CipherRow) -> i64 { if row.state is .Broken { if row.broke.figure() is .Some(hour) { return whole_of(hour) } }; std.i64.MIN }
+
+/// How amounts are written: the whole form of all of them, and a short one for narrow widgets.
+priv struct AmountForms { whole: value.format.Shared, short: value.format.Shared }
+priv const AMOUNTS: value.format.Format = .Number(value.format.NumberFormat { decimals: 2 })
+priv fn AmountForms.of(answer: facts.kit.Answer) -> AmountForms {
+    let figures: Vec<value.number.Fixed> = []
+    for row in 0..answer.keys.len() { for column in [facts.intelligence.CIPHER_AMOUNT, facts.intelligence.CIPHER_THRESHOLD] { if !answer.is_nothing(column, row) { if answer.figure(column, row).figure() is .Some(own) { figures.push(own) } } } }
+    let forms = value.format.set_forms(figures, AMOUNTS)
+    let whole = if forms.is_empty() { value.format.shared_form(AMOUNTS, false) } else { forms[0] }
+    let at = forms.find_index({ form => form.is_compact() }) ?? forms.len()
+    AmountForms { whole, short: if at < forms.len() { forms[at] } else { whole } }
+}
+/// "1,250 / 4,000", or nothing while one of them is not known.
+priv fn amounts_text(amount: value.Value<value.number.Fixed>, threshold: value.Value<value.number.Fixed>, form: value.format.Shared) -> Option<value.Value<value.Text>> {
+    let own = value.format.format_shared(amount.figure()?, AMOUNTS, form) catch { _ => return .None }
+    let needed = value.format.format_shared(threshold.figure()?, AMOUNTS, form) catch { _ => return .None }
+    .Some(fixed_words("$own / $needed"))
+}
+/// What stands beside the track: the days of the bonus that a broken cipher gives, else how much of how much there is.
+fn cipher_note(state: facts.intelligence.CipherState, days: value.Value<value.number.Fixed>, amounts: Option<value.Value<value.Text>>, threshold: value.Value<value.number.Fixed>) -> Option<value.Value<value.Text>> {
+    if state is .Broken { if days.figure() is .Some(own) { return .Some(fixed_words(value.format.counted(whole_of(own), "Bonus Day", "Bonus Days"))) } }
+    if amounts is .Some(_) { return amounts.clone() }
+    if threshold.reason() is .Some(why) { .Some(value.not_recorded(why)) } else { .None }
+}
+priv fn meter_who(on: views.shared.Ground, slot: u32) -> widget.meter.Who {
+    let who = on.world.who(slot)
+    widget.meter.Who { name: who.name.clone(), art: who.art.clone() }
+}
+priv fn name_or(who: widget.meter.Who, key: str) -> str { if who.name.measured() is .Some(text) { text.text().to_owned() } else { key.clone() } }
+
+/// The attempts with a chosen country on the chosen side. `names`: of all rows.
+priv fn cipher_rows(options: views.shared.Options, on: views.shared.Ground, answer: facts.kit.Answer, names: facts.kit.Names) -> Vec<CipherRow> {
+    let only = chosen_slots(options, on.world)
+    let is_by_target = options.choice(ROLE) == OF_TARGET
+    let forms = AmountForms.of(answer)
+    let rows: Vec<CipherRow> = []
+    for row in 0..answer.keys.len() {
+        // A country's own row has no state.
+        let .Some(state) = facts.intelligence.cipher_state(answer, row) else { continue }
+        let (owner, target) = (answer.keys[row].high.to_u32(), answer.keys[row].low.to_u32())
+        if only is .Some(slots) { if !slots.contains(if is_by_target { target } else { owner }) { continue } }
+        let key = facts.intelligence.pair_key(answer.keys[row])
+        let (who, whom) = (meter_who(on, owner), meter_who(on, target))
+        let (amount, threshold) = (answer.figure(facts.intelligence.CIPHER_AMOUNT, row), answer.figure(facts.intelligence.CIPHER_THRESHOLD, row))
+        let note = cipher_note(state, answer.figure(facts.intelligence.CIPHER_BONUS_DAYS, row), amounts_text(amount, threshold, forms.whole), threshold)
+        let short = amounts_text(amount, threshold, forms.short)
+        if short == note { short = .None }
+        rows.push(CipherRow {
+            key, state, owner, progress: answer.figure(facts.intelligence.CIPHER_PROGRESS, row), status: views.shared.text_at(names, 0, row, NO_SLOT), note, short, names: (name_or(who, key), name_or(whom, key)), who, target: whom
+            started: day_of(answer.figure(facts.intelligence.CIPHER_STARTED, row)), broke: answer.figure(facts.intelligence.CIPHER_BROKEN_AT, row)
+        })
+    }
+    rows.sort_by({ a, b => cipher_order(a, b) })
+    rows
+}
+/// The words above the first part: "2 Paused · 1 Broken".
+fn other_parts(rows: [CipherRow], but: facts.intelligence.CipherState) -> Option<value.Value<value.Text>> {
+    let others: Vec<str> = []
+    for part in CIPHER_PARTS {
+        if part.state == but { continue }
+        let count = count_in(rows, part.state)
+        if count > 0 { others.push("$count ${part.word}") }
+    }
+    if others.is_empty() { .None } else { .Some(fixed_words(std.text.join(others, " \u{b7} "))) }
+}
+priv fn count_in(rows: [CipherRow], state: facts.intelligence.CipherState) -> u64 {
+    let count: u64 = 0
+    for row in rows { if row.state == state { count += 1 } }
+    count
+}
+/// The meters of the ciphers in work, each part below its heading.
+fn cipher_meters(rows: [CipherRow]) -> Vec<widget.meter.Row> {
+    let meters: Vec<widget.meter.Row> = []
+    for part in CIPHER_PARTS {
+        let count = count_in(rows, part.state)
+        if count == 0 { continue }
+        let caption: Option<value.Value<value.Text>> = if meters.is_empty() { other_parts(rows, part.state) } else { .None }
+        meters.push(widget.meter.Row { key: value.RowKey.of(part.key), who: widget.meter.Who { name: fixed_words(part.title) }, of: .Heading { count: .Some(fixed_words("$count")), caption } })
+        if part.state is .Broken { push_chips(rows, mut meters); continue }
+        for row in rows {
+            if row.state != part.state { continue }
+            meters.push(widget.meter.Row {
+                key: value.RowKey.of(row.key), who: row.who.clone(), pair: .Some(row.target.clone()), of: .Meter { figure: row.progress.clone(), max: .Known(value.number.Fixed.integer(100)), ticks: [] }
+                sub: if row.state is .Untold { .Some(row.status.clone()) } else { .None }, note: row.note.clone(), short_note: row.short.clone(), facts: [(STARTED.clone(), row.started.clone())]
+            })
+        }
+    }
+    meters
+}
+/// Broken ciphers: a line for each country with all that it reads, the country that broke one last first.
+priv fn push_chips(rows: [CipherRow], mut meters: Vec<widget.meter.Row>) {
+    let owners: Vec<u32> = []
+    for row in rows { if row.state is .Broken && !owners.contains(row.owner) { owners.push(row.owner) } }
+    for owner in owners {
+        for row in rows {
+            if !(row.state is .Broken) || row.owner != owner { continue }
+            meters.push(widget.meter.Row {
+                key: value.RowKey.of(row.key), who: row.who.clone(), pair: .Some(row.target.clone()), of: .Chip { line: value.RowKey.of("owner:$owner"), words: day_of(row.broke) }
+                note: row.note.clone(), facts: [(STARTED.clone(), row.started.clone())]
+            })
+        }
+    }
+}
+/// In a frame: nothing while no amount, bonus or strength moves; then a meter for each attempt that is shown.
+fn ciphers(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.meter.Meters needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let every = all_rows(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let rows = cipher_rows(options, on, work.answer(0)?, names)
+    let spec = widget.meter.Spec { label: "Decryption", format: .WholePercent, max_label: "Broken At", note_label: PROGRESS.clone(), chip_label: BROKEN.clone() }
+    if rows.is_empty() { spec.empty = .Some(value.body.Empty { label: "No Cipher Work" }) }
+    widget.meter.Meters.of(on.hour(), move spec, cipher_meters(rows)) catch { refused => fail views.shared.not_built(refused.why) }
+}
+
+priv const BROKEN_KEY: str = "broken"
+priv const PAUSED_KEY: str = "paused"
+/// The word that stands in a cell instead of its progress.
+fn cipher_category(answer: facts.kit.Answer, row: u32) -> Option<str> {
+    let state = facts.intelligence.cipher_state(answer, row.to_u64())?
+    if state is .Broken { .Some(BROKEN_KEY.clone()) } else if state is .Paused { .Some(PAUSED_KEY.clone()) } else { .None }
+}
+/// In a frame: what `matrix_of` does.
+fn cipher_matrix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let one = value.number.Fixed.integer(1)
+    let look = views.shared.MatrixLook {
+        figure: facts.intelligence.CIPHER_PROGRESS
+        scale: widget.heat.Scale { range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(100) }, format: .WholePercent, unit: .Some(PROGRESS.clone()) }
+        unread: facts.intelligence.NO_ATTEMPT.clone(), unheld: UNHELD.clone(), rank: .Traffic, facts: ["status", "started", "broken-at"], label: .Some(PROGRESS.clone())
+        status: .Some(views.shared.MatrixStatus { categories: [widget.heat.Category.on_ramp(BROKEN_KEY, BROKEN, .Sequential, one), widget.heat.Category { key: PAUSED_KEY.clone(), label: "Paused" }], of: cipher_category })
+        axes: ("Decryptor", "Target")
+    }
+    let pairs = views.shared.pairs_of(work.answer(0)?, facts.intelligence.CIPHER_FROM, facts.intelligence.CIPHER_TO)
+    let matrix = views.shared.matrix_of(on, options, look, 0, pairs, mut work)?
+    for row in mut matrix.rows { for cell in mut row.cells { cell.facts = dated_facts(cell.facts) } }
+    matrix
+}
+/// The hours among the facts of a cell as days, and "By 3 May 1940" for one that is only known as the latest. An attempt that has not broken
+/// its cipher says nothing of a break.
+fn dated_facts(told: [widget.matrix.CellFact]) -> Vec<widget.matrix.CellFact> {
+    let shown: Vec<widget.matrix.CellFact> = []
+    for fact in told {
+        if fact is .Figure { label, figure, .. } {
+            if label == PROGRESS { shown.push(.Figure { label: label.clone(), figure: figure.clone(), format: .WholePercent }); continue }
+            if label == STARTED || label == BROKEN {
+                if label == BROKEN && figure is .Absent { gap: .NotApplicable, .. } { continue }
+                shown.push(.Text { label: label.clone(), text: by_day(figure) })
+                continue
+            }
+        }
+        shown.push(fact.clone())
+    }
+    shown
+}
+fn by_day(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    let day = day_of(hour)
+    if hour is .Part { .. } { if day.measured() is .Some(text) { return fixed_words("By ${text.text()}") } }
+    day
+}

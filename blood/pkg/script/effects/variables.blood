@@ -1,0 +1,175 @@
+/// Effects on variables, saved targets and lists of countries by their score. Most of them say nothing, but the effects after them see what they did.
+namespace script.effects
+
+/// Saves the scope under a name for the rest of the description. `everywhere`: for all scopes.
+fn Telling.save_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, everywhere: bool) -> str fails { content.Refused } {
+    telling.wake(mut w)?
+    let name = item.value.read_string() ?? []
+    if everywhere { w.e.save_global_tooltip_target(telling.texts.given, name, scopes) catch { why => fail told(why) } } else { w.e.save_tooltip_target(telling.texts.given, name, scopes) catch { why => fail told(why) } }
+    ""
+}
+/// `operation`: the effect's name. `temporary`: the variable lasts as long as the description.
+fn Telling.variable(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, operation: str, temporary: bool) -> str fails { content.Refused } {
+    let tooltip = text_field(children(item), "tooltip") ?? []
+    if !temporary && tooltip.is_empty() { return "" }
+    telling.wake(mut w)?
+    let sides = w.e.description_variable(telling.texts.given, operation, item, scopes, temporary, !tooltip.is_empty()) catch { why => fail told(why) }
+    let .Some((left, right)) = sides else { return "" }
+    telling.localised(mut w, tooltip, [("LEFT", .Fixed5(left)), ("RIGHT", .Fixed5(right))], scopes, true)?
+}
+
+/// What an effect writes into a temporary variable without a word.
+enum Writer { Clamp, Modulo, Random, Vehicles }
+/// If it can't be worked out, no temporary variable is known from here on.
+fn Telling.temp_variable(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, writer: Writer) -> str fails { content.Refused } {
+    telling.wake(mut w)?
+    let trains: Result<i64, str> = .Err(NOT_YET)
+    if writer is .Vehicles { trains = telling.numbers(mut w)?.least_trains.clone() }
+    let (operation, written) = match writer {
+        .Clamp => ("clamp_temp_variable", said(try w.e.description_variable(telling.texts.given, "clamp_temp_variable", item, scopes, true, false)))
+        .Modulo => ("modulo_temp_variable", said(try w.e.description_variable(telling.texts.given, "modulo_temp_variable", item, scopes, true, false)))
+        .Random => ("set_temp_variable_to_random", said(try w.e.description_random_temp(telling.texts.given, item, scopes)))
+        .Vehicles => ("get_supply_vehicles_temp", said(try w.e.description_supply_temp(telling.texts.given, item, scopes, trains)))
+    }
+    if written is .Some(why) {
+        w.e.refuse_writer("effect $operation: $why")
+        fail refused(why.clone())
+    }
+    ""
+}
+/// Why it failed.
+priv fn said<T>(result: Result<T, script.triggers.Failure>) -> Option<str> { match result { .Ok(_) => .None, .Err(why) => .Some(why.message.clone()) } }
+
+/// The country with the highest score, or all of them in the order of their scores, for the variables that the effect names.
+fn Telling.scored_countries(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, sorted: bool) -> str fails { content.Refused } {
+    telling.wake(mut w)?
+    let written = try telling.score_countries(mut w, item, scopes, sorted)
+    if written is .Err(refusal) {
+        w.e.refuse_writer("country scorer description: ${refusal.why}")
+        fail refused(refusal.why.clone())
+    }
+    ""
+}
+/// Lower than any score.
+const NO_SCORE: i64 = -0x53e2_d620_fb40
+priv fn Telling.score_countries(telling: Telling, mut w: Work, item: content.parser.Item, caller: script.triggers.Scopes, sorted: bool) fails { content.Refused } {
+    let fields = children(item)
+    let name = text_field(fields, "scorer") ?? []
+    let .Some(database) = w.part(.CountryScorers, telling.lent.content.country_scorers) else { fail refused("country scorer content is unavailable") }
+    let .Some(entries) = database.get(name)? else { return }
+    let destination: Vec<u8> = []
+    if !sorted { destination = telling.destination(mut w, fields, "var", "highest_scored_country", caller, .None)? }
+    let fresh = w.e.fresh_country_scope(.None, .Some(caller)) catch { why => fail told(why) }
+    let best: Option<u32> = .None
+    let best_score = NO_SCORE
+    let scores = ScoreMap.new()
+    for entry in entries {
+        let targets = w.e.script_targets(telling.texts.given, entry.targets, caller) catch { why => fail told(why) }
+        for target in targets {
+            let scope = w.e.repoint_this(fresh, .Country(target)) catch { why => fail told(why) }
+            let score = w.e.mean_time_to_happen(telling.texts.given, "country scorer", entry.score, scope) catch { why => fail told(why) }
+            if sorted { scores.insert(target, score) } else if score > best_score {
+                best = .Some(target)
+                best_score = score
+            }
+        }
+    }
+    if !sorted {
+        let value: i64 = 0
+        if best is .Some(country) { value = w.e.encode(telling.texts.given, .Country(country)) catch { why => fail told(why) } }
+        w.e.store_temp(destination, value)
+        return
+    }
+    let values = scores.sorted()
+    let count = content.script.scoped_variable.ScopedVariable { parsed: true, num: true, ..content.script.scoped_variable.ScopedVariable.default() }
+    for (name, default) in [("array", "sorted_country_list"), ("scores", "country_list_scores")] {
+        let key = telling.destination(mut w, fields, name, default, caller, .Some(count))?
+        w.e.store_temp(key, values.len().to_i64().wrapping_mul(100_000))
+    }
+    for at in 0..values.len() {
+        let index = content.script.scoped_variable.ScopedVariable.literal(at.to_i64().wrapping_mul(100_000))
+        let first = telling.destination(mut w, fields, "array", "sorted_country_list", caller, .Some(index))?
+        let country = w.e.encode(telling.texts.given, .Country(values[at].0)) catch { why => fail told(why) }
+        w.e.store_temp(first, country)
+        let second = telling.destination(mut w, fields, "scores", "country_list_scores", caller, .Some(index))?
+        w.e.store_temp(second, values[at].1)
+    }
+}
+priv fn Telling.destination(telling: Telling, mut w: Work, fields: [content.parser.Item], name: str, default: str, caller: script.triggers.Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>) -> Vec<u8> fails { content.Refused } {
+    w.e.temp_destination(telling.texts.given, fields, name, default, caller, index) catch { why => fail told(why) }
+}
+
+@derive(Copy)
+struct Score { hash: u32, distance: u64, country: u32, value: i64 }
+/// The game's own table of scores. Countries with the same score come in the order in which they lie in it, so it is built just as the game does.
+struct ScoreMap { slots: Vec<Option<Score>>, mask: u64, bits: u64, size: u64 }
+fn ScoreMap.new() -> ScoreMap { ScoreMap { slots: [], mask: 0, bits: 0, size: 0 } }
+/// How far from its place an entry may lie.
+priv fn ScoreMap.reach(own: ScoreMap) -> u64 { own.bits + 2 }
+fn ScoreMap.insert(mut own: ScoreMap, country: u32, value: i64) {
+    let once = ((country >> 16) ^ country).wrapping_mul(0x045d_9f3b)
+    let twice = ((once >> 16) ^ once).wrapping_mul(0x045d_9f3b)
+    own.put(Score { hash: (twice >> 16) ^ twice, distance: 1, country, value })
+}
+priv fn ScoreMap.put(mut own: ScoreMap, given: Score) {
+    let new = given
+    if own.slots.is_empty() { own.grow() }
+    let at = new.hash.to_u64() & own.mask
+    let distance: u64 = 1
+    while true {
+        let .Some(old) = own.slots[at] else { break }
+        if old.country == new.country {
+            own.slots[at] = .Some(Score { hash: old.hash, distance: old.distance, country: old.country, value: new.value })
+            return
+        }
+        if distance > old.distance { break }
+        at += 1
+        distance += 1
+    }
+    if distance > own.reach() || (own.size + 1).to_f32() / own.mask.to_f32() > 0.9f32 {
+        own.grow()
+        own.put(new)
+        return
+    }
+    new.distance = distance
+    let inserted = at
+    while true {
+        let .Some(old) = own.slots[at] else {
+            own.slots[at] = .Some(new)
+            own.size += 1
+            return
+        }
+        if new.distance > old.distance {
+            let moved: Score = old
+            own.slots[at] = .Some(new)
+            new = moved
+        }
+        at += 1
+        new.distance += 1
+        if new.distance > own.reach() {
+            // The one that found no place waits, and the one that came takes its own again after the table has grown.
+            let .Some(first) = own.slots[inserted] else { return }
+            let moved: Score = first
+            own.slots[inserted] = .Some(new)
+            own.grow()
+            own.put(moved)
+            return
+        }
+    }
+}
+priv fn ScoreMap.grow(mut own: ScoreMap) {
+    own.bits = if own.slots.is_empty() { 3 } else { own.bits + 1 }
+    let places = 1u64 << own.bits
+    own.mask = places - 1
+    let empty: Option<Score> = .None
+    let old = std.mem.replace(mut own.slots, Vec.filled(places + own.bits + 2, empty))
+    own.size = 0
+    for slot in old { if slot is .Some(score) { own.put(score) } }
+}
+/// The countries with their scores, the highest first.
+fn ScoreMap.sorted(own: ScoreMap) -> Vec<(u32, i64)> {
+    let values: Vec<(u32, i64)> = []
+    for slot in own.slots { if slot is .Some(score) { values.push((score.country, score.value)) } }
+    values.sort_by { a, b => b.1.cmp(a.1) }
+    values
+}

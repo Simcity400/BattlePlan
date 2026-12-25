@@ -11,40 +11,41 @@ pub struct LinePen { pub families: Families, pub old: Vec<Option<Placed>>, pub p
 pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lights, pane: PaneGeo, at: LineAt, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let model = from.source.model
     let entry = laid.order.lines[at.line]
-    let key = line_key(model, entry)
-    let feed = model.spec.feed()
     let lit = lit_line(from, laid, lights, pane, at, cx.styles.table)
     let is_lit = has_band(model, entry, lights)
+    if pen.past is .Same { if pen.same_line(at, pane.index) is .Some(place) { if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
+        // In the same plan it is the same line, only elsewhere.
+        let own = was
+        own.top = at.top
+        own.is_held = false
+        own.gap = .None
+        own.light(from, laid, lit, is_lit, mut pen.serial, cx)
+        pen.placed.push(own)
+        return
+    } } }
+    let key = line_key(model, entry)
+    let feed = model.spec.feed()
     let index: Option<u32> = if at.is_ghost { .None } else { laid.index_of(model, at.line) }
-    let given: Option<LineGiven> = .None
-    if pen.find(key, pane.index) is .Some(place) {
-        if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
-            let own = was
-            if pen.past is .Same && own.is_ghost == at.is_ghost && own.height == at.height {
-                if own.given.lit != lit { given = .Some(LineGiven { lit, ..own.given.clone() }) }
-            } else { given = .Some(give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)) }
-            let is_kept = true
-            if given is .Some(now) {
-                // The rank stands by itself: a row that only goes up or down keeps its cells.
-                let has_other_rank = own.given.rank != now.rank || own.given.is_tied != now.is_tied || own.given.next_rank != now.next_rank
-                is_kept = (own.given.rank > 0) == (now.rank > 0)
-                own.given.rank = now.rank
-                own.given.is_tied = now.is_tied
-                own.given.next_rank = now.next_rank
-                is_kept = is_kept && own.given == now && own.catch_up(entry, laid, from, pen.past, mut pen.serial, cx)
-                if is_kept && has_other_rank {
-                    own.drawing.rank = draw_rank(own.given, laid.rules, cx)
-                    pen.serial += 1
-                    own.serial = pen.serial
-                }
+    let now = give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)
+    if pen.past is .Alike { if pen.find(key, pane.index) is .Some(place) { if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
+        let own = was
+        // The rank stands by itself: a row that only goes up or down keeps its cells.
+        let has_other_rank = own.given.rank != now.rank || own.given.is_tied != now.is_tied || own.given.next_rank != now.next_rank
+        let is_ranked_alike = (own.given.rank > 0) == (now.rank > 0)
+        own.given.rank = now.rank
+        own.given.is_tied = now.is_tied
+        own.given.next_rank = now.next_rank
+        if is_ranked_alike && own.given == now && own.catch_up(entry, laid, from, mut pen.serial, cx) {
+            if has_other_rank {
+                own.drawing.rank = draw_rank(own.given, laid.rules, cx)
+                pen.serial += 1
+                own.serial = pen.serial
+                own.said = pen.serial
             }
-            if is_kept {
-                pen.placed.push(Placed { line: at.line, entry, keys: own.keys_at(index, at.line), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
-                return
-            }
+            pen.placed.push(Placed { line: at.line, entry, keys: own.keys_at(index, at.line), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
+            return
         }
-    }
-    let now = given ?? give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)
+    } } }
     let place = LinePlace { model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: now, cx }
     let (row, hour): (Option<Row>, Option<i32>) = (.None, .None)
     let nexts: Vec<Option<Cell>> = []
@@ -55,7 +56,28 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     }
     let drawing = draw_entry(place, entry, nexts)
     pen.serial += 1
-    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index, pane.index, at.line), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
+    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index, pane.index, at.line), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial, said: pen.serial })
+}
+/// Lights a line that is there otherwise, and draws again what looks different then.
+pub fn Placed.light(mut own: Placed, from: TableGiven, laid: Laid, lit: Lit, is_lit: bool, mut serial: u64, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    own.is_lit = is_lit
+    let was = own.given.lit
+    if was == lit { return }
+    own.given.lit = lit
+    serial += 1
+    own.serial = serial
+    let place = LinePlace { model: from.source.model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: own.given, cx }
+    let row = own.entry.row()
+    if row is .None || place.model.spec.feed() is .Some(_) { own.drawing = draw_entry(place, own.entry, own.nexts); return }
+    let at = row ?? 0
+    let drawing = draw_around(place, at)
+    drawing.cells = std.mem.replace(mut own.drawing.cells, [])
+    for i in 0..drawing.cells.len() {
+        if !is_lit_otherwise(place, i, was, lit) { continue }
+        drawing.cells[i] = draw_cell(place, at, i, own.nexts)
+        own.said = serial
+    }
+    own.drawing = drawing
 }
 /// Draws a line of any kind.
 priv fn draw_entry(place: LinePlace, entry: Entry, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
@@ -70,7 +92,6 @@ priv fn has_band(model: Model, entry: Entry, lights: Lights) -> bool {
 }
 /// The same line of the last build. The lines come in the same order as before, so it is most often the next.
 pub fn LinePen.find(mut pen: LinePen, key: draw.marks.Key, pane: u64) -> Option<u64> {
-    if pen.past is .Nothing { return .None }
     let count = pen.old.len()
     for k in 0..count {
         let at = (pen.next_old + k) % count
@@ -78,27 +99,37 @@ pub fn LinePen.find(mut pen: LinePen, key: draw.marks.Key, pane: u64) -> Option<
     }
     .None
 }
+/// The same line of the same plan.
+pub fn LinePen.same_line(mut pen: LinePen, at: LineAt, pane: u64) -> Option<u64> {
+    let count = pen.old.len()
+    for k in 0..count {
+        let place = (pen.next_old + k) % count
+        if pen.old[place] is .Some(own) { if own.line == at.line && own.pane == pane && own.is_ghost == at.is_ghost && own.height == at.height { pen.next_old = place + 1; return .Some(place) } }
+    }
+    .None
+}
 /// Draws the cells of a row anew that are others now, or grow into others. `entry`: the line as it is now. Answers whether that is all there
 /// is to do: not when the row itself is another one.
-pub fn Placed.catch_up(mut own: Placed, entry: Entry, laid: Laid, from: TableGiven, past: Past, mut serial: u64, cx: widget.core.Cx) -> bool needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+pub fn Placed.catch_up(mut own: Placed, entry: Entry, laid: Laid, from: TableGiven, mut serial: u64, cx: widget.core.Cx) -> bool needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let model = from.source.model
     let .Some(row) = entry.row() else { return true }
-    if past is .Same { return true }
     let now = model.rows[row]
     if own.row is .Some(before) { if before.key != now.key || before.info != now.info || before.cells.len() != now.cells.len() { return false } } else { return false }
     if model.spec.feed() is .Some(_) { return if own.row is .Some(before) { before.cells == now.cells } else { false } }
     let nexts = laid.nexts_if_other(from, row, own.nexts)
     let is_drawn = false
+    // The note of a name in a log is left out where another cell says it.
+    let has_other_words = model.is_log() && laid.rules.fit.cols.any({ col => model.columns[col.column].kind is .Text && (if own.row is .Some(before) { before.cells[col.column] != now.cells[col.column] } else { false }) })
     for i in 0..laid.rules.fit.cols.len() {
         let column = laid.rules.fit.cols[i].column
-        let is_same = laid.are_scales_same[i] && (if own.row is .Some(before) { before.cells[column] == now.cells[column] } else { false }) && (if nexts is .Some(all) { grows_alike(own.nexts, all, i) } else { true })
+        let is_same = !(has_other_words && model.columns[column].kind is .Who) && laid.are_scales_same[i] && (if own.row is .Some(before) { before.cells[column] == now.cells[column] } else { false }) && (if nexts is .Some(all) { grows_alike(own.nexts, all, i) } else { true })
         if is_same { continue }
         is_drawn = true
         own.drawing.cells[i] = draw_cell(LinePlace { model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: own.given, cx }, row, i, if nexts is .Some(all) { all } else { own.nexts })
     }
-    own.row = .Some(now.clone())
+    if is_drawn { own.row = .Some(now.clone()) }
     if nexts is .Some(all) { own.nexts = all }
-    if is_drawn { serial += 1; own.serial = serial }
+    if is_drawn { serial += 1; own.serial = serial; own.said = serial }
     true
 }
 priv fn grows_alike(before: Vec<Option<Cell>>, now: Vec<Option<Cell>>, at: u64) -> bool {

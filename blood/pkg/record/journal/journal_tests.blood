@@ -1,0 +1,221 @@
+namespace record.journal
+
+priv fn a_capture() -> Capture {
+    Capture { campaign: b"campaign".to_vec(), content: [], capture_mode: 0, sessions: [b"a session".to_vec()], run_sessions: [0], stop: .None, format: 1, journaled: 2, controls: [b"left out".to_vec()] }
+}
+
+priv const WITNESSES: [Option<Witness>; 3] = [.Some(Witness { qpc: 18_446_744_073_709_551_615, load_signal: .Some(-9_223_372_036_854_775_808) }), .Some(Witness { qpc: 0, load_signal: .None }), .None]
+
+priv const SESSION: str = "/session"
+
+priv const STOP: JournalStop = JournalStop { branch: 7, last_hour: .Some(-3), reason: "the disk is full" }
+
+/// Two segments: the capture's beginning, and a run of three hours.
+priv fn write_two(folder: str, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let writer = JournalWriter.create(folder, 0, b"identity", a_capture())?
+    let done = try fill_two(mut writer, sections)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer.finish(.Some(STOP))?
+}
+
+priv fn fill_two(mut writer: JournalWriter, sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    writer.controls([])?
+    writer.controls([b"one".to_vec(), [], b"three".to_vec()])?
+    assert !is_none(writer.next_segment()?)
+    assert is_none(writer.next_segment()?)
+    writer.run(7, RUN_WHY, -3)?
+    for witness in WITNESSES { writer.hour(witness, b"manifest", sections)? }
+}
+
+priv const RUN_WHY: u8 = 3
+
+priv fn is_none(move file: Option<std.os.Fd>) -> bool needs { std.sys.Fs } {
+    if move file is .Some(file) {
+        std.sys.Fs.close_quiet(move file)
+        false
+    } else { true }
+}
+
+/// Everything that a capture tells, in words, until it has nothing more.
+priv fn told(folder: str, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let journal = Journal.open(folder, 0, true)
+    let words = try tell(mut journal, step)
+    journal.close()
+    words?
+}
+
+priv fn tell(mut journal: Journal, step: u64) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let words: Vec<str> = []
+    tell_on(mut journal, step, mut words)?
+    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
+    words
+}
+
+/// Tells what there is by now.
+priv fn tell_on(mut journal: Journal, step: u64, mut words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    loop {
+        let again = journal.record()?
+        let .Some(next) = journal.record()? else { break }
+        assert again.is_some()
+        words.push(match next {
+            .Begin { identity, capture } => "begin ${std.text.from_utf8_lossy(identity)} ${capture.len()}"
+            .Run { branch, why, first_hour } => "run $branch $why $first_hour"
+            .Hour { witness, manifest } => {
+                let sections = std.bytes.Bytes.new()
+                while journal.sections_left() > 0 { sections.push_bytes(journal.section(std.num.min(step, journal.sections_left()))?) }
+                let qpc = if witness is .Some(seen) { "${seen.qpc} ${seen.load_signal ?? 1}" } else { "unseen" }
+                "hour $qpc ${std.text.from_utf8_lossy(manifest)} ${sections.len()} ${std.hash.crc32(sections.view_of())}"
+            }
+            .Controls(controls) => {
+                let said = "controls"
+                for control in controls { said.push(" [${std.text.from_utf8_lossy(control)}]") }
+                said
+            }
+            .Next => "next"
+            .Finish { stop } => if stop is .Some(stop) { "finish ${stop.branch} ${stop.last_hour ?? 0} ${stop.reason}" } else { "finish" }
+        })
+        journal.advance()
+    }
+}
+
+test "a capture is read as it was written" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"onetwo")?
+        let sum = std.hash.crc32(b"onetwo")
+        let about = std.bytes.Bytes.new()
+        a_capture().put([], mut about)
+        let whole = [
+            "begin identity ${about.len()}", "controls [one] [] [three]", "next", "run 7 3 -3", "hour 18446744073709551615 -9223372036854775808 manifest 6 $sum", "hour 0 1 manifest 6 $sum", "hour unseen manifest 6 $sum"
+            "finish 7 -3 the disk is full",
+        ]
+        assert told(SESSION, 4)? == whole
+        assert segments(SESSION)? == [SegmentName { capture: 0, segment: 0 }, SegmentName { capture: 0, segment: 1 }]
+        // Cut anywhere, it keeps every record before the cut and says where the rest was lost.
+        let last = std.path.join(SESSION, "columnar.0.1.h4j")
+        let bytes = std.sys.Fs.read(last)?
+        for length in 0..bytes.len() {
+            std.sys.Fs.write(last, bytes[..length].to_vec())?
+            let cut = told(SESSION, 100)?
+            let kept = cut.len()
+            if cut[kept - 1].starts_with("damage") { kept -= 1 }
+            assert kept >= 3 && kept < 8 && cut[..kept] == whole[..kept]
+            assert (kept == cut.len()) == (length == 0 || cut_at_a_record(bytes, length))
+        }
+    }
+}
+
+priv fn cut_at_a_record(bytes: [u8], length: u64) -> bool {
+    let at = MAGIC.len()
+    while at < length { at += FRAMING + std.bytes.load_u32_le(bytes, at + 1).to_u64() }
+    at == length
+}
+
+test "a long hour is read piece by piece" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let sections: Vec<u8> = Vec.from_fn(3_000_000) { i => (i * 31 >> 3).to_u8() }
+        write_two(SESSION, sections)?
+        let words = told(SESSION, 700_001)?
+        assert words.len() == 8 && words[5] == "hour 0 1 manifest 3000000 ${std.hash.crc32(sections)}"
+        // A letter of the second hour is wrong, so nothing counts from there on.
+        let last = std.path.join(SESSION, "columnar.0.1.h4j")
+        let bytes = std.sys.Fs.read(last)?
+        bytes[4_500_000] ^= 1
+        std.sys.Fs.write(last, bytes)?
+        let cut = told(SESSION, 700_001)?
+        assert cut.len() == 6 && cut[5].starts_with("damage 1 300")
+    }
+}
+
+test "segments go when they are not needed any more" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        write_two(SESSION, b"")?
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.1.0.h4j"), MAGIC.to_vec())?
+        std.sys.Fs.write(std.path.join(SESSION, "columnar.01.0.h4j"), [])?
+        assert captures(SESSION)? == [0, 1]
+        let journal = Journal.open(SESSION, 0, false)
+        defer journal.close()
+        journal.start(0)?
+        for _ in 0..3u8 {
+            let _ = journal.record()?
+            journal.advance()
+        }
+        assert journal.segment() == 1
+        journal.retire(1)?
+        assert segments(SESSION)?.len() == 2
+        let _ = journal.record()?
+        let left = journal.unread_bytes()?
+        journal.advance()
+        assert journal.unread_bytes()? < left
+        journal.finish()?
+        assert segments(SESSION)? == [SegmentName { capture: 1, segment: 0 }]
+    }
+}
+
+test "a segment that nobody told of is damage only when it holds something" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        JournalWriter.create(SESSION, 0, b"identity", a_capture())?.close()
+        let next = std.path.join(SESSION, "columnar.0.1.h4j")
+        for length in 0..=MAGIC.len() {
+            std.sys.Fs.write(next, MAGIC[..length].to_vec())?
+            assert told(SESSION, 100)?.len() == 1
+        }
+        std.sys.Fs.write(next, b"H4JRNL01\x02".to_vec())?
+        let words = told(SESSION, 100)?
+        assert words.len() == 2 && words[1].starts_with("damage 0 ")
+    }
+}
+
+test "a journal of another version is refused by name" {
+    let why = refusal(b"H4JRNL02")
+    assert why == "A columnar journal of version 02; this build reads version 01 only and has no upgrader for it"
+    assert was_never_written(b"\0\0\0\0\0\0\0\0") && was_never_written(b"H4JR\0\0\0\0") && !was_never_written(MAGIC) && !was_never_written(b"H4JR\0\0\0a")
+    assert refusal(b"H4JRNLxx") == "Not a columnar journal segment" && refusal(b"H4J") == "Not a columnar journal segment" && refusal(MAGIC) == ""
+}
+
+priv fn refusal(bytes: [u8]) -> str { if (try check_magic(bytes)) is .Err(record.Invalid { why }) { why.clone() } else { "" } }
+
+test "names of segments" {
+    assert SegmentName.of("columnar.4294967295.0.h4j") == .Some(SegmentName { capture: std.u32.MAX, segment: 0 })
+    for name in ["columnar.4294967296.0.h4j", "columnar.00.0.h4j", "columnar.1.h4j", "columnar..1.h4j", "columnar.1.2.3.h4j", "columnar.1.2.h4s", "columnar.+1.2.h4j", "columnar.h4j"] { assert SegmentName.of(name).is_none() }
+}
+
+test "a damaged capture record is refused and never asks for more than it has" {
+    let out = std.bytes.Bytes.new()
+    a_capture().put([b"kept".to_vec()], mut out)
+    let bytes = out.into_vec()
+    assert Capture.read(bytes)?.controls == [b"kept".to_vec()]
+    for length in 0..bytes.len() { assert (try Capture.read(bytes[..length])) is .Err(_) }
+    for at in 0..bytes.len() {
+        let wrong = bytes.clone()
+        wrong[at] = 255
+        let _ = (try Capture.read(wrong)).is_ok()
+    }
+}
+
+/// Whether somebody writes the capture, asked by a reader that lets segments go or one that keeps them.
+priv fn is_written(folder: str, keeps: bool) -> bool needs { std.sys.Fs, sys.places.Native } fails { Failed } {
+    let journal = Journal.open(folder, 0, keeps)
+    let answer = try journal.is_producing()
+    journal.close()
+    answer?
+}
+
+test "Windows tells whether a capture is still written" {
+    provide { std.sys.Host, sys.places.Native } {
+        let folder = std.r#test.TempDir.with_prefix("journal")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let writer = JournalWriter.create(folder.path(), 0, b"identity", a_capture())?
+        let (written, kept) = (try is_written(folder.path(), false), try is_written(folder.path(), true))
+        writer.close()
+        assert written? == (std.os.target() is .Windows) && !(kept?)
+        assert !is_written(folder.path(), false)?
+        assert !is_written(std.path.join(folder.path(), "nowhere"), true)?
+    }
+}

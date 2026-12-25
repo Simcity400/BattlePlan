@@ -1,0 +1,63 @@
+/// Rows by what they belong to.
+namespace map.base
+
+/// The places of the rows of each group, in the order of the table.
+pub struct Groups {
+    /// By key which group it is.
+    groups: Map<u64, u32>
+    /// Where the rows of a group begin among `rows`. One more than there are groups.
+    first: Vec<u32>
+    rows: Vec<u32>
+}
+
+/// `keys` says for each row to which group it belongs, if to any. Every row is looked at twice and none is sorted.
+pub fn Groups.of(keys: Vec<Option<u64>>) -> Groups {
+    let groups: Map<u64, u32> = Map.new()
+    let sizes: Vec<u32> = []
+    let of_row: Vec<u32> = Vec.with_capacity(keys.len())
+    // Rows that follow one another mostly belong together.
+    let (last, group): (Option<u64>, u32) = (.None, 0)
+    for own in keys {
+        let .Some(key) = own else { continue }
+        if last != own {
+            let held = try groups.get(key)
+            if held is .Ok(known) { group = known } else {
+                group = sizes.len().to_u32()
+                groups.insert(key, group)
+                sizes.push(0)
+            }
+            last = own
+        }
+        sizes[group.to_u64()] = sizes[group.to_u64()] + 1
+        of_row.push(group)
+    }
+    let first: Vec<u32> = [0u32]
+    for size in sizes { first.push(first[first.len() - 1] + size) }
+    let next = first.clone()
+    let rows: Vec<u32> = Vec.filled(of_row.len(), 0u32)
+    let held: u64 = 0
+    for row in 0..keys.len() {
+        if keys[row] is .None { continue }
+        let at = of_row[held].to_u64()
+        rows[next[at].to_u64()] = row.to_u32()
+        next[at] = next[at] + 1
+        held += 1
+    }
+    Groups { groups, first, rows }
+}
+
+/// The places of the rows of a group.
+pub fn Groups.at(groups: Groups, key: u64) -> [u32] from { groups } {
+    let held = try groups.groups.get(key)
+    let .Ok(own) = held else { return groups.rows[0..0] }
+    let at = own.to_u64()
+    groups.rows[groups.first[at].to_u64()..groups.first[at + 1].to_u64()]
+}
+
+/// Every key that a row has, rising.
+pub fn Groups.keys(groups: Groups) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    groups.groups.for_each { key, _ => keys.push(key) }
+    keys.sort()
+    keys
+}

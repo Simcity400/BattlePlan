@@ -1,0 +1,101 @@
+/// Intelligence and research where they need more than the tables of an hour: what was found in a run, what a line brings into it, and logs that
+/// go on from run to run. The lists in the other files of this folder have one case for each dataset and ask here.
+namespace facts.all
+
+// What was found in a run, if it was asked for.
+fn agencies_of(found: [Found], run: u32) -> Option<view facts.intelligence.AgencyWork> { if place_of_run(found, run) is .Some(at) { lent(found[at].agencies) } else { .None } }
+fn ciphers_of(found: [Found], run: u32) -> Option<view facts.intelligence.CipherWork> { if place_of_run(found, run) is .Some(at) { lent(found[at].ciphers) } else { .None } }
+fn raids_of(found: [Found], run: u32) -> Option<view facts.intelligence.RaidEvents> { if place_of_run(found, run) is .Some(at) { lent(found[at].raids) } else { .None } }
+fn projects_of(found: [Found], run: u32) -> Option<view facts.research.ProjectsFound> { if place_of_run(found, run) is .Some(at) { lent(found[at].projects) } else { .None } }
+fn research_of(found: [Found], run: u32) -> Option<view facts.research.ResearchFound> { if place_of_run(found, run) is .Some(at) { lent(found[at].research) } else { .None } }
+
+/// The answers that rest on a finding, or nothing while the recording is not made ready for them.
+fn found_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+    match ask.dataset {
+        .AgencyUpgrades => {
+            let .Agencies(own) = entry.brought else { return .None }
+            .Some(facts.intelligence.agency_upgrades(tables, ask.at, agencies_of(found, ask.at.run)?, own.view()))
+        }
+        .Decryption => {
+            let .Ciphers(own) = entry.brought else { return .None }
+            .Some(facts.intelligence.decryption(tables, ask.at, own.view()))
+        }
+        .Projects => .Some(facts.research.projects(tables, desk, ask.at, projects_of(found, ask.at.run)?, ask.which))
+        .ProjectNames => .Some(facts.research.project_definitions(tables, ask.at, projects_of(found, ask.at.run)?))
+        .Technologies => {
+            let .Technologies(own) = entry.brought else { return .None }
+            .Some(facts.research.technologies(tables, ask.at, research_of(found, ask.at.run)?, own.view()))
+        }
+        _ => .None
+    }
+}
+
+/// What a line has in a run that nothing is taken into.
+fn intelligence_begins(dataset: Dataset, run: u32, from: i32, found: [Found]) -> Brought needs { facts.kit.Content } {
+    match dataset {
+        .AgencyUpgrades => .Agencies(Box.new(facts.intelligence.AgencyEntry.first(from)))
+        .Decryption => .Ciphers(Box.new(facts.intelligence.CipherEntry.first(from, ciphers_of(found, run))))
+        .Raids => .Raids(Box.new(facts.intelligence.RaidEntry.first(from, raids_of(found, run))))
+        .Technologies => .Technologies(Box.new(facts.research.TechnologyEntry.first()))
+        _ => .Nothing
+    }
+}
+/// What it takes into the next run, or nothing when what it rests on is not there. `into`: the next run.
+fn intelligence_handed_on(dataset: Dataset, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+    let run = over.at.run
+    match dataset {
+        .AgencyUpgrades => {
+            let .Agencies(entry) = before else { return .None }
+            .Some(.Agencies(Box.new(entry.view().handed_on(agencies_of(found, run)?, agencies_of(found, into)?, over))))
+        }
+        .Decryption => {
+            let .Ciphers(entry) = before else { return .None }
+            .Some(.Ciphers(Box.new(entry.view().handed_on(ciphers_of(found, run)?, ciphers_of(found, into), over))))
+        }
+        .Raids => {
+            let .Raids(entry) = before else { return .None }
+            .Some(.Raids(Box.new(entry.view().handed_on(raids_of(found, run)?, raids_of(found, into), over))))
+        }
+        .Technologies => {
+            let .Technologies(entry) = before else { return .None }
+            .Some(.Technologies(Box.new(entry.view().handed_on(research_of(found, run)?, over))))
+        }
+        _ => .None
+    }
+}
+
+/// The operations of a run as rows of the log, with those that go on from the run before.
+fn joined_operations(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.intelligence.OperationLog> {
+    let events = lent(found[place].operations)?
+    let start = facts.intelligence.OpenOperations.nothing()
+    if from is .Some(way) && lent(found[way.before].operations) is .Some(earlier) && lent(found[way.before].operation_log) is .Some(log) {
+        start = facts.intelligence.operations_at(earlier, log, found[way.before].run, way.hours)
+        start.joins(way.seam)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off() }
+    }
+    .Some(facts.intelligence.operation_log(events, found[place].run, hours, move start))
+}
+/// The same for raids.
+fn joined_raids(found: [Found], place: u64, hours: RunSpan, from: Option<GoesOn>) -> Option<facts.intelligence.RaidLog> {
+    let events = lent(found[place].raids)?
+    let start = facts.intelligence.OpenRaids.nothing()
+    if from is .Some(way) && lent(found[way.before].raids) is .Some(earlier) && lent(found[way.before].raid_log) is .Some(log) {
+        start = facts.intelligence.raids_at(earlier, log, found[way.before].run, way.hours)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off() }
+    }
+    .Some(facts.intelligence.raid_log(events, found[place].run, hours, move start))
+}
+/// Puts a row of the log of operations into an answer, as it is after everything that later runs said of it.
+fn put_operation(found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let .Some(log) = lent(found[places[row.run]].operation_log) else { return 0 }
+    let now = facts.intelligence.OperationNow.of(log, row.row)
+    for change in row.changes { if lent(found[places[change.run]].operation_log) is .Some(later) { now.change(later, change.at) } }
+    now.put(log, found[places[row.run]].run, mut answer)
+}
+/// The same for the log of raids.
+fn put_raid(found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let .Some(log) = lent(found[places[row.run]].raid_log) else { return 0 }
+    let now = facts.intelligence.RaidNow.of(log, row.row)
+    for change in row.changes { if lent(found[places[change.run]].raid_log) is .Some(later) { now.change(later, change.at) } }
+    now.put(log, found[places[row.run]].run, mut answer)
+}

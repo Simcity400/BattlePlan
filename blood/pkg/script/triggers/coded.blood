@@ -1,0 +1,725 @@
+/// The game's own triggers.
+namespace script.triggers
+
+/// What a scope counts as for a trigger that takes only some kinds. Nothing: none of them.
+priv fn Evaluator.carries(mut e: Evaluator, given: Given, scope: Scope, mask: u32) -> Option<content.script.scopes.ScopeKind> fails { Failure } {
+    if mask == 0 { return .None }
+    let country = mask & content.script.scopes.ScopeKind.Country.bit() != 0
+    let character = mask & content.script.scopes.ScopeKind.Character.bit() != 0
+    match scope {
+        .Country(_) => .Some(.Country)
+        .CountryLeader { country: slot, .. } => {
+            if !country { return .Some(.Character) }
+            match (try e.has_country(given, slot)) {
+                .Ok(true) => .Some(.Country)
+                .Ok(false) => if character { .Some(.Character) } else { .None }
+                .Err(why) => if character { .Some(.Character) } else { fail why.clone() }
+            }
+        }
+        .Combat => .Some(.Combat)
+        .State(id) => if id.to_i32() <= 0 { .None } else { .Some(.State) }
+        .Character(_) | .Leader(_) => .Some(.Character)
+        .IndustrialOrganisation(_) => .Some(.IndustrialOrganisation)
+        .Project { .. } => .Some(.Project)
+        .Raid(_) => .Some(.RaidInstance)
+        .Unit(_) => .Some(.Unit)
+        .Province(province) => fail e.notes.refuse("the scope kinds a province scope (province $province) carries are not reproduced")
+    }
+}
+priv fn takes(mask: u32, kind: Option<content.script.scopes.ScopeKind>) -> bool { content.script.scopes.mask_accepts(mask, { asked => kind == .Some(asked) }) }
+
+/// Why a trigger is false in a scope it doesn't take: the game looks at what is left there of a commander's.
+priv fn Evaluator.rejected(mut e: Evaluator, given: Given, mask: u32, place: Place, scopes: Scopes) -> Eval {
+    if mask & content.script.scopes.ScopeKind.Character.bit() == 0 || scopes.bare { return .False }
+    if scopes.unknown.root || scopes.unknown.prev { return e.refused("${given.key_text(place)}: whether this scope was entered from a unit leader's is not known here (its ROOT or PREV is not)") }
+    let left = scopes.root is .Leader(_) || scopes.root is .CountryLeader { .. }
+    if scopes.prev is .Some(before) && (before is .Leader(_) || before is .CountryLeader { .. }) { left = true }
+    if left { e.refused("trigger ${given.key_text(place)} in a scope entered from a unit leader's is not reproduced") } else { .False }
+}
+
+/// `why`, with the trigger before it.
+priv fn Evaluator.trigger_failed(mut e: Evaluator, given: Given, place: Place, move why: Failure) -> Eval {
+    let told = given.about(place, why.message)
+    e.unknown(why.told(told))
+}
+fn Evaluator.unsupported(mut e: Evaluator, given: Given, place: Place) -> Eval { e.refused(given.about(place, "the viewer does not reproduce this trigger")) }
+
+/// Begins one of the game's own triggers: its answer, or a frame that will give it.
+fn Evaluator.start_coded(mut e: Evaluator, given: Given, classed: Option<u32>, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    match (try std.text.from_utf8_slice(given.word(place))) { .Ok(name) => e.start_named(given, classed, name, place, scopes, mut frames), .Err(_) => .Some(e.unsupported(given, place)) }
+}
+priv fn Evaluator.start_named(mut e: Evaluator, given: Given, classed: Option<u32>, name: str, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    if classed is .Some(mask) {
+        match (try e.carries(given, scopes.this, mask)) {
+            .Ok(kind) => if !takes(mask, kind) { return .Some(e.rejected(given, mask, place, scopes)) }
+            .Err(why) => return .Some(e.unknown(why.within("trigger ${given.key_text(place)}")))
+        }
+    }
+    if e.write_temp(given, name, place, scopes) is .Some(written) { return .Some(match move written { .Ok(_) => .True, .Err(why) => e.trigger_failed(given, place, why) }) }
+    if writes_temps(name) {
+        let why = "this temp writer is not reproduced; its reached use is refused"
+        if !e.in_callback() {
+            let writer = e.notes.refuse(why)
+            e.taint(writer.within("trigger ${given.key_text(place)}"))
+        }
+        let refused = e.notes.refuse_token(given.about(place, why))
+        return .Some(e.unknown(refused))
+    }
+    if given.battle is .Some(battle) && e.battle_trigger(given, battle, name, place, scopes.this) is .Some(value) { return .Some(value) }
+    if e.start_block(given, name, place, scopes, mut frames) is .Some(begun) { return begun }
+    if e.plain(given, name, place, scopes) is .Some(value) { return .Some(value) }
+    match (try e.scoped_trigger(given, name, classed ?? 0, place, scopes)) {
+        .Ok(.Some(value)) => .Some(value)
+        .Ok(.None) => .Some(e.unsupported(given, place))
+        .Err(why) => .Some(e.trigger_failed(given, place, why))
+    }
+}
+
+/// Triggers that ask other triggers. Outer nothing: this is none of them.
+priv fn Evaluator.start_block(mut e: Evaluator, given: Given, name: str, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Option<Eval>> {
+    let every = name is "and" | "hidden_trigger" | "custom_override_tooltip" | "custom_trigger_tooltip"
+    let some = name is "or" | "not"
+    let iterates = name.starts_with("any_") || name.starts_with("all_")
+    if !every && !some && !iterates { return .None }
+    let block = given.block(place)
+    if every || some {
+        let .Some(inner) = block else { return .Some(.Some(e.unsupported(given, place))) }
+        if every {
+            e.open(given, inner, if name is "and" | "hidden_trigger" { .Nothing } else { .Tooltips }, scopes, [], mut frames)
+            return .Some(.None)
+        }
+        e.push_list(given, inner, .Nothing, Frame { negated: name == "not", ..Frame.of(.Any, scopes) }, mut frames)
+        return .Some(.None)
+    }
+    if !iterator(name) { return .None }
+    let .Some(inner) = block else { return .Some(.Some(e.unsupported(given, place))) }
+    match (try e.each_of(given, name, inner, scopes)) {
+        .Ok(each) => .Some(e.start_each(each, scopes, mut frames))
+        .Err(why) => .Some(.Some(e.unknown(why)))
+    }
+}
+
+/// Triggers that ask the same in every scope. Nothing: this is none of them.
+priv fn Evaluator.plain(mut e: Evaluator, given: Given, name: str, place: Place, scopes: Scopes) -> Option<Eval> {
+    match name {
+        "always" => .Some(Eval.from_result(try e.boolean(given, place)))
+        "has_global_flag" => .Some(e.told(try e.flag_trigger(given, place, 0, 0, scopes)))
+        "has_dlc" => .Some(if given.text(place) is .Some(dlc) { Eval.of(given.facts.has_dlc(dlc)) } else { e.unsupported(given, place) })
+        "is_in_array" => {
+            let .Some(block) = given.block(place) else { return .Some(e.unsupported(given, place)) }
+            .Some(match (try e.is_in_array(given, block, scopes)) { .Ok(held) => Eval.of(held), .Err(why) => e.trigger_failed(given, place, why) })
+        }
+        "has_event_target" => .Some(e.told(try e.has_event_target(given, place, scopes)))
+        "tag" => .Some(match (try e.tag_trigger(given, place, scopes)) { .Ok(held) => Eval.of(held), .Err(why) => e.trigger_failed(given, place, why) })
+        "check_variable" => .Some(match (try e.check_variable(given, place, scopes)) { .Ok(held) => Eval.of(held), .Err(why) => e.trigger_failed(given, place, why) })
+        "has_variable" => .Some(match (try e.has_variable(given, place, scopes)) { .Ok(held) => Eval.of(held), .Err(why) => e.trigger_failed(given, place, why) })
+        _ => .None
+    }
+}
+priv fn Evaluator.has_event_target(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> Eval fails { Failure } {
+    let .Some(bytes) = given.scalar(place) else { fail e.notes.refuse(content.parser.NotText.Block.why()) }
+    let name = content.parser.c_string(bytes)
+    if (try content.parser.text(name)) is .Err(refused) { fail e.notes.refuse(refused.why()) }
+    if e.local_saved_exists(name, scopes)? { return .True }
+    Eval.of(if given.world.saved_target(mut e.notes, name)? is .Some(row) { is_valid_target(row) } else { false })
+}
+/// Whether the scope is the country, or the man serves it.
+priv fn Evaluator.tag_trigger(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> bool fails { Failure } {
+    let .Some(tagged) = e.country_operand(given, place, scopes)? else { return false }
+    match scopes.this {
+        .Character(_) | .Leader(_) | .CountryLeader { .. } => {
+            let character = e.character_of(given, scopes.this)?
+            given.world.character_tag(mut e.notes, character, tagged)?
+        }
+        _ => e.country_here(given, scopes.this)? == tagged
+    }
+}
+
+/// Triggers whose answer depends on the kind of scope. Nothing: the scope has no such trigger.
+priv fn Evaluator.scoped_trigger(mut e: Evaluator, given: Given, name: str, mask: u32, place: Place, scopes: Scopes) -> Option<Eval> fails { Failure } {
+    match scopes.this {
+        .Country(slot) => e.country_trigger(given, name, place, slot, scopes)?
+        .CountryLeader { country, .. } => {
+            let man = mask & content.script.scopes.ScopeKind.Character.bit() != 0 && mask & content.script.scopes.ScopeKind.Country.bit() == 0
+            if man { e.character_trigger(given, name, place, scopes)? } else { e.country_trigger(given, name, place, country, scopes)? }
+        }
+        .Combat => {
+            let slot = e.battle_country(given)?
+            e.country_trigger(given, name, place, slot, scopes)?
+        }
+        .State(state) => e.state_trigger(given, name, place, state, scopes)?
+        .Character(_) | .Leader(_) => e.character_trigger(given, name, place, scopes)?
+        .IndustrialOrganisation(reference) => e.organisation_trigger(given, name, place, reference, scopes)?
+        .Province(_) | .Project { .. } | .Raid(_) | .Unit(_) => .None
+    }
+}
+
+/// The country that a scope is.
+fn Evaluator.country_here(mut e: Evaluator, given: Given, scope: Scope) -> u32 fails { Failure } {
+    match scope {
+        .Country(slot) => slot
+        .CountryLeader { country, .. } => country
+        .Combat => e.battle_country(given)?
+        _ => {
+            let who = e.describe(given, scope)
+            fail e.notes.refuse("the trigger's scope check passed in a $who scope, which holds no country")
+        }
+    }
+}
+/// The character that a scope is.
+fn Evaluator.character_of(mut e: Evaluator, given: Given, scope: Scope) -> u32 fails { Failure } {
+    match scope {
+        .Character(id) => id
+        .Leader(reference) => given.world.character_of_leader(mut e.notes, reference, "unit leader ${hexed(reference)} is not recorded")?
+        .CountryLeader { leader: reference, .. } => given.world.character_of_leader(mut e.notes, reference, "unit leader ${hexed(reference)} is not recorded")?
+        _ => {
+            let who = e.describe(given, scope)
+            fail e.notes.refuse("$who holds no character")
+        }
+    }
+}
+
+/// `value` against a trigger's yes or no.
+fn Evaluator.agrees(mut e: Evaluator, given: Given, place: Place, value: bool) -> Eval {
+    match (try e.boolean(given, place)) { .Ok(said) => Eval.of(value == said), .Err(why) => e.unknown(why) }
+}
+/// The text of the operand, which the trigger can't do without.
+priv fn Evaluator.text_of(mut e: Evaluator, given: Given, place: Place, needs: str) -> str fails { Failure } { if given.text(place) is .Some(text) { text } else { fail e.notes.refuse(needs) } }
+
+/// Which tables have to be whole before a country is asked. Nothing: all the core ones.
+priv fn country_core(name: str) -> Option<(bool, bool)> {
+    match name {
+        "has_stability" | "has_war_support" | "has_defensive_war" | "surrender_progress" | "has_capitulated" | "is_major" | "num_of_controlled_states" | "exists" | "has_focus_tree" => .Some((true, false))
+        "is_neighbor_of" | "has_template" | "has_civil_war" | "has_dynamic_modifier" | "is_ally_with" => .Some((true, true))
+        "has_tech" | "has_war" | "is_ai" | "has_idea_with_trait" | "is_in_tech_sharing_group" | "has_war_with" | "is_in_faction_with" | "is_faction_leader" | "is_subject" | "has_elections" => .Some((false, true))
+        "is_special_project_completed" | "num_of_nukes" | "has_country_leader" | "has_country_leader_with_trait" | "has_idea" | "has_cosmetic_tag" | "is_subject_of" | "has_any_captured_general" | "is_leader_visible" => .Some((false, true))
+        _ => .None
+    }
+}
+
+priv fn Evaluator.country_trigger(mut e: Evaluator, given: Given, name: str, place: Place, slot: u32, scopes: Scopes) -> Option<Eval> fails { Failure } {
+    let world = given.world
+    if name == "original_tag" {
+        let operand = e.country_operand(given, place, scopes)? ?? 0
+        let wanted = world.original_reference(mut e.notes, operand)?
+        let own = world.original_reference(mut e.notes, slot)?
+        return .Some(Eval.of(world.same_tag(mut e.notes, own, wanted)?))
+    }
+    if name is "has_country_flag" | "has_completed_focus" | "has_government" | "has_country_leader_ideology" { return .Some(e.linked_country_trigger(given, name, place, slot, scopes)?) }
+    if country_core(name) is .Some(needs) {
+        if needs.0 { world.whole(mut e.notes, .Countries)? }
+        if needs.1 { world.whole(mut e.notes, .CountryLinks)? }
+    } else { e.core(given)? }
+    let answer: Eval = match name {
+        "has_stability" | "has_war_support" | "surrender_progress" => {
+            let actual = if name == "surrender_progress" { world.surrender_progress(given.facts, mut e.notes, slot)? } else { e.stability_value(given, slot, name == "has_war_support")? }
+            Eval.of(compare(actual, e.required_at(given, place, true, scopes)?, given.operator(place), true))
+        }
+        "has_war" => {
+            let held = world.has_war(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "has_defensive_war" => {
+            let held = world.stability_inputs(mut e.notes, slot)?.defensive_war != 0
+            e.agrees(given, place, held)
+        }
+        "is_ai" => {
+            let held = world.is_ai(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "has_capitulated" => {
+            let held = world.capitulated(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "is_major" => {
+            let flag = world.major(mut e.notes, slot)?
+            match (try e.boolean(given, place)) { .Ok(said) => Eval.of(flag == (if said { 1 } else { 0 })), .Err(why) => e.unknown(why) }
+        }
+        "has_idea_with_trait" => {
+            let wanted = e.text_of(given, place, "has_idea_with_trait needs a trait")?
+            Eval.of(world.idea_has_trait(given.facts, mut e.notes, slot, wanted)?)
+        }
+        "is_in_tech_sharing_group" => Eval.of(world.shares_technology(mut e.notes, slot, given.bytes(place))?)
+        "is_neighbor_of" => {
+            let wanted = e.country_operand(given, place, scopes)? ?? 0
+            Eval.of(e.neighbours_of(given, slot)?.contains(wanted))
+        }
+        "has_tech" => {
+            let wanted = e.text_of(given, place, "has_tech needs a technology")?
+            Eval.of(world.has_tech(mut e.notes, slot, wanted)?)
+        }
+        "has_war_with" => Eval.of(if e.country_operand(given, place, scopes)? is .Some(other) { world.at_war(mut e.notes, slot, other)? } else { false })
+        "is_in_faction_with" => Eval.of(if e.country_operand(given, place, scopes)? is .Some(other) { world.same_faction(mut e.notes, slot, other)? } else { false })
+        "is_faction_leader" => {
+            let raw = world.faction_leader_raw(mut e.notes, slot)? ?? 0
+            let held = raw != 0 && world.raw_slot(mut e.notes, raw)? == slot
+            e.agrees(given, place, held)
+        }
+        "is_subject" => {
+            let held = world.overlord(mut e.notes, slot)? is .Some(_)
+            e.agrees(given, place, held)
+        }
+        "has_elections" => {
+            let held = world.has_elections(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "is_special_project_completed" => {
+            let text = given.text(place) ?? ""
+            if !text.starts_with("sp:") { fail e.notes.refuse("is_special_project_completed needs an sp: project") }
+            Eval.of(world.completed_project(mut e.notes, slot, text[3..])?)
+        }
+        "num_of_nukes" => {
+            let .Some(wanted) = parsed(given.text(place) ?? "") else { fail e.notes.refuse("num_of_nukes needs an integer") }
+            let actual = world.nukes(mut e.notes, slot)?
+            Eval.of(compare(actual, wanted, given.operator(place), false))
+        }
+        "has_template" => Eval.of(given.has_template(mut e.notes, slot, given.bytes(place))?)
+        "has_country_leader" => Eval.of(e.has_country_leader(given, place, slot)?)
+        "num_of_controlled_states" => {
+            let actual = world.controlled_state_count(mut e.notes, slot)?
+            Eval.of(compare(actual.to_i64() * ONE, e.required_at(given, place, false, scopes)?, given.operator(place), false))
+        }
+        "has_country_leader_with_trait" => {
+            let wanted = e.text_of(given, place, "has_country_leader_with_trait needs a trait")?
+            Eval.of(world.leader_has_trait(given.facts, mut e.notes, slot, wanted)?)
+        }
+        "has_civil_war" => {
+            let held = world.has_civil_war(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "has_idea" => {
+            let wanted = e.text_of(given, place, "has_idea needs an idea")?
+            Eval.of(world.has_idea(mut e.notes, slot, wanted)?)
+        }
+        "has_cosmetic_tag" => {
+            let wanted = e.text_of(given, place, "has_cosmetic_tag needs a tag")?
+            Eval.of(same_bytes(world.appearance(mut e.notes, slot)?.cosmetic_tag, wanted))
+        }
+        "has_dynamic_modifier" => {
+            let (modifier, target) = e.modifier_operand(given, place, scopes)?
+            Eval.of(world.has_country_modifier(mut e.notes, slot, modifier, target)?)
+        }
+        "exists" => {
+            let held = world.exists(mut e.notes, slot)?
+            e.agrees(given, place, held)
+        }
+        "is_ally_with" => {
+            let other = e.country_operand(given, place, scopes)?
+            Eval.of(world.is_ally_with(mut e.notes, slot, other)?)
+        }
+        "is_subject_of" => Eval.of(if e.country_operand(given, place, scopes)? is .Some(other) { world.overlord(mut e.notes, slot)? == .Some(other) } else { false })
+        "has_any_captured_general" => {
+            let _ = e.boolean(given, place)?
+            e.any_captured_general(given, slot)?
+        }
+        "is_leader_visible" => e.is_leader_visible(given, place, scopes)?
+        "has_focus_tree" => {
+            let wanted = e.text_of(given, place, "has_focus_tree needs a focus tree")?
+            let raw = world.own_number(mut e.notes, slot)?
+            Eval.of(if world.focus_tree(mut e.notes, raw)? is .Some(tree) { same_bytes(tree, wanted) } else { false })
+        }
+        "has_naval_invasion_against_state" => e.naval_invasion_against(given, place, slot, scopes)?
+        _ => return .None
+    }
+    .Some(answer)
+}
+
+/// Triggers whose country has to be the one that its number leads to.
+priv fn Evaluator.linked_country_trigger(mut e: Evaluator, given: Given, name: str, place: Place, slot: u32, scopes: Scopes) -> Eval fails { Failure } {
+    let world = given.world
+    world.whole(mut e.notes, .Countries)?
+    world.whole(mut e.notes, .CountryLinks)?
+    let .Some(raw) = world.raw_country(mut e.notes, slot) else { fail e.notes.refuse("Countries lacks country slot $slot") }
+    if world.slot(mut e.notes, raw) != .Some(slot) { fail world.unlinked(mut e.notes, "countries") }
+    match name {
+        "has_country_flag" => e.flag_trigger(given, place, 1, raw, scopes)?
+        "has_completed_focus" => {
+            let wanted = e.text_of(given, place, "has_completed_focus needs a focus")?
+            Eval.of(world.has_focus(mut e.notes, slot, wanted)?)
+        }
+        "has_government" => {
+            let _ = given.facts.ideologies.of(mut e.notes)?
+            let (wanted, _) = e.ideology_specifier(given, given.scalar(place), scopes, .Content)?
+            let .Some(actual) = world.government(mut e.notes, slot)? else { fail e.notes.refuse("political parties lacks ruling ideology") }
+            Eval.of(actual == wanted)
+        }
+        _ => {
+            let wanted = e.text_of(given, place, "has_country_leader_ideology needs a subtype")?
+            given.facts.declares_ideology_type(mut e.notes, wanted)?
+            let actual = world.appearance(mut e.notes, slot)?.leader_ideology.view_of()
+            if actual.len() > 0 { given.facts.declares_ideology_type(mut e.notes, actual)? }
+            Eval.of(content.parser.same_word(actual, wanted))
+        }
+    }
+}
+/// Whether the content has the ideology of a leader. It has to: the game knows no other.
+fn Facts.declares_ideology_type(facts: Facts, mut notes: Notes, token: [u8]) fails { Failure } {
+    let (groups, gap) = facts.ideologies.of(mut notes)?.groups()
+    for group in groups { for kind in group.types { if content.parser.same_word(kind, token) { return } } }
+    if gap is .Some(why) { fail notes.refuse(why.text()) }
+    fail notes.refuse_token("leader ideology ${lossy(token)} has no recorded-content declaration")
+}
+
+/// Which tables have to be whole before a state is asked: the links as well, or only the states. Nothing: all the core ones.
+priv fn state_core(name: str) -> Option<bool> {
+    match name {
+        "state" | "has_state_flag" | "impassable" | "is_coastal" => .Some(false)
+        "is_owned_by" | "is_controlled_by" | "is_owned_and_controlled_by" | "is_core_of" | "is_claimed_by" | "has_dynamic_modifier" => .Some(true)
+        _ => .None
+    }
+}
+priv fn Evaluator.state_trigger(mut e: Evaluator, given: Given, name: str, place: Place, state: u32, scopes: Scopes) -> Option<Eval> fails { Failure } {
+    let world = given.world
+    if name == "is_on_continent" { return .Some(Eval.of(e.is_on_continent(given, place, state)?)) }
+    if state_core(name) is .Some(links) {
+        world.whole(mut e.notes, .States)?
+        if links { world.whole(mut e.notes, .CountryLinks)? }
+    } else { e.core(given)? }
+    if name is "is_fully_controlled_by" | "impassable" | "is_coastal" && given.facts.states_refused is .Some(why) { fail e.notes.refuse(why) }
+    let .Some((owner, controller)) = world.state_row(mut e.notes, state) else { fail e.notes.refuse("state $state is not recorded") }
+    let answer: Eval = match name {
+        "state" => Eval.of(e.scoped_state(given, given.bytes(place), scopes)? == state)
+        "is_core_of" => {
+            let country = e.country_operand(given, place, scopes)?
+            e.is_core_of(given, state, country)?
+        }
+        "is_claimed_by" => {
+            let country = e.country_operand(given, place, scopes)?
+            e.is_claimed_by(given, state, country)?
+        }
+        "is_in_home_area" => Eval.of(world.in_home_area(given.facts, mut e.notes, state)?)
+        "is_owned_by" | "is_controlled_by" => {
+            let held = world.slot(mut e.notes, if name == "is_owned_by" { owner } else { controller })
+            if held is .None { .False } else { Eval.of(held == e.country_operand(given, place, scopes)?) }
+        }
+        "is_owned_and_controlled_by" => {
+            let wanted = e.country_operand(given, place, scopes)?
+            Eval.of(wanted is .Some(_) && world.slot(mut e.notes, owner) == wanted && world.slot(mut e.notes, controller) == wanted)
+        }
+        "is_fully_controlled_by" => {
+            let wanted = e.country_operand(given, place, scopes)?
+            let members = given.facts.provinces_of.get_cloned(state) ?? []
+            let held = wanted is .Some(_) && !members.is_empty()
+            for province in members { if held && world.province_controller(mut e.notes, province) != wanted { held = false } }
+            Eval.of(held)
+        }
+        "impassable" => e.agrees(given, place, given.facts.impassable.contains(state))
+        "is_coastal" => {
+            let coastal = false
+            for province in given.facts.provinces_of.get_cloned(state) ?? [] { match (try given.facts.coastal(mut e.notes, province)) { .Ok(value) => if value { coastal = true }, .Err(why) => return .Some(e.unknown(why)) } }
+            e.agrees(given, place, coastal)
+        }
+        "has_state_flag" => e.flag_trigger(given, place, 2, state, scopes)?
+        "has_dynamic_modifier" => {
+            let (modifier, target) = e.modifier_operand(given, place, scopes)?
+            Eval.of(world.has_state_modifier(mut e.notes, state, modifier, target)?)
+        }
+        _ => return .None
+    }
+    .Some(answer)
+}
+priv fn Evaluator.is_on_continent(mut e: Evaluator, given: Given, place: Place, state: u32) -> bool fails { Failure } {
+    let wanted = lossy(content.parser.lower(e.text_of(given, place, "is_on_continent needs a continent")?))
+    let continents = given.facts.continents.of(mut e.notes)?
+    if !continents.contains(wanted) { fail e.notes.refuse_token("continent $wanted has no recorded-content declaration") }
+    let token = given.world.continent_token(mut e.notes, state)?
+    if token == 0 { return false }
+    let .Some(literal) = given.world.token(mut e.notes, token)? else { fail e.notes.refuse("continent token $token has no recorded lexer literal") }
+    if (try std.text.from_utf8_slice(literal)) is .Err(_) { fail e.notes.refuse("recorded continent token is not UTF-8") }
+    let actual = lossy(content.parser.lower(literal))
+    if !continents.contains(actual) { fail e.notes.refuse_token("recorded continent $actual has no recorded-content declaration") }
+    actual == wanted
+}
+/// Whether one of the numbers leads to the country.
+priv fn Evaluator.listed(mut e: Evaluator, given: Given, links: [u32], country: Option<u32>, table: str) -> Eval {
+    let .Some(wanted) = country else { return .False }
+    let result: Eval = .False
+    for link in links {
+        if result == .True { return result }
+        let next = if given.world.slot(mut e.notes, link) is .Some(slot) { Eval.of(slot == wanted) } else {
+            let why = given.world.unlinked(mut e.notes, table)
+            e.unknown(why)
+        }
+        result = e.either(result, next)
+    }
+    result
+}
+priv fn Evaluator.cores_at(mut e: Evaluator, given: Given, state: u32) -> u64 fails { Failure } {
+    given.world.whole(mut e.notes, .StateCores)?
+    if at_number(given.world.rows.state_cores, state) is .Some(at) { at } else { fail e.notes.refuse("state $state has no state cores row") }
+}
+priv fn Evaluator.is_core_of(mut e: Evaluator, given: Given, state: u32, country: Option<u32>) -> Eval fails { Failure } {
+    let at = e.cores_at(given, state)?
+    e.listed(given, given.world.rows.state_cores[at].cores, country, "state cores")
+}
+priv fn Evaluator.is_claimed_by(mut e: Evaluator, given: Given, state: u32, country: Option<u32>) -> Eval fails { Failure } {
+    let at = e.cores_at(given, state)?
+    match given.world.rows.state_cores[at].claims {
+        .Value(claims) => e.listed(given, claims, country, "claims of state cores")
+        .NotRecorded => e.refused("claims of state cores is not recorded")
+    }
+}
+
+/// The modifier that `has_dynamic_modifier` names, and what it is aimed at.
+priv fn Evaluator.modifier_operand(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> (Vec<u8>, Option<Scope>) fails { Failure } {
+    let .Some(block) = given.block(place) else { return (content.parser.c_string(given.bytes(place)).to_vec(), .None) }
+    let name: Vec<u8> = []
+    for at in 0..block.len.to_u64() {
+        let field = block.place(at)
+        if given.is_word(field, "modifier") {
+            if given.scalar(field) is .None { fail e.notes.refuse("has_dynamic_modifier modifier is not a string token") }
+            name = content.parser.c_string(given.bytes(field)).to_vec()
+        } else if given.is_word(field, "scope") && given.scalar(field) is .None { fail e.notes.refuse_token("has_dynamic_modifier scope is not a scalar scoped-variable token") }
+    }
+    let raw = e.weight_operand(given, "has_dynamic_modifier", block, "scope", 0, scopes)?
+    let country: Option<u32> = match e.decoded(given, .Raw(raw), scopes)? {
+        .Some(.Country(slot)) => .Some(slot)
+        .Some(.CountryLeader { country: slot, .. }) => .Some(slot)
+        .Some(.State(state)) => return (name, if state.to_i32() > 0 { .Some(.State(state)) } else { .None })
+        _ => return (name, .None)
+    }
+    let slot = country ?? 0
+    let .Some(own) = given.world.raw_country(mut e.notes, slot) else { fail e.notes.refuse("has_dynamic_modifier target country slot $slot has no Countries row") }
+    (name, if own.to_i32() > 0 { .Some(.Country(slot)) } else { .None })
+}
+
+priv fn Evaluator.character_trigger(mut e: Evaluator, given: Given, name: str, place: Place, scopes: Scopes) -> Option<Eval> fails { Failure } {
+    let world = given.world
+    let character = e.character_of(given, scopes.this)?
+    let answer: Eval = match name {
+        "has_character_flag" => e.flag_trigger(given, place, CHARACTER_FLAGS, character, scopes)?
+        "is_country_leader" => {
+            let .Some(expected) = content.parser.read_bool(given.bytes(place)) else { fail e.notes.refuse("is_country_leader needs yes or no") }
+            Eval.of(e.is_country_leader(given, character, expected)?)
+        }
+        "skill" => {
+            let skill = world.character_skill(mut e.notes, character)?
+            Eval.of(compare(skill.to_i64() * ONE, e.required_at(given, place, false, scopes)?, given.operator(place), false))
+        }
+        "has_ideology" => Eval.of(e.has_ideology(given, place, character)?)
+        "has_trait" => {
+            given.facts.trait_names(mut e.notes)?
+            Eval.of(world.character_has_trait(given.facts, mut e.notes, character, given.bytes(place))?)
+        }
+        "has_scientist_level" => Eval.of(e.has_scientist_level(given, place, character, scopes)?)
+        "is_active_scientist" => {
+            let expected = e.boolean(given, place)?
+            Eval.of(character != 0 && world.scientist_active(mut e.notes, character)? == .Some(if expected { 1 } else { 0 }))
+        }
+        _ => return .None
+    }
+    .Some(answer)
+}
+priv const CHARACTER_FLAGS: u8 = 3
+
+priv fn Evaluator.is_country_leader(mut e: Evaluator, given: Given, character: u32, expected: bool) -> bool fails { Failure } {
+    let world = given.world
+    if character == 0 || world.character_retired(mut e.notes, character)? { return false }
+    let .Some(row) = world.character(mut e.notes, character)? else { fail e.notes.refuse("character $character is not recorded") }
+    let country = world.canonical(mut e.notes, row.country)?
+    if world.ruling_party(mut e.notes, country)? is .None { return false }
+    for party in world.party_leaders(mut e.notes, country)? {
+        if !party.ruling { continue }
+        if party.leaders.is_empty() { return false }
+        return (party.leaders[0].character == .Some(character)) == expected
+    }
+    false
+}
+priv fn Evaluator.has_ideology(mut e: Evaluator, given: Given, place: Place, character: u32) -> bool fails { Failure } {
+    let world = given.world
+    if character == 0 || world.character_retired(mut e.notes, character)? { return false }
+    if given.facts.scripted_refused is .Some(why) { fail e.notes.refuse(why) }
+    let .Some(counts) = given.facts.counts else { fail e.notes.refuse("has_ideology content ideology database is unavailable") }
+    let bytes = given.bytes(place)
+    let named = counts.is_ideology_type(bytes) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    if !named { return false }
+    let .Some(token) = world.token_of(mut e.notes, bytes)? else { fail e.notes.refuse("has_ideology content token is absent from lexical tokens") }
+    world.whole_hour(mut e.notes, .CountryLeaderRoles)?
+    let (first, until) = rows_of(world.rows.country_leader_roles, character, { row => row.character })
+    for at in first..until {
+        let current = e.notes.captured(world.rows.country_leader_roles[at].current_ideology, .CountryLeaderRoles, "current_ideology", .Some(.Character(character)))?
+        if current == .Some(token) { return true }
+    }
+    false
+}
+priv fn Evaluator.has_scientist_level(mut e: Evaluator, given: Given, place: Place, character: u32, scopes: Scopes) -> bool fails { Failure } {
+    let .Some(block) = given.block(place) else { fail e.notes.refuse("has_scientist_level takes a block of level and specialization") }
+    let named: Option<Place> = .None
+    let wanted: Option<Place> = .None
+    for at in 0..block.len.to_u64() {
+        let field = block.place(at)
+        if given.is_word(field, "specialization") { named = .Some(field) } else if given.is_word(field, "level") { wanted = .Some(field) } else { fail e.notes.refuse("has_scientist_level field ${given.key_text(field)} is an unexpected key, whose load report is not reproduced") }
+    }
+    let .Some(specialization) = named else { fail e.notes.refuse("has_scientist_level names no specialization; the unset specialization is not reproduced") }
+    let .Some(level) = wanted else { fail e.notes.refuse("has_scientist_level names no level; the unset comparison is not reproduced") }
+    if given.scalar(specialization) is .None { fail e.notes.refuse("has_scientist_level specialization is a block, not a token") }
+    let name = content.parser.c_string(given.bytes(specialization))
+    let projects = given.facts.projects.of(mut e.notes)?
+    let known = projects.specialization(content.parser.Token.c_str(name)) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    if known is .None || character == 0 { return false }
+    let .Some(token) = given.world.token_of(mut e.notes, name)? else { fail e.notes.refuse("specialization ${lossy(name)} is absent from lexical tokens") }
+    let .Some(actual) = given.world.scientist_level(mut e.notes, character, token)? else { return false }
+    if given.scalar(level) is .None { fail e.notes.refuse("has_scientist_level level is a block, not a value") }
+    compare(actual.to_i64() * ONE, e.required_at(given, level, false, scopes)?, given.operator(level), false)
+}
+
+/// `has_country_leader`
+priv fn Evaluator.has_country_leader(mut e: Evaluator, given: Given, place: Place, slot: u32) -> bool fails { Failure } {
+    let world = given.world
+    let .Some(block) = given.block(place) else { fail e.notes.refuse("has_country_leader needs a block") }
+    let character: Option<str> = .None
+    let name: Option<str> = .None
+    let id: i32 = 0
+    let ruling_only = false
+    for at in 0..block.len.to_u64() {
+        let field = block.place(at)
+        match lossy(given.word(field)) {
+            "character" => { character = given.text(field) }
+            "name" => { name = given.text(field) }
+            "id" => {
+                let .Some(value) = parsed(given.text(field) ?? "") else { fail e.notes.refuse("has_country_leader id is not an integer") }
+                if value < std.i32.MIN.to_i64() || value > std.i32.MAX.to_i64() { fail e.notes.refuse("has_country_leader id is not an integer") }
+                id = value.to_i32()
+            }
+            "ruling_only" => { if given.scalar(field) is .Some(text) { ruling_only = content.parser.read_bool(text) ?? ruling_only } }
+            _ => fail e.notes.refuse("has_country_leader ${given.key_text(field)} is not supported")
+        }
+    }
+    let parties = world.party_leaders(mut e.notes, slot)?
+    let leaders: Vec<PartyLeader> = []
+    let ruled = false
+    for party in parties {
+        if party.ruling && !ruled {
+            ruled = true
+            if party.leaders.is_empty() { return false }
+            if ruling_only { leaders.push(party.leaders[0]) }
+        }
+        if !ruling_only { for leader in party.leaders { leaders.push(leader) } }
+    }
+    if ruling_only && !ruled { fail e.notes.refuse("the country has no ruling party") }
+    if character is .Some(wanted) {
+        let .Some(token) = world.token_of(mut e.notes, wanted)? else { return false }
+        for own in world.country_characters(mut e.notes, slot)? {
+            let .Some(man) = own else { continue }
+            let .Some(row) = world.character(mut e.notes, man)? else { fail e.notes.refuse("character $man is not recorded") }
+            if row.name_token_id >= 0 && row.name_token_id.to_u32() == token { return leaders.any({ leader => leader.character == .Some(man) }) }
+        }
+        return false
+    }
+    if name is .Some(wanted) && !wanted.is_empty() {
+        let held = false
+        for leader in leaders {
+            let .Some(man) = leader.character else { continue }
+            if held { continue }
+            let .Some(row) = world.character(mut e.notes, man)? else { fail e.notes.refuse("character $man is not recorded") }
+            if same_bytes(row.name, wanted) { held = true }
+        }
+        return held
+    }
+    id != 0 && leaders.any({ leader => leader.id == id })
+}
+
+/// `has_naval_invasion_against_state`
+priv fn Evaluator.naval_invasion_against(mut e: Evaluator, given: Given, place: Place, slot: u32, scopes: Scopes) -> Eval fails { Failure } {
+    let name = "has_naval_invasion_against_state"
+    let bound: Option<(content.parser.Operator, i64)> = .None
+    let activated: Option<bool> = .None
+    let operand: Option<str> = .None
+    if given.block(place) is .Some(block) {
+        for at in 0..block.len.to_u64() {
+            let field = block.place(at)
+            let word = lossy(given.word(field))
+            let known = given.text(field) is .Some(_)
+            let text = given.text(field) ?? ""
+            if known && word == "state" { operand = .Some(text) } else if word == "activated" && text is "yes" | "no" { activated = .Some(text == "yes") } else if known && word == "preparation" {
+                let .Some(threshold) = content.parser.script_fixed5(text) else { fail e.notes.refuse("$name preparation $text is not a number") }
+                bound = .Some((given.operator(field), threshold))
+            } else { fail e.notes.refuse("$name field ${given.key_text(field)} is not supported") }
+        }
+        if operand is .None { fail e.notes.refuse("$name names no state") }
+    } else {
+        operand = given.text(place)
+        if operand is .None { fail e.notes.refuse("$name operand is not text") }
+    }
+    let state = e.scoped_state(given, operand ?? "", scopes)?
+    if state == NULL_STATE { return .False }
+    let (comparison, threshold): (content.parser.Operator, i64) = bound ?? (.Greater, 0)
+    let (orders, missing) = given.world.invasion_orders(mut e.notes, slot)?
+    let result: Eval = .False
+    for order in orders {
+        if result == .True { return result }
+        if activated is .Some(wanted) && order.active != wanted { continue }
+        let touches = false
+        for province in order.path { if at_number(given.world.rows.provinces, province) is .Some(at) && given.world.rows.provinces[at].state == state { touches = true } }
+        if !touches { continue }
+        let next: Eval = match (try given.world.invasion_preparation(given.facts, mut e.notes, order.group, order.instance)) {
+            .Ok(preparation) => Eval.of(match comparison { .Greater => threshold <= preparation, .Less => preparation < threshold, .Equals => false })
+            .Err(why) => if bound is .None { .True } else { e.unknown(why.within("$name preparation")) }
+        }
+        result = e.either(result, next)
+    }
+    if result != .True && missing is .Some(why) {
+        let unknown = e.unknown(why)
+        result = e.either(result, unknown)
+    }
+    result
+}
+
+/// How many of something, against what the trigger asks for.
+fn Evaluator.counted(mut e: Evaluator, given: Given, count: Count, place: Place, scopes: Scopes) -> Eval {
+    match (try e.carries(given, scopes.this, count.scopes())) {
+        .Ok(kind) => if !takes(count.scopes(), kind) { return .False }
+        .Err(why) => return e.unknown(why)
+    }
+    match (try e.count_holds(given, count, place, scopes)) {
+        .Ok(held) => Eval.of(held)
+        .Err(why) => e.trigger_failed(given, place, why.within(count.kind().text()))
+    }
+}
+priv fn Evaluator.count_holds(mut e: Evaluator, given: Given, count: Count, place: Place, scopes: Scopes) -> bool fails { Failure } {
+    let fixed = count is .Ideology(_) || count is .Equipment(_)
+    let actual: i64 = 0
+    if count is .Equipment(mask) {
+        let .Some(battle) = given.battle else { fail e.notes.refuse("the combat scope has no combat here") }
+        actual = battle.category_share(mut e.notes, mask)?
+    } else {
+        let target: Target = match scopes.this {
+            .Combat => .Country(e.battle_country(given)?)
+            .Country(slot) => .Country(slot)
+            .CountryLeader { country, .. } => .Country(country)
+            .State(id) => .State(id)
+            .Character(id) => .Character(id)
+            _ => {
+                let who = e.describe(given, scopes.this)
+                fail e.notes.refuse("reads no $who scope")
+            }
+        }
+        actual = match count {
+            .Building { token, provincial } => given.world.levels_of(mut e.notes, token, provincial, target)?.to_i64() * ONE
+            .Resource { index, token } => {
+                let amount = given.world.resource_amount(given.facts, mut e.notes, index, token, target)?
+                let wanted = e.required_at(given, place, false, scopes)? / ONE
+                return content.tables.state_resources.resource_comparison(amount, given.operator(place), wanted.to_i32())
+            }
+            .Ideology(name) => given.world.ideology_support(mut e.notes, name, target)?
+            .Equipment(_) => 0
+        }
+    }
+    compare(actual, e.required_at(given, place, fixed, scopes)?, given.operator(place), fixed)
+}
+
+/// Whether the key is a building, resource, ideology or kind of equipment, which a trigger of that name counts.
+fn Evaluator.count_of(mut e: Evaluator, given: Given, name: str, word: [u8]) -> Option<Count> fails { Failure } {
+    if given.facts.counts is .Some(counts) && counts.resources_gap is .None && !counts.resources.is_empty() && (try counts.count_kind(given.words, word)) is .Ok(.None) { return .None }
+    let token = given.world.token_of(mut e.notes, word) catch { why => fail why.within("whether trigger $name is a token (count lookups are keyed by token ID) is unknown") }
+    let .Some(id) = token else { return .None }
+    if given.facts.scripted_refused is .Some(why) { fail e.notes.refuse(why) }
+    let .Some(counts) = given.facts.counts else { fail e.notes.refuse("whether trigger $name names a building or an ideology is unknown: the content's building and ideology databases are not loaded") }
+    if counts.is_building(word) { return .Some(.Building { token: id, provincial: counts.is_provincial(word) }) }
+    let resource = given.world.resource_index(mut e.notes, id) catch { why => fail why.within("whether trigger $name names a resource is unknown") }
+    if resource is .Some(index) { return .Some(.Resource { index, token: id }) }
+    let ideology = counts.is_ideology(word) catch { content.Refused { why } => fail e.notes.refuse(why).within("trigger $name") }
+    if ideology { return .Some(.Ideology(content.parser.lower(word))) }
+    let mask = content.script.trigger_keys.equipment_category_mask(given.words, id) catch { content.Refused { why } => fail e.notes.refuse(why).within("trigger $name") }
+    if mask is .Some(held) { .Some(.Equipment(held)) } else { .None }
+}

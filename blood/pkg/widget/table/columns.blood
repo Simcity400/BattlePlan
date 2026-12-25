@@ -130,9 +130,11 @@ pub struct SummaryPart { pub label: str, pub paint: widget.core.Paint, pub amoun
 /// The figure and the bar above the rows, for the hours from `first` to `last`.
 @derive(Eq)
 pub struct Summary { pub first: i32, pub last: i32, pub unit: str, pub total: value.Value<value.number.Fixed>, pub parts: Vec<SummaryPart> }
-/// Rows of the same list that this table does not hold.
+/// Rows of the same list that this table does not hold, newer or older ones or both.
 @derive(Copy, Eq)
-pub struct Paged { pub newer: u64, pub older: u64 }
+pub struct Paged { priv newer: u64, priv older: u64 }
+/// Nothing when the table holds them all.
+pub fn Paged.of(newer: u64, older: u64) -> Option<Paged> { if newer == 0 && older == 0 { .None } else { .Some(Paged { newer, older }) } }
 
 /// All that a view says of the table besides its columns and rows. `followed`: the row that stays in sight, on a band of its own
 /// with `emphasis`. `noun`: one row and many. `foot_unit`: what the figures are in. `picks`: the option that lists the columns

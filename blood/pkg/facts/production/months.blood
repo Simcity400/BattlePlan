@@ -1,0 +1,610 @@
+/// `production.spending-months`: what a country has spent in the running month up to an hour, over time, and
+/// `production.spending-month-totals`: what it spent in every month that the recording has seen. New equipment, refits, repairs, conversions
+/// and what nobody can place are told apart.
+///
+/// The Rust app looks at every 24th hour or so for the second (`collect_stretch_hours`); that is a fault, and it is not followed.
+namespace facts.production
+
+/// Whose spending: dockyards with their repairs, or military factories on air or on land equipment.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum MonthScope { Dockyards, Air, Land }
+/// As it is written in a dataset's choices.
+pub fn MonthScope.word(scope: MonthScope) -> str { match scope { .Dockyards => "dockyards", .Air => "air", .Land => "land" } }
+priv fn MonthScope.kind(scope: MonthScope) -> u8 { match scope { .Dockyards => KIND_NAVAL, .Air => KIND_AIR, .Land => KIND_LAND } }
+/// The parts of a month, by the part of their line's key: the slot times 2^32 and the part.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum MonthPart { New, Refit, Repair, Unrecorded, Converted }
+/// Its column in `production.spending-months`, and its word in the keys of `production.spending-month-totals`.
+pub fn MonthPart.word(part: MonthPart) -> str { match part { .New => "new", .Refit => "refit", .Repair => "repair", .Unrecorded => "unrecorded", .Converted => "converted" } }
+priv const MONTH_PARTS: u64 = 5
+priv const REPAIR_PART: u64 = 2
+priv fn part_of_purpose(purpose: u8) -> u64 { if purpose == NEW { 0 } else if purpose == REFIT { 1 } else if purpose == CONVERTED { 4 } else { 3 } }
+
+/// What a chart says of a part without a line.
+pub const NOTHING_THIS_MONTH: str = "Nothing of this kind was spent this month"
+priv const MONTH_BEFORE_THE_RUN: str = "The month began before this history while the recording was already counting spending, so the spending earlier in the month is not known"
+priv const MONTH_RESTARTED: str = "The recording restarted counting spending during the month, so this month's spending is not known"
+priv const MONTH_BASE_MISSING: str = "Spending at the end of the month before was not recorded, so this month's spending is not known"
+priv const MONTH_UNRESOLVED: str = "Some designs\u{2019} equipment kinds are not recorded, so this month's spending is not known exactly"
+priv const REPAIRS_LOST: str = "Repair spending was not recorded at some hours this month"
+priv const MONTH_TOO_LARGE: str = "The month's spending is too large to hold"
+priv const COUNTED_LATE: str = "The recording began counting spending after the month began, so the month's total is not known"
+priv const STRETCH_LATE: str = "This history began after the month began, so the month's total is not known"
+priv const NO_LAST_HOUR: str = "The month's last hour was not read, so the month's total is not known"
+
+/// What a country spent on designs of a kind for a purpose in the month that was running when the line left a run. `why`: why nobody knows,
+/// or an empty text.
+@derive(Eq)
+struct CarriedSpent { country: u32, kind: u8, purpose: u8, units: game.number.Wide, why: str }
+/// What its dockyards repaired in it, in 24 times 100,000 parts of an IC. `lost`: hours are missing.
+@derive(Copy, Eq)
+struct CarriedRepairs { country: u32, sum: game.number.Wide, lost: bool }
+/// What a line brings into a run: what had been spent in the month that was running when it left the one before, since when something is
+/// missing in it, and the hours that nobody counted. The same for every scope.
+pub struct MonthEntry {
+    from: i32
+    month: Option<i32>
+    /// By country, kind and purpose.
+    spent: Vec<CarriedSpent>
+    /// By country.
+    repairs: Vec<CarriedRepairs>
+    repairs_lost: bool
+    /// Why nothing of the month is known, or an empty text.
+    why: str
+    /// Since when the recorder counted in the first of the runs that the month goes through.
+    since: Option<i32>
+    uncounted: facts.kit.Uncounted
+}
+pub fn MonthEntry.first(from: i32) -> MonthEntry { MonthEntry { from, month: .None, spent: [], repairs: [], repairs_lost: false, why: "", since: .None, uncounted: facts.kit.Uncounted.nothing() } }
+
+/// The month that an hour lies in, and from what it counts. `base`: why nobody knows what had been spent when it began, or an empty text.
+/// `blind`: why nobody's spending is known at the hour, or an empty text. `is_carried`: it began in a run before.
+priv struct MonthHour { hour: i32, month: i32, first: i32, how: u8, since: Option<i32>, is_carried: bool, base: str, blind: str }
+priv fn MonthHour.at(found: SpentMonths, entry: MonthEntry, hour: i32, blind: Option<str>) -> MonthHour {
+    let month = game.time.month_index(hour)
+    let counting = found.counting_at(hour)
+    let base: str = if counting.how == NO_MONTH_BEFORE { MONTH_BASE_MISSING } else if counting.how == FROM_BEFORE_THE_RUN { MONTH_BEFORE_THE_RUN } else if counting.how == COUNTED_ANEW { MONTH_RESTARTED } else { "" }
+    let is_carried = entry.month == .Some(month)
+    if base.is_empty() && is_carried { base = entry.why.clone() }
+    MonthHour { hour, month, first: game.time.month_first_hour(month), how: counting.how, since: if is_carried && entry.since is .Some(_) { entry.since } else { counting.since }, is_carried, base, blind: if blind is .Some(why) { why.clone() } else { "" } }
+}
+/// Why nothing of the month is known, or an empty text.
+priv fn MonthHour.unknown(month: MonthHour) -> str { if month.base.is_empty() { month.blind.clone() } else { month.base.clone() } }
+
+/// A part of a slot's month: whether anything was spent on it, how much, and why nobody knows, or an empty text.
+struct MonthSum { is_there: bool, units: game.number.Wide, why: str }
+priv fn no_month() -> Vec<MonthSum> { [MonthSum { is_there: false, units: game.number.Wide.ZERO, why: "" } for _ in 0..MONTH_PARTS] }
+priv fn MonthSum.add(mut sum: MonthSum, units: game.number.Wide, why: str) {
+    sum.is_there = true
+    sum.units = sum.units.wrapping_add(units)
+    if sum.why.is_empty() && !why.is_empty() { sum.why = why.clone() }
+}
+priv fn MonthSum.reading(sum: MonthSum) -> Result<i64, str> {
+    if !sum.why.is_empty() { return .Err(sum.why.clone()) }
+    if (try sum.units.to_i64()) is .Ok(units) { .Ok(units) } else { .Err(MONTH_TOO_LARGE) }
+}
+
+/// Adds what a country spent in the month up to the hour, from what all of its designs came to in the run by then.
+priv fn add_spent(mut parts: Vec<MonthSum>, scope: MonthScope, month: MonthHour, found: SpentMonths, entry: MonthEntry, country: u32, groups: [SpentGroup]) {
+    let kind = scope.kind()
+    let (low, high) = entry.carried_range(month, country)
+    // Designs of which nobody knows what they are come last, and only when something was spent on them.
+    for unresolved in [false, true] {
+        for group in groups {
+            if (group.kind == KIND_UNKNOWN) != unresolved || (group.kind != kind && !unresolved) { continue }
+            let (units, why) = (group.units, if !month.blind.is_empty() { month.blind } else if !group.why.is_empty() { group.why } else { month.base })
+            if why.is_empty() && month.how == FROM_MONTH_BEFORE && found.spent_by(country, group.kind, group.purpose, month.first.saturating_sub(1)) is .Some(before) {
+                if before.why != 0 { why = MONTH_BASE_MISSING }
+                units = units.wrapping_sub(wide(before.spent))
+            }
+            for at in low..high {
+                if entry.spent[at].kind != group.kind || entry.spent[at].purpose != group.purpose { continue }
+                units = units.wrapping_add(entry.spent[at].units)
+                if why.is_empty() { why = entry.spent[at].why.clone() }
+            }
+            add_group(mut parts, group.purpose, units, why, unresolved)
+        }
+        // What was spent before a load on designs that this run has not met yet.
+        for at in low..high {
+            let own: view CarriedSpent = entry.spent[at]
+            if (own.kind == KIND_UNKNOWN) != unresolved || (own.kind != kind && !unresolved) || groups.any({ group => group.kind == own.kind && group.purpose == own.purpose }) { continue }
+            add_group(mut parts, own.purpose, own.units, own.why, unresolved)
+        }
+    }
+}
+priv fn add_group(mut parts: Vec<MonthSum>, purpose: u8, units: game.number.Wide, why: str, unresolved: bool) {
+    let part = part_of_purpose(purpose)
+    if !unresolved { parts[part].add(if why.is_empty() { units } else { game.number.Wide.ZERO }, why); return }
+    if !why.is_empty() || units != game.number.Wide.ZERO { parts[part].add(game.number.Wide.ZERO, MONTH_UNRESOLVED) }
+}
+priv fn MonthEntry.carried_range(entry: MonthEntry, month: MonthHour, country: u32) -> (u64, u64) {
+    if !month.is_carried { return (0, 0) }
+    (entry.spent.view_of().partition_point({ one => one.country < country }), entry.spent.view_of().partition_point({ one => one.country <= country }))
+}
+/// What a country's dockyards repaired in the month up to the hour, or that hours are missing; nothing where nobody saw them repair.
+priv fn repaired_by(month: MonthHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, country: u32) -> Option<CarriedRepairs> {
+    let own = CarriedRepairs { country, sum: game.number.Wide.ZERO, lost: false }
+    let from = std.num.max(month.first, entry.from)
+    // The hour from which on its repairs have to be told in every hour.
+    let next: Option<i32> = .None
+    if month.is_carried {
+        let at = entry.repairs.view_of().partition_point({ one => one.country < country })
+        if at < entry.repairs.len() && entry.repairs[at].country == country { own = entry.repairs[at]; next = .Some(from) }
+    }
+    let at = found.repairing.view_of().partition_point({ one => one.country < country })
+    while at < found.repairing.len() && found.repairing[at].country == country && found.repairing[at].first <= month.hour {
+        let span = found.repairing[at]
+        at += 1
+        if span.last < from { continue }
+        if !span.known || (next is .Some(hour) && span.first > hour) { own.lost = true }
+        next = .Some(span.last.saturating_add(1))
+    }
+    let .Some(hour) = next else { return .None }
+    if hour <= month.hour || (month.is_carried && entry.repairs_lost) || found.unrepaired.any({ dark => dark.first <= month.hour && dark.last >= from }) { own.lost = true }
+    own.sum = own.sum.wrapping_add(repairs.whole_between(country, from, month.hour))
+    .Some(own)
+}
+/// A 24th of a sum, rounded, halves away from nothing.
+priv fn a_day(sum: game.number.Wide) -> game.number.Wide { sum.wrapping_mul(wide(2)).wrapping_add(wide(if sum.is_negative() { -24 } else { 24 })).checked_div(wide(48)) ?? sum }
+priv fn add_repairs(mut parts: Vec<MonthSum>, month: MonthHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, countries: [u32]) {
+    let sum = game.number.Wide.ZERO
+    let (any, lost) = (false, false)
+    for country in countries {
+        if repaired_by(month, found, repairs, entry, country) is .Some(own) {
+            any = true
+            if own.lost { lost = true }
+            sum = sum.wrapping_add(own.sum)
+        }
+    }
+    if any { parts[REPAIR_PART].add(a_day(sum), if lost { REPAIRS_LOST } else { "" }) }
+}
+
+/// The parts of a slot's month as the tables have them at their hour.
+priv fn slot_month(tables: facts.kit.Tables, scope: MonthScope, month: MonthHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, countries: [u32]) -> Vec<MonthSum> {
+    let parts = no_month()
+    let kinds: Map<u64, u8> = Map.new()
+    for country in countries { let groups = spent_groups(tables, country, mut kinds); add_spent(mut parts, scope, month, found, entry, country, groups) }
+    if scope == .Dockyards { add_repairs(mut parts, month, found, repairs, entry, countries) }
+    parts
+}
+/// The same at an hour whose end the finding noted.
+priv fn slot_month_found(scope: MonthScope, month: MonthHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, countries: [u32]) -> Vec<MonthSum> {
+    let parts = no_month()
+    for country in countries {
+        let groups: Vec<SpentGroup> = []
+        for kind in [scope.kind(), KIND_UNKNOWN] {
+            for purpose in [UNKNOWN_PURPOSE, NEW, CONVERTED, REFIT] {
+                if found.spent_by(country, kind, purpose, month.hour) is .Some(one) { groups.push(SpentGroup { kind, purpose, units: wide(one.spent), why: if one.why == 0 { "" } else { std.text.from_utf8_lossy(found.texts[one.why.to_u64() - 1]) } }) }
+            }
+        }
+        add_spent(mut parts, scope, month, found, entry, country, groups)
+    }
+    if scope == .Dockyards { add_repairs(mut parts, month, found, repairs, entry, countries) }
+    parts
+}
+/// The countries that stand in a slot, by number.
+struct SlotCountries { slot: u32, countries: Vec<u32> }
+/// Who stands where, by slot, those of the asked slots.
+fn slots_in(places: [FoundPlace], which: facts.kit.Which) -> Vec<SlotCountries> {
+    let slots: Vec<SlotCountries> = []
+    for place in places {
+        let last = slots.len()
+        if last > 0 && slots[last - 1].slot == place.slot { slots[last - 1].countries.push(place.country); continue }
+        if which.takes_country(place.slot) { slots.push(SlotCountries { slot: place.slot, countries: [place.country] }) }
+    }
+    slots
+}
+
+/// `found`, `repairs`: what was found in the run that is left.
+pub fn MonthEntry.handed_on(entry: MonthEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: SpentMonths, repairs: RepairsFound) -> MonthEntry {
+    let uncounted = entry.uncounted.clone()
+    let _ = uncounted.taken_over(over, false)
+    // A month with hours that nobody recorded begins anew, as if the line did.
+    if !over.joined || over.seam is .None { return MonthEntry { uncounted, ..MonthEntry.first(over.from) } }
+    let refused = months_refused(tables)
+    let blind: Option<str> = if refused is .Some(why) { .Some(why.why) } else { spending_blind(tables).0 }
+    let month = MonthHour.at(found, entry, over.at.hour, blind)
+    let why: str = if month.is_carried && !entry.why.is_empty() { entry.why.clone() } else if month.blind.is_empty() { month.base.clone() } else { month.blind.clone() }
+    let next = MonthEntry { from: over.from, month: .Some(month.month), spent: [], repairs: [], repairs_lost: (month.is_carried && entry.repairs_lost) || found.unrepaired.any({ dark => dark.first <= month.hour && dark.last >= std.num.max(month.first, entry.from) }), why, since: month.since, uncounted }
+    let kinds: Map<u64, u8> = Map.new()
+    let countries: Vec<u32> = if refused is .Some(_) { [] } else { countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8) }
+    if month.is_carried { for one in entry.spent { countries.push(one.country) } }
+    countries.sort()
+    countries.dedup()
+    for country in countries { next.carry_country(month, found, entry, country, if refused is .Some(_) { [] } else { spent_groups(tables, country, mut kinds) }) }
+    let repairers: Vec<u32> = [one.country for one in found.repairing]
+    if month.is_carried { for one in entry.repairs { repairers.push(one.country) } }
+    repairers.sort()
+    repairers.dedup()
+    // The hour of a load that this run reads anew is counted there.
+    let until = MonthHour { hour: std.num.min(over.at.hour, over.from.saturating_sub(1)), ..month }
+    for country in repairers { if repaired_by(until, found, repairs, entry, country) is .Some(own) { next.repairs.push(own) } }
+    next
+}
+priv fn MonthEntry.carry_country(mut next: MonthEntry, month: MonthHour, found: SpentMonths, entry: MonthEntry, country: u32, groups: [SpentGroup]) {
+    let (low, high) = entry.carried_range(month, country)
+    let own: Vec<CarriedSpent> = [entry.spent[at].clone() for at in low..high]
+    for group in groups {
+        let (units, why) = (group.units, if !month.blind.is_empty() { month.blind } else if !group.why.is_empty() { group.why } else { month.base })
+        if why.is_empty() && month.how == FROM_MONTH_BEFORE && found.spent_by(country, group.kind, group.purpose, month.first.saturating_sub(1)) is .Some(before) {
+            if before.why != 0 { why = MONTH_BASE_MISSING }
+            units = units.wrapping_sub(wide(before.spent))
+        }
+        if own.find_index({ held => held.kind == group.kind && held.purpose == group.purpose }) is .Some(at) {
+            own[at].units = own[at].units.wrapping_add(units)
+            if own[at].why.is_empty() { own[at].why = why }
+        } else { own.push(CarriedSpent { country, kind: group.kind, purpose: group.purpose, units, why }) }
+    }
+    own.sort_by_key { one => (one.kind, one.purpose) }
+    for one in own { next.spent.push(one) }
+}
+/// Why hours of the month are missing in what was spent, or an empty text.
+priv fn MonthEntry.short(entry: MonthEntry, month: MonthHour) -> str { if entry.uncounted.since(month.first) is .Some(why) { why } else { "" } }
+
+priv const LINE_DECIMALS: [u8; 5] = [5, 5, 5, 5, 5]
+/// What the lines hold at an hour, a row for each: the totals of the hour less those of the month's beginning, and the repairs of the month.
+/// Some 10 us for one country, for its 50 designs; 400 us for all.
+pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer {
+    if months_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, LINE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, LINE_DECIMALS)
+    let (blind, held) = spending_blind(tables)
+    let month = MonthHour.at(found, entry, at.hour, blind)
+    let short = entry.short(month)
+    for own in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), which) {
+        let parts = slot_month(tables, scope, month, found, repairs, entry, own.countries)
+        for part in 0..MONTH_PARTS {
+            let key = facts.kit.RowKey { high: own.slot.to_u64(), low: part }
+            if !parts[part].is_there || !which.takes(.Some(own.slot), key) { continue }
+            answer.keys.push(key)
+            answer.ids.push(.Number(part))
+            let figure: facts.kit.Figure = match parts[part].reading() {
+                .Ok(units) => if short.is_empty() || part == REPAIR_PART { .Known(units) } else { .Incomplete { units, remark: .AtLeast, why: short.clone() } }
+                .Err(why) => facts.kit.Figure.missing(why)
+            }
+            // The figure stands in the column of its part.
+            for column in 0..MONTH_PARTS { if column != part { answer.push_said(column, 0, facts.kit.NOTHING) } }
+            answer.push(part, figure)
+        }
+    }
+    answer.held = if scope == .Dockyards { record.hour.Held.at(at.hour) } else { held.and(record.hour.Held { from: std.num.max(month.first, found.counting_at(at.hour).hour), until: game.time.month_last_hour(month.month).saturating_add(1) }) }
+    answer
+}
+
+/// Draws the lines through a stretch. Every month begins from what the finding says that had been spent, so a stretch may begin anywhere.
+///
+/// What each group of designs came to is kept, with what it had come to when the month began, and in an hour only the rows that moved are
+/// added to it. The Rust app adds everything up anew in every hour in which some country spent something, which is every hour. A country
+/// whose dockyards repair gets its line in every hour, because the sum grows although nothing moves.
+pub struct MonthsDrawing {
+    pub scope: MonthScope
+    slots: Vec<SlotCountries>
+    /// The countries of which the recording keeps totals, by number.
+    listed: Vec<u32>
+    /// By row of the totals: what it adds to which group.
+    rows: Vec<DrawnRow>
+    groups: Vec<DrawnGroup>
+    places_of: Map<(u32, u8, u8), u32>
+    /// By country: its groups.
+    of_country: Map<u32, Vec<u32>>
+    month: i32
+    blind: str
+    wake: i32
+}
+@derive(Copy)
+priv struct DrawnRow { group: u32, units: i64, is_known: bool }
+priv const NO_GROUP: u32 = std.u32.MAX
+@derive(Copy)
+priv struct DrawnGroup { country: u32, kind: u8, purpose: u8, is_listed: bool, units: i64, before: i64, is_lost: bool, unknown: u32 }
+pub fn MonthsDrawing.new(scope: MonthScope) -> MonthsDrawing { MonthsDrawing { scope, slots: [], listed: [], rows: [], groups: [], places_of: Map.new(), of_country: Map.new(), month: std.i32.MIN, blind: "", wake: std.i32.MAX } }
+impl facts.sweep.Drawing for MonthsDrawing {
+    fn looks_at(drawing: MonthsDrawing) -> Vec<facts.kit.Field> { let _ = drawing.month; months_reads() }
+    fn put_lines(mut drawing: MonthsDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let first = MonthEntry.first(std.i32.MIN)
+        let brought: view MonthEntry = if entry.brought is .MonthSpent(own) { own.view() } else { first }
+        // Lent, because a match on the field itself would copy the whole finding in every hour.
+        if facts.all.lent(found.spent_months) is .Some(spent) {
+            if facts.all.lent(found.repairs) is .Some(repairs) { drawing.draw(spent, repairs, brought, past, mut out); return }
+        }
+        out.blind("This month's spending is not worked out yet")
+    }
+    fn wake(drawing: MonthsDrawing) -> i32 { drawing.wake }
+}
+priv fn MonthsDrawing.draw(mut drawing: MonthsDrawing, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let month = game.time.month_index(past.hour)
+    drawing.wake = game.time.month_last_hour(month).saturating_add(1)
+    if months_refused(past.tables) is .Some(why) { out.blind(why.why); return }
+    let (blind, held) = spending_blind(past.tables)
+    drawing.wake = std.num.min(drawing.wake, held.until)
+    let now = MonthHour.at(found, entry, past.hour, blind)
+    let countries: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    let listed: Vec<u32> = [countries.key(row).low.to_u32() for row in countries.rows()]
+    // What a design is never changes, so new definitions matter only to designs that had none.
+    let definitions = past.moves(facts.kit.VARIANT_DEFINITIONS)
+    let is_resolved = definitions.stood || (!definitions.touched.is_empty() && drawing.groups.any({ group => group.kind == KIND_UNKNOWN }))
+    let anew = out.lit() || past.whole || drawing.month == std.i32.MIN || is_resolved || listed != drawing.listed || past.moves(facts.kit.PRODUCTION_TOTALS).stood
+    let all = anew || month != drawing.month || drawing.blind != now.blind || past.moved(facts.kit.TAG_HOLDERS) || past.moved(facts.kit.PRODUCTION_COVERAGE)
+    drawing.month = month
+    drawing.blind = now.blind.clone()
+    let moved: Set<u32> = Set.new()
+    let known = drawing.groups.len()
+    if anew {
+        drawing.listed = listed
+        drawing.add_all(past.tables)
+    } else { for row in past.moves(facts.kit.PRODUCTION_TOTALS).all() { let _ = moved.insert(drawing.add_row(past.tables, row)) } }
+    // What each group had come to when the month began.
+    for at in (if all { 0 } else { known })..drawing.groups.len() {
+        let group = drawing.groups[at]
+        group.before = 0
+        group.is_lost = false
+        if now.how == FROM_MONTH_BEFORE && found.spent_by(group.country, group.kind, group.purpose, now.first.saturating_sub(1)) is .Some(own) {
+            group.before = own.spent
+            group.is_lost = own.why != 0
+        }
+        drawing.groups[at] = group
+    }
+    if all { drawing.slots = slots_in(places_in(past.at(facts.kit.TAG_HOLDERS)), .All); out.start_over() }
+    let short = entry.short(now)
+    let repairs_go_on = false
+    for at in 0..drawing.slots.len() {
+        let own: view SlotCountries = drawing.slots[at]
+        // Dockyards that repair: their sums grow in every hour.
+        let repairing = drawing.scope == .Dockyards && own.countries.any({ country => found.is_repairing(entry, country) })
+        if repairing { repairs_go_on = true }
+        if !all && !repairing && !own.countries.any({ country => moved.contains(country) }) { continue }
+        let parts = no_month()
+        if !drawing.add_known(now, own.countries, mut parts) {
+            for country in own.countries { let kinds: Map<u64, u8> = Map.new(); add_spent(mut parts, drawing.scope, now, found, entry, country, spent_groups(past.tables, country, mut kinds)) }
+        }
+        if repairing { add_repairs(mut parts, now, found, repairs, entry, own.countries) }
+        for part in 0..MONTH_PARTS {
+            if !parts[part].is_there { continue }
+            let reading: facts.kit.Reading = match parts[part].reading() {
+                .Ok(units) => if short.is_empty() || part == REPAIR_PART { .Value(units) } else { .AtLeast { units, why: out.why(short) } }
+                .Err(why) => .Missing(out.why(why))
+            }
+            out.put(facts.shared.part_line(own.slot, part.to_u32()), reading)
+        }
+    }
+    if repairs_go_on { drawing.wake = past.hour.saturating_add(1) }
+}
+/// Whether a country's dockyards were ever seen to repair, in the run or in the month that came with the line.
+priv fn SpentMonths.is_repairing(found: SpentMonths, entry: MonthEntry, country: u32) -> bool {
+    let at = found.repairing.view_of().partition_point({ one => one.country < country })
+    (at < found.repairing.len() && found.repairing[at].country == country) || entry.repairs.any({ one => one.country == country })
+}
+/// Adds up what the countries of a slot spent when everything of it is known and the month began in this run, which it nearly always is.
+/// False when it is not: then each reason has to be found.
+priv fn MonthsDrawing.add_known(drawing: MonthsDrawing, now: MonthHour, countries: [u32], mut parts: Vec<MonthSum>) -> bool {
+    if now.is_carried || !now.base.is_empty() || !now.blind.is_empty() { return false }
+    let kind = drawing.scope.kind()
+    let sums: [i64; 5] = [0i64; 5]
+    let there: [bool; 5] = [false; 5]
+    for country in countries {
+        if drawing.of_country.get_view(country) is .Some(own) {
+            for at in own {
+                let group = drawing.groups[at.to_u64()]
+                if group.kind == KIND_UNKNOWN || group.is_lost || group.unknown > 0 { return false }
+                if group.kind != kind { continue }
+                let part = part_of_purpose(group.purpose)
+                sums[part] = sums[part].wrapping_add(group.units.wrapping_sub(group.before))
+                there[part] = true
+            }
+        }
+    }
+    for part in 0..MONTH_PARTS { if there[part] { parts[part].add(wide(sums[part]), "") } }
+    true
+}
+priv fn MonthsDrawing.add_all(mut drawing: MonthsDrawing, tables: facts.kit.Tables) {
+    drawing.rows = []
+    drawing.groups = []
+    drawing.places_of = Map.new()
+    drawing.of_country = Map.new()
+    for row in tables.at(facts.kit.PRODUCTION_TOTALS).rows() { let _ = drawing.add_row(tables, row) }
+}
+/// Takes a row's spending out of its group and puts in what it is now. Gives the row's country.
+priv fn MonthsDrawing.add_row(mut drawing: MonthsDrawing, tables: facts.kit.Tables, row: u32) -> u32 {
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let at = row.to_u64()
+    while drawing.rows.len() <= at { drawing.rows.push(DrawnRow { group: NO_GROUP, units: 0, is_known: true }) }
+    let own = drawing.rows[at]
+    if own.group == NO_GROUP {
+        let key = totals.key(row)
+        let country = (key.high >> 8).to_u32()
+        own.group = drawing.group_at(country, kind_number(kind_of(tables.at(facts.kit.VARIANT_DEFINITIONS), (key.high << 56) | (key.low >> 8))), key.low.to_u8())
+    }
+    let group = own.group.to_u64()
+    let held = drawing.groups[group]
+    let spent: Option<i64> = if !totals.holds(row) { .Some(0) } else if held.is_listed { totals.number(TOTAL_SPENT, row) } else { .None }
+    held.units = held.units.wrapping_sub(own.units).wrapping_add(spent ?? 0)
+    if !own.is_known { held.unknown -= 1 }
+    if spent is .None { held.unknown += 1 }
+    own.units = spent ?? 0
+    own.is_known = spent is .Some(_)
+    drawing.groups[group] = held
+    drawing.rows[at] = own
+    held.country
+}
+priv fn MonthsDrawing.group_at(mut drawing: MonthsDrawing, country: u32, kind: u8, purpose: u8) -> u32 {
+    if drawing.places_of.get_cloned((country, kind, purpose)) is .Some(at) { return at }
+    let at = drawing.groups.len().to_u32()
+    let listed = drawing.listed.view_of().partition_point({ one => one < country })
+    drawing.groups.push(DrawnGroup { country, kind, purpose, is_listed: listed < drawing.listed.len() && drawing.listed[listed] == country, units: 0, before: 0, is_lost: false, unknown: 0 })
+    drawing.places_of.insert((country, kind, purpose), at)
+    let own = drawing.of_country.get_cloned(country) ?? []
+    own.push(at)
+    drawing.of_country.insert(country, own)
+    at
+}
+
+/// The places of the figures of `production.spending-month-totals`.
+pub const MONTH_SLOT: u64 = 0
+pub const MONTH_NUMBER: u64 = 1
+pub const MONTH_AMOUNT: u64 = 2
+const MONTH_DECIMALS: [u8; 3] = [0, 0, 5]
+/// Stands for the whole month in place of a part.
+priv const WHOLE_MONTH: u8 = 255
+
+/// What a table row says: `units`, or at least so much, or that it is not known, and why.
+@derive(Copy, Eq)
+priv struct ShownMonth { slot: u32, month: i32, part: u8, units: i64, told: Told, why: u32 }
+/// What a line has shown when a run of it is left, one for each scope: it passes into every run, as Rust's three datasets of `monthly.rs` do.
+pub struct MonthsShown {
+    /// The first hour of the hours without a gap that the line stands in, and whether hours were ever missed before a run.
+    from: i32
+    gapped: bool
+    /// Months that are over, by slot, month and part. `why`: one more than a place in `texts`.
+    shown: Vec<ShownMonth>
+    texts: Vec<str>
+    /// The month that was still running, and the slots that had rows in it.
+    open: Option<i32>
+    open_slots: Vec<u32>
+    /// The same for its parts so far.
+    running: MonthEntry
+}
+pub fn MonthsShown.first(from: i32) -> MonthsShown { MonthsShown { from, gapped: false, shown: [], texts: [], open: .None, open_slots: [], running: MonthEntry.first(from) } }
+/// `found`, `repairs`: what was found in the run that is left.
+pub fn MonthsShown.handed_on(entry: MonthsShown, tables: facts.kit.Tables, over: facts.kit.Handover, found: SpentMonths, repairs: RepairsFound, scope: MonthScope) -> MonthsShown needs { facts.kit.Content } {
+    let texts = entry.texts.clone()
+    let month = game.time.month_index(over.at.hour)
+    let rows = entry.rows_at(tables, found, repairs, scope, over.at.hour, .All, mut texts)
+    let is_over = game.time.month_last_hour(month) == over.at.hour && months_refused(tables) is .None
+    let open_slots: Vec<u32> = []
+    if !is_over { for one in rows { if one.month == month && one.part == WHOLE_MONTH { open_slots.push(one.slot) } } }
+    let is_joined = over.joined && over.seam is .Some(_)
+    MonthsShown {
+        from: if is_joined { entry.from } else { over.from }, gapped: entry.gapped || !over.joined, shown: [one for one in rows if is_over || one.month != month], texts
+        open: if is_over { .None } else { .Some(month) }, open_slots, running: entry.running.handed_on(tables, over, found, repairs)
+    }
+}
+
+/// How much of a month is told.
+priv enum MonthStanding { Whole, From(i32), Unknown(str) }
+priv fn MonthsShown.standing(entry: MonthsShown, month: MonthHour, start: Option<i32>) -> MonthStanding {
+    // Nothing happened before the campaign's first hour.
+    let began = start ?? std.i32.MIN
+    let late: Option<i32> = if entry.from > month.first && entry.from > began { .Some(entry.from) } else { .None }
+    if entry.gapped && late is .Some(_) { return .Unknown(STRETCH_LATE) }
+    let why = month.unknown()
+    if !why.is_empty() { return .Unknown(why) }
+    let since: Option<i32> = if month.since is .Some(own) { if own > month.first && own > began { .Some(own) } else { .None } } else { .None }
+    let .Some(from) = late else { return if since is .None { .Whole } else { .Unknown(COUNTED_LATE) } }
+    if since is .Some(own) && own > from { .Unknown(COUNTED_LATE) } else { .From(from) }
+}
+priv fn standing_reason(mut texts: Vec<str>, text: str) -> u32 { if text.is_empty() { 0 } else { reason_number(mut texts, text) } }
+/// Puts in the rows of a slot's month.
+priv fn put_month(mut rows: Vec<ShownMonth>, slot: u32, month: i32, standing: MonthStanding, short: str, parts: [MonthSum], mut texts: Vec<str>) {
+    let bound: str = if standing is .From(from) { "From ${value.date.format_day(from)}, when the recording began" } else { "" }
+    let missed = standing_reason(mut texts, if bound.is_empty() { short } else if short.is_empty() { bound } else { "$bound; $short" })
+    if standing is .Unknown(why) {
+        let own = standing_reason(mut texts, why)
+        rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: .Missing, why: own })
+        return
+    }
+    for part in 0..MONTH_PARTS {
+        if !parts[part].is_there { continue }
+        // Repairs are read again in every hour, so a load takes nothing from them.
+        let bound_only = if part == REPAIR_PART { standing_reason(mut texts, bound) } else { missed }
+        match parts[part].reading() {
+            .Ok(units) => rows.push(ShownMonth { slot, month, part: part.to_u8(), units, told: if bound_only == 0 { .Known } else { .AtLeast }, why: bound_only })
+            .Err(why) => { let own = standing_reason(mut texts, why); rows.push(ShownMonth { slot, month, part: part.to_u8(), units: 0, told: .Missing, why: own }) }
+        }
+    }
+    rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: if missed == 0 { .Known } else { .AtLeast }, why: missed })
+}
+/// Every row at an hour, by slot, month and part.
+priv fn MonthsShown.rows_at(entry: MonthsShown, tables: facts.kit.Tables, found: SpentMonths, repairs: RepairsFound, scope: MonthScope, hour: i32, which: facts.kit.Which, mut texts: Vec<str>) -> Vec<ShownMonth> needs { facts.kit.Content } {
+    let rows: Vec<ShownMonth> = [one for one in entry.shown if which.takes_country(one.slot)]
+    let now = game.time.month_index(hour)
+    let start = facts.kit.campaign_start(tables)
+    let is_told = months_refused(tables) is .None
+    // Whether a month ended without its last hour, and whose rows it had.
+    if entry.open is .Some(month) {
+        if month < now && !found.ends.any({ end => end.hour <= hour && game.time.month_index(end.hour) == month }) { put_unended(mut rows, month, entry.open_slots, which, mut texts) }
+    }
+    for at in 0..found.ends.len() {
+        let end: view FoundMonthEnd = found.ends[at]
+        if end.hour > hour { break }
+        // Ends of the parent's hours that this run read again are the parent's.
+        if end.hour < entry.running.from { continue }
+        let month = game.time.month_index(end.hour)
+        // The running month is told by the tables, or in an hour that cannot be by its last end. Of several ends of a month the last counts.
+        if month == now && !end.is_last && is_told { continue }
+        if at + 1 < found.ends.len() && found.ends[at + 1].hour <= hour && game.time.month_index(found.ends[at + 1].hour) == month { continue }
+        let places = found.places_at(at)
+        if !end.is_last && month < now {
+            let slots: Vec<u32> = [place.slot for place in places]
+            slots.dedup()
+            put_unended(mut rows, month, slots, which, mut texts)
+            continue
+        }
+        let blind: Option<str> = if end.unknown == 0 { .None } else { .Some(std.text.from_utf8_lossy(found.texts[end.unknown.to_u64() - 1])) }
+        let own = MonthHour.at(found, entry.running, end.hour, blind)
+        let (standing, short) = (entry.standing(own, start), entry.running.short(own))
+        for one in slots_in(places, which) { put_month(mut rows, one.slot, month, standing, short, slot_month_found(scope, own, found, repairs, entry.running, one.countries), mut texts) }
+    }
+    let is_over = found.ends.any({ end => end.is_last && end.hour <= hour && end.hour >= entry.running.from && game.time.month_index(end.hour) == now })
+    if is_told && !is_over {
+        let own = MonthHour.at(found, entry.running, hour, spending_blind(tables).0)
+        let (standing, short) = (entry.standing(own, start), entry.running.short(own))
+        for one in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), which) { put_month(mut rows, one.slot, now, standing, short, slot_month(tables, scope, own, found, repairs, entry.running, one.countries), mut texts) }
+    }
+    rows.sort_by_key { one => (one.slot, one.month, one.part) }
+    rows
+}
+priv fn put_unended(mut rows: Vec<ShownMonth>, month: i32, slots: [u32], which: facts.kit.Which, mut texts: Vec<str>) {
+    let why = reason_number(mut texts, NO_LAST_HOUR)
+    for slot in slots { if which.takes_country(slot) { rows.push(ShownMonth { slot, month, part: WHOLE_MONTH, units: 0, told: .Missing, why }) } }
+}
+
+/// A row for each slot, month and part, and one with an empty part that says whether the whole month was recorded. In an hour that cannot be
+/// told the rows are those of the last one that could, with the reason beside them.
+///
+/// Some 30,000 rows late in a campaign, 250 of one country, which is all that the two month charts ask: four searches by halves for each
+/// month of its run. The months of the runs before stand ready.
+pub fn month_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, repairs: RepairsFound, entry: MonthsShown, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    let answer = facts.kit.Answer.new(at, MONTH_DECIMALS)
+    if months_refused(tables) is .Some(why) { answer.missing = .Some(why) }
+    let texts = entry.texts.clone()
+    let rows = entry.rows_at(tables, found, repairs, scope, at.hour, which, mut texts)
+    let words: Vec<facts.kit.NameId> = [answer.word(part.word()) for part in [MonthPart.New, .Refit, .Repair, .Unrecorded, .Converted]]
+    let said: Vec<[u16; 2]> = [[0u16; 2] for _ in texts]
+    for one in rows {
+        let key = facts.kit.RowKey { high: one.slot.to_u64() << 32, low: (one.month.to_u64() << 8) | one.part.to_u64() }
+        if !which.takes(.Some(one.slot), key) { continue }
+        answer.keys.push(key)
+        answer.push_said(MONTH_SLOT, one.slot.to_i64(), 0)
+        answer.push_said(MONTH_NUMBER, one.month.to_i64(), 0)
+        let kind: u64 = if one.told == .Missing { 1 } else { 0 }
+        let number: u16 = 0
+        if one.why != 0 {
+            let place = one.why.to_u64() - 1
+            if said[place][kind] == 0 { said[place][kind] = answer.say(if kind == 1 { .NotRecorded } else { .AtLeast }, value.Reason.of(texts[place])) }
+            number = said[place][kind]
+        }
+        answer.push_said(MONTH_AMOUNT, one.units, number)
+        answer.ids.push(if one.part == WHOLE_MONTH { facts.kit.NameId.Nothing } else { words[one.part.to_u64()] })
+    }
+    let month = game.time.month_index(at.hour)
+    let last = game.time.month_last_hour(month)
+    // The month's last hour is told by itself: from it on the month is over.
+    answer.held = if scope == .Dockyards || at.hour == last { record.hour.Held.at(at.hour) } else {
+        let told = if months_refused(tables) is .Some(_) { record.hour.Held.EVER } else { spending_blind(tables).1 }
+        told.and(record.hour.Held { from: game.time.month_first_hour(month), until: last })
+    }
+    answer
+}
+/// `s1/m23233/new`, and `s1/m23233/` for the whole month.
+pub fn month_totals_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    "s${slot_in(key)}/m${month_of_key(key)}/${if month_part(key) is .Some(part) { part.word() } else { "" }}"
+}
+/// The month that a row is about: the year times 12 and the month, from 0 on.
+pub fn month_of_key(key: facts.kit.RowKey) -> i32 { (key.low >> 8).to_i32() }
+/// One text, the part.
+pub fn month_totals_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows { names.texts[0].push(if answer.ids[row.to_u64()] is .Word(place) { Option.Some(known(answer.words[place.to_u64()])) } else { .None }) }
+    names
+}
+/// Which part a row is about, or nothing for the whole month.
+pub fn month_part(key: facts.kit.RowKey) -> Option<MonthPart> { let part = key.low & 255; if part < MONTH_PARTS { .Some(std.arena.Ordinal.of(part)) } else { .None } }

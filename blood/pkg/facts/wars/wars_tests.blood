@@ -1,0 +1,76 @@
+/// Names of wars side by side, units over several runs, and the order in which the law of an occupied state is looked for.
+namespace facts.wars
+
+priv fn against(war: WarBucket, enemies: [(str, i64)]) -> WarNaming {
+    let list: Vec<(str, value.Value<value.Text>, value.Value<value.number.Fixed>)> = [("${one.0}#1", value.text_or(.Some(one.0.clone()), value.Reason.of("")), .Known(value.number.Fixed.integer(one.1))) for one in enemies]
+    WarNaming { war, name: value.not_recorded(value.Reason.of("not told")), enemies: list }
+}
+priv fn words_of(names: [value.Value<value.Text>]) -> Vec<str> { [if name.measured() is .Some(text) { text.text().to_owned() } else { "" } for name in names] }
+/// A war that was grouped first in this month.
+priv fn war_of(year: i32, month: i32) -> WarBucket { .Own(WarId { first_hour: game.time.month_first_hour(year * 12 + month - 1), number: 0 }) }
+
+test "a war that the game does not name is called by its costliest enemies" {
+    let told = war_names([
+        against(war_of(1939, 9), [("Poland", 5), ("France", 900), ("Norway", 40)])
+        against(.NotRead, [("Greece", 1), ("Egypt", 2)])
+        against(war_of(1941, 6), [("Soviet Union", 1)])
+    ])
+    assert words_of(told) == ["War With France, Norway And 1 Other", "War With Egypt And Greece", "War With Soviet Union"]
+}
+
+test "wars of one name are told apart by their year, then by their costliest enemy" {
+    let told = war_names([against(war_of(1936, 2), [("France", 9)]), against(war_of(1940, 5), [("France", 9)]), against(.NotRead, [("France", 9)])])
+    // One whose wars could not be told has nothing to be told apart by.
+    assert words_of(told) == ["War With France \u{b7} 1936", "War With France \u{b7} 1940", "War With France"]
+}
+
+test "units of earlier runs are added, and those that were not recorded stay unknown" {
+    let row = facts.kit.key(0, (1u64 << 32) | std.u32.MAX.to_u64())
+    let kind = facts.kit.key(0, (1u64 << 32) | 7)
+    let other = facts.kit.key(0, (2u64 << 32) | std.u32.MAX.to_u64())
+    let made = facts.kit.made_table([BOARD_FIELDS[4]], .Complete, [(kind, [.Number(4)]), (row, [.Number(100)]), (other, [.Unrecorded])])
+    let tables = facts.kit.Tables { hour: 50, held: [made] }
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 50 }, from: 50, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 50, handed: 50 }) }
+    let once = scoreboard_handed_on(scoreboard_entry(), tables, over)
+    assert once.keys().to_vec() == [1u32, 2] && once.before(1, 0) == 100 && once.before(1, 1) == 0 && once.before(2, 1) == 1
+    let twice = scoreboard_handed_on(once, tables, over)
+    assert twice.before(1, 0) == 200 && twice.before(2, 1) == 2 && !twice.missed
+}
+
+/// Germany (number 1, slot 5) occupies states of Italy (number 2, slot 6). `chosen`: the law that it set for Italy, if it set one, which may
+/// be none. `own`: the law of the state itself.
+priv struct Rule { is_set: bool, chosen: str = "", own: str = "", default: str = "" }
+priv fn law_tables(rule: Rule) -> facts.kit.Tables {
+    let groups: Option<Vec<record.tables.domains.politics.OccupationGroupLaw>> = .Some(if rule.is_set {
+        [record.tables.domains.politics.OccupationGroupLaw { occupied: 2, scope_country: .None, law: if rule.chosen.is_empty() { .None } else { .Some(std.bytes.of_str(rule.chosen)) } }]
+    } else { [] })
+    let fallback: Option<Vec<u8>> = .Some(std.bytes.of_str("civilian"))
+    let (group_bytes, fallback_bytes) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    record.rows.Value.put(groups, mut group_bytes) catch { _ => assert false }
+    record.rows.Value.put(fallback, mut fallback_bytes) catch { _ => assert false }
+    let settings = facts.kit.made_table([OCCUPIED_FIELDS[11], OCCUPIED_FIELDS[12], OCCUPIED_FIELDS[13], OCCUPIED_FIELDS[14]], .Complete, [
+        (facts.kit.key(0, 1), [.Number(if rule.default.is_empty() { 0 } else { 1 }), facts.kit.text(rule.default), .Bytes(group_bytes.into_vec()), .Bytes(fallback_bytes.into_vec())])
+    ])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(5)]), (facts.kit.key(0, 2), [.Number(6)])])
+    let laws = facts.kit.made_table([OCCUPIED_FIELDS[10]], .Complete, [(facts.kit.key(1, (2u64 << 32) | 64), [facts.kit.text(rule.own)])])
+    if rule.own.is_empty() { laws = facts.kit.without(move laws, 0) }
+    let parties = facts.kit.made_table([OCCUPIED_FIELDS[22], OCCUPIED_FIELDS[23]], .Complete, [(facts.kit.key(0, 1u64 << 32), [.Number(1), facts.kit.text("fascism")])])
+    facts.kit.standing(12, occupied_states_reads(), [settings, links, laws, parties])
+}
+/// The ids of the law of state 64, as texts.
+priv fn law_ids(rule: Rule) -> Vec<str> {
+    let tables = law_tables(rule)
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 12 }, [])
+    let laws = Laws.at(tables)
+    laws.put_law_ids(tables, .Some(Occupation { by: 5, of: 6, state: 64 }), mut answer)
+    [match id { .Word(word) => answer.words[word.to_u64()].clone(), .Number(number) => "$number", .Said(said) => answer.sayings[said.to_u64() - 1].reason.text().to_owned(), .Nothing => "" } for id in answer.ids]
+}
+
+test "the law of a state is its own, then the one for its country, then the occupier's default where it may have it" {
+    // Without a law for the country the fallback stands, whatever the state has.
+    assert law_ids(Rule { is_set: false, own: "harsh" })[0] == "civilian"
+    assert law_ids(Rule { is_set: true, chosen: "local", own: "harsh" })[0] == "harsh"
+    assert law_ids(Rule { is_set: true, chosen: "local" })[0] == "local"
+    assert law_ids(Rule { is_set: true, default: "liberal" }) == ["0", "liberal", "fascism", "civilian"]
+    assert law_ids(Rule { is_set: true })[0] == "The occupier set no law for this occupied country and its default law was not recorded"
+}

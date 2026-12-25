@@ -1,0 +1,144 @@
+/// What is open over the page: menus and dialogs, from the lowest to the highest, and those that still fade out.
+///
+/// Whoever shows a popup lists its places in a layer of the same key; a dialog has a second layer below it, over the whole window,
+/// with the key `ground`. After each turn of the router `hear` says what closes.
+namespace ui.popup
+
+/// `Asked`: something in it was chosen. `Toggled`: the button that opened it was pressed again.
+@derive(Copy, Eq)
+pub enum Reason { Escape, Outside, Asked, Toggled, TabbedAway }
+
+@derive(Copy)
+priv struct Popup {
+    key: draw.marks.Key
+    is_dialog: bool
+    /// The popup it was opened from, if any: that one stays while something is done in this one.
+    within: Option<draw.marks.Key>
+    /// What has the keyboard again when it closes.
+    opener: Option<draw.marks.Key>
+    is_closing: bool = false
+    /// It opened or closed in this turn.
+    is_fresh: bool = true
+    /// Its content takes Escape itself, to go back one step.
+    holds_escape: bool = false
+    opacity: ui.motion.Tween = ui.motion.Tween {}
+    /// How much of the way it comes in by was left when it was last open.
+    left: f32 = 1.0f32
+    rect: draw.marks.Rect = draw.marks.Rect {}
+    anchor: draw.marks.Rect = draw.marks.Rect {}
+}
+pub struct Popups { priv all: Vec<Popup> }
+
+pub fn Popups.new() -> Popups { Popups { all: [] } }
+/// The key of what lies below a dialog and darkens the page.
+pub fn ground(key: draw.marks.Key) -> draw.marks.Key { key.child("ground") }
+
+priv fn Popups.place(p: Popups, key: draw.marks.Key) -> Option<u64> { p.all.find_index { own => own.key == key } }
+pub fn Popups.is_open(p: Popups, key: draw.marks.Key) -> bool { p.all.any { own => own.key == key && !own.is_closing } }
+pub fn Popups.is_any_open(p: Popups) -> bool { p.all.any { own => !own.is_closing } }
+/// All that is to be drawn, from the lowest to the highest, with those that fade out.
+pub fn Popups.shown(p: Popups, each: (draw.marks.Key) -> ()) { for own in p.all { each(own.key) } }
+/// How much of it is seen, and how much of its way in is left, both from 0 to 1.
+pub fn Popups.fade(p: Popups, key: draw.marks.Key) -> (f32, f32) needs { sys.maths.C64 } {
+    let .Some(i) = p.place(key) else { return (0.0, 0.0) }
+    let opacity = p.all[i].opacity.value()
+    (opacity, if p.all[i].is_closing { p.all[i].left } else { 1.0 - opacity })
+}
+
+/// Opens a menu. All others close, but for the one it is opened from. `opener` has the keyboard afterwards.
+pub fn Popups.open_menu(mut p: Popups, key: draw.marks.Key, opener: Option<draw.marks.Key>, within: Option<draw.marks.Key>, motions: draw.style.Motions, reduced: bool) needs { sys.maths.C64 } {
+    let stays = within
+    for back in 0..p.all.len() {
+        let i = p.all.len() - 1 - back
+        if stays == .Some(p.all[i].key) { stays = p.all[i].within } else { if !p.all[i].is_dialog && p.all[i].key != key { p.fade_out(i) } }
+    }
+    p.put(Popup { key, is_dialog: false, within, opener }, motions, reduced)
+}
+pub fn Popups.open_dialog(mut p: Popups, key: draw.marks.Key, opener: Option<draw.marks.Key>, motions: draw.style.Motions, reduced: bool) needs { sys.maths.C64 } { p.put(Popup { key, is_dialog: true, within: .None, opener }, motions, reduced) }
+priv fn Popups.put(mut p: Popups, own: Popup, motions: draw.style.Motions, reduced: bool) needs { sys.maths.C64 } {
+    let next = own
+    if p.place(own.key) is .Some(i) {
+        next.opacity = p.all[i].opacity
+        let _ = p.all.try_remove(i)
+    }
+    next.opacity.aim(1.0, motions.overlay_in, reduced)
+    p.all.push(next)
+}
+priv fn Popups.fade_out(mut p: Popups, i: u64) {
+    if p.all[i].is_closing { return }
+    p.all[i].is_closing = true
+    p.all[i].is_fresh = true
+}
+/// Where it lies in the window, and what it hangs on: a press on either does not close it.
+pub fn Popups.lies(mut p: Popups, key: draw.marks.Key, rect: draw.marks.Rect, anchor: draw.marks.Rect) {
+    let .Some(i) = p.place(key) else { return }
+    p.all[i].rect = rect
+    p.all[i].anchor = anchor
+}
+pub fn Popups.hold_escape(mut p: Popups, key: draw.marks.Key, on: bool) { if p.place(key) is .Some(i) { p.all[i].holds_escape = on } }
+
+/// Closes it. The keyboard goes back to where it came from if it was used last and nothing else was pressed.
+pub fn Popups.close(mut p: Popups, key: draw.marks.Key, reason: Reason, mut router: ui.route.Router, layers: [ui.route.Layer], mut told: Vec<ui.route.Told>) {
+    let .Some(i) = p.place(key) else { return }
+    if p.all[i].is_closing { return }
+    p.fade_out(i)
+    if reason is .Toggled { p.all[i].is_fresh = false }
+    if (reason is .Escape || reason is .Asked || reason is .Toggled) && router.is_led_by_keys && p.all[i].opener is .Some(_) { router.focus(layers, p.all[i].opener, mut told) }
+}
+/// What closes by what was done in this turn, the highest first. It is asked before anything opens by the same turn.
+pub fn Popups.hear(p: Popups, told: [ui.route.Told]) -> Vec<(draw.marks.Key, Reason)> {
+    let out: Vec<(draw.marks.Key, Reason)> = []
+    for one in told {
+        match one {
+            .Pressed { at, .. } => p.press(at, mut out)
+            .Clicked { key, .. } => for own in p.all { if own.is_dialog && !own.is_closing && ground(own.key) == key { note(own.key, .Outside, mut out) } }
+            .Key { key, .. } => if key is .Escape { p.escape(mut out) }
+            .TabbedAway(key) => if p.is_open(key) { note(key, .TabbedAway, mut out) }
+            _ => {}
+        }
+    }
+    out
+}
+priv fn note(key: draw.marks.Key, reason: Reason, mut out: Vec<(draw.marks.Key, Reason)>) { if !(out.any { own => own.0 == key }) { out.push((key, reason)) } }
+priv fn Popups.press(p: Popups, at: draw.marks.Point, mut out: Vec<(draw.marks.Key, Reason)>) {
+    let stays: Option<draw.marks.Key> = .None
+    for back in 0..p.all.len() {
+        let own = p.all[p.all.len() - 1 - back]
+        if own.is_closing || own.is_dialog { continue }
+        if stays == .Some(own.key) || holds(own.rect, at) || holds(own.anchor, at) { stays = own.within } else { note(own.key, .Outside, mut out) }
+    }
+}
+/// Escape closes whatever has nothing open that was opened from it.
+priv fn Popups.escape(p: Popups, mut out: Vec<(draw.marks.Key, Reason)>) {
+    for back in 0..p.all.len() {
+        let own = p.all[p.all.len() - 1 - back]
+        if own.is_closing || own.holds_escape || (p.all.any { above => !above.is_closing && above.within == .Some(own.key) }) { continue }
+        note(own.key, .Escape, mut out)
+    }
+}
+
+/// Gives the keyboard to a popup that has just opened, without a ring: to the place it wants, or to the first one that is no field.
+/// When the popup was opened with the pointer, only a field that it wants gets it.
+pub fn first_focus(layers: [ui.route.Layer], layer: u64, wanted: Option<draw.marks.Key>, mut router: ui.route.Router, mut told: Vec<ui.route.Told>) {
+    let first: Option<draw.marks.Key> = .None
+    for place in layers[layer].places {
+        if wanted == .Some(place.key) && (router.is_led_by_keys || place.sense.types) { return router.focus_quietly(layers, place.key, mut told) }
+        if first is .None && place.sense.stops && !place.sense.types { first = .Some(place.key) }
+        if router.has_keys(place.key) { return }
+    }
+    if first is .Some(key) && router.is_led_by_keys { router.focus_quietly(layers, key, mut told) }
+}
+
+/// Goes on by one frame, after everything of the turn has opened and closed. Answers whether something still comes in or fades out.
+/// What has just closed is shown once more as if it were open.
+pub fn Popups.step(mut p: Popups, dt: f32, motions: draw.style.Motions, reduced: bool) -> bool needs { sys.maths.C64 } {
+    let is_moving = false
+    for own in mut p.all {
+        if own.is_closing && !own.is_fresh && own.opacity.goal() != 0.0 { own.opacity.aim(0.0, motions.overlay_out, reduced) } else { if own.is_closing || !own.is_fresh { own.opacity.step(dt) } }
+        if own.is_closing && own.is_fresh { own.left = 1.0 - own.opacity.value() }
+        is_moving = is_moving || own.is_closing || own.opacity.is_moving()
+        own.is_fresh = false
+    }
+    p.all.retain { own => !own.is_closing || own.opacity.value() > 0.0 }
+    is_moving
+}

@@ -1,0 +1,42 @@
+/// What belongs to a line of history as a whole: who held which slot in it. It is made of a finding of all runs, with the first piece that
+/// `make` gives, because every page names countries.
+namespace campaign.open
+
+/// What is known of a line as a whole. Until it was made it says why it knows nothing. In a frame: nothing.
+pub fn Campaign.of_line(campaign: Campaign, line: u64) -> view facts.all.LineFacts from { campaign } {
+    campaign.of_lines[if line + 1 < campaign.of_lines.len() { line + 1 } else { 0 }]
+}
+fn nothing_of_a_line() -> facts.all.LineFacts { facts.all.LineFacts.none(facts.shared.NO_TENURES) }
+
+/// Whether the tenures have to be made: those of another state are shown until then. What the open campaign will bring along is not made for
+/// the one that waits to take its place.
+fn Campaign.lacks_tenures(campaign: Campaign) -> bool {
+    if campaign.has_tenures || campaign.lines.is_empty() { return false }
+    campaign.coming.is_empty() || !(campaign.coming[0].tenures || campaign.coming[0].swept.contains(facts.all.Finding.Tenures))
+}
+/// By the places of the lines. Beside the frames.
+fn tenures_of(found: [facts.all.Found], lines: [record.hour.Line]) -> Vec<facts.shared.Tenures> {
+    [facts.all.tenures_over(found, line) ?? facts.shared.Tenures.none(facts.shared.NO_TENURES) for line in lines]
+}
+fn Campaign.take_tenures(mut campaign: Campaign, move tenures: Vec<facts.shared.Tenures>) {
+    let next: Vec<facts.all.LineFacts> = [nothing_of_a_line()]
+    for own in move tenures { next.push(facts.all.LineFacts.of(move own, facts.shared.Commands.none(facts.shared.NO_TENURES))) }
+    campaign.of_lines = move next
+    campaign.has_tenures = true
+}
+/// Other lines than before.
+fn Campaign.forget_line_facts(mut campaign: Campaign) {
+    campaign.of_lines.truncate(1)
+    campaign.has_tenures = false
+}
+/// Takes over what the campaign knew whose place this one takes, for the lines that both have. `same`: all of them end as they did.
+fn Campaign.take_line_facts(mut campaign: Campaign, mut old: Campaign, same: bool) {
+    if campaign.has_tenures { return }
+    let next: Vec<facts.all.LineFacts> = [nothing_of_a_line()]
+    for line in campaign.lines {
+        let from = old.lines.find_index({ held => held.id == line.id }) ?? old.lines.len()
+        next.push(if from + 1 < old.of_lines.len() { std.mem.replace(mut old.of_lines[from + 1], nothing_of_a_line()) } else { nothing_of_a_line() })
+    }
+    campaign.of_lines = move next
+    campaign.has_tenures = same && old.has_tenures
+}

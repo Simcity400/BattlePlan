@@ -25,27 +25,123 @@ kind = "marks"
 part = "KIND.VIEW of another campaign"
 what = "the same for uk8, with ENG as the country: 2,844 tables, 29,442,898 lines"
 
+[[case]]
+kind = "marks"
+part = "keep-0 to keep-7, from what `w2-reference OUT keep` writes"
+what = """the same made-up tables, kept from build to build, against tables built from nothing: 16 rounds for each, each with one to three random changes of 77 kinds (one thing of the spec, of a column, of a row or a cell, rows that come, go and change
+places, the next hour, sort, widths, size, what is open, list, pointer and keyboard). After each both have to look, speak and answer the same: marks with their slots and clips, spoken nodes, places that can be hit, the hover card, the wanted size, the foot"""
+
+[[cost]]
+what = """One build of a table in microseconds by the clock: the middle one of 20 steps, in the round in which that was least; both programs in turn on one Boat machine, five rounds. The ratio is Rust : ours, of the middle round and of the least
+and the most. `taken`: how often a build of ours asks for memory. The tables are 900 x 500, of 8 columns (a name with a flag, a text, 6 figures with bars), the log of 5; at "an hour" one of 20 figures is another, a log gets one event more; "the pointer from row
+to row" and the others below it are the build after such an input. From `w2-reference OUT bench` and the parts bench-SHAPE-ROWS. The table that went is freed outside the timed part on both sides.
+
+What the Rust app keeps, and where ours does: the order from hour to hour (order::kept; Ordered.after), that of the next hour's rows (order::kept; ours makes it anew, only for tables whose ranks have arrows, about 80 us for 256 rows), the columns while
+nothing in them asks for more (fit_reused; FittedFor and Measures.revision), widths of names (fit::Names; ColumnMeasures.whole, main, first, plain and Cuts), each measure once in a fit (Memo; ColumnMeasures.of_all and of_shown, which outlive the fit), the
+foot (fitted_foot; made again, 2 us), rows and cells that stay (same_drawing, Rcx; LinePen, Placed.catch_up), what a row repeats of the one above (Families.printed; Families.follow), heads and titles (Stamp; ChromeGiven). Ours keeps besides: shapes of figures,
+so that another figure with the same signs is not measured, and the whole plan while only pointer, wheel or keyboard move.
+
+The machine was busy. No row is slower than Rust in the middle round; single rounds of a first build and of two far jumps came near it or were (least 0.4 to 1.1). Taken on 92ed6576e5; the repair after it looks at the open rows of a log that has rows
+below others, and at nothing in these tables.
+
+Where it is not ten times (49 of 70 rows are under it and over 20 us), what the time goes into, from a build with timers for ranking-256, in us: a far jump draws every cell that is seen (290 of 780, five texts a cell), draws the parts (107), hands their marks to the
+sheet (Sheet.settle, 91) and fits the columns; a first build of 2,400 also measures every name and figure; a step of the wheel draws one or two new rows (31 of 90); a step of the pointer lays out nothing (5 of 60), asks for each part whether it is kept (29),
+and the rest is the widget's own (Sheet.settle 15, header, frame and foot 10: notes for W1). At 5,000 rows an hour goes into comparing all cells with those of the hour before."""
+table = """
+table         step                                       Rust us  ours us   ratio (least to most)   taken
+log-256       the first build                              1552.3    992.8     3.2 (1.6 to 11.7)      3461
+log-256       an hour, 1 of 20 figures is another           881.5    159.2     6.6 (5.1 to 31.8)       633
+log-256       an hour, nothing else is another              427.6     52.5     8.2 (6.5 to 11.3)       190
+log-256       a far jump, every figure is another           921.7    162.3     6.0 (3.4 to 8.0)       634
+log-256       the pointer from row to row                   130.9     19.1     6.7 (6.5 to 14.6)        61
+log-256       an hour with the pointer on a row             996.0    168.8     6.1 (3.7 to 13.5)       642
+log-256       the pointer from head to head                  73.5     16.2     4.5 (4.4 to 5.0)        58
+log-256       the wheel                                     216.2     61.4     3.5 (3.1 to 3.8)       205
+log-256       a key down                                    174.0     38.3     4.5 (3.8 to 4.8)        97
+log-256       an hour while it plays, with the next one    1187.0    164.8     7.0 (3.2 to 20.0)       566
+ranking-60    the first build                              1674.0   1078.5     1.6 (1.4 to 5.4)      3662
+ranking-60    an hour, 1 of 20 figures is another           710.9    153.7     4.4 (2.8 to 6.0)       889
+ranking-60    an hour, nothing else is another              369.6     29.6    13.5 (11.5 to 16.6)       213
+ranking-60    a far jump, every figure is another           848.1    371.9     2.2 (0.8 to 3.8)      2136
+ranking-60    the pointer from row to row                   134.3     20.6     6.3 (6.2 to 11.2)       104
+ranking-60    an hour with the pointer on a row             689.9    138.8     5.1 (4.1 to 12.8)       860
+ranking-60    the pointer from head to head                  75.0     22.2     3.4 (2.7 to 3.7)       104
+ranking-60    the wheel                                     126.5     53.4     2.2 (2.0 to 2.4)       223
+ranking-60    a key down                                    147.0     47.9     3.1 (2.6 to 3.3)       153
+ranking-60    an hour while it plays, with the next one     895.6    228.4     3.9 (1.5 to 10.1)       992
+ranking-256   the first build                              3937.2   1261.9     6.5 (3.1 to 29.6)      4932
+ranking-256   an hour, 1 of 20 figures is another          1668.7    168.2    31.6 (9.2 to 38.9)       874
+ranking-256   an hour, nothing else is another             1267.0     48.5    53.6 (25.9 to 201.4)       233
+ranking-256   a far jump, every figure is another          2010.2    436.2     4.1 (1.3 to 13.9)      2319
+ranking-256   the pointer from row to row                   156.6     20.4     8.9 (7.4 to 10.3)       104
+ranking-256   an hour with the pointer on a row            1577.8    162.1     8.2 (6.1 to 14.0)       878
+ranking-256   the pointer from head to head                  90.8     22.3     4.2 (4.0 to 4.5)       104
+ranking-256   the wheel                                     139.7     49.6     2.8 (2.4 to 2.9)       225
+ranking-256   a key down                                    158.0     44.4     3.5 (3.3 to 3.7)       154
+ranking-256   an hour while it plays, with the next one    1690.5    279.7     6.0 (5.8 to 26.2)      1063
+ranking-700   the first build                              5663.9   1869.5     3.2 (0.4 to 3.6)      7898
+ranking-700   an hour, 1 of 20 figures is another          3079.2    275.9    11.7 (10.0 to 69.2)       902
+ranking-700   an hour, nothing else is another             2755.9     91.0    31.4 (21.0 to 48.5)       249
+ranking-700   a far jump, every figure is another          3312.0    706.3     4.9 (4.5 to 11.3)      2360
+ranking-700   the pointer from row to row                   178.7     20.4     9.0 (8.5 to 11.7)       104
+ranking-700   an hour with the pointer on a row            3008.2    274.6    12.0 (10.0 to 44.3)       970
+ranking-700   the pointer from head to head                 117.8     22.1     5.4 (5.2 to 5.8)       104
+ranking-700   the wheel                                     165.5     49.6     3.5 (3.3 to 3.9)       222
+ranking-700   a key down                                    180.0     42.8     4.4 (3.5 to 5.3)       154
+ranking-700   an hour while it plays, with the next one    3278.2    290.2    10.4 (3.8 to 35.0)       724
+tree-256      the first build                              2740.5   1268.0     2.2 (1.4 to 16.9)      5264
+tree-256      an hour, 1 of 20 figures is another          1211.6    188.9    11.8 (6.4 to 44.6)       892
+tree-256      an hour, nothing else is another             1092.2     56.5    22.5 (18.8 to 124.0)       233
+tree-256      a far jump, every figure is another          1700.7    519.5     3.4 (3.1 to 34.9)      2572
+tree-256      the pointer from row to row                   234.1     19.6    11.7 (11.2 to 20.9)        98
+tree-256      an hour with the pointer on a row            1342.8    169.9     7.9 (6.0 to 31.2)       872
+tree-256      the pointer from head to head                 188.6     21.4     9.1 (8.6 to 10.3)        98
+tree-256      the wheel                                     398.6    122.4     3.2 (2.7 to 6.3)       281
+tree-256      a key down                                    341.7    102.3     3.9 (3.1 to 5.3)       199
+tree-256      an hour while it plays, with the next one    1763.4    216.2     8.3 (6.0 to 13.8)       992
+log-5000      the first build                             29671.7  12652.5     2.3 (0.9 to 8.7)     24847
+log-5000      an hour, 1 of 20 figures is another         28176.2   7889.1     3.4 (1.3 to 4.5)      1516
+log-5000      an hour, nothing else is another            22225.1   3660.7     6.3 (1.9 to 7.5)       218
+log-5000      a far jump, every figure is another         33319.3   6977.4     3.3 (1.1 to 4.9)      1520
+log-5000      the pointer from row to row                   968.1     25.1   144.5 (31.7 to 731.5)        61
+log-5000      an hour with the pointer on a row           42357.4   7594.9     3.8 (1.7 to 6.6)      1528
+log-5000      the pointer from head to head                1348.8     20.1   124.8 (50.9 to 1219.5)        58
+log-5000      the wheel                                    3533.1     78.5    64.4 (34.5 to 199.9)       217
+log-5000      a key down                                   3628.8     47.5   104.2 (76.4 to 362.1)        89
+log-5000      an hour while it plays, with the next one   33522.8   7111.8     4.2 (2.0 to 4.7)      1451
+ranking-5000  the first build                             92691.8  25720.5     4.2 (1.3 to 5.4)     36361
+ranking-5000  an hour, 1 of 20 figures is another         48759.7   6937.6     8.8 (5.9 to 14.3)       974
+ranking-5000  an hour, nothing else is another            40531.2   4652.8    15.6 (7.0 to 22.8)       234
+ranking-5000  a far jump, every figure is another         62984.8  13960.2     3.6 (1.8 to 7.5)      2776
+ranking-5000  the pointer from row to row                  4737.8     26.4   217.1 (167.1 to 742.9)       113
+ranking-5000  an hour with the pointer on a row           46627.2  11246.4     6.2 (3.5 to 15.4)       992
+ranking-5000  the pointer from head to head                5306.4     40.0   347.4 (122.3 to 603.5)       112
+ranking-5000  the wheel                                    4462.9    113.9    57.7 (27.6 to 122.4)       316
+ranking-5000  a key down                                   4086.1     75.5   134.8 (49.6 to 321.2)       146
+ranking-5000  an hour while it plays, with the next one   64561.0   9026.4     7.2 (3.9 to 12.3)      1000
+"""
+
 [[allowed]]
 where = "widget.table: a table without rows after another zoom"
 why = "The Rust app keeps the words and the picture for 'nothing to show' in the size of the old zoom until something else changes: the stamp of that part names its words and its box, not the scale (widget-core/src/states.rs, nothing). Ours is drawn anew; the test 'a table without rows is drawn anew at another zoom' shows it. The comparison draws everything anew after such a zoom."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.table: the bar of a percentage of something done, when only the next hour has changed"
 why = "A row is kept in the Rust app although the hour its bar grows towards has another value: only columns with a scale are asked about the next hour (widget-table/src/layout.rs, g.scales[column].is_none()), and a bar of Format::Progress has none. The bar grows to the old value until the row itself changes. Ours is drawn again; the test 'a bar of something half done is drawn again when only the next hour has changed' shows it. The comparison draws such tables anew."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.table: what a card says a click does, after something else was pressed by key or by a screen reader"
 why = "The Rust app notes the click of what was pressed and shows it on the card of the row under the resting pointer until that is on something else (widget-core/src/panel.rs, release). Ours always says that of the row; the test 'the card of a row keeps its own click after something else was pressed' shows it. The comparison takes the pointer away after such a press."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.table: several inputs between two builds of a log"
 why = "In a log the Rust app sets the list back to where it was laid out last before it obeys the next input (widget-table/src/family.rs, settled, called by reduce), so of two turns of the wheel in one frame only the second counts. Ours counts both; the test 'two turns of the wheel in one frame both count in a log' shows it. The comparison lets a frame pass after every input of a log and leaves out where the list stands in between."
-approved = false
+approved = true
 
 [[allowed]]
 where = "widget.table: a row that is gone and still fades"
 why = "The Rust app goes on pointing at it, lights it at once if it comes back, and a click on it moves the keyboard to it. Ours points at rows that are there, as the lists of widget.core do; the test 'a row that is gone is not pointed at while it fades' shows it. The comparison lets such rows fade out first."
-approved = false
+approved = true

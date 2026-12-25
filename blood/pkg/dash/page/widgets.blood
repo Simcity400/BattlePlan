@@ -1,0 +1,346 @@
+/// What can be asked about the widgets of a page after a turn: for menus, hover cards, screen readers, agents and films. A widget is
+/// called by its place in `Page.widgets`, which stays until the next `show`.
+namespace dash.page
+
+/// A widget as it stands on the page. `name`: its title and its view, as agents and screen readers are told. `rect`: its box now, in
+/// the window, scrolled and expanded. `is_excluded`: another one has the whole page. `role`: the campaign it reads, nothing for the
+/// map and for one that can't be read. `fault`: what was wrong with its sheet, for diagnostics.
+@derive(Eq)
+pub struct WidgetAt {
+    pub placement: settings.pages.PlacementId
+    pub title: str
+    pub name: str
+    pub rect: draw.marks.Rect
+    pub is_hidden: bool = false
+    pub is_excluded: bool = false
+    pub is_map: bool = false
+    pub role: Option<settings.campaigns.Role> = .None
+    pub fault: Option<str> = .None
+}
+/// All but the previews, in the order of the page, the further views of a stack behind the widgets. Lent, free.
+pub fn Page.widgets(page: Page) -> [WidgetAt] { page.listed }
+pub fn Page.at(page: Page, placement: settings.pages.PlacementId) -> Option<u64> { page.listed.find_index({ own => own.placement == placement }) }
+/// The one under a point of the window, for clicks on the map's and other places that the router does not know. The further views of a stack
+/// lie on the box of its widget, and an expanded widget on all others.
+pub fn Page.under(page: Page, at: draw.marks.Point) -> Option<u64> {
+    if page.is_blank() || !page.area.contains(at) { return .None }
+    let leaf: view Leaf = page.leaves[page.at]
+    for is_pane in [true, false] {
+        for i in 0..page.listed.len() {
+            let tile: view Tile = leaf.tiles[i]
+            if tile.is_pane != is_pane || tile.is_excluded || leaf.expanded is .Some(_) && !leaf.is_raised(tile) { continue }
+            if page.listed[i].rect.contains(at) { return .Some(i) }
+        }
+    }
+    .None
+}
+/// Where a control of its header stands in the window, for the menu that opens there. Nothing while it is folded away.
+pub fn Page.place_of(page: Page, at: u64, control: widget.core.Control) -> Option<draw.marks.Rect> {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    let own = tile.bodies.own()
+    let .Some(layout) = lent(own.layout) else { return .None }
+    let place: Option<draw.marks.Rect> = match control { .Icon => layout.icon, .Back => layout.back_place(), .Grip => layout.grip, _ => layout.place_of(control) }
+    if place is .Some(own) { .Some(own.moved(tile.spot.x0, tile.spot.y0)) } else { .None }
+}
+/// Whether a point is on the empty part of its header, where the widget is taken hold of.
+pub fn Page.is_on_header(page: Page, at: u64, point: draw.marks.Point) -> bool {
+    if page.is_blank() || at >= page.listed.len() { return false }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    let own = tile.bodies.own()
+    let .Some(layout) = lent(own.layout) else { return false }
+    let local = draw.marks.Point { x: point.x - tile.spot.x0, y: point.y - tile.spot.y0 }
+    if local.x < 0.0 || local.x >= layout.width || local.y < 0.0 || local.y >= layout.body.y0 { return false }
+    if layout.back_place() is .Some(own) { if own.contains(local) { return false } }
+    if layout.measure is .Some(own) { if own.hit.contains(local) { return false } }
+    !layout.controls.any({ own => own.hit.contains(local) })
+}
+
+/// What it shows: a picture, or the state in the place of one.
+pub fn Page.body(page: Page, at: u64) -> Option<view value.body.Body> from { page } {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    .Some(page.shown_leaf().body_of(at))
+}
+priv fn Page.shown_leaf(page: Page) -> view Leaf from { page } { page.leaves[page.at] }
+priv fn Leaf.body_of(leaf: Leaf, at: u64) -> view value.body.Body from { leaf } { leaf.tiles[at].given.body }
+/// The hour of its picture; nothing for one that shows the whole history or no picture. It is the page's, a pinned one or that of a
+/// compared campaign, and an older one only while the body is `.Held`.
+pub fn Page.hour_of(page: Page, at: u64) -> Option<i32> {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    if !tile.given.body.shows_picture() || tile.drawn.time is .Campaign | .Range(_) { .None } else { tile.shown_hour }
+}
+/// What is written in it, for agents and tests: `Germany`, `Factories: 42`.
+pub fn Page.drawn_facts(page: Page, at: u64) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    if page.is_blank() || at >= page.listed.len() { return [] }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    if tile.given.data is .None { return [] }
+    tile.bodies.facts()
+}
+
+/// What the menus of a widget need beside its saved options. Made when a menu opens and again when the widget was built since.
+///
+/// `table`: for the columns; for an event feed with how often each kind of event comes. `held`: options that do nothing at the moment, and why; those of a view that a drill-down leads away from are among
+/// them. `drawn`: the view and the number of countries that are really drawn. `drilled`: the steps into it, as saved, and their names, for
+/// Add As Widget. `sibling`: the widget as the view that a drill-down shows. `lanes`: how many regions are shown.
+pub struct WidgetFacts {
+    pub table: Option<widget.table.Menu> = .None
+    pub held: Vec<widget.core.HeldOption> = []
+    pub drawn: widget.core.DrawnView = widget.core.DrawnView {}
+    pub names_countries: bool = true
+    pub drilled: Option<(Vec<str>, str)> = .None
+    pub sibling: Option<settings.pages.Placement> = .None
+    pub lanes: Option<u64> = .None
+}
+/// What the settings of a widget say of options that another view has taken over for the moment.
+priv const HELD_BELOW: str = "Go back to change this"
+priv const EVENT_FEED: str = "event-feed"
+/// `feed_counts`: how often each kind of event comes in the whole history, by the word it is chosen with. It is counted once a history, beside
+/// the frames; empty while that is not done.
+pub fn Page.facts(page: Page, kinds: dash.kinds.Kinds, at: u64, feed_counts: [(str, u64)]) -> WidgetFacts needs { value.missing.Met } {
+    let facts = WidgetFacts {}
+    if page.is_blank() || at >= page.listed.len() { return facts }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    for table in tile.bodies.tables { facts.table = table.menu() }
+    if facts.table is .Some(menu) && menu.counts.is_empty() && tile.saved.view.kind == EVENT_FEED {
+        let own = menu.clone()
+        own.counts = feed_counts.to_vec()
+        facts.table = .Some(own)
+    }
+    facts.held = tile.bodies.held_options()
+    facts.drawn = tile.bodies.own().view
+    facts.names_countries = tile.bodies.names_countries()
+    facts.drilled = tile.drilled()
+    facts.lanes = tile.bodies.lanes_shown()
+    if tile.sibling() is .Some(to) {
+        for option in kinds.unused_below(tile.saved.view, to.view) { facts.held.push(widget.core.HeldOption { option: option.clone(), why: HELD_BELOW.clone() }) }
+        facts.sibling = .Some(tile.drawn.clone())
+    }
+    facts
+}
+
+/// The rows that a picker for one of its options offers at the hour, or why there are none. `held`: how long that stays so. It names
+/// every row, up to some thousand. Kept by the page while the picker is open and the hours hold.
+pub struct Offers { pub rows: Vec<dash.kinds.Offered>, pub missing: Option<value.missing.Missing> = .None, pub held: record.hour.Held }
+struct HeldOffers { placement: settings.pages.PlacementId, option: str, era: u64, line: u64, stamp: draw.marks.Stamp, offers: Offers }
+priv fn no_offers(why: str) -> Offers { Offers { rows: [], missing: .Some(value.missing.Missing.whole(why)), held: record.hour.Held { from: 1, until: 0 } } }
+/// `track`: the campaign that the widget reads, as the last `read` was given it.
+pub fn Page.offers(mut page: Page, at: u64, option: str, track: Track, campaign: campaign.open.Campaign) -> view Offers from { page } needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if page.is_blank() || at >= page.listed.len() {
+        // The widget has gone while its picker was open.
+        page.offered = Vec.filled(1, HeldOffers { placement: settings.pages.PlacementId { number: 0 }, option: "", era: track.era, line: track.line, stamp: draw.marks.Stamp { bits: 0 }, offers: no_offers(NOT_BUILT) })
+        return page.offered[0].offers
+    }
+    let own = page.at
+    let id = page.leaves[own].tiles[at].id
+    let stamp = page.leaves[own].tiles[at].stamp
+    let hour = page.leaves[own].tiles[at].shown_hour ?? dash.groups.shown_hour(page.leaves[own].tiles[at].drawn.time, track.extent.last, track.extent)
+    let is_kept = page.offered.any({ held => held.placement == id && held.option == option && held.era == track.era && held.line == track.line && held.stamp == stamp && held.offers.held.holds(hour) })
+    if !is_kept {
+        let stands = std.mem.replace(mut page.stands, [])
+        let made = try list_offers(page.leaves[own].tiles[at], mut stands, option, track, campaign, hour)
+        page.stands = stands
+        match move made {
+            .Ok(offers) => page.offered = Vec.filled(1, HeldOffers { placement: id, option: option.clone(), era: track.era, line: track.line, stamp, offers })
+            .Err(why) => fail why
+        }
+    }
+    page.offered[0].offers
+}
+priv fn list_offers(tile: Tile, mut stands: Vec<Stand>, option: str, track: Track, campaign: campaign.open.Campaign, hour: i32) -> Offers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let .Some(at) = tile.view else { return no_offers(NOT_BUILT) }
+    let .Some(options) = lent(tile.options) else { return no_offers(NOT_BUILT) }
+    let .Some(offer) = track.kinds.sheet(at).offer(option) else { return no_offers(settings.pages.UNOFFERED) }
+    match offer.kind {
+        .Row(choices) => list_rows(choices.view(), options, mut stands, track, campaign, hour)?
+        .Rows(choices) => list_rows(choices.view(), options, mut stands, track, campaign, hour)?
+        _ => no_offers(settings.pages.UNOFFERED)
+    }
+}
+priv fn list_rows(choices: views.shared.Choices, options: views.shared.Options, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, hour: i32) -> Offers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let stand = stand_at(mut stands, track, campaign, .Offered, hour)?
+    let .Some(there) = stands[stand].at else { return no_offers(value.body.NOTHING_SHOWN) }
+    // A question of its own, so that nothing on the board is moved by it.
+    let work = views.shared.Work.nothing()
+    let asks = views.shared.Asks.nothing()
+    let question = asks.choices(choices)
+    let answered = try campaign.answers(track.line, hour, asks.questions, mut work.answers)
+    if answered is .Err(why) { return match why { .Gap(gap) => no_offers(gap.reason), .Rewritten(refused) => fail refused } }
+    work.stand_at(facts.all.Places { rows: [question] })
+    let given: view facts.kit.Answer = work.answers.of[question].answer
+    if given.missing is .Some(why) { return Offers { rows: [], missing: .Some(why.clone()), held: given.held.and(stands[stand].own_hours) } }
+    let held = given.held.and(stands[stand].own_hours).and(stands[stand].world.held())
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
+    // Only the rows of the countries that the widget is about are offered, where it is about some: the header's, chosen ones or all.
+    let told = try views.shared.country_scope(options, choices.choose)
+    let scope: views.shared.CountryScope = if told is .Ok(own) { own.clone() } else { .Every }
+    let listed = try views.shared.listed_choices(on, choices, scope, question, mut work)
+    match move listed {
+        .Ok(rows) => Offers { rows: [dash.kinds.Offered { key: row.key.clone(), label: row.label.clone(), art: row.art.clone(), group: row.group.clone() } for row in rows], held }
+        .Err(.Rewritten(why)) => fail why
+        .Err(.Blocked(why)) => no_offers("${why}")
+    }
+}
+
+/// The hover card of the widget under the pointer or with the keyboard, if it has one now. `tip.anchor` is in the window. The pointer
+/// comes first where both have something to say.
+pub struct HoverCard { pub at: u64, pub tip: widget.core.Tooltip }
+pub fn Page.hover_card(mut page: Page, cx: widget.core.Cx) -> Option<HoverCard> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() { return .None }
+    let own = page.at
+    let expanded = page.leaves[own].expanded
+    for is_pointed in [true, false] {
+        for i in 0..page.listed.len() {
+            if page.listed[i].is_hidden || page.listed[i].is_excluded { continue }
+            let pointing: view widget.core.Pointing = page.leaves[own].tiles[i].bodies.own().pointing
+            let has_pointer = pointing.at is .Some(_)
+            if has_pointer != is_pointed || !has_pointer && !pointing.is_focused && pointing.keyed is .None { continue }
+            let keys = if expanded == .Some(page.listed[i].placement) { page.expand_keys.restore.clone() } else { page.expand_keys.expand.clone() }
+            if page.leaves[own].tiles[i].card(keys, cx) is .Some(tip) { return .Some(HoverCard { at: i, tip }) }
+        }
+    }
+    .None
+}
+priv fn Tile.card(mut tile: Tile, keys: Option<str>, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let tip = tile.bodies.card(tile.given, keys, cx)?
+    let (dx, dy) = (tile.spot.x0, tile.spot.y0)
+    tip.anchor = tip.anchor.moved(dx, dy)
+    if tip.hole is .Some(own) { tip.hole = .Some(own.moved(dx, dy)) }
+    if tip.label is .Some(own) { tip.label = .Some(own.moved(dx, dy)) }
+    .Some(tip)
+}
+/// The row under the pointer that opens a window of details, for cards that read more on demand. `detail`: the window's name.
+@derive(Eq)
+pub struct HoveredRow { pub placement: settings.pages.PlacementId, pub detail: str, pub subject: str, pub key: draw.marks.Key, pub hour: i32 }
+pub fn Page.hovered_row(page: Page) -> Option<HoveredRow> {
+    if page.is_blank() { return .None }
+    let id = page.hovered?
+    for tile in page.leaves[page.at].tiles {
+        if tile.id != id || tile.given.data is .None { continue }
+        for table in tile.bodies.tables {
+            let model: view widget.table.Model = table.on_sheet().model
+            let .Some(place) = table.pointed() else { return .None }
+            let .Some(key) = place.row() else { return .None }
+            let .Some(row) = model.place(key) else { return .None }
+            let .Some(detail) = model.rows[row].info.detail else { return .None }
+            return .Some(HoveredRow { placement: id, detail: detail.window.clone(), subject: detail.subject.clone(), key: draw.marks.Key.of(key), hour: model.hour })
+        }
+    }
+    .None
+}
+
+/// Adds the places of the visible widgets to the page's layer of the router, each with `Sense.INNER`. Writes into the list that is
+/// kept; asked in each turn that has inputs.
+pub fn Page.places(page: Page, mut layer: ui.route.Layer) {
+    if page.is_blank() { return }
+    let leaf: view Leaf = page.leaves[page.at]
+    // The keyboard goes through them as they are read. The further views of a stack lie on the box of its widget, so they come after all.
+    for is_pane in [false, true] {
+        for i in page.reading {
+            let tile: view Tile = leaf.tiles[i]
+            if tile.is_hidden || tile.is_excluded || tile.is_pane != is_pane { continue }
+            if leaf.expanded is .Some(_) && !leaf.is_raised(tile) { continue }
+            layer.places.push(ui.route.Place { key: widget_key(tile.id), rect: tile.spot, clip: .Some(page.area.clipped(tile.clip)), sense: ui.route.Sense.INNER })
+        }
+    }
+}
+/// The key of a widget's place, and back.
+pub fn widget_key(placement: settings.pages.PlacementId) -> draw.marks.Key { draw.marks.Key.of(("page widget", placement.number)) }
+pub fn Page.at_key(page: Page, key: draw.marks.Key) -> Option<u64> { page.listed.find_index({ own => widget_key(own.placement) == key }) }
+/// Says the visible widgets, one group each, in the order in which they are read. A widget that was not built since is skipped by
+/// its stamp.
+pub fn Page.say(mut page: Page, kinds: dash.kinds.Kinds, mut spoken: ui.spoken.Page) {
+    if page.is_blank() { return }
+    let own = page.at
+    for n in 0..page.reading.len() {
+        let i = page.reading[n]
+        if page.listed[i].is_hidden || page.listed[i].is_excluded { continue }
+        page.leaves[own].tiles[i].say(page.listed[i], page.area, kinds, mut spoken)
+    }
+}
+priv fn Tile.say(mut tile: Tile, listed: WidgetAt, area: draw.marks.Rect, kinds: dash.kinds.Kinds, mut spoken: ui.spoken.Page) {
+    let (frame, clip) = (tile.spot, listed.rect.clipped(.Some(area)))
+    let (shape, label) = tile.said_as(listed, kinds)
+    let stamp = draw.marks.Stamp.of((tile.bodies.own().kept.sheet.spoken_revision(), (frame.x0, frame.y0, clip.y0), (clip.x1, clip.y1, listed.name.clone())))
+    let itself = window.access.Node { id: window.access.NodeId { number: 0 }, role: .Group, label: listed.name.clone() }
+    // The marks are gathered only where the group is said anew.
+    spoken.group(widget_key(listed.placement), stamp, clip, itself, { mut group =>
+        let marks = tile.spoken()
+        group.sheet(marks, frame, clip, shape, label)
+    })
+}
+/// How its marks are read, and what they are all called.
+priv fn Tile.said_as(tile: Tile, listed: WidgetAt, kinds: dash.kinds.Kinds) -> (Option<ui.spoken.Shape>, str) {
+    let .Some(at) = tile.view else { return (.None, listed.title.clone()) }
+    (shape_of(kinds.sheet(at).family), kinds.title(at).to_owned())
+}
+priv fn Tile.spoken(mut tile: Tile) -> Vec<draw.acts.Spoken> {
+    for table in mut tile.bodies.tables { return table.widget.kept.sheet.spoken() }
+    tile.bodies.widget.kept.sheet.spoken()
+}
+
+/// The map's widget: where its picture goes in the window, cut to the page. Nothing while there is none in sight or another widget
+/// has the whole page.
+@derive(Copy, Eq)
+pub struct MapSpot { pub placement: settings.pages.PlacementId, pub picture: draw.marks.Rect }
+pub fn Page.map_spot(page: Page) -> Option<MapSpot> {
+    if page.is_blank() { return .None }
+    let leaf: view Leaf = page.leaves[page.at]
+    for tile in leaf.tiles {
+        if !tile.is_map || tile.is_preview || tile.lone is .Some(_) || tile.is_hidden { continue }
+        if leaf.expanded is .Some(id) && id != tile.id { return .None }
+        let .Some(body) = tile.bodies.own().whole else { return .None }
+        let picture = body.moved(tile.spot.x0, tile.spot.y0).clipped(.Some(tile.clip ?? tile.spot)).clipped(.Some(page.area))
+        return if picture.is_empty() { .None } else { .Some(MapSpot { placement: tile.id, picture }) }
+    }
+    .None
+}
+/// What the map's widget shows in the place of its picture; `.Picture` while the map is there. The next build draws it.
+pub fn Page.set_map_body(mut page: Page, body: value.body.Body) { if page.map_body != body { page.map_body = body.clone() } }
+
+/// Parts of what is shown that a dataset could not account for, each once with the first hour it was seen at, for the campaign's
+/// diagnostics. Lent, free.
+@derive(Eq)
+pub struct Unaccounted { pub role: settings.campaigns.Role, pub branch: u64, pub dataset: str, pub reason: str, pub hour: i32 }
+pub fn Page.unaccounted(page: Page) -> [Unaccounted] { page.unaccounted }
+/// Notes what the breakdowns that are seen say of parts they could not account for. Looked at only where something was built.
+fn Page.note_unaccounted(mut page: Page) {
+    let own = page.at
+    for n in 0..page.leaves[own].tiles.len() {
+        let (found, hour, reads) = page.leaves[own].tiles[n].unaccounted()
+        let .Some(role) = reads else { continue }
+        let .Some(what) = found else { continue }
+        let (dataset, reason) = what
+        let branch: u64 = 0
+        for field in page.leaves[own].fields { if field.role == role { branch = field.branch } }
+        let known = page.unaccounted.find_index({ held => held.role == role && held.branch == branch && held.dataset == dataset && held.reason == reason })
+        if known is .Some(i) { page.unaccounted[i].hour = std.num.min(page.unaccounted[i].hour, hour) } else { page.unaccounted.push(Unaccounted { role, branch, dataset, reason, hour }) }
+    }
+}
+priv fn Tile.unaccounted(tile: Tile) -> (Option<(str, str)>, i32, Option<settings.campaigns.Role>) { if tile.is_hidden || tile.is_preview || !tile.given.body.shows_picture() { (.None, 0, .None) } else { (tile.bodies.unaccounted(), tile.shown_hour ?? 0, tile.role) } }
+
+/// For a film: widgets that have no figures at this frame's hour, and the hours for which that is so. The film goes on and lists them.
+@derive(Copy, Eq)
+pub struct Absent { pub placement: settings.pages.PlacementId, pub hour: i32, pub first: i32, pub last: i32, pub is_outside: bool }
+/// `hour`: that of the frame.
+pub fn Page.absent(page: Page, hour: i32) -> Vec<Absent> {
+    let out: Vec<Absent> = []
+    if page.is_blank() { return out }
+    for tile in page.leaves[page.at].tiles {
+        if tile.is_hidden || tile.is_map { continue }
+        match tile.given.body {
+            .NotRecorded { span, .. } => if span is .Some(own) { out.push(Absent { placement: tile.id, hour, first: own.first, last: own.last, is_outside: false }) }
+            .OutsideRecording { covers } => { let own = covers ?? value.body.Span { first: hour, last: hour }; out.push(Absent { placement: tile.id, hour, first: own.first, last: own.last, is_outside: true }) }
+            _ => {}
+        }
+    }
+    out
+}
+/// The widgets that show a stand-in for a picture that has not come yet; which one it is the atlas knows, for they have asked it. A frame of a
+/// film is finished only when this is empty.
+pub fn Page.waiting_for_art(page: Page) -> Vec<settings.pages.PlacementId> {
+    let out: Vec<settings.pages.PlacementId> = []
+    if page.is_blank() { return out }
+    for tile in page.leaves[page.at].tiles { if !tile.is_hidden && tile.bodies.own().kept.waits_for_art() { out.push(tile.id) } }
+    out
+}

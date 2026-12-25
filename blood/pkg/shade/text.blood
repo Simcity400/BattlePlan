@@ -1,0 +1,445 @@
+/// The text the shader compiler gets. A shader file, also a mod's, must not make it open files on this computer. And what a stage
+/// never reaches is left out, so that a mod's change elsewhere in a shared file compiles nothing again.
+namespace shade
+
+priv const PROLOGUE: str = "#undef __has_include\n#undef __has_include_next\n#line 1\n"
+priv const REFUSED: str = "Raw_HLSL_includes_are_not_supported"
+
+/// The text as the compiler sees it, without the line ends that a backslash takes away, and where each byte of it stood.
+priv struct Spliced {
+    bytes: Vec<u8>
+    origin: Vec<u64>
+    source: Vec<u8>
+}
+
+/// `text` with every `#include` made harmless, however it is written.
+pub fn without_host_files(text: str) -> str fails { ShaderFault } {
+    let source = std.bytes.of_str(text)
+    if source.contains(0u8) { fail ShaderFault { why: "raw HLSL holding NUL is refused: DXC reads where its comments end differently" } }
+    let spliced = splice_all(source)
+    let replaced: Vec<ByteSpan> = []
+    let at: u64 = 0
+    let line_start = true
+    while at < spliced.bytes.len() {
+        let c = spliced.bytes[at]
+        if c == '\n' || c == '\r' {
+            line_start = true
+            at += 1
+        } else if c == '#' && line_start && byte_at(spliced.bytes, at + 1) != '#' {
+            line_start = false
+            at = spliced.directive(at + 1, mut replaced)?
+        } else if spliced.blank(at) is .Some(after) {
+            at = after
+        } else {
+            line_start = false
+            at = if c == '"' || c == '\'' { literal_end(spliced.bytes, at + 1, c) } else { at + 1 }
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(source.len() + 128)
+    out.push_str(PROLOGUE)
+    let copied: u64 = 0
+    for span in replaced {
+        out.push_bytes(source[copied..spliced.origin[span.start]])
+        out.push_str(REFUSED)
+        copied = spliced.origin[span.end - 1] + 1
+    }
+    out.push_bytes(source[copied..])
+    std.text.from_utf8_lossy(out)
+}
+
+@derive(Copy)
+struct ByteSpan {
+    start: u64
+    end: u64
+}
+
+/// The byte at a place, or 0 behind the end, which no text here holds.
+fn byte_at(bytes: [u8], at: u64) -> u8 { if at < bytes.len() { bytes[at] } else { 0 } }
+fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == 0x0b || c == 0x0c }
+fn ends_line(c: u8) -> bool { c == '\n' || c == '\r' }
+fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+/// How many bytes a backslash and the line end behind it take, or 0.
+priv fn splice(bytes: [u8], at: u64) -> u64 {
+    if byte_at(bytes, at) != '\\' { return 0 }
+    let end = at + 1
+    while is_blank(byte_at(bytes, end)) { end += 1 }
+    let first = byte_at(bytes, end)
+    if !ends_line(first) { return 0 }
+    end += 1
+    if ends_line(byte_at(bytes, end)) && bytes[end] != first { end += 1 }
+    end - at
+}
+
+priv fn splice_all(source: [u8]) -> Spliced {
+    let bytes: Vec<u8> = Vec.with_capacity(source.len())
+    let origin: Vec<u64> = Vec.with_capacity(source.len())
+    let at: u64 = 0
+    while at < source.len() {
+        let length = splice(source, at)
+        if length == 0 {
+            bytes.push(source[at])
+            origin.push(at)
+            at += 1
+        } else {
+            at += length
+        }
+    }
+    Spliced { bytes, origin, source: source.to_vec() }
+}
+
+priv fn line_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && !ends_line(bytes[at]) { at += 1 }
+    std.num.min(at, bytes.len())
+}
+
+/// The end of a quoted text that begins before `from`. A line end ends it too.
+priv fn literal_end(bytes: [u8], from: u64, quote: u8) -> u64 {
+    let at = from
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c == '\\' { at += if ends_line(byte_at(bytes, at + 1)) { 1 } else { 2 } } else if ends_line(c) { return at } else if c == quote { return at + 1 } else { at += 1 }
+    }
+    bytes.len()
+}
+
+priv fn is_hex(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+
+/// The end of what counts as nothing between two words: a blank, a comment, a letter that the compiler does not know.
+priv fn Spliced.blank(text: Spliced, at: u64) -> Option<u64> {
+    let bytes: [u8] = text.bytes
+    let c = bytes[at]
+    if is_blank(c) { return .Some(at + 1) }
+    let next = byte_at(bytes, at + 1)
+    if c == '/' && next == '/' { return .Some(line_end(bytes, at + 2)) }
+    if c == '/' && next == '*' { return .Some(text.comment_end(at + 2)) }
+    if c == '\\' && (next == 'u' || next == 'U') {
+        let digits: u64 = if next == 'u' { 4 } else { 8 }
+        if at + 2 + digits > bytes.len() { return .None }
+        for i in 0..digits { if !is_hex(bytes[at + 2 + i]) { return .None } }
+        return .Some(at + 2 + digits)
+    }
+    if c < 0x80 { return .None }
+    let end = at + 1
+    while end < bytes.len() && bytes[end] & 0xc0 == 0x80 { end += 1 }
+    .Some(end)
+}
+
+/// The end of a comment. A star and a slash end it only when nothing but a line end stood between them.
+priv fn Spliced.comment_end(text: Spliced, from: u64) -> u64 {
+    let at = from
+    while at + 1 < text.bytes.len() {
+        if text.bytes[at] == '*' && text.bytes[at + 1] == '/' {
+            let (before, behind) = (text.origin[at] + 1, text.origin[at + 1])
+            if before == behind || splice(text.source.view_of()[before..behind], 0) == behind - before { return at + 2 }
+        }
+        at += 1
+    }
+    text.bytes.len()
+}
+
+/// Whether a comment opens on this line and ends behind it.
+priv fn Spliced.comment_past_line(text: Spliced, from: u64) -> bool {
+    let at = from
+    while at < text.bytes.len() {
+        let (c, next) = (text.bytes[at], byte_at(text.bytes, at + 1))
+        if ends_line(c) || c == '/' && next == '/' { return false }
+        if c == '"' || c == '\'' {
+            at = literal_end(text.bytes, at + 1, c)
+        } else if c == '/' && next == '*' {
+            let end = text.comment_end(at + 2)
+            if line_end(text.bytes.view_of()[..end], at + 2) < end { return true }
+            at = end
+        } else {
+            at += 1
+        }
+    }
+    false
+}
+
+priv fn Spliced.behind_blanks(text: Spliced, from: u64) -> u64 {
+    let at = from
+    while at < text.bytes.len() && !ends_line(text.bytes[at]) {
+        let .Some(after) = text.blank(at) else { break }
+        at = after
+    }
+    at
+}
+
+priv fn Spliced.word_end(text: Spliced, from: u64) -> u64 {
+    let at = from
+    while is_word(byte_at(text.bytes, at)) || byte_at(text.bytes, at) == '$' { at += 1 }
+    at
+}
+
+/// The rest of a line that the compiler takes as it stands, when nothing on it hides where the text goes on.
+priv fn Spliced.raw_line(text: Spliced, name: str, at: u64) -> u64 fails { ShaderFault } {
+    if text.comment_past_line(at) {
+        fail ShaderFault { why: "a #$name line opens a block comment past it, which DXC reads or not as the line is active or left out by #if, so the raw HLSL's includes cannot be found" }
+    }
+    line_end(text.bytes, at)
+}
+
+/// Reads the word of a line that begins with `#`, notes an `include` and says where to go on.
+priv fn Spliced.directive(text: Spliced, from: u64, mut replaced: Vec<ByteSpan>) -> u64 fails { ShaderFault } {
+    let start = text.behind_blanks(from)
+    let end = text.word_end(start)
+    match std.text.from_utf8_lossy(text.bytes.view_of()[start..end]) {
+        "include" => {
+            replaced.push(ByteSpan { start, end })
+            end
+        }
+        "error" => text.raw_line("error", end)?
+        "warning" => text.raw_line("warning", end)?
+        "pragma" => {
+            let word = text.behind_blanks(end)
+            let after = text.word_end(word)
+            if text.bytes.view_of()[word..after] == std.bytes.of_str("mark") { text.raw_line("pragma mark", after)? } else { word }
+        }
+        _ => end
+    }
+}
+
+/// `text` without comments, blank lines, notes of where a line came from, and functions that `main` can't reach: what a stage
+/// itself is made of. The compiler makes the same words of it. A text with anything that could mean more than it seems to,
+/// such as a quoted text or a line that goes on behind a backslash, comes back as it is.
+pub fn lean(text: str) -> str {
+    let .Some(plain) = plain_text(std.bytes.of_str(text)) else { return text.clone() }
+    let .Some(functions) = functions_of(plain) else { return std.text.from_utf8_lossy(plain) }
+    let out: Vec<u8> = Vec.with_capacity(plain.len())
+    let copied: u64 = 0
+    for own in functions {
+        if own.reached { continue }
+        out.push_bytes(plain.view_of()[copied..own.span.start])
+        copied = own.span.end
+    }
+    out.push_bytes(plain.view_of()[copied..])
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn starts_with(bytes: [u8], at: u64, word: str) -> bool { at + word.len() <= bytes.len() && bytes[at..at + word.len()] == std.bytes.of_str(word) }
+
+/// The text with one blank for each run of blanks and comments, and only lines that hold something.
+priv fn plain_text(source: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(source.len())
+    let at: u64 = 0
+    let line_start = true
+    let gap = false
+    while at < source.len() {
+        let c = source[at]
+        if ends_line(c) {
+            if !line_start { out.push('\n') }
+            line_start = true
+            gap = false
+            at += 1
+        } else if is_blank(c) {
+            gap = true
+            at += 1
+        } else if c == '/' && byte_at(source, at + 1) == '/' {
+            at = line_end(source, at)
+        } else if c == '/' && byte_at(source, at + 1) == '*' {
+            let end = at + 2
+            while end + 1 < source.len() && !(source[end] == '*' && source[end + 1] == '/') { end += 1 }
+            if end + 1 >= source.len() { return .None }
+            // A comment over several lines joins what stands before and behind it into one, which a line that begins with # can't bear.
+            if line_end(source[..end], at) < end && !line_start { return .None }
+            gap = true
+            at = end + 2
+        } else if line_start && starts_with(source, at, "#line ") {
+            at = note_end(source, at)?
+        } else {
+            if c == '"' || c == '\'' || c == '\\' || c >= 0x80 { return .None }
+            if c == '_' && (starts_with(source, at, "__LINE__") || starts_with(source, at, "__FILE__")) { return .None }
+            if gap && !line_start { out.push(' ') }
+            out.push(c)
+            line_start = false
+            gap = false
+            at += 1
+        }
+    }
+    if !line_start { out.push('\n') }
+    .Some(out)
+}
+
+/// The end of a note such as `#line 1 "path"`, when it holds nothing else.
+priv fn note_end(source: [u8], from: u64) -> Option<u64> {
+    let end = line_end(source, from)
+    let quotes: u64 = 0
+    for at in from..end {
+        let c = source[at]
+        if c == '"' { quotes += 1 } else if quotes != 1 && !(is_word(c) || is_blank(c) || c == '#') || c == '\\' { return .None }
+    }
+    if quotes == 0 || quotes == 2 && source[end - 1] == '"' { .Some(end) } else { .None }
+}
+
+priv struct TextFunction {
+    name: str
+    span: ByteSpan
+    /// Whether it must stay: `main` reaches it, or it holds what may matter to others.
+    reached: bool
+}
+
+/// Words that begin something else than a function.
+const NOT_FUNCTIONS: [str; 12] = ["struct", "cbuffer", "tbuffer", "class", "namespace", "typedef", "template", "interface", "enum", "operator", "export", "groupshared"]
+
+/// The functions of a plain text and which of them `main` reaches, or nothing when its braces don't add up.
+priv fn functions_of(text: Vec<u8>) -> Option<Vec<TextFunction>> {
+    let bytes = text.view_of()
+    let macros = macro_names(bytes)
+    let functions: Vec<TextFunction> = []
+    let (depth, begin, at): (u64, u64, u64) = (0, 0, 0)
+    let head: Option<str> = .None
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c == '#' && (at == 0 || bytes[at - 1] == '\n') {
+            at = line_end(bytes, at)
+            // A line of this kind inside the head of a function makes it one we leave alone.
+            if depth == 0 && begin_is_empty(bytes, begin, at) { begin = at }
+            continue
+        }
+        if c == '{' {
+            if depth == 0 { head = function_name(bytes[begin..at], macros) }
+            depth += 1
+        } else if c == '}' {
+            if depth == 0 { return .None }
+            depth -= 1
+            if depth == 0 {
+                if head is .Some(name) {
+                    let span = ByteSpan { start: begin, end: at + 1 }
+                    functions.push(TextFunction { name: name.clone(), span, reached: name == "main" || holds_open_lines(bytes[begin..at + 1]) })
+                }
+                begin = at + 1
+                head = .None
+            }
+        } else if c == ';' && depth == 0 {
+            begin = at + 1
+        }
+        at += 1
+    }
+    if depth != 0 { return .None }
+    mark_reached(bytes, mut functions)
+    .Some(functions)
+}
+
+/// Whether nothing but lines that begin with # stands since `from`.
+priv fn begin_is_empty(bytes: [u8], from: u64, to: u64) -> bool {
+    let at = from
+    while at < to {
+        if bytes[at] == '#' { at = line_end(bytes, at) } else if bytes[at] == '\n' || bytes[at] == ' ' { at += 1 } else { return false }
+    }
+    true
+}
+
+priv fn macro_names(bytes: [u8]) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = line_end(bytes, at)
+        if bytes[at] == '#' {
+            let words = std.text.from_utf8_lossy(bytes[at..end])
+            let from: u64 = 1
+            while from < words.len() && !is_word(words.byte(from)) { from += 1 }
+            if starts_with(bytes, at + from, "define ") {
+                let (start, stop) = (at + from + 7, at + from + 7)
+                while is_word(byte_at(bytes, stop)) { stop += 1 }
+                let _ = out.insert(std.text.from_utf8_lossy(bytes[start..stop]))
+            }
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// The name of the function that a head such as `static float3 Name( float x ) : COLOR` begins, when it is as plain as that.
+priv fn function_name(head: [u8], macros: Set<str>) -> Option<str> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < head.len() && head[at] != '(' {
+        if is_word(head[at]) {
+            let from = at
+            while at < head.len() && is_word(head[at]) { at += 1 }
+            words.push(std.text.from_utf8_lossy(head[from..at]))
+        } else if head[at] == ' ' || head[at] == '\n' {
+            at += 1
+        } else {
+            return .None
+        }
+    }
+    if words.len() < 2 || at >= head.len() { return .None }
+    for word in words { if macros.contains(word) || std.slice.any(NOT_FUNCTIONS, { own => own == word }) { return .None } }
+    // The parameters, and behind them at most what the result means.
+    let depth: u64 = 0
+    while at < head.len() {
+        let c = head[at]
+        if c == '(' { depth += 1 } else if c == ')' {
+            if depth == 0 { return .None }
+            depth -= 1
+        } else if c == '=' || c == '#' || depth == 0 && !(is_word(c) || c == ' ' || c == '\n' || c == ':') { return .None }
+        at += 1
+    }
+    if depth == 0 { .Some(words[words.len() - 1].clone()) } else { .None }
+}
+
+/// Whether a function holds lines for the preprocessor that mean something behind it as well.
+priv fn holds_open_lines(body: [u8]) -> bool {
+    let depth: u64 = 0
+    let at: u64 = 0
+    while at < body.len() {
+        let end = line_end(body, at)
+        if body[at] == '#' {
+            let from = at + 1
+            while from < end && !is_word(body[from]) { from += 1 }
+            if starts_with(body, from, "if") { depth += 1 } else if starts_with(body, from, "endif") {
+                if depth == 0 { return true }
+                depth -= 1
+            } else if starts_with(body, from, "el") {
+                if depth == 0 { return true }
+            } else {
+                return true
+            }
+        }
+        at = end + 1
+    }
+    depth != 0
+}
+
+/// Follows the names of functions from `main` and from everything that is no function. A name counts wherever it stands, and all
+/// functions of one name count together, so that too much stays rather than too little.
+priv fn mark_reached(bytes: [u8], mut functions: Vec<TextFunction>) {
+    let named: Map<str, Vec<u64>> = Map.new()
+    for i in 0..functions.len() {
+        let places = named.remove(functions[i].name) ?? []
+        places.push(i)
+        named.insert(functions[i].name.clone(), places)
+    }
+    let todo: Vec<ByteSpan> = []
+    let from: u64 = 0
+    for own in functions {
+        todo.push(ByteSpan { start: from, end: own.span.start })
+        from = own.span.end
+        if own.reached { todo.push(own.span) }
+    }
+    todo.push(ByteSpan { start: from, end: bytes.len() })
+    while todo.len() > 0 {
+        let span = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let at = span.start
+        while at < span.end {
+            if !is_word(bytes[at]) {
+                at += 1
+                continue
+            }
+            let start = at
+            while at < span.end && is_word(bytes[at]) { at += 1 }
+            let word = std.text.from_utf8_lossy(bytes[start..at])
+            if named.lookup(word) is .Some(places) {
+                for i in places {
+                    if functions[i].reached { continue }
+                    functions[i].reached = true
+                    todo.push(functions[i].span)
+                }
+            }
+        }
+    }
+}

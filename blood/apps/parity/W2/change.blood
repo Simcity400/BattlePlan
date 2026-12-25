@@ -14,7 +14,20 @@ priv fn like_next(next: Option<widget.table.Model>) -> Option<widget.table.Model
 /// The same rows, found by their keys again.
 priv fn put_rows_right(mut model: widget.table.Model) { model = like(model) }
 priv fn other_text(own: Option<str>, words: str) -> Option<str> { if own is .None { .Some(words.clone()) } else { .None } }
-priv const CHANGES: u64 = 66
+priv const CHANGES: u64 = 69
+/// Another figure that is written with the same signs: each digit is another one, but a 0 stays.
+priv fn other_digits(x: value.number.Fixed) -> value.number.Fixed {
+    let n = (try x.units().to_i64()).ok() ?? 0
+    if n == 0 || n > 1_000_000_000_000_000 || n < -1_000_000_000_000_000 { return x }
+    let (rest, place, out): (i64, i64, i64) = (if n < 0 { -n } else { n }, 1, 0)
+    while rest > 0 {
+        let digit = rest % 10
+        if digit > 0 { out += (digit % 9 + 1) * place }
+        place *= 10
+        rest /= 10
+    }
+    (try value.number.Fixed.from_i64(if n < 0 { -out } else { out }, x.scale())).ok() ?? x
+}
 /// Changes one thing and says which; "" when there was nothing to change.
 priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
     let why = value.Reason.of("Not in this recording")
@@ -40,7 +53,7 @@ priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
                 model.spec.summary = if model.spec.summary is .None { .Some(widget.table.Summary { first: model.hour - 900, last: model.hour, unit: "losses", total: .Known(value.number.Fixed.integer(5000)), parts: [widget.table.SummaryPart { label: "Combat", paint: .Series(3), amount: .Known(value.number.Fixed.integer(1000)) }, widget.table.SummaryPart { label: "Attrition", paint: .Series(4), amount: .Known(value.number.Fixed.integer(700)) }] }) } else { .None }
                 return "summary"
             }
-            15 => { model.spec.paged = if model.spec.paged is .None { .Some(widget.table.Paged { newer: 7, older: 3 }) } else { .None }; return "paged" }
+            15 => { model.spec.paged = if model.spec.paged is .None { widget.table.Paged.of(7, 3) } else { .None }; return "paged" }
             16 => { if model.spec.groups.is_empty() { return "" }; model.spec.groups[0].label = .Known(value.Text.of("Another Group") ?? value.Text.of("x") ?? { return "" }); return "group label" }
             17 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].title = .Known(value.Text.of("Another Pane") ?? { return "" }); return "pane title" }
             18 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].art = if model.spec.panes[0].art is .None { .Some(value.Art.of("flag-chain/1/p5", "GER")) } else { .None }; return "pane art" }
@@ -91,7 +104,7 @@ priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
         54 => { if model.spec.panes.is_empty() { return "" }; model.rows[r].info.pane = if model.rows[r].info.pane is .None { .Some(model.spec.panes.len() - 1) } else { .None }; "row pane" }
         55 => {
             // A figure with a format of its own in one row, which the others with it are written like.
-            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Figure(boxed) { let own = boxed.get(); own.amount = .Known(value.number.Fixed.from_i64(123_456_789, 2) catch { _ => return "" }); own.format = .Some(.Decimal1); model.rows[r].cells[i] = .Figure(Box.new(own)); return "own format" } }
+            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Figure(boxed) { let own = boxed.get(); own.amount = .Known((try value.number.Fixed.from_i64(123_456_789, 2)).ok() ?? value.number.Fixed.ZERO); own.format = .Some(.Decimal1); model.rows[r].cells[i] = .Figure(Box.new(own)); return "own format" } }
             ""
         }
         56 => {
@@ -129,6 +142,27 @@ priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
             let one_in: u64 = if which == 63 { 3 } else { 12 }
             for row in 0..model.rows.len() { for i in 0..model.columns.len() { if model.columns[i].kind.holds_figures() && d.below(one_in) == 0 { model.rows[row].cells[i] = .Amount(an_amount(mut d)) } } }
             "many figures"
+        }
+        66 => {
+            for row in 0..model.rows.len() { for i in 0..model.columns.len() { if model.rows[row].cells[i] is .Amount(.Known(x)) { if d.below(3) > 0 { model.rows[row].cells[i] = .Amount(.Known(other_digits(x))) } } } }
+            "other digits"
+        }
+        68 => {
+            // A row that belongs below another one, also in a log.
+            let o = d.below(model.rows.len())
+            let (own, above) = (model.rows[r].info.clone(), model.rows[o].info.clone())
+            if o == r || own.is_branch || own.is_total || own.parent is .Some(_) || above.is_total || above.parent is .Some(_) { return "" }
+            model.rows[r].info.parent = .Some(model.rows[o].key.clone())
+            model.rows[o].info.is_branch = true
+            "a row below another"
+        }
+        67 => {
+            let other: value.Value<value.Text> = .Known(value.Text.of("${if d.below(2) == 0 { "Another" } else { "The Second" }} ${d.below(40)}") ?? { return "" })
+            let now: Option<widget.table.Cell> = .None
+            if model.rows[r].cells[c] is .Text { note, .. } { now = .Some(.Text { text: other.clone(), note: note.clone() }) }
+            if model.rows[r].cells[c] is .Who(boxed) { let own = boxed.get(); own.name = other.clone(); now = .Some(.Who(Box.new(own))) }
+            if now is .Some(cell) { model.rows[r].cells[c] = cell.clone(); return "another name" }
+            ""
         }
         _ => {
             // A new row like another one, at a place of its own.

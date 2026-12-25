@@ -1,0 +1,69 @@
+/// Countries over the hours of a line, out of looks that are written here.
+namespace campaign.content
+
+fn look_named(name: str, red: u8) -> facts.rules.Identity { facts.rules.Identity { name: value.text_or(.Some(name.clone()), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red, green: 0, blue: 0 }), art: .None } }
+/// SPR is one country to hour 10 and two from hour 20 on; the slot of the second was free before. Hours 31 to 39 were not recorded.
+fn spain() -> Countries {
+    let segments: Vec<Segment> = [
+        Segment { holder: 5, first: 0, last: 10, behind: .Country(0) }, Segment { holder: 5, first: 11, last: 30, behind: .Country(1) }
+        Segment { holder: 90, first: 0, last: 19, behind: .Vacant }, Segment { holder: 90, first: 20, last: 30, behind: .Country(2) }, Segment { holder: 90, first: 40, last: 50, behind: .Country(2) }
+    ]
+    laid_out([look_named("Spain", 1), look_named("Republican Spain", 2), look_named("Nationalist Spain", 3)], ["SPR"], segments, [(0, 30), (40, 50)])
+}
+/// The holder's number, the look's, and its first and last hour.
+fn time(number: u32, look: u32, first: i32, last: i32) -> LookTime { LookTime { number, slot: 7, first, last, look } }
+fn said(look: facts.rules.Identity) -> str { match look.name { .Known(text) => text.text().to_owned(), .Part { value: text, reason, .. } => "${text.text()}: ${reason.text()}", .Absent { reason, .. } => reason.text().to_owned() } }
+
+test "a tag names its country, unless two have it or nobody" {
+    let all = spain()
+    assert said(all.at("SPR", .None, 5)) == "Spain" && said(all.at("SPR", .None, 15)) == "Republican Spain"
+    assert said(all.at("SPR", .None, 25)) == "SPR: $AMBIGUOUS" && said(all.at("SPR", .Some(90), 25)) == "Nationalist Spain" && said(all.at("SPR", .Some(5), 25)) == "Republican Spain"
+    assert said(all.at("SPR", .Some(90), 5)) == VACANT && said(all.at("SPR", .Some(7), 5)) == "SPR: $NO_TAG" && said(all.at("ITA", .None, 5)) == "ITA: $NO_TAG"
+    assert said(all.at("SPR", .None, 35)) == "SPR: $NOT_COVERED" && said(all.at("SPR", .Some(5), 45)) == "SPR: $NOT_THEN"
+    assert said(Countries.unknown("No file").at("SPR", .None, 5)) == "SPR: No file" && all.len() == 1
+}
+test "the hours are told in which no country looks another way" {
+    let all = spain()
+    assert all.held(5) == (record.hour.Held { from: 0, until: 11 }) && all.held(25) == (record.hour.Held { from: 20, until: 31 }) && all.held(60) == (record.hour.Held { from: 51, until: std.i32.MAX })
+    assert all.held(-3).from == std.i32.MIN && all.held(-3).until == 0
+    assert all.next_change(5, 30) == .Some(11) && all.next_change(11, 19) is .None && all.next_change(30, 30) is .None && Countries.unknown("").held(5) == record.hour.Held.EVER
+}
+test "a slot is followed to the hour in which it is taken, given up or renamed" {
+    let all = spain()
+    assert all.first_stood("SPR", .Some(90), 0, 30) == .Some(20) && all.first_stood("SPR", .Some(90), 0, 19) is .None && all.first_stood("SPR", .Some(90), 25, 30) == .Some(25)
+    assert all.first_stood("SPR", .None, 3, 30) == .Some(3) && all.first_stood("ITA", .None, 3, 30) == .Some(3) && all.first_stood("SPR", .Some(5), -5, 30) == .Some(-5)
+    assert all.vacancy_after("SPR", 5, 0, 60) is .None && all.vacancy_after("SPR", 90, -1, 60) == .Some(0) && all.vacancy_after("ITA", 5, 0, 60) is .None
+    assert all.appearance_after("SPR", 5, 0, 60) == .Some(11) && all.appearance_after("SPR", 5, 11, 60) == .Some(31) && all.appearance_after("SPR", 5, 11, 30) is .None
+    assert all.appearance_after("SPR", 90, 32, 60) == .Some(40) && all.appearance_after("SPR", 90, 55, 60) is .None
+}
+test "a look that overlaps another of its holder gives way to the one of the lower number" {
+    let looks: std.BTreeMap<u32, HeldLook> = std.BTreeMap.new()
+    for (number, id) in [(1u32, 40u32), (2u32, 30u32)] {
+        let look = record.derive.names.Look { slot: 7, id, colour: .None, chain: [], built: .None, flag: record.derive.names.FlagInputs { appearance: .None, ruling: .None, group: .None } }
+        looks.insert(number, HeldLook { raw: [], look })
+    }
+    let told = one_look_each([time(9, 1, 0, 10), time(9, 2, 5, 20), time(3, 1, 0, 4)], looks)
+    assert told == [time(3, 1, 0, 4), time(9, 1, 0, 4), time(9, 2, 5, 20)]
+    let apart = one_look_each([time(9, 2, 5, 20), time(9, 1, 0, 4)], looks)
+    assert apart == [time(9, 1, 0, 4), time(9, 2, 5, 20)]
+}
+test "hours that nobody knows are left out, and hours that touch are one" {
+    let known: Vec<(i32, i32)> = []
+    add_known(0, 20, [(5, 7), (-3, 1), (30, 40)], mut known)
+    assert known == [(2, 4), (8, 20)]
+    known.clear()
+    add_known(0, 20, [(0, 20)], mut known)
+    assert known.is_empty()
+    assert settled([(8, 9), (0, 3), (4, 5), (9, 12)]) == [(0, 5), (8, 12)]
+}
+test "a row is there from its birth to the hour before its end" {
+    let open = Open { since: [], spans: [] }
+    open.set(1, true, 0)
+    open.set(1, false, 4)
+    open.set(1, true, 4)
+    open.set(3, false, 5)
+    open.set(1, false, 9)
+    open.set(0, true, 7)
+    open.end(10)
+    assert open.spans == [[(7, 10)], [(0, 8)]]
+}

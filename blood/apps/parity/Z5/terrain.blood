@@ -98,7 +98,7 @@ priv fn address_word(word: str) -> str fails { UnknownWord } {
     }
 }
 
-priv fn sampler_state(sampler: shade.EffectSampler) -> SamplerState fails { UnknownWord } {
+priv fn sampler_state(sampler: EffectSampler) -> SamplerState fails { UnknownWord } {
     if sampler.mag == "anisotropic" || sampler.min == "anisotropic" || sampler.mip == "anisotropic" { fail UnknownWord { word: "anisotropic" } }
     let white = sampler.name == "ShadowMap" || sampler.name == "LightIndexMap"
     SamplerState {
@@ -339,7 +339,7 @@ priv fn count_bindings(mut frame: Frame) {
 
 /// Adds the terrain's textures and samplers, slot by slot, and their two groups. Answers how the shader sees them.
 priv fn terrain_bindings(mut frame: Frame, game: str, snow_and_mud: Picture) -> Vec<Vec<Slot>> needs { std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError, std.Malformed, BadFile, NotFound, UnknownWord } {
-    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let effect = Effect.load(game, TERRAIN_SHADER)?
     let (textures, samplers): (Vec<Entry>, Vec<Entry>) = ([], [])
     let (texture_slots, sampler_slots): (Vec<Slot>, Vec<Slot>) = ([], [])
     for read in READ_SLOTS {

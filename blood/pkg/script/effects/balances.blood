@@ -1,0 +1,149 @@
+/// Effects on a country's balance of power.
+namespace script.effects
+
+priv fn balance_word(fields: [content.parser.Item], name: str) -> Vec<u8> { content.parser.c_string(scalar_field(fields, name) ?? b"").to_vec() }
+
+priv fn Telling.balances(telling: Telling, mut w: Work) -> view content.politics.power_balance.Database from { telling } fails { content.Refused } { w.need(.PowerBalances, telling.lent.content.power_balances)? }
+priv fn Telling.balance_definition(telling: Telling, mut w: Work, id: [u8]) -> view content.politics.power_balance.Definition from { telling } fails { content.Refused } {
+    telling.proven(mut w, "power balances", id)?
+    if telling.balances(mut w)?.definition(id) is .Some(own) { own } else { fail refused("balance ${lossy(id)} is absent from content") }
+}
+/// The balance that the country belongs to: the first, if there are several.
+priv fn Telling.current_balance(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.politics.PowerBalanceRow> from { telling } fails { content.Refused } {
+    let country = current_country(scopes)?
+    let rows = telling.texts.rows()
+    telling.whole(mut w, .PowerBalanceMembers)?
+    let first: Option<u32> = .None
+    for member in rows.power_balance_members {
+        let .Some(slot) = telling.slot(mut w, member.country) else { fail refused("country links lacks balance member ${member.country}") }
+        if slot == country { first = .Some(if first is .Some(known) { std.num.min(known, member.record) } else { member.record }) }
+    }
+    telling.whole(mut w, .PowerBalances)?
+    let .Some(record) = first else { return .None }
+    if script.triggers.at_number(rows.power_balances, record) is .Some(at) { .Some(rows.power_balances[at]) } else { fail refused("power balances lacks member record $record") }
+}
+priv fn Telling.balance_named(telling: Telling, mut w: Work, id: [u8]) -> Option<view record.tables.domains.politics.PowerBalanceRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .PowerBalances)?
+    let rows = telling.texts.rows().power_balances
+    for at in 0..rows.len() { if content.parser.same_word(rows[at].balance, id) { return .Some(rows[at]) } }
+    .None
+}
+priv fn Telling.balance_name(telling: Telling, mut w: Work, key: [u8]) -> str fails { content.Refused } { if key.is_empty() { "" } else { telling.localised(mut w, key, [], script.triggers.Scopes.empty(), true)? } }
+/// What a side is called, if the balance has it.
+priv fn Telling.side_name(telling: Telling, mut w: Work, definition: content.politics.power_balance.Definition, id: [u8]) -> str fails { content.Refused } {
+    for side in definition.sides { if content.parser.same_word(side, id) { return telling.balance_name(mut w, side)? } }
+    ""
+}
+
+fn Telling.balance_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let definition = telling.balance_definition(mut w, balance_word(children(item), "id"))?
+    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item), "modifier")?)?
+    let name = if key is .Some(own) { telling.localised(mut w, own, [], scopes, false)? } else { "" }
+    let balance = telling.balance_name(mut w, definition.id)?
+    let description = telling.modifier_lines(mut w, modifiers, "", Listing.every())?
+    telling.native(mut w, if remove { "EFFECT_REMOVE_POWER_BALANCE_MODIFIER" } else { "EFFECT_ADD_POWER_BALANCE_MODIFIER" }, [("MODIFIER", .Text(name)), ("POWER_BALANCE", .Text(balance)), ("DESC", .Text(description))], scopes, true)?
+}
+fn Telling.balance_remove(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(current) = telling.current_balance(mut w, scopes)? else { return "" }
+    if !content.parser.same_word(balance_word(children(item), "id"), current.balance) { return "" }
+    telling.balance_gone(mut w, current.balance, scopes)?
+}
+priv fn Telling.balance_gone(telling: Telling, mut w: Work, id: [u8], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let definition = telling.balance_definition(mut w, id)?
+    let name = telling.balance_name(mut w, definition.id)?
+    telling.native_line(mut w, "EFFECT_REMOVE_POWER_BALANCE", [("POWER_BALANCE", .Text(name))], scopes, true)?
+}
+
+fn Telling.balance_set(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let definition = telling.balance_definition(mut w, balance_word(fields, "id"))?
+    let current = telling.current_balance(mut w, scopes)?
+    let left = balance_word(fields, "left_side")
+    let right = balance_word(fields, "right_side")
+    let existing = telling.balance_named(mut w, definition.id)?
+    if left.is_empty() { left = if existing is .Some(row) { row.left.clone() } else { definition.left.clone() } }
+    if right.is_empty() { right = if existing is .Some(row) { row.right.clone() } else { definition.right.clone() } }
+    let defaults = says_yes(fields, "set_default")
+    let explicit = field(fields, "set_value")
+    let value: i64 = if explicit is .Some(own) { content.script.modifiers.stored(own) } else if defaults { definition.initial_value } else { 0 }
+    let trend = telling.side_name(mut w, definition, if value < 0 { left } else { right })?
+    let balance = telling.balance_name(mut w, definition.id)?
+    let out = ""
+    let same: Option<view record.tables.domains.politics.PowerBalanceRow> = if current is .Some(row) && content.parser.same_word(row.balance, definition.id) { .Some(row) } else { .None }
+    let .Some(own) = same else {
+        if current is .Some(row) { out.push(telling.balance_gone(mut w, row.balance, scopes)?) }
+        let first = telling.side_name(mut w, definition, left)?
+        let second = telling.side_name(mut w, definition, right)?
+        out.push(telling.native_line(mut w, "EFFECT_ADD_POWER_BALANCE", [
+            ("POWER_BALANCE", .Text(balance)), ("SIDE1", .Text(first)), ("SIDE2", .Text(second)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64())), ("TRENDING_SIDE", .Text(trend))
+        ], scopes, true)?)
+        return out
+    }
+    for side in 0..2u64 {
+        let old: [u8] = if side == 0 { own.left } else { own.right }
+        let new: [u8] = if side == 0 { left } else { right }
+        if content.parser.same_word(old, new) { continue }
+        if old.is_empty() && std.slice.any(definition.sides, { one => one.is_empty() }) { fail refused("power balances lacks the valid/null identity of an unnamed current side") }
+        if !old.is_empty() {
+            let name = telling.side_name(mut w, definition, old)?
+            out.push(telling.native_line(mut w, "EFFECT_REMOVE_POWER_BALANCE_SIDE", [("SIDE", .Text(name)), ("POWER_BALANCE", .Text(balance.clone()))], scopes, true)?)
+        }
+        let name = telling.side_name(mut w, definition, new)?
+        out.push(telling.native_line(mut w, "EFFECT_ADD_POWER_BALANCE_SIDE", [("SIDE", .Text(name)), ("POWER_BALANCE", .Text(balance.clone()))], scopes, true)?)
+    }
+    if explicit is .Some(_) || defaults {
+        out.push(telling.native_line(mut w, "EFFECT_SET_POWER_BALANCE_VALUE", [("POWER_BALANCE", .Text(balance)), ("VALUE", .Fixed5(value.unsigned_abs().to_i64())), ("TRENDING_SIDE", .Text(trend))], scopes, true)?)
+    }
+    out
+}
+
+fn Telling.balance_value(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let definition = telling.balance_definition(mut w, balance_word(fields, "id"))?
+    let current = telling.balance_named(mut w, definition.id)?
+    let left: [u8] = if current is .Some(row) { row.left } else { definition.left }
+    let right: [u8] = if current is .Some(row) { row.right } else { definition.right }
+    let value: i64 = if field(fields, "value") is .Some(own) { content.script.modifiers.stored(own) } else { 0 }
+    let before: i64 = if current is .Some(row) { row.value_raw } else { 0 }
+    let predicted = std.num.max(std.num.min(before.wrapping_add(value), 100_000), -100_000)
+    let explicit = balance_word(fields, "tooltip_side")
+    let told: [u8] = if !explicit.is_empty() { explicit } else if value < 0 { left } else { right }
+    let side = telling.side_name(mut w, definition, told)?
+    let predicted_side = telling.side_name(mut w, definition, if predicted < 0 { left } else { right })?
+    let trend = if value == 0 { "" } else if value < 0 { "\u{13}BoP_left_texticon " } else { "\u{13}BoP_right_texticon " }
+    let balance = telling.balance_name(mut w, definition.id)?
+    let out = telling.native(mut w, "EFFECT_ADD_POWER_BALANCE_VALUE", [
+        ("POWER_BALANCE", .Text(balance.clone())), ("TREND", .Text(trend.clone())), ("PERCENT", .Fixed5(value.unsigned_abs().to_i64())), ("SIDE", .Text(side)), ("PREDICTED_VALUE", .Fixed5(predicted.unsigned_abs().to_i64()))
+        ("PREDICTED_SIDE", .Text(predicted_side))
+    ], scopes, true)?
+    let .Some(row) = current else { return out }
+    let .Some(selected) = telling.range_at(mut w, definition.id, row.ordinal, predicted)? else { return out }
+    if content.parser.same_word(selected.id, row.active_range) { return out }
+    let old = telling.balances(mut w)?.range(definition.id, row.active_range)?
+    let range = telling.localised(mut w, selected.id, [], scopes, true)?
+    while !out.ends_with("\n\n") { out.push("\n") }
+    out.push(telling.native(mut w, "EFFECT_POWER_BALANCE_VALUE_MOVED", [("POWER_BALANCE", .Text(balance)), ("TREND", .Text(trend)), ("RANGE", .Text(range))], scopes, true)?)
+    newline(mut out)
+    let change = content.script.modifiers.Modifiers.default()
+    if old is .Some(gone) { add_range(mut change, gone.modifiers, -100_000)? }
+    add_range(mut change, selected.modifiers, 100_000)?
+    out.push(telling.modifier_lines(mut w, change, "", Listing { plus: true, ..Listing.every() })?)
+    newline(mut out)
+    out
+}
+priv fn add_range(mut change: content.script.modifiers.Modifiers, source: content.script.modifiers.Modifiers, scale: i64) fails { content.Refused } {
+    if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    for modifier in source.values { add_value(mut change.values, modifier, modifier.value.wrapping_mul(scale) / 100_000) }
+}
+/// The recorded range of the balance that the value lies in.
+priv fn Telling.range_at(telling: Telling, mut w: Work, balance: [u8], record: u32, value: i64) -> Option<view content.politics.power_balance.Range> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .PowerBalanceRanges)?
+    let rows = telling.lent.operands.power_balance_ranges
+    let selected: Option<view content.politics.power_balance.Range> = .None
+    let (start, end) = script.triggers.span(rows, script.triggers.pair(record, 0), script.triggers.pair(record, std.u32.MAX))
+    for at in start..end {
+        let .Some(range) = telling.balances(mut w)?.range(balance, rows[at].identity)? else { fail refused("power balance ranges has an unnamed runtime range; range identity is unrecorded") }
+        if range.min < value && value < range.max { selected = .Some(range) }
+    }
+    selected
+}

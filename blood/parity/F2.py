@@ -1,21 +1,23 @@
 import collections
 import json
 import pathlib
+import re
 import sys
 
+START = re.compile(r"# \d|\? -?\d|missing |refused |\d+\t")
 GAME_TEXT = "notRecorded|localisation "
 FIGURES = {7: 100_000, 9: 1, 10: 100_000, 11: 100_000}
 
 
-def blocks(path):
+def blocks(path, empty=False):
     name, hour, rows = None, None, []
-    for line in path.read_text(encoding="utf-8").split("\n"):
+    for line in path.read_text(encoding="utf-8").removesuffix("\n").split("\n"):
         if line.startswith("@ "):
             if name:
                 yield name, hour, rows
             name, hour = line[2:].rsplit(" ", 1)
             rows = []
-        elif line:
+        elif line or empty and rows:
             rows.append(line)
     if name:
         yield name, hour, rows
@@ -106,7 +108,7 @@ def rust_log(path):
         lines.append(f"# {row['position']} {row['id']} {row['born']} {amended}")
         lines.append(line_of(row["cells"], reasons, False))
         lines += [line_of(child["cells"], reasons, True) for child in row["children"]]
-    return lines
+    return [line.replace("\n", "\\n") for line in lines]
 
 
 def same_line(own, other):
@@ -119,10 +121,20 @@ def same_line(own, other):
     return no_option or right[8] == "chosen" and "|" not in left[8]
 
 
+def whole_lines(rows):
+    lines = []
+    for row in rows:
+        if START.match(row) or not lines:
+            lines.append(row)
+        else:
+            lines[-1] += "\\n" + row
+    return lines
+
+
 def logs(ours, kept):
     hours, rows, wrong, gaps = 0, 0, 0, collections.Counter()
-    for name, hour, lines in blocks(ours):
-        theirs = rust_log(kept / name / f"{hour}.json")
+    for name, hour, lines in blocks(ours, True):
+        lines, theirs = whole_lines(lines), rust_log(kept / name / f"{hour}.json")
         hours += 1
         own, other = {line for line in lines if line.startswith("? ")}, {line for line in theirs if line.startswith("? ")}
         gaps.update(f"{name} ours alone: {line}" for line in own - other)

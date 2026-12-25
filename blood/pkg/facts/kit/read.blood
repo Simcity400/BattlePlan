@@ -136,7 +136,7 @@ priv fn Tables.find_start(mut tables: Tables, on: record.file.Recording, kept: r
     let before = Tables.none()
     let _ = before.read_due(on, kept, wanted([CAMPAIGN_START]), record.file.RunHour { run: at.run, hour })?
     let campaign: view TableAt = before.at(CAMPAIGN)
-    if campaign.find(0, 0) is .Some(row) { tables.start = campaign.small_number(CAMPAIGN_START, row) }
+    if campaign.complete() && campaign.find(0, 0) is .Some(row) { tables.start = campaign.small_number(CAMPAIGN_START, row) }
     if before.lacks([CAMPAIGN_START]) && !tables.lacks([CAMPAIGN_START]) { tables.lost.push(Lost { field: CAMPAIGN_START, again: true }) }
 }
 /// For what is to be looked at again when it is asked the next time, also at the same hour.

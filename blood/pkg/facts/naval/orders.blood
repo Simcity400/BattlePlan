@@ -1,0 +1,278 @@
+/// A country's standing naval orders at an hour, for its window: fleets, task forces with their orders and ships, and the ports that repair.
+///
+/// It is no dataset: the Rust app's `naval.management` lists all countries, and only this window reads it. So only the asked country is worked
+/// out here, once when the window opens and again when one of its tables moves.
+namespace facts.naval
+
+pub struct NavyOrders {
+    /// Dockyards that repair ships, and the most that may.
+    pub used: value.Value<value.number.Fixed>
+    pub limit: value.Value<value.number.Fixed>
+    pub fleets: Vec<NavyFleet>
+    pub forces: Vec<NavyForce>
+    pub ports: Vec<NavyPort>
+    /// Why the fleets, the task forces and the ports are not all listed; nothing where they are.
+    pub fleets_missing: Option<value.missing.Missing>
+    pub forces_missing: Option<value.missing.Missing>
+    pub ports_missing: Option<value.missing.Missing>
+}
+pub struct NavyFleet { pub id: u64, pub name: value.Value<value.Text>, pub home: value.Value<value.Text> }
+/// `repairs_at`, `rejoins`: nothing while there is no such order. `design`, `after_repair`: nothing where the order is not to refit.
+pub struct NavyForce {
+    pub id: u64
+    pub fleet: Option<u64>
+    pub name: value.Value<value.Text>
+    pub ships: value.Value<value.number.Fixed>
+    pub mission: value.Value<value.Text>
+    pub engagement: value.Value<value.Text>
+    pub policy: value.Value<value.Text>
+    pub repairs_at: Option<value.Value<value.Text>>
+    pub rejoins: Option<value.Value<value.Text>>
+    pub design: Option<value.Value<value.Text>>
+    pub after_repair: Option<value.Value<value.Text>>
+    pub splits_for_repair: bool
+    pub reinforces: bool
+    pub classes: Vec<NavyClass>
+    pub refits: Vec<NavyRefit>
+}
+/// `token`: the game's word for the class, by which `naval.navy-classes` calls its part; empty where none was recorded.
+pub struct NavyClass { pub token: str, pub name: value.Value<value.Text>, pub ships: value.Value<value.number.Fixed> }
+/// A ship on a refit line, with the line's work done and its cost, in IC.
+pub struct NavyRefit { pub ship: value.Value<value.Text>, pub design: value.Value<value.Text>, pub done: value.Value<value.number.Fixed>, pub cost: value.Value<value.number.Fixed> }
+pub struct NavyPort { pub name: value.Value<value.Text>, pub dockyards: value.Value<value.number.Fixed>, pub queue: Vec<NavyRepair> }
+pub struct NavyRepair { pub ship: value.Value<value.Text>, pub hull: value.Value<value.number.Fixed>, pub maximum: value.Value<value.number.Fixed> }
+
+const FLEET_OWNER: facts.kit.Field = facts.kit.FLEETS.field("owner")
+const FLEET_HOME: facts.kit.Field = facts.kit.FLEETS.field("home_base")
+const FORCE_OWNER: facts.kit.Field = facts.kit.TASK_FORCES.field("roster_owner")
+const FORCE_MISSION: facts.kit.Field = facts.kit.TASK_FORCES.field("mission")
+const FORCE_ENGAGEMENT: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("engagement_rule")
+const FORCE_SPLITS: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("repair_split")
+const FORCE_REPAIRS_AT: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("repair_target")
+const FORCE_REINFORCES: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("auto_reinforcement")
+const FORCE_REFITS_TO: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("refit_variant")
+const FORCE_REFITS_AFTER: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("refit_after_repair")
+const FORCE_REJOINS: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("merge_after_repair")
+const PART_CLASS: facts.kit.Field = facts.kit.NAVAL_TASK_FORCE_COMPOSITION.field("sub_unit")
+const PART_AMOUNT: facts.kit.Field = facts.kit.NAVAL_TASK_FORCE_COMPOSITION.field("amount")
+priv const FORCE_ORDER_READS: [facts.kit.Field; 16] = [FLEET_OWNER, FLEET_HOME, FLEET_NAME, FORCE_OWNER, FORCE_FLEET, FORCE_MISSION, FORCE_ENGAGEMENT, FORCE_SPLITS, FORCE_REPAIRS_AT, FORCE_REINFORCES, FORCE_REFITS_TO, FORCE_REFITS_AFTER, FORCE_REJOINS, PART_CLASS, PART_AMOUNT, REFIT_DONE]
+/// The parts of the desk that `navy_orders` takes.
+pub fn navy_orders_desk() -> Vec<facts.shared.DeskPart> { [.Holding, .Vacant, .Designs] }
+/// Everything that `navy_orders` reads, that of its desk included.
+pub fn navy_orders_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in FORCE_ORDER_READS]
+    for field in [REFIT_LINE, LINE_VARIANT, LINE_COST] { fields.push(field) }
+    for more in [repairs_reads(), repairs_name_reads(), facts.shared.desk_reads(navy_orders_desk())] { for field in more { if !fields.contains(field) { fields.push(field) } } }
+    fields
+}
+
+priv const NO_BUDGET: str = "Naval repairs were not recorded for this country at this hour"
+priv const NO_SETTINGS: str = "This task force's orders were not recorded at this hour"
+priv const NO_LINE: str = "This refit line's daily output was not recorded"
+priv const NO_NAME: str = "The name is not recorded"
+priv const NAME_IS_NO_TEXT: str = "The recorded name is not text"
+priv const NO_DESIGN: str = "The design is not recorded"
+priv const NO_MISSION: str = "The mission is not one the game names"
+priv const NO_WORDS: str = "The game's text has no words for this setting"
+priv const OUT_OF_RANGE: str = "The recorded amount is out of range"
+priv const NO_REFIT: str = "None"
+priv const ANY_CLASS_LABEL: str = "Any class"
+
+priv fn whole_or(count: Option<i64>, why: str) -> value.Value<value.number.Fixed> { if count is .Some(number) { .Known(value.number.Fixed.integer(number)) } else { value.not_recorded(value.Reason.of(why)) } }
+/// The same for a number of hundred-thousandths.
+priv fn exact_or(raw: Option<i64>, why: str) -> value.Value<value.number.Fixed> {
+    let .Some(number) = raw else { return value.not_recorded(value.Reason.of(why)) }
+    if value.number.Fixed.from_ratio(game.number.Wide.from_i64(number), game.number.Wide.from_i64(100_000)) is .Some(own) { .Known(own) } else { value.not_recorded(value.Reason.of(OUT_OF_RANGE)) }
+}
+/// Why a row of a table is not there.
+priv fn absent_from(table: facts.kit.TableAt, why: str) -> str { if table.complete() { why.clone() } else { table.refusal().why } }
+priv fn why_partial(table: facts.kit.TableAt) -> Option<value.missing.Missing> { if table.complete() { .None } else { .Some(table.refusal()) } }
+/// A name as the game stored it.
+priv fn stored_as_is(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> value.Value<value.Text> {
+    let read: Option<Option<Vec<u8>>> = decoded(table, field, row)
+    let .Some(.Some(bytes)) = read else { return not_known(NO_NAME) }
+    let text = try std.text.from_utf8_slice(bytes)
+    if text is .Ok(own) { known_or(own, NAME_IS_NO_TEXT) } else { not_known(NAME_IS_NO_TEXT) }
+}
+/// The game's words for a setting. Its own key in the place of them is none.
+priv fn worded(key: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let told = facts.kit.text_of(key)
+    if told is .Known(text) && text.text() == key { not_known(NO_WORDS) } else { told }
+}
+/// One of three grades, without the words that all three share: "Low" of "Repair Priority: Low.".
+priv fn graded(key: str, grade: i64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let own = worded("$key$grade")
+    let .Some(line) = first_line(own) else { return own }
+    let lines: Vec<str> = []
+    if grade >= 1 && grade <= 3 { for each in 1..4i64 { if first_line(worded("$key$each")) is .Some(held) { lines.push(held) } } }
+    let from = shared_words(lines)
+    let end = line.len()
+    while end > from && line.byte(end - 1) == 0x2e { end -= 1 }
+    known_or(line[from..end], NAME_IS_NO_TEXT)
+}
+priv fn first_line(told: value.Value<value.Text>) -> Option<str> {
+    let .Some(text) = text_in(told) else { return .None }
+    let lines = game.text.lines(text)
+    if lines.is_empty() { .None } else { .Some(lines[0].to_owned()) }
+}
+/// How many bytes at the start are the same words in all of these lines, with the blank behind the last of them.
+fn shared_words(lines: [str]) -> u64 {
+    if lines.is_empty() { return 0 }
+    let first: view str = lines[0]
+    let (at, behind): (u64, u64) = (0, 0)
+    while at < first.len() {
+        let end = std.num.min(at + letter_length(first.byte(at)), first.len())
+        for line in lines {
+            if line.len() < end { return behind }
+            for place in at..end { if line.byte(place) != first.byte(place) { return behind } }
+        }
+        if game.text.trim(first[at..end]).is_empty() { behind = end }
+        at = end
+    }
+    behind
+}
+
+/// The orders of the country in a slot. Nothing: it has no fleet, task force, repair port or repair budget. It fails when who holds which tag is not
+/// known at the hour. The desk needs `navy_orders_desk()`.
+///
+/// Cost: one pass over the fleets, task forces, ships, compositions and ports of all countries, and the names of this one's. Never in a frame.
+pub fn navy_orders(tables: facts.kit.Tables, desk: facts.shared.Desk, slot: u32) -> Option<NavyOrders> needs { facts.kit.Content } fails { value.missing.Missing } {
+    if desk.holding().refused is .Some(why) { fail why.clone() }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { fail links.refusal() }
+    let (budgets, fleets, forces): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REPAIR_COUNTRIES), tables.at(facts.kit.FLEETS), tables.at(facts.kit.TASK_FORCES))
+    let (bases, repairs): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_BASES), tables.at(facts.kit.NAVAL_REPAIR_BASES))
+    let owner = OwnerOf { slot, known: Map.new() }
+    let budget = repair_budgets(tables, desk).get_cloned(slot)
+    let no_budget = absent_from(budgets, NO_BUDGET)
+    let orders = NavyOrders {
+        used: whole_or(if budget is .Some(row) { budgets.number(REPAIR_USED, row) } else { .None }, no_budget), limit: whole_or(if budget is .Some(row) { budgets.number(REPAIR_LIMIT, row) } else { .None }, no_budget)
+        fleets: [], forces: [], ports: [], fleets_missing: why_partial(fleets), forces_missing: why_partial(forces), ports_missing: if bases.complete() { why_partial(repairs) } else { why_partial(bases) }
+    }
+    if fleets.complete() {
+        for row in fleets.rows() {
+            if !owner.is_own(tables, desk, fleets.number(FLEET_OWNER, row)) { continue }
+            let home: value.Value<value.Text> = if number_u32(fleets, FLEET_HOME, row) is .Some(province) { port_name(tables, desk, province) } else { not_known(NO_NAME) }
+            orders.fleets.push(NavyFleet { id: fleets.key(row).low, name: stored_as_is(fleets, FLEET_NAME, row), home })
+        }
+    }
+    if forces.complete() {
+        let ships = ships_of_forces(tables.at(facts.kit.SHIPS))
+        let parts = parts_of_forces(tables.at(facts.kit.NAVAL_TASK_FORCE_COMPOSITION))
+        for row in forces.rows() { if owner.is_own(tables, desk, forces.number(FORCE_OWNER, row)) { orders.forces.push(navy_force(tables, desk, row, ships, parts)) } }
+    }
+    if bases.complete() && repairs.complete() {
+        for row in bases.rows() {
+            let province = bases.key(row).low.to_u32()
+            let .Some(repair) = read_row(repairs, province.to_u64()) else { continue }
+            if owner.is_own(tables, desk, bases.number(BASE_OWNER, row)) { orders.ports.push(NavyPort { name: port_name(tables, desk, province), dockyards: whole_or(repairs.number(BASE_DOCKYARDS, repair), NO_NAME), queue: queue_at(tables, desk, province) }) }
+        }
+    }
+    if budget is .None && orders.fleets.is_empty() && orders.forces.is_empty() && orders.ports.is_empty() { .None } else { .Some(orders) }
+}
+/// Whether a country's number stands for the asked slot. Many rows name the same few countries.
+priv struct OwnerOf { slot: u32, known: Map<u32, bool> }
+priv fn OwnerOf.is_own(mut owner: OwnerOf, tables: facts.kit.Tables, desk: facts.shared.Desk, country: Option<i64>) -> bool {
+    let .Some(raw) = country else { return false }
+    if raw <= 0 || raw > std.u32.MAX.to_i64() { return false }
+    let number = raw.to_u32()
+    if owner.known.get_cloned(number) is .Some(told) { return told }
+    let is_own = desk.standing_slot(tables, number) == .Some(owner.slot)
+    owner.known.insert(number, is_own)
+    is_own
+}
+/// The ships of every task force: its number and the ship's, in their order.
+priv fn ships_of_forces(ships: facts.kit.TableAt) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for row in ships.rows() { if ships.witnessed(row) && ships.number(SHIP_FORCE, row) is .Some(force) { all.push((force.to_u64(), ships.key(row).low)) } }
+    all.sort()
+    all
+}
+/// What every task force is made of: its number and the row, in the order of the table. The key has 40 bits before the kind (8) and the place (32).
+priv fn parts_of_forces(parts: facts.kit.TableAt) -> Vec<(u64, u32)> {
+    let all: Vec<(u64, u32)> = []
+    if !parts.complete() { return all }
+    for row in parts.rows() { let key = parts.key(row); if (key.low >> 32) & 0xff != 0 { all.push(((key.high << 24) | (key.low >> 40), row)) } }
+    all
+}
+priv fn navy_force(tables: facts.kit.Tables, desk: facts.shared.Desk, row: u32, ships: [(u64, u64)], parts: [(u64, u32)]) -> NavyForce needs { facts.kit.Content } {
+    let (forces, looks, orders): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.TASK_FORCES), tables.at(facts.kit.TASK_FORCE_COUNTER_INPUTS), tables.at(facts.kit.NAVAL_REPAIR_TASK_FORCES))
+    let id = forces.key(row).low
+    let all_ships: view facts.kit.TableAt = tables.at(facts.kit.SHIPS)
+    let own: Vec<u64> = []
+    let at = ships.partition_point({ held => held.0 < id })
+    while at < ships.len() && ships[at].0 == id {
+        own.push(ships[at].1)
+        at += 1
+    }
+    let mission: Option<str> = if number_u32(forces, FORCE_MISSION, row) is .Some(number) { game.values.naval_orders.mission_name(number) } else { .None }
+    let rule: Option<i32> = if read_row(looks, id) is .Some(look) { looks.small_number(FORCE_ENGAGEMENT, look) } else { .None }
+    let force = NavyForce {
+        id, fleet: handle_in(forces, FORCE_FLEET, row), name: name_of_force(looks, id), ships: whole_or(if all_ships.complete() { .Some(own.len().to_i64()) } else { .None }, absent_from(all_ships, NO_SETTINGS))
+        mission: if mission is .Some(key) { worded(key) } else { not_known(NO_MISSION) }, engagement: if rule is .Some(number) { worded(game.values.naval_orders.engagement_name(number)) } else { not_known(absent_from(looks, NO_SETTINGS)) }
+        policy: not_known(absent_from(orders, NO_SETTINGS)), repairs_at: .None, rejoins: .None, design: .None, after_repair: .None, splits_for_repair: false, reinforces: false, classes: [], refits: []
+    }
+    let .Some(order) = read_row(orders, id) else {
+        force.design = .Some(force.policy.clone())
+        force.after_repair = .Some(force.policy.clone())
+        return force
+    }
+    if orders.number(FORCE_POLICY, order) is .Some(mode) { force.policy = graded(SHIP_POLICY, mode) }
+    force.splits_for_repair = (orders.number(FORCE_SPLITS, order) ?? 0) != 0
+    force.reinforces = (orders.number(FORCE_REINFORCES, order) ?? 0) != 0
+    force.design = design_ordered(tables, desk, orders.number(FORCE_REFITS_TO, order))
+    force.after_repair = design_ordered(tables, desk, orders.number(FORCE_REFITS_AFTER, order))
+    if number_u32(orders, FORCE_REPAIRS_AT, order) is .Some(province) && province != 0 { force.repairs_at = .Some(port_name(tables, desk, province)) }
+    if orders.number(FORCE_REJOINS, order) is .Some(target) && game.model.naval_management.rejoins(target.to_u64(), { other => forces.find(0, other) is .Some(_) }) is .Some(other) { force.rejoins = .Some(name_of_force(looks, other)) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_TASK_FORCE_COMPOSITION)
+    for part in parts[parts.partition_point({ held => held.0 < id })..] {
+        if part.0 != id { break }
+        let (token, name) = class_of_part(table.number(PART_CLASS, part.1))
+        force.classes.push(NavyClass { token, name, ships: whole_or(table.number(PART_AMOUNT, part.1), NO_NAME) })
+    }
+    for ship in own { if refit_of(tables, desk, ship) is .Some(refit) { force.refits.push(refit) } }
+    force
+}
+priv fn name_of_force(looks: facts.kit.TableAt, force: u64) -> value.Value<value.Text> { if read_row(looks, force) is .Some(row) { stored_as_is(looks, FORCE_NAME, row) } else { not_known(absent_from(looks, NO_NAME)) } }
+/// The design that ships are refitted to, or nothing where they are not to be.
+priv fn design_ordered(tables: facts.kit.Tables, desk: facts.shared.Desk, variant: Option<i64>) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let .Some(number) = variant else { return .Some(not_known(NO_DESIGN)) }
+    if number == 0 { .None } else { .Some(desk.designs().design(tables, desk.holding(), number.to_u64()).name.clone()) }
+}
+/// The game's word for a class of ships and its name, by its place among the types of units in the game's files.
+priv fn class_of_part(index: Option<i64>) -> (str, value.Value<value.Text>) needs { facts.kit.Content } {
+    let .Some(number) = index else { return ("", not_known(NO_NAME)) }
+    if number == game.model.naval_management.ANY_CLASS.to_i64() { return ("", known_or(ANY_CLASS_LABEL, NO_NAME)) }
+    if number < 0 || number > std.u32.MAX.to_i64() { return ("", not_known(NO_NAME)) }
+    match facts.kit.Content.sub_unit_name(number.to_u32()) {
+        .Ok(.Some(token)) => (token.clone(), facts.kit.text_of(token))
+        .Ok(.None) => ("", not_known(NO_NAME))
+        .Err(why) => ("", not_known(why))
+    }
+}
+/// The refit line that a ship is on, with what was done on it. A line that the hour's work does not name has ended.
+priv fn refit_of(tables: facts.kit.Tables, desk: facts.shared.Desk, ship: u64) -> Option<NavyRefit> needs { facts.kit.Content } {
+    let (on_line, progress, lines): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REFIT_SHIPS), tables.at(facts.kit.NAVAL_REFIT_PROGRESS), tables.at(facts.kit.PRODUCTION_LINES))
+    let line = handle_in(on_line, REFIT_LINE, read_row(on_line, ship)?)?
+    let done: Option<i64> = if read_row(progress, line) is .Some(row) { progress.number(REFIT_DONE, row) } else { .None }
+    if progress.complete() && done is .None { return .None }
+    let daily = read_row(lines, line)
+    let why = absent_from(lines, NO_LINE)
+    let (variant, cost): (Option<i64>, Option<i64>) = if daily is .Some(row) { (lines.number(LINE_VARIANT, row), lines.number(LINE_COST, row)) } else { (.None, .None) }
+    let design: value.Value<value.Text> = if variant is .None { not_known(why) } else if design_ordered(tables, desk, variant) is .Some(name) { name } else { known_or(NO_REFIT, NO_DESIGN) }
+    .Some(NavyRefit { ship: DockedNames.at(tables, desk, ship).name, design, done: exact_or(done, absent_from(progress, NO_LINE)), cost: exact_or(cost, why) })
+}
+/// The ships that wait at a port, by their places in the queue.
+priv fn queue_at(tables: facts.kit.Tables, desk: facts.shared.Desk, province: u32) -> Vec<NavyRepair> needs { facts.kit.Content } {
+    let (queue, ships): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REPAIR_QUEUE), tables.at(facts.kit.SHIPS))
+    let waiting: Vec<NavyRepair> = []
+    if !queue.complete() { return waiting }
+    let first = record.file.Key { high: 0, low: province.to_u64() << 32 }
+    for row in queue.between(first, record.file.Key { high: 0, low: first.low | 0xffff_ffff }) {
+        if !queue.holds(row) || queue.number(QUEUED_SHIP, row) is .None { continue }
+        let ship = (queue.number(QUEUED_SHIP, row) ?? 0).to_u64()
+        let hull: Option<i64> = if read_row(ships, ship) is .Some(own) { ships.number(SHIP_STRENGTH, own) } else { .None }
+        waiting.push(NavyRepair { ship: DockedNames.at(tables, desk, ship).name, hull: exact_or(hull, absent_from(ships, NOT_A_SHIP)), maximum: exact_or(maximum_of(tables.at(facts.kit.SHIP_MODELS), ship), NO_MAXIMUM) })
+    }
+    waiting
+}

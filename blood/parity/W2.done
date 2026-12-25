@@ -1,48 +1,59 @@
 Unit W2: pkg/widget/table and what several families need, pkg/widget/family
-commit       b821370d2e on blood/W2, with the joined branch as of 9a87f261ef in it (what follows it are this file and W2.toml)
+commit       2c0270c62a on blood/W2 (compared: 6a62dc5d1f; after it only a unit test was rewritten), with the joined branch as of b0f72f2d42 in it (what follows it are this file and W2.toml)
 reference    4d7c9a61fa (crates as at the pin), with crates/w2-reference and crates/w2-models laid in by blood/apps/parity/W2/reference.py.
              It makes private things of the app public so that they can be read, and repairs nothing
-compiler     v0.0.19 as in blood/toolchain/pin.toml, and the patched one: PATCHED below. All programs from an empty store (FRESH=1)
+compiler     v0.0.19 as in blood/toolchain/pin.toml, and the patched one: PATCHED below. All programs are built with `--final`
 machines     all programs are Windows programs. They ran on Boat (Wine 9). Both sides of a comparison ran on the same machine
 
 COMPARED (the commands are in W2.toml)
-tables-0: 3493102 lines, 0 differ, 0 of 400 tables
-tables-1: 3501510 lines, 0 differ, 0 of 400 tables
-tables-2: 3716076 lines, 0 differ, 0 of 400 tables
-tables-3: 3315304 lines, 0 differ, 0 of 400 tables
-tables-4: 3721677 lines, 0 differ, 0 of 400 tables
 tables-5: 3436064 lines, 0 differ, 0 of 400 tables
-tables-6: 3503368 lines, 0 differ, 0 of 400 tables
 tables-7: 3479485 lines, 0 differ, 0 of 400 tables
+tables-1: 3501510 lines, 0 differ, 0 of 400 tables
+tables-4: 3721677 lines, 0 differ, 0 of 400 tables
+tables-0: 3493102 lines, 0 differ, 0 of 400 tables
+tables-3: 3315304 lines, 0 differ, 0 of 400 tables
+tables-6: 3503368 lines, 0 differ, 0 of 400 tables
+tables-2: 3716076 lines, 0 differ, 0 of 400 tables
 8 of 8 parts, 28166586 lines, 0 differ, 0 of 3200 tables
-The same with BLOOD_RT_SCRUB=1 and as a release build of the patched compiler.
-With BLOOD_RT_GUARD=1, which is far slower, COUNT=20: 8 of 8 parts, 1538208 lines, 0 differ, 0 of 160 tables
+The next three on the state before the last repair (69a7941153), which changes only logs with rows below others, and those are in none of these tables:
+100 tables a part as a release build of the patched compiler: 8 of 8 parts, 7245021 lines, 0 differ, 0 of 800 tables
+60 a part with BLOOD_RT_SCRUB=1: 8 of 8 parts, 4275949 lines, 0 differ, 0 of 480 tables
+10 a part with BLOOD_RT_GUARD=1: 8 of 8 parts, 713618 lines, 0 differ, 0 of 80 tables
+
+Kept tables against tables built from nothing:
+8 of 8 parts, 2400 tables, 70437 changes of 77 kinds, 0 differ
+patched: 8 of 8 parts, 480 tables, 13874 changes of 77 kinds, 0 differ
+scrubbed: 8 of 8 parts, 320 tables, 9123 changes of 77 kinds, 0 differ
+guarded: 8 of 8 parts, 64 tables, 1909 changes of 77 kinds, 0 differ
 
 The tables that the Rust app's own page makes of a recording, at six hours, three sizes, both schemes, with and without a country:
 long8: 60 views, 25240864 lines, 0 differ, 0 of 2748 tables
 uk8:   60 views, 29442898 lines, 0 differ, 0 of 2844 tables
-Both ran under Wine 9, after Boat was put right on 25 December. long8 had given the same numbers under Wine 12 before.
 
 TESTS
-python tools/blood.py test pkg/widget
-71 of 71 pass, 30 of them this unit's, also scrubbed, with --guard, with BLOOD_CPU=generic and with the patched compiler, on Linux (Boat). check: ok with both
-compilers. lint of pkg/widget/table, pkg/widget/family and apps/parity/W2: no warning, advice only (names, parameters that are yes or no, large values that are
-copied). Not run on Windows itself: the unit has no code of its own for it.
+python tools/blood.py test pkg/widget/table pkg/widget/family
+42 pass, also scrubbed, with --guard, with BLOOD_CPU=generic and with the patched compiler, on Linux (Boat). check: ok with both compilers. lint of pkg/widget/table, pkg/widget/family and
+apps/parity/W2: no warning, advice only. Not run on Windows itself: the unit has no code of its own for it.
 Every public function is reached by the comparison or by a test, but for feed_*, scaled, shifted, longest and clip_label in family/facts.blood, which is W3's
 file and is compared there.
 
 WRONG VALUES
-46 in one program, A to E in pkg/widget/family, the others in pkg/widget/table; the right program differs nowhere.
-44 were found by the made-up tables. Two are found by unit tests that were written for them: of equal figures another one is measured ("of equally large
-figures the same ones are kept as in Rust"), and a row is kept though its bar grows elsewhere ("a bar of something half done is drawn again when only the next
-hour has changed"; the comparison draws such tables anew because the Rust app errs there, see W2.toml).
+56 in one program, all but G, I and 0 to 6 on the state before the last repair (69a7941153): A to E in pkg/widget/family, the others in pkg/widget/table, 0 to 9 in what a kept table takes over; the right program differs nowhere.
+51 of 56 were found by the comparison. Not by it: 2, 5, 6, I, j. I and j are found by unit tests that were written for them (w2-work/unit_all.py): of equal figures another one is measured ("of equally large figures the same ones are kept as in
+Rust"), and a row is kept though its bar grows elsewhere ("a bar of something half done is drawn again when only the next hour has changed").
+The three of the first review that nothing found have a test each: "the head of the sorted column is the last to be written short", "a subject that is dropped in the first place is brought into sight", "a bar does not grow towards a row that is not there yet".
+
+Letters 0 to 9 are what a kept table forgets too little of. 6 was real: a row opened in a log left the columns as they were. The tables of long8 found it (39 of 2,748 differed; Rust asks for the depth of the tree there, layout.rs:1093), the made-up
+ones do not find it. Nothing finds 2 (the scale of bars after figures with the same signs) and 5 (the old name of a row in the set of names); the code is right there, notes/later/W2.md has the tests to write.
+
+COST: the table in W2.toml. Before the first review a step of the pointer took 2,394 us in a table of 256 rows and 46,155 in one of 5,000.
+
+READ BY A SECOND AGENT: once; its five findings are closed.
 
 FOUND BY THE COMPARISON
-Five places where the Rust app errs and ours does not: the [[allowed]] entries of W2.toml. They wait for the lead's yes. The comparison steers around each, and
-a test of ours shows each.
+Five places where the Rust app errs and ours does not: the [[allowed]] entries of W2.toml, agreed by the lead on 25 December. The comparison steers around each, and a test of ours shows each.
 
 NOT DONE
-Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Nothing was timed. No reader has been over it yet.
+Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Memory was not measured against Rust's.
 The largest figures of a long column that are not found after 16 rounds of choosing: from there on Rust chooses its pivots in another way and ours sorts the
 rest. Only which of several equally large figures gives the column its width can differ then. It was not looked at whether a table came that far.
-pkg/widget/family/facts.blood is W3's file as of cd9f01da96: at the merge W3's counts.

@@ -1,0 +1,78 @@
+/// Factions as stability and the event feed show them: when the country founded, joined or left one, and the flag of whoever led it.
+///
+/// They come out of two datasets of `facts.wars`: `.FactionHistory`, whose spans have the member's slot as key, the faction's number as lane and 1 as id for the
+/// leader, and `.FactionNames`.
+namespace views.politics
+
+const LEADS: i64 = 1
+/// For the marks of stability: history 1 and rows 3.
+fn ask_factions(mut asks: views.shared.Asks) {
+    let _ = asks.spans(.FactionHistory)
+    let _ = asks.rows(.FactionNames)
+}
+/// The flag that the only leader of a faction had at an hour.
+fn faction_flag(spans: [facts.kit.Span], on: views.shared.Ground, faction: u64, hour: i32) -> Option<value.Art> needs { facts.kit.Content } {
+    let leader: Option<u64> = .None
+    for span in spans {
+        if span.id != LEADS || span.lane != faction || span.start > hour || (span.end ?? std.i32.MAX) < hour { continue }
+        if leader is .Some(_) { return .None }
+        leader = .Some(span.key)
+    }
+    if leader is .Some(slot) { views.shared.who_then(on.tenures, slot.to_u32(), hour).art } else { .None }
+}
+
+/// The names of factions over time: the row of a name, and the hour since which the faction had it.
+priv struct FactionNamed { names: facts.kit.Names, rows: Vec<(facts.wars.NameRow, Option<i32>)> }
+priv fn FactionNamed.at(named: FactionNamed, faction: u64, hour: i32) -> value.Value<value.Text> {
+    // The latest that it had by then, or else the one that it has now.
+    let (place, since): (Option<u64>, i32) = (.None, std.i32.MIN)
+    for at in 0..named.rows.len() {
+        let (row, from) = named.rows[at]
+        if row.faction != faction { continue }
+        if row.run is .None { if place is .None { place = .Some(at) } } else if from is .Some(own) && own <= hour && own >= since { place = .Some(at); since = own }
+    }
+    if place is .Some(at) { text_or(named.names, facts.wars.FACTION_NAMES_NAME, at, UNREASONED) } else { value.not_recorded(value.Reason.of(UNREASONED)) }
+}
+priv fn faction_named(on: views.shared.Ground, factions: [u64], mut work: views.shared.Work) -> FactionNamed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (rows, places): (Vec<(facts.wars.NameRow, Option<i32>)>, Vec<u32>) = ([], [])
+    if work.answer_or_why(3) is .Ok(answer) {
+        for row in 0..answer.keys.len() {
+            let own = facts.wars.faction_name_row(answer.keys[row])
+            if factions.contains(own.faction) { rows.push((own, hour_at(answer, facts.wars.FACTION_NAMES_SINCE, row))); places.push(row.to_u32()) }
+        }
+    }
+    FactionNamed { names: views.shared.Work.names(on, mut work, 3, places)?, rows }
+}
+
+/// When the country founded, joined or left a faction. A stretch that goes on where another one of the same faction ended is neither.
+fn put_faction_marks(country: MarkedCountry, on: views.shared.Ground, mut work: views.shared.Work, mut marks: views.shared.Markers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let spans: Vec<facts.kit.Span> = []
+    match history_or_why(work, 1) {
+        .Err(why) => { marks.gaps.push(blind_from(country.first, why)); return }
+        .Ok(told) => {
+            for gap in views.shared.history_gaps(told) { marks.gaps.push(gap) }
+            // What was over before the chart begins tells nothing of what goes on in it.
+            spans = [span for span in told.spans if (span.end ?? std.i32.MAX) >= country.first]
+        }
+    }
+    if work.answer_or_why(3) is .Err(why) { marks.gaps.push(blind_from(country.first, why.why)) }
+    let own: Vec<facts.kit.Span> = [span for span in spans if country.holds(span.key.to_u32(), std.num.max(span.start, country.first))]
+    let named = faction_named(on, [span.lane for span in own], mut work)?
+    for span in own {
+        let same: Vec<facts.kit.Span> = [other for other in spans if other.key == span.key && other.lane == span.lane]
+        if !span.held_before && country.shows(span.start) && !same.any({ other => !other.unseen && other.end is .Some(end) && end.saturating_add(1) == span.start }) {
+            let is_founded = span.id == LEADS && !spans.any({ other => other.lane == span.lane && (other.start < span.start || other.held_before) })
+            marks.markers.push(widget.chart.ChartMarker {
+                key: value.RowKey.of("faction:${span.key}@${span.start}#${span.lane}"), hour: span.start, title: titled(if is_founded { "Founded " } else { "Joined " }, named.at(span.lane, span.start))
+                detail: .Some(own_words(if is_founded { "Faction founded" } else { "Joined faction" })), art: faction_flag(spans, on, span.lane, span.start), paint: .Some(.Role(.Positive))
+            })
+        }
+        let .Some(end) = span.end else { continue }
+        let left = end.saturating_add(1)
+        if span.unseen || left > country.hour || end < country.first || same.any({ other => other.start == left }) { continue }
+        marks.markers.push(widget.chart.ChartMarker {
+            key: value.RowKey.of("faction-left:${span.key}@$left#${span.lane}"), hour: left, title: titled("Left ", named.at(span.lane, end)), detail: .Some(own_words("Left faction"))
+            art: faction_flag(spans, on, span.lane, end), paint: .Some(.Role(.Warning))
+        })
+    }
+}

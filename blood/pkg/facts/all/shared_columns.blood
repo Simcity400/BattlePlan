@@ -190,10 +190,27 @@ fn stat_panels_descriptor() -> Descriptor {
 /// Which parts of the desk a dataset and its names need (`facts.shared.Desk`). Their columns come on top of `reads` and `name_reads`.
 pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
     match dataset {
-        .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
+        .FuelConsumers | .FuelDay | .AutonomyLevels => [.Holding]
+        .LendLeaseBalance | .Relations | .WarGoals => [.Holding, .Vacant]
+        .Resources | .Trade => [.Holding, .Vacant, .Resources]
+        .ResourceNames | .TradeTotals => [.Resources]
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => [.Holding, .Vacant, .Designs]
+        .LicenceTotals | .Licences => [.Holding, .Designs]
+        .Army { .. } | .Countries | .Factories | .PowerSpending { .. } => [.Holding, .Vacant]
         .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .TemplateEquipment | .TrainingQueue | .LeaderChoices | .LeaderCareer => [.Holding, .Vacant]
         .DivisionEquipment => [.Holding, .Vacant, .Designs]
         .LeaderTraitValues | .LeaderSkillValues => [.Words, .Modifiers]
+        .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [part for part in facts.intelligence.COUNTRY_PARTS]
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .AirMissions | .AirSuperioritySides | .GameScores | .NavyClasses { .. } | .NuclearTypes
+            | .TerritoryRegions { .. } | .TerritoryShare { .. } => air_world_desk_parts(dataset)
+        .Naval(own) => naval_desk_parts(own)
+        .ConstructionSpending | .IndustrialOrganisations => [.Holding, .Vacant]
+        .ProductionSpending { .. } | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .ProducedModels | .EquipmentLost { .. } => [.Holding, .Vacant, .Designs]
+        .EquipmentProduced { .. } => [.Holding, .Vacant]
+        .EquipmentStockpile => [.Holding, .Vacant, .Designs, .Words]
+        .Feed => [.Words]
+        .Politics(own) => politics_desk_parts(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .WarContributions => wars_desk_parts(dataset)
         _ => []
     }
 }

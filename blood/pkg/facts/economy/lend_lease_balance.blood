@@ -1,0 +1,74 @@
+/// `economy.lend-lease-balance`: what each country has got and given as lend-lease in its wars. A country without a history has got and given
+/// nothing, and that is known.
+namespace facts.economy
+
+const HISTORY_READS: [facts.kit.Field; 4] = [
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_received"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_sent")
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_received"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_sent")
+]
+/// The figures, in their places, in hundred-thousandths.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AidFigure { IndustryReceived, IndustrySent, FuelReceived, FuelSent }
+pub fn AidFigure.place(figure: AidFigure) -> u64 { std.arena.Ordinal.index(figure) }
+priv const AID_DECIMALS: [u8; 4] = [5, 5, 5, 5]
+priv const HISTORY_UNREAD: str = "A lend-lease history's figure was not recorded at this hour"
+
+pub fn lend_lease_balance_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in HISTORY_READS]
+    fields.push(CANONICAL_SLOT)
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// What the histories of a country come to. `is_unread`: by figure, whether one of them was not recorded.
+priv struct Balance { slot: u32, sums: [game.number.Wide; 4], is_unread: [bool; 4] }
+priv fn Balance.nothing(slot: u32) -> Balance { Balance { slot, sums: [game.number.Wide.ZERO, game.number.Wide.ZERO, game.number.Wide.ZERO, game.number.Wide.ZERO], is_unread: [false, false, false, false] } }
+
+/// A row for each slot that is held; its key and its id are the slot. In a frame: nothing while its tables stand still.
+pub fn lend_lease_balance(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let (links, histories) = (facts.kit.COUNTRY_LINKS, facts.kit.WAR_LEND_LEASE_HISTORIES)
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, AID_DECIMALS, why.clone()) }
+    if !tables.at(links).complete() { return facts.kit.Answer.refused(at, AID_DECIMALS, tables.at(links).stand.refused("Which country each lend-lease history names is")) }
+    if !tables.at(histories).complete() { return facts.kit.Answer.refused(at, AID_DECIMALS, tables.at(histories).stand.refused("Lend-lease histories are")) }
+    // By slot: the places of those that are held come first in the list, the others are counted.
+    let balances: Vec<Balance> = [Balance.nothing(slot) for slot in holding.slots()]
+    let held = balances.len()
+    let table: view facts.kit.TableAt = tables.at(histories)
+    let (nameless, unheld): (u32, u32) = (0, 0)
+    for row in table.rows() {
+        let .Some(slot) = facts.kit.slot_of(tables.at(links), (table.key(row).low >> 32).to_u32()) else { nameless = nameless.saturating_add(1); continue }
+        let place = balances.view_of()[..held].partition_point({ own => own.slot < slot })
+        if place == held || balances[place].slot != slot {
+            if balances.find_index({ own => own.slot == slot }) is .None { balances.push(Balance.nothing(slot)); unheld += 1 }
+            continue
+        }
+        for figure in 0..4u64 {
+            if table.number(HISTORY_READS[figure], row) is .Some(own) {
+                balances[place].sums[figure] = balances[place].sums[figure].wrapping_add(game.number.Wide.from_i64(own))
+            } else { balances[place].is_unread[figure] = true }
+        }
+    }
+    let answer = facts.kit.Answer.new(at, AID_DECIMALS)
+    for place in 0..held {
+        let slot = balances[place].slot
+        // A slot that is only kept free counts as one that no tag holds.
+        if !facts.diplomacy.stands(holding, desk.vacant(), slot) { unheld += 1; continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        for figure in 0..4u64 { answer.push(figure, if balances[place].is_unread[figure] { facts.kit.Figure.missing(HISTORY_UNREAD) } else { facts.kit.Figure.of(balances[place].sums[figure]) }) }
+    }
+    let why: Option<str> = if nameless > 0 { .Some("$nameless lend-lease histories name a country with no identity; they are left out") } else if unheld > 0 { .Some("$unheld countries with lend-lease hold a slot no tag holds at this hour; they are left out") } else { .None }
+    answer.population = value.missing.Population { refused: if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }, unplaced: nameless.saturating_add(unheld), breakdown: .None }
+    answer
+}
+/// Name, colour, flag and tag of the country.
+pub fn lend_lease_balance_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows {
+        let slot: Option<u32> = if answer.ids[row.to_u64()] is .Number(own) { .Some(own.to_u32()) } else { .None }
+        facts.shared.name_country(desk, slot, answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+    }
+    names
+}

@@ -1,0 +1,54 @@
+namespace facts.air
+
+priv fn list(rows: [(u64, i64)]) -> facts.kit.TableAt {
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, row.0), [number(row.1), facts.kit.Made.Missing]) for row in rows]
+    facts.kit.made_table([IS_ALIVE, DEATH], .Complete, keyed)
+}
+priv fn aces_through(hours: [(i32, facts.kit.TableAt)]) -> Aces {
+    let countries = made_world(0, AceSweep.new().reads(), [hours[0].1.clone()]).held_copy()
+    let sweep = AceSweep.new()
+    let past = facts.sweep.Past.starting(countries)
+    for (hour, table) in hours {
+        let tables: Vec<facts.kit.TableAt> = [if own.table == table.table { table.clone() } else { own.clone() } for own in countries]
+        past.becomes(hour, hours[0].0, tables)
+        sweep.hour(mut past)
+    }
+    sweep.end(100)
+    sweep.found()
+}
+priv fn sight(hour: i32, ace: u64, what: AceSight, dated: bool) -> FoundAce { FoundAce { hour, ace, what, dated, killer: .None } }
+priv fn state_of(entry: AceEntry, found: Aces, hour: i32, ace: u64) -> Option<AceState> {
+    let states = entry.states(found, hour)
+    if states.places.get_cloned(ace) is .Some(at) { .Some(states.all[at.to_u64()]) } else { .None }
+}
+
+test "an ace is seen, dies and leaves the list" {
+    let found = aces_through([(10, list([(4, 1), (5, 0)])), (12, list([(4, 0), (5, 0)])), (14, facts.kit.without(list([(4, 0), (5, 0)]), 0))])
+    assert found.read == .Some(10)
+    assert found.sights == [sight(10, 4, .Listed, false), sight(10, 5, .Killed, false), sight(12, 4, .Killed, true), sight(14, 4, .Gone, false)]
+    let entry = AceEntry.first(10)
+    assert state_of(entry, found, 11, 4) is .Some(young) && young.alive && young.since == 10
+    assert state_of(entry, found, 12, 4) is .Some(dead) && dead.died == .Some(12) && dead.dated && dead.listed
+    // It was first read killed, so nobody knows when it died.
+    assert state_of(entry, found, 12, 5) is .Some(old) && old.died == .Some(10) && !old.dated
+    assert state_of(entry, found, 14, 4) is .Some(gone) && !gone.listed && gone.since == 10
+}
+
+test "what a line knows of an ace goes over a load, but not over hours that nobody saw" {
+    let before = Aces { read: .Some(10), sights: [sight(10, 4, .Listed, false), sight(20, 4, .Killed, true), sight(10, 6, .Listed, false)], texts: [] }
+    let entry = AceEntry.first(10).handed_on(read_again(60), before)
+    // The new run reads one of them killed, and has never heard of the other.
+    let next = Aces { read: .Some(60), sights: [sight(60, 4, .Killed, false)], texts: [] }
+    assert state_of(entry, next, 61, 4) is .Some(dead) && dead.since == 10 && dead.died == .Some(20) && dead.dated
+    let missed = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 60, first: 65, handed: 60 }), ..read_again(60) }
+    assert state_of(AceEntry.first(10).handed_on(missed, before), next, 66, 4) is .Some(anew) && anew.since == 60 && !anew.dated
+}
+
+test "a name out of the recording is trimmed, and refused when it is no text" {
+    assert recorded_text(std.bytes.of_str(" Hans "), "Ace name") is .Ok(.Some(name)) && name == "Hans"
+    assert recorded_text([], "Ace name") is .Ok(.None) && recorded_text(std.bytes.of_str("  "), "Ace name") is .Ok(.None)
+    assert recorded_text([0xffu8, 0xfe], "Ace name") is .Err(why) && why == "Ace name is not UTF-8"
+    assert recorded_text([65u8, 7], "Ace name") is .Err(control) && control == "Ace name contains control characters"
+    // The first of these two has no letter of its own, the second is a space that does not break.
+    assert recorded_text([0xc2u8, 0x85], "Ace name") is .Err(_) && recorded_text([65u8, 0xc2, 0xa0, 66], "Ace name") is .Ok(.Some(_))
+}

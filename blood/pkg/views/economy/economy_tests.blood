@@ -1,0 +1,56 @@
+namespace views.economy
+
+test "each of these views is declared as the page can use it" {
+    let known: Vec<str> = []
+    for view in ECONOMY_VIEWS {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None
+        known.push("${sheet.kind}/${sheet.view}")
+    }
+    known.sort()
+    known.dedup()
+    assert known.len() == ECONOMY_VIEWS.len()
+}
+
+/// One pair that pays seven industry a day since hour 110 and had paid 700 thousandths before, in the units of a total.
+priv fn paid(since: i64, rate: i64, banked: i64) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 200 }, [0, 5, 0])
+    answer.keys.push(facts.kit.RowKey { high: 5, low: 6 })
+    answer.push(0, .Known(since))
+    answer.push(1, .Known(rate))
+    answer.push(2, .Known(banked))
+    answer
+}
+test "a period is what had come together at its end less what had at its beginning" {
+    let place = TotalPlace { since: 0, rate: .Some(1), banked: .Some(2) }
+    let (start, end) = (paid(100, 2_400_000, 0), paid(110, 0, 24_000_000))
+    let before = rows_before(end, start)
+    // From hour 105 to 110 at 24 a day.
+    let own = period_total(end, 0, place, Between { since: .Some(105), until: 200 }, start, before[0], place)
+    assert before == [.Some(0)] && own.figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(500_000)
+    // Who was not there at the beginning had paid nothing.
+    let whole = period_total(end, 0, place, Between { since: .Some(105), until: 200 }, start, .None, place)
+    assert whole.figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(1_000_000)
+    // A total that ends before its rate goes on counts no hours backwards.
+    assert total_at(end, 0, place, 105).figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(1_000_000)
+}
+priv fn units(raw: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(raw, 5)) is .Ok(own) { .Known(own) } else { .Known(value.number.Fixed.ZERO) } }
+test "units are rounded as the game's screen does it, and a sum is made of what is shown" {
+    let flows = views.shared.Flows { pairs: [views.shared.FlowPair { from: 5, to: 6, amount: units(300_000), parts: [units(150_000), units(150_000)] }] }
+    round_units(mut flows)
+    assert flows.pairs[0].parts[0].figure() is .Some(part) && raw5(part) == game.number.Wide.from_i64(200_000)
+    assert flows.pairs[0].amount.figure() is .Some(sum) && raw5(sum) == game.number.Wide.from_i64(400_000)
+}
+
+priv fn said(text: value.Value<value.Text>) -> str { if text.measured() is .Some(own) { own.text().to_owned() } else if text.reason() is .Some(why) { why.text().to_owned() } else { "" } }
+test "an agreement says how it is delivered, and one without terms that something was sent once" {
+    let none: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of("The agreement is not active"))
+    assert said(schedule_words(units(1_250_000), false)) == "12.5/mo" && said(schedule_words(none, true)) == "Once" && said(schedule_words(none, false)) == "The agreement is not active"
+}
+test "what was agreed stands for a delivery that is made once until something moves" {
+    let zero: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let waiting = delivery_figure(zero, zero, .Some(units(500_000)), amounts())
+    assert waiting.amount.figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(500_000) && waiting.tip_label == .Some("Agreed") && waiting.tips.len() == 1
+    let moving = delivery_figure(units(200_000), zero, .Some(units(500_000)), amounts())
+    assert moving.amount.figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(200_000) && moving.tip_label is .None
+}

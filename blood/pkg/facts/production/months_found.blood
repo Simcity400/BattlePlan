@@ -1,0 +1,260 @@
+/// The finding behind the spending of each month: what had been spent in a run when a month ended, and since when something is missing.
+///
+/// The recorder's totals only grow, so a month's spending is what they held in its last hour less what they held in that of the month
+/// before. The sweep looks at all totals in one hour a month and before hours that cannot be told, not in every hour as the Rust app does.
+namespace facts.production
+
+/// What a country had spent in the run up to `hour`, the last of a month or of a stretch that could be read, on designs of one kind
+/// (`KIND_LAND` ..) for one purpose. Only where that is another amount than in the hour noted before. `why`: one more than the place in
+/// `texts` of the reason why the amount is not known, or 0.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpent { pub country: u32, pub kind: u8, pub purpose: u8, pub hour: i32, pub spent: i64, pub why: u32 }
+const KIND_LAND: u8 = 0
+const KIND_AIR: u8 = 1
+const KIND_NAVAL: u8 = 2
+const KIND_UNKNOWN: u8 = 255
+fn kind_number(kind: Option<record.tables.domains.economy.EquipmentDomain>) -> u8 {
+    let .Some(own) = kind else { return KIND_UNKNOWN }
+    match own { .Land => KIND_LAND, .Air => KIND_AIR, .Naval => KIND_NAVAL }
+}
+
+/// From this hour on a month's spending counts from there: from nothing, from what stood at the end of the month before, or nobody knows
+/// from what. `since`: from when on the recorder said that it counts, by then.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCounting { pub hour: i32, pub how: u8, pub since: Option<i32> }
+const FROM_ZERO: u8 = 0
+const FROM_MONTH_BEFORE: u8 = 1
+/// The end of the month before could not be read.
+const NO_MONTH_BEFORE: u8 = 2
+/// The month began before the run did, and the recorder counted already.
+const FROM_BEFORE_THE_RUN: u8 = 3
+/// The recorder began to count anew within the month.
+const COUNTED_ANEW: u8 = 4
+
+/// A country in a slot.
+@derive(Copy, Eq, Ord, record.rows.Value)
+pub struct FoundPlace { pub slot: u32, pub country: u32 }
+/// The last hour of a month, or the last one before hours that cannot be told. `places`: who stood where, or `same_places` when that is as
+/// it was at the end before. `unknown`: one more than the place in `texts` of the reason why nobody's spending is known in it, or 0.
+@derive(Eq, record.rows.Value)
+pub struct FoundMonthEnd { pub hour: i32, pub is_last: bool, pub same_places: bool, pub places: Vec<FoundPlace>, pub unknown: u32 }
+/// In these hours the rate of a country's repairs stood in the recording, or only that it repaired and not how much.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRepairing { pub country: u32, pub first: i32, pub last: i32, pub known: bool }
+
+/// `spent`: by country, kind, purpose and hour. `counting`, `ends`: by hour. `repairing`: by country and hour. `unrepaired`: hours in which
+/// nobody's repairs could be told.
+@derive(Eq, record.rows.Value)
+pub struct SpentMonths { pub spent: Vec<FoundSpent>, pub counting: Vec<FoundCounting>, pub ends: Vec<FoundMonthEnd>, pub repairing: Vec<FoundRepairing>, pub unrepaired: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn SpentMonths.nothing() -> SpentMonths { SpentMonths { spent: [], counting: [], ends: [], repairing: [], unrepaired: [], texts: [] } }
+impl facts.sweep.Lasting for SpentMonths {
+    fn name() -> str { "spending-months" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: SpentMonths, first: i32, through: i32) -> bool {
+        for at in 1..std.num.max(found.spent.len(), 1) { let (a, b) = (found.spent[at - 1], found.spent[at]); if (b.country, b.kind, b.purpose, b.hour) <= (a.country, a.kind, a.purpose, a.hour) { return false } }
+        for at in 1..std.num.max(found.repairing.len(), 1) { let (a, b) = (found.repairing[at - 1], found.repairing[at]); if (b.country, b.first) <= (a.country, a.last) { return false } }
+        let (counting, ends): (Vec<i32>, Vec<i32>) = ([one.hour for one in found.counting], [one.hour for one in found.ends])
+        facts.sweep.in_hours(counting, first, through) && facts.sweep.in_hours(ends, first, through) && (found.ends.is_empty() || !found.ends[0].same_places)
+            && found.spent.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() <= found.texts.len() }) && found.ends.all({ one => one.unknown.to_u64() <= found.texts.len() })
+            && found.repairing.all({ one => one.first >= first && one.first <= one.last && one.last <= through }) && are_dark_sound(found.unrepaired, 1, first, through)
+    }
+}
+
+/// What a group of designs came to by an hour, not counting later ones, and the number of the reason why nobody knows; 0 and 0 before the
+/// first note of it.
+fn SpentMonths.spent_by(found: SpentMonths, country: u32, kind: u8, purpose: u8, hour: i32) -> Option<FoundSpent> {
+    let at = found.spent.view_of().partition_point({ one => (one.country, one.kind, one.purpose, one.hour) <= (country, kind, purpose, hour) })
+    if at == 0 { return .None }
+    let one = found.spent[at - 1]
+    if one.country == country && one.kind == kind && one.purpose == purpose { .Some(one) } else { .None }
+}
+/// From what a month counts at an hour.
+fn SpentMonths.counting_at(found: SpentMonths, hour: i32) -> FoundCounting {
+    let at = found.counting.view_of().partition_point({ one => one.hour <= hour })
+    if at > 0 { found.counting[at - 1] } else { FoundCounting { hour, how: FROM_BEFORE_THE_RUN, since: .None } }
+}
+/// Who stood where at an end, by slot.
+fn SpentMonths.places_at(found: SpentMonths, end: u64) -> [FoundPlace] from { found } {
+    let at = end
+    while at > 0 && found.ends[at].same_places { at -= 1 }
+    found.ends[at].places
+}
+/// Who stands in which slot, by slot and number, each once.
+fn places_in(holders: facts.kit.TableAt) -> Vec<FoundPlace> {
+    let places: Vec<FoundPlace> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        if (key.high >> 32).to_u32() != std.u32.MAX && (key.low >> 32).to_u32() != std.u32.MAX { places.push(FoundPlace { slot: (key.low >> 32).to_u32(), country: key.low.to_u32() }) }
+    }
+    places.sort()
+    places.dedup()
+    places
+}
+
+/// For both datasets, and for the sweep.
+const MONTH_READS: [facts.kit.Field; 8] = [DESIGN_FLAGS, TOTAL_SPENT, TOTAL_REASON, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows(), OBSERVED_SINCE, SPENDING_UNKNOWN_FROM, SPENDING_REASON, REPAIR_RATE]
+pub fn months_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(MONTH_READS)
+    fields.push(facts.kit.CAMPAIGN_START)
+    fields
+}
+/// Without them the spending of the hour cannot be told.
+fn months_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]) }
+/// Since when the recorder counts, as it says at the hour.
+fn observed_since(tables: facts.kit.Tables) -> Option<i32> {
+    let coverage: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COVERAGE)
+    let key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    if coverage.find(0, key) is .Some(row) { coverage.small_number(OBSERVED_SINCE, row) } else { .None }
+}
+
+/// What a country spent on designs of one kind for one purpose, as the tables have it at an hour. `why`: why nobody knows, the reason of the
+/// first design that lacks it, or an empty text.
+struct SpentGroup { kind: u8, purpose: u8, units: game.number.Wide, why: str }
+/// By kind and purpose. `kinds`: what the kinds of designs were found to be, for hours in which nobody can tell them.
+fn spent_groups(tables: facts.kit.Tables, country: u32, mut kinds: Map<u64, u8>) -> Vec<SpentGroup> {
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let is_listed = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS).find(0, country.to_u64()) is .Some(_)
+    let groups: Vec<SpentGroup> = []
+    let high = country.to_u64() << 8
+    for row in totals.between(record.file.Key { high, low: 0 }, record.file.Key { high: high | 255, low: std.u64.MAX }) {
+        if !totals.holds(row) { continue }
+        let key = totals.key(row)
+        let (variant, purpose) = ((key.high << 56) | (key.low >> 8), key.low.to_u8())
+        let kind = kind_number(kind_of(definitions, variant))
+        if kind == KIND_UNKNOWN { kind = kinds.get_cloned(variant) ?? KIND_UNKNOWN } else { kinds.insert(variant, kind) }
+        let at: u64 = 0
+        while at < groups.len() && (groups[at].kind != kind || groups[at].purpose != purpose) { at += 1 }
+        if at == groups.len() { groups.push(SpentGroup { kind, purpose, units: game.number.Wide.ZERO, why: "" }) }
+        let spent = totals.number(TOTAL_SPENT, row)
+        if spent is .Some(units) && is_listed { groups[at].units = groups[at].units.wrapping_add(wide(units)) } else if groups[at].why.is_empty() { groups[at].why = if is_listed { spending_unknown(small_code(totals.number(TOTAL_REASON, row))) } else { SPENDING_NOT_RECORDED } }
+    }
+    groups.sort_by_key { one => (one.kind, one.purpose) }
+    groups
+}
+
+pub struct MonthSweep {
+    found: SpentMonths
+    month: i32
+    /// From what the running month counts, and since when the recorder says that it counts.
+    how: u8
+    since: Option<i32>
+    /// Whether nobody could tell what was spent in the hour before.
+    was_unknown: bool
+    is_dark: bool
+    /// By country, kind and purpose: what was noted last.
+    noted: Map<(u32, u8, u8), (i64, u32)>
+    places: Vec<FoundPlace>
+    kinds: Map<u64, u8>
+    /// By country: the place in `found.repairing` of the hours that still go on.
+    repairing: std.BTreeMap<u32, u32>
+    is_unrepaired: bool
+    wake: i32
+}
+pub fn MonthSweep.new() -> MonthSweep {
+    MonthSweep { found: SpentMonths.nothing(), month: std.i32.MIN, how: FROM_BEFORE_THE_RUN, since: .None, was_unknown: true, is_dark: false, noted: Map.new(), places: [], kinds: Map.new(), repairing: std.BTreeMap.new(), is_unrepaired: false, wake: std.i32.MIN }
+}
+pub fn MonthSweep.found(mut sweep: MonthSweep) -> SpentMonths {
+    let found = std.mem.replace(mut sweep.found, SpentMonths.nothing())
+    found.spent.sort_by_key { one => (one.country, one.kind, one.purpose, one.hour) }
+    found.repairing.sort_by_key { one => (one.country, one.first) }
+    found
+}
+impl facts.sweep.Sweep for MonthSweep {
+    fn reads(sweep: MonthSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; months_reads() }
+    fn hour(mut sweep: MonthSweep, mut past: facts.sweep.Past) {
+        let month = game.time.month_index(past.hour)
+        let (how, since) = (sweep.how, sweep.since)
+        if month != sweep.month && !past.whole { how = if sweep.was_unknown { NO_MONTH_BEFORE } else { FROM_MONTH_BEFORE } }
+        let is_new = past.whole || month != sweep.month
+        sweep.month = month
+        sweep.follow_repairs(past)
+        let last = game.time.month_last_hour(month)
+        let wake = if past.hour < last { last } else { last.saturating_add(1) }
+        if months_refused(past.tables) is .Some(_) {
+            if !sweep.is_dark && !past.whole {
+                // The hour before was the last that could be told; the end of a month is noted already.
+                let hour = past.hour
+                if sweep.found.ends.is_empty() || sweep.found.ends[sweep.found.ends.len() - 1].hour != hour - 1 {
+                    past.go_to(hour - 1)
+                    let (blind, _) = spending_blind(past.tables)
+                    sweep.note_end(past.tables, hour - 1, false, blind)
+                    past.go_to(hour)
+                }
+            }
+            sweep.is_dark = true
+            sweep.was_unknown = true
+        } else {
+            sweep.is_dark = false
+            let observed = observed_since(past.tables)
+            if observed is .Some(own) && observed != since {
+                if own >= game.time.month_first_hour(month) { how = FROM_ZERO } else if since is .Some(_) { how = COUNTED_ANEW }
+                since = observed
+            }
+            let (blind, held) = spending_blind(past.tables)
+            sweep.was_unknown = blind is .Some(_)
+            wake = std.num.min(wake, held.until)
+            if past.hour == last { sweep.note_end(past.tables, past.hour, true, blind) }
+        }
+        if is_new || how != sweep.how || since != sweep.since { sweep.found.counting.push(FoundCounting { hour: past.hour, how, since }) }
+        sweep.how = how
+        sweep.since = since
+        sweep.wake = wake
+    }
+    /// The last hour of the running month and the first of the next, and the one from which on nobody knows what was spent.
+    fn wake(sweep: MonthSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: MonthSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: MonthSweep, through: i32) {
+        for one in mut sweep.found.repairing { if one.last == std.i32.MAX { one.last = through } }
+        let last = sweep.found.unrepaired.len()
+        if last > 0 && sweep.found.unrepaired[last - 1].last == std.i32.MAX { sweep.found.unrepaired[last - 1].last = through }
+    }
+}
+/// Notes what everybody had spent by an hour, where that is another amount than was noted last.
+priv fn MonthSweep.note_end(mut sweep: MonthSweep, tables: facts.kit.Tables, hour: i32, is_last: bool, blind: Option<str>) {
+    for country in countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8) {
+        for group in spent_groups(tables, country, mut sweep.kinds) {
+            let why: u32 = if group.why.is_empty() { 0 } else { place_in_texts(mut sweep.found.texts, group.why) + 1 }
+            let spent = group.units.to_i64() ?? std.i64.MAX
+            let key = (country, group.kind, group.purpose)
+            if sweep.noted.get_cloned(key) == .Some((spent, why)) { continue }
+            sweep.noted.insert(key, (spent, why))
+            sweep.found.spent.push(FoundSpent { country, kind: group.kind, purpose: group.purpose, hour, spent, why })
+        }
+    }
+    let places = places_in(tables.at(facts.kit.TAG_HOLDERS))
+    let same_places = !sweep.found.ends.is_empty() && places == sweep.places
+    let unknown: u32 = if blind is .Some(why) { place_in_texts(mut sweep.found.texts, why) + 1 } else { 0 }
+    sweep.found.ends.push(FoundMonthEnd { hour, is_last, same_places, places: if same_places { [] } else { places.clone() }, unknown })
+    sweep.places = places
+}
+/// Notes whose repairs begin or cease to be told.
+priv fn MonthSweep.follow_repairs(mut sweep: MonthSweep, past: facts.sweep.Past) {
+    let rates: view facts.kit.TableAt = past.at(facts.kit.DOCKYARD_REPAIR_RATES)
+    // The finding of repairs counts nothing either while nobody can say who stands where.
+    if !rates.complete() || !past.at(facts.kit.TAG_HOLDERS).complete() {
+        if sweep.is_unrepaired { return }
+        sweep.is_unrepaired = true
+        sweep.found.unrepaired.push(facts.kit.DarkHours { first: past.hour, last: std.i32.MAX, why: 0 })
+        sweep.take_repairers(past.hour, [])
+        return
+    }
+    let was = std.mem.replace(mut sweep.is_unrepaired, false)
+    if was { let last = sweep.found.unrepaired.len(); sweep.found.unrepaired[last - 1].last = past.hour - 1 }
+    if !past.whole && !was && !past.moved(facts.kit.DOCKYARD_REPAIR_RATES) { return }
+    sweep.take_repairers(past.hour, [(one.country, one.total is .Some(_)) for one in repairers_at(rates)])
+}
+/// `now`: the countries whose repairs the hour tells, and whether it tells how much.
+priv fn MonthSweep.take_repairers(mut sweep: MonthSweep, hour: i32, now: [(u32, bool)]) {
+    let gone: Vec<(u32, u32)> = []
+    sweep.repairing.for_each { country, place => if !now.contains((country, sweep.found.repairing[place.to_u64()].known)) { gone.push((country, place)) } }
+    for (country, place) in gone {
+        sweep.found.repairing[place.to_u64()].last = hour - 1
+        sweep.repairing.remove(country)
+    }
+    for (country, known) in now {
+        if sweep.repairing.contains(country) { continue }
+        sweep.repairing.insert(country, sweep.found.repairing.len().to_u32())
+        sweep.found.repairing.push(FoundRepairing { country, first: hour, last: std.i32.MAX, known })
+    }
+}

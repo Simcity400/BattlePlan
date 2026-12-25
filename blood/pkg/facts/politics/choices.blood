@@ -380,9 +380,9 @@ const COUNTRY_COLUMN: u8 = 6
 /// The figures of a row: when it fired, for whom, when it was answered, the same country again to look rows up by, from whom, until when.
 const CHOICE_DECIMALS: [u8; 6] = [0, 0, 0, 0, 0, 0]
 /// The ids of a row: its event's word, what it is (`ChoiceStep` for a step, 100 or 101 for an event), how it stands, the option's number
-/// and the event's word for it, whom the event is about (the run times 2^32 and the place in its finding), the window, and whether it
-/// fired before the recording saw it.
-const CHOICE_IDS: u64 = 8
+/// and the event's word for it, whom the event is about (the run times 2^32 and the place in its finding), the window, whether it
+/// fired before the recording saw it, and the hour in which it fired. A step has those by which its option is named.
+const CHOICE_IDS: u64 = 9
 
 pub const AWAITING: str = "Awaiting Choice"
 pub const EXPIRED: str = "Expired Without A Choice"
@@ -473,7 +473,9 @@ pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u
     }
     answer.ids.push(window)
     answer.ids.push(if row.opened_before { .Number(1) } else { .Nothing })
-    for at in 0..now.steps.len() { now.push_step(mut answer, now.steps[at], facts.kit.RowKey { high: key.high, low: at + 1 }) }
+    answer.ids.push(.Number(event.hour.to_u32().to_u64()))
+    let about: facts.kit.NameId = if event.scopes is .Some(scopes) { .Number((run.to_u64() << 32) | scopes.to_u64()) } else { .Nothing }
+    for at in 0..now.steps.len() { now.push_step(mut answer, now.steps[at], facts.kit.RowKey { high: key.high, low: at + 1 }, about, event.hour) }
     now.steps.len().to_u32() + 1
 }
 /// The option's number and the word of its event, two ids.
@@ -483,7 +485,7 @@ priv fn ChoiceNow.push_option(now: ChoiceNow, mut answer: facts.kit.Answer, chos
     let named: facts.kit.NameId = if word is .Some(place) { answer.word(now.words[place.to_u64()]) } else { .Nothing }
     answer.ids.push(named)
 }
-priv fn ChoiceNow.push_step(now: ChoiceNow, mut answer: facts.kit.Answer, step: ChoiceChild, key: facts.kit.RowKey) {
+priv fn ChoiceNow.push_step(now: ChoiceNow, mut answer: facts.kit.Answer, step: ChoiceChild, key: facts.kit.RowKey, about: facts.kit.NameId, hour: i32) {
     answer.keys.push(key)
     answer.push(0, .Known(step.hour.to_i64()))
     for figure in [1u64, 2, 4, 5] { answer.push(figure, does_not_apply(NOT_AN_OCCURRENCE, false)) }
@@ -493,7 +495,9 @@ priv fn ChoiceNow.push_step(now: ChoiceNow, mut answer: facts.kit.Answer, step: 
     let state: facts.kit.NameId = if step.step == .Chosen { .Nothing } else { .Said(answer.say(.NotApplicable, value.Reason.of(if step.step == .Expired { EXPIRED } else { NOT_AN_OCCURRENCE }))) }
     answer.ids.push(state)
     now.push_option(mut answer, if step.step == .Chosen { .Some((step.option, step.word)) } else { .None })
-    for _ in 0..3u64 { answer.ids.push(.Nothing) }
+    answer.ids.push(if step.step == .Chosen { about } else { .Nothing })
+    for _ in 0..2u64 { answer.ids.push(.Nothing) }
+    answer.ids.push(if step.step == .Chosen { .Number(hour.to_u32().to_u64()) } else { .Nothing })
 }
 /// What a row says of the choice when none was made, or nothing when one was.
 pub fn choice_state(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value.Text>> {

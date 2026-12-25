@@ -1,0 +1,88 @@
+/// `economy.fuel-consumers`: the fuel that the army, the air force and the navy of each country ask for in a day, and what they get.
+///
+/// A row's key is the country's slot and the number of the branch. Behind the countries stand rows for the branches themselves, with
+/// `NO_SLOT` for the country: they have names and no figures.
+namespace facts.economy
+
+const PRIORITY: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("priority")
+/// Stands for the country in rows that are about no country.
+pub const NO_SLOT: u64 = 4_294_967_295
+
+/// The places of the figures. The first two are hundred-thousandths of a fuel unit a day.
+pub const FUEL_REQUESTED: u64 = 0
+pub const FUEL_RECEIVED: u64 = 1
+pub const FUEL_PRIORITY: u64 = 2
+priv const FUEL_DECIMALS: [u8; 3] = [5, 5, 0]
+
+/// The branches of the game's fuel panel: the key of the name, and where in the panel the picture stands.
+priv const FUEL_BRANCHES: [(str, str); 3] = [("TOPBAR_ARMY", "army_info"), ("TOPBAR_AIR", "air_info"), ("TOPBAR_NAVY", "navy_info")]
+priv const BEYOND_THE_PANEL: str = "The game's fuel panel names only three fuel consumers, and this is not one of them"
+priv const CONSUMERS_UNHELD: str = "Some fuel consumers are left out because their country is not known at this hour"
+
+pub fn fuel_consumers_reads() -> Vec<facts.kit.Field> { [REQUESTED, RECEIVED, PRIORITY, facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]] }
+pub fn fuel_consumers(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, FUEL_DECIMALS, why.clone()) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_FUEL_CONSUMERS)
+    if !table.complete() { return facts.kit.Answer.refused(at, FUEL_DECIMALS, table.stand.refused("Fuel consumers are")) }
+    let answer = facts.kit.Answer.new(at, FUEL_DECIMALS)
+    let numbers = facts.diplomacy.Numbers.at(tables)
+    let placed: Vec<(facts.kit.RowKey, u32)> = []
+    let branches: std.BTreeSet<u32> = std.BTreeSet.new()
+    for branch in 0..FUEL_BRANCHES.len() { let _ = branches.insert(branch.to_u32()) }
+    for row in table.rows() {
+        let key = table.key(row).low
+        let slots = numbers.slots_of((key >> 32).to_u32())
+        if slots.is_empty() { answer.population.unplaced = answer.population.unplaced.saturating_add(1); continue }
+        let _ = branches.insert(key.to_u32())
+        for own in slots { placed.push((facts.kit.RowKey { high: own.slot.to_u64(), low: key & 0xffff_ffff }, row)) }
+    }
+    placed.sort_by { a, b => a.0.cmp(b.0) }
+    for at_row in 0..placed.len() {
+        // Two countries in one slot: the one with the higher number counts.
+        if at_row + 1 < placed.len() && placed[at_row + 1].0 == placed[at_row].0 { continue }
+        let row = placed[at_row].1
+        answer.keys.push(placed[at_row].0)
+        answer.push(FUEL_REQUESTED, a_day(table.number(REQUESTED, row)))
+        answer.push(FUEL_RECEIVED, a_day(table.number(RECEIVED, row)))
+        answer.push(FUEL_PRIORITY, if table.number(PRIORITY, row) is .Some(own) { .Known(own) } else { .Nothing })
+        answer.ids.push(.Nothing)
+    }
+    for branch in branches.to_vec_cloned() {
+        answer.keys.push(facts.kit.RowKey { high: NO_SLOT, low: branch.to_u64() })
+        for figure in 0..3u64 { answer.push(figure, .Nothing) }
+        answer.ids.push(.Number(branch.to_u64()))
+    }
+    let why: Option<str> = if answer.population.unplaced > 0 { .Some(CONSUMERS_UNHELD) } else { holding.unplaced() }
+    answer.population.refused = if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }
+    answer
+}
+/// The game counts by the hour, its fuel panel by the day.
+priv fn a_day(raw: Option<i64>) -> facts.kit.Figure { if raw is .Some(own) { facts.kit.Figure.of(game.number.Wide.from_i64(own).wrapping_mul(game.number.Wide.from_i64(24))) } else { facts.kit.Figure.missing(FUEL_UNREAD) } }
+
+/// The name, the colour and the picture of a branch; nothing for the rows of countries.
+pub fn fuel_consumers_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(1, 1, 1, 0)
+    for row in rows {
+        let .Number(branch) = answer.ids[row.to_u64()] else {
+            names.texts[0].push(.None)
+            names.paints[0].push(.None)
+            names.arts[0].push(.None)
+            continue
+        }
+        names.paints[0].push(.Some(.Series((branch % 256).to_u8())))
+        if branch >= FUEL_BRANCHES.len() {
+            names.texts[0].push(.Some(value.not_recorded(value.Reason.of(BEYOND_THE_PANEL))))
+            names.arts[0].push(.None)
+            continue
+        }
+        let (label, container) = FUEL_BRANCHES[branch]
+        let name = facts.kit.text_of(label)
+        let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { label.clone() }
+        names.arts[0].push(if facts.kit.Content.window_icon_frame("countrylogisticsview", ["fuel_info", container.clone()], "details_button") is .Ok((sprite, frame)) { .Some(facts.shared.sprite_frame(sprite, frame, short)) } else { .None })
+        names.texts[0].push(.Some(name))
+    }
+    names
+}
+/// `5/1`: the slot and the branch, or `branch#1`.
+pub fn fuel_consumers_key(key: facts.kit.RowKey) -> str { if key.high == NO_SLOT { "branch#${key.low}" } else { "${key.high}/${key.low}" } }

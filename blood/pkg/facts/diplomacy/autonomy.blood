@@ -1,0 +1,218 @@
+/// `diplomacy.autonomy-levels`: every subject with its overlord and where it stands on the ladder to independence. `diplomacy.autonomy`: the
+/// same over time. `diplomacy.autonomy-tiers`: the rungs of that ladder, with their numbers.
+namespace facts.diplomacy
+
+const RELATION_START: facts.kit.Field = facts.kit.SUBJECTS.field("start_hour")
+const RELATION_END: facts.kit.Field = facts.kit.SUBJECTS.field("end_hour")
+const RELATION_CANCEL: facts.kit.Field = facts.kit.SUBJECTS.field("cancel")
+const SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("score")
+const LOWER_SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("lower_score")
+const UPPER_SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("upper_score")
+const LEVEL: facts.kit.Field = facts.kit.AUTONOMY.field("state")
+const LINKED_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+
+const UNREADABLE_RELATION: str = "When a subject relation began or ended was not recorded at this hour"
+const AUTONOMY_UNREAD: str = "Autonomy is not recorded at this hour"
+const NO_AUTONOMY: str = "The game holds no autonomy level for this subject: its subject relation was applied without one"
+const NO_LEVEL_READ: str = "The subject's autonomy tier is not recorded at this hour"
+const NO_SCORE: str = "The subject's autonomy score or bounds are not recorded at this hour"
+const COUNTRY_NOT_KNOWN: str = "This country is not known at this hour"
+
+/// The figures, in their places. Scores and bounds are hundred-thousandths, the progress thousandths of a percent.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AutonomyFigure { Subject, Overlord, Score, Lower, Upper, Progress }
+pub fn AutonomyFigure.place(figure: AutonomyFigure) -> u64 { std.arena.Ordinal.index(figure) }
+const LEVELS_DECIMALS: [u8; 6] = [0, 0, 5, 5, 5, 3]
+
+/// A relation between an overlord and a subject, by their numbers in the game.
+@derive(Copy, Eq)
+struct Relation { overlord: u32, subject: u32, start: i32, end: i32, cancel: u8 }
+fn Relation.holds_in(relation: Relation, hour: i32) -> bool { game.model.autonomy.is_active_subject(relation.start, relation.end, relation.cancel, hour) }
+/// The first hour in which it does not hold any more, if the game has one.
+fn Relation.ends(relation: Relation) -> Option<i32> { if relation.end > relation.start { .Some(relation.end) } else { .None } }
+/// All relations, by overlord and subject, or nothing when one of them was not recorded in full.
+fn relations_in(table: facts.kit.TableAt) -> Option<Vec<Relation>> {
+    let list: Vec<Relation> = []
+    for row in table.rows() {
+        let key = table.key(row).low
+        let start = table.small_number(RELATION_START, row)?
+        let end = table.small_number(RELATION_END, row)?
+        let cancel = table.number(RELATION_CANCEL, row)?
+        if cancel < 0 || cancel > 255 { return .None }
+        list.push(Relation { overlord: (key >> 32).to_u32(), subject: key.to_u32(), start, end, cancel: cancel.to_u8() })
+    }
+    .Some(list)
+}
+/// The game's word for a level, or nothing when none was recorded.
+fn level_word(bytes: Option<[u8]>) -> Option<str> {
+    let raw = bytes?
+    let .Ok(word) = try std.text.from_utf8_slice(raw) else { return .None }
+    if game.text.trim(word).is_empty() { .None } else { .Some(word) }
+}
+
+pub fn autonomy_levels_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [RELATION_START, RELATION_END, RELATION_CANCEL, SCORE, LOWER_SCORE, UPPER_SCORE, LEVEL, LINKED_SLOT]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// A row's key is the overlord's and the subject's number in the game. The answer ends to hold where the next relation does, also when no
+/// table changes in that hour.
+pub fn autonomy_levels(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.SUBJECTS)
+    if !table.complete() { return facts.kit.Answer.refused(at, LEVELS_DECIMALS, table.stand.refused("Subjects are")) }
+    let .Some(relations) = relations_in(table) else { return facts.kit.Answer.refused(at, LEVELS_DECIMALS, value.missing.Missing.whole(UNREADABLE_RELATION)) }
+    let answer = facts.kit.Answer.new(at, LEVELS_DECIMALS)
+    let numbers = Numbers.at(tables)
+    let holding: view facts.kit.Holding = desk.holding()
+    let unknown: Option<str> = if holding.refused is .Some(missing) { .Some(missing.why.clone()) } else { .None }
+    for relation in relations {
+        if !relation.holds_in(at.hour) { continue }
+        if relation.ends() is .Some(end) { answer.held = answer.held.and(record.hour.Held { from: std.i32.MIN, until: end }) }
+        answer.keys.push(facts.kit.RowKey { high: relation.overlord.to_u64(), low: relation.subject.to_u64() })
+        for (figure, id) in [(AutonomyFigure.Subject, relation.subject), (AutonomyFigure.Overlord, relation.overlord)] {
+            if unknown is .Some(why) {
+                answer.push(figure.place(), facts.kit.Figure.missing(why))
+            } else if numbers.linked(holding, tables.at(facts.kit.COUNTRY_LINKS), id) is .Some(slot) {
+                answer.push(figure.place(), .Known(slot.to_i64()))
+            } else {
+                answer.population.unplaced = answer.population.unplaced.saturating_add(1)
+                answer.push(figure.place(), facts.kit.Figure.missing(COUNTRY_NOT_KNOWN))
+            }
+        }
+        push_level(mut answer, tables.at(facts.kit.AUTONOMY), relation.subject)
+    }
+    let lost: Option<str> = if unknown is .Some(_) { unknown } else { holding.unplaced() }
+    answer.population.refused = if lost is .Some(why) { .Some(value.Reason.of(why)) } else { .None }
+    answer
+}
+/// The level of a subject, which is the row's id, and its scores.
+priv fn push_level(mut answer: facts.kit.Answer, scores: facts.kit.TableAt, subject: u32) {
+    if !scores.complete() { push_no_level(mut answer, .NotRecorded, AUTONOMY_UNREAD); return }
+    let .Some(row) = scores.find(0, subject.to_u64()) else { push_no_level(mut answer, .NotApplicable, NO_AUTONOMY); return }
+    let id: facts.kit.NameId = if level_word(scores.bytes(LEVEL, row)) is .Some(word) { answer.word(word) } else { .Said(answer.say(.NotRecorded, value.Reason.of(NO_LEVEL_READ))) }
+    answer.ids.push(id)
+    let (score, lower, upper) = (scores.number(SCORE, row), scores.number(LOWER_SCORE, row), scores.number(UPPER_SCORE, row))
+    for (figure, units) in [(AutonomyFigure.Score, score), (AutonomyFigure.Lower, lower), (AutonomyFigure.Upper, upper)] {
+        answer.push(figure.place(), if units is .Some(own) { .Known(own) } else { facts.kit.Figure.missing(NO_SCORE) })
+    }
+    answer.push(AutonomyFigure.Progress.place(), if progress(score, lower, upper) is .Some(own) { .Known(own) } else { facts.kit.Figure.missing(NO_SCORE) })
+}
+priv fn push_no_level(mut answer: facts.kit.Answer, remark: facts.kit.Remark, why: str) {
+    let said = answer.say(remark, value.Reason.of(why))
+    answer.ids.push(.Said(said))
+    for figure in [AutonomyFigure.Score, AutonomyFigure.Lower, AutonomyFigure.Upper, AutonomyFigure.Progress] { answer.push_said(figure.place(), 0, said) }
+}
+priv fn progress(score: Option<i64>, lower: Option<i64>, upper: Option<i64>) -> Option<i64> { .Some(game.model.autonomy.progress_milli(score?, lower?, upper?)) }
+
+/// The name of the level and the game's word for it.
+pub fn autonomy_levels_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        match answer.ids[row.to_u64()] {
+            .Word(place) => {
+                let word: view str = answer.words[place.to_u64()]
+                names.texts[0].push(.Some(facts.kit.text_of(word)))
+                names.texts[1].push(.Some(value.text_or(.Some(word.to_owned()), value.Reason.of(NO_LEVEL_READ))))
+            }
+            .Said(said) => { for column in 0..2u64 { names.texts[column].push(.Some(said_text(answer, said))) } }
+            _ => { for column in 0..2u64 { names.texts[column].push(.None) } }
+        }
+    }
+    names
+}
+/// `17>42`: overlord and subject, by their numbers in the game.
+pub fn autonomy_levels_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" }
+
+/// The progress of each subject through its level, a line for each slot, in thousandths of a percent.
+pub struct AutonomyDrawing { holders: facts.sweep.Holders, next_end: i32 }
+pub fn AutonomyDrawing.new() -> AutonomyDrawing { AutonomyDrawing { holders: facts.sweep.Holders.nothing(), next_end: std.i32.MAX } }
+impl facts.sweep.Drawing for AutonomyDrawing {
+    fn looks_at(_drawing: AutonomyDrawing) -> Vec<facts.kit.Field> { [RELATION_START, RELATION_END, RELATION_CANCEL, SCORE, LOWER_SCORE, UPPER_SCORE, facts.kit.TAG_HOLDERS.rows()] }
+    fn put_lines(mut drawing: AutonomyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn wake(drawing: AutonomyDrawing) -> i32 { drawing.next_end }
+}
+/// Nothing is done in an hour in which none of its tables moved and no relation ended.
+priv fn AutonomyDrawing.draw(mut drawing: AutonomyDrawing, past: facts.sweep.Past, mut out: facts.kit.Points) {
+    let is_led = drawing.holders.follow(past)
+    if !is_led && past.hour < drawing.next_end && !has_changed(past, facts.kit.SUBJECTS) && !has_changed(past, facts.kit.AUTONOMY) { return }
+    drawing.next_end = std.i32.MAX
+    let table: view facts.kit.TableAt = past.at(facts.kit.SUBJECTS)
+    if !table.complete() { out.blind(table.stand.refused("Subjects are").why); return }
+    if drawing.holders.refused is .Some(why) { out.blind(why); return }
+    let .Some(relations) = relations_in(table) else { out.blind(UNREADABLE_RELATION); return }
+    let _ = out.lit()
+    out.start_over()
+    let scores: view facts.kit.TableAt = past.at(facts.kit.AUTONOMY)
+    // Of two relations that lead to one slot the first counts.
+    let taken: Set<u32> = Set.new()
+    for relation in relations {
+        if !relation.holds_in(past.hour) { continue }
+        if relation.ends() is .Some(end) { drawing.next_end = std.num.min(drawing.next_end, end) }
+        let reading: facts.kit.Reading = if !scores.complete() { .Missing(out.why(AUTONOMY_UNREAD)) } else {
+            let .Some(row) = scores.find(0, relation.subject.to_u64()) else { continue }
+            if progress(scores.number(SCORE, row), scores.number(LOWER_SCORE, row), scores.number(UPPER_SCORE, row)) is .Some(own) { .Value(own) } else { .Missing(out.why(NO_SCORE)) }
+        }
+        for slot in drawing.holders.slots_of(relation.subject) { if taken.insert(slot) { out.put(slot.to_u64(), reading) } }
+    }
+}
+/// Whether something moved in a table, or it became whole or stopped being so, or everything is new.
+fn has_changed(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
+/// `#5`: the slot, which is all that the key of such a line is.
+pub fn autonomy_key(key: facts.kit.RowKey) -> str { "#${key.low}" }
+
+/// The number of a level: its place among those that the game's files define, from 1 on, or a number from its word where they do not have
+/// it. `NO_LEVEL`: the game keeps none for the subject. `LEVEL_UNREAD`: it was not recorded.
+pub fn level_number(token: str) -> u32 needs { facts.kit.Content } { level_among(defined_levels(), token) }
+pub const NO_LEVEL: u32 = 0
+pub const LEVEL_UNREAD: u32 = 4_294_967_295
+/// From here on the numbers are made from words.
+priv const FROM_WORDS: u32 = 0x8000_0000
+
+/// The game's words for its levels, the least free first, or none when its files could not be read.
+fn defined_levels() -> Vec<str> needs { facts.kit.Content } { if facts.kit.Content.autonomy_tiers() is .Ok(levels) { levels } else { [] } }
+fn level_among(defined: [str], token: str) -> u32 {
+    if defined.find_index({ level => level == token }) is .Some(at) && at + 1 < FROM_WORDS.to_u64() { return at.to_u32() + 1 }
+    let hash: u32 = 0x811c_9dc5
+    for at in 0..token.len() { hash = (hash ^ token.byte(at).to_u32()).wrapping_mul(0x0100_0193) }
+    FROM_WORDS | (hash & 0x7fff_fffe)
+}
+
+pub const AUTONOMY_TIERS_READS: [facts.kit.Field; 1] = [LEVEL]
+/// A row for every level that the game's files define or that a subject has at the hour; its key is the number.
+pub fn autonomy_tiers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let defined = defined_levels()
+    let levels: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for level in defined {
+        let number = level_among(defined, level)
+        if !levels.contains(number) { levels.insert(number, level.clone()) }
+    }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AUTONOMY)
+    if table.complete() {
+        for row in table.rows() {
+            let .Some(level) = level_word(table.bytes(LEVEL, row)) else { continue }
+            let number = level_among(defined, level)
+            if !levels.contains(number) { levels.insert(number, level) }
+        }
+    }
+    let answer = facts.kit.Answer.new(at, [])
+    for (number, level) in levels.entries_cloned() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: number.to_u64() })
+        let id = answer.word(level)
+        answer.ids.push(id)
+    }
+    answer
+}
+/// The name, the game's word and the colour.
+pub fn autonomy_tiers_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let defined = defined_levels()
+    let names = facts.kit.Names.with(2, 0, 1, 0)
+    for row in rows {
+        let level: str = if answer.ids[row.to_u64()] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" }
+        names.texts[0].push(.Some(facts.kit.text_of(level)))
+        names.texts[1].push(.Some(value.text_or(.Some(level.clone()), value.Reason.of("The level has no id"))))
+        let number = level_among(defined, level)
+        let place = if number < FROM_WORDS { std.num.min(number.saturating_sub(1), 255) } else { 16 + number % 16 }
+        names.paints[0].push(.Some(.Series(place.to_u8())))
+    }
+    names
+}

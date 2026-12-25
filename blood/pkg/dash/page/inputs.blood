@@ -1,0 +1,325 @@
+/// What the pointer, the keyboard and a screen reader do to the widgets of a page, and what they ask of the app.
+///
+/// Sorting, scrolling, folding, walking, zooming and drilling down happen here; the page builds what they change in the same turn.
+/// What has to be saved is collected (`take_changes`), the rest is asked of the app (`Asked`).
+namespace dash.page
+
+/// What a widget asks of the app. `Body` is never a `.Drill`: the page has gone there already.
+pub enum Asked {
+    /// A control of the header: opens its menu, expands, restores.
+    Control(widget.core.Control)
+    /// The menu of its icon, at this point of the window.
+    IconMenu(draw.marks.Point)
+    Body(widget.family.Intent)
+}
+/// `is_used`: the wheel or key did something here, so the page itself does not scroll.
+pub struct Handled { pub asked: Vec<Asked> = [], pub is_used: bool = false }
+
+priv fn mods_of(mods: window.input.Mods) -> widget.core.Mods { widget.core.Mods { shift: mods.shift, ctrl: mods.ctrl, alt: mods.alt } }
+/// Only two buttons do something in a widget.
+priv fn button_of(button: window.input.Button) -> Option<widget.core.Button> { match button { .Primary => .Some(.Primary), .Secondary => .Some(.Secondary), _ => .None } }
+priv const LETTERS: [(window.input.Key, std.text.Char); 36] = [
+    (.A, std.text.Char(0x61)), (.B, std.text.Char(0x62)), (.C, std.text.Char(0x63)), (.D, std.text.Char(0x64)), (.E, std.text.Char(0x65)), (.F, std.text.Char(0x66)), (.G, std.text.Char(0x67)), (.H, std.text.Char(0x68)), (.I, std.text.Char(0x69))
+    (.J, std.text.Char(0x6a)), (.K, std.text.Char(0x6b)), (.L, std.text.Char(0x6c)), (.M, std.text.Char(0x6d)), (.N, std.text.Char(0x6e)), (.O, std.text.Char(0x6f)), (.P, std.text.Char(0x70)), (.Q, std.text.Char(0x71)), (.R, std.text.Char(0x72))
+    (.S, std.text.Char(0x73)), (.T, std.text.Char(0x74)), (.U, std.text.Char(0x75)), (.V, std.text.Char(0x76)), (.W, std.text.Char(0x77)), (.X, std.text.Char(0x78)), (.Y, std.text.Char(0x79)), (.Z, std.text.Char(0x7a))
+    (.Num0, std.text.Char(0x30)), (.Num1, std.text.Char(0x31)), (.Num2, std.text.Char(0x32)), (.Num3, std.text.Char(0x33)), (.Num4, std.text.Char(0x34)), (.Num5, std.text.Char(0x35)), (.Num6, std.text.Char(0x36)), (.Num7, std.text.Char(0x37)), (.Num8, std.text.Char(0x38)), (.Num9, std.text.Char(0x39))
+]
+/// What a key does in a widget; nothing for one that no widget knows.
+fn nav_of(key: window.input.Key) -> Option<widget.core.Nav> {
+    match key {
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Home => .Some(.Home)
+        .End => .Some(.End)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Enter | .Space => .Some(.Activate)
+        .Escape => .Some(.Escape)
+        _ => if LETTERS.find_index({ own => own.0 == key }) is .Some(at) { .Some(.Char(LETTERS[at].1)) } else { .None }
+    }
+}
+/// How far a wheel goes, in pixels: a line is a row of a table at the widget's zoom, a point of a touchpad one of the window.
+fn wheel_of(by: draw.marks.Point, unit: window.input.WheelUnit, line: f32) -> (draw.marks.Point, widget.core.WheelStep) {
+    let far: f32 = if unit is .Lines { line } else { 1.0 }
+    let turns = -by.y
+    let step: widget.core.WheelStep = if unit is .Lines && turns != 0.0 && turns == turns.trunc() && turns.abs() < 1_000_000.0 { .Notches(turns.to_i32()) } else { .Free }
+    (draw.marks.Point { x: -by.x * far, y: -by.y * far }, step)
+}
+
+/// Hands a widget what the router told for its place (`Told.Into`). Points are those of the window. A move over the same row costs a
+/// look at the marks under it and builds nothing. After `.Tab` ask `has_keyboard`; if it is gone, `Router.leave`.
+pub fn Page.input(mut page: Page, at: u64, what: ui.route.Inner, time_ms: u64, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let handled = Handled {}
+    if page.is_blank() || at >= page.listed.len() { return handled }
+    let own = page.at
+    let id = page.listed[at].placement
+    let f = cx.styles.frame
+    let line = cx.styles.table.row_height.normal * page.leaves[own].tiles[at].given.zoom
+    // What the page itself remembers of the pointer and of letters that come twice.
+    if what is .Moved(_) {
+        if page.hovered is .Some(before) && before != id { page.leave_hovered(cx, mut handled) }
+        page.hovered = .Some(id)
+    }
+    if what is .Left { page.hovered = .None }
+    let inputs: Vec<Told> = page.read_input(what, time_ms, line)
+    for input in inputs {
+        let tile_at = page.leaves[own].tiles.find_index({ tile => tile.id == id }) ?? at
+        let changes = std.mem.replace(mut page.changes, [])
+        let done = page.leaves[own].tiles[tile_at].take(input, mut changes, f, cx)
+        page.changes = changes
+        for asked in done.asked { handled.asked.push(asked.clone()) }
+        handled.is_used = handled.is_used || done.is_used
+    }
+    if page.leaves[own].tiles[at].wants_retry { page.leaves[own].tiles[at].wants_retry = false; let _ = page.retry(at) }
+    handled
+}
+/// An input as a widget takes it, with points of the window.
+priv enum Told {
+    Move(draw.marks.Point), Leave, Press(draw.marks.Point, widget.core.Button), Release(draw.marks.Point, widget.core.Button), Wheel(draw.marks.Point, draw.marks.Point, widget.core.WheelStep)
+    Key(widget.core.Nav, widget.core.Mods, u64), Tab(bool), Focus(bool)
+}
+/// A key and the text it types are told one after the other, and Ctrl+C comes as a copy besides: each counts once.
+fn Page.read_input(mut page: Page, what: ui.route.Inner, time_ms: u64, line: f32) -> Vec<Told> {
+    match what {
+        .Moved(at) => [.Move(at)]
+        .Left => [.Leave]
+        .Pressed { at, button, .. } => if button_of(button) is .Some(own) { [.Press(at, own)] } else { [] }
+        .Released { at, button, .. } => if button_of(button) is .Some(own) { [.Release(at, own)] } else { [] }
+        .Wheel { at, by, unit, .. } => { let (far, step) = wheel_of(by, unit, line); [.Wheel(at, far, step)] }
+        .Tab { back } => [.Tab(back)]
+        .Focused(on) => { page.typed = .None; page.has_copied = false; [.Focus(on)] }
+        .Key { key, mods, .. } => {
+            let .Some(nav) = nav_of(key) else { return [] }
+            page.typed = .None
+            page.has_copied = false
+            if nav is .Char(letter) {
+                if mods.ctrl && !mods.alt && key == .C { page.has_copied = true } else if !mods.ctrl && !mods.alt { page.typed = .Some(letter) }
+            }
+            [.Key(nav, mods_of(mods), time_ms)]
+        }
+        .Typed(event) => match event {
+            .Text(text) => {
+                let out: Vec<Told> = []
+                for letter in text.chars() {
+                    if letter < 32 || letter >= 127 && letter < 160 { continue }
+                    if std.mem.replace(mut page.typed, .None) is .Some(before) { if before == letter || before == lowered(letter) { continue } }
+                    out.push(.Key(.Char(letter), widget.core.Mods {}, time_ms))
+                }
+                out
+            }
+            .Copy => if std.mem.replace(mut page.has_copied, false) { [] } else { [.Key(.Char(std.text.Char(0x63)), widget.core.Mods { ctrl: true }, time_ms)] }
+            _ => []
+        }
+    }
+}
+priv fn lowered(letter: std.text.Char) -> std.text.Char { if letter >= 'A' && letter <= 'Z' { std.text.lower_char(letter) } else { letter } }
+/// The pointer has gone from one widget to another without leaving the page.
+priv fn Page.leave_hovered(mut page: Page, cx: widget.core.Cx, mut handled: Handled) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(id) = std.mem.replace(mut page.hovered, .None) else { return }
+    let own = page.at
+    let .Some(at) = page.leaves[own].tiles.find_index({ tile => tile.id == id }) else { return }
+    let changes = std.mem.replace(mut page.changes, [])
+    let done = page.leaves[own].tiles[at].take(.Leave, mut changes, cx.styles.frame, cx)
+    page.changes = changes
+    for asked in done.asked { handled.asked.push(asked.clone()) }
+}
+
+/// Lets the widget work out what is meant, and does it.
+priv fn Tile.take(mut tile: Tile, input: Told, mut changes: Vec<settings.app.WidgetChange>, f: draw.style.FrameStyle, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let (dx, dy) = (-tile.spot.x0, -tile.spot.y0)
+    // The way back is one of the page's steps first, then one of the family's; the widget leaves Escape to it.
+    let has_way = !tile.drilling.steps.is_empty() || tile.came_from is .Some(_) && tile.given.body.shows_picture()
+    if input is .Key(nav, _, _) && nav is .Escape && has_way && !tile.is_keyed() {
+        let handled = Handled {}
+        handled.is_used = tile.step_back(.None, mut handled)
+        return handled
+    }
+    let meant: widget.core.Meant = .Nothing
+    let has_table = false
+    for table in mut tile.bodies.tables { has_table = true; meant = mean(mut table.widget, tile.given, input, dx, dy, f) }
+    if !has_table { meant = mean(mut tile.bodies.widget, tile.given, input, dx, dy, f) }
+    if input is .Tab(_) { return Handled { is_used: tile.bodies.own().pointing.keyed is .Some(_) } }
+    // A press on something is the widget's, also when only letting go does anything.
+    let is_caught = if input is .Press(at, button) { button is .Primary && tile.spot.contains(at) } else { false }
+    let done = tile.obey(meant, mut changes, cx)
+    done.is_used = done.is_used || is_caught
+    done
+}
+/// Whether the keyboard is on a control or a stop of the body, where Escape leads back to the widget itself.
+priv fn Tile.is_keyed(tile: Tile) -> bool { if tile.bodies.own().pointing.keyed is .Some(stop) { !(stop is .Panel) } else { false } }
+priv fn mean(mut w: widget.core.Widget, given: widget.core.WidgetGiven, input: Told, dx: f32, dy: f32, f: draw.style.FrameStyle) -> widget.core.Meant needs { sys.maths.C } {
+    match input {
+        .Move(at) => w.move_to(given, moved(at, dx, dy))
+        .Leave => w.leave(given)
+        .Press(at, button) => w.press(given, moved(at, dx, dy), button, f)
+        .Release(at, button) => w.release(given, moved(at, dx, dy), button)
+        .Wheel(at, by, step) => w.wheel(given, moved(at, dx, dy), by, step, f)
+        .Key(nav, mods, time_ms) => w.key(given, nav, mods, time_ms, f)
+        .Tab(back) => { let _ = w.tab(back); .Nothing }
+        .Focus(on) => w.focus(given, on, f)
+    }
+}
+priv fn moved(at: draw.marks.Point, dx: f32, dy: f32) -> draw.marks.Point { draw.marks.Point { x: at.x + dx, y: at.y + dy } }
+
+/// Does what is meant: steps into and out of parts here, everything else is asked of the app.
+fn Tile.obey(mut tile: Tile, meant: widget.core.Meant, mut changes: Vec<settings.app.WidgetChange>, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let handled = Handled {}
+    match meant {
+        .Nothing => {}
+        .Used => handled.is_used = true
+        .Control(control) => match control {
+            .Back => handled.is_used = tile.step_back(.None, mut handled)
+            .Crumb(depth) => handled.is_used = tile.step_back(.Some(depth.to_u64()), mut handled)
+            .Title | .Total | .Scope | .Grip => {}
+            _ => handled.asked.push(.Control(control))
+        }
+        .IconMenu(at) => handled.asked.push(.IconMenu(draw.marks.Point { x: at.x + tile.spot.x0, y: at.y + tile.spot.y0 }))
+        .Action(action) => tile.act(action, mut handled)
+        .Body { input, then } => {
+            tile.obey_body(input, mut handled, mut changes, cx)
+            if then is .Some(more) { tile.obey_body(more, mut handled, mut changes, cx) }
+        }
+    }
+    handled
+}
+priv fn Tile.step_back(mut tile: Tile, depth: Option<u64>, mut handled: Handled) -> bool {
+    if tile.go_back(depth) { tile.after_step(); return true }
+    // From one war back to the list of all: that is a choice, which the app saves.
+    if tile.came_from is .Some(pick) && tile.given.body.shows_picture() { handled.asked.push(.Body(.Action(.Pick(pick.clone())))); return true }
+    false
+}
+priv fn Tile.act(mut tile: Tile, action: value.body.Action, mut handled: Handled) {
+    if action is .Retry(again) && again is .Local { tile.wants_retry = true }
+    handled.asked.push(.Body(.Action(action.clone())))
+}
+priv fn Tile.obey_body(mut tile: Tile, input: widget.core.Input, mut handled: Handled, mut changes: Vec<settings.app.WidgetChange>, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    // A pointer that only moves changes nothing that is saved: a column that it widens counts once it is let go.
+    let only_moves = input is .Move { .. } | .Rest { .. } | .Leave
+    let before = if only_moves { SavedState {} } else { tile.saved_state() }
+    let (asked, is_used) = tile.bodies.obey(tile.given, input, cx)
+    handled.is_used = handled.is_used || is_used
+    if !only_moves { tile.steps += 1 }
+    for intent in asked {
+        match intent {
+            .Drill(into) => if !tile.is_pane { tile.enter(into.clone()); tile.after_step(); handled.is_used = true }
+            .Action(action) => tile.act(action, mut handled)
+            .OpenDetail(open) => {
+                // The window grows from the place that was clicked, which the page knows in the window.
+                let grown = open.clone()
+                let place: Option<draw.marks.Rect> = if open.source is .Some(own) { .Some(own) } else { tile.pointed_place() }
+                if place is .Some(rect) { grown.source = .Some(rect.moved(tile.spot.x0, tile.spot.y0)) }
+                handled.asked.push(.Body(.OpenDetail(grown)))
+            }
+            _ => handled.asked.push(.Body(intent.clone()))
+        }
+    }
+    if tile.is_preview || only_moves { return }
+    let after = tile.saved_state()
+    let owner = if dash.stack.owner_of(tile.id) is .Some(of) { of.0 } else { tile.id }
+    if after.table is .Some(own) && after.table != before.table { note(mut changes, settings.app.WidgetChange { placement: owner, change: .Table(dash.tables.chosen(own)) }) }
+    if after.folds is .Some(own) && after.folds != before.folds { note(mut changes, settings.app.WidgetChange { placement: owner, change: .Folded(own.clone()) }) }
+}
+/// The place under the pointer, on the widget's own sheet.
+priv fn Tile.pointed_place(mut tile: Tile) -> Option<draw.marks.Rect> needs { sys.maths.C } {
+    for table in mut tile.bodies.tables { return if table.widget.pointing.under is .Some(key) { table.widget.place_of(key) } else { .None } }
+    if tile.bodies.widget.pointing.under is .Some(key) { tile.bodies.widget.place_of(key) } else { .None }
+}
+/// A later change of the same thing takes the place of an earlier one.
+priv fn note(mut changes: Vec<settings.app.WidgetChange>, change: settings.app.WidgetChange) {
+    changes.retain({ held => held.placement != change.placement || (held.change is .Table(_)) != (change.change is .Table(_)) })
+    changes.push(change.clone())
+}
+/// What of a widget's own state is saved with the page. A column that is just being dragged is not yet.
+@derive(Eq)
+priv struct SavedState { table: Option<widget.table.Saved> = .None, folds: Option<Vec<str>> = .None }
+priv fn Tile.saved_state(tile: Tile) -> SavedState {
+    for table in tile.bodies.tables { return SavedState { table: if table.state.resizing is .Some(_) { .None } else { .Some(table.state.saved()) } } }
+    if tile.bodies.cards.is_empty() && tile.bodies.meters.is_empty() { return SavedState {} }
+    SavedState { folds: .Some([key.text.clone() for key in tile.bodies.folds]) }
+}
+/// Its options follow from where it stands, so it asks and is made anew.
+fn Tile.after_step(mut tile: Tile) {
+    if std.mem.replace(mut tile.options, .None) is .Some(options) {
+        options.drill = if tile.sibling() is .Some(_) { widget.core.Drilling.rooted(tile.saved.root) } else { tile.drilling.clone() }
+        tile.stamp = options.stamp()
+        tile.options = .Some(options)
+    }
+    tile.is_ask_due = true
+    tile.is_make_due = true
+    tile.is_head_due = true
+}
+
+pub fn Page.has_keyboard(page: Page, at: u64) -> bool { if page.is_blank() || at >= page.listed.len() { false } else { page.leaves[page.at].tiles[at].bodies.own().pointing.keyed is .Some(_) } }
+/// Presses what a screen reader or an agent names: a node of `Page.say`, by its key within the widget.
+pub fn Page.activate(mut page: Page, at: u64, key: draw.marks.Key, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() || at >= page.listed.len() { return Handled {} }
+    let own = page.at
+    let changes = std.mem.replace(mut page.changes, [])
+    let done = page.leaves[own].tiles[at].press_key(key, mut changes, cx)
+    page.changes = changes
+    if page.leaves[own].tiles[at].wants_retry { page.leaves[own].tiles[at].wants_retry = false; let _ = page.retry(at) }
+    done
+}
+priv fn Tile.press_key(mut tile: Tile, key: draw.marks.Key, mut changes: Vec<settings.app.WidgetChange>, cx: widget.core.Cx) -> Handled needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let meant: widget.core.Meant = .Nothing
+    let has_table = false
+    for table in mut tile.bodies.tables { has_table = true; meant = table.widget.activate(tile.given, key, cx.styles.frame) }
+    if !has_table { meant = tile.bodies.widget.activate(tile.given, key, cx.styles.frame) }
+    tile.obey(meant, mut changes, cx)
+}
+/// Whether the pointer is over the edge of a column that can be dragged, for the cursor.
+pub fn Page.is_resizing_column(page: Page) -> bool {
+    let .Some(id) = page.hovered else { return false }
+    if page.is_blank() { return false }
+    for tile in page.leaves[page.at].tiles { if tile.id == id { for table in tile.bodies.tables { return table.state.resizing is .Some(_) || (if table.pointed() is .Some(place) { place is .Edge(_) } else { false }) } } }
+    false
+}
+
+/// What was changed in widgets themselves and belongs to the saved page: the look of a table, folded groups, another kind that a
+/// view has become. Each once, for `FramesEvent.Set`; empty nearly always, without memory. The views of a stack answer for its owner.
+pub fn Page.take_changes(mut page: Page) -> Vec<settings.app.WidgetChange> {
+    if page.is_blank() { return [] }
+    let out = std.mem.replace(mut page.changes, [])
+    for tile in page.leaves[page.at].tiles {
+        if tile.is_preview || tile.is_pane || tile.is_hidden { continue }
+        if tile.bodies.moved() is .Some(kind) { if kind != tile.saved.view.kind { out.push(settings.app.WidgetChange { placement: tile.id, change: .View(settings.pages.ViewRef { kind, view: tile.saved.view.view.clone() }) }) } }
+    }
+    out
+}
+
+/// Looks once more at what a widget could not read. Answers whether there is anything to look at.
+pub fn Page.retry(mut page: Page, at: u64) -> bool {
+    if page.is_blank() || at >= page.listed.len() { return false }
+    let own = page.at
+    let (role, key) = (page.leaves[own].tiles[at].role, page.leaves[own].tiles[at].key())
+    let .Some(reads) = role else { return false }
+    let .Some(field) = page.leaves[own].fields.find_index({ held => held.role == reads }) else { return false }
+    page.leaves[own].fields[field].board.retry(key)
+    page.leaves[own].tiles[at].is_make_due = true
+    true
+}
+
+/// A click into a preview of the list of widgets, which can be drilled into before it is added.
+pub fn Page.click_preview(mut page: Page, id: settings.pages.PlacementId, at: draw.marks.Point, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() || !dash.stack.is_preview(id) { return }
+    let own = page.at
+    let .Some(i) = page.leaves[own].tiles.find_index({ tile => tile.id == id }) else { return }
+    if !page.leaves[own].tiles[i].spot.contains(at) { return }
+    let nobody: Vec<settings.app.WidgetChange> = []
+    for input in [Told.Move(at), .Press(at, .Primary), .Release(at, .Primary), .Leave] { let _ = page.leaves[own].tiles[i].take(input, mut nobody, cx.styles.frame, cx) }
+}
+/// The widget that would be added from where a preview stands now: Add Drill-Down. Nothing while it stands at its beginning.
+pub fn Page.drilled_preview(page: Page, catalogue: settings.pages.Catalogue, id: settings.pages.PlacementId) -> Option<settings.pages.Placement> needs { value.missing.Met } {
+    if page.is_blank() { return .None }
+    let own = page.at
+    let at = page.leaves[own].tiles.find_index({ tile => tile.id == id })?
+    let tile: view Tile = page.leaves[own].tiles[at]
+    let placed = catalogue.placement(tile.saved.view, id, .None)?
+    if tile.sibling() is .Some(to) { return dash.kinds.drawn(catalogue, placed, to) }
+    let steps = tile.drilled()?
+    if steps.0.is_empty() { return .None }
+    placed.root = steps.0.clone()
+    .Some(placed)
+}

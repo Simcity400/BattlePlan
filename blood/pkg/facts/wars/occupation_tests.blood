@@ -1,0 +1,38 @@
+/// Lines of occupiers and of factions' territory, at single hours.
+namespace facts.wars
+
+priv const NOON: record.file.RunHour = record.file.RunHour { run: 0, hour: 12 }
+priv fn no_entry() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
+priv fn cells_of(answer: facts.kit.Answer) -> Vec<(u64, u64, i64, u16)> { [(answer.keys[row].high, answer.keys[row].low, answer.figures[0].units[row], answer.figures[0].said[row]) for row in 0..answer.keys.len()] }
+
+test "an occupier's averages are cut off, not rounded, and one without states has no line" {
+    let totals = facts.kit.made_table(OCCUPIER_FIELDS, .Complete, [
+        (facts.kit.key(0, 5u64 << 32), [.Number(200_000), .Number(-7), .Number(3)])
+        (facts.kit.key(0, 6u64 << 32), [.Number(0), .Number(0), .Number(0)])
+        (facts.kit.key(0, 7u64 << 32), [.Unrecorded, .Number(50), .Number(2)])
+    ])
+    let drawing = OccupiersDrawing {}
+    let answer = facts.sweep.rows_of(facts.kit.standing(12, OCCUPIERS_READS, [totals]), facts.all.Found.nothing(0), no_entry(), mut drawing, [.Decimal(5)], NOON)
+    assert cells_of(answer) == [(5u64, 0u64, 66_666i64, 0u16), (5, 1, -2, 0), (5, 2, 3, 0), (7, 0, 0, 1), (7, 1, 25, 0), (7, 2, 2, 0)]
+    assert answer.sayings[0].reason.text() == "The average resistance was not recorded at this hour"
+}
+
+test "a faction's territory is the column that was asked for" {
+    let strength = Strength { measure: .Territory, count: .Free, territory: .VictoryPoints, rule: .Owned }
+    assert strength.called() == ("Victory Points Owned", "VP")
+    assert strength.choices() == "measure=territory&count=free&territoryMeasure=victoryPoints&rule=owned"
+    let fields = faction_strength_reads(strength)
+    assert fields == [facts.kit.FACTION_TOTALS.field("owned_victory_points")]
+    let drawing = StrengthDrawing.of(strength)
+    let answer = facts.sweep.rows_of(facts.kit.standing(12, fields, [facts.kit.made_table(fields, .Complete, [(facts.kit.key(0, 7), [.Number(120)]), (facts.kit.key(0, 8), [.Unrecorded])])]), facts.all.Found.nothing(0), no_entry(), mut drawing, [.Decimal(0)], NOON)
+    assert cells_of(answer) == [(0u64, 7u64, 120i64, 0u16), (0, 8, 0, 1)]
+}
+
+test "a strength of a garrison that does not fit, or has a reason, is not a number" {
+    let fields: Vec<facts.kit.Field> = [OCCUPIED_FIELDS[18], OCCUPIED_FIELDS[19]]
+    let strengths = facts.kit.made_table(fields, .Complete, [(facts.kit.key(0, (1u64 << 32) | 64), [.Number(95_000), .Number(0)]), (facts.kit.key(0, (1u64 << 32) | 65), [.Number(95_000), .Number(2)])])
+    let tables = facts.kit.standing(12, fields, [strengths])
+    assert garrison_strength(tables, (1u64 << 32) | 64) is .Known(units) && units == 9_500_000
+    assert garrison_strength(tables, (1u64 << 32) | 65) is .None { .. }
+    assert garrison_strength(tables, (1u64 << 32) | 66) is .None { .. }
+}

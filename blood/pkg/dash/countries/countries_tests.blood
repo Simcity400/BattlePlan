@@ -1,0 +1,55 @@
+namespace dash.countries
+
+priv fn called(name: str) -> facts.rules.Identity { facts.rules.Identity { name: value.text_or(.Some(name.clone()), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red: 1, green: 2, blue: 3 }), art: .None } }
+priv fn span(slot: u32, tag: str, first: i32, last: i32, name: str, goes_on: bool) -> campaign.content.LookSpan { campaign.content.LookSpan { slot, tag: tag.clone(), first, last, goes_on, look: called(name) } }
+/// Germany becomes the Reich at 100; Spain splits at 50, both sides SPR; slot 9 is held by VIC, later by nobody, then by another VIC.
+priv fn world() -> Countries {
+    let landless = std.BTreeMap.new<u32, Vec<(i32, i32)>>()
+    landless.insert(7, [(50, 200)])
+    landless.insert(9, [(10, 20), (90, 95)])
+    Countries.of([
+        span(1, "GER", 0, 99, "Weimar", false), span(1, "GER", 100, 200, " German Reich ", true), span(4, "SPR", 0, 200, "Spain", false), span(7, "SPR", 50, 200, "Nationalists", false)
+        span(9, "VIC", 10, 20, "Vichy", false), span(9, "VIC", 90, 200, "Vichy", false)
+    ], landless)
+}
+priv fn picked(tag: str, slot: u32) -> settings.campaigns.Pick { settings.campaigns.Pick { tag: tag.clone(), slot } }
+
+test "two countries with one tag are told apart by their slots" {
+    let own = world()
+    assert own.held_tag(4, 40) == .Some("SPR") && own.held_tag(4, 60) == .Some("SPR#4") && own.held_tag(7, 60) == .Some("SPR#7") && own.holder(7, 60) == .Some("SPR")
+    assert own.by_tag("SPR", 40) is .Some(alone) && alone.slot == 4 && own.by_tag("SPR", 60).is_none()
+    assert own.by_tag("SPR#7", 60) is .Some(one) && one.title() == "Nationalists (SPR#7)" && one.holder_key() == "SPR#7"
+    assert own.by_tag("SPR#7", 40).is_none() && own.by_tag("SPR#x", 60).is_none() && own.by_tag("FRA", 60).is_none()
+}
+test "a country has the name of the hour" {
+    let own = world()
+    assert own.by_tag("GER", 99) is .Some(before) && before.title() == "Weimar" && before.label() == "Weimar (GER)" && before.colour == .Some([1, 2, 3])
+    assert own.by_tag("GER", 100) is .Some(after) && after.title() == "German Reich"
+    assert own.held(60) == record.hour.Held { from: 50, until: 90 } && own.held(100).from == 100 && own.held(30) == record.hour.Held { from: 21, until: 50 }
+}
+test "a name that is missing says why" {
+    let whole = named("GER#2", 2, facts.rules.Identity { name: .Absent { gap: .NotRecorded, reason: value.Reason.of("No names") }, paint: .None, art: .None })
+    assert whole.name.is_none() && whole.name_missing == .Some("No names") && whole.title() == "GER#2" && whole.label() == "GER#2" && whole.colour.is_none()
+    let .Ok(tag) = try value.Text.of("GER") else { assert false; return }
+    let part = named("GER#2", 2, facts.rules.Identity { name: .Part { value: tag, reason: value.Reason.of("A mod is missing"), bound: .Partial }, paint: .None, art: .None })
+    assert part.name.is_none() && part.name_missing == .Some("A mod is missing")
+}
+test "only a country that never owned a state can't be chosen" {
+    let own = world()
+    assert own.by_tag("SPR#7", 60) is .Some(rebels) && !rebels.is_selectable && own.by_tag("SPR#4", 60) is .Some(spain) && spain.is_selectable
+    // The first VIC never owned one, the second did from 96 on.
+    assert own.by_tag("VIC", 15) is .Some(first) && !first.is_selectable && own.by_tag("VIC", 92) is .Some(second) && second.is_selectable
+}
+test "the picker lists everybody by name" {
+    let listed = world().listed(60)
+    assert [own.tag.clone() for own in listed.countries] == ["SPR#7", "SPR#4", "GER"] && listed.held.holds(60) && !listed.held.holds(90)
+    assert world().listed(500).countries.is_empty()
+}
+test "a page follows the player or the picked slot" {
+    let own = world()
+    assert Follow.Player.at(.Some(1), .Some(own), 60) == Followed { header: .Player, player: .Some("GER") } && Follow.Player.at(.None, .Some(own), 60).player.is_none()
+    assert Follow.Country(picked("VIC", 9)).at(.None, .Some(own), 92).header == .Country(picked("VIC", 9))
+    // Nobody holds the slot: the last who did.
+    assert Follow.Country(picked("OLD", 9)).at(.None, .Some(own), 30).header == .Gone(picked("VIC", 9))
+    assert Follow.Country(picked("OLD", 9)).at(.None, .Some(own), 5).header == .Gone(picked("OLD", 9)) && Follow.Country(picked("OLD", 9)).at(.None, .None, 30).header == .Gone(picked("OLD", 9))
+}

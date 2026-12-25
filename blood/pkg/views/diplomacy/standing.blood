@@ -1,0 +1,221 @@
+/// How countries stand at one hour: subjects on their way to independence, war goals, and the peace deals up to then.
+namespace views.diplomacy
+
+/// The figure alone, with at most one decimal and with a plus where there is more of it.
+priv fn score_words(score: value.Value<value.number.Fixed>) -> Option<str> {
+    let .Some(amount) = score.figure() else { return .None }
+    let .Ok(text) = try value.format.format_shown(amount, .Number(value.format.NumberFormat { decimals: 1 })) else { return .None }
+    .Some(if score is .Part { bound: .AtLeast, .. } { "$text${value.format.AT_LEAST}" } else { text })
+}
+/// How near a subject is to the next level or the one before, from 0 to 50.
+priv fn closeness(progress: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> {
+    let .Some(own) = progress.figure() else { return .None }
+    let hundred = value.number.Fixed.integer(100)
+    let clamped = if own < value.number.Fixed.ZERO { value.number.Fixed.ZERO } else if own > hundred { hundred } else { own }
+    let rest = hundred.checked_sub(clamped) catch { std.Overflow {} => value.number.Fixed.ZERO }
+    .Some(if rest < clamped { rest } else { clamped })
+}
+/// Whom a figure with a slot names, or why nobody knows.
+priv fn meter_who(world: views.shared.World, slot: value.Value<value.number.Fixed>) -> widget.meter.Who {
+    let .Some(own) = slot.figure() else { return widget.meter.Who { name: value.not_recorded(if slot.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_AUTONOMY_FIGURE) }) } }
+    let who = world.who(own.trunc().to_i64_wrapping().to_u32())
+    widget.meter.Who { name: who.name.clone(), art: who.art.clone() }
+}
+priv const NO_AUTONOMY_FIGURE: str = "The game holds no autonomy level for this subject: its subject relation was applied without one"
+priv const NO_TIER: str = "The subject's autonomy tier is not recorded at this hour"
+priv struct MeterOrder { closeness: Option<value.number.Fixed>, name: str, row: widget.meter.Row }
+/// Every subject with its overlord, those first that are nearest to another level. In a frame: nothing while the answer stands; else a row for
+/// each subject.
+fn autonomy_meters(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.meter.Meters needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let slots: Vec<i64> = []
+    for tag in chosen { for slot in on.world.slots(tag) { slots.push(slot.to_i64()) } }
+    let role: facts.diplomacy.AutonomyFigure = if options.choice(ROLE) == AS_SUBJECTS { .Subject } else { .Overlord }
+    let rows: Vec<u32> = []
+    for row in 0..work.answer(0)?.keys.len() {
+        let is_shown = chosen.is_empty() || (work.answer(0)?.figure(role.place(), row).figure() is .Some(slot) && slots.contains(slot.trunc().to_i64_wrapping()))
+        if is_shown { rows.push(row.to_u32()) }
+    }
+    work.has_countries(on)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let ordered: Vec<MeterOrder> = []
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let subject = meter_who(on.world, answer.figure(facts.diplomacy.AutonomyFigure.Subject.place(), row))
+        let progress = views.shared.figure_at(answer, facts.diplomacy.AutonomyFigure.Progress.place(), row, NO_AUTONOMY_FIGURE)
+        let score = views.shared.figure_at(answer, facts.diplomacy.AutonomyFigure.Score.place(), row, NO_AUTONOMY_FIGURE)
+        let (lower, upper) = (score_words(answer.figure(facts.diplomacy.AutonomyFigure.Lower.place(), row)), score_words(answer.figure(facts.diplomacy.AutonomyFigure.Upper.place(), row)))
+        let meter = widget.meter.Row {
+            key: value.RowKey.of(keys[place]), who: meter_who(on.world, answer.figure(facts.diplomacy.AutonomyFigure.Overlord.place(), row)), pair: .Some(subject.clone())
+            of: .Meter { figure: progress.clone(), max: .Known(value.number.Fixed.integer(100)), ticks: [] }, sub: .Some(views.shared.text_at(names, 0, place, NO_TIER))
+        }
+        if score_words(score) is .Some(text) { meter.note = .Some(words(text)) } else if score.reason() is .Some(why) { meter.note = .Some(value.not_recorded(why)) }
+        if lower is .Some(from) && upper is .Some(to) { meter.facts.push(("Level Bounds", words("$from\u{2013}$to"))) }
+        let name: str = if subject.name.measured() is .Some(text) { text.text().to_owned() } else { keys[place].clone() }
+        ordered.push(MeterOrder { closeness: closeness(progress), name, row: move meter })
+    }
+    ordered.sort_by({ a, b => compare_meters(a, b) })
+    let meters: Vec<widget.meter.Row> = [
+        widget.meter.Row { key: value.RowKey.of("subjects"), who: widget.meter.Who { name: words("Subjects") }, of: .Heading { count: .Some(words("${rows.len()}")), caption: .None } }
+    ]
+    for own in ordered { meters.push(own.row.clone()) }
+    let spec = widget.meter.Spec { label: "Within Level", format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS), max_label: "Level ceiling", note_label: "Score", has_ends: true }
+    widget.meter.Meters.of(on.hour(), move spec, move meters) catch { refused => fail views.shared.not_built(refused.why) }
+}
+priv fn compare_meters(a: MeterOrder, b: MeterOrder) -> Ordering {
+    if a.closeness is .Some(own) && b.closeness is .Some(other) && own != other { return own.cmp(other) }
+    if (a.closeness is .None) != (b.closeness is .None) { return if a.closeness is .None { .Greater } else { .Less } }
+    a.name.cmp(b.name).then(a.row.key.text.cmp(b.row.key.text))
+}
+
+priv const NOT_SAID: str = "Not recorded at this hour"
+priv const NO_WAR: str = "Whether the two countries are at war was not recorded"
+priv const NO_COST: str = "The justification cost was not recorded"
+priv const NO_PROGRESS: str = "Justification progress was not recorded"
+priv const NO_PAUSE: str = "Whether the justification is paused was not recorded"
+priv const NO_KIND: str = "The war goal's kind was not recorded at this hour"
+priv const NO_EXPIRY: str = "The war goal's expiry was not recorded"
+priv fn goal_figure(answer: facts.kit.Answer, figure: facts.diplomacy.GoalFigure, row: u64) -> value.Value<value.number.Fixed> { views.shared.figure_at(answer, figure.place(), row, NOT_SAID) }
+/// The whole number of a figure that is known.
+priv fn whole_of(figure: value.Value<value.number.Fixed>) -> Option<i64> { if figure is .Known(own) { .Some(own.trunc().to_i64_wrapping()) } else { .None } }
+/// The hour that a figure names.
+priv fn hour_of(figure: value.Value<value.number.Fixed>) -> Option<i32> { if whole_of(figure) is .Some(hour) { game.number.fit_i32(hour) } else { .None } }
+/// The reason of a figure, or this one.
+priv fn why_of(figure: value.Value<value.number.Fixed>, otherwise: str) -> value.Value<value.Text> { if figure.reason() is .Some(why) { value.not_recorded(why) } else { value.not_recorded(value.Reason.of(otherwise)) } }
+
+@derive(Copy)
+priv struct HeldGoal { state: game.model.wargoals.GoalState, row: u64 }
+/// The sections of goals that are held, in their order: a key and a heading.
+priv fn section_of(state: game.model.wargoals.GoalState) -> u64 { match state { .InUse => 1, .Expired => 2, _ => 0 } }
+priv const GOAL_SECTIONS: [(str, str); 3] = [("held", "Held"), ("used", "Used"), ("expired", "Expired")]
+priv fn heading(key: str, title: str, count: u64) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .Section { title: words(title), count: .Some(words("$count")) } } }
+/// The goals that a country holds and those that it is justifying. In a frame: nothing while the answer stands and no goal expires.
+fn goals_card(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let count = work.answer(0)?.keys.len()
+    work.has_countries(on)
+    if on.world.refused() is .None && on.world.slots(tag).is_empty() { fail views.shared.country_absent() }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..count]
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let (goals, justified): (Vec<HeldGoal>, Vec<u64>) = ([], [])
+    // A goal is another one in the hour in which it expires, though no table says so then.
+    let until: i32 = std.i32.MAX
+    for row in 0..count {
+        let answer = work.answer(0)?
+        if whole_of(goal_figure(answer, .Held, row)) == .Some(0) { justified.push(row); continue }
+        let war = whole_of(goal_figure(answer, .AtWar, row))
+        let expires = hour_of(goal_figure(answer, .Expires, row))
+        if expires is .Some(end) && end > on.hour() { until = std.num.min(until, end) }
+        let at_war: Option<bool> = if war is .Some(flag) { .Some(flag != 0) } else { .None }
+        goals.push(HeldGoal { state: game.model.wargoals.goal_state(at_war, (whole_of(goal_figure(answer, .Available, row)) ?? 0) != 0, expires, on.hour()), row })
+    }
+    work.held = work.held.and(record.hour.Held { from: std.i32.MIN, until })
+    goals.sort_by({ a, b => section_of(a.state).cmp(section_of(b.state)).then(a.state.cmp(b.state)) })
+
+    let answer = work.answer(0)?
+    let shown: Vec<widget.card.Row> = []
+    for place in 0..goals.len() {
+        let (own, section) = (goals[place], section_of(goals[place].state))
+        if place == 0 || section_of(goals[place - 1].state) != section {
+            let size: u64 = 0
+            for other in goals { if section_of(other.state) == section { size += 1 } }
+            shown.push(heading(GOAL_SECTIONS[section].0, GOAL_SECTIONS[section].1, size))
+        }
+        let item = goal_item(names, own.row)
+        dress_goal(mut item, answer, own)
+        shown.push(widget.card.Row { key: value.RowKey.of(keys[own.row]), of: .Item(item) })
+    }
+    if !justified.is_empty() { shown.push(heading("justifying", "Justifying", justified.len())) }
+    for row in justified {
+        let item = goal_item(names, row)
+        dress_justification(mut item, answer, row)
+        shown.push(widget.card.Row { key: value.RowKey.of(keys[row]), of: .Item(item) })
+    }
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Justified", figure: .OfMax } }
+    if count == 0 { spec.empty = .Some(value.body.Empty { label: "No War Goals" }) }
+    widget.card.Card.of(on.hour(), move spec, (.None, .None, []), move shown) catch { refused => fail views.shared.not_built(refused.why) }
+}
+/// What a goal is, against whom and for what.
+priv fn goal_item(names: facts.kit.Names, row: u64) -> widget.card.Item { widget.card.Item { title: views.shared.text_at(names, 0, row, NO_KIND), sub: names.texts[1][row].clone(), flag: names.arts[0][row].clone(), place: names.texts[2][row].clone() } }
+/// How a goal that is held stands, and when it ends.
+priv fn dress_goal(mut item: widget.card.Item, answer: facts.kit.Answer, own: HeldGoal) {
+    let expires = goal_figure(answer, .Expires, own.row)
+    match own.state {
+        .Unknown => item.figure = .Some(widget.card.ItemFigure { label: "State", words: why_of(goal_figure(answer, .AtWar, own.row), NO_WAR) })
+        .AtWar => item.state = .Some((.Running, words("At War")))
+        .InUse => item.state = .Some((.Ended, words("Used")))
+        .Ready => {
+            item.note = .Some(if hour_of(expires) is .Some(end) { words("Expires ${value.date.format_day(end)}") } else if expires is .Absent { gap: .NotApplicable, .. } { words("Never expires") } else { why_of(expires, NO_EXPIRY) })
+            item.state = .Some((.Waiting, words("Ready")))
+        }
+        .Expired => {
+            if hour_of(expires) is .Some(end) { item.note = .Some(words("Expired ${value.date.format_day(end)}")) }
+            item.state = .Some((.Ended, words("Expired")))
+        }
+    }
+}
+/// How much of a justification is paid for, and when it is done.
+priv fn dress_justification(mut item: widget.card.Item, answer: facts.kit.Answer, row: u64) {
+    let (figure, max) = paid_of(goal_figure(answer, .Progress, row), goal_figure(answer, .Cost, row))
+    item.meter = .Some(widget.card.Gauge { figure, max })
+    let paused = goal_figure(answer, .Paused, row)
+    let .Some(is_paused) = whole_of(paused) else {
+        item.figure = .Some(widget.card.ItemFigure { label: "Due", words: why_of(paused, NO_PAUSE) })
+        return
+    }
+    if is_paused != 0 { item.state = .Some((.Waiting, words("Paused"))); return }
+    let done = goal_figure(answer, .Completion, row)
+    item.figure = .Some(if hour_of(done) is .Some(hour) { widget.card.ItemFigure { label: "Due", words: words(value.date.format_day(hour)), is_led: true } } else {
+        widget.card.ItemFigure { label: "Due", words: if done is .Absent { gap: .NotApplicable, .. } { words("No completion date") } else { value.not_recorded(value.Reason.of(NO_COST)) } }
+    })
+    item.state = .Some((.Running, words("Justifying")))
+}
+/// What is paid, never more than the price, and the price.
+priv fn paid_of(progress: value.Value<value.number.Fixed>, cost: value.Value<value.number.Fixed>) -> (value.Value<value.number.Fixed>, value.Value<value.number.Fixed>) {
+    let price = value.number.Fixed.ZERO
+    if cost is .Known(own) { price = own }
+    if price.sign() <= 0 { return (value.not_recorded(value.Reason.of(NO_COST)), value.not_recorded(value.Reason.of(NO_COST))) }
+    let .Known(paid) = progress else { return (value.not_recorded(if progress.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_PROGRESS) }), .Known(price)) }
+    (.Known(if paid.is_negative() { value.number.Fixed.ZERO } else if paid > price { price } else { paid }), .Known(price))
+}
+
+/// The columns of the peace deals.
+priv struct PeaceColumns { date: widget.table.Col<widget.table.Moment>, kind: widget.table.Col<widget.table.Words>, sides: widget.table.Col<widget.table.Listed<widget.table.Who>>, terms: widget.table.Col<widget.table.Words> }
+/// The deals of a page with what each handed over. Nothing in them ever changes: in a frame nothing is done until another deal comes.
+fn peace_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = [row.to_u32() for row in 0..work.page(0)?.answer.keys.len()]
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let page = work.page(0)?
+    let table = views.shared.log_table(on, options, [], page)
+    let columns = PeaceColumns { date: table.dates("date", "Date"), kind: table.words("kind", "Kind"), sides: table.flags("sides", "Sides"), terms: table.words("terms", "Terms") }
+    table.columns[columns.kind.at].can_hide = false
+    table.columns[columns.terms.at].inapplicable = .Some("No Terms")
+    table.spec.title = .Some("Peace deals")
+    for own in page.rows {
+        let key = "${own.born}-${own.id}"
+        let line = peace_line(key, columns, page.answer, names, own.first.to_u64())
+        line.info.is_branch = own.count > 1
+        table.push(move line)
+        for at in 1..own.count.to_u64() {
+            let below = peace_line("$key/${at - 1}", columns, page.answer, names, own.first.to_u64() + at)
+            below.info.parent = .Some(key.clone())
+            table.push(move below)
+        }
+    }
+    views.shared.log_counted(page, "Peace Deal", "Peace Deals", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Peace Deals", "No Peace Deals", false)?
+}
+priv const NO_TEXT: str = "The log holds no text here"
+priv fn peace_line(key: str, columns: PeaceColumns, answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> widget.table.Line {
+    let line = widget.table.Line.new(key)
+    line.at_hour(columns.date, answer.figures[facts.diplomacy.PEACE_DATE].units[row].to_i32())
+    line.put(columns.kind, widget.table.Words { text: views.shared.text_at(names, 0, row, NO_TEXT) })
+    let sides: Vec<widget.table.Who> = []
+    for side in 0..2u64 { if names.texts[1 + side][row] is .Some(name) { sides.push(widget.table.Who { name: name.clone(), art: names.arts[side][row].clone() }) } }
+    line.put(columns.sides, widget.table.Listed { items: sides })
+    line.put(columns.terms, widget.table.Words { text: views.shared.text_at(names, 3, row, NO_TEXT) })
+    line
+}

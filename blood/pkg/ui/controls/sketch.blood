@@ -1,0 +1,142 @@
+/// Buttons, switches, status boxes and the like as plain shapes and running texts (draw.shapes): what stands on pages that are no
+/// sheet of marks, on the first page and in the recorder's panel. Menus and bars draw theirs with draw.controls.
+///
+/// Every control is a box that its page has laid out. It is told where it lies, and asks the router what is done to it.
+namespace ui.controls
+
+/// What things look like. `scale` is the pixels of a point.
+@derive(Copy)
+pub struct Look { pub c: view draw.style.ChromeStyle, pub frame: view draw.style.FrameStyle, pub tokens: view draw.style.Tokens, pub drawings: view draw.icons.Drawings, pub scale: f32, pub reduced: bool = false }
+/// What was drawn, from the lowest to the highest, each with the part of the window it is seen in. `clip` and `fade` are those of what
+/// comes next.
+pub struct Sketch { pub shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)>, pub clip: draw.marks.Rect, pub fade: f32 = 1.0f32 }
+pub fn Sketch.new(clip: draw.marks.Rect) -> Sketch { Sketch { shapes: [], clip } }
+pub fn Sketch.add(mut s: Sketch, move shape: draw.shapes.Shape) { s.shapes.push((s.clip, if s.fade == 1.0 { move shape } else { faded(move shape, s.fade) })) }
+priv fn faded(move shape: draw.shapes.Shape, by: f32) -> draw.shapes.Shape {
+    match move shape {
+        .Circle(own) => .Circle(draw.shapes.Circle { fill: own.fill.faded(by), line: thin(own.line, by), ..own })
+        .Line(a, b, line) => .Line(a, b, thin(line, by))
+        .Path(own) => .Path(draw.shapes.Path { fill: own.fill.faded(by), line: thin(own.line, by), ..own })
+        .Box(own) => .Box(draw.shapes.Box { fill: own.fill.faded(by), line: thin(own.line, by), ..own })
+        .Words(own) => .Words(draw.shapes.Words { fade: own.fade * by, ..own })
+        .Mesh(own) => {
+            for corner in mut own.corners { corner.ink = corner.ink.faded(by) }
+            .Mesh(own)
+        }
+    }
+}
+priv fn thin(line: draw.shapes.Line, by: f32) -> draw.shapes.Line { draw.shapes.Line { ink: line.ink.faded(by), ..line } }
+
+pub fn Look.ink(look: Look, role: draw.style.ColourRole) -> draw.shapes.Ink { ink_of(look.tokens.colour.get(role)) }
+fn ink_of(colour: draw.style.Colour) -> draw.shapes.Ink { draw.shapes.Ink.from_rgba(draw.marks.Rgba.from_colour(colour)) }
+/// Corners are whole points here.
+pub fn Look.corners(look: Look, role: draw.style.RadiusRole) -> draw.shapes.Corners { corners_of(look.tokens.radius.get(role)) }
+fn corners_of(radius: f32) -> draw.shapes.Corners { draw.shapes.Corners.all(radius.round().clamp(0.0, 255.0).to_u8()) }
+fn Look.edge(look: Look, role: draw.style.ColourRole) -> draw.shapes.Line { draw.shapes.Line { width: look.c.control_stroke, ink: look.ink(role) } }
+
+fn Sketch.box(mut s: Sketch, rect: draw.marks.Rect, corners: draw.shapes.Corners, fill: draw.shapes.Ink) { s.add(.Box(draw.shapes.Box { rect, corners, fill })) }
+fn Sketch.outline(mut s: Sketch, rect: draw.marks.Rect, corners: draw.shapes.Corners, fill: draw.shapes.Ink, line: draw.shapes.Line) { s.add(.Box(draw.shapes.Box { rect, corners, fill, line, side: .Inside })) }
+fn Sketch.disc(mut s: Sketch, centre: draw.marks.Point, radius: f32, fill: draw.shapes.Ink) { s.add(.Circle(draw.shapes.Circle { centre, radius, fill })) }
+fn Sketch.curve(mut s: Sketch, move points: Vec<draw.marks.Point>, line: draw.shapes.Line) { s.add(.Path(draw.shapes.Path { points: move points, closed: false, line })) }
+
+/// The family a text of these tokens is set in: a theme's own font where it has one.
+pub fn family_of(tokens: draw.style.Tokens, style: glyph.TypeStyle) -> draw.shapes.Family {
+    if tokens.typography.owns(style.family) {
+        match style.family {
+            .Interface => {}
+            .Display => { return .Display }
+            .Tables => { return .Tables }
+            .Diagnostics => { return .Diagnostics }
+            .Figures => { return .Figures }
+        }
+    }
+    if style.tabular { .Monospace } else { .Proportional }
+}
+/// How a role of the scale is set.
+pub fn Look.style(look: Look, role: draw.style.TypeRole, ink: draw.shapes.Ink) -> draw.shapes.Style {
+    let own = look.tokens.type_scale.get(role)
+    draw.shapes.Style { family: family_of(look.tokens, own), size: own.size, weight: .Some(own.weight.to_f32()), spacing: own.tracking, ink, align: .Middle }
+}
+/// A text of this frame, and how large it is.
+@derive(Copy)
+struct Said { id: draw.shapes.LaidId, width: f32, height: f32 }
+fn Look.say(look: Look, mut letters: draw.shapes.Letters, text: draw.shapes.Text) -> Said needs { glyph.shape.HarfBuzz } {
+    let id = letters.lay(text, look.scale)
+    let (width, height): (f32, f32) = extent_of(letters, id) catch { draw.shapes.Outdated {} => (0.0, 0.0) }
+    Said { id, width, height }
+}
+priv fn extent_of(letters: draw.shapes.Letters, id: draw.shapes.LaidId) -> (f32, f32) fails { draw.shapes.Outdated } {
+    let laid = letters.laid(id)?
+    (laid.rect.width(), laid.rect.height())
+}
+/// Lays out a text no wider than `room`.
+fn Look.lay(look: Look, mut letters: draw.shapes.Letters, words: str, role: draw.style.TypeRole, ink: draw.shapes.Ink, room: f32) -> Said needs { glyph.shape.HarfBuzz } { look.say(mut letters, draw.shapes.Text.plain(words, look.style(role, ink), room)) }
+fn Sketch.words(mut s: Sketch, x: f32, y: f32, said: Said, ink: draw.shapes.Ink) { s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: said.id, ink })) }
+/// The same for a text by itself, which is left out when it is wholly out of sight.
+fn Sketch.label(mut s: Sketch, x: f32, y: f32, said: Said, ink: draw.shapes.Ink) { if y <= s.clip.y1 && y + said.height >= s.clip.y0 { s.words(x, y, said, ink) } }
+/// A box whose colour goes over from the left and upper side to the others.
+fn Sketch.shade(mut s: Sketch, rect: draw.marks.Rect, inks: [draw.shapes.Ink; 4]) {
+    let corners: Vec<draw.shapes.Corner> = [draw.shapes.Corner { x: rect.x0, y: rect.y0, u: 0.0, v: 0.0, ink: inks[0] }, draw.shapes.Corner { x: rect.x1, y: rect.y0, u: 0.0, v: 0.0, ink: inks[1] }, draw.shapes.Corner { x: rect.x0, y: rect.y1, u: 0.0, v: 0.0, ink: inks[2] }, draw.shapes.Corner { x: rect.x1, y: rect.y1, u: 0.0, v: 0.0, ink: inks[3] }]
+    s.add(.Mesh(draw.shapes.Mesh { corners, order: [0, 1, 2, 2, 1, 3] }))
+}
+
+/// How a place is being used. One that is off shows nothing of it.
+pub fn live_of(router: ui.route.Router, key: draw.marks.Key, is_on: bool) -> draw.controls.Live {
+    if !is_on { return draw.controls.Live { held: true } }
+    draw.controls.Live { hovered: router.is_hovered(key), pressed: router.is_held(key), ring: router.has_ring(key) }
+}
+
+/// The two bands around what has the keyboard. `inset` keeps them inside the box.
+pub fn ring(mut s: Sketch, look: Look, rect: draw.marks.Rect, corners: draw.shapes.Corners, inset: bool) {
+    let radius = std.num.max(corners.nw, corners.ne).to_f32()
+    for band in draw.controls.ring_bands(look.tokens, rect, radius, 1.0, inset) { s.outline(band.rect, corners_of(band.radius), draw.shapes.Ink.CLEAR, draw.shapes.Line { width: band.width, ink: look.ink(band.colour) }) }
+}
+/// What a control casts below itself.
+fn cast(mut s: Sketch, look: Look, rect: draw.marks.Rect, corners: draw.shapes.Corners) { s.add(.Box(shadow_of(draw.controls.control_shadow(look.tokens)).below(rect, corners))) }
+fn shadow_of(layer: draw.style.ShadowLayer) -> draw.shapes.Shadow {
+    draw.shapes.Shadow { x: layer.x.round().clamp(-128.0, 127.0).to_i8(), y: layer.y.round().clamp(-128.0, 127.0).to_i8(), blur: layer.blur.round().clamp(0.0, 255.0).to_u8(), spread: layer.spread.round().clamp(0.0, 255.0).to_u8(), ink: ink_of(layer.colour) }
+}
+
+/// An icon as lines, in the whole of a box.
+pub fn icon(mut s: Sketch, look: Look, rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.shapes.Ink) needs { sys.maths.C } {
+    let (sx, sy) = (rect.width() / look.drawings.grid, rect.height() / look.drawings.grid)
+    let unit = sx.min(sy)
+    let line = draw.shapes.Line { width: look.drawings.stroke * unit, ink }
+    for part in look.drawings.parts(icon) {
+        match part {
+            .Polyline(points) => if points.len() >= 2 { s.curve(placed(points, rect, sx, sy), line) }
+            .Polygon(points) => if points.len() >= 2 { s.add(.Path(draw.shapes.Path { points: placed(points, rect, sx, sy), closed: true, line })) }
+            .FilledPoly(points) => if points.len() >= 3 { s.add(.Path(draw.shapes.Path { points: placed(points, rect, sx, sy), closed: true, fill: ink })) }
+            .Circle { cx, cy, r } => s.add(.Circle(draw.shapes.Circle { centre: spot(rect, sx, sy, cx, cy), radius: r * unit, line }))
+            .Dot { cx, cy, r } => s.disc(spot(rect, sx, sy, cx, cy), r * unit, ink)
+            .Rect { x, y, w, h, rx } => s.add(.Box(draw.shapes.Box { rect: stretch(rect, sx, sy, x, y, w, h), corners: corners_of(rx * unit), line, side: .Middle }))
+            .FilledRect { x, y, w, h, rx } => s.box(stretch(rect, sx, sy, x, y, w, h), corners_of(rx * unit), ink)
+            .Arc { cx, cy, r, start_deg, end_deg } => {
+                let (from, to) = (start_deg * RADIANS, end_deg * RADIANS)
+                s.curve(arc(spot(rect, sx, sy, cx, cy), r * unit, from, to - from, look.c.icon_arc_steps_count.to_u64()), line)
+            }
+        }
+    }
+}
+/// The part of a degree.
+priv const RADIANS: f32 = 0.017453292519943295f32
+priv fn spot(rect: draw.marks.Rect, sx: f32, sy: f32, x: f32, y: f32) -> draw.marks.Point { draw.marks.Point { x: rect.x0 + x * sx, y: rect.y0 + y * sy } }
+priv fn stretch(rect: draw.marks.Rect, sx: f32, sy: f32, x: f32, y: f32, w: f32, h: f32) -> draw.marks.Rect {
+    let (a, b) = (spot(rect, sx, sy, x, y), spot(rect, sx, sy, x + w, y + h))
+    draw.marks.Rect { x0: a.x, y0: a.y, x1: b.x, y1: b.y }
+}
+priv fn placed(points: [(f32, f32)], rect: draw.marks.Rect, sx: f32, sy: f32) -> Vec<draw.marks.Point> {
+    let out: Vec<draw.marks.Point> = Vec.with_capacity(points.len())
+    for own in points { out.push(spot(rect, sx, sy, own.0, own.1)) }
+    out
+}
+/// A part of a circle from an angle on, in straight steps.
+fn arc(centre: draw.marks.Point, radius: f32, from: f32, sweep: f32, steps: u64) -> Vec<draw.marks.Point> needs { sys.maths.C } {
+    let out: Vec<draw.marks.Point> = Vec.with_capacity(steps + 1)
+    for step in 0..steps + 1 {
+        let turn = from + sweep * step.to_f32() / steps.to_f32()
+        out.push(draw.marks.Point { x: centre.x + radius * sys.maths.C.cos(turn), y: centre.y + radius * sys.maths.C.sin(turn) })
+    }
+    out
+}
+fn square(centre: draw.marks.Point, side: f32) -> draw.marks.Rect { draw.marks.Rect { x0: centre.x - side * 0.5, y0: centre.y - side * 0.5, x1: centre.x + side * 0.5, y1: centre.y + side * 0.5 } }

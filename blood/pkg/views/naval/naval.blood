@@ -1,0 +1,180 @@
+/// How the war at sea is shown: who rules which sea, what was lost there, battles and sinkings, minefields, convoys, and ships in dock.
+///
+/// Every picture stays as it is while its answers, names and options stay (`views.shared.made`): that is the usual frame, and costs a
+/// comparison for each answer. The work named with a view is what it does when one of them is another one.
+namespace views.naval
+
+/// What `ask` asks stands with each view: it is always one question. Nobody asks for the countries, `Ground.world` and `Known.tenures` have
+/// them, nor for the names of regions, which the game's files have (`facts.naval.region_name`).
+@derive(Copy, Eq)
+pub enum NavalView {
+    /// `naval-supremacy/shares`: who is ahead in the most active sea regions, as one country sees it. The rows of `naval.supremacy` for that
+    /// country and for every viewer. A bar for each region.
+    SupremacyShares
+    /// `naval-supremacy/timeline`: a lane for each sea region, or one region with both sides' scores. The lines of `naval.supremacy`, and its
+    /// rows for the ships in a region that was opened.
+    SupremacyTimeline
+    /// `naval-losses/lines`: the lines of `naval.losses`, one for each country.
+    LossesLines
+    /// `refits/default`: a country's refit lines with the ships on them. A row for each.
+    Refits
+    /// `dockyards-and-repairs/default`: the ports of a country where something is repaired, with the ships that wait there.
+    Repairs
+    /// `minefields/default`: a bar for each sea region with mines, split by the countries that laid them.
+    Minefields
+    /// `convoy-health/default`: a lane for each sea region that a country's convoys cross.
+    ConvoyHealth
+    /// `ships-sunk/default`: a page of the log of sinkings.
+    ShipsSunk
+    /// `naval-battles/default`: a page of the log of battles.
+    NavalBattles
+    /// `naval-losses/race`: `naval.losses`, a bar for each country.
+    LossesRace
+    /// `naval-losses/mix`: `naval.sunk-classes`, a bar for each country, split by class of ship.
+    LossesMix
+}
+/// In the order in which the Rust app lists them.
+pub const NAVAL_VIEWS: [NavalView; 11] = [.SupremacyShares, .SupremacyTimeline, .LossesLines, .Refits, .Repairs, .Minefields, .ConvoyHealth, .ShipsSunk, .NavalBattles, .LossesRace, .LossesMix]
+
+/// The windows that a click in the two logs opens. A battle's subject is `NavalBattleKey.encode()`, `@` and its place in the log; a sinking's is
+/// `game.model.naval_battle.encode_sinking_subject`.
+pub const BATTLE_WINDOW: str = "battle:naval"
+pub const SINKING_WINDOW: str = "battle:sinking"
+
+const KIND: str = "kind"
+const SIDE: str = "attribution"
+const PERIOD: str = "period"
+priv const ONLY_SHIPS: str = "ships"
+priv const ONLY_CONVOYS: str = "convoys"
+priv const BOTH_KINDS: str = "both"
+const BY_MINES: str = "mines"
+const BY_NAME: str = "name"
+const CHOOSE_SUPREMACY: str = "Choose a country to see its naval supremacy"
+
+/// What a view says of itself. Asked once, when the list of all views is made.
+pub fn NavalView.sheet(view: NavalView) -> views.shared.Sheet {
+    match view {
+        .SupremacyShares => sheet_of("naval-supremacy", "shares", "Naval Supremacy", "Shares", .Bars, [
+            views.shared.country_option(), sea_regions_option()
+            views.shared.Offer { name: views.shared.TOP.clone(), label: "Most Active Regions Shown", kind: .Count { min: 1, max: 1_500, default: .Some(7) } }, views.shared.legend_option(), views.shared.hidden_option()
+        ], CHOOSE_SUPREMACY)
+        .SupremacyTimeline => sheet_of("naval-supremacy", "timeline", TIMELINE_TITLE, "Timeline", .Lanes, [
+            views.shared.country_option(), sea_regions_option(), views.shared.lane_order_option(sea_choices()), views.shared.hidden_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.legend_option()
+        ], CHOOSE_SUPREMACY)
+        .LossesLines => {
+            let offers = loss_options()
+            offers.push(views.shared.window_option(views.shared.WHOLE_TIME))
+            offers.push(views.shared.end_labels_option())
+            let ends = views.shared.plain_axis_options()
+            for own in move ends { offers.push(own) }
+            offers.push(views.shared.log_scale_option())
+            sheet_of("naval-losses", "lines", "Naval Losses", "Lines", .Chart, with_legend(offers, views.shared.legend_option()), "")
+        }
+        .LossesRace => {
+            let offers = loss_options()
+            offers.push(views.shared.split_option("Split Bars By Kind").shown(views.shared.equal(KIND, BOTH_KINDS)))
+            sheet_of("naval-losses", "race", "Naval Losses", "Race", .Bars, with_legend(offers, views.shared.legend_option().shown(views.shared.on(views.shared.SPLIT))), "")
+        }
+        .LossesMix => {
+            let offers = loss_options()
+            let more = views.shared.mix_options()
+            for own in move more { offers.push(own) }
+            sheet_of("naval-losses", "mix", "Naval Losses", "Mix", .Bars, with_legend(offers, views.shared.legend_option()), "")
+        }
+        .Refits => sheet_of("refits", "default", "Refits", "Table", .Table, [views.shared.country_option()], "Choose a country to see its refits.")
+        .Repairs => sheet_of("dockyards-and-repairs", "default", "Dockyards & Repairs", "Table", .Table, [views.shared.country_option()], "Choose a country to see its dockyards.")
+        .Minefields => sheet_of("minefields", "default", "Minefields", "Bars", .Bars, [
+            views.shared.Offer { name: views.shared.ORDER.clone(), label: "Sort Regions By", kind: .Choice { choices: [(BY_MINES.clone(), "Most Mines"), (BY_NAME.clone(), "Name")], default: BY_MINES.clone() } }
+            views.shared.countries_option(), sea_regions_option(), views.shared.legend_option(), views.shared.hidden_option()
+        ], "")
+        .ConvoyHealth => sheet_of("convoy-health", "default", "Convoy Health", "Lanes", .Lanes, [
+            views.shared.country_option(), sea_regions_option(), views.shared.lane_order_option(sea_choices()), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.legend_option()
+        ], "Choose a country to see its convoy health")
+        .ShipsSunk => sheet_of("ships-sunk", "default", "Ships Sunk & Lost", "Log", .Table, [views.shared.search_option(), views.shared.country_option()], "")
+        .NavalBattles => sheet_of("naval-battles", "default", "Naval Battles", "Log", .Table, [
+            views.shared.search_option(), views.shared.country_option()
+            views.shared.Offer { name: views.shared.SORT.clone(), label: "Sort By", kind: .Choice { choices: [(BY_IC.clone(), "IC Lost"), (views.shared.BY_DATE.clone(), "Date")], default: BY_IC.clone() } }, views.shared.reversed_option()
+        ], "")
+    }
+}
+/// `prompt`: what is said while no country is chosen, or "" for a view that needs none.
+priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>, prompt: str) -> views.shared.Sheet {
+    let asked: Option<views.shared.Prompt> = if prompt.is_empty() { .None } else { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: prompt.clone() }) }
+    views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers, prompt: asked }
+}
+fn sea_choices() -> views.shared.Choices { views.shared.Choices { dataset: .Naval(.SeaRegions), label: "name", choose: "Choose Sea Regions", find: "Find A Sea Region", unset: .Every } }
+priv fn sea_regions_option() -> views.shared.Offer { views.shared.Offer { name: views.shared.PICKED_REGIONS.clone(), label: "Sea Regions", kind: .Rows(Box.new(sea_choices())) } }
+/// The options that the three views of losses begin with.
+priv fn loss_options() -> Vec<views.shared.Offer> {
+    [
+        views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()
+        views.shared.Offer { name: KIND.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [(ONLY_SHIPS.clone(), "Ships"), (ONLY_CONVOYS.clone(), "Convoys"), (BOTH_KINDS.clone(), "Ships And Convoys")], default: BOTH_KINDS.clone() } }
+        views.shared.Offer { name: SIDE.clone(), label: "Count For", kind: .Choice { choices: [("lost", "Lost"), ("sunkBy", "Sunk By")], default: "lost" } }
+        views.shared.Offer { name: PERIOD.clone(), label: "Period", kind: .Choice { choices: [("running", "Running Total"), ("month", "Per Month")], default: "running" } }
+    ]
+}
+priv fn with_legend(move offers: Vec<views.shared.Offer>, move legend: views.shared.Offer) -> Vec<views.shared.Offer> {
+    let all = move offers
+    all.push(legend)
+    all.push(views.shared.hidden_option())
+    all
+}
+
+/// What the options about losses choose.
+@derive(Copy, Eq)
+struct LossChoice { side: facts.naval.LossSide, kind: facts.naval.LossKind, period: facts.naval.Period }
+fn LossChoice.of(options: views.shared.Options) -> LossChoice {
+    let kind: facts.naval.LossKind = match options.choice(KIND) { "ships" => .Ships, "convoys" => .Convoys, _ => .Both }
+    LossChoice { side: if options.choice(SIDE) == "sunkBy" { .SunkBy } else { .Lost }, kind, period: if options.choice(PERIOD) == "month" { .Month } else { .Running } }
+}
+/// "Ships", "Convoys Sunk By".
+fn LossChoice.unit(chosen: LossChoice) -> str { match chosen.kind { .Ships => "Ships", .Convoys => "Convoys", .Both => "Ships And Convoys" } }
+fn LossChoice.measure(chosen: LossChoice) -> str { "${chosen.unit()} ${if chosen.side == .SunkBy { "Sunk By" } else { "Lost" }}" }
+
+/// Puts the view's question among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn NavalView.ask(view: NavalView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .SupremacyShares => ask_supremacy(options, on, mut asks)
+        .SupremacyTimeline => {
+            let _ = asks.lines(.Naval(.Supremacy), views.shared.chart_reach(options, on.room))
+            // Only a region that was opened shows its ships.
+            if !options.drilled().is_empty() { ask_supremacy(options, on, mut asks) }
+        }
+        .LossesLines => { let _ = asks.lines(.Naval(.Losses { period: LossChoice.of(options).period }), views.shared.chart_reach(options, on.room)) }
+        .LossesRace => { let _ = asks.rows(.Naval(.Losses { period: LossChoice.of(options).period })) }
+        .LossesMix => {
+            let chosen = LossChoice.of(options)
+            let _ = asks.rows(.Naval(.SunkClasses { side: chosen.side, period: chosen.period }))
+        }
+        .Refits => { let _ = asks.rows_of_country(.Naval(.Refits), options, on) }
+        .Repairs => { let _ = asks.rows_of_country(.Naval(.Repairs), options, on) }
+        .Minefields => { let _ = asks.rows(.Naval(.Mines)) }
+        .ConvoyHealth => { let _ = asks.lines(.Naval(.Convoys), views.shared.chart_reach(options, on.room)) }
+        .ShipsSunk => { let _ = asks.page(.Naval(.SinkingsLog), views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column: facts.naval.SINKINGS_COUNTRY, option: views.shared.COUNTRY.clone() }))) }
+        .NavalBattles => { let _ = asks.page(.Naval(.BattlesLog), battles_ask(options, on)) }
+    }
+}
+/// The rows of the chosen country, and those that count for a country without a row of its own.
+priv fn ask_supremacy(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let slots: Vec<u32> = [facts.naval.EVERY_VIEWER]
+    if options.country(views.shared.COUNTRY) is .Some(tag) { slots.append_copy(if on.world.held().holds(on.hour) { on.world.slots(tag) } else { views.shared.slots_ever(on.tenures, tag) }) }
+    let _ = asks.rows_of(.Naval(.Supremacy), facts.kit.Which.countries(slots))
+}
+/// The picture out of the answers (`views.shared.made` calls it).
+pub fn NavalView.make(view: NavalView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .SupremacyShares => .Bars(Box.new(supremacy_shares(options, on, mut work)?))
+        .SupremacyTimeline => supremacy_timeline(options, on, mut work)?
+        .LossesLines => .Chart(Box.new(losses_lines(options, on, mut work)?))
+        .LossesRace => .Bars(Box.new(losses_race(options, on, mut work)?))
+        .LossesMix => .Bars(Box.new(losses_mix(options, on, mut work)?))
+        .Refits => .Table(Box.new(refits_table(options, on, mut work)?))
+        .Repairs => .Table(Box.new(repairs_table(options, on, mut work)?))
+        .Minefields => .Bars(Box.new(minefields(options, on, mut work)?))
+        .ConvoyHealth => convoy_health(options, on, mut work)?
+        .ShipsSunk => .Table(Box.new(sinkings_table(options, on, mut work)?))
+        .NavalBattles => .Table(Box.new(battles_table(options, on, mut work)?))
+    }
+}
+priv fn known_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(UNWRITTEN)) }
+priv const UNWRITTEN: str = "This text could not be written"

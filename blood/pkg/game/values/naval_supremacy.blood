@@ -18,6 +18,29 @@ pub fn dominance_value(minimum: i64, ratio: i64) -> i64 {
     if quotient.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { UNBOUNDED } else { quotient * ONE / remaining }
 }
 
+/// What the rules say a ship's range, speed, hangar and heavy guns add to her weight.
+@derive(Copy, Eq, Default)
+pub struct ShipPower { pub range_neutral: i64, pub speed_neutral: i64, pub carrier_size: i64, pub heavy_gun_attack: i64 }
+
+/// How much a ship counts in a sea region. `raw` is her weight, range, speed, carrier size and heavy attack.
+///
+///     ShipPower { range_neutral: 1_000, speed_neutral: 20, carrier_size: 0, heavy_gun_attack: 0 }.of([700, 1_000, 20, 0, 0]) == 700
+@overflow(wrap)
+pub fn ShipPower.of(rules: ShipPower, raw: [i64; 5]) -> i64 {
+    let range = share_of_neutral(raw[1] - rules.range_neutral, rules.range_neutral)
+    let speed = share_of_neutral(raw[2] - rules.speed_neutral, rules.speed_neutral)
+    (speed + raw[4] * rules.heavy_gun_attack / ONE + raw[3] * rules.carrier_size / ONE + range + ONE) * raw[0] / ONE
+}
+/// What a ship is above the neutral value, as a part of twice that value; 0 when the rules name none. The lowest number by
+/// -1 stays the lowest.
+@overflow(wrap)
+priv fn share_of_neutral(above: i64, neutral: i64) -> i64 {
+    let whole = neutral * 200_000 / ONE
+    if whole == 0 { return 0 }
+    if above.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd { return UNBOUNDED }
+    if whole == -1 { 0 - above * ONE } else { above * ONE / whole }
+}
+
 @overflow(wrap)
 pub fn quotient(numerator: i64, denominator: i64) -> i64 fails { game.Refused } {
     if denominator == 0 { return ONE }

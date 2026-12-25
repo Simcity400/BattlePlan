@@ -1,0 +1,268 @@
+/// `politics.parties`, how popular each party is, and `politics.ruling-party`, which of them ruled when.
+///
+/// The Rust app counts parties in the order of the game's files. A drawing and a sweep know nothing of files, so lines and spans have
+/// `word_number` of the party's word there; what people and saved pages read (`party_part`) is worked out with the rows.
+namespace facts.politics
+
+pub const PARTY_ABSENT: str = "This party was not recorded for this country at this hour"
+/// Two parties whose words have one number.
+pub const PARTY_SHARED: str = "Two parties could not be told apart at this hour"
+priv const PARTY_TWICE: str = "This party is listed twice at this hour"
+priv const PARTY_NO_FIGURE: str = "Party popularity was not recorded at this hour"
+priv const PARTY_NO_NAME: str = "This party's name was not recorded at this hour"
+priv const PARTY_BAD_NAME: str = "This party's name could not be read from the recording"
+
+priv const POPULARITY: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("popularity")
+pub fn parties_reads() -> Vec<facts.kit.Field> { with_holders([POPULARITY, PARTY_TOKEN]) }
+
+priv const NOT_IN_FILES: u32 = 0x8000_0000
+/// The number by which the Rust app knows a party: one more than its place among the game's ideologies, or for one that the game's files
+/// do not have the lower 31 bits of `word_number` with the highest bit set.
+pub fn party_part(word: str) -> u32 needs { facts.kit.Content } {
+    if facts.kit.Content.ideology(word) is .Ok(.Some(ideology)) && ideology.order < NOT_IN_FILES - 1 { return ideology.order + 1 }
+    NOT_IN_FILES | word_number(word)
+}
+
+pub fn parties_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    if table.complete() { .None } else { .Some(table.refusal()) }
+}
+/// The parties of a slot: the rows of the first of its countries that has any.
+priv fn party_rows(table: facts.kit.TableAt, ids: [u32]) -> Vec<u32> {
+    for id in ids {
+        let rows = rows_of_country(table, id)
+        if !rows.is_empty() { return rows }
+    }
+    []
+}
+/// The ids of a row: the party's word, and how many words it has (0, 1, or 2 for more).
+priv const PARTY_IDS: u64 = 2
+/// A row for each party that any country has at the hour, in the order of `party_part`. It has no figures: they are its lines.
+///
+/// Work: one pass over the rows of all countries, and one look at the game's files for each different word.
+pub fn parties(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if parties_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    let placing = Placing.at(tables)
+    let numbers: Map<str, u32> = Map.new()
+    let parts: std.BTreeMap<u32, Vec<str>> = std.BTreeMap.new()
+    for slot in placing.slots() {
+        // Two words of one country with one number take each other's place.
+        let own: Vec<(u32, Option<str>)> = []
+        for row in party_rows(table, placing.ids_of(slot)) {
+            let .Ok(token) = token_at(table, PARTY_TOKEN, row, PARTY_NO_NAME, PARTY_BAD_NAME) else {
+                if !own.any({ held => held.0 == UNNAMED }) { own.push((UNNAMED, .None)) }
+                continue
+            }
+            if !numbers.contains(token) { numbers.insert(token.clone(), party_part(token)) }
+            let part = numbers.get_cloned(token) ?? UNNAMED
+            if own.find_index({ held => held.0 == part }) is .Some(place) { if own[place].1 != .Some(token) { own[place] = (part, .None) } } else { own.push((part, .Some(token))) }
+        }
+        for (part, token) in own {
+            let words = parts.remove(part) ?? []
+            if token is .Some(word) && !words.contains(word) { words.push(word) }
+            parts.insert(part, words)
+        }
+    }
+    parts.for_each { part, words =>
+        answer.keys.push(facts.kit.RowKey { high: 0, low: part.to_u64() })
+        push_word(mut answer, if words.len() == 1 { .Some(words[0].clone()) } else { .None })
+        answer.ids.push(.Number(std.num.min(words.len(), 2)))
+    }
+    answer
+}
+/// Two texts, name and word; its colour; no picture.
+pub fn parties_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows {
+        names.arts[0].push(.None)
+        let at = row.to_u64() * PARTY_IDS
+        let .Some(token) = word_in(answer, at) else {
+            names.texts[0].push(.Some(text_missing(if number_id(answer, at + 1) == .Some(0) { PARTY_NO_NAME } else { PARTY_SHARED })))
+            names.texts[1].push(.None)
+            names.paints[0].push(.None)
+            continue
+        }
+        if facts.kit.Content.ideology(token) is .Ok(.Some(ideology)) {
+            names.texts[0].push(.Some(facts.kit.text_of(ideology.name_key)))
+            names.paints[0].push(if ideology.colour is .Ok(colour) { .Some(.Recorded(colour)) } else { .None })
+        } else {
+            names.texts[0].push(.Some(facts.kit.text_of(token)))
+            names.paints[0].push(.None)
+        }
+        names.texts[1].push(token_text(token))
+    }
+    names
+}
+/// `#1`
+pub fn parties_key(answer: facts.kit.Answer, row: u64) -> str { "#${answer.keys[row].low}" }
+/// The key of the line that a country's party has, for a chart that names its lines by the rows.
+///
+///     let key = facts.politics.party_line(given.of[0].answer, row, slot)
+pub fn party_line(answer: facts.kit.Answer, row: u64, slot: u32) -> u64 { part_key(slot, if word_in(answer, row * PARTY_IDS) is .Some(token) { word_number(token) } else { UNNAMED }) }
+/// The row of the party behind the key of a line, nothing for one that no country has at the hour.
+pub fn party_row(answer: facts.kit.Answer, key: u64) -> Option<u64> {
+    for row in 0..answer.keys.len() { if party_line(answer, row, 0) == (key & 0xffff_ffff) { return .Some(row) } }
+    .None
+}
+/// The row of the party behind the key of a span, which has the Rust app's number (`RulingFound.numbered`).
+pub fn ruling_row(answer: facts.kit.Answer, key: u64) -> Option<u64> { balance_row(answer, key) }
+
+/// The popularity of every party of every country, in the units of the recording: a line by slot and `word_number` of the party's word. One
+/// whose word was not recorded stands under `UNNAMED` with the reason.
+///
+/// Only the countries whose rows moved are put in; `shown` says which of their lines may have to go.
+pub struct PartiesDrawing { placing: Placing, shown: Map<u32, Vec<u32>> }
+pub fn PartiesDrawing.new() -> PartiesDrawing { PartiesDrawing { placing: Placing.nobody(), shown: Map.new() } }
+impl facts.sweep.Drawing for PartiesDrawing {
+    fn looks_at(_drawing: PartiesDrawing) -> Vec<facts.kit.Field> { parties_reads() }
+    fn put_lines(mut drawing: PartiesDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)
+        if are_others { drawing.placing = Placing.at(past.tables) }
+        if parties_refused(past.tables) is .Some(why) {
+            drawing.shown = Map.new()
+            out.blind(why.why)
+            return
+        }
+        let was_dark = out.lit()
+        let slots: Vec<u32> = if was_dark || are_others || past.moves(facts.kit.POLITICAL_PARTIES).stood {
+            drawing.shown = Map.new()
+            out.start_over()
+            drawing.placing.slots()
+        } else { drawing.slots_moved(past) }
+        for slot in slots { drawing.put_slot(past.at(facts.kit.POLITICAL_PARTIES), slot, mut out) }
+    }
+}
+priv fn PartiesDrawing.slots_moved(drawing: PartiesDrawing, past: facts.sweep.Past) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    let last: Option<u32> = .None
+    for row in past.moves(facts.kit.POLITICAL_PARTIES).all() {
+        let country = (past.at(facts.kit.POLITICAL_PARTIES).key(row).low >> 32).to_u32()
+        if last == .Some(country) { continue }
+        last = .Some(country)
+        slots.append_copy(drawing.placing.slots_of(country))
+    }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+priv fn PartiesDrawing.put_slot(mut drawing: PartiesDrawing, table: facts.kit.TableAt, slot: u32, mut out: facts.kit.Points) {
+    let lines: Vec<(u32, facts.kit.Reading, str)> = []
+    for row in party_rows(table, drawing.placing.ids_of(slot)) {
+        match token_at(table, PARTY_TOKEN, row, PARTY_NO_NAME, PARTY_BAD_NAME) {
+            .Err(why) => if !lines.any({ line => line.0 == UNNAMED }) { lines.push((UNNAMED, .Missing(out.why(why)), "")) }
+            .Ok(token) => {
+                let part = word_number(token)
+                if lines.find_index({ line => line.0 == part }) is .Some(at) {
+                    let is_same = lines[at].2 == token
+                    lines[at] = (part, .Missing(out.why(if is_same { PARTY_TWICE } else { PARTY_SHARED })), if is_same { token } else { "" })
+                } else { lines.push((part, if table.number(POPULARITY, row) is .Some(units) { .Value(units) } else { .Missing(out.why(PARTY_NO_FIGURE)) }, token)) }
+            }
+        }
+    }
+    let gone = drawing.shown.remove(slot) ?? []
+    let now: Vec<u32> = []
+    for line in lines {
+        out.put(part_key(slot, line.0), line.1)
+        now.push(line.0)
+    }
+    for part in gone { if !now.contains(part) { out.put(part_key(slot, part), .Absent) } }
+    if !now.is_empty() { drawing.shown.insert(slot, now) }
+}
+
+/// The finding behind `politics.ruling-party`: spans by slot and party. `words`: of every party that ruled, by its number.
+@derive(Eq, record.rows.Value)
+pub struct RulingFound { pub spans: facts.kit.SpanRows, pub numbers: Vec<u32>, pub words: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for RulingFound {
+    fn name() -> str { "ruling-party" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: RulingFound, first: i32, through: i32) -> bool {
+        if found.numbers.len() != found.words.len() || !facts.sweep.is_sound_history(found.spans, first, through) { return false }
+        for at in 1..std.num.max(found.numbers.len(), 1) { if found.numbers[at] <= found.numbers[at - 1] { return false } }
+        found.spans.spans.all({ span => found.place_of(span.key) is .Some(_) })
+    }
+    fn memory(found: RulingFound) -> u64 { history_bytes(found.spans) + facts.sweep.list_bytes(found.numbers) + facts.sweep.texts_bytes(found.words) }
+}
+priv fn RulingFound.place_of(found: RulingFound, key: u64) -> Option<u64> {
+    let part = key.to_u32()
+    let at = found.numbers.view_of().partition_point({ number => number < part })
+    if at < found.numbers.len() && found.numbers[at] == part { .Some(at) } else { .None }
+}
+/// The word of the party that a span is about, also of one that no country has any more.
+pub fn RulingFound.word(found: RulingFound, key: u64) -> Option<str> { if found.place_of(key) is .Some(at) { .Some(std.text.from_utf8_lossy(found.words[at])) } else { .None } }
+/// The spans with the Rust app's numbers of parties in their keys (`party_part`), as saved pages and agents read them. For
+/// `Dataset.span_rows`: once a run when somebody first asks.
+pub fn RulingFound.numbered(found: RulingFound) -> facts.kit.SpanRows needs { facts.kit.Content } {
+    let parts: Vec<u32> = []
+    for word in found.words { parts.push(party_part(std.text.from_utf8_lossy(word))) }
+    let spans: Vec<facts.kit.FoundSpan> = [facts.kit.FoundSpan { key: part_key((span.key >> 32).to_u32(), parts[found.place_of(span.key) ?? 0]), ..span } for span in found.spans.spans]
+    spans.sort_by_key { span => (span.first, span.key) }
+    facts.kit.SpanRows { spans, dark: found.spans.dark.clone(), reasons: found.spans.reasons.clone() }
+}
+
+pub struct RulingSweep { book: facts.sweep.SpanBook, placing: Placing, words: std.BTreeMap<u32, str>, placed: Map<u32, u64>, found: RulingFound }
+priv fn RulingFound.nothing() -> RulingFound { RulingFound { spans: facts.kit.SpanRows.nothing(), numbers: [], words: [] } }
+pub fn RulingSweep.new() -> RulingSweep { RulingSweep { book: facts.sweep.SpanBook.new(), placing: Placing.nobody(), words: std.BTreeMap.new(), placed: Map.new(), found: RulingFound.nothing() } }
+pub fn RulingSweep.found(mut sweep: RulingSweep) -> RulingFound { std.mem.replace(mut sweep.found, RulingFound.nothing()) }
+impl facts.sweep.Sweep for RulingSweep {
+    fn reads(_sweep: RulingSweep) -> Vec<facts.kit.Field> { with_holders([IS_RULING, PARTY_TOKEN]) }
+    fn hour(mut sweep: RulingSweep, mut past: facts.sweep.Past) {
+        let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)
+        if are_others { sweep.placing = Placing.at(past.tables) }
+        let (holders, table): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.TAG_HOLDERS), past.at(facts.kit.POLITICAL_PARTIES))
+        let dark: Option<str> = if !holders.complete() { .Some(holders.stand.refused("Countries are").why) } else if !table.complete() { .Some(table.stand.refused("Political parties are").why) } else { .None }
+        let was_dark = sweep.book.go_to(past.hour, dark)
+        if dark is .Some(_) { sweep.placed = Map.new(); return }
+        // What rules when hours can be told again was not seen to begin.
+        let is_new = past.whole || was_dark
+        let slots: Vec<u32> = if is_new || are_others || past.moves(facts.kit.POLITICAL_PARTIES).stood {
+            let all = sweep.placing.slots()
+            for slot in sweep.placed.keys_view() { all.push(slot) }
+            all.sort()
+            all.dedup()
+            all
+        } else { slots_of_rows(sweep.placing, past, facts.kit.POLITICAL_PARTIES) }
+        for slot in slots {
+            let now = sweep.ruling_in(table, slot)
+            let before = sweep.placed.remove(slot)
+            if before is .Some(key) && now != before { sweep.book.ended(key) }
+            if now is .Some(key) {
+                sweep.book.holds(key, slot.to_u64(), 0, !is_new && before != now)
+                sweep.placed.insert(slot, key)
+            }
+        }
+    }
+    fn wake(_sweep: RulingSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: RulingSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: RulingSweep, through: i32) {
+        sweep.found.spans = sweep.book.finish(through)
+        let (numbers, words): (Vec<u32>, Vec<Vec<u8>>) = ([], [])
+        sweep.words.for_each { number, word => numbers.push(number); words.push(std.bytes.of_str(word)) }
+        sweep.found.numbers = move numbers
+        sweep.found.words = move words
+    }
+}
+/// The slots of the countries whose rows moved, for a table whose keys are the country's number times 2^32 and something.
+fn slots_of_rows(placing: Placing, past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for row in past.moves(table).all() { slots.append_copy(placing.slots_of((past.at(table).key(row).low >> 32).to_u32())) }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+/// The party that rules a slot, if one alone does and its word was recorded.
+priv fn RulingSweep.ruling_in(mut sweep: RulingSweep, table: facts.kit.TableAt, slot: u32) -> Option<u64> {
+    for id in sweep.placing.ids_of(slot) {
+        let ruling: Vec<u32> = [row for row in rows_of_country(table, id) if (table.number(IS_RULING, row) ?? 0) != 0]
+        if ruling.is_empty() { continue }
+        if ruling.len() > 1 { return .None }
+        let word = spelled_at(table, PARTY_TOKEN, ruling[0])?
+        let number = word_number(word)
+        if !sweep.words.contains(number) { sweep.words.insert(number, word) }
+        return .Some(part_key(slot, number))
+    }
+    .None
+}

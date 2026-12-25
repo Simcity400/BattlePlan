@@ -113,7 +113,7 @@ pub service Content {
     fn province_state(_province: u32) -> Result<Option<u32>, str> { .Err(facts.rules.NOT_OPENED) }
     fn province_terrain(_province: u32) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
     /// All that the weather of the map follows from. It is large: ask once and keep it.
-    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { .Err(facts.rules.NOT_OPENED) }
+    fn temperature_content() -> Result<game.weather.temperature.Content, str> { .Err(facts.rules.NOT_OPENED) }
 
     fn building(_token: str) -> Result<Option<facts.rules.Building>, str> { .Err(facts.rules.NOT_OPENED) }
     fn buildings() -> Result<Vec<(str, facts.rules.Building)>, str> { .Err(facts.rules.NOT_OPENED) }

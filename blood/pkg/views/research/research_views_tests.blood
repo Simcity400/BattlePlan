@@ -1,0 +1,140 @@
+/// The views of this family: that each is declared well, and what they make of a history and of made answers.
+namespace views.research
+
+const NOON: i32 = 43_808_772
+fn figure_said(own: value.Value<value.number.Fixed>) -> str {
+    match own {
+        .Known(x) => "$x"
+        .Part { value: x, .. } => "~$x"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn words_said(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn days_of(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
+fn untold(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+/// A country that had slot 1 all the time from hour 100 to hour 1,000.
+fn one_country() -> Follower { Follower { first: 100, hour: 1_000, stints: [Stint { slot: 1, first: 100, last: 1_000 }] } }
+
+/// A piece of research in a slot of country 1, seen first at hour `first`.
+fn worked(slot: u64, technology: i64, first: i32, end: Option<i32>) -> facts.kit.Span { facts.kit.Span { key: (1 << 32) | slot, lane: (1 << 32) | slot, id: (first.to_i64() << 32) | technology, start: first, end, held_before: false, unseen: false } }
+/// How it ended, as it is told from hour `from` on. `exact`: both of its days.
+fn ended(slot: u64, technology: i64, first: i32, from: i32, outcome: u8, exact: bool) -> facts.kit.Span {
+    facts.kit.Span { key: (1 << 63) | (1 << 32) | slot, lane: outcome.to_u64() | (if exact { 12 } else { 0 }), id: (first.to_i64() << 32) | technology, start: from, end: .None, held_before: false, unseen: false }
+}
+fn read_of(slot: u64, thousandths: u64, start: i32, end: Option<i32>) -> facts.kit.Span { facts.kit.Span { key: (3 << 62) | (1 << 32) | slot, lane: (1 << 60) | thousandths, id: 0, start, end, held_before: false, unseen: false } }
+fn there(member: u64, start: i32, held_before: bool) -> facts.kit.Span { facts.kit.Span { key: (1 << 62) | (1 << 32) | member, lane: (1 << 32) | member, id: start.to_i64(), start, end: .None, held_before, unseen: false } }
+const COMPLETED: u8 = record.tables.derived.ResearchAssignmentRow.COMPLETED
+const SWITCHED: u8 = record.tables.derived.ResearchAssignmentRow.SWITCHED
+
+test "every view of research is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in RESEARCH_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}") && sheet.prompt is .Some(_)
+    }
+    assert met.contains("research/summary") && met.contains("special-projects/live") && met.contains("doctrine-mastery/default")
+}
+
+test "a run is cut where its reading changes" {
+    let reads: Vec<Stretch<u32>> = [Stretch { first: 90, last: 120, of: 1u32 }, Stretch { first: 130, last: 400, of: 2 }]
+    let open = pieces(100, .None, reads, 200)
+    assert [(piece.start, piece.end) for piece in open] == [(100, .Some(120)), (121, .Some(129)), (130, .None)]
+    assert [piece.reading for piece in open] == [.Some(1u32), .None, .Some(2u32)] && open[0].is_first && open[2].is_last && !open[1].is_first
+    // One that is over keeps its last hour, and a run without readings is whole.
+    assert [(piece.start, piece.end) for piece in pieces(100, .Some(125), reads, 200)] == [(100, .Some(120)), (121, .Some(125))]
+    let none: Vec<Stretch<u32>> = []
+    assert [(piece.start, piece.end) for piece in pieces(100, .None, none, 200)] == [(100, .None)]
+    assert without((10, 50), [(0, 12), (20, 30), (50, 60)]) == [(13, 19), (31, 49)] && without((10, 50), [(0, 60)]).is_empty() && without((10, 50), []) == [(10, 50)]
+}
+
+test "a span is cut to the hours in which the country had its slot" {
+    let moved = Follower { first: 100, hour: 1_000, stints: [Stint { slot: 1, first: 100, last: 300 }, Stint { slot: 4, first: 301, last: 1_000 }] }
+    let parts = moved.clip(worked(0, 7, 150, .None), 1)
+    assert parts.len() == 1 && parts[0].start == 150 && parts[0].end == .Some(300) && !parts[0].held_before
+    let later = moved.clip(worked(0, 7, 150, .None), 4)
+    assert later.len() == 1 && later[0].start == 301 && later[0].end is .None && later[0].held_before && moved.has(4) && !moved.has(2)
+    let shown = shown_from([worked(0, 7, 20, .Some(90)), worked(0, 8, 95, .None)], 100)
+    assert shown.len() == 1 && shown[0].start == 100 && shown[0].held_before
+}
+
+test "a load does not cut a piece of research in two" {
+    let after = facts.kit.Span { held_before: true, ..worked(0, 7, 301, .None) }
+    let whole = across_loads([worked(0, 7, 150, .Some(300)), after, ended(0, 7, 301, 500, COMPLETED, true)])
+    assert whole.len() == 2 && whole[0].start == 150 && whole[0].end is .None && whole[1].id == whole[0].id
+    // Another technology is another piece.
+    assert across_loads([worked(0, 6, 150, .Some(300)), after]).len() == 2
+}
+
+test "a technology that changed its slot took all of its days" {
+    let journal = Journal.new()
+    for span in [worked(0, 7, 120, .Some(239)), ended(0, 7, 120, 240, SWITCHED, true), worked(2, 7, 240, .Some(479)), ended(2, 7, 240, 480, COMPLETED, true), worked(1, 9, 240, .None)] { journal.note(span) }
+    let (first, last, other): (i64, i64, i64) = ((120i64 << 32) | 7, (240i64 << 32) | 7, (240i64 << 32) | 9)
+    assert journal.status(first) == .Switched && journal.status(last) == .Completed && journal.status(other) == .InProgress && journal.status(5) == .Untold
+    assert journal.origin(last) == .Some((first, 0u32)) && journal.origin(first) is .None && journal.took(last) == .Some(15) && journal.took(other) is .None
+}
+
+test "the hours without research say what they were when they have one cause" {
+    // Slot 0 opened at hour 400 and worked from then on.
+    let past = research_past([there(std.u32.MAX.to_u64(), 100, true), there(0, 400, false), worked(0, 7, 400, .None), read_of(0, 40_000, 400, .None)], one_country())
+    assert past.slots.len() == 1 && past.watched == [(100, 1_000)] && past.works.len() == 1 && past.slots[0].reads.len() == 1
+    assert blank_of(100, 1_000, past.slots[0].open, [(400, 1_000)], past.watched, []) == .Some("Not yet opened")
+    let closed: Clipped = Clipped { start: 100, end: .Some(500), id: 0, key: 0, lane: 0, held_before: true, unseen: false }
+    assert blank_of(100, 1_000, [closed], [(100, 500)], [(100, 1_000)], []) == .Some("Closed") && blank_of(100, 1_000, [closed], [(100, 500)], [(100, 1_000)], [(501, 1_000)]) is .None
+    assert blank_of(100, 1_000, [Clipped { end: .None, ..closed }], [(100, 500)], [(100, 1_000)], []) == .Some("Idle")
+}
+
+test "what was researched has its days, as far as they are known" {
+    let past = research_past([worked(0, 7, 240, .Some(479)), ended(0, 7, 240, 480, COMPLETED, true), worked(1, 9, 100, .None), worked(2, 8, 240, .Some(400)), ended(2, 8, 240, 401, SWITCHED, true)], one_country())
+    let all = researched_in(past, one_country())
+    assert [own.technology for own in all] == [7u64, 9] && all[0].completed == .Some(480) && figure_said(all[0].days) == "10" && !all[0].is_before
+    // The other was there when the recording began: it has taken at least so long.
+    assert all[1].is_before && all[1].completed is .None && figure_said(all[1].days) == "~37"
+    let nobody = Numbered { rows: [], names: facts.kit.Names.of(0, 0), refused: .Some("gone"), source: "" }
+    let (by_slot, by_folder) = (grouped(all, nobody, true), grouped(all, nobody, false))
+    assert [group.key.clone() for group in by_slot] == ["slot/1", "slot/2"] && by_slot[0].latest == .Some((480, 7u64)) && by_slot[1].active == 1
+    assert by_folder.len() == 1 && by_folder[0].completed == 1 && by_folder[0].active == 1 && words_said(by_folder[0].name) == "Unknown Category" && words_said(nobody.name(7)) == "gone"
+}
+
+test "saved days are told with those that may be saved" {
+    let some = saved_days(days_of(15), days_of(30))
+    assert words_said(some.words) == "15 / 30 Days Banked" && some.figure == days_of(50)
+    let unlimited = saved_days(days_of(1), untold("no define"))
+    assert words_said(unlimited.words) == "1 Day Banked" && figure_said(unlimited.figure) == "no define" && figure_said(saved_days(untold("lost"), days_of(30)).figure) == "lost"
+    assert figure_said(saved_days(days_of(0), days_of(0)).figure) == "0" && figure_said(saved_days(days_of(40), days_of(30)).figure) == "The research bank limit is unavailable"
+    assert reading_note(.Some(NOON.to_i64() - 23), NOON, .None) is .None && reading_note(.Some(NOON.to_i64() - 24), NOON, .Some("One is gone")) == .Some("As of ${value.date.format_day(NOON - 24)} \u{b7} One is gone")
+}
+
+/// `track`, `reward`: one more than their numbers, or 0 for none.
+priv fn key(folder: u64, track: u64, reward: u64) -> facts.kit.RowKey { facts.kit.RowKey { high: (1 << 32) | folder, low: (track << 32) | reward } }
+test "doctrines stand by folder and track, rewards with their track" {
+    let folders = folders_of([key(2, 0, 0), key(1, 2, 0), key(1, 1, 0), key(1, 1, 2), key(1, 1, 1), key(5, 1, 1)])
+    assert [folder.ordinal for folder in folders] == [1u32, 2] && folders[0].tracks == [(0u32, 2u64), (1, 1)] && folders[0].rewards == [(0u32, 0u32, 4u64), (0, 1, 3)] && folders[1].tracks.is_empty()
+    assert words_said(folder_title(plain_words("Land"), .Some(plain_words("Mobile")))) == "Land \u{b7} Mobile" && words_said(folder_title(no_words("lost"), .Some(plain_words("Mobile")))) == "~Mobile"
+    assert words_said(folder_title(plain_words("Land"), .Some(no_words("lost")))) == "Land" && words_said(folder_title(plain_words("Land"), .None)) == "Land"
+    assert words_said(banked_note(days_of(12))) == "12 Banked" && words_said(banked_note(untold("lost"))) == "lost" && daily_note(untold("lost")) is .None
+}
+
+priv fn live(own: str, phase: facts.research.ProjectPhase, progress: i64, completed: Option<i64>) -> LiveProject { LiveProject { place: 0, phase, progress, completed, name: "Project $own", key: own.clone() } }
+test "projects stand by how they are, those in work by how far they are" {
+    let all = [live("a", .Completed, 100, .None), live("b", .Running, 20, .None), live("c", .Completed, 100, .Some(500)), live("d", .Paused, 60, .None), live("e", .Unknown, 0, .None), live("f", .Completed, 100, .Some(900))]
+    all.sort_by({ a, b => live_order(a, b) })
+    assert [own.key.clone() for own in all] == ["d", "b", "e", "f", "c", "a"]
+    assert project_status(.Running, .Some(40), .None) == .Some("In Progress \u{b7} 40%") && project_status(.Completed, .Some(100), .None) == .Some("Completed") && project_status(.Cancelled, .Some(3), .None) is .None
+    assert words_said(with_figure(plain_words("Reactor"), .Some("40%"))) == "Reactor (40%)" && words_said(with_figure(no_words("lost"), .Some("40%"))) == "lost"
+}
+test "a project's runs stand together with projects that have none" {
+    let run = facts.kit.Span { key: (62 << 32) | 4, lane: (1 << 32) | 4, id: 77, start: 200, end: .None, held_before: false, unseen: false }
+    let reading = facts.kit.Span { key: (1 << 63) | run.key, id: 40 + 128, ..run }
+    let foreign = facts.kit.Span { key: (63 << 32) | 5, lane: (9 << 32) | 5, ..run }
+    let runs = project_runs([run, reading, foreign], one_country(), [6])
+    assert [own.local for own in runs] == [4u32, 6] && runs[0].runs.len() == 1 && runs[1].runs.is_empty()
+    let reads = project_reads([run, reading, foreign], one_country())
+    let own: Vec<Stretch<ProjectRead>> = reads.get_cloned(run.lane) ?? []
+    assert own.len() == 1 && own[0].of.reading.progress == 40 && own[0].of.hour == .Some(200) && own[0].last == 1_000
+}

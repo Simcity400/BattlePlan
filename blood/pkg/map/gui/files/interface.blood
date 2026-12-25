@@ -1,0 +1,8 @@
+/// The game's interface files. Unit M11 writes it.
+namespace map.gui.files
+
+/// Every window, picture and font that the game's interface files declare. Several parts of the map read them, so they lie in the basis.
+pub struct Interface {}
+
+/// Not written yet. It answers with nothing instead of trapping, because no map loads without the basis.
+pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } { Interface {} }

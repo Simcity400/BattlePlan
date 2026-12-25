@@ -1,0 +1,96 @@
+namespace views.world
+
+priv fn whole_number(n: i64) -> value.number.Fixed { value.number.Fixed.integer(n) }
+priv fn whole_figure(n: i64) -> value.Value<value.number.Fixed> { .Known(whole_number(n)) }
+priv fn lost_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+priv fn spoken(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("blank")) }
+priv fn words_of(own: value.Value<value.Text>) -> str { if own.measured() is .Some(text) { text.text().to_owned() } else if own.reason() is .Some(why) { "!${why.text()}" } else { "" } }
+
+test "a score that the campaign multiplies by nothing gives way to the first one that counts" {
+    let plain = score_ranking(.Army, [false, false, false, false, false, false])
+    assert plain == (ScoreRanking { by: .Army, zero: .None, live: .None }) && !plain.is_nothing()
+    let army = score_ranking(.Army, [false, true, false, false, false, false])
+    assert army.by == .Total && army.zero == .Some("Every Army Score Is 0") && army.live == .Some(.Total)
+    // The total is made of army, navy and air, so without them it is nothing either.
+    let total = score_ranking(.Total, [false, true, true, true, false, false])
+    assert total.by == .Industry && total.zero == .Some("Every Country Scores 0")
+    let none = score_ranking(.Land, [true, true, true, true, true, true])
+    assert none.is_nothing() && none.by == .Land
+}
+test "a multiplier is said unless it is 1 or not known" {
+    assert times_word(whole_figure(1)) is .None && times_word(lost_figure("gone")) is .None
+    assert times_word(whole_figure(2)) == .Some("\u{d7}2")
+}
+test "factions stand by their number, and what has none comes last" {
+    assert faction_order("faction#12") == 12 && faction_order("faction#3") < faction_order("faction#12")
+    assert faction_order("faction") > 1_000_000 && faction_order("faction#x") == faction_order("faction")
+}
+test "what several countries have together is only said when it is something" {
+    assert shared_sum([]) is .None && shared_sum([whole_figure(0), lost_figure("gone")]) is .None
+    assert shared_sum([whole_figure(1), whole_figure(2)]) == .Some(whole_figure(3))
+}
+
+priv fn land_part(key: str, n: Option<i64>, at: u64) -> LandPart { LandPart { key: key.clone(), exact: if n is .Some(own) { .Some(whole_number(own)) } else { .None }, at } }
+priv fn some_land() -> Vec<LandPart> { [land_part("ENG", .Some(20), 0), land_part("GER", .Some(50), 1), land_part("#77", .Some(30), 2), land_part("SWI", .Some(0), 3), land_part("ITA", .Some(20), 4), land_part("FRA#1", .Some(5), 5)] }
+test "the largest countries, the followed one and the rest of the world" {
+    let two = land_shown(some_land(), .Some(whole_number(200)), .Some(2), .Some("FRA"), false)?
+    assert two.order == [1, 0, 5]
+    assert two.rest == .Some(("~rest", "Rest Of The World", whole_number(125)))
+    let one = land_shown(some_land(), .Some(whole_number(70)), .Some(2), .Some("GER"), false)?
+    assert one.order == [1, 0] && one.rest is .None
+}
+test "without a limit all countries stand there, and what nobody holds" {
+    let all = land_shown(some_land(), .Some(whole_number(130)), .None, .None, false)?
+    assert all.order == [1, 2, 0, 4, 5]
+    assert all.rest == .Some(("unheld", "Held By No Country", whole_number(5)))
+    let chosen = land_shown([land_part("GER", .Some(50), 0)], .Some(whole_number(130)), .None, .None, true)?
+    assert chosen.rest == .Some(("~rest", "Rest Of The World", whole_number(80)))
+}
+test "a country whose land is not known comes last, and then nobody can say what is left" {
+    let parts = [land_part("ENG", .None, 0), land_part("GER", .Some(50), 1)]
+    let all = land_shown(parts, .Some(whole_number(130)), .None, .None, false)?
+    assert all.order == [1, 0] && all.rest is .None
+    let top = land_shown(parts, .None, .Some(5), .None, false)?
+    assert top.order == [1, 0] && top.rest is .None
+    assert land_shown(parts, .Some(whole_number(130)), .Some(5), .None, false)?.order == [1]
+}
+test "a part belongs to a tag with and without its number" {
+    assert is_of("GER#1", ["GER"]) && is_of("GER#1", ["GER#1"]) && is_of("GER", ["ITA", "GER"])
+    assert !is_of("GER#1", ["GER#2"]) && !is_of("GERX", ["GER"]) && !is_of("GER", [])
+}
+
+priv fn threat_at(hour: i32, delta: Option<i64>, id: u64, text: str) -> ThreatMark { ThreatMark { hour, delta, id, text: spoken(text), art: .None } }
+test "threats of one hour have one marker, named by the one that changed the most" {
+    let markers = threat_markers([threat_at(20, .Some(100_000), 1, "Guarantee"), threat_at(10, .Some(50_000), 4, "War"), threat_at(20, .Some(-300_000), 2, "Peace"), threat_at(20, .None, 3, "Unknown")])
+    assert markers.len() == 2 && markers[0].hour == 10 && markers[1].hour == 20
+    assert markers[0].key.text == "threat:10:4" && words_of(markers[0].title) == "War (+0.5%)" && markers[0].detail is .None
+    assert markers[1].key.text == "threat:20:2" && words_of(markers[1].title) == "Peace (\u{2212}3%)"
+    assert markers[1].detail is .Some(more) && words_of(more) == "+2 More"
+    assert markers[0].paint == .Some(.Role(.Negative)) && markers[1].paint == .Some(.Role(.Positive))
+}
+test "a threat whose cause is not known says so, and one without a change is only a warning" {
+    let mark = threat_at(5, .None, 9, "x")
+    mark.text = value.not_recorded(value.Reason.of("No cause"))
+    let markers = threat_markers([mark])
+    assert words_of(markers[0].title) == "!No cause" && markers[0].paint == .Some(.Role(.Warning))
+}
+test "a threat source is still listed, left on a day, or nobody knows when" {
+    assert words_of(until_words(whole_figure(0), true)) == "Still listed"
+    assert words_of(until_words(whole_figure(8760), false)) == value.date.format_day(8760)
+    assert words_of(until_words(lost_figure("a gap"), false)) == "!a gap"
+}
+
+test "every condition of the weather has a tile by its number, all of them different" {
+    let tiles = condition_tiles()
+    assert tiles.len() == facts.world.CONDITIONS.len()
+    for at in 0..tiles.len() {
+        assert tiles[at].units == at.to_i64() && tiles[at].category.key == facts.world.CONDITIONS[at].word()
+        for other in 0..at { assert tiles[other].category != tiles[at].category }
+    }
+    let categories: Vec<widget.heat.Category> = [tile.category.clone() for tile in tiles]
+    assert (try widget.heat.check_categories(categories)) is .Ok(_)
+}
+test "regions are called by their number with and without its sign, a modifier stands above it" {
+    assert bare_key("#16") == "16" && bare_key("16") == "16"
+    assert modifier_line(0, 16) == 16 && modifier_line(2, 16) == 8_589_934_608
+}

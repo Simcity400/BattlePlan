@@ -18,12 +18,20 @@ pub linear struct Unpacker {
     priv zstd: codec.zstd.Unpacker
     /// The working memory of Blood's own decoder, when that one is used.
     priv own: Option<std.compress.zstd.DecompressScratch>
+    /// The stored bytes of the section at hand.
+    priv stored: std.bytes.Bytes
+    /// What `Container.read_ahead` has read for the next ones.
+    ahead: Ahead
+    /// The section that others were last unpacked on. Those of a tightened recording follow one another by the hundred.
+    priv base: Vec<u8>
+    priv base_at: Option<Extent>
 }
 
 pub fn Unpacker.open() -> Unpacker needs { codec.zstd.Library } { Unpacker.with(.Library) }
 
 pub fn Unpacker.with(decoder: ZstdDecoder) -> Unpacker needs { codec.zstd.Library } {
-    Unpacker { zstd: codec.zstd.Unpacker.open(), own: if decoder == .Own { .Some(std.compress.zstd.DecompressScratch.new()) } else { .None } }
+    let own: Option<std.compress.zstd.DecompressScratch> = if decoder == .Own { .Some(std.compress.zstd.DecompressScratch.new()) } else { .None }
+    Unpacker { zstd: codec.zstd.Unpacker.open(), own, stored: std.bytes.Bytes.new(), ahead: Ahead.nothing(), base: [], base_at: .None }
 }
 
 pub fn Unpacker.close(move u: Unpacker) needs { codec.zstd.Library } {
@@ -31,37 +39,78 @@ pub fn Unpacker.close(move u: Unpacker) needs { codec.zstd.Library } {
     zstd.close()
 }
 
-pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, move stored: Vec<u8>, raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
+/// Reads, checks and unpacks the section at `extent` into the start of `room`, which grows where it is too short.
+fn Unpacker.read(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    let ahead = std.mem.replace(mut u.ahead, Ahead.nothing())
+    if ahead.holds(extent) {
+        let done = try u.unpack_section(fd, length, extent, ahead.stored(extent), mut room)
+        u.ahead = move ahead
+        return done?
+    }
+    u.ahead = move ahead
+    let stored = std.mem.replace(mut u.stored, std.bytes.Bytes.new())
+    let done = try {
+        read_stored(fd, length, extent, mut stored)?
+        u.unpack_section(fd, length, extent, stored.view_of(), mut room)?
+    }
+    u.stored = move stored
+    done?
+}
+
+priv fn Unpacker.unpack_section(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, stored: [u8], mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    if extent.codec != .ZstdOn { return u.unpack_into(extent.codec, stored, extent.raw, mut room)? }
+    let base = base_of(extent, stored)?
+    if u.base_at != .Some(base) {
+        u.base_at = .None
+        let under = std.bytes.Bytes.new()
+        read_stored(fd, length, base, mut under)?
+        let raw: Vec<u8> = []
+        u.unpack_into(base.codec, under.view_of(), base.raw, mut raw)?
+        raw.truncate(base.raw.to_u64())
+        u.base = move raw
+        u.base_at = .Some(base)
+    }
+    unpack_frame_on(mut u.zstd, u.own is .Some(_), u.base, stored[BASE_BYTES..], extent.raw, mut room)?
+}
+
+pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
+    let room: Vec<u8> = []
+    u.unpack_into(codec, stored, raw, mut room)?
+    room
+}
+
+priv fn Unpacker.unpack_into(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
     check_claim(codec, stored.len(), raw)?
-    let out = match codec {
-        .Packed => move stored
-        .Lz4 => unpack_lz4(stored, raw)?
-        .Zstd => u.unpack_zstd(stored, raw)?
+    if codec == .Packed { check_length(stored.len(), raw)? }
+    make_room(mut room, raw)
+    let target = room.slice_mut(0, raw.to_u64())
+    let length = match codec {
+        .Packed => target.copy_from(stored)
+        .Lz4 => lz4.decompress_block_slice(stored, mut target) catch { why => fail undecompressed(std.text.show(why)) }
+        .Zstd => {
+            if u.own is .Some(_) { u.unpack_own(stored, mut target)? } else { u.zstd.unpack(stored, mut target) catch { codec.zstd.Refused { why } => fail undecompressed(why) } }
+        }
         .ZstdOn => fail damaged("a section", "is read without the one it builds on")
     }
-    sized(move out, raw)?
+    check_length(length, raw)?
 }
 
-priv fn Unpacker.unpack_zstd(mut u: Unpacker, stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
-    if u.own is .Some(_) { return u.unpack_own(stored, raw)? }
-    let out = Vec.zeroed_u8(raw.to_u64())
-    let length = u.zstd.unpack(stored, mut out) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
-    out.truncate(length)
-    out
-}
+priv fn make_room(mut room: Vec<u8>, raw: u32) { if room.len() < raw.to_u64() { room = Vec.zeroed_u8(raw.to_u64()) } }
 
-priv fn Unpacker.unpack_own(mut u: Unpacker, stored: [u8], raw: u32) -> Vec<u8> fails { Refused } {
+priv fn check_length(length: u64, raw: u32) fails { Refused } { if length != raw.to_u64() { fail damaged("a section", "decompresses to $length bytes, not $raw") } }
+
+priv fn Unpacker.unpack_own(mut u: Unpacker, stored: [u8], mut target: [u8]) -> u64 fails { Refused } {
     let scratch = std.mem.replace(mut u.own, .None) ?? std.compress.zstd.DecompressScratch.new()
-    let out: Vec<u8> = Vec.with_capacity(raw.to_u64())
-    let done = try std.compress.zstd.decompress_with_scratch_into(stored, raw.to_u64(), mut scratch, mut out)
+    let out: Vec<u8> = Vec.with_capacity(target.len())
+    let done = try std.compress.zstd.decompress_with_scratch_into(stored, target.len(), mut scratch, mut out)
     u.own = .Some(move scratch)
     if done is .Err(why) { fail undecompressed(std.text.show(why)) }
-    out
+    target.copy_from(out)
 }
 
 /// The first `count` raw bytes of a section, or more. A zstd frame is only unpacked as far as that takes.
-pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, move stored: Vec<u8>, raw: u32, count: u64) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
-    if codec != .Zstd { return u.unpack(codec, move stored, raw)? }
+pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32, count: u64) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
+    if codec != .Zstd { return u.unpack(codec, stored, raw)? }
     check_claim(codec, stored.len(), raw)?
     let out = Vec.zeroed_u8(std.num.min(count, raw.to_u64()))
     let length = u.zstd.unpack_start(stored, mut out) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
@@ -69,19 +118,26 @@ pub fn Unpacker.unpack_start(mut u: Unpacker, codec: Codec, move stored: Vec<u8>
     out
 }
 
-/// Unpacks a section whose frame continues from `base`, the raw bytes of an earlier section.
+/// Unpacks the stored bytes of a section that continues from `base`, the raw bytes of an earlier one.
 pub fn Unpacker.unpack_on(mut u: Unpacker, base: [u8], stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {
-    let frame = stored[BASE_BYTES..]
+    let room: Vec<u8> = []
+    unpack_frame_on(mut u.zstd, u.own is .Some(_), base, stored[BASE_BYTES..], raw, mut room)?
+    room
+}
+
+priv fn unpack_frame_on(mut zstd: codec.zstd.Unpacker, with_own: bool, base: [u8], frame: [u8], raw: u32, mut room: Vec<u8>) needs { codec.zstd.Library } fails { Refused } {
     check_claim(.ZstdOn, frame.len(), raw)?
-    if u.own is .Some(_) {
+    if with_own {
         let history = std.compress.zstd.Dict.raw_content(base)
         let out = std.compress.zstd.decompress_with_dict(frame, history, raw.to_u64()) catch { why => fail undecompressed(std.text.show(why)) }
-        return sized(move out, raw)?
+        check_length(out.len(), raw)?
+        room = move out
+        return
     }
-    let out = Vec.zeroed_u8(raw.to_u64())
-    let length = u.zstd.unpack_on(base, frame, mut out) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
-    out.truncate(length)
-    sized(move out, raw)?
+    make_room(mut room, raw)
+    let target = room.slice_mut(0, raw.to_u64())
+    let length = zstd.unpack_on(base, frame, mut target) catch { codec.zstd.Refused { why } => fail undecompressed(why) }
+    check_length(length, raw)?
 }
 
 /// The most bytes that a block of a zstd frame turns into, and the fewest that such a block takes.
@@ -106,21 +162,6 @@ pub fn base_of(extent: Extent, stored: [u8]) -> Extent fails { Refused } {
     let base = Extent.read_link(mut c)?
     if base.codec == .ZstdOn || base.end() > extent.offset || base.raw > BASE_MAX { fail damaged("a section", "builds on one it can't") }
     base
-}
-
-priv fn unpack_lz4(stored: [u8], raw: u32) -> Vec<u8> fails { Refused } {
-    let out = Vec.zeroed_u8(raw.to_u64())
-    let length = {
-        let target = out.view_of_mut()
-        lz4.decompress_block_slice(stored, mut target) catch { why => fail undecompressed(std.text.show(why)) }
-    }
-    out.truncate(length)
-    out
-}
-
-priv fn sized(move out: Vec<u8>, raw: u32) -> Vec<u8> fails { Refused } {
-    if out.len() != raw.to_u64() { fail damaged("a section", "decompresses to ${out.len()} bytes, not $raw") }
-    out
 }
 
 @cold
