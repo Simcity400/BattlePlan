@@ -1,7 +1,8 @@
 What the game's content costs at an opening: pkg/content/kept, pkg/content/layers, and the readers that use them in pkg/map/world, pkg/map/gui/files
 and pkg/content/gui.
 
-commit     the merge of blood/map-joined 5e8a9fb32a (7439527669) and what stands behind it: this file, content.toml and wrong.py.
+commit     the merge of blood/map-joined 50dd21efc4 (8f4f3c2f68). What is called the merged state below is the one of 5e8a9fb32a (7439527669); the later one
+           changed nothing in the folders of this unit, and after it only `check` ran.
            C1 and C3 were compared before that merge. It changed nothing in the folders of C1 and one line of C3's own program (rest). M1 and M11 were
            compared before it, and a sample again on it.
 reference  C1: the app's own crates out of blood-reference, the hash book out of a build of main from #2137 on. C3, M1, M11: the programs of these units.
@@ -33,6 +34,13 @@ again      vanilla, modded: 28 of 28 pieces decoded and written once more are th
 
 wrong.py   14 of 14 wrong values are found: a to h, j, k, m, n on Boat, i and l on Windows. i was missed at first, on Boat, where a folder hears of
            everything; l until its test looked at the state that is noted and not only at what is read
+
+check      ok with the patched compiler on 8f4f3c2f68: pkg/sys, content, map, script and the programs of C1, C3, M1, M11 and content. The whole tree was asked
+           once and the job was ended for want of memory on that machine; not asked again
+tests      on the merged state, on Windows: content/layers, map/world, map/base, map/gui, map/view: 101 of 101 with the patched compiler, plain, scrubbed,
+           guarded and BLOOD_CPU=generic. Before the merge, on Boat, the eleven folders of the unit and of content/names and texts: 195 of 195 in the same
+           four ways, scrubbed, guarded and generic with the pinned one
+lint       advice only, before the merge
 
 FOUND BY THE COMPARISON AND REPAIRED
     a file with a second name that is written through it: validate did not notice (C1, two cases). Noted one by one now
