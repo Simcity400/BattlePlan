@@ -63,7 +63,7 @@ def main():
     rust, ours = lines(sys.argv[1]), lines(sys.argv[2])
     name = sys.argv[1].rsplit(".", 1)[0]
     told = next((line for line in rust if line.startswith("Differences: ")), rust[-1] if rust else "nothing")
-    cut = [side for side, text in (("Rust", rust), ("ours", ours)) if not any(line == "done" or line.startswith("refused: ") for line in text[-2:])]     # the refusal with the usage has two lines
+    cut = [side for side, text in (("Rust", rust), ("ours", ours)) if not any(line == "done" or line.startswith("refused: ") for line in text[-2:])]
     if cut:
         print(f"{name} PROVES NOTHING: the report of {' and '.join(cut)} has no end ({len(rust)} and {len(ours)} lines): the program was stopped")
         sys.exit(3)

@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 DATA = "L:/battleplan-blood"
-RUST = "reference/programs/19f46a0997"     # battleplan-cli.exe hands `dev` on to the recorder and waits, which the runner on Boat takes for standing still
+RUST = "reference/programs/19f46a0997"
 BOAT = "C:/Users/aaugu/battleplan-blood/scripts/boat-run.py"
 
 parser = argparse.ArgumentParser()

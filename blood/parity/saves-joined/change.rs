@@ -1,4 +1,3 @@
-// Stands behind blood/parity/R4/script.rs in one file (reference.py puts them together) and uses its `entries` and `empty`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -250,7 +249,6 @@ fn held_at(table: &TakenTable, column: usize, hour: i32) -> BTreeMap<u32, OwnedC
     out
 }
 
-// The same cell with another value of the same kind: a number one higher, a yes for a no, one byte or one item changed.
 fn other(kind: replay_data::kit::rows::Kind, cell: &OwnedCell, seed: u64) -> Option<OwnedCell> {
     use replay_data::kit::rows::Kind;
     Some(match (cell, kind) {
@@ -325,11 +323,6 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex")).collect()
 }
 
-/// runs RECORDING 0                                             the hours of each run
-/// tables RECORDING RUN HOUR                                   the rows of each table then
-/// cut RECORDING RUN FROM THROUGH OUT [OLD=NEW ..]             only these hours, a run that begins with FROM
-/// change RECORDING RUN FROM HOUR LIST OUTFOLDER [OLD=NEW ..]  a copy for each line of LIST: NAME SEED TABLE ..; one cell of each column of these tables is another one from HOUR on.
-///                                                             OUTFOLDER/changes.tsv says which. OLD=NEW: bytes in hex, as long as each other, exchanged in the records of the sessions
 fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let file = RecordingFile::open(Arc::new(std::fs::read(&args[1])?) as Arc<dyn ReadAt + Send + Sync>)?;

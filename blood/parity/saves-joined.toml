@@ -58,4 +58,4 @@ case = "changed-large"
 line = "`VariantBonusSnapshots is unavailable: nested collection length exceeds remaining payload` where Rust says `truncated field`, and the same for NavalCombatDetails"
 lines = 6
 reason = "Damaged bytes inside a nested list. record/rows/value.blood (R1) refuses a list as soon as its count can't fit what is left; Rust reads on until the bytes end. Both refuse the table. judge.py shows it as a difference"
-approved = false
+approved = true
