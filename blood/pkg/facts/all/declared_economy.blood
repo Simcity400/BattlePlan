@@ -46,20 +46,20 @@ fn fuel_day_descriptor() -> Descriptor {
         missing: "The hour is refused, naming why, while who holds each tag or CountryFuel is not complete; a country without a day, a day left out or a figure not recorded keeps its reason in every figure; rows of a country no tag holds are left out and counted"
         columns: [
             Column { key: "read-hour", label: "Day Read", kind: .Figure, meaning: "The hour the day was read: its 24 hourly updates end there" }
-            Column { key: "gained", label: "Gained", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Own fuel gain of the day: FuelDays.gained over 100,000" }
+            Column { key: "gained", label: "Gained", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Own fuel gain of the day: FuelDays.gained over 100,000" }
             Column { key: "burned", label: "Burned", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Everything the day took out: FuelDays.burned over 32,768" }
             Column { key: "net", label: "Net", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The day's change: own gain and lend-lease received, as the game's Daily Gain counts them, less everything burned, lend-lease sent included: (own gain quantity + incoming - burned) over 32,768 where the applied updates are known; not recorded, naming why, where they are not, since the lend-lease received is then unknown" }
-            Column { key: "gain-base", label: "Base", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Base gain over 100,000" }
-            Column { key: "gain-states", label: "States", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Gain from states over 100,000" }
-            Column { key: "gain-oil", label: "Oil", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Gain from oil over 100,000" }
-            Column { key: "gain-other", label: "Other", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Gain from other sources (negative cost) over 100,000" }
-            Column { key: "gain-unidentified", label: "Own Gain", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "The whole own gain when the applied updates are not known" }
+            Column { key: "gain-base", label: "Base", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Base gain over 100,000" }
+            Column { key: "gain-states", label: "States", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from states over 100,000" }
+            Column { key: "gain-oil", label: "Oil", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from oil over 100,000" }
+            Column { key: "gain-other", label: "Other", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from other sources (negative cost) over 100,000" }
+            Column { key: "gain-unidentified", label: "Own Gain", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "The whole own gain when the applied updates are not known" }
             Column { key: "incoming", label: "Lend-Lease", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Lend-lease fuel received over 32,768, apart from the own gain" }
-            Column { key: "received-army", label: "Army", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Fuel the army received over 100,000" }
-            Column { key: "received-air", label: "Air", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Fuel the air force received over 100,000" }
-            Column { key: "received-navy", label: "Navy", kind: .Figure, unit: "Fuel", decimals: 5, meaning: "Fuel the navy received over 100,000" }
+            Column { key: "received-army", label: "Army", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the army received over 100,000" }
+            Column { key: "received-air", label: "Air", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the air force received over 100,000" }
+            Column { key: "received-navy", label: "Navy", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the navy received over 100,000" }
             Column { key: "outgoing", label: "Lend-Lease", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Lend-lease fuel sent over 32,768" }
-            Column { key: "burned-other", label: "Other", kind: .Figure, unit: "Fuel", decimals: 15, meaning: "Burned less what the three branches received and, where the applied updates are known, the lend-lease sent: flat cost, other cost and what the hourly conversion between the two scales leaves" }
+            Column { key: "burned-other", label: "Other", kind: .Figure, unit: "Fuel", figure_decimals: .Some(15), meaning: "Burned less what the three branches received and, where the applied updates are known, the lend-lease sent: flat cost, other cost and what the hourly conversion between the two scales leaves" }
         ]
     }
 }

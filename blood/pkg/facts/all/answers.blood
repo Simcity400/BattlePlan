@@ -141,6 +141,53 @@ fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier
 priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
+        .FuelBranches | .ResourceSeries | .Autonomy => drawn_rows(tables, found, entries[place], ask)
+        .FuelConsumers => facts.economy.fuel_consumers(tables, desk, ask.at)
+        .FuelDay => facts.economy.fuel_day(tables, desk, ask.at)
+        .LendLease => facts.economy.market(.LendLease, tables, desk, ask.at)
+        .LendLeaseBalance => facts.economy.lend_lease_balance(tables, desk, ask.at)
+        .LicenceTotals => {
+            let .Licences(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = licence_rates_of(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(priced) = licence_priced_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.economy.licence_totals(ask.at, own, priced, entry.view())
+        }
+        .Licences => facts.economy.licences(tables, desk, ask.at)
+        .MarketContracts => facts.economy.market(.Contracts, tables, desk, ask.at)
+        .MarketInventory => facts.economy.market(.Inventory, tables, desk, ask.at)
+        .MarketRequests => facts.economy.market(.Requests, tables, desk, ask.at)
+        .ResourceNames => facts.economy.resource_list(tables, desk, ask.at)
+        .Resources => facts.economy.resources(tables, desk, ask.at, ask.which)
+        .Trade => facts.economy.trade(tables, desk, ask.at)
+        .TradeTotals => {
+            let .Trade(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(priced) = trade_priced_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.economy.trade_totals(desk, ask.at, priced, entry.view())
+        }
+        .PlayersApm { paused, .. } => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.apm(of_line.played, ask.at, first, paused)
+        }
+        .PlayerApm { paused } => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.player_apm(of_line.played, ask.at, first, paused)
+        }
+        .CampaignClock => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.clock(of_line.played, ask.at, first)
+        }
+        .ClockChanges => {
+            let .Since(first) = entries[place].brought else { return not_ready(ask) }
+            facts.players.clock_changes(of_line.played, ask.at, first)
+        }
+        .AutonomyLevels => facts.diplomacy.autonomy_levels(tables, desk, ask.at)
+        .AutonomyTiers => facts.diplomacy.autonomy_tiers(tables, ask.at)
+        .PactKinds => facts.diplomacy.pact_kinds(tables, ask.at)
+        .Relations => facts.diplomacy.relations(tables, desk, ask.at, ask.which)
+        .Volunteers => facts.diplomacy.volunteers(tables, ask.at)
+        .WarGoals => facts.diplomacy.war_goals(tables, desk, ask.at, ask.which)
+        // Logs are asked for their pages (`pages`) and histories for their spans (`spans`).
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => return not_ready(ask)
         .ProductionLines => {
             let .Lines(totals) = entries[place].brought else { return not_ready(ask) }
             facts.production.lines(tables, ask.at, totals.view())
@@ -247,6 +294,25 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         let _ = found.len()
         desk.lay(tables, known.of[own].desk, answer.at)
         let names = match dataset {
+            .FuelConsumers => facts.economy.fuel_consumers_names(answer, unnamed)
+            .LendLease => facts.economy.market_names(.LendLease, tables, desk, answer, unnamed)
+            .LendLeaseBalance => facts.economy.lend_lease_balance_names(desk, answer, unnamed)
+            .LicenceTotals | .Licences => facts.economy.licences_names(tables, desk, answer, unnamed, found)
+            .MarketContracts => facts.economy.market_names(.Contracts, tables, desk, answer, unnamed)
+            .MarketInventory => facts.economy.market_names(.Inventory, tables, desk, answer, unnamed)
+            .MarketLedger => facts.economy.deal_names(answer, unnamed, found)
+            .MarketRequests => facts.economy.market_names(.Requests, tables, desk, answer, unnamed)
+            .Resources | .ResourceNames => facts.economy.resource_names(desk, answer, unnamed)
+            .PlayersApm { .. } => facts.players.apm_names(unnamed)
+            .PlayerApm { .. } => facts.players.player_apm_names(answer, unnamed)
+            .CampaignClock => facts.players.clock_names(answer, unnamed)
+            .ClockChanges => facts.players.clock_changes_names(answer, unnamed)
+            .AutonomyLevels => facts.diplomacy.autonomy_levels_names(answer, unnamed)
+            .AutonomyTiers => facts.diplomacy.autonomy_tiers_names(answer, unnamed)
+            .PactKinds => facts.diplomacy.pact_kinds_names(tables, answer, unnamed)
+            .PeaceLog => facts.diplomacy.peace_names(answer, unnamed)
+            .WarGoals => facts.diplomacy.war_goals_names(tables, desk, answer, unnamed)
+            .FuelBranches | .FuelDay | .ResourceSeries | .Trade | .TradeTotals | .Autonomy | .CivilWars | .Pacts | .Relations | .Subjects | .Volunteers => facts.kit.Names.of(0, 0)
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
@@ -274,6 +340,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     let answer: view facts.kit.Answer = out.of[place].answer
     let names = match dataset {
+        .Trade | .TradeTotals => facts.economy.trade_part_names(out.desks[hour], answer)
         .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
         _ => {
             assert answer.parts.is_empty() || found.is_empty()
@@ -293,6 +360,29 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
     let _ = found.len()
     let answer: view facts.kit.Answer = out.of[place].answer
     let spelled = match out.of[place].dataset {
+        .FuelBranches | .ResourceSeries => [slot_key(answer, row.to_u64()) for row in rows]
+        .FuelConsumers => [facts.economy.fuel_consumers_key(answer.keys[row.to_u64()]) for row in rows]
+        .FuelDay => [facts.economy.fuel_day_key(answer.keys[row.to_u64()]) for row in rows]
+        .LendLease => [facts.economy.market_row_key(.LendLease, answer, row.to_u64()) for row in rows]
+        .LendLeaseBalance => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        .LicenceTotals | .Licences => [facts.economy.licences_key(answer.keys[row.to_u64()]) for row in rows]
+        .MarketContracts => [facts.economy.market_row_key(.Contracts, answer, row.to_u64()) for row in rows]
+        .MarketInventory => [facts.economy.market_row_key(.Inventory, answer, row.to_u64()) for row in rows]
+        .MarketRequests => [facts.economy.market_row_key(.Requests, answer, row.to_u64()) for row in rows]
+        .ResourceNames => [facts.economy.resource_list_key(answer.keys[row.to_u64()]) for row in rows]
+        .Resources => [facts.economy.resources_key(answer.keys[row.to_u64()]) for row in rows]
+        .Trade | .TradeTotals => [facts.economy.trade_key(answer.keys[row.to_u64()]) for row in rows]
+        .PlayersApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], false) for row in rows]
+        .PlayerApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], true) for row in rows]
+        .CampaignClock => [facts.players.clock_key(answer.keys[row.to_u64()]) for row in rows]
+        .ClockChanges => [facts.players.clock_changes_key(answer.keys[row.to_u64()]) for row in rows]
+        .Autonomy => [facts.diplomacy.autonomy_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyLevels => [facts.diplomacy.autonomy_levels_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyTiers | .PactKinds => [facts.diplomacy.number_key(answer.keys[row.to_u64()]) for row in rows]
+        .Relations => [facts.diplomacy.relations_key(answer.keys[row.to_u64()]) for row in rows]
+        .Volunteers => [facts.diplomacy.volunteers_key(answer.keys[row.to_u64()]) for row in rows]
+        .WarGoals => [facts.diplomacy.war_goals_key(out.desks[hour].holding(), answer.keys[row.to_u64()]) for row in rows]
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => []
         .ProductionLines => {
             let holding: view facts.kit.Holding = out.hours[hour].holders()
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]

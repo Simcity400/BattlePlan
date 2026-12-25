@@ -23,6 +23,68 @@ pub enum Dataset {
     Score
     /// `economy.fuel`
     Fuel
+    /// `economy.fuel-branches`
+    FuelBranches
+    /// `economy.fuel-consumers`
+    FuelConsumers
+    /// `economy.fuel-day`
+    FuelDay
+    /// `economy.lend-lease`
+    LendLease
+    /// `economy.lend-lease-balance`
+    LendLeaseBalance
+    /// `economy.licence-totals`
+    LicenceTotals
+    /// `economy.licences`
+    Licences
+    /// `economy.market-contracts`
+    MarketContracts
+    /// `economy.market-inventory`
+    MarketInventory
+    /// `economy.market-ledger`
+    MarketLedger
+    /// `economy.market-requests`
+    MarketRequests
+    /// `economy.resource-names`
+    ResourceNames
+    /// `economy.resource-series`
+    ResourceSeries
+    /// `economy.resources`
+    Resources
+    /// `economy.trade`
+    Trade
+    /// `economy.trade-totals`
+    TradeTotals
+    /// `players.apm`
+    PlayersApm { paused: facts.players.Paused, axis: facts.players.Axis }
+    /// `players.player-apm`
+    PlayerApm { paused: facts.players.Paused }
+    /// `players.clock`
+    CampaignClock
+    /// `players.clock-changes`
+    ClockChanges
+    /// `diplomacy.autonomy`
+    Autonomy
+    /// `diplomacy.autonomy-levels`
+    AutonomyLevels
+    /// `diplomacy.autonomy-tiers`
+    AutonomyTiers
+    /// `diplomacy.civil-wars`
+    CivilWars
+    /// `diplomacy.pact-kinds`
+    PactKinds
+    /// `diplomacy.pacts`
+    Pacts
+    /// `diplomacy.peace-log`
+    PeaceLog
+    /// `diplomacy.relations`
+    Relations
+    /// `diplomacy.subjects`
+    Subjects
+    /// `diplomacy.volunteers`
+    Volunteers
+    /// `diplomacy.war-goals`
+    WarGoals
     /// `wars.occupation-reserve`
     OccupationReserve
     /// `land.army`
@@ -83,6 +145,37 @@ pub struct Descriptor {
 
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
+        .FuelBranches => fuel_branches_descriptor()
+        .FuelConsumers => fuel_consumers_descriptor()
+        .FuelDay => fuel_day_descriptor()
+        .LendLease => lend_lease_descriptor()
+        .LendLeaseBalance => lend_lease_balance_descriptor()
+        .LicenceTotals => licence_totals_descriptor()
+        .Licences => licences_descriptor()
+        .MarketContracts => market_contracts_descriptor()
+        .MarketInventory => market_inventory_descriptor()
+        .MarketLedger => market_ledger_descriptor()
+        .MarketRequests => market_requests_descriptor()
+        .ResourceNames => resource_names_descriptor()
+        .ResourceSeries => resource_series_descriptor()
+        .Resources => resources_descriptor()
+        .Trade => trade_descriptor()
+        .TradeTotals => trade_totals_descriptor()
+        .PlayersApm { paused, axis } => players_apm_descriptor(paused, axis)
+        .PlayerApm { paused } => player_apm_descriptor(paused)
+        .CampaignClock => campaign_clock_descriptor()
+        .ClockChanges => clock_changes_descriptor()
+        .Autonomy => autonomy_descriptor()
+        .AutonomyLevels => autonomy_levels_descriptor()
+        .AutonomyTiers => autonomy_tiers_descriptor()
+        .CivilWars => civil_wars_descriptor()
+        .PactKinds => pact_kinds_descriptor()
+        .Pacts => pacts_descriptor()
+        .PeaceLog => peace_log_descriptor()
+        .Relations => relations_descriptor()
+        .Subjects => subjects_descriptor()
+        .Volunteers => volunteers_descriptor()
+        .WarGoals => war_goals_descriptor()
         .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
             Column { key: "name", label: "name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
             Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
@@ -203,6 +296,11 @@ priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if data
 pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
     let key = answer.keys[row]
     match dataset {
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLeaseBalance | .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .Relations | .Volunteers | .WarGoals => .Some(key.high.to_u32())
+        .Autonomy => .Some(key.low.to_u32())
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => facts.economy.market_sides(answer, row).0
+        .LicenceTotals | .Licences => facts.economy.licence_sides(key).0
+        .MarketLedger | .ResourceNames | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Subjects => .None
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .EventChoices | .Decisions | .Feed => .None
@@ -214,13 +312,25 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
 }
 
 /// The other country of a row that two countries have together, such as the receiver of a trade: a page that asks for either gets the row.
-pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> { match dataset { _ => { let _ = answer.keys[row]; .None } } }
+pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
+    match dataset {
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => facts.economy.market_sides(answer, row).1
+        .LicenceTotals | .Licences => facts.economy.licence_sides(key).1
+        .Trade | .TradeTotals => if key.low == facts.economy.NO_SLOT { .None } else { .Some(key.low.to_u32()) }
+        .Volunteers => if key.low == facts.diplomacy.NO_OTHER { .None } else { .Some(key.low.to_u32()) }
+        _ => .None
+    }
+}
 /// The rows that a dataset reads of tables of which it needs few, as `facts.sweep.Sweep.only`. So far it is only said: every table is read whole.
 pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset { _ => [] } }
 
 /// Every dataset with every combination of its choices, for whoever tells or compares them all. Never asked in a frame.
 pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
+    all.append_copy(every_economy())
+    all.append_copy(every_players())
+    all.append_copy(every_diplomacy())
     all.append_copy(every_land())
     all.append_copy(every_politics())
     all.append_copy(every_shared())
@@ -232,6 +342,21 @@ fn every_shared() -> Vec<Dataset> {
     for count in [facts.shared.ArmyCount.Owner, .Host] { for parts in 0..ARMY_PARTS.len() { all.push(.Army { count, parts: std.arena.Ordinal.of(parts) }) } }
     all
 }
+fn every_economy() -> Vec<Dataset> {
+    [
+        .FuelBranches, .FuelConsumers, .FuelDay, .LendLease, .LendLeaseBalance, .LicenceTotals, .Licences, .MarketContracts, .MarketInventory, .MarketLedger, .MarketRequests, .ResourceNames
+        .ResourceSeries, .Resources, .Trade, .TradeTotals
+    ]
+}
+fn every_players() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.CampaignClock, .ClockChanges]
+    for paused in [facts.players.Paused.LeftOut, .Counted] {
+        all.push(.PlayerApm { paused })
+        for axis in [facts.players.Axis.Real, .Game] { all.push(.PlayersApm { paused, axis }) }
+    }
+    all
+}
+fn every_diplomacy() -> Vec<Dataset> { [.Autonomy, .AutonomyLevels, .AutonomyTiers, .CivilWars, .PactKinds, .Pacts, .PeaceLog, .Relations, .Subjects, .Volunteers, .WarGoals] }
 fn every_politics() -> Vec<Dataset> { [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }, .EventChoices, .Decisions, .Feed] }
 fn every_land() -> Vec<Dataset> {
     let all: Vec<Dataset> = []
@@ -242,6 +367,30 @@ fn every_land() -> Vec<Dataset> {
 /// The columns that the figures of a dataset rest on, those that its names need, and those that spell its keys.
 pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
+        .FuelBranches => facts.economy.CountryPart.FuelShare.reads()
+        .FuelConsumers => facts.economy.fuel_consumers_reads()
+        .FuelDay => facts.economy.fuel_day_reads()
+        .LendLease => facts.economy.MarketList.LendLease.reads()
+        .LendLeaseBalance => facts.economy.lend_lease_balance_reads()
+        .Licences => facts.economy.licences_reads()
+        .MarketContracts => facts.economy.MarketList.Contracts.reads()
+        .MarketInventory => facts.economy.MarketList.Inventory.reads()
+        .MarketRequests => facts.economy.MarketList.Requests.reads()
+        .ResourceNames => facts.economy.resource_list_reads()
+        .ResourceSeries => facts.economy.CountryPart.ResourceNet.reads()
+        .Resources => facts.economy.resources_reads()
+        .Trade => facts.economy.trade_reads()
+        // Its columns stand in the order of the resources.
+        .TradeTotals => facts.economy.trade_totals_reads()
+        .Autonomy => facts.sweep.Drawing.looks_at(facts.diplomacy.AutonomyDrawing.new())
+        .AutonomyLevels => facts.diplomacy.autonomy_levels_reads()
+        .AutonomyTiers => [field for field in facts.diplomacy.AUTONOMY_TIERS_READS]
+        .PactKinds => [field for field in facts.diplomacy.PACT_KIND_READS]
+        .Relations => facts.diplomacy.relations_reads()
+        .Volunteers => [field for field in facts.diplomacy.VOLUNTEERS_READS]
+        .WarGoals => facts.diplomacy.war_goals_reads()
+        // They rest on what was found, or on what the players did (`LineFacts.played`).
+        .LicenceTotals | .MarketLedger | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges | .CivilWars | .Pacts | .PeaceLog | .Subjects => []
         .ProductionLines => facts.production.lines_reads()
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PowerSpending { .. } => facts.politics.spending_reads()
@@ -256,6 +405,15 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
+        .LendLease | .Licences | .MarketContracts | .MarketInventory | .MarketRequests => facts.shared.design_reads()
+        .Resources | .ResourceNames => facts.economy.resource_list_reads()
+        // The resources lie on the desk.
+        .Trade | .TradeTotals => []
+        .PactKinds => [field for field in facts.diplomacy.PACT_KIND_READS]
+        .WarGoals => facts.diplomacy.war_goals_name_reads()
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLeaseBalance | .LicenceTotals | .MarketLedger | .ResourceSeries => []
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers => []
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
@@ -267,6 +425,10 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
+        .LendLeaseBalance | .WarGoals => [field for field in facts.kit.HOLDING_READS]
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => []
+        .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers => []
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
@@ -278,6 +440,16 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 /// The findings that a dataset cannot do without.
 pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
+        .LicenceTotals => [.LicenceRates]
+        .MarketLedger => [.MarketDeals]
+        .TradeTotals => [.TradeRates]
+        .CivilWars => [.CivilWars]
+        .Pacts => [.Pacts]
+        .PeaceLog => [.PeaceDeals]
+        .Subjects => [.Subjects]
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade => []
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => []
         .ProductionLines => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
         .PowerSpending { .. } => [.PowerSpending]
@@ -351,12 +523,21 @@ pub enum Brought {
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
     Spending(Box<facts.politics.SpendingEntry>)
+    Trade(Box<facts.shared.RateEntry>)
+    Licences(Box<facts.economy.LicenceEntry>)
+    /// Since which hour the players' orders and the clock are counted.
+    Since(i32)
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
 /// game's files say of a finding is asked here, once, and not at every question.
 pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: [Found]) -> Entry needs { facts.kit.Content } {
     let brought: Brought = match dataset {
+        .TradeTotals => .Trade(Box.new(facts.shared.RateEntry.nothing()))
+        .LicenceTotals => .Licences(Box.new(facts.economy.LicenceEntry.nothing()))
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => .Since(from)
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => .Nothing
+        .ResourceSeries | .Resources | .Trade | .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Nothing
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
@@ -370,6 +551,9 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
 /// hour before it has to do in which they all are.
 pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames => []
+        .ResourceSeries | .Resources | .Trade | .TradeTotals | .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => []
+        .Autonomy | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => []
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
@@ -380,6 +564,21 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
 /// run of the tables. `into`: the next run. The tables hold the columns of `reads`.
 pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
     match dataset {
+        .TradeTotals => {
+            let .Trade(entry) = before else { return .None }
+            let .Some(priced) = trade_priced_of(found, over.at.run) else { return .None }
+            .Some(.Trade(Box.new(entry.view().handed_on(priced, over, GAP))))
+        }
+        .LicenceTotals => {
+            let .Licences(entry) = before else { return .None }
+            let .Some(own) = licence_rates_of(found, over.at.run) else { return .None }
+            let .Some(priced) = licence_priced_of(found, over.at.run) else { return .None }
+            .Some(.Licences(Box.new(entry.view().handed_on(own, priced, over, GAP))))
+        }
+        .CampaignClock | .ClockChanges => if before is .Since(first) { .Some(.Since(first)) } else { .None }
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => .Some(.Nothing)
+        .FuelBranches | .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .Licences | .MarketContracts | .MarketInventory | .MarketRequests | .ResourceNames | .ResourceSeries | .Resources | .Trade => .None
+        .PlayersApm { .. } | .PlayerApm { .. } | .Autonomy | .AutonomyLevels | .AutonomyTiers | .PactKinds | .Relations | .Volunteers | .WarGoals => .None
         .ProductionLines => {
             let .Lines(totals) = before else { return .None }
             .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
@@ -400,6 +599,9 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
+
+/// What a total says of hours that nobody recorded.
+priv const GAP: str = "This hour was not recorded"
 
 /// How a dataset's lines over time are made, for a dataset that has any (`Shape.Series`, or a table with series).
 pub enum OverTime {
@@ -423,15 +625,31 @@ pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earl
 /// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
 /// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
 pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
-    match dataset { _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() } }
+    match dataset {
+        .PlayersApm { paused, axis } => {
+            let .Since(since) = entry.brought else {
+                out.hour = first
+                out.start_over()
+                return
+            }
+            facts.players.put_apm_lines(of_line.played, since, first, last, paused, axis, mut out)
+        }
+        _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() }
+    }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>) }
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>), Autonomy(Box<facts.diplomacy.AutonomyDrawing>), CountryParts(Box<facts.economy.CountryParts>) }
 /// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
     let _ = lists.len()
     match dataset {
+        .FuelBranches => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.FuelShare))))
+        .ResourceSeries => .Drawn(.CountryParts(Box.new(facts.economy.CountryParts.new(.ResourceNet))))
+        .Autonomy => .Drawn(.Autonomy(Box.new(facts.diplomacy.AutonomyDrawing.new())))
+        .PlayersApm { .. } => .Found
+        .FuelConsumers | .FuelDay | .LendLease | .LendLeaseBalance | .LicenceTotals | .Licences | .MarketContracts | .MarketInventory | .MarketLedger | .MarketRequests | .ResourceNames | .Resources | .Trade | .TradeTotals => .Never
+        .PlayerApm { .. } | .CampaignClock | .ClockChanges | .AutonomyLevels | .AutonomyTiers | .CivilWars | .PactKinds | .Pacts | .PeaceLog | .Relations | .Subjects | .Volunteers | .WarGoals => .Never
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
@@ -443,6 +661,8 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
+        .MarketLedger => if lent(found.deal_log) is .Some(log) { .Some(log.log) } else { .None }
+        .PeaceLog => if lent(found.peaces) is .Some(own) { .Some(own.log) } else { .None }
         .EventChoices => if lent(found.choice_log) is .Some(log) { .Some(log.log) } else { .None }
         .Decisions => if found.is_joined(dataset) && lent(found.decisions) is .Some(own) { .Some(own.log) } else { .None }
         .Feed => if lent(found.feed) is .Some(own) { .Some(own.log) } else { .None }
@@ -453,6 +673,16 @@ pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit
 /// and returns how many rows it put there. `places`: where the runs of the line stand among the findings.
 pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     match dataset {
+        .MarketLedger => {
+            let .Some(log) = lent(found[places[row.run]].deal_log) else { return 0 }
+            let now = facts.economy.DealNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].deal_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(found[places[row.run]].run, mut answer)
+        }
+        .PeaceLog => {
+            let .Some(own) = lent(found[places[row.run]].peaces) else { return 0 }
+            facts.diplomacy.put_peace(own, found[places[row.run]].run, row.row, mut answer)
+        }
         .EventChoices => {
             let own: view Found = found[places[row.run]]
             let (.Some(events), .Some(log)) = (lent(own.choices), lent(own.choice_log)) else { return 0 }
@@ -484,7 +714,12 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
 /// What a run knows of a history, from what was found in it and what the line brought into it, or nothing for a dataset that is none or was
 /// not made ready.
 pub fn Dataset.span_rows(dataset: Dataset, found: Found, entry: Entry) -> Option<facts.kit.SpanRows> needs { facts.kit.Content } {
-    match dataset { _ => { let _ = (found.run, entry.lost); .None } }
+    match dataset {
+        .CivilWars => if lent(found.civil_wars) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .Pacts => if lent(found.pacts) is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .Subjects => if lent(found.subjects) is .Some(own) { .Some(own.numbered()) } else { .None }
+        _ => { let _ = (found.run, entry.lost); .None }
+    }
 }
 /// The decimals of its figures, in their order.
 fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.shown_decimals() for column in dataset.descriptor().columns if column.kind == .Figure] }

@@ -1,9 +1,15 @@
 /// What the datasets about players show and in which columns, copied from the Rust app.
 namespace facts.all
 
+priv fn paused_param() -> Param {
+    Param { name: "paused", choices: ["left-out", "counted"], default: "left-out", meaning: "left-out counts only orders given while unpaused over unpaused time (eAPM); counted counts every order, paused or not, over all recorded time a player was present (APM)" }
+}
+priv fn axis_param() -> Param {
+    Param { name: "axis", choices: ["real", "game"], default: "real", meaning: "The series' time: real holds at each hour the rate over the last real minute of counted time; game holds each game hour's own rate" }
+}
 fn players_apm_descriptor(paused: facts.players.Paused, axis: facts.players.Axis) -> Descriptor {
     Descriptor {
-        name: "players.apm", version: 3, choices: "paused=${paused.choice()}&axis=${axis.choice()}", title: "eAPM by country"
+        name: "players.apm", version: 3, choices: "paused=${paused.choice()}&axis=${axis.choice()}", title: "eAPM by country", params: [paused_param(), axis_param()]
         key: "The country's holder slot (#slot, named by the view through world.countries); one row per country a player was observed playing with measured time since this history's first hour, holding running totals since that hour; the series is keyed by the same slot and holds, at each hour, the rate over the last minute of counted time (the fewest latest whole hours holding at least a minute of it) or, on the game axis, the hour's own rate, cut to thousandths"
         missing: "Withheld (and the series dark) when commands were not recorded or the command index is unreadable; a series hour no capture observed is dark; the rate and actions are lower bounds when any counted order since this history's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the country was being measured; a real-axis point is not recorded until a whole minute of fully recorded counted time lies behind it since this history began, recording was interrupted, the clock jumped or the country's players arrived; a point has no rate in an hour with no counted time; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; countries the recording cannot place on a slot are counted as unplaced, never dropped"
         columns: [
@@ -20,7 +26,7 @@ fn players_apm_descriptor(paused: facts.players.Paused, axis: facts.players.Axis
 }
 fn player_apm_descriptor(paused: facts.players.Paused) -> Descriptor {
     Descriptor {
-        name: "players.player-apm", version: 4, choices: "paused=${paused.choice()}", title: "eAPM by player"
+        name: "players.player-apm", version: 4, choices: "paused=${paused.choice()}", title: "eAPM by player", params: [paused_param()]
         key: "The country's holder slot and the player's number (#slot:part, named by the view through world.countries). Each player has a row per country with their running totals since this history began. Players sharing an in-game name are numbered in order of appearance. A player with no name is identified by the game's player key."
         missing: "Withheld when commands were not recorded or the command index is unreadable; the rate and actions are lower bounds when any of the player's counted orders since this history's first hour is unresolved or unclassified, and not recorded when counted orders or time were not fully recorded (with paused counted, also when any paused order could not be attributed to a player or kind) or the capture's clock jumped while the player was being measured; paused actions are not recorded when the pause state of any hour is unknown; a rate with no counted time is not applicable; a period with unobserved hours keeps its totals as partial, never zero; players on countries the recording cannot place on a slot are counted as unplaced, never dropped"
         columns: [
@@ -44,9 +50,9 @@ fn campaign_clock_descriptor() -> Descriptor {
         missing: "Withheld when commands were not recorded, when no clock interval has been seen in this history, or when overlapping sessions prevent a unique total. Unknown pause states withhold playing and paused time. Gaps mark coverage incomplete and totals include only recorded intervals. Speed changes count only periods with recorded speed."
         columns: [
             Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
-            Column { key: "recorded", label: "Recorded", kind: .Figure, unit: "Seconds", decimals: 6, meaning: "Wall-clock time elapsed across recorded intervals since this history's first hour" }
-            Column { key: "playing", label: "Playing", kind: .Figure, unit: "Seconds", decimals: 6, meaning: "Unpaused wall-clock time elapsed since this history's first hour" }
-            Column { key: "paused", label: "Paused", kind: .Figure, unit: "Seconds", decimals: 6, meaning: "Paused wall-clock time elapsed since this history's first hour" }
+            Column { key: "recorded", label: "Recorded", kind: .Figure, unit: "Seconds", figure_decimals: .Some(6), meaning: "Wall-clock time elapsed across recorded intervals since this history's first hour" }
+            Column { key: "playing", label: "Playing", kind: .Figure, unit: "Seconds", figure_decimals: .Some(6), meaning: "Unpaused wall-clock time elapsed since this history's first hour" }
+            Column { key: "paused", label: "Paused", kind: .Figure, unit: "Seconds", figure_decimals: .Some(6), meaning: "Paused wall-clock time elapsed since this history's first hour" }
             Column { key: "pauses", label: "Pauses", kind: .Figure, meaning: "Times the game was paused since this history's first hour, by a player or by the game" }
             Column { key: "speed-changes", label: "Speed Changes", kind: .Figure, meaning: "Times the game speed changed since this history's first hour" }
             Column { key: "coverage", label: "Coverage", kind: .Text, meaning: "Whether every hour of the selected history has continuous, classified campaign clock coverage. Verified waits between games during a reload are excluded." }
@@ -60,7 +66,7 @@ fn clock_changes_descriptor() -> Descriptor {
         missing: "Withheld when player commands were not recorded or the command index is unreadable. The table keeps known changes and identifies hours with missing or incomplete coverage. It names a player only when the recording ties a command to the change. Recordings that predate game speed show pauses without player names and omit speed changes."
         columns: [
             Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour of the change" }
-            Column { key: "time", label: "Real Time", kind: .Figure, unit: "Seconds", decimals: 6, meaning: "Recorded time on the campaign clock at the change, across loads in the selected history, cut to millionths of a second" }
+            Column { key: "time", label: "Real Time", kind: .Figure, unit: "Seconds", figure_decimals: .Some(6), meaning: "Recorded time on the campaign clock at the change, across loads in the selected history, cut to millionths of a second" }
             Column { key: "change", label: "Change", kind: .Text, meaning: "The state the change left the game in: Paused, Unpaused, or Speed 1 to Speed 5 as the game numbers them" }
             Column { key: "player", label: "Player", kind: .Text, meaning: "The in-game name of the player whose pause or speed command made the change; not recorded where no player's command was seen making it" }
             Column { key: "slot", label: "Country", kind: .Figure, meaning: "The holder slot of that player's country at the hour, named by the view through world.holders; not applicable for an observer" }

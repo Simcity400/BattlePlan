@@ -190,6 +190,12 @@ fn stat_panels_descriptor() -> Descriptor {
 /// Which parts of the desk a dataset and its names need (`facts.shared.Desk`). Their columns come on top of `reads` and `name_reads`.
 pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
     match dataset {
+        .FuelConsumers | .FuelDay | .AutonomyLevels => [.Holding]
+        .LendLeaseBalance | .Relations | .WarGoals => [.Holding, .Vacant]
+        .Resources | .Trade => [.Holding, .Vacant, .Resources]
+        .ResourceNames | .TradeTotals => [.Resources]
+        .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => [.Holding, .Vacant, .Designs]
+        .LicenceTotals | .Licences => [.Holding, .Designs]
         .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
         _ => []
     }

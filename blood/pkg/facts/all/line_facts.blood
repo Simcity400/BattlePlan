@@ -2,6 +2,7 @@
 namespace facts.all
 
 /// `tenures`: who held which slot from when until when. `commands`: the orders that players gave and the clock they gave them by.
-pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands }
+/// `played`: what these come to for each player and country.
+pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands, pub played: facts.players.Played }
 /// While nothing is known of either. `why`: what a dataset says that rests on one of them.
-pub fn LineFacts.none(why: str) -> LineFacts { LineFacts { tenures: facts.shared.Tenures.none(why), commands: facts.shared.Commands.none(why) } }
+pub fn LineFacts.none(why: str) -> LineFacts { LineFacts { tenures: facts.shared.Tenures.none(why), commands: facts.shared.Commands.none(why), played: facts.players.Played.of(facts.shared.Commands.none(why)) } }
