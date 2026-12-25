@@ -4,16 +4,16 @@ namespace campaign.content
 
 /// Provide it around whatever asks datasets for names (H1). `line`: the history whose hours are asked for. `shows_hidden`: the user's setting.
 ///
-///     provide { campaign.content.Recorded(own, countries, telling, recording, kept, line, shows_hidden) } { campaign.names(at, mut given, 0, rows)? }
+///     provide { campaign.content.Recorded(own, countries, telling, recording, line, shows_hidden) } { campaign.names(at, mut given, 0, rows)? }
 ///
 /// A part that is not there is answered with a reason, never with a text that a person could take for the right one, and is told by
-/// `Content.surprises`. It lends the recording of whoever asks, so it can't be handed to other threads: a worker provides one of its own,
-/// inside the closure of `par_map`.
-pub layer Recorded(own: view Content, countries: view Countries, telling: view Telling, on: view record.file.Recording, kept: view record.hour.Kept, line: view record.hour.Line, is_all_shown: bool): facts.kit.Content needs { record.file.Reading, std.tasks.Tasks } {
+/// `Content.surprises`. It lends the recording of whoever asks, so it can't be handed to other threads, and none of its answers may work side
+/// by side: the compiler would refuse the whole layer, but only in a program that provides it.
+pub layer Recorded(own: view Content, countries: view Countries, telling: view Telling, on: view record.file.Recording, line: view record.hour.Line, is_all_shown: bool): facts.kit.Content {
     fn text(key: str) -> facts.kit.Looked { own.text(key, []) }
     fn withheld(key: str) -> Option<str> { own.text_withheld(key, []) }
     fn scripted(key: str) -> Option<str> { own.scripted_text(key, []) }
-    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .About(.Tag(tag.clone())), key, text) }
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, on, line, hour, .About(.Tag(tag.clone())), key, text) }
     fn elided(key: str) -> Option<str> { own.elided_text(key, []) }
     fn holds_text(key: str) -> bool { own.holds_text(key) }
     fn archetype(equipment: str) -> Result<Option<str>, str> { told(try own.archetype(equipment)) }
@@ -29,8 +29,10 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn scripted_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { own.scripted_text(key, fills) }
     fn elided_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { own.elided_text(key, fills) }
     fn needs_fill(key: str, name: str, fills: [facts.rules.Fill]) -> bool { own.wants_fill(key, name, fills) }
-    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .About(scope.clone()), key, text) }
-    fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .FocusIcon { tag: tag.clone(), is_continuous: continuous }, token, "") }
+    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, on, line, hour, .About(scope.clone()), key, text) }
+    fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str> { own.tell(telling, on, line, hour, .FocusIcon { tag: tag.clone(), is_continuous: continuous }, token, "") }
+    fn world_wanted() -> Option<facts.kit.WorldWanted> { telling.wanted() }
+    fn take_world(at: record.file.RunHour, move world: script.triggers.World) -> bool { own.take_world(telling, at, move world) }
     fn shows_hidden() -> bool { is_all_shown }
 
     fn country(tag: str, slot: Option<u32>, hour: i32) -> facts.rules.Identity { countries.at(tag, slot, hour) }

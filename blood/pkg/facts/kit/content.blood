@@ -19,6 +19,9 @@ pub service Content {
     fn withheld(_key: str) -> Option<str> { .None }
     /// The text of a key that the game works out from the state of the world, before that is done.
     fn scripted(_key: str) -> Option<str> { .None }
+    /// It may answer that the world of the hour is not there yet. Then `bring_worlds` reads it, and the names are asked for again.
+    fn world_wanted() -> Option<WorldWanted> { .None }
+    fn take_world(_at: record.file.RunHour, move _world: script.triggers.World) -> bool { false }
     fn expand(_tag: str, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: ${facts.rules.NOT_SCRIPTED}") }
     /// As much of a text as can be read of one that cannot be read whole.
     fn elided(_key: str) -> Option<str> { .None }
