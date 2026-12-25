@@ -95,7 +95,7 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
         .Texts => {
             // A visual mod's texts are shown too.
             let language = given.ask.language.clone()
-            out.texts.push(layers.kept("texts", "2 $language", { stack => stack.artwork("map names") { own => try content.texts.localisation.read(own, language) } })?)
+            out.texts.push(layers.kept("texts-${content.layers.file_word(std.bytes.of_str(language))}", "2 $language", { stack => stack.artwork("map names") { own => try content.texts.localisation.read(own, language) } })?)
         }
         .Interface => {
             let read = map.gui.files.Interface.read(given)?

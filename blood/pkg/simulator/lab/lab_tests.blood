@@ -18,7 +18,7 @@ test "the lab offers what the files have, with the navies of every start" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?
         defer simulator.loadout.close_sample(move mount)
-        let (lab, catalogue) = Lab.open(mount.layers(), .Some(mount.layers()), .Ok([]))?
+        let (lab, catalogue) = Lab.open(mount.layers(), .Own, .Ok([]))?
         assert catalogue.years == [1936, 1939] && catalogue.content.len() == 16
         // One country has no name; one that is ruled has the flag of its rulers first.
         assert catalogue.countries.len() == 1 && catalogue.countries[0].name == "Zedland" && catalogue.countries[0].flag == .Some("flag-chain/1/ZZA_red_zeal;ZZA_red;ZZA_zeal;ZZA")
@@ -66,13 +66,67 @@ test "the lab offers what the files have, with the navies of every start" {
         assert limits(lab.own, setup, 0)? == naval.setup.Limits { production: 429_000_000, year: 1936, navy_experience: 10_000_000, rewards: 1, admiral_level: 2 }
     }
 }
+/// What the lab says, and the names of the pieces that were written for it, sorted.
+priv struct Opened { catalogue: naval.setup.Catalogue, navy: naval.setup.Navy, stats: Vec<i64>, made: Vec<str> }
+/// The kept files by their names, without the mark of their stack.
+priv fn pieces(folder: str) -> std.BTreeMap<str, [u8; 32]> needs { std.sys.Fs } {
+    let found: std.BTreeMap<str, [u8; 32]> = std.BTreeMap.new()
+    for entry in std.sys.Fs.list(folder) ?? [] { if (try std.sys.Fs.read("$folder/${entry.name}")) is .Ok(bytes) { found.insert(entry.name[..entry.name.len() - 21].clone(), std.hash.blake3(bytes)) } }
+    found
+}
+priv fn opened(root: str, kept: str) -> Opened needs { content.Reading, lua.Native } fails { content.Failure, content.Refused } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    defer simulator.loadout.close_sample(move mount)
+    mount.words = simulator.loadout.sample_words()
+    // As if they came from a program: without a name nothing that asks for them is ever kept.
+    mount.words.identity = [1; 32]
+    mount.words.grammar = [2; 32]
+    mount.words.names = [3; 32]
+    if !kept.is_empty() { mount.keep_in(kept, "1") }
+    let before = pieces(kept)
+    let (lab, catalogue) = Lab.open(mount.layers(), .Own, .Ok([]))?
+    let _ = mount.keep_made()
+    let stats = lab.own.stats(lab.navy("ZZA", 1936)?.side.nations[0].designs[0])?
+    let made: Vec<str> = []
+    pieces(kept).for_each { name, digest => if before.get_cloned(name) != .Some(digest) { made.push(name.clone()) } }
+    Opened { catalogue, navy: lab.navy("ZZA", 1939)?, stats, made }
+}
+test "a later opening takes all of it from the cache folder, until a file says something else" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let place = folder.join("game")?
+        let root = place.replace("\\", "/")
+        simulator.loadout.close_sample(simulator.loadout.sample_mount(place, added_files())?)
+        let anew = opened(root, "")?
+        let first = opened(root, "$root/kept")?
+        assert anew.made.is_empty() && first.made == ["names", simulator.loadout.KEPT, "simulator-page", "texts-english"]
+        let again = opened(root, "$root/kept")?
+        assert again.made.is_empty()
+        for own in [first, again] { assert own.catalogue == anew.catalogue && own.navy == anew.navy && own.stats == anew.stats && own.catalogue.known == anew.catalogue.known }
+        assert anew.catalogue.hulls.any({ hull => !hull.kinds.is_empty() }) && anew.catalogue.enemies.len() == 4
+        // An order of battle reaches the navies alone, a text all words, and a hull the ships as well.
+        let orders = std.sys.Fs.read_text("$root/game/history/units/ZZA_fleet.txt")?
+        simulator.loadout.put("$root/game/history/units/ZZA_fleet.txt", orders.replace("Zed Hammer", "Zed Tongs"))?
+        let other = opened(root, "$root/kept")?
+        assert other.made == ["simulator-page"]
+        assert other.navy.side.nations[0].forces[0].ships.any({ group => group.names == ["Zed Tongs"] })
+        assert other.stats == anew.stats && other.navy != anew.navy
+        simulator.loadout.put("$root/game/localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA: \"Elsewhere\"\n")?
+        let renamed = opened(root, "$root/kept")?
+        assert renamed.made == ["simulator-page", "texts-english"] && renamed.catalogue.countries[0].name == "Elsewhere"
+        simulator.loadout.put("$root/game/common/unit_medals/zz.txt", "unit_medals = { }")?
+        let unmarked = opened(root, "$root/kept")?
+        assert unmarked.made == [simulator.loadout.KEPT, "simulator-page"] && unmarked.catalogue.medals.is_empty() && opened(root, "$root/kept")?.made.is_empty()
+    }
+}
 test "without the files of the starts there are no years, no enemies and no navies" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?
         defer simulator.loadout.close_sample(move mount)
-        let (lab, catalogue) = Lab.open(mount.layers(), .None, .Ok([]))?
+        let (lab, catalogue) = Lab.open(mount.layers(), .NotInstalled, .Ok([]))?
         // Nobody knows who rules, so the country goes by its own name alone.
         assert catalogue.years.is_empty() && catalogue.enemies.is_empty() && catalogue.hulls.len() == 3 && catalogue.countries[0].flag == .Some("flag-chain/1/ZZA")
         assert refusal(lab, "ZZA", 1936) == "The mods of this recording are not installed, so its starting navies cannot be read"

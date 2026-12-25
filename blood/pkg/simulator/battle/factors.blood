@@ -66,6 +66,16 @@ pub fn Factor.named(name: str) -> Option<Factor> {
 pub struct Factors { priv values: [i64; 88] }
 /// All 0. The constant is for the defaults of fields, which take no call of a trait.
 const NO_FACTORS: Factors = Factors { values: [0; 88] }
+impl content.kept.Keep for Factors {
+    fn put(x: Self, mut out: std.bytes.Bytes) { for value in x.values { content.kept.Keep.put(value, mut out) } }
+    fn take(bytes: [u8], mut at: u64) -> Factors fails { std.Malformed } {
+        let factors = NO_FACTORS
+        for place in 0u64..88 { factors.values[place] = content.kept.Keep.take(bytes, mut at)? }
+        factors
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Factors> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
 impl std.Default for Factors { fn default() -> Factors { NO_FACTORS } }
 @inline
 pub fn Factors.of(factors: Factors, factor: Factor) -> i64 { factors.values[std.arena.Ordinal.index(factor)] }

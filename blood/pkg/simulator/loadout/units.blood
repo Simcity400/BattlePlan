@@ -27,8 +27,55 @@ pub struct UnitType {
     pub parts: Vec<str>
 }
 
+// By hand, for `naval` knows nothing of kept files.
+impl content.kept.Keep for UnitType {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_kind(x.kind, mut out)
+        content.kept.Keep.put(x.role, mut out)
+        content.kept.Keep.put(x.sprite, mut out)
+        content.kept.Keep.put(x.rank, mut out)
+        content.kept.Keep.put(x.categories, mut out)
+        content.kept.Keep.put(x.hulls, mut out)
+        content.kept.Keep.put(x.stats, mut out)
+        content.kept.Keep.put(x.profile_factor, mut out)
+        content.kept.Keep.put(x.part_vulnerability, mut out)
+        content.kept.Keep.put(x.parts, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> UnitType fails { std.Malformed } {
+        let kind = take_kind(bytes, mut at)?
+        let role: simulator.battle.Role = content.kept.Keep.take(bytes, mut at)?
+        let sprite: str = content.kept.Keep.take(bytes, mut at)?
+        let rank: [i32; 2] = content.kept.Keep.take(bytes, mut at)?
+        let categories: std.BTreeSet<str> = content.kept.Keep.take(bytes, mut at)?
+        let hulls: Vec<str> = content.kept.Keep.take(bytes, mut at)?
+        let stats: Vec<(u64, i64)> = content.kept.Keep.take(bytes, mut at)?
+        let profile_factor: i64 = content.kept.Keep.take(bytes, mut at)?
+        let part_vulnerability: i64 = content.kept.Keep.take(bytes, mut at)?
+        let parts: Vec<str> = content.kept.Keep.take(bytes, mut at)?
+        UnitType { kind, role, sprite, rank, categories, hulls, stats, profile_factor, part_vulnerability, parts }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<UnitType> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+/// The roles of a catalogue, by their numbers in a kept file.
+priv const ROLES: [naval.setup.Role; 6] = [.Carrier, .Capital, .Screen, .Submarine, .Support, .Convoy]
+fn put_kind(kind: naval.setup.Kind, mut out: std.bytes.Bytes) {
+    content.kept.Keep.put(kind.key, mut out)
+    for at in 0u64..6 { if ROLES[at] == kind.role { content.kept.put_number(at, mut out) } }
+    content.kept.Keep.put(kind.modules, mut out)
+    content.kept.Keep.put(kind.priority, mut out)
+}
+fn take_kind(bytes: [u8], mut at: u64) -> naval.setup.Kind fails { std.Malformed } {
+    let key: str = content.kept.Keep.take(bytes, mut at)?
+    let number = content.kept.take_number(bytes, mut at)?
+    if number >= 6 { fail std.Malformed { at } }
+    let modules: std.BTreeSet<str> = content.kept.Keep.take(bytes, mut at)?
+    let priority: i64 = content.kept.Keep.take(bytes, mut at)?
+    naval.setup.Kind { key, role: ROLES[number], modules, priority }
+}
+
 /// A part of a ship that can break.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct PartType {
     pub key: str
     /// What each hit on it takes from the ship: stats, then bonuses.
@@ -47,7 +94,7 @@ pub struct PartType {
 }
 
 /// A type of wing, or any other unit that needs equipment, ships too: whoever looks for wings asks with a plane (`Content.flyer`).
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Flyer {
     /// As the files write it.
     pub key: str
@@ -57,7 +104,7 @@ pub struct Flyer {
     pub plane: Vec<u8>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Units {
     /// Ships only, by their keys in small letters.
     pub types: std.BTreeMap<str, UnitType>

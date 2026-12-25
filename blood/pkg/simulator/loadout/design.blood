@@ -18,9 +18,9 @@ priv fn Content.archetype_of(own: Content, hull: content.names.equipment.Equipme
     if hull.archetype is .Some(at) && at < own.library.equipment.equipment.len() { own.library.equipment.equipment[at] } else { hull }
 }
 
-/// The types that a hull can sail as, in the order of their keys. For a catalogue:
-///
-///     let kinds: Vec<naval.setup.Kind> = [unit.kind.clone() for unit in own.classes(hull)]
+/// As a catalogue has them, in the order of their keys.
+pub fn Content.kinds(own: Content, hull: content.names.equipment.Equipment) -> Vec<naval.setup.Kind> { [unit.kind.clone() for unit in own.classes(hull)] }
+/// The types that a hull can sail as, in the order of their keys.
 pub fn Content.classes(own: Content, hull: content.names.equipment.Equipment) -> Vec<view UnitType> from { own } {
     let name = std.text.ascii_lower_str(content.script.native.lossy(hull.name))
     let family = std.text.ascii_lower_str(content.script.native.lossy(own.archetype_of(hull).name))
@@ -92,15 +92,15 @@ pub fn Content.stats(own: Content, design: naval.setup.Design) -> Vec<i64> fails
 pub fn Content.maker_bonuses(own: Content, design: naval.setup.Design) -> Vec<(u64, i64)> fails { content.Refused } {
     let bonuses: Vec<(u64, i64)> = []
     let .Some(maker) = design.made_by() else { return bonuses }
-    let .Some(tree) = own.organisations.tree(maker.organisation)? else { return bonuses }
+    let .Some(known) = own.makers.get(maker.organisation)? else { return bonuses }
     let at = own.placed(design.hull)?
-    if tree.initial is .Some(first) { own.take_trait(first, at, mut bonuses)? }
-    for held in tree.traits { if maker.traits.contains(held.token) { own.take_trait(held, at, mut bonuses)? } }
+    for held in known.first { own.take_trait(held, at, mut bonuses)? }
+    for held in known.traits { if maker.traits.contains(held.token) { own.take_trait(held, at, mut bonuses)? } }
     bonuses
 }
 /// What a trait of an organisation gives to this equipment.
-priv fn Content.take_trait(own: Content, held: content.military.mio_traits.TraitName, equipment: u64, mut bonuses: Vec<(u64, i64)>) fails { content.Refused } {
-    if !own.library.equipment.limited_to(own.words, own.groups, held.equipment_types, equipment)? { return }
+priv fn Content.take_trait(own: Content, held: MakerTrait, equipment: u64, mut bonuses: Vec<(u64, i64)>) fails { content.Refused } {
+    if !own.library.equipment.limited_to(own.words, own.groups, held.equipment, equipment)? { return }
     for bonus in held.bonuses { if content.names.equipment.stat_of(own.words, bonus.name) is .Some(stat) { bonuses.push((stat, bonus.value)) } }
 }
 /// The men aboard, 100,000 for each, as the pull request counts them. 0 when the files don't say, and for more than 21,474 men.

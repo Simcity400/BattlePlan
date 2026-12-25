@@ -13,7 +13,7 @@ pub struct Content {
     pub doctrines: content.military.doctrines.Database
     pub leaders: content.names.unit_leader.Leaders
     pub terrain: content.script.terrain.TerrainDefinitions
-    pub organisations: content.military.mio_traits.Catalog
+    pub makers: Makers
     pub units: Units
     /// By their names as the files write them.
     pub medals: std.BTreeMap<str, content.military.unit_medals.Medal>
@@ -30,10 +30,32 @@ pub struct Content {
     /// Night, screening, weather, crews and all that support ships give, already gathered.
     priv statics: std.BTreeMap<str, simulator.battle.Factors>
     priv ready: Ready
+    /// Names the files and the program's tables that all this comes from. `Drafts` of one content are of no use to another.
+    priv digest: [u8; 32]
+}
+/// What of it the files alone give: this is kept between two starts.
+@derive(content.kept.Keep)
+priv struct Read {
+    library: simulator.loadout.history.Library
+    defines: content.defines_values.Defines
+    groups: content.names.equipment.groups.Groups
+    doctrines: content.military.doctrines.Database
+    leaders: content.names.unit_leader.Leaders
+    terrain: content.script.terrain.TerrainDefinitions
+    makers: Makers
+    units: Units
+    medals: std.BTreeMap<str, content.military.unit_medals.Medal>
+    aces: std.BTreeMap<str, Ace>
+    years: std.BTreeMap<str, i32>
+    projects: std.BTreeSet<str>
+    aimed_by_variable: std.BTreeMap<str, std.BTreeSet<str>>
+    traits: content.military.leader_traits.LeaderTraits
+    statics: std.BTreeMap<str, simulator.battle.Factors>
+    ready: Ready
 }
 
 /// An ace that a pilot can become.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Ace {
     /// The categories of planes that can have one, as a mask.
     pub planes: u64
@@ -43,9 +65,8 @@ pub struct Ace {
 }
 
 /// What would otherwise be looked up by name for each ship and wing of every battle.
+@derive(content.kept.Keep)
 priv struct Ready {
-    /// Names the files and the program's tables that all this comes from. `Drafts` of one content are of no use to another.
-    digest: [u8; 32]
     /// The numbers of the stats in the order of `simulator.battle.Stat.ALL`, and what to say if the game lacks one.
     stats: Vec<Option<u64>>
     lacking: str
@@ -66,10 +87,11 @@ priv struct Ready {
     convoy: Option<u64>
 }
 /// What a terrain does to a ship: bonuses, and what it adds to her attack, defence and speed.
-@derive(Copy)
+@derive(Copy, content.kept.Keep)
 struct Sea { factors: simulator.battle.Factors, attack: i64, defence: i64, movement: i64 }
 fn Sea.calm() -> Sea { Sea { factors: simulator.battle.Factors.default(), attack: 0, defence: 0, movement: 0 } }
 /// What it does to all ships, and what besides to single types and categories, by their names in small letters.
+@derive(content.kept.Keep)
 struct Ground { common: Sea, classes: Vec<(str, Sea)> }
 fn Ground.of(category: content.script.terrain.TerrainCategory) -> Ground {
     let all = category.common_adjuster
@@ -93,6 +115,7 @@ fn Ground.over(ground: Ground, unit: UnitType) -> Sea {
     sea
 }
 /// What an ace gives to the attack, targeting, agility and speed of his wing.
+@derive(content.kept.Keep)
 struct AceGain { name: str, planes: u64, weight: i64, attack: i64, targeting: i64, agility: i64, speed: i64 }
 
 /// The static modifiers that a naval battle asks for, besides those that ships give to others.
@@ -104,14 +127,26 @@ priv const STATICS: [str; 15] = [
 /// Reads all of it from the files of a recording or an installation. `rules` are those of the same program, as
 /// `content.politics.ideas.read` wants them.
 ///
-/// By far the longest step here: most folders below `common`, with the names of all keys, the equipment, the ideas and the characters. In a
-/// job, and the user waits for it. Files are read side by side.
+/// The first time by far the longest step here: most folders below `common`, with the names of all keys, the equipment, the ideas and the
+/// characters. After `mount.keep_in` and `mount.keep_made` it is a look at one kept file. In a job, for the user waits.
 pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
+    // Which DLC there are is asked of all files at once: inside of the piece it would hold for none that changes.
+    let dlc = layers.recorded_only().dlc_names()?
+    let own = layers.kept(KEPT, form_of("1", dlc), { stack => try Read.made(stack, rules, dlc) })?
+    let Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready } = move own
+    Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready, digest: digest_of(layers) }
+}
+/// The form of a piece that was read with these DLC.
+fn form_of(form: str, dlc: std.BTreeSet<str>) -> str { "$form ${std.text.join([game.text.quoted(name) for name in dlc.to_vec_cloned()], " ")}" }
+/// The piece of the cache folder that `Content.read` makes, for what is made of it.
+pub const KEPT: str = "simulator"
+priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, dlc: std.BTreeSet<str>) -> Read needs { content.Reading, lua.Native } fails { content.Failure } {
     // What a history or a recording is held against never comes from a visual mod.
-    let recorded = layers.without_overlays() ?? layers
+    let recorded = layers.recorded_only()
     let terrain = content.map.terrain.read_definitions(layers)?
-    let defines = try content.defines.read(layers)
-    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = content.names.key_name_products.KeyNameProducts.read(recorded, defines)?
+    // The map has these two pieces as well, under the same names.
+    let defines = try layers.followed("rules", { stack => try content.defines.read(stack) })
+    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = recorded.kept_after("names", "2", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, defines) })?
     let .Some(listed) = listed_in(names) else { fail content.Failure.content("the units of these files were not read") }
     // One after the other, so that of several faults always the same one is told; each reads its files side by side.
     let units = Units.read(layers, listed)?
@@ -123,16 +158,16 @@ pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxilia
     let known: view content.script.terrain.TerrainDefinitions = terrain
     let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(known), { _ => .None })?
     let (traits, _) = content.military.leader_traits.read(layers, names)?
-    let rest = simulator.loadout.history.Rest.read(recorded, names, equipment, rules)?
-    let organisations = content.military.mio_traits.read(layers, names)?
+    let rest = simulator.loadout.history.Rest.read(recorded, names, equipment, rules, dlc)?
+    let makers = Makers.of(content.military.mio_traits.read(layers, names)?)
     let medals = medals_in(layers, names)?
     let aces = aces_in(layers)?
     let projects = projects_in(layers)?
     let groups = content.names.equipment.groups.Groups.load(layers)?
-    let ready = Ready.of(layers.words(), equipment, units, aces, terrain, digest_of(layers))
+    let ready = Ready.of(layers.words(), equipment, units, aces, terrain)
     let library = simulator.loadout.history.Library.of(names, equipment, rest)
     let aimed_by_variable = aimed_ideas(library.ideas)
-    Content { words: words_of(layers.words()), library, defines, groups, doctrines, leaders, terrain, organisations, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready }
+    Read { library, defines, groups, doctrines, leaders, terrain, makers, units, medals, aces, years, projects, aimed_by_variable, traits, statics, ready }
 }
 /// Lent, for `is` on the field itself copies all of them.
 priv fn listed_in(names: content.script.key_names.KeyNames) -> Option<view content.script.sub_units.SubUnits> from { names } { if names.sub_units is .Some(units) { .Some(units) } else { .None } }
@@ -269,7 +304,7 @@ priv fn aimed_ideas(ideas: content.politics.ideas.IdeaContent) -> std.BTreeMap<s
 /// The stats of a wing in a setup, in the order in which they are worked out.
 const PLANE_STATS: [str; 9] = ["surface_detection", "sub_detection", "naval_strike_attack", "naval_strike_targetting", "air_attack", "air_defence", "air_agility", "maximum_speed", "night_penalty"]
 
-priv fn Ready.of(words: content.script.Vocabulary, equipment: content.names.equipment.Database, units: Units, aces: std.BTreeMap<str, Ace>, terrain: content.script.terrain.TerrainDefinitions, digest: [u8; 32]) -> Ready {
+priv fn Ready.of(words: content.script.Vocabulary, equipment: content.names.equipment.Database, units: Units, aces: std.BTreeMap<str, Ace>, terrain: content.script.terrain.TerrainDefinitions) -> Ready {
     let stats: Vec<Option<u64>> = []
     let lacking = ""
     for stat in simulator.battle.Stat.ALL {
@@ -295,7 +330,7 @@ priv fn Ready.of(words: content.script.Vocabulary, equipment: content.names.equi
     let mask = mask_of(words, CONVOY) ?? 0
     let convoy = equipment.equipment.find_index({ hull => !hull.is_archetype && equipment.category(hull) & mask != 0 })
     Ready {
-        digest, stats, lacking, strength: content.script.equipment_stats.unit_bonus_stat_index(words, "max_strength") ?? .None
+        stats, lacking, strength: content.script.equipment_stats.unit_bonus_stat_index(words, "max_strength") ?? .None
         strength_factor: content.script.equipment_stats.unit_bonus_stat_index(words, "max_strength_factor") ?? .None, exposure: content.names.equipment.stat_of(words, "naval_weather_penalty_factor")
         power, planes, frames, aces: gains, seas: [Ground.of(category) for category in terrain.categories], convoy
     }
