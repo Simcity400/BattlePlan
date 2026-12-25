@@ -9,6 +9,8 @@
 /// that load is a refusal. The handler knows our loads by where they stand, for of some addresses the processor doesn't say which it was. Every other
 /// fault goes on to whoever had the signal before, with its registers. If the game has put in a handler while ours was there, that one may call ours for
 /// what it doesn't want; ours sees by its place on the stack that it wasn't the kernel who called, and goes on to the one that was there before we ever came.
+/// For that it has to stay on the stack while it calls another one: a jump at its end would leave the next call at the kernel's place, and the two would call
+/// each other for ever.
 namespace sys.memory
 
 /// Each answers 1, or 0 when any part could not be read; then `to` holds nothing of use. Check first that the range

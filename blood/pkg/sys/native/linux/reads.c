@@ -48,11 +48,13 @@ static void falls_through(int number, const siginfo_t *info) {
     sigaction(number, &plain, NULL);
     if (info->si_code <= 0) raise(number);
 }
+#define KEEPS_OUR_FRAME __asm__ volatile("")
 static void hand_on(int number, siginfo_t *info, void *context, int by_the_kernel) {
     struct sigaction next = by_the_kernel ? theirs[number == SIGBUS] : first[number == SIGBUS];
     if (next.sa_handler == SIG_DFL) { falls_through(number, info); return; }
     if (next.sa_handler == SIG_IGN) { if (info->si_code > 0) falls_through(number, info); return; }
     if (next.sa_flags & SA_SIGINFO) next.sa_sigaction(number, info, context); else next.sa_handler(number);
+    KEEPS_OUR_FRAME;
 }
 static void on_fault(int number, siginfo_t *info, void *context) {
     enum { WAY_BACK_AND_FRAME = 16 };
