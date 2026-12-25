@@ -1,0 +1,222 @@
+/// How likely the planes over a strategic region find somebody, and what night and weather leave of a wing.
+namespace map.reads.air
+
+priv const WHOLE: i64 = 100_000
+priv fn share_of(left: i64, right: i64) -> i64 { left.wrapping_mul(right) / WHOLE }
+priv fn known<T>(move value: Option<T>, why: str) -> T fails { record.Invalid } {
+    match move value {
+        .Some(own) => own
+        .None => fail record.Invalid { why: why.clone() }
+    }
+}
+
+/// What this file looks at.
+pub const DETECTION_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "air_modifiers" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
+]
+const DETECTION_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(DETECTION_READS)
+
+/// The value that a console command gave a country instead, where there is one. Needs `DETECTION_READS`.
+pub fn console_override(frame: record.derive.Frame, country: u32) -> Option<i64> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirSortieModifierRow> = frame.complete()?
+    let (witnesses, sound, given): (u64, bool, Vec<i64>) = (0, true, [])
+    let strange = false
+    for row in rows {
+        if row.r#scope == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE_STATUS {
+            witnesses += 1
+            if row.subject != 0 || row.area != 0 || row.raw != 1 { sound = false }
+        }
+        if row.r#scope == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE && row.subject == country {
+            given.push(row.raw)
+            if row.area != 0 { strange = true }
+        }
+    }
+    if witnesses == 0 { fail record.Invalid { why: "Air detection override certificate is missing" } }
+    if witnesses > 1 || !sound { fail record.Invalid { why: "Air detection override vector was not certified" } }
+    if given.len() > 1 || strange { fail record.Invalid { why: "Air detection override key is invalid" } }
+    if given.is_empty() { .None } else { .Some(given[0]) }
+}
+
+/// The modifiers of a country that count in the air, in the order of the recording.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum CountryModifier { InterceptionDetection, SuperiorityDetection, HomeDefence, PowerProjection, VolunteerCapacity, BomberNight, Night, Weather, CarrierNight, Fuel }
+
+/// The modifiers of all countries at an hour.
+pub struct Countries {
+    frame: view record.derive.Frame
+    /// Of each country the slot and the place of its row, by slot.
+    rows: Vec<(u32, u64)>
+    /// What was read of them, which only the countries are asked for that have planes somewhere.
+    values: record.derive.LooseColumn
+    /// What the modifiers mean that are asked for here, by their numbers.
+    definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)>
+    features: Option<u32>
+}
+/// Needs `DETECTION_READS`.
+pub fn Countries.read(frame: record.derive.Frame) -> Countries from { frame } fails { record.Invalid } {
+    frame.check_reads(DETECTION_NEEDS)?
+    let links = record.derive.Links.read(frame)?
+    let countries = frame.loose_column(.CountryCounterInputs, "air_modifiers")?
+    let rows: Vec<(u32, u64)> = Vec.with_capacity(countries.len())
+    for place in 0..countries.len() { rows.push((known(links.slot(countries.keys()[place].low.to_u32()), "country Air modifier owner is unresolved")?, place)) }
+    rows.sort()
+    for at in 1..std.num.max(rows.len(), 1) { if rows[at].0 == rows[at - 1].0 { fail record.Invalid { why: "country Air modifier owner is duplicated" } } }
+    let definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)> = []
+    for key in game.values.native.country.AIR_MODIFIER_KEYS { definitions.push((key, try frame.find_by(key.to_u64()))) }
+    for key in AGAINST { definitions.push((key, try frame.find_by(key.to_u64()))) }
+    Countries { frame, rows, values: countries, definitions, features: record.derive.modifiers.features_of(frame) }
+}
+pub fn Countries.value(countries: Countries, slot: u32, modifier: CountryModifier) -> i64 fails { record.Invalid } {
+    let at = countries.rows.view_of().partition_point({ own => own.0 < slot })
+    if at == countries.rows.len() || countries.rows[at].0 != slot { fail record.Invalid { why: "country Air modifier row is missing" } }
+    let told: record.rows.Recorded<Option<[Option<i64>; 10]>> = countries.values.nested(countries.rows[at].1)?
+    let .Some(values) = told.require("CountryCounterInputs.air_modifiers")? else { fail record.Invalid { why: "country Air modifier accumulator was unreadable" } }
+    let index = std.arena.Ordinal.index(modifier)
+    countries.effective(game.values.native.country.AIR_MODIFIER_KEYS[index], values[index])?
+}
+priv fn Countries.definition(countries: Countries, key: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { countries } fails { record.Invalid } {
+    for at in 0..countries.definitions.len() {
+        if countries.definitions[at].0 != key { continue }
+        let row: view Option<record.tables.domains.politics.ModifierDefinitionRow> = record.derive.kept(countries.definitions[at].1)?
+        let .Some(own) = row else { break }
+        return own
+    }
+    fail record.Invalid { why: "Air modifier definition $key is missing" }
+}
+/// What a raw value counts by the definition of its modifier. Nothing recorded counts 0.
+pub fn Countries.effective(countries: Countries, key: u32, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    if raw is .None { return 0 }
+    record.derive.modifiers.effective(countries.definition(key)?, countries.features, raw)?
+}
+priv fn Countries.requested(countries: Countries, key: u32, value: Option<record.tables.domains.air.AirNormalizationEntry>) -> i64 fails { record.Invalid } {
+    let entry = known(value, "wing Air normalization modifier lookup was unreadable")?
+    if !entry.present {
+        if entry.raw is .Some(_) { fail record.Invalid { why: "absent Air modifier has a raw value" } }
+        return 0
+    }
+    if entry.raw is .Some(_) { return countries.effective(key, entry.raw)? }
+    let definition = countries.definition(key)?
+    let enabled = definition.feature_selector == 0
+    if !enabled && definition.eligibility != 0 { enabled = definition.feature_selector & known(countries.features, "Air normalization needs the feature mask")? != 0 }
+    if enabled { fail record.Invalid { why: "enabled Air normalization modifier is missing its raw value" } }
+    0
+}
+
+/// What a country adds to the chance of its missions.
+@derive(Copy, Eq, Default)
+pub struct MissionModifiers { pub interception: i64, pub superiority: i64, pub home_defence: i64, pub power_projection: i64 }
+pub fn Countries.detection(countries: Countries, slot: u32) -> MissionModifiers fails { record.Invalid } {
+    MissionModifiers {
+        interception: countries.value(slot, .InterceptionDetection)?, superiority: countries.value(slot, .SuperiorityDetection)?
+        home_defence: countries.value(slot, .HomeDefence)?, power_projection: countries.value(slot, .PowerProjection)?
+    }
+}
+
+/// The numbers of the modifiers against night and against weather.
+priv const AGAINST: [u32; 2] = [0x105, 0x106]
+/// The mission of bombers that fly at night with a penalty of their own.
+priv const STRATEGIC_BOMBING: u32 = 8
+
+/// What the ace of a wing adds.
+priv fn ace_term<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, index: u64, defines: RangeDefines, countries: Countries, sources: S) -> i64 fails { record.Invalid } {
+    if wing.ace == 0 { return 0 }
+    let .Some(ace) = sources.ace(wing.ace)? else { return 0 }
+    if ace.alive == 0 { return 0 }
+    let .Some(entries) = ace.normalization.require("living ace Air normalization")? else { fail record.Invalid { why: "living ace Air normalization entries are unavailable" } }
+    let scaled = share_of(countries.effective(AGAINST[index], entries[index])?, ace_scale(ace.wing, defines, sources)?)
+    let effectiveness = known(sources.ace_effectiveness_factor(ace.canonical_slot)?, "ace effectiveness modifier is unavailable")?
+    share_of(WHOLE.wrapping_add(effectiveness), scaled)
+}
+priv fn slot_of_wing<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, sources: S) -> u32 fails { record.Invalid } { known(RangeSources.slot(sources, record.derive.air.effective_country(wing)), "Air normalization country is unresolved")? }
+
+/// How much of a wing's work is left at night. `carrier`: whether it flies from a carrier.
+pub fn wing_night<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionNormalization, carrier: bool, defines: RangeDefines, countries: Countries, sources: S) -> i64 fails { record.Invalid } {
+    let slot = slot_of_wing(wing, sources)?
+    let night = WHOLE.wrapping_add(countries.value(slot, .Night)?).wrapping_add(countries.requested(AGAINST[0], input.modifiers[0])?)
+    night = night.wrapping_add(known(input.night_stat, "current mission night statistic is unavailable")?).wrapping_add(ace_term(wing, 0, defines, countries, sources)?)
+    if wing.mission_region is .Some(_) && wing.mission_mask & STRATEGIC_BOMBING != 0 { night = night.wrapping_add(countries.value(slot, .BomberNight)?) }
+    if carrier { night = night.wrapping_sub(countries.value(slot, .CarrierNight)?) }
+    std.num.clamp(night, 0, 2 * WHOLE)
+}
+/// The same in bad weather.
+pub fn wing_weather<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirMissionNormalization, defines: RangeDefines, countries: Countries, sources: S) -> i64 fails { record.Invalid } {
+    let slot = slot_of_wing(wing, sources)?
+    let weather = WHOLE.wrapping_add(countries.value(slot, .Weather)?).wrapping_add(countries.requested(AGAINST[1], input.modifiers[1])?)
+    std.num.clamp(weather.wrapping_add(ace_term(wing, 1, defines, countries, sources)?), 0, 2 * WHOLE)
+}
+
+@derive(Copy, Eq)
+pub struct DetectionDefines {
+    pub occupation: i64
+    pub radar: i64
+    pub aircraft: i64
+    pub effective_aircraft: i32
+    pub night: i64
+    pub no_search_mission: i64
+}
+pub fn DetectionDefines.read(defines: content.defines_values.Defines) -> DetectionDefines fails { content.Failure } {
+    DetectionDefines {
+        occupation: defines.fixed5("NAir", "DETECT_CHANCE_FROM_OCCUPATION")?, radar: defines.fixed5("NAir", "DETECT_CHANCE_FROM_RADARS")?
+        aircraft: defines.fixed5("NAir", "DETECT_CHANCE_FROM_AIRCRAFTS")?, effective_aircraft: defines.int32("NAir", "DETECT_CHANCE_FROM_AIRCRAFTS_EFFECTIVE_COUNT")?
+        night: defines.fixed5("NAir", "DETECT_CHANCE_FROM_NIGHT")?, no_search_mission: defines.fixed5("NAir", "NO_SEARCH_MISSION_DETECT_FACTOR")?
+    }
+}
+
+/// A wing at work: its mission, its planes, whether it flies over its own land, and what night and weather leave of it.
+@derive(Copy, Eq)
+pub struct Mission { pub mask: u32, pub aircraft: i32, pub home: bool, pub night: i64, pub weather: i64 }
+
+/// The mission that a wing carries out just now, and with how many planes. Nothing when it does none.
+pub fn executed_mission(row: record.tables.domains.air.AirMissionInputRow) -> Option<(u32, i32)> fails { record.Invalid } {
+    let .Some(mask) = row.current_type.require("AirMissionInputs.current_type")? else { fail record.Invalid { why: "current Air mission execution is unavailable" } }
+    if mask == 0 { return .None }
+    let .Some(aircraft) = row.effective_aircraft.require("AirMissionInputs.effective_aircraft")? else { fail record.Invalid { why: "executing Air mission aircraft count is unavailable" } }
+    .Some((mask, aircraft))
+}
+
+@derive(Copy, Eq)
+pub struct Detection {
+    pub total: i64
+    pub occupation: i64
+    pub radar: i64
+    pub aircraft: i64
+    pub environmental_factor: i64
+    pub night: i64
+    pub weather: i64
+}
+
+priv fn fraction(value: i64, denominator: i64, without: i64) -> i64 {
+    if denominator == 0 { return without }
+    if !is_finite(value) { return 0xffff_ffff }
+    let scaled = value.wrapping_mul(WHOLE)
+    if denominator == -1 { 0i64.wrapping_sub(scaled) } else { scaled / denominator }
+}
+priv const SUPERIORITY: u32 = 1
+priv const INTERCEPTION: u32 = 4
+
+/// `occupation`, `radar` and `mean_night` are shares of the region, `weather` the penalty of its weather, if it has any.
+pub fn detection(defines: DetectionDefines, modifiers: MissionModifiers, occupation: i64, radar: i64, mean_night: i64, weather: Option<i64>, missions: [Mission]) -> Detection {
+    let count: i32 = 0
+    let (search, night, storm): (i64, i64, i64) = (0, 0, 0)
+    for mission in missions {
+        if mission.mask == 0 { continue }
+        count = count.wrapping_add(mission.aircraft)
+        let planes = mission.aircraft.to_i64().wrapping_mul(WHOLE)
+        night = night.wrapping_add(share_of(mission.night, planes))
+        storm = storm.wrapping_add(share_of(mission.weather, planes))
+        let factor = if mission.mask & SUPERIORITY != 0 { modifiers.superiority } else if mission.mask & INTERCEPTION != 0 { modifiers.interception } else { defines.no_search_mission }
+        search = search.wrapping_add(share_of(WHOLE.wrapping_add(factor).wrapping_add(if mission.home { modifiers.home_defence } else { modifiers.power_projection }), planes))
+    }
+    let aircraft = share_of(std.num.clamp(fraction(search, defines.effective_aircraft.to_i64().wrapping_mul(WHOLE), WHOLE), 0, WHOLE), defines.aircraft)
+    let all = count.to_i64().wrapping_mul(WHOLE)
+    let dark = share_of(share_of(mean_night, defines.night), fraction(night, all, 0))
+    let wet = if weather is .Some(penalty) { share_of(penalty, fraction(storm, all, 0)) } else { 0 }
+    let (held, swept) = (share_of(occupation, defines.occupation), share_of(radar, defines.radar))
+    let environmental_factor = WHOLE.wrapping_add(dark).wrapping_add(wet)
+    let total = std.num.clamp(share_of(aircraft.wrapping_add(swept).wrapping_add(held), environmental_factor), 1_000, WHOLE)
+    Detection { total, occupation: held, radar: swept, aircraft, environmental_factor, night: dark, weather: wet }
+}

@@ -1,0 +1,33 @@
+namespace collector.observe.changes.bombing
+
+/// The engine's tests look at what is read of a building; here is what an hour makes of it.
+test "the sum that the game gives back has to lie where it was told to put it" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        assert open()
+        let is_seen = true
+        // Nothing is taken away, so nobody looks at a building that can't be read.
+        for amount in [0i64, -5] { assert begins([0, 0, amount.to_u64(), 0, 0, 0, 0, 0], 7, mut is_seen) && !is_seen }
+        assert collector.observe.events.notes.Told.taken().is_empty()
+        assert begins([0x5000, 0x6000, 5, 0, 0, 0, 0, 0], 7, mut is_seen) && !is_seen
+        assert collector.observe.events.notes.Told.taken().len() == 1
+        // What was refused before the call isn't told a second time after it.
+        assert ends(0x6000) && collector.observe.events.notes.Told.taken().is_empty()
+        close()
+    }
+}
+
+test "a row is what the event says" {
+    provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        let hour = collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }
+        let hook = std.arena.Ordinal.index<collector.timing.Hook>(.ApplyBuildingDamage).to_u32()
+        let fields: [u64; 6] = [DAMAGE | 1 << 9 | 2 << 16 | 4 << 32, 60_000 | 9 << 32, 5 | 44 << 32, 1201 | 17 << 32, (-1_000_000i64).to_u64(), 1]
+        let heard = read([collector.core.Event { number: 1, hook, thread: 1, fields, world: 1 }], hour, 8)
+        let .Ok(rows) = heard.rows else { return assert false }
+        let row = rows[0]
+        assert row.id == 8 && row.game_hour == 60_000 && row.attacker == .None && row.victim == 5 && row.state == 44 && row.province == .Some(1201)
+        assert row.building_type == 17 && row.native_cause == 4 && std.arena.Ordinal.index(row.cause) == 2 && row.amount_raw == -1_000_000 && row.credited_raw == 1
+    }
+    provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(engine.events.BuildingDamageSites.caller_keys()[0]) }) } {
+        assert read([], collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }, 0).rows is .Err(_)
+    }
+}

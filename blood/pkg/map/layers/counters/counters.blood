@@ -1,0 +1,9 @@
+/// The counters layer. Unit M15 writes it.
+namespace map.layers.counters
+
+/// What it makes of an hour.
+pub struct Counters {}
+
+pub fn Counters.nothing() -> Counters { Counters {} }
+
+pub fn Counters.build(mut out: Counters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

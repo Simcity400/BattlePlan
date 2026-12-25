@@ -1,10 +1,10 @@
-/// The game's shaders: their files, their HLSL, and SPIR-V that counts as Direct3D does.
+/// The game's shaders: their text, the compiler, Direct3D's number rules, and SPIR-V that asks for what the card can give.
 Package {
     name: "shade"
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
     ffi: Ffi {
         // The compiler is a library of its own, called through its COM tables.
         symbols: ["LoadLibraryW", "GetProcAddress", "dlopen", "dlsym", "@indirect"]
     }
-    deps: [Dep { name: "wgpu", allow_ffi: true }]
+    deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
 }

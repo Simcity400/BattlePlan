@@ -1,0 +1,133 @@
+/// The texts of the map's hover cards: their lines, what in them can be drawn, and the names that depend on a country.
+namespace map.base
+
+/// A card's text. What could not be told is counted by line and reason.
+@derive(Eq, Default)
+pub struct Tooltip {
+    pub title: str
+    pub body: str
+    pub refused: std.BTreeMap<str, u64>
+}
+
+pub fn Tooltip.refuse(mut tip: Tooltip, line: str, reason: str) {
+    let key = "$line: $reason"
+    let before = tip.refused.get_cloned(key) ?? 0
+    tip.refused.insert(key, before + 1)
+}
+
+/// Adds a line below what is there, with `gap` line ends between. An empty one adds nothing, a refused one is counted.
+pub fn Tooltip.line(mut tip: Tooltip, body: bool, gap: u64, name: str, value: Result<str, str>) {
+    match value {
+        .Ok(text) => {
+            if text.is_empty() { return }
+            if body { tip.body = "${with_newlines(tip.body, gap)}$text" } else { tip.title = "${with_newlines(tip.title, gap)}$text" }
+        }
+        .Err(reason) => tip.refuse(name, reason)
+    }
+}
+
+/// The text with at least `count` line ends at its end, if there is one at all.
+pub fn with_newlines(text: str, count: u64) -> str {
+    if text.is_empty() { return "" }
+    let bytes: [u8] = text
+    let have: u64 = 0
+    while have < bytes.len() && bytes[bytes.len() - 1 - have] == 10 { have += 1 }
+    let out = text.clone()
+    for _ in have..count { out = "$out\n" }
+    out
+}
+
+/// Refuses what the map does not draw in a text. `icon` gives a small picture's number of frames and the frame that is asked of it.
+/// Flags are drawn only where `flags` says so.
+pub fn check_text(text: str, flags: bool, icon: (str) -> Option<(u32, i64)>) fails { content.Refused } {
+    for piece in content.texts.localisation.pieces(text) {
+        match piece {
+            .Text(_) | .Colour(_) => ()
+            .Icon(name) => {
+                if icon(name) is .Some((frames, frame)) && (frame < 0 || frame >= frames.to_i64()) {
+                    fail content.Refused { why: "${piece.describe()}, which selects frame index $frame of a $frames-frame sprite, outside it" }
+                }
+            }
+            .Flag(_) => if !flags { fail content.Refused { why: "${piece.describe()}, which the viewer does not draw" } }
+            .Control14 | .Control1A(_) => fail content.Refused { why: "${piece.describe()}, which the viewer does not draw" }
+        }
+    }
+}
+
+/// The game's text behind a key, if the map can draw it. `key` may be bytes that the recording holds.
+pub fn drawn_text(localisation: content.texts.localisation.Localisation, key: [u8], arguments: [(str, content.texts.localisation.Argument)], icon: (str) -> Option<(u32, i64)>) -> str fails { content.Refused } {
+    let text = localisation.localise_with(key, arguments) catch { refused => fail content.Refused { why: refused.why() } }
+    check_text(text, false, icon) catch { content.Refused { why } => fail content.Refused { why: "localisation ${std.text.from_utf8_lossy(content.parser.c_string(key))} holds $why" } }
+    text
+}
+
+/// The game's text behind a key, whatever it holds.
+pub fn localised(localisation: content.texts.localisation.Localisation, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } {
+    localisation.localise_with(key, arguments) catch { refused => fail content.Refused { why: refused.why() } }
+}
+
+/// The name of a state: the one that was given to it, or its owner's own, or the one of its file.
+pub fn state_name(localisation: content.texts.localisation.Localisation, recorded: str, id: u32, custom: [u8], owner: [u8], template: () -> str fails E) -> str fails { content.Refused, E } {
+    if !custom.is_empty() { return content.tables.stored_text(localisation.language, recorded, custom, "state $id: the custom name")? }
+    if !owner.is_empty() { return content.tables.stored_text(localisation.language, recorded, owner, "state $id: the owner name")? }
+    template()?
+}
+
+/// The text of a key in the country's own wording if it has one. `tag` is the country's, or why nobody knows it.
+pub fn country_localised(localisation: content.texts.localisation.Localisation, tag: Result<str, str>, key: str) -> str fails { content.Refused } {
+    let qualified = "${known_tag(tag, key)?}_$key"
+    localised(localisation, if localisation.defines(qualified) { qualified } else { key.clone() }, [])?
+}
+
+/// The same for a description: there a wording that may not be told counts as none.
+pub fn country_description(localisation: content.texts.localisation.Localisation, tag: Result<str, str>, key: str) -> str fails { content.Refused } {
+    let qualified = "${known_tag(tag, key)?}_$key"
+    localised(localisation, if localisation.get(qualified) is .Some(_) { qualified } else { key.clone() }, [])?
+}
+
+priv fn known_tag(tag: Result<str, str>, key: str) -> str fails { content.Refused } {
+    match tag { .Ok(own) => own.clone(), .Err(reason) => fail content.Refused { why: "$key's name needs its country's TAG_$key key, but $reason" } }
+}
+
+/// The short name of a kind of air wing, or its whole name where it has no short one.
+pub fn wing_short_name(localisation: content.texts.localisation.Localisation, tag: str, key: str) -> str fails { content.Refused } {
+    let short = "${key}_short"
+    let qualified = "${tag}_$short"
+    if localisation.defines(qualified) { return localised(localisation, qualified, [])? }
+    if localisation.get(short) is .Some(_) { return localised(localisation, short, [])? }
+    country_localised(localisation, .Ok(tag.clone()), key)?
+}
+
+/// The words for a lower and an upper bound. No bound gives no words.
+pub fn value_limit(localisation: content.texts.localisation.Localisation, low: Option<i32>, high: Option<i32>) -> str fails { content.Refused } {
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = []
+    if low is .Some(bound) { arguments.push(("MIN", .Int32(bound))) }
+    if high is .Some(bound) { arguments.push(("MAX", .Int32(bound))) }
+    if arguments.is_empty() { return "" }
+    let key = if high is .None { "value_limit_min" } else if low is .None { "value_limit_max" } else {
+        let (least, most) = (low ?? 0, high ?? 0)
+        if most < least { "value_limit_invalid" } else if least == most { "value_limit_exact" } else { "value_limit_min_max" }
+    }
+    localised(localisation, key, arguments)?
+}
+
+/// Keys of the names of what changes a battle, by the game's numbers for them.
+priv const COMBAT_WORDS: [str; 30] = [
+    "BM_LEADER_BONUS", "BM_COUNTRY_BONUS", "BM_ENCIRCLEMENT_PENALTY", "BM_EXPERIENCE", "BM_PLANNING", "BM_STACKING", "BM_WIDTH", "BM_DUGIN_MODIFIER"
+    "BM_AMPH_PENALTY", "BM_FORT_MODIFIER", "BM_RIVER_PENALTY", "BM_SHORE_BOMBARD", "BM_RAILWAY_GUN_BOMBARD", "BM_MULTIPLE", "BM_ENEMY_AIR_SUPERIORITY"
+    "BM_AIR_SUPPORT", "BM_PARADROP", "BM_SUPPLY", "BM_DECRYPTION", "BM_HATES_COUNTRY", "BM_HATES_COUNTRY_ON_CORE", "BM_BORDER_WAR_MODIFIER"
+    "BM_EXILE_LEADER_DIVISION", "BM_ACTIVE_CODE_CRACKING_BONUSES", "BM_LOCAL_BONUS", "BM_BASE_PROXIMITY", "BM_POOR_SCREEN_PENALTY", "BM_TERRAIN"
+    "BM_WEATHER", "BM_NIGHT_MODIFIER"
+]
+
+/// The key of the name of a battle's modifier.
+pub fn combat_word(id: u32) -> str fails { content.Refused } {
+    if id.to_u64() >= COMBAT_WORDS.len() { fail content.Refused { why: "combat modifier $id has no native name key" } }
+    COMBAT_WORDS[id.to_u64()].clone()
+}
+
+/// The first eight of `values`, and how many more there are.
+pub fn examples(values: Vec<str>) -> str {
+    if values.len() <= 8 { return std.text.join(values, ", ") }
+    "${std.text.join(values[..8].to_vec(), ", ")}, and ${values.len() - 8} more"
+}

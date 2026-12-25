@@ -1,0 +1,9 @@
+/// The relations layer. Unit M15 writes it.
+namespace map.layers.counters
+
+/// What it makes of an hour.
+pub struct Relations {}
+
+pub fn Relations.nothing() -> Relations { Relations {} }
+
+pub fn Relations.build(mut out: Relations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

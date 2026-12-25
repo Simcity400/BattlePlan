@@ -1,0 +1,54 @@
+Unit M5: pkg/map/ground, and of pkg/map/base the files words, writes, constants, tied and moves
+commit     c2fd305438 on blood/M5, with blood/M1 at 7ad07d80ad and the joined branch at b0f72f2d42. Behind it only this file, the notes and the
+           costs in M5.toml. The whole comparison ran at 1ec4dd64b7. Behind that Snow gave up its
+           winter (it is the finish's now) and Winter.of came in: what this reaches ran again here, snow of all three stacks, and with it
+           rows and pictures of vanilla. The rows of modded and high ran at 297fb75334, which draws as this one does
+reference  crates/ at 89239618fc, asked by blood/apps/parity/M5/reference (reference.py lays it in, opens what is private and builds it)
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests. The judged programs: build --final
+reader     one full review of c6a0ec723d: one fault that had to go (the kept sea bed did not know that its shadows had changed), gone in
+           1ec4dd64b7 with the case `rows`, which would have found it
+
+COMPARED, on Windows, Vulkan, the card that both programs choose by themselves (M5.toml says what each kind asks), all of it once
+    land       vanilla, modded, uk, high, spoilt                              20 pieces, 0 differ
+    trees      vanilla, modded, high, spoilt                                  36 pieces, 0 differ (with land 27,845,184 bytes)
+    weather    vanilla, modded, high, spoilt                               9,186 pieces, 240,570,359 bytes, 0 differ
+    snow       20 hours of long8 (campaign) and of uk8 (modded, uk)          369 pieces, 432,558,319 bytes, 0 differ
+    pictures   vanilla, modded; 325 passes each, 236 drew something          446 pieces, 446,967,130 bytes, 0 differ
+               eight of high and six of spoilt                                30 pieces, 0 differ
+    rows       vanilla, modded, high; 525 passes each, 403 drew something    237 pieces, 0 differ
+    ahead      vanilla, high, spoilt, modded                                   0 shaders later
+Every second picture is prepared once in vain first, and every third step of snow, as after a lost frame. In the rows both programs drew the
+sea bed anew in the same pictures: 57 of 76. What is compared of a picture is a sum over all its bytes.
+
+MADE-UP SHADERS
+compare.py, and with it wrong.py, looks through every module of `high` and `spoilt` with X4's loops.py and valid.py and draws nothing unless
+all pass: 29 of 29 of spoilt, 186 of 186 of high. Two of those are the game's own LuminanceGather with another constant, which X4's list
+names as short and which no pass of this unit draws. Without that exception, and with a fault made up in valid.py's answer, it stopped.
+
+WRONG VALUES
+55 in one build, in 27 files. The 50 of the first round were all found before the review (A to k at 6e85805f2c, the others at b667ca1484).
+At 297fb75334 12 ran again, the ones nearest to what changed, and all were found: a sea bed that does not know of
+other shadows (12 pictures of the rows differ) or lights, a light that moves without its rows, unknown cells kept for other provinces,
+weather of the next region, pictures not tied anew, and six of the first round. With none of them on nothing differs. The other 44 still fit
+the source and are in the same build, but were not run again.
+
+TESTS
+python tools/blood.py test pkg/map/ground pkg/map/base
+    ok picked=66 executed=66 passed=66 failed=0 skipped=0 refused=0
+The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. check: ok with both. lint: advice only.
+
+COST: M5.toml, with what Rust keeps from picture to picture and where ours has it, measured at 297fb75334 in three
+rounds on a computer that others used too. Per drag step weather is 10 to 104 times as fast, snow 11 to 19 times, drawing 1.3 to 2.5 times;
+a load 2.8 times (the first 4.5). The sea bed is now in every row of drawing below 400 high, on both sides.
+
+WHAT THE RUST SIDE REPEATS INSTEAD OF CALLING
+The order of the passes and which picture stands at which register, out of scene.rs: M2's comparison of whole pictures covers that.
+Everything else is the app's own function.
+
+CAUGHT PANICS of the Rust code, and what stands in their place
+viewer-scene-base lane.rs 61, 95 (the helper thread that the particles run on; it hands a panic on to the caller): WeatherShown.advance is a
+    plain function without a thread or a card. What comes out of files is checked when it is loaded, and a system that cannot be shown is
+    left out and told. The crates of the terrain, the snow and the weather have none of their own.
+
+NOT COVERED
+Maps with more than 65,535 provinces, a cube at register 7 of a particle shader, other cards and Linux with a card. The rest: notes/later/M5.md

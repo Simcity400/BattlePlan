@@ -1,0 +1,943 @@
+namespace map.layers.run
+
+test "every layer is built behind the ones it needs" {
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        assert layer.index() == at && layer.wave() < WAVES
+        let last: Option<u64> = .None
+        for needed in layer.after() {
+            let .Some(before) = needed else { continue }
+            assert before.wave() < layer.wave()
+            last = .Some(std.num.max(last ?? 0, before.wave()))
+            // The first half of a picture waits for nothing of the second.
+            if layer.is_front() { assert before.is_front() }
+        }
+        // No layer waits for a wave longer than it has to.
+        assert layer.wave() == (if last is .Some(wave) { wave + 1 } else { 0 })
+    }
+}
+
+priv const LIMITS: Limits = Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+
+priv fn options(mode: str) -> MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    MapOptions {
+        mode: map.modes.MapMode.parse(mode) ?? .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn names(mode: str, height: f32) -> str {
+    let set = LayerSet.of(options(mode), Heights { height, target: .None }, LIMITS)
+    std.text.join([layer.name() for layer in set.layers], ", ")
+}
+
+test "a camera reads for the layers that it can see" {
+    // The recorded player's battle plans are on by default, and so are the raids' icons.
+    assert names("default", 1800.0f32) == "viewer, political, scripts at the head, radar, snow, orders, naval, names"
+    assert names("default", 1200.0f32) == "viewer, political, vision, scripts at the head, radar, weather, snow, orders, naval, engagements, land_markers, naval_markers, names"
+    assert names("default", 250.0f32) == "viewer, political, vision, scripts at the head, intel, radar, weather, snow, strikes, map_text, aircraft, units, orders, buildings, naval, engagements, relations, counters, land_markers, naval_markers, base_counters, gun_counters, rails, trains, labels"
+    assert names("resistance", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, occupation_marks, names"
+    assert names("operatives", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, intel icons, names"
+    // A camera that glides down shows what it will need there.
+    let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
+    assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)
+    // One that glides up shows the names it will need, and none of it below their height.
+    for (height, target, there) in [(200.0f32, Option<f32>.None, false), (260.0f32, .None, true), (200.0f32, .Some(259.0f32), false), (200.0f32, .Some(260.0f32), true), (300.0f32, .Some(200.0f32), true)] {
+        assert Heights { height, target }.reaches(LIMITS.names) == there
+        assert LayerSet.of(options("default"), Heights { height, target }, LIMITS).layers.contains(.Names) == there
+    }
+}
+
+test "a province is shown wherever a copy of the map has it in the ground" {
+    let width = 5_632.0f32
+    let place: [f32; 4] = [100.0f32, 40.0f32, 160.0f32, 90.0f32]
+    // On the map itself, with an edge that just touches; over the east end; over the west end; then far out and over everything.
+    let shows: Vec<(f32, f32, bool)> = [
+        (0.0f32, 99.0f32, false), (0.0f32, 100.0f32, true), (120.0f32, 130.0f32, true), (160.0f32, 200.0f32, true), (161.0f32, 5_632.0f32, false), (0.0f32, 5_632.0f32, true)
+        (5_500.0f32, 5_731.0f32, false), (5_500.0f32, 5_732.0f32, true), (5_792.0f32, 5_900.0f32, true), (5_793.0f32, 6_000.0f32, false)
+        (-5_600.0f32, -5_533.0f32, false), (-5_600.0f32, -5_532.0f32, true), (-5_472.0f32, -10.0f32, true), (-5_471.0f32, -10.0f32, false), (-300.0f32, 99.0f32, false)
+        (11_300.0f32, 11_364.0f32, true), (11_425.0f32, 11_500.0f32, false), (-200.0f32, 5_600.0f32, true), (-9_000.0f32, 9_000.0f32, true)
+    ]
+    for (west, east, is_shown) in shows {
+        let ground = Ground { west, east, south: 0.0f32, north: 60.0f32 }
+        assert ground.meets(place, width) == is_shown
+        // By the plain look at each copy.
+        let copies: Vec<i32> = [-3, -2, -1, 0, 1, 2, 3]
+        assert is_shown == copies.any({ copy => place[0] + copy.to_f32() * width <= east && west <= place[2] + copy.to_f32() * width })
+        // Nothing north or south of it is shown, and the edge is.
+        for (south, north, is_there) in [(0.0f32, 39.0f32, false), (0.0f32, 40.0f32, true), (90.0f32, 200.0f32, true), (91.0f32, 200.0f32, false)] {
+            let other = Ground { west, east, south, north }
+            assert other.meets(place, width) == (is_shown && is_there)
+        }
+    }
+    // A map without a width has no copies, and ground that nobody knows shows nothing.
+    let (elsewhere, nowhere) = (Ground { west: 5_700.0f32, east: 5_900.0f32, south: 0.0f32, north: 60.0f32 }, Ground { west: 0.0f32 / 0.0f32, east: 0.0f32 / 0.0f32, south: 0.0f32, north: 60.0f32 })
+    assert elsewhere.meets(place, width) && !elsewhere.meets(place, 0.0f32) && !nowhere.meets(place, width)
+}
+
+test "one layer by itself brings those that it needs, from every height" {
+    let far = Heights { height: 1800.0f32, target: .None }
+    for (layer, those) in [(Layer.MapText, "viewer, vision, map_text"), (.Political, "viewer, political, naval"), (.Counters, "viewer, vision, relations, counters"), (.Rails, "rails")] {
+        let looked_at = options("default")
+        looked_at.report = true
+        let set = LayerSet.only(layer, looked_at, far, LIMITS)
+        assert std.text.join([one.name() for one in set.layers], ", ") == those && !set.report && set.reads.len() == set.layers.len() && set.refused.len() == set.layers.len()
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(looked_at, far, LIMITS, mut wanted)
+        assert wanted.without(set.wanted(.Every)).tables.is_empty()
+    }
+}
+
+test "the lists of the units become columns" {
+    let wanted = map.hour.Wanted.nothing()
+    wanted.add_reads([
+        record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .WarRelations, columns: "" }
+        record.derive.Reads { table: .Provinces, columns: "controller owner" }, record.derive.Reads { table: .LocalPlayer, columns: "*" }
+    ])
+    assert wanted.tables.len() == 3 && wanted.tables[0].fields.len() == 3 && wanted.tables[1].fields.is_empty() && wanted.tables[2].fields.len() == record.tables.Table.LocalPlayer.columns().len()
+    for name in ["state", "controller", "owner"] { assert wanted.holds(map.hour.column(.Provinces, name)) }
+    assert wanted.holds(map.hour.column(.LocalPlayer, "country")) && wanted.holds(record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive })
+}
+
+test "the raw snow is only read where it grades the colours" {
+    let raw = map.hour.column(.WeatherProvinces, "snow")
+    let shown = map.hour.column(.WeatherProvinces, "display_snow")
+    for (height, reads) in [(1800.0f32, false), (700.0f32, false), (699.0f32, true)] {
+        let set = LayerSet.of(options("default"), Heights { height, target: .None }, LIMITS)
+        assert set.wanted(.Front).holds(shown) && set.wanted(.Front).holds(raw) == reads
+        // Near the ground the unit figures read whole rows of the weather as well.
+        if height > 1000.0f32 { assert !set.wanted(.Beside).holds(shown) }
+    }
+    // Whoever looks at the report is told of it from every height.
+    let looked_at = options("default")
+    looked_at.report = true
+    assert LayerSet.of(looked_at, Heights { height: 1800.0f32, target: .None }, LIMITS).wanted(.Front).holds(raw)
+}
+
+test "a scripted mode refuses the country colours in the app's words" {
+    let set = LayerSet.of(options("scripted:mine"), Heights { height: 1800.0f32, target: .None }, LIMITS)
+    let .Some(at) = set.layers.find_index({ layer => layer == .Political }) else { assert false; return }
+    assert set.refused[at] is .Some(_)
+    // The fills are drawn in the other modes of the game, not in this one and not in the default one.
+    assert !set.layers.contains(.ModeFills) && !LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .None }, LIMITS).layers.contains(.ModeFills)
+    assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "The political layer is refused: scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
+    for token in ["default", "strategic_air", "raids", "scripted:mine"] { assert (map.modes.MapMode.parse(token) ?? .Stock(.States)).token() == token }
+    let named = [
+        (map.modes.Stock.Default, "default"), (map.modes.Stock.StrategicAir, "strategic_air"), (map.modes.Stock.StrategicNavy, "strategic_navy"), (map.modes.Stock.Operatives, "operatives")
+        (map.modes.Stock.States, "states"), (map.modes.Stock.Supply, "supply"), (map.modes.Stock.Resistance, "resistance"), (map.modes.Stock.Compliance, "compliance")
+        (map.modes.Stock.Resources, "resources"), (map.modes.Stock.Diplomacy, "diplomacy"), (map.modes.Stock.Factions, "factions"), (map.modes.Stock.Players, "players")
+        (map.modes.Stock.Infrastructure, "infrastructure"), (map.modes.Stock.Manpower, "manpower"), (map.modes.Stock.Ideology, "ideology"), (map.modes.Stock.Terrain, "terrain"), (map.modes.Stock.Raids, "raids")
+    ]
+    for (stock, token) in named { assert stock.token() == token && map.modes.MapMode.parse(token) is .Some(mode) && mode.is(stock) }
+    assert map.modes.MapMode.parse("scripted:") is .None && map.modes.MapMode.parse("nothing") is .None
+}
+
+/// A layer that builds nothing but does what the test says.
+priv struct Pretended {
+    /// Layers that fail, and with what words.
+    fails: Vec<(Layer, str)>
+    /// The sum of this column goes into the third place, for the layers that ask for it.
+    sums: Vec<(Layer, record.file.Column, i64)>
+    /// Layers that ask for the hour, for whether it has come to one, for the day, the camera or the ground.
+    hour: Vec<Layer>
+    reached: Vec<(Layer, i64)>
+    day: Vec<Layer>
+    camera: Vec<Layer>
+    ground: Vec<Layer>
+    /// Layers that ask for a part of the options, and those that ask when a table was read.
+    choices: Vec<(Layer, Choice)>
+    readings: Vec<(Layer, record.tables.Table)>
+}
+
+priv fn Pretended.new() -> Pretended { Pretended { fails: [], sums: [], hour: [], reached: [], day: [], camera: [], ground: [], choices: [], readings: [] } }
+
+priv fn Pretended.adds(mut made: Pretended, layer: Layer, column: record.file.Column) { made.sums.push((layer, column, 0)) }
+
+priv fn Pretended.sum(made: Pretended, at: u64) -> i64 { made.sums[at].2 }
+
+/// Asks for one part of the options.
+priv fn LayerGiven.ask(given: LayerGiven, choice: Choice) {
+    match choice {
+        .Mode => { let _ = given.mode() }
+        .Country => { let _ = given.country() }
+        .Fog => { let _ = given.fog() }
+        .Graphics => { let _ = given.graphics() }
+        .Sound => { let _ = given.sound() }
+        .Audio => { let _ = given.audio() }
+        .Overlay => { let _ = given.overlay() }
+        .PlayerCounters => { let _ = given.player_counters() }
+        .Selected => { let _ = given.selected() }
+    }
+}
+
+/// A layer that needs others asks for the first of them.
+priv fn Pretended.build(mut made: Pretended, given: LayerGiven) fails { map.hour.Withheld } {
+    let layer = given.layer
+    for one in made.choices { if one.0 == layer { given.ask(one.1) } }
+    for one in made.fails { if one.0 == layer { fail map.hour.Withheld { why: one.1.clone() } } }
+    if layer.after()[0] is .Some(before) { let _ = given.result(before)? }
+    if made.hour.contains(layer) { let _ = given.hour.hour() }
+    for one in made.reached { if one.0 == layer { let _ = given.hour.reached(one.1) } }
+    if made.day.contains(layer) { let _ = given.hour.day() }
+    if made.camera.contains(layer) { let _ = given.camera() }
+    if made.ground.contains(layer) { let _ = given.ground() }
+    for one in made.readings { if one.0 == layer { let _ = given.hour.last_read(one.1)? } }
+    for one in mut made.sums {
+        if one.0 != layer { continue }
+        one.2 = -1
+        one.2 = sum_of(given.hour, one.1)?
+    }
+}
+
+priv fn sum_of(hour: map.hour.Hour, column: record.file.Column) -> i64 fails { map.hour.Withheld } {
+    let table = hour.table_of(column.table)?
+    let (rows, numbers): (Vec<u32>, Vec<i64>) = ([], [])
+    let sum: i64 = 0
+    for number in table.cells(column)?.of_rows(table.there(mut rows), 0, mut numbers) { sum = sum.wrapping_add(number) }
+    sum
+}
+
+/// The version of each layer, in the order of the app, and why it shows nothing.
+priv fn told(layers: Layers) -> str {
+    let parts: Vec<str> = []
+    for at in 0..LAYER_COUNT {
+        let .Some(slot) = layers.slot(Layer.of(at)) else { continue }
+        parts.push("${slot.layer.name()} ${slot.version}${if slot.fault is .Some(why) { ": ${why.why}" } else { "" }}")
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn named(columns: [record.file.Column]) -> map.hour.Wanted {
+    let wanted = map.hour.Wanted.nothing()
+    for column in columns { wanted.add(column) }
+    wanted
+}
+
+/// A set of these layers, each with the columns that it names.
+priv fn set_of(move layers: Vec<(Layer, map.hour.Wanted)>) -> LayerSet {
+    let set = LayerSet { layers: [], reads: [], refused: [] }
+    for one in move layers {
+        let (layer, wanted) = move one
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(.None)
+    }
+    set
+}
+
+/// Columns of the made recording: one that changes all the time, one of a table that is cut short later, and its log.
+priv const MOVING: record.file.Column = record.file.Column { table: .Recorded(200), field: .Value(0) }
+priv const OTHER: record.file.Column = record.file.Column { table: .Recorded(200), field: .Value(1) }
+priv const LOGGED: record.file.Column = record.file.Column { table: .Recorded(474), field: .Value(0) }
+
+/// The view that the tests build layers for.
+priv struct Bench {
+    history: map.hour.History
+    shown: map.hour.HourColumns
+    chosen: map.hour.Chosen
+    layers: Layers
+    options: MapOptions
+    camera: Heights
+    ground: Ground
+    /// The still map, of which no part is there. As in the app a view has one until the map is loaded anew.
+    parts: map.world.Parts
+}
+
+priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { record.file.Reading, std.tasks.Tasks } {
+    let every = set.wanted(.Every)
+    let history = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
+    let shown = map.hour.HourColumns.of(history, every)
+    let chosen = shown.choose(every)
+    let layers = Layers.counted_from(0)
+    layers.adopt(set, shown)
+    Bench {
+        history: move history, shown: move shown, chosen: move chosen, layers: move layers, options: options("default"), camera: Heights { height: 1800.0f32, target: .None }
+        ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, parts: map.world.Parts.nothing()
+    }
+}
+
+/// Shows the hour and builds what is due. Tells how the layers stand then.
+priv fn Bench.turn(mut bench: Bench, on: record.file.Recording, hour: i32, mut made: Pretended) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    bench.part(on, hour, .Every, mut made)
+    told(bench.layers)
+}
+
+priv fn Bench.part(mut bench: Bench, on: record.file.Recording, hour: i32, part: Part, mut made: Pretended) needs { record.file.Reading, std.tasks.Tasks } {
+    map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, bench.chosen, mut bench.shown)
+    let world = bench.parts.bare()
+    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+    // The real layers are not here yet, so none of these builds anything.
+    bench.layers.build_with(scene, part) { given => try made.build(given) }
+}
+
+/// Runs a test on the made recording, which holds none of the map's tables but the ones that the test names.
+priv fn made_recording() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+
+test "a layer is built when something it reads has changed, and a failure takes only its readers along" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))]))
+        let made = Pretended.new()
+        made.fails.push((.Radar, "no rings today"))
+        let first = bench.turn(on, 1_200, mut made)
+        assert first == "viewer 1, political 1, radar 1: no rings today, naval 1"
+        // The same hour builds nothing, and neither does another one in which no column changed.
+        assert bench.turn(on, 1_200, mut made) == first
+        assert bench.turn(on, 1_201, mut made) == "viewer 1, political 2, radar 1: no rings today, naval 2"
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, political 3, radar 1: no rings today, naval 3"
+        // Other options that nobody asked for build nothing, the ones that all of them asked for everything.
+        bench.options.sound = true
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, political 3, radar 1: no rings today, naval 3"
+        for layer in [Layer.Viewer, .Political, .Radar, .Naval] { made.choices.push((layer, .Sound)) }
+        bench.layers = Layers.counted_from(0)
+        bench.layers.adopt(set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))]), bench.shown)
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, political 1, radar 1: no rings today, naval 1"
+        bench.options.sound = false
+        assert bench.turn(on, 1_500, mut made) == "viewer 2, political 2, radar 2: no rings today, naval 2"
+        assert bench.turn(on, 1_500, mut made) == "viewer 2, political 2, radar 2: no rings today, naval 2"
+        assert bench.layers.refusals() == [(Layer.Radar, "no rings today")]
+        // Whoever reads a refused layer is refused with it, and says why.
+        made.fails.push((.Naval, "no seas today"))
+        bench.options.sound = true
+        assert bench.turn(on, 1_500, mut made) == "viewer 3, political 3: The political layer is refused: the naval layer it reads is refused, radar 3: no rings today, naval 3: no seas today"
+        assert bench.layers.times().len() == 4
+        // Layers that refuse the options are not built: this is the app's own way through the waves.
+        let refusing = set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))])
+        refusing.refused = [.Some(map.hour.withheld("a")), .Some(map.hour.withheld("b")), .Some(map.hour.withheld("c")), .Some(map.hour.withheld("d"))]
+        bench.layers.adopt(refusing, bench.shown)
+        let world = bench.parts.bare()
+        let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        provide { sys.maths.C, sys.maths.C64 } { for part in [Part.Front, Part.Beside, Part.Every] { bench.layers.build(scene, part) } }
+        assert told(bench.layers) == "viewer 3: a, political 3: b, radar 3: c, naval 3: d"
+        // Once they do not refuse the options any more they are built.
+        bench.layers.adopt(set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))]), bench.shown)
+        made.fails.clear()
+        assert bench.turn(on, 1_500, mut made) == "viewer 4, political 4, radar 4, naval 4"
+        // A map that was loaded anew leaves no result of the one before, though neither has a part yet.
+        bench.parts = map.world.Parts.nothing()
+        assert bench.turn(on, 1_500, mut made) == "viewer 5, political 5, radar 5, naval 5"
+    }
+}
+
+test "a layer gets no column that only another one named" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        // The snow names both columns, the radar one of them, the weather only which rows are there, and the names nothing.
+        let bench = Bench.new(on, set_of([(.Snow, named([MOVING, OTHER])), (.Radar, named([OTHER])), (.Weather, named([record.file.Column { table: .Recorded(200), field: .Alive }])), (.Names, named([])), (.Viewer, named([]))]))
+        let made = Pretended.new()
+        for layer in [Layer.Snow, .Radar, .Weather, .Names] { made.adds(layer, MOVING) }
+        for hour in [1_200i32, 1_500, 3_000] {
+            let _ = bench.turn(on, hour, mut made)
+            assert made.sum(0) == sum_of(bench.shown.look(bench.history), MOVING)? && made.sum(0) > 0
+            let refusals = bench.layers.refusals()
+            assert refusals.len() == 3
+            for one in refusals {
+                assert one.1.starts_with("The ${one.0.name()} layer is refused: it reads ${table.name()}") && one.1.ends_with("which it does not name among what it reads")
+                assert one.1.contains(".") == (one.0 != .Names)
+            }
+        }
+        // With the column in its list it gets it, at every hour the right one.
+        bench.layers.adopt(set_of([(.Snow, named([MOVING, OTHER])), (.Radar, named([OTHER, MOVING])), (.Viewer, named([]))]), bench.shown)
+        for hour in [3_000i32, 1_500, 1_200] {
+            let _ = bench.turn(on, hour, mut made)
+            assert bench.layers.refusals().is_empty() && made.sum(1) == made.sum(0) && made.sum(0) == sum_of(bench.shown.look(bench.history), MOVING)?
+        }
+        // No layer gets the result of one that it does not name.
+        let used = Used.nothing()
+        let world = bench.parts.bare()
+        let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        let given = scene.given(.Snow, bench.chosen, used, bench.layers)
+        assert (try given.viewer()) is .Err(why) && why.why == "The snow layer is refused: it reads the viewer layer, which it does not name among those it needs"
+        let political = scene.given(.Political, bench.chosen, used, bench.layers)
+        assert (try political.naval()) is .Err(why) && why.why == "The political layer is refused: it reads the naval layer, which is not registered before it"
+        let radar = scene.given(.Radar, bench.chosen, used, bench.layers)
+        assert (try radar.viewer()) is .Ok(_)
+        // One that was not built for this hour is none.
+        map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_201 }, read_from: 1_000 }, bench.chosen, mut bench.shown)
+        let later = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        assert (try later.given(.Radar, bench.chosen, used, bench.layers).viewer()) is .Err(why) && why.why == "The radar layer is refused: the viewer layer it reads is not built"
+    }
+}
+
+test "a layer that asks for the hour, the camera or the ground is built anew when they are others" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // None of them reads a column, so nothing recorded makes any of them due.
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Weather, named([])), (.Snow, named([])), (.Strikes, named([])), (.Rails, named([])), (.Naval, named([]))]))
+        let made = Pretended.new()
+        made.hour.push(.Radar)
+        made.reached.push((.Weather, 1_250))
+        made.day.push(.Snow)
+        made.camera.push(.Strikes)
+        made.ground.push(.Rails)
+        made.reached.push((.Naval, 1_199))
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, political 1, radar 1, weather 1, snow 1, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_201, mut made) == "viewer 1, political 1, radar 2, weather 1, snow 1, strikes 1, naval 1, rails 1"
+        // The day ends with hour 1,223, and the war with 1,249.
+        assert bench.turn(on, 1_223, mut made) == "viewer 1, political 1, radar 3, weather 1, snow 1, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_224, mut made) == "viewer 1, political 1, radar 4, weather 1, snow 2, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_249, mut made) == "viewer 1, political 1, radar 5, weather 1, snow 3, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_250, mut made) == "viewer 1, political 1, radar 6, weather 2, snow 3, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_600, mut made) == "viewer 1, political 1, radar 7, weather 2, snow 4, strikes 1, naval 1, rails 1"
+        // Back before the war's end, and before what the seas asked for, which takes their reader along.
+        assert bench.turn(on, 1_249, mut made) == "viewer 1, political 1, radar 8, weather 3, snow 5, strikes 1, naval 1, rails 1"
+        assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 1, naval 2, rails 1"
+        // A higher camera, then other ground under the same height.
+        bench.camera = Heights { height: 1700.0f32, target: .None }
+        assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 2, naval 2, rails 1"
+        bench.camera = Heights { height: 1700.0f32, target: .Some(100.0f32) }
+        assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 3, naval 2, rails 1"
+        bench.ground = Ground { west: 0.5f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 3, naval 2, rails 2"
+        assert bench.turn(on, 1_198, mut made) == "viewer 1, political 2, radar 9, weather 3, snow 6, strikes 3, naval 2, rails 2"
+    }
+}
+
+test "another option builds the layers that asked for it, and no others" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // A layer for each part of the options, one that asks for none, and one that asks for two.
+        let asking = [Layer.Viewer, .Snow, .Rails, .Strikes, .Weather, .Sounds, .Names, .ResourceIcons, .OccupationMarks]
+        let (alone, both) = (Layer.Radar, Layer.Convoys)
+        let every: Vec<(Layer, map.hour.Wanted)> = [(layer, named([])) for layer in [asking[0], alone, .Weather, .Snow, .Sounds, .Strikes, both, .ResourceIcons, .OccupationMarks, .Rails, .Names]]
+        let bench = Bench.new(on, set_of(every))
+        let made = Pretended.new()
+        for at in 0..asking.len() { made.choices.push((asking[at], std.arena.Ordinal.of(at))) }
+        made.choices.push((both, .Fog))
+        made.choices.push((both, .Selected))
+        let _ = bench.turn(on, 1_200, mut made)
+        for change in 0..asking.len() + 1 {
+            let choice: Option<Choice> = if change < asking.len() { .Some(std.arena.Ordinal.of(change)) } else { .None }
+            let versions: Vec<u64> = [if bench.layers.slot(Layer.of(at)) is .Some(slot) { slot.version } else { 0 } for at in 0..LAYER_COUNT]
+            if choice is .Some(one) {
+                match one {
+                    .Mode => { bench.options.mode = .Stock(.Terrain) }
+                    .Country => { bench.options.country = .Tag("SPR") }
+                    .Fog => { bench.options.fog = !bench.options.fog }
+                    .Graphics => { bench.options.graphics.trees = !bench.options.graphics.trees }
+                    .Sound => { bench.options.sound = !bench.options.sound }
+                    .Audio => { bench.options.audio.ambient = 7.0f32 }
+                    .Overlay => { bench.options.overlay.labels = !bench.options.overlay.labels }
+                    .PlayerCounters => { bench.options.player_counters = !bench.options.player_counters }
+                    .Selected => { bench.options.selected = .Some(17) }
+                }
+            } else { bench.options.report = !bench.options.report }
+            for _ in 0..2 { let _ = bench.turn(on, 1_200, mut made) }
+            for at in 0..LAYER_COUNT {
+                let .Some(slot) = bench.layers.slot(Layer.of(at)) else { continue }
+                // The viewer asks for the mode, and who reads its result goes with it.
+                let is_asked = if choice is .Some(one) { slot.layer == asking[std.arena.Ordinal.index(one)] || (slot.layer == both && (one == .Fog || one == .Selected)) || (one == .Mode && slot.layer.after()[0] == .Some(.Viewer)) } else { false }
+                assert slot.version == versions[at] + (if is_asked { 1u64 } else { 0u64 })
+            }
+        }
+        // In a half that is not built now a result with other options is no longer the one of this hour.
+        bench.options.mode = .Stock(.Players)
+        bench.part(on, 1_200, .Beside, mut made)
+        assert bench.layers.slot(.Radar) is .Some(radar) && radar.fault is .Some(why) && why.why == "The radar layer is refused: the viewer layer it reads is not built"
+        let _ = bench.turn(on, 1_200, mut made)
+        assert bench.layers.refusals().is_empty()
+    }
+}
+
+test "only what a layer asked for the last time counts" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Radar, named([])), (.Viewer, named([]))]))
+        // First it asks for everything, then for the sound alone.
+        let made = Pretended.new()
+        made.choices = [(.Radar, .Selected), (.Radar, .Fog)]
+        made.readings = [(.Radar, record.tables.Table.of(200) ?? .Clock)]
+        made.hour = [.Radar]
+        made.camera = [.Radar]
+        made.ground = [.Radar]
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1"
+        let less = Pretended.new()
+        less.choices = [(.Radar, .Sound)]
+        bench.options.selected = .Some(18)
+        assert bench.turn(on, 1_200, mut less) == "viewer 1, radar 2"
+        bench.options.selected = .Some(19)
+        bench.options.fog = !bench.options.fog
+        bench.camera.height = 1700.0f32
+        bench.ground.west = 0.25f32
+        assert bench.turn(on, 1_300, mut less) == "viewer 1, radar 2"
+        bench.options.sound = !bench.options.sound
+        assert bench.turn(on, 1_300, mut less) == "viewer 1, radar 3"
+    }
+}
+
+test "a layer that asks when tables were read is built when one of them was read again" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // One table is read once a day, one at every hour, and one that the session lacks refuses the layer. None of them names a column.
+        let (daily, hourly) = (record.tables.Table.of(200) ?? .Clock, record.tables.Table.of(202) ?? .Clock)
+        let bench = Bench.new(on, set_of([(.Radar, named([])), (.Viewer, named([])), (.Weather, named([])), (.Snow, named([])), (.Strikes, named([])), (.Rails, named([]))]))
+        let made = Pretended.new()
+        made.readings = [(.Radar, daily), (.Weather, hourly), (.Snow, hourly), (.Snow, daily), (.Strikes, .Provinces)]
+        let (days, hours) = (0u64, 0u64)
+        let before: (Option<i32>, Option<i32>) = (.None, .None)
+        let versions: Vec<u64> = [0, 0, 0]
+        let walk: Vec<i32> = [at for at in 1_000i32..1_100]
+        for at in [1_050i32, 1_051, 1_050, 9_000, 1_050] { walk.push(at) }
+        for hour in walk {
+            let _ = bench.turn(on, hour, mut made)
+            let look = bench.shown.look(bench.history)
+            let now = (look.last_read(daily)?, look.last_read(hourly)?)
+            let (day, any) = (now.0 != before.0, now.1 != before.1)
+            for (at, layer, is_built) in [(0u64, Layer.Radar, day), (1, Layer.Weather, any), (2, Layer.Snow, day || any)] {
+                versions[at] += if is_built { 1 } else { 0 }
+                assert bench.layers.slot(layer) is .Some(slot) && slot.version == versions[at]
+            }
+            assert bench.layers.slot(.Rails) is .Some(rails) && rails.version == 1
+            assert bench.layers.slot(.Strikes) is .Some(strikes) && strikes.version == 1 && bench.layers.refusals() == [(Layer.Strikes, "Provinces ${record.tables.NOT_IN_SESSION}")]
+            if day { days += 1 }
+            if any { hours += 1 }
+            before = now
+        }
+        assert days >= 5 && days <= 9 && hours > 100
+    }
+}
+
+test "a layer over a log is built when the log has grown, forwards and backwards" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Strikes, named([LOGGED]))]))
+        let made = Pretended.new()
+        made.adds(.Strikes, LOGGED)
+        let sums: Vec<i64> = []
+        for hour in [1_022i32, 1_023, 1_054, 1_209, 9_760, 1_209, 1_022] {
+            let _ = bench.turn(on, hour, mut made)
+            assert made.sum(0) == sum_of(bench.shown.look(bench.history), LOGGED)?
+            sums.push(made.sum(0))
+        }
+        assert sums[0] == 0 && sums[1] != 0 && sums[1] != sums[2] && sums[3] != sums[4] && sums[5] == sums[3] && sums[6] == 0
+        // In an hour in which no row was born or changed it stays as it is.
+        let versions: Vec<str> = []
+        for hour in 1_023i32..1_054 { versions.push(bench.turn(on, hour, mut made)) }
+        versions.dedup()
+        assert versions.len() < 20
+    }
+}
+
+test "what a layer has stays with it when the view is made anew, its refusal too" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let set = set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Snow, named([OTHER])), (.Naval, named([MOVING]))])
+        let bench = Bench.new(on, set)
+        let made = Pretended.new()
+        made.fails.push((.Radar, "no rings today"))
+        let before = bench.turn(on, 1_200, mut made)
+        assert before == "viewer 1, political 1, radar 1: no rings today, snow 1, naval 1"
+        // Columns have joined the history, and the view is made anew for the same set.
+        bench.shown = map.hour.HourColumns.of(bench.history, set.wanted(.Every))
+        bench.chosen = bench.shown.choose(set.wanted(.Every))
+        bench.layers.adopt(set, bench.shown)
+        assert bench.layers.refusals() == [(Layer.Radar, "no rings today")]
+        assert bench.turn(on, 1_200, mut made) == before
+        // The camera goes down: the snow reads a column more, the seas are gone and the weather comes. Only those are built.
+        let near = set_of([(.Viewer, named([])), (.Radar, named([])), (.Weather, named([])), (.Snow, named([OTHER, MOVING]))])
+        bench.layers.adopt(near, bench.shown)
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1: no rings today, weather 2, snow 2"
+        // The seas come back. Nobody takes them for the ones that were there before.
+        bench.layers.adopt(set, bench.shown)
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, political 3, radar 1: no rings today, snow 3, naval 3"
+    }
+}
+
+test "no result has the number of another one, also when its layer was gone for a while" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // The radar is built more often than the viewer, goes with the camera and comes back.
+        let (near, far) = (set_of([(.Viewer, named([])), (.Radar, named([MOVING]))]), set_of([(.Viewer, named([]))]))
+        let bench = Bench.new(on, near)
+        let made = Pretended.new()
+        let numbers: Vec<u64> = []
+        for hour in 1_200i32..1_260 {
+            if hour % 10 == 0 {
+                bench.layers.adopt(far, bench.shown)
+                let _ = bench.turn(on, hour, mut made)
+                bench.layers.adopt(near, bench.shown)
+                assert bench.layers.slot(.Radar) is .Some(empty) && empty.version == 0
+            }
+            let _ = bench.turn(on, hour, mut made)
+            let .Some(radar) = bench.layers.slot(.Radar) else { assert false; return }
+            if numbers.is_empty() || numbers[numbers.len() - 1] != radar.version {
+                assert !numbers.contains(radar.version)
+                numbers.push(radar.version)
+            }
+        }
+        assert numbers.len() > 50
+        // Those of another view begin elsewhere.
+        let (one, other) = (Layers.nothing(), Layers.nothing())
+        assert one.newest > 1_000_000 && other.newest >= one.newest
+    }
+}
+
+test "another recording in the same view leaves no result of the first one, and one that grows leaves all" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    let commits: Vec<u64> = []
+    for line in (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/record/vectors/following.commits")? }).split("\n") { if !line.is_empty() { commits.push(std.num.parse_u64(line) ?? 0) } }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let (short, long) = (commits[commits.len() / 2], commits[commits.len() / 2 + 9])
+        std.sys.Fs.write("r", file.slice(0, short))?
+        std.sys.Fs.write("other", file.slice(0, long))?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let other = record.file.Recording.open_newest("other", mut unpacker)?
+        defer other.close()
+        other.hold_epochs()
+        let set = set_of([(.Radar, named([MOVING])), (.Viewer, named([])), (.Weather, named([])), (.Snow, named([OTHER]))])
+        let bench = Bench.new(on, set)
+        let made = Pretended.new()
+        made.adds(.Radar, MOVING)
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1, weather 1, snow 1"
+        let sum = made.sum(0)
+        // It grows: what was made of it stays.
+        std.sys.Fs.write("r", file.slice(0, long))?
+        let found = on.newer(mut unpacker)?
+        let .Some(newer) = move found else { assert false; return }
+        let old = std.mem.replace(mut on, newer)
+        old.close()
+        assert bench.history.take(bench.history.follow(on))
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1, weather 1, snow 1"
+        // A part of the still map has arrived: any of them may have missed it.
+        bench.layers.world += 1
+        assert bench.turn(on, 1_200, mut made) == "viewer 2, radar 2, weather 2, snow 2" && bench.turn(on, 1_200, mut made) == "viewer 2, radar 2, weather 2, snow 2"
+        // Another file, opened anew, with the same hours: nobody knows whether its rows are the same.
+        let every = set.wanted(.Every)
+        bench.history = map.hour.History.fill(other, every, every, map.hour.FAR_SHARE)
+        bench.shown = map.hour.HourColumns.of(bench.history, every)
+        bench.chosen = bench.shown.choose(every)
+        bench.layers.adopt(set, bench.shown)
+        // In a half that is not built now the results of the first recording are lent to nobody.
+        bench.part(other, 1_200, .Beside, mut made)
+        assert told(bench.layers) == "viewer 2, radar 3: The radar layer is refused: the viewer layer it reads is not built, weather 3, snow 2"
+        assert bench.turn(other, 1_200, mut made) == "viewer 3, radar 4, weather 3, snow 3"
+        assert made.sum(0) == sum && bench.turn(other, 1_200, mut made) == "viewer 3, radar 4, weather 3, snow 3"
+    }
+}
+
+test "a layer that was built before the history knew its table is right, and is built again behind it" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let set = set_of([(.Viewer, named([])), (.Radar, named([MOVING])), (.Strikes, named([LOGGED]))])
+        let every = set.wanted(.Every)
+        let whole = Bench.new(on, set)
+        let right = Pretended.new()
+        right.adds(.Radar, MOVING)
+        right.adds(.Strikes, LOGGED)
+        assert whole.turn(on, 1_209, mut right) == "viewer 1, radar 1, strikes 1"
+        // The first picture is one of the second session, with or without the tables of the layers. Then somebody clicks into the first.
+        for named_all in [false, true] {
+            let start = on.runs[1].directory.first
+            let (history, shown) = map.hour.History.at_first(on, if named_all { every } else { map.hour.Wanted.nothing() }, map.hour.Moment { at: record.file.RunHour { run: on.runs[1].directory.run, hour: start }, read_from: start })
+            let bench = Bench.new(on, set)
+            bench.history = move history
+            bench.shown = map.hour.HourColumns.of(bench.history, every)
+            bench.layers.adopt(set, bench.shown)
+            let made = Pretended.new()
+            made.adds(.Radar, MOVING)
+            made.adds(.Strikes, LOGGED)
+            made.readings = [(.Viewer, record.tables.Table.of(200) ?? .Clock)]
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1" && made.sum(0) == right.sum(0) && made.sum(1) == right.sum(1)
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1"
+            // The sessions are read: the rows of the table may have other numbers now. The log and the readings are as they were.
+            assert bench.history.take(bench.history.follow(on))
+            if !named_all { assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 1, strikes 1" }
+            assert bench.history.join(bench.history.beside(on, every, map.hour.NEAR_SHARE))
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 2, strikes 1" && made.sum(0) == right.sum(0) && made.sum(1) == right.sum(1)
+            assert bench.turn(on, 1_209, mut made) == "viewer 1, radar 2, strikes 1"
+            let _ = shown
+        }
+    }
+}
+
+test "a damaged table keeps no layer as it was" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer whole.close()
+        whole.hold_epochs()
+        // One byte in a section of the column that a later epoch begins with.
+        let .Some(run) = whole.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(MOVING.table) else { assert false; return }
+        let .Some(held) = table.column(MOVING.field) else { assert false; return }
+        let place = whole.container.epoch_at(held, run.directory.first, 3_000, mut unpacker)?
+        let .Some(epoch) = place else { assert false; return }
+        let broken = file.clone()
+        let at = epoch.parts[0].section.extent.offset + epoch.parts[0].section.extent.stored.to_u64() / 2
+        broken[at] = broken[at] ^ 0x55
+        std.sys.Fs.write("broken", broken)?
+        let on = record.file.Recording.open_runs("broken", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Radar, named([MOVING, LOGGED])), (.Viewer, named([]))]))
+        let made = Pretended.new()
+        made.adds(.Radar, MOVING)
+        let (fine, refused) = (0u64, 0u64)
+        for hour in [epoch.entry.first - 40, epoch.entry.first - 1, epoch.entry.first + 1, epoch.entry.first + 2, epoch.entry.last, epoch.entry.first - 1, epoch.entry.first + 1] {
+            let _ = bench.turn(on, hour, mut made)
+            let told = try sum_of(bench.shown.look(bench.history), MOVING)
+            match told {
+                .Ok(sum) => {
+                    fine += 1
+                    assert bench.layers.refusals().is_empty() && made.sum(0) == sum
+                }
+                .Err(why) => {
+                    refused += 1
+                    assert bench.layers.refusals() == [(Layer.Radar, why.why)]
+                }
+            }
+        }
+        assert fine >= 2 && refused >= 3
+    }
+}
+
+test "the report has every line of the app, in its order" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let every: Vec<(Layer, map.hour.Wanted)> = [(layer, named([])) for layer in [Layer.Viewer, .Vision, .Scripts, .Intel, .Radar, .Strikes, .Aircraft, .Units, .Orders, .Trains, .Rails, .Labels]]
+        let bench = Bench.new(on, set_of(every))
+        let made = Pretended.new()
+        for at in 0..LAYER_COUNT { made.choices.push((Layer.of(at), .Sound)) }
+        made.fails.push((.Radar, "no rings today"))
+        let _ = bench.turn(on, 1_200, mut made)
+        // Nothing that the report needs was read: a line for each, two of them for the look of the weather.
+        let (facts, missing) = row_facts(bench.shown.look(bench.history))
+        assert facts.ship_counters is .None && missing == [
+            "Map limitations: not given at the playback head: Field Naval base access lists: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field Division template model inputs: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field ShipModels formation: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field weather particle presentation: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field WeatherProvinces.display: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field Winter grading: it requires the recording's WeatherProvinces.display"
+            "Map limitations: not given at the playback head: Field Counter presentation: not read by the map's layers here"
+            "Map limitations: not given at the playback head: Field Naval counter presentation: not read by the map's layers here"
+        ]
+        let notes: Vec<Notes> = [Notes { first: ["${Layer.of(at).name()} says"], last: if Layer.of(at) == .Vision { ["cut short"] } else { [] }, fog: Layer.of(at) == .Vision } for at in 0..LAYER_COUNT]
+        // Every layer has a line in `notes`, but only the ones that the app asks are told.
+        assert lines_of(bench.layers, notes) == ["trains says", "aircraft says", "units says", "strikes says", "viewer says", "orders says", "scripts at the head says", "vision says", "intel says", "cut short", "labels says", "Layer radar is refused: no rings today"]
+        // Without fog nothing is said about it, and without its layer what is missing.
+        notes[Layer.Vision.index()].fog = false
+        assert !lines_of(bench.layers, notes).contains("intel says")
+        notes[Layer.Vision.index()].fog = true
+        made.fails.push((.Intel, "no spies"))
+        bench.options.sound = true
+        let _ = bench.turn(on, 1_200, mut made)
+        assert lines_of(bench.layers, notes)[8] == "Map limitations: not given at the playback head: Fog of war: the map cells it covers are counted by the intel layer, which is not drawn"
+        // Nobody knows who looks at the map: the vision says so, once, with the reason that the viewer has.
+        made.fails.push((.Viewer, "hour 1200 records no country to view the map as"))
+        bench.options.sound = false
+        let _ = bench.turn(on, 1_200, mut made)
+        for one in mut notes { one.fog = false }
+        let lines = lines_of(bench.layers, notes)
+        assert lines[4] == "Map limitations: not given at the playback head: Viewing country: the vision layer refuses the hour: hour 1200 records no country to view the map as"
+        assert lines.contains("Layer vision is refused: hour 1200 records no country to view the map as") && !lines.any({ line => line.starts_with("Layer viewer") })
+        assert !bench.layers.is_drawn(.Vision) && !bench.layers.is_drawn(.Names) && bench.layers.is_drawn(.Strikes)
+        // A layer that is refused, or was never built, is not asked for its lines.
+        let bare = Layers.nothing()
+        bare.adopt(set_of([(.Strikes, named([]))]), bench.shown)
+        let nothing = map.world.Parts.nothing()
+        let still = nothing.bare()
+        assert bare.report(bench.shown.look(bench.history), still,["a table"], ["a field"]) == ["a table", "a field"]
+    }
+}
+
+priv fn lines_of(layers: Layers, notes: [Notes]) -> Vec<str> {
+    let lines: Vec<str> = []
+    layers.put_lines(notes, mut lines)
+    lines
+}
+
+test "each layer gets the result of the ones it names" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Vision, named([])), (.Naval, named([])), (.Engagements, named([])), (.Relations, named([])), (.Rails, named([]))]))
+        let made = Pretended.new()
+        let _ = bench.turn(on, 1_200, mut made)
+        let world = bench.parts.bare()
+        let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        let used = Used.nothing()
+        assert (try scene.given(.Trains, bench.chosen, used, bench.layers).viewer()) is .Ok(_) && (try scene.given(.Trains, bench.chosen, used, bench.layers).rails()) is .Ok(_)
+        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).vision()) is .Ok(_) && (try scene.given(.Counters, bench.chosen, used, bench.layers).relations()) is .Ok(_)
+        assert (try scene.given(.LandMarkers, bench.chosen, used, bench.layers).engagements()) is .Ok(_) && (try scene.given(.Political, bench.chosen, used, bench.layers).naval()) is .Ok(_)
+        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).rails()) is .Err(_) && (try scene.given(.Strikes, bench.chosen, used, bench.layers).viewer()) is .Err(_)
+        // Who names the vision may ask who looks at the map, and for nothing else of what the vision reads.
+        for layer in [Layer.Political, .Counters, .LandMarkers, .Ships, .Aircraft, .Names, .OccupationMarks] { assert (try scene.given(layer, bench.chosen, used, bench.layers).viewer()) is .Ok(_) }
+        assert (try scene.given(.Ships, bench.chosen, used, bench.layers).relations()) is .Err(_) && (try scene.given(.Aircraft, bench.chosen, used, bench.layers).vision()) is .Err(_)
+    }
+}
+
+test "a layer that was built too early is built again" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Radar, named([MOVING]))]))
+        let made = Pretended.new()
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1"
+        // The second half before the first one: nobody has looked yet whether the viewer's result holds for this hour.
+        bench.part(on, 1_500, .Beside, mut made)
+        assert told(bench.layers) == "viewer 1, radar 2: The radar layer is refused: the viewer layer it reads is not built"
+        // The viewer stays as it is, and the refusal does not.
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, radar 3"
+        bench.part(on, 1_500, .Beside, mut made)
+        assert told(bench.layers) == "viewer 1, radar 3"
+    }
+}
+
+/// An hour of one table with these cells in one column of nested values, a row for each.
+priv fn made_up(table: record.tables.Table, field: str, cells: [Vec<u8>]) -> (map.hour.HourColumns, map.hour.History) {
+    let wanted = named([map.hour.column(table, field)])
+    let history = map.hour.History.nothing()
+    history.rows = map.hour.MapRows.named(wanted)
+    let news = map.hour.RowsNews { keys: [], runs: [], read: 0 }
+    let added: Map<record.file.Key, u32> = Map.new()
+    news.add(history.rows.tables[0], 1, [], .Ok([record.file.Key { high: 0, low: row } for row in 0..cells.len()]), mut added)
+    history.rows.take([news])
+    let columns = map.hour.HourColumns.of(history, wanted)
+    let moment = map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 }
+    columns.begin(moment)
+    columns.tables[0].is_read = true
+    columns.tables[0].standing = .Complete
+    for at in 0..3u64 { columns.columns[at].is_read = true }
+    columns.columns[0].form = .Plane
+    columns.columns[2].form = .Plane
+    columns.columns[2].plane = record.file.Plane.with_capacity(.Bytes, cells.len())
+    for row in 0..cells.len() {
+        columns.columns[0].plane.put_number(row, 1)
+        let _ = try columns.columns[2].plane.put_bytes(row, cells[row])
+    }
+    (columns, history)
+}
+
+/// The bytes of a nested value.
+priv fn bytes_of<T: record.rows.Value>(value: T) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let _ = try record.rows.Value.put(value, mut out)
+    out.view_of().to_vec()
+}
+
+test "every ship is looked at, also behind one without a counter" {
+    let none: Option<record.tables.domains.presentation.ShipCounterInputs> = .None
+    let some: Option<record.tables.domains.presentation.ShipCounterInputs> = .Some(record.tables.domains.presentation.ShipCounterInputs {
+        roster_ordinal: 1, definition_valid: 1, carrier_air_base: 2, maximum_strength: 3, anti_air_base: 4, maximum_organisation: 5, positive_equipment_flags: 6
+    })
+    let (without, with, torn) = (bytes_of(none), bytes_of(some), [250u8, 1, 2])
+    let unread = "Map limitations: not given at the playback head: Field ShipModels formation: "
+    // Which two of the three the ships have, and what comes of it.
+    let cases: Vec<(u64, u64, Option<bool>, bool)> = [(1, 1, .Some(true), false), (1, 0, .Some(false), false), (0, 1, .Some(false), false), (0, 2, .None, true), (2, 1, .None, true)]
+    let kinds: Vec<Vec<u8>> = [without, with, torn.to_vec()]
+    for (one, other, every, refused) in cases {
+        let (columns, history) = made_up(.ShipModels, "counter", [kinds[one].clone(), kinds[other].clone()])
+        let (facts, missing) = row_facts(columns.look(history))
+        assert facts.ship_counters == every
+        let told = missing.find_index({ line => line.starts_with(unread) })
+        assert (told is .Some(at) && missing[at].starts_with("${unread}ShipModels.counter could not be read: ")) == refused && (told is .None) == !refused
+    }
+    // Nothing is said of ships where there are none.
+    let (columns, history) = made_up(.ShipModels, "counter", [])
+    let (facts, missing) = row_facts(columns.look(history))
+    assert facts.ship_counters is .None && !missing.any({ line => line.starts_with(unread) })
+}
+
+test "whoever looks at the report is told everything from every height" {
+    let looked_at = options("default")
+    looked_at.report = true
+    let far = Heights { height: 1800.0f32, target: .None }
+    let (without, with) = (LayerSet.of(options("default"), far, LIMITS), LayerSet.of(looked_at, far, LIMITS))
+    assert !without.layers.contains(.Vision) && with.layers.contains(.Vision) && !with.layers.contains(.Intel) && with.layers.len() == without.layers.len() + 1
+    for table in report_reads().tables {
+        for field in table.fields { assert with.wanted(.Beside).holds(record.file.Column { table: table.table, field }) }
+        assert with.wanted(.Every).holds(record.file.Column { table: table.table, field: .Alive })
+    }
+    assert !without.wanted(.Every).holds(map.hour.column(.NavalBases, "countries_unreadable")) && !with.wanted(.Front).holds(map.hour.column(.NavalBases, "countries_unreadable"))
+}

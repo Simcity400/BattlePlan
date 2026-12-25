@@ -6,6 +6,18 @@ fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) 
     frame.complete() catch { record.Invalid { .. } => fail record.Invalid { why: record.derive.Tabled.table<T>().name() } }
 }
 
+/// The keys of such a table, for those of whose rows only the key counts.
+fn whole_keys(frame: record.derive.Frame, table: record.tables.Table) -> [record.file.Key] from { frame } fails { record.Invalid } {
+    let .Some(held) = frame.table(table) else { fail record.Invalid { why: table.name() } }
+    if held.stand != .Complete { fail record.Invalid { why: table.name() } }
+    held.keys
+}
+/// Both numbers of a key of two.
+fn both_of(key: record.file.Key) -> (u32, u32) { ((key.low >> 32).to_u32(), key.low.to_u32()) }
+fn whole_column(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.Column from { frame } fails { record.Invalid } {
+    frame.column(table, name) catch { record.Invalid { .. } => fail record.Invalid { why: table.name() } }
+}
+
 /// What `Families` looks at.
 pub const FAMILY_READS: [record.derive.Reads; 2] = [
     record.derive.Reads { table: .FactionMembers, columns: "faction" }
@@ -51,16 +63,15 @@ pub fn Families.read(frame: record.derive.Frame, links: record.derive.Links) -> 
 }
 pub fn Families.read_factions(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
     frame.check_reads(FAMILY_NEEDS)?
-    let members: Vec<record.tables.domains.world.FactionMemberRow> = whole(frame)?
-    for row in members { families.add_faction(row.country, row.faction, links)? }
+    let factions = whole_column(frame, .FactionMembers, "faction")?
+    for place in 0..factions.len() { families.add_faction(factions.keys()[place].low.to_u32(), factions.number(place).to_u64(), links)? }
 }
 pub fn Families.add_faction(mut families: Families, country: u32, faction: u64, links: record.derive.Links) fails { record.Invalid } {
     let slot = if country == 0 { 0u32 } else { links.slot_or(country, "FactionMembers country")? }
     families.factions.insert(slot, faction)
 }
 pub fn Families.read_subjects(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
-    let subjects: Vec<record.tables.domains.politics.SubjectRow> = whole(frame)?
-    let pairs = [(row.overlord, row.subject) for row in subjects]
+    let pairs = [both_of(key) for key in whole_keys(frame, .Subjects)?]
     families.add_subjects(pairs, links)?
 }
 pub fn Families.add_subjects(mut families: Families, subjects: [(u32, u32)], links: record.derive.Links) fails { record.Invalid } {
@@ -71,9 +82,13 @@ pub fn Families.add_subjects(mut families: Families, subjects: [(u32, u32)], lin
 /// Takes in who sent whom an attache. Needs `LINK_READS`.
 pub fn Families.read_attaches(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
     frame.check_reads(LINK_NEEDS)?
-    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
+    let rows = whole_column(frame, .RelationLinks, "links")?
     let sent: Vec<(u32, u32)> = []
-    for row in rows { if row.links & record.tables.domains.politics.RelationLinkRow.ATTACHE != 0 { sent.push((links.slot_or(row.country, "RelationLinks country")?, row.target_index)) } }
+    for place in 0..rows.len() {
+        if rows.number(place).to_u8() & record.tables.domains.politics.RelationLinkRow.ATTACHE == 0 { continue }
+        let (country, target) = both_of(rows.keys()[place])
+        sent.push((links.slot_or(country, "RelationLinks country")?, target))
+    }
     families.attaches.add(sent)
 }
 
@@ -106,8 +121,7 @@ pub fn Relations.none() -> Relations { Relations { families: Families.none(), wa
 pub fn Relations.read(frame: record.derive.Frame, links: record.derive.Links) -> Relations fails { record.Invalid } {
     let relations = Relations.none()
     relations.families.read_factions(frame, links)?
-    let wars: Vec<record.tables.domains.world.WarRelationRow> = whole(frame)?
-    let pairs = [(row.first_country, row.second_country) for row in wars]
+    let pairs = [both_of(key) for key in whole_keys(frame, .WarRelations)?]
     relations.add_wars(pairs, links)?
     relations.families.read_subjects(frame, links)?
     relations
@@ -143,8 +157,12 @@ pub struct AccessLinks { military: record.derive.Pairs, docking: record.derive.P
 /// Needs `LINK_READS`.
 pub fn AccessLinks.read(frame: record.derive.Frame, links: record.derive.Links) -> AccessLinks fails { record.Invalid } {
     frame.check_reads(LINK_NEEDS)?
-    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
-    let held = [(row.country, row.target_index, row.links) for row in rows]
+    let rows = whole_column(frame, .RelationLinks, "links")?
+    let held: Vec<(u32, u32, u8)> = Vec.with_capacity(rows.len())
+    for place in 0..rows.len() {
+        let (country, target) = both_of(rows.keys()[place])
+        held.push((country, target, rows.number(place).to_u8()))
+    }
     AccessLinks.of(held, links)?
 }
 /// Each entry: the holder's number, the slot it has rights in, and the bits of `RelationLinkRow.links`.

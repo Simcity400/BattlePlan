@@ -1,0 +1,66 @@
+/// A small made-up interface for the tests of this folder: its words, its pictures, and windows made of a text.
+namespace map.gui.files
+
+const WORDS: str = "guitypes containerwindowtype icontype buttontype instanttextboxtype gridboxtype background name position size width height x y orientation clipping spritetype quadtexturesprite frame clicksound oversound font text maxwidth maxheight format fixedsize slotsize scale fade_type fade_time animation_type animation_time show_position hide overlappingelementsboxtype spacing max_slots_horizontal add_horizontal windowtype parent max_resolution spritetypes texturefile"
+fn sample_words() -> content.script.Vocabulary {
+    let numbered: Vec<(u32, str)> = []
+    let number: u32 = 100
+    for word in WORDS.split(" ") {
+        numbered.push((number, word.clone()))
+        number += 1
+    }
+    let none = content.script.Vocabulary.none()
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(numbered, [], true, [])), none.registries.clone(), .Ok(none.auxiliary.clone()), none.variables.clone())
+}
+
+/// Names, with what is known of each. The last one is declared and was not loaded.
+struct Sample { names: Vec<Vec<u8>>, sprites: Vec<SpriteInfo>, alpha: AlphaMask, font: Font, colors: std.BTreeMap<u8, [f32; 4]>, animations: Vec<AnimationRecord>, flags: u64 = 0 }
+priv fn sprite(texture: [i32; 2], frames: i32, kind: SpriteKind) -> SpriteInfo { SpriteInfo { texture, frames, vertical: false, masked: false, animated: false, kind, anchor: [0.0, 0.0], effect: .Ok(EffectId { at: 0 }), hit: .Frame, missing: .None, refusals: [] } }
+fn Sample.new() -> Sample {
+    let colors: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+    let _ = colors.insert('R', [1.0, 0.0, 0.0, 1.0])
+    let set = content.gui.native.fonts.GlyphSet.default()
+    set.line_height = .Some(10)
+    for letter in 0x20u32..0x7f { let _ = set.glyphs.insert(letter, content.gui.native.fonts.Glyph { page: 0, x: 0, y: 0, width: 4, height: if letter == ' ' { 0 } else { 8 }, xoffset: 0, yoffset: 1, xadvance: 5, kernings: std.BTreeMap.new() }) }
+    let facts = content.gui.native.fonts.FontFacts {
+        name: b"made", color: 0xffff_ffff, border_color: 0, files: [], icons_add_height: false, icon_scale: 1.0, text_colors: std.BTreeMap.new(), offsets: [0, 0, 0, 0], viewport: [.None, .None], aux_color: [1.0, 1.0, 1.0, 1.0], refusals: []
+    }
+    let alpha = sprite([4, 2], 1, .Plain)
+    alpha.hit = .Alpha
+    Sample {
+        names: [b"GFX_plain", b"GFX_button", b"GFX_frames", b"GFX_tile", b"GFX_alpha", b"GFX_texticon", b"GFX_missing"]
+        sprites: [sprite([20, 10], 1, .Plain), sprite([60, 10], 3, .Plain), sprite([80, 20], 4, .FrameAnimated { seconds_per_frame: 0.5, looping: true, play_on_show: true, pause: 0.0 }), sprite([30, 30], 1, .CorneredTile { size: [90, 60], border: [10, 10], tiling_center: true, looping: false, rate: .None }), alpha, sprite([8, 8], 1, .Plain)]
+        // Of its four columns the last two are transparent.
+        alpha: AlphaMask { width: 4, transparent: [0, 0, 1, 1, 0, 0, 1, 1] }, font: Font.new(facts, set, [FontPage { picture: PictureId { at: 9 }, size: [64, 64], missing: .None }], []), colors, animations: []
+    }
+}
+impl Pictures for Sample {
+    fn find(pictures: Sample, name: [u8]) -> Option<SpriteId> {
+        for at in 0..pictures.names.len() { if pictures.names[at] == name { return .Some(SpriteId { at: at.to_u32() }) } }
+        .None
+    }
+    fn name(pictures: Sample, sprite: SpriteId) -> [u8] { pictures.names[sprite.at.to_u64()] }
+    fn sprite(pictures: Sample, sprite: SpriteId) -> Option<view SpriteInfo> { pictures.sprites.get_view(sprite.at.to_u64()) }
+    fn alpha(pictures: Sample, _sprite: SpriteId) -> Option<view AlphaMask> { .Some(pictures.alpha) }
+    fn animations(pictures: Sample, _sprite: SpriteId) -> [AnimationRecord] { pictures.animations }
+    fn find_font(_pictures: Sample, _name: [u8]) -> Option<FontId> { .Some(FontId { at: 0 }) }
+    fn font(pictures: Sample, _font: FontId) -> view Font { pictures.font }
+    fn text_colors(pictures: Sample) -> view std.BTreeMap<u8, [f32; 4]> { pictures.colors }
+    fn effect(_pictures: Sample, _file: str) -> EffectId fails { NoEffect } { EffectId { at: 0 } }
+    fn has_technique(_pictures: Sample, _effect: EffectId, technique: Technique) -> bool { !(technique is .TextOver | .TextUp | .TextDown | .TextDisable) }
+    fn settles(_pictures: Sample, _effect: EffectId, technique: Technique) -> Settles { if technique is .Over { .Program(.Some(shade.Settling { after: 0.5, per_clock: 0.0, limit: std.f32.INFINITY })) } else { .Program(.Some(shade.Settling.NOW)) } }
+    fn texture_file(_pictures: Sample, _path: [u8]) -> Option<TextureFile> { .None }
+    fn physical_viewport(_pictures: Sample) -> Option<[i32; 2]> { .Some([800, 600]) }
+    fn shield_flag(_pictures: Sample, _small: bool, _index: i32) -> Option<(PictureId, [f32; 4])> fails { NoFlag } { .None }
+    fn text_flag(_pictures: Sample, tag: str) -> Option<Texture> fails { NoFlag } { if tag == "GER" { .Some(Texture { picture: PictureId { at: 77 }, uv: [0.0, 0.0, 1.0, 1.0], size: [10, 7] }) } else { .None } }
+    fn resolved_text_flag(_pictures: Sample, _key: str) -> Option<Texture> fails { NoFlag } { .None }
+    fn resolved_text_flag_key(_pictures: Sample, _text: [u32]) -> Option<u64> { .None }
+    fn flags_version(pictures: Sample) -> u64 { pictures.flags }
+}
+
+fn sample_interface(windows: str) -> Interface {
+    let gui = content.gui.native.read(sample_words(), "guiTypes = { $windows }")
+    assert gui.refusals().is_empty()
+    Interface { registry: content.gui.native.resources.Registry.from_files([]), recorded: .None, windows: Windows.of(content.gui.native.Guis.new([("made.gui", gui)]), [800, 600]), sees: .Recorded, warnings: [] }
+}
+fn sample_texts() -> content.texts.localisation.Localisation fails { content.Failure } { content.texts.localisation.Localisation.from_pairs("english", [("MADE_TEXT", "ab cd"), ("OTHER", "x")])? }

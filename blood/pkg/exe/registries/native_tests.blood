@@ -1,0 +1,62 @@
+namespace exe.registries
+
+priv const MADE_TRIGGER: u32 = 0x1200
+priv const MADE_EFFECT: u32 = 0x1210
+priv const MADE_LOGIC: u32 = 0x1220
+priv const MADE_CALLS: NativeCalls = NativeCalls { trigger: MADE_TRIGGER, effect: MADE_EFFECT, logic: [MADE_LOGIC, 0x1700, 0x1800] }
+
+/// `lea rcx, [entry]`, `mov [rax], rcx`, `mov esi, token` and the call.
+priv fn register(mut code: exe.synthetic_program.Code, entry: u32, token: u8, target: u32) {
+    code.rip([0x48, 0x8d, 0x0d], entry)
+    code.raw([0x48, 0x89, 0x08, 0xbe, token, 0, 0, 0])
+    code.call(target)
+}
+priv fn entries_of(code: exe.synthetic_program.Code) -> Result<NativeEntries, exe.Invalid> fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.put(code.at, code.bytes)
+    let logic = exe.synthetic_program.Code.new(MADE_LOGIC + NATIVE_LOGIC_ENTRY)
+    logic.rip([0x48, 0x8d, 0x05], 0x4110)
+    image.put(logic.at, logic.bytes)
+    try native_registrations(image.read()?.program, code.at, code.here(), MADE_CALLS)
+}
+test "a registration takes the entry and the word that were loaded last" {
+    let code = exe.synthetic_program.Code.new(0x1000)
+    register(mut code, 0x4150, 7, MADE_TRIGGER)
+    register(mut code, 0x4190, 7, MADE_EFFECT)
+    // A call to something else changes nothing, and a logical trigger's entry is made by the function itself.
+    code.call(0x1300)
+    code.raw([0xbe, 9, 0, 0, 0])
+    code.rip([0xe9], MADE_LOGIC)
+    let entries = (entries_of(code)?)?
+    assert entries.triggers.entries_cloned() == [(7, 0x4150), (9, 0x4110)] && entries.effects.entries_cloned() == [(7, 0x4190)]
+    register(mut code, 0x4150, 7, MADE_TRIGGER)
+    assert entries_of(code)?.is_err()
+    let without = exe.synthetic_program.Code.new(0x1000)
+    without.raw([0xbe, 9, 0, 0, 0])
+    without.call(MADE_EFFECT)
+    assert entries_of(without)?.is_err()
+}
+test "an entry's own name says which class it registers" {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.function(exe.synthetic_program.Code { at: 0x1000, bytes: [0xc3] })
+    image.class(0x4020, 0x2010, "12CEffectEntryI5CMadeE")
+    image.class(0x4040, 0x2040, "5CMade")
+    image.class(0x4060, 0x2060, "12CEffectEntryI5CGoneE")
+    for (vtable, class) in [(0x4110u32, 0x4020u32), (0x4130, 0x4040), (0x4150, 0x4060)] { image.table(vtable, class, 0, [0x1000]) }
+    let file = image.read()?
+    assert native_class(file, 0x4110, NATIVE_EFFECT_ENTRY)? == (0x4130, "5CMade")
+    assert (try native_class(file, 0x4110, NATIVE_TRIGGER_ENTRY)).is_err() && (try native_class(file, 0x4130, NATIVE_EFFECT_ENTRY)).is_err()
+    assert (try native_class(file, 0x4150, NATIVE_EFFECT_ENTRY)).is_err() && (try native_class(file, 0x4118, NATIVE_EFFECT_ENTRY)).is_err()
+}
+test "a reader is known by its place in either build, and by no other" {
+    assert native_reader(.Initial, 0x6e50f0)? == 0x14049d3e0 && native_reader(.Hotfix, 0x6e50f0)? == 0x14049d3e0
+    assert native_reader(.Hotfix, 0x13277e0 + 0x60)? == 0x140319f20 && native_reader(.Initial, 0x1322870)? == WAR_PARTICIPATION_READER
+    assert (try native_reader(.Hotfix, 0x13277e0)).is_err() && (try native_reader(.Initial, 0)).is_err() && (try native_reader(.Initial, std.u32.MAX)).is_err()
+}
+test "the native lists are in the order of their searches, and name what the reference build has" {
+    for i in 1..NATIVE_READERS.len() { assert NATIVE_READERS[i - 1].0 < NATIVE_READERS[i].0 }
+    for i in 1..NATIVE_TEMPLATES.len() { assert NATIVE_TEMPLATES[i - 1].0 < NATIVE_TEMPLATES[i].0 }
+    for (_, class) in NATIVE_TEMPLATES { assert numbered(CLASSES, class).is_some() }
+    assert numbered(CLASSES, 1).is_none() && numbered([], 1).is_none()
+    assert (try native_effect("5CNobodyKnowsThisOne")).is_err() && (try native_effect("5CListI3intE")).is_err() && (try native_effect("odd")).is_err()
+}

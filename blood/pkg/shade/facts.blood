@@ -1,0 +1,506 @@
+/// What a compiled stage asks of whoever draws with it: its constant blocks and the bytes it reads of them, its pictures and
+/// samplers, and what each vertex must bring.
+namespace shade
+
+@derive(Copy, Eq)
+pub enum TextureKind {
+    D2
+    Cube
+    D3
+}
+
+@derive(Copy, Eq)
+pub struct ByteRange {
+    pub start: u32
+    pub end: u32
+}
+
+/// A constant block, the size of what the stage declares and the bytes it reads.
+@derive(Eq)
+pub struct Block {
+    pub binding: u32
+    pub size: u32
+    pub reads: Vec<ByteRange>
+}
+
+@derive(Copy, Eq)
+pub enum NumberKind {
+    Real
+    Signed
+    Unsigned
+}
+
+@derive(Eq)
+pub struct VertexInput {
+    pub location: u32
+    /// The game's word for it, such as `TEXCOORD1`.
+    pub semantic: str
+    pub components: u32
+    pub kind: NumberKind
+}
+
+@derive(Copy, Eq)
+pub struct TextureSlot {
+    pub binding: u32
+    pub kind: TextureKind
+}
+
+/// A picture and the sampler it is read with.
+@derive(Copy, Eq)
+pub struct Pair {
+    pub texture: u32
+    pub sampler: u32
+}
+
+@derive(Eq)
+pub struct Facts {
+    pub blocks: Vec<Block> = []
+    pub textures: Vec<TextureSlot> = []
+    pub samplers: Vec<u32> = []
+    pub pairs: Vec<Pair> = []
+    /// By location. Only a vertex stage has them.
+    pub inputs: Vec<VertexInput> = []
+    /// Whether many draws may become one: nothing in the stage knows which draw it is, or writes anywhere but to its outputs.
+    pub independent: bool = false
+}
+
+/// Where a load or a chain ends in a constant block.
+@derive(Copy)
+priv struct Spot {
+    offset: u32
+    ty: u32
+}
+
+/// The bindings that a stage's own file declares. What the compiler placed anywhere else is refused.
+struct Declared {
+    blocks: Vec<u32>
+    samplers: Vec<u32>
+}
+
+/// What a stage may ask of the card: the abilities that the library switches on wherever a card has them. They are the ones of
+/// matrices, plain shaders, a program for each sample, pictures with one side, cubes in layers, the size of a picture, and slopes.
+priv const SWITCHED_ON: [u32; 8] = [0, 1, 35, 43, 44, 45, PICTURE_QUESTIONS, COARSE_SLOPES]
+
+priv fn ability_name(ability: u32) -> str {
+    match ability {
+        2 => "Geometry"
+        9 => "Float16"
+        10 => "Float64"
+        11 => "Int64"
+        22 => "Int16"
+        25 => "ImageGatherExtended"
+        32 => "ClipDistance"
+        33 => "CullDistance"
+        42 => "MinLod"
+        57 => "MultiViewport"
+        _ => "number $ability"
+    }
+}
+
+/// Vulkan leaves open what a driver does with a stage that uses an ability nobody switched on, and nobody else looks.
+priv fn Spirv.check_abilities(spirv: Spirv, stage: Stage) fails { ShaderFault } {
+    for i in 0..spirv.count() {
+        if spirv.opcode(i) != CAPABILITY { break }
+        let ability = spirv.at(i)[1]
+        if !std.slice.any(SWITCHED_ON, { own => own == ability }) { fail ShaderFault { why: "${stage.name()}: asks the card for the ability ${ability_name(ability)}, which the map never switches on" } }
+    }
+}
+
+/// The compiler puts every function into `main`, but for one marked `[noinline]` and one that may leave the pixel out in the middle of a
+/// loop's step. An NVIDIA driver ended the program over such a one, and the graphics library refuses the other, so both fall back.
+priv fn Spirv.check_functions(spirv: Spirv, stage: Stage) fails { ShaderFault } {
+    let functions: u64 = 0
+    for i in spirv.code..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
+    if functions != 1 { fail ShaderFault { why: "${stage.name()}: keeps a function of its own beside main" } }
+}
+
+fn Spirv.facts(spirv: Spirv, stage: Stage, declared: Declared) -> Facts fails { ShaderFault } {
+    spirv.check_abilities(stage)?
+    spirv.check_functions(stage)?
+    let out = Facts { independent: spirv.is_independent() }
+    let blocks: Vec<Global> = []
+    for global in spirv.globals() {
+        if global.storage != IN_UNIFORM && global.storage != IN_CONSTANTS { continue }
+        let (set, binding) = (spirv.decorated(global.id, SET) ?? 0, spirv.decorated(global.id, BINDING) ?? NOWHERE)
+        let known = if set == 0 { declared.blocks.contains(binding) } else { declared.samplers.contains(binding) }
+        if !known { fail ShaderFault { why: "${stage.name()}: ${game.text.quoted(spirv.name(global.id))} uses a register no PdxShader declaration binds (group $set, binding $binding)" } }
+        let opcode = spirv.made_by(global.ty)
+        if set == 0 && opcode == TYPE_STRUCT && global.storage == IN_UNIFORM && spirv.decorated(global.ty, IS_BLOCK) is .Some(_) {
+            out.blocks.push(Block { binding, size: spirv.size(global.ty), reads: [] })
+            blocks.push(global)
+        } else if set == 1 && opcode == TYPE_IMAGE && spirv.picture_kind(global.ty) is .Some(kind) {
+            out.textures.push(TextureSlot { binding, kind })
+        } else if set == 2 && opcode == TYPE_SAMPLER {
+            out.samplers.push(binding)
+        } else {
+            fail ShaderFault { why: "${stage.name()}: unsupported resource ${game.text.quoted(spirv.name(global.id))} at group $set, binding $binding" }
+        }
+    }
+    if blocks.len() > 0 { spirv.read_blocks(blocks, mut out.blocks) }
+    out.pairs = spirv.pairs()?
+    if stage == .Vertex { out.inputs = spirv.vertex_inputs()? }
+    out
+}
+
+/// What a picture is, when it is one that gives floats, one to a texel.
+priv fn Spirv.picture_kind(spirv: Spirv, ty: u32) -> Option<TextureKind> {
+    let made = spirv.making(ty)
+    // Its words: the type of its numbers, how many dimensions, depth, layers, samples, and 1 for one that is sampled.
+    if spirv.made_by(made[2]) != TYPE_FLOAT || made[4] == 1 || made[5] != 0 || made[6] != 0 || made[7] != 1 { return .None }
+    match made[3] {
+        1 => .Some(.D2)
+        2 => .Some(.D3)
+        3 => .Some(.Cube)
+        _ => .None
+    }
+}
+
+/// The variable behind a loaded picture or sampler.
+fn Spirv.loaded_from(spirv: Spirv, value: u32) -> Option<u32> {
+    let made = spirv.making(value)
+    if made.is_empty() { return .None }
+    if made[0] & 0xffff == COPY && made.len() > 3 { return spirv.loaded_from(made[3]) }
+    if made[0] & 0xffff == LOAD && spirv.made_by(made[3]) == VARIABLE { .Some(made[3]) } else { .None }
+}
+
+/// The picture and the sampler that a sampled image joins, by their bindings.
+fn Spirv.joined(spirv: Spirv, sampled: u32) -> Option<Pair> {
+    let made = spirv.making(sampled)
+    if made.is_empty() || made[0] & 0xffff != SAMPLED_IMAGE { return .None }
+    let (picture, sampler) = (spirv.loaded_from(made[3])?, spirv.loaded_from(made[4])?)
+    .Some(Pair { texture: spirv.decorated(picture, BINDING)?, sampler: spirv.decorated(sampler, BINDING)? })
+}
+
+priv fn Spirv.pairs(spirv: Spirv) -> Vec<Pair> fails { ShaderFault } {
+    let out: Vec<Pair> = []
+    for i in spirv.code..spirv.count() {
+        let words = spirv.at(i)
+        if words[0] & 0xffff != SAMPLED_IMAGE { continue }
+        let .Some(pair) = spirv.joined(words[2]) else { fail ShaderFault { why: "sampled image has no physical binding" } }
+        if !out.contains(pair) { out.push(pair) }
+    }
+    out.sort_by { a, b => if a.texture != b.texture { a.texture.cmp(b.texture) } else { a.sampler.cmp(b.sampler) } }
+    out
+}
+
+/// The word behind the last dot of a name such as `in.var.TEXCOORD1`.
+priv fn last_word(name: str) -> str {
+    let parts = name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn Spirv.vertex_inputs(spirv: Spirv) -> Vec<VertexInput> fails { ShaderFault } {
+    let out: Vec<VertexInput> = []
+    for global in spirv.globals() {
+        if global.storage != IN_INPUT { continue }
+        let .Some(location) = spirv.decorated(global.id, LOCATION) else { continue }
+        let name = spirv.name(global.id)
+        let vector = spirv.made_by(global.ty) == TYPE_VECTOR
+        let part = spirv.making(if vector { spirv.part(global.ty, 0) } else { global.ty })
+        let opcode = if part.is_empty() { 0 } else { part[0] & 0xffff }
+        if opcode != TYPE_FLOAT && opcode != TYPE_INT { fail ShaderFault { why: "vertex input ${game.text.quoted(name)} has an unsupported vertex type" } }
+        if part[2] != 32 { fail ShaderFault { why: "vertex input ${game.text.quoted(name)} has an unsupported vertex scalar type" } }
+        let kind: NumberKind = if opcode == TYPE_FLOAT { .Real } else if part[3] == 1 { .Signed } else { .Unsigned }
+        out.push(VertexInput { location, semantic: last_word(name), components: if vector { spirv.parts(global.ty).to_u32() } else { 1 }, kind })
+    }
+    out.sort_by { a, b => a.location.cmp(b.location) }
+    out
+}
+
+/// The parts that a step of a chain can reach: one where the step is a written number, else all.
+priv fn Spirv.step(spirv: Spirv, from: Vec<Spot>, step: u32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let index = spirv.whole(step)
+    for spot in from {
+        for i in 0..spirv.parts(spot.ty) {
+            if index is .Some(only) && only.to_u64() != i { continue }
+            out.push(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, i)), ty: spirv.part(spot.ty, i) })
+        }
+    }
+    out
+}
+
+/// Where a chain ends. A matrix whose rows lie behind one another is always read whole, so a chain into one ends at it.
+priv fn Spirv.spots(spirv: Spirv, path: Path, ty: u32) -> Vec<Spot> {
+    let spots: Vec<Spot> = [Spot { offset: 0, ty }]
+    let by_rows = false
+    for step in path.steps {
+        if by_rows && spots.len() > 0 && spirv.made_by(spots[0].ty) == TYPE_MATRIX { break }
+        if spots.len() == 1 && spirv.made_by(spots[0].ty) == TYPE_STRUCT && spirv.whole(step) is .Some(member) {
+            by_rows = spirv.decoration(spots[0].ty, member, ROW_MAJOR) is .Some(_)
+        }
+        spots = spirv.step(spots, step)
+    }
+    spots
+}
+
+/// The instructions that read each value: those of value n are `by[from[n]..from[n + 1]]`, in order, one for each reading.
+priv struct Readers {
+    from: Vec<u32>
+    by: Vec<u32>
+}
+
+priv fn Spirv.readers(spirv: Spirv) -> Readers {
+    let from: Vec<u32> = Vec.filled(spirv.makers.len() + 1, 0u32)
+    for i in spirv.code..spirv.count() { spirv.each_read(i) { id => if id.to_u64() + 1 < from.len() { from[id.to_u64() + 1] += 1 } } }
+    for at in 1..from.len() { from[at] += from[at - 1] }
+    let by: Vec<u32> = Vec.filled(from[from.len() - 1].to_u64(), 0u32)
+    let next = from.clone()
+    for i in spirv.code..spirv.count() { spirv.each_read(i) { id =>
+        if id.to_u64() + 1 < from.len() {
+            by[next[id.to_u64()].to_u64()] = i.to_u32()
+            next[id.to_u64()] += 1
+        }
+    } }
+    Readers { from, by }
+}
+
+priv fn Readers.of(readers: Readers, value: u32) -> [u32] from { readers } { readers.by.view_of()[readers.from[value.to_u64()].to_u64()..readers.from[value.to_u64() + 1].to_u64()] }
+
+/// The components that are read of a loaded vector, or nothing when something else is done with it as a whole.
+priv fn Spirv.components_read(spirv: Spirv, readers: Readers, value: u32) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    let whole = false
+    let before: Option<u32> = .None
+    for i in readers.of(value) {
+        // A shuffle that takes the value twice is looked at once.
+        if before == .Some(i) { continue }
+        before = .Some(i)
+        let words = spirv.at(i.to_u64())
+        let opcode = words[0] & 0xffff
+        if opcode == EXTRACT && words[3] == value && words.len() > 4 {
+            out.push(words[4])
+            continue
+        }
+        if opcode == SHUFFLE && (words[3] == value || words[4] == value) {
+            // Its picks count through the first vector and then through the second. An undefined one stands for the first.
+            let before = spirv.parts(spirv.type_of(words[3])).to_u32()
+            for word in words[5..] {
+                let pick = if word == NOWHERE { 0 } else { word }
+                if pick < before { if words[3] == value { out.push(pick) } } else if words[4] == value { out.push(pick - before) }
+            }
+            continue
+        }
+        whole = true
+    }
+    if whole { .None } else { .Some(out) }
+}
+
+priv fn Spirv.add_all(spirv: Spirv, spot: Spot, mut out: Vec<ByteRange>) {
+    if spirv.is_scalar(spot.ty) {
+        out.push(ByteRange { start: spot.offset, end: spot.offset.saturating_add(spirv.size(spot.ty)) })
+        return
+    }
+    for i in 0..spirv.parts(spot.ty) { spirv.add_all(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, i)), ty: spirv.part(spot.ty, i) }, mut out) }
+}
+
+/// Notes in `out` the bytes that a stage can read of each of its constant blocks, which stand at the same places in `blocks`.
+priv fn Spirv.read_blocks(spirv: Spirv, blocks: Vec<Global>, mut out: Vec<Block>) {
+    let readers = spirv.readers()
+    for i in spirv.code..spirv.count() {
+        if spirv.opcode(i) != LOAD { continue }
+        let words = spirv.at(i)
+        let path = spirv.path(words[3])
+        let .Some(at) = std.slice.find_index(blocks, { own => own.id == path.root }) else { continue }
+        let picks: Option<Vec<u32>> = if spirv.made_by(words[1]) == TYPE_VECTOR { spirv.components_read(readers, words[2]) } else { .None }
+        for spot in spirv.spots(path, blocks[at].ty) {
+            if picks is .Some(components) && spirv.made_by(spot.ty) == TYPE_VECTOR {
+                for component in components {
+                    if component.to_u64() < spirv.parts(spot.ty) { spirv.add_all(Spot { offset: spot.offset.saturating_add(spirv.offset(spot.ty, component.to_u64())), ty: spirv.part(spot.ty, 0) }, mut out[at].reads) }
+                }
+            } else if !readers.of(words[2]).is_empty() {
+                spirv.add_all(spot, mut out[at].reads)
+            }
+        }
+    }
+    for block in mut out { block.reads = merged(block.reads.clone()) }
+}
+
+/// The ranges in order, those that touch as one.
+priv fn merged(move ranges: Vec<ByteRange>) -> Vec<ByteRange> {
+    ranges.sort_by { a, b => if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) } }
+    let out: Vec<ByteRange> = []
+    for range in ranges {
+        let last = out.len()
+        if last > 0 && range.start <= out[last - 1].end {
+            out[last - 1].end = std.num.max(out[last - 1].end, range.end)
+        } else {
+            out.push(range)
+        }
+    }
+    out
+}
+
+/// Built-in values that say nothing of which draw or which vertex it is: the position, the view, the first instance and vertex,
+/// the instance, the side of a face, the place in a point, the sample and its mask, and the place in a triangle.
+const HARMLESS: [u32; 12] = [0, 15, 4440, 4425, 4424, 43, 17, 16, 18, 20, 5286, 5287]
+
+/// The instructions of a stage that only computes: no pictures or memory written, no counters, nothing shared.
+priv fn only_computes(opcode: u32) -> bool {
+    !(opcode == 99 || opcode >= 218 && opcode <= 242 || opcode == 224 || opcode == 225 || opcode >= 259)
+}
+
+priv fn Spirv.is_independent(spirv: Spirv) -> bool {
+    let entries: u64 = 0
+    for i in 0..spirv.count() {
+        let opcode = spirv.opcode(i)
+        if opcode == ENTRY_POINT { entries += 1 }
+        if !only_computes(opcode) && opcode != 317 && opcode != 330 && opcode != 331 && opcode != 332 && opcode != 5632 && opcode != 5633 { return false }
+    }
+    if entries != 1 { return false }
+    for global in spirv.globals() {
+        match global.storage {
+            IN_PRIVATE | IN_CONSTANTS | IN_OUTPUT => ()
+            IN_UNIFORM => if spirv.decorated(global.ty, IS_BUFFER_BLOCK) is .Some(_) { return false }
+            IN_INPUT => if spirv.decorated(global.id, BUILT_IN) is .Some(kind) && !std.slice.any(HARMLESS, { own => own == kind }) { return false }
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Whether a vertex stage reads which instance it draws. Its rows can't be read by that number then.
+pub fn Spirv.reads_own_instance(spirv: Spirv) -> bool {
+    for global in spirv.globals() { if global.storage == IN_INPUT && spirv.decorated(global.id, BUILT_IN) == .Some(43) { return true } }
+    false
+}
+
+/// Whether triangles in a strip may be drawn one by one: no output takes its value from one corner alone.
+pub fn Spirv.is_strip_safe(spirv: Spirv) -> bool {
+    for global in spirv.globals() {
+        if global.storage != IN_OUTPUT || spirv.decorated(global.id, LOCATION) is .None { continue }
+        let part = if spirv.made_by(global.ty) == TYPE_VECTOR { spirv.part(global.ty, 0) } else { global.ty }
+        if spirv.decorated(global.id, FLAT) is .Some(_) || spirv.made_by(part) == TYPE_INT { return false }
+    }
+    true
+}
+
+/// The locations a stage's outputs or inputs stand at, with the game's word for each.
+priv fn Spirv.linkage(spirv: Spirv, storage: u32) -> std.BTreeMap<u32, str> {
+    let out: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for global in spirv.globals() {
+        if global.storage != storage { continue }
+        let .Some(location) = spirv.decorated(global.id, LOCATION) else { continue }
+        let semantic = std.text.ascii_upper_str(last_word(spirv.name(global.id)))
+        let last = if semantic.is_empty() { 0u8 } else { semantic.byte(semantic.len() - 1) }
+        let _ = out.insert(location, if last >= '0' && last <= '9' { semantic } else { "${semantic}0" })
+    }
+    out
+}
+
+/// Refuses a pixel stage that would read another output of the vertex stage than its file means.
+fn check_link(vertex: Spirv, pixel: Spirv) fails { ShaderFault } {
+    let (outputs, inputs) = (vertex.linkage(IN_OUTPUT), pixel.linkage(IN_INPUT))
+    let wrong: Option<str> = .None
+    inputs.for_each { location, semantic =>
+        let given = outputs.get_cloned(location) ?? ""
+        if wrong is .None && given != semantic {
+            wrong = .Some("pixel input $semantic at location $location would read vertex output ${if given.is_empty() { "nothing" } else { given }}; only signatures in the vertex stage's declaration order link")
+        }
+    }
+    if wrong is .Some(why) { fail ShaderFault { why: why.clone() } }
+}
+
+/// Whether a value of the type `taken` can be read from one of `given`: the same kind of numbers, and no more of them.
+priv fn is_part_of(taken: Spirv, a: u32, given: Spirv, b: u32) -> bool {
+    let (own, other) = (taken.making(a), given.making(b))
+    if own.is_empty() || other.is_empty() || own[0] & 0xffff != other[0] & 0xffff { return false }
+    if taken.is_scalar(a) { return own[2..] == other[2..] }
+    if taken.made_by(a) == TYPE_VECTOR { return taken.parts(a) <= given.parts(b) && is_part_of(taken, own[2], given, other[2]) }
+    let parts = taken.parts(a)
+    if parts != given.parts(b) { return false }
+    for k in 0..parts { if !is_part_of(taken, taken.part(a, k), given, given.part(b, k)) { return false } }
+    true
+}
+
+/// Refuses a pixel stage that takes something else at a location than the vertex stage hands on.
+fn check_handed(vertex: Spirv, pixel: Spirv) fails { ShaderFault } {
+    let outputs = vertex.globals()
+    for input in pixel.globals() {
+        if input.storage != IN_INPUT { continue }
+        let .Some(location) = pixel.decorated(input.id, LOCATION) else { continue }
+        let fits = std.slice.any(outputs, { own => own.storage == IN_OUTPUT && vertex.decorated(own.id, LOCATION) == .Some(location) && is_part_of(pixel, input.ty, vertex, own.ty) })
+        if !fits { fail ShaderFault { why: "pixel input ${last_word(pixel.name(input.id))} at location $location takes something else than the vertex stage hands on" } }
+    }
+}
+
+/// Another way than plain sampling to read a picture.
+@derive(Copy, Eq)
+pub enum TexelRead {
+    Offset
+    Gather
+    Load
+    Size
+}
+
+/// How a stage reads single texels of the picture at `binding`, which asks for that picture at its full size.
+pub fn Spirv.texel_reads(spirv: Spirv, binding: u32) -> Vec<TexelRead> {
+    let found = [false; 4]
+    if std.slice.find_index(spirv.globals(), { global => global.storage == IN_CONSTANTS && spirv.decorated(global.id, SET) == .Some(1) && spirv.decorated(global.id, BINDING) == .Some(binding) }) is .None { return [] }
+    for i in 0..spirv.count() {
+        let words = spirv.at(i)
+        let opcode = words[0] & 0xffff
+        let sampled = opcode >= SAMPLE && opcode <= 94 || opcode == 96 || opcode == 97
+        if !sampled && opcode != 95 && opcode != 103 && opcode != 104 { continue }
+        // A picture that cannot be told counts as the one asked for.
+        let of: Option<u32> = if sampled { if spirv.joined(words[3]) is .Some(pair) { .Some(pair.texture) } else { .None } } else { spirv.decorated(spirv.loaded_from(words[3]) ?? NOWHERE, BINDING) }
+        if of is .Some(other) && other != binding { continue }
+        if sampled {
+            let place: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
+            if words.len() > place && words[place] & (OFFSET_WRITTEN | OFFSET_COMPUTED) != 0 { found[0] = true }
+            if opcode >= 96 { found[1] = true }
+        } else if opcode == 95 {
+            found[2] = true
+        } else {
+            found[3] = true
+        }
+    }
+    let out: Vec<TexelRead> = []
+    for (i, read) in [(0u64, TexelRead.Offset), (1u64, TexelRead.Gather), (2u64, TexelRead.Load), (3u64, TexelRead.Size)] { if found[i] { out.push(read) } }
+    out
+}
+
+/// Bits of the mask behind a sampled place.
+const BIAS: u32 = 1
+const LEVEL: u32 = 2
+const GRADIENT: u32 = 4
+const OFFSET_WRITTEN: u32 = 8
+const OFFSET_COMPUTED: u32 = 16
+
+/// Why a picture must be given at its full size, in the viewer's words, or nothing. `texture` says what it is.
+pub fn Spirv.by_texel(spirv: Spirv, binding: u32, texture: str) -> Option<str> {
+    let reads = spirv.texel_reads(binding)
+    if reads.is_empty() { return .None }
+    let told: Vec<str> = []
+    for read in reads {
+        told.push(match read {
+            .Offset => "samples it at texel offsets"
+            .Gather => "gathers its texels"
+            .Load => "loads its texels"
+            .Size => "reads its own size"
+        })
+    }
+    .Some("reads the $texture by texel: it ${std.text.join(told, "; it ")}")
+}
+
+/// Refuses a block in which bytes the stage reads were never written. `held` is how many bytes stand there, `known` what was written.
+pub fn Block.check_written(block: Block, held: u32, known: [ByteRange]) fails { ShaderFault } {
+    for read in block.reads {
+        let (at, end) = (read.start, std.num.min(read.end, held))
+        while at < end {
+            let next = at
+            for range in known { if range.start <= at { next = std.num.max(next, range.end) } }
+            if next == at {
+                fail ShaderFault { why: "native ${if block.binding % 2 == 0 { "vertex" } else { "pixel" }} constant buffer b${block.binding / 2} reads unavailable bytes $at..$end (physical size $held)" }
+            }
+            at = next
+        }
+    }
+}
+
+/// Puts the bytes a stage reads of `held` behind `out`; what lies past the end reads as zero.
+pub fn Block.put_read(block: Block, held: [u8], mut out: Vec<u8>) {
+    for read in block.reads {
+        for at in read.start.to_u64()..read.end.to_u64() { out.push(if at < held.len() { held[at] } else { 0 }) }
+    }
+}

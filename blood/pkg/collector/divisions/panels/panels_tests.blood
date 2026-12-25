@@ -1,0 +1,327 @@
+namespace collector.divisions.panels
+
+priv const SUMS: u64 = collector.divisions.FREE
+priv const STORE: u64 = collector.divisions.FREE + 0x1000
+priv const ENTRIES: u64 = collector.divisions.FREE + 0x1800
+priv const FIRST_ENTRY: u64 = collector.divisions.FREE + 0x2000
+priv const SECOND_ENTRY: u64 = collector.divisions.FREE + 0x2200
+priv const MEMBER: u64 = collector.divisions.FREE + 0x3000
+priv const NINE: u64 = 9 << 32 | 51
+priv const EIGHT: u64 = 8 << 32 | 51
+
+/// The small world, in which every division has numbers, men and a pool of equipment. All three share one block of numbers. A2 has been without supply for three days.
+priv fn dressed_world() -> collector.divisions.World {
+    let world = collector.divisions.small_world()
+    world.global(exe.Rva { at: 0x033e_0008 }, [500])
+    world.table(SUMS, engine.army.SubUnitDefinition.VTABLE_RVA)
+    world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 200_000)
+    world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_ORGANISATION.offset, 300_000)
+    for army in [collector.divisions.A1, collector.divisions.A2, collector.divisions.A3] {
+        world.u64(army + engine.army.Unit.STAT_BLOCK.offset, SUMS)
+        world.table(army + engine.army.Army.MANPOWER_VALUES, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+        world.table(army + engine.army.Army.EQUIPMENT_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+        world.i64(army + engine.army.Army.COUNTER_SUPPLY_STATUS.offset, 25_400)
+        world.i64(army + engine.army.Army.ENTRENCHMENT.offset, 7)
+    }
+    world.u32(collector.divisions.A2 + engine.army.Army.OUT_OF_SUPPLY_DAYS.offset, 3)
+    // The names in the trees of their countries' modifiers are empty.
+    for country in [collector.divisions.FIRST_LAND, collector.divisions.SECOND_LAND] { world.u64(country + engine.parts.Country.MODIFIER_ACCUMULATOR.offset + 0x48 + engine.memory.Text.CAPACITY.offset, 15) }
+    world
+}
+/// A text that lies where its header does.
+priv fn put_text(mut world: collector.divisions.World, at: u64, text: [u8]) {
+    for i in 0..text.len() { world.u8(at + i, text[i]) }
+    world.u8(at + text.len(), 0)
+    world.u64(at + engine.memory.Text.LENGTH.offset, text.len())
+    world.u64(at + engine.memory.Text.CAPACITY.offset, 15)
+}
+/// Gives A1 a history with four medals and so many entries.
+priv fn put_history(mut world: collector.divisions.World, entries: u64) {
+    let history = collector.divisions.A1 + engine.parts.UnitHistory.DIVISION_HISTORY.offset
+    world.table(history, engine.parts.UnitHistory.HISTORY_VTABLE_RVA)
+    world.u64(history + engine.parts.UnitHistory.UNIT_BACKLINK.offset, collector.divisions.A1)
+    world.u64(history + engine.parts.UnitHistory.MEDAL_STORE.offset, STORE)
+    let all = [FIRST_ENTRY, SECOND_ENTRY]
+    world.pointers(history + engine.parts.UnitHistory.HISTORY_ENTRIES.offset, ENTRIES, all[..entries])
+    world.table(STORE, engine.parts.UnitHistory.STORE_VTABLE_RVA)
+    world.u32(STORE + engine.parts.UnitHistory.AWARD_AMOUNT.offset, 4)
+    for (entry, name) in [(FIRST_ENTRY, b"Tobruk"), (SECOND_ENTRY, b"Bardia")] {
+        world.table(entry, engine.parts.UnitHistory.ENTRY_VTABLE_RVA)
+        put_text(mut world, entry + 0x08, name)
+        put_text(mut world, entry + 0x28, [])
+        world.table(entry + 0x50, engine.parts.GameDate.VTABLE_RVA)
+        world.table(entry + 0x60, engine.parts.GameDate.PERSISTENT_VTABLE_RVA)
+    }
+}
+/// Gives A1 a name that the player typed, the third of its kind.
+priv fn put_name(mut world: collector.divisions.World, typed: [u8], name: [u8]) {
+    world.u64(collector.divisions.A1 + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, MEMBER)
+    world.table(MEMBER, engine.army.NameGroupMember.VTABLE_RVA)
+    world.u32(MEMBER + engine.army.NameGroupMember.TYPE.offset, 1)
+    world.u32(MEMBER + engine.army.NameGroupMember.ORDER.offset, 3)
+    world.u8(MEMBER + engine.army.NameGroupMember.FLAG_A.offset, 1)
+    put_text(mut world, MEMBER + engine.army.NameGroupMember.CACHED_NAME.offset, name)
+    put_text(mut world, MEMBER + engine.army.NameGroupMember.OVERRIDE_NAME.offset, typed)
+}
+
+priv const BLIND: Variants = Variants { terrain: collector.observe.changes.divisions.ARMY_STATS, lifetimes: collector.observe.changes.divisions.ARMY_STATS }
+priv fn read_in(mut panels: Panels, world: collector.divisions.World, hour: i32, has_status: bool, fighting: [u64]) needs { collector.divisions.Played } {
+    let at = collector.divisions.at_hour(hour)
+    let reader = collector.divisions.CensusReader.new()
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        let census = reader.read_alone(at)
+        panels.read_alone(at, census, BLIND, has_status)
+        panels.read_border_stats(fighting)
+    }
+}
+priv fn tell_at(mut panels: Panels, hour: i32) -> PanelsTold { panels.tell(collector.divisions.at_hour(hour), collector.divisions.since_ten(), collector.divisions.speeds.Speeds.new(), .None) }
+priv fn play(mut panels: Panels, world: collector.divisions.World, hour: i32) -> PanelsTold needs { collector.divisions.Played } {
+    read_in(mut panels, world, hour, true, [])
+    tell_at(mut panels, hour)
+}
+/// The rows that were told, whole or in part.
+priv fn rows_of<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+/// The bits of the first row that say what is as it was.
+priv fn left_out<R>(told: collector.projection.Told<R>) -> u64 { if told is .Changed { kept, .. } && !kept.is_empty() { kept[0] } else { 0 } }
+
+test "what a division shows is told once, and then only what is another" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        let told = play(mut panels, world, 10)
+        let status = rows_of(told.status)
+        assert told.status is .Whole(_) && [row.division for row in status] == [1 << 32 | 51, EIGHT, NINE]
+        // In supply it is rounded, else exact.
+        assert status[2].supply_ratio == .Some(25_000) && status[2].supply_ratio_exact == .Value(.None)
+        assert status[1].supply_ratio == .None && status[1].supply_ratio_exact == .Value(.Some(25_400)) && status[1].out_of_supply_days == .Value(.Some(3))
+        assert status[2].entrenchment == 7 && status[2].country_ordinal == .Value(.Some(0)) && status[1].country_ordinal == .Value(.Some(2))
+        let stats = rows_of(told.stats)
+        assert stats.len() == 3 && stats[0].panel_stats_0 == .Some(200_000) && stats[0].panel_stats_1 == .Some(300_000)
+        // The most that it can have follows from these two.
+        assert stats[0].status_maxima_0 == .None && stats[0].status_maxima_1 == .None
+        assert rows_of(told.movement).len() == 3 && rows_of(told.land_inputs).len() == 3 && told.retreat_bans == .Whole([])
+
+        // Nobody vouches for anything here, so all is read again, and nothing is another.
+        let quiet = play(mut panels, world, 11)
+        assert quiet.status == .Same { on: 10 } && quiet.stats == .Same { on: 10 } && quiet.movement == .Same { on: 10 } && quiet.land_inputs == .Same { on: 10 }
+        assert quiet.retreat_bans == .Same { on: 10 } && quiet.history == .Same { on: 10 } && quiet.sources == .Same { on: 10 }
+
+        // A1 has dug in. It has asked for supply as well, which is told once a day.
+        world.i64(collector.divisions.A1 + engine.army.Army.ENTRENCHMENT.offset, 8)
+        world.i64(collector.divisions.A1 + engine.army.UnitSupplyInputs.ASKED.offset, 5_000)
+        let dug = play(mut panels, world, 12)
+        assert [row.division for row in rows_of(dug.status)] == [NINE] && rows_of(dug.status)[0].entrenchment == 8
+        assert left_out(dug.status) & 1 == 0 && left_out(dug.status) >> 1 & 1 == 1 && left_out(dug.status) >> 19 & 1 == 1
+        assert dug.stats == .Same { on: 11 }
+        let evening = play(mut panels, world, 18)
+        let row = rows_of(evening.status)[0].clone()
+        assert row.division == NINE && left_out(evening.status) & 1 == 1 && left_out(evening.status) >> 19 & 1 == 0
+        assert row.supply is .Value(.Some(footer)) && footer.asked == 5_000
+
+        // A2 is gone, from every table.
+        world.u64(collector.divisions.FIRST_ROSTER + 16, 0)
+        let fewer = play(mut panels, world, 19)
+        assert fewer.status is .Changed { rows, gone, .. } && rows.is_empty() && gone == [uint.U128.from_u64(EIGHT)]
+        assert fewer.history is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        assert fewer.sources is .Changed { gone, .. } && !gone.is_empty()
+    }
+}
+
+test "a block of numbers that changes is told of every division that has it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        let _ = play(mut panels, world, 10)
+        world.i64(SUMS + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 210_000)
+        let told = play(mut panels, world, 11)
+        let stats = rows_of(told.stats)
+        assert stats.len() == 3 && stats[0].panel_stats_0 == .Some(210_000)
+        // It can't be read: the division stays, without its numbers.
+        world.u64(collector.divisions.A3 + engine.army.Unit.STAT_BLOCK.offset, 0)
+        assert play(mut panels, world, 12).status is .Unavailable(_)
+    }
+}
+
+test "a name is told with what the player typed" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        put_name(mut world, b"Alpha", b"3. Alpha")
+        let first = rows_of(play(mut panels, world, 10).status)
+        assert first[2].name == .Value(.Some(b"3. Alpha".to_vec())) && first[0].name == .Value(.None) && first[0].naming == .Value(.None)
+        assert first[2].naming == .Value(.Some(record.tables.base.NameOperands { kind: 1, order: 3, ordered: 1, programmatic: 0, custom: b"Alpha".to_vec(), group: [] }))
+
+        // The row of its battle would say the same, so that one leaves it out.
+        let nothing = engine.memory.Span { start: 0, length: 0 }
+        let naming = engine.army.NameGroupMemberInputs { kind: 1, order: 3, ordered: 1, programmatic: 0, custom: nothing, group: nothing, template: 0 }
+        let stats = engine.land.DivisionCombatInputsRow {
+            division: NINE, naming, strength_combat_factor: 0, fuel_inputs: [0, 0], stat_values: [0; 5], armour: 0, piercing: 0, air_attack: 0, reconnaissance: 0, initiative: 0, commander: 0, scales: [0; 4], direction_group: 0, categories: 0
+        }
+        assert panels.tells(collector.workers.battles.Member { stats, custom: b"Alpha", group: [], base_speed: 0 })
+        assert !panels.tells(collector.workers.battles.Member { stats, custom: b"Beta", group: [], base_speed: 0 })
+        assert !panels.tells(collector.workers.battles.Member { stats, custom: b"Alpha", group: [], base_speed: 1 })
+        let stranger = engine.land.DivisionCombatInputsRow { division: 5, ..stats }
+        assert !panels.tells(collector.workers.battles.Member { stats: stranger, custom: b"Alpha", group: [], base_speed: 0 })
+
+        put_name(mut world, b"Beta", b"3. Beta")
+        let renamed = play(mut panels, world, 11)
+        assert rows_of(renamed.status).len() == 1 && rows_of(renamed.status)[0].name == .Value(.Some(b"3. Beta".to_vec()))
+        assert left_out(renamed.status) >> 14 & 1 == 0 && left_out(renamed.status) >> 21 & 1 == 0 && left_out(renamed.status) & 1 == 1
+    }
+}
+
+test "a history is told by what was added to it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        put_history(mut world, 1)
+        let rows = rows_of(play(mut panels, world, 10).history)
+        assert [(row.division, row.list, row.available) for row in rows] == [(1 << 32 | 51, 0, 0), (EIGHT, 0, 0), (NINE, 0, 1), (NINE, 1, 1)]
+        assert rows[0].reason == std.bytes.of_str("unit history object identity mismatch") && rows[2].amount == 4 && rows[3].name == b"Tobruk".to_vec()
+        assert play(mut panels, world, 11).history == .Same { on: 10 }
+        put_history(mut world, 2)
+        let grown = rows_of(play(mut panels, world, 12).history)
+        assert [(row.list, row.ordinal) for row in grown] == [(0, 0), (1, 1)] && grown[1].name == b"Bardia".to_vec()
+        // The last entry names another province.
+        world.pointers(SECOND_ENTRY + 0x120, ENTRIES + 0x100, [collector.divisions.P2])
+        let moved = rows_of(play(mut panels, world, 13).history)
+        assert moved.len() == 2 && moved[1].provinces == [2]
+        // It can't be read any more, and what stood there goes.
+        world.u64(SECOND_ENTRY, 0)
+        let lost = play(mut panels, world, 14).history
+        assert lost is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].available == 0 && gone.len() == 2
+        assert play(mut panels, world, 15).history == .Same { on: 14 }
+    }
+}
+
+test "a border war fills in three numbers, and one that nobody knows refuses the table" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        world.i64(SUMS + engine.army.SubUnitDefinition.DEFENSE.offset, 40)
+        read_in(mut panels, world, 10, true, [NINE])
+        let status = rows_of(tell_at(mut panels, 10).status)
+        assert status[2].border_combat_stats == .Value(.Some([40, 0, 0])) && status[1].border_combat_stats == .Value(.None)
+        read_in(mut panels, world, 11, true, [44])
+        let told = tell_at(mut panels, 11)
+        assert told.status == .Unavailable("demanded border army absent from division census") && told.stats == .Unavailable("demanded border army absent from division census")
+        assert told.movement is .Same { .. } && told.history is .Same { .. }
+        // The supply of all is sampled again in the next hour, as in Rust.
+        assert !panels.parts[0].does_supply_stand
+        read_in(mut panels, world, 12, true, [])
+        panels.refuse_status("border war state unreadable")
+        assert tell_at(mut panels, 12).stats == .Unavailable("border war state unreadable")
+        assert !panels.tells(collector.workers.battles.Member { stats: nobody(), custom: [], group: [], base_speed: 0 })
+    }
+}
+priv fn nobody() -> engine.land.DivisionCombatInputsRow {
+    let nothing = engine.memory.Span { start: 0, length: 0 }
+    let naming = engine.army.NameGroupMemberInputs { kind: 0, order: 0, ordered: 0, programmatic: 0, custom: nothing, group: nothing, template: 0 }
+    engine.land.DivisionCombatInputsRow { division: NINE, naming, strength_combat_factor: 0, fuel_inputs: [0, 0], stat_values: [0; 5], armour: 0, piercing: 0, air_attack: 0, reconnaissance: 0, initiative: 0, commander: 0, scales: [0; 4], direction_group: 0, categories: 0 }
+}
+
+test "a recording of the map keeps the ways alone, and without a census nothing is told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let panels = Panels.new()
+        let world = dressed_world()
+        assert tell_at(mut panels, 9).movement == .Unavailable("division census not captured")
+        read_in(mut panels, world, 10, false, [NINE])
+        let told = tell_at(mut panels, 10)
+        assert rows_of(told.movement).len() == 3 && told.status == .NotRead && told.stats == .NotRead && told.retreat_bans == .NotRead && told.land_inputs == .NotRead && told.history == .NotRead && told.sources == .NotRead
+        provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } { panels.read_alone(collector.divisions.at_hour(11), collector.divisions.Census.unread("country pointer unreadable"), BLIND, true) }
+        let none = tell_at(mut panels, 11)
+        assert none.movement == .Unavailable("country pointer unreadable") && none.status == .Unavailable("country pointer unreadable") && none.sources == .Unavailable("country pointer unreadable")
+        assert none.retreat_bans == .Unavailable("division retreat ban source unavailable") && none.history == .Unavailable("complete division history census unavailable")
+        panels.forget()
+        assert play(mut panels, world, 12).status is .Whole(_)
+    }
+}
+
+test "a division finds what was kept of it when others come and go" {
+    let seeds = [engine.army.DivisionSeed.of(0x1000 * (i + 1), i + 1) for i in 0u64..1000]
+    let parts: Vec<Part> = []
+    let gone: Vec<u64> = []
+    assert lay_out(mut parts, seeds, mut gone) && parts.len() == 3 && gone.is_empty()
+    assert !lay_out(mut parts, seeds, mut gone) && !parts[0].is_moved
+    for part in mut parts { for one in mut part.kept { one.experience = .Some(one.division.to_i64()) } }
+    // Number 400 goes, a new one comes before number 500, and the last number is given to another division.
+    let next: Vec<engine.army.DivisionSeed> = []
+    for seed in seeds {
+        if seed.division == 400 { continue }
+        if seed.division == 500 { next.push(engine.army.DivisionSeed.of(0x500_0000, 5000)) }
+        next.push(if seed.division == 1000 { engine.army.DivisionSeed.of(0x600_0000, 1000) } else { seed.clone() })
+    }
+    assert lay_out(mut parts, next, mut gone) && gone == [400]
+    let at: u64 = 0
+    for part in parts {
+        assert part.first == at
+        for one in part.kept {
+            assert one.division == next[at].division && one.pointer == next[at].pointer
+            assert one.experience == (if one.division == 5000 || one.division == 1000 { Option<i64>.None } else { .Some(one.division.to_i64()) })
+            at += 1
+        }
+    }
+    assert at == next.len() && !parts[0].is_moved && parts[1].is_moved
+    // Nearly all are gone.
+    let few = [next[0].clone(), next[1].clone()]
+    assert lay_out(mut parts, few, mut gone) && parts.len() == 1 && parts[0].kept[1].experience == .Some(2)
+}
+
+test "a division that goes over to another country takes along what is known of it" {
+    let seeds = [engine.army.DivisionSeed.of(0x1000 * (i + 1), i + 1) for i in 0u64..1000]
+    let parts: Vec<Part> = []
+    let gone: Vec<u64> = []
+    let _ = lay_out(mut parts, seeds, mut gone)
+    parts[0].kept[9].experience = .Some(77)
+    parts[0].kept[19].experience = .Some(78)
+    // Number 10 stands behind all others now, and so does another division that got number 20.
+    let next: Vec<engine.army.DivisionSeed> = [seed.clone() for seed in seeds if seed.division != 10 && seed.division != 20]
+    next.push(seeds[9].clone())
+    next.push(engine.army.DivisionSeed.of(0x700_0000, 20))
+    assert lay_out(mut parts, next, mut gone) && gone.is_empty() && parts.len() == 3 && parts[0].kept.len() == 332
+    let last: view Vec<Kept> = parts[2].kept
+    assert last[last.len() - 2].division == 10 && last[last.len() - 2].experience == .Some(77)
+    assert last[last.len() - 1].division == 20 && last[last.len() - 1].experience.is_none()
+}
+
+test "what is shared is kept while somebody goes by it" {
+    let country = Asked { kind: 0, owner: 3, at: 0x5000, list: 0x55b8 }
+    let state = Asked { kind: 4, owner: 7 << 32 | 3, at: 0x7000, list: 0 }
+    let held: Vec<Common> = []
+    let gone: Vec<collector.projection.Range> = []
+    align(mut held, [state, country, state], mut gone)
+    assert [one.asked for one in held] == [country, state] && gone.is_empty()
+    held[0].content = .Some(.Numbers([5]))
+    held[0].at = 11
+    // Another object has the state's number now.
+    let other = Asked { at: 0x8000, ..state }
+    align(mut held, [country, other], mut gone)
+    assert held[0].content == .Some(.Numbers([5])) && held[0].at == 11 && held[1].content.is_none() && gone.is_empty()
+    align(mut held, [other], mut gone)
+    assert held.len() == 1 && gone == [owner_range(0, 3)]
+    align(mut held, [], mut gone)
+    assert held.is_empty() && gone.len() == 2
+}
+
+test "of the supply only the digits count that are recorded" {
+    let nothing = engine.army.UnitSupplyInputsDemand { count: 0, value: 0 }
+    let inputs = engine.army.UnitSupplyInputs { asked: 12_300, received: 0, from_state: 0, air_drops: 0, disruption: 0, division_demand: nothing, airplane_demand: nothing, ship_demand: nothing, origins_len: .Ok(1) }
+    let origin = engine.army.UnitSupplyInputsOrigin { province: 4, requested: 2_100, received: 0 }
+    let first = Supply { inputs: .Some(inputs), origins: .Some([origin]) }
+    assert first.shows_same(Supply { inputs: .Some(engine.army.UnitSupplyInputs { asked: 12_400, ..inputs }), origins: .Some([engine.army.UnitSupplyInputsOrigin { requested: 2_200, ..origin }]) })
+    assert !first.shows_same(Supply { inputs: .Some(engine.army.UnitSupplyInputs { asked: 14_000, ..inputs }), origins: .Some([origin]) })
+    assert !first.shows_same(Supply { inputs: .Some(inputs), origins: .None }) && !first.shows_same(Supply { inputs: .Some(inputs), origins: .Some([]) }) && !first.shows_same(Supply { inputs: .None, origins: .None })
+}
+
+test "what a division needs to be carried is found by its place, or by its number" {
+    let inputs = engine.equipment.DivisionOrderTransportInputs { naval_weight: .Some(6), paradrop_eligible: .Some(1), paradrop_modifiers: .Some(engine.equipment.ParadropTransportModifiers { country_term: 5, commander_term: .None }) }
+    let plans = [engine.land.UnitRow { division: 3, inputs: .Some(inputs) }, engine.land.UnitRow { division: 8, inputs: .None }]
+    assert transport_of(plans, 0, 3) is .Some(found) && found.naval_weight == .Some(6) && found.paradrop_modifiers is .Some(terms) && terms.country_term == 5
+    assert transport_of(plans, 7, 3).is_some() && transport_of(plans, 1, 8).is_none() && transport_of(plans, 0, 4).is_none() && transport_of([], 0, 4).is_none()
+}

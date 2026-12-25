@@ -1,0 +1,35 @@
+/// How every country stands with every technology. A long campaign has hundreds of thousands of them, so they are numbers side by side
+/// and no rows.
+namespace script.triggers
+
+@derive(Eq, Default)
+pub struct Research {
+    /// The country's number in the higher half, the technology's below it, in ascending order.
+    keys: Vec<u64>
+    finished: Vec<bool>
+}
+pub fn Research.of(rows: [record.tables.domains.politics.ResearchTechnologyRow]) -> Research {
+    Research { keys: [(row.country.to_u64() << 32) | row.database_index.to_u32().to_u64() for row in rows], finished: [row.classifier == game.values.native.technology.CLASSIFIER_COMPLETED for row in rows] }
+}
+/// `cut` has the classifiers alone.
+fn Research.of_cut(cut: Cut) -> Research {
+    let keys: Vec<u64> = Vec.with_capacity(cut.rows.len())
+    let finished: Vec<bool> = Vec.with_capacity(cut.rows.len())
+    let classifiers = cut.columns[0].numbers.view_of()
+    let completed = game.values.native.technology.CLASSIFIER_COMPLETED.to_i64()
+    for place in cut.rows {
+        keys.push(cut.keys[place.to_u64()].low)
+        finished.push(classifiers[place.to_u64()] == completed)
+    }
+    Research { keys, finished }
+}
+fn country_in(key: u64) -> u32 { (key >> 32).to_u32() }
+/// The technology's number in the game's list.
+fn Research.index(research: Research, at: u64) -> i32 { research.keys[at].to_u32().to_i32() }
+fn Research.place(research: Research, country: u32, index: i32) -> Option<u64> {
+    let key = (country.to_u64() << 32) | index.to_u32().to_u64()
+    let at = std.slice.partition_point(research.keys, { own => own < key })
+    if at < research.keys.len() && research.keys[at] == key { .Some(at) } else { .None }
+}
+/// The places from and until of one country.
+fn Research.of_country(research: Research, country: u32) -> (u64, u64) { rows_of(research.keys, country, { key => country_in(key) }) }

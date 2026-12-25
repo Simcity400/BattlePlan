@@ -1,0 +1,104 @@
+/// A made-up game for the tests of this unit: a megabyte of zeros at `GROUND` that a test writes into, with the game's state at its beginning. The program lies at 0, so that a site's address is its `Rva`.
+namespace collector.production
+
+struct Ground { priv bytes: Vec<u8>, priv places: Vec<engine.memory.Stretch> }
+const GROUND: u64 = 0x1000_0000
+const WORLD: u64 = GROUND
+priv const LISTED: u64 = GROUND + 0x8000
+priv const LINKED: u64 = GROUND + 0x9000
+
+/// Countries with the numbers from 1 to `count`, each in its own slot.
+fn Ground.new(count: u64) -> Ground {
+    let ground = Ground { bytes: Vec.zeroed_u8(0x10_0000), places: [] }
+    ground.list(WORLD + engine.world.GameState.COUNTRIES.offset, LISTED, count + 1)
+    ground.list(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, LINKED, count + 1)
+    for number in 1..=count {
+        ground.word(LISTED + number * 8, country_at(number))
+        ground.half(LINKED + number * 4, number.to_u32())
+        ground.table(country_at(number), engine.country.Country.VTABLE_RVA)
+        ground.half(country_at(number) + engine.country.Country.ID.offset, number.to_u32())
+    }
+    ground
+}
+fn country_at(number: u64) -> u64 { GROUND + 0x1_0000 + number * 0x2000 }
+
+fn Ground.word(mut ground: Ground, at: u64, value: u64) { ground.bytes.put_u64_le(at - GROUND, value) }
+fn Ground.amount(mut ground: Ground, at: u64, value: i64) { ground.word(at, value.to_u64()) }
+fn Ground.half(mut ground: Ground, at: u64, value: u32) { ground.bytes.put_u32_le(at - GROUND, value) }
+fn Ground.byte(mut ground: Ground, at: u64, value: u8) { ground.bytes[at - GROUND] = value }
+fn Ground.table(mut ground: Ground, at: u64, table: exe.Rva) { ground.word(at, table.at) }
+/// The header of a list with room for just what it has.
+fn Ground.list(mut ground: Ground, at: u64, data: u64, count: u64) {
+    ground.word(at, if count == 0 { 0 } else { data })
+    ground.half(at + 8, count.to_u32())
+    ground.half(at + 12, count.to_u32())
+}
+fn Ground.pointers(mut ground: Ground, at: u64, data: u64, values: [u64]) {
+    ground.list(at, data, values.len())
+    for i in 0..values.len() { ground.word(data + i * 8, values[i]) }
+}
+/// A text, in its object if it is short and else at `data`.
+fn Ground.text(mut ground: Ground, at: u64, data: u64, text: [u8]) {
+    let is_long = text.len() > engine.memory.Text.INLINE_CAPACITY
+    let to = if is_long { data } else { at }
+    if is_long { ground.word(at, data) }
+    for i in 0..text.len() { ground.byte(to + i, text[i]) }
+    ground.word(at + engine.memory.Text.LENGTH.offset, text.len())
+    ground.word(at + engine.memory.Text.CAPACITY.offset, std.num.max(text.len(), engine.memory.Text.INLINE_CAPACITY))
+}
+/// A design by its head: its method table and its handle.
+fn Ground.design(mut ground: Ground, at: u64, handle: u64) {
+    ground.table(at, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    ground.word(at + 8, handle)
+}
+/// A pool of equipment with these designs and amounts, whose entries lie at `data`.
+fn Ground.pool(mut ground: Ground, at: u64, data: u64, entries: [(u64, i64)]) {
+    ground.table(at, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    ground.list(at + engine.equipment.EquipmentVariantPool.ITEMS.offset, data, entries.len())
+    for i in 0..entries.len() {
+        ground.word(data + i * engine.equipment.EquipmentEntry.STRIDE, entries[i].0)
+        ground.amount(data + i * engine.equipment.EquipmentEntry.STRIDE + 8, entries[i].1)
+    }
+}
+/// A number of the program itself.
+fn Ground.global(mut ground: Ground, place: exe.Rva, value: [u8]) { ground.places.push(engine.memory.Stretch { address: place.at, bytes: value.to_vec() }) }
+
+fn Ground.image(ground: Ground) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: place.address, bytes: place.bytes.clone() } for place in ground.places]
+    stretches.push(engine.memory.Stretch { address: GROUND, bytes: ground.bytes.clone() })
+    engine.memory.Image.new(move stretches)
+}
+
+fn at(hour: i32) -> collector.projection.At { collector.projection.At { game: WORLD, world: 1, hour, look: 1, is_forced: false } }
+const SITES: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+test "work is shared out by its weight, the most first, and each thing once" {
+    assert shared_out([], 10).is_empty()
+    assert shared_out([1u64, 1, 1], 10) == [[0u32, 1, 2]]
+    assert shared_out([10u64, 50, 30, 20, 40], 50) == [[1u32], [0, 4], [2, 3]]
+    assert shared_out([10u64, 90, 30, 20, 40], 90) == [[0u32, 1], [2, 3, 4]]
+    assert shared_out([std.u64.MAX, 5], 1).len() == 2
+    assert stretches_of([1u32, 2, 3, 4, 5, 6, 7], 3) == [[1u32, 2, 3], [4, 5, 6, 7]] && stretches_of([1u32, 2, 3, 4, 5], 2) == [[1u32, 2], [3, 4, 5]]
+}
+
+test "the countries are cut where there is enough to do, and blindly on the first day" {
+    assert slot_starts([], 64, 40, 16) == [16u32, 32] && slot_starts([], 64, 0, 16).is_empty()
+    assert slot_starts([], 64, 2_000_000_000, 16).len() == 63
+    let work: Vec<(u32, u64)> = [(1, 60), (5, 10), (6, 20), (9, 64), (12, 1), (13, 1)]
+    assert slot_starts(work, 64, 0, 16) == [6u32, 12]
+}
+
+test "the countries are found again over the copy, also behind a slot that belongs to another" {
+    let ground = Ground.new(4)
+    // Slot 3 holds the object of country 2, to which its link leads.
+    ground.word(LISTED + 3 * 8, country_at(2))
+    ground.half(LINKED + 3 * 4, 2)
+    ground.word(LISTED + 4 * 8, 0)
+    provide { engine.memory.Memory.Recorded(ground.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let logs: Vec<collector.raw.Log> = [collector.raw.Log.new()]
+        let found = copy_countries(WORLD, mut logs[0])
+        assert [country.id for country in found] == [1u32, 2]
+        let log = joined(move logs)
+        provide { engine.memory.Memory.Kept(log) } { assert countries_of(WORLD) == found }
+    }
+}

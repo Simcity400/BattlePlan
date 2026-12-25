@@ -1,0 +1,332 @@
+namespace collector.naval.missions
+
+priv const NOTHING: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
+priv fn value(raw: i64) -> engine.memory.ModifierValue { engine.memory.ModifierValue { raw, present: true } }
+priv fn operands(id: u64, area: u32, leader: u64, officers: u64) -> engine.naval.NavalMissionInputsOperands {
+    engine.naval.NavalMissionInputsOperands {
+        stat_block: 0x2000, location: 0x2400, id, kind: 3, mission_owner: 2, area, raiding_factor: 20_000, range_base: 5, fuel: [7, 8], underway: 1, replenishment: [9, 10], expeditionary_owner: 0, leader, headquarters: officers, range_fleet: 61
+        range: [1, 4], convoys: 12
+    }
+}
+/// A raider, a task force that goes along with a patrol, a register with both, and what the raider hunts.
+priv fn at_sea(mode: record.file.CaptureMode) -> Missions {
+    let missions = Missions.new(mode)
+    let raider = operands(11, 44, 31, 2)
+    raider.local[6] = value(-1_000)
+    let grid = engine.naval.RaidingGrid { active: 1, spotting: .Some(-5), targets: .Some([.None, .Some(true)]) }
+    missions.census.officers = [71, 0, 72]
+    missions.census.forces = [Force { row: raider, slot: 2, country: 2, first_officer: 0, grid: .Some(grid), order: 0 }, Force { row: operands(12, 0, 0, 0), slot: 2, country: 2, first_officer: 2, grid: .None, order: 1 }]
+    missions.census.weather = [(44, [NOTHING, NOTHING, value(300), NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING])]
+    missions.census.patrols = [Patrol { id: 11, owner: .Some(2), row: engine.naval.NavalPatrolInputsOperands { target: .Some(9) }, local: .None, weather: .Some(NOTHING), leader: 0, officers: .Some([2, 1]), spotting: .None }]
+    missions.ledgers.navies = [HeldNavy { pointer: 0x100, areas: [(44, 2)], entries: [11, 12] }]
+    missions.ledgers.rows = [LedgerRow { owner: 2, area: 44, navy: 0, first: 0, count: 2, presence: .Some(engine.naval.NavalMissionInputsPresence { positive: 3, total: 5 }) }]
+    missions.sailing = 1
+    missions.companions = 1
+    missions.went = Went { task_forces: .Rows(1), has_met_all: true, navies: .None, ledgers: .Rows(1), ranges: .Rows(1), patrols: .Rows(1) }
+    missions
+}
+priv fn told(mut missions: Missions, number: i32) -> Tables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { missions.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
+}
+test "a task force, a register and a patrol are told again when something in them differs" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let missions = at_sea(.Full)
+        let first = told(mut missions, 1)
+        assert first.task_forces is .Whole(rows) && rows.len() == 1 && rows[0].local_raiding == .Some(-1_000) && rows[0].local_coordination.is_none() && rows[0].weather_detection == .Some(300) && rows[0].headquarters == [71u64, 0]
+        assert first.task_forces is .Whole(rows) && rows[0].raiding_spotting == .Some(-5) && rows[0].raiding_targets == .Some([.None, .Some(true)]) && rows[0].fuel_requested == 8 && rows[0].replenishment_limit == 10 && rows[0].range_end == 4
+        assert first.ranges is .Whole(rows) && rows.len() == 1 && rows[0].task_force == 12 && rows[0].weather_detection.is_none() && rows[0].raiding_targets.is_none() && rows[0].headquarters.is_empty()
+        assert first.ledgers == .Whole([record.tables.domains.naval.NavalMissionLedgerRow { owner: 2, area: 44, task_forces: [11, 12], ring: true, positive: 3, total: 5 }])
+        // What was read and adds nothing isn't the same as what couldn't be read.
+        assert first.patrols is .Whole(rows) && rows[0].weather_detection_known && rows[0].weather_detection.is_none() && !rows[0].local_detection_known && rows[0].headquarters_known && rows[0].headquarters == [72u64] && rows[0].target == .Some(9)
+        assert first.countries == .Whole([]) && first.commanders == .Whole([]) && first.mines == .Whole([]) && first.accidents == .Whole([])
+        // Where it lies in the game is nobody's business.
+        missions.census.forces[0].row.location = 0x9000
+        missions.census.forces[0].row.stat_block = 0x9000
+        let second = told(mut missions, 2)
+        assert second.task_forces == .Same { on: 1 } && second.ranges == .Same { on: 1 } && second.ledgers == .Same { on: 1 } && second.patrols == .Same { on: 1 } && second.countries == .Same { on: 1 } && second.mines == .Same { on: 1 }
+        missions.census.weather[0].1[2].raw = 200
+        missions.ledgers.rows[0].presence = .Some(engine.naval.NavalMissionInputsPresence { positive: 3, total: 6 })
+        missions.census.patrols[0].spotting = .Some(NOTHING)
+        let third = told(mut missions, 3)
+        assert third.task_forces is .Changed { rows, .. } && rows.len() == 1 && rows[0].weather_detection == .Some(200) && third.ledgers is .Changed { rows: registers, .. } && registers[0].total == 6
+        assert third.patrols is .Changed { rows, .. } && rows[0].targeted_spotting_known && third.ranges == .Same { on: 2 }
+        // The first of three officers belongs to the raider, and so does the second.
+        missions.census.officers[1] = 73
+        missions.ledgers.navies[0].entries[1] = 13
+        let fourth = told(mut missions, 4)
+        assert fourth.task_forces is .Changed { rows, .. } && rows[0].headquarters == [71u64, 73] && fourth.ledgers is .Changed { rows: registers, .. } && registers[0].task_forces == [11u64, 13] && fourth.patrols == .Same { on: 3 }
+        let nothing = missions.missed(collector.naval.made_hour(5, 1), collector.projection.Stretch.from_hour(1, 1), "no world")
+        assert nothing.task_forces == .Unavailable("no world") && nothing.countries == .Unavailable("no world") && nothing.patrols == .Unavailable("no world")
+        missions.settled()
+        missions.forget()
+    }
+}
+test "a map recording has no companions and no patrols" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let missions = at_sea(.Map)
+        let tables = told(mut missions, 1)
+        assert tables.ranges == .NotRead && tables.patrols == .NotRead && tables.task_forces is .Whole(rows) && rows.len() == 1
+        assert missions.missed(collector.naval.made_hour(2, 1), collector.projection.Stretch.from_hour(1, 1), "no world").ranges == .NotRead
+    }
+}
+test "without the game nothing at sea is told as empty" {
+    provide {
+        engine.memory.Memory.Recorded(collector.naval.nothing_there()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live
+    } {
+        let missions = Missions.new(.Full)
+        let times = collector.timing.TableTimes.new()
+        let at = collector.naval.made_hour(1, 1)
+        missions.read(at, mut times)
+        let tables = missions.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+        assert tables.task_forces is .Unavailable(_) && tables.ledgers is .Unavailable(_) && tables.countries is .Unavailable(_) && tables.commanders is .Unavailable(_)
+        assert tables.mines is .Unavailable(_) && tables.accidents is .Unavailable(_) && tables.ranges is .Unavailable(_) && tables.patrols is .Unavailable(_) && missions.selection().read_owners().is_empty()
+    }
+}
+
+priv fn task(number: u64) -> u64 { 0x20_0000 + number * 0x1000 }
+priv const STATS: u64 = 0x30_0000
+/// A task force of country 2 in port. Its reference is `70 + number`.
+priv fn put_force(mut made: collector.naval.MadeGame, number: u64) {
+    made.zeros(task(number), 0x760)
+    let mission = task(number) + engine.ship.TaskForce.NAVAL_MISSION.offset
+    made.put_64(mission, engine.parts.NavalMission.VTABLE_RVA.at)
+    made.put_64(mission + engine.parts.NavalMission.TASK_FORCE.offset, task(number))
+    made.put_32(mission + engine.parts.NavalMissionInputs.MISSION_OWNER.offset, 2)
+    made.put_64(task(number) + engine.army.Unit.STAT_BLOCK.offset, STATS)
+}
+priv fn member(number: u64, fleet: u64, kind: u32) -> Member {
+    let country = engine.memory.Country { pointer: collector.naval.made_country(2), canonical_slot: 2, id: 2 }
+    Member { visit: engine.ship.TaskForceVisit { country, task: task(number), id: 70 + number, fleet: 0x40_0000 + fleet, fleet_handle: fleet, leader: 0, kind }, is_refused: false }
+}
+test "a patrol has its companions, and a register those who are neither" {
+    let made = collector.naval.MadeGame.new()
+    made.countries(3)
+    made.zeros(STATS, 0x200)
+    for number in 0u64..4 { put_force(mut made, number) }
+    let census = Census.new()
+    // A patrol, one of its fleet, somebody else, and an escort.
+    census.members = [member(0, 1, PATROL), member(1, 1, 0), member(2, 2, 0), member(3, 3, game.values.native.naval_missions.ESCORT)]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(collector.naval.MADE_STATE)?
+        census.read_force(countries, 0)?
+        census.read_ranges(countries, collector.naval.MADE_STATE, [70, 72])?
+        assert [force.row.id for force in census.forces] == [70u64, 71]
+        census.read_patrols(countries, collector.naval.MADE_STATE, [70, 72])?
+        assert [force.row.id for force in census.forces] == [70u64, 71, 72] && census.patrols.len() == 2
+        // What stands in the row of the mission isn't said twice.
+        assert census.patrols[0].id == 70 && census.patrols[0].owner == .Some(2) && census.patrols[0].officers.is_none() && census.patrols[0].local.is_none() && census.patrols[0].row.target_live == .Some(0)
+        assert census.patrols[1].id == 72 && census.patrols[1].owner.is_none() && census.patrols[1].officers is .Some(part) && part[1] == 0 && census.patrols[1].local == .Some(NOTHING) && census.patrols[1].weather == .Some(NOTHING)
+        // In the register with the escort the one of task force 72 comes first. Whose it is wasn't asked before.
+        let ledgers = Ledgers.new()
+        ledgers.navies = [HeldNavy { pointer: 0x100, areas: [(3, 1), (4, 2)], entries: [70, 72, 73] }]
+        ledgers.rows = [LedgerRow { owner: 2, area: 3, navy: 0, first: 0, count: 1, presence: .None }, LedgerRow { owner: 2, area: 4, navy: 0, first: 1, count: 2, presence: .None }]
+        census.read_escorted(countries, ledgers)?
+        assert census.escorted == [2u32] && census.patrols[1].owner == .Some(2) && census.patrols[0].owner == .Some(2)
+        assert [country.id for country in census.countries()] == [2u32] && census.by_slot().len() == 3
+        // Somebody whom the walk hasn't met costs the patrols, and nobody stays who came for them.
+        census.forces.truncate(2)
+        census.patrols.clear()
+        let read = try census.read_patrols(countries, collector.naval.MADE_STATE, [72, 99])
+        assert read is .Err(refusal) && refusal.why == "naval patrol member outside authenticated census" && census.forces.len() == 2 && census.patrols.is_empty()
+    }
+}
+
+priv const NAVY: u64 = 0x90000
+priv const OTHER: u64 = 0x94000
+priv const WATERS: u64 = 0x98000
+priv const PRESENCES: u64 = 0x9a000
+/// Two navies, of which the second has nobody at sea.
+priv fn two_navies() -> [Navy; 2] {
+    let presence: [u8; 17] = [0; 17]
+    std.bytes.store_u32_le_slice(mut presence, 0, PRESENCES.to_u32())
+    presence[12] = 7
+    presence[16] = 5
+    [
+        Navy { slot: 2, country: 2, pointer: NAVY, registered: .Some(1), presence: .Some(presence), hubs: .None, ledgers: .Ok(engine.memory.List { data: NAVY + 0x800, count: 5 }) }
+        Navy { slot: 3, country: 3, pointer: OTHER, registered: .Some(0), presence: .Some(presence), hubs: .None, ledgers: .Ok(engine.memory.List { data: OTHER + 0x800, count: 5 }) }
+    ]
+}
+/// Mines in 50 regions, which make 17 slices of three.
+priv fn put_mines(mut made: collector.naval.MadeGame, navy: u64, amounts: [(u64, i64)]) {
+    made.list(navy + 0xc8, navy + 0x1000, 50)
+    made.zeros(navy + 0x1000, 400)
+    for (area, amount) in amounts { made.put_64(navy + 0x1000 + area * 8, amount.to_u64()) }
+}
+/// Accidents in region 7, one for each of these ships.
+priv fn put_accidents(mut made: collector.naval.MadeGame, navy: u64, ships: [u64]) {
+    let reports: Vec<u64> = [navy + 0x2000 + i * 0x100 for i in 0..ships.len()]
+    made.pointers(navy + 0xe0, navy + 0x1800, reports)
+    made.zeros(navy + 0xf8, 16)
+    for i in 0..ships.len() {
+        made.zeros(reports[i], 0x3c)
+        made.put_64(reports[i], engine.naval.NavalAccidentReport.VTABLE_RVA.at)
+        made.put_64(reports[i] + 8, WATERS)
+        made.put_64(reports[i] + 0x24, ships[i])
+    }
+    made.put_64(WATERS, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_64(WATERS + engine.world.StrategicRegion.SECONDARY.offset, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.put_32(WATERS + engine.world.StrategicRegion.ID.offset, 7)
+}
+/// Who is registered in region 3.
+priv fn put_register(mut made: collector.naval.MadeGame, navy: u64, tasks: [u64]) {
+    made.zeros(navy + 0x800, 5 * engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE)
+    let missions: Vec<u64> = [one + engine.ship.TaskForce.NAVAL_MISSION.offset for one in tasks]
+    made.pointers(navy + 0x800 + 3 * engine.ship.StrategicNavy.REGION_MISSIONS_STRIDE, navy + 0x900, missions)
+}
+priv struct Afloat { mines: Mines, accidents: Accidents, ledgers: Ledgers, census: Census }
+/// One hour of the three. A register is told by who is in it.
+priv fn navy_hour(mut afloat: Afloat, made: collector.naval.MadeGame, number: i32, look: u32) -> (collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow>, collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow>, Result<Vec<u64>, engine.memory.Refused>) needs { collector.timing.Marking } {
+    let at = collector.naval.made_hour(number, look)
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    let navies = two_navies()
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        afloat.mines.read(at, navies)
+        afloat.accidents.read(at, navies)
+        try afloat.ledgers.read(at, navies, afloat.census)
+    }
+    let registered: Result<Vec<u64>, engine.memory.Refused> = match read {
+        .Ok(_) => .Ok(afloat.ledgers.everybody.clone())
+        .Err(refusal) => .Err(refusal.clone())
+    }
+    (afloat.mines.tell(stretch, at, .None), afloat.accidents.tell(stretch, at, .None), move registered)
+}
+priv fn mined(country: u32, area: u32, amount: i64) -> record.tables.domains.naval.NavalRegionalMineRow { record.tables.domains.naval.NavalRegionalMineRow { country, kind: 1, area, amount } }
+/// The mines, the accidents and the register of a navy stand until somebody touches them. Called by the one test that opens their watches.
+fn play_navies() needs { collector.timing.Marking } {
+    let watches = [collector.naval.changes.MINES, collector.naval.changes.ACCIDENTS, collector.naval.changes.LEDGERS]
+    let look = collector.observe.changes.begin(watches)
+    let made = collector.naval.MadeGame.new()
+    put_mines(mut made, NAVY, [(7, 500)])
+    put_mines(mut made, OTHER, [(49, 30)])
+    put_accidents(mut made, NAVY, [81, 82])
+    put_accidents(mut made, OTHER, [])
+    put_register(mut made, NAVY, [task(0)])
+    made.zeros(PRESENCES, 14 * 0x28)
+    let afloat = Afloat { mines: Mines.new(), accidents: Accidents.new(), ledgers: Ledgers.new(), census: Census.new() }
+    afloat.census.members = [member(1, 1, PATROL), member(0, 1, PATROL)]
+    let first = navy_hour(mut afloat, made, 1, look)
+    let regions = record.tables.domains.naval.NavalRegionalMineRow { country: 2, kind: 0, area: 50, amount: 0 }
+    assert first.0 == .Whole([regions, mined(2, 7, 500), record.tables.domains.naval.NavalRegionalMineRow { country: 3, ..regions }, mined(3, 49, 30)])
+    assert first.1 is .Whole(rows) && rows.len() == 2 && rows[1].ordinal == 1 && rows[1].ship == 82 && rows[1].area == 7 && first.2 is .Ok(sailing) && sailing == [70u64]
+    assert afloat.ledgers.rows.len() == 1 && afloat.ledgers.rows[0].area == 3 && afloat.ledgers.rows[0].owner == 2 && afloat.ledgers.rows[0].presence.is_none()
+
+    // Nobody touches a thing, and nobody looks: but for how long ships were in a region nothing is there now.
+    let bare = collector.naval.MadeGame.new()
+    bare.zeros(PRESENCES, 14 * 0x28)
+    look = collector.timing.Marking.look()
+    let second = navy_hour(mut afloat, bare, 2, look)
+    assert second.0 == .Same { on: 1 } && second.1 == .Same { on: 1 } && second.2 is .Ok(sailing) && sailing == [70u64]
+
+    // The slice of regions 6 to 8 of one navy, one accident fewer, and a second task force in the register.
+    put_mines(mut bare, NAVY, [(8, 40), (20, 1)])
+    put_accidents(mut bare, NAVY, [81])
+    put_register(mut bare, NAVY, [task(1), task(0)])
+    collector.naval.changes.MINES.touch_also(collector.naval.changes.mines_key(NAVY, 2))
+    collector.naval.changes.ACCIDENTS.touch_also(NAVY)
+    collector.naval.changes.LEDGERS.touch_also(NAVY)
+    look = collector.timing.Marking.look()
+    let third = navy_hour(mut afloat, bare, 3, look)
+    assert third.0 == .Changed { on: 2, rows: [mined(2, 8, 40)], gone: [record.rows.Row.key(mined(2, 7, 500))], kept: [] }
+    assert third.1 is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1 && third.2 is .Ok(sailing) && sailing == [70u64, 71] && afloat.ledgers.registered(afloat.ledgers.rows[0]) == [71u64, 70]
+
+    // A navy that can't be read costs the tables one hour, and so does a mission of nobody. Then all is read.
+    put_register(mut bare, NAVY, [0x77000])
+    for watch in watches { watch.touch_also(OTHER) }
+    collector.naval.changes.LEDGERS.touch_also(NAVY)
+    look = collector.timing.Marking.look()
+    let fourth = navy_hour(mut afloat, bare, 4, look)
+    assert fourth.0 is .Unavailable(_) && fourth.1 is .Unavailable(_) && fourth.2 is .Err(refusal) && refusal.why == "navy ledger names a task force outside the fleet census" && afloat.ledgers.rows.is_empty()
+    look = collector.timing.Marking.look()
+    let fifth = navy_hour(mut afloat, made, 5, look)
+    assert fifth.0 is .Whole(rows) && rows.len() == 4 && rows[1] == mined(2, 7, 500) && fifth.1 is .Whole(reports) && reports.len() == 2 && fifth.2 is .Ok(sailing) && sailing == [70u64]
+    collector.observe.changes.end(watches)
+}
+
+priv const HOME: u64 = 0x2_0000
+priv const ADMIRAL: u64 = 0x3_0000
+priv const HUBS: u64 = 0x6_1000
+priv fn leader() -> u64 { 4_713u64 << 32 | 61 }
+/// A country with an admiral. Both add something, the country to its escorts as well, by the idea of that name.
+priv fn at_home(speed: i64, skill: i64) -> collector.naval.MadeGame {
+    let made = hubs_alone()
+    made.zeros(HOME + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset, 0x70)
+    made.modifiers(HOME + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset, 0x40000, [(game.values.modifier_keys.NAVAL_SPEED_FACTOR, speed), (game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY, 700)])
+    made.text(HOME + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset + 0x48, "Idea")
+    made.put_64(ADMIRAL, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.modifiers(ADMIRAL + engine.ship.TaskForceMission.LEADER_MODIFIERS.offset, 0x41000, [(game.values.modifier_keys.NAVAL_COORDINATION, skill)])
+    made.registered(leader(), ADMIRAL)
+    made
+}
+/// All that is looked at of a country that nobody has touched.
+priv fn hubs_alone() -> collector.naval.MadeGame {
+    let made = collector.naval.MadeGame.new()
+    made.put_32(HUBS, 5)
+    made.put_32(HUBS + 4, 6)
+    made
+}
+/// A task force of the admiral, with one attached officer who isn't there.
+priv fn one_force() -> Census {
+    let census = Census.new()
+    census.forces = [Force { row: operands(11, 0, leader(), 1), slot: 2, country: 2, first_officer: 0, grid: .None, order: 0 }]
+    census.officers = [0]
+    census.named = [engine.memory.Country { pointer: HOME, canonical_slot: 2, id: 2 }]
+    census
+}
+priv struct Heard { countries: collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow>, commanders: collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow>, read: Vec<u32> }
+priv fn family_hour(mut family: Family, made: collector.naval.MadeGame, census: Census, number: i32, look: u32) -> Heard needs { collector.timing.Marking, collector.slots.Native } {
+    let at = collector.naval.made_hour(number, look)
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    let navies: Vec<Navy> = [Navy { slot: 2, country: 2, pointer: 0x60000, registered: .Some(1), presence: .None, hubs: .Some(engine.memory.List { data: HUBS, count: 2 }), ledgers: .Ok(engine.memory.List {}) }]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        family.read_countries(at, census, navies)
+        family.read_commanders(census)
+    }
+    family.take_over()
+    let countries = family.tell_countries(stretch, at, .None)
+    let commanders = family.tell_commanders(stretch, at, .None)
+    Heard { countries: move countries, commanders: move commanders, read: family.selection.read_owners() }
+}
+/// What a country and its admirals add stands until somebody touches them or something around them differs. Called by the one test that opens `MODIFIER_TREES`.
+fn play_family() needs { collector.timing.Marking, collector.slots.Native } {
+    let watch = collector.observe.changes.leaders.MODIFIER_TREES
+    let look = collector.observe.changes.begin([watch])
+    let family = Family.new()
+    let census = one_force()
+    let first = family_hour(mut family, at_home(30, 8), census, 1, look)
+    assert first.countries is .Whole(rows) && rows.len() == 1 && rows[0].country == 2 && rows[0].speed == .Value(.Some(30)) && rows[0].escort == .Some(700) && rows[0].coordination.is_none() && rows[0].hubs == [5u32, 6] && rows[0].escort_tree == .Value(.None)
+    assert first.commanders is .Whole(rows) && rows.len() == 1 && rows[0].reference == leader() && rows[0].source == 0 && rows[0].coordination == .Some(8) && rows[0].speed == .Value(.None) && first.read == [2u32]
+    look = collector.timing.Marking.look()
+    let second = family_hour(mut family, hubs_alone(), census, 2, look)
+    assert second.countries == .Same { on: 1 } && second.commanders == .Same { on: 1 } && second.read.is_empty()
+    // The admiral learns something. The country is read along with him and says the same.
+    watch.touch_also(ADMIRAL)
+    look = collector.timing.Marking.look()
+    let third = family_hour(mut family, at_home(30, 9), census, 3, look)
+    assert third.countries == .Same { on: 2 } && third.commanders is .Changed { rows, .. } && rows.len() == 1 && rows[0].coordination == .Some(9) && third.read == [2u32]
+    // Somebody escorts its convoys now. The tree can't be read at once, so it is tried again without a touch.
+    census.escorted = [2]
+    look = collector.timing.Marking.look()
+    let fourth = family_hour(mut family, at_home(30, 9), census, 4, look)
+    assert fourth.countries == .Same { on: 3 } && fourth.read == [2u32]
+    let made = at_home(30, 9)
+    made.definitions([game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY])
+    look = collector.timing.Marking.look()
+    let fifth = family_hour(mut family, made, census, 5, look)
+    assert fifth.countries is .Changed { rows, .. } && rows[0].escort_tree == .Value(.Some([game.values.modifier_breakdown.Node { children: 0, value: 700, name: std.bytes.of_str("Idea") }])) && fifth.commanders == .Same { on: 4 }
+    look = collector.timing.Marking.look()
+    assert family_hour(mut family, hubs_alone(), census, 6, look).read.is_empty()
+    // A country that can't be read costs its table one hour.
+    watch.touch_also(HOME)
+    look = collector.timing.Marking.look()
+    let seventh = family_hour(mut family, hubs_alone(), census, 7, look)
+    assert seventh.countries is .Unavailable(_) && seventh.commanders is .Unavailable(_)
+    look = collector.timing.Marking.look()
+    let eighth = family_hour(mut family, made, census, 8, look)
+    assert eighth.countries is .Whole(rows) && rows.len() == 1 && eighth.commanders is .Whole(admirals) && admirals.len() == 1
+    // Nobody of it is at sea any more.
+    look = collector.timing.Marking.look()
+    let ninth = family_hour(mut family, hubs_alone(), Census.new(), 9, look)
+    assert ninth.countries == .Changed { on: 8, rows: [], gone: [uint.U128.from_u64(2)], kept: [] } && ninth.commanders is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1 && family.kept.is_empty()
+    collector.observe.changes.end([watch])
+}

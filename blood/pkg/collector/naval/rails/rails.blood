@@ -1,0 +1,334 @@
+/// The railways between provinces, and the damaged ones that can't be repaired yet (Rust: `naval_history.rs`, `rail_store.rs`).
+///
+/// **What vouches:** `collector.observe.changes.railways.RAILWAYS`, together with where the game keeps its table of railways and with its list of provinces that wait, which is read at every hour. A province is read when it was
+/// touched, and all that wait are when the time runs down for them.
+///
+/// **It trusts the hooks only as long as nothing speaks against them.** Where the game has another province, another list or another building than the one that is kept, and no hook has told of it, everything from there on is read.
+namespace collector.naval.rails
+
+pub const TABLES: [record.tables.Table; 2] = [.RailCooldowns, .RailEdges]
+pub struct Tables {
+    /// Every row says the hour in which it was read, so in every hour all of them change in that one column.
+    pub cooldowns: collector.projection.Told<record.tables.domains.land.RailCooldownRow>
+    pub edges: collector.projection.Told<record.tables.domains.land.RailEdgeRow>
+}
+
+/// A province with railways, as it was read last. What couldn't be read of it is missing.
+priv struct Railway {
+    place: engine.production.RailLocation
+    building: Option<game.values.railways.RailwayBuildingState>
+    levels: Option<Vec<i32>>
+    pair_count: Option<i32>
+    building_level: Option<Option<i16>>
+    /// The neighbours to which railways lead, and the level of each.
+    edges: Vec<(u32, i32)>
+}
+
+pub struct Rails {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv has_edges: bool
+    /// All provinces with railways, by number.
+    priv known: Vec<Railway>
+    /// Where the game kept its table when they were read, and which provinces waited, by number.
+    priv header: Option<engine.production.RailHeader>
+    priv waiting: Vec<u32>
+    /// Of which something couldn't be read. They are read again.
+    priv unsure: Vec<u32>
+    /// What is kept is as of this look of this world. 0: nothing is kept.
+    priv world: u64
+    priv looked: u32
+    /// What the last `read` has found, until it is told: a walk, or that nobody was touched.
+    priv walk: Option<Walk>
+    priv is_same: bool
+    priv cooldowns: collector.projection.Held<Note>
+    priv edges: collector.projection.Keys
+}
+/// What a walk has read anew. The other provinces stand as they are.
+priv struct Walk {
+    rows: engine.production.RailRows
+    fresh: Vec<Fresh>
+    gone: Vec<u32>
+    outcomes: engine.production.RailwayManagerOutcomes
+    header: Option<engine.production.RailHeader>
+    waiting: Vec<u32>
+    has_waiting: bool
+}
+/// A map recording has no RailEdges.
+pub fn Rails.new(mode: record.file.CaptureMode) -> Rails {
+    Rails {
+        withheld: collector.memory.Withheld.nothing(), has_edges: record.tables.Table.RailEdges.is_recorded_in(mode), known: [], header: .None, waiting: [], unsure: [], world: 0, looked: 0, walk: .None, is_same: false
+        cooldowns: collector.projection.Held.new(), edges: collector.projection.Keys.new()
+    }
+}
+
+/// Behind the closed gate.
+///
+/// **Cost,** while the game waits: in an hour without a touch five reads and the list of the provinces that wait. Otherwise about 100 bytes for each province that was touched, and 16 for each of its railways; of the 64 provinces
+/// around it the head. The first hour, and one in which nobody vouches, read every province with a railway, 64 at a time.
+pub fn Rails.read(mut rails: Rails, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let withheld = std.mem.replace(mut rails.withheld, collector.memory.Withheld.nothing())
+    times.timed(.RailCooldowns, { mut _times => withheld.reading(.RailCooldowns, { => rails.look(at) }) })
+    rails.withheld = move withheld
+}
+priv fn Rails.look(mut rails: Rails, at: collector.projection.At) needs { collector.core.Reading } {
+    let marked: Vec<u32> = []
+    // A province of another world that this one hasn't would never be met, and so never be found gone.
+    if rails.world != at.world { rails.known.clear() }
+    let is_vouched = rails.looked != 0 && rails.world == at.world && !at.is_forced
+    let has_countdown = false
+    if is_vouched {
+        let touched: Vec<u64> = []
+        is_vouched = collector.observe.changes.railways.RAILWAYS.touched(rails.looked, mut touched)
+        for key in touched {
+            if key == collector.observe.changes.railways.COUNTDOWN { has_countdown = true } else if key > std.u32.MAX.to_u64() { is_vouched = false } else { marked.push(key.to_u32()) }
+        }
+    }
+    let waiting: Vec<u32> = []
+    let has_waiting = (try engine.production.RailwayManager.cooldown_list(at.game, mut waiting)).is_ok()
+    waiting.sort()
+    is_vouched = is_vouched && has_waiting
+    for province in rails.unsure { marked.push(province) }
+    if has_countdown {
+        for province in rails.waiting { marked.push(province) }
+        for province in waiting { marked.push(province) }
+    }
+    marked.sort()
+    marked.dedup()
+    is_vouched = is_vouched && (has_countdown || is_explained(rails.waiting, waiting, marked))
+    let header = (try engine.production.RailwayManager.read_header(at.game)).ok()
+    rails.walk = .None
+    rails.is_same = is_vouched && marked.is_empty() && header.is_some() && header == rails.header
+    if rails.is_same {
+        rails.looked = at.look
+        return
+    }
+    let carry = Carry { known: std.mem.take(mut rails.known), marked: move marked, is_trusted: is_vouched, header: rails.header, end: 0, next: 0, planned: [], at: .None, edges: 0, fresh: [], gone: [] }
+    let rows = engine.production.RailRows.new()
+    let outcomes = engine.production.RailwayManager.walk_with_selection_carried(at.game, mut rows, mut carry)
+    let Carry { known, header: seen, fresh, gone, .. } = move carry
+    rails.known = move known
+    // Until it is told, what is kept stands as of the look from before.
+    rails.walk = .Some(Walk { rows: move rows, fresh: move fresh, gone: move gone, outcomes: move outcomes, header: seen, waiting: move waiting, has_waiting })
+}
+
+/// Whether every province that waits now and didn't before, or the other way round, was touched. Both lists rise.
+priv fn is_explained(before: [u32], now: [u32], marked: [u32]) -> bool {
+    let (i, j): (u64, u64) = (0, 0)
+    while i < before.len() || j < now.len() {
+        let province = if j == now.len() || i < before.len() && before[i] <= now[j] { before[i] } else { now[j] }
+        let (from_i, from_j) = (i, j)
+        while i < before.len() && before[i] == province { i += 1 }
+        while j < now.len() && now[j] == province { j += 1 }
+        if i - from_i != j - from_j && !is_in(marked, province) { return false }
+    }
+    true
+}
+priv fn is_in(sorted: [u32], number: u32) -> bool {
+    let at = std.slice.partition_point(sorted) { one => one < number }
+    at < sorted.len() && sorted[at] == number
+}
+
+/// Goes along with the walk and says which provinces needn't be read. It pushes nothing for them: what is known of them stands.
+struct Carry {
+    known: Vec<Railway>
+    /// The provinces that were touched, rising.
+    marked: Vec<u32>
+    /// Whether nothing has spoken against the hooks yet.
+    is_trusted: bool
+    header: Option<engine.production.RailHeader>
+    /// The province behind the batch at hand, and the place in `known` where the batch begins.
+    end: u32
+    next: u64
+    /// The provinces that the game has in this batch.
+    planned: Vec<u32>
+    /// The one at hand.
+    at: Option<engine.production.RailLocation>
+    /// How many railways the walk has pushed.
+    edges: u64
+    fresh: Vec<Fresh>
+    /// Those that have no railways any more.
+    gone: Vec<u32>
+}
+/// A province that was read: its building's row in the lists of the walk, and its railways from `first_edge` up to `last_edge`.
+struct Fresh { place: engine.production.RailLocation, is_whole: bool, building: u64, first_edge: u64, last_edge: u64 }
+
+impl engine.production.RailCarry for Carry {
+    fn tables(mut own: Carry, header: engine.production.RailHeader) {
+        if own.header != .Some(header) { own.is_trusted = false }
+        own.header = .Some(header)
+    }
+    fn push_batch(mut own: Carry, first: u32, count: u32, mut _rows: engine.production.RailRows) -> bool {
+        own.end = first + count
+        if !own.is_trusted { return false }
+        let at = std.slice.partition_point(own.marked) { province => province < first }
+        if at < own.marked.len() && own.marked[at] < own.end { return false }
+        own.pass_batch()
+        true
+    }
+    fn plan(mut own: Carry, location: engine.production.RailLocation) -> (u64, bool) {
+        own.at = .Some(location)
+        own.planned.push(location.province)
+        if !own.is_trusted || is_in(own.marked, location.province) { return (0, false) }
+        let at = own.next
+        while at < own.known.len() && own.known[at].place.province < location.province { at += 1 }
+        let is_held = at < own.known.len() && own.known[at].place == location
+        if !is_held { own.is_trusted = false }
+        (0, is_held)
+    }
+    fn push_held(mut _own: Carry, _token: u64, mut _rows: engine.production.RailRows) { }
+    fn read(mut own: Carry, _token: u64, rows: engine.production.RailRows, place: Option<engine.production.RailInfoRows>) {
+        let .Some(location) = own.at else { return }
+        own.fresh.push(Fresh { place: location, is_whole: place.is_some(), building: rows.buildings.len() - 1, first_edge: own.edges, last_edge: rows.edges.len() })
+        own.edges = rows.edges.len()
+    }
+    fn end_batch(mut own: Carry) {
+        let seen: u64 = 0
+        for at in own.next..own.known.len() {
+            let province = own.known[at].place.province
+            if province >= own.end { break }
+            while seen < own.planned.len() && own.planned[seen] < province { seen += 1 }
+            if seen < own.planned.len() && own.planned[seen] == province { continue }
+            own.gone.push(province)
+            if !is_in(own.marked, province) { own.is_trusted = false }
+        }
+        own.pass_batch()
+        own.planned.clear()
+    }
+}
+priv fn Carry.pass_batch(mut own: Carry) { while own.next < own.known.len() && own.known[own.next].place.province < own.end { own.next += 1 } }
+
+/// Puts what was read into what is known. Answers the provinces whose railways are other ones now.
+priv fn Rails.take_in(mut rails: Rails, walk: Walk) -> Vec<u32> {
+    let changed: Vec<u32> = []
+    if !walk.gone.is_empty() {
+        rails.known.retain { one => !is_in(walk.gone, one.place.province) }
+        for province in walk.gone { changed.push(province) }
+    }
+    rails.unsure.clear()
+    for one in walk.fresh {
+        let province = one.place.province
+        if !one.is_whole { rails.unsure.push(province) }
+        let railway = railway_of(one, walk.rows)
+        let at = std.slice.partition_point(rails.known) { known => known.place.province < province }
+        if at < rails.known.len() && rails.known[at].place.province == province {
+            if rails.known[at].edges != railway.edges { changed.push(province) }
+            rails.known[at] = move railway
+        } else {
+            changed.push(province)
+            // The place lies inside or right behind the last one.
+            if at == rails.known.len() { rails.known.push(move railway) } else { rails.known.insert(at, move railway) catch { std.NotFound { .. } => continue } }
+        }
+    }
+    changed
+}
+priv fn railway_of(one: Fresh, rows: engine.production.RailRows) -> Railway {
+    // Where the railways of one province can't be read, the walk has none of any.
+    let edges: Vec<(u32, i32)> = if one.last_edge <= rows.edges.len() { [(edge.to_province, edge.level) for edge in rows.edges[one.first_edge..one.last_edge]] } else { [] }
+    let row: view engine.production.RailwayBuildingRow = rows.buildings[one.building]
+    let building: Option<game.values.railways.RailwayBuildingState> = if row.building is .Ok(state) { state } else { .None }
+    let levels: Option<Vec<i32>> = if row.selection.levels is .Ok(span) { .Some(rows.levels[span.first..span.first + span.len].to_vec()) } else { .None }
+    let pair_count: Option<i32> = if row.selection.pair_count is .Ok(count) { .Some(count) } else { .None }
+    let building_level: Option<Option<i16>> = if row.selection.building_level is .Ok(level) { level } else { .None }
+    Railway { place: one.place, building, levels: move levels, pair_count, building_level, edges: move edges }
+}
+
+/// What a row says besides its levels, which go into the record.
+@derive(Copy, Eq)
+priv struct Note { cooldown: i32, is_bound: bool, building: Option<game.values.railways.RailwayBuildingState>, has_levels: bool, pair_count: Option<i32>, building_level: Option<Option<i16>>, hour: i32 }
+/// All columns but the one that says the hour.
+priv const ALL_BUT_HOUR: u64 = 0b10111
+
+priv fn note_railway(one: Railway, hour: i32, mut record: collector.projection.Record) -> (uint.U128, Option<Note>) {
+    if one.levels is .Some(levels) { for level in levels { record.number(level.to_u64()) } }
+    let note = Note { cooldown: one.place.cooldown ?? 0, is_bound: engine.production.ProvinceRailwayInfo.building_bound(one.place.identity), building: one.building, has_levels: one.levels.is_some(), pair_count: one.pair_count, building_level: one.building_level, hour }
+    (uint.U128.from_u64(one.place.province.to_u64()), .Some(note))
+}
+priv fn cooldown_row(one: Railway, hour: i32, kept: u64) -> record.tables.domains.land.RailCooldownRow {
+    let building: Option<game.values.railways.RailwayBuildingState> = .None
+    let selection: Option<record.tables.base.RailwaySelectionInputs> = .None
+    if kept == 0 {
+        building = one.building
+        selection = .Some(record.tables.base.RailwaySelectionInputs { levels: one.levels.clone(), pair_count: one.pair_count, building_level: one.building_level })
+    }
+    record.tables.domains.land.RailCooldownRow {
+        province: one.place.province, cooldown_ticks: one.place.cooldown ?? 0, building: .Value(building), selection: .Value(move selection), selection_hour: .Value(.Some(hour))
+        building_bound: .Value(.Some(engine.production.ProvinceRailwayInfo.building_bound(one.place.identity)))
+    }
+}
+priv fn Railway.push_edges(one: Railway, mut rows: Vec<record.tables.domains.land.RailEdgeRow>) { for (to, level) in one.edges { rows.push(record.tables.domains.land.RailEdgeRow { r#from: one.place.province, to, level }) } }
+
+/// The gate is open again. Of the railways only the provinces that were read are looked at. The cooldowns are gone through, for all of them change in one column.
+pub fn Rails.tell(mut rails: Rails, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    let changed: Vec<u32> = []
+    let no_cooldowns: Option<str> = .None
+    let no_edges: Option<str> = .None
+    let walked = std.mem.replace(mut rails.walk, .None)
+    if walked is .Some(walk) {
+        no_cooldowns = why_not(walk.outcomes.provinces)
+        no_edges = why_not(walk.outcomes.edges)
+        // A walk that broke off has nothing in its lists.
+        let has_rows = walk.outcomes.buildings is .Rows(_)
+        if has_rows { changed = rails.take_in(walk) }
+        // After an hour that lacks something all is read again, as in Rust.
+        rails.looked = if has_rows && no_cooldowns.is_none() && no_edges.is_none() { at.look } else { 0 }
+        rails.world = at.world
+        rails.header = if walk.has_waiting { walk.header } else { .None }
+        rails.waiting = walk.waiting.clone()
+    } else if !rails.is_same {
+        no_cooldowns = .Some(NOT_READ.clone())
+        no_edges = .Some(NOT_READ.clone())
+    }
+    rails.is_same = false
+    let cooldowns = times.timed(.RailCooldowns, { mut _times => rails.tell_cooldowns(stretch.at(.RailCooldowns, at.hour), at.is_forced, no_cooldowns) })
+    let edges: collector.projection.Told<record.tables.domains.land.RailEdgeRow> = if rails.has_edges { times.timed(.RailEdges, { mut _times => rails.tell_edges(stretch.at(.RailEdges, at.hour), at.is_forced, changed, no_edges) }) } else { .NotRead }
+    Tables { cooldowns: move cooldowns, edges: move edges }
+}
+priv const NOT_READ: str = "rail province slots unreadable"
+priv fn why_not(outcome: engine.memory.Outcome) -> Option<str> { if outcome is .Unavailable(why) { .Some(why.clone()) } else { .None } }
+
+priv fn Rails.tell_cooldowns(mut rails: Rails, moment: collector.projection.Moment, is_forced: bool, why: Option<str>) -> collector.projection.Told<record.tables.domains.land.RailCooldownRow> {
+    if why is .Some(words) { return rails.cooldowns.missed(.RailCooldowns, moment, is_forced, words) }
+    // Both lie side by side in one struct, and the closures look at the one while the other changes.
+    let known = std.mem.take(mut rails.known)
+    let told = rails.cooldowns.tell_masked(moment, .Rows(known.len()), known, { one, mut record => note_railway(one, moment.hour, mut record) }, { before, now, is_same => if is_same && before == (Note { hour: before.hour, ..now }) { ALL_BUT_HOUR } else { 0 } }, { one, kept => cooldown_row(one, moment.hour, kept) })
+    rails.known = move known
+    told
+}
+priv fn Rails.tell_edges(mut rails: Rails, moment: collector.projection.Moment, is_forced: bool, changed: [u32], why: Option<str>) -> collector.projection.Told<record.tables.domains.land.RailEdgeRow> {
+    if why is .Some(words) { return rails.edges.missed(.RailEdges, moment, is_forced, words) }
+    let rows: Vec<record.tables.domains.land.RailEdgeRow> = []
+    if !rails.edges.stands(moment) {
+        for one in rails.known { one.push_edges(mut rows) }
+        let count = rows.len()
+        return rails.edges.tell_whole(moment, .Rows(count), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for province in changed {
+        covers.push(collector.projection.Range.from_owner<record.tables.domains.land.RailEdgeRow>(province))
+        let at = std.slice.partition_point(rails.known) { known => known.place.province < province }
+        if at < rails.known.len() && rails.known[at].place.province == province { rails.known[at].push_edges(mut rows) }
+    }
+    rails.edges.tell(moment, covers, move rows)
+}
+
+pub fn Rails.missed(mut rails: Rails, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    rails.walk = .None
+    rails.is_same = false
+    let cooldowns = rails.cooldowns.missed(.RailCooldowns, stretch.at(.RailCooldowns, at.hour), at.is_forced, why)
+    let edges: collector.projection.Told<record.tables.domains.land.RailEdgeRow> = if rails.has_edges { rails.edges.missed(.RailEdges, stretch.at(.RailEdges, at.hour), at.is_forced, why) } else { .NotRead }
+    Tables { cooldowns: move cooldowns, edges: move edges }
+}
+/// What was read stands as of its look, whatever became of the frame, so there is nothing to do.
+pub fn Rails.settled(mut rails: Rails) { let _ = rails }
+pub fn Rails.forget(mut rails: Rails) {
+    rails.known.clear()
+    rails.header = .None
+    rails.waiting.clear()
+    rails.unsure.clear()
+    rails.looked = 0
+    rails.walk = .None
+    rails.is_same = false
+    rails.cooldowns.forget()
+    rails.edges.forget()
+}
