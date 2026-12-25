@@ -1,5 +1,6 @@
 Unit W5: pkg/widget/breakdown, pkg/widget/matrix, pkg/widget/lanes, and what they share in pkg/widget/heat; cuts, dates, lists and told in pkg/widget/family
 commit       bac6fb91b1 on blood/W5, with the joined branch as of a61bb3884d in it; what follows it changes a comment, a test, parity/W5.toml and this file.
+             Merged again afterwards with 49c4bfd6cd (V1, V2, G1): in what widgets stand on, that merge only took a second type for pictures out of draw/icons, which no widget used
              A build of the state with that comment has another checksum; it was compared on the set without AGAIN as well: 6 of 6 parts, 9341453 lines, 0 differ
 reference    the crates of the same commit, with w5-reference and w5-models laid in and the named faults repaired by blood/apps/parity/W5/reference.py
 compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are those that ship (--final: an empty store, ThinLTO)

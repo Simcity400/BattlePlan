@@ -7,42 +7,42 @@ compare = "python blood/apps/parity/W5/compare.py OUT"
 inputs = "all that is made up, chosen and done to a widget lies in OUT/PART.given, written by the Rust side, which hands it to the app's own Panel. A frame goes as in the app (dashboard-engine/src/page.rs, Task::run): the inputs, a build where one is due, the step, and only then is it looked at. Both sides run on the same system, because the C library of Wine rounds logarithms of 32 bits otherwise than that of Windows"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "breakdowns"
 what = "widget.breakdown: 300 made-up widgets in its three forms (bar with a list, ring, mosaic), with parts of parts down to the fourth level, others that are opened, a rest, figures below zero, not recorded or known in part, counts, details and tables of details, legends, hidden parts, held and saved places, each through four to seven steps in tiles from 120 by 70 to 820 by 520 and on pages up to 2600 by 1300; data of the same hour, of the next, of a day and of months later, both colour schemes, zoom, names off, pictures that come; between them pointer, clicks, presses that are held, wheel and keys. Every mark, clip, spoken node, fact for scripts, hover card, foot and answer after every frame, with fades and what moves on its way; 933,064 lines"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "matrices"
 what = "widget.matrix: the same for 300 matrices with scales up, around a middle and of categories, legends, totals, what lies outside, followed rows, more rows than fit, rows and columns dragged with the mouse, orders of the user's own, cells opened and set as the subject of a page; 2,116,614 lines"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "cells"
 what = "widget.matrix with widget.breakdown: 200 matrices whose cells all have parts, walked with the keys, opened and left again; 932,115 lines"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "lanes"
 what = "widget.lanes: the same for 300 widgets with none to 30 lanes and headings, up to 60 runs in each of figures, categories and shares, scores of two sides, gaps of the recording, all three scales, hidden categories, lanes in another order, dragged, opened and set as the subject of a page; 1,701,410 lines"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "held-lanes"
 what = "widget.lanes: 300 others in which most inputs take a lane by its name, move it far or by a few pixels, put it down, lose the pointer or turn the wheel meanwhile, at zooms from 0.8 to 1.5; 1,745,513 lines"
 
 [[case]]
-kind = "vectors"
+kind = "marks"
 part = "held-matrices"
 what = "widget.matrix: the same with the heads of rows and columns; 1,912,737 lines"
 
 [[case]]
-kind = "recording"
+kind = "marks"
 part = "views"
 what = "all 44 views that these families draw (31 breakdowns, 6 matrices, 7 lanes), read from the recording long8 at six hours through the page of the Rust app; 264 widgets in three sizes and both colour schemes, driven like the made-up ones; 1,863,805 lines"
 
 [[case]]
-kind = "recording"
+kind = "marks"
 part = "views-uk8"
 what = "the 41 of these views that the recording uk8 holds (another country, a mod): the same, 246 widgets; 2,044,195 lines"
 
