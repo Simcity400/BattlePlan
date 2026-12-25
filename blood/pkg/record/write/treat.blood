@@ -20,6 +20,8 @@ pub struct Treated {
     pub left_out: u64
     /// Whether its sections are laid out for reading. When that takes too much they stay as they are and are only packed.
     pub is_laid_out: bool
+    /// How many tables of that kind were damaged in the recording and are not in the file: whoever knows them works them out again.
+    pub damaged: u64 = 0
 }
 
 /// New states may take this many hundredths. When they would take more, each must pay off twice as much, at most this many times
@@ -140,6 +142,8 @@ struct Treatment {
     forms: Vec<Option<u16>>
     /// The tables that were found, new ones and those that the recording has. They get their place at the end.
     findings: Vec<PressedTable>
+    /// Those that the recording has and nobody can read.
+    damaged: Vec<LeftOut>
     /// What each run takes as the Rust app packs it. Empty as long as nobody knows.
     plain: Vec<u64>
     /// The same for everything beside the runs, the end of the file with it, and what others added there.
@@ -157,7 +161,7 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     for (name, _) in named { replaced.push(name.clone()) }
     let others = writer.copy_beside(container, replaced, mut tightener.unpacker, stop)?
     for (name, body) in named { others += writer.put_small(name, body, mut tightener, stop)? }
-    let work = Treatment { forms: [], findings: [], plain: [], beside: writer.len() - others, others, end: 0 }
+    let work = Treatment { forms: [], findings: [], damaged: [], plain: [], beside: writer.len() - others, others, end: 0 }
     // Whoever asks the pass to do away with a table names its form. One that comes in another version does the same.
     let gone: Vec<str> = []
     for name in outdated { gone.push(name.clone()) }
@@ -179,7 +183,7 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     writer.put_named(LAYOUT_NAME, mark.encode())?
     writer.mark_tight(origin)?
     writer.commit()?
-    Treated { after: writer.len(), found: bytes_of(work.findings), ..treated }
+    Treated { after: writer.len(), found: bytes_of(work.findings), damaged: work.damaged.len(), ..treated }
 }
 
 /// Writes a section beside the runs, packed as small as it gets. Returns what it takes.
@@ -192,7 +196,8 @@ priv fn Writer.put_small(mut writer: Writer, name: str, body: [u8], mut tightene
     extent.stored.to_u64()
 }
 
-/// Packs the tables that were found, and those of the recording that none of them replaces.
+/// Packs the tables that were found, and those of the recording that none of them replaces. One that is damaged is left out and noted: it can
+/// be worked out again, and in the way it would keep the recording from ever being treated.
 priv fn Writer.gather_findings(mut writer: Writer, container: record.file.Container, found: [FoundTable], mut work: Treatment, mut tightener: Tightener, stop: Stop) needs { Writing } fails { NotWritten } {
     for table in found {
         stop.check()?
@@ -206,7 +211,13 @@ priv fn Writer.gather_findings(mut writer: Writer, container: record.file.Contai
         for held in directory.tables {
             let .Some(form) = own_finding(container, held.table, work.forms) else { continue }
             if found.any({ table => table.run == run.run && table.name == form.name }) { continue }
-            if kept_found(container, held, run.run, form, is_packed, mut tightener.presses, mut tightener.unpacker, stop)? is .Some(kept) { work.findings.push(kept.clone()) }
+            let kept = try kept_found(container, held, run.run, form, is_packed, mut tightener.presses, mut tightener.unpacker, stop)
+            match move kept {
+                .Ok(.Some(table)) => work.findings.push(table.clone())
+                .Ok(.None) => ()
+                .Err(.Held(.Damaged { .. })) => work.damaged.push(LeftOut { run: run.run, name: form.name.clone(), version: form.version })
+                .Err(why) => fail why
+            }
         }
     }
 }
@@ -354,11 +365,11 @@ priv const GONE: u16 = std.u16.MAX
 
 priv fn new_form(forms: [Option<u16>], id: u16) -> u16 { if id.to_u64() < forms.len() { forms[id.to_u64()] ?? GONE } else { GONE } }
 
-/// Whether the table of this form is among the ones that were found.
+/// Whether the table of this form is among the ones that were found, or damaged: then it is not laid out with the others.
 priv fn is_apart(container: record.file.Container, work: Treatment, run: u32, id: u16) -> bool {
     if id.to_u64() >= container.root.forms.len() { return false }
     let form = container.root.forms[id.to_u64()]
-    is_finding(form) && work.findings.any({ table => table.run == run && table.name == form.name })
+    is_finding(form) && (work.findings.any({ table => table.run == run && table.name == form.name }) || work.damaged.any({ table => table.run == run && table.name == form.name }))
 }
 
 priv fn plan_runs(container: record.file.Container, work: Treatment, kappa: u64, mut tightener: Tightener, stop: Stop) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
