@@ -28,6 +28,8 @@ pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str nee
         if line.way == .After { check_place(file.program, layout, .Inside, line.jump)? }
         natives.push(line.jump)
     }
+    for native in READ_FROM { natives.push(native) }
+    for native in exe.registries.native_reader_places() { natives.push(native) }
     for (_, name, number) in CLASSES { if table_of_class(file, name, number).is_none() { fail invalid("no class $name has a table number $number") } }
     natives.sort()
     natives.dedup()

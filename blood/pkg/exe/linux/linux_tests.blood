@@ -13,6 +13,18 @@ test "the later build has pieces of its code further on, and its data in the sam
     assert Layout.of(changed).is_none() && (try Layout.of_file(exe.synthetic_elf.Synthetic.new().read()?, changed)).is_err()
 }
 
+test "in a build that nobody knows a place moves with the piece that holds it or with both beside it" {
+    let pieces: Vec<Piece> = [Piece { from: 0x5171c0, to: 0x5171c0, at: 0x5171c0 }, Piece { from: 0x600000, to: 0x600100, at: 0x600000 }, Piece { from: 0x700000, to: 0x700100, at: 0x700040 }
+        Piece { from: 0x368effe, to: 0x368effe, at: 0x368f03e }]
+    let layout = Layout.Other(pieces)
+    assert layout.address(0x550000) == 0x550000 && layout.address(0x6000ff) == 0x6000ff && layout.address(0x700010) == 0x700050 && layout.address(0x800000) == 0x800040
+    // Something between the two pieces got longer, and nobody knows where.
+    assert layout.address(0x650000) == NOWHERE && layout.span(0x600000, 0x650000).0 == NOWHERE && layout.span(0x700000, 0x800000) == (0x700040, 0x800040)
+    assert layout.address(0x3690000) == 0x3690000
+    for place in [0x5171c0u32, 0x6000ff, 0x700010, 0x800000, 0x3690000] { assert layout.first(layout.address(place)) == place }
+    assert layout.first(0x650000) == NOWHERE && Layout.Hotfix.first(0xa376d0) == 0xa376a0 && Layout.Hotfix.first(0xa3769f) == 0xa3769f
+}
+
 test "the program is the one for Windows if both are there" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("game")?

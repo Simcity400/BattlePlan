@@ -14,7 +14,7 @@ priv struct Finder {
 
 /// For the places `natives` of 1.20.2.0. No other can be asked for in an unknown build.
 priv fn finder_for(program: exe.program.Program, layout: Option<Layout>, natives: [u32]) -> Finder {
-    let finder = Finder { layout, starts: Map.new() }
+    let finder = Finder { layout: layout.clone(), starts: Map.new() }
     if layout.is_some() { return finder }
     let wanted: Set<(u32, u64)> = Set.new()
     for native in natives {
