@@ -105,6 +105,12 @@ priv fn part_of(text: str, from: str, to: str) -> str {
     rest[..length].clone()
 }
 
+/// `UNITS, scale: SCALE`
+priv fn fixed_of(text: str) -> Option<value.number.Fixed> {
+    let units = (try std.num.parse_i64(part_of("<$text", "<", ", scale: "))).ok()?
+    let scale = (try std.num.parse_u32(part_of("$text>", ", scale: ", ">"))).ok()?
+    (try value.number.Fixed.from_i64(units, scale.to_u8())).ok()
+}
 /// Questions without an answer in the image.
 pub shareable service Unanswered { fn told() -> Vec<str> }
 
@@ -244,7 +250,7 @@ pub layer Pictured(move image: Image): facts.kit.Content, Unanswered {
             .Err(why) => .Err(why)
             .Ok(held) => {
                 let .Some(decision) = inside(held, "Some(Decision ") else { return .Ok(.None) }
-                .Ok(.Some(facts.kit.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true" }))
+                .Ok(.Some(facts.kit.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: Some(Fixed { units: ", " })")) }))
             }
         }
     }

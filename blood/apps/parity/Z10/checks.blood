@@ -202,11 +202,11 @@ fn spend(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, s
     let names = facts.kit.Names.of(0, 0)
     for at in 0..asked.count {
         let hour = first + game.number.rem_euclid_i32(asked.from - first + at * asked.stride, last - first + 1)
-        opened.answers(line, hour, datasets, mut given) catch { why => fail Failed { message: why.text() } }
+        opened.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail Failed { message: why.text() } }
         let count = given.of[0].answer.keys.len()
         if version != given.of[0].answer.version || !names.held.holds(hour) {
             let shown: Vec<u32> = [row.to_u32() for row in 0..std.num.min(count, ROWS_SHOWN)]
-            names = opened.names(line, given.of[0], shown) catch { why => fail Failed { message: why.text() } }
+            names = opened.names(line, mut given, 0, shown) catch { why => fail Failed { message: why.text() } }
             version = given.of[0].answer.version
             made += 1
         }

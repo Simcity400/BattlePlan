@@ -1,0 +1,118 @@
+/// The kinds of battalions and companies as each country has them. The save has none of their numbers, so only what must be there is checked.
+namespace oracle.rest.military
+
+/// Where the kinds stand in the table, by the country's tag and the kind's name, and those that hold for everybody.
+priv struct Designs { own: std.BTreeMap<Vec<u8>, std.BTreeMap<Vec<u8>, u64>>, global: std.BTreeMap<Vec<u8>, u64> }
+priv fn Designs.of(rows: [record.tables.domains.economy.SubunitDesignRow], countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) -> Designs fails { record.Invalid } {
+    let designs = Designs { own: std.BTreeMap.new(), global: std.BTreeMap.new() }
+    for at in 0..rows.len() {
+        let .Some(name) = tokens.word(rows[at].token) else {
+            report.difference("sub-unit design ${rows[at].r#scope}:${rows[at].token}", rows[at].token, "unresolved in the recorded lexical dictionary")
+            continue
+        }
+        if rows[at].r#scope == record.tables.domains.economy.SubunitDesignRow.GLOBAL {
+            designs.global.insert(name.to_owned(), at)
+            continue
+        }
+        let tag = countries.required_tag(rows[at].r#scope)?
+        let known = designs.own.remove(tag) ?? std.BTreeMap.new()
+        known.insert(name.to_owned(), at)
+        designs.own.insert(tag.to_owned(), known)
+    }
+    designs
+}
+/// What a country's designer adds to the costs, by the country and the key. Nothing for a recording without them.
+priv struct Extras { rows: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid> }
+/// Whether the number could be read. Nothing when the table doesn't have it.
+priv fn Extras.is_read(extras: Extras, country: u32, key: u32) -> Option<bool> {
+    let rows = record.derive.kept(extras.rows) catch { _ => return .None }
+    let wanted = country.to_u64() << 32 | key.to_u64()
+    if oracle.found(rows.len(), { at => rows[at].country.to_u64() << 32 | rows[at].modifier.to_u64() }, wanted) is .Some(at) { .Some(rows[at].failure == 0) } else { .None }
+}
+
+fn check_designs(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical tokens")?
+    let rows: Vec<record.tables.domains.economy.SubunitDesignRow> = captured.frame.complete()?
+    if !report.refresh_is_current(.SubunitDesigns, captured.frame.hour) {
+        report.limitation(record.tables.STAGGER_LIMITATION, "SubunitDesigns")
+        return
+    }
+    let designs = Designs.of(rows, countries, tokens, mut report)?
+    let extras = Extras { rows: try captured.frame.complete() }
+    let compared: u64 = 0
+    let heights: std.BTreeSet<u32> = std.BTreeSet.new()
+    save.division_templates.for_each { _, template =>
+        let country = oracle.text_of(template.country)
+        template.composition.for_each { _, unit =>
+            compared += 1
+            let own: Option<u64> = if designs.own.get_view(template.country) is .Some(known) { known.get_cloned(unit) } else { .None }
+            check_design("division template ${template.template} of $country sub-unit ${oracle.text_of(unit)}", country, rows, own, designs.global.get_cloned(unit), extras, mut heights, mut report)
+        }
+    }
+    report.compared("SubunitDesigns", compared)
+    report.limitation("the save holds no sub-unit stats, adjusters or country modifiers, so every saved template's sub-unit is checked for a recorded stat block, adjusters for every terrain the global definition has, an edit cost key and its country's readable designer modifiers, not for their values", "SubunitDesigns")
+}
+/// One battalion or company of a template. `own` and `global` are the places of its kind in the table; `heights` collects the countries whose
+/// limit of a division's size was looked at.
+priv fn check_design(label: str, country: str, rows: [record.tables.domains.economy.SubunitDesignRow], own: Option<u64>, global: Option<u64>, extras: Extras, mut heights: std.BTreeSet<u32>, mut report: oracle.Report) {
+    let used = own
+    if used.is_none() { used = global }
+    let .Some(at) = used else {
+        report.difference(label, "no recorded stat block", "the country's own stat block or the global definition")
+        return
+    }
+    if oracle.read_of(rows[at].adjusters) is .Some(adjusters) {
+        if global is .Some(general) && oracle.read_of(rows[general].adjusters) is .Some(others) && adjusters.terrain.len() != others.terrain.len() {
+            report.difference("$label.adjusters", "${adjusters.terrain.len()} terrain adjusters", "${others.terrain.len()}, the global definition's")
+        }
+    } else { report.difference("$label.adjusters", "not recorded", "the sub-unit's own night, fort, river, amphibious, snow and terrain adjusters") }
+    let .Value(key) = rows[at].cost_modifier else {
+        report.difference("$label.edit_cost_modifier", "not recorded", "the sub-unit's edit cost key")
+        return
+    }
+    let .Some(mine) = own else { return }
+    if global is .Some(general) && rows[mine].cost_modifier != rows[general].cost_modifier {
+        report.difference("$label.edit_cost_modifier", oracle.debugged(rows[mine].cost_modifier), "${oracle.debugged(rows[general].cost_modifier)}, the global definition's")
+    }
+    if extras.rows.is_err() { return }
+    let owner = rows[mine].r#scope
+    if heights.insert(owner) && extras.is_read(owner, record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT) != .Some(true) {
+        report.difference("country $country.brigade_height", "absent or unreadable", "every country's division brigade height modifier")
+    }
+    if extras.is_read(owner, key) == .Some(false) { report.difference("$label.edit_cost_factor", "unreadable", "the country's design cost modifier for the sub-unit") }
+}
+
+priv fn design(country: u32, token: u32, key: u32) -> record.tables.domains.economy.SubunitDesignRow {
+    let row: record.tables.domains.economy.SubunitDesignRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.r#scope = country
+    row.token = token
+    row.cost_modifier = .Value(key)
+    row
+}
+test "a country's own kind goes before everybody's" {
+    let rows = [design(0, 5, 40), design(3, 5, 41)]
+    let report = oracle.Report.new(.None)
+    let heights: std.BTreeSet<u32> = std.BTreeSet.new()
+    let extras = Extras { rows: .Err(oracle.invalid("x")) }
+    check_design("x", "GER", rows, .None, .Some(0), extras, mut heights, mut report)
+    assert report.differences.is_empty()
+    check_design("x", "GER", rows, .Some(1), .Some(0), extras, mut heights, mut report)
+    check_design("x", "GER", rows, .None, .None, extras, mut heights, mut report)
+    assert report.differences == ["x.edit_cost_modifier: replay \"Value(41)\", save \"Value(40), the global definition's\"", "x: replay \"no recorded stat block\", save \"the country's own stat block or the global definition\""]
+}
+test "the size of a country's divisions is asked once" {
+    let rows = [design(3, 5, 41)]
+    let unread: record.tables.domains.economy.DesignCountryModifierRow = record.rows.Row.blank(uint.U128.ZERO)
+    unread.country = 3
+    unread.modifier = 41
+    unread.failure = 1
+    let report = oracle.Report.new(.None)
+    let heights: std.BTreeSet<u32> = std.BTreeSet.new()
+    let extras = Extras { rows: .Ok([unread]) }
+    check_design("x", "GER", rows, .Some(0), .None, extras, mut heights, mut report)
+    check_design("y", "GER", rows, .Some(0), .None, extras, mut heights, mut report)
+    let missing = "save \"every country's division brigade height modifier\""
+    let cost = "edit_cost_factor: replay \"unreadable\", save \"the country's design cost modifier for the sub-unit\""
+    assert report.differences == ["country GER.brigade_height: replay \"absent or unreadable\", $missing", "x.$cost", "y.$cost"]
+}

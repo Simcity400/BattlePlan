@@ -80,11 +80,17 @@ priv fn Tables.read_due(mut tables: Tables, on: record.file.Recording, kept: rec
             if table.fields.is_empty() {
                 let place = tables.place(table.table)
                 tables.held[place] = TableAt { stood: no_hour(at.hour), ..TableAt.nothing(table.table, .Unavailable) }
-            }
+            } else { tables.empty_column(field) }
         }
     }
     tables.turn_to(wanted)
     read
+}
+/// A column that cannot be read says of every row that nothing was recorded. Its table stands as not available for whoever reads it, but
+/// somebody may ask it all the same.
+priv fn Tables.empty_column(mut tables: Tables, field: Field) {
+    let place = tables.place(field.table)
+    if tables.held[place].has_cells() { let rows = tables.held[place].keys.len(); tables.held[place].put(field, record.file.Plane.unrecorded(field.kind(), rows)) }
 }
 /// Reads some columns and puts them in their places. Returns the wishes of which something is damaged.
 priv fn Tables.read_wished(mut tables: Tables, on: record.file.Recording, kept: record.hour.Kept, wished: [Wanted], at: record.file.RunHour) -> Vec<Wanted> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
@@ -130,7 +136,7 @@ priv fn Tables.find_start(mut tables: Tables, on: record.file.Recording, kept: r
     let before = Tables.none()
     let _ = before.read_due(on, kept, wanted([CAMPAIGN_START]), record.file.RunHour { run: at.run, hour })?
     let campaign: view TableAt = before.at(CAMPAIGN)
-    if campaign.find(0, 0) is .Some(row) { tables.start = campaign.small_number(CAMPAIGN_START, row) }
+    if campaign.complete() && campaign.find(0, 0) is .Some(row) { tables.start = campaign.small_number(CAMPAIGN_START, row) }
     if before.lacks([CAMPAIGN_START]) && !tables.lacks([CAMPAIGN_START]) { tables.lost.push(Lost { field: CAMPAIGN_START, again: true }) }
 }
 /// For what is to be looked at again when it is asked the next time, also at the same hour.
@@ -190,14 +196,14 @@ priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Want
 }
 /// Puts columns that were read in their places. A column that the run does not declare, because the recorder that wrote it did not
 /// know it yet, is there with every cell not recorded: the rest of the table counts all the same. Returns those of another kind than
-/// the app knows; they get no place.
+/// the app knows; every cell of them is not recorded either.
 fn TableAt.take_columns(mut table: TableAt, directory: record.file.TableDirectory, wished: Wanted, move columns: Vec<record.file.Plane>) -> Vec<Field> {
     let strange: Vec<Field> = []
     let next: u64 = 0
     for column in move columns {
         let field = wished.fields[next]
         next += 1
-        if directory.column(.Value(field.column)) is .None { table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else if column.kind != field.kind() { strange.push(field) } else { table.put(field, move column) }
+        if directory.column(.Value(field.column)) is .None { table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else if column.kind != field.kind() { strange.push(field); table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else { table.put(field, move column) }
     }
     strange
 }

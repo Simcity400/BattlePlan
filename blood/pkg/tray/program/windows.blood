@@ -1,0 +1,112 @@
+/// What only this program asks of Windows: whether it starts at sign-in, whether another program would end it, whether a game has the screen for itself. None of it in a frame.
+namespace tray.program
+
+pub shareable extern service Native {
+    @target(os = "windows") fn registry(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, mut kind: u32, @ptr mut data: [u8], mut bytes: u32) -> i32 = "RegGetValueW"
+    @target(os = "windows") fn set_registry(key: i64, @ptr path: [u16], @ptr name: [u16], kind: u32, @ptr data: [u8], bytes: u32) -> i32 = "RegSetKeyValueW"
+    @target(os = "windows") fn delete_registry(key: i64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    @target(os = "windows") fn this_process() -> u64 = "GetCurrentProcess"
+    @target(os = "windows") fn in_job(process: u64, job: u64, mut is_held: i32) -> i32 = "IsProcessInJob"
+    @target(os = "windows") fn attach_console(process: u32) -> i32 = "AttachConsole"
+    /// `QUERY_USER_NOTIFICATION_STATE`; 0 or more when it could be told.
+    @target(os = "windows") fn occupation(mut state: i32) -> i32 = "SHQueryUserNotificationState"
+    @target(os = "windows") fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
+    @target(os = "windows") fn end_program(code: u32) = "ExitProcess"
+}
+
+/// `HKEY_CURRENT_USER`.
+priv const PERSON: i64 = -2_147_483_647
+/// `RRF_RT_ANY | RRF_NOEXPAND`: every kind, as it stands there.
+priv const AS_IT_STANDS: u32 = 0xffff | 0x1000_0000
+priv const A_TEXT: u32 = 1
+priv const NOT_FOUND: i32 = 2
+priv const MORE_DATA: i32 = 234
+
+/// A value of the registry as it stands there, so that it can be put back as it was.
+@derive(Eq)
+struct RunValue { kind: u32, data: Vec<u8> }
+/// `REG_SZ` with the zero at its end.
+priv fn RunValue.of(command: str) -> RunValue {
+    let data: Vec<u8> = []
+    for unit in window.win32.wide(command) { data.push((unit & 0xff).to_u8()); data.push((unit >> 8).to_u8()) }
+    RunValue { kind: A_TEXT, data }
+}
+
+/// What starts the recorder when somebody signs in, or nothing.
+priv fn run_value() -> Option<RunValue> needs { Native, sys.errors.Native } fails { tray.state.Fault } {
+    if !(std.os.target() is .Windows) { return .None }
+    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(RUN_VALUE))
+    let room: u64 = 1024
+    loop {
+        let data: Vec<u8> = Vec.filled(room, 0u8)
+        let (kind, bytes): (u32, u32) = (0, room.to_u32())
+        let code = Native.registry(PERSON, path, name, AS_IT_STANDS, mut kind, mut data, mut bytes)
+        if code == NOT_FOUND { return .None }
+        // Somebody may write a longer one between two calls.
+        if code == MORE_DATA { room = std.num.max(room * 2, bytes.to_u64()); continue }
+        if code != 0 { fail tray.state.Fault { cause: .Unknown, details: .Some("Start with Windows couldn\u{2019}t be read: ${sys.errors.text(code.to_u32())}") } }
+        data.truncate(bytes.to_u64())
+        return .Some(RunValue { kind, data })
+    }
+}
+priv fn write_run_value(value: Option<RunValue>) needs { Native, sys.errors.Native } fails { tray.state.Fault } {
+    if !(std.os.target() is .Windows) { fail tray.state.Fault { cause: .Unknown, details: .Some("Only Windows starts programs this way.") } }
+    let (path, name) = (window.win32.wide(RUN_KEY), window.win32.wide(RUN_VALUE))
+    let code: i32 = if value is .Some(own) { Native.set_registry(PERSON, path, name, own.kind, own.data, own.data.len().to_u32()) } else {
+        let removed = Native.delete_registry(PERSON, path, name)
+        if removed == NOT_FOUND { 0 } else { removed }
+    }
+    if code != 0 { fail tray.state.Fault { cause: .Unknown, details: .Some("Start with Windows couldn\u{2019}t be changed: ${sys.errors.text(code.to_u32())}") } }
+}
+fn starts_with_windows() -> bool needs { Native, sys.errors.Native } fails { tray.state.Fault } { run_value()?.is_some() }
+priv fn own_program() -> str needs { std.sys.Process } fails { tray.state.Fault } {
+    std.sys.Process.self_path() catch { refused => fail tray.state.Fault.of(refused, refused.kind.message()) }
+}
+priv fn set_start_with_windows(on: bool) needs { Native, sys.errors.Native, std.sys.Process } fails { tray.state.Fault } {
+    if !on { return write_run_value(.None)? }
+    write_run_value(.Some(RunValue.of("\"${own_program()?}\" $STARTUP")))?
+}
+/// Sets it for as long as `save` goes well: when the settings beside it could not be written, it is as it was before.
+fn with_start<T>(on: Option<bool>, save: () -> Result<T, tray.state.Fault>) -> T needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } fails { tray.state.Fault } {
+    let .Some(wanted) = on else { return save()? }
+    let before = run_value()?
+    set_start_with_windows(wanted)?
+    match move save() {
+        .Ok(value) => value
+        .Err(fault) => {
+            if (try write_run_value(before)) is .Err(kept) { std.sys.Stdio.eprintln("Start with Windows couldn\u{2019}t be put back after the settings failed to save: ${kept.details ?? ""}") }
+            fail fault.clone()
+        }
+    }
+}
+/// Old versions wrote the program alone, which opens the panel at every sign-in.
+fn mark_start_with_windows() needs { Native, sys.errors.Native, std.sys.Process, std.sys.Stdio } {
+    let .Ok(program) = try own_program() else { return }
+    let .Ok(held) = try run_value() else { return }
+    if held != .Some(RunValue.of("\"$program\"")) { return }
+    if (try set_start_with_windows(true)) is .Err(fault) { std.sys.Stdio.eprintln("Start with Windows still opens the panel at sign-in: ${fault.details ?? ""}") }
+}
+
+/// Whether the program runs in a job, which could end it together with whoever started it. True also when nobody can say.
+fn is_held_by_a_job() -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let is_held: i32 = 1
+    Native.in_job(Native.this_process(), 0, mut is_held) == 0 || is_held != 0
+}
+/// `QUNS_RUNNING_D3D_FULL_SCREEN`: a game has the screen for itself, and a window over it would throw it out.
+priv const FULL_SCREEN: i32 = 3
+fn is_screen_taken() -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let state: i32 = 0
+    Native.occupation(mut state) == 0 && state == FULL_SCREEN
+}
+/// Writes go to the console that started this program, if there is one. A program that has its own keeps it.
+fn attach_console() needs { Native } { if std.os.target() is .Windows { let _ = Native.attach_console(0xffff_ffff) } }
+/// Whether the person hid a file or folder.
+fn is_hidden(path: str) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let own = Native.attributes(window.win32.wide(path))
+    own != 0xffff_ffff && own & 0x2 != 0
+}
+/// Ends the program where it stands. Only when it should have ended by itself some time ago.
+fn end_program() needs { Native } { if std.os.target() is .Windows { Native.end_program(0) } }

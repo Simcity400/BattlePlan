@@ -1,0 +1,203 @@
+/// What a recorder knows and says of itself: for its panel, its icon and its pipe, on Windows and on Linux. Only values, and one service
+/// (`Recorder`) through which the panel and the pipe ask the recorder behind them.
+namespace tray.state
+
+/// Why something was not done, as far as a program can tell.
+@derive(Eq)
+pub enum Cause {
+    Missing
+    Denied
+    /// Another program holds it.
+    InUse
+    NotRecording
+    /// It was there and isn't any more.
+    Gone
+    /// In words that are meant for people.
+    Said(str)
+    Unknown
+}
+
+/// Something that was not done. `details`: what the system or a library says of it, shown only to whoever asks.
+@derive(Eq)
+pub struct Fault { pub cause: Cause, pub details: Option<str> = .None }
+
+/// Out of the words of a refusal. They are the reason if they read as a sentence, else the details (`ui.controls.short_reason`).
+///
+///     waiting.save(folders) catch { publish.Failed { why } => fail Fault.said(why) }
+pub fn Fault.said(words: str) -> Fault {
+    let trimmed = game.text.trim(words)
+    let .Some(reason) = ui.controls.short_reason(trimmed) else { return Fault { cause: .Unknown, details: .Some(words.clone()) } }
+    let is_all = reason == trimmed
+    Fault { cause: .Said(reason), details: if is_all { .None } else { .Some(words.clone()) } }
+}
+/// Out of a refusal of the system. `details` names the file: `"$path: ${refused.kind.message()}"`. On Windows the library calls a file that
+/// somebody else holds `Denied` as well: whoever has the system's number takes `Fault.by_code`.
+pub fn Fault.of(refused: std.sys.IoError, details: str) -> Fault {
+    let cause: Cause = match refused.kind {
+        .NotFound => .Missing
+        .Denied => .Denied
+        _ => .Unknown
+    }
+    Fault { cause, details: .Some(details.clone()) }
+}
+/// The same by the number that the system gives for it, `GetLastError` or `errno`.
+pub fn Fault.by_code(code: u32, details: str) -> Fault {
+    let cause: Cause = if std.os.target() is .Windows {
+        match code {
+            2 | 3 | 15 | 53 | 67 => .Missing
+            5 => .Denied
+            32 | 33 => .InUse
+            _ => .Unknown
+        }
+    } else {
+        match code {
+            2 => .Missing
+            1 | 13 => .Denied
+            _ => .Unknown
+        }
+    }
+    Fault { cause, details: .Some(details.clone()) }
+}
+/// Out of a refusal by the files of settings, whose words end with the system's number: `Access is denied. (os error 5)`.
+pub fn Fault.of_settings(failed: record.settings.Failed, path: str) -> Fault {
+    let details = if failed.why.starts_with(path) { failed.why.clone() } else { "$path: ${failed.why}" }
+    match failed.kind {
+        .Closed | .Busy => Fault.said(failed.why)
+        .Missing => Fault { cause: .Missing, details: .Some(details) }
+        .System(code) => Fault.by_code(if code == 0 { code_in(failed.why) ?? 0 } else { code }, details)
+        .Taken | .Invalid => Fault { cause: .Unknown, details: .Some(details) }
+    }
+}
+/// The number in `(os error 5)` at the end of a sentence of the system.
+priv fn code_in(words: str) -> Option<u32> {
+    let mark = "(os error "
+    if !words.ends_with(")") { return .None }
+    let at = words.len()
+    while at > 0 {
+        at -= 1
+        if words.byte(at) == '(' { break }
+    }
+    let tail: view str = words[at..]
+    if !tail.starts_with(mark) { return .None }
+    let number: Option<u32> = try std.num.parse_u32(tail[mark.len()..tail.len() - 1])
+    number
+}
+/// The sentence for people, nothing for `Unknown`.
+pub fn Fault.reason(fault: Fault) -> Option<str> {
+    match fault.cause {
+        .Missing => .Some("Not found.")
+        .Denied => .Some("Windows denied access.")
+        .InUse => .Some("Another program is using it.")
+        .NotRecording => .Some("Not a BattlePlan recording.")
+        .Gone => .Some("No longer on disk.")
+        .Said(words) => .Some(words.clone())
+        .Unknown => .None
+    }
+}
+
+/// What can be done about a notice. Each is a button.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Fix { Again, ChooseFolder, ShowFolder, BrowseUser, Refresh, ShowFiles, Dismiss, OpenSettings, CheckForUpdates, Download, Restart, Switch }
+pub fn Fix.label(fix: Fix) -> str {
+    match fix {
+        .Again => "Try Again"
+        .ChooseFolder => "Choose Folder"
+        .ShowFolder => "Show Folder"
+        .BrowseUser => "Browse"
+        .Refresh => "Refresh Recordings"
+        .ShowFiles => "Show Files"
+        .Dismiss => "Dismiss"
+        .OpenSettings => "Open Settings"
+        .CheckForUpdates => "Check For Updates"
+        .Download => "Download"
+        .Restart => "Restart To Update"
+        .Switch => "Restart To Switch"
+    }
+}
+
+/// The few notices that something else depends on: the state of the card, or whether the panel opens by itself.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Problem { StoppedEarly, HoursNotRecorded, NotConnected, NewFile }
+
+/// Something the recorder says, in one box of the panel (`ui.controls.Status`), as a message at the icon, and as `problem` in the pipe's answers.
+@derive(Eq)
+pub struct Notice {
+    pub tone: ui.controls.Tone
+    pub title: str
+    pub problem: Option<Problem> = .None
+    /// How much of it, "3 Hours".
+    pub quantity: Option<str> = .None
+    pub fix: Option<Fix> = .None
+    pub reason: Option<str> = .None
+    pub details: Option<str> = .None
+}
+pub fn Notice.new(tone: ui.controls.Tone, title: str) -> Notice { Notice { tone, title: title.clone() } }
+fn Notice.failed(title: str) -> Notice { Notice.new(.Error, title) }
+fn Notice.warning(title: str) -> Notice { Notice.new(.Warning, title) }
+/// Details without a letter in them are none.
+fn worth_showing(details: str) -> Option<str> { if game.text.trim(details).is_empty() { .None } else { .Some(details.clone()) } }
+/// The notice for something that failed.
+pub fn Notice.of(title: str, fault: Fault) -> Notice { Notice { reason: fault.reason(), details: worth_showing(fault.details.clone() ?? ""), ..Notice.failed(title) } }
+pub fn Notice.is_failure(notice: Notice) -> bool { notice.tone is .Error }
+/// More details, below those that it has.
+fn Notice.add_details(mut notice: Notice, more: str) {
+    if game.text.trim(more).is_empty() { return }
+    let held = std.mem.replace(mut notice.details, .None)
+    notice.details = .Some(if held is .Some(text) { "$text\n$more" } else { more.clone() })
+}
+/// The notice for a recording that did not begin or did not end as it should, with a full disk and a folder that can't be written told
+/// apart by the words of the failure.
+pub fn Notice.of_recording(failed: recorder.session.Failed) -> Notice {
+    let notice = if is_disk_full(failed.why) {
+        Notice { fix: .Some(.ShowFolder), ..Notice.failed(DISK_FULL) }
+    } else if failed.why.starts_with("Recordings folder ") || failed.why.starts_with("Save folder ") {
+        Notice { fix: .Some(.ChooseFolder), ..Notice.failed(FOLDER_UNWRITABLE) }
+    } else {
+        match failed.trouble {
+            .UnknownBuild => Notice { reason: .Some(UNRECOGNISED_BUILD), fix: .Some(.CheckForUpdates), ..Notice.failed(NOTHING_RECORDED) }
+            .AnotherRecorder => Notice { reason: .Some("Close the other recorder to record here."), ..Notice.failed(ANOTHER_RECORDER) }
+            .Unfinished => Notice { fix: .Some(.ShowFiles), ..Notice.failed(NOT_SAVED) }
+            .UserFolder => Notice { fix: .Some(.BrowseUser), ..Notice.failed("Paradox User Folder Not Found") }
+            .Stopped => Notice { problem: .Some(.StoppedEarly), fix: .Some(.ShowFiles), ..Notice.failed(STOPPED_EARLY) }
+            .NotStarted => Notice { problem: .Some(.NotConnected), reason: .Some(KEEPS_TRYING), fix: .Some(.Again), ..Notice.warning(NOT_YET) }
+        }
+    }
+    notice.details = worth_showing(failed.why)
+    notice
+}
+priv fn is_disk_full(why: str) -> bool {
+    let small = game.text.lower(why)
+    small.contains("os error 112") || small.contains("not enough space on the disk") || small.contains("no space left")
+}
+
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+priv enum ToneName { Quiet, Busy, Warning, Error }
+priv fn ToneName.tone(name: ToneName) -> ui.controls.Tone { match name { .Quiet => .Quiet, .Busy => .Busy, .Warning => .Warning, .Error => .Error } }
+priv fn ToneName.of(tone: ui.controls.Tone) -> ToneName { match tone { .Quiet => .Quiet, .Busy => .Busy, .Warning => .Warning, .Error => .Error } }
+/// A notice as JSON has it.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true)
+priv struct NoticeForm {
+    tone: ToneName
+    title: str
+    @game.json.Serde(leave_out: true) problem: Option<Problem>
+    @game.json.Serde(leave_out: true) quantity: Option<str>
+    @game.json.Serde(leave_out: true) fix: Option<Fix>
+    @game.json.Serde(leave_out: true) reason: Option<str>
+    @game.json.Serde(leave_out: true) details: Option<str>
+}
+impl game.json.Serde for Notice {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Notice fails { game.json.Unread } {
+        let form: NoticeForm = game.json.Serde.read<NoticeForm>(mut r, bytes)?
+        let NoticeForm { tone, title, problem, quantity, fix, reason, details } = move form
+        Notice { tone: tone.tone(), title, problem, quantity, fix, reason, details }
+    }
+    fn write(x: Notice, mut out: str) {
+        let form = NoticeForm { tone: ToneName.of(x.tone), title: x.title.clone(), problem: x.problem, quantity: x.quantity.clone(), fix: x.fix, reason: x.reason.clone(), details: x.details.clone() }
+        game.json.Serde.write<NoticeForm>(form, mut out)
+    }
+    fn blank() -> Notice { Notice.new(.Quiet, "") }
+}

@@ -1,0 +1,313 @@
+/// Looks for games once a second and records them: what is recorded, when a try is made again, and when not. `recorder.session.record` does the recording; `watch` calls it on this task.
+namespace tray.program
+
+/// Nothing begins with this game until something changes: somebody asks, another game, or, where `stopped` is there, another load than that one.
+struct Hold { start: u64, stopped: Option<Option<recorder.session.CampaignLoad>> = .None }
+/// A campaign that is recorded without a word ends the hold, unless it is the load that was stopped.
+fn Hold.is_released_by(hold: Hold, loaded: Option<recorder.session.LoadedCampaign>, settings: record.settings.RecorderSettings) -> bool {
+    let .Some(stopped) = hold.stopped else { return false }
+    let .Some(now) = loaded else { return false }
+    if !settings.records_campaign(now.at.campaign) { return false }
+    if stopped is .Some(at) { at != now.at } else { true }
+}
+
+/// Why the last recording did not begin, if another folder is the way out.
+priv enum Blocked { User(Option<str>), Recordings(str) }
+priv fn Blocked.of(fix: Option<tray.state.Fix>, shelves: Shelves) -> Option<Blocked> {
+    match fix {
+        .Some(.BrowseUser) => .Some(.User(shelves.folders.user.clone()))
+        .Some(.ChooseFolder) => .Some(.Recordings(shelves.root()))
+        _ => .None
+    }
+}
+/// Somebody chose another one.
+priv fn Blocked.is_over(blocked: Blocked, shelves: Shelves) -> bool {
+    if shelves.unread.is_some() { return false }
+    match blocked { .User(before) => before != shelves.folders.user, .Recordings(before) => before != shelves.root() }
+}
+
+/// What follows from the end of a recording.
+struct After {
+    /// The next try with this game may go better.
+    tries_again: bool = false
+    is_held: bool = false
+    /// Held until another campaign or another loading of it is there.
+    is_until_load: bool = false
+    last_load: Option<recorder.session.CampaignLoad> = .None
+    /// A load belongs into another folder, so the next recording begins at once.
+    is_rerouted: bool = false
+    /// Somebody asked for this campaign, and it goes on in another folder.
+    handover: Option<str> = .None
+    /// Nothing may begin, because an update is being installed or the program ends: it is looked again after a while, not at once and over and over.
+    is_put_off: bool = false
+}
+fn After.failed(failed: recorder.session.Failed) -> After { After { tries_again: failed.tries_again(), is_held: true } }
+/// `was_stopped`: somebody asked for the end.
+fn After.captured(captured: recorder.session.Captured, was_stopped: bool) -> After {
+    let is_rerouted = captured.rerouted && !was_stopped
+    let is_held = captured.detach_requested && !captured.process_exited && !is_rerouted
+    After { is_held, is_until_load: is_held, is_rerouted }
+}
+/// Whether the panel may show a recording that was saved because the game ended: only when there is nothing else to say of it.
+fn shows_saved(captured: recorder.session.Captured, was_stopped: bool) -> bool {
+    captured.process_exited && !was_stopped && !captured.discarded && !captured.recordings.is_empty() && captured.failure_report.is_none() && captured.undiscarded.is_none() && captured.unrenamed.is_empty() && captured.omitted.is_empty()
+}
+
+/// The game that is looked at. A build whose data is withheld stays so; any other refusal is tried again.
+priv struct Game { pid: u32, start: u64, why: Option<str> = .None, is_withheld: bool = false }
+
+/// What the task remembers from one look to the next.
+priv linear struct Watch {
+    hold: Option<Hold>
+    blocked: Option<Blocked>
+    game: Option<Game>
+    /// The one for `game`, if it could be read.
+    probes: Vec<recorder.session.Probe>
+    file: FileOf
+    result: FileOf
+    is_rerouted: bool
+    handover: Option<(u64, str)>
+    /// Sessions whose recorder stopped were ended since the last game left.
+    has_ended_abandoned: bool
+    abandoned: recorder.session.Backoff
+    attach: recorder.session.Backoff
+    /// Somebody asked for the recording that is tried again, and which campaign that was, once it is known.
+    pressed: Option<Option<str>>
+    given_up: Option<tray.state.GivenUp>
+    present: Vec<(u32, u64)>
+    closed_at: Option<u64>
+    is_treating: bool
+}
+priv fn Watch.new() -> Watch {
+    Watch {
+        hold: .None, blocked: .None, game: .None, probes: Vec.new_linear<recorder.session.Probe>(), file: FileOf {}, result: FileOf {}, is_rerouted: false, handover: .None, has_ended_abandoned: false
+        abandoned: recorder.session.Backoff.up_to(300 * SECOND), attach: recorder.session.Backoff.attaching(), pressed: .None, given_up: .None, present: [], closed_at: .None, is_treating: false
+    }
+}
+priv fn Watch.close(move watch: Watch) needs { recorder.session.Looking } {
+    let Watch { probes, .. } = move watch
+    Vec.drain_with(move probes) { move probe => probe.close() }
+}
+priv fn Watch.forget_game(mut watch: Watch) needs { recorder.session.Looking } {
+    watch.game = .None
+    let gone = std.mem.replace(mut watch.probes, Vec.new_linear<recorder.session.Probe>())
+    Vec.drain_with(move gone) { move probe => probe.close() }
+}
+
+/// A failure before `record` was called, by its words.
+priv fn failure(why: str) -> recorder.session.Failed { recorder.session.Failed { trouble: if why.starts_with("Paradox user") { .UserFolder } else { .NotStarted }, why: why.clone() } }
+priv fn clock_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64() }
+
+/// The task that records. It returns when the program is to end and all is saved.
+fn Held.record(held: Held) needs { Outside } {
+    let watch = Watch.new()
+    while !held.exit.is_sealed() {
+        if held.look(mut watch) { continue }
+        // Somebody may want something meanwhile.
+        let _ = held.wake.acquire_timeout(1, std.time.nanos(SECOND))
+        while held.wake.try_acquire(1) {}
+    }
+    held.known.with { mut known => held.settle(mut known) }
+    watch.close()
+}
+/// One look. True: look again at once.
+priv fn Held.look(held: Held, mut watch: Watch) -> bool needs { Outside } {
+    let shelves = held.places.shelves(held.exit)
+    let is_unblocked = if watch.blocked is .Some(before) { before.is_over(shelves) } else { false }
+    if is_unblocked {
+        watch.blocked = .None
+        watch.hold = .None
+        held.known.with { mut known => known.course.sticky = .None; held.settle(mut known) }
+    }
+    let (is_asked, given_up): (bool, Option<tray.state.GivenUp>) = held.known.with { mut known => (known.course.take_request(), known.course.take_given_up()) }
+    if given_up.is_some() { watch.given_up = given_up }
+    let listed = try publish.games.game_processes()
+    let found: Vec<publish.games.GameProcess> = []
+    let problem: Option<tray.state.Notice> = .None
+    match listed {
+        .Ok(games) => found = games
+        .Err(refused) => problem = .Some(tray.state.Notice.of_recording(failure(refused.why)))
+    }
+    if problem.is_some() {
+        held.stop_packing(mut watch)
+        held.idle(mut watch, shelves, true, .None, problem)
+        return false
+    }
+    let choice = publish.games.choose_game(found)
+    held.follow_games(mut watch, found, choice, shelves)
+    if choice is .Nothing { held.pack_later(mut watch, shelves) } else { held.stop_packing(mut watch) }
+    match choice {
+        .Nothing => held.idle(mut watch, shelves, false, .None, .None)
+        .Several(games) => held.idle(mut watch, shelves, true, .None, .Some(tray.state.several_games(games.games.len(), games.text({ at => publish.games.local_clock(at) }))))
+        .One(own) => return held.look_at(mut watch, own, shelves, is_asked)
+    }
+    false
+}
+
+/// Games come and go: sessions that nobody ended are ended, and what was tried with a game that has left comes to nothing.
+priv fn Held.follow_games(held: Held, mut watch: Watch, found: [publish.games.GameProcess], choice: publish.games.Discovery, shelves: Shelves) needs { Outside } {
+    let now: Vec<(u32, u64)> = [(own.pid, own.start_time) for own in found]
+    let has_left = watch.present.any({ seen => !now.contains(seen) })
+    watch.present = now
+    if !watch.has_ended_abandoned || has_left || watch.abandoned.is_due(std.sys.Clock.now()) {
+        if held.end_abandoned(shelves) is .Some(is_unsettled) {
+            if is_unsettled { let _ = watch.abandoned.again(std.sys.Clock.now()) } else { watch.abandoned.rest() }
+            watch.has_ended_abandoned = true
+        }
+    }
+    let is_there = if watch.game is .Some(game) { watch.present.contains((game.pid, game.start)) } else { false }
+    if !(choice is .Nothing) || is_there { return }
+    watch.hold = .None
+    watch.handover = .None
+    watch.is_rerouted = false
+    watch.forget_game()
+    watch.attach.rest()
+    watch.given_up = .None
+    held.known.with { mut known => known.course.game_left(); held.settle(mut known) }
+}
+/// Whether some could not be ended yet. Nothing: the program is about to end or to install an update.
+priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs { Outside } {
+    let receipt = (try held.admit(.Recovery)).ok()?
+    let is_unsettled = false
+    for root in shelves.folders.session_roots(shelves.default) {
+        let pass = recorder.session.end_abandoned_sessions(true_path(root), held.places.folders, held.control)
+        for why in pass.errors { std.sys.Stdio.eprintln("An earlier session could not be ended: $why") }
+        is_unsettled = is_unsettled || !pass.unsettled.is_empty()
+    }
+    held.gives_back(move receipt)
+    held.tell(.Recordings)
+    .Some(is_unsettled)
+}
+
+/// How long after the last game recordings are packed. Somebody may start it again at once.
+priv const SETTLES: u64 = 60 * SECOND
+priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { Outside } {
+    let now = std.sys.Clock.now()
+    let since = watch.closed_at ?? now
+    watch.closed_at = .Some(since)
+    if watch.is_treating || now - since < SETTLES { return }
+    watch.is_treating = true
+    // The latest first: that is the one somebody opens next.
+    let files: Vec<(i64, str)> = []
+    for path in saved_files(true_path(shelves.root()), true).paths { if stamp_of(path) is .Some(stamp) { files.push((stamp.modified, path.clone())) } }
+    files.sort_by { a, b => b.0.cmp(a.0) }
+    held.treats.with { mut treats => treats = [own.1.clone() for own in files] }
+    held.stops_treating.store(false, .Release)
+    // The program may have been told to end a moment ago.
+    if held.exit.is_sealed() { held.stops_treating.store(true, .Release) }
+    held.treats_wanted.release(1)
+}
+priv fn Held.stop_packing(held: Held, mut watch: Watch) {
+    watch.closed_at = .None
+    if watch.is_treating { held.stops_treating.store(true, .Release) }
+    watch.is_treating = false
+}
+
+/// The one game that runs. True: a recording ended, and it is looked again at once.
+priv fn Held.look_at(held: Held, mut watch: Watch, own: publish.games.GameProcess, shelves: Shelves, is_asked: bool) -> bool needs { Outside } {
+    let start = own.start_time
+    if watch.given_up is .Some(given) {
+        watch.attach.rest()
+        watch.hold = .Some(Hold { start, stopped: .Some(given.load.clone()) })
+        watch.given_up = .None
+    }
+    let is_another = if watch.hold is .Some(hold) { hold.start != start } else { false }
+    if is_asked || is_another {
+        watch.hold = .None
+        watch.attach.rest()
+    }
+    let is_again = watch.attach.is_due(std.sys.Clock.now())
+    if is_again { watch.hold = .None }
+    watch.read_game(own)
+    let loaded: Option<recorder.session.LoadedCampaign> = if watch.probes.is_empty() { .None } else { watch.probes[0].loaded() }
+    if watch.handover is .Some(given) { if given.0 != start { watch.handover = .None } }
+    if watch.pressed == .Some(.None) { if loaded is .Some(now) { watch.pressed = .Some(.Some(now.at.campaign.clone())) } }
+    let is_pressed = if watch.pressed is .Some(first) { if first is .Some(campaign) { if loaded is .Some(now) { now.at.campaign == campaign } else { false } } else { true } } else { false }
+    let is_handed = if watch.handover is .Some(given) && loaded is .Some(now) { given.1 == now.at.campaign } else { false }
+    if is_handed { watch.handover = .None }
+    let is_wanted_now = is_asked || (is_again && is_pressed) || is_handed
+    watch.is_rerouted = watch.is_rerouted && loaded.is_none() && !is_wanted_now
+    let is_released = if watch.hold is .Some(hold) { hold.is_released_by(loaded, shelves.settings) } else { false }
+    if is_released { watch.hold = .None }
+    let is_automatic = if loaded is .Some(now) { shelves.settings.records_campaign(now.at.campaign) } else { shelves.settings.record_every_campaign }
+    let is_between = watch.pressed.is_some() && loaded.is_none()
+    if watch.attach.is_waiting() && !is_automatic && !is_pressed && !is_between {
+        watch.attach.rest()
+        watch.hold = .None
+        held.known.with { mut known => known.course.lets_go(); held.settle(mut known) }
+    }
+    if watch.hold.is_none() && !watch.is_rerouted && (is_wanted_now || is_automatic) {
+        let after = held.capture(own, shelves, is_wanted_now, loaded, if watch.probes.is_empty() { Option<view recorder.session.Probe>.None } else { .Some(watch.probes[0]) })
+        held.weigh(mut watch, after, start, is_wanted_now, loaded, shelves)
+        return !after.is_put_off
+    }
+    held.idle(mut watch, shelves, true, loaded, .None)
+    false
+}
+/// What was recorded has ended, or could not begin.
+priv fn Held.weigh(held: Held, mut watch: Watch, after: After, start: u64, was_wanted: bool, loaded: Option<recorder.session.LoadedCampaign>, shelves: Shelves) needs { Outside } {
+    let load: Option<recorder.session.CampaignLoad> = if loaded is .Some(now) { .Some(now.at.clone()) } else { .None }
+    if after.tries_again {
+        watch.has_ended_abandoned = false
+        let _ = watch.attach.again(std.sys.Clock.now())
+        watch.pressed = if was_wanted { .Some(if load is .Some(at) { .Some(at.campaign.clone()) } else { .None }) } else { .None }
+    } else {
+        watch.attach.rest()
+        held.known.with { mut known => known.course.ends_trying(); held.settle(mut known) }
+    }
+    watch.hold = if !after.is_held { .None } else if after.is_until_load { .Some(Hold { start, stopped: .Some(if after.last_load.is_some() { after.last_load.clone() } else { load }) }) } else { .Some(Hold { start }) }
+    watch.is_rerouted = after.is_rerouted
+    watch.handover = if after.handover is .Some(campaign) { .Some((start, campaign.clone())) } else { .None }
+    let fix: Option<tray.state.Fix> = held.known.with { mut known => if known.course.sticky is .Some(notice) { notice.fix } else { .None } }
+    watch.blocked = Blocked.of(fix, shelves)
+}
+/// Opens the probe once for a game, and again only while a refusal may pass.
+priv fn Watch.read_game(mut watch: Watch, own: publish.games.GameProcess) needs { Outside } {
+    let told: Option<str> = .None
+    if watch.game is .Some(known) {
+        if known.start == own.start_time {
+            if known.why.is_none() || known.is_withheld { return }
+            told = known.why.clone()
+        }
+    }
+    watch.forget_game()
+    let game_ = Game { pid: own.pid, start: own.start_time }
+    match move (try recorder.session.Probe.open(own)) {
+        .Ok(probe) => watch.probes.push_linear(move probe)
+        .Err(unprobed) => {
+            let why = unprobed.text()
+            if told != .Some(why.clone()) { std.sys.Stdio.eprintln("The running game could not be read: $why") }
+            game_.is_withheld = unprobed is .Withheld { .. }
+            game_.why = .Some(why)
+        }
+    }
+    watch.game = .Some(game_)
+}
+
+/// How things are while nothing is recorded, every second. Costs a listing of processes and of one folder, and some twenty reads of the game's memory.
+priv fn Held.idle(held: Held, mut watch: Watch, shelves: Shelves, is_game_running: bool, loaded: Option<recorder.session.LoadedCampaign>, problem: Option<tray.state.Notice>) needs { Outside } {
+    let now = tray.state.Idle { is_game_running, loaded: loaded.clone(), is_automatic: shelves.settings.record_every_campaign, problem: problem.clone(), folders_unread: shelves.unread.clone() }
+    if loaded is .Some(own) {
+        if (try shelves.made_root()) is .Ok(root) {
+            let path = watch.file.get(shelves.settings.campaign_folder(root, own.at.campaign), own.at.campaign)
+            now.file = file_now(path, true)
+        }
+        let country: Option<engine.country.LocalCountry> = if watch.probes.is_empty() { .None } else { (try watch.probes[0].country()).ok() ?? .None }
+        if country is .Some(played) {
+            now.country = .Some(played.name.clone())
+            now.flag = held.flag_of_country(watch, shelves, own.at.campaign, played)
+        }
+    }
+    let shown = held.known.with { mut known => known.course.shown_result() }
+    if shown is .Some((folder, campaign)) { now.result = file_now(watch.result.get(folder, campaign), true) }
+    held.known.with { mut known => known.course.idle(now); held.settle(mut known) }
+}
+/// The flag that was found before; the first time it is only asked for.
+priv fn Held.flag_of_country(held: Held, watch: Watch, shelves: Shelves, campaign: str, played: engine.country.LocalCountry) -> Option<tray.state.FlagId> needs { Outside } {
+    if watch.probes.is_empty() { return .None }
+    let game_dir = watch.probes[0].game_dir()?
+    let user: Option<str> = if shelves.folders.user.is_some() { shelves.folders.user.clone() } else { try publish.games.user_folder() }
+    let ask = FlagAsk { source: .Installed { start: watch.probes[0].start_time(), game: game_dir, user: user? }, campaign: campaign.clone(), keys: record.derive.names.flag_keys(.Some(played.original_or_own.clone()), played.cosmetic, played.group) }
+    held.ask_flag(ask)
+    held.flags.with { mut flags => flags.known(ask) }
+}

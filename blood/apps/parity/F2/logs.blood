@@ -19,15 +19,13 @@ fn list_logs(path: str, hours: str, image: str, name: str) needs { std.sys.Fs, s
                 let hours: Vec<i32> = [hour for (run, hour) in wanted if opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last })]
                 hours.sort()
                 hours.dedup()
-                let texts = std.tasks.par_map(hours) { hour => log_at(opened, line, dataset, hour) }
-                for text in texts { say(text)? }
+                say_hours(opened, line, dataset, hours, text)?
             }
         }
-        let open = parity_z10.Unanswered.told()
-        if !open.is_empty() { fail Failed { message: "${open.len()} questions are not in the image, such as ${open[0]}" } }
+        say_open(parity_z10.Unanswered.told())?
     }
 }
-priv fn log_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn log_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let out: str = "@ ${dataset.descriptor().name}@${opened.lines[line].branch.id} $hour"
     let given = facts.all.Answers.nothing()
     let ask = facts.kit.PageAsk { limit: std.u32.MAX }
@@ -78,9 +76,8 @@ priv fn feed_line(answer: facts.kit.Answer, row: u64) -> str {
     cells.push(if facts.politics.feed_text(answer, row) is .Some(text) { told_text(text) } else { "?" })
     std.text.join(cells, "\t")
 }
-/// Without the price, the last figure.
 priv fn decision_line(answer: facts.kit.Answer, row: u64) -> str {
-    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len() - 1]
+    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len()]
     cells.push(facts.politics.decision_step(answer, row) ?? "")
     cells.push(facts.politics.decision_token(answer, row) ?? "")
     cells.push(told_text(facts.politics.decision_status(answer, row)))

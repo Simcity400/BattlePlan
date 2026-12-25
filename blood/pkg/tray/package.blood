@@ -1,0 +1,34 @@
+/// The recorder as a person meets it: its panel, what the panel says, what its pipe answers, and on Windows the icon at the clock and the
+/// program around all of it. `recorder` does the recording; nothing here reads the game. `state`, `panel`, `answers` and `picture` work on
+/// both systems, `icon` and `program` are Windows' part.
+Package {
+    name: "tray"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    // Shapes go to the card as they lie in memory (std.Unsafe); the rest is what `tray.program` asks of Windows.
+    ffi: Ffi {
+        symbols: ["RegGetValueW", "RegSetKeyValueW", "RegDeleteKeyValueW", "GetCurrentProcess", "IsProcessInJob", "AttachConsole", "SHQueryUserNotificationState", "GetFileAttributesW", "ExitProcess"]
+        windows: Link { libs: ["advapi32", "shell32"] }
+    }
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "value" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "oracle", caps: [.Clock, .Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

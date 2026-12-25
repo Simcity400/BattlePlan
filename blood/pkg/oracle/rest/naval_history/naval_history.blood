@@ -1,0 +1,365 @@
+/// What has happened at sea, the railways, and the theatres with their armies: what the game keeps in one part of its saves.
+namespace oracle.rest.naval_history
+
+/// The group "movement RailCooldowns": what the railways have built, held against the buildings of the save.
+pub fn compare_railway_buildings(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("movement RailCooldowns") { mut report => try compare_buildings(captured, save.construction, mut report) } }
+
+/// Four groups, with others inside: "naval_history", "naval management", "army order of battle" and "RailEdges".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, adjacency: Result<content.map.railways.RailwayAdjacency, str>, mut report: oracle.Report) {
+    let _ = report.attempt("naval_history") { mut report => try compare_tables(captured, save.naval_history, mut report) }
+    let _ = report.attempt("naval management") { mut report => try compare_management(captured, save, mut report) }
+    let _ = report.attempt("army order of battle") { mut report => try compare_order_of_battle(captured, save, mut report) }
+    let _ = report.attempt("RailEdges") { mut report => try compare_rail_edges(captured, save.naval_history, adjacency, mut report) }
+}
+priv fn compare_tables(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let _ = captured.required_tokens("lexical dictionary")?
+    // Each of them is asked, whatever the others say.
+    let passed = compare_past(captured, saved, countries, mut report)
+    if !report.attempt("naval RailCooldowns", { mut report => try compare_railways(captured, saved, mut report) }) { passed = false }
+    if !compare_theatres(captured, saved, countries, mut report) { passed = false }
+    report.limitation("serialized country tags cannot distinguish equivalent raw country-reference aliases", "SunkConvoys, SunkShips, NavalResultCountries, NavalSupremacy, LandTheatres, AirTheatres")
+    if !passed { fail oracle.invalid("one or more naval table comparisons failed; see individual comparison diagnostics") }
+}
+/// Answers whether all of its groups went through.
+priv fn compare_past(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) -> bool {
+    let passed = report.attempt("naval NavalAccidentReports") { mut report => try compare_accidents(captured, saved, countries, mut report) }
+    if !report.attempt("naval SunkConvoys", { mut report => try compare_convoys(captured, saved, countries, mut report) }) { passed = false }
+    if !report.attempt("naval SunkShips", { mut report => try compare_ships(captured, saved, countries, mut report) }) { passed = false }
+    if !report.attempt("naval NavalResults", { mut report => try compare_results(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("naval NavalResultMembers", { mut report => try compare_members(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("naval NavalResultCountries", { mut report => try compare_countries(captured, saved, countries, mut report) }) { passed = false }
+    if !report.attempt("naval NavalSupremacy", { mut report => try compare_supremacy(captured, saved, countries, mut report) }) { passed = false }
+    passed
+}
+
+/// The tag as the save writes it, also for nobody.
+fn written_tag(number: u32, countries: oracle.Countries) -> Vec<u8> fails { record.Invalid } { if countries.tag(number)? is .Some(tag) { tag.to_owned() } else { b"---".to_vec() } }
+priv fn flag(value: u8) -> bool fails { record.Invalid } {
+    if value > 1 { fail oracle.invalid("naval history raw flag exceeds the save's 0/1 representation") }
+    value == 1
+}
+priv fn hour_of(date: content.parser.GameDate) -> i32 fails { record.Invalid } { oracle.told_by_content(try date.engine_hour())? }
+
+/// What is told of an accident to a ship.
+@derive(Eq)
+priv struct Accident { area: u32, equipment: u64, ship: u64, sunk: bool, countries: Vec<Vec<u8>>, expire_hour: i32 }
+impl oracle.Debug for Accident {
+    fn debug(value: Self, mut out: str) {
+        out.push("Projection { region: ${value.area}, equipment: ${value.equipment}, ship: ${value.ship}, sunk: ${value.sunk}, countries: ${oracle.debugged(value.countries)}, expire_hour: ${value.expire_hour} }")
+    }
+}
+priv fn compare_accidents(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalAccidentReportRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, u8, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].kind, rows[at].ordinal)
+        if left.contains(key) { fail oracle.invalid("duplicate naval incident ordinal") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    saved.accident_reports.for_each { tag, reports =>
+        for entry in reports {
+            let label = "naval incident ${oracle.text_of(tag)} kind ${entry.kind} occurrence ${entry.ordinal}"
+            let known = left.remove((tag.clone(), entry.kind, entry.ordinal))
+            if known is .Some(at) {
+                let actual = accident_of(rows[at], countries)?
+                let expected = Accident { area: entry.r#region, equipment: entry.equipment, ship: entry.ship, sunk: entry.sunk, countries: entry.countries.clone(), expire_hour: hour_of(entry.expire_date)? }
+                report.equal({ => label.clone() }, actual, expected)
+                count += 1
+            } else { report.difference(label, "absent", "present") }
+        }
+    }
+    left.for_each { key, _ => report.difference("naval incident ${oracle.text_of(key.0)} kind ${key.1} occurrence ${key.2}", "present", "absent") }
+    report.compared("NavalAccidentReports", count)
+    report.limitation("accumulated incident damage is not serialized; compare its raw value with the matched native report", "NavalAccidentReports.damage")
+}
+/// The first country is that of the ship, the second the one whose mine it was.
+priv fn accident_of(row: record.tables.domains.naval.NavalAccidentReportRow, countries: oracle.Countries) -> Accident fails { record.Invalid } {
+    let involved: Vec<Vec<u8>> = [written_tag(row.owner, countries)?]
+    if row.kind == 1 { involved.push(written_tag(row.mine_owner, countries)?) } else if row.kind != 0 { fail oracle.invalid("naval incident report kind unknown") }
+    Accident { area: row.area, equipment: row.equipment, ship: row.ship, sunk: row.sunk != 0, countries: involved, expire_hour: row.expire_hour }
+}
+
+priv fn compare_convoys(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.weather.SunkConvoyRow> = captured.frame.complete()?
+    let left: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if left.contains(rows[at].ordinal) { fail oracle.invalid("duplicate sunk convoy native key or vector position") }
+        left.insert(rows[at].ordinal, at)
+    }
+    let compared: u64 = 0
+    for ordinal in 0..saved.sunk_convoys.len() {
+        let label = "sunk convoy position $ordinal"
+        let .Some(at) = left.remove(ordinal.to_u32()) else {
+            report.difference(label, "absent", "present")
+            continue
+        }
+        let expected: view content.save.naval_history.SunkConvoy = saved.sunk_convoys[ordinal]
+        compared += 1
+        report.equal({ => "$label.month" }, rows[at].month, expected.month)
+        report.equal({ => "$label.convoys" }, rows[at].convoys, expected.convoys)
+        let killer = written_tag(rows[at].killer_country, countries)?
+        report.equal({ => "$label.killer_country" }, killer, expected.killer_country)
+        let owner = written_tag(rows[at].owner_country, countries)?
+        report.equal({ => "$label.owner" }, owner, expected.owner_country)
+    }
+    left.for_each { ordinal, _ => report.difference("sunk convoy position $ordinal", "present", "absent") }
+    report.compared("SunkConvoys", compared)
+}
+
+priv fn compare_ships(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let rows: Vec<record.tables.domains.weather.SunkShipsRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("sunk ship history must contain its one native collection row") }
+    let entries: view Vec<record.tables.base.SunkShipEntry> = rows[0].entries
+    report.equal({ => "sunk ship history length" }, entries.len(), saved.sunk_ships.len())
+    let count = std.num.min(entries.len(), saved.sunk_ships.len())
+    for ordinal in 0..count { compare_ship(entries[ordinal], saved.sunk_ships[ordinal], "sunk ship position $ordinal", countries, tokens, mut report)? }
+    report.compared("SunkShips", count)
+    report.limitation("class definition name bytes are not serialized by the ship writer; the independently recorded lexical dictionary verifies the class token spelling", "SunkShips.class_name / attribution_class_name")
+}
+/// Holds one lost ship against the save. Who: here and the history of divisions in `oracle.rest.military`. Refuses a word or a country that
+/// the recording doesn't know.
+pub fn compare_ship(actual: record.tables.base.SunkShipEntry, expected: content.save.naval_history.SunkShip, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    compare_ship_name(actual.ship_name, expected.ship_name, "$label.name", mut report)
+    compare_ship_name(actual.attribution_name, expected.attribution_name, "$label.killer_name", mut report)
+    let victim = written_tag(actual.victim_country, countries)?
+    report.equal({ => "$label.country" }, victim, expected.victim_country)
+    let attacker = written_tag(actual.attacker_country, countries)?
+    report.equal({ => "$label.killer_country" }, attacker, expected.attacker_country)
+    let sunk_at = hour_of(expected.sink_date)?
+    report.equal({ => "$label.date" }, actual.sink_hour, sunk_at)
+    report.equal({ => "$label.level" }, actual.model_level, expected.model_level)
+    compare_class(actual.class_token, expected.class, "$label.definition", tokens, mut report)?
+    if flag(actual.attribution_class_present)? { compare_class(actual.attribution_class_token, expected.attribution_class, "$label.killer_definition", tokens, mut report)? } else {
+        report.difference("$label.killer_definition", "null pointer", "serialized class token")
+    }
+    compare_reference(actual.victim_equipment_variant, expected.victim_equipment_variant, "$label.equipment_variant", mut report)
+    compare_reference(actual.damage_source_reference, expected.damage_source_reference, "$label.air_wing", mut report)
+    let province: Option<u32> = if flag(actual.province_present)? { .Some(actual.province) } else { .None }
+    if province.is_none() && actual.province != 0 { fail oracle.invalid("absent sunk ship province contains nonzero derived payload") }
+    report.equal({ => "$label.location" }, province, expected.province)
+    report.equal({ => "$label.battle" }, actual.battle, expected.battle)
+    let is_convoy = flag(actual.cause_record)?
+    report.equal({ => "$label.convoy" }, is_convoy, expected.cause_record)
+    let is_assist = flag(actual.assisted_kill)?
+    report.equal({ => "$label.assist" }, is_assist, expected.assisted_kill)
+}
+priv fn compare_ship_name(actual: Vec<u8>, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let .Some(expected) = oracle.there(saved) else {
+        report.limitation("the ship writer can omit name bytes under its writer mode; absence does not prove an empty native string", label.clone())
+        return
+    }
+    let text = report.saved_text({ => label.clone() }, actual).to_vec()
+    report.equal({ => label.clone() }, text.view_of(), expected.view_of())
+}
+priv fn compare_reference(actual: u64, saved: Option<u64>, label: str, mut report: oracle.Report) {
+    if saved is .Some(expected) { report.equal({ => label.clone() }, actual, expected) } else {
+        report.limitation("the ship writer omits null or unresolved equipment/source references; absence does not verify their raw native words", label.clone())
+    }
+}
+/// The class of a ship as the game's own word.
+priv fn compare_class(token: u32, expected: Vec<u8>, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if tokens.rows.is_empty() {
+        report.limitation("recorded lexical tokens are unavailable; sunk ship class token spellings cannot be compared", label.clone())
+        return
+    }
+    let word = tokens.word(token)
+    let .Some(literal) = word else { fail oracle.invalid("sunk ship class token $token lacks its recorded lexical entry") }
+    if oracle.fixed_at(token, word, .Fixed15Formatter)? { fail oracle.invalid("sunk ship class uses the fixed15 formatter token, not a directly serialized lexical spelling") }
+    if content.parser.c_string(literal.view_of()).len() < literal.len() {
+        report.limitation("embedded-NUL lexical class literal has unproved text-stream termination; its saved spelling is not compared", label.clone())
+        return
+    }
+    report.equal({ => label.clone() }, literal.view_of(), expected.view_of())
+}
+
+/// Battles that are over.
+priv fn compare_results(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the battle, so no row stands twice.
+    let rows: Vec<record.tables.domains.weather.NavalResultRow> = captured.frame.complete()?
+    let provinces: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    for row in rows {
+        if row.id == 0 { fail oracle.invalid("null or duplicate retained naval result id") }
+        let own = provinces.remove(row.province) ?? []
+        own.push(row.province_ordinal)
+        provinces.insert(row.province, own)
+    }
+    let is_dense = true
+    provinces.for_each { _, own =>
+        let ordinals = own.clone()
+        ordinals.sort()
+        for at in 0..ordinals.len() { if ordinals[at].to_u64() != at { is_dense = false } }
+    }
+    if !is_dense { fail oracle.invalid("retained naval result province ordinals are not dense") }
+    let compared: u64 = 0
+    saved.results.for_each { id, expected =>
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            compared += 1
+            compare_result(rows[at], expected, mut report)?
+        } else { report.difference("naval result $id", "absent", "present") }
+    }
+    for row in rows { if !saved.results.contains(row.id) { report.difference("naval result ${row.id}", "present", "absent") } }
+    report.compared("NavalResults", compared)
+    report.limitation("the naval-result writer does not serialize winner/loser side selectors, subtype or readiness; captured raw fields are not verified by inferred battle outcomes", "NavalResults")
+    report.limitation("the province bucket order is not serialized; only its density is checked", "NavalResults.province_ordinal")
+}
+priv fn compare_result(row: record.tables.domains.weather.NavalResultRow, expected: content.save.naval_history.NavalResult, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "naval result ${row.id}"
+    report.equal({ => "$label.location" }, row.province, expected.province)
+    let ended = hour_of(expected.result_date)?
+    report.equal({ => "$label.date" }, row.result_hour, ended)
+    let forgotten = hour_of(expected.retire_date)?
+    report.equal({ => "$label.to_discard_date" }, row.retire_hour, forgotten)
+    report.equal({ => "$label.importance" }, row.category, expected.category)
+    let is_port_strike = flag(row.flag_a)?
+    report.equal({ => "$label.port_strike" }, is_port_strike, expected.port_strike)
+    let is_naval_strike = flag(row.flag_b)?
+    report.equal({ => "$label.naval_strike" }, is_naval_strike, expected.naval_strike)
+}
+
+/// The ships that were in a battle.
+priv fn compare_members(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the battle and the ship, so only the places can stand twice.
+    let rows: Vec<record.tables.domains.weather.NavalResultMemberRow> = captured.frame.complete()?
+    let (left, places): (std.BTreeMap<(u64, u64), u64>, std.BTreeSet<(u64, u8, u32)>) = (std.BTreeMap.new(), std.BTreeSet.new())
+    for at in 0..rows.len() {
+        let row = rows[at]
+        if row.result == 0 || row.member == 0 || row.side > 1 || !places.insert((row.result, row.side, row.ordinal)) { fail oracle.invalid("invalid naval result member identity, side or position") }
+        left.insert((row.result, row.member), at)
+    }
+    let seen: std.BTreeSet<(u64, u64)> = std.BTreeSet.new()
+    let compared: u64 = 0
+    saved.results.for_each { id, result =>
+        for side in 0..2u64 {
+            for ordinal in 0..result.sides[side].members.len() {
+                let expected: view content.save.naval_history.ResultMember = result.sides[side].members[ordinal]
+                if !seen.insert((id, expected.id)) { fail oracle.invalid("duplicate saved naval result member handle") }
+                let label = "naval result $id member ${expected.id}"
+                let known = left.remove((id, expected.id))
+                if known is .Some(at) {
+                    compared += 1
+                    report.equal({ => "$label.side" }, rows[at].side.to_u64(), side)
+                    report.equal({ => "$label.position" }, rows[at].ordinal.to_u64(), ordinal)
+                    if oracle.there(expected.sunk_by) is .Some(name) { report.equal({ => "$label.cached_info.sunk_by byte length" }, rows[at].presence_value, name.len()) } else {
+                        report.limitation("the cached-ship writer omits cached_info.sunk_by when empty or suppressed by writer mode; absence does not verify the raw snapshot string length", label)
+                    }
+                } else { report.difference(label, "absent", "present") }
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("naval result ${key.0} member ${key.1}", "present", "absent") }
+    report.compared("NavalResultMembers", compared)
+}
+
+/// The countries of each side of a battle, and those that may know of it.
+priv fn compare_countries(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the battle, the list and the country, so only the places can stand twice.
+    let rows: Vec<record.tables.domains.weather.NavalResultCountryRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, u8, u32), u32> = std.BTreeMap.new()
+    for row in rows {
+        if row.result == 0 || row.list > 2 || left.contains((row.result, row.list, row.ordinal)) { fail oracle.invalid("invalid naval result country identity, list or position") }
+        left.insert((row.result, row.list, row.ordinal), row.country)
+    }
+    let compared: u64 = 0
+    saved.results.for_each { id, result =>
+        for list in 0..3u64 {
+            let entries: view Vec<Vec<u8>> = if list < 2 { result.sides[list].countries } else { result.admitted }
+            for ordinal in 0..entries.len() {
+                let label = "naval result $id country list $list position $ordinal"
+                let known = left.remove((id, list.to_u8(), ordinal.to_u32()))
+                if known is .Some(number) {
+                    compared += 1
+                    let tag = written_tag(number, countries)?
+                    report.equal({ => label.clone() }, tag, entries[ordinal])
+                } else { report.difference(label, "absent", "present") }
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("naval result ${key.0} country list ${key.1} position ${key.2}", "present", "absent") }
+    report.compared("NavalResultCountries", compared)
+}
+
+/// How each country stands in each sea: the six amounts in the order of these names.
+priv const SUPREMACY: [str; 6] = ["current", "base_target", "target", "individual_ratio", "previous", "decline_from"]
+@derive(Copy, Eq, Ord)
+priv struct Standing { current: i64, base_target: i64, target: i64, individual_ratio: i64, previous: i64, decline_from: i64 }
+priv fn Standing.amounts(standing: Standing) -> [i64; 6] { [standing.current, standing.base_target, standing.target, standing.individual_ratio, standing.previous, standing.decline_from] }
+impl oracle.Debug for Standing { fn debug(value: Self, mut out: str) { oracle.push_list(mut out, value.amounts()) } }
+
+/// By the place of the sea in the game's list and the tag. Two numbers of one country give two entries.
+priv fn add_standing(mut all: std.BTreeMap<(u32, Vec<u8>), Vec<Standing>>, move key: (u32, Vec<u8>), standing: Standing) {
+    let own = all.remove(key) ?? []
+    own.push(standing)
+    all.insert(key, own)
+}
+priv fn compare_supremacy(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(areas) = oracle.there(saved.supremacy_regions) else { fail oracle.invalid("save lacks the naval supremacy region roster") }
+    let (actual, expected): (std.BTreeMap<(u32, Vec<u8>), Vec<Standing>>, std.BTreeMap<(u32, Vec<u8>), Vec<Standing>>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    let (slots, owners): (std.BTreeMap<u32, u32>, std.BTreeMap<u32, u32>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    // The key is the sea and the country, so no row stands twice.
+    let rows: Vec<record.tables.domains.weather.NavalSupremacyRow> = captured.frame.complete()?
+    for row in rows {
+        let slot = slots.get_cloned(row.area) ?? row.region_slot
+        let area = owners.get_cloned(row.region_slot) ?? row.area
+        if row.region_slot == 0 || slot != row.region_slot || area != row.area { fail oracle.invalid("naval supremacy has duplicate native keys or inconsistent authored region/runtime slot identity") }
+        slots.insert(row.area, row.region_slot)
+        owners.insert(row.region_slot, row.area)
+        let tag = written_tag(row.country, countries)?
+        add_standing(mut actual, (row.region_slot, tag), Standing { current: row.current, base_target: row.base_target, target: row.target, individual_ratio: row.individual_ratio, previous: row.previous, decline_from: row.decline_from })
+    }
+    areas.for_each { slot, area =>
+        if oracle.there(area.values) is .Some(values) {
+            for own in values.view_of() {
+                let standing = Standing { current: own.current.raw, base_target: own.base_target.raw, target: own.target.raw, individual_ratio: own.individual_ratio.raw, previous: own.previous.raw, decline_from: own.decline_from.raw }
+                add_standing(mut expected, (slot, own.country.clone()), standing)
+            }
+        } else { report.limitation("save region slot omits dominance; it may be an inactive native slot and proves no scalar values", "region slot $slot") }
+    }
+    let compared: u64 = 0
+    expected.for_each { key, own =>
+        let label = "naval supremacy region slot ${key.0} country ${oracle.text_of(key.1)}"
+        let known = actual.remove(key)
+        if oracle.there(known) is .Some(rows) {
+            compared += std.num.min(rows.len(), own.len())
+            compare_standings(rows.view_of(), own.view_of(), label, mut report)
+        } else { report.difference(label, "absent", "${own.len()} saved value rows") }
+    }
+    actual.for_each { key, own => report.difference("naval supremacy region slot ${key.0} country ${oracle.text_of(key.1)}", "${own.len()} recorded value rows", "absent") }
+    report.compared("NavalSupremacy", compared)
+    report.limitation("the save serializes runtime region slots; authored region IDs are retained in the recording but not independently serialized here", "NavalSupremacy.region")
+}
+priv fn compare_standings(rows: [Standing], saved: [Standing], label: str, mut report: oracle.Report) {
+    if rows.len() == 1 && saved.len() == 1 {
+        let (actual, expected) = (rows[0].amounts(), saved[0].amounts())
+        for at in 0..SUPREMACY.len() { report.equal({ => "$label.${SUPREMACY[at]}" }, actual[at], expected[at]) }
+        return
+    }
+    let (actual, expected) = (rows.to_vec(), saved.to_vec())
+    actual.sort()
+    expected.sort()
+    report.equal({ => label.clone() }, actual, expected)
+    report.limitation("equal saved country tags cannot identify individual raw country aliases; all six-value tuples and their multiplicities are compared", label.clone())
+}
+
+priv fn standing(current: i64) -> Standing { Standing { current, base_target: 2, target: 3, individual_ratio: 4, previous: 5, decline_from: 6 } }
+test "one standing is told by its amount, several as a whole" {
+    let report = oracle.Report.new(.None)
+    compare_standings([standing(1)], [standing(9)], "x", mut report)
+    compare_standings([standing(7), standing(1)], [standing(1), standing(7)], "x", mut report)
+    assert report.differences == ["x.current: replay 1, save 9"] && report.limitations.len() == 1
+    compare_standings([standing(1)], [], "x", mut report)
+    assert report.differences[1] == "x: replay [[1, 2, 3, 4, 5, 6]], save []"
+}
+test "an accident at a mine has two countries" {
+    let countries = oracle.Countries.of([(3, "GER"), (4, "ITA")])
+    let row: record.tables.domains.naval.NavalAccidentReportRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.kind = 1
+    row.owner = 3
+    let mined = accident_of(row, countries)?
+    assert mined.countries == [b"GER".to_vec(), b"---".to_vec()]
+    row.kind = 2
+    assert (try accident_of(row, countries)) is .Err(unknown) && unknown.why == "naval incident report kind unknown"
+}
+test "a flag is zero or one" { assert flag(1)? && !flag(0)? && (try flag(2)).is_err() }

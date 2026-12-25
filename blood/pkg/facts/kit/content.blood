@@ -41,9 +41,9 @@ pub shareable service Content {
 /// An idea of the game's files: the key of its name if it has one of its own, whether it is a law, and where it stands.
 @derive(Eq)
 pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
-/// A decision: its category, and whether a state can stand in its title.
+/// A decision: its category, whether a state can stand in its title, and what it costs to select it.
 @derive(Eq)
-pub struct Decision { pub category: str, pub state_in_title: bool }
+pub struct Decision { pub category: str, pub state_in_title: bool, pub cost: Option<value.number.Fixed> }
 
 /// An event: how many choices it offers, and whether the game never shows it.
 @derive(Copy, Eq)

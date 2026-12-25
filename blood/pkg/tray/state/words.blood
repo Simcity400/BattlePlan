@@ -1,0 +1,126 @@
+/// Words that panel, icon and pipe share, and how dates, sizes and counts are written in them. They are the Rust app's, letter for letter.
+namespace tray.state
+
+const STOPPED_EARLY: str = "Recording Stopped Early"
+const NOT_SAVED: str = "Recording Not Saved"
+const HOURS_NOT_RECORDED: str = "Hours Not Recorded"
+const LOADS_NOT_RECORDED: str = "Loads Not Recorded"
+const FOLDER_UNWRITABLE: str = "Recordings Folder Unwritable"
+const DISK_FULL: str = "Disk Full"
+const NOT_CONNECTED: str = "Couldn\u{2019}t Connect To The Game"
+const NOT_YET: str = "Not Recording Yet"
+const KEEPS_TRYING: str = "BattlePlan couldn\u{2019}t connect to the game. It keeps trying while the game runs."
+const NEW_FILE: str = "New File Started"
+const ANOTHER_RECORDER: str = "Another Recorder Is Connected"
+const NOTHING_RECORDED: str = "Nothing Recorded"
+const NAME_NOT_APPLIED: str = "Name Not Applied"
+const FALLING_BEHIND: str = "Falling Behind"
+const UNRECOGNISED_BUILD: str = "Unrecognised Game Build"
+
+priv const MIB: u64 = 1 << 20
+priv const GIB: u64 = 1 << 30
+
+/// `512 MB`, `1.25 GB`, `12.5 GB`, `120 GB`. A size is never rounded up into the next band.
+fn size_text(bytes: u64) -> str {
+    if bytes < GIB { return "${bytes / MIB + (if bytes % MIB > 0 { 1 } else { 0 })} MB" }
+    let gigabytes = bytes.to_f64() / GIB.to_f64()
+    let (decimals, scale, band): (u64, f64, f64) = if gigabytes < 10.0 { (2, 100.0, 10.0) } else if gigabytes < 100.0 { (1, 10.0, 100.0) } else { (0, 1.0, std.f64.INFINITY) }
+    let rounded = (gigabytes * scale).round() / scale
+    let shown = if rounded < band { rounded } else { (gigabytes * scale).floor() / scale }
+    "${game.text.fixed(shown, decimals)} GB"
+}
+fn hours_text(hours: u64) -> str { value.format.counted(hours.to_i64(), "Hour", "Hours") }
+fn loads_text(loads: u64) -> str { value.format.counted(loads.to_i64(), "Load", "Loads") }
+
+priv fn date_of(hour: Option<i32>) -> Option<game.time.GameDate> { game.time.game_date(hour?) }
+fn date_text(hour: Option<i32>) -> Option<str> { if date_of(hour) is .Some(date) { .Some(value.date.format_date(date)) } else { .None } }
+/// With the time of day.
+fn clock_text(hour: Option<i32>) -> Option<str> {
+    let at = hour?
+    if game.time.game_date(at).is_some() { .Some(value.date.format_date_time(at)) } else { .None }
+}
+/// The months of a campaign, `Jan 1936` or `Jan 1936 – Mar 1939`; without its first hour the day of the last one.
+fn span_text(first: Option<i32>, last: Option<i32>) -> Option<str> {
+    let (begun, ended) = (date_of(first), date_of(last))
+    if begun is .Some(start) && ended is .Some(end) {
+        let from = "${game.time.month_abbreviation(start.month)} ${start.year}"
+        if start.year == end.year && start.month == end.month { return .Some(from) }
+        return .Some("$from \u{2013} ${game.time.month_abbreviation(end.month)} ${end.year}")
+    }
+    date_text(last)
+}
+
+/// What the panel and the icon call a phase.
+fn Phase.title(phase: Phase) -> str {
+    match phase {
+        .NoGame => "Game Not Running"
+        .NotRecording => "Not Recording"
+        .Connecting => "Connecting To The Game"
+        .WaitingForCampaign => "Game Running"
+        .Recording => "Recording"
+        .Saving => "Saving"
+        .Saved => "Saved"
+        .Discarded => "Session Discarded"
+        .Unsaved => "Not Saved Yet"
+    }
+}
+/// The question before a session is stopped.
+fn prompt_title(is_quitting: bool, is_discarding: bool, is_continued: bool) -> str {
+    if is_discarding { return if is_quitting { "Discard And Quit?" } else if is_continued { "Discard This Session?" } else { "Discard This Recording?" } }
+    if is_quitting { "Quit BattlePlan Recorder?" } else { "Stop Recording?" }
+}
+
+/// The name of a recording's file, without `.battleplan`. Nothing for a path that names no file.
+fn file_stem(path: str) -> Option<str> {
+    let name = game.text.path_name(path)
+    if name.is_empty() { return .None }
+    let at = name.len()
+    while at > 1 {
+        at -= 1
+        if name.byte(at) == '.' { return .Some("${name[..at]}") }
+    }
+    .Some(name)
+}
+
+/// Loads of campaigns that went into no recording. Nothing when none with an hour in it did.
+fn Omitted.notice(omitted: Omitted) -> Option<Notice> {
+    if omitted.loads == 0 || omitted.hours == 0 { return .None }
+    let (tone, reason, fix): (ui.controls.Tone, Option<str>, Option<Fix>) = match omitted.reason {
+        .Some(.Off) => (.Quiet, .Some("Auto Record was off."), .None)
+        .Some(.Elsewhere) => (.Quiet, .Some("They were recorded in another file."), .None)
+        .Some(.Settings) => (.Error, .Some("The recorder\u{2019}s settings couldn\u{2019}t be read."), .Some(.OpenSettings))
+        .Some(.NotAdmitted) => (.Error, .Some("The campaign wasn\u{2019}t identified."), .None)
+        .None => (.Quiet, .None, .None)
+    }
+    .Some(Notice { quantity: .Some(loads_text(omitted.loads)), reason, fix, ..Notice.new(tone, LOADS_NOT_RECORDED) })
+}
+/// Hours that the collector dropped, and how many of them because the recorder was too slow.
+fn dropped_hours(dropped: u64, stalled: u64, details: str) -> Notice {
+    let reason: Option<str> = if stalled >= dropped { .Some("The recorder fell behind.") } else if stalled > 0 { .Some("The recorder fell behind for $stalled of them.") } else { .None }
+    Notice { problem: .Some(.HoursNotRecorded), quantity: .Some(hours_text(dropped)), reason, details: worth_showing(details), ..Notice.failed(HOURS_NOT_RECORDED) }
+}
+fn stopped_early(details: str) -> Notice {
+    Notice { problem: .Some(.StoppedEarly), reason: .Some("Recovering the captured part."), details: worth_showing(details), fix: .Some(.ShowFiles), ..Notice.failed(STOPPED_EARLY) }
+}
+fn not_continued(refused: recorder.session.NotContinued) -> Notice {
+    Notice { problem: .Some(.NewFile), reason: .Some("The earlier recording couldn\u{2019}t be continued. It is still there."), details: worth_showing(refused.reason), ..Notice.new(.Quiet, NEW_FILE) }
+}
+/// The game ended while the recorder still tried to connect to it.
+fn never_connected(notice: Notice) -> Notice { Notice { reason: .Some(NOT_CONNECTED), details: notice.details.clone(), ..Notice.failed(NOTHING_RECORDED) } }
+fn failure_report_kept(report: str) -> Notice {
+    Notice { reason: .Some("The capture had failed, so nothing of the session was kept."), details: .Some("The failure report holds only its diagnostics: $report"), ..Notice.warning("Failure Report Kept") }
+}
+fn name_not_updated(files: [str]) -> Notice { Notice { reason: .Some("It\u{2019}s named at the next game save."), details: worth_showing(std.text.join(files.to_vec(), "\n")), ..Notice.warning(NAME_NOT_APPLIED) } }
+fn nothing_discarded(why: recorder.session.Undiscarded) -> Notice {
+    let reason = match why {
+        .Unread => "Stop couldn\u{2019}t read which campaign was loaded, so every hour was kept."
+        .Another => "The game had moved on to another campaign, so every hour was kept."
+    }
+    Notice { reason: .Some(reason), details: worth_showing(why.reason()), ..Notice.failed("Nothing Discarded") }
+}
+
+/// Several games run. `said`: what `publish.games.SeveralGames.text` says of them.
+pub fn several_games(count: u64, said: str) -> Notice {
+    let reason = if count == 2 { "Close one to record." } else { "Close all but one to record." }
+    Notice { quantity: .Some("$count Games"), reason: .Some(reason), details: worth_showing(said), ..Notice.failed("Several Games Running") }
+}

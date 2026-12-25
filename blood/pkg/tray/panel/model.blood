@@ -1,0 +1,638 @@
+/// The recorder's panel: what is open in it, what somebody does in it and what follows from that (`Model`), and its window (`PanelWindow`).
+/// It is one panel. On Windows `tray.program` shows it at the icon; on Linux LX10 shows it in a window like any other. What one of them can't do is
+/// not offered there (`Can`).
+///
+/// ```
+/// let model = Model.new(first, Can.IN_A_WINDOW, false, .None)
+/// for effect in move model.first() { carry_out(effect) }
+/// loop {
+///     // one of: the desk told something; the recorder's snapshot is another; a piece of work is done; the time that `again_in` named is over
+///     panel.hear(id, told)   |   model.status(next)   |   effects = model.reply(reply)
+///     let turned = panel.turn(mut model, now)?
+///     for ask in move turned.asks { bell.ask(asks, ask) }
+///     for effect in move turned.effects { carry_out(effect) }
+/// }
+/// ```
+/// The whole of it stands in examples_tests.blood. `carry_out`: `Run(work)` goes to a task of its own, which answers with `run(work)`; that answer comes back
+/// into `model.reply`, whose effects are carried out as well.
+///
+/// The times at the functions are what a call MAY cost on 4 cores. Nobody has measured one.
+namespace tray.panel
+
+@derive(Copy, Eq)
+pub enum View { Main, Settings, Recordings }
+
+/// What this recorder can do, so that the panel offers nothing else.
+@derive(Copy, Eq)
+pub struct Can {
+    /// Closing and minimising leave an icon behind that opens the panel again. Without one, closing ends the window, and minimising is the system's.
+    pub hides: bool
+    /// The switches under "Start Automatically".
+    pub starts_by_itself: bool
+    pub changes_folders: bool
+    pub updates: bool
+    /// The game is started from here: "Launch Hearts of Iron IV", with "Continue Last Save", while no game runs.
+    pub launches: bool
+}
+pub const Can.AT_THE_ICON: Can = Can { hides: true, starts_by_itself: true, changes_folders: true, updates: true, launches: false }
+/// The Windows recorder that BattlePlan started on Linux (`recorder.proton.from_linux` is there): it has its icon, as in #1949, but when it starts, its version and its folders are
+/// BattlePlan's to decide.
+pub const Can.UNDER_PROTON: Can = Can { hides: true, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
+/// The recorder of the native game (LX10).
+pub const Can.IN_A_WINDOW: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: true }
+
+@derive(Copy, Eq)
+pub enum Retry { Stop { discard: bool, session_key: u64 }, Cancel { prompt: u64 } }
+
+/// What somebody does in the panel.
+@derive(Eq)
+pub enum Act {
+    View(View)
+    /// Stop: asks, or takes the question back.
+    ToggleAsk
+    AskDiscard
+    CancelDiscard
+    /// Save, or `true`: discard.
+    Stop(bool)
+    Record
+    StopTrying
+    Open(tray.state.Opens)
+    Change(tray.state.SettingsPatch)
+    /// Asks for a folder with the system's dialog.
+    Choose(tray.state.ChosenFolder)
+    Waiting { session: str, campaign: str, discard: bool }
+    /// The question before hours that wait are discarded: `session/campaign`, or none.
+    AskDiscardWaiting(Option<str>)
+    Relist
+    Dismiss
+    ReadSettings
+    UpdatePress
+    UpdateRestart
+    UpdateDismiss
+    UpdateRetry
+    Retry(Retry)
+    Escape
+    PromptSeen
+    Close
+    Minimise
+    /// The menu of the recording at this path, or none.
+    RowMenu(Option<str>)
+    /// "Continue Last Save", where `Can.launches`.
+    Resumes(bool)
+    Launch
+}
+priv const SHOWN: str = "which part of the panel is shown"
+priv const ASKS: str = "the panel asks before it discards; `record stop` says which it means"
+priv const UPDATES: str = "only the user updates the recorder"
+priv const WINDOW: str = "the user owns the panel's window"
+/// How an agent reaches each of them, for the check that none is forgotten (`agent.reach.Table.gap`).
+pub fn reached() -> agent.reach.Table {
+    agent.reach.Table { name: "Act", lines: [
+        ("View", .Inside(SHOWN))
+        ("ToggleAsk", .Inside("the panel asks before it stops; `record stop` says which it means"))
+        ("AskDiscard", .Inside(ASKS))
+        ("CancelDiscard", .Inside(ASKS))
+        ("Stop", .Command("record stop", "discard"))
+        ("Record", .Command("record start", ""))
+        ("StopTrying", .Inside("only the user says that a campaign goes unrecorded"))
+        ("Open", .Command("app open", "recording"))
+        ("Change", .Command("record settings", "set"))
+        ("Choose", .Command("record settings", "set"))
+        ("Waiting", .Command("record stop", "waiting"))
+        ("AskDiscardWaiting", .Inside(ASKS))
+        ("Relist", .Command("library list", ""))
+        ("Dismiss", .Inside("clears a message the user has read"))
+        ("ReadSettings", .Command("record settings", ""))
+        ("UpdatePress", .Inside(UPDATES))
+        ("UpdateRestart", .Inside(UPDATES))
+        ("UpdateDismiss", .Inside(UPDATES))
+        ("UpdateRetry", .Inside(UPDATES))
+        ("Retry", .Command("record stop", "discard"))
+        ("Escape", .Inside(SHOWN))
+        ("PromptSeen", .Inside(SHOWN))
+        ("Close", .Inside(WINDOW))
+        ("Minimise", .Inside(WINDOW))
+        ("RowMenu", .Inside(SHOWN))
+        ("Resumes", .Inside("which save the user's own launch goes on with"))
+        ("Launch", .Command("record start", ""))
+    ] }
+}
+
+/// Work for a task of its own, which calls `run`.
+@derive(Eq)
+pub enum Work {
+    Stop { discard: bool, session_key: u64 }
+    Cancel { prompt: u64 }
+    Record
+    StopTrying
+    /// `asked` goes back with the answer, so that one from before a change doesn't undo it on the screen.
+    ReadSettings { asked: u64 }
+    Save(Save)
+    List { visit: u64, is_open: bool }
+    Open(tray.state.Opens)
+    Waiting { session: str, campaign: str, discard: bool }
+    Update { action: update.Action, from: View }
+    Launch { resumes: bool }
+}
+@derive(Eq)
+pub enum Save {
+    Patch(tray.state.SettingsPatch)
+    /// `.None`: somebody closed the dialog without choosing.
+    Folder { which: tray.state.ChosenFolder, folder: Option<str> }
+}
+/// What came of it. `run` makes them, `Model.reply` takes them.
+pub enum Reply {
+    Prompt { result: Result<(), tray.state.Fault>, retry: Retry }
+    Recorded(Result<(), tray.state.Fault>)
+    Settings { asked: u64, result: Result<tray.state.SettingsView, tray.state.Fault> }
+    Saved { result: Result<Option<tray.state.SettingsView>, tray.state.Fault>, save: Save }
+    Listed(Result<tray.state.Recordings, tray.state.Fault>)
+    Opened { result: Result<(), tray.state.Fault>, what: tray.state.Opens }
+    Waiting { result: Result<Option<str>, tray.state.Fault>, session: str, campaign: str, discard: bool }
+    Updated { result: Result<Option<update.State>, tray.state.Fault>, action: update.Action, from: View }
+    Launched(Result<(), tray.state.Fault>)
+}
+/// Does a piece of work, on a task of its own: as long as `tray.state.Recorder` takes. Every `Work` has one `Reply`, also when it was refused.
+///
+///     fork { while (try works.recv()).ok() is .Some(work) { let _ = replies.send(run(work)) } }
+pub fn run(work: Work) -> Reply needs { tray.state.Recorder } {
+    match work {
+        .Stop { discard, session_key } => .Prompt { result: try tray.state.Recorder.stop(discard, session_key), retry: .Stop { discard, session_key } }
+        .Cancel { prompt } => {
+            tray.state.Recorder.cancel(prompt)
+            .Prompt { result: .Ok(()), retry: .Cancel { prompt } }
+        }
+        .Record => {
+            tray.state.Recorder.begin()
+            .Recorded(.Ok(()))
+        }
+        .StopTrying => {
+            tray.state.Recorder.stop_trying()
+            .Recorded(.Ok(()))
+        }
+        .ReadSettings { asked } => .Settings { asked, result: try tray.state.Recorder.settings() }
+        .Save(save) => .Saved { result: try saved(save), save: save.clone() }
+        .List { visit, is_open } => .Listed(try tray.state.Recorder.recordings(visit, is_open))
+        .Open(what) => .Opened { result: try tray.state.Recorder.open(what), what: what.clone() }
+        .Waiting { session, campaign, discard } => .Waiting { result: try tray.state.Recorder.finish_waiting(session, campaign, discard), session: session.clone(), campaign: campaign.clone(), discard }
+        .Update { action, from } => .Updated { result: try tray.state.Recorder.renew(action), action, from }
+        .Launch { resumes } => .Launched(try tray.state.Recorder.launch(resumes))
+    }
+}
+/// Nothing when somebody closed the dialog without choosing.
+priv fn saved(save: Save) -> Option<tray.state.SettingsView> needs { tray.state.Recorder } fails { tray.state.Fault } {
+    match save {
+        .Patch(patch) => .Some(tray.state.Recorder.change(patch)?)
+        .Folder { which, folder } => {
+            let .Some(chosen) = folder else { return .None }
+            .Some(tray.state.Recorder.choose(which, chosen)?)
+        }
+    }
+}
+
+/// What the window's owner has to do.
+pub enum Effect {
+    Run(Work)
+    /// The system's dialog for a folder. What comes of it goes into `Model.picked`; until then losing the keyboard doesn't close the panel.
+    Pick { which: tray.state.ChosenFolder, title: str, start: Option<str> }
+    /// The panel has nothing more to show. At the icon it closes unless a new question came meanwhile.
+    Close
+    /// Close or minimise was pressed. `keep`: everything in it stays as it is for the next time. Where `Can.hides` is false: closes the window for good, or with
+    /// `keep` asks `window.Ask.Minimise`.
+    Hide { keep: bool }
+    /// Somebody has seen the question with this number and did something in the panel.
+    PromptSeen(u64)
+}
+
+@derive(Copy, Eq)
+pub enum Answering { Saving, Discarding, Cancelling }
+/// What gets the keyboard in the next turn, after something that it was on has gone.
+@derive(Copy, Eq)
+pub enum Focus { Stop, Discard, Opens(View), Update, UpdateSettings, WaitingDiscard }
+@derive(Eq)
+pub struct Failed { pub notice: tray.state.Notice, pub again: Option<Act> }
+@derive(Eq)
+pub struct PromptFailure { pub notice: tray.state.Notice, pub retry: Retry }
+/// The question before the program restarts into another version. `was_fetched`: it comes by itself, because that version has just arrived.
+@derive(Eq)
+pub struct UpdateAsk { pub was_fetched: bool, pub version: str, pub from: View }
+
+/// The settings are read and changed on other tasks: how many changes are under way, and which answer counts.
+@derive(Copy, Eq)
+pub struct SettingsQueue { priv saving: u32 = 0, priv overlapped: bool = false, priv started: u64 = 0 }
+/// Whether the answer to a question from then still counts.
+priv fn SettingsQueue.is_current(queue: SettingsQueue, asked: u64) -> bool { asked == queue.started && queue.saving == 0 }
+priv fn SettingsQueue.begin(mut queue: SettingsQueue) {
+    queue.overlapped = queue.overlapped || queue.saving > 0
+    queue.saving += 1
+    queue.started += 1
+}
+/// What follows when a change is done: its own answer is shown, or everything is read again because others were under way, or a later one is waited for.
+@derive(Copy, Eq)
+priv enum Drained { Show, Refresh, Wait }
+priv fn SettingsQueue.end(mut queue: SettingsQueue, has_answer: bool) -> Drained {
+    queue.saving = queue.saving.saturating_sub(1)
+    if queue.saving > 0 { return .Wait }
+    let refreshes = queue.overlapped || !has_answer
+    queue.overlapped = false
+    if refreshes { .Refresh } else { .Show }
+}
+
+/// All that is open in a panel. It draws nothing and asks nobody: every function is memory only and some microseconds at most; none is called in a
+/// frame but `is_asking`, `is_over` and what `PanelWindow.turn` calls itself.
+pub struct Model {
+    pub can: Can
+    /// Only the question that opened it, without the rest of the panel.
+    pub is_compact: bool
+    pub snapshot: tray.state.Snapshot
+    pub settings: Option<tray.state.SettingsView> = .None
+    pub queue: SettingsQueue = SettingsQueue {}
+    pub recordings: Option<tray.state.Recordings> = .None
+    pub is_relisting: bool = false
+    pub view: View = .Main
+    /// The session for which Stop was pressed, and the one for which Discard was pressed after that.
+    pub opened: Option<u64> = .None
+    pub stepped: Option<u64> = .None
+    pub answering: Option<Answering> = .None
+    pub prompt_failure: Option<PromptFailure> = .None
+    pub confirming_waiting: Option<str> = .None
+    pub failure: Option<Failed> = .None
+    pub updates: Option<update.State> = .None
+    pub updates_unread: Option<str> = .None
+    pub is_updating: bool = false
+    pub update_ask: Option<UpdateAsk> = .None
+    pub focus: Option<Focus> = .None
+    /// The size that the card keeps showing while the recording is saved.
+    pub held_size: Option<u64> = .None
+    pub row_menu: Option<str> = .None
+    pub resumes: bool = false
+    priv wants_list: bool = true
+    priv is_listing: bool = false
+    priv visit: u64 = 0
+    priv is_visiting: bool = false
+    priv asked_session: Option<u64> = .None
+    priv shown_prompt: Option<u64> = .None
+    /// Counts what was done to it, so that the window knows when to lay itself out anew. Whoever writes a field by hand does it before the first turn.
+    edition: u64 = 0
+}
+/// `updates`: how it stands with new versions, or why nobody knows. Nothing as long as that isn't known yet, and where `Can.updates` is false.
+pub fn Model.new(move snapshot: tray.state.Snapshot, can: Can, is_compact: bool, updates: Option<Result<update.State, str>>) -> Model {
+    let asked_session = snapshot.session_key
+    let model = Model { can, is_compact, snapshot, wants_list: !is_compact, asked_session }
+    if updates is .Some(.Ok(state)) { model.updates = .Some(state.clone()) }
+    if updates is .Some(.Err(why)) { model.updates_unread = .Some(why.clone()) }
+    model
+}
+/// The list to look at, without a copy of all its rows: `model.recordings is .Some(list)` makes one.
+fn Model.list(model: Model) -> Option<view tray.state.Recordings> from { model } { if model.recordings is .Some(list) { Option<view tray.state.Recordings>.Some(list) } else { Option<view tray.state.Recordings>.None } }
+/// What a panel asks for when it opens.
+pub fn Model.first(model: Model) -> Vec<Effect> { [.Run(model.read_settings())] }
+priv fn Model.read_settings(model: Model) -> Work { .ReadSettings { asked: model.queue.started } }
+
+/// The question that stands: the recorder's own, or the one that Stop brought.
+@derive(Copy, Eq)
+struct Asked { is_quitting: bool, is_discarding: bool, session_key: u64 }
+fn Model.asked(model: Model) -> Option<Asked> {
+    if !model.snapshot.is_live() { return .None }
+    let session_key = model.snapshot.session_key?
+    if model.snapshot.prompt is .Some(prompt) { return .Some(Asked { is_quitting: prompt.is_quitting, is_discarding: prompt.is_discarding, session_key: prompt.session_key }) }
+    if model.opened == .Some(session_key) { .Some(Asked { is_quitting: false, is_discarding: false, session_key }) } else { .None }
+}
+/// Whether it asks before a session is stopped. Then the panel shows how long the session is, and is drawn again with every minute.
+pub fn Model.is_asking(model: Model) -> bool { model.asked().is_some() }
+/// Whether that question is the second one, before hours are thrown away.
+fn Model.is_discarding(model: Model) -> bool { if model.asked() is .Some(asked) { asked.is_discarding || model.stepped == .Some(asked.session_key) } else { false } }
+fn Model.is_quitting(model: Model) -> bool { if model.asked() is .Some(asked) { asked.is_quitting } else { false } }
+fn Model.is_answering(model: Model) -> bool { model.answering.is_some() }
+/// Whether the question before a restart stands on the page that is shown.
+fn Model.asks_update(model: Model) -> bool {
+    let .Some(ask) = model.update_ask else { return false }
+    let .Some(state) = model.updates else { return false }
+    ask.from == model.view && state.downloaded_version == .Some(ask.version.clone())
+}
+/// Whether a compact panel has nothing more to ask, so that it closes.
+pub fn Model.is_over(model: Model) -> bool { model.is_compact && !model.is_asking() && !model.is_answering() && model.failure.is_none() && model.prompt_failure.is_none() }
+
+/// The recorder's snapshot is another. One that is older than the one shown is thrown away.
+pub fn Model.status(mut model: Model, move next: tray.state.Snapshot) {
+    if next.revision < model.snapshot.revision { return }
+    model.edition += 1
+    let phase = model.snapshot.phase
+    let before = model.snapshot.prompt
+    if !(next.phase is .Saving) {
+        let size = card_size(next)
+        if size.is_some() || !(next.phase is .Recording) { model.held_size = size }
+    }
+    model.snapshot = move next
+    if model.snapshot.session_key != model.asked_session {
+        model.prompt_failure = .None
+        model.asked_session = model.snapshot.session_key
+    }
+    model.shown_prompt = .None
+    if model.snapshot.prompt is .Some(prompt) {
+        let is_known = if before is .Some(own) { own.id == prompt.id } else { false }
+        if !is_known {
+            model.row_menu = .None
+            model.view = .Main
+        }
+        if model.is_asking() { model.shown_prompt = .Some(prompt.id) }
+    }
+    if model.snapshot.phase != phase || model.view is .Recordings { model.want_list() }
+}
+priv fn Model.want_list(mut model: Model) { if !model.is_compact { model.wants_list = true } }
+/// Some recording came, went or has another name now: the list is asked for anew, if anybody looks at it.
+pub fn Model.recordings_changed(mut model: Model) { model.want_list() }
+/// Something else than this panel changed the settings.
+pub fn Model.settings_changed(model: Model) -> Vec<Effect> { [.Run(model.read_settings())] }
+pub fn Model.updated(mut model: Model, move state: update.State) {
+    let known: u64 = if model.updates is .Some(current) { current.revision } else { 0 }
+    if known > state.revision { return }
+    model.edition += 1
+    model.updates = .Some(state)
+    model.updates_unread = .None
+}
+/// The list of recordings, when it has to be asked for: once after each thing that made it another, and one at a time. Ask it whenever something was done to the model while the window is
+/// there; a comparison when there is nothing.
+pub fn Model.next_listing(mut model: Model) -> Option<Work> {
+    if !model.wants_list || model.is_listing || model.is_compact { return .None }
+    model.wants_list = false
+    model.is_listing = true
+    let is_open = model.view is .Recordings
+    if is_open && !model.is_visiting { model.visit += 1 }
+    model.is_visiting = is_open
+    .Some(.List { visit: model.visit, is_open })
+}
+
+priv fn Model.go(mut model: Model, to: View) {
+    let was = model.view
+    // Back on the main page the keyboard is on the button that led away from it.
+    if to is .Main && !(was is .Main) { model.focus = .Some(.Opens(was)) }
+    model.row_menu = .None
+    model.view = to
+    if (was is .Recordings) != (to is .Recordings) { model.want_list() }
+}
+/// One question is answered at a time.
+priv fn Model.answer(mut model: Model, move work: Work, how: Answering) -> Vec<Effect> {
+    if model.is_answering() { return [] }
+    model.answering = .Some(how)
+    model.prompt_failure = .None
+    [.Run(work)]
+}
+priv fn Model.cancel_prompt(mut model: Model) -> Vec<Effect> {
+    if model.is_answering() { return [] }
+    model.failure = .None
+    if model.snapshot.prompt is .Some(prompt) { return model.answer(.Cancel { prompt: prompt.id }, .Cancelling) }
+    model.opened = .None
+    model.stepped = .None
+    model.prompt_failure = .None
+    model.focus = .Some(.Stop)
+    []
+}
+priv fn Model.cancel_discard(mut model: Model) -> Vec<Effect> {
+    if model.is_answering() { return [] }
+    if model.asked() is .Some(asked) && model.stepped == .Some(asked.session_key) {
+        model.stepped = .None
+        model.prompt_failure = .None
+        model.focus = .Some(.Discard)
+        return []
+    }
+    model.cancel_prompt()
+}
+/// Only what the panel asks at this moment is done: a try again from before may mean another session.
+priv fn Model.stop(mut model: Model, discard: bool, session_key: u64) -> Vec<Effect> {
+    let is_meant = if model.asked() is .Some(asked) { asked.session_key == session_key && model.is_discarding() == discard } else { false }
+    if !is_meant {
+        model.prompt_failure = .None
+        return []
+    }
+    model.answer(.Stop { discard, session_key }, if discard { .Discarding } else { .Saving })
+}
+priv fn Model.press_update(mut model: Model) -> Vec<Effect> {
+    model.failure = .None
+    if model.is_updating { return [] }
+    let .Some(action) = update_action(model.updates) else { return [] }
+    if action is .Install {
+        if model.updates is .Some(state) { if state.downloaded_version is .Some(version) { model.update_ask = .Some(UpdateAsk { was_fetched: false, version: version.clone(), from: model.view }) } }
+        return []
+    }
+    model.is_updating = true
+    [.Run(.Update { action, from: model.view })]
+}
+priv fn Model.dismiss_update(mut model: Model) {
+    let from = if model.update_ask is .Some(ask) { ask.from } else { View.Main }
+    model.focus = .Some(if from is .Settings { .UpdateSettings } else { .Update })
+    model.update_ask = .None
+}
+priv fn Model.choose(mut model: Model, which: tray.state.ChosenFolder) -> Vec<Effect> {
+    model.failure = .None
+    model.queue.begin()
+    let start: Option<str> = .None
+    if model.settings is .Some(shown) { start = if which is .Recordings { .Some(shown.recordings_folder.clone()) } else { shown.user_folder.clone() } }
+    [.Pick { which, title: if which is .Recordings { "Choose where recordings are saved" } else { "Choose the Hearts of Iron IV Paradox user folder" }, start }]
+}
+/// What came of `Effect.Pick`.
+pub fn Model.picked(mut model: Model, which: tray.state.ChosenFolder, folder: Option<str>) -> Vec<Effect> {
+    model.edition += 1
+    [.Run(.Save(.Folder { which, folder: folder.clone() }))]
+}
+
+/// Does what was pressed. `PanelWindow.turn` calls it for everything in the panel; for others it is there for scripts and for `tray.picture`.
+pub fn Model.act(mut model: Model, move act: Act) -> Vec<Effect> {
+    model.edition += 1
+    match move act {
+        .View(view) => model.go(view)
+        .ToggleAsk => {
+            if model.is_asking() { return model.cancel_prompt() }
+            model.opened = model.snapshot.session_key
+            model.stepped = .None
+            model.prompt_failure = .None
+        }
+        .AskDiscard => model.stepped = if model.asked() is .Some(asked) { .Some(asked.session_key) } else { .None }
+        .CancelDiscard => return model.cancel_discard()
+        .Stop(discard) => {
+            let .Some(asked) = model.asked() else { return [] }
+            model.failure = .None
+            return model.stop(discard, asked.session_key)
+        }
+        .Retry(.Stop { discard, session_key }) => return model.stop(discard, session_key)
+        .Retry(.Cancel { .. }) => return model.cancel_prompt()
+        .Record => return model.after_clearing(.Record)
+        .StopTrying => return [.Run(.StopTrying)]
+        .Open(what) => {
+            if what is .InFolder(_) { model.row_menu = .None }
+            return model.after_clearing(.Open(what))
+        }
+        .Change(patch) => {
+            model.queue.begin()
+            return model.after_clearing(.Save(.Patch(patch)))
+        }
+        .Choose(which) => return model.choose(which)
+        .Waiting { session, campaign, discard } => {
+            model.confirming_waiting = .None
+            return model.after_clearing(.Waiting { session, campaign, discard })
+        }
+        .AskDiscardWaiting(key) => {
+            if key.is_none() && model.confirming_waiting.is_some() { model.focus = .Some(.WaitingDiscard) }
+            model.confirming_waiting = key
+        }
+        .Relist => {
+            model.failure = .None
+            model.is_relisting = true
+            model.wants_list = !model.is_compact
+        }
+        .Dismiss => model.failure = .None
+        .ReadSettings => {
+            let work = model.read_settings()
+            return model.after_clearing(move work)
+        }
+        .UpdatePress => return model.press_update()
+        .UpdateRestart => {
+            model.update_ask = .None
+            model.failure = .None
+            if model.is_updating { return [] }
+            model.is_updating = true
+            return [.Run(.Update { action: .Install, from: model.view })]
+        }
+        .UpdateDismiss => model.dismiss_update()
+        .UpdateRetry => model.updates_unread = .None
+        .PromptSeen => { if model.shown_prompt is .Some(id) { return [.PromptSeen(id)] } }
+        .Close => return [.Hide { keep: false }]
+        .Minimise => return [.Hide { keep: true }]
+        .RowMenu(path) => model.row_menu = path
+        .Resumes(on) => model.resumes = on
+        .Launch => {
+            let resumes = model.resumes
+            return model.after_clearing(.Launch { resumes })
+        }
+        .Escape => return model.escape()
+    }
+    []
+}
+priv fn Model.after_clearing(mut model: Model, move work: Work) -> Vec<Effect> {
+    model.failure = .None
+    [.Run(work)]
+}
+/// Escape takes back the last thing that was opened: a menu, a question, a page, and then the panel.
+priv fn Model.escape(mut model: Model) -> Vec<Effect> {
+    if model.row_menu.is_some() { model.row_menu = .None; return [] }
+    if model.asks_update() { model.dismiss_update(); return [] }
+    if model.confirming_waiting.is_some() {
+        model.focus = .Some(.WaitingDiscard)
+        model.confirming_waiting = .None
+        return []
+    }
+    if model.is_asking() { return if model.is_answering() { [] } else if model.is_discarding() { model.cancel_discard() } else { model.cancel_prompt() } }
+    if !(model.view is .Main) { model.go(.Main); return [] }
+    [.Close]
+}
+/// Whether a button is offered: not while the box above it offers the same as "Try Again".
+fn Model.offers(model: Model, act: Act) -> bool {
+    if act is .Stop(discard) {
+        if model.prompt_failure is .Some(failed) { if failed.retry is .Stop { discard: tried, .. } { return tried != discard } }
+        return true
+    }
+    if model.failure is .Some(failed) { failed.again != .Some(act.clone()) } else { true }
+}
+
+priv fn Model.fail_with(mut model: Model, move notice: tray.state.Notice, again: Option<Act>) {
+    let offers = notice.fix == .Some(.Again)
+    model.failure = .Some(Failed { notice, again: if offers { again.clone() } else { .None } })
+}
+priv fn failed_notice(title: str, fault: tray.state.Fault, fix: tray.state.Fix) -> tray.state.Notice { tray.state.Notice { fix: .Some(fix), ..tray.state.Notice.of(title, fault) } }
+priv fn is_lost(fault: tray.state.Fault) -> bool { fault.cause is .Missing | .Gone }
+priv fn not_opened(what: tray.state.Opens, fault: tray.state.Fault) -> tray.state.Notice {
+    let is_away = is_lost(fault) || fault.cause is .NotRecording
+    match what {
+        .Recording(_) => failed_notice("Recording Couldn\u{2019}t Open", fault, if is_away { .Refresh } else { .Again })
+        .BattlePlan => failed_notice("BattlePlan Couldn\u{2019}t Open", fault, .Again)
+        .SessionFiles => failed_notice("Session Files Unavailable", fault, if is_away { .Dismiss } else { .Again })
+        .RecordingsFolder => failed_notice("Recordings Folder Unavailable", fault, if fault.cause is .Missing | .Denied { .ChooseFolder } else { .Again })
+        .InFolder(_) => failed_notice("Folder Couldn\u{2019}t Open", fault, if is_away { .Refresh } else { .Again })
+    }
+}
+pub fn Model.reply(mut model: Model, move reply: Reply) -> Vec<Effect> {
+    model.edition += 1
+    match move reply {
+        .Prompt { result, retry } => {
+            model.answering = .None
+            if result is .Err(fault) {
+                let title = match retry { .Stop { discard, .. } => if discard { "Session Not Discarded" } else { tray.state.NOT_SAVED }, .Cancel { .. } => "Recording Couldn\u{2019}t Continue" }
+                model.prompt_failure = .Some(PromptFailure { notice: failed_notice(title, fault, .Again), retry })
+            } else {
+                model.opened = .None
+                model.stepped = .None
+                model.focus = .Some(.Stop)
+            }
+        }
+        .Recorded(result) => { if result is .Err(fault) { model.fail_with(failed_notice("Recording Couldn\u{2019}t Start", fault, .Again), .Some(.Record)) } }
+        .Settings { asked, result } => {
+            if !model.queue.is_current(asked) { return [] }
+            match move result {
+                .Ok(shown) => {
+                    model.settings = .Some(shown)
+                    model.want_list()
+                }
+                .Err(fault) => model.fail_with(failed_notice("Settings Unavailable", fault, .Again), .Some(.ReadSettings))
+            }
+        }
+        .Saved { result, save } => return model.saved(move result, move save)
+        .Listed(result) => {
+            model.is_listing = false
+            model.is_relisting = false
+            match move result {
+                .Ok(list) => {
+                    if model.row_menu is .Some(path) { if !list.saved.any({ row => row.path == path }) { model.row_menu = .None } }
+                    model.recordings = .Some(list)
+                }
+                .Err(fault) => model.fail_with(failed_notice("Recordings Unavailable", fault, .Again), .Some(.Relist))
+            }
+        }
+        .Opened { result, what } => { if result is .Err(fault) { model.fail_with(not_opened(what, fault), .Some(.Open(what.clone()))) } }
+        .Waiting { result, session, campaign, discard } => match move result {
+            .Ok(.Some(why)) => model.fail_with(tray.state.Notice { reason: .Some("Saved. Countries show by tag."), details: tray.state.worth_showing(why), fix: .Some(.Dismiss), ..tray.state.Notice.new(.Warning, "Country Names Unavailable") }, .None)
+            .Ok(.None) => ()
+            .Err(fault) => model.fail_with(failed_notice(if discard { "Recording Not Discarded" } else { tray.state.NOT_SAVED }, fault, if is_lost(fault) { .Refresh } else { .Again }), .Some(.Waiting { session, campaign, discard }))
+        }
+        .Updated { result, action, from } => {
+            model.is_updating = false
+            match move result {
+                .Ok(state) => {
+                    if move state is .Some(own) { model.updated(move own) }
+                    if action is .Download { if model.updates is .Some(known) { if known.downloaded_version is .Some(version) { model.update_ask = .Some(UpdateAsk { was_fetched: true, version: version.clone(), from }) } } }
+                }
+                .Err(fault) => if update_failure(model.updates).is_none() {
+                    let title = match action { .Check => UPDATE_CHECK_FAILED, .Download => "Update Not Downloaded", .Install => "Update Not Installed" }
+                    model.fail_with(failed_notice(title, fault, .Again), .Some(.UpdatePress))
+                }
+            }
+        }
+        .Launched(result) => { if result is .Err(fault) { model.fail_with(failed_notice("Hearts of Iron IV Couldn\u{2019}t Start", fault, .Again), .Some(.Launch)) } }
+    }
+    []
+}
+priv fn Model.saved(mut model: Model, move result: Result<Option<tray.state.SettingsView>, tray.state.Fault>, move save: Save) -> Vec<Effect> {
+    let shown: Option<tray.state.SettingsView> = .None
+    match move result {
+        .Ok(answer) => shown = answer
+        .Err(fault) => {
+            let (is_choice, again): (bool, Act) = match move save { .Patch(patch) => (!patch.campaigns.is_empty(), .Change(patch)), .Folder { which, .. } => (false, .Choose(which)) }
+            let notice = if is_choice && fault.cause is .Gone { failed_notice("Campaign Unavailable", fault, .Dismiss) } else { failed_notice("Settings Not Saved", fault, .Again) }
+            model.fail_with(move notice, .Some(again))
+        }
+    }
+    if shown is .Some(own) { if own.warning is .Some(warning) {
+        model.fail_with(tray.state.Notice { reason: .Some("Windows didn\u{2019}t confirm the change reached the disk."), details: tray.state.worth_showing(warning), fix: .Some(.Dismiss), ..tray.state.Notice.new(.Warning, "Save Not Confirmed") }, .None)
+    } }
+    match model.queue.end(shown.is_some()) {
+        .Show => {
+            model.settings = move shown
+            model.want_list()
+            []
+        }
+        .Refresh => {
+            model.want_list()
+            [.Run(model.read_settings())]
+        }
+        .Wait => []
+    }
+}

@@ -1,0 +1,37 @@
+/// What the modifiers of a balance of power are made of.
+namespace oracle.rest.modifier_breakdowns
+
+/// The group "PowerBalanceModifierBreakdowns".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.PowerBalanceModifierBreakdowns) { mut report => try compare_balances(captured, save.governance, mut report) }
+}
+priv fn compare_balances(captured: oracle.Captured, pack: content.save.governance.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.PowerBalanceModifierBreakdownRow> = captured.frame.complete()?
+    let nothing: Vec<content.save.governance.PowerBalance> = []
+    if oracle.there(pack.power_balances) is .Some(balances) { compare_sources(rows, balances.view_of(), mut report) } else { compare_sources(rows, nothing, mut report) }
+    report.compared("PowerBalanceModifierBreakdowns", rows.len())
+    report.limitation(
+        "the cached balance modifier trees are runtime-only: playback derives them from the ordered static modifier names the save writes, and `battleplan-cli dev derived` compares that derivation with native witness trees",
+        "PowerBalanceModifierBreakdowns"
+    )
+}
+/// A row names its balance by its place in the save.
+priv fn compare_sources(rows: [record.tables.domains.world.PowerBalanceModifierBreakdownRow], saved: [content.save.governance.PowerBalance], mut report: oracle.Report) {
+    let (records, expected) = (oracle.numbers_of(rows.len(), { at => rows[at].record.to_u64() }), oracle.numbers_of(saved.len(), { at => at }))
+    if records.to_vec_cloned() != expected.to_vec_cloned() { report.difference("PowerBalanceModifierBreakdowns records", records, expected) }
+    for row in rows {
+        if row.record.to_u64() >= saved.len() { continue }
+        let names: Vec<Vec<u8>> = [content.parser.c_string(name).to_vec() for name in row.sources]
+        let is_cut = false
+        for at in 0..names.len() { if names[at].len() != row.sources[at].len() { is_cut = true } }
+        if is_cut { report.limitation("native text serialization ends at the first NUL; captured trailing bytes are not save-comparable", "PowerBalanceModifierBreakdowns") }
+        report.equal({ => "PowerBalanceModifierBreakdowns ${row.record} source order" }, names, saved[row.record.to_u64()].modifiers)
+    }
+}
+
+test "every balance has its sources in the order of the save" {
+    let row = record.tables.domains.world.PowerBalanceModifierBreakdownRow { record: 1, sources: [b"a\x00b".to_vec()], daily: [], weekly: [] }
+    let report = oracle.Report.new(.None)
+    compare_sources([row], [], mut report)
+    assert report.differences == ["PowerBalanceModifierBreakdowns records: replay {1}, save {}"] && report.limitations.len() == 0
+}

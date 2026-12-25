@@ -39,9 +39,10 @@ pub struct Signed { pub negative: u8, pub positive: u8, pub slots: Vec<i64> }
 @derive(Copy, Eq)
 pub enum Vacant { Column(u8), Zero }
 
-/// Which rows of a log: `limit` of them behind the first `offset`.
+/// Which rows of a log: `limit` of them behind the first `offset`. `moments`: of the feed, which kinds of moment are shown, as bits; then
+/// moments are counted instead of rows.
 @derive(Eq)
-pub struct PageAsk { pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {} }
+pub struct PageAsk { pub offset: u64 = 0, pub limit: u32, pub filter: Option<Filter> = .None, pub sift: Sift = Sift {}, pub moments: Option<u32> = .None }
 
 /// What a finding keeps of a log's rows in one run beside what they say: what a page has to know before it shows any.
 @derive(Eq, record.rows.Value)

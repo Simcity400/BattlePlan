@@ -1,0 +1,122 @@
+/// The templates of divisions: their names, their owners, and which of them a country has chosen for what.
+namespace oracle.rest.military
+
+/// Which templates a country has chosen for its headquarters and garrisons, and whether it may change them.
+fn compare_states(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.land.CountryTemplateStateRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate country template configuration") }
+        let label = "country ${oracle.shown(tag)}"
+        let .Some(expected) = save.production.template_states.get_view(tag) else {
+            report.difference("$label.template configuration", "recorded", "absent in save")
+            continue
+        }
+        compare_state(label, row, expected, { template => save.division_templates.contains(template) }, countries, mut report)?
+    }
+    save.production.template_states.for_each { tag, _ => if report.is_canonical(tag) && !seen.contains(tag) { report.difference("country ${oracle.text_of(tag)}.template configuration", "absent in recording", "saved") } }
+}
+priv fn compare_state(label: str, row: record.tables.domains.land.CountryTemplateStateRow, expected: content.save.production.TemplateState, is_saved: (u64) -> bool, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.scalar_checks += 2
+    if (row.lock_all != 0) != expected.lock_all { report.difference("$label.templates_locked", row.lock_all, expected.lock_all) }
+    if row.garrison_priority is .NotRecorded { report.difference("$label.garrison priority", "unrecorded acquisition", expected.garrison_priority) }
+    if report.recorded_copy(row.garrison_priority, "CountryTemplateState.garrison_priority", { => "$label.garrison priority" }) is .Some(priority) && (priority.is_none() || priority != expected.garrison_priority) {
+        report.difference("$label.occupation_status.priority", priority, expected.garrison_priority)
+    }
+    let staff: Option<u64> = if is_saved(row.selected_staff) { .Some(row.selected_staff) } else { .None }
+    let selected: Option<Option<u64>> = .Some(staff)
+    report.equal({ => "$label.default_hq_template" }, selected, expected.selected_staff)
+    let next: Option<i32> = if row.next_hq_order > 0 { .Some(row.next_hq_order) } else { .None }
+    report.check({ => "$label.hq_next_deploy_order" }, next, expected.next_hq_order)
+    let .Some(read) = oracle.read_of(row.garrisons) else { fail oracle.invalid("garrison template selections unavailable") }
+    let .Some(selections) = oracle.there(read) else { fail oracle.invalid("garrison template selections unavailable") }
+    let garrisons: std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>> = std.BTreeMap.new()
+    for selection in selections.view_of() {
+        let place: Option<Vec<u8>> = .None
+        if selection.occupied is .Some(number) { place = .Some(countries.required_tag(number)?.to_owned()) }
+        let key = (place, selection.state)
+        if garrisons.contains(key) { fail oracle.invalid("duplicate recorded garrison template scope") }
+        garrisons.insert(key, selection.template)
+    }
+    let chosen: Option<std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>>> = .Some(garrisons)
+    report.check({ => "$label.garrison template selections" }, chosen, expected.garrisons)
+}
+
+/// Holds a text of a template against the save, which leaves an empty one out. The save's ends at the first zero byte.
+fn compare_text(label: () -> str, stored: [u8], saved: [u8], is_saved: bool, mut report: oracle.Report) {
+    let _ = report.saved_text({ => label() }, stored)
+    let text = content.parser.c_string(stored)
+    let is_stored = !stored.is_empty()
+    report.scalar_checks += 1
+    if is_stored != is_saved || (is_stored && text != saved) { report.difference(label(), written(text, is_stored), written(saved, is_saved)) }
+}
+priv fn written(text: [u8], is_there: bool) -> Option<Vec<u8>> { if is_there { .Some(text.to_vec()) } else { .None } }
+
+/// The templates that a country has or a division is made from. The save can have others, which belong to nobody.
+fn used_templates(save: content.save.Save) -> std.BTreeSet<u64> {
+    let used: std.BTreeSet<u64> = std.BTreeSet.new()
+    save.division_template_owners.for_each { template, _ => let _ = used.insert(template) }
+    save.divisions.for_each { _, division => if division.template is .Some(template) { let _ = used.insert(template) } }
+    used
+}
+/// The rows of `DivisionTemplates`, whose key is the template.
+fn template_at(rows: [record.tables.base.DivisionTemplateRow], template: u64) -> Option<u64> { oracle.found(rows.len(), { at => rows[at].template }, template) }
+
+fn compare_names(captured: oracle.Captured, save: content.save.Save, daily: Result<Vec<record.tables.base.DivisionTemplateRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows = record.derive.kept(daily)?.view_of()
+    if !report.refresh_is_current(.DivisionTemplates, captured.frame.hour) {
+        report.limitation(record.tables.STAGGER_LIMITATION, "DivisionTemplates")
+        return
+    }
+    for row in rows {
+        if row.template == 0 { fail oracle.invalid("null or duplicate division template handle") }
+        let label = "template ${row.template}"
+        let .Some(saved) = save.division_templates.get_view(row.template) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        let owner = countries.required_tag(row.owner)?
+        let roster = save.division_template_owners.get_view(row.template)
+        report.scalar_checks += 1
+        if roster != Option.Some(owner) { report.difference("$label.country roster", owner.view_of(), roster) }
+        report.check({ => "$label.owner" }, owner.view_of(), saved.country.view_of())
+        compare_text({ => "$label.name" }, row.name, saved.name, saved.name_present, mut report)
+        if oracle.read_of(row.name_key) is .Some(key) { compare_text({ => "$label.name_key" }, key.view_of(), saved.name_key, saved.name_key_present, mut report) } else {
+            let _ = report.recorded(row.name_key, "DivisionTemplates.name_key", { => "$label.name_key" })
+        }
+    }
+    used_templates(save).for_each { template => if template_at(rows, template).is_none() { report.difference("owned or used division template $template", "absent", "present") } }
+    report.compared("DivisionTemplates", rows.len())
+    report.limitation("dictionary census compares the saved country rosters, including unused templates; save-only unowned global registry residues are outside this dictionary. The unit_type category is a derived engine cache absent from text saves; effective maxima belong to divisions; no twelve-frame strip mapping or fake-intel presentation is claimed", "DivisionTemplates")
+}
+
+test "an empty text is left out of the save" {
+    let report = oracle.Report.new(.None)
+    compare_text({ => "x" }, b"", b"", false, mut report)
+    compare_text({ => "x" }, b"a\x00b", b"a", true, mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1 && report.scalar_checks == 2
+    compare_text({ => "x" }, b"", b"", true, mut report)
+    compare_text({ => "x" }, b"a", b"", false, mut report)
+    assert report.differences == ["x: replay None, save Some([])", "x: replay Some([97]), save None"]
+}
+test "the choices of a country are held against the save" {
+    let countries = oracle.Countries.of([(3, "GER")])
+    let row: record.tables.domains.land.CountryTemplateStateRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.selected_staff = 7
+    row.garrison_priority = .Value(.Some(1))
+    row.garrisons = .Value(.Some([record.tables.domains.land.GarrisonTemplateSelection { occupied: .Some(3), state: .None, template: .Some(5) }]))
+    let garrisons: std.BTreeMap<(Option<Vec<u8>>, Option<u32>), Option<u64>> = std.BTreeMap.new()
+    let place: (Option<Vec<u8>>, Option<u32>) = (.Some(b"GER".to_vec()), .None)
+    garrisons.insert(place, .Some(5))
+    let saved = content.save.production.TemplateState { garrison_priority: .Some(1), selected_staff: .Some(.Some(7)), next_hq_order: .None, lock_all: false, garrisons: .Some(garrisons) }
+    let report = oracle.Report.new(.None)
+    compare_state("x", row, saved, { template => template == 7 }, countries, mut report)?
+    assert report.differences.is_empty() && report.scalar_checks == 4
+    row.next_hq_order = 2
+    row.lock_all = 1
+    compare_state("x", row, saved, { _ => false }, countries, mut report)?
+    assert report.differences == ["x.templates_locked: replay 1, save false", "x.default_hq_template: replay Some(None), save Some(Some(7))", "x.hq_next_deploy_order: replay Some(2), save None"]
+}

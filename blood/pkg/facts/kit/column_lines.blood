@@ -141,6 +141,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
         out.hour = from
         let placed = place_rows(lines.key, own_keys, rows.there, holder_keys, holders.there)
         let now: Vec<u64> = []
+        let drawn: Vec<Targets> = []
         for part in 0..parts.len() {
             parts[part].go_to(steps[0], from)
             let targets = Targets { from: Vec.filled(own_keys.len() + 1, 0), lines: [] }
@@ -155,7 +156,14 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
                 }
                 targets.from[row + 1] = targets.lines.len().to_u32()
             }
-            parts[part].draw(lines.parts[part], steps[0], end, targets, mut out)
+            drawn.push(targets)
+        }
+        let next = from
+        loop {
+            let through = std.num.min(end, out.block_through(next))
+            for part in 0..parts.len() { parts[part].draw(lines.parts[part], steps[0], through, drawn[part], mut out) }
+            if through == end { break }
+            next = through + 1
         }
         now.sort()
         end_gone(shown, now, from, mut out)
@@ -334,10 +342,10 @@ priv fn ColumnNow.note_hour(now: ColumnNow, steps: record.hour.Steps, hour: i32,
     }
 }
 
-/// The same at a single hour: a row for each line, with the slot and the part as its key.
-pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale, at: record.file.RunHour) -> Answer {
+/// The same at a single hour: a row for each line, with the slot and the part as its key. With several scales the figure stands in the
+/// column of its part, and the row has nothing in the others.
+pub fn column_rows(tables: Tables, lines: ColumnLines, scales: [value.number.Scale], at: record.file.RunHour) -> Answer {
     let table: view TableAt = tables.held[tables.place(lines.parts[0].units.table)]
-    let scales: Vec<value.number.Scale> = [scale]
     let answer = Answer.with_scales(at, scales)
     let countries: Stand = if lines.key == .Object { tables.stand_of(TAG_HOLDERS.rows()) } else { .Complete }
     if darkness(lines, table.stand, countries) is .Some(why) {
@@ -357,7 +365,7 @@ pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale
             if lines.skip.contains(lines.line(slot, part)) { continue }
             answer.keys.push(RowKey { high: slot, low: part })
             answer.ids.push(if lines.parts.len() > 1 { .Number(part) } else { .Nothing })
-            answer.push(0, lines.parts[part].figure(table, row))
+            answer.push_alone(if scales.len() > 1 { part } else { 0 }, lines.parts[part].figure(table, row))
         }
     }
     answer

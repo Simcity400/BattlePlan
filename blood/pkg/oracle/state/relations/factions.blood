@@ -1,0 +1,371 @@
+/// Factions: their members and looks, their goals, what they own together, and what each member has given.
+namespace oracle.state.relations
+
+/// The tag of the reserved country, which can be in a faction too. Worked out when the first member without a number asks.
+priv struct ReservedTag { is_read: bool, read: Result<Vec<u8>, record.Invalid> }
+priv fn ReservedTag.known(mut reserved: ReservedTag, captured: oracle.Captured, save: content.save.Save) -> view Vec<u8> from { reserved } fails { record.Invalid } {
+    if !reserved.is_read {
+        reserved.read = try reserved_member_tag(captured, save)
+        reserved.is_read = true
+    }
+    record.derive.kept(reserved.read)?
+}
+priv fn reserved_member_tag(captured: oracle.Captured, save: content.save.Save) -> Vec<u8> fails { record.Invalid } {
+    let naming = reserved_naming(captured, "reserved faction-member tag requires one naming row")?
+    let is_taken = captured.countries()?.of_tag(naming.tag).is_some() || (save.countries.contains(naming.tag) && !serialized_reserved_tags(save).contains(naming.tag))
+    if is_taken { fail oracle.invalid("reserved faction-member tag overlaps a positive country") }
+    naming.tag.clone()
+}
+
+/// The members of each faction by their places. Refuses a country that is in two, and places that are not 0, 1, 2 and so on.
+priv fn members_of(captured: oracle.Captured, save: content.save.Save, factions: [record.tables.domains.world.FactionRow], mut reserved: ReservedTag) -> std.BTreeMap<u64, std.BTreeMap<u32, Vec<u8>>> fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.world.FactionMemberRow> = captured.frame.complete()?
+    let members: std.BTreeMap<u64, std.BTreeMap<u32, Vec<u8>>> = std.BTreeMap.new()
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows {
+        let tag: Vec<u8> = if row.country == 0 { reserved.known(captured, save)?.to_owned() } else { countries.required_tag(row.country)?.to_owned() }
+        let at = factions.partition_point({ faction => faction.id < row.faction })
+        if at == factions.len() || factions[at].id != row.faction { fail oracle.invalid("faction member references an absent faction") }
+        let own = members.remove(row.faction) ?? std.BTreeMap.new()
+        if !seen.insert(tag.clone()) || own.replace(row.ordinal, tag).is_some() { fail oracle.invalid("duplicate resolved country or ordinal in faction members") }
+        members.insert(row.faction, own)
+    }
+    let is_dense = true
+    members.for_each { _, own =>
+        let next: u32 = 0
+        own.for_each { ordinal, _ =>
+            if ordinal != next { is_dense = false }
+            next += 1
+        }
+    }
+    if !is_dense { fail oracle.invalid("faction member ordinals must be contiguous from zero") }
+    members
+}
+priv fn faction_label(id: u64) -> str { "faction type=${id.to_u32()} id=${id >> 32}" }
+
+fn compare_factions(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.world.FactionRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].id == 0 || (at > 0 && rows[at - 1].id == rows[at].id) { fail oracle.invalid("null or duplicate full faction handle in replay") } }
+    let reserved = ReservedTag { is_read: false, read: .Ok([]) }
+    let members = members_of(captured, save, rows, mut reserved)?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    save.factions.for_each { id, expected =>
+        if id == 0 || id != expected.id { fail oracle.invalid("invalid saved full faction identity") }
+        for tag in expected.members {
+            let slot: u32 = 0
+            if countries.of_tag(tag).is_some() { slot = saved_country_slot(tag, save, countries)? } else if tag != reserved.known(captured, save)? { fail oracle.invalid("unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+            if !seen.insert(slot) { fail oracle.invalid("duplicate resolved country in saved faction membership") }
+        }
+        let label = faction_label(id)
+        let at = rows.view_of().partition_point({ row => row.id < id })
+        if at == rows.len() || rows[at].id != id { report.difference(label, "absent", "present") } else {
+            report.factions += 1
+            let actual: view record.tables.domains.world.FactionRow = rows[at]
+            let name: Option<Vec<u8>> = if actual.name.is_empty() { .None } else { .Some(report.saved_text({ => "$label.literal_name" }, actual.name).to_vec()) }
+            if name != expected.name { report.difference("$label.literal_name", name, expected.name) }
+            compare_template(captured, actual.template_token, expected.template, label, mut report)
+            compare_colour(actual, expected, label, mut report)
+            compare_members(members.remove(id) ?? std.BTreeMap.new(), expected.members, label, mut report)
+        }
+    }
+    for row in rows { if !save.factions.contains(row.id) { report.difference(faction_label(row.id), "present", "absent") } }
+    report.limitation("faction names compare only literal bytes; the template's localised name and the rendered friendly name are not recorded (the template is, as its token)", "factions")
+}
+priv fn compare_members(actual: std.BTreeMap<u32, Vec<u8>>, expected: [Vec<u8>], label: str, mut report: oracle.Report) {
+    for ordinal in 0..expected.len() {
+        let tag = actual.get_view(ordinal.to_u32())
+        if tag.is_some() { report.faction_members += 1 }
+        if !(tag is .Some(own) && own.view_of() == expected[ordinal].view_of()) { report.difference("$label.members[$ordinal]", oracle.tag_text(tag), std.text.from_utf8_lossy(expected[ordinal])) }
+    }
+    actual.for_each { ordinal, tag => if ordinal.to_u64() >= expected.len() { report.difference("$label.members[$ordinal]", std.text.from_utf8_lossy(tag), "absent") } }
+}
+priv fn compare_template(captured: oracle.Captured, actual: Option<u32>, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let field = "$label.template"
+    let .Some(token) = actual else {
+        if oracle.there(saved) is .Some(name) { report.difference(field, "absent", oracle.shown(name)) }
+        return
+    }
+    let .Some(name) = oracle.there(saved) else {
+        report.difference(field, "token $token", "absent")
+        return
+    }
+    let words = try whole_words(captured, mut report)
+    let .Ok(tokens) = words else {
+        report.limitation("faction template tokens cannot be spelled without a complete LexicalTokens table", label.clone())
+        return
+    }
+    if tokens.word(token) is .Some(word) { if word != name { report.difference(field, oracle.shown(word), oracle.shown(name)) } } else { report.difference(field, "token $token not in LexicalTokens", oracle.shown(name)) }
+}
+priv fn compare_colour(actual: record.tables.domains.world.FactionRow, expected: content.save.Faction, label: str, mut report: oracle.Report) {
+    let written = saved_colour([actual.color_red, actual.color_green, actual.color_blue, actual.color_alpha])
+    let is_same = oracle.there(expected.color) is .Some(color) && color.view_of() == written.view_of()
+    if !is_same { report.difference("$label.color", written, expected.color) }
+    if actual.color_overridden > 1 { report.limitation("yes/no is_color_overridden preserves truth but cannot certify noncanonical raw flag bits", label.clone()) }
+    if expected.color_overridden != .Some(actual.color_overridden != 0) { report.difference("$label.is_color_overridden", actual.color_overridden, expected.color_overridden) }
+}
+/// A colour as the game writes it: each part times 255 and cut, and the last part only when it isn't 1.
+priv fn saved_colour(components: [u32; 4]) -> Vec<i64> {
+    let written: Vec<i64> = [cut_part(components[0]), cut_part(components[1]), cut_part(components[2])]
+    if std.f32.from_bits(components[3]) != 1.0f32 { written.push(cut_part(components[3])) }
+    written
+}
+/// What the processor makes of a number that no `i32` holds is the smallest one.
+priv fn cut_part(bits: u32) -> i64 {
+    let product = std.f32.from_bits(bits) * 255.0f32
+    let fits = product > -2147483648.0f32 && product < 2147483648.0f32
+    if fits { product.to_i32().to_i64() } else { std.i32.MIN.to_i64() }
+}
+
+impl oracle.Debug for content.save.faction_goals.Goal {
+    fn debug(value: Self, mut out: str) {
+        out.push("Goal { token: ")
+        oracle.Debug.debug(value.token, mut out)
+        out.push(", status: ")
+        oracle.Debug.debug(value.status, mut out)
+        out.push(", date: ${value.date} }")
+    }
+}
+impl oracle.Debug for content.save.faction_goals.Status {
+    fn debug(value: Self, mut out: str) {
+        out.push("Status { manifest: ")
+        oracle.Debug.debug(value.manifest, mut out)
+        out.push(", goals: ")
+        oracle.Debug.debug(value.goals, mut out)
+        out.push(", completed: ")
+        oracle.Debug.debug(value.completed, mut out)
+        out.push(", cancelled: ")
+        oracle.Debug.debug(value.cancelled, mut out)
+        out.push(", extra_slots: {")
+        let is_first = true
+        value.extra_slots.for_each { term, slots =>
+            if !is_first { out.push(", ") }
+            is_first = false
+            oracle.Debug.debug(term, mut out)
+            out.push(": $slots")
+        }
+        out.push("}, term_dates: ")
+        oracle.Debug.debug(value.term_dates, mut out)
+        out.push(" }")
+    }
+}
+priv const TERMS: [str; 3] = ["short_term", "medium_term", "long_term"]
+fn compare_goals(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let headers: Vec<record.tables.domains.wars.FactionGoalStatusRow> = captured.frame.complete()?
+    let entries: Vec<record.tables.domains.wars.FactionGoalEntryRow> = captured.frame.complete()?
+    let tokens = whole_words(captured, mut report)?
+    let actual: std.BTreeMap<u64, content.save.faction_goals.Status> = std.BTreeMap.new()
+    for header in headers {
+        if header.faction == 0 || actual.contains(header.faction) { fail oracle.invalid("invalid faction goal owner") }
+        let from = entries.view_of().partition_point({ row => row.faction < header.faction })
+        let to = entries.view_of().partition_point({ row => row.faction <= header.faction })
+        actual.insert(header.faction, goals_of(header.manifest, entries.view_of()[from..to], tokens)?)
+    }
+    if entries.any({ row => !actual.contains(row.faction) }) { fail oracle.invalid("faction goal entry has no status owner") }
+    save.factions.for_each { id, expected =>
+        report.scalar_checks += 1
+        let own = actual.remove(id)
+        let is_same = oracle.there(own) is .Some(status) && status == expected.goals
+        if !is_same { report.difference("faction $id.goal_status", own, expected.goals) }
+    }
+    actual.for_each { id, _ => report.difference("faction $id.goal_status", "present", "absent") }
+    report.compared("FactionGoalStatus", headers.len())
+    report.compared("FactionGoalEntries", entries.len())
+    if entries.any({ row => row.kind == 0 }) { report.limitation("goal active section indices are an unsaved retained display cache; verify the matching goal screen", "FactionGoalEntries.active_sections") }
+    report.limitation("goal progress is an unsaved retained display cache; the save serializes the runtime goal's status and date", "FactionGoalEntries.progress_raw")
+}
+priv fn goal_word(tokens: oracle.Tokens, token: u32) -> Vec<u8> fails { record.Invalid } { spelled(tokens, token, "faction goal token $token is absent from LexicalTokens")? }
+/// The goals of one faction as a save has them. The rows are of five lists: goals, those reached, those given up, the slots of each term
+/// and the dates of the terms.
+priv fn goals_of(manifest: Option<u32>, entries: [record.tables.domains.wars.FactionGoalEntryRow], tokens: oracle.Tokens) -> content.save.faction_goals.Status fails { record.Invalid } {
+    let status = content.save.faction_goals.Status { manifest: .None, goals: [], completed: [], cancelled: [], extra_slots: std.BTreeMap.new(), term_dates: [] }
+    if manifest is .Some(token) { status.manifest = .Some(goal_word(tokens, token)?) }
+    let next: [u32; 5] = [0, 0, 0, 0, 0]
+    for row in entries {
+        if row.kind > 4 { fail oracle.invalid("unknown faction goal list kind") }
+        if row.ordinal != next[row.kind] { fail oracle.invalid("noncontiguous faction goal occurrence ordinals") }
+        next[row.kind] += 1
+        if row.kind == 0 {
+            let .Some(token) = row.token else { fail oracle.invalid("runtime faction goal has no definition") }
+            let state = if row.status == 0 { "active" } else if row.status == 1 { "completed" } else { "canceled" }
+            status.goals.push(content.save.faction_goals.Goal { token: goal_word(tokens, token)?, status: std.bytes.of_str(state), date: row.date })
+        } else if row.kind == 1 { if row.token is .Some(token) { status.completed.push(goal_word(tokens, token)?) } } else if row.kind == 2 {
+            if row.token is .Some(token) { status.cancelled.push(goal_word(tokens, token)?) }
+        } else if row.kind == 3 {
+            if row.slots == 0 { continue }
+            if row.ordinal >= 3 { fail oracle.invalid("nonzero faction goal slot has no native term") }
+            status.extra_slots.insert(std.bytes.of_str(TERMS[row.ordinal]), row.slots)
+        } else { status.term_dates.push(row.date) }
+    }
+    status
+}
+
+fn compare_projection(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionProjectionRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].faction == 0 || (at > 0 && rows[at - 1].faction == rows[at].faction) { fail oracle.invalid("invalid faction projection owner") } }
+    save.factions.for_each { id, saved =>
+        let at = rows.view_of().partition_point({ row => row.faction < id })
+        if at == rows.len() || rows[at].faction != id { fail oracle.invalid("faction projection owner missing") }
+        let effects: Option<i64> = if rows[at].effects_raw != 0 { .Some(rows[at].effects_raw) } else { .None }
+        report.scalar("faction $id", "power_projection_from_effects", effects, oracle.raw(saved.companions.projection_effects))
+    }
+    if rows.any({ row => !save.factions.contains(row.faction) }) { fail oracle.invalid("faction projection has absent owners") }
+    if !rows.is_empty() {
+        for field in ["projection_raw", "influence_raw"] { report.limitation("faction projection/influence totals are unsaved retained refresh outputs; verify the matching faction screen", "FactionProjection.$field") }
+    }
+    report.compared("FactionProjection", rows.len())
+}
+
+/// What the factions have dug out, and under number 0 what belongs to all of them.
+fn compare_resources(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionResourceRow> = captured.frame.complete()?
+    let tokens = whole_words(captured, mut report)?
+    for at in 0..rows.len() {
+        let expected: u32 = if at > 0 && rows[at - 1].faction == rows[at].faction { rows[at - 1].ordinal.wrapping_add(1) } else { 0 }
+        if rows[at].ordinal != expected { fail oracle.invalid("noncontiguous faction resource slots") }
+    }
+    let .Some(system) = oracle.there(save.faction_accounts) else { fail oracle.invalid("faction system extracted owner unavailable") }
+    compare_pool(rows, 0, system.extracted, "faction_system.extracted", tokens, mut report)?
+    save.factions.for_each { id, saved => compare_pool(rows, id, saved.companions.extracted, "faction $id.extracted", tokens, mut report)? }
+    if rows.any({ row => row.faction != 0 && !save.factions.contains(row.faction) }) { fail oracle.invalid("faction resources have absent owners") }
+    report.compared("FactionResources", rows.len())
+}
+priv fn compare_pool(rows: [record.tables.domains.wars.FactionResourceRow], faction: u64, saved: Option<Vec<(Vec<u8>, content.parser.Decimal)>>, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(expected) = oracle.there(saved) else { fail oracle.invalid("save lacks faction extracted pool") }
+    let actual = [row for row in rows if row.faction == faction && row.raw != 0]
+    report.check({ => "$label count" }, actual.len(), expected.len())
+    for index in 0..std.num.min(actual.len(), expected.len()) {
+        let word = spelled(tokens, actual[index].token, "nonzero faction resource lacks token spelling")?
+        report.check({ => "$label[$index] token" }, word.view_of(), expected[index].0.view_of())
+        report.scalar(label, "[$index] amount", .Some(actual[index].raw), .Some(expected[index].1.raw))
+    }
+}
+
+/// The advisors of a faction and what they bring it.
+fn compare_advisor_slots(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.FactionAdvisorModifierRow> = captured.frame.complete()?
+    let tokens = whole_words(captured, mut report)?
+    let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = captured.frame.complete()?
+    save.factions.for_each { id, saved =>
+        let from = rows.view_of().partition_point({ row => row.faction < id })
+        let to = rows.view_of().partition_point({ row => row.faction <= id })
+        let own = rows.view_of()[from..to]
+        let headers: u64 = 0
+        for row in own { if row.kind == 0 { headers += 1 } }
+        report.check({ => "faction $id.upgrades.slots size" }, headers, saved.companions.advisor_slots.len())
+        for ordinal in 0..saved.companions.advisor_slots.len() {
+            compare_advisor_slot(captured, own, ordinal, saved.companions.advisor_slots[ordinal], "faction $id.upgrades.slots[$ordinal]", definitions, tokens, mut report)?
+        }
+    }
+    if rows.any({ row => !save.factions.contains(row.faction) }) { fail oracle.invalid("faction advisor rows name absent faction") }
+    report.compared("FactionAdvisorModifiers", rows.len())
+}
+/// The first row of a slot with this kind: 0 is the slot itself, 1 the name of the spymaster's modifier and 2 its amounts, 3 and 4 the same
+/// of the advisor's.
+priv fn slot_row(rows: [record.tables.domains.wars.FactionAdvisorModifierRow], slot: u64, kind: u32, why: str) -> view record.tables.domains.wars.FactionAdvisorModifierRow from { rows } fails { record.Invalid } {
+    let .Some(at) = rows.find_index({ row => row.slot.to_u64() == slot && row.kind == kind }) else { fail oracle.invalid(why.clone()) }
+    rows[at]
+}
+priv fn compare_advisor_slot(captured: oracle.Captured, rows: [record.tables.domains.wars.FactionAdvisorModifierRow], slot: u64, expected: content.save.faction_companions.AdvisorSlot, label: str, definitions: [record.tables.domains.politics.ModifierDefinitionRow], tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let header = slot_row(rows, slot, 0, "saved advisor slot has no recorded header")?
+    // Counted before any of the three can be refused, as in the Rust app.
+    report.scalar_checks += 3
+    let owner = captured.countries()?.tag(header.country)?
+    report.equal({ => "$label.owner" }, owner, oracle.lent(expected.owner))
+    let advisor: Option<Vec<u8>> = .None
+    if header.character is .Some(character) {
+        let found: Option<record.tables.domains.intelligence.CharacterRow> = captured.frame.find_by(character >> 32)?
+        let .Some(row) = found else { fail oracle.invalid("faction slot advisor character missing") }
+        advisor = .Some(spelled(tokens, row.name_token_id.to_u32(), "faction slot advisor token spelling missing")?)
+    }
+    report.equal({ => "$label.advisor" }, oracle.lent(advisor), oracle.lent(expected.advisor))
+    let date: Option<i32> = if header.date_present != 0 { .Some(header.date) } else { .None }
+    report.equal({ => "$label.spymaster_change_date" }, date, expected.date)
+    compare_slot_modifier(rows, slot, 1, expected.spymaster, "$label.spymaster", definitions, tokens, mut report)?
+    compare_slot_modifier(rows, slot, 3, expected.modifier, "$label.modifier", definitions, tokens, mut report)?
+}
+priv fn compare_slot_modifier(rows: [record.tables.domains.wars.FactionAdvisorModifierRow], slot: u64, kind: u32, saved: content.save.faction_companions.Modifier, label: str, definitions: [record.tables.domains.politics.ModifierDefinitionRow], tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let named = slot_row(rows, slot, kind, "faction slot modifier name missing")?
+    report.scalar_checks += 1
+    // The difference shows the name whole, also what stands behind a NUL.
+    if content.parser.c_string(named.name) != saved.name.view_of() { report.difference("$label.name", named.name, saved.name) }
+    let actual: Vec<(Vec<u8>, i64)> = []
+    for row in rows {
+        if row.slot.to_u64() != slot || row.kind != kind + 1 || row.raw == 0 { continue }
+        let at = definitions.partition_point({ definition => definition.index < row.modifier })
+        if at == definitions.len() || definitions[at].index != row.modifier { fail oracle.invalid("faction slot modifier definition missing") }
+        actual.push((spelled(tokens, definitions[at].token, "faction slot modifier spelling missing")?, row.raw))
+    }
+    actual.sort_by { a, b => a.0.cmp(b.0) }
+    let expected: Vec<(Vec<u8>, i64)> = [(entry.0.clone(), entry.1.raw) for entry in saved.entries]
+    expected.sort_by { a, b => a.0.cmp(b.0) }
+    report.scalar_checks += std.num.max(std.num.max(actual.len(), expected.len()), 1)
+    if actual != expected { report.difference(label, actual, expected) }
+}
+
+/// What each country has in the game's list of all that ever were in a faction.
+fn compare_accounts(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let all: Vec<record.tables.domains.wars.FactionAccountRow> = captured.frame.complete()?
+    let places: Vec<u64> = [at for at in 0..all.len() if all[at].kind == 0]
+    let .Some(expected) = oracle.there(save.faction_accounts) else { fail oracle.invalid("save lacks faction_system.countries") }
+    report.scalar_checks += 1
+    if places.len() != expected.count.to_u64() { report.difference("faction_system.countries size", places.len(), expected.count) }
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = captured.frame.complete()?
+    let tokens = whole_words(captured, mut report)?
+    let countries = captured.countries()?
+    // The Rust app goes through the members again for each account.
+    let member_slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    for member in members { if countries.of_number(member.country) is .Some(country) { let _ = member_slots.insert(country.canonical_slot) } }
+    for index in 0..places.len() {
+        let row: view record.tables.domains.wars.FactionAccountRow = all[places[index]]
+        if row.account.to_u64() != index { fail oracle.invalid("noncontiguous faction account indices") }
+        let is_member = false
+        if row.country.to_i32() > 0 {
+            let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("faction account country has no recorded link") }
+            is_member = member_slots.contains(country.canonical_slot)
+        }
+        let is_written = is_member || !row.completed_goals.is_empty()
+        let label = "faction_system.countries[${row.account}]"
+        if expected.entries.get_view(row.account) is .Some(saved) {
+            if is_written { compare_account(row, record.tables.domains.wars.FactionAccountRow.statistics(all, row.account, 1), saved, label, tokens, mut report)? } else { report.difference(label, "omitted", "present") }
+        } else if is_written { report.difference(label, "present", "omitted") }
+    }
+    let unmatched: Vec<u32> = []
+    expected.entries.for_each { account, _ => if account.to_u64() >= places.len() { unmatched.push(account) } }
+    let nothing: Vec<u32> = []
+    if !unmatched.is_empty() { report.difference("faction_system unmatched account indices", nothing, unmatched) }
+    if !places.is_empty() {
+        report.limitation("account country references select save admission but are not independently serialized; verify the member identity in the matching screen", "FactionAccounts.country")
+        for field in ["contribution_subject_gain", "population_growth"] {
+            report.limitation("effective country accumulator operands are not independently serialized in faction accounts; compare the demanded getter and the dated contribution explanation in integration", "FactionAccounts.$field")
+        }
+        for field in ["projection", "influence_share_raw", "projection_share_raw", "projection_rank"] {
+            report.limitation("member projection, normalized shares and rank are unsaved retained refresh outputs; verify the matching faction member screen", "FactionAccounts.$field")
+        }
+    }
+    report.compared("FactionAccounts", places.len())
+}
+priv fn compare_account(row: record.tables.domains.wars.FactionAccountRow, influence: [i64], expected: content.save.faction_accounts.Account, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.scalar_checks += 1
+    if influence.len() != expected.influence_count.to_u64() { report.difference("$label.influence size", influence.len(), expected.influence_count) }
+    for index in 0..influence.len() {
+        let saved: i64 = if expected.influence.get_view(index.to_u32()) is .Some(amount) { amount.raw } else { 0 }
+        report.scalar(label, "influence[$index]", .Some(influence[index]), .Some(saved))
+    }
+    report.scalar(label, "initiative", .Some(row.initiative()), .Some(expected.initiative.raw))
+    report.scalar(label, "contribution", .Some(row.contribution_raw), .Some(expected.contribution.raw))
+    report.scalar(label, "war_score_breakdown", .Some(row.previous_war_score_raw), .Some(expected.previous_score.raw))
+    if expected.gain.len() != 2 { fail oracle.invalid("faction account contribution_gain must contain both native operands") }
+    report.scalar(label, "contribution_gain[0]", .Some(row.contribution_gain_a_raw), .Some(expected.gain[0].raw))
+    report.scalar(label, "contribution_gain[1]", .Some(row.contribution_gain_b_raw), .Some(expected.gain[1].raw))
+    let order: Vec<u64> = [at for at in 0..std.num.min(row.upgrade_groups.len(), row.upgrade_tokens.len())]
+    order.sort_by { a, b => row.upgrade_groups[a].cmp(row.upgrade_groups[b]) }
+    let upgrades: Vec<Vec<u8>> = []
+    for at in order { upgrades.push(spelled(tokens, row.upgrade_tokens[at], NAMELESS)?) }
+    if upgrades != expected.upgrades { report.difference("$label.member_upgrades", upgrades, expected.upgrades) }
+    let completed: Vec<Vec<u8>> = []
+    for goal in row.completed_goals { if goal != std.u64.MAX { completed.push(spelled(tokens, goal.to_u32(), NAMELESS)?) } }
+    if completed != expected.completed { report.difference("$label.completed_faction_goals", completed, expected.completed) }
+}
+priv const NAMELESS: str = "faction account definition lacks token spelling"

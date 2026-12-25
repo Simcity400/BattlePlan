@@ -1,0 +1,235 @@
+/// One recording, from the wish to the last file: where it goes, what the recorder's session asks and tells meanwhile, and what is said of its end.
+namespace tray.program
+
+/// What stays the same during a recording.
+struct Capturing { root: str, target: str, user: str, is_wanted: bool, settings: str }
+/// What is learned during it.
+struct During {
+    /// The session's folder, as soon as it is known.
+    session: Option<str> = .None
+    /// The campaign that somebody asked for: the first one that was loaded.
+    chosen: Option<str> = .None
+    handover: Option<str> = .None
+    saves_by_itself: bool
+    earlier: tray.state.EarlierFile
+}
+/// Whether somebody asked for this campaign, and not only for whatever comes.
+priv fn During.is_asked_for(mut during: During, around: Capturing, campaign: str) -> bool needs { recorder.session.System } {
+    if !around.is_wanted { return false }
+    if during.chosen.is_none() {
+        let first: Option<str> = if during.session is .Some(session) { publish.session.first_loaded_campaign(session) } else { .None }
+        during.chosen = .Some(first ?? campaign.clone())
+    }
+    during.chosen == .Some(campaign.clone())
+}
+
+/// What the session asks and tells while it records, on this task.
+layer OfRecorder(held: view Held, around: view Capturing, during: view Mutex<During>): recorder.session.Owner needs { Outside } {
+    fn admit(campaign: str, recorded: bool) -> Option<publish.session.Refusal> { admitted(held, around, during, campaign, recorded) }
+    fn saves_by_itself() -> bool { saves_alone(around, during) }
+    fn wants_names() -> bool { held.shows_panel() }
+    fn connecting() { held.tells(.Connecting) }
+    fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
+    fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) { held.sets_aside(waiting, done) }
+    fn saving() { held.tells(.Saving) }
+}
+priv enum Step { Connecting, Saving }
+priv fn Held.tells(held: Held, step: Step) needs { std.sys.Clock } {
+    held.known.with { mut known =>
+        if step is .Connecting { known.course.connecting() } else { known.course.saving() }
+        held.settle(mut known)
+    }
+}
+priv fn Held.shows_panel(held: Held) -> bool { held.known.with { mut known => known.course.is_panel_open } }
+priv fn Held.sets_aside(held: Held, waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) needs { std.sys.Clock, std.sys.Stdio } {
+    for one in done { if one is .Failed { campaign, failed } { std.sys.Stdio.eprintln("Recording: Campaign $campaign: ${failed.why}") } }
+    held.known.with { mut known => known.course.set_aside(waiting, done); held.settle(mut known) }
+    held.tell(.Recordings)
+}
+/// Settings that can't be read change nothing: what they said last goes on.
+priv fn saves_alone(around: Capturing, during: Mutex<During>) -> bool needs { std.sys.Fs, sys.files.Native, std.sys.Stdio } {
+    match (try record.settings.RecorderSettings.load(around.settings)) {
+        .Ok(settings) => {
+            let on = settings.auto_save
+            during.with { mut own => own.saves_by_itself = on }
+            on
+        }
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("BattlePlan Recorder settings could not be read. Auto save stays as it was: ${refused.why}")
+            during.with { mut own => own.saves_by_itself }
+        }
+    }
+}
+/// Why a load that the game just made goes into another recording than this one, if it does.
+priv fn admitted(held: Held, around: Capturing, during: Mutex<During>, campaign: str, recorded: bool) -> Option<publish.session.Refusal> needs { Outside } {
+    let is_asked = during.with { mut own => own.is_asked_for(around, campaign) }
+    let settings = record.settings.RecorderSettings.load(around.settings) catch { _ => return .Some(.Settings) }
+    if !is_asked && !settings.records_campaign(campaign) { return .Some(.Off) }
+    let target = target_of(held.exit, around.settings, around.root, campaign, recorded) catch { _ => return .Some(.Settings) }
+    if target.is_used_up { held.tell(.Settings) }
+    if record.settings.same_path(target.folder, around.target) { return .None }
+    if is_asked { during.with { mut own => own.handover = .Some(campaign.clone()) } }
+    .Some(.Elsewhere)
+}
+/// Every two seconds.
+priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder.session.Progress) needs { Outside } {
+    let is_first = during.with { mut own =>
+        let is_first = own.session.is_none()
+        own.session = .Some(now.places.session.clone())
+        is_first
+    }
+    if is_first { held.keep_session_root(around.root) }
+    let file = during.with { mut own => own.earlier.now(now) }
+    let campaign = tray.state.campaign_of(now)
+    let keys = tray.state.flag_keys_of(now)
+    if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign: own.clone(), keys: names.clone() }) } }
+    let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+    held.known.with { mut known => known.course.recording(now, file, at); held.settle(mut known) }
+}
+/// A folder with a session is remembered, so that its hours are found also when recordings go elsewhere later.
+priv fn Held.keep_session_root(held: Held, root: str) needs { Outside } {
+    if held.places.linux.is_some() { return }
+    let .Ok(store) = try held.places.store() else { return }
+    let done = try store.change(held.exit, { mut folders => { let _ = folders.keep_session_root(root, store.default_recordings) }; Result<(), record.settings.Failed>.Ok(()) })
+    match done {
+        .Ok(applied) => if applied.warning is .Some(warning) { std.sys.Stdio.eprintln("The session\u{2019}s recordings folder: $warning") }
+        .Err(refused) => std.sys.Stdio.eprintln("The session\u{2019}s recordings folder could not be kept listed: ${refused.why}")
+    }
+}
+
+/// Something failed before or after the recording itself.
+priv fn Held.fails(held: Held, failed: recorder.session.Failed, has_started: bool) -> After needs { Outside } {
+    std.sys.Stdio.eprintln("Recording: ${failed.why}")
+    held.known.with { mut known => known.course.fails(failed, has_started); held.settle(mut known) }
+    held.tell(.Recordings)
+    After.failed(failed)
+}
+
+/// Records this game until it is over. `is_wanted`: somebody asked for it, so it is recorded whatever the settings say.
+fn Held.capture(held: Held, found: publish.games.GameProcess, shelves: Shelves, is_wanted: bool, loaded: Option<recorder.session.LoadedCampaign>, probe: Option<view recorder.session.Probe>) -> After needs { Outside } {
+    match move (try publish.games.Process.open_game(found, .Inject)) {
+        .Err(refused) => held.fails(failure(refused.why), false)
+        // It has ended meanwhile.
+        .Ok(.None) => After {}
+        .Ok(.Some(process)) => {
+            held.control.reset()
+            let admitted = try held.admit(.Recording)
+            match move admitted {
+                .Err(_) => { process.close(); After { is_put_off: true } }
+                .Ok(receipt) => {
+                    let after = if held.known.with({ mut known => let answer = known.course.may_begin(); held.settle(mut known); answer }) { held.capture_admitted(move process, shelves, is_wanted, loaded, probe) } else { process.close(); After {} }
+                    held.gives_back(move receipt)
+                    after
+                }
+            }
+        }
+    }
+}
+/// Root, target and the player's folder of the game, all there.
+priv fn Held.folders_of(held: Held, shelves: Shelves, loaded: Option<recorder.session.LoadedCampaign>, is_wanted: bool) -> Capturing needs { Outside } fails { publish.Failed } {
+    let root = shelves.made_root()?
+    let target = root.clone()
+    if loaded is .Some(now) {
+        let own = target_of(held.exit, held.places.settings, root, now.at.campaign, false)?
+        if own.is_used_up { held.tell(.Settings) }
+        target = own.folder.clone()
+    }
+    let named = if shelves.folders.user is .Some(folder) { folder.clone() } else { publish.games.user_folder()? }
+    let user = sys.files.canonical(named) catch { refused => fail publish.Failed { why: "Paradox user folder $named: ${sys.files.why_unreadable(named) ?? refused.kind.message()}" } }
+    Capturing { root, target, user, is_wanted, settings: held.places.settings.clone() }
+}
+priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, shelves: Shelves, is_wanted: bool, loaded: Option<recorder.session.LoadedCampaign>, probe: Option<view recorder.session.Probe>) -> After needs { Outside } {
+    let around = held.folders_of(shelves, loaded, is_wanted) catch { refused => {
+        process.close()
+        return held.fails(failure(refused.why), false)
+    } }
+    // A campaign that is loaded behind the main menu is not being played.
+    let is_away = if probe is .Some(own) { own.is_at_the_main_menu() } else { false }
+    let opening: Option<recorder.session.LoadedCampaign> = if is_away { .None } else { loaded.clone() }
+    let earlier = tray.state.EarlierFile.nothing()
+    let file: Option<tray.state.FileNow> = .None
+    if opening is .Some(now) {
+        let path = recording_in(around.target, now.at.campaign)
+        file = file_now(path, true)
+        earlier = tray.state.EarlierFile.of(now.at.campaign, path)
+    }
+    let load: Option<recorder.session.CampaignLoad> = if loaded is .Some(now) { .Some(now.at.clone()) } else { .None }
+    held.flags.with { mut flags => flags.begin() }
+    held.known.with { mut known => known.course.begins(load, opening, file, shelves.settings.record_every_campaign); held.settle(mut known) }
+    let during: Mutex<During> = Mutex.new<During>(During { chosen: if is_wanted && load is .Some(at) { .Some(at.campaign.clone()) } else { .None }, saves_by_itself: shelves.settings.auto_save, earlier })
+    let made = recorder.session.Recording { root: around.root.clone(), target: around.target.clone(), user: around.user.clone(), loads: .Asked { opening: load, first_asked_for: is_wanted && loaded.is_none() }, version: held.places.version.clone() }
+    let ended = provide { OfRecorder(held, around, during) } { recorder.session.record(move process, probe, made, held.places.folders, held.control) }
+    let was_stopped = held.control.is_stopping()
+    let after = held.told_end(ended, was_stopped)
+    if after.is_rerouted { after.handover = during.with { mut own => own.handover.clone() } }
+    if ended.result is .Ok(captured) && !was_stopped { if captured.not_continued is .Some(refused) {
+        let is_asked = during.with { mut own => own.is_asked_for(around, refused.campaign) }
+        match (try held.goes_on(around, refused, is_asked)) {
+            .Ok(_) => if is_asked { after.handover = .Some(refused.campaign.clone()) }
+            .Err(why) => after = held.fails(failure(why.why), false)
+        }
+    } }
+    let _ = Mutex.into_inner(move during)
+    after.last_load = ended.last_load.clone()
+    // The game lets go of the collector while the panel shows already what became of the recording. Ten seconds at most, and nothing else may begin before.
+    if ended.leaving is .Some(leaving) {
+        let refusal: Option<str> = if (try leaving.finish()) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        held.known.with { mut known => known.course.has_left(refusal); held.settle(mut known) }
+        held.tell(.Recordings)
+    }
+    after
+}
+
+/// Tells what became of it: the recording of the campaign that was shown, or the last one that was saved.
+priv fn Held.told_end(held: Held, ended: recorder.session.Ended, was_stopped: bool) -> After needs { Outside } {
+    let captured = match ended.result {
+        .Ok(captured) => captured
+        .Err(failed) => {
+            std.sys.Stdio.eprintln("Recording: ${failed.why}")
+            held.known.with { mut known => known.course.ended(ended, .None); held.settle(mut known) }
+            held.tell(.Recordings)
+            return After.failed(failed)
+        }
+    }
+    let saved: Option<(tray.state.Saved, Option<str>)> = .None
+    if !captured.discarded && !captured.recordings.is_empty() {
+        let shown = held.snapshot().campaign
+        let path = captured.recordings[captured.recordings.len() - 1].clone()
+        if shown.is_some() { for own in captured.recordings { if campaign_in(own) == shown { path = own.clone(); break } } }
+        let span = span_of(path)
+        let (first_hour, last_hour): (Option<i32>, Option<i32>) = if span is .Some((first, last)) { (.Some(first), .Some(last)) } else { (.None, .None) }
+        saved = .Some((tray.state.Saved { path: path.clone(), first_hour, last_hour, bytes: tray.state.length_of(path) ?? 0 }, campaign_in(path)))
+    }
+    held.known.with { mut known => known.course.ended(ended, saved); held.settle(mut known) }
+    held.tell(.Recordings)
+    if saved is .Some(own) { if own.0.first_hour.is_some() && shows_saved(captured, was_stopped) && held.snapshot().phase is .Saved { held.show_saved(own.0.path) } }
+    After.captured(captured, was_stopped)
+}
+priv fn campaign_in(path: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    let found: Option<Option<str>> = try record.settings.campaign_of(path)
+    found ?? .None
+}
+/// The panel opens with it, if the person wants that; the first time always.
+priv fn Held.show_saved(held: Held, path: str) needs { Outside } {
+    if held.exit.is_sealed() { return }
+    let done = try record.settings.hold_settings(held.exit, held.places.settings, { own, leave => try own.show_saved(leave) })
+    match done {
+        .Ok(applied) => if applied.value {
+            held.tell(.Settings)
+            held.tell(.ShowSaved(path.clone()))
+        }
+        .Err(refused) => std.sys.Stdio.eprintln("Show after save: ${refused.why}")
+    }
+}
+
+/// The campaign's recording could not be gone on with: it goes on in a new file, unless nobody wants it any more.
+priv fn Held.goes_on(held: Held, around: Capturing, refused: recorder.session.NotContinued, is_asked: bool) needs { Outside } fails { publish.Failed } {
+    let settings = record.settings.RecorderSettings.load(around.settings) catch { unread => fail publish.Failed { why: "BattlePlan Recorder settings couldn\u{2019}t be read: ${unread.why}" } }
+    if !is_asked && !settings.records_campaign(refused.campaign) { return }
+    if !refused.new_file { fail publish.Failed { why: refused.reason.clone() } }
+    if recorder.session.goes_on_in(held.exit, around.settings, around.root, refused.folder, refused.campaign)?.new_file {
+        std.sys.Stdio.eprintln("Recording: campaign ${refused.campaign} goes on in a new file: ${refused.reason}")
+        held.known.with { mut known => known.course.goes_on_anew(refused) }
+        held.tell(.Settings)
+    }
+}

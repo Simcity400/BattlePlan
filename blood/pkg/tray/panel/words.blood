@@ -1,0 +1,334 @@
+/// What the panel says, worked out of the snapshot, the lists and the state of updates. Memory only.
+namespace tray.panel
+
+const AUTO_RECORD_HINT: str = "Records each campaign when it loads"
+const AUTO_SAVE_HINT: str = "Saves when another campaign loads or the game closes"
+const NAMED_ON_SAVE: str = "Named When The Game Is Saved"
+const SIZE_ON_DISK: str = "Size On Disk"
+const SHARED_WITH_BATTLEPLAN: str = "Shared With BattlePlan"
+const UPDATE_CHECK_FAILED: str = "Update Check Failed"
+
+/// A name that the recorder made up, until the game is saved.
+fn is_temporary(name: str) -> bool { name.ends_with("(Recording)") }
+priv fn is_year(part: str) -> bool {
+    if part.len() != 4 { return false }
+    for i in 0..4u64 { if part.byte(i) < '0' || part.byte(i) > '9' { return false } }
+    true
+}
+/// `1936` or `1936–1939`.
+priv fn is_years(word: str) -> bool {
+    let parts = word.replace("\u{2013}", "-").split("-")
+    for part in parts { if !is_year(part) { return false } }
+    !parts.is_empty()
+}
+/// Where the country ends in the name of a recording: `Germany 1936 (2)` is Germany, and the rest is always shown.
+fn country_end(name: str) -> u64 {
+    let rest: str = "${game.text.trim_end(name)}"
+    if rest.ends_with(")") {
+        if last_of(rest, " (") is .Some(open) { rest = "${rest[..open]}" }
+    }
+    if last_of(rest, " ") is .Some(at) { if at > 0 && is_years(rest[at + 1..]) { return at } }
+    rest.len()
+}
+priv fn last_of(text: str, mark: str) -> Option<u64> {
+    if text.len() < mark.len() { return .None }
+    let at = text.len() - mark.len() + 1
+    while at > 0 {
+        at -= 1
+        if text.is_char_boundary(at) && text[at..].starts_with(mark) { return .Some(at) }
+    }
+    .None
+}
+fn country_in(name: str) -> str { "${name[..country_end(name)]}" }
+/// The name, or as much of its country as leaves room for dots and its years.
+fn fitted_name(name: str, fits: str -> bool) -> str {
+    if fits(name) { return name.clone() }
+    let end = country_end(name)
+    let tail: str = "${name[end..]}"
+    while end > 0 {
+        end -= 1
+        while end > 0 && !name.is_char_boundary(end) { end -= 1 }
+        let shown = "${game.text.trim_end(name[..end])}\u{2026}$tail"
+        if fits(shown) { return shown }
+    }
+    "\u{2026}$tail"
+}
+
+@derive(Copy, Eq)
+enum Dot { Red, Grey, Green, Spin }
+@derive(Copy, Eq)
+enum CardAction { Stop, StopTrying, Record, Open }
+/// The campaign at the top of the panel.
+struct Card { flag: Option<tray.state.FlagId>, name: str, is_temporary: bool, dot: Dot, state: str, when: Option<str>, action: Option<CardAction>, size: Option<u64> }
+
+fn card_size(snapshot: tray.state.Snapshot) -> Option<u64> {
+    match snapshot.phase {
+        .Recording | .Unsaved => snapshot.size_bytes
+        .Saved | .NotRecording => if snapshot.size_bytes.is_some() { snapshot.size_bytes } else { snapshot.saved_bytes }
+        _ => .None
+    }
+}
+fn problem_of(snapshot: tray.state.Snapshot) -> Option<tray.state.Problem> { if snapshot.problem is .Some(notice) { notice.problem } else { .None } }
+/// Nothing while no campaign is known. `held`: the size that the card had before its recording was being saved.
+fn card(snapshot: tray.state.Snapshot, held: Option<u64>, answering: Option<Answering>) -> Option<Card> {
+    let is_in_game = snapshot.phase is .NotRecording | .Connecting | .Recording | .Saving && snapshot.campaign.is_some()
+    let name = snapshot.name.clone() ?? ""
+    if name.is_empty() {
+        if !is_in_game { return .None }
+        name = "New Recording"
+    }
+    let clock = tray.state.clock_text(snapshot.hour)
+    let (dot, state, when, action): (Dot, str, Option<str>, Option<CardAction>) = match snapshot.phase {
+        .NoGame | .WaitingForCampaign => return .None
+        .Connecting => (.Spin, "Connecting", .None, if snapshot.is_trying { .Some(.StopTrying) } else { .None })
+        .NotRecording => if snapshot.is_trying { (.Spin, tray.state.NOT_YET, clock, .Some(.StopTrying)) } else { (.Grey, "Not Recording", clock, .Some(.Record)) }
+        .Recording => match answering {
+            .Some(.Saving) => (.Spin, "Saving", clock, .None)
+            .Some(.Discarding) => (.Spin, "Discarding", clock, .None)
+            _ => (.Red, if problem_of(snapshot) == .Some(.HoursNotRecorded) { "Recording With Gaps" } else { "Recording" }, clock, if snapshot.is_stopping { .None } else { .Some(.Stop) })
+        }
+        .Saving => (.Spin, "Saving", clock, .None)
+        .Saved => (.Green, "Saved", tray.state.span_text(snapshot.first_hour, snapshot.hour), if snapshot.recording.is_some() { .Some(.Open) } else { .None })
+        .Discarded => (.Grey, "Session Discarded", .None, .Some(.Record))
+        .Unsaved => if problem_of(snapshot) == .Some(.StoppedEarly) { (.Red, "Stopped Early", tray.state.date_text(snapshot.hour), .None) } else { (.Grey, "Not Saved Yet", tray.state.date_text(snapshot.hour), .None) }
+    }
+    .Some(Card { flag: snapshot.flag, is_temporary: is_temporary(name), name, dot, state, when, action, size: if snapshot.phase is .Saving { held } else { card_size(snapshot) } })
+}
+
+/// What stands there without a campaign.
+struct GameLine { dot: Dot, title: str, hint: Option<str> }
+fn game_line(snapshot: tray.state.Snapshot, can: Can) -> GameLine {
+    let title = snapshot.phase.title()
+    match snapshot.phase {
+        .NoGame => GameLine { dot: .Grey, title, hint: .Some(if snapshot.is_automatic { "Recording starts when a campaign loads." } else if can.launches { "Launch the game here, then press Record." } else { "Start the game, then press Record." }) }
+        .NotRecording => if snapshot.is_trying { GameLine { dot: .Spin, title: tray.state.NOT_YET, hint: .None } } else { GameLine { dot: .Grey, title: "Game Running", hint: .Some("Not recording. No campaign is loaded.") } }
+        .WaitingForCampaign => GameLine { dot: .Green, title, hint: .Some("Waiting for a campaign to load.") }
+        .Connecting | .Saving => GameLine { dot: .Spin, title, hint: .None }
+        .Recording => GameLine { dot: .Red, title, hint: .None }
+        .Saved => GameLine { dot: .Green, title, hint: .None }
+        .Discarded | .Unsaved => GameLine { dot: .Grey, title, hint: .None }
+    }
+}
+
+/// `1 min`, `2 h`, `2 h 5 min`. Never less than a minute.
+fn session_length(started_at: Option<u64>, now: u64) -> str {
+    let minutes = if started_at is .Some(began) { now.saturating_sub(began) / 60_000 } else { 0 }
+    let (hours, rest) = (minutes / 60, minutes % 60)
+    if hours == 0 { "${std.num.max(rest, 1)} min" } else if rest == 0 { "$hours h" } else { "$hours h $rest min" }
+}
+/// Milliseconds until that text is another.
+fn until_next_minute(started_at: Option<u64>, now: u64) -> u64 { 60_000 - (if started_at is .Some(began) { now.saturating_sub(began) } else { 0 }) % 60_000 }
+
+fn discard_consequence(is_continued: bool) -> str { if is_continued { "The earlier recording in this file is kept." } else { "This can\u{2019}t be undone." } }
+fn waiting_discard_question(is_continued: bool) -> str { if is_continued { "Discard these hours? The earlier recording in this file is kept." } else { "Discard this recording? This can\u{2019}t be undone." } }
+fn save_label(is_quitting: bool, answering: Option<Answering>) -> str { if answering == .Some(.Saving) { "Saving\u{2026}" } else if is_quitting { "Save And Quit" } else { "Save" } }
+fn discard_label(answering: Option<Answering>) -> str { if answering == .Some(.Discarding) { "Discarding\u{2026}" } else { "Discard" } }
+
+/// The last folder of a path.
+fn folder_name(path: str) -> str {
+    let end = path.len()
+    while end > 0 && is_stroke(path.byte(end - 1)) { end -= 1 }
+    let from = end
+    while from > 0 && !is_stroke(path.byte(from - 1)) { from -= 1 }
+    if from == end { path.clone() } else { "${path[from..end]}" }
+}
+fn is_stroke(byte: u8) -> bool { byte == '\\' || byte == '/' }
+/// What a recording is called in the list: its file without `.battleplan`.
+fn display_name(path: str) -> str {
+    let from = path.len()
+    while from > 0 && !is_stroke(path.byte(from - 1)) { from -= 1 }
+    let name: str = "${path[from..]}"
+    let ending = ".battleplan"
+    if name.len() < ending.len() { return name }
+    let at = name.len() - ending.len()
+    if name.is_char_boundary(at) && std.text.eq_ignore_ascii_case(name[at..], ending) { "${name[..at]}" } else { name }
+}
+priv fn joined(first: Option<str>, then: Option<str>) -> str {
+    let out = first ?? ""
+    let rest = then ?? ""
+    if out.is_empty() || rest.is_empty() { "$out$rest" } else { "$out \u{b7} $rest" }
+}
+fn unsaved_meta(row: tray.state.Unsaved) -> str {
+    let when = if row.status is .Recording { tray.state.date_text(row.last_hour) } else { tray.state.span_text(row.first_hour, row.last_hour) }
+    joined(when, if row.spool_bytes is .Some(bytes) { .Some(tray.state.size_text(bytes)) } else { .None })
+}
+fn saved_meta(row: tray.state.Saved) -> str { joined(tray.state.span_text(row.first_hour, row.last_hour), .Some(tray.state.size_text(row.bytes))) }
+fn waiting_count(unsaved: [tray.state.Unsaved]) -> u64 {
+    let count: u64 = 0
+    for row in unsaved { if !(row.status is .Recording) { count += 1 } }
+    count
+}
+
+/// The folders of a path, without the file.
+priv fn folders_of(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in path.replace("\\", "/").split("/") { if !part.is_empty() { parts.push(part.clone()) } }
+    if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+    parts
+}
+priv fn last_folders(folders: [str], count: u64) -> str {
+    let kept: Vec<str> = []
+    for i in folders.len().saturating_sub(count)..folders.len() { kept.push(folders[i].clone()) }
+    std.text.join(kept, "\\")
+}
+priv struct Place { whole: str, folders: Vec<str> }
+/// For recordings that are called the same: as much of the end of their folders as tells them apart. Nothing for the others. In the order of `paths`.
+fn telling_folders(paths: [str]) -> Vec<Option<str>> {
+    let by_name: Map<str, Vec<u64>> = Map.new()
+    for at in 0..paths.len() {
+        let name = game.text.lower(display_name(paths[at]))
+        let same = by_name.remove(name) ?? []
+        same.push(at)
+        by_name.insert(name, move same)
+    }
+    let told: Vec<Option<str>> = [Option<str>.None for _ in 0..paths.len()]
+    by_name.for_each { _, same =>
+        if same.len() > 1 {
+            let places: Vec<Place> = []
+            let own: Vec<u64> = []
+            for at in same {
+                let folders = folders_of(paths[at])
+                let whole = game.text.lower(std.text.join(folders, "\\"))
+                let known = places.find_index({ place => place.whole == whole })
+                own.push(known ?? places.len())
+                if known.is_none() { places.push(Place { whole, folders: move folders }) }
+            }
+            if places.len() > 1 { for i in 0..same.len() { told[same[i]] = telling_end(places, own[i]) } }
+        }
+    }
+    told
+}
+/// The shortest end of the folders of one place that no other place has.
+priv fn telling_end(places: [Place], own: u64) -> Option<str> {
+    for count in 1..=places[own].folders.len() {
+        let shown = last_folders(places[own].folders, count)
+        let small = game.text.lower(shown)
+        let is_alone = true
+        for i in 0..places.len() { if i != own && game.text.lower(last_folders(places[i].folders, count)) == small { is_alone = false; break } }
+        if is_alone { return .Some(shown) }
+    }
+    .None
+}
+
+// Updates.
+
+priv fn is_working(state: update.State) -> bool { state.status is .Checking | .Downloading }
+/// What the button does now.
+fn update_action(updates: Option<update.State>) -> Option<update.Action> {
+    let .Some(state) = updates else { return .None }
+    if !state.enabled || is_working(state) { return .None }
+    .Some(if state.downloaded_version.is_some() { .Install } else if state.available_version.is_some() { .Download } else { .Check })
+}
+priv fn offer_title(state: update.State) -> str { if state.downgrade { "Version" } else { "Update" } }
+fn restart_label(state: update.State) -> str { if state.downgrade { "Restart To Switch" } else { "Restart To Update" } }
+fn blocked_reason(state: update.State) -> Option<str> {
+    let .Some(why) = state.install_blocked else { return .None }
+    .Some(tray.state.Fault.said(why).reason() ?? "Restart isn\u{2019}t possible yet.")
+}
+priv fn again(title: str, fault: tray.state.Fault) -> tray.state.Notice { tray.state.Notice { fix: .Some(.Again), ..tray.state.Notice.of(title, fault) } }
+fn update_failure(updates: Option<update.State>) -> Option<tray.state.Notice> {
+    let .Some(state) = updates else { return .None }
+    if !state.enabled || is_working(state) { return .None }
+    let fault = tray.state.Fault.said(state.message.clone() ?? "")
+    if state.downloaded_version is .Some(version) { return if state.error_context == .Some(.Install) { .Some(again("${offer_title(state)} $version Not Installed", fault)) } else { .None } }
+    if state.available_version is .Some(version) { return if state.error_context == .Some(.Download) { .Some(again("${offer_title(state)} $version Not Downloaded", fault)) } else { .None } }
+    if state.error_context.is_some() || state.status is .Error { return .Some(again(UPDATE_CHECK_FAILED, fault)) }
+    if state.message.is_some() { .Some(tray.state.Notice.of("Update Channel Unreadable", fault)) } else { .None }
+}
+fn updates_unavailable(why: str) -> tray.state.Notice { again("Updates Unavailable", tray.state.Fault.said(why)) }
+
+/// The row that stands for the version in the settings.
+@derive(Eq)
+struct VersionRow { status: str, is_busy: bool = false, quantity: Option<str> = .None, button: Option<str> = .None, restarts: bool = false, is_on: bool = false, blocked: Option<str> = .None }
+fn version_row(updates: Option<update.State>, is_pending: bool) -> VersionRow {
+    let .Some(state) = updates else { return VersionRow { status: "Checking", is_busy: true } }
+    if !state.enabled { return VersionRow { status: "Updates Off" } }
+    match state.status {
+        .Checking => return VersionRow { status: "Checking", is_busy: true, button: .Some("Check") }
+        .Downloading => return VersionRow { status: "Downloading", is_busy: true, quantity: if state.download_percent is .Some(percent) { .Some(percent_text(percent)) } else { .None }, button: .Some("Download") }
+        _ => ()
+    }
+    if state.downloaded_version is .Some(version) { return VersionRow { status: "$version Ready", button: .Some(restart_label(state)), restarts: true, is_on: state.install_blocked.is_none() && !is_pending, blocked: blocked_reason(state) } }
+    if state.available_version is .Some(version) { return VersionRow { status: "$version Available", button: .Some("Download"), is_on: !is_pending } }
+    let status = match state.status { .NoStableRelease => "No Stable Release", .UpToDate => "Up To Date", _ => "Not Checked" }
+    VersionRow { status, button: .Some("Check"), is_on: !is_pending }
+}
+priv fn percent_text(percent: f64) -> str {
+    let shown = ""
+    game.text.push_display(mut shown, percent.floor())
+    "$shown%"
+}
+
+/// The round button in the panel's last row.
+@derive(Eq)
+struct UpdatePill { sign: ui.controls.Update, name: str, tip: Option<str> = .None, is_on: bool, has_failed: bool = false }
+fn update_pill(updates: Option<update.State>, is_pending: bool) -> Option<UpdatePill> {
+    let .Some(state) = updates else { return .None }
+    if !state.enabled { return .None }
+    match state.status {
+        .Checking => return .Some(UpdatePill { sign: .Checking, name: "Checking For Updates", is_on: false })
+        .Downloading => {
+            let percent = (state.download_percent ?? 0.0).floor().clamp(0.0, 100.0).to_u8()
+            return .Some(UpdatePill { sign: .Downloading(percent), name: "Downloading Update \u{b7} $percent%", is_on: false })
+        }
+        _ => ()
+    }
+    if state.downloaded_version is .Some(version) {
+        let name = "${restart_label(state)} To $version"
+        if state.install_blocked is .Some(why) { return .Some(UpdatePill { sign: .Ready, name, tip: .Some(why.clone()), is_on: false, has_failed: true }) }
+        let has_failed = state.error_context == .Some(.Install)
+        return .Some(UpdatePill { sign: .Ready, name, tip: if has_failed { state.message.clone() } else { .None }, is_on: !is_pending, has_failed })
+    }
+    if state.available_version is .Some(version) {
+        let has_failed = state.error_context == .Some(.Download)
+        return .Some(UpdatePill { sign: .Available, name: if state.downgrade { "Download $version" } else { "Download Update $version" }, tip: if has_failed { state.message.clone() } else { .None }, is_on: !is_pending, has_failed })
+    }
+    .Some(UpdatePill { sign: .Check, name: "Check For Updates", is_on: !is_pending })
+}
+/// The box above the last row, when there is something to say of updates.
+fn update_line(updates: Option<update.State>, is_pending: bool) -> Option<tray.state.Notice> {
+    let failure = update_failure(updates)
+    let .Some(state) = updates else { return .None }
+    if !state.enabled || is_working(state) { return .None }
+    let notice = tray.state.Notice.new(.Quiet, "")
+    if failure is .Some(own) { notice = own.clone() } else if state.downloaded_version is .Some(version) {
+        let title = "${offer_title(state)} $version Ready"
+        notice = if blocked_reason(state) is .Some(reason) { tray.state.Notice { reason: .Some(reason), ..tray.state.Notice.new(.Warning, title) } } else { tray.state.Notice { fix: .Some(if state.downgrade { .Switch } else { .Restart }), ..tray.state.Notice.new(.Quiet, title) } }
+    } else if state.available_version is .Some(version) {
+        notice = tray.state.Notice { fix: .Some(.Download), ..tray.state.Notice.new(.Quiet, "${offer_title(state)} $version Available") }
+    } else { return .None }
+    if is_pending { notice.fix = .None }
+    .Some(notice)
+}
+fn restart_question(version: str, is_downgrade: bool) -> str { if is_downgrade { "Restart To Switch To $version?" } else { "Restart To Update To $version?" } }
+fn confirm_install(version: str, is_downgrade: bool) -> str {
+    if is_downgrade { "BattlePlan and BattlePlan Recorder close, switch to $version and reopen." } else { "BattlePlan and BattlePlan Recorder close, update and reopen." }
+}
+
+/// A box of the main page: its key, what it says, and what "Try Again" does there.
+struct Row { key: str, notice: tray.state.Notice, again: Option<Act> }
+/// What the snapshot has to say besides its card, the gravest first.
+fn rows(snapshot: tray.state.Snapshot) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if snapshot.problem is .Some(problem) {
+        let notice = problem.clone()
+        if problem.is_failure() && (problem.fix.is_none() || problem.fix == .Some(.ShowFiles)) { notice.fix = if snapshot.session.is_some() { .Some(.ShowFiles) } else { .None } }
+        if problem.fix == .Some(.Again) && snapshot.phase is .Connecting | .WaitingForCampaign { notice.fix = .None }
+        if snapshot.phase is .NoGame && problem.is_failure() && problem.quantity.is_none() { notice.quantity = .Some("Last Session") }
+        rows.push(Row { key: "problem", notice, again: if problem.problem == .Some(.NotConnected) { .Some(.Record) } else { .None } })
+    }
+    if !snapshot.is_game_running && snapshot.phase is .Saved | .Discarded | .Unsaved { rows.push(Row { key: "game", notice: tray.state.Notice.new(.Quiet, tray.state.Phase.NoGame.title()), again: .None }) }
+    if snapshot.behind is .Some(hours) && snapshot.is_live() {
+        rows.push(Row { key: "behind", notice: tray.state.Notice { quantity: .Some(tray.state.hours_text(hours)), reason: .Some("The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up."), ..tray.state.Notice.new(.Warning, tray.state.FALLING_BEHIND) }, again: .None })
+    }
+    if snapshot.build_warning is .Some(build) { rows.push(Row { key: "build", notice: tray.state.Notice { details: tray.state.worth_showing(build), fix: .Some(.CheckForUpdates), ..tray.state.Notice.new(.Warning, tray.state.UNRECOGNISED_BUILD) }, again: .None }) }
+    if snapshot.omitted is .Some(omitted) { if omitted.notice() is .Some(notice) { rows.push(Row { key: "omitted", notice: notice.clone(), again: .None }) } }
+    if snapshot.folders_unread is .Some(why) { rows.push(Row { key: "folders", notice: folders_unreadable(why), again: .None }) }
+    rows.sort_by { a, b => weight(a.notice.tone).cmp(weight(b.notice.tone)) }
+    rows
+}
+priv fn weight(tone: ui.controls.Tone) -> u8 { match tone { .Error => 0, .Warning => 1, .Busy => 2, .Quiet => 3 } }
+fn folders_unreadable(why: str) -> tray.state.Notice { tray.state.Notice { details: tray.state.worth_showing(why), ..tray.state.Notice.new(.Quiet, "Folders Unreadable") } }
+fn list_unreadable(unreadable: tray.state.Unreadable) -> tray.state.Notice {
+    tray.state.Notice { details: tray.state.worth_showing(unreadable.detail), fix: .Some(.Again), ..tray.state.Notice.new(.Error, if unreadable.is_whole { "Recordings Folder Unreadable" } else { "Some Folders Unreadable" }) }
+}

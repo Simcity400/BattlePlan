@@ -73,7 +73,7 @@ test "a sweep sees every row of a log once, in the hour in which it came, and ca
                 let fields = columns_of(table, number)
                 let wanted = lying(on, table, fields, [], mut unpacker)?
                 let sweeps: Vec<Listing> = [Listing { fields: fields.clone(), back: true, rows: [], before: [], dark: [], last: [] }]
-                assert sweep(on, on.runs[run], mut sweeps, mut unpacker)?
+                assert sweep(on, on.runs[run], mut sweeps, record.write.Stop.new(), mut unpacker)?
                 assert sweeps[0].rows == wanted
                 // Looking back shows the same rows but for those of the very last hour.
                 let count = sweeps[0].before.len()
@@ -82,7 +82,7 @@ test "a sweep sees every row of a log once, in the hour in which it came, and ca
                 assert wanted.view_of()[count..].all({ row => row.starts_with("$through ") })
                 // Asked for nothing but news, it is called in the same hours for them.
                 let few: Vec<Listing> = [Listing { fields: fields.clone(), back: false, rows: [], before: [], dark: [], last: [] }]
-                assert sweep(on, on.runs[run], mut few, mut unpacker)? && few[0].rows == wanted
+                assert sweep(on, on.runs[run], mut few, record.write.Stop.new(), mut unpacker)? && few[0].rows == wanted
                 seen += wanted.len()
             }
         }
@@ -110,7 +110,7 @@ test "a damaged part of a log hides the hours between its first row and its last
             bytes[place] = bytes[place] ^ 1
             write_over(bytes)?
             let sweeps: Vec<Listing> = [Listing { fields: fields.clone(), back: true, rows: [], before: [], dark: [], last: [] }]
-            assert !sweep(on, run, mut sweeps, mut unpacker)?
+            assert !sweep(on, run, mut sweeps, record.write.Stop.new(), mut unpacker)?
             assert sweeps[0].rows == wanted
             let (first, last) = (table.log_blocks[block].first, table.log_blocks[block].last)
             let own: Vec<i32> = [hour for hour in sweeps[0].dark if hour >= first && hour <= last]
