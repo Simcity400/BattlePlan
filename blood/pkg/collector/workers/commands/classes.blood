@@ -1,0 +1,150 @@
+namespace collector.workers.commands
+
+// What the kinds of commands are about, by the hash of their class in the game (`exe.commands.class_hash`). A class that stands nowhere here, or one here that the game
+// no longer has, means that nobody looked at this build, and then no commands are recorded.
+
+priv const ARMY: [u64; 40] = [
+    0x07b12417f3eda6ae, 0x0de917efadfb76da, 0x103f892934b6771f, 0x11c2005f4d367586, 0x1926f0afe4e71ddf, 0x2688137f768b4dac, 0x2e179699aa2aecd7, 0x2f7ad2d9bc858471,
+    0x3fc96e7107e7d2ec, 0x43191f9d302eeaf9, 0x4ace900b9ba8bc7b, 0x5304e421bb98cd2f, 0x61d058b7c19fec6b, 0x6589ce5e2805a9fb, 0x6babea00eb278bb4, 0x6d55681c13d804cc,
+    0x707f9be69501e726, 0x7233de69e4bc55e4, 0x80edda20a457df29, 0x8c1711f38fb82fc1, 0x8e1314a604d8336e, 0x8f3fbec4cc60eaba, 0x925d0c1ee6d5f6d4, 0x9626c18ea6f99d18,
+    0x9e00cb4fd274ea41, 0x9e531a5bc4e3eb50, 0xac31fa8e475ffeac, 0xade5925ee7f5e3c2, 0xbb26f86267c29bfe, 0xbf83f2d26176897d, 0xc2d8b53825557d6a, 0xc562837c1efa4e8f,
+    0xdc718c292aeac2e2, 0xe1d4220e7ab4fb63, 0xe3119481c6c9e07a, 0xea1887bf6acc3742, 0xeedb3f86df75f2a2, 0xf0fc1f57919ba214, 0xf2dec0bfcf485636, 0xf3fadc6126144fbc,
+]
+priv const BATTLE_PLANS: [u64; 49] = [
+    0x0c89e5eb2aa1a07f, 0x0f1eebec96f920e3, 0x11e4814959c47bde, 0x14205401904ca89b, 0x14711a26f12a4a3f, 0x1cdb0e172ff5c2e9, 0x2874ddda66afeec0, 0x2c4a47a2175ae841,
+    0x2e4287afdb7be51f, 0x42428fb2508d02e8, 0x442041f087727cd2, 0x4787d8a3a19a39de, 0x486eaf455b7d45c7, 0x4b4b964701b5d2f3, 0x5cd355b0cfa96584, 0x5f19eae1fccd4f72,
+    0x602bc33f24c6b9d2, 0x6290a3a3ea266c7d, 0x6348e1e86dd266b3, 0x7381ab9e0a1c34f8, 0x79b66606aacb19d0, 0x7a2ded34313fef33, 0x7bf47c751c6411d6, 0x8e27a2a4761c599a,
+    0x903ca2cdd93b6cda, 0x9195c3a9b34bcbcc, 0x9668b4306be00d13, 0x969498e02de29142, 0x98f68bf74d2dbc06, 0xa1ff2e88bf3c451d, 0xa8992510d85d2789, 0xaef3949227a5e696,
+    0xaefdacfe5a74c5c0, 0xb16e7d3e6cdc18c8, 0xbf62d118aa1b592d, 0xc12faa36e17560c0, 0xc8eba0c4fc7c3b02, 0xcc4a315ebc477d75, 0xce0146c5c0d2d387, 0xd36d858392dd602c,
+    0xd4a21c9970e895cd, 0xd7db9fcdd95c8999, 0xd80178dac339d275, 0xdba155ce973ba7f8, 0xddfa966b10d9d09c, 0xdf89e3b96465d6e6, 0xdfc9c3ca3491b9ed, 0xec26736d25c60d7a,
+    0xed73c67633983b13,
+]
+priv const NAVY: [u64; 58] = [
+    0x02eca8fa3250b139, 0x15dfbb82175ee36d, 0x16a84364f2300c56, 0x199ff66bea9dae73, 0x1da7c1d8c31d7f0e, 0x2566460aad19f7ad, 0x2876e36cddd2331f, 0x2933151dcec890e0,
+    0x2ca245fcb2c0aacc, 0x2d175777db9d8edd, 0x2e5cf78d5bda0cbd, 0x321e48e3851d831a, 0x3225e6d5ae9c5a9d, 0x3640a6ace84d5323, 0x3a15725e22e0eb71, 0x3ec7036957e1a46d,
+    0x44d56a2c3d101e41, 0x454742c9176e0f02, 0x51c723d39cd8e0d6, 0x5466947d555d654a, 0x5db8d46b773b1e02, 0x65c22693a969b241, 0x6817d423804c97f0, 0x69b818289f2fc57c,
+    0x739be4c09f2dc90f, 0x74690db2c92a06b2, 0x7935392c6cfef874, 0x796f931ae8d44a13, 0x79f434a5a9dce86a, 0x7f711e3132808bed, 0x830b7a4707dec504, 0x8836f3ce5e5044d2,
+    0x9b3b6dd4f64ed460, 0x9c08b3674d15db2a, 0x9fb4917dfd107958, 0xa2299c6a675cb672, 0xa5b93a6c72cefc49, 0xaada5a1050f03116, 0xb262a7b7fddbbc58, 0xb2afd4317a00b80b,
+    0xb350192dcc10bc5d, 0xb3f8aab5c428bb9e, 0xb4b5833425ddf0b0, 0xb5d1c3ec0ce35850, 0xb605bb3ab3621885, 0xbd5a7fab6ae9d497, 0xbfa3466167fc0058, 0xc35888a9a9b7025b,
+    0xc38b0a846769566e, 0xc8fd5164ca130c7f, 0xcd290242e423bb28, 0xcf171ae65e5802d9, 0xd9985f34fb3d463b, 0xda23774ded83b4e8, 0xe09ced564c0dc4ce, 0xe33590c8ea808767,
+    0xe5193f0f60793d32, 0xf8df8ea9e43493fc,
+]
+priv const AIR: [u64; 29] = [
+    0x1f7560318230b398, 0x20628863e200e2b7, 0x210747c6f2e2ff68, 0x220299ae3adb2a60, 0x25dd6ad1677b3362, 0x29add984bbb6039d, 0x2e61196269d653ec, 0x2f6aeabfe9e1a803,
+    0x38e936e04ffc102e, 0x3e13616531ab9ebd, 0x4886b411ee373561, 0x4915687a7135dbec, 0x4b6997f0dece25af, 0x4e3ec2b553375e68, 0x5472db54a4219ae7, 0x6243395d37d36223,
+    0x7701a5b01ed260a3, 0x8b59459b2182d390, 0x8c65ba84b724e40e, 0x8f6c1bf52003da5d, 0x9349c795b69e2c73, 0xa44a4c9066b591d2, 0xb3acbe2fb9a29217, 0xbb98f6089794020a,
+    0xd737abbf42e145fd, 0xdbb8e7970dba1945, 0xed4808465bdc9b63, 0xf44502cb3609c29a, 0xff5748ab46156e39,
+]
+priv const PRODUCTION: [u64; 20] = [
+    0x047fc56763d7b186, 0x12640cc7ae826fa7, 0x15a2c26658d734bd, 0x19c4ddad75778d53, 0x1c406967abe15981, 0x1fa77863480337da, 0x303dce0176089c3e, 0x59b1de1a6aafd68d,
+    0x663ee06170334ab4, 0x69f5cb744df034b8, 0x78210f3a5da9b02c, 0x7bf76bfb5836cde7, 0x81cbdadbfc44c905, 0x911021fdc341dcaf, 0xa263e3b92a0c2f24, 0xa2f7dfda1a9dcb29,
+    0xba49b76b3c995419, 0xc2a61acb3cb9a043, 0xc7afbf0dd9e16bb0, 0xf12482b4de4b4b83,
+]
+priv const CONSTRUCTION: [u64; 13] = [
+    0x02074b435cf2d68f, 0x0b93f9b26f6aa499, 0x0f7b69c5b684a7b5, 0x1037745240c76931, 0x34eb8631f189fd41, 0x39dbd0432ab47a6b, 0x4d6738d7642843c7, 0x7c61c87b15114a56,
+    0x8790ee4d642c6be7, 0x8b2eea585a4bb2aa, 0x8d4c9f3a49ee62c8, 0xa819cb61861b8132, 0xc8c2f70bb6247e5e,
+]
+priv const RESEARCH: [u64; 14] = [
+    0x0699a0167d7b131b, 0x2afb610dffe85088, 0x34e8db8d7a8060b4, 0x38daed5192361d36, 0x402de946b022b8d8, 0x5d6bf5022d5767b8, 0x6792f018620cafc2, 0x7c855438bae84c3f,
+    0x9903808d99d9519c, 0xa42b6c5fb6b14b7f, 0xa53d8a5dd345a98c, 0xb1fcfc4b30909eb3, 0xd802020b239183b5, 0xfad43be2df145848,
+]
+priv const POLITICS: [u64; 24] = [
+    0x09b2886c1d9ee136, 0x140c5172b10b1a63, 0x1fb11af702834351, 0x4f84c14d3e11c12c, 0x5a7b6efb2a7acfd6, 0x615df82eb5ec7e39, 0x622e5c782d7c4788, 0x6b7c155d0463a83e,
+    0x7cdde47d219aed6d, 0x7d510f7b24de13fb, 0x89f6a44a65b691b2, 0x9306b320518da333, 0x9872a03d805d8079, 0x9dbd376384fa8210, 0xa28c07da83f063e6, 0xa59a83a5814af455,
+    0xb58b00a049316c2b, 0xbabb49679aa55373, 0xcfd13aec73066db5, 0xd0a42bd8395600ba, 0xd7017c8a8d192d73, 0xe05a5c4351e77d04, 0xe38cb75dab8b6eaf, 0xf6211be8735ac9b9,
+]
+priv const DIPLOMACY: [u64; 30] = [
+    0x12d37630ac91ecdc, 0x1ba56e81c9f3188d, 0x1f7f68b78387676a, 0x2cb0cbe3a749e80b, 0x2cb8532fd8096d10, 0x2dfc0536a0379eae, 0x3a6718eb92d5cd25, 0x3d05930d4dd1b54d,
+    0x4b594a5c00f9d7f9, 0x62f1236989c9d72b, 0x6558d619b446eddb, 0x6f2b4553e229c07b, 0x6f57b958fa4c8d99, 0x7363ce615817e0b7, 0x79f63f147dfb79af, 0x7d29b0a652e17fdd,
+    0x815174f5103666ca, 0x8df71812cd53a045, 0x925673de08ffc7b6, 0x95800b437b7b3125, 0x96bc25f99d1211f6, 0x9da6d13f0a5fa739, 0xb5362e8249eb3d9a, 0xc9dd8d6ff9cbad90,
+    0xce2799b66d9813eb, 0xdde4719554851a57, 0xe94c263e8dacb828, 0xf7f6762999567871, 0xf95790e41b1f475c, 0xfe00cd8181c66a58,
+]
+priv const INTELLIGENCE: [u64; 33] = [
+    0x0719d0b1f76bfda2, 0x08adc6188b9e32a3, 0x0b7773bc1c6dd5e2, 0x0f4215382edccf04, 0x241f80da62c72686, 0x267fa745a71bc9a1, 0x2b79a73768e74869, 0x33aa4bfbe9b2d247,
+    0x353fd1be857ed26f, 0x3d3a60d4e57e895b, 0x3de8691087636150, 0x440dd200816efd10, 0x46c3c372fe315808, 0x58e77b2eb3388fa4, 0x5a32ef720ae01d32, 0x5afe603fb2ca92cc,
+    0x61755ea596576378, 0x6acde51422705325, 0x6e69bb4131263372, 0x77fc6279a84e7e27, 0x7f6cd9cbeace7231, 0x8b8847001488c028, 0x8f6f6fc6baea1a56, 0x973bee71aa712c98,
+    0x9b55cf4c2e91a528, 0x9f8ceeeb1200db6f, 0xad75bc7a9d066d12, 0xaeb81df6cd03fbf4, 0xb7c1942c19bdfb70, 0xcb15e55cc60c22b8, 0xd39cb7e4e28381e8, 0xd875806e6d88f4c7,
+    0xfb0bfd12cd06c45b,
+]
+priv const LOGISTICS: [u64; 21] = [
+    0x007a58c2d91c0192, 0x05cdcc1620e493f3, 0x147ddba4afe9dc03, 0x1589ede411edbac4, 0x1816027680c7ebd2, 0x194495794844d519, 0x2641bf9b570c8ff7, 0x3d18c9be70be5214,
+    0x4c73824eb7867d4d, 0x4c8707e746cebf32, 0x5464d4e36a0961bd, 0x54f1180a30098798, 0x6fc76ba4d61d5d1c, 0x887c7129d199f444, 0x93b37ca04d8756a2, 0x9825339d934b2012,
+    0xb8af93b774925c91, 0xbd75857618ada475, 0xee7d4e9594211e3a, 0xf1e1eb753f6a69e5, 0xf8a5f1a241aa6b62,
+]
+priv const DEPLOYMENT: [u64; 17] = [
+    0x08e10976cad1044b, 0x188118d10a1f415e, 0x1f7054884eba30fd, 0x2eb3fb578453173c, 0x38e90c90f126064f, 0x39c9673cc003b8eb, 0x4d700f1b19ef9916, 0x5ccb998dc63e9549,
+    0x88fafb55822bf549, 0x8a513165bcce25a5, 0x8adb1af6bea95fc1, 0x92ec0992bbd4ec7f, 0xa395f90b5e6c1dbc, 0xc1ad3c71374d6ea0, 0xd360b21ccac57450, 0xdf02f7c4bd3e02b3,
+    0xfb4c9c90e0366f19,
+]
+priv const EQUIPMENT: [u64; 28] = [
+    0x1679fc1f0d460b11, 0x176188bc683e2a05, 0x3223d60f06335f1c, 0x51b61400bb279004, 0x658cc8197985e41c, 0x731cd419ecd5551a, 0x821c0cbe3179d405, 0x87237b5b3407e529,
+    0x8c53c475542c683e, 0x8dbd0d763e7f877d, 0x8e2d42c78f0d3997, 0x95affd48c3892d27, 0xa09232e770376342, 0xb02eb54037f4027d, 0xb3d8e88fe4a5ed91, 0xb62951d0126fd2f7,
+    0xb633443ea357e023, 0xbc4b424678aa5330, 0xcffa0f47107ccd6d, 0xd03a1339b3517db6, 0xd62f399be83c06b4, 0xd72554544ba700e2, 0xda3513ed8df4bb20, 0xdd5b37adbe5f0e40,
+    0xde1e38418ed29115, 0xe9e4807c4ab7e033, 0xed96f913ce474ff3, 0xfc86d6ad00edcfdd,
+]
+priv const SELECTION: [u64; 1] = [0xe7ae5ef5ff645c04]
+priv const INTERFACE: [u64; 13] = [
+    0x0e5089eb9eec968b, 0x19bcb07d075c3ad7, 0x242671335a6a040b, 0x52e908852afeae0c, 0x6b160e0a804e919c, 0x6fe3e38fb2242739, 0x919d8ae7a3d6afad, 0xbb738a5834895917,
+    0xc9c09148d462d5a8, 0xd00f90597da49dcb, 0xd82b83cc6870f982, 0xd9908728283a69ab, 0xf45fa04400ab045b,
+]
+priv const SESSION: [u64; 34] = [
+    0x046ba629eff38438, 0x08ac6dbdab3a9ad1, 0x0bc3c8f4c8229668, 0x110fed5d9ff99b53, 0x124c00aecfec7a16, 0x17f5f9db82be4b4f, 0x1a61a12379fdc4d7, 0x3d44ca4f0e34b590,
+    0x494a6bd1a557cadb, 0x5a35de1b3672856c, 0x608e1ab67dcb401d, 0x7755e0aafa8564aa, 0x7eb91558c57ad8f8, 0x837a706b1053227c, 0x83f305c1545f2d74, 0x8486cafd5419f7fe,
+    0x8e1f3e307d68e193, 0x8f20aa11f4278d59, 0x949df5f2607d9ccf, 0x970d04100ea8429d, 0x99cd96f6e00aeb31, 0xa40516d84458ee84, 0xaeecb6ee1c32a554, 0xb6863eab1646973c,
+    0xbcfa6b42fe379eb8, 0xc4ddbf5e5f9660e9, 0xd2391f84525a4861, 0xd6b711212d59b8c5, 0xdec7dd6e1d100e98, 0xe0865ec34e1539cb, 0xe8e0b022f373f7cb, 0xf3d62f03f8c2641e,
+    0xf49bbb0c73508581, 0xf4cedcf46e721c30,
+]
+priv const AUTOMATIC: [u64; 8] = [0x5cfa5a5057e6bf6b, 0x6cc7c97f91b53cc8, 0x78b7ce76010e3fa2, 0x91f12b63b4506618, 0x9c2a7fbc18cac88b, 0xde74307bfaf15081, 0xed68dda6e1032367, 0xf63ff721b2efc10d]
+priv const SYSTEM: [u64; 25] = [
+    0x01421e6aec87bb0a, 0x14d0c6e09655bd37, 0x198c1f69b3317a2b, 0x1a1ebd8173c41586, 0x3acaa6843b7d9dea, 0x3c606f4aaa0c60ca, 0x4511dc5810acc705, 0x5bc8a38503f2dbb6,
+    0x600fe6db5dff9b9c, 0x7b5c22e2600f5f85, 0x7fb04b23749badd3, 0x865759d553cbeca7, 0x8bce1f8fb1e125d8, 0x90ae977546e634ef, 0x965f3a21d45cebb7, 0x9d384e0825533afa,
+    0xa169c1546127d49d, 0xa282aeb7004ddc40, 0xc405f0547816c4e2, 0xc422a8c511e2fb93, 0xcd003e5c58062a4e, 0xd4e26df7768b76b1, 0xe341484fc703b4c4, 0xeaa09d5d3db845bf,
+    0xfaf4e103a555ff9b,
+]
+
+/// All classes with their categories, by hash.
+fn known_classes() -> Vec<(u64, record.records.Category)> {
+    let all: Vec<(u64, record.records.Category)> = []
+    for class in ARMY { all.push((class, .Army)) }
+    for class in BATTLE_PLANS { all.push((class, .BattlePlans)) }
+    for class in NAVY { all.push((class, .Navy)) }
+    for class in AIR { all.push((class, .Air)) }
+    for class in PRODUCTION { all.push((class, .Production)) }
+    for class in CONSTRUCTION { all.push((class, .Construction)) }
+    for class in RESEARCH { all.push((class, .Research)) }
+    for class in POLITICS { all.push((class, .Politics)) }
+    for class in DIPLOMACY { all.push((class, .Diplomacy)) }
+    for class in INTELLIGENCE { all.push((class, .Intelligence)) }
+    for class in LOGISTICS { all.push((class, .Logistics)) }
+    for class in DEPLOYMENT { all.push((class, .Deployment)) }
+    for class in EQUIPMENT { all.push((class, .Equipment)) }
+    for class in SELECTION { all.push((class, .Selection)) }
+    for class in INTERFACE { all.push((class, .Interface)) }
+    for class in SESSION { all.push((class, .Session)) }
+    for class in AUTOMATIC { all.push((class, .Automatic)) }
+    for class in SYSTEM { all.push((class, .System)) }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    all
+}
+
+/// Commands after which other people may be in the session than before.
+priv const ROSTER: [u64; 9] = [0x0bc3c8f4c8229668, 0x17f5f9db82be4b4f, 0x608e1ab67dcb401d, 0x837a706b1053227c, 0x949df5f2607d9ccf, 0x970d04100ea8429d, 0xa40516d84458ee84, 0xc4ddbf5e5f9660e9, 0xd2391f84525a4861]
+fn changes_roster(class: u64) -> bool { ROSTER.any({ one => one == class }) }
+/// The one that takes a player out at once.
+const REMOVE_PLAYER: u64 = 0x837a706b1053227c
+
+/// What a command does to the game's speed: whatever it wants, a step up, or a step down.
+@derive(Copy, Eq)
+enum Step { Any, Up, Down }
+fn Step.fits(step: Step, change: Step) -> bool { step == .Any || step == change }
+@derive(Copy, Eq)
+struct Clock { control: record.records.ClockControl, step: Step }
+fn clock_of(class: u64) -> Option<Clock> {
+    match class {
+        0xf3d62f03f8c2641e => .Some(Clock { control: .Pause, step: .Any })
+        0xbcfa6b42fe379eb8 => .Some(Clock { control: .Speed, step: .Any })
+        0x7eb91558c57ad8f8 => .Some(Clock { control: .Speed, step: .Up })
+        0xf4cedcf46e721c30 => .Some(Clock { control: .Speed, step: .Down })
+        _ => .None
+    }
+}

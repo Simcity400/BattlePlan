@@ -1,0 +1,87 @@
+namespace exe.auxiliary
+
+priv fn two_words() -> exe.keywords.KeywordTables { exe.keywords.KeywordTables.recorded([(1, "first"), (2, "second")], [], .None) }
+
+test "a native lookup answers through RDI and keeps its caller's frame" {
+    // push rbp; mov rbp, rsp; mov rax, rdi; mov [rax], esi; mov cl, 1; mov [rax+4], cl; pop rbp; ret
+    let code: Vec<u8> = [0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x89, 0x30, 0xb1, 1, 0x88, 0x48, 4, 0x5d, 0xc3]
+    let program = exe.synthetic_elf.flat(code)?
+    let dispatch = native_dispatch(program, (0, 16))?
+    let writes = select(program, mut dispatch, .ESI, 42, true)?.writes.clone()
+    assert exe.machine.get(writes, OUTPUT) == .Some(42) && exe.machine.get(writes, OUTPUT + 4) == .Some(1)
+    // Without a place for the answer it would write somewhere in the program.
+    assert (try select(program, mut dispatch, .ESI, 42, false)).is_err() && (try native_dispatch(program, (0, 17))).is_err()
+    let words = two_words()
+    assert projection_from(program, mut dispatch, words, .ESI)? == [("first", 1), ("second", 2)]
+}
+test "a native lookup goes through a table of distances" {
+    // lea rcx, [table]; movsxd rax, [rcx+rdi*4]; add rax, rcx; jmp rax; mov eax, 12; ret; xor eax, eax; ret; the table
+    let code: Vec<u8> = [0x48, 0x8d, 0x0d, 18, 0, 0, 0, 0x48, 0x63, 0x04, 0xb9, 0x48, 0x01, 0xc8, 0xff, 0xe0, 0xb8, 12, 0, 0, 0, 0xc3, 0x31, 0xc0, 0xc3, 0xf7, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff, 0xff]
+    let program = exe.synthetic_elf.flat(code)?
+    let dispatch = native_dispatch(program, (0, 25))?
+    assert select(program, mut dispatch, .EDI, 0, false)?.result == 12 && select(program, mut dispatch, .EDI, 1, false)?.result == 0
+    assert (try select(program, mut dispatch, .EDI, 2, false)).is_err()
+    for i in 25u64..29 { code[i] = 0 }
+    let elsewhere = exe.synthetic_elf.flat(code)?
+    let leaving = native_dispatch(elsewhere, (0, 25))?
+    assert (try select(elsewhere, mut leaving, .EDI, 0, false)).is_err()
+}
+test "an answer says in its upper half whether there is one" {
+    // xor eax, eax; cmp edi, 2; jne end; movabs rax, 0x1_0000_0005; ret
+    let code: Vec<u8> = [0x31, 0xc0, 0x83, 0xff, 2, 0x75, 10, 0x48, 0xb8, 5, 0, 0, 0, 1, 0, 0, 0, 0xc3]
+    assert native_executions(exe.synthetic_elf.flat(code)?, (0, 18), two_words())? == [("second", 5)]
+    code[13] = 2
+    assert (try native_executions(exe.synthetic_elf.flat(code)?, (0, 18), two_words())).is_err()
+}
+test "selectors follow both ways of an equal comparison and leave out the bit that they share" {
+    // or ecx, 8; cmp eax, 1; je a; cmp eax, 2; jne b; or ebx, 10; jmp b; a: or ebx, 9; b:
+    let code: Vec<u8> = [0x83, 0xc9, 8, 0x83, 0xf8, 1, 0x74, 10, 0x83, 0xf8, 2, 0x75, 8, 0x83, 0xcb, 10, 0xeb, 3, 0x83, 0xcb, 9]
+    assert native_selectors(exe.synthetic_elf.flat(code)?, (0, 21), two_words())? == [("first", 1), ("second", 2)]
+    code[20] = 11
+    assert (try native_selectors(exe.synthetic_elf.flat(code)?, (0, 21), two_words())).is_err()
+}
+test "order types are the words that one run compares with" {
+    // cmp ecx, 1; je end; cmp ecx, 2; je end
+    let code: Vec<u8> = [0x83, 0xf9, 1, 0x74, 5, 0x83, 0xf9, 2, 0x74, 0]
+    assert native_orders(exe.synthetic_elf.flat(code)?, (0, 10), two_words())? == [("first", 1), ("second", 2)]
+    code[7] = 3
+    assert (try native_orders(exe.synthetic_elf.flat(code)?, (0, 10), two_words())).is_err()
+}
+test "a family's mask is loaded where an equal comparison leads" {
+    // cmp eax, 1; je a; cmp eax, 2; jne b; movabs rax, 6; b: ret; a: movabs rcx, 9
+    let code: Vec<u8> = [0x83, 0xf8, 1, 0x74, 16, 0x83, 0xf8, 2, 0x75, 10, 0x48, 0xb8, 6, 0, 0, 0, 0, 0, 0, 0, 0xc3, 0x48, 0xb9, 9, 0, 0, 0, 0, 0, 0, 0]
+    assert native_family_cases(exe.synthetic_elf.flat(code)?.instructions(0, 31)?)? == [(1, 9), (2, 6)]
+}
+test "the parts of a colour keep their registers, whatever their order" {
+    // movss xmm1, [1.0]; movss xmm0, [0.25]; xorps xmm2, xmm2; movaps xmm3, xmm1
+    let code: Vec<u8> = [0xf3, 0x0f, 0x10, 0x0d, 14, 0, 0, 0, 0xf3, 0x0f, 0x10, 0x05, 10, 0, 0, 0, 0x0f, 0x57, 0xd2, 0x0f, 0x28, 0xd9]
+    code.push_u32_le(1.0f32.to_bits())
+    code.push_u32_le(0.25f32.to_bits())
+    let program = exe.synthetic_elf.flat(code)?
+    let loads = program.instructions(0, 22)?
+    assert native_color(program, loads)? == [0.25f32, 1.0f32, 0.0f32, 1.0f32]
+    assert (try native_color(program, loads.view_of()[1..])).is_err()
+    let cut = exe.synthetic_elf.flat(code.view_of()[..29])?
+    assert (try native_color(cut, loads)).is_err()
+}
+test "a prefix has exactly the length that is handed over with it" {
+    // lea rcx, [text]; mov r8d, 4
+    let code: Vec<u8> = [0x48, 0x8d, 0x0d, 6, 0, 0, 0, 0x41, 0xb8, 4, 0, 0, 0, 'm', 'a', 'd', 'e', 0]
+    assert native_prefix(exe.synthetic_elf.flat(code)?, (0, 13))? == "made"
+    for (at, byte) in [(9u64, 3u8), (9, 5), (9, 0), (14, 7), (8, 0xb9)] {
+        let other = code.clone()
+        other[at] = byte
+        assert (try native_prefix(exe.synthetic_elf.flat(other)?, (0, 13))).is_err()
+    }
+}
+test "whether a rule is on by default and whether it is fulfilled are two things" {
+    let code: Vec<u8> = [0x48, 0xc7, 0x45, 0xb0, 7, 0, 0, 0, 0x66, 0xc7, 0x45, 0xb8, 0, 1, 0xc6, 0x45, 0xba, 1, 0x48, 0xb8, 19, 0, 0, 0, 1, 0, 0, 0, 0x48, 0x89, 0x45, 0xe8, 0x66, 0xc7, 0x45, 0xf0, 1, 0, 0xc6, 0x45, 0xf2, 0]
+    let last = code.len().to_u32()
+    assert native_definitions(exe.synthetic_elf.flat(code)?.instructions(0, last)?)? == [NativeRule { token: 7, is_default: true, fulfilled: false }, NativeRule { token: 19, is_default: false, fulfilled: true }]
+    for (at, byte) in [(24u64, 3u8), (36, 2), (37, 2), (41, 2), (35, 0xf1)] {
+        let other = code.clone()
+        other[at] = byte
+        assert (try native_definitions(exe.synthetic_elf.flat(other)?.instructions(0, last)?)).is_err()
+    }
+    assert (try native_definitions([])).is_err()
+}

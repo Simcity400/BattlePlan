@@ -1,0 +1,116 @@
+namespace collector.divisions.speeds
+
+priv const S1: u64 = collector.divisions.FREE + 0x1000
+priv const R1: u64 = collector.divisions.FREE + 0x2000
+priv const B1: u64 = collector.divisions.FREE + 0x3000
+priv const WAY: u64 = collector.divisions.FREE + 0x5000
+priv const VALUES: u64 = collector.divisions.FREE + 0x5100
+priv const BATTLE: u64 = collector.divisions.FREE + 0x6000
+
+/// A1 goes from province 1 to province 2. Both are land, of state 7 and region 5, and the first country's. Its battalions ask for one modifier, which the country has.
+priv fn moving_world() -> collector.divisions.World {
+    let world = collector.divisions.small_world()
+    world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, WAY, 1)
+    world.u32(WAY, 2)
+    for (province, definition, id) in [(collector.divisions.P1, collector.divisions.FREE + 0x4000, 1u32), (collector.divisions.P2, collector.divisions.FREE + 0x4200, 2)] {
+        world.u64(province + engine.world.Province.DEFINITION.offset, definition)
+        world.u32(definition + engine.world.ProvinceDefinition.ID.offset, id)
+        world.u8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, game.values.native.province.LAND_FLAG)
+        world.u64(province + engine.world.Province.STATE.offset, S1)
+        world.u64(province + engine.world.Province.STRATEGIC_REGION.offset, R1)
+        world.u32(province + engine.world.Province.CONTROLLER.offset, 3)
+    }
+    world.table(S1, engine.world.State.VTABLE_RVA)
+    world.u32(S1 + engine.world.State.ID.offset, 7)
+    world.u32(S1 + engine.world.State.CONTROLLER.offset, 3)
+    world.table(R1, engine.world.StrategicRegion.VTABLE_RVA)
+    world.u32(R1 + engine.world.StrategicRegion.ID.offset, 5)
+    world.u64(collector.divisions.T1 + engine.equipment.ReferencedDivisionTemplate.PRIORITY_UNIT.offset, B1)
+    world.table(B1, engine.army.SubUnitDefinition.VTABLE_RVA)
+    world.u32(B1 + engine.army.SubUnitDefinition.SPEED_MODIFIER_KEY.original, game.values.modifier_keys.ARMY_SPEED_FACTOR)
+    world.list(collector.divisions.FIRST_LAND + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, VALUES, 1)
+    world.u32(VALUES, game.values.modifier_keys.ARMY_SPEED_FACTOR)
+    world.i64(VALUES + 8, 25_000)
+    world
+}
+priv const BLIND: Templates = Templates { templates: collector.observe.changes.divisions.ARMY_STATS, subunits: collector.observe.changes.divisions.ARMY_STATS }
+priv fn hour(mut speeds: Speeds, move image: engine.memory.Image, hour: i32) -> SpeedsTold needs { collector.divisions.Played } {
+    let at = collector.divisions.at_hour(hour)
+    let reader = collector.divisions.CensusReader.new()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        let census = reader.read_alone(at)
+        speeds.read(at, census, BLIND, true)
+    }
+    speeds.tell(at, collector.divisions.since_ten())
+}
+priv fn entry(raw: i64) -> record.tables.domains.world.CountryUnitSpeedEntryRow { record.tables.domains.world.CountryUnitSpeedEntryRow { country: 3, key: game.values.modifier_keys.ARMY_SPEED_FACTOR, entry: .Some(.Some(raw)) } }
+
+test "divisions that stand still ask for nothing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let speeds = Speeds.new()
+        assert speeds.combat_movement(0, collector.divisions.reference(9, 51)) == .None
+        let told = hour(mut speeds, collector.divisions.small_world().image(), 10)
+        assert told.states == .Whole([]) && told.access == .Whole([]) && told.entries == .Whole([]) && told.rivers == .Whole([]) && told.transports == .Whole([])
+        assert hour(mut speeds, collector.divisions.small_world().image(), 11).states == .Same { on: 10 }
+        for (position, id) in [(0u64, 9u32), (1, 8), (2, 1), (0, 1)] { assert speeds.combat_movement(position, collector.divisions.reference(id, 51)) == .Some(.None) }
+        assert speeds.combat_movement(0, 5) == .None
+    }
+}
+
+test "a division that marches asks for its state, its supply and its country's modifiers" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let speeds = Speeds.new()
+        let world = moving_world()
+        let told = hour(mut speeds, world.image(), 10)
+        assert told.entries == .Whole([entry(25_000)])
+        assert told.rivers == .Whole([]) && told.transports == .Whole([])
+        if told.states is .Whole(rows) { assert rows.len() == 1 && (rows[0].state, rows[0].roster, rows[0].owner) == (7, 3, 3) } else { assert false }
+        if told.access is .Whole(rows) { assert rows.len() == 1 && (rows[0].owner, rows[0].province) == (3, 1) } else { assert false }
+        // The map stands, but the watches are blind, so the country is asked again.
+        world.i64(VALUES + 8, 30_000)
+        let next = hour(mut speeds, world.image(), 11)
+        assert next.entries == .Changed { on: 10, rows: [entry(30_000)], gone: [], kept: [] }
+        assert next.states == .Same { on: 10 } && next.access == .Same { on: 10 }
+        // Without a value the entry says so, and one that can't be read is missing.
+        world.u32(VALUES, 1)
+        let none = record.tables.domains.world.CountryUnitSpeedEntryRow { entry: .Some(.None), ..entry(0) }
+        assert hour(mut speeds, world.image(), 12).entries == .Changed { on: 11, rows: [none], gone: [], kept: [] }
+        let torn = record.tables.domains.world.CountryUnitSpeedEntryRow { entry: .None, ..entry(0) }
+        assert hour(mut speeds, world.torn([collector.divisions.FIRST_LAND + engine.parts.Country.MODIFIER_ACCUMULATOR.offset]), 13).entries == .Changed { on: 12, rows: [torn], gone: [], kept: [] }
+        // It has arrived.
+        world.list(collector.divisions.A1 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, 0, 0)
+        let still = hour(mut speeds, world.image(), 14)
+        if still.states is .Changed { rows, gone, .. } { assert rows.is_empty() && gone.len() == 1 } else { assert false }
+        speeds.forget()
+        assert speeds.tell(collector.divisions.at_hour(15), collector.divisions.since_ten()).states == .Unavailable("division speed terms not captured")
+    }
+}
+
+test "a way over the sea asks for the ships that sail its region" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let speeds = Speeds.new()
+        let world = moving_world()
+        world.u8(collector.divisions.FREE + 0x4200 + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, 0)
+        let told = hour(mut speeds, world.image(), 10)
+        if told.transports is .Whole(rows) { assert rows.len() == 1 && (rows[0].owner, rows[0].area) == (3, 5) } else { assert false }
+        assert told.states == .Whole([]) && told.entries == .Whole([])
+        // The way can't be read: nobody can say anything of it.
+        assert hour(mut speeds, world.torn([WAY]), 11).transports is .Changed { .. }
+        // Neither can the battle that it is in. The terrain is another one here, which stands for a whole world, so this is one.
+        speeds.forget()
+        world = moving_world()
+        world.pointers(collector.divisions.A1 + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, WAY + 0x40, [BATTLE])
+        let _ = hour(mut speeds, world.image(), 12)
+        assert speeds.combat_movement(0, collector.divisions.reference(9, 51)) == .None && speeds.combat_movement(1, collector.divisions.reference(8, 51)) == .Some(.None)
+        // No census, no speeds.
+        provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } { speeds.read(collector.divisions.at_hour(13), collector.divisions.Census.unread("country pointer unreadable"), BLIND, true) }
+        assert speeds.tell(collector.divisions.at_hour(13), collector.divisions.since_ten()).rivers == .Unavailable("country pointer unreadable")
+        assert speeds.combat_movement(1, collector.divisions.reference(8, 51)) == .None
+    }
+}
+
+test "what a country answered stands only for keys that it was asked for" {
+    let answers = Answers { country: engine.memory.Country { pointer: 1, canonical_slot: 1, id: 3 }, keys: [2, 5, 9], values: [.Some(20), .None, .Some(90)] }
+    assert answers.values_of([2, 9]) == .Some([.Some(20), .Some(90)]) && answers.values_of([5]) == .Some([.None])
+    assert answers.values_of([2, 6]) == .None && answers.values_of([10]) == .None && answers.values_of([]) == .Some([])
+}

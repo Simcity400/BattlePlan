@@ -3,6 +3,10 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentVariantSourceMutations {}
+/// Where a bonus begins, seen from the part of it that these functions are given.
+pub const EquipmentVariantSourceMutations.BONUS_BODY: u64 = 0x38
+/// Where a set of ideas keeps the bonuses that it gives.
+pub const EquipmentVariantSourceMutations.IDEA_BONUSES: u64 = 0xa88
 
 pub struct EquipmentVariantSourceMutationsMutation { pub name: str, pub rva: exe.Rva }
 

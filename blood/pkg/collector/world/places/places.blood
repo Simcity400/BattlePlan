@@ -1,0 +1,264 @@
+/// Places on the map, at every hour: naval bases, floating harbours, the flags of special facilities, the event targets that scripts have saved for everybody, and the sounds of battles (Rust: `collector-map-tables`).
+///
+///     let places = Places.new()                                                             // when the recording is opened
+///     let bases = places.read(at, mut times) { address, base => repairs.visit(address, base) }   // behind the closed gate
+///     repairs.finish(bases)
+///     let tables = places.tell(stretch, mut times)                                          // the gate is open again
+///
+/// Nobody vouches for these tables, and they are small. Rows are compared, and a table that is as it was is told as such.
+namespace collector.world.places
+
+priv const BASES: record.tables.Table = .NavalBases
+priv const HARBOURS: record.tables.Table = .FloatingHarborDeployments
+priv const FACILITIES: record.tables.Table = .FacilityMapFlags
+priv const TARGETS: record.tables.Table = .GlobalSavedEventTargets
+priv const SOUNDS: record.tables.Table = .BattleSounds
+
+pub struct Tables {
+    /// The names of the countries that may use a base are read once and kept as long as the game's list of tags is the same. Only that of country 0 is read at every hour, for a script may change it.
+    pub bases: collector.projection.Told<record.tables.domains.presentation.NavalBaseRow>
+    pub harbours: collector.projection.Told<record.tables.domains.presentation.FloatingHarborDeploymentRow>
+    /// One row a province. When several facilities stand in one, the first that the game names counts.
+    pub facilities: collector.projection.Told<record.tables.domains.presentation.FacilityMapFlagRow>
+    pub event_targets: collector.projection.Told<record.tables.domains.politics.GlobalSavedEventTargetRow>
+    pub battle_sounds: collector.projection.Told<record.tables.domains.presentation.BattleSoundRow>
+}
+
+/// What a row is made from besides its texts and lists. `tags` is the state of the tags, so that another tag makes the rows of all bases again.
+@derive(Copy, Eq)
+priv struct BaseNote { country: u32, level: i32, healthy_level: i32, countries_unreadable: bool, tags: u64 }
+@derive(Copy, Eq)
+priv struct TargetNote { state: i32, country: i32, character: u32, live: u16, character_leader: Option<u64> }
+@derive(Copy, Eq)
+priv struct SoundNote { center_x: u32, center_z: u32, radius: u32, sounding: bool, object: u64 }
+
+pub struct Places {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv bases: Vec<engine.naval.NavalBaseRow>
+    priv countries: Vec<u32>
+    priv bases_went: engine.memory.Outcome
+    priv tags: Tags
+    priv harbours: Vec<engine.world.FloatingHarborDeployment>
+    priv harbours_went: engine.memory.Outcome
+    priv facilities: Vec<engine.projects.SpecialFacilityFlagsRow>
+    priv facilities_went: engine.memory.Outcome
+    priv targets: Vec<engine.events.SavedEventTargetsRow>
+    priv names: Vec<u8>
+    priv targets_went: engine.memory.Outcome
+    priv sounds: Vec<engine.land.BattleSoundsRow>
+    priv provinces: Vec<u32>
+    priv sounds_went: engine.memory.Outcome
+    priv held_bases: collector.projection.Held<BaseNote>
+    priv kept_harbours: collector.projection.Rows<record.tables.domains.presentation.FloatingHarborDeploymentRow>
+    priv kept_facilities: collector.projection.Rows<record.tables.domains.presentation.FacilityMapFlagRow>
+    priv held_targets: collector.projection.Held<TargetNote>
+    priv held_sounds: collector.projection.Held<SoundNote>
+}
+priv const NOT_READ: str = "places were not read"
+pub fn Places.new() -> Places {
+    Places {
+        withheld: collector.memory.Withheld.nothing(), hour: 0
+        bases: [], countries: [], bases_went: .Unavailable(NOT_READ), tags: Tags.unknown()
+        harbours: [], harbours_went: .Unavailable(NOT_READ), facilities: [], facilities_went: .Unavailable(NOT_READ)
+        targets: [], names: [], targets_went: .Unavailable(NOT_READ), sounds: [], provinces: [], sounds_went: .Unavailable(NOT_READ)
+        held_bases: collector.projection.Held.new(), kept_harbours: collector.projection.Rows.new(), kept_facilities: collector.projection.Rows.new(), held_targets: collector.projection.Held.new(), held_sounds: collector.projection.Held.new()
+    }
+}
+
+/// The tags of the countries that may use a base, as the save spells them. `.None` in `texts` is one that couldn't be read.
+struct Tags {
+    /// In which state of the game, from which list and in which campaign they were read. `.None` when that couldn't be told, and then nothing stands.
+    source: Option<(u64, engine.memory.List, u64)>
+    places: Map<u32, u64>
+    texts: Vec<Option<Vec<u8>>>
+    /// Goes up whenever a tag that is known may be another one.
+    state: u64
+}
+fn Tags.unknown() -> Tags { Tags { source: .None, places: Map.new(), texts: [], state: 0 } }
+priv fn source_of(state: u64) -> Option<(u64, engine.memory.List, u64)> needs { engine.memory.Memory } {
+    let own: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: state }
+    let list = own.list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE)?
+    let seed = engine.memory.read<u64>(state.wrapping_add(engine.world.GameState.CAMPAIGN_SEED.offset))?
+    .Some((state, list, seed))
+}
+priv fn tag_of(state: u64, country: u32) -> Option<Vec<u8>> needs { engine.memory.Game } { (try engine.naval.NavalBase.country_text(state, country)).ok() }
+/// Reads the tags that aren't known yet, and that of country 0. `has_same` says that `countries` are those of the hour before.
+fn Tags.look(mut tags: Tags, state: u64, countries: [u32], has_same: bool) needs { engine.memory.Game } {
+    let source = source_of(state)
+    let stands = source.is_some() && source == tags.source
+    if !stands {
+        tags.source = source
+        tags.places.clear()
+        tags.texts.clear()
+        tags.state += 1
+    }
+    if !stands || !has_same {
+        for country in countries {
+            if tags.places.contains(country) { continue }
+            tags.places.insert(country, tags.texts.len())
+            tags.texts.push(tag_of(state, country))
+        }
+    }
+    if tags.places.lookup(0) is .Some(place) {
+        let now = tag_of(state, 0)
+        if tags.texts[place] != now {
+            tags.texts[place] = move now
+            tags.state += 1
+        }
+    }
+}
+/// `.None` when one of them isn't known.
+fn Tags.of(tags: Tags, countries: [u32]) -> Option<Vec<Vec<u8>>> {
+    let found: Vec<Vec<u8>> = []
+    for country in countries {
+        let place = tags.places.lookup(country)?
+        if tags.texts[place] is .Some(text) { found.push(text.clone()) } else { return .None }
+    }
+    .Some(move found)
+}
+
+/// Behind the closed gate. `goes_along` is called for every naval base with its address, in the game's order and while the game stands: the repairs (K12) read theirs there. Answers how the walk over the bases went.
+///
+/// **Cost, counted and not measured:** the plain fields of every base and four bytes for each country that may use it. The other four lists are as long as there are harbours, facilities, saved targets and battles.
+pub fn Places.read(mut places: Places, at: collector.projection.At, mut times: collector.timing.TableTimes, goes_along: (u64, engine.naval.NavalBaseRow) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } {
+    places.hour = at.hour
+    times.timed(BASES) { mut _inner => places.read_bases(at.game, goes_along) }
+    times.timed(HARBOURS) { mut _inner =>
+        let harbours = std.mem.take(mut places.harbours)
+        harbours.clear()
+        let walked = places.withheld.reading(HARBOURS, { => try engine.world.CountrySupplySystem.walk_floating_harbor_deployments(at.game, mut harbours) })
+        places.harbours_went = engine.memory.Outcome.of(walked, mut harbours, 0)
+        places.harbours = move harbours
+    }
+    times.timed(FACILITIES) { mut _inner =>
+        let facilities = std.mem.take(mut places.facilities)
+        facilities.clear()
+        let walked = places.withheld.reading(FACILITIES, { => try engine.projects.SpecialFacilityFlags.walk(at.game, mut facilities) })
+        places.facilities_went = engine.memory.Outcome.of(walked, mut facilities, 0)
+        places.facilities = move facilities
+    }
+    times.timed(TARGETS) { mut _inner =>
+        let (targets, names) = (std.mem.take(mut places.targets), std.mem.take(mut places.names))
+        targets.clear()
+        names.clear()
+        let walked = places.withheld.reading(TARGETS, { => try engine.events.SavedEventTargets.walk(at.game, mut targets, mut names) })
+        places.targets_went = engine.memory.Outcome.of(walked, mut targets, 0)
+        places.targets = move targets
+        places.names = move names
+    }
+    times.timed(SOUNDS) { mut _inner =>
+        let (sounds, provinces) = (std.mem.take(mut places.sounds), std.mem.take(mut places.provinces))
+        sounds.clear()
+        provinces.clear()
+        let walked = places.withheld.reading(SOUNDS, { => try engine.land.BattleSounds.walk(mut sounds, mut provinces) })
+        places.sounds_went = engine.memory.Outcome.of(walked, mut sounds, 0)
+        places.sounds = move sounds
+        places.provinces = move provinces
+    }
+    places.bases_went.clone()
+}
+priv fn Places.read_bases(mut places: Places, state: u64, goes_along: (u64, engine.naval.NavalBaseRow) -> ()) needs { engine.memory.Game } {
+    let bases = std.mem.take(mut places.bases)
+    let tags = std.mem.replace(mut places.tags, Tags.unknown())
+    let before = std.mem.take(mut places.countries)
+    let countries: Vec<u32> = Vec.with_capacity(before.len())
+    bases.clear()
+    let walked = places.withheld.reading(BASES, { =>
+        let went = try engine.naval.NavalBase.walk(state, mut bases, mut countries, goes_along)
+        if went is .Ok(_) { tags.look(state, countries, before == countries) }
+        went
+    })
+    places.bases_went = engine.memory.Outcome.of(walked, mut bases, 0)
+    if walked is .Err(_) { countries.clear() }
+    places.bases = move bases
+    places.countries = move countries
+    places.tags = move tags
+}
+
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Places.tell(mut places: Places, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    let hour = places.hour
+    let (bases, countries) = (std.mem.take(mut places.bases), std.mem.take(mut places.countries))
+    let tags = std.mem.replace(mut places.tags, Tags.unknown())
+    let told_bases = times.timed(BASES) { mut _inner =>
+        places.held_bases.tell_noted(stretch.at(BASES, hour), places.bases_went, bases, { row, mut record =>
+            record.ids(users_of(row, countries))
+            (uint.U128.from_u64(row.province.to_u64()), .Some(BaseNote { country: row.country, level: row.level, healthy_level: row.healthy_level, countries_unreadable: row.countries_unreadable, tags: tags.state }))
+        }, { row => record.tables.domains.presentation.NavalBaseRow {
+            province: row.province, country: row.country, level: row.level, healthy_level: row.healthy_level, countries: users_of(row, countries).to_vec(), countries_unreadable: row.countries_unreadable
+            country_tags: .Value(tags.of(users_of(row, countries)))
+        } })
+    }
+    places.bases = move bases
+    places.countries = move countries
+    places.tags = move tags
+    let harbours = times.timed(HARBOURS) { mut _inner =>
+        let rows: Vec<record.tables.domains.presentation.FloatingHarborDeploymentRow> = [record.tables.domains.presentation.FloatingHarborDeploymentRow { country: one.country, ordinal: one.ordinal, province: one.province, status: one.status } for one in places.harbours]
+        places.kept_harbours.tell(stretch.at(HARBOURS, hour), places.harbours_went, move rows)
+    }
+    let facilities = times.timed(FACILITIES) { mut _inner =>
+        let rows = first_flags(places.facilities)
+        let went: engine.memory.Outcome = if places.facilities_went is .Rows(_) { .Rows(rows.len()) } else { places.facilities_went.clone() }
+        places.kept_facilities.tell(stretch.at(FACILITIES, hour), went, move rows)
+    }
+    let (targets, names) = (std.mem.take(mut places.targets), std.mem.take(mut places.names))
+    let event_targets = times.timed(TARGETS) { mut _inner =>
+        places.held_targets.tell_noted(stretch.at(TARGETS, hour), places.targets_went, targets, { row, mut record =>
+            record.text(names[row.name_start..row.name_start + row.name_len])
+            (uint.U128.from_u64(row.ordinal.to_u64()), .Some(TargetNote { state: row.state, country: row.country, character: row.character, live: row.live, character_leader: row.character_leader }))
+        }, { row => record.tables.domains.politics.GlobalSavedEventTargetRow {
+            ordinal: row.ordinal, name: names[row.name_start..row.name_start + row.name_len].to_vec(), state: row.state, country: row.country, character: row.character, live: row.live, character_leader: row.character_leader
+        } })
+    }
+    places.targets = move targets
+    places.names = move names
+    let (sounds, provinces) = (std.mem.take(mut places.sounds), std.mem.take(mut places.provinces))
+    let battle_sounds = times.timed(SOUNDS) { mut _inner =>
+        places.held_sounds.tell_noted(stretch.at(SOUNDS, hour), places.sounds_went, sounds, { row, mut record =>
+            record.ids(provinces[row.provinces_start..row.provinces_start + row.provinces_len])
+            (uint.U128.from_u64(row.ordinal.to_u64()), .Some(SoundNote { center_x: row.center_x, center_z: row.center_z, radius: row.radius, sounding: row.sounding, object: row.object }))
+        }, { row => record.tables.domains.presentation.BattleSoundRow {
+            ordinal: row.ordinal, center_x: row.center_x, center_z: row.center_z, radius: row.radius, provinces: provinces[row.provinces_start..row.provinces_start + row.provinces_len].to_vec(), sounding: row.sounding, object: row.object
+        } })
+    }
+    places.sounds = move sounds
+    places.provinces = move provinces
+    Tables { bases: told_bases, harbours, facilities, event_targets, battle_sounds }
+}
+priv fn users_of(row: engine.naval.NavalBaseRow, countries: [u32]) -> [u32] from { countries } { countries[row.countries_start..row.countries_start + row.countries_len.to_u64()] }
+/// By province, and of several in one province the first that the game named.
+priv fn first_flags(facilities: [engine.projects.SpecialFacilityFlagsRow]) -> Vec<record.tables.domains.presentation.FacilityMapFlagRow> {
+    let sorted = facilities.to_vec()
+    sorted.sort_by_key { row => row.province }
+    let rows: Vec<record.tables.domains.presentation.FacilityMapFlagRow> = []
+    for i in 0..sorted.len() {
+        if i > 0 && sorted[i - 1].province == sorted[i].province { continue }
+        rows.push(record.tables.domains.presentation.FacilityMapFlagRow { province: sorted[i].province, flag: sorted[i].flag })
+    }
+    rows
+}
+
+pub fn Places.missed(mut places: Places, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
+    Tables {
+        bases: places.held_bases.missed(BASES, stretch.at(BASES, at.hour), at.is_forced, why)
+        harbours: places.kept_harbours.missed(HARBOURS, stretch.at(HARBOURS, at.hour), at.is_forced, why)
+        facilities: places.kept_facilities.missed(FACILITIES, stretch.at(FACILITIES, at.hour), at.is_forced, why)
+        event_targets: places.held_targets.missed(TARGETS, stretch.at(TARGETS, at.hour), at.is_forced, why)
+        battle_sounds: places.held_sounds.missed(SOUNDS, stretch.at(SOUNDS, at.hour), at.is_forced, why)
+    }
+}
+/// Another world, or a lost frame.
+pub fn Places.forget(mut places: Places) {
+    // The bases name places in the list of countries, so they go together.
+    places.bases.clear()
+    places.bases_went = .Unavailable(NOT_READ)
+    places.countries.clear()
+    places.tags = Tags.unknown()
+    places.held_bases.forget()
+    places.kept_harbours.forget()
+    places.kept_facilities.forget()
+    places.held_targets.forget()
+    places.held_sounds.forget()
+}

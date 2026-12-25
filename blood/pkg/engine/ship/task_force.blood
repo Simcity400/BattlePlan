@@ -155,7 +155,8 @@ priv fn area_list(state: u64) -> Option<engine.memory.List> needs { engine.memor
 /// What the game's list of regions or provinces holds at a number.
 priv fn registered(listed: Option<engine.memory.List>, number: u32) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(listed?.element(number, 8)?) }
 
-priv const TASK_NAME: engine.memory.Field<TaskForce, engine.memory.Text> = engine.memory.Field { offset: 0x258 }
+/// The name as the game keeps it at hand.
+pub const TaskForce.CACHED_NAME: engine.memory.Field<TaskForce, engine.memory.Text> = engine.memory.Field { offset: 0x258 }
 priv const TASK_NAME_REASONS: engine.army.TextReasons = engine.army.TextReasons {
     header: "task-force cached name header invalid"
     pointer: "task-force cached name pointer unreadable or null"
@@ -172,6 +173,6 @@ pub fn TaskForce.cached_name(pointer: u64, id: u64, mut names: Vec<u8>) -> engin
     let handle = the<engine.army.Unit>(pointer).expect(engine.army.Unit.HANDLE, unreadable)?
     if table != primary || second != secondary || id == 0 || handle != id { fail engine.memory.Refused { why: "task-force cached name identity changed or invalid" } }
     let header: [u8; 32] = [0; 32]
-    if !engine.memory.read_bytes(the<TaskForce>(pointer).address_of(TASK_NAME), mut header) { fail engine.memory.Refused { why: "task-force cached name header unreadable" } }
+    if !engine.memory.read_bytes(the<TaskForce>(pointer).address_of(TaskForce.CACHED_NAME), mut header) { fail engine.memory.Refused { why: "task-force cached name header unreadable" } }
     engine.army.NameGroupMember.copy_string(header, mut names, TASK_NAME_REASONS)?
 }

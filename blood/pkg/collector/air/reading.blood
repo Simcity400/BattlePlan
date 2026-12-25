@@ -1,0 +1,244 @@
+namespace collector.air
+
+/// Whether a table is read in this hour. What the recording's mode leaves out never is.
+fn is_due(table: record.tables.Table, at: collector.projection.At, mode: record.file.CaptureMode) -> bool { table.is_recorded_in(mode) && table.should_walk(at.hour, at.is_forced) }
+
+/// A number that may be missing, as the recording has it: the number, and beside it why there is none.
+fn read_or_none<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> Option<T> {
+    match read {
+        .Ok(value) => .Some(value)
+        .Err(_) => .None
+    }
+}
+fn reason_of<T>(read: Result<T, engine.memory.Refused>) -> Vec<u8> { if read is .Err(refused) { std.bytes.of_str(refused.why) } else { [] } }
+/// The reason alone, in the record of a note.
+fn note_reason<T>(mut words: collector.projection.Record, read: Result<T, engine.memory.Refused>) { if read is .Err(refused) { words.text(std.bytes.of_str(refused.why)) } else { words.number(0) } }
+
+/// The wings, their aircraft and their missions. Each needs the one before.
+struct Flights { wings: collector.air.wings.Wings, equipment: collector.air.wings.Equipment, missions: collector.air.missions.Missions }
+fn Flights.new() -> Flights { Flights { wings: collector.air.wings.Wings.new(), equipment: collector.air.wings.Equipment.new(), missions: collector.air.missions.Missions.new() } }
+
+/// The wings of all parts are there. Answers whose aircraft have to be read.
+fn Flights.join(mut flights: Flights, at: collector.projection.At, move parts: Vec<collector.air.wings.Part>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> Vec<collector.air.wings.Wanted> needs { collector.core.Reading } {
+    flights.wings.join(move parts, mut withheld, mut times)
+    if flights.wings.end is .Unavailable(why) {
+        flights.equipment.fail(why)
+        return []
+    }
+    times.timed(.WingEquipment, { mut _times => flights.equipment.begin(flights.wings.listed(), flights.wings.is_same_list, at.look) })
+}
+/// Takes the aircraft, and reads the missions and all that follows from them.
+fn Flights.finish(mut flights: Flights, at: collector.projection.At, wanted: [collector.air.wings.Wanted], mut read: Vec<collector.air.wings.Aircraft>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let identities: Option<Vec<engine.air.WingIdentity>> = .None
+    if flights.wings.end is .Rows(_) {
+        times.timed(.WingEquipment, { mut _times => flights.equipment.finish(wanted, mut read, mut withheld) })
+        identities = .Some(flights.wings.identities())
+    }
+    flights.missions.read(at, move identities, flights.wings.is_same_list, mut withheld, mut times)
+}
+
+/// So many wings are read by the thread that finds them; more are shared out in parts of this size.
+priv const WINGS_AT_HAND: u64 = 256
+/// The same for bases on land.
+priv const BASES_AT_HAND: u64 = 64
+
+/// False when a thread that helped has trapped.
+priv fn Flights.read(mut flights: Flights, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let asks = flights.wings.asks(asked.at, asked.hooks, asked.mode, asked.is_scored)
+    let .Some(parts) = collector.workers.Crew.Readers.map<collector.air.wings.Ask, collector.air.wings.Part>(collector.workers.Crews.air_wings(), move asks) else { return false }
+    let wanted = flights.join(asked.at, move parts, mut withheld, mut times)
+    let read: Vec<collector.air.wings.Aircraft> = []
+    if wanted.len() <= WINGS_AT_HAND {
+        times.timed(.WingEquipment, { mut _times => read.push(collector.air.wings.read_equipment(wanted)) })
+    } else {
+        let .Some(all) = times.timed(.WingEquipment, { mut _times =>
+            collector.workers.Crew.Readers.map<Vec<collector.air.wings.Wanted>, collector.air.wings.Aircraft>(collector.workers.Crews.air_aircraft(), shares(wanted, WINGS_AT_HAND))
+        }) else { return false }
+        read = move all
+    }
+    flights.finish(asked.at, wanted, mut read, mut withheld, mut times)
+    true
+}
+priv fn shares<T: std.Copy>(all: [T], size: u64) -> Vec<Vec<T>> {
+    let parts: Vec<Vec<T>> = []
+    let first: u64 = 0
+    while first < all.len() {
+        let end = std.num.min(first + size, all.len())
+        parts.push(all[first..end].to_vec())
+        first = end
+    }
+    parts
+}
+
+priv fn asks_of(game: u64, wanted: [collector.air.bases.Place]) -> Vec<collector.air.bases.Ask> {
+    let asks: Vec<collector.air.bases.Ask> = []
+    for places in shares(wanted, BASES_AT_HAND) { asks.push(collector.air.bases.Ask { game, places: places.clone() }) }
+    asks
+}
+priv fn read_bases(mut bases: collector.air.bases.Bases, at: collector.projection.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let wanted = times.timed(.AirBases, { mut _times => withheld.reading(.AirBases, { => bases.begin(at) }) })
+    let read: Vec<collector.air.bases.Read> = []
+    if wanted.len() <= BASES_AT_HAND {
+        times.timed(.AirBaseRegistrations, { mut _times => read.push(collector.air.bases.read_land(collector.air.bases.Ask { game: at.game, places: wanted.clone() })) })
+    } else {
+        let .Some(all) = times.timed(.AirBaseRegistrations, { mut _times => collector.workers.Crew.Readers.map<collector.air.bases.Ask, collector.air.bases.Read>(collector.workers.Crews.air_bases(), asks_of(at.game, wanted)) }) else { return false }
+        read = move all
+    }
+    times.timed(.AirBaseRegistrations, { mut _times => bases.finish(at, wanted, mut read, mut withheld) })
+    true
+}
+
+/// How well units are supplied by country and region, for the ground crews. Without `is_read` nothing is known of any.
+struct Supply { rows: Vec<engine.raids.MapAirSupplySummary>, is_read: bool }
+fn read_supply(game: u64) -> Supply needs { engine.memory.Game } {
+    let read = try engine.raids.MapAirSupply.read(game)
+    match move read {
+        .Ok(rows) => Supply { rows: move rows, is_read: true }
+        .Err(_) => Supply { rows: [], is_read: false }
+    }
+}
+
+/// What every job of the hour is told.
+@derive(Copy)
+struct Asked { at: collector.projection.At, hooks: Hooks, mode: record.file.CaptureMode, is_scored: bool }
+
+/// A job of the hour: what it keeps from hour to hour goes along and comes back. One of them is there, the others are empty.
+struct Errand {
+    asked: Asked
+    flights: Option<Flights> = .None
+    bases: Option<collector.air.bases.Bases> = .None
+    aces: Option<collector.air.bases.Aces> = .None
+    raids: Option<collector.air.scores.Raids> = .None
+    countries: Option<collector.air.scores.Countries> = .None
+    supply: Option<Supply> = .None
+    radars: Option<collector.air.sightings.Radars> = .None
+    volunteers: Option<collector.air.sightings.Volunteers> = .None
+    theatres: Option<collector.air.sightings.Theatres> = .None
+    statistics: Option<collector.air.sightings.Statistics> = .None
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+    /// False when a thread that helped has trapped.
+    is_whole: bool = true
+}
+fn Errand.of(asked: Asked) -> Errand { Errand { asked, withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new() } }
+
+/// The jobs that ask for no round of their own, each with the tables of its hour.
+fn read_aces(mut aces: collector.air.bases.Aces, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !is_due(.AirAces, asked.at, asked.mode) { return aces.read(asked.at.game, false) }
+    times.timed(.AirAces, { mut _times => withheld.reading(.AirAces, { => aces.read(asked.at.game, true) }) })
+}
+fn read_raids(mut raids: collector.air.scores.Raids, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !is_due(.RaidAirScores, asked.at, asked.mode) { return raids.read(asked.at, false) }
+    times.timed(.RaidAirScores, { mut _times => withheld.reading(.RaidAirScores, { => raids.read(asked.at, true) }) })
+}
+fn read_countries(mut countries: collector.air.scores.Countries, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    countries.read(asked.at, asked.is_scored && is_due(.CountryGameScoreInputs, asked.at, asked.mode), asked.is_scored && is_due(.GameScoreMultipliers, asked.at, asked.mode), mut withheld, mut times)
+}
+fn read_radars(mut radars: collector.air.sightings.Radars, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !is_due(.RadarCoverage, asked.at, asked.mode) { return radars.read(asked.at.game, false) }
+    times.timed(.RadarCoverage, { mut _times => withheld.reading(.RadarCoverage, { => radars.read(asked.at.game, true) }) })
+}
+fn read_volunteers(mut volunteers: collector.air.sightings.Volunteers, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.VolunteerHosts, { mut _times => withheld.reading(.VolunteerHosts, { => volunteers.read_hosts(asked.at.game) }) })
+    times.timed(.SentVolunteers, { mut _times => withheld.reading(.SentVolunteers, { => volunteers.read_sent(asked.at.game) }) })
+}
+fn read_theatres(mut theatres: collector.air.sightings.Theatres, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let (areas, units) = (is_due(.TheatreAreas, asked.at, asked.mode), is_due(.StationedUnits, asked.at, asked.mode))
+    if !areas && !units { return theatres.read(asked.at.game, false, false) }
+    // One walk reads both, and its time stands with the areas, as in Rust.
+    times.timed(.TheatreAreas, { mut _times => withheld.reading(.TheatreAreas, { => theatres.read(asked.at.game, areas, units) }) })
+}
+fn read_statistics(mut statistics: collector.air.sightings.Statistics, asked: Asked, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !is_due(.AirStatistics, asked.at, asked.mode) { return statistics.read(asked.at.game, false) }
+    times.timed(.AirStatistics, { mut _times => withheld.reading(.AirStatistics, { => statistics.read(asked.at.game, true) }) })
+}
+
+/// The whole job, on a thread of the crew.
+priv fn Errand.run(move errand: Errand) -> Errand needs { collector.core.Reading, collector.workers.Crews } {
+    let Errand { asked, flights, bases, aces, raids, countries, supply, radars, volunteers, theatres, statistics, .. } = move errand
+    let done = Errand.of(asked)
+    if move flights is .Some(given) {
+        let own = move given
+        done.is_whole = own.read(asked, mut done.withheld, mut done.times)
+        done.flights = .Some(move own)
+    }
+    if move bases is .Some(given) {
+        let own = move given
+        done.is_whole = read_bases(mut own, asked.at, mut done.withheld, mut done.times)
+        done.bases = .Some(move own)
+    }
+    if move aces is .Some(given) {
+        let own = move given
+        read_aces(mut own, asked, mut done.withheld, mut done.times)
+        done.aces = .Some(move own)
+    }
+    if move raids is .Some(given) {
+        let own = move given
+        read_raids(mut own, asked, mut done.withheld, mut done.times)
+        done.raids = .Some(move own)
+    }
+    if move countries is .Some(given) {
+        let own = move given
+        read_countries(mut own, asked, mut done.withheld, mut done.times)
+        done.countries = .Some(move own)
+    }
+    if supply.is_some() {
+        let found = done.withheld.reading(.AirGroundCrews, { => read_supply(asked.at.game) })
+        done.supply = .Some(move found)
+    }
+    if move radars is .Some(given) {
+        let own = move given
+        read_radars(mut own, asked, mut done.withheld, mut done.times)
+        done.radars = .Some(move own)
+    }
+    if move volunteers is .Some(given) {
+        let own = move given
+        read_volunteers(mut own, asked, mut done.withheld, mut done.times)
+        done.volunteers = .Some(move own)
+    }
+    if move theatres is .Some(given) {
+        let own = move given
+        read_theatres(mut own, asked, mut done.withheld, mut done.times)
+        done.theatres = .Some(move own)
+    }
+    if move statistics is .Some(given) {
+        let own = move given
+        read_statistics(mut own, asked, mut done.withheld, mut done.times)
+        done.statistics = .Some(move own)
+    }
+    done
+}
+
+/// The doors: C calls them on the threads of the crew, with the number of a job.
+@c_fn("collector_air_errand")
+fn errand_door(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } {
+            collector.workers.work<Errand, Errand>(job, { move errand => Errand.run(move errand) })
+        } } ?? 0
+    }
+}
+@c_fn("collector_air_wings")
+fn wings_door(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } {
+            collector.workers.work<collector.air.wings.Ask, collector.air.wings.Part>(job, { move ask => collector.air.wings.read_part(move ask) })
+        } } ?? 0
+    }
+}
+@c_fn("collector_air_aircraft")
+fn aircraft_door(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } {
+            collector.workers.work<Vec<collector.air.wings.Wanted>, collector.air.wings.Aircraft>(job, { move wanted => collector.air.wings.read_equipment(wanted) })
+        } } ?? 0
+    }
+}
+@c_fn("collector_air_bases")
+fn bases_door(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } {
+            collector.workers.work<collector.air.bases.Ask, collector.air.bases.Read>(job, { move ask => collector.air.bases.read_land(ask) })
+        } } ?? 0
+    }
+}

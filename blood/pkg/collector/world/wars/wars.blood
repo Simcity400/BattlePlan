@@ -1,0 +1,126 @@
+/// Who is at war with whom, since when, and what it has cost both: `WarRelations`, at every hour (Rust: `acquisition_wars.rs`).
+///
+///     let wars = Wars.new()                             // when the recording is opened
+///     wars.read(at, mut times)                          // behind the closed gate
+///     let told = wars.tell(stretch, mut times)          // the gate is open again
+///     ..                                                // the frame with the table is staged
+///     wars.settled()                                    // and only then
+///
+/// **What vouches.** `relations.WARS`: whether any war began, ended or got other sides. While it is quiet and the countries are the same ones at the same places, only the casualties are read. Nobody tells of those.
+namespace collector.world.wars
+
+priv const TABLE: record.tables.Table = .WarRelations
+
+/// When the wars were walked, or found to be the same ones: in which game and world, and in which look.
+@derive(Copy)
+priv struct Seen { game: u64, world: u64, look: u32 }
+
+pub struct Wars {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// The wars of the last walk with the casualties of the last read, and where each of them lies.
+    priv rows: Vec<engine.country.WarRelationRow>
+    priv places: Vec<u64>
+    /// The countries at that walk.
+    priv countries: Vec<engine.memory.Country>
+    /// Since when the walk is vouched for. A new look counts once its frame is staged.
+    priv seen: Option<Seen>
+    priv coming: Option<Seen>
+    /// How the last read went, and in which hour.
+    priv outcome: engine.memory.Outcome
+    priv hour: i32
+    priv kept: collector.projection.Rows<record.tables.domains.world.WarRelationRow>
+}
+pub fn Wars.new() -> Wars {
+    Wars { withheld: collector.memory.Withheld.nothing(), rows: [], places: [], countries: [], seen: .None, coming: .None, outcome: .Unavailable(NOT_READ), hour: 0, kept: collector.projection.Rows.new() }
+}
+priv const NOT_READ: str = "wars were not read"
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured:** in a quiet hour the list of countries and 32 bytes for each war. Otherwise the kind of every relation that any country has, and each war from both ends.
+pub fn Wars.read(mut wars: Wars, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(TABLE) { mut _inner =>
+        wars.hour = at.hour
+        wars.outcome = wars.look(at)
+    }
+}
+priv fn Wars.look(mut wars: Wars, at: collector.projection.At) -> engine.memory.Outcome needs { collector.core.Reading } {
+    wars.coming = .None
+    let now = Seen { game: at.game, world: at.world, look: at.look }
+    let countries = wars.withheld.reading(TABLE, { => try countries_of(at.game) })
+    if countries is .Ok(all) && wars.stands(now, all) && wars.read_losses() {
+        wars.coming = .Some(now)
+        return .Rows(wars.rows.len())
+    }
+    // What was walked before is gone from here on, whatever becomes of the new walk.
+    wars.seen = .None
+    let rows: Vec<engine.country.WarRelationRow> = []
+    let places: Vec<u64> = []
+    let walked = wars.withheld.reading(TABLE, { => try engine.country.WarRelation.walk_owned(at.game, mut rows, mut places) })
+    let outcome = engine.memory.Outcome.of(walked, mut rows, 0)
+    wars.rows = move rows
+    wars.places = move places
+    if outcome is .Rows(_) && countries is .Ok(all) {
+        wars.countries = all.clone()
+        wars.coming = .Some(now)
+    }
+    outcome
+}
+priv fn Wars.stands(wars: Wars, now: Seen, countries: [engine.memory.Country]) -> bool needs { collector.timing.Marking } {
+    let .Some(seen) = wars.seen else { return false }
+    seen.game == now.game && seen.world == now.world && wars.countries.view_of() == countries && collector.observe.changes.relations.WARS.is_quiet(seen.look)
+}
+/// False when one couldn't be read. The rows then mean nothing.
+priv fn Wars.read_losses(mut wars: Wars) -> bool needs { engine.memory.Game } {
+    wars.rows.is_empty() || engine.country.WarRelation.read_casualties(wars.places, mut wars.rows)
+}
+/// Every country in its own slot.
+priv fn countries_of(game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(game)?
+    let found: Vec<engine.memory.Country> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { found.push(country) } }
+    found
+}
+
+/// The table of the hour that was read last. Once for each `read`. It costs a comparison for each war.
+pub fn Wars.tell(mut wars: Wars, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { collector.core.Afterwards } {
+    times.timed(TABLE) { mut _inner =>
+        let rows: Vec<record.tables.domains.world.WarRelationRow> = [row_of(war) for war in wars.rows]
+        wars.kept.tell(stretch.at(TABLE, wars.hour), wars.outcome, move rows)
+    }
+}
+priv fn row_of(war: engine.country.WarRelationRow) -> record.tables.domains.world.WarRelationRow {
+    record.tables.domains.world.WarRelationRow {
+        first_country: war.first_country
+        second_country: war.second_country
+        start_hour: war.start_hour
+        end_hour: war.end_hour
+        cancel: war.cancel
+        first_casualties: war.first_casualties
+        second_casualties: war.second_casualties
+        first_unknown_casualties: war.first_unknown_casualties
+        second_unknown_casualties: war.second_unknown_casualties
+        first_was_instigator: war.first_was_instigator
+    }
+}
+/// What was walked before still stands: whoever was touched meanwhile is told at the next look.
+pub fn Wars.missed(mut wars: Wars, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> {
+    wars.coming = .None
+    wars.kept.missed(TABLE, stretch.at(TABLE, at.hour), at.is_forced, why)
+}
+/// The frame with the last table is staged.
+pub fn Wars.settled(mut wars: Wars) {
+    if wars.coming is .Some(seen) { wars.seen = .Some(seen) }
+    wars.coming = .None
+}
+/// Another world, or a lost frame.
+pub fn Wars.forget(mut wars: Wars) {
+    wars.rows.clear()
+    wars.places.clear()
+    wars.countries.clear()
+    wars.seen = .None
+    wars.coming = .None
+    wars.outcome = .Unavailable(NOT_READ)
+    wars.kept.forget()
+}

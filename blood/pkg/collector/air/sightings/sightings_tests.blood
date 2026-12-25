@@ -1,0 +1,42 @@
+namespace collector.air.sightings
+
+test "a state's radar is told again when its provinces or its circle are other ones" {
+    let radars = Radars.new()
+    assert radars.tell(collector.sorties.since(5).at(.RadarCoverage, 5)) is .NotRead
+    let hours: Vec<(i32, Vec<u32>, i64)> = [(5, [10, 11, 20], 3), (6, [10, 11, 20], 3), (7, [10, 12, 20], 3), (8, [10, 12, 20], 4)]
+    for (hour, provinces, radius) in hours {
+        radars.rows = [
+            engine.raids.RadarGroupRow { country: 1, ordinal: 0, state: .Some(5), symbol: .Some(engine.raids.RadarGroupSymbol { radius }), provinces_start: 0, provinces_len: 2 }
+            engine.raids.RadarGroupRow { country: 1, ordinal: 1, state: .None, symbol: .None, provinces_start: 2, provinces_len: 1 }
+        ]
+        radars.provinces = provinces.clone()
+        radars.end = .Some(.Rows(2))
+        let told = radars.tell(collector.sorties.since(5).at(.RadarCoverage, hour))
+        if hour == 5 { assert told is .Whole(rows) && rows.len() == 2 && rows[1].radius.is_none() && rows[1].provinces == [20u32] }
+        if hour == 6 { assert told == .Same { on: 5 } }
+        if hour > 6 {
+            let rows = collector.sorties.rows_of(told)
+            assert rows.len() == 1 && rows[0].provinces == [10u32, 12] && rows[0].radius == .Some(radius)
+        }
+    }
+}
+test "one walk over the theatres tells two tables, and each only when it is wanted" {
+    let theatres = Theatres.new()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        theatres.read(collector.sorties.GAME, false, true)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 5)) is .NotRead && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 5)) is .Unavailable(_)
+        theatres.read(collector.sorties.GAME, true, false)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 6)) is .Unavailable(_) && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 6)) is .NotRead
+        theatres.read(collector.sorties.GAME, false, false)
+        assert theatres.tell_areas(collector.sorties.since(5).at(.TheatreAreas, 7)) is .NotRead && theatres.tell_units(collector.sorties.since(5).at(.StationedUnits, 7)) is .NotRead
+    }
+}
+test "a year's figures stand in their columns" {
+    let statistics = Statistics.new()
+    let channels: [i64; 24] = [0; 24]
+    for i in 0u64..24 { channels[i] = i.to_i64() * 3 }
+    statistics.rows = [engine.air.LoopHistoryRow { country: 1, area: 2, year_slot: 3, year_window_wrapped: 1, channels }]
+    statistics.end = .Some(.Rows(1))
+    let rows = collector.sorties.rows_of(statistics.tell(collector.sorties.since(5).at(.AirStatistics, 5)))
+    assert rows.len() == 1 && rows[0].channels() == channels && rows[0].area == 2 && rows[0].year_window_wrapped == 1
+}
