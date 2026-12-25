@@ -1,5 +1,7 @@
 /// `parity_kept storm PICTURES SEED`  pictures of lists that do anything in any order, on two worlds: in one everything is recorded anew, in
 ///                                    the other most lists are kept. Both must hold the same bytes all the time.
+/// `parity_kept stale PICTURES SEED`  the same, but from the tenth picture on one list does something else in the first world, and nobody tells
+///                                    the second: it sends what it has kept. The comparison has to see that.
 /// `parity_kept cases`                what becomes of a kept list whose objects go, are mapped or are lost, and whose copies are lent.
 /// The card is the one that WGPU_ADAPTER_NAME and WGPU_BACKEND ask for, as in the app.
 namespace parity_kept
@@ -38,13 +40,15 @@ priv struct Tally { sent: u64 = 0, anew: u64 = 0, plain: u64 = 0, given_back: u6
 ///
 /// As in the wgpu crate, commands that are recorded before others throw a picture away do not hear of it when they are sent behind them:
 /// what they read then is whatever lies there. So where a list throws something away, all are kept, which do hear of it.
-priv fn fill(mut card: wgpu.Card, one: World, two: World, mut slots: Vec<Slot>, seed: u64, n: u64, mut second: Vec<wgpu.CommandBuffer>, mut tally: Tally) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn fill(mut card: wgpu.Card, one: World, two: World, mut slots: Vec<Slot>, seed: u64, n: u64, is_stale: bool, mut second: Vec<wgpu.CommandBuffer>, mut tally: Tally) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     // Now and then the same list stands twice in one picture.
     let lists = [chance(seed, n << 8 | at, 3) % if n % 3 == 0 { 5u64 } else { LISTS } for at in 0..1 + chance(seed, n, 2) % 6]
     let drops = lists.any(|list: u64| -> bool { slots[list].acts.any(|act: Act| -> bool { act.drops }) })
     for at in 0..lists.len() {
         let (place, list) = (n << 8 | at, lists[at])
-        let _ = card.send_one(one.list(card, acts_of(seed, list)).finish()?)?
+        let acts = acts_of(seed, list)
+        if is_stale && n >= 10 && list == 0 { acts[0].spot = (acts[0].spot + 1) % SPOTS }
+        let _ = card.send_one(one.list(card, acts).finish()?)?
         tally.sent += 1
         if !drops && chance(seed, place, 4) % 4 == 0 {
             tally.plain += 1
@@ -83,7 +87,7 @@ priv fn look(mut card: wgpu.Card, one: World, two: World, n: u64, mut tally: Tal
     if !tally.sums.contains(sum) { tally.sums.push(sum) }
 }
 
-priv fn storm(mut card: wgpu.Card, pictures: u64, seed: u64) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+priv fn storm(mut card: wgpu.Card, pictures: u64, seed: u64, is_stale: bool) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
     let (one, two) = (World.new(card)?, World.new(card)?)
     defer one.release()
     defer two.release()
@@ -102,7 +106,7 @@ priv fn storm(mut card: wgpu.Card, pictures: u64, seed: u64) -> bool needs { wgp
             card.write(one.spots, 0, numbers)?
             card.write(two.spots, 0, numbers)?
         }
-        fill(mut card, one, two, mut slots, seed, n, mut second, mut tally)?
+        fill(mut card, one, two, mut slots, seed, n, is_stale, mut second, mut tally)?
         let _ = card.send(mut second)?
         // The others follow each other without a wait, so that several are with the card at once.
         if chance(seed, n, 7) % 4 == 0 || n + 1 == pictures { look(mut card, one, two, n, mut tally)? }
@@ -124,7 +128,9 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env
     defer wgpu.Card.close(move card)
     say("wgpu ${wgpu.version()} on ${card.about.name}")?
     let own = wgpu.held_objects()
-    let passed = storm(mut card, number(args[1]), number(args[2]))?
+    let is_stale = args[0] == "stale"
+    let passed = storm(mut card, number(args[1]), number(args[2]), is_stale)? != is_stale
+    if is_stale { say("${if passed { "PASS" } else { "FAIL" }} a list that changed and was sent as it was kept is ${if passed { "seen" } else { "not seen" }}")? }
     let left = wgpu.held_objects()
     if left != own { say("FAIL $left are left, and before it was $own")? }
     passed && left == own
@@ -133,7 +139,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     if args.is_empty() || args[0] != "cases" && args.len() < 3 {
-        std.sys.Stdio.eprintln("parity_kept storm PICTURES SEED | cases")
+        std.sys.Stdio.eprintln("parity_kept storm PICTURES SEED | stale PICTURES SEED | cases")
         return 2
     }
     try { provide { wgpu.Memory } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } } catch {
