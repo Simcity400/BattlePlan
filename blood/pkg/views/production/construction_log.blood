@@ -1,0 +1,156 @@
+/// Construction Log: every project that a country's civilian factories worked on, where, how far it came and what became of it.
+namespace views.production
+
+/// The options: which types of building, new ones or repairs, and only what is still in the queue.
+const BUILDING_TYPES: str = "types"
+const PROJECT_KINDS: str = "projects"
+const EVERY_PROJECT: str = "all"
+const NEW_PROJECTS: str = "new"
+const REPAIR_PROJECTS: str = "repair"
+const QUEUED: str = "queue"
+const ARTWORK: str = "art"
+/// The choice of `views.shared.SORT` by which projects stand in the order in which they were begun.
+const BY_START: str = "start"
+priv const NO_LOG_FIGURE: str = "The log holds no figure here"
+
+priv const PROJECT_SORTS: [views.shared.LogSort; 7] = [
+    views.shared.LogSort { choice: "date", shown: "", stored: facts.production.PROJECT_FIRST_SEEN, descending: true }
+    views.shared.LogSort { choice: BY_START, shown: "date", stored: facts.production.PROJECT_DATE, descending: true }
+    views.shared.LogSort { choice: "building", shown: "building", stored: facts.production.PROJECT_BUILDING, descending: false }
+    views.shared.LogSort { choice: "country", shown: "country", stored: facts.production.PROJECT_COUNTRY, descending: false, by_country: true }
+    views.shared.LogSort { choice: "place", shown: "place", stored: facts.production.PROJECT_PLACE, descending: false }
+    views.shared.LogSort { choice: "factories", shown: "factories", stored: facts.production.PROJECT_FACTORIES, descending: true }
+    views.shared.LogSort { choice: "status", shown: "status", stored: facts.production.PROJECT_STATUS, descending: false }
+]
+fn building_types_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .BuildingTypes, label: "name", art: .Some("art"), choose: "Choose Building Types", find: "Find A Building Type", unset: .Every }
+    views.shared.Offer { name: BUILDING_TYPES.clone(), label: "Building Types", kind: .Rows(Box.new(choices)) }
+}
+fn project_sort_option() -> views.shared.Offer {
+    let choices: Vec<(str, str)> = [(views.shared.BY_DATE.clone(), "First Seen"), (BY_START.clone(), "Date"), ("building", "Building"), ("country", "Country"), ("place", "Place"), ("factories", "Factories"), ("status", "Status")]
+    views.shared.Offer { name: views.shared.SORT.clone(), label: "Sort By", kind: .Choice { choices, default: views.shared.BY_DATE.clone() } }
+}
+
+/// Asks a page of the log, as page 0.
+fn ask_construction_log(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let ask = views.shared.log_ask(options, on, PROJECT_SORTS, .Some(views.shared.LogCountries { column: facts.production.PROJECT_COUNTRY, option: views.shared.COUNTRY.clone() }))
+    for keep in kept_projects(options) { ask.sift.keep.push(keep.clone()) }
+    let _ = asks.page(.ConstructionLog, ask)
+}
+/// The rows that the options leave: of these types, that build or repair, that are in the queue.
+fn kept_projects(options: views.shared.Options) -> Vec<facts.kit.Keep> {
+    let keep: Vec<facts.kit.Keep> = []
+    let types = options.rows(BUILDING_TYPES)
+    if !types.is_empty() { keep.push(facts.kit.Keep { column: facts.production.PROJECT_BUILDING_KEY, words: [facts.kit.Word.Text(key.clone()) for key in types] }) }
+    let kind = options.choice(PROJECT_KINDS)
+    if kind == NEW_PROJECTS || kind == REPAIR_PROJECTS {
+        let own: str = if kind == NEW_PROJECTS { facts.production.NEW_WORK.clone() } else { facts.production.REPAIR_WORK.clone() }
+        keep.push(facts.kit.Keep { column: facts.production.PROJECT_WORK, words: [.Text(own), .Text(facts.production.BOTH_WORK.clone())] })
+    }
+    if options.toggle(QUEUED) {
+        let open: Vec<facts.production.ProjectStatus> = [.Building, .Repairing, .Waiting, .Observed]
+        keep.push(facts.kit.Keep { column: facts.production.PROJECT_STATUS, words: [facts.kit.Word.Text(status.word()) for status in open] })
+    }
+    keep
+}
+/// The page of the construction log that a widget about something else reads: the projects of its country, and none as long as no country is
+/// chosen.
+pub fn projects_of(country: Option<u32>) -> facts.kit.PageAsk {
+    let .Some(slot) = country else { return facts.kit.PageAsk { limit: 0 } }
+    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(facts.production.PROJECT_COUNTRY, [slot.to_u64()])) }
+}
+
+fn construction_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    work.has_countries(on)
+    let page = work.page(0)?
+    let table = views.shared.log_table(on, options, PROJECT_SORTS, page)
+    let chosen = options.choice(views.shared.SORT)
+    table.spec.log = .Some(widget.table.LogLook { by_date: chosen == views.shared.BY_DATE || chosen == BY_START, feed: .None })
+    let date = table.dates("date", "Date")
+    let building = table.names("building", "Building")
+    let country = table.flags("country", "Country")
+    if options.country(views.shared.COUNTRY) is .Some(_) { table.columns[country.at].visibility = .Expanded }
+    let state = table.statuses("status", "Status")
+    for at in [date.at, building.at, state.at] { table.columns[at].can_hide = false }
+    let place = table.words("place", "Place")
+    let levels = table.words("levels", "Levels")
+    let factories = table.words("factories", "Factories")
+    table.columns[factories.at].inapplicable = .Some("")
+    table.spec.title = .Some("Construction log")
+    // The first order, by when a project was seen first, has no column.
+    views.shared.log_order(options, PROJECT_SORTS[1..], mut table)
+    let has_art = options.toggle(ARTWORK)
+    for at in 0..page.rows.len() {
+        let own = page.rows[at]
+        let row = own.first.to_u64()
+        let answer: view facts.kit.Answer = page.answer
+        let line = widget.table.Line.new("${own.born}-${own.id}")
+        line.at_hour(date, project_start(answer, row, own.born))
+        let what = widget.table.Who { name: views.shared.text_at(names, facts.production.BUILDING_NAME, at, NO_LOG_FIGURE) }
+        if has_art { what.art = names.arts[facts.production.BUILDING_ART][at].clone() }
+        let where_built = views.shared.text_at(names, facts.production.PLACE_NAME, at, NO_LOG_FIGURE)
+        if where_built.measured() is .Some(text) { what.note = .Some(text.to_owned()) }
+        line.put(building, what)
+        line.put(country, widget.table.Listed { items: project_owner(on, answer, row) })
+        line.put(place, widget.table.Words { text: where_built })
+        line.put(levels, widget.table.Words { text: views.shared.text_at(names, facts.production.LEVELS_TEXT, at, NO_LOG_FIGURE) })
+        line.put(factories, widget.table.Words { text: factories_told(answer, row) })
+        let status = facts.production.project_status(answer, row)
+        let (mark, tone, is_muted) = status_look(status)
+        line.put(state, widget.table.Status { word: views.shared.text_at(names, facts.production.STATUS_TEXT, at, NO_LOG_FIGURE), mark, tone })
+        line.info.is_muted = is_muted
+        line.info.tips = project_tips(answer, row, names, at, status)
+        table.push(move line)
+    }
+    views.shared.log_counted(page, "Construction Project", "Construction Projects", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Construction Projects", "No Construction Projects", !kept_projects(options).is_empty())?
+}
+/// The hour in which a project was begun, or the one in which it was seen first.
+fn project_start(answer: facts.kit.Answer, row: u64, born: i32) -> i32 { if whole_at(answer, facts.production.STARTED_AT, row) is .Some(hour) { hour } else { born } }
+/// A whole figure, such as an hour or a count, where it is known.
+fn whole_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if !answer.is_nothing(column, row) && answer.figure(column, row) is .Known(_) { .Some(answer.figures[column].units[row].to_i32()) } else { .None } }
+priv fn project_owner(on: views.shared.Ground, answer: facts.kit.Answer, row: u64) -> Vec<widget.table.Who> {
+    if whole_at(answer, facts.production.OWNER_SLOT, row) is .Some(slot) {
+        let who = on.world.who(slot.to_u32())
+        return [widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }]
+    }
+    let told = views.shared.figure_at(answer, facts.production.OWNER_SLOT, row, NO_LOG_FIGURE)
+    if told is .Absent { gap, reason } { [widget.table.Who { name: .Absent { gap, reason: reason.clone() } }] } else { [] }
+}
+/// "5 / 15": the civilian factories on it, and how many one line takes at most.
+fn factories_told(answer: facts.kit.Answer, row: u64) -> value.Value<value.Text> {
+    let told = views.shared.figure_at(answer, facts.production.FACTORIES_ON_IT, row, NO_LOG_FIGURE)
+    if told is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
+    let .Some(count) = whole_at(answer, facts.production.FACTORIES_ON_IT, row) else { return missing_words(NO_LOG_FIGURE) }
+    if whole_at(answer, facts.production.MOST_ON_IT, row) is .Some(most) { words("$count / $most") } else { words("$count") }
+}
+priv fn status_look(status: facts.production.ProjectStatus) -> (widget.table.StatusMark, widget.table.Tone, bool) {
+    match status {
+        .Building | .Repairing => (.Half, .Positive, false)
+        .Waiting | .Observed => (.Outline, .Accent, false)
+        .Built | .Repaired | .RepairedAndBuilt | .Completed => (.Fill, .Plain, false)
+        .Removed | .Left => (.Dash, .Grey, true)
+        .Untold => (.Outline, .Grey, true)
+    }
+}
+/// What the hover card adds: when it was begun and ended, what it cost and what was put in, and the route of a railway.
+priv fn project_tips(answer: facts.kit.Answer, row: u64, names: facts.kit.Names, place: u64, status: facts.production.ProjectStatus) -> Vec<widget.table.TipLine> {
+    let tips: Vec<widget.table.TipLine> = []
+    if whole_at(answer, facts.production.STARTED_AT, row) is .Some(hour) { tips.push(widget.table.TipLine.amount("Started", .Known(value.number.Fixed.integer(hour.to_i64())), .Date)) }
+    if whole_at(answer, facts.production.ENDED_AT, row) is .Some(hour) {
+        let label: str = match status { .Removed => "Removed", .Left => "Left The Queue", _ => "Finished" }
+        tips.push(widget.table.TipLine.amount(label, .Known(value.number.Fixed.integer(hour.to_i64())), .Date))
+    }
+    let is_railway = whole_at(answer, facts.production.IS_RAILWAY, row) == .Some(1)
+    let amounts: Vec<(str, u64)> = [(if is_railway { "Route Cost" } else { "Cost Per Level" }, facts.production.LEVEL_COST), ("Construction Output", facts.production.CONSTRUCTION_DONE), ("Repair Output", facts.production.REPAIR_DONE)]
+    for (label, column) in amounts {
+        if answer.is_nothing(column, row) { continue }
+        let amount = answer.figure(column, row)
+        if !amount.is_absent() { tips.push(widget.table.TipLine.amount(label, amount, .Integer)) }
+    }
+    if names.texts[facts.production.RAILWAY_LEVELS][place] is .Some(steps) { if steps is .Known(_) { tips.push(widget.table.TipLine.words("Railway Level", steps)) } }
+    if whole_at(answer, facts.production.ROUTE_LENGTH, row) is .Some(count) { tips.push(widget.table.TipLine.amount("Provinces On Route", .Known(value.number.Fixed.integer(count.to_i64())), .Integer)) }
+    tips
+}

@@ -283,6 +283,7 @@ pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
     all.append_copy(every_land())
     all.append_copy(every_politics())
+    all.append_copy(every_production())
     all.append_copy(every_shared())
     all
 }
@@ -609,10 +610,13 @@ pub enum OverTime {
     Compared(AnyDrawing)
 }
 /// The hour with which a figure over a period, such as a week, is compared at an hour. Never an earlier one for a later hour.
-pub fn Dataset.earlier_hour(dataset: Dataset, hour: i32) -> Option<i32> { match dataset { _ => { let _ = hour; .None } } }
+pub fn Dataset.earlier_hour(dataset: Dataset, hour: i32) -> Option<i32> { match dataset { .EquipmentProduced { measure, .. } => measure.back(hour), _ => .None } }
 /// What a line of `OverTime.Compared` holds at an hour, from the running total then and at the earlier hour, or nothing where that is not known.
 pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earlier: Option<facts.kit.Reading>, hour: i32, mut out: facts.kit.Points) -> facts.kit.Reading {
-    match dataset { _ => { let _ = (key, earlier is .Some(_), hour, out.hour); now } }
+    match dataset {
+        .EquipmentProduced { .. } => facts.production.produced_since(now, earlier, mut out)
+        _ => { let _ = (key, earlier is .Some(_), hour, out.hour); now }
+    }
 }
 /// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
 /// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.

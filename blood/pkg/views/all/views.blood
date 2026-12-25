@@ -3,28 +3,33 @@ namespace views.all
 
 @derive(Copy, Eq)
 pub enum View {
+    Production(views.production.ProductionView)
     Shared(views.shared.SharedView)
 }
 
 pub fn every_view() -> Vec<View> {
     let all: Vec<View> = []
+    for view in views.production.PRODUCTION_VIEWS { all.push(.Production(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
 pub fn View.sheet(view: View) -> views.shared.Sheet {
     match view {
+        .Production(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
 pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
+        .Production(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
 pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
+        .Production(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }

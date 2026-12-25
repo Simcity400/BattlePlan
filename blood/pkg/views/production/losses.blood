@@ -1,0 +1,198 @@
+/// Equipment Losses, Air Equipment Losses and Naval Equipment Losses: what a country lost since the start, in IC or in units, by category and type
+/// or by what it was lost to.
+namespace views.production
+
+const LOSSES_CHOOSE: str = "Choose a country to see its equipment losses."
+priv const NO_LOSSES: str = "Equipment losses hold no country"
+/// The options besides `BRANCH`: IC or units, the split, and where the losses on land come from.
+const COUNTING: str = "count"
+const COUNT_IC: str = "ic"
+const COUNT_UNITS: str = "units"
+const SPLIT_BY: str = "splitBy"
+const SPLIT_BY_BRANCH: str = "branch"
+const SPLIT_BY_CAUSE: str = "cause"
+const LAND_SOURCE: str = "land-source"
+const SOURCE_DESTRUCTION: str = "destruction"
+const SOURCE_COMBAT_LOG: str = "combat-log"
+const AVERAGE_COST: str = "Average Production Cost"
+priv const UNKNOWN_BRANCH: str = "Some losses have no recorded production category and cannot be assigned to a branch."
+priv const CONVOY: str = "Convoy"
+priv const SUNK_SHIPS: str = "sunk-ships"
+priv const SUNK_CONVOYS: str = "sunk-convoys"
+priv const UNREAD_DESTRUCTIONS: str = "~destruction-unread"
+priv const UNREAD_LOG: str = "~combat-log-unread"
+
+/// Whose losses: all that military factories build, or those of one branch.
+@derive(Copy, Eq)
+enum Lost { LandAndAir, Land, Air, Naval }
+priv fn Lost.nothing(lost: Lost) -> str { match lost { .LandAndAir => "No Equipment Losses", .Land => "No Land Equipment Losses", .Air => "No Air Equipment Losses", .Naval => "No Naval Equipment Losses" } }
+/// As the Rust app tells one breakdown from another.
+priv fn Lost.word(lost: Lost) -> str { match lost { .LandAndAir => "None", .Land => "Some(Land)", .Air => "Some(Air)", .Naval => "Some(Naval)" } }
+priv fn Lost.takes(lost: Lost, branch: Lost) -> bool { if lost == .LandAndAir { branch != .Naval } else { lost == branch } }
+/// What the option of Equipment Losses says.
+fn lost_branch(options: views.shared.Options) -> Lost { match options.choice(BRANCH) { "land" => .Land, "air" => .Air, _ => .LandAndAir } }
+/// The branch of a lost design, by what it was lost to and the key of its category.
+priv fn branch_of(cause: str, category: str) -> Option<Lost> {
+    if cause == SUNK_SHIPS || cause == SUNK_CONVOYS { return .Some(.Naval) }
+    let own = facts.shared.Category.of_token(category)?
+    let branch: Lost = match own { .Air => .Air, .Land | .Armor => .Land, .CapitalShips | .ScreenShips | .OtherShips => .Naval }
+    .Some(branch)
+}
+/// "1,200 lost units have no recorded production cost; the total counts only priced units"
+fn unpriced(units: str) -> str { "$units lost units have no recorded production cost; the total counts only priced units" }
+
+/// Asks the losses of the country, as question 0.
+fn ask_losses(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.rows_of_country(.EquipmentLost { source: if options.choice(LAND_SOURCE) == SOURCE_COMBAT_LOG { .CombatLog } else { .Destruction } }, options, on)
+}
+
+/// A category or a cause on its way into a breakdown. `place`, `key`: its order. `is_lifted`: its designs stand right below it, because it is a
+/// type itself. `types`: by their keys.
+priv struct LostGroup { place: u64, key: str, name: value.Value<value.Text>, art: Option<value.Art>, title: str, is_lifted: bool, types: std.BTreeMap<str, LostType> }
+priv struct LostType { name: str, designs: Vec<views.shared.TreePart> }
+priv fn LostGroup.whole(group: LostGroup) -> views.shared.TreePart {
+    let (all, types): (Vec<views.shared.TreePart>, Vec<views.shared.TreePart>) = ([], [])
+    group.types.for_each { key, own =>
+        for design in own.designs { all.push(design.clone()) }
+        types.push(counted_part(widget.breakdown.Part { key: value.RowKey.of(key), name: words(own.name), figure: lost_sum(own.designs), title: .Some("${own.name} Losses") }, own.designs))
+    }
+    let part = widget.breakdown.Part { key: value.RowKey.of(group.key), name: group.name.clone(), figure: missing_figure(NO_LOSSES), art: group.art.clone(), title: .Some(group.title.clone()) }
+    if group.is_lifted {
+        part.figure = lost_sum(all)
+        return counted_part(part, all)
+    }
+    part.figure = lost_sum(types)
+    views.shared.TreePart { part, children: types }
+}
+priv fn lost_sum(parts: [views.shared.TreePart]) -> value.Value<value.number.Fixed> {
+    let figures: Vec<value.Value<value.number.Fixed>> = [own.part.figure.clone() for own in parts]
+    views.shared.sum_or(figures, NO_LOSSES)
+}
+/// The number of units stands beside a part when all of its designs have one.
+priv fn counted_part(part: widget.breakdown.Part, designs: [views.shared.TreePart]) -> views.shared.TreePart {
+    let own = part.clone()
+    let counts: Vec<value.Value<value.number.Fixed>> = []
+    for design in designs { if design.part.count is .Some(count) { counts.push(count.clone()) } }
+    if counts.len() == designs.len() { own.count = (try value.sum(counts)).ok() }
+    views.shared.TreePart { part: own, children: designs.to_vec() }
+}
+
+fn equipment_losses(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, lost: Lost, title: str, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_told = work.answer(0)?.keys.len() > 0
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let owners: Vec<u32> = if is_told { wholes_of(work.answer(0)?, on.world.slots(tag)) } else { [] }
+    if owners.is_empty() { fail views.shared.not_recorded("$NO_LOSSES $tag at this hour") }
+    if owners.len() > 1 { fail views.shared.shared_tag() }
+    let rows: Vec<u32> = rows_beside(work.answer(0)?, owners[0])
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let by_cause = options.choice(SPLIT_BY) == SPLIT_BY_CAUSE
+    let by_units = options.choice(COUNTING) == COUNT_UNITS
+
+    // By the words that lead to a row: what it is called and its category.
+    let (called, categories): (Map<str, str>, Map<str, InCategory>) = (Map.new(), Map.new())
+    for place in 0..rows.len() {
+        let path = path_of(answer, rows[place].to_u64())
+        if names.texts[facts.shared.PART_NAME][place] is .Some(own) { if text_of_name(own) is .Some(name) { called.insert(path.clone(), name) } }
+        if category_in(names, place) is .Some(own) { categories.insert(path, own) }
+    }
+    let groups: Vec<LostGroup> = []
+    let causes: Vec<str> = []
+    let without_price = value.number.Fixed.ZERO
+    let bound: value.Bound = .AtLeast
+    let missing: Option<value.Reason> = .None
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let own = facts.shared.part_word(answer, row) ?? ""
+        if own.is_empty() || answer.is_nothing(facts.production.LOST_UNITS, row) { continue }
+        let above = facts.shared.part_above(answer, row) ?? ""
+        let lost_units = answer.figure(facts.production.LOST_UNITS, row)
+        let .Some(units) = lost_units.figure() else {
+            if above.is_empty() && is_missed(own, lost, options.choice(LAND_SOURCE)) { if lost_units.reason() is .Some(why) { missing = .Some(why.clone()) } }
+            continue
+        }
+        if units.is_zero() { continue }
+        // Only a design below a type below a cause counts, and sunk convoys, which name no design.
+        let split = std.bytes.find_byte(above, 0, above.len(), '/')
+        let is_convoy = above.is_empty() && own == SUNK_CONVOYS
+        if split == above.len() && !is_convoy { continue }
+        let cause: str = if is_convoy { SUNK_CONVOYS.clone() } else { "${above[..split]}" }
+        let kind: str = if is_convoy { "convoy" } else { "${above[split + 1..]}" }
+        let design: str = if is_convoy { "convoy" } else { own.clone() }
+        let found: Option<InCategory> = if is_convoy { categories.get_cloned(own) } else if categories.get_cloned("$above/$own") is .Some(of_design) { .Some(of_design) } else { categories.get_cloned(above) }
+        let category = found.clone() ?? InCategory.unknown()
+        let .Some(branch) = branch_of(cause, category.key) else {
+            if missing is .None { missing = .Some(value.Reason.of(UNKNOWN_BRANCH)) }
+            continue
+        }
+        if !lost.takes(branch) { continue }
+        let amount = if by_units { lost_units.clone() } else { views.shared.figure_at(answer, facts.production.LOST_IC, row, NO_LOSSES) }
+        if !by_units {
+            if amount.is_absent() { without_price = (try without_price.checked_add(units)).ok() ?? without_price } else if amount is .Part { bound: .Partial, .. } { bound = .Partial }
+        }
+        let kind_name: str = if is_convoy { CONVOY.clone() } else { called.get_cloned(above) ?? kind.clone() }
+        let art = names.arts[facts.shared.PART_ART][place].clone()
+
+        let at: u64 = groups.len()
+        if by_cause {
+            let order = causes.find_index({ held => held == cause }) ?? causes.len()
+            if order == causes.len() { causes.push(cause.clone()) }
+            at = groups.find_index({ group => group.place == order }) ?? groups.len()
+            if at == groups.len() {
+                let label: str = called.get_cloned(cause) ?? cause.clone()
+                let headed: str = match label { "In Combat" => "Losses In Combat", "By Attrition" => "Losses By Attrition", _ => label.clone() }
+                groups.push(LostGroup { place: order, key: cause.clone(), name: words(label), art: .None, title: headed, is_lifted: false, types: std.BTreeMap.new() })
+            }
+        } else {
+            let factory: str = if branch == .Naval { facts.shared.Category.factory(.OtherShips) } else { facts.shared.Category.factory(.Land) }
+            let is_lifted = if found is .Some(own_category) { own_category.lumps_types() } else { false }
+            let key = widget.breakdown.child_key(factory, if is_lifted { "${category.key}:$kind_name" } else { category.key.clone() }).text
+            at = groups.find_index({ group => group.place == category.order && group.key == key }) ?? groups.len()
+            if at == groups.len() {
+                let name = if is_lifted { words(kind_name) } else { category.name.clone() }
+                let label = text_of_name(name) ?? NO_CATEGORY.clone()
+                groups.push(LostGroup { place: category.order, key, name, art: if is_lifted { art.clone() } else { category.art.clone() }, title: "$label Losses", is_lifted, types: std.BTreeMap.new() })
+            }
+        }
+        let held = groups[at].types.remove(kind) ?? LostType { name: kind_name, designs: [] }
+        let next = held.designs.find_index({ part => part.part.key.text == design }) ?? held.designs.len()
+        if next == held.designs.len() {
+            let name = if is_convoy { words(CONVOY) } else { views.shared.text_at(names, facts.shared.PART_NAME, place, NO_LOSSES) }
+            held.designs.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(design), name, figure: amount, art, count: if by_units { .None } else { .Some(lost_units) } } })
+        } else {
+            let figures: Vec<value.Value<value.number.Fixed>> = [held.designs[next].part.figure.clone(), amount]
+            held.designs[next].part.figure = views.shared.sum_or(figures, NO_LOSSES)
+            if held.designs[next].part.count is .Some(count) {
+                let counts: Vec<value.Value<value.number.Fixed>> = [count.clone(), lost_units]
+                held.designs[next].part.count = .Some(views.shared.sum_or(counts, NO_LOSSES))
+            }
+        }
+        groups[at].types.insert(kind, held)
+    }
+    groups.sort_by_key { group => (group.place, group.key.clone()) }
+    let parts: Vec<views.shared.TreePart> = [group.whole() for group in groups]
+    let total = lost_sum(parts)
+    let whole = total.clone()
+    if total.figure() is .Some(x) && !without_price.is_zero() {
+        whole = bounded(x, value.Reason.of(unpriced(whole_number(without_price))), bound)
+    } else if missing is .Some(why) && total is .Known(x) {
+        whole = if parts.is_empty() { value.not_recorded(why) } else { bounded(x, why, .AtLeast) }
+    }
+    let tree = production_tree(if by_units { .Integer } else { .Number(value.format.NumberFormat { decimals: 0 }) }, whole, move parts, lost.nothing())
+    if !by_units { tree.count_label = .Some(("Units", .Some(AVERAGE_COST.clone()))) }
+    let look = views.shared.BreakdownLook {
+        title: title.clone(), label: "Lost", unit: .Some(if by_units { "Units" } else if lost == .Naval { "Dockyard IC" } else { "IC" }), scope: .Country { choose: LOSSES_CHOOSE.clone(), none: NO_LOSSES.clone() }
+        nothing: "No $title", form, basis: "$tag:${lost.word()}:${options.choice(LAND_SOURCE)}:${options.choice(COUNTING)}", hierarchy: if by_cause { SPLIT_BY_CAUSE.clone() } else { SPLIT_BY_BRANCH.clone() }
+    }
+    views.shared.breakdown_of(on, options, look, move tree)?
+}
+/// The rows with the wholes of these slots.
+fn wholes_of(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if facts.shared.part_depth(answer.keys[row]) == 0 && slots.contains(facts.production.slot_in(answer.keys[row]))] }
+/// Whether a part that could not be read lacks something that the view would show.
+priv fn is_missed(part: str, lost: Lost, source: str) -> bool {
+    if part == SUNK_SHIPS || part == SUNK_CONVOYS { return lost == .Naval }
+    if part == UNREAD_DESTRUCTIONS { return lost != .Naval && !(lost == .Land && source == SOURCE_COMBAT_LOG) }
+    part == UNREAD_LOG && (lost == .LandAndAir || lost == .Land)
+}
+/// A figure as people read it, without decimals.
+fn whole_number(x: value.number.Fixed) -> str { (try value.format.format_shown(x, .Integer)).ok() ?? "" }

@@ -179,5 +179,5 @@ priv fn repaired(sum: game.number.Wide, why: u16) -> Amount {
     }
     Amount { units, told: if why == 0 { .Known } else { .Partial }, why }
 }
-/// See `part_names`. Keys: `part_key`.
+/// See `part_names`. Keys: `facts.shared.parts_row_key`.
 pub fn repairs_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, desk, answer, rows, true) }

@@ -173,9 +173,13 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         .IndustrialOrganisations => facts.production.organisations(tables, desk, ask.at, ask.which)
         .EquipmentProduced { count, refits, measure } => {
             let .Produced(totals) = entries[place].brought else { return not_ready(ask) }
-            // A period also needs the hour that `measure.back` gives, which the page does not read yet (`Ask.earlier`).
-            if measure != .Total { return not_ready(ask) }
-            facts.production.produced_at(facts.production.ProducedHour { tables, desk, at: ask.at, before: totals.view() }, .None, count, refits, measure, ask.which)
+            let now = facts.production.ProducedHour { tables, desk, at: ask.at, before: totals.view() }
+            // Before the line's first hour there is nothing to compare with, and a total compares with nothing.
+            let (.Some(then), .Some(own)) = (earlier, ask.earlier) else { return facts.production.produced_at(now, .None, count, refits, measure, ask.which) }
+            let .Some(of) = own.entry else { return not_ready(ask) }
+            let .Produced(before) = entries[of].brought else { return not_ready(ask) }
+            let desk_then = facts.shared.Desk.of(then, [.Holding, .Vacant], own.at)
+            facts.production.produced_at(now, .Some(facts.production.ProducedHour { tables: then, desk: desk_then, at: own.at, before: before.view() }), count, refits, measure, ask.which)
         }
         .ProducedTypes { refits } => {
             let .TypesProduced(totals) = entries[place].brought else { return not_ready(ask) }
@@ -380,7 +384,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         }
         .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentLost { .. } => {
             let holding: view facts.kit.Holding = out.desks[hour].holding()
-            [facts.production.part_key(holding, answer, row.to_u64()) for row in rows]
+            [facts.shared.parts_row_key(holding, answer, row.to_u64()) for row in rows]
         }
         .CivilianUse => [facts.production.civilian_use_key(answer, row.to_u64()) for row in rows]
         .EquipmentConversions => {

@@ -36,6 +36,7 @@ impl facts.sweep.Lasting for RepairsFound {
         found.rates.all({ one => one.first >= first && one.first <= through }) && found.gaps.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() < found.texts.len() })
             && found.seen.all({ one => one.hour >= first && one.hour <= through }) && are_dark_sound(found.dark, found.texts.len(), first, through)
     }
+    fn memory(found: RepairsFound) -> u64 { facts.sweep.list_bytes(found.rates) + facts.sweep.list_bytes(found.gaps) + facts.sweep.list_bytes(found.seen) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts) }
 }
 /// Whether stretches of dark hours follow each other within a run and give reasons that are there.
 fn are_dark_sound(dark: [facts.kit.DarkHours], reasons: u64, first: i32, through: i32) -> bool {

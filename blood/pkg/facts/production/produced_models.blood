@@ -40,6 +40,12 @@ pub const IS_ROCKET: i64 = 2
 /// sites and of all rocket sites, since when they were observed, from when on units and IC are not known, and the reason.
 priv const COUNTS_FROM: u64 = 2
 priv const COUNT_COLUMNS: u64 = 12
+/// Behind those one more that no descriptor names: to which category of the production screen a design belongs, as one more than its place in
+/// `MODEL_CATEGORIES`, or 0 where it has none or the recording does not say. A country's row says nothing. Views group 4,000 rows by it
+/// without a name; the names say why a design has none.
+pub const MODEL_KIND: u64 = 14
+/// The categories in the order of the game.
+pub const MODEL_CATEGORIES: [facts.shared.Category; 6] = [facts.shared.Category.Land, facts.shared.Category.Armor, facts.shared.Category.Air, facts.shared.Category.CapitalShips, facts.shared.Category.ScreenShips, facts.shared.Category.OtherShips]
 /// The places of its texts and pictures.
 pub const MODEL_NAME: u64 = 0
 pub const MODEL_TYPE: u64 = 1
@@ -165,12 +171,12 @@ priv struct RocketMade { variant: u64, made: game.model.production_detail.Rocket
 
 /// Each country's own row, then the designs of all, by country and design.
 ///
-/// Some 4,000 rows: fourteen columns of them come to some 200 us in a frame for all, which a race of countries asks, and 5 us for one
+/// Some 4,000 rows: fifteen columns of them come to some 200 us in a frame for all, which a race of countries asks, and 5 us for one
 /// country. The Rust app keeps the decoded rows of two hours (`Produced::read_cached`) because it packs them into texts and reads them
 /// back; nothing is packed here.
 pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
     if produced_models_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, MODEL_DECIMALS, why) }
-    let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     let coverage = MadeCoverage.at(tables)
     let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
     let makers = before.makers(tables, coverage)
@@ -186,13 +192,12 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
         push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }) | (if missed { MISSED_A_LOAD } else { 0 }), why_missed)
         shown.push((slot, own))
     }
-    let reworks: Map<u32, (i64, u16)> = Map.new()
-    let targets: Vec<ReworkTargets> = []
+    let types = TypesMade { reworks: Map.new(), targets: [], kinds: Map.new() }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     for one in shown {
         for made in before.designs_of(tables, one.1) {
             let token = archetype_of(definitions, made.archetype ?? 0, made.variant)
-            push_model_row(mut answer, tables, one.0, .Design(made.variant), token, mut reworks, mut targets)
+            push_model_row(mut answer, tables, one.0, .Design(made.variant), token, mut types)
             for purpose in 0..4u64 {
                 let column = COUNTS_FROM + purpose * 3
                 let .Some(row) = made.rows[purpose] else { for next in 0..3u64 { answer.push_said(column + next, 0, facts.kit.NOTHING) }; continue }
@@ -202,7 +207,7 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
             }
         }
         for made in before.rockets_of(tables, coverage, one.1) {
-            push_model_row(mut answer, tables, one.0, .Rocket(made.variant), archetype_of(definitions, 0, made.variant), mut reworks, mut targets)
+            push_model_row(mut answer, tables, one.0, .Rocket(made.variant), archetype_of(definitions, 0, made.variant), mut types)
             answer.push_said(COUNTS_FROM, made.made.units, 0)
             answer.push_said(COUNTS_FROM + 1, if made.made.units_exact { 1 } else { 0 }, 0)
             answer.push_said(COUNTS_FROM + 2, made.made.spent, 0)
@@ -306,20 +311,38 @@ priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables,
         answer.push_said(column, held.reason.to_i64(), if told is .Some(_) { 0 } else { facts.kit.NOTHING })
         column += 1
     }
+    answer.push_said(MODEL_KIND, 0, facts.kit.NOTHING)
     for id in [slot.to_u64(), 0, 0] { answer.ids.push(.Number(id)) }
     answer.ids.push(.Nothing)
 }
-/// The first two figures, the key and the ids of a design's row.
-priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, slot: u32, what: ModelRow, token: u32, mut reworks: Map<u32, (i64, u16)>, mut targets: Vec<ReworkTargets>) needs { facts.kit.Content } {
+/// What is worked out once for the designs of an answer, by the word of their type or of their equipment.
+priv struct TypesMade { reworks: Map<u32, (i64, u16)>, targets: Vec<ReworkTargets>, kinds: Map<(u32, bool), i64> }
+/// What `MODEL_KIND` holds for a design: the category that `facts.shared.Designs` gives it.
+priv fn TypesMade.kind(mut types: TypesMade, tables: facts.kit.Tables, variant: u64) -> i64 needs { facts.kit.Content } {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return 0 }
+    let .Some(row) = definitions.find(0, variant) else { return 0 }
+    let key = ((definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32(), (definitions.number(DESIGN_FLAGS, row) ?? 0) & CAPITAL_SHIP != 0)
+    if types.kinds.get_cloned(key) is .Some(known) { return known }
+    let kind: i64 = 0
+    if facts.shared.spelled(tables, key.0) is .Ok(word) {
+        if facts.shared.category_of(word, key.1) is .Ok(.Some(category)) { kind = (MODEL_CATEGORIES.find_index({ own => own == category }) ?? 0).to_i64() + 1 }
+    }
+    types.kinds.insert(key, kind)
+    kind
+}
+/// The first two figures, the last one, the key and the ids of a design's row.
+priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, slot: u32, what: ModelRow, token: u32, mut types: TypesMade) needs { facts.kit.Content } {
     let (kind, variant): (u64, u64) = match what { .Rocket(variant) => (2, variant), .Design(variant) => (1, variant), .Country => (0, 0) }
     answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | kind, low: variant })
     let spelled: Result<Option<str>, str> = if token == 0 { .Ok(.None) } else { facts.shared.spelling(tables, token) }
-    if reworks.get_cloned(token) is .Some(held) { answer.push_said(MODEL_REWORKS, held.0, held.1) } else {
-        answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut targets) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
+    if types.reworks.get_cloned(token) is .Some(held) { answer.push_said(MODEL_REWORKS, held.0, held.1) } else {
+        answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut types.targets) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
         let last = answer.figures[MODEL_REWORKS].units.len() - 1
-        reworks.insert(token, (answer.figures[MODEL_REWORKS].units[last], answer.figures[MODEL_REWORKS].said[last]))
+        types.reworks.insert(token, (answer.figures[MODEL_REWORKS].units[last], answer.figures[MODEL_REWORKS].said[last]))
     }
     answer.push_said(MODEL_FLAGS, (if spelled is .Ok(.Some(_)) { KNOWN_TYPE } else { 0 }) | (if kind == 2 { IS_ROCKET } else { 0 }), 0)
+    answer.push_said(MODEL_KIND, types.kind(tables, variant), 0)
     for id in [slot.to_u64(), kind, variant, token.to_u64()] { answer.ids.push(.Number(id)) }
 }
 /// The type that a model belongs to, or the word itself where it is a type already.
@@ -391,6 +414,11 @@ pub fn model_coverage(answer: facts.kit.Answer, row: u64, of: u64) -> Option<gam
     let column = COUNTS_FROM + of * 4
     if answer.is_nothing(column + 3, row) { return .None }
     .Some(game.model.production_detail.ProductionCoverage { observation: hour_in(answer, column, row), units_unknown_from: hour_in(answer, column + 1, row), spending_unknown_from: hour_in(answer, column + 2, row), reason: answer.figures[column + 3].units[row].to_u8() })
+}
+/// The category of a design's row, or nothing where it has none or the recording does not say (`MODEL_KIND`).
+pub fn model_category(answer: facts.kit.Answer, row: u64) -> Option<facts.shared.Category> {
+    let kind = answer.figures[MODEL_KIND].units[row]
+    if answer.is_nothing(MODEL_KIND, row) || kind == 0 { .None } else { .Some(MODEL_CATEGORIES[kind.to_u64() - 1]) }
 }
 priv fn hour_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if answer.is_nothing(column, row) { .None } else { .Some(answer.figures[column].units[row].to_i32()) } }
 /// The counts of a row in the packed form that agents are given: `1:120:0:560000000:0` for a design, three coverages for a country.

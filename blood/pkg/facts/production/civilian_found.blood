@@ -59,6 +59,11 @@ impl facts.sweep.Lasting for CivilianFound {
         found.taken.all({ one => one.first >= first && one.first <= through && one.unsplit.to_u64() < UNSPLIT_WHYS.len() }) && found.power.all({ one => one.first >= first && one.first <= through && one.why.to_u64() <= found.texts.len() })
             && are_dark_sound(found.dark, found.texts.len(), first, through)
     }
+    fn memory(found: CivilianFound) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.taken) + facts.sweep.list_bytes(found.power) + facts.sweep.list_bytes(found.projects) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts)
+        for project in found.projects { bytes += project.name.cap() }
+        bytes
+    }
 }
 
 /// How a use stands while the sweep passes.

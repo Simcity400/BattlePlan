@@ -58,6 +58,11 @@ impl facts.sweep.Lasting for SpentMonths {
             && found.spent.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() <= found.texts.len() }) && found.ends.all({ one => one.unknown.to_u64() <= found.texts.len() })
             && found.repairing.all({ one => one.first >= first && one.first <= one.last && one.last <= through }) && are_dark_sound(found.unrepaired, 1, first, through)
     }
+    fn memory(found: SpentMonths) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.spent) + facts.sweep.list_bytes(found.counting) + facts.sweep.list_bytes(found.ends) + facts.sweep.list_bytes(found.repairing) + facts.sweep.list_bytes(found.unrepaired) + facts.sweep.texts_bytes(found.texts)
+        for end in found.ends { bytes += facts.sweep.list_bytes(end.places) }
+        bytes
+    }
 }
 
 /// What a group of designs came to by an hour, not counting later ones, and the number of the reason why nobody knows; 0 and 0 before the

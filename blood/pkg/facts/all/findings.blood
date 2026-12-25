@@ -63,13 +63,21 @@ pub fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index(
 pub fn Found.memory(found: Found) -> u64 {
     let joined: u64 = if lent(found.choice_log) is .Some(log) { log.memory() } else { 0 }
     let prices: u64 = if lent(found.decision_prices) is .Some(own) { own.memory() } else { 0 }
-    let bytes = joined + prices
+    let projects: u64 = if lent(found.construction_log) is .Some(log) { log.memory() } else { 0 }
+    let bytes = joined + prices + projects
     if lent(found.equipment_losses) is .Some(own) { bytes += own.memory() }
     if lent(found.spending) is .Some(own) { bytes += own.memory() }
     if lent(found.choices) is .Some(own) { bytes += own.memory() }
     if lent(found.decisions) is .Some(own) { bytes += own.memory() }
     if lent(found.feed) is .Some(own) { bytes += own.memory() }
     if lent(found.tenures) is .Some(own) { bytes += own.memory() }
+    if lent(found.repairs) is .Some(own) { bytes += own.memory() }
+    if lent(found.civilian_use) is .Some(own) { bytes += own.memory() }
+    if lent(found.conversions) is .Some(own) { bytes += own.memory() }
+    if lent(found.ships_lost) is .Some(own) { bytes += own.memory() }
+    if lent(found.spent_months) is .Some(own) { bytes += own.memory() }
+    if lent(found.construction) is .Some(own) { bytes += own.memory() }
+    if lent(found.type_names) is .Some(own) { bytes += own.memory() }
     bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }

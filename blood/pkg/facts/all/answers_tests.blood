@@ -21,6 +21,12 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
     let sweep = facts.politics.SpendingSweep.new()
     found.spending = .Some(sweep.found())
+    found.repairs = .Some(facts.production.RepairsFound.nothing())
+    found.civilian_use = .Some(facts.production.CivilianFound.nothing())
+    found.conversions = .Some(facts.production.ConversionsFound.nothing())
+    found.ships_lost = .Some(facts.production.ShipsLost.nothing())
+    found.spent_months = .Some(facts.production.SpentMonths.nothing())
+    found.type_names = .Some(facts.production.TypeNamesFound.nothing())
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in every_dataset() {
             // A log is asked for its pages, and who held what is known of the line and not of the tables of an hour.
@@ -42,7 +48,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
     names.sort()
     names.dedup()
-    assert names.len() == 15 && every_dataset().len() == 23 + 2 * ARMY_PARTS.len()
+    assert names.len() == 33 && every_dataset().len() == 71 + 2 * ARMY_PARTS.len()
 }
 
 test "rows beside a reason are left out only where the app has none" {

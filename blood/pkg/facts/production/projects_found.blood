@@ -42,6 +42,11 @@ impl facts.sweep.Lasting for ProjectsFound {
             && found.outputs.all({ one => one.project.to_u64() < count && one.hour >= first && one.hour <= through })
             && are_dark_sound(found.dark, 1, first, through)
     }
+    fn memory(found: ProjectsFound) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.projects) + facts.sweep.list_bytes(found.cells) + facts.sweep.list_bytes(found.outputs) + facts.sweep.list_bytes(found.buildings) + facts.sweep.list_bytes(found.dark)
+        for building in found.buildings { bytes += building.word.cap() }
+        bytes
+    }
 }
 
 /// The columns that a row of the log rests on, in the order in which `FoundProjectCell.column` counts them.
