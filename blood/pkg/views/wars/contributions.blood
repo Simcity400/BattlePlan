@@ -175,7 +175,8 @@ priv fn shares_of(answer: facts.kit.Answer, war: ShownWar, measure: facts.wars.W
                 .Err(why) => if missing.is_empty() { missing = why.clone() }
             }
         }
-        sizes.push(game.model.war_overview.magnitude([one.value for one in own]))
+        let values: Vec<i64> = [one.value for one in own]
+        sizes.push(game.model.war_overview.magnitude(values))
         known.push(own)
     }
     let is_participation = measure == .Participation

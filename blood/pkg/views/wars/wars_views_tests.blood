@@ -33,7 +33,7 @@ test "every view of wars is declared well and has a name of its own" {
 }
 test "what nobody has chosen yet" {
     let board = views.shared.Options.defaults(WarsView.Scoreboard.sheet().offers)
-    assert [own.key for own in BOARD if board.toggle(own.option)] == ["factories", "manpower", "states", "dealt", "taken", "planes", "ships"]
+    assert [own.key.clone() for own in BOARD if board.toggle(own.option)] == ["factories", "manpower", "states", "dealt", "taken", "planes", "ships"]
     assert board.choice(RANK_BY) == BOARD[0].key
     let strength = chosen_strength(views.shared.Options.defaults(WarsView.StrengthRace.sheet().offers))
     assert strength == (facts.wars.Strength { measure: .Factories, count: .Free, territory: .States, rule: .Controlled })
@@ -79,7 +79,7 @@ priv fn made_toll(key: str, tag: str, last: Option<i32>, taken: i64) -> TollBar 
 test "chosen tags show every country that had them, and one that nobody had has a row that says so" {
     let all = [made_toll("GER#1", "GER", .None, 4), made_toll("GER#1@90", "GER", .Some(90), 3), made_toll("FRA#2", "FRA", .None, 2), made_toll("ITA#3@80", "ITA", .Some(80), 1)]
     let (shown, followed) = shown_tolls(all, ["GER", "XXX"], .Some("ITA"))
-    assert [own.key.text for own in shown] == ["GER#1", "GER#1@90", "XXX", "ITA#3@80"] && followed == .Some(value.RowKey.of("ITA#3@80"))
+    assert [own.key.text.clone() for own in shown] == ["GER#1", "GER#1@90", "XXX", "ITA#3@80"] && followed == .Some(value.RowKey.of("ITA#3@80"))
     assert told_figure(shown[2].taken) == "The recording holds no reading for this country at this hour."
     let (every, first) = shown_tolls(all, [], .Some("GER"))
     assert every.len() == 4 && first == .Some(value.RowKey.of("GER#1"))
@@ -100,8 +100,8 @@ test "the goals that go on come first, and one without a state counts by its lis
     assert is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Cancelling), .Held) && is_wanted_goal(GOALS_IN_PROGRESS, .None, .Held) && !is_wanted_goal(GOALS_IN_PROGRESS, .Some(.Completed), .Completed)
     assert is_wanted_goal(GOALS_COMPLETED, .None, .Completed) && !is_wanted_goal(GOALS_COMPLETED, .Some(.Cancelled), .Cancelled) && is_wanted_goal(EVERY_GOAL, .Some(.Cancelled), .Cancelled)
 }
+priv fn of_eight(part: i64) -> str { share_words(value.number.Fixed.integer(part), value.number.Fixed.integer(8)) }
 test "a part of a pool is told with one decimal, and none where it is whole" {
-    let of_eight = { part => share_words(value.number.Fixed.integer(part), value.number.Fixed.integer(8)) }
     assert of_eight(1) == "12.5%" && of_eight(4) == "50%" && of_eight(8) == "100%" && of_eight(0) == "0%"
     assert share_words(value.number.Fixed.integer(1), value.number.Fixed.integer(3)) == "33.3%"
 }

@@ -52,7 +52,7 @@ fn Toll.pair(toll: Toll, by: u64, to: u64) -> Option<u64> {
 /// What `by` dealt to `to`, and 0 where nobody says that they fought.
 fn Toll.dealt(toll: Toll, by: u64, to: u64) -> value.Value<value.number.Fixed> { if toll.pair(by, to) is .Some(at) { toll.pairs[at].dealt.clone() } else { .Known(value.number.Fixed.ZERO) } }
 /// Which of its countries a tag means.
-fn Toll.meant(toll: Toll, want: str) -> Meant {
+fn Toll.country(toll: Toll, want: str) -> Meant {
     let keys: Vec<str> = [own.key.clone() for own in toll.countries]
     let tags: Vec<str> = [own.tag.clone() for own in toll.countries]
     let last: Vec<Option<i32>> = [own.last for own in toll.countries]
@@ -84,9 +84,10 @@ fn added(a: value.Value<value.number.Fixed>, b: value.Value<value.number.Fixed>)
     let .Some(y) = b.figure() else { return b.clone() }
     let sum: Option<value.number.Fixed> = (try x.checked_add(y)).ok()
     let .Some(all) = sum else { return value.not_recorded(value.Reason.of(CASUALTIES_NOT_READ)) }
-    for own in [a, b] { if own is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } } }
-    for own in [a, b] { if own is .Part { reason, bound, .. } { return .Part { value: all, reason: reason.clone(), bound } } }
-    .Known(all)
+    if a is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
+    if b is .Part { reason, bound: .AtLeast, .. } { return .Part { value: all, reason: reason.clone(), bound: .AtLeast } }
+    if a is .Part { reason, .. } { return .Part { value: all, reason: reason.clone(), bound: .Partial } }
+    if b is .Part { reason, .. } { .Part { value: all, reason: reason.clone(), bound: .Partial } } else { .Known(all) }
 }
 priv fn sum_in(sums: Map<u64, value.Value<value.number.Fixed>>, id: u64) -> value.Value<value.number.Fixed> { sums.get_cloned(id) ?? value.Value<value.number.Fixed>.Known(value.number.Fixed.ZERO) }
 
@@ -171,8 +172,10 @@ fn casualty_matrix(options: views.shared.Options, on: views.shared.Ground, mut w
         let name = words_of(end.name)
         called.push(if name.is_empty() { end.tag.clone() } else { name })
     }
-    let labels = told_apart(called, [end.last for end in ends])
-    let wars = wars_between(on, [toll.countries[place].id for place in places], mut work)?
+    let gone: Vec<Option<i32>> = [end.last for end in ends]
+    let labels = told_apart(called, gone)
+    let shown: Vec<u64> = [toll.countries[place].id for place in places]
+    let wars = wars_between(on, shown, mut work)?
 
     spec.margin = .Some(widget.matrix.Margin { header: "Total", format: .Integer, rest: .Some("Others") })
     spec.axes = .Some(widget.matrix.Axes { rows: "Dealt By", columns: "Taken By" })
@@ -275,7 +278,7 @@ fn casualty_opponents(options: views.shared.Options, on: views.shared.Ground, mu
     let .Some(chosen) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
     let tag: str = chosen.to_owned()
     let toll = toll_of(options, on, 0, mut work)?
-    let place: u64 = match toll.meant(tag) {
+    let place: u64 = match toll.country(tag) {
         .One(at) => at
         .Nobody => fail views.shared.country_absent()
         .SeveralStand => fail views.shared.shared_tag()
@@ -297,7 +300,9 @@ fn casualty_opponents(options: views.shared.Options, on: views.shared.Ground, mu
         let (mine, theirs) = (whole_size(a.taken).wrapping_add(whole_size(a.dealt)), whole_size(b.taken).wrapping_add(whole_size(b.dealt)))
         theirs.cmp(mine).then(std.Ord.cmp(toll.countries[a.at].tag, toll.countries[b.at].tag)).then(std.Ord.cmp(toll.countries[a.at].key, toll.countries[b.at].key))
     })
-    let labels = told_apart([toll.countries[own.at].called() for own in opponents], [toll.countries[own.at].last for own in opponents])
+    let called: Vec<str> = [toll.countries[own.at].called() for own in opponents]
+    let gone: Vec<Option<i32>> = [toll.countries[own.at].last for own in opponents]
+    let labels = told_apart(called, gone)
     spec.unit = .Some(CASUALTIES.clone())
     let sums = toll.sums()
     if whole_of(sum_in(sums.dealt, me)) is .Some(all) { if sums.dealt.contains(me) { spec.caption = .Some(words("Dealt in total: ${value.format.grouped_signed(all)}")) } }

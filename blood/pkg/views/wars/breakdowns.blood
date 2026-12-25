@@ -14,7 +14,7 @@ priv struct Sides { toll: Toll, me: Option<u64>, unread: str }
 priv fn sides_of(options: views.shared.Options, on: views.shared.Ground, tag: str, mut work: views.shared.Work) -> Sides needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     if work.answer_or_why(1) is .Err(why) { return Sides { toll: Toll { countries: [], pairs: [] }, me: .None, unread: why.why.clone() } }
     let toll = toll_of(options, on, 1, mut work)?
-    let me: Option<u64> = if toll.meant(tag) is .One(at) { .Some(toll.countries[at].id) } else { .None }
+    let me: Option<u64> = if toll.country(tag) is .One(at) { .Some(toll.countries[at].id) } else { .None }
     Sides { toll, me, unread: "" }
 }
 /// What the country took from an enemy beside what it dealt to it, for the hover card and an opened part.
@@ -91,7 +91,9 @@ priv fn parts_by_war(on: views.shared.Ground, tag: str, sides: Sides, mut work: 
     let .Some(owner) = whole.owner else { return tree }
     for own in own_wars(on, owner, mut work)? {
         let top = views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(own.key), name: own.name.clone(), figure: own.figure.clone(), title: .Some(part_title(called_or(own.name, UNNAMED_WAR))) } }
-        let labels = told_apart([called_or(enemy.name, UNNAMED_OPPONENT) for enemy in own.enemies], [enemy.last for enemy in own.enemies])
+        let called: Vec<str> = [called_or(enemy.name, UNNAMED_OPPONENT) for enemy in own.enemies]
+        let gone: Vec<Option<i32>> = [enemy.last for enemy in own.enemies]
+        let labels = told_apart(called, gone)
         for at in 0..own.enemies.len() {
             let enemy: view WarEnemy = own.enemies[at]
             if enemy.id is .Some(id) && sides.toll.place(id) is .Some(_) { if sides.detail(id) is .Some(detail) { tree.details.push((widget.breakdown.child_key(own.key, enemy.key).text, detail)) } }

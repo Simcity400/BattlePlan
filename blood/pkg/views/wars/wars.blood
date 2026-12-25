@@ -62,9 +62,12 @@ priv fn digits_option() -> views.shared.Offer { views.shared.Offer { name: DIGIT
 /// What both charts of occupation offer behind the choice of countries.
 priv fn occupation_chart_options(move first: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
     let all = move first
-    for own in move [occupation_measure_option(), rank_both_option(), digits_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()] { all.push(own) }
+    let measures: Vec<views.shared.Offer> = [occupation_measure_option(), rank_both_option(), digits_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
+    for own in move measures { all.push(own) }
     for own in move views.shared.plain_axis_options() { all.push(own) }
-    for own in move [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { all.push(own) }
+    all.push(views.shared.log_scale_option())
+    all.push(views.shared.legend_option())
+    all.push(views.shared.hidden_option())
     all
 }
 /// The faction that a view of one shows. Without a choice it is that of the country in the header.
@@ -78,7 +81,7 @@ priv fn factions_option() -> views.shared.Offer {
 }
 /// Which factions, and what of them is summed.
 priv fn strength_options(move last: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
-    let offers = [
+    let offers: Vec<views.shared.Offer> = [
         factions_option(), measured_by([(FACTORIES, "Factories"), (TERRITORY, "Territory")])
         chosen_from(FACTORY_COUNT, "Factory Count", [("free", "Available"), ("built", "Built")], "free").shown(views.shared.equal(views.shared.MEASURE, FACTORIES))
         chosen_from(TERRITORY_MEASURE, "Territory Measure", [("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")], "states").shown(views.shared.equal(views.shared.MEASURE, TERRITORY))
@@ -103,7 +106,7 @@ priv fn pools_sheet(view: str, label: str) -> views.shared.Sheet {
 }
 priv const BREAKDOWN: str = "casualties-breakdown"
 priv fn breakdown_sheet(view: str, label: str, move last: Vec<views.shared.Offer>) -> views.shared.Sheet {
-    let offers = [views.shared.country_option(), measured_by([("taken", "Casualties Taken"), (DEALT, "Casualties Dealt")]), chosen_from(SPLIT_BY, "Split By", [(WAR, "War"), (BY_ENEMY, "Enemy")], WAR)]
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option(), measured_by([("taken", "Casualties Taken"), (DEALT, "Casualties Dealt")]), chosen_from(SPLIT_BY, "Split By", [(WAR, "War"), (BY_ENEMY, "Enemy")], WAR)]
     for own in move last { offers.push(own) }
     views.shared.Sheet { kind: BREAKDOWN.clone(), view: view.clone(), title: BREAKDOWN_TITLE.clone(), label: label.clone(), family: .Breakdown, offers, prompt: asks_country(CHOOSE_TAKER) }
 }
@@ -124,7 +127,7 @@ pub fn WarsView.sheet(view: WarsView) -> views.shared.Sheet {
             offers: [views.shared.one_country_option(), views.shared.single_option(), views.shared.multiple_option(), chosen_from(ROLE, "Filter By", [("occupier", "Occupier"), (OCCUPIED, "Occupied Country")], "occupier")]
         }
         .ReserveBreakdown => {
-            let offers = [views.shared.country_option()]
+            let offers: Vec<views.shared.Offer> = [views.shared.country_option()]
             for own in move views.shared.plain_axis_options() { offers.push(own) }
             offers.push(views.shared.legend_option())
             offers.push(views.shared.hidden_option())
@@ -166,9 +169,12 @@ pub fn WarsView.sheet(view: WarsView) -> views.shared.Sheet {
         .BreakdownRing => breakdown_sheet("ring", "Ring", [views.shared.labels_on_ring_option(), views.shared.show_legend_option(), views.shared.hidden_option()])
         .BreakdownMosaic => breakdown_sheet("mosaic", "Mosaic", [views.shared.legend_option(), views.shared.hidden_option()])
         .Scoreboard => {
-            let offers = [chosen_from(RANK_BY, "Rank By", [(own.key.clone(), own.label.clone()) for own in BOARD], FACTORIES)]
+            let measures: Vec<(str, str)> = [(own.key.clone(), own.label.clone()) for own in BOARD]
+            let offers: Vec<views.shared.Offer> = [chosen_from(RANK_BY, "Rank By", measures, FACTORIES)]
             for own in BOARD { offers.push(toggled(own.option, own.label, own.is_usual)) }
-            for own in move [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()] { offers.push(own) }
+            offers.push(views.shared.top_option())
+            offers.push(views.shared.follow_option())
+            offers.push(views.shared.countries_option())
             views.shared.Sheet { kind: "scoreboard", view: "default", title: "Scoreboard", label: "Table", family: .Table, offers }
         }
         .TerritoryTransfers => {
@@ -176,7 +182,10 @@ pub fn WarsView.sheet(view: WarsView) -> views.shared.Sheet {
             let top = views.shared.Offer { name: views.shared.TOP.clone(), label: "Countries Shown", kind: .Count { min: 1, max: 1_500, default: .None } }
             views.shared.Sheet { kind: "territory-transfers", view: "default", title: "Territory Transfers", label: "Table", family: .Table, offers: [top, views.shared.follow_option(), views.shared.countries_option()] }
         }
-        .ContributionMeasure => views.shared.Sheet { kind: "war-contribution", view: "measure", title: "War Contribution", label: "By Measure", family: .Bars, offers: [views.shared.country_option(), war_option(), measured_by([(own.key.clone(), own.label.clone()) for own in SHARE_MEASURES])] }
+        .ContributionMeasure => {
+            let measures: Vec<(str, str)> = [(own.key.clone(), own.label.clone()) for own in SHARE_MEASURES]
+            views.shared.Sheet { kind: "war-contribution", view: "measure", title: "War Contribution", label: "By Measure", family: .Bars, offers: [views.shared.country_option(), war_option(), measured_by(measures)] }
+        }
         .ContributionSides => views.shared.Sheet { kind: "war-contribution", view: "sides", title: "War Contribution", label: "Sides", family: .Table, offers: [views.shared.country_option(), war_option()] }
         .WarsGantt => views.shared.Sheet { kind: "wars", view: "gantt", title: "Wars Timeline", label: "Wars", family: .Timeline, offers: [views.shared.country_option(), colour_option(), views.shared.window_option(views.shared.WHOLE_TIME), side_legend_option(), views.shared.hidden_option()] }
         .WarsCountries => views.shared.Sheet { kind: "wars", view: "countries", title: "Wars Timeline", label: "Countries", family: .Timeline, offers: [colour_option(), views.shared.window_option(views.shared.WHOLE_TIME), side_legend_option(), views.shared.hidden_option()] }
@@ -233,7 +242,9 @@ pub fn WarsView.ask(view: WarsView, options: views.shared.Options, on: views.sha
         }
         .CasualtyOpponents => { let _ = asks.rows(.CasualtyPairs) }
         .BreakdownParts | .BreakdownRing | .BreakdownMosaic => {
-            ask_breakdown(if options.country(views.shared.COUNTRY) is .Some(tag) { [tag.to_owned()] } else { [] }, on, mut asks)
+            let shown: Vec<str> = []
+            if options.country(views.shared.COUNTRY) is .Some(tag) { shown.push(tag.to_owned()) }
+            ask_breakdown(shown, on, mut asks)
             let _ = asks.rows(.CasualtyPairs)
         }
         .Scoreboard => {

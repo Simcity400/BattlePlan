@@ -116,7 +116,9 @@ fn casualty_bars(options: views.shared.Options, on: views.shared.Ground, is_butt
     if top is .Some(_) && !is_all_zero && !value.ranks_zero(.Descending, ranks) {
         if value.keep_places(mut shown, { own => followed is .Some(key) && own.key == key }, { own => value.holds_place(own.stands_by) }) { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
     }
-    let labels = told_apart([own.base.clone() for own in shown], [own.last for own in shown])
+    let called: Vec<str> = [own.base.clone() for own in shown]
+    let gone: Vec<Option<i32>> = [own.last for own in shown]
+    let labels = told_apart(called, gone)
     let rows: Vec<widget.bars.BarRow> = []
     for at in 0..shown.len() {
         let own: view TollBar = shown[at]
