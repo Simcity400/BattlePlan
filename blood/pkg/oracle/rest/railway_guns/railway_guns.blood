@@ -1,0 +1,152 @@
+/// Railway guns: whom they belong to, where they stand and where they go.
+namespace oracle.rest.railway_guns
+
+/// Three groups: "RailwayGunCounterInputs", the same "fresh", and "OwnerTransportSpeeds".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let guns: Result<Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.RailwayGunCounterInputs) { mut report => try compare_guns(captured, guns, save, mut report) }
+    let _ = report.attempt("RailwayGunCounterInputs fresh", { mut report => try compare_fresh(captured.frame.hour, guns, mut report) })
+    let _ = report.attempt_table(.OwnerTransportSpeeds) { mut report => try compare_speeds(captured, guns, mut report) }
+}
+priv fn compare_guns(captured: oracle.Captured, read: Result<Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>, record.Invalid>, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let guns = record.derive.kept(read)?.view_of()
+    check_guns(captured, guns)?
+    report.compared("RailwayGunCounterInputs", guns.len())
+    compare_saved(captured.countries()?, guns, save, mut report)?
+    report.limitation(
+        "The save omits naval transfer, the unit combat vector (its count, the first combat's side and province, and the attacking byte), the assignee pointer, the stat definition and its maximum strength, the received-supply ratio and the railway building level at the gun; retreat is not compared by this oracle; its combat list is the gun's own reference array, compared by its stored count; compare the rest against paused memory at the sampled hour",
+        "RailwayGunCounterInputs live-only operands"
+    )
+}
+
+/// The numbers that a gun may name.
+priv struct Known { provinces: std.BTreeSet<u64>, groups: std.BTreeSet<u64>, located: std.BTreeMap<u64, u32> }
+/// Whether the rows agree with the other tables of the hour and with themselves.
+priv fn check_guns(captured: oracle.Captured, guns: [record.tables.domains.presentation.RailwayGunCounterInputRow]) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let groups: Vec<record.tables.domains.land.OrdersGroupRow> = captured.frame.complete()?
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let orders: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow> = captured.frame.complete()?
+    let known = Known { provinces: oracle.numbers_of(provinces.len(), { at => provinces[at].id.to_u64() }), groups: oracle.numbers_of(groups.len(), { at => groups[at].handle }), located: std.BTreeMap.new() }
+    for row in orders { for unit in row.mixed { known.located.insert(unit, row.province) } }
+    for gun in guns {
+        let fault = fault_of(gun, known, countries, tokens)
+        if fault is .Some(what) { fail oracle.invalid("RailwayGunCounterInputs gun ${gun.gun} $what") }
+    }
+}
+/// The first thing that is wrong with a gun.
+priv fn fault_of(gun: record.tables.domains.presentation.RailwayGunCounterInputRow, known: Known, countries: oracle.Countries, tokens: oracle.Tokens) -> Option<str> {
+    if gun.roster_owner == 0 || countries.of_number(gun.roster_owner).is_none() { return .Some("has no live roster owner") }
+    if gun.expeditionary_owner.to_i32() > 0 && countries.of_number(gun.expeditionary_owner).is_none() { return .Some("has unknown expeditionary owner ${gun.expeditionary_owner}") }
+    if gun.logical_owner.to_i32() > 0 && countries.of_number(gun.logical_owner).is_none() { return .Some("has unknown logical owner ${gun.logical_owner}") }
+    if gun.province != 0 && !known.provinces.contains(gun.province.to_u64()) { return .Some("has unknown province ${gun.province}") }
+    if (known.located.get_cloned(gun.gun) ?? 0) != gun.province { return .Some("location ${gun.province} disagrees with the mixed province roster") }
+    if gun.province == 0 && gun.railway_building_level.is_some() { return .Some("has a railway building level without a province") }
+    if gun.assignee_group != 0 && !known.groups.contains(gun.assignee_group) { return .Some("has unknown assignee group ${gun.assignee_group}") }
+    if gun.subunit_token == 0 || tokens.word(gun.subunit_token).is_none() { return .Some("has unknown subunit token ${gun.subunit_token}") }
+    if gun.target != 0 && !known.provinces.contains(gun.target.to_u64()) { return .Some("has unknown target ${gun.target}") }
+    if gun.combat_role > 2 || (gun.combat_role == 0) != (gun.combat_province == 0) || (gun.combat_role == 0) != (gun.combat_count == 0) {
+        return .Some("combat role ${gun.combat_role} disagrees with combat province ${gun.combat_province} or count ${gun.combat_count}")
+    }
+    let is_attacker: u8 = if gun.combat_role == 1 { 1 } else { 0 }
+    if gun.attacking > 1 || (gun.combat_role == 1 && gun.attacking == 0) || (gun.combat_count == 0 && gun.attacking != 0) || (gun.combat_count == 1 && gun.attacking != is_attacker) {
+        return .Some("attacking byte ${gun.attacking} disagrees with combat role ${gun.combat_role} and count ${gun.combat_count}")
+    }
+    if gun.combat_province != 0 && !known.provinces.contains(gun.combat_province.to_u64()) { return .Some("has unknown combat province ${gun.combat_province}") }
+    if gun.naval_transfer == 0 && gun.transfer_action_status != 0 { return .Some("has a transfer action without a naval transfer") }
+    if gun.naval_transfer > 1 { return .Some("has non-boolean naval transfer byte ${gun.naval_transfer}") }
+    if gun.transfer_action_status > 1 { return .Some("has non-boolean transfer action byte ${gun.transfer_action_status}") }
+    if gun.exiled > 1 { return .Some("has non-boolean exile byte ${gun.exiled}") }
+    if gun.retreat > 1 { return .Some("has non-boolean retreat byte ${gun.retreat}") }
+    if gun.strategic_redeployment > 1 { return .Some("has non-boolean strategic redeployment byte ${gun.strategic_redeployment}") }
+    .None
+}
+
+priv fn named(gun: u64) -> str { "railway gun type=${gun.to_u32()} id=${gun >> 32}" }
+priv fn compare_saved(countries: oracle.Countries, guns: [record.tables.domains.presentation.RailwayGunCounterInputRow], save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    save.railway_guns.for_each { id, saved =>
+        if oracle.found(guns.len(), { at => guns[at].gun }, id) is .Some(at) { compare_gun(guns[at], saved, countries, named(id), mut report)? } else { report.difference(named(id), "absent", "present") }
+    }
+    for gun in guns { if !save.railway_guns.contains(gun.gun) { report.difference(named(gun.gun), "present", "absent") } }
+    report.limitation("the unit save writer saves withdraw only as zero/nonzero truth, not raw nonzero byte identity", "RailwayGunCounterInputs.withdrawal raw byte")
+}
+priv fn compare_gun(row: record.tables.domains.presentation.RailwayGunCounterInputRow, saved: content.save.units.RailwayGun, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    compare_name(row, saved.name, "$label.name", mut report)
+    report.check({ => "$label.roster_owner" }, oracle.tag_text(countries.tag(row.roster_owner)?), oracle.text_of(saved.roster_owner))
+    report.check({ => "$label.logical_owner" }, oracle.tag_text(countries.tag(row.logical_owner)?), oracle.text_of(saved.logical_owner))
+    if row.expeditionary_owner.to_i32() < 0 {
+        report.limitation("the save omits signed-nonpositive expeditionary country references; the raw bits need paused-memory verification", "$label.expeditionary_owner")
+    } else { report.check({ => "$label.expeditionary_owner" }, oracle.tag_text(countries.tag(row.expeditionary_owner)?), oracle.tag_text(oracle.lent(saved.expeditionary_owner))) }
+    report.check({ => "$label.province" }, row.province, saved.province ?? 0)
+    report.check({ => "$label.ordinary_path" }, row.ordinary_path, saved.path)
+    report.check({ => "$label.target" }, row.target, saved.support_attack ?? 0)
+    report.check({ => "$label.alternate_path" }, row.alternate_path, saved.full_path)
+    report.check({ => "$label.strategic_redeployment" }, row.strategic_redeployment != 0, saved.strategic_redeployment)
+    report.check({ => "$label.exiled truth" }, row.exiled != 0, saved.exile)
+    if report.recorded_copy(row.withdrawal, "RailwayGunCounterInputs.withdrawal", { => "$label.withdrawal" }) is .Some(kept) {
+        if kept is .Some(value) { report.check({ => "$label.withdrawal" }, value != 0, saved.withdrawal) } else { report.difference("$label.withdrawal: guarded read refusal", "unavailable", saved.withdrawal) }
+    }
+    if report.recorded_copy(row.queued_actions, "RailwayGunCounterInputs.queued_actions", { => "$label.queued_actions" }) is .Some(kept) {
+        if kept is .Some(count) {
+            let actual: Option<u64> = if count >= 0 { .Some(count.to_u64()) } else { .None }
+            report.check({ => "$label.queued_actions" }, actual, Option.Some(saved.queued_actions))
+        } else { report.difference("$label.queued_actions: guarded read refusal", "unavailable", saved.queued_actions) }
+    }
+    report.scalar(label, "current_strength", .Some(row.current_strength), .Some(saved.strength.raw))
+    report.check({ => "$label.reference_entry_count" }, row.reference_entry_count.to_i64(), saved.combats.len().to_i64())
+}
+priv fn compare_name(row: record.tables.domains.presentation.RailwayGunCounterInputRow, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let .Some(kept) = oracle.read_of(row.name) else {
+        report.limitation("stored railway gun name not recorded by this format", label.clone())
+        return
+    }
+    let .Some(name) = oracle.there(kept) else {
+        report.difference("$label: guarded read or name arena refusal", "unavailable", saved)
+        return
+    }
+    let written: Option<Vec<u8>> = .None
+    if !name.is_empty() { written = .Some(report.saved_text({ => label.clone() }, name.view_of()).to_vec()) }
+    report.check({ => label.clone() }, written, saved)
+}
+
+priv fn compare_fresh(hour: i32, read: Result<Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let guns = record.derive.kept(read)?.view_of()
+    for row in guns {
+        let label = "RailwayGunCounterInputs ${row.gun}.fresh"
+        let .Some(kept) = report.recorded(row.fresh, "RailwayGunCounterInputs.fresh", { => label.clone() }) else { continue }
+        let .Some(packet) = oracle.there(kept) else {
+            report.difference(label, "unavailable", "required current-hour railway-gun packet")
+            continue
+        }
+        if !report.packet_fresh({ => label.clone() }, packet.sample_hour, hour) { continue }
+        if row.naval_transfer == 0 {
+            if packet.maximum_speed.is_none() { report.difference("$label.maximum_speed", "unavailable", "required land getter operand") }
+            if packet.land_supply_factor.is_none() { report.difference("$label.land_supply_factor", "unavailable", "required land getter operand") }
+        } else { report.limitation("nonnull native transfer selects transport and does not reach land maximum-speed or land-supply getters", label.clone()) }
+        if packet.orders_group.is_none() { report.difference("$label.orders_group", "unavailable", "required genuine unit group identity") }
+        report.limitation(
+            "fresh variant maximum speed and composed land-supply factor are runtime getters, independently of saved equipment or strength; the unit parent group is distinct from the railway assignee and has no proved text-save join in this comparison",
+            label
+        )
+    }
+    report.compared("RailwayGunCounterInputs.fresh", guns.len())
+}
+
+/// How fast the guns of each country cross the sea: there is a row for every country that has one on the map.
+priv fn compare_speeds(captured: oracle.Captured, read: Result<Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    // Rising by owner and region, each once: these two are the key.
+    let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = captured.frame.complete_in(.OwnerTransportSpeeds)?
+    let owners: std.BTreeSet<u64> = std.BTreeSet.new()
+    for gun in record.derive.kept(read)?.view_of() {
+        let is_placed = gun.province != 0 || gun.ordinary_path.any({ id => id != 0 }) || gun.alternate_path.any({ id => id != 0 })
+        if is_placed && gun.logical_owner.to_i32() > 0 { let _ = owners.insert(gun.logical_owner.to_u64()) }
+    }
+    if oracle.numbers_of(rows.len(), { at => rows[at].owner.to_u64() }).to_vec_cloned() != owners.to_vec_cloned() { fail oracle.invalid("OwnerTransportSpeeds owners differ from the railway guns' logical owners") }
+    report.compared("OwnerTransportSpeeds", rows.len())
+    report.limitation(
+        "Owner transport speeds are runtime getter results (regional weather and every enemy navy's regional operands) the save omits; compare them against paused memory at the sampled hour",
+        "OwnerTransportSpeeds runtime speeds"
+    )
+}

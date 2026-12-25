@@ -1,0 +1,112 @@
+/// What the way of a selected unit is worked out from: the connected areas of the map, exiles, and whom a country fights.
+namespace oracle.rest.selected_routes
+
+/// Three groups. `graph` lends the shape of the provinces.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) {
+    let _ = report.attempt("Provinces selected route areas", { mut report => try compare_areas(captured, graph, mut report) })
+    let _ = report.attempt("DivisionStatus selected route exile", { mut report => try compare_exile(captured, save, mut report) })
+    let _ = report.attempt("CountryWars selected route consistency", { mut report => try compare_enemies(captured, mut report) })
+}
+
+/// The areas that a province lies in, one of the lands under one controller and one of those under one owner. Each is named by its lowest
+/// province, 0 for none.
+priv fn compare_areas(captured: oracle.Captured, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let labels: std.BTreeMap<u32, (u32, u32)> = std.BTreeMap.new()
+    for row in rows {
+        let label = "Provinces ${row.id}"
+        let controllers = report.recorded_copy(row.controller_area, "Provinces.controller_area", { => label.clone() })
+        let owners = report.recorded_copy(row.owner_area, "Provinces.owner_area", { => label.clone() })
+        if controllers.is_none() || owners.is_none() { continue }
+        if controllers is .Some(.Some(controller)) && owners is .Some(.Some(owner)) {
+            labels.insert(row.id, (controller, owner))
+            if controller > row.id { report.difference("$label.controller_area", controller, LOWEST) }
+            if owner > row.id { report.difference("$label.owner_area", owner, LOWEST) }
+        } else { report.difference("$label.areas", "capture refused", "controller and owner area labels") }
+    }
+    if labels.len() == 0 { return }
+    let areas: std.BTreeSet<u32> = std.BTreeSet.new()
+    labels.for_each { province, own =>
+        if own.0 != 0 { let _ = areas.insert(own.0) }
+        let (by_controller, by_owner) = (root_of(labels, own.0), root_of(labels, own.1))
+        let controller: Option<u32> = if by_controller is .Some(root) { .Some(root.0) } else { .None }
+        let owner: Option<u32> = if by_owner is .Some(root) { .Some(root.1) } else { .None }
+        if own.0 != 0 && controller != .Some(own.0) { report.difference("Provinces $province.controller_area root", controller, Option.Some(own.0)) }
+        if own.1 != 0 && owner != .Some(own.1) { report.difference("Provinces $province.owner_area root", owner, Option.Some(own.1)) }
+    }
+    let nodes: u64 = 0
+    for row in rows { if labels.get_cloned(row.id) is .Some(own) && has_node(row, own.0, labels, graph, mut report) { nodes += 1 } }
+    if nodes != areas.len() { report.limitation("controller areas whose node was refused or absent", "${areas.len() - std.num.min(nodes, areas.len())} of ${areas.len()} areas") }
+    let _ = oracle.required("verified province geometry", graph)?
+    report.compared("Provinces selected route areas", labels.len())
+    report.limitation(
+        "Controller and owner area labels, representatives and contact order are runtime state without a text-save counterpart; these checks prove the recording consistent, not the native graph. An independent matched-hour native witness remains required",
+        "Provinces selected route areas internal consistency only"
+    )
+}
+priv const LOWEST: str = "null or the area's smallest member province"
+priv fn root_of(labels: std.BTreeMap<u32, (u32, u32)>, area: u32) -> Option<(u32, u32)> { labels.get_cloned(area) }
+
+/// Whether the province has the node of its area, as only the one that names the area does.
+priv fn has_node(row: record.tables.domains.world.ProvinceRow, controller: u32, labels: std.BTreeMap<u32, (u32, u32)>, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) -> bool {
+    let label = "Provinces ${row.id}.area_node"
+    let .Some(kept) = report.recorded(row.area_node, "Provinces.area_node", { => label.clone() }) else { return false }
+    let is_root = controller != 0 && controller == row.id
+    let .Some(node) = oracle.there(kept) else {
+        if is_root { report.difference(label, "capture refused", "the area's node") }
+        return false
+    }
+    if !is_root {
+        report.difference(label, "present", "only on its nonnull controller area's label province")
+        return false
+    }
+    if node.first_land is .Some(first) {
+        let is_member = labels.get_cloned(first) is .Some(own) && own.0 == controller
+        if !is_member { report.difference("$label.first_land", first, "a member province of the area") }
+        if graph is .Ok(own) && !own.1.nonsea_indices.contains(first) { report.difference("$label.first_land nonsea index", first, "a province of the content's nonsea domain") }
+    } else { report.difference("$label.first_land", "capture refused", "the representative province") }
+    if oracle.there(node.neighbours) is .Some(neighbours) {
+        for ordinal in 0..neighbours.len() {
+            let target = neighbours[ordinal]
+            let names_itself = labels.get_cloned(target) is .Some(own) && own.0 == target
+            if target == 0 || target == controller || !names_itself { report.difference("$label.neighbours[$ordinal]", target, "another controller area's label") }
+        }
+    } else { report.difference("$label.neighbours", "capture refused", "the ordered contacts") }
+    true
+}
+
+priv fn compare_exile(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.DivisionStatusRow> = captured.frame.complete()?
+    let compared: u64 = 0
+    for row in rows {
+        let label = "DivisionStatus ${record.derive.hex(row.division)}.move_flags exile"
+        if save.divisions.get_view(row.division) is .Some(saved) {
+            compared += 1
+            report.check({ => label.clone() }, row.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0, saved.presentation.exile)
+        } else { report.difference(label, "present", "saved division") }
+    }
+    if compared != 0 { report.compared("DivisionStatus exile saved truth", compared) }
+}
+
+/// The enemies of each country in the game's own order.
+priv fn compare_enemies(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the country, so no row stands twice.
+    let rows: Vec<record.tables.domains.politics.CountryWarRow> = captured.frame.complete()?
+    for row in rows {
+        let label = "CountryWars ${row.country}.ordered"
+        let .Some(kept) = report.recorded(row.ordered, "CountryWars.ordered", { => label.clone() }) else { continue }
+        let .Some(packet) = oracle.there(kept) else {
+            report.difference(label, "capture refused", "required current-hour native inputs")
+            continue
+        }
+        if !packet.sample_hour.fresh_at(captured.frame.hour) {
+            report.difference("$label.sample_hour", packet.sample_hour, captured.frame.hour)
+            continue
+        }
+        if row.enemies_read != 0 && row.enemies != packet.entries { report.difference("$label.legacy shared vector", packet.entries, row.enemies) }
+        report.limitation(
+            "The diplomacy status's native enemy-vector occurrence order, repeats and raw zero entries are not saved. WarRelations and saved war sides certify separate sets, not this vector. The current suffix is checked for freshness and agreement with an exceptional prefix that shares its read only; an independent matched-hour native witness remains required",
+            label
+        )
+    }
+}
