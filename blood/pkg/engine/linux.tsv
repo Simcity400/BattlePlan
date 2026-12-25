@@ -239,6 +239,7 @@ army.Unit	0x2ae	0x2ae	recorder-linux/src/native/game/land/railway.rs:248
 army.Unit	0x2af	0x2af	recorder-linux/src/native/game/land/railway.rs:250
 army.Unit	0x2cc	0x2cc	recorder-linux/src/native/game/land/movement.rs:185
 army.Unit	0x2f8	0x2f8	recorder-linux/src/native/game/land/railway.rs:170
+army.UnitAdjuster	0x8	0x8	hoi4:0x3613b9e
 army.UnitAdjuster	0x10	0x10	recorder-linux/src/native/game/land/orders/counters.rs:196
 army.UnitAdjuster	0x18	0x18	recorder-linux/src/native/game/production/subunits/designs.rs:188
 army.UnitAdjuster	0x20	0x20	recorder-linux/src/native/game/land/orders/counters.rs:197
@@ -371,6 +372,15 @@ country.RelationSubject	0x14	0x10	recorder-linux/src/native/game/intel/operation
 country.SupplyOwner	0x28	0x18	recorder-linux/src/native/game/land/speed/access.rs:17
 country.SupplyOwner	0x34	0x24	recorder-linux/src/native/game/land/speed/access.rs:23
 country.SupplyOwner	0x38	0x28	recorder-linux/src/native/game/land/speed/access.rs:17
+deploy.Content	0x8	0x8	hoi4:0x313fbd6
+deploy.Content	0x48	0x48	hoi4:0x313fc06
+deploy.Content	0x68	0x68	hoi4:0x313fc1e
+deploy.Content	0x248	0x248	hoi4:0x313fdb3
+deploy.Content	0x298	0x298	hoi4:0x313fe08
+deploy.ContentManager	0x50	0x50	hoi4:0x313648d
+deploy.ContentManager	0x68	0x68	hoi4:0x3136472
+deploy.ContentManager	0xa0	0xa8	hoi4:0x3136627
+deploy.ContentManager	0xb0	0xd8	hoi4:0x3136d74
 deploy.ContentMap	0x8	0x20	recorder-linux/src/native/game/ordered.rs:7
 equipment.Character	0x68	0x60	recorder-linux/src/native/game/commands/owners.rs:65
 equipment.Character	0x98	0x98	recorder-linux/src/native/game/politics/roles.rs:24
@@ -640,6 +650,7 @@ memory.TreeNode	0x10	0x18	recorder-linux/src/native/game/ordered.rs:6
 memory.TreeNode	0x19	-	recorder-linux/src/native/game/ordered.rs:36
 memory.TreeNode	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
 memory.TreeNode	0x20	0x20	recorder-linux/src/native/game/cores/conflicts.rs:7
+memory.TreeNode	0x40	0x40	hoi4:0x31402f0
 naval.StatBlock	0x138	0x130	recorder-linux/src/native/game/naval/missions.rs:41
 parts.AcclimatizationData	0x8	0x8	recorder-linux/src/native/game/land/status.rs:301
 parts.AcclimatizationData	0x10	0x10	recorder-linux/src/native/game/land/status.rs:301
@@ -718,7 +729,9 @@ parts.LandBorderWarCombatant	0x520	0x518	engine-decisions/src/border_effect_dema
 parts.LandCombatAirEntry	0x14	0x14	recorder-linux/src/native/game/land/combat/details.rs:311
 parts.LendLeaseTerms	0xb8	0xb0	recorder-linux/src/native/game/market.rs:27
 parts.LendLeaseTerms	0xc0	0xb8	recorder-linux/src/native/game/supply/logistics/trade/clients.rs:14
+parts.LoopHistory	0x8	0x8	hoi4:0x21e4515
 parts.LoopHistory	0x10	0x10	recorder-linux/src/native/game/supply/logistics/equipment.rs:137
+parts.LoopHistory	0x20	0x20	hoi4:0x21e4524
 parts.LoopHistory	0x28	0x28	recorder-linux/src/native/game/supply/logistics/equipment.rs:130
 parts.LoopHistory	0x30	0x30	recorder-linux/src/native/game/supply/logistics/equipment.rs:131
 parts.LoopHistory	0x34	0x34	recorder-linux/src/native/game/supply/logistics/equipment.rs:128
@@ -744,6 +757,9 @@ parts.PoliticalStatus	0xe8	0xe8	recorder-linux/src/native/game/politics.rs:168
 parts.PoliticalStatus	0xec	0xec	recorder-linux/src/native/game/politics.rs:170
 parts.ProvinceNeighbour	0x8	0x8	recorder-linux/src/native/game/land/speed.rs:427
 parts.ProvinceNeighbour	0x10	0x10	recorder-linux/src/native/game/land/speed.rs:428
+parts.ProvinceNeighbour	0x11	0x11	hoi4:0xdb8518
+parts.ProvinceNeighbour	0x18	0x18	hoi4:0xdb85d3
+parts.ProvinceNeighbour	0x20	0x20	hoi4:0xdb8508
 parts.ProvinceNeighbour.STRIDE	0x30	0x30	recorder-linux/src/native/game/land/speed.rs:424
 parts.ProvinceRailwayInfo	0x8	0x8	recorder-linux/src/native/game/supply/rail.rs:50
 parts.RadarsPool	0x28	0x28	recorder-linux/src/native/game/air/fog.rs:56
@@ -802,8 +818,10 @@ parts.SupplyNodeRecord	0x10	0x10	engine-native-parts/src/supply_node_record.rs:6
 parts.SupplyNodeRecord	0x1c	0x1c	engine-native-parts/src/supply_node_record.rs:7
 parts.SupplyNodeRecord.STRIDE	0x28	0x28	engine-native-parts/src/supply_node_record.rs:2
 parts.SupplyTransfer	0x20	0x20	recorder-linux/src/native/game/supply/logistics/trade/clients.rs:148
+parts.TerrainType	0x8	0x8	hoi4:0x3613b9e
 parts.TerrainType	0x10	0xc	recorder-linux/src/native/game/land/combat/details.rs:22
 parts.TerrainType	0x18	0x10	recorder-linux/src/native/game/land/combat/details.rs:23
+parts.TerrainType	0x88	0x88	hoi4:0x24fc337
 parts.TerrainType	0x168	0x158	recorder-linux/src/native/game/naval/details/weapons/location.rs:19
 parts.TerrainType	0x198	0x188	recorder-linux/src/native/game/naval/details/weapons/location.rs:14
 parts.TerrainType	0x1b8	0x1a0	recorder-linux/src/native/game/naval/details/weapons/location.rs:15
@@ -856,6 +874,7 @@ production.ProvinceRailwayInfo	0x20	0x20	recorder-linux/src/native/game/supply/r
 production.ProvinceRailwayInfo	0x38	0x38	recorder-linux/src/native/game/supply/rail.rs:57
 production.ProvinceRailwayInfo	0x68	0x68	recorder-linux/src/native/game/supply/rail.rs:55
 production.ProvinceSupplyData.STRIDE	0x20	0x20	engine-railways/src/sprovince_supply_data.rs:10
+production.RailwayManager	0x20	0x20	hoi4:0x1217328
 production.RailwayProductionLine	0x78	0x74	recorder-linux/src/native/game/buildings/construction.rs:27
 production.RailwayProductionLine	0x7c	0x78	recorder-linux/src/native/game/buildings/construction.rs:28
 production.RailwayProductionLine	0x80	0x7c	recorder-linux/src/native/game/buildings/construction.rs:29
@@ -1147,7 +1166,6 @@ world.State	0x8bc	0x88c	recorder-linux/src/native/game/supply/logistics.rs:18
 world.State	0x8d0	0x898	recorder-linux/src/native/game/supply/logistics.rs:15
 world.State.COUNTRY_MODIFIER_STRIDE	0xd0	0xc0	recorder-linux/src/native/game/supply/logistics/inputs.rs:21
 world.StrategicAir	0x88	0x88	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:13
-world.StrategicRegion	0x8	-	recorder-linux/src/native/game/weather.rs:23
 world.StrategicRegion	0x18	0x8	recorder-linux/src/native/game/weather.rs:23
 world.StrategicRegion	0x24	0x14	recorder-linux/src/native/game/weather.rs:23
 world.StrategicRegion	0x30	0x20	recorder-linux/src/native/game/naval/details.rs:47
@@ -1155,6 +1173,8 @@ world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
 world.StrategicRegion	0x60	0x60	recorder-linux/src/native/game/air/power.rs:41
 world.StrategicRegion	0xe0	0xe8	recorder-linux/src/native/game/supply/logistics/trade.rs:21
 world.StrategicRegion	0xe8	0xf0	recorder-linux/src/native/game/naval/supremacy.rs:8
+world.StrategicRegion	0x140	0x148	hoi4:0xddd50a
+world.StrategicRegionSecond	0x8	0x50	hoi4:0xddd457
 world.StrategicRegionTemplate	0x140	0x138	recorder-linux/src/native/game/naval/details.rs:49
 world.StrategicRegionTemplate	0x144	0x13c	recorder-linux/src/native/game/naval/details.rs:49
 world.TECHNOLOGY_LIMITS	0x58	0x58	recorder-linux/src/native/game/buildings/infrastructure.rs:34
@@ -1218,6 +1238,7 @@ object	parts.ResourceMap.SUPPLY_TRANSFER_CLIENT	parts.SupplyTransfer
 object	production.ROUTE_TABLE	parts.ConvoyRoute
 object	ship.TASK_MINE_EXPOSURE	ship.TaskForce
 object	ship.TASK_TABLE	ship.TaskForce
+object	world.StrategicRegion.SECONDARY	world.StrategicRegionSecond
 object	world.StrategicRegion.TEMPLATE_	world.StrategicRegionTemplate
 ordered	army.Army
 ordered	army.LandCombat

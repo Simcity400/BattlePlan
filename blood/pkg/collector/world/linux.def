@@ -1,0 +1,5 @@
+AT(world_reset, 0x20e0940, SAME)
+AT(world_construct, 0x20dc0e0, SAME)
+AT(state_reload, 0x28e4f00, SAME)
+AT(straits_reload, 0x21f6520, SAME)
+AT(world_delete, 0x20e4a40, SAME)
