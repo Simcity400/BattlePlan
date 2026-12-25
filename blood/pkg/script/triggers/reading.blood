@@ -92,10 +92,10 @@ fn typed<T: record.rows.Row>(cut: Cut) -> Vec<T> fails { record.Invalid } {
 struct Source { run: u32, directory: record.file.Extent }
 
 /// What the recorder noted about its reading in one run of one state of a recording. `digest`: no two states share it.
-struct Marks { digest: (u64, u64), run: Option<u32>, read: Option<record.hour.ReadMarks> }
-fn Marks.nothing() -> Marks { Marks { digest: (0, 0), run: .None, read: .None } }
+pub struct Marks { digest: (u64, u64), run: Option<u32>, pub read: Option<record.hour.ReadMarks> }
+pub fn Marks.nothing() -> Marks { Marks { digest: (0, 0), run: .None, read: .None } }
 /// The notes of this run. They are read once.
-priv fn Marks.take(mut marks: Marks, on: record.file.Recording, run: record.file.Run) needs { record.file.Reading } fails { record.file.Refused } {
+pub fn Marks.take(mut marks: Marks, on: record.file.Recording, run: record.file.Run) needs { record.file.Reading } fails { record.file.Refused } {
     if marks.run == .Some(run.directory.run) && marks.digest == on.container.digest { return }
     marks.run = .None
     let unpacker = on.container.unpacker()

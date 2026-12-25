@@ -25,7 +25,7 @@ priv fn scripted(bench: Bench) -> Scripted needs { All } fails { Broken } {
     Scripted { facts, content: texts, rules, graphics: game.graphics }
 }
 
-/// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY]`.
+/// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY | ASKS]`.
 fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out, show: |WholeHour, mut map.view.HourSlot, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All } fails { Broken } {
     let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
@@ -165,14 +165,28 @@ fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
         on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters: of.memory.past.rosters
         style: map.cards.CardStyle { nato: false, diagnostics: true }
     }
-    let most = if bench.args.len() > 8 { content.parser.scan_i32(std.bytes.of_str(bench.args[8])).stored() ?? 20 } else { 20 }
     let room = map.cards.CardRoom.new()
-    for ask in asks_of(of.on, of.moment, bench.basis, most.to_u64()) {
+    for ask in asked_cards(of)? {
         let made = room.make(given, ask.1)
-        let lines: Vec<str> = ["title: ${made.tip.title}", made.tip.body.clone()]
+        let lines: Vec<str> = ["ask: ${ask_line(ask.1)}", "title: ${made.tip.title}", made.tip.body.clone()]
         made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
         out.lines(ask.0, lines)
     }
+}
+
+/// The asks of a file, or so many of each family.
+priv fn asked_cards(of: WholeHour) -> Vec<(str, map.cards.Ask)> needs { All } fails { Broken } {
+    let args = of.bench.args
+    if args.len() < 9 { return asks_of(of.on, of.moment, of.bench.basis, 20) }
+    if whole_number(args[8]) is .Some(most) { return asks_of(of.on, of.moment, of.bench.basis, most) }
+    let out: Vec<(str, map.cards.Ask)> = []
+    for line in std.text.from_utf8_lossy(read_file(args[8])?).split("\n") {
+        let cut = try std.text.split_once(line, "\t")
+        let .Ok(parts) = cut else { continue }
+        let .Some(ask) = ask_of(parts.after) else { fail Broken { why: "`$line` is no ask" } }
+        out.push((parts.before.clone(), ask))
+    }
+    out
 }
 
 /// Something to ask of every family, spread over what the hour has.
@@ -202,8 +216,10 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
     for at in 0..std.num.min(most, forces.len()) {
         let row: view record.tables.domains.naval.TaskForceRow = forces[at * forces.len() / most]
         for which in 0..sea.len() {
-            asks.push(("force ${row.id} $which", .Force(map.cards.ForceAsk { control: sea[which], ours: at % 2 == 0, coarse: at % 7 == 6, hidden: false, members: [row.id], authored: .None })))
+            if !(sea[which] is .Spotting | .Unbound) { asks.push(("force ${row.id} $which", .Force(map.cards.ForceAsk { control: sea[which], ours: at % 2 == 0, coarse: at % 7 == 6, hidden: false, members: [row.id], authored: .None }))) }
             let orders = map.gui.sprites.PortOrders { hold_fire: .Some(false), idle: .Some(false), no_regions: .None, pride: .Some(false) }
+            // Counters in a port do not tell of supply, those at sea neither of spotting nor of what the code does not know.
+            if sea[which] == .Supply { continue }
             asks.push(("port ${row.id} $which", .Port(map.cards.PortAsk { control: sea[which], members: [row.id], country: row.logical_owner, visibility: 255, enemy: .Some(false), orders, authored: .None })))
         }
         for mode in modes { asks.push(("sea ${row.province} ${asks.len()}", .Province { province: row.province, card: mode.clone(), routes: [], units: [map.base.Unit.TaskForce(row.id)], wings: [] })) }

@@ -165,13 +165,15 @@ pub struct CardRoom {
     links: record.derive.Links
     /// The columns that `frame` has.
     read: Vec<record.derive.Wanted>
+    /// What the recorder noted of the run about when it read its tables.
+    marks: script.triggers.Marks
     scripts: ScriptHour
     voice: Voice
     names: CountryWords
     temperatures: Temperatures
 }
 pub fn CardRoom.new() -> CardRoom {
-    CardRoom { at: .None, frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), read: [], scripts: ScriptHour.new(), voice: Voice.new(), names: CountryWords.new(), temperatures: Temperatures.new() }
+    CardRoom { at: .None, frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), read: [], marks: script.triggers.Marks.nothing(), scripts: ScriptHour.new(), voice: Voice.new(), names: CountryWords.new(), temperatures: Temperatures.new() }
 }
 
 /// Which columns of a table are not there yet, together with those that are: a table is read whole again when one is missing. Nothing when all are there.
@@ -185,8 +187,8 @@ fn missing_of(held: [record.derive.Wanted], wanted: [record.derive.Wanted]) -> V
     out
 }
 /// Brings the rows to the hour, with at least these columns. The answer says in which hours nothing in the asked columns changes.
-fn CardRoom.fill(mut room: CardRoom, given: CardGiven, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
-    let at = given.moment.at
+fn CardRoom.fill(mut room: CardRoom, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
+    let at = moment.at
     if room.at != .Some(at) {
         room.frame = record.derive.Frame.empty(at.hour)
         room.read = []
@@ -197,25 +199,32 @@ fn CardRoom.fill(mut room: CardRoom, given: CardGiven, reads: [record.derive.Rea
     let missing = missing_of(room.read, wanted)
     let wishes = [own.wish() for own in missing]
     let held = record.hour.Held.EVER
-    let tables = record.hour.read(given.on, given.kept, wishes, [at])
+    let tables = record.hour.read(on, kept, wishes, [at])
     let next: u64 = 0
     for planes in move tables {
         held = held.and(planes.held)
         let own = missing[next]
         next += 1
-        room.frame.put(record.derive.held_of(given.on, given.kept, own, move planes))
+        room.frame.put(record.derive.held_of(on, kept, own, move planes))
         if room.read.find_index({ one => one.table == own.table }) is .Some(place) { room.read[place].mask = own.mask } else { room.read.push(own) }
+        if own.table == .NavalSupremacy { room.note_read(on, kept, moment, own.table) }
         if own.table == .CountryLinks { room.links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([]) }
     }
     // Columns that an earlier card of the hour read were not looked at again, so nobody knows here how long they stay.
     if missing.len() < wanted.len() { record.hour.Held.at(at.hour) } else { held }
+}
+/// Notes when the table was read last: the game works out who rules the seas once a day, and rows of another day do not count.
+priv fn CardRoom.note_read(mut room: CardRoom, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, table: record.tables.Table) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(moment.at.run) else { return }
+    if (try room.marks.take(on, run)) is .Err(_) { return }
+    record.derive.note_sampled(on, kept, mut room.frame, table, moment.at, room.marks.read, moment.read_from)
 }
 
 /// Makes a card. It never fails: what cannot be told stands in `tip.refused`, each line with its reason.
 ///
 /// It reads the asked columns from the file, so it takes milliseconds and memory: for a thread beside the pictures. 0 in a frame.
 pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let held = room.fill(given, ask.reads())
+    let held = room.fill(given.on, given.kept, given.moment, ask.reads())
     if ask.wants_scripts() { room.scripts.tune(given) }
     let tip = room.written(given, ask)
     // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
@@ -281,7 +290,7 @@ priv fn written_with(desk: Desk, ask: Ask, moves: Option<view map.reads.moves.Mo
 pub fn CardRoom.terrain(mut room: CardRoom, given: CardGiven, is_sea: bool, routes: [map.units.TradeLine], reads: [record.derive.Reads], below: RowsGiven -> map.base.Tooltip) -> Card needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let asked = Ask.Province { province: 0, card: .Nothing, routes: routes.to_vec(), units: [], wings: [] }.reads()
     join_reads(mut asked, reads)
-    let _ = room.fill(given, asked)
+    let _ = room.fill(given.on, given.kept, given.moment, asked)
     let tip = below(RowsGiven { world: given.world, frame: room.frame, links: room.links })
     if !routes.is_empty() {
         let ready = try room.desk(given)
@@ -295,7 +304,7 @@ pub fn CardRoom.refusals(mut room: CardRoom, given: CardGiven, asks: [Ask]) -> s
     // All columns at once, so that no table is read twice.
     let reads: Vec<record.derive.Reads> = []
     for ask in asks { join_reads(mut reads, ask.reads()) }
-    let _ = room.fill(given, reads)
+    let _ = room.fill(given.on, given.kept, given.moment, reads)
     let all = map.base.Tooltip.default()
     for ask in asks { take_refusals(mut all, room.make(given, ask).tip) }
     all.refused

@@ -72,7 +72,7 @@ priv fn add_knowledge(mut out: Vec<record.derive.Reads>) { for table in [record.
 /// Makes the card. It never fails: what cannot be told stands in `tip.refused`. It reads the file and asks scripts, and the card of an offer
 /// searches ways: milliseconds, on the cards' thread. 0 in a frame.
 pub fn RaidAsk.make(ask: RaidAsk, mut room: map.cards.CardRoom, given: map.cards.CardGiven) -> map.cards.Card needs { content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C64 } {
-    let _ = room.fill(given, ask.reads())
+    let _ = room.fill(given.on, given.kept, given.moment, ask.reads())
     room.scripts.tune(given)
     let tip = ask.written(mut room, given)
     // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
@@ -146,7 +146,7 @@ pub struct RaidKindButton { pub kind: u32, pub glyph: u32, pub is_enabled: bool 
 /// }
 /// ```
 pub fn RaidDetails.make(mut room: map.cards.CardRoom, given: map.cards.CardGiven, province: u32, targets: [OfferTarget]) -> RaidDetails needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
-    let _ = room.fill(given, RaidAsk.Offers([]).reads())
+    let _ = room.fill(given.on, given.kept, given.moment, RaidAsk.Offers([]).reads())
     room.scripts.tune(given)
     let pen = RaidPen { e: script.triggers.Evaluator.new(), voice: std.mem.replace(mut room.voice, map.cards.Voice.new()) }
     let header = worded(try map.cards.say(map.cards.texts_of(given.world.basis()), "MAP_ICON_RAID_TARGET_HEADER", []))

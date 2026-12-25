@@ -272,3 +272,31 @@ test "a list that changes in the hour of the pass decides nothing" {
 }
 
 test "the arrows of ways in the words of the game's files" { assert WayStyle.Retreat.name() == "retreatArrow" && WayStyle.FollowOrders.name() == "followOrdersArrow" && WayStyle.Move.name() == "moveArrow" }
+
+test "a card knows when the table of who rules the seas was read" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // Each of its tables takes the name in turn.
+        let (run, asked): (u32, u64) = (on.runs[0].directory.run, 0)
+        for place in 0..on.runs[0].directory.tables.len() {
+            let own = on.runs[0].directory.tables[place].table
+            let right = record.hour.sampling(on.runs[0].directory.tables[place], on.read_marks(on.runs[0], mut unpacker)?, 1_200, 1_000).last
+            on.runs[0].directory.tables[place].table = .Recorded(record.tables.Table.NavalSupremacy.id())
+            let moment = map.hour.Moment { at: record.file.RunHour { run, hour: 1_200 }, read_from: 1_000 }
+            let room = CardRoom.new()
+            let _ = room.fill(on, record.hour.Kept.nothing(), moment, [record.derive.Reads { table: .NavalSupremacy, columns: "" }])
+            on.runs[0].directory.tables[place].table = own
+            let .Some(held) = room.frame.table(.NavalSupremacy) else { continue }
+            if held.stand != .Complete || right is .None { continue }
+            assert held.sampled == right
+            asked += 1
+        }
+        assert asked > 0
+    }
+}
