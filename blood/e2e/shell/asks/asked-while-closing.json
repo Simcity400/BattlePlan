@@ -1,0 +1,56 @@
+{
+ "about": "A recording that is asked for while the app asks whether to close opens whatever the answer is: in the first window when it stays, in one of its own when it closes; a start that asks for no recording waits as well, and then only calls the first",
+ "from": ["acceptance.rs a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is", "acceptance.rs a_launch_while_the_running_one_closes_asks_again_until_it_is_taken"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"fresh": "stays"},
+  {"play": [2, {"app": {"Theme": {"Begin": {"base": null, "draft": {"id": "unsaved", "name": "unsaved", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "half": "Dark"}}}}, 2, {"app": {"Leave": "Close"}}, 2, {"say": "asking"}, "wait-input", {"snapshot": "question_stays"}, {"app": {"Leaving": "Stay"}}, 2, "wait-input", {"snapshot": "stays_first"}, {"app": {"Leave": "Close"}}, 2, {"app": {"Leaving": "Discard"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "asking"},
+  {"play": [2, {"snapshot": "stays_second"}, {"app": {"Leave": "Close"}}, 2], "beside": "second", "window": true, "size": "640x400", "with": ["--recording", "$(campaign)"], "so": []},
+  {"hears": "second", "error": "waiting for the BattlePlan already running on this data folder"},
+  {"nudge": "first"},
+  {"played": "second",
+   "so": [
+    "exit == 0"]},
+  {"nudge": "first"},
+  {"played": "first",
+   "so": [
+    "exit == 0",
+    "question_stays.app.leaving.state == 'asking' and not question_stays.app.campaigns"]},
+  {"check": [
+    "same_path(stays_first.app.campaigns[0].path, campaign) and not exists(run + '/stays_second.json')"]},
+  {"fresh": "goes"},
+  {"play": [2, {"app": {"Theme": {"Begin": {"base": null, "draft": {"id": "unsaved", "name": "unsaved", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "half": "Dark"}}}}, 2, {"app": {"Leave": "Close"}}, 2, {"say": "asking"}, "wait-input", {"snapshot": "question_goes"}, {"app": {"Leaving": "Discard"}}, 2, "wait-input", {"snapshot": "goes_first"}, {"app": {"Leave": "Close"}}, 2, {"app": {"Leaving": "Discard"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "asking"},
+  {"play": [2, {"snapshot": "goes_second"}, {"app": {"Leave": "Close"}}, 2], "beside": "second", "window": true, "size": "640x400", "with": ["--recording", "$(campaign)"], "so": []},
+  {"hears": "second", "error": "waiting for the BattlePlan already running on this data folder"},
+  {"nudge": "first"},
+  {"played": "second",
+   "so": [
+    "exit == 0"]},
+  {"nudge": "first"},
+  {"played": "first",
+   "so": [
+    "exit == 0",
+    "question_goes.app.leaving.state == 'asking' and not question_goes.app.campaigns"]},
+  {"check": [
+    "not exists(run + '/goes_first.json') and same_path(goes_second.app.campaigns[0].path, campaign)"]},
+  {"fresh": "raised"},
+  {"play": [2, {"app": {"Theme": {"Begin": {"base": null, "draft": {"id": "unsaved", "name": "unsaved", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "half": "Dark"}}}}, 2, {"app": {"Leave": "Close"}}, 2, {"say": "asking"}, "wait-input", {"snapshot": "question_raised"}, {"app": {"Leaving": "Stay"}}, 2, "wait-input", {"snapshot": "raised_first"}, {"app": {"Leave": "Close"}}, 2, {"app": {"Leaving": "Discard"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "asking"},
+  {"play": [2, {"snapshot": "raised_second"}, {"app": {"Leave": "Close"}}, 2], "beside": "second", "window": true, "size": "640x400", "so": []},
+  {"hears": "second", "error": "waiting for the BattlePlan already running on this data folder"},
+  {"nudge": "first"},
+  {"played": "second",
+   "so": [
+    "exit == 0"]},
+  {"nudge": "first"},
+  {"played": "first",
+   "so": [
+    "exit == 0",
+    "question_raised.app.leaving.state == 'asking' and not question_raised.app.campaigns"]},
+  {"check": [
+    "not raised_first.app.campaigns and not exists(run + '/raised_second.json')"]}
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "about": "The chooser of the header searches, is walked by the keyboard, tells two holders of one name apart and lists who ever owned a state",
+ "from": ["acceptance.rs the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country"],
+ "recordings": {"campaign": "player-alpha", "owners": "one-hour-owner"},
+ "steps": [
+  [["recording", "info", "$(campaign)"], "began = it.span.first.hour"],
+  {"pages": {"fixture": ["factories/country"]}},
+  {"play": [{"opened": "$(campaign)"}, [{"seek": "$(began + 4)"}, 2, "settle", 2], {"press": "Header Country: Choose Country"}, 2, {"snapshot": "vacant"}, {"key": "Escape"}, 2, [{"seek": "$(began + 3)"}, 2, "settle", 2], {"press": "Header Country: Bravo (ZZB#8)"}, 2, {"snapshot": "shared"}, {"text": "ZZB#7"}, 2, {"key": "Enter"}, 2, "settle", 2, {"snapshot": "other"}, [{"seek": "$(began + 2)"}, 2, "settle", 2], {"snapshot": "earlier"}, {"app": {"Header": [0, "Follow"]}}, [{"seek": "$(began + 0)"}, 2, "settle", 2], {"press": "Header Country: Bravo (ZZB)"}, 2, {"snapshot": "opened"}, {"text": "Al"}, 2, {"snapshot": "searched"}, {"key": "ArrowDown"}, 2, {"key": "Enter"}, 2, "settle", 2, {"snapshot": "picked"}, {"press": "Header Country: Alpha (ZZA)"}, 2, {"key": "Escape"}, 2],
+   "so": [
+    "country = lambda seen: widget(seen, 1).resolved.country",
+    "on(vacant, 'Charlie (ZZC)') and not on(vacant, 'Bravo (ZZB)')",
+    "on(shared, 'Alpha (ZZB#7)') and on(shared, 'Bravo (ZZB#8)') and country(shared) == {'Country': 'ZZB#8'}",
+    "on(other, 'Header Country: Alpha (ZZB#7)') and country(other) == {'Country': 'ZZB#7'}",
+    "on(earlier, 'Header Country: Charlie (ZZC)') and country(earlier) == {'Country': 'ZZC'}",
+    "on(opened, 'Find A Country') and not on(opened, 'Follow The Player') and on(opened, 'Alpha (ZZA)') and on(opened, 'Bravo (ZZB)')",
+    "on(searched, 'Alpha (ZZA)') and not on(searched, 'Bravo (ZZB)')",
+    "all(on(seen, 'Header Country: Alpha (ZZA)') and not on(seen, 'Find A Country') for seen in (picked, it))"]},
+  {"fresh": "owners"},
+  {"pages": {"fixture": ["factories/country"]}},
+  {"play": [{"opened": "$(owners)"}, [{"seek": 0}, 2, "settle", 2, {"press": "Header Country: Zedland (ZZA)"}, {"settled": "before"}, {"key": "Escape"}, 2], [{"seek": 2}, 2, "settle", 2, {"press": "Header Country: Zedland (ZZA)"}, {"settled": "after"}, {"key": "Escape"}, 2], {"app": {"Frames": {"Open": [1, "Countries"]}}}, {"settled": "chooser"}],
+   "so": [
+    "all(seen.app.playback.hour == hour and on(seen, 'Find A Country') and on(seen, 'Zedland (ZZA)') and not on(seen, 'Bexmark (ZZB)') for seen, hour in ((before, 0), (after, 2), (chooser, 2)))"]}
+ ]
+}

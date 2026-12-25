@@ -1,0 +1,13 @@
+{
+ "about": "A click of the system hits the control where it is drawn, also with a larger interface",
+ "from": ["acceptance.rs native_clicks_hit_the_drawn_control_at_a_larger_interface_scale"],
+ "drawn": true,
+ "steps": [
+  {"for": "percent", "in": [125, 150], "do": [
+    {"fresh": "$('scale' + str(percent))"},
+    {"check": ["scaled_up = changed(changed(defaults.settings, 'map.interface_scale', percent), 'appearance.motion', 'Reduced')"]},
+    {"play": [[{"app": {"Go": "Map"}}], 2, {"app": {"Settings": "$(scaled_up)"}}, 10, {"os-click": "Settings"}, 10, {"snapshot": "clicked"}, {"app": {"Leave": "Close"}}, 2], "window": true, "size": "1920x1080",
+     "so": [
+      "'Settings' in str(clicked.app.location)"]}]}
+ ]
+}

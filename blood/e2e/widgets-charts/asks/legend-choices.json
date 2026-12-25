@@ -1,0 +1,24 @@
+{
+ "about": "Every chart over time and every ring takes the choice of where its legend stands and of what is hidden, and shows itself with it",
+ "from": ["widgets_sweep.rs playback_time_charts_and_rings_accept_their_legend_selection"],
+ "recordings": {"campaign": "score"},
+ "steps": [
+  {"check": [
+    "rings = [view for view in defaults.placements if view.endswith('/ring')]",
+    "charts = [view for view, start_ in defaults.placements.items() if 'legend' in start_.options]",
+    "len(rings) > 5 and len(charts) > 20",
+    "views = sorted({*rings, *charts})",
+    "given = lambda view: {'hidden': {'Rows': ['first']}, **({'legend': {'Choice': 'bottom'}} if view in charts else {})}"]},
+  {"for": "first", "in": "$(range(0, len(views), 12))", "do": [
+    {"fresh": "from-$(first)"},
+    {"pages": {"chosen": "$([{'view': view, 'options': given(view)} for view in views[first:first + 12]])"}},
+    {"play": [{"opened": "$(campaign)"}, [[2, "settle", 60]]],
+     "so": [
+      "held = it.documents.layouts.pages[0].layouts[0].placements",
+      "[f'{each.view.kind}/{each.view.view}' for each in held] == views[first:first + 12]",
+      "all(each.options.hidden == {'Rows': ['first']} for each in held)",
+      "all(each.options.legend == {'Choice': 'bottom'} for each in held if f'{each.view.kind}/{each.view.view}' in charts)",
+      "all(not drawn.faults and drawn.body not in ('failed-retry', 'absent', 'loading', 'waiting') for drawn in it.dashboard.widgets)",
+      "notices(it) == []"]}]}
+ ]
+}

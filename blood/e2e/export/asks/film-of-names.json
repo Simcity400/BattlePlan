@@ -1,0 +1,42 @@
+{
+ "about": "A film of the map is the same file twice, its country names fade in while it draws back, and they stand as a single picture from there has them",
+ "from": ["export_map.rs a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade", "export_map.rs a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does"],
+ "folders": {"names": "map-world-names", "far_names": "map-world-far-names"},
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"check": ["world = names", "lettered = lambda texels: int((texels[:, :, :2].min(axis=2).astype(int) - texels[:, :, 2] > 30).sum())"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["session", "start", "map", "--size", "1280x720", "--scale", "1", "--idle", "30", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(world)/map.battleplan", "--hour", "0", "--timeout", "180"]],
+  [["app", "show", "map", "--timeout", "60"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.hour.hour == 0 and it.report.shown.stale is False and it.report.layersHour == 0",
+    "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
+    "now = it.report"]},
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--size", "640x360", "--framing", "0:32,32,60", "--framing", "1:32,32,300", "--session", "map", "--out", "$(run)/first.webp"], "it.frames > 15"],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--size", "640x360", "--framing", "0:32,32,60", "--framing", "1:32,32,300", "--session", "map", "--out", "$(run)/second.webp"], "it.frames > 15"],
+  {"check": ["raw(run + '/first.webp') == raw(run + '/second.webp')"]},
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--size", "640x360", "--framing", "0:32,32,60", "--framing", "1:32,32,300", "--session", "map", "--out", "$(run)/first.gif"], "it.frames > 15"],
+  {"check": [
+    "strongest = [int((texels[:, :, :2].min(axis=2).astype(int) - texels[:, :, 2]).max()) for _, texels in film(run + '/first.gif')]",
+    "strongest[0] < 40 and any(60 < each < 150 for each in strongest) and any(each > 180 for each in strongest)"]},
+  [["session", "stop", "map"]],
+  {"check": ["world = far_names"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["render", "$(world)/map.battleplan", "--target", "map", "--size", "640x360", "--data", "$(run)/profile", "--hour", "2", "--camera", "32,32,180", "--out", "$(run)/low.png"]],
+  [["render", "$(world)/map.battleplan", "--target", "map", "--size", "640x360", "--data", "$(run)/profile", "--hour", "2", "--camera", "32,32,300", "--out", "$(run)/far.png"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--size", "640x360", "--data", "$(run)/profile", "--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--framing", "0:32,32,180", "--framing", "1:32,32,300", "--out", "$(run)/out.gif"]],
+  {"check": [
+    "low = lettered(picture(run + '/low.png').texels)",
+    "far = lettered(picture(run + '/far.png').texels)",
+    "shown_letters = [lettered(texels) for _, texels in film(run + '/out.gif')]",
+    "low == 0 and far > 100",
+    "shown_letters[0] * 20 < far and any(each * 2 > far for each in shown_letters)"]}
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "about": "A campaign opens at its end the first time and where it was left the next; played at its end it starts over",
+ "from": ["acceptance.rs a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left", "acceptance.rs play_at_the_end_of_a_campaign_starts_it_over"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "waiting"}, {"press": "Play From Start"}, 1],
+   "so": [
+    "first = waiting.app.playback.first",
+    "last = waiting.app.playback.last",
+    "first < last and waiting.app.playback.hour == last and not on(waiting, 'Play')",
+    "it.app.playback.hour < last and it.app.playback.hour - first < (last - first) / 2",
+    "left = first + (last - first) // 2"]},
+  {"fresh": "again"},
+  {"play": [{"opened": "$(campaign)"}, {"seek": "$(left)"}, [2, "settle", 2], {"app": {"Campaign": [0, "Close"]}}, 2, "settle", 1, {"opened": "$(campaign)"}],
+   "so": [
+    "it.app.playback.hour == left"]}
+ ]
+}

@@ -1,0 +1,8 @@
+{
+ "about": "A hidden window has nothing left to do",
+ "from": ["acceptance.rs a_hidden_expired_deadline_returns_to_idle"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, 1, "hide", 240, {"snapshot": "hidden"}], "so": ["hidden.nextDue is None or hidden.nextDue > 0"]}
+ ]
+}

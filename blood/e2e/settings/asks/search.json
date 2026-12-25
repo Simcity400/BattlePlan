@@ -1,0 +1,18 @@
+{
+ "about": "The settings list their pages; their search keeps the keyboard, puts titles first, finds the parts of a row, and Enter opens the row",
+ "from": ["acceptance.rs settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section", "acceptance.rs settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part"],
+ "steps": [
+  {"play": [2, {"press": "Settings"}, 2, {"snapshot": "pages_listed"}, {"press": "About & Data"}, 2, {"snapshot": "about"}, [{"press": "Search Settings"}, 1], {"text": "f"}, 1, {"text": "o"}, 1, {"text": "g"}, 2, {"snapshot": "typed"}, {"key": "Enter"}, 2],
+   "so": [
+    "(focused(typed).label, focused(typed)['value']) == ('Search Settings', 'fog') and 'Fog Of War · Layers' in words(typed)",
+    "all(on(pages_listed, name) for name in ('Folders', 'Appearance', 'Map', 'Widgets', 'Key Bindings', 'About & Data'))",
+    "about.app.location == {'Settings': 'About'} and it.app.location == {'Settings': {'Map': 'Layers'}}"]},
+  {"play": [2, {"press": "Settings"}, 2, [[{"press": "Search Settings"}, 1], {"text": "country"}, 3, {"snapshot": "country"}, {"key": "Escape"}, 2], [[{"press": "Search Settings"}, 1], {"text": "rivers"}, 3, {"snapshot": "rivers"}, {"key": "Escape"}, 2], [[{"press": "Search Settings"}, 1], {"text": "graphics"}, 3, {"snapshot": "graphics"}, {"key": "Escape"}, 2], [[{"press": "Search Settings"}, 1], {"text": "zzzz"}, 3, {"snapshot": "zzzz"}, {"key": "Escape"}, 2], [{"press": "Search Settings"}, 1], {"text": "supply trains"}, 3, {"key": "Enter"}, 30, "settle", 4],
+   "so": [
+    "results = lambda seen: [text for text in words(seen) if ' · ' in text and not text.startswith('Map · ')]",
+    "results(country)[:2] == ['Country Names · Widgets', 'Country Colours · Widgets'] and 'Country Names · Layers' in results(country)",
+    "results(rivers) == ['Rivers · Layers'] and len(results(graphics)) > 5",
+    "results(zzzz) == [] and 'No Matching Settings' in words(zzzz)",
+    "it.app.location == {'Settings': {'Map': 'Layers'}} and on(it, 'Supply Trains')"]}
+ ]
+}

@@ -1,0 +1,26 @@
+{
+ "about": "The list of aircraft: open, searched, of the mods only, with nothing found",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2730,1300,300", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "click", "Fly"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "fly"},
+  ["app", "click", "Choose an aircraft"],
+  {"keep": "list"},
+  ["app", "click", "Vanilla"],
+  {"keep": "vanilla"},
+  ["app", "click", "All"],
+  ["app", "click", "Search aircraft"],
+  ["app", "type", "zzzz"],
+  {"keep": "nothing-found"},
+  ["app", "click", "Close the aircraft list"],
+  {"keep": "closed"}
+ ]
+}

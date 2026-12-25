@@ -1,0 +1,10 @@
+{
+ "about": "A session whose program was ended is listed as gone, and `stop` cleans up after it",
+ "from": ["agent_cli.rs a_crashed_session_is_listed_gone_and_cleaned_by_stop"],
+ "steps": [
+  [["session", "start", "crash-1"], "pid = it.pid", "folder = it.folder"],
+  {"crash": "$(pid)"},
+  {"until": ["session", "list", "crash-1"], "so": ["it.sessions[0].state == 'gone'"]},
+  [["session", "stop", "crash-1"], "it.cleaned == ['crash-1']", "not exists(folder)"]
+ ]
+}

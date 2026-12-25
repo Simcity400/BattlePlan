@@ -1,0 +1,23 @@
+{
+ "about": "The recorder's panel in its nine phases, with every question, notice and refusal, both lists, the menu of a recording and all states of an update: what it says and what it doesn't say, as each case in cases/panel.json has it from recorder-app/src/{view,words}.rs. Pictures are compared by A8 with the same cases. The Rust program draws it only in A8's build, whose file --program names",
+ "from": [],
+ "only": "windows",
+ "ours": true,
+ "steps": [
+  {"check": [
+    "path = repository + '/blood/e2e/recorder-panel/cases/panel.json'",
+    "cases = read_json(path)"]},
+  {"run": ["dev", "panel", "$(path)", "--out", "$(run)/panel"], "of": "battleplan-recorder",
+   "so": [
+    "exit == 0 and parsed(out).result.drawn == len(cases)"]},
+  {"for": "case", "in": "$(cases)", "do": [
+    {"check": [
+      "drawn_ = read_json(f'{run}/panel/{case.name}.json')",
+      "said_ = ' | '.join(f\"{node.name} {node['value'] or ''}\" for node in drawn_.nodes)",
+      "(case.name, [word for word in case.says if word not in said_], [word for word in case['not'] or [] if word in said_]) == (case.name, [], [])",
+      "size_of(f'{run}/panel/{case.name}.png') == [drawn_.width, drawn_.height]",
+      "all(node.name.strip() for node in drawn_.nodes if node.role in ('button', 'switch', 'radioButton'))"]}]},
+  {"check": [
+    "len({raw(f'{run}/panel/{case.name}.png') for case in cases}) == len(cases)"]}
+ ]
+}

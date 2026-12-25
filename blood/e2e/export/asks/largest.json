@@ -1,0 +1,17 @@
+{
+ "about": "A size past 2160p is refused by its name, standing or lying, and 2160p is drawn, also between two hours",
+ "from": ["export_job.rs a_size_past_2160p_is_refused_by_name_on_the_command_line_and_2160p_is_taken"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}], "beta": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 8]}]}},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "1", "--to", "9", "--data", "$(run)/data", "--out", "$(run)/a.mp4", "--size", "4096x2160"],
+    "fails *",
+    "'Sizes go up to 2160p (3840 × 2160)' in error.message"],
+  [["render", "$(campaign)", "--target", "page:alpha", "--hour", "1", "--data", "$(run)/data", "--out", "$(run)/a.png", "--size", "2160x4096"],
+    "fails *",
+    "'Sizes go up to 2160p (3840 × 2160)' in error.message"],
+  [["render", "$(campaign)", "--target", "page:alpha", "--hour", "3.5", "--data", "$(run)/data", "--out", "$(run)/a.png", "--size", "3840x2160"], "it.size == [3840, 2160]"],
+  {"check": ["picture(run + '/a.png').size == [3840, 2160]", "not exists(run + '/a.mp4')"]}
+ ]
+}

@@ -1,0 +1,29 @@
+{
+ "about": "The same page in every kind of look: no transparency, raw country colours, another size of text, word wrap",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "page:economy", "--timeout", "120"],
+  {"keep": "usual"},
+  ["app", "settings", "--set", "appearance.transparency=Off"],
+  {"keep": "appearance-transparency"},
+  ["app", "settings", "--set", "appearance.transparency=default"],
+  ["app", "settings", "--set", "appearance.country_colours=Raw"],
+  {"keep": "appearance-country-colours"},
+  ["app", "settings", "--set", "appearance.country_colours=default"],
+  ["app", "settings", "--set", "appearance.colour_saturation=50"],
+  {"keep": "appearance-colour-saturation"},
+  ["app", "settings", "--set", "appearance.colour_saturation=default"],
+  ["app", "settings", "--set", "typography.size=20"],
+  {"keep": "typography-size"},
+  ["app", "settings", "--set", "typography.size=default"],
+  ["app", "settings", "--set", "widgets.footers=off"],
+  {"keep": "widgets-footers"},
+  ["app", "settings", "--set", "widgets.footers=default"],
+  ["app", "settings", "--set", "map.interface_scale=150"],
+  {"keep": "map-interface-scale"},
+  ["app", "settings", "--set", "map.interface_scale=default"]
+ ]
+}

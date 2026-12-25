@@ -1,0 +1,14 @@
+{
+ "about": "Pointing into a widget shows a card with a title and rows from its data",
+ "from": ["acceptance.rs hovering_a_widget_draws_its_tooltip_from_the_data"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3], "points": true, "so": ["spots = [at(drawn.shown, 0.5, 0.3) for drawn in it.dashboard.widgets]"]},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3, "$*([step for place, spot in enumerate(spots) for step in ({'wheel': [*spot, 0.0]}, 2, {'snapshot': 'point' + str(place)})])"], "points": true,
+   "so": [
+    "found_at = [seen for seen in [read_json(f'{run}/point{place}.json') for place in range(len(spots))] if seen.tooltips]",
+    "len(found_at) > 0",
+    "on(found_at[0], found_at[0].tooltips[0].title) and len(found_at[0].tooltips[0].rows) > 0"]}
+ ]
+}

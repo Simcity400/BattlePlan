@@ -1,0 +1,14 @@
+{
+ "about": "Without the game's own speeds in the recording the map's steps carry an amber dot, and those of the pages none",
+ "from": ["acceptance.rs a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_an_amber_dot"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, 3, [{"snapshot": "on_page"}, {"shot": "on_page"}], [{"app": {"Go": "Map"}}], 3, "settle", 3, [{"snapshot": "on_map"}, {"shot": "on_map"}]],
+   "so": [
+    "corner = lambda seen: scaled(seen, box(seen, 'Speed'))",
+    "dot = lambda name, place: [int(part) for part in picture(run + '/' + name + '.png').texels[int(place[1] + 3), int(place[2] - 3)][:3]]",
+    "amber = lambda dot: dot[0] > dot[1] > dot[2] and dot[0] - dot[2] > 80",
+    "node(on_map, 'Speed')['value'] == 'Map Speed 3, 1 week/s' and amber(dot('on_map', corner(on_map)))",
+    "node(on_page, 'Speed')['value'] == 'Page Speed 1, 1 day/s' and not amber(dot('on_page', corner(on_page)))"]}
+ ]
+}
