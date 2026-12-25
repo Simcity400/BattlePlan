@@ -1,11 +1,15 @@
-/// The orders layer. Unit M13 writes it.
+/// The battle plans on the map (crates/viewer-layers-forces/src/orders.rs). What they are and how they are worked out is M18's
+/// (`map.cards.plans`); the layer holds them.
 namespace map.layers.forces
 
-/// What it makes of an hour.
+/// The plans of an hour.
 pub struct Orders {}
 
 pub fn Orders.nothing() -> Orders { Orders {} }
 
+/// Works the hour out from the start. It asks whether plans of allies are shown, and does not ask for the camera.
+///
+/// A frame: the orders of the countries whose plans are shown. Limit 0.4 ms of one thread for the busiest country.
 pub fn Orders.build(mut out: Orders, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
 /// What the report of the map says about it.

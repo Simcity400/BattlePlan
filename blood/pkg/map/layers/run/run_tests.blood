@@ -40,7 +40,7 @@ test "a camera reads for the layers that it can see" {
     // The recorded player's battle plans are on by default, and so are the raids' icons.
     assert names("default", 1800.0f32) == "viewer, political, scripts at the head, radar, snow, orders, naval, names"
     assert names("default", 1200.0f32) == "viewer, political, vision, scripts at the head, radar, weather, snow, orders, naval, engagements, land_markers, naval_markers, names"
-    assert names("default", 250.0f32) == "viewer, political, vision, scripts at the head, intel, radar, weather, snow, strikes, map_text, aircraft, units, orders, buildings, naval, engagements, relations, counters, land_markers, naval_markers, base_counters, gun_counters, rails, trains, labels"
+    assert names("default", 250.0f32) == "viewer, political, vision, scripts at the head, intel, radar, weather, snow, strikes, map_text, aircraft, orders, buildings, naval, engagements, relations, counters, land_markers, naval_markers, base_counters, gun_counters, rails, trains, labels"
     assert names("resistance", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, occupation_marks, names"
     assert names("operatives", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, intel icons, names"
     // A camera that glides down shows what it will need there.

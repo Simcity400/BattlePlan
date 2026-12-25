@@ -187,9 +187,11 @@ fn Layers.put_lines(layers: Layers, notes: [Notes], mut lines: Vec<str>) {
     }
 }
 
-/// Why a layer shows nothing. The vision tells what kept it from knowing whose it is.
+/// Why a layer shows nothing. The vision tells what kept it from knowing whose it is. The political map has its seas also at an hour without
+/// countries, so what it refuses stands in its result.
 priv fn Layers.refusal_of(layers: Layers, layer: Layer) -> Option<str> {
     if layer == .Vision && layers.slot(.Viewer) is .Some(viewer) && viewer.fault is .Some(why) { return .Some(why.why.clone()) }
+    if layer == .Political && layers.is_drawn(layer) && layers.slot(layer) is .Some(drawn) && drawn.out.political[0].refused is .Some(why) { return .Some(why.clone()) }
     if layers.slot(layer) is .Some(slot) && slot.fault is .Some(why) { .Some(why.why.clone()) } else { .None }
 }
 
