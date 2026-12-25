@@ -14,20 +14,12 @@ priv const LAUNCH_KIND: u64 = 0x49_0000
 
 /// A sorted map of kinds of equipment and how many of each a raid needs, as the game's tree: each hangs right of the last.
 fn Made.equipment_map(mut made: Made, at: u64, head: u64, entries: [(u64, i32)]) {
-    let first = if entries.len() == 0 { head } else { head + 0x40 }
-    made.u64(at, head)
-    made.u64(at + 8, entries.len())
-    made.zeros(head, 0x40)
-    made.u64(head + engine.memory.TreeNode.LEFT.offset, first)
-    made.u8(head + engine.memory.TreeNode.NIL.offset, 1)
+    let nodes = [head + 0x40 * (i + 1) for i in 0..entries.len()]
+    for (word_at, word) in engine.memory.made_row(at, head, nodes) { made.u64(word_at, word) }
     for i in 0..entries.len() {
-        let node = head + 0x40 * (i + 1)
-        made.zeros(node, 0x40)
-        made.u64(node + engine.memory.TreeNode.LEFT.offset, head)
-        made.u64(node + engine.memory.TreeNode.PARENT.offset, if i == 0 { head } else { node - 0x40 })
-        made.u64(node + engine.memory.TreeNode.RIGHT.offset, if i + 1 == entries.len() { head } else { node + 0x40 })
-        made.u64(node + engine.world.RaidDatabase.NODE_EQUIPMENT.offset, entries[i].0)
-        made.i32(node + engine.world.RaidDatabase.NODE_AMOUNT.offset, entries[i].1)
+        made.zeros(nodes[i] + engine.memory.TreeNode.PAYLOAD.offset, 0x20)
+        made.u64(nodes[i] + engine.world.RaidDatabase.NODE_EQUIPMENT.offset, entries[i].0)
+        made.i32(nodes[i] + engine.world.RaidDatabase.NODE_AMOUNT.offset, entries[i].1)
     }
 }
 priv fn Made.raid_types(mut made: Made, maps: [Vec<(u64, i32)>]) {

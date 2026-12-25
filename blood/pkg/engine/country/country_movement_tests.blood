@@ -39,13 +39,15 @@ test "war comes before friendship, and a subject is a friend" {
 
 test "a supply table keeps signed numbers and refuses what it cannot follow" {
     let made = Made.new(0, 0x1000)
-    made.put_64(0x128, 0x200)
-    made.put_8(0x138, 2)
+    made.put_64(0x100 + engine.parts.RailAnchorSelector.BUCKETS.offset, 0x200)
+    made.put_8(0x100 + engine.parts.RailAnchorSelector.MAX_PROBE.offset, 2)
+    made.put_64(0x180 + SupplyOwner.DATA.offset, 0x200)
+    made.put_8(0x180 + SupplyOwner.MAX_DISTANCE.offset, 2)
     made.put_8(0x204, 1)
     made.put_32(0x208, 77)
     made.put_i64(0x210, -3)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
-        let table = supply_table(object(0x100), true)?
+        let table = hub_table(0x100)?
         assert SupplyTable.number_of(table, 77)? == .Some(-3)
         assert SupplyTable.number_of(table, 78)? == .None
     }
@@ -53,22 +55,22 @@ test "a supply table keeps signed numbers and refuses what it cannot follow" {
     made.put_32(0x220, 78)
     made.put_i64(0x228, std.i64.MAX)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
-        let table = supply_table(object(0x100), true)?
+        let table = hub_table(0x100)?
         assert SupplyTable.number_of(table, 78)? == .Some(std.i64.MAX)
     }
     provide { engine.memory.Memory.Recorded(made.until(0x229).image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
-        let table = supply_table(object(0x100), true)?
+        let table = hub_table(0x100)?
         assert why(try SupplyTable.number_of(table, 78)) == UNREADABLE
     }
     made.put_8(0x200, 1)
     made.put_32(0x204, 77)
     made.put_i32(0x208, -1)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
-        let table = supply_table(object(0x100), false)?
+        let table = reach_table(0x180)?
         assert SupplyTable.number_of(table, 77)? == .Some(-1)
     }
-    made.put_i32(0x134, -1)
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } { assert why(try supply_table(object(0x100), false)) == "movement supply hash header invalid" }
+    made.put_i32(0x180 + SupplyOwner.MASK.offset, -1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } { assert why(try reach_table(0x180)) == "movement supply hash header invalid" }
 }
 
 priv fn crossing(made: Made, target: u32) -> Result<Option<i64>, engine.memory.Refused> {
@@ -122,13 +124,13 @@ test "an area is supplied through a hub that the country's supply reaches" {
     made.put_64(0x1_b080, companion)
     // The table of hubs has province 1 with -1, the country's table reaches it.
     made.put_64(0x1000 + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, 0x1_c000)
-    made.put_64(0x1_c028, 0x1_d000)
-    made.put_8(0x1_c038, 1)
+    made.put_64(0x1_c000 + engine.parts.RailAnchorSelector.BUCKETS.offset, 0x1_d000)
+    made.put_8(0x1_c000 + engine.parts.RailAnchorSelector.MAX_PROBE.offset, 1)
     made.put_8(0x1_d004, 1)
     made.put_32(0x1_d008, 1)
     made.put_i64(0x1_d010, -1)
-    made.put_64(companion + 0x28, 0x1_e000)
-    made.put_8(companion + 0x38, 1)
+    made.put_64(companion + SupplyOwner.DATA.offset, 0x1_e000)
+    made.put_8(companion + SupplyOwner.MAX_DISTANCE.offset, 1)
     made.put_8(0x1_e000, 1)
     made.put_32(0x1_e004, 1)
     assert supplied(made, 0)? && supplied(made, 0x1_1000)?

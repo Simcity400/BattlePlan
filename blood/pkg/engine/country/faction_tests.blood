@@ -22,9 +22,7 @@ priv fn name_it(mut made: Made, faction: u64, name: [u8]) {
         made.put_text(at, name)
         return
     }
-    made.put_64(at, HEAP)
-    made.put_64(at + 16, name.len())
-    made.put_64(at + 24, name.len())
+    made.put(at, engine.memory.made_text(at, HEAP, name))
     made.put(HEAP, name)
     made.put_8(HEAP + name.len(), 0)
 }
@@ -102,12 +100,12 @@ test "a long name with any bytes is whole" {
 test "a name that is not one refuses the names, but the factions behind it are still met" {
     let text = ALLIES + Faction.NAME.offset
     let unended = factions()
-    unended.put_8(text + 4, 33)
+    unended.put_8(unended.text_at(text) + 4, 33)
     let nowhere = factions()
     name_it(mut nowhere, ALLIES, Vec.filled(256, 120u8))
     for (made, reason) in [
-        (factions().with_64(text + 16, 16), "faction name header invalid")
-        (factions().with_64(text + 24, 14), "faction name header invalid")
+        (factions().with_64(text + engine.memory.Text.LENGTH.offset, 16), "faction name header invalid")
+        (nowhere.with_64(text + engine.memory.Text.CAPACITY.offset, 14), "faction name header invalid")
         (unended, "faction name terminator unreadable or invalid")
         (nowhere.with_64(text, 0), "faction name pointer unreadable or null")
     ] {
@@ -217,9 +215,7 @@ priv fn advisors() -> Made {
     for advisor in [0xd000u64, 0xd200] { made.put_table(advisor, engine.equipment.Advisor.VTABLE_RVA) }
     made.put_text(0xd000 + engine.equipment.Advisor.IDEA_TOKEN.offset, b"GER_theorist")
     let long = 0xd200 + engine.equipment.Advisor.IDEA_TOKEN.offset
-    made.put_64(long, 0xe000)
-    made.put_64(long + 16, SPYMASTER.len())
-    made.put_64(long + 24, 31)
+    made.put(long, engine.memory.made_text(long, 0xe000, SPYMASTER))
     made.put(0xe000, SPYMASTER)
     made
 }

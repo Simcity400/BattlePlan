@@ -57,15 +57,9 @@ pub fn Made.definitions(mut made: Made, keys: [u32]) {
 /// A text of the game. More than 15 bytes lie at `far`.
 pub fn Made.text(mut made: Made, at: u64, far: u64, text: str) { made.text_bytes(at, far, std.bytes.of_str(text)) }
 pub fn Made.text_bytes(mut made: Made, at: u64, far: u64, text: [u8]) {
-    made.zeros(at, 32)
-    made.u64(at + 0x10, text.len())
-    if text.len() <= 15 {
-        made.bytes(at, text)
-        made.u64(at + 0x18, 15)
-        return
-    }
-    made.u64(at, far)
-    made.u64(at + 0x18, text.len())
+    let is_short = text.len() <= 15
+    made.bytes(at, engine.memory.made_text(at, if is_short { 0 } else { far }, text))
+    if is_short { return }
     made.bytes(far, text)
     made.u8(far + text.len(), 0)
 }

@@ -1,0 +1,20 @@
+/// The recorder at the clock of the Windows taskbar, and the helper that it starts of itself (`recorder.session.HELPER`).
+Package {
+    name: "battleplan_recorder"
+    entry: "battleplan_recorder.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "update", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tray", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

@@ -52,8 +52,8 @@ fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
 /// Leads the sweep through the scenes, with the hours that it asks for in between.
 fn find_in(scenes: [Scene], through: i32) -> EquipmentLosses {
     let first = scenes[0].hour
-    let past = facts.sweep.Past.starting(tables_of(scenes[0]))
     let sweep = LossSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, tables_of(scenes[0]))
     for at in 0..scenes.len() {
         let until = if at + 1 < scenes.len() { scenes[at + 1].hour } else { through + 1 }
         let hour = scenes[at].hour

@@ -1,0 +1,151 @@
+/// The recorder's end of its helper: starts it, gives it orders and hears what it says. Everything that reads content or recordings happens
+/// over there, so that a trap ends the helper and not the recorder.
+namespace recorder.session
+
+/// It belongs to one task. It has to be closed or broken off.
+linear struct Helper { priv child: std.sys.IoChild, priv came: std.bytes.Bytes }
+
+/// What was heard.
+enum Word {
+    Said(News)
+    /// Nothing for so long.
+    Quiet
+    /// The helper has ended, for this reason.
+    Gone(str)
+}
+
+fn Helper.start() -> Helper needs { System } fails { publish.Failed } {
+    let program = std.sys.Process.self_path() catch { refused => fail failed("the recorder's own program can't be found: ${refused.kind.message()}") }
+    // A process group of its own: Ctrl+C in a console is meant for the recorder, which then lets the helper finish.
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let command = std.sys.Command { program, args: [HELPER], cwd: "", stdout: .Capture, stderr: .Inherit, timeout_ns: 0 }
+    let child = std.sys.spawn_io(command, options) catch { refused => fail failed("the recorder's helper could not be started: ${refused.kind.message()}") }
+    Helper { child: move child, came: std.bytes.Bytes.new() }
+}
+
+fn Helper.pid(helper: Helper) -> u32 { helper.child.pid() }
+/// False when it has ended. That is told by the next `hear`, too.
+fn Helper.tell(mut helper: Helper, order: Order) -> bool { (try helper.child.write_all(std.bytes.of_str(order_line(order)))).is_ok() }
+
+/// The next word, or none within so many nanoseconds. Lines for the log are written on.
+fn Helper.hear(mut helper: Helper, within: u64) -> Word needs { std.sys.Clock, std.sys.Stdio } {
+    let until = std.sys.Clock.now().saturating_add(within)
+    loop {
+        while take_line(mut helper.came) is .Some(line) {
+            if news_in(line) is .Some(news) { return .Said(news) }
+            say(line)
+        }
+        let left = until.saturating_sub(std.sys.Clock.now())
+        let read = try helper.child.read_stdout_within(mut helper.came, left)
+        match read {
+            .Ok(count) => if count == 0 { return .Gone(helper.how_it_ended()) }
+            .Err(refused) => {
+                if refused.kind is .TimedOut { return .Quiet }
+                return .Gone(helper.how_it_ended())
+            }
+        }
+    }
+}
+/// Waits for a word as long as the helper lives.
+fn Helper.wait(mut helper: Helper) -> Word needs { std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let word = helper.hear(60 * SECOND)
+        if !(word is .Quiet) { return word }
+    }
+}
+priv fn Helper.how_it_ended(mut helper: Helper) -> str {
+    let ended = try helper.child.wait_within(5 * SECOND)
+    match ended {
+        .Ok(.Some(.Code { code })) => "the recorder's helper ended with code $code"
+        .Ok(.Some(_)) => "the recorder's helper was ended"
+        .Ok(.None) => "the recorder's helper closed its output"
+        .Err(refused) => "the recorder's helper is gone: ${refused.kind.message()}"
+    }
+}
+
+/// Lets it end by itself: its input is closed, and it has nothing left to do.
+fn Helper.close(move helper: Helper) needs { System } {
+    let Helper { child, .. } = move helper
+    child.close_stdin()
+    let ended = try child.wait_within(60 * SECOND)
+    if ended is .Ok(.Some(_)) { let _ = try child.close_exit() } else { child.abort() }
+}
+/// Ends it at once. Only while it writes nothing that would have to be cleared away.
+fn Helper.abort(move helper: Helper) needs { System } {
+    let Helper { child, .. } = move helper
+    child.abort()
+}
+
+/// A helper where there may be none, as a list with at most one: the compiler lets nobody put what has to be closed back into a field
+/// that is an `Option`.
+fn one_helper(move helper: Helper) -> Vec<Helper> {
+    let held = Vec.new_linear<Helper>()
+    held.push_linear(move helper)
+    held
+}
+fn close_helpers(move held: Vec<Helper>) needs { System } { held.drain_with({ move helper => helper.close() }) }
+
+/// One order in a helper of its own, for what is done now and then. What it says before its answer goes to `heard`; false there ends it.
+fn ask_once(order: Order) -> News needs { System } fails { publish.Failed } {
+    let helper = Helper.start()?
+    let _ = helper.tell(order)
+    let word = helper.wait()
+    helper.close()
+    match word {
+        .Said(news) => news
+        .Gone(why) => fail failed(why)
+        .Quiet => fail failed("the recorder's helper said nothing")
+    }
+}
+
+/// On Linux the folder of the game and the player's folder of it that the user chose in BattlePlan, which says them when it starts the recorder
+/// (`recorder.native.start`): the shared folders have no place for the first, and the second goes behind theirs.
+pub const GAME_VARIABLE: str = "BATTLEPLAN_GAME_DIR"
+pub const USER_VARIABLE: str = "BATTLEPLAN_USER_DIR"
+priv fn chosen(variable: str) -> Option<str> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return .None }
+    let folder = std.sys.Env.var(variable)?
+    if game.text.is_absolute_path(folder) { .Some(folder) } else { .None }
+}
+/// The chosen folder, if it is one of the native game.
+fn chosen_game() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let folder = chosen(GAME_VARIABLE)?
+    if publish.games.is_native_game(folder) { .Some(folder) } else { .None }
+}
+pub fn chosen_user() -> Option<str> needs { std.sys.Env } { chosen(USER_VARIABLE) }
+/// Where the game lies, and the player's folder of it, when nobody has named another: as BattlePlan said them, else as the system knows them. For a tool that
+/// reads the game's files, whichever game that is.
+pub fn usual_game() -> str needs { publish.games.Searching } fails { publish.Failed } { if chosen(GAME_VARIABLE) is .Some(folder) { folder.clone() } else { publish.games.game_folder()? } }
+pub fn usual_user() -> str needs { publish.games.Searching } fails { publish.Failed } { if chosen_user() is .Some(folder) { folder.clone() } else { publish.games.user_folder()? } }
+
+/// The installation of the game by the shared folders and by what Steam told Windows. Names are worked out
+/// with these, so another answer means that they may be other ones. Some file reads: once for a listing and not for a row.
+pub fn installation(folders: sys.process.Folders) -> content.layers.ResolveOptions needs { System } fails { publish.Failed } {
+    let store = record.settings.FolderStore.of(folders) catch { none => fail failed("the shared folders could not be located: ${none.why}") }
+    // Looked at without the lock and without taking anything over: whoever changes the folders does that.
+    let shared = store.peek() catch { refused => fail failed("the shared folders could not be read: ${refused.why}") }
+    let user_dir = if shared.user is .Some(folder) { folder.clone() } else { usual_user()? }
+    let game_dir = if chosen_game() is .Some(folder) { folder.clone() } else { publish.games.game_folder() catch { _ => fail failed("Steam lists no the game installation") } }
+    content.layers.ResolveOptions { game_dir, user_dir, cache_dir: cache_dir(folders)? }
+}
+/// Where the recorder keeps what it can make again.
+fn cache_dir(folders: sys.process.Folders) -> str needs { std.sys.Env } fails { publish.Failed } {
+    record.settings.recorder_cache(folders, std.sys.Env.var(record.settings.CACHE_VARIABLE)) catch { none => fail failed(none.why) }
+}
+fn settings_path(folders: sys.process.Folders) -> str fails { publish.Failed } { record.settings.recorder_settings_path(folders) catch { none => fail failed(none.why) } }
+
+/// The installation, looked up again only when the shared folders have changed or after half a minute, as the Rust app does.
+struct KnownInstallation { stamp: Option<record.settings.FolderStamp>, at: u64, found: Option<Installation> }
+fn KnownInstallation.nothing() -> KnownInstallation { KnownInstallation { stamp: .None, at: 0, found: .None } }
+priv const INSTALLATION_HOLDS: u64 = 30 * SECOND
+fn KnownInstallation.get(mut known: KnownInstallation, folders: sys.process.Folders) -> Installation needs { System } {
+    let store = try record.settings.FolderStore.of(folders)
+    let stamp: Option<record.settings.FolderStamp> = if store is .Ok(store) { store.stamp() } else { .None }
+    let now = std.sys.Clock.now()
+    if known.found is .Some(found) && known.stamp == stamp && now.saturating_sub(known.at) < INSTALLATION_HOLDS { return found.clone() }
+    let found = Installation.of(try installation(folders))
+    known.stamp = stamp
+    known.at = now
+    known.found = .Some(found.clone())
+    found
+}

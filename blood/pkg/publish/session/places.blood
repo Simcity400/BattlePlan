@@ -1,0 +1,223 @@
+/// Where a session keeps its files, and where the recordings of its campaigns are. A session is a folder with one folder for each
+/// campaign, which holds the journal and the spool; a recording lies in the recordings' folder, or in `.unsaved` below it until
+/// somebody saves it. The names and the bytes of these files are the Rust app's.
+namespace publish.session
+
+/// The folder of a session, and the folder that its recordings go to.
+@derive(Eq)
+pub struct Places { pub session: str, pub recordings: str }
+
+fn Places.campaign(places: Places, campaign: str) -> str { game.text.join_path(places.session, campaign) }
+
+/// Beside the campaigns' folders: how often a recorder took the session over from another one.
+pub const RESTARTS_FILE: str = "recorder-restarts.json"
+/// Beside them as well: every load that the journals told of.
+const LOADS_FILE: str = "loads.json"
+/// What the recorder gave the collector to know.
+const COLLECTOR_FILE: str = "bin/collector.json"
+/// What an older recorder left in a campaign's folder.
+const STATE_FILE: str = "recording.state"
+
+/// Which record says that a session is over.
+@derive(Copy, Eq)
+pub enum SessionEnd {
+    /// Everything of it is in recordings.
+    Completed
+    /// Hours of it wait to be saved.
+    Waiting
+}
+
+/// `completed.json` or `waiting.json`.
+pub fn SessionEnd.file_name(ended: SessionEnd) -> str { match ended { .Completed => "completed.json", .Waiting => "waiting.json" } }
+
+/// Writes that record, after every discard that was noted has been carried out.
+pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
+    reconcile_session(places)?
+    write_json(game.text.join_path(places.session, ended.file_name()), value)?
+}
+
+/// A sentence for the log, which begins with what it is about.
+fn failure(path: str, why: str) -> publish.Failed { publish.Failed { why: "$path: $why" } }
+
+/// The same about a file that the system refused, in its own words.
+fn refused(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failure(path, sys.files.why_unreadable(path) ?? std.text.show(error)) }
+
+/// Whether it is a file, or leads to one.
+fn is_file(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(there) && there.kind == .File }
+
+/// The file's bytes, or nothing when it isn't there.
+fn read_if_there(path: str) -> Option<Vec<u8>> needs { publish.Outside } fails { publish.Failed } {
+    let read = try std.sys.Fs.read(path)
+    match read {
+        .Ok(bytes) => .Some(bytes)
+        .Err(error) => {
+            if error.kind == .NotFound { return .None }
+            fail refused(path, error)
+        }
+    }
+}
+
+/// What a JSON file holds, or nothing when it can't be read for any reason.
+fn read_json_if_whole(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    (try game.json.read(bytes)).ok()
+}
+
+/// A line of the recorder's report, and one about something that went wrong.
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
+fn warn(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Puts a JSON file in the place of another, whole and on the disk. The keys are sorted, as `serde_json` writes them.
+pub fn write_json(path: str, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
+    let out = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(value, std.json.PrettyOptions { indent: 2, max_output: 0 }, mut out)
+    let _ = record.settings.replace_at(sys.places.stage_path(path), path, out.view_of()) catch { why => fail failure(path, why.why) }
+}
+
+/// The recording of a campaign, saved or not. Two are refused, one here and one there: nobody could say which goes on.
+pub fn locate(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    let unsaved = record.settings.unsaved_recording(recordings, campaign) catch { why => fail failure(recordings, why.why) }
+    let saved = record.settings.recording_of(recordings, campaign) catch { why => fail failure(recordings, why.why) }
+    if unsaved is .Some(waiting) && saved is .Some(own) { fail failure(own, "a recording of this campaign is here while hours of it wait in $waiting; move one of them away") }
+    if unsaved.is_some() { unsaved } else { saved }
+}
+
+/// Whether a path lies in the folder of recordings that wait to be saved. Only the folder's name is asked: the same path may be written
+/// with other strokes between its parts, as somebody types it who ends the recordings' folder with one.
+pub fn is_unsaved_recording(path: str) -> bool {
+    let .Some(folder) = game.text.parent_path(path) else { return false }
+    game.text.path_name(folder) == record.settings.unsaved_folder("")
+}
+
+/// The names of the folders in a session's folder.
+priv fn folders_in(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
+    let entries = std.sys.Fs.list(session) catch { error => fail refused(session, error) }
+    let names: Vec<str> = [entry.name.clone() for entry in entries if entry.kind == .Dir]
+    names.sort()
+    names
+}
+
+/// The campaigns whose journal still holds something, by name.
+pub fn journal_campaigns(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
+    let campaigns: Vec<str> = []
+    for name in folders_in(session)? {
+        let folder = game.text.join_path(session, name)
+        let held = record.journal.segments(folder) catch { error => fail refused(folder, error) }
+        if !held.is_empty() { campaigns.push(name.clone()) }
+    }
+    campaigns
+}
+
+/// The same, and those whose recording is still being written though the journal is gone.
+pub fn written_campaigns(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
+    let campaigns = journal_campaigns(session)?
+    for name in campaigns_being_written(session)? { if !campaigns.contains(name) { campaigns.push(name.clone()) } }
+    campaigns.sort()
+    campaigns
+}
+
+/// Those with a note of the recording that is being written, by name.
+fn campaigns_being_written(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { [name.clone() for name in folders_in(session)? if is_file(game.text.join_path(game.text.join_path(session, name), WRITING_FILE))] }
+
+/// The name of the file without its extension.
+fn stem_of(path: str) -> str {
+    let name = game.text.path_name(path)
+    let at = name.len()
+    while at > 1 {
+        at -= 1
+        if name.byte(at) == '.' { return "${name[..at]}" }
+    }
+    name
+}
+
+/// By what recordings name a session's journals.
+fn source_of(session: str) -> str fails { publish.Failed } {
+    let name = game.text.path_name(session)
+    if name == "" { fail failure(session, "session folder has no name") }
+    name
+}
+
+/// The spool's segments of a campaign, but the last one unless `all`, go once their hours are in the recording.
+fn trim_spool(folder: str, all: bool) needs { publish.Outside } {
+    let .Ok(files) = try record.spool.segment_files(folder) else { return }
+    for at in 0..files.len() { if all || at + 1 < files.len() { let _ = try std.sys.Fs.remove(files[at].path) } }
+}
+
+priv const RESTART_NOTE: str = "the recorder restarted: "
+
+/// Whether a recovery note only says that another recorder took the session over. Nothing was lost then.
+pub fn is_restart(note: record.records.RecoveryNote) -> bool { note.reason.starts_with(RESTART_NOTE) }
+
+/// What the recording of a campaign has to say of recorders that took the session over.
+fn restart_reasons(session: str, campaign: str) -> Vec<str> needs { publish.Outside } {
+    let path = game.text.join_path(session, RESTARTS_FILE)
+    let read = try std.sys.Fs.read(path)
+    let bytes = match read {
+        .Ok(bytes) => bytes
+        .Err(error) => {
+            if error.kind != .NotFound { warn("$path: the recorder restarts are not noted: ${sys.files.why_unreadable(path) ?? std.text.show(error)}") }
+            return []
+        }
+    }
+    let value = try game.json.read(bytes)
+    let restarts = match value {
+        .Ok(held) => held
+        .Err(unread) => {
+            warn("$path: the recorder restarts are not noted: ${unread.text()}")
+            return []
+        }
+    }
+    let reasons: Vec<str> = []
+    if restarts is .List { items } {
+        for place in 0..items.len() {
+            let restart: view std.json.Value = items[place]
+            if game.json.text_at(restart, "campaign") != .Some(campaign.clone()) { continue }
+            let .Some(recorder) = game.json.u64_at(restart, "recorder_pid") else { continue }
+            let stopped = if game.json.u64_at(restart, "stopped_pid") is .Some(pid) { "recorder $pid" } else { "a recorder" }
+            let at = if hour_at(restart, "after_hour") is .Some(hour) { "after hour $hour" } else { "before its first hour was written" }
+            reasons.push("$RESTART_NOTE$stopped stopped while the game ran and recorder $recorder took the session up $at; the collector's journal held every hour meanwhile")
+        }
+    }
+    reasons
+}
+
+/// `value[key].as_i64()`.
+fn hour_at(value: std.json.Value, key: str) -> Option<i64> { if value.get_view(key) is .Some(held) { held.as_i64() } else { .None } }
+
+fn hex_of(place: record.file.RevisionPlace) -> str {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(place.digest.0)
+    bytes.push_u64_le(place.digest.1)
+    let out = ""
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4).to_u64()])
+        out.push(DIGITS[(byte & 15).to_u64()])
+    }
+    out
+}
+priv const DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// A revision as the session's files name it: its number, its length and what tells it from others.
+fn revision_json(place: Option<record.file.RevisionPlace>) -> std.json.Value {
+    let .Some(own) = place else { return .Null }
+    game.json.list([game.json.of_u64(own.number), game.json.of_u64(own.length), game.json.of_text(hex_of(own))])
+}
+
+fn revision_of(value: std.json.Value) -> Option<record.file.RevisionPlace> {
+    let .List { items } = value else { return .None }
+    if items.len() < 3 { return .None }
+    let (.Some(number), .Some(length), .Some(digits)) = (items[0].as_u64(), items[1].as_u64(), items[2].as_str()) else { return .None }
+    if digits.len() != 32 { return .None }
+    let bytes: Vec<u8> = []
+    for at in 0..16u64 {
+        let (.Some(high), .Some(low)) = (digit_of(digits.byte(2 * at)), digit_of(digits.byte(2 * at + 1))) else { return .None }
+        bytes.push(high * 16 + low)
+    }
+    .Some(record.file.RevisionPlace { number, length, digest: (std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)) })
+}
+
+priv fn digit_of(letter: u8) -> Option<u8> {
+    if letter >= '0' && letter <= '9' { return .Some(letter - '0') }
+    if letter >= 'a' && letter <= 'f' { return .Some(letter - 'a' + 10) }
+    if letter >= 'A' && letter <= 'F' { .Some(letter - 'A' + 10) } else { .None }
+}

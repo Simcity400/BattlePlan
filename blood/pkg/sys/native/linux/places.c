@@ -67,10 +67,16 @@ uint64_t sys_place_sync(const uint8_t *path, size_t length) {
 }
 
 uint64_t sys_place_open(const uint8_t *path, size_t length, uint32_t alone, uint64_t *held) {
-    (void)alone;
+    struct stat own;
     char *target = text_of(path, length);
-    int file = target ? open(target, O_RDONLY | O_CLOEXEC) : -1;
+    int file = target ? open(target, O_RDONLY | O_CLOEXEC | (alone ? O_NOFOLLOW | O_NONBLOCK : 0)) : -1;
     uint64_t answer = file < 0 ? (uint64_t)errno : 0;
+    if (file >= 0 && alone) {
+        if (fstat(file, &own) != 0) answer = (uint64_t)errno;
+        else if (!S_ISREG(own.st_mode)) answer = EINVAL;
+        else if (flock(file, LOCK_EX | LOCK_NB) != 0) answer = (uint64_t)errno;
+        if (answer) { close(file); file = -1; }
+    }
     free(target);
     *held = (uint64_t)(int64_t)file;
     return answer;
@@ -92,9 +98,13 @@ uint64_t sys_place_rename_held(uint64_t held, const uint8_t *from, size_t from_l
 }
 
 uint64_t sys_place_delete_held(uint64_t held, const uint8_t *path, size_t length) {
+    struct stat own, named;
     char *target = text_of(path, length);
     int folder = target ? open_folder_of(target) : -1;
-    uint64_t answer = folder < 0 || unlink(target) != 0 || fsync(folder) != 0 ? (uint64_t)errno : 0;
+    uint64_t answer = 0;
+    if (folder < 0 || fstat((int)held, &own) != 0 || lstat(target, &named) != 0) answer = (uint64_t)errno;
+    else if (own.st_dev != named.st_dev || own.st_ino != named.st_ino) answer = EBUSY;
+    else if (unlink(target) != 0 || fsync(folder) != 0) answer = (uint64_t)errno;
     if (folder >= 0) close(folder);
     close((int)held);
     free(target);

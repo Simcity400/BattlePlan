@@ -1,0 +1,196 @@
+/// The record that says how a session ended, `completed.json`, and what happens to a session's files afterwards.
+namespace recorder.session
+
+const COLLECTOR_LOADED: str = "collector.dll is already loaded in this process; detach its recorder first"
+const COLLECTOR_UNLOAD_WARNING: str = "collector unload is unconfirmed; quit the game before recording again"
+priv const COLLECTOR_RESIDENT: str = "bin/collector.resident.txt"
+priv const NO_RECORD: str = "saved session has no readable completion record"
+priv const NOT_DISCARDED: str = "discarded session has no readable completion record"
+
+/// Whether the collector is still in the game.
+@derive(Copy, Eq)
+struct CollectorPresence {
+    process_exited: bool
+    /// Nothing when nobody can tell.
+    collector_loaded: Option<bool>
+}
+fn CollectorPresence.exited() -> CollectorPresence { CollectorPresence { process_exited: true, collector_loaded: .Some(false) } }
+fn CollectorPresence.is_gone(presence: CollectorPresence) -> bool { presence.collector_loaded == .Some(false) }
+
+/// Whether the collector that was loaded from this file is in the game. The native game's never leaves, so there the question is whether it is
+/// still at the session whose `bin` the file would lie in.
+priv fn is_in(process: publish.games.Process, dll: str) -> bool needs { Looking } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { return process.has_module(dll)? }
+    let .Some(session) = game.text.parent_path(game.text.parent_path(dll) ?? "") else { fail failed("the module's path names no session") }
+    !is_session_done(session)
+}
+
+fn CollectorPresence.observe(process: publish.games.Process, dll: str) -> CollectorPresence needs { Looking } {
+    let loaded: Option<bool> = (try is_in(process, dll)).ok()
+    if process.has_exited() ?? false { CollectorPresence.exited() } else { CollectorPresence { process_exited: false, collector_loaded: loaded } }
+}
+/// Whether this very file is loaded. A game that has ended holds nothing.
+fn is_collector_present(process: publish.games.Process, dll: str) -> bool needs { Looking } fails { publish.Failed } {
+    if process.has_exited()? { return false }
+    match (try is_in(process, dll)) {
+        .Ok(is_present) => is_present
+        .Err(refused) => {
+            if process.has_exited()? { return false }
+            fail failed(refused.why)
+        }
+    }
+}
+
+priv const UNLOAD_WAIT: u64 = 10 * SECOND
+priv const UNLOAD_POLL: u64 = 100 * MILLISECOND
+
+/// Asks again and again until the collector is gone, ten seconds at most.
+fn wait_collector_absence(look: () -> CollectorPresence) -> CollectorPresence needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + UNLOAD_WAIT
+    let presence = CollectorPresence { process_exited: false, collector_loaded: .None }
+    while std.sys.Clock.now() < until {
+        presence = look()
+        if presence.process_exited || presence.is_gone() { return presence }
+        let left = until.saturating_sub(std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(left, UNLOAD_POLL)))
+    }
+    presence
+}
+
+/// The history that was lent to a recorder comes back when the collector is gone: then nobody waits for it any more.
+fn completion_presence(session: str, mut completed: std.json.Value, presence: CollectorPresence, pending: bool) needs { std.sys.Fs } {
+    let warnings: Vec<std.json.Value> = []
+    for warning in list_at(completed, "warnings") {
+        if warning.as_str() is .Some(text) && (text == COLLECTOR_UNLOAD_WARNING || text.starts_with("collector stays loaded")) { continue }
+        warnings.push(warning.clone())
+    }
+    if !pending && !presence.is_gone() {
+        let resident = text_in(path_in(session, COLLECTOR_RESIDENT))
+        warnings.push(game.json.of_text(if resident is .Some(text) { "${game.text.trim(text)}; quit the game before recording again" } else { COLLECTOR_UNLOAD_WARNING }))
+    }
+    let _ = game.json.put(mut completed, "warnings", game.json.list(move warnings))
+    let _ = game.json.put(mut completed, "detached", game.json.of_bool(!presence.process_exited && presence.is_gone()))
+    let _ = game.json.put(mut completed, "collector_loaded", of_optional_bool(presence.collector_loaded))
+    let _ = game.json.put(mut completed, "process_exited", game.json.of_bool(presence.process_exited))
+    let _ = game.json.put(mut completed, "unload_pending", game.json.of_bool(pending))
+}
+
+/// Writes the record of a session that is over.
+fn publish_completion(places: publish.session.Places, move completed: std.json.Value, presence: CollectorPresence) needs { System } fails { publish.Failed } {
+    completion_presence(places.session, mut completed, presence, false)
+    publish.session.write_session_end(places, .Completed, completed)?
+    if !presence.is_gone() { std.sys.Stdio.eprintln("Collector warning: $COLLECTOR_UNLOAD_WARNING") }
+}
+
+/// Which recorders took this session over, for its record.
+fn note_restarts(session: str, mut completed: std.json.Value) needs { std.sys.Fs } {
+    if read_status(path_in(session, publish.session.RESTARTS_FILE)) is .Some(restarts) { let _ = game.json.put(mut completed, "recorder_restarts", restarts) }
+}
+
+fn names_session(active: std.json.Value, session: str) -> bool { if game.json.text_at(active, "session_dir") is .Some(held) { record.settings.same_path(held, session) } else { false } }
+/// Takes away the note that this session is being recorded, unless it is another session's by now.
+fn remove_active(active: str, session: str) needs { Files } fails { publish.Failed } {
+    let .Some(held) = read_status(active) else { return }
+    if !names_session(held, session) { return }
+    std.sys.Fs.remove(active) catch { refused => fail failed(words_for(active, refused)) }
+}
+
+/// Removes everything of a discarded session but its record.
+fn discard_session(session: str) needs { System } fails { publish.Failed } {
+    let path = path_in(session, COMPLETED_FILE)
+    if read_status(path).is_none() { fail failed(NOT_DISCARDED) }
+    let entries = std.sys.Fs.list(session) catch { refused => fail refused_at(session, refused) }
+    for entry in entries {
+        if entry.name == COMPLETED_FILE || entry.name == "completion.lock" { continue }
+        let own = path_in(session, entry.name)
+        let removed = if entry.kind is .Dir { try std.sys.Fs.remove_tree(own) } else { try std.sys.Fs.remove(own) }
+        if removed is .Err(refused) && !(refused.kind is .NotFound) { fail failed("discard $own: ${words_for(own, refused)}") }
+    }
+    let lock = completion_lock(session)?
+    let settled = try settle_cleanup(path)
+    lock.release()
+    settled?
+    let _ = try std.sys.Fs.remove(path_in(session, "completion.lock"))
+}
+priv fn settle_cleanup(path: str) needs { System } fails { publish.Failed } {
+    let .Some(completed) = read_status(path) else { fail failed(NOT_DISCARDED) }
+    let _ = game.json.put(mut completed, "cleanup_pending", game.json.of_bool(false))
+    publish.session.write_json(path, completed)?
+}
+fn is_session_discarded(session: str) -> bool needs { std.sys.Fs } { if read_status(path_in(session, COMPLETED_FILE)) is .Some(completed) { is_true(completed, "discarded") } else { false } }
+
+/// Notes whether the collector is gone. Whether the session's files are to be removed now.
+fn refresh_unload_completion(session: str, presence: CollectorPresence) -> bool needs { System } fails { publish.Failed } {
+    let lock = completion_lock(session)?
+    let noted = try note_unload(session, presence)
+    lock.release()
+    noted?
+}
+priv fn note_unload(session: str, presence: CollectorPresence) -> bool needs { System } fails { publish.Failed } {
+    let path = path_in(session, COMPLETED_FILE)
+    let .Some(completed) = read_status(path) else { fail failed(NO_RECORD) }
+    completion_presence(session, mut completed, presence, false)
+    publish.session.write_json(path, completed)?
+    is_true(completed, "discarded") || is_true(completed, "cleanup_pending")
+}
+
+/// The collector on its way out of the game, after everything is saved. No other recording of this game may begin before `finish` came back.
+pub struct Leaving { priv session: str, priv pid: u32, priv process_start: u64, priv process_exited: bool }
+fn Leaving.of(session: str, start: record.records.Session, process_exited: bool) -> Leaving { Leaving { session: session.clone(), pid: start.process_id, process_start: start.process_start_time, process_exited } }
+
+/// Waits until the collector is gone, ten seconds at most, notes that in the session, and removes the files of a session that was
+/// discarded. Fails when it stays: then the game has to be quit before it can be recorded again.
+pub fn Leaving.finish(leaving: Leaving) needs { System } fails { publish.Failed } { leaving.finish_with(leaving.observe())? }
+fn Leaving.observe(leaving: Leaving) -> CollectorPresence needs { System } { if leaving.process_exited { CollectorPresence.exited() } else { wait_collector_absence({ => leaving.look() }) } }
+priv fn Leaving.look(leaving: Leaving) -> CollectorPresence needs { System } {
+    let opened = try publish.games.Process.open(leaving.pid, .Look)
+    match move opened {
+        .Ok(process) => {
+            let presence = if process.start_time != leaving.process_start { CollectorPresence.exited() } else { CollectorPresence.observe(process, collector_path(leaving.session)) }
+            process.close()
+            presence
+        }
+        .Err(_) => {
+            let is_there = publish.games.is_game_present(leaving.pid, leaving.process_start) ?? true
+            if is_there { CollectorPresence { process_exited: false, collector_loaded: .None } } else { CollectorPresence.exited() }
+        }
+    }
+}
+fn Leaving.finish_with(leaving: Leaving, presence: CollectorPresence) needs { System } fails { publish.Failed } {
+    let is_discarded = refresh_unload_completion(leaving.session, presence)?
+    if !presence.is_gone() { fail failed(COLLECTOR_UNLOAD_WARNING) }
+    if is_discarded { discard_session(leaving.session)? }
+}
+
+// The reports of a recording that failed and was discarded.
+
+const FAILURE_REPORTS: str = "failure-reports"
+priv const FAILURE_REPORTS_KEPT: u64 = 5
+priv const DIAGNOSTICS: [str; 8] = ["status.json", "bin/collector.error.txt", "collector-failure-detail.json", "collector-failure.bin", "recorder.log", "progress", "content.json", "finalization-status.json"]
+
+/// Copies what tells about the failure beside the recordings, and keeps the newest five.
+fn keep_failure_report(places: publish.session.Places, completed: std.json.Value) -> str needs { System } fails { publish.Failed } {
+    let reports = path_in(places.recordings, FAILURE_REPORTS)
+    let report = path_in(reports, game.text.path_name(places.session))
+    std.sys.Fs.make_dir_all(report) catch { refused => fail refused_at(report, refused) }
+    for diagnostic in DIAGNOSTICS {
+        let source = path_in(places.session, diagnostic)
+        let copied = try std.sys.Fs.copy_file(source, path_in(report, game.text.path_name(diagnostic)))
+        if copied is .Err(refused) && !(refused.kind is .NotFound) { fail refused_at(source, refused) }
+    }
+    publish.session.write_json(path_in(report, COMPLETED_FILE), completed)?
+    prune_failure_reports(reports, FAILURE_REPORTS_KEPT)?
+    report
+}
+fn prune_failure_reports(reports: str, kept: u64) needs { Files } fails { publish.Failed } {
+    let found: Vec<(i64, str)> = []
+    let entries = std.sys.Fs.list(reports) catch { refused => fail refused_at(reports, refused) }
+    for entry in entries {
+        if !(entry.kind is .Dir) { continue }
+        let path = path_in(reports, entry.name)
+        let written = stamp_of(path_in(path, COMPLETED_FILE)) ?? (stamp_of(path) ?? Stamp { modified: 0, length: 0 })
+        found.push((written.modified, path))
+    }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for at in 0..found.len().saturating_sub(kept) { std.sys.Fs.remove_tree(found[at].1) catch { refused => fail refused_at(found[at].1, refused) } }
+}

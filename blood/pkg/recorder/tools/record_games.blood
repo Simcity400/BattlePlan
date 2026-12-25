@@ -1,0 +1,211 @@
+/// `dev record`: records one game after the other until Ctrl+C, everything that is loaded, and tells the console what happens.
+namespace recorder.tools
+
+/// Nobody is asked: every load is recorded, and every campaign is saved at the end.
+priv layer Owner.Nobody: recorder.session.Owner {
+    fn admit(_campaign: str, _recorded: bool) -> Option<publish.session.Refusal> { .None }
+    fn saves_by_itself() -> bool { true }
+    fn wants_names() -> bool { false }
+    fn connecting() {}
+    fn recording(_now: recorder.session.Progress) {}
+    fn set_aside(_waiting: Option<Vec<recorder.session.Waiting>>, _done: [recorder.session.SetAside]) {}
+    fn saving() {}
+}
+
+/// Ctrl+C asks for the end once: then everything is saved and the program ends.
+priv struct Quitting { control: recorder.session.Control, asked: std.sync.Atomic<bool>, over: std.sync.Atomic<bool> }
+priv fn Quitting.is_asked(quitting: Quitting) -> bool { quitting.asked.load(.Acquire) }
+
+/// Hears of Ctrl+C, whose handler knows nothing of the program. `pressed` is `Interrupts.handle`.
+priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.session.Looking, recorder.session.Native, sys.threads.Handles } {
+    while !quitting.over.load(.Acquire) {
+        if !recorder.session.heard_within(pressed, 250) { continue }
+        quitting.asked.store(true, .Release)
+        let _ = quitting.control.stop(.Save(.None))
+        return
+    }
+}
+
+fn record_games(options: Options, output: str, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let named = if options.user is .Some(own) { own.clone() } else { recorder.session.usual_user()? }
+    if !recorder.session.is_there(named) { fail failed("Paradox user folder $named: ${sys.files.why_unreadable(named) ?? "it is not there"}; pass --user-dir") }
+    let user = recorder.session.true_path(named)
+    say("Paradox user folder: $user")
+    let quitting = Quitting { control: recorder.session.Control.new(), asked: std.sync.Atomic.new(false), over: std.sync.Atomic.new(false) }
+    let console = try recorder.session.Interrupts.listen()
+    let recorded: Result<(), publish.Failed> = match move console {
+        .Err(refused) => .Err(failed(refused.why))
+        .Ok(.Some(interrupts)) => {
+            let ready = try launch_native(options, output, user, quitting)
+            let ended: Result<(), publish.Failed> = if ready is .Err(refused) { .Err(failed(refused.why)) } else {
+                if !(std.os.target() is .Linux) { say("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.") }
+                watched(options, output, user, version, folders, quitting, interrupts.handle())
+            }
+            interrupts.close()
+            ended
+        }
+        .Ok(.None) => {
+            say("Waiting for hoi4.exe. To stop an active recording, run battleplan-cli dev detach --out \"$output\".")
+            try record_until_asked(options, output, user, version, folders, quitting)
+        }
+    }
+    let Quitting { control, .. } = move quitting
+    control.close()
+    recorded?
+}
+/// On Linux the game is started here, because nobody else's could be recorded. It plays on when the recording ends.
+priv fn launch_native(options: Options, output: str, user: str, quitting: Quitting) needs { recorder.session.Helping } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { return }
+    // Before the game stands there and nobody records it.
+    let lock = recorder.session.library_lock(output)?
+    if move lock is .Some(own) { own.release() }
+    let folder = if options.game is .Some(own) { own.clone() } else if recorder.session.chosen_game() is .Some(own) { own.clone() } else { publish.games.game_folder()? }
+    say("Launching Hearts of Iron IV from $folder")
+    let started = quitting.control.launch(folder, user, options.resumes) catch { unlaunched => fail failed(unlaunched.text()) }
+    say("Waiting for a campaign in native HOI4 (pid ${started.pid}). Recording is passive; Ctrl+C detaches and finalizes.")
+}
+priv fn watched(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting, pressed: u64) -> Result<(), publish.Failed> needs { recorder.session.Helping } {
+    scope {
+        let watches = fork { quitting.watch(pressed) }
+        let ended = try record_until_asked(options, output, user, version, folders, quitting)
+        quitting.over.store(true, .Release)
+        watches.join_ok()
+        ended
+    }
+}
+
+priv const DISCOVERY_EVERY: i64 = 2_000
+priv const LEFT_EVERY: i64 = 250
+
+/// A try that failed, and with which game.
+priv struct Tried { game: recorder.session.ProcessOf, why: str }
+
+priv fn record_until_asked(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting) needs { recorder.session.Helping } fails { publish.Failed } {
+    let several: Option<publish.games.SeveralGames> = .None
+    let attempts = recorder.session.Backoff.attaching()
+    let failure: Option<Tried> = .None
+    let target = output.clone()
+    loop {
+        if quitting.is_asked() { return }
+        let found: Option<publish.games.GameProcess> = .None
+        match publish.games.choose_game(publish.games.game_processes()?) {
+            .One(game_) => {
+                several = .None
+                found = .Some(game_)
+            }
+            .Nothing => {
+                several = .None
+                if options.once && failure is .Some(before) { fail failed(before.why) }
+                // The game that was launched has ended, and another one can't be recorded.
+                if std.os.target() is .Linux { fail failed("Native HOI4 closed before a complete campaign hour was observed") }
+            }
+            .Several(games) => {
+                if several != .Some(games.clone()) { std.sys.Stdio.eprintln(games.text({ at => publish.games.local_clock(at) })) }
+                several = .Some(games.clone())
+            }
+        }
+        let .Some(own) = found else {
+            std.sys.Clock.sleep(std.time.millis(DISCOVERY_EVERY))
+            continue
+        }
+        let tried = recorder.session.ProcessOf { pid: own.pid, start_time: own.start_time }
+        if failure is .Some(before) && before.game != tried {
+            if options.once { fail failed(before.why) }
+            failure = .None
+            attempts.rest()
+        }
+        quitting.control.reset()
+        if quitting.is_asked() { return }
+        match record_one(own, options, output, target, user, version, folders, quitting.control) {
+            .Left => continue
+            .GoesOn(folder) if !quitting.is_asked() => target = folder.clone()
+            .Ended { detach_requested } => {
+                attempts.rest()
+                failure = .None
+                target = output.clone()
+                if detach_requested || options.once || quitting.is_asked() { return }
+                say("Waiting for the next game process.")
+            }
+            .GoesOn(_) => return
+            .TriesAgain(why) => {
+                for error in recorder.session.end_abandoned_sessions(output, folders, quitting.control).errors { std.sys.Stdio.eprintln("The try that failed could not be ended: $error") }
+                let wait = attempts.again(std.sys.Clock.now())
+                std.sys.Stdio.eprintln("Nothing is being recorded yet: $why. Trying again in ${wait / recorder.session.SECOND} s while the game runs.")
+                failure = .Some(Tried { game: tried, why: why.clone() })
+                while (publish.games.is_game_present(own.pid, own.start_time) ?? true) && !attempts.is_due(std.sys.Clock.now()) {
+                    if quitting.is_asked() { fail failed(why) }
+                    std.sys.Clock.sleep(std.time.millis(LEFT_EVERY))
+                }
+            }
+            .Failed(why) => fail failed(why)
+        }
+    }
+}
+
+/// How the recording of one game ended.
+priv enum OneGame {
+    /// It had ended before anything began.
+    Left
+    Ended { detach_requested: bool }
+    /// The recording that was there can't be gone on with, and the campaign goes on in this folder.
+    GoesOn(str)
+    TriesAgain(str)
+    Failed(str)
+}
+priv fn record_one(own: publish.games.GameProcess, options: Options, output: str, target: str, user: str, version: str, folders: sys.process.Folders, control: recorder.session.Control) -> OneGame needs { recorder.session.Helping } {
+    let opened = try publish.games.Process.open_game(own, .Inject)
+    match move opened {
+        .Err(refused) => .TriesAgain(refused.why.clone())
+        .Ok(.None) => .Left
+        .Ok(.Some(process)) => {
+            let probed = try recorder.session.Probe.open(own)
+            let made = recorder.session.Recording { root: output.clone(), target: target.clone(), user: user.clone(), loads: .All, version: version.clone() }
+            let ended = match move probed {
+                .Ok(probe) => {
+                    let ended = provide { Owner.Nobody } { recorder.session.record_with(move process, .Some(probe), made, options.demands, folders, control) }
+                    probe.close()
+                    ended
+                }
+                .Err(unprobed) => {
+                    // A game that has only just been started shows nothing yet. Without a probe the collector would be loaded at once,
+                    // so that is only for a build whose data is withheld.
+                    if unprobed is .Unread { why } {
+                        process.close()
+                        return after_failure(recorder.session.Failed { trouble: recorder.session.trouble(why, false), why: why.clone() })
+                    }
+                    say(unprobed.text())
+                    provide { Owner.Nobody } { recorder.session.record_with(move process, .None, made, options.demands, folders, control) }
+                }
+            }
+            if ended.leaving is .Some(leaving) && (try leaving.finish()) is .Err(refused) { std.sys.Stdio.eprintln("Collector warning: ${refused.why}") }
+            weigh(ended, output, control)
+        }
+    }
+}
+priv fn after_failure(failure: recorder.session.Failed) -> OneGame { if failure.tries_again() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) } }
+/// What follows from an end.
+priv fn weigh(ended: recorder.session.Ended, output: str, control: recorder.session.Control) -> OneGame needs { recorder.session.Helping } {
+    match ended.result {
+        .Err(failure) => after_failure(failure)
+        .Ok(captured) => {
+            let .Some(refused) = captured.not_continued else { return .Ended { detach_requested: captured.detach_requested } }
+            // Nothing was recorded, so the next try may go better.
+            if !refused.new_file { return .TriesAgain(refused.reason.clone()) }
+            // No folder is chosen for hours that nobody will record now.
+            if captured.process_exited || control.is_stopping() { return .Ended { detach_requested: captured.detach_requested } }
+            let exit = record.settings.Exit.new()
+            let gone_on = try recorder.session.goes_on_in(exit, recorder.session.path_in(output, CHOICES_FILE), output, refused.folder, refused.campaign)
+            exit.close()
+            match gone_on {
+                .Ok(goes_on) => {
+                    if goes_on.new_file { say("The earlier recording can't be continued and stays as it is: ${refused.reason}.") }
+                    say("Campaign ${refused.campaign} goes on in ${goes_on.folder}.")
+                    .GoesOn(goes_on.folder.clone())
+                }
+                .Err(why) => .Failed(why.why.clone())
+            }
+        }
+    }
+}
+/// Which folder each campaign goes into, for recordings without the window.
+priv const CHOICES_FILE: str = "campaign-folders.json"

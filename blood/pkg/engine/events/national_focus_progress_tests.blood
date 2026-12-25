@@ -68,8 +68,8 @@ test "a long name is read from where it lies, and must end there" {
     let made = focused_country()
     let name = 0x4100 + NationalFocus.TOKEN.offset
     made.put_64(name, 0x4800)
-    made.put_64(name + 16, 27)
-    made.put_64(name + 24, 31)
+    made.put_64(name + engine.memory.Text.LENGTH.offset, 27)
+    made.put_64(name + engine.memory.Text.CAPACITY.offset, 31)
     made.put(0x4800, std.bytes.of_str("long_national_focus_name_01"))
     let seen = focus_in(made)
     assert seen.rows[0].current == .Some(engine.memory.Span { start: 4, length: 27 })

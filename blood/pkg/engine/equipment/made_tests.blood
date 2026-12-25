@@ -54,15 +54,11 @@ fn Made.pointers(mut made: Made, address: u64, data: u64, values: [u64]) {
 fn Made.text(mut made: Made, address: u64, text: str) {
     let bytes = std.bytes.of_str(text)
     assert bytes.len() < 16
-    made.put(address, bytes)
-    made.word(address + 0x10, bytes.len())
-    made.word(address + 0x18, 15)
+    made.put(address, engine.memory.made_text(address, 0, bytes))
 }
 /// A text that lies at `data`.
 fn Made.long_text(mut made: Made, address: u64, data: u64, bytes: [u8]) {
-    made.word(address, data)
-    made.word(address + 0x10, bytes.len())
-    made.word(address + 0x18, std.num.max(bytes.len(), 16))
+    made.put(address, engine.memory.made_text(address, data, bytes))
     made.put(data, bytes)
 }
 /// Nothing can be read from `address` to the end of its room any more.

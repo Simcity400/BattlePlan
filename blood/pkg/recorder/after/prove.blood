@@ -1,0 +1,98 @@
+/// What has to hold before a new file takes the place of an old one, or counts as its conversion.
+namespace recorder.after
+
+/// Reads the new file at `into` and compares it with the one that it was made from, every cell at every hour
+/// (`record.write.tells_the_same`). What was worked out of the old one is worked out of the new one as well: it must come out equal, and
+/// the new one must hold it, but for the `left_out` tables that there was no room for. It must also count for whoever opens the file, or
+/// every later pass would find it lacking and lay the recording out once more. The first difference ends it.
+fn prove(on: record.file.Recording, worked: WorkedOut, rules: Option<record.looks.Rules>, left_out: u64, into: str, stop: record.write.Stop) -> Compared needs { Working } fails { record.write.NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let made = record.file.Recording.open_runs(into, .Today, mut unpacker) catch { why => fail unread(why) }
+    defer made.close()
+    record.write.tells_the_same(on.container, made.container, stop)?
+    let missing: u64 = 0
+    for run in made.runs {
+        let more = prove_tables(made, run, worked, mut unpacker, stop)?
+        missing += more
+    }
+    if missing > left_out { fail .Misused { why: "the tightened recording lacks $missing findings, and only $left_out had no room" } }
+    if rules is .Some(own) { for (name, body) in worked.looks { prove_looks(made, own, name, body, mut unpacker, stop)? } }
+    counted(on, worked)
+}
+
+/// Works the tables of a run out again. Answers how many of them the new file does not hold.
+priv fn prove_tables(made: record.file.Recording, run: record.file.Run, worked: WorkedOut, mut unpacker: record.file.Unpacker, stop: record.write.Stop) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let number = run.directory.run
+    let own: Vec<u64> = [at for at in 0..worked.tables.len() if worked.tables[at].run == number]
+    if own.is_empty() { return 0 }
+    let wanted: Vec<facts.all.Finding> = [finding for finding in facts.all.FINDINGS if own.any({ at => called(worked.tables[at]) == facts.all.name_of(finding) })]
+    let again = facts.all.tables_for(made, run, wanted, stop, mut unpacker)?
+    let marks: Vec<(str, u32)> = [(called(worked.tables[at]), worked.tables[at].version) for at in own]
+    let held = facts.sweep.held_in(made, run, marks)
+    let lacking = facts.all.lacking(made, run)
+    let missing: u64 = 0
+    for i in 0..own.len() {
+        let table: view record.write.FoundTable = worked.tables[own[i]]
+        let name = called(table)
+        let .Some(there) = again.find_index({ other => other.name == table.name }) else { fail differs(table) }
+        if !same_table(table, again[there]) { fail differs(table) }
+        match held[i] {
+            // One whose bytes are there and that is lacking all the same is not taken by those who read it.
+            .Some(bytes) => if bytes.view_of() != table.columns[0].bytes(0) || lacking.any({ finding => facts.all.name_of(finding) == name }) { fail differs(table) }
+            .None => missing += 1
+        }
+    }
+    missing
+}
+
+/// The finding's own name, without what the names of all these tables begin with.
+priv fn called(table: record.write.FoundTable) -> str { "${table.name[record.write.FINDING.len()..]}" }
+
+@cold
+priv fn differs(table: record.write.FoundTable) -> record.write.NotWritten { .Misused { why: "the tightened recording differs in table ${table.name} of run ${table.run}" } }
+
+/// `worth` is not compared: it is reckoned from how the sections lie.
+priv fn same_table(table: record.write.FoundTable, other: record.write.FoundTable) -> bool {
+    if table.version != other.version || table.born != other.born || table.keys != other.keys || table.columns.len() != other.columns.len() { return false }
+    for at in 0..table.columns.len() { if !same_plane(table.columns[at], other.columns[at]) { return false } }
+    true
+}
+
+priv fn same_plane(plane: record.file.Plane, other: record.file.Plane) -> bool {
+    if plane.kind != other.kind || plane.len() != other.len() { return false }
+    for row in 0..plane.len() { if !plane.same_cell(row, other, row) { return false } }
+    true
+}
+
+/// The same for the looks of a run, whose section has this `name` and this `body`.
+priv fn prove_looks(made: record.file.Recording, rules: record.looks.Rules, name: str, body: [u8], mut unpacker: record.file.Unpacker, stop: record.write.Stop) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let section = made.container.named(name, mut unpacker) catch { why => fail .Held(why) }
+    // The first byte says what the section is.
+    let is_held = if section is .Some(raw) { raw.view_of()[1..] == body } else { false }
+    let .Some(place) = made.runs.find_index({ run => record.looks.section_of(run.directory.run) == name }) else { fail other_looks(name) }
+    if !is_held || record.looks.held_for(made, place, rules, mut unpacker) is .None { fail other_looks(name) }
+    let again = record.looks.work_out(made, place, rules, stop)?
+    if !again.is_whole() || again.encode(rules).view_of() != body { fail other_looks(name) }
+}
+
+@cold
+priv fn other_looks(name: str) -> record.write.NotWritten { .Misused { why: "the tightened recording differs in section $name" } }
+
+priv fn counted(on: record.file.Recording, worked: WorkedOut) -> Compared {
+    let compared = Compared { runs: on.runs.len(), hours: 0, tables: 0, columns: 0, findings: worked.tables.len() }
+    for run in on.runs {
+        let hours = run.directory.through.to_i64() - run.directory.first.to_i64() + 1
+        compared.hours += std.num.max(hours, 0i64).to_u64()
+        for table in run.directory.tables {
+            if !(table.table is .Recorded(_)) { continue }
+            compared.tables += 1
+            compared.columns += table.columns.len()
+        }
+    }
+    compared
+}
+
+/// A recording that does not open, in the words that the app shows for it.
+@cold
+fn unread(refused: record.file.NotOpened) -> record.write.NotWritten { .Misused { why: refused.text() } }

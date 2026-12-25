@@ -49,13 +49,13 @@ test "operatives and their missions with a torn count ask for little memory" {
 test "networks, influence and collaboration with a torn count ask for little memory" {
     let spread = spread()
     let edges = spread.made.world.made.alloc(0x20)
-    spread.made.world.made.put_64(spread.made.graph, edges)
-    spread.made.world.made.put_64(edges, edges)
+    let graph = spread.made.graph
+    put_no_edges(mut spread.made.world.made, graph, edges)
     let network = spread.made.networks[0]
     assert (harmless_lists(spread.made.world.made) { made =>
         let _ = summed(made)
         let _ = try auxiliary_in(made, seed_of(network, 2), BOTH_STATES)
-        let _ = try auxiliary_in(made.with_64(spread.made.graph + GRAPH_EDGE_COUNT, TORN.to_u64()), seed_of(network, 2), BOTH_STATES)
+        let _ = try auxiliary_in(made.with_64(engine.memory.made_chain_count(graph + NetworkGraph.EDGES.offset), TORN.to_u64()), seed_of(network, 2), BOTH_STATES)
     }) == 7
     assert (harmless_lists(influencing().world.made) { made =>
         let _ = try influences_in(made)

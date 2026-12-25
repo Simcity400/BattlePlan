@@ -7,15 +7,10 @@ priv const LONG_NAME: u64 = 0x43_0000
 
 /// A text that lies in its own object.
 fn Made.short_text(mut made: Made, address: u64, text: str) {
-    made.zeros(address, 32)
-    made.put(address, std.bytes.of_str(text))
-    made.u64(address + 16, text.len())
-    made.u64(address + 24, 15)
+    made.put(address, engine.memory.made_text(address, 0, std.bytes.of_str(text)))
 }
 fn Made.far_text(mut made: Made, address: u64, far: u64, bytes: [u8]) {
-    made.u64(address, far)
-    made.u64(address + 16, bytes.len())
-    made.u64(address + 24, bytes.len() + 7)
+    made.put(address, engine.memory.made_text(address, far, bytes))
     made.put(far, bytes)
     made.u8(far + bytes.len(), 0)
 }

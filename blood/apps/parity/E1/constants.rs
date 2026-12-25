@@ -616,8 +616,7 @@ fn main() {
     w!("engine.world.GameState.LOCAL_PLAYER_COUNTRY", engine_native::cgame_state::LOCAL_PLAYER_COUNTRY);
     w!("engine.world.GameState.MARKET_MANAGER", engine_native::cgame_state::MARKET_MANAGER);
     w!("engine.world.GameState.NAVAL_COMBAT_RESULTS", engine_native::cgame_state::NAVAL_COMBAT_RESULTS);
-    w!("engine.world.GameState.NAVAL_RESULTS_MAP_LIST_HEAD", engine_native::cgame_state::NAVAL_RESULTS_MAP_LIST_HEAD);
-    w!("engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE", engine_native::cgame_state::NAVAL_RESULTS_MAP_LIST_SIZE);
+    w!("engine.world.GameState.NAVAL_RESULTS_BY_PROVINCE", engine_native::cgame_state::NAVAL_RESULTS_MAP_LIST_HEAD - 8);
     w!("engine.world.GameState.OBSERVED_COUNTRY", engine_native::cgame_state::OBSERVED_COUNTRY);
     w!("engine.world.GameState.PEACE_CONFERENCES_DATA", engine_native::cgame_state::PEACE_CONFERENCES_DATA);
     w!("engine.world.GameState.PENDING_EVENTS", engine_native::cgame_state::PENDING_EVENTS);

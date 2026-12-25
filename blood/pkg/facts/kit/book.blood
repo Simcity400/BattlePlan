@@ -1,0 +1,108 @@
+/// Names that a page has asked for, by what they are made from, so that a row is named once for as long as its name stays: a table that
+/// is scrolled or played names only what is new in it.
+namespace facts.kit
+
+struct NameBook {
+    /// The run and the hours for which the tables behind the names stay as they are.
+    run: u32
+    held: record.hour.Held
+    /// By the row's ids, spelled out: the place in `names`.
+    places: Map<Vec<u8>, u32>
+    names: Names
+    /// By place: the only hour for which the name is right, or `ALWAYS`.
+    hours: Vec<i32>
+}
+priv const ALWAYS: i32 = std.i32.MIN
+fn NameBook.new() -> NameBook { NameBook { run: NO_RUN, held: no_hour(0), places: Map.new(), names: Names.of(0, 0), hours: [] } }
+/// Whether what stands in it can be taken for an hour. If not it is emptied.
+fn NameBook.open_at(mut book: NameBook, at: record.file.RunHour) -> bool {
+    if book.run == at.run && book.held.holds(at.hour) { return true }
+    book = NameBook.new()
+    false
+}
+
+/// What the names of a row are made from, so that equal ids of two answers are equal bytes, wherever their texts stand.
+fn Answer.id_bytes(answer: Answer, row: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    if answer.keys.is_empty() { return bytes }
+    let count = answer.ids.len() / answer.keys.len()
+    for at in row.to_u64() * count..(row.to_u64() + 1) * count {
+        match answer.ids[at] {
+            .Nothing => bytes.push(0)
+            .Number(number) => { bytes.push(1); push_number(mut bytes, number) }
+            .Word(place) => {
+                let word: view str = answer.words[place.to_u64()]
+                bytes.push(2)
+                push_text(mut bytes, word)
+            }
+            .Said(said) => {
+                let saying: view Saying = answer.sayings[said.to_u64() - 1]
+                bytes.push(3 + std.arena.Ordinal.index(saying.remark).to_u8())
+                push_text(mut bytes, saying.reason.text())
+            }
+        }
+    }
+    bytes
+}
+priv fn push_number(mut bytes: Vec<u8>, number: u64) { for at in 0..8u64 { bytes.push((number >> (8 * at)).to_u8()) } }
+priv fn push_text(mut bytes: Vec<u8>, text: str) {
+    push_number(mut bytes, text.len())
+    for at in 0..text.len() { bytes.push(text.byte(at)) }
+}
+
+/// Where the rows' names stand, and which rows have to be named first: one for each kind of ids that is not there yet. Their places
+/// are given out already, in their order, behind those that are there.
+fn NameBook.look_up(mut book: NameBook, answer: Answer, rows: [u32], hour: i32) -> (Vec<u32>, Vec<u32>) {
+    let places: Vec<u32> = Vec.with_capacity(rows.len())
+    let unnamed: Vec<u32> = []
+    for row in rows {
+        let bytes = answer.id_bytes(row)
+        let held = book.places.get_cloned(bytes)
+        if held is .Some(place) && (place.to_u64() >= book.hours.len() || book.hours[place.to_u64()] == ALWAYS || book.hours[place.to_u64()] == hour) { places.push(place); continue }
+        let next = (book.hours.len() + unnamed.len()).to_u32()
+        book.places.insert(bytes, next)
+        places.push(next)
+        unnamed.push(row)
+    }
+    (places, unnamed)
+}
+/// Takes in the names of those rows. `stands`: the hours for which the tables behind them stay as they are.
+fn NameBook.take_in(mut book: NameBook, move more: Names, count: u64, at: record.file.RunHour, stands: record.hour.Held) {
+    if book.hours.is_empty() {
+        book.run = at.run
+        book.held = stands.and(more.held)
+        book.names = Names.with(more.texts.len(), more.arts.len(), more.paints.len(), more.lists.len())
+    }
+    book.held = book.held.and(more.held)
+    let passing = more.passing.clone()
+    let Names { texts, arts, paints, lists, .. } = move more
+    append(mut book.names.texts, move texts, count)
+    append(mut book.names.arts, move arts, count)
+    append(mut book.names.paints, move paints, count)
+    append(mut book.names.lists, move lists, count)
+    for place in 0..count { book.hours.push(if passing.contains(place.to_u32()) { at.hour } else { ALWAYS }) }
+}
+/// Every column gets as many as rows were asked for.
+priv fn append<T>(mut columns: Vec<Vec<T>>, move more: Vec<Vec<T>>, count: u64) {
+    let at: u64 = 0
+    for column in move more {
+        assert column.len() == count
+        for own in move column { columns[at].push(move own) }
+        at += 1
+    }
+}
+/// The names at some places, one after the other, and the hours for which all of them are right.
+fn NameBook.names_at(book: NameBook, places: [u32], hour: i32) -> Names {
+    let names = Names.with(book.names.texts.len(), book.names.arts.len(), book.names.paints.len(), book.names.lists.len())
+    names.held = book.held
+    for at in 0..places.len() {
+        let place = places[at].to_u64()
+        for column in 0..names.texts.len() { names.texts[column].push(book.names.texts[column][place].clone()) }
+        for column in 0..names.arts.len() { names.arts[column].push(book.names.arts[column][place].clone()) }
+        for column in 0..names.paints.len() { names.paints[column].push(book.names.paints[column][place]) }
+        for column in 0..names.lists.len() { names.lists[column].push(book.names.lists[column][place].clone()) }
+        if book.hours[place] != ALWAYS { names.passing.push(at.to_u32()) }
+    }
+    if !names.passing.is_empty() { names.held = names.held.and(record.hour.Held.at(hour)) }
+    names
+}

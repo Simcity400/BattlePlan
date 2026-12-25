@@ -1,0 +1,85 @@
+/// Every row of a log as it stands at an hour, without the texts of the game's files, which are the family's: `parity/F2.py` holds them
+/// against the replies of the Rust app.
+namespace parity_f2
+
+priv const LOGS: [facts.all.Dataset; 3] = [facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions, facts.all.Dataset.Feed]
+
+/// `name`: one of the logs, or `all`.
+fn list_logs(path: str, hours: str, image: str, name: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let wanted = hours_in(hours)?
+    let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
+    provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let asked: Vec<facts.all.Dataset> = [dataset for dataset in LOGS if name == "all" || dataset.descriptor().name == name]
+        let opened = campaign.open.Campaign.open(path, asked, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        defer opened.close()
+        for dataset in asked {
+            for line in 0..opened.lines.len() {
+                let hours: Vec<i32> = [hour for (run, hour) in wanted if opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last })]
+                hours.sort()
+                hours.dedup()
+                say_hours(opened, line, dataset, hours, text)?
+            }
+        }
+        say_open(parity_z10.Unanswered.told())?
+    }
+}
+fn log_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hour: i32) -> str needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let out: str = "@ ${dataset.descriptor().name}@${opened.lines[line].branch.id} $hour"
+    let given = facts.all.Answers.nothing()
+    let ask = facts.kit.PageAsk { limit: std.u32.MAX }
+    let questions = facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask }] }
+    opened.answers(line, hour, questions, mut given) catch { why => return "$out\nrefused ${why.text()}" }
+    let page: view facts.kit.Page = given.pages[0].page
+    if page.answer.missing is .Some(missing) { out.push("\nmissing ${missing.why}") }
+    for gap in page.gaps {
+        let (kind, why): (str, u32) = match gap.light {
+            .Gap(place) => ("gap", place)
+            .Blind(place) => ("blind", place)
+            .Lit => ("lit", 0)
+        }
+        out.push("\n? ${gap.first} ${gap.last} $kind ${page.reasons[why.to_u64()]}")
+    }
+    let at = page.rows.len()
+    while at > 0 {
+        at -= 1
+        let row = page.rows[at]
+        let amended: str = if row.amended is .Some(changed) { "$changed" } else { "-" }
+        out.push("\n# ${row.position} ${row.id} ${row.born} $amended")
+        for place in row.first..row.first + row.count { out.push("\n${if dataset == .EventChoices { choice_line(page.answer, place.to_u64()) } else if dataset == .Decisions { decision_line(page.answer, place.to_u64()) } else { feed_line(page.answer, place.to_u64()) }}") }
+    }
+    out
+}
+priv fn told_text(told: value.Value<value.Text>) -> str {
+    match told {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, reason, bound } => "${if bound == .AtLeast { "atLeast" } else { "partial" }}|${text.text()}|${reason.text()}"
+        .Absent { gap, reason } => "${if gap == .NotApplicable { "notApplicable" } else { "notRecorded" }}|${reason.text()}"
+    }
+}
+priv fn choice_line(answer: facts.kit.Answer, row: u64) -> str {
+    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len()]
+    cells.push(facts.politics.choice_words(answer, row))
+    cells.push(facts.politics.choice_token(answer, row) ?? "")
+    if facts.politics.choice_state(answer, row) is .Some(state) { cells.push(told_text(state)) } else if facts.politics.chosen_option(answer, row) is .Some(chosen) {
+        cells.push(if chosen.0 is .Some(number) { facts.politics.option_letter(number) } else { "-" })
+    }
+    std.text.join(cells, "\t")
+}
+/// A text from the game's files is `?`.
+priv fn feed_line(answer: facts.kit.Answer, row: u64) -> str {
+    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len()]
+    let (kind, category) = facts.politics.feed_kind(answer, row)
+    cells.push(kind)
+    cells.push(category ?? "")
+    cells.push(if facts.politics.feed_text(answer, row) is .Some(text) { told_text(text) } else { "?" })
+    std.text.join(cells, "\t")
+}
+priv fn decision_line(answer: facts.kit.Answer, row: u64) -> str {
+    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len()]
+    cells.push(facts.politics.decision_step(answer, row) ?? "")
+    cells.push(facts.politics.decision_token(answer, row) ?? "")
+    cells.push(told_text(facts.politics.decision_status(answer, row)))
+    std.text.join(cells, "\t")
+}

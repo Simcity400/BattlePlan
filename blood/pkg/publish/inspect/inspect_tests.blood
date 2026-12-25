@@ -1,0 +1,57 @@
+namespace publish.inspect
+
+priv fn is_said(lines: [str], start: str) -> bool { lines.any({ line => line.starts_with(start) }) }
+
+test "a recording is told of line by line" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("inspected")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, first) = (std.path.join(folder.path(), "a.battleplan"), publish.made.FIRST)
+        let segment = publish.made.a_segment(1, [
+            publish.made.Stretch { branch: 1, first, count: 60, load: 0, players: 1 }
+            publish.made.Stretch { branch: 2, first: first + 30, count: 20, load: 77, players: 2 }
+        ])?
+        publish.made.write_recording(path, std.bytes.of_str(publish.made.CAMPAIGN), [segment], .None)?
+        let lines: Vec<str> = []
+        recording(path, { line => lines.push(line.clone()) })?
+        for start in [
+            "replay=$path format="
+            "header: game=\"1.20.2\" exe_sha256=0101"
+            "content_verified=false sessions=1 branches=2 runs=2"
+            "session=1 pid=4 process_start_filetime=9 qpc_frequency=10000000 sample_boundary=after_hourly_update"
+            "session 1: verification=unchecked"
+            "run branch=2 hours=${first + 30}..=${first + 49} run="
+            "script_events branch=1 hour=$first unavailable=hour $first EventFeedHistory is not recorded in a full recording"
+            "branch=1 session=1 loaded_hour=None first_hour=$first reason=SessionStart parent=unknown"
+            "branch=2 session=1 loaded_hour=Some(${first + 30}) first_hour=${first + 30} reason=LoadSignal parent="
+            "hours=80 read_times=not_recorded"
+            "Provinces 80 0 0"
+            "map_events family=paradrop_landing events=0 complete_intervals=0 incomplete_intervals=0"
+            "oracle=not run"
+        ] { assert is_said(lines, start) }
+        // What was not recorded is no gap. Only the recorder's own tables have some here, because they lack what they are worked out from.
+        assert !lines.view_of().any({ line => line.starts_with("table_gap") && line.contains(" table=Characters ") }) && !is_said(lines, "Characters")
+        let refused = try characters(path, "Tito", first, 1, { _ => () })
+        assert refused is .Err(publish.Failed { why }) && why == "hour $first Characters is not recorded in a full recording"
+        let gap = try characters(path, "Tito", first + 60, 1, { _ => () })
+        assert gap is .Err(publish.Failed { why }) && why == "branch 1, hour ${first + 60} is a gap: hour was not recorded"
+    }
+}
+
+priv fn a_span(first_hour: i32, last_hour: i32) -> record.session.Span { record.session.Span { branch: 1, run: 0, why: 0, first_hour, last_hour } }
+
+test "hours between runs are missing" {
+    assert missing_ranges(5, [a_span(20, 29), a_span(8, 11)]) == [(5i32, 7i32), (12, 19)] && missing_ranges(5, [a_span(5, 9), a_span(10, 11)]).is_empty()
+}
+
+test "values are shown as Rust shows them" {
+    let scope: record.tables.base.EventFeedScope = record.rows.Value.zero()
+    scope.country = 7
+    scope.strategic_region = .Some(3)
+    scope.country_names = .Some([b"GER".to_vec(), [], b"a\"b".to_vec()])
+    let head = "[EventFeedScope { country: 7, random: [0, 0], bindings: [0, 0, 0], state: 0, references: [0, 0, 0, 0, 0, 0, 0, 0, 0], strategic_region: Some(3), combat_context_unrecorded: false, "
+    let rest = "target_storage_unrecorded: false, tooltip_storage_unrecorded: false, country_attempted: false, country_id: None, country_names: Some([\"GER\", \"\", \"a\\\"b\"]) }]"
+    assert shown_scopes([scope]) == "$head$rest"
+    assert shown_country(record.tables.domains.events.EventFeedCountry { reference: 1, id: 2, instance: 3 }) == "EventFeedCountry { reference: 1, id: 2, instance: 3 }"
+    assert shown_roster(record.identity.Roster { dlc: ["a"], mods: [] }) == "Roster { dlc: [\"a\"], mods: [] }" && shown_hour(.Some(-1)) == "Some(-1)" && shown_number(.None) == "None"
+}

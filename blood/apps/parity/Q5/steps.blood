@@ -1,0 +1,158 @@
+/// Does one thing after the other to a session, in the words of session.rs.
+namespace parity_q5
+
+priv fn shown<T>(step: str, room: str, done: Result<T, publish.Failed>, tell: T -> str) needs { std.sys.Stdio } {
+    match done {
+        .Ok(value) => line("$step: ${tell(value)}")
+        .Err(publish.Failed { why }) => line("$step: refused: ${without_places(why, room)}")
+    }
+}
+
+/// The words of a refusal without the folder in which this ran.
+priv fn without_places(text: str, room: str) -> str { std.text.replace(std.text.replace(text, "\\", "/"), std.text.replace(room, "\\", "/"), "ROOM") }
+
+priv fn unsaved_told(waiting: Option<publish.session.Unsaved>) -> str {
+    let .Some(held) = waiting else { return "nothing" }
+    "${held.hours} hours ${or_dash(held.first_hour)} to ${or_dash(held.last_hour)}${if held.is_undecided { " undecided" } else { "" }}"
+}
+
+priv fn quoted(names: [str]) -> str { "[${std.text.join(["\"$name\"" for name in names], ", ")}]" }
+priv fn quoted_set(names: std.BTreeSet<str>) -> str {
+    let all: Vec<str> = []
+    names.for_each { name => all.push("\"$name\"") }
+    "{${std.text.join(all, ", ")}}"
+}
+
+priv fn names_of(paths: [str]) -> str { std.text.join([game.text.path_name(path) for path in paths], ", ") }
+priv fn name_or_none(path: Option<str>) -> str { if path is .Some(own) { game.text.path_name(own) } else { "no recording" } }
+
+/// What a step needs beside the session's writer.
+priv struct Stage {
+    room: str
+    places: publish.session.Places
+    options: Vec<str>
+    admissions: publish.session.Admissions
+}
+
+priv fn Stage.campaign(stage: Stage, live: publish.session.Live) -> str needs { publish.Outside } {
+    if option_in(stage.options, "campaign") is .Some(own) { return own }
+    let written = (try publish.session.written_campaigns(stage.places.session)).ok() ?? []
+    if !written.is_empty() { return written[0].clone() }
+    let held = live.recordings()
+    if held.is_empty() { "" } else { held[0].0.clone() }
+}
+
+fn run_steps(room: str, session: str, steps: Vec<str>) needs { publish.Outside } fails { Failed } {
+    let places = publish.session.Places { session: "$room/$session", recordings: "$room/recordings" }
+    std.sys.Fs.make_dir_all(places.recordings) catch { error => fail Failed { why: std.text.show(error) } }
+    let stage = Stage { room: room.clone(), places, options: steps.clone(), admissions: publish.session.Admissions.nothing() }
+    let (pace, exit, beside) = (record.session.Pace.new(), record.settings.Exit.new(), publish.live.Beside.new())
+    let installed = content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }
+    let done: Result<(), Failed> = scope {
+        let works = fork { beside.work(pace) }
+        let lent = publish.live.Lent { pace, beside: if steps.contains("inline") { .None } else { .Some(beside) }, installed }
+        let done = try do_steps(mut stage, publish.session.Naming { texts: .None, settings: "$room/settings.json", exit }, lent, steps)
+        beside.end()
+        works.join_ok()
+        done
+    }
+    beside.close()
+    exit.close()
+    pace.close()
+    done?
+}
+
+priv fn do_steps(mut stage: Stage, naming: publish.session.Naming, lent: publish.live.Lent, steps: [str]) needs { publish.Outside } fails { Failed } {
+    let live = publish.session.Live.new()
+    live.rhythm = publish.live.WHILE_PLAYING
+    let done: Result<(), Failed> = .Ok(())
+    for step in steps {
+        if step.contains("=") || step == "inline" { continue }
+        let words = std.text.split(step, ":")
+        let (word, one, two) = (words[0].clone(), words.get_cloned(1) ?? "", words.get_cloned(2) ?? "")
+        if word == "finish" {
+            finish(stage, step, one, number_in(two), move live, naming, lent)
+            live = publish.session.Live.new()
+            continue
+        }
+        done = try do_step(mut stage, mut live, step, word, one, two, naming, lent)
+        if done is .Err(_) { break }
+    }
+    // Whoever is killed closes nothing; the files are let go of all the same, and nothing is written by it.
+    live.close()
+    done?
+}
+
+priv fn asked_more(asked: std.sync.Atomic<u64>, most: u64) -> bool {
+    let count = asked.load(.Relaxed) + 1
+    asked.store(count, .Relaxed)
+    most != 0 && count > most
+}
+
+priv fn finish(stage: Stage, step: str, to: str, most: u64, move live: publish.session.Live, naming: publish.session.Naming, lent: publish.live.Lent) needs { publish.Outside } {
+    lent.pace.promote()
+    let destination: publish.session.Destination = match to { "unsaved" => .Unsaved, "neither" => .Neither, _ => .Recording }
+    let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let ended = try publish.session.finalize_session(stage.places, move live, naming, lent, { _ => destination }, { => !asked_more(asked, most) })
+    shown(step, stage.room, ended) { ended =>
+        let omitted = std.text.join([std.json.encode(omission.json()) for omission in ended.omitted], " ")
+        let errors: Vec<str> = [without_places(why, stage.room) for why in ended.errors]
+        for why in ended.unrenamed { errors.push(without_places(why, stage.room)) }
+        "saved [${names_of(ended.recordings)}] ${quoted_set(ended.saved_campaigns)} waiting [${names_of(ended.unsaved)}] failed ${quoted_set(ended.failed_campaigns)} left out [$omitted] errors [${std.text.join(errors, "; ")}]"
+    }
+}
+
+priv fn do_step(mut stage: Stage, mut live: publish.session.Live, step: str, word: str, one: str, two: str, naming: publish.session.Naming, lent: publish.live.Lent) needs { publish.Outside } fails { Failed } {
+    let (places, room) = (stage.places.clone(), stage.room.clone())
+    match word {
+        "begin" => shown(step, room, try publish.session.begin_admissions(places, one == "1")) { _ => "done" }
+        "rhythm" => {
+            let numbers = [number_in(text) for text in std.text.split(one, ",")]
+            live.rhythm = publish.live.Rhythm { cadence: record.write.hours.Cadence { hours: numbers[0].to_i32(), bytes: numbers[1] }, compacts: numbers[2], defers: numbers[3] != 0 }
+        }
+        "promote" => lent.pace.promote()
+        "advance" => {
+            let (most, asked): (u64, std.sync.Atomic<u64>) = (number_in(one), std.sync.Atomic.new(0u64))
+            shown(step, room, try live.advance(places, { _ => two == "save" }, naming, lent, { => asked_more(asked, most) })) { grew => if grew { "grew" } else { "nothing new" } }
+        }
+        "admit" | "refuse" => {
+            let waiting = live.undecided()
+            if waiting.is_empty() { return line("$step: nobody asks") }
+            let load = waiting[0].load
+            let done = if word == "admit" { try stage.admissions.admit(places, waiting[0].campaign, load) } else { try stage.admissions.refuse(places, waiting[0].campaign, load, publish.session.Refusal.parse(one) ?? .Off) }
+            shown(step, room, done) { _ => "load $load" }
+        }
+        "told" => {
+            let campaign = stage.campaign(live)
+            let named = std.text.join(["${held.0} in ${game.text.path_name(held.1)}" for held in live.recordings()], ", ")
+            line("$step: recordings [$named] undecided ${live.undecided().len()} more ${live.has_more_to_read(campaign)} unsaved ${unsaved_told(live.unsaved(campaign))} campaigns ${quoted(live.unsaved_campaigns())}")
+        }
+        "names" => {
+            let names = live.names(places, naming, lent)
+            line("$step: {${std.text.join(["\"${held.0}\": \"${held.1}\"" for held in names], ", ")}}")
+        }
+        "gamesaved" => live.game_saved(stage.campaign(live), (std.num.parse_i64(one) ?? 0).to_i32())
+        "save" => shown(step, room, try live.save(places, stage.campaign(live), naming, lent)) { path => name_or_none(path) }
+        "forget" => live.forget_save(stage.campaign(live))
+        "discard" => shown(step, room, try live.discard(places, stage.campaign(live), if one == "session" { .Session } else { .Unsaved })) { had => if had { "had a recording" } else { "had none" } }
+        "end" => shown(step, room, try publish.session.write_session_end(places, if one == "waiting" { .Waiting } else { .Completed }, game.json.object([("ended", game.json.of_bool(true))]))) { _ => "written" }
+        "save-waiting" => shown(step, room, try publish.session.save_waiting(places.recordings, stage.campaign(live), naming)) { saved => name_or_none(if saved is .Some(own) { .Some(own.path.clone()) } else { .None }) }
+        "discard-waiting" => shown(step, room, try publish.session.discard_waiting(places.recordings, stage.campaign(live))) { _ => "done" }
+        "waiting" => {
+            let campaign = stage.campaign(live)
+            shown(step, room, try publish.session.unsaved(places.recordings, campaign)) { held => unsaved_told(held) }
+            let called = publish.session.waiting_name(places.recordings, campaign, naming)
+            line("$step: called ${if called is .Some(own) { own.name.clone() } else { "nothing" }}")
+        }
+        "note-discard" => shown(step, room, try publish.session.note_discard(places, stage.campaign(live))) { _ => "noted" }
+        "noted" => shown(step, room, try publish.session.noted_discards(places.session)) { names => quoted(names) }
+        "reconcile" => shown(step, room, try publish.session.reconcile_session(places)) { _ => "done" }
+        "loads" => {
+            let first = publish.session.first_loaded_campaign(places.session) ?? "nothing"
+            line("$step: first $first before ${publish.session.recorded_before_load(places.session, stage.campaign(live), std.num.parse_i64(one) ?? 0)} asked ${publish.session.first_asked_for(places.session)}")
+        }
+        "witness" => shown(step, room, try publish.session.read_failure_witness(places.session)) { found => if found.is_some() { "there" } else { "none" } }
+        "room" => tell_room(room)?
+        _ => fail Failed { why: "no step $step" }
+    }
+}

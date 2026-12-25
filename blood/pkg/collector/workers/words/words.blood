@@ -3,7 +3,7 @@
 /// At every hour K17 asks `is_due`, calls `walk` if it is, and `tell` after it. `find` gives the number of a word to whoever has only its letters.
 ///
 /// Most are there from the start, about 100,000 of them, and scripts add some while the game runs. So behind the gate one look at the state of the
-/// lexer (64 bytes) tells whether there is anything to read: the words themselves never change, and `PreparedWitness` says that
+/// lexer (64 bytes, 80 in the native Linux game) tells whether there is anything to read: the words themselves never change, and `PreparedWitness` says that
 /// nobody has added one. Only when that has moved are the words copied, and read once the game goes on.
 /// Rust copies all of them at every full hour of the table, a megabyte and more, and compares them byte by byte with the last.
 namespace collector.workers.words
@@ -62,19 +62,15 @@ priv fn witnessed() -> engine.equipment.PreparedWitness needs { engine.memory.Ga
 
 /// What the reader of the words will ask for. A word that can't be copied is one that the reader refuses, so nobody stops here for it.
 priv fn copy_all(witness: engine.equipment.PreparedWitness, mut log: collector.raw.Log) needs { engine.memory.Game } {
-    let .Some(block) = (try engine.equipment.PdxLexer.witness_address()).ok() else { return }
-    let _ = log.take(block, 64, 1)
+    let .Some(block) = (try engine.equipment.LexerBlock.find()).ok() else { return }
+    let _ = log.take(block.address, block.length, 1)
     let count = witness.maximum().to_u64() + 1
     let heads = log.take_elements(witness.table(), engine.equipment.PdxLexer.TOKEN_NAME_STRIDE, count, 1)
     for i in 0..heads.whole {
         let at = heads.at + i * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE
-        let length = log.value<u64>(at + engine.memory.Text.LENGTH.offset)
-        let capacity = log.value<u64>(at + engine.memory.Text.CAPACITY.offset)
-        // A short word lies in its head. One of a length that it has no room for isn't one.
-        if capacity <= engine.memory.Text.INLINE_CAPACITY || length > capacity { continue }
-        let source = log.value<u64>(at)
-        // With the zero behind it, that the reader looks at.
-        if log.take(source, length.saturating_add(1), 1) is .None { return }
+        // A short word lies in its head, and what can't be a word is refused by the reader. The zero behind a word is copied with it, for the reader looks at it.
+        let .Some(letters) = engine.memory.heap_span(log.bytes()[at..at + engine.equipment.PdxLexer.TOKEN_NAME_STRIDE]) else { continue }
+        if log.take(letters.from, letters.length, 1) is .None { return }
     }
 }
 
