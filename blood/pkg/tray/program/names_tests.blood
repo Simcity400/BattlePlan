@@ -35,6 +35,13 @@ test "names of a list that was closed don't count" {
     assert names.sees(1, true) && !names.sees(0, true) && !names.sees(2, false) && !names.sees(2, true) && names.sees(3, true)
 }
 
+test "the content that flags are looked for in goes with the game, once" {
+    let flags = FlagAsks {}
+    assert !flags.end() && !flags.lets_go()
+    flags.holds()
+    assert !flags.lets_go() && flags.end() && !flags.end() && flags.lets_go() && !flags.lets_go() && !flags.end()
+}
+
 test "a flag is asked for once, and only the last one counts" {
     let flags = FlagAsks {}
     let one = FlagAsk { source: .Session("/s"), campaign: "a", keys: ["GER"] }

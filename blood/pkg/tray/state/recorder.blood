@@ -1,5 +1,16 @@
 namespace tray.state
 
+/// Which game is to be started. The recorder may have stood for long, so whoever asks says which one is meant now; what is left out is what the recorder was told at its own start, or what it finds.
+@derive(Eq)
+pub struct Launch {
+    /// The game's folder, a full path.
+    pub game: Option<str> = .None
+    /// The player's folder of that game, a full path.
+    pub user: Option<str> = .None
+    /// It goes on with the last save.
+    pub resumes: bool
+}
+
 /// The recorder behind a panel and a pipe. Two programs give a layer of it:
 ///
 /// - Windows: `tray.program`, over `recorder.session` in the same program.
@@ -39,7 +50,7 @@ pub shareable service Recorder {
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { Fault }
     fn open(what: Opens) fails { Fault }
     /// Starts the game with the recorder in it. Only asked where `Can.launches` says so.
-    fn launch(resumes: bool) fails { Fault }
+    fn launch(wish: Launch) fails { Fault }
     /// Looks for a newer version, fetches it or installs it. Nothing after `Install`: the program leaves. Only asked where `Can.updates` says so.
     fn renew(action: update.Action) -> Option<update.State> fails { Fault }
 }

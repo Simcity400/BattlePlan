@@ -1,0 +1,37 @@
+/// The names by which others find this recorder: a command line, a second start, setup, and Windows at sign-in. A test gives it others, all of them by one word, so that it never meets the
+/// recorder of a person.
+namespace tray.program
+
+/// The whole name of the pipe, on Linux of the socket. What stands in it behind the last separator goes behind all the other names too.
+priv const PIPE_VARIABLE: str = "BATTLEPLAN_RECORDER_PIPE"
+
+struct Identity {
+    /// Nothing: the usual one.
+    pipe: Option<str>
+    /// Only one recorder holds it.
+    instance: str
+    /// Of the window behind the icon.
+    class: str
+    /// Where "start with Windows" stands in `RUN_KEY`.
+    run_value: str
+    /// What the names have besides the usual ones.
+    mark: str
+}
+fn Identity.of(pipe: str) -> Identity {
+    if pipe.is_empty() { return Identity { pipe: .None, instance: record.settings.RECORDER_INSTANCE.clone(), class: tray.icon.CLASS.clone(), run_value: RUN_VALUE.clone(), mark: "" } }
+    let from: u64 = 0
+    for i in 0..pipe.len() { if pipe.byte(i) == '\\' || pipe.byte(i) == '/' { from = i + 1 } }
+    let mark: str = "${pipe[from..]}"
+    Identity { pipe: .Some(pipe.clone()), instance: "${record.settings.RECORDER_INSTANCE}.$mark", class: "${tray.icon.CLASS}.$mark", run_value: "$RUN_VALUE $mark", mark }
+}
+fn Identity.read() -> Identity needs { std.sys.Env } { Identity.of(std.sys.Env.var(PIPE_VARIABLE) ?? "") }
+
+fn Identity.pipe_name(identity: Identity) -> str needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } {
+    if identity.pipe is .Some(own) { own.clone() } else { agent.channel.endpoint("recorder", [])? }
+}
+fn Identity.listen(identity: Identity) -> agent.channel.Listener needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.channel.Broken } { agent.channel.Listener.bind(identity.pipe_name()?)? }
+/// The pipe at which setup asks the recorder to close.
+fn Identity.open_for_setup(identity: Identity, made: update.Made) -> update.control.Server needs { update.control.System } fails { update.Refused } {
+    if identity.mark.is_empty() { return update.control.open_for(.Recorder, made)? }
+    update.control.Server.open("${update.control.pipe_name(.Recorder)?}.${identity.mark}")?
+}

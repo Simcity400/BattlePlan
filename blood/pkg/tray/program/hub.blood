@@ -257,7 +257,7 @@ shareable service Hub {
     fn waiting() -> Vec<tray.state.Waited>
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault }
     fn open(what: tray.state.Opens) fails { tray.state.Fault }
-    fn launch(resumes: bool) fails { tray.state.Fault }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault }
     /// The game that the program was started for could not be launched: that stands until somebody has seen it.
     fn not_launched(fault: tray.state.Fault)
     /// Whether the program has to stay though nobody asks: its game plays, or something is still being saved or packed.
@@ -344,7 +344,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.waiting() } }
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.open(what)? } }
-    fn launch(resumes: bool) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(resumes)? } }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(wish)? } }
     fn not_launched(fault: tray.state.Fault) { held.known.with { mut known => known.course.launched(.Some(fault.clone())); held.settle(mut known) } }
     fn is_needed() -> bool { held.is_needed() }
 
@@ -434,7 +434,7 @@ layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn waiting() -> Vec<tray.state.Waited> { Hub.waiting() }
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { Hub.finish_waiting(session, campaign, discard)? }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { Hub.open(what)? }
-    fn launch(resumes: bool) fails { tray.state.Fault } { Hub.launch(resumes)? }
+    fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { Hub.launch(wish)? }
     fn renew(action: update.Action) -> Option<update.State> fails { tray.state.Fault } {
         let done: Result<Option<update.State>, update.Refused> = match action {
             .Check => if (try update.Updates.check()) is .Err(refused) { .Err(refused) } else { .Ok(.Some(update.Updates.state())) }

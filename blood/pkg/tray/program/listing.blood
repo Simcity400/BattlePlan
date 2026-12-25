@@ -87,22 +87,27 @@ priv fn closed_names(move helpers: Vec<recorder.session.WaitingNames>) -> Vec<re
     Vec.new_linear<recorder.session.WaitingNames>()
 }
 
-/// The task that finds flags. Its helper goes as soon as nobody asks for another.
+/// The task that finds flags. Its helper stays while a game runs, because it takes a second to mount the content, and the flag of a campaign changes.
 fn Held.find_flags(held: Held) needs { Outside } {
+    let helpers = Vec.new_linear<recorder.session.WaitingNames>()
     loop {
         held.flags_wanted.acquire(1)
-        if held.is_over.load(.Acquire) { return }
-        let names = recorder.session.WaitingNames.new(held.places.folders)
+        if held.is_over.load(.Acquire) { break }
         while held.flags.with({ mut flags => flags.next() }) is .Some(ask) {
-            let flag = picture_of(names, ask)
+            if helpers.is_empty() {
+                helpers.push_linear(recorder.session.WaitingNames.new(held.places.folders))
+                held.flags.with { mut flags => flags.holds() }
+            }
+            let flag = picture_of(helpers[0], ask)
             let id: Option<tray.state.FlagId> = if flag is .Some(own) { .Some(own.id) } else { .None }
             if !held.flags.with({ mut flags => flags.settle(ask, id) }) { continue }
             // The picture is there before anything names it.
             if flag is .Some(own) { held.tell(.Flag(own)) }
             held.known.with { mut known => known.course.flag_found(ask.campaign, id); held.settle(mut known) }
         }
-        names.close()
+        if held.flags.with({ mut flags => flags.lets_go() }) { helpers = closed_names(move helpers) }
     }
+    Vec.drain_with(move helpers) { move own => own.close() }
 }
 fn Held.ask_flag(held: Held, ask: FlagAsk) { if held.flags.with({ mut flags => flags.ask(ask) }) { held.flags_wanted.release(1) } }
 

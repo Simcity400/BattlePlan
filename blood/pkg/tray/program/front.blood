@@ -21,6 +21,7 @@ priv struct Reveal { activates: bool, until: u64 }
 bundle Fronting = { tray.panel.Painting, Hub, Native, window.win32.Win32, window.sdl.Sdl, sys.files.Native, std.sys.Stdio, std.sys.Clock }
 linear struct Front {
     name: str
+    class: str
     folders: sys.process.Folders
     can: tray.panel.Can
     /// One, once the desk has opened its window.
@@ -57,13 +58,15 @@ linear struct Front {
 fn Front.new(places: Places, updates: Option<Result<update.State, str>>, opens: bool, mut out: Out) -> Front needs { Hub, window.win32.Win32, sys.maths.C64 } {
     let is_light = window.tray.light_taskbar()
     let front = Front {
-        name: places.name.clone(), folders: places.folders.clone(), can: if places.linux.is_some() { tray.panel.Can.UNDER_PROTON } else { tray.panel.Can.AT_THE_ICON }, panels: Vec.new_linear<tray.panel.PanelWindow>(), shape: .None, is_window_asked: false
+        name: places.name.clone(), class: places.identity.class.clone(), folders: places.folders.clone(), can: if places.linux.is_some() { tray.panel.Can.UNDER_PROTON } else { tray.panel.Can.AT_THE_ICON }, panels: Vec.new_linear<tray.panel.PanelWindow>(), shape: .None, is_window_asked: false
         shown: [], kept: [], showing: Showing {}, alerts: Alerts {}, latest: Hub.snapshot(), updates: updates.clone(), icon: Hub.icon(), icons: 1, is_light, is_dark: true, screens: [], is_visible: false, reveal: .None
         wants: if opens { .Some((false, true)) } else { .None }, again_at: .None, asked_size: .None, flags: [], fonts: .None, picks: .Recordings
     }
-    out.asks.push(.Tray(front.icon.look(is_light)))
+    out.asks.push(front.sign())
     front
 }
+/// The icon as it is to be put up. Another start of the program finds it by its class.
+priv fn Front.sign(front: Front) -> window.Ask needs { sys.maths.C64 } { .Tray(window.tray.Look { class: front.class.clone(), ..front.icon.look(front.is_light) }) }
 fn Front.close(move front: Front) needs { tray.panel.Painting } {
     let Front { panels, .. } = move front
     Vec.drain_with(move panels) { move panel => panel.close() }
@@ -212,7 +215,7 @@ priv fn Front.show_icon(mut front: Front, mut out: Out) needs { Hub, window.win3
     front.icon = icon
     front.is_light = is_light
     front.icons += 1
-    out.asks.push(.Tray(front.icon.look(is_light)))
+    out.asks.push(front.sign())
 }
 
 /// Opens the panel, or brings it to the front. `activates`: a person asked for it, so it gets the keyboard.

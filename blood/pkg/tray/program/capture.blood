@@ -84,7 +84,7 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
     let keys = tray.state.flag_keys_of(now)
     if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign: own.clone(), keys: names.clone() }) } }
     let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
-    let coverage: Option<recorder.session.Coverage> = if held.places.is_unseen { .Some(recorder.session.Coverage.of(now.status)) } else { .None }
+    let coverage: Option<recorder.session.Coverage> = if held.places.is_unseen && (is_first || now.status.is_some()) { .Some(recorder.session.Coverage.of(now.status)) } else { .None }
     held.known.with { mut known =>
         known.course.recording(now, file, at)
         if coverage is .Some(own) { known.course.covers(own) }

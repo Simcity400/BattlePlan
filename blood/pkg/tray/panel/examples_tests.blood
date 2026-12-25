@@ -20,7 +20,7 @@ priv layer Far: tray.state.Recorder {
     fn waiting() -> Vec<tray.state.Waited> { [] }
     fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
-    fn launch(_resumes: bool) fails { tray.state.Fault } {}
+    fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault { cause: .Unknown } }
 }
 

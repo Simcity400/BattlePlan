@@ -310,6 +310,12 @@ pub fn Course.ended(mut course: Course, ended: recorder.session.Ended, saved: Op
     course.places = .None
     course.set_aside = []
     course.shown.is_stopping = false
+    // Only a recorder that tells it at all (`covers`).
+    if course.shown.coverage.is_some() && ended.status.is_some() {
+        let last = recorder.session.Coverage.of(ended.status)
+        course.shown.coverage = .Some(last.text.clone())
+        course.shown.missed_hours = .Some(last.missed_hours)
+    }
     match ended.result {
         .Err(failed) => course.failed(failed, ended.started, was_shown)
         .Ok(captured) => if captured.discarded { course.discarded(captured) } else { course.captured(captured, saved) }

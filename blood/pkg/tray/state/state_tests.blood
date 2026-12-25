@@ -238,6 +238,15 @@ test "a launch that failed stands until one goes well, and covers nothing else" 
     course.launched(.None)
     assert course.snapshot().problem is .Some(notice) && notice.title != NOT_LAUNCHED
 }
+test "hours that were lost on the way to the end are told, and only by who tells of them at all" {
+    for (tells, wanted) in [(true, Option<u64>.Some(5)), (false, .None)] {
+        let course = recording()
+        if tells { course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 }) }
+        let last = game.json.read(std.bytes.of_str("{\"dropped_frames\":5}")) ?? .Null
+        course.ended(recorder.session.Ended { status: .Some(last), ..ended(captured([], true)) }, .None)
+        assert course.snapshot().missed_hours == wanted
+    }
+}
 test "how much is recorded goes with the recording" {
     let course = recording()
     course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 })

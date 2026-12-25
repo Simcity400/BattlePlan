@@ -26,10 +26,13 @@ struct Places {
     user: Option<str> = .None
     /// The environment as it was at the start: a task can't ask the system for it.
     variables: std.sys.EnvMap
+    identity: Identity
     /// The program's name and version.
     name: str
     version: str
 }
+/// The folder that everything of this recorder lies in, for requests that name one. Under Proton nothing: whoever asks there names it as Linux does.
+fn Places.profile(places: Places) -> Option<str> { if places.linux.is_some() { .None } else { (try places.folders.data()).ok() } }
 fn Places.store(places: Places) -> record.settings.FolderStore fails { tray.state.Fault } {
     record.settings.FolderStore.of(places.folders) catch { none => fail tray.state.Fault { cause: .Unknown, details: .Some(none.why.clone()) } }
 }

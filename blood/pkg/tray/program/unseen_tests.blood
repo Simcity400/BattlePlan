@@ -9,6 +9,10 @@ test "it ends when it is not needed and nobody has asked for a minute" {
 }
 
 test "a second recorder tells the first its errand" {
-    assert sys.json.text(request_of(.Stand)) == "{\"args\":{},\"command\":\"record status\"}"
-    for resumes in [true, false] { assert sys.json.text(request_of(.Launch { resumes })) == "{\"args\":{\"resumes\":$resumes},\"command\":\"record launch\"}" }
+    assert sys.json.text(request_of(.Stand, Told {})) == "{\"args\":{},\"command\":\"record status\"}"
+    for resumes in [true, false] { assert sys.json.text(request_of(.Launch { resumes }, Told {})) == "{\"args\":{\"resumes\":$resumes},\"command\":\"record launch\"}" }
+    // With what it was told itself, for the first may have been told another game.
+    let told = Told { game: .Some("/g"), user: .Some("/u"), data: .Some("/d") }
+    assert sys.json.text(request_of(.Launch { resumes: true }, told)) == "{\"args\":{\"game\":\"/g\",\"resumes\":true,\"user\":\"/u\"},\"command\":\"record launch\",\"data\":\"/d\"}"
+    assert sys.json.text(request_of(.Stand, told)) == "{\"args\":{},\"command\":\"record status\",\"data\":\"/d\"}"
 }

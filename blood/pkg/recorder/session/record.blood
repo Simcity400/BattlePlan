@@ -177,6 +177,8 @@ pub struct Ended {
     pub started: bool
     /// The last load that was seen in the game.
     pub last_load: Option<CampaignLoad>
+    /// What the collector wrote into `status.json` last: after its last hour, if it got so far. Nothing when nobody could ever read it.
+    pub status: Option<std.json.Value> = .None
 }
 
 /// Records the game until it ends, until `control` says stop, or until something fails, and returns when everything is saved: that can be
@@ -199,17 +201,23 @@ pub fn record(move process: publish.games.Process, probe: Option<view Probe>, ma
 }
 /// The same with what `dev record` can ask for besides.
 fn record_with(move process: publish.games.Process, probe: Option<view Probe>, made: Recording, demands: Demands, folders: sys.process.Folders, control: Control) -> Ended needs { System, Owner } {
-    let known = Known { started: false, last_load: .None, leaving: .None }
+    let known = Known { started: false, last_load: .None, leaving: .None, status: .None }
     let done = try record_claimed(process, probe, made, demands, folders, control, mut known)
     process.close()
     let result: Result<Captured, Failed> = match move done {
         .Ok(captured) => .Ok(move captured)
         .Err(refused) => .Err(Failed { trouble: trouble(refused.why, known.started), why: refused.why.clone() })
     }
-    Ended { result: move result, leaving: known.leaving, started: known.started, last_load: known.last_load }
+    Ended { result: move result, leaving: known.leaving, started: known.started, last_load: known.last_load, status: known.status }
 }
 /// What is known of a recording also when it fails.
-priv struct Known { started: bool, last_load: Option<CampaignLoad>, leaving: Option<Leaving> }
+priv struct Known { started: bool, last_load: Option<CampaignLoad>, leaving: Option<Leaving>, status: Option<std.json.Value> }
+/// What the collector says of itself now. One that is being written this moment changes nothing.
+priv fn Known.read(mut known: Known, session: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let status = read_status(path_in(session, "status.json"))
+    if status.is_some() { known.status = status.clone() }
+    status
+}
 
 /// What stays the same during a recording.
 priv struct Around { process: view publish.games.Process, probe: Option<view Probe>, made: view Recording, demands: view Demands, folders: view sys.process.Folders, control: view Control, recorder: view Recorder, target: ProcessOf }
@@ -569,7 +577,7 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
 }
 /// Every two seconds, for whoever asked for the recording. A load that belongs elsewhere asks for the end.
 priv fn Course.look(mut course: Course, around: Around, mut crew: Crew, mut known: Known) needs { System, Owner } {
-    let status = read_status(path_in(course.places.session, "status.json"))
+    let status = known.read(course.places.session)
     let loaded = around.loaded()
     let left: Vec<CampaignLeft> = []
     if loaded is .Some(now) {
@@ -623,7 +631,10 @@ priv fn Course.end(mut course: Course, around: Around, session: Session, events:
     if course.requested_detach && course.stop.is_none() { course.stop = .Some(StopMoment.of(around.control, session.folder)) }
     crew.promote()
     crew.rest()
-    let join = course.settle_down(around, session, events, mut crew)?
+    let settled = try course.settle_down(around, session, events, mut crew)
+    // The hours that were lost on the way to the end count too, so it is asked once more when no other comes.
+    let _ = known.read(session.folder)
+    let join = settled?
     let process_exited = around.process.has_exited()?
     let is_spool_final = process_exited || around.has_let_go(events)?
     let refusal = not_continued(course.places)

@@ -165,6 +165,7 @@ priv fn Held.follow_games(held: Held, mut watch: Watch, found: [publish.games.Ga
     watch.attach.rest()
     watch.given_up = .None
     held.known.with { mut known => known.course.game_left(); held.settle(mut known) }
+    if held.flags.with({ mut flags => flags.end() }) { held.flags_wanted.release(1) }
 }
 /// Whether some could not be ended yet. Nothing: the program is about to end or to install an update.
 priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs { Outside } {

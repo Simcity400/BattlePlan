@@ -27,14 +27,15 @@ priv const LONGEST_CLAIM: u64 = 2 * LONGEST_END
 priv const TRY_AGAIN: i64 = 100
 priv fn run_one(errand: recorder.native.Errand, version: str, folders: sys.process.Folders) -> agent.Reply needs { Unseen } {
     let until = std.sys.Clock.now() + LONGEST_CLAIM
+    let identity = Identity.read()
     loop {
-        match move (try publish.games.Claim.take(record.settings.RECORDER_INSTANCE)) {
+        match move (try publish.games.Claim.take(identity.instance)) {
             .Ok(.Some(claim)) => {
-                let reply = stand(errand, version, folders)
+                let reply = stand(errand, identity, version, folders)
                 claim.release()
                 return reply
             }
-            .Ok(.None) => if passed_on(errand) is .Some(reply) { return reply }
+            .Ok(.None) => if passed_on(errand, identity, folders) is .Some(reply) { return reply }
             .Err(refused) => return unreachable("BattlePlan Recorder could not check for another instance: ${refused.why}")
         }
         if std.sys.Clock.now() >= until { return unreachable("BattlePlan Recorder is already running, but it didn\u{2019}t answer.") }
@@ -42,31 +43,46 @@ priv fn run_one(errand: recorder.native.Errand, version: str, folders: sys.proce
     }
 }
 /// What the recorder that runs answers. Nothing when nobody listens there.
-priv fn passed_on(errand: recorder.native.Errand) -> Option<agent.Reply> needs { agent.channel.System, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock } {
-    let name: Option<str> = try pipe_name()
-    let answer: Option<std.json.Value> = try agent.channel.ask(name?, request_of(errand), SECOND, .None)
+priv fn passed_on(errand: recorder.native.Errand, identity: Identity, folders: sys.process.Folders) -> Option<agent.Reply> needs { agent.channel.System, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    let name: Option<str> = try identity.pipe_name()
+    let told = Told { game: named_folder(recorder.session.GAME_VARIABLE), user: recorder.session.chosen_user(), data: game.text.parent_path((try folders.data()).ok()?) }
+    let answer: Option<std.json.Value> = try agent.channel.ask(name?, request_of(errand, told), SECOND, .None)
     agent.Reply.from_envelope(answer?)
 }
-fn request_of(errand: recorder.native.Errand) -> std.json.Value {
-    let (command, args): (str, Vec<(str, std.json.Value)>) = match errand { .Stand => ("record status", []), .Launch { resumes } => ("record launch", [("resumes", game.json.of_bool(resumes))]) }
-    game.json.object([("args", game.json.object(move args)), ("command", game.json.of_text(command))])
+/// What BattlePlan told this start of the program: the game and the player's folder that are meant now, and whose recordings. The recorder that runs may have been told others.
+struct Told { game: Option<str> = .None, user: Option<str> = .None, data: Option<str> = .None }
+priv fn named_folder(variable: str) -> Option<str> needs { std.sys.Env } {
+    let folder = std.sys.Env.var(variable)?
+    if game.text.is_absolute_path(folder) { .Some(folder) } else { .None }
+}
+fn request_of(errand: recorder.native.Errand, told: Told) -> std.json.Value {
+    let args: Vec<(str, std.json.Value)> = []
+    if errand is .Launch { resumes } {
+        if told.game is .Some(own) { args.push(("game", game.json.of_text(own))) }
+        args.push(("resumes", game.json.of_bool(resumes)))
+        if told.user is .Some(own) { args.push(("user", game.json.of_text(own))) }
+    }
+    let command = if errand is .Stand { "record status" } else { "record launch" }
+    let members: Vec<(str, std.json.Value)> = [("args", game.json.object(move args)), ("command", game.json.of_text(command))]
+    if told.data is .Some(own) { members.push(("data", game.json.of_text(own))) }
+    game.json.object(move members)
 }
 
 /// This is the only recorder of this person.
-priv fn stand(errand: recorder.native.Errand, version: str, folders: sys.process.Folders) -> agent.Reply needs { Unseen } {
+priv fn stand(errand: recorder.native.Errand, identity: Identity, version: str, folders: sys.process.Folders) -> agent.Reply needs { Unseen } {
     let settings = record.settings.recorder_settings_path(folders) catch { none => return unreachable(none.why) }
     // From the first moment on, for whoever signs out while the game is being launched.
     recorder.session.note_wishes_to_end() catch { refused => return unreachable(refused.why) }
-    let places = Places { folders: folders.clone(), settings, is_unseen: true, user: recorder.session.chosen_user(), variables: std.sys.Env.snapshot(), name: "BattlePlan Recorder", version: version.clone() }
+    let places = Places { folders: folders.clone(), settings, is_unseen: true, user: recorder.session.chosen_user(), variables: std.sys.Env.snapshot(), identity: identity.clone(), name: "BattlePlan Recorder", version: version.clone() }
     let callers: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
     let endings: std.sync.Channel<agent.channel.Stopper> = std.sync.Channel.unbounded()
-    let reply = match move (try listen()) {
+    let reply = match move (try identity.listen()) {
         // Nobody could ask it anything, not even to save.
         .Err(broken) => unreachable("BattlePlan Recorder can\u{2019}t take agent requests: ${broken.why}")
         .Ok(listener) => {
             match move endings.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
             match move callers.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
-            provide { Hub.Live(places) } { provide { NoUpdates } { provide { OfProgram } { run_tasks(errand, callers, endings) } } }
+            provide { Hub.Live(places.clone()) } { provide { NoUpdates } { provide { OfProgram } { run_tasks(errand, places.profile(), callers, endings) } } }
             agent.Reply.ok(game.json.object([("recorder", game.json.of_text("notRunning"))]))
         }
     }
@@ -74,7 +90,7 @@ priv fn stand(errand: recorder.native.Errand, version: str, folders: sys.process
     endings.close_drain { move stopper => stopper.close() }
     reply
 }
-priv fn run_tasks(errand: recorder.native.Errand, callers: std.sync.Channel<agent.channel.Listener>, endings: std.sync.Channel<agent.channel.Stopper>) needs { Unseen, Hub, tray.state.Recorder } {
+priv fn run_tasks(errand: recorder.native.Errand, profile: Option<str>, callers: std.sync.Channel<agent.channel.Listener>, endings: std.sync.Channel<agent.channel.Stopper>) needs { Unseen, Hub, tray.state.Recorder } {
     let attendance = tray.answers.Attendance.new(std.sys.Clock.now())
     scope {
         let leaving = fork { leave_unseen(endings) }
@@ -83,7 +99,7 @@ priv fn run_tasks(errand: recorder.native.Errand, callers: std.sync.Channel<agen
         others.push_linear(fork { Hub.name_recordings() })
         others.push_linear(fork { Hub.treat_recordings() })
         others.push_linear(fork { forget_news() })
-        others.push_linear(fork { answer_callers(callers, attendance) })
+        others.push_linear(fork { answer_callers(callers, profile, attendance) })
         others.push_linear(fork { carry_out_errand(errand) })
         others.push_linear(fork { look_for_end(attendance) })
         join_all(move others)
@@ -95,7 +111,7 @@ priv fn run_tasks(errand: recorder.native.Errand, callers: std.sync.Channel<agen
 priv fn forget_news() needs { Hub } { while Hub.rings() { let _ = Hub.take_news() } }
 priv fn carry_out_errand(errand: recorder.native.Errand) needs { Hub, std.sys.Stdio } {
     let .Launch { resumes } = errand else { return }
-    if (try Hub.launch(resumes)) is .Err(fault) {
+    if (try Hub.launch(tray.state.Launch { resumes })) is .Err(fault) {
         std.sys.Stdio.eprintln("The game was not launched: ${fault.reason() ?? ""} ${fault.details.clone() ?? ""}")
         Hub.not_launched(fault)
     }
@@ -127,21 +143,29 @@ priv fn leave_unseen(endings: std.sync.Channel<agent.channel.Stopper>) needs { H
 }
 
 /// Launches the game that the user plays, and wakes the task that records. Tenths of a second and more: `recorder.session.Control.launch`.
-fn Held.launch(held: Held, resumes: bool) needs { Outside } fails { tray.state.Fault } {
+fn Held.launch(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
     if !held.places.is_unseen { fail tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") } }
     if held.exit.is_sealed() { fail tray.state.Fault.said(QUITTING) }
     if held.is_launching.swap(true, .AcqRel) { fail tray.state.Fault.said("Hearts of Iron IV is already starting.") }
-    let done = try held.launch_chosen(resumes)
+    let done = try held.launch_chosen(wish)
     held.is_launching.store(false, .Release)
     held.wake.release(1)
     done?
     held.known.with { mut known => known.course.launched(.None); held.settle(mut known) }
 }
-priv fn Held.launch_chosen(held: Held, resumes: bool) needs { Outside } fails { tray.state.Fault } {
+priv fn Held.launch_chosen(held: Held, wish: tray.state.Launch) needs { Outside } fails { tray.state.Fault } {
     let folders = held.places.shared(held.exit).0
-    let found = recorder.native.Chosen.told(folders.user, held.places.folders) catch { refused => fail tray.state.Fault.said(refused.why) }
-    let .Some(own) = found else { fail tray.state.Fault.said("No native Hearts of Iron IV was found.") }
-    let _ = held.control.launch(own.game, own.user, resumes) catch { why => fail tray.state.Fault.said(why.text()) }
+    let user: Option<str> = if wish.user.is_some() { wish.user.clone() } else { folders.user.clone() }
+    let own: Option<recorder.native.Chosen> = .None
+    if wish.game is .Some(game_) {
+        let setup = recorder.proton.Setup.new(held.places.folders)
+        setup.game = .Some(game_.clone())
+        setup.user = if user.is_some() { user } else { recorder.session.chosen_user() }
+        own = recorder.native.Chosen.find(setup) catch { refused => fail tray.state.Fault.said(refused.why) }
+        if own.is_none() { fail tray.state.Fault.said("No native Hearts of Iron IV in $game_.") }
+    } else { own = recorder.native.Chosen.told(user, held.places.folders) catch { refused => fail tray.state.Fault.said(refused.why) } }
+    let .Some(own) = own else { fail tray.state.Fault.said("No native Hearts of Iron IV was found.") }
+    let _ = held.control.launch(own.game, own.user, wish.resumes) catch { why => fail tray.state.Fault.said(why.text()) }
 }
 fn Held.is_needed(held: Held) -> bool needs { publish.games.Native, std.sys.Clock } {
     if held.is_launching.load(.Acquire) || !held.has_packed.load(.Acquire) || held.exit.held().is_some() { return true }
