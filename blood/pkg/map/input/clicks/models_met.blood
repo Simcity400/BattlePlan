@@ -1,0 +1,140 @@
+/// Which divisions a click on figures of units takes (Rust: crates/viewer/src/app/unit_pick.rs). The game takes the first in a list of units that a recording holds only for the country of whoever
+/// recorded it. Where that is missing, a click still works when every division behind the figures leads to the same.
+namespace map.input.clicks
+
+priv const UNSETTLED: str = "unit model pick: a division behind the model has no recorded stack kind, transfer, route hop or roster owner this hour"
+priv const VIEWER_UNKNOWN: str = "unit model pick: the viewing country, whose own unit list the game's picker walks, is not known this hour"
+priv const AMBIGUOUS: str = "unit model pick: the models the pointer meets stand for more than one outcome, and the game takes the first in the viewing country's unit list, "
+priv const ORDER_NOT_RECORDED: str = "whose order this recording does not hold"
+priv const ORDER_REFUSED: str = "whose order was refused when read"
+priv const CLIENT_UNKNOWN: str = "whose order is held for the recording client's country, which this hour does not name"
+priv const OTHER_VIEWPOINT: str = "whose order is held only for the recording client's country, and the map is viewed as another"
+priv const TASK_FORCE_START: str = "unit model pick: the models the pointer meets stand for more than one outcome, and the click's walk starts just after the one selected task force, whose place in the unit list recordings skip"
+priv const PROVINCE_ORDER: str = "unit model pick: the models the pointer meets in its province stand for more than one outcome, and the game takes the first in the province's unit order, which recordings do not hold"
+
+/// The figures under the pointer, the nearest first: each by its province and the picture of its stack. `divisions`: `map.layers.forces.pick_divisions` for their provinces.
+pub struct FiguresMet { pub figures: Vec<(u32, u32)> = [], pub divisions: Vec<map.layers.forces.PickDivision> = [] }
+
+/// In which order the game walks the units of a country, or why nobody knows.
+pub enum UnitOrder { Recorded(Vec<u64>), Unknown(str) }
+/// `client`: the country of whoever recorded, `ours`: the one that looks.
+pub fn UnitOrder.read(frame: record.derive.Frame, client: Option<u32>, ours: Option<u32>) -> UnitOrder {
+    let read: Result<Option<record.tables.domains.presentation.LandUnitOrderRow>, record.Invalid> = try frame.single()
+    let .Ok(.Some(row)) = read else { return .Unknown("$AMBIGUOUS$ORDER_NOT_RECORDED") }
+    match row.units {
+        .NotRecorded => .Unknown("$AMBIGUOUS$ORDER_NOT_RECORDED")
+        .Value(.None) => .Unknown("$AMBIGUOUS$ORDER_REFUSED")
+        .Value(.Some(units)) => if client is .None { .Unknown("$AMBIGUOUS$CLIENT_UNKNOWN") } else if client != ours { .Unknown("$AMBIGUOUS$OTHER_VIEWPOINT") } else { .Recorded(units.clone()) }
+    }
+}
+
+/// The divisions that the click may mean, and the sentence for a click that can't be decided between them.
+pub struct Meant { pub divisions: Vec<map.layers.forces.PickDivision>, pub unordered: str }
+
+/// `after`: the one unit that is selected. A second click on the same place takes the next one behind it.
+fn walk(met: Vec<map.layers.forces.PickDivision>, order: UnitOrder, ours: Option<u32>, after: Option<map.base.Unit>) -> Meant fails { content.Refused } {
+    let unordered = "$AMBIGUOUS$ORDER_NOT_RECORDED"
+    if met.is_empty() { return Meant { divisions: [], unordered } }
+    let before: Option<u64> = if after is .Some(.Division(id)) { .Some(id) } else if after is .Some(.RailwayGun(id)) { .Some(id) } else { .None }
+    match order {
+        .Recorded(list) => {
+            let listed: Vec<(u64, map.layers.forces.PickDivision)> = []
+            for division in met {
+                let place = list.find_index({ id => id == division.id })
+                if place is .Some(at) { listed.push((at, division)) }
+            }
+            if after is .Some(.TaskForce(_)) { return Meant { divisions: [own.1 for own in listed], unordered: TASK_FORCE_START.clone() } }
+            let start: u64 = 0
+            if before is .Some(id) {
+                let place = list.find_index({ own => own == id })
+                if place is .Some(at) { start = at + 1 }
+            }
+            let least = std.u64.MAX
+            let first: Vec<map.layers.forces.PickDivision> = []
+            for (at, division) in listed {
+                let turn = (at + list.len() - start) % list.len()
+                if turn >= least { continue }
+                least = turn
+                first.clear()
+                first.push(division)
+            }
+            Meant { divisions: first, unordered }
+        }
+        .Unknown(why) => {
+            let .Some(own_country) = ours else { fail content.Refused { why: VIEWER_UNKNOWN.clone() } }
+            let listed: Vec<map.layers.forces.PickDivision> = []
+            for division in met {
+                let .Some(roster) = division.roster else { fail content.Refused { why: UNSETTLED.clone() } }
+                if roster == own_country { listed.push(division) }
+            }
+            if before is .Some(id) && listed.len() > 1 { listed.retain({ division => division.id != id }) }
+            Meant { divisions: listed, unordered: why.clone() }
+        }
+    }
+}
+
+/// The divisions behind some figures. `whole_province`: also those that go by ship without a way, as the pointer asks for a province.
+fn behind(met: FiguresMet, only: Option<u32>, whole_province: bool) -> Vec<map.layers.forces.PickDivision> fails { content.Refused } {
+    let found: Vec<map.layers.forces.PickDivision> = []
+    for (province, order) in met.figures {
+        if (only is .Some(wanted) && wanted != province) || province <= (if whole_province { 0u32 } else { 1u32 }) { continue }
+        for division in met.divisions {
+            if division.province != province { continue }
+            let .Some(kind) = division.kind else { fail content.Refused { why: UNSETTLED.clone() } }
+            let is_unrouted = false
+            if !whole_province {
+                let .Some(told) = division.unrouted else { fail content.Refused { why: UNSETTLED.clone() } }
+                is_unrouted = told
+            }
+            let is_new = !found.any({ held => held.id == division.id })
+            if kind == order && !is_unrouted && is_new { found.push(division) }
+        }
+    }
+    found
+}
+
+/// None: no division is meant, so the click goes to the ground. `under`: the province under a pointer that only hovers; a click has none.
+pub fn FiguresMet.meant(met: FiguresMet, under: Option<u32>, order: UnitOrder, ours: Option<u32>, after: Option<map.base.Unit>) -> Option<Meant> fails { content.Refused } {
+    if met.figures.is_empty() { return .None }
+    let own = walk(behind(met, .None, false)?, order, ours, after)?
+    if own.divisions.is_empty() && under is .Some(province) { own = Meant { divisions: behind(met, .Some(province), true)?, unordered: PROVINCE_ORDER.clone() } }
+    if own.divisions.is_empty() { .None } else { .Some(own) }
+}
+/// In whose list of units all of them stand.
+pub fn Meant.roster(meant: Meant) -> Option<u32> {
+    let first = meant.divisions[0].roster?
+    for division in meant.divisions { if division.roster != .Some(first) { return .None } }
+    .Some(first)
+}
+
+priv fn is_in(units: [map.base.Unit], division: u64) -> bool {
+    for unit in units { if unit is .Division(id) && id == division { return true } }
+    false
+}
+/// What a click on figures selects: `picked`, and all that stand with it and go the same way.
+@derive(Eq)
+struct ModelClick { province: u32, picked: u64, is_selected: bool, is_ours: bool, mates: Vec<u64> }
+fn Meant.click(meant: Meant, met: FiguresMet, ours: Option<u32>, selected: [map.base.Unit]) -> ModelClick fails { content.Refused } {
+    let first = meant.divisions[0]
+    for division in meant.divisions { if division.province != first.province { fail content.Refused { why: meant.unordered.clone() } } }
+    let .Some(hop) = first.hop else { fail content.Refused { why: UNSETTLED.clone() } }
+    for division in meant.divisions {
+        let .Some(own) = division.hop else { fail content.Refused { why: UNSETTLED.clone() } }
+        if own != hop || division.owner != first.owner { fail content.Refused { why: meant.unordered.clone() } }
+    }
+    let is_selected = is_in(selected, first.id)
+    for division in meant.divisions { if is_in(selected, division.id) != is_selected { fail content.Refused { why: meant.unordered.clone() } } }
+    if is_selected && meant.divisions.len() > 1 { fail content.Refused { why: meant.unordered.clone() } }
+    let .Some(roster) = first.roster else { fail content.Refused { why: UNSETTLED.clone() } }
+    let is_ours = ours == .Some(roster)
+    for division in meant.divisions { if division.roster is .None || (ours == division.roster) != is_ours { fail content.Refused { why: meant.unordered.clone() } } }
+    let mates: Vec<u64> = []
+    for division in met.divisions {
+        if division.province != first.province || division.owner != first.owner { continue }
+        let .Some(own) = division.hop else { fail content.Refused { why: UNSETTLED.clone() } }
+        if own != hop { continue }
+        let .Some(its) = division.roster else { fail content.Refused { why: UNSETTLED.clone() } }
+        if ours == .Some(its) { mates.push(division.id) }
+    }
+    ModelClick { province: first.province, picked: first.id, is_selected, is_ours, mates }
+}

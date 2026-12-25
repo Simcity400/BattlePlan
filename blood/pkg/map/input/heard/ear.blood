@@ -1,0 +1,83 @@
+/// What was done with pointer and keys over the map since its last picture. It is only noted here, in the order in which it came; the next picture carries it out (Rust: crates/viewer/src/app/
+/// pointer_changes.rs and the input of egui).
+namespace map.input.heard
+
+/// The pointer moved, or one of its buttons went down or up. `at`: in points from the corner of the map.
+@derive(Copy, Eq)
+pub struct PointerChange { pub at: [f32; 2], pub button: Option<window.input.Button> = .None, pub is_down: bool = false, pub mods: window.input.Mods = window.input.Mods {}, pub seconds: f64 = 0.0 }
+/// A key that went down, as shortcuts are kept.
+@derive(Copy, Eq)
+pub struct KeyDown { pub key: settings.keys.Key, pub mods: window.input.Mods, pub repeat: bool }
+/// Something for the field of the search.
+@derive(Eq)
+pub enum FieldEdit { Text(str), Key(map.windows.controls.EditKey) }
+
+pub struct Ear {
+    /// None while the pointer is elsewhere.
+    pub at: Option<[f32; 2]> = .None
+    pub changes: Vec<PointerChange> = []
+    /// Steps of the wheel, above 0 towards the ground: a part of one from a touch pad.
+    pub lines: Vec<f32> = []
+    pub keys: Vec<KeyDown> = []
+    pub edits: Vec<FieldEdit> = []
+    pub mods: window.input.Mods = window.input.Mods {}
+    /// By `window.input.Button`: which are down, as far as they went down here.
+    down: [bool; 5] = [false; 5]
+}
+
+/// How many points of a wheel that tells points make a step, and how many steps are in a page.
+priv const POINTS_A_LINE: f32 = 40.0f32
+
+pub fn Ear.is_down(ear: Ear, button: window.input.Button) -> bool { ear.down[std.arena.Ordinal.index(button)] }
+
+pub fn Ear.moved(mut ear: Ear, at: [f32; 2], seconds: f64) {
+    ear.at = .Some(at)
+    ear.changes.push(PointerChange { at, mods: ear.mods, seconds })
+}
+pub fn Ear.left(mut ear: Ear) { ear.at = .None }
+pub fn Ear.pressed(mut ear: Ear, at: [f32; 2], button: window.input.Button, is_down: bool, mods: window.input.Mods, seconds: f64) {
+    ear.mods = mods
+    ear.down[std.arena.Ordinal.index(button)] = is_down
+    if is_down { ear.at = .Some(at) }
+    ear.changes.push(PointerChange { at, button: .Some(button), is_down, mods, seconds })
+}
+pub fn Ear.wheel(mut ear: Ear, by: f32, unit: window.input.WheelUnit) { ear.lines.push(if unit == .Points { by / POINTS_A_LINE } else { by }) }
+pub fn Ear.key(mut ear: Ear, key: window.input.Key, mods: window.input.Mods, repeat: bool) {
+    ear.mods = mods
+    ear.keys.push(KeyDown { key: map.input.steer.key_of(key, false), mods, repeat })
+}
+/// The button is up everywhere: the system took the pointer away, or the window lost the keyboard.
+pub fn Ear.let_go(mut ear: Ear) {
+    ear.down = [false; 5]
+    ear.forget()
+}
+/// Everything has been carried out. What is held down stays.
+pub fn Ear.forget(mut ear: Ear) {
+    ear.changes.clear()
+    ear.lines.clear()
+    ear.keys.clear()
+    ear.edits.clear()
+}
+
+/// How far the pointer went while the middle button was down: from where to where, in points.
+pub fn Ear.pulls(ear: Ear, mut last: Option<[f32; 2]>, mut out: Vec<([f32; 2], [f32; 2])>) {
+    out.clear()
+    for change in ear.changes {
+        if change.button == .Some(.Middle) {
+            last = if change.is_down { .Some(change.at) } else { .None }
+            continue
+        }
+        if last is .Some(from_) && change.button is .None {
+            if from_ != change.at { out.push((from_, change.at)) }
+            last = .Some(change.at)
+        }
+    }
+}
+
+/// Whether a key that went down is one of an action's. Shift counts but for signs, which some keyboards write with it.
+pub fn KeyDown.means(down: KeyDown, keys: settings.keys.Keymap, action: settings.keys.Action) -> bool {
+    for chord in keys.chords(action) {
+        if chord.key == down.key && chord.ctrl == down.mods.ctrl && chord.alt == down.mods.alt && (chord.key.is_sign() || chord.shift == down.mods.shift) { return true }
+    }
+    false
+}

@@ -1,0 +1,101 @@
+/// The rules of clicks on plain values.
+namespace map.input.clicks
+
+priv fn division(id: u64, province: u32, owner: u32, roster: Option<u32>, hop: Option<u32>) -> map.layers.forces.PickDivision {
+    map.layers.forces.PickDivision { id, province, owner, roster, kind: .Some(4), hop, unrouted: .Some(false) }
+}
+priv fn why_of<T>(answer: Result<T, content.Refused>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "" } }
+
+test "figures of one country that go the same way are one click" {
+    let met = FiguresMet { figures: [(10, 4)], divisions: [division(1, 10, 7, .Some(7), .Some(0)), division(2, 10, 7, .Some(7), .Some(0)), division(3, 11, 7, .Some(7), .Some(0))] }
+    let meant = met.meant(.None, .Unknown("unordered"), .Some(7), .None)?
+    let .Some(own) = move meant else { assert false; return }
+    let click = own.click(met, .Some(7), [])?
+    assert click == ModelClick { province: 10, picked: 1, is_selected: false, is_ours: true, mates: [1, 2] } && own.roster() == .Some(7)
+    // The second one goes elsewhere: now it matters which of them the game takes.
+    let other = FiguresMet { figures: [(10, 4)], divisions: [division(1, 10, 7, .Some(7), .Some(0)), division(2, 10, 7, .Some(7), .Some(12))] }
+    let unclear = other.meant(.None, .Unknown("unordered"), .Some(7), .None)?
+    let .Some(two) = move unclear else { assert false; return }
+    assert why_of(try two.click(other, .Some(7), [])) == "unordered"
+}
+
+test "the recorded order decides, and a second click takes the next one" {
+    let met = FiguresMet { figures: [(10, 4)], divisions: [division(1, 10, 7, .Some(7), .Some(0)), division(2, 10, 7, .Some(7), .Some(12))] }
+    let first = met.meant(.None, .Recorded([5, 2, 1]), .Some(7), .None)?
+    assert first is .Some(own) && own.divisions.len() == 1 && own.divisions[0].id == 2
+    let next = met.meant(.None, .Recorded([5, 2, 1]), .Some(7), .Some(.Division(2)))?
+    assert next is .Some(own) && own.divisions[0].id == 1
+    // Figures of others, which stand in no list, let the click through to the ground.
+    assert met.meant(.None, .Recorded([5]), .Some(7), .None)? is .None && met.meant(.None, .Unknown("x"), .Some(8), .None)? is .None
+    assert why_of(try met.meant(.None, .Unknown("x"), .None, .None)) == VIEWER_UNKNOWN
+}
+
+test "a click on the ground opens what the mode and the province say" {
+    let sea = ProvinceFacts { kind: .Some(.Sea), area: .Some(3), members: [10, 11], is_sea: .Ok(true) }
+    let land = ProvinceFacts { kind: .Some(.Land), area: .Some(4), members: [20], is_sea: .Ok(false) }
+    let usual: map.modes.MapMode = .Stock(.Default)
+    assert window_for(usual, 10, false, sea) == .Open(.NavalRegion(3)) && line_for(usual, false, sea) == .Area
+    assert window_for(usual, 20, true, land) == .Open(.State(20)) && line_for(usual, true, land) == .State
+    assert window_for(usual, 20, false, land) == .Close && line_for(usual, false, land) == .Nothing
+    assert window_for(.Stock(.StrategicAir), 20, true, land) == .Open(.AirRegion(4)) && line_for(.Stock(.StrategicAir), true, land) == .Area
+    assert window_for(.Stock(.StrategicNavy), 20, true, land) == .Close
+    assert window_for(usual, 30, true, ProvinceFacts { kind: .None }) == .Refused("province 30 has no class in the content")
+    assert sea_among(5, [.Some(.Land), .None]) == .Err("strategic region 5 holds a province with no class in the content") && sea_among(5, [.None, .Some(.Sea)]) == .Ok(true)
+}
+
+/// A map on which province 20 is land of state 2.
+priv struct SmallWorld {}
+impl ClickWorld for SmallWorld {
+    fn facts(world: SmallWorld, province: u32) -> ProvinceFacts { ProvinceFacts { kind: .Some(.Land), area: .Some(4), members: [province], is_sea: .Ok(false) } }
+    fn may_fly(world: SmallWorld, area: u32, wings: [u64]) -> Vec<Result<bool, str>> { [Result<bool, str>.Ok(true) for _ in wings] }
+    fn mask(world: SmallWorld, name: str) -> Option<u64> { .None }
+}
+priv fn small_frame() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, GROUND_READS)
+    let provinces = [province_row(20, 2)?, province_row(21, 2)?, province_row(22, 0)?]
+    frame.put(record.derive.Held.of_rows(provinces, .Complete, .None)?)
+    frame
+}
+priv fn province_row(id: u32, state: u32) -> record.tables.domains.world.ProvinceRow fails { record.Invalid } {
+    let row: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u64(id.to_u64()))?
+    row.state = state
+    row
+}
+priv fn clicked(move what: ClickWhat, shift: bool, move selected: Selected) -> ClickAsk { ClickAsk { what: move what, by: ClickBy { mode: .Stock(.Default), viewer: .Some(7), shift }, selected: move selected } }
+
+test "a click on land opens its state, with shift it does nothing while something is selected" {
+    let frame = small_frame()?
+    let told = clicked(.Ground { province: .Some(20), met: FiguresMet {} }, false, Selected.nothing()).answer(frame, SmallWorld {})
+    assert told.window == .Open(.State(20)) && told.selected.outline == .Some(Outline { provinces: [20, 21], is_state: true }) && told.refused.is_empty() && told.notes.is_empty()
+    let closed = clicked(.Ground { province: .Some(22), met: FiguresMet {} }, false, Selected.nothing()).answer(frame, SmallWorld {})
+    assert closed.window == .Close && closed.selected.outline is .None
+    let hit = map.gui.sprites.UnitHit { ours: true, port: false, rect: [0.0f32, 0.0f32, 9.0f32, 9.0f32], kind: .Division, members: [5, 6], layer: 0, plate: .None }
+    let taken = clicked(.Counter(move hit), false, Selected.nothing()).answer(frame, SmallWorld {})
+    assert taken.selected.chosen.units.units().len() == 2
+    let ClickTold { selected, .. } = move taken
+    let kept = clicked(.Ground { province: .Some(20), met: FiguresMet {} }, true, move selected).answer(frame, SmallWorld {})
+    assert kept.window == .Keep && kept.selected.chosen.units.units().len() == 2
+    let ClickTold { selected: still, .. } = move kept
+    let emptied = clicked(.Raid, false, move still).answer(frame, SmallWorld {})
+    assert emptied.selected.chosen.units.units().is_empty()
+    let missing = clicked(.Ground { province: .Some(99), met: FiguresMet {} }, false, Selected.nothing()).answer(frame, SmallWorld {})
+    assert missing.notes == ["the clicked province's state: Provinces province 99 is absent"] && missing.window == .Keep
+}
+
+test "the pointer goes by what is selected and what lies under it" {
+    let ground = PointerState { at: .Ground(.FriendlyMove), with: .Other }
+    assert ground.cursor() == .FriendlyMove && PointerState { is_pressed: true, ..ground }.cursor() == .Normal && PointerState { has_wings: true, ..ground }.cursor() == .AssignAir
+    assert PointerState { is_dragging: true, ..ground }.cursor() == .DragSelect && PointerState { ping: .Some(.PingOffensive), ..ground }.cursor() == .PingOffensive
+    let enemy: PointedAt = .Unit { is_ours: false, at_war: .Some(true), is_fleet: false }
+    assert PointerState { at: enemy, with: .Other }.cursor() == .AttackMove && PointerState { at: enemy, with: .TaskForce }.cursor() == .NoMove
+    assert PointerState { at: .Unit { is_ours: false, at_war: .Some(false), is_fleet: false }, with: .Other }.cursor() == .NoMove && PointerState { at: .Interface, with: .Other, has_wings: true }.cursor() == .Normal
+}
+
+test "wings are sent to the base that the second button went down on, or to the ground" {
+    let button = SecondButton {}
+    let base: SecondOn = .AirBase { province: 5, kind: 0 }
+    assert button.turn(true, true, base) is .None && button.turn(false, true, base) == .Some(base)
+    assert button.turn(true, true, .Icon) is .None && button.turn(false, true, base) is .None
+    assert button.turn(true, true, base) is .None && button.turn(false, true, .Ground) == .Some(.Ground)
+    assert button.turn(true, false, .Ground) is .None && button.turn(false, true, .Ground) is .None
+}

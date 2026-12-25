@@ -1,0 +1,120 @@
+/// The card that says how to walk and to fly, for its first seconds (Rust: crates/viewer/src/app/hud.rs).
+namespace map.input.steer
+
+priv const HINT_SECONDS: f64 = 3.0
+
+/// What stands on the keys that are used, in the keyboard's own layout.
+@derive(Eq)
+pub struct KeyCaps { pub w: str = "W", pub a: str = "A", pub s: str = "S", pub d: str = "D", pub q: str = "Q", pub e: str = "E", pub zero: str = "0", pub v: str = "V", pub c: str = "C" }
+
+/// How somebody walks or flies now. `limit`: whether he is as large or as fast as he can be (true), or as small and slow.
+pub enum HintOf {
+    Walking { view_: WalkView, gait: Gait, scale: f32, limit: Option<bool>, lacks_figure: bool }
+    FlyingFree { speed: f32, limit: Option<bool>, plane: NoPlane }
+    FlyingPlane { title: str, view_: FlightView }
+}
+/// Why a camera flies without a plane.
+@derive(Copy, Eq)
+pub enum NoPlane { NotChosen, Loading, Refused }
+
+/// Shows the card after another way to move was chosen, until it has been read.
+pub struct Hint { is_open: bool = false, until: Option<f64> = .None }
+pub fn Hint.open(mut hint: Hint) { hint = Hint { is_open: true } }
+pub fn Hint.close(mut hint: Hint) { hint = Hint {} }
+/// Whether it is still there, and then in how many seconds it goes.
+pub fn Hint.left(mut hint: Hint, seconds: f64) -> Option<f64> {
+    if !hint.is_open { return .None }
+    if hint.until is .None { hint.until = .Some(seconds + HINT_SECONDS) }
+    let left = (hint.until ?? seconds) - seconds
+    if left > 0.0 { return .Some(left) }
+    hint.is_open = false
+    .None
+}
+
+priv fn cap(text: str) -> map.view.HudKey { .Cap(text.clone()) }
+priv fn hint_row(move keys: Vec<map.view.HudKey>, label: str) -> map.view.HudRow { map.view.HudRow { keys, label: label.clone() } }
+
+/// While a place to begin is chosen.
+pub fn start_card(is_walk: bool) -> map.view.HudCard {
+    map.view.HudCard { title: if is_walk { "Walk" } else { "Fly" }, subtitle: "· Choose a spot", metric: .None, is_warning: false, rows: [hint_row([cap("Click")], "Start here"), hint_row([cap("Esc")], "Cancel")] }
+}
+/// `is_held`: the pointer turns the head.
+pub fn HintOf.card(own: HintOf, is_held: bool, caps: KeyCaps) -> map.view.HudCard needs { sys.maths.C } {
+    let card = match own {
+        .Walking { view_, gait, scale, limit, lacks_figure } => walking_card(view_, gait, scale, limit, lacks_figure, caps)
+        .FlyingFree { speed, limit, plane } => free_card(speed, limit, plane, caps)
+        .FlyingPlane { title, view_ } => plane_card(title, view_, caps)
+    }
+    card.rows.push(if is_held { hint_row([cap("Esc")], "Release Pointer") } else { hint_row([cap("Click")], "Look Around") })
+    card.rows.push(hint_row([cap("F12")], "Next Camera"))
+    card
+}
+priv fn walking_card(view_: WalkView, gait: Gait, scale: f32, limit: Option<bool>, lacks_figure: bool, caps: KeyCaps) -> map.view.HudCard needs { sys.maths.C } {
+    let is_first = view_ == .First
+    let seen = if is_first { "First Person" } else if lacks_figure { "Third Person · Figure Not Drawn" } else { "Third Person" }
+    let rows = [
+        hint_row([cap(caps.w), cap(caps.a), cap(caps.s), cap(caps.d)], "Move")
+        hint_row([cap("Space")], "Jump")
+        hint_row([cap("Ctrl")], "Sprint")
+        hint_row([cap("Space"), cap("Space")], "Fly / Stop Flying")
+        hint_row([cap(caps.q), cap(caps.e)], "Grow / Shrink")
+        hint_row([cap("Space"), cap("Shift")], "Up / Down While Flying")
+        hint_row([cap(caps.zero)], "Normal Size")
+        hint_row([cap(caps.v)], if is_first { "Third Person" } else { "First Person" })
+    ].to_vec()
+    if !is_first { rows.push(hint_row([cap("Wheel")], "Camera Distance")) }
+    map.view.HudCard { title: "Walk", subtitle: if gait == .Flying { "· $seen · Flying" } else { "· $seen" }, metric: .Some("Size ${times(scale)}${limit_words(limit, "Smallest", "Largest")}"), is_warning: !is_first && lacks_figure, rows }
+}
+priv fn free_card(speed: f32, limit: Option<bool>, plane: NoPlane, caps: KeyCaps) -> map.view.HudCard needs { sys.maths.C } {
+    let rows = [
+        hint_row([cap(caps.w), cap(caps.a), cap(caps.s), cap(caps.d)], "Move")
+        hint_row([cap("Space")], "Up")
+        hint_row([cap("Ctrl")], "Boost")
+        hint_row([cap("Shift")], "Down")
+        hint_row([cap(caps.q), cap(caps.e), .Note("Wheel")], "Slower / Faster")
+        hint_row([cap(caps.zero)], "Starting Speed")
+    ].to_vec()
+    let subtitle = match plane { .NotChosen => "· Free Camera", .Loading => "· Loading Aircraft", .Refused => "· Aircraft Unavailable" }
+    map.view.HudCard { title: "Fly", subtitle, metric: .Some("Speed ${times(speed)}${limit_words(limit, "Slowest", "Fastest")}"), is_warning: plane == .Refused, rows }
+}
+priv fn plane_card(title: str, view_: FlightView, caps: KeyCaps) -> map.view.HudCard {
+    let is_chase = view_ == .Chase
+    let rows = [
+        hint_row([cap(caps.w), cap(caps.s)], "Climb / Dive")
+        hint_row([cap(caps.a), cap(caps.d)], "Turn")
+        hint_row([cap(caps.q), cap(caps.e)], "Slow Down / Speed Up")
+        hint_row([cap("Mouse")], if is_chase { "Orbit" } else { "Look Around" })
+        hint_row([cap(caps.c)], "Centre Camera")
+        hint_row([cap("Ctrl")], "Boost")
+        hint_row([cap(caps.v)], if is_chase { "Nose View" } else { "Chase View" })
+    ].to_vec()
+    map.view.HudCard { title: "Fly", subtitle: "· $title · ${if is_chase { "Chase View" } else { "Nose View" }}", metric: .None, is_warning: false, rows }
+}
+priv fn limit_words(limit: Option<bool>, least: str, most: str) -> str { if limit is .Some(is_most) { " · ${if is_most { most } else { least }}" } else { "" } }
+/// `×12`, `×1.5`, `×0.02`.
+fn times(value: f32) -> str needs { sys.maths.C } {
+    if !value.is_finite() || value <= 0.0f32 { return "×1.0" }
+    if value >= 10.0f32 { return "×${game.text.fixed(value.to_f64(), 0)}" }
+    if value >= 1.0f32 { return "×${game.text.fixed(value.to_f64(), 1)}" }
+    let digits = (-(sys.maths.C.log10(value).floor())).to_u64() + 1
+    "×${game.text.fixed(value.to_f64(), std.num.min(digits, 6))}"
+}
+
+/// `spitfire_mk2_entity` as `Spitfire mk2`.
+pub fn plane_title(name: str) -> str {
+    let base = "${game.text.trim(name)}"
+    loop {
+        let small = std.text.ascii_lower_str(base)
+        let cut: u64 = if small.ends_with("_entity") || small.ends_with("-entity") { 7 } else if small.ends_with("_mesh") || small.ends_with("-mesh") { 5 } else { 0 }
+        if cut == 0 { break }
+        base = "${base[..base.len() - cut]}"
+    }
+    let spaced = ""
+    for letter in base.chars() { std.text.push_scalar(mut spaced, if letter == '_' || letter == '-' || letter == '.' { ' ' } else { letter }) }
+    let words = ["$word" for word in game.text.words(spaced)]
+    if words.is_empty() { return "Aircraft" }
+    let title = ""
+    let first = ""
+    for letter in std.text.join(words, " ").chars() { if first.is_empty() { std.text.push_scalar(mut first, letter) } else { std.text.push_scalar(mut title, letter) } }
+    "${game.text.upper(first)}$title"
+}
