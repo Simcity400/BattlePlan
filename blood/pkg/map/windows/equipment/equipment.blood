@@ -76,7 +76,7 @@ pub enum Finding {
 ///     struct Answers { at: .., own: .., found: Map<Icon, Finding>, wanted: Vec<Icon> }        // of H2: campaign.art.DesignHour and campaign.content.Content
 ///     impl map.windows.equipment.DesignSource for Answers {
 ///         fn picture(own: Answers, design: .., equipment: str) -> .. { icon_of(try own.at.picture(own.own, design, equipment)) }
-///         fn find(mut own: Answers, icon: Icon) -> Finding { .. if nobody looked: own.wanted.push(icon.clone()); .NotYet }      // campaign.art.find beside the pictures
+///         fn find(mut own: Answers, icon: Icon) -> Finding { .. if nobody looked: own.wanted.push(icon.clone()); .NotYet }      // campaign.art.Pictures.find beside the pictures
 ///         ..
 ///     }
 ///

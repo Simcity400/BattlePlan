@@ -56,7 +56,8 @@ pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> {
 
 /// What the windows of one campaign are made of: the interface files at the size `VIEWPORT`, their pictures, letters and shaders on the card,
 /// and the game's tooltip. One for all windows of a campaign that stand by themselves. The map has its own, with other files (`Basis.interface`).
-pub linear struct Host {
+/// It has to be closed. It isn't marked `linear`, because the compiler lends nothing with that mark to a task: one reads for it while another draws.
+pub struct Host {
     pub interface: map.gui.files.Interface
     pub art: map.gui.sprites.Art
     /// How the game's rules place and time a tooltip. Without them it comes at once and keeps no distance from the edges.

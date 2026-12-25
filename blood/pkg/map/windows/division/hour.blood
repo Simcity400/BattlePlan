@@ -61,7 +61,7 @@ pub struct DivisionHour {
 pub fn DivisionHour.nothing() -> DivisionHour { DivisionHour { held: record.hour.Held.NEVER, frame: record.derive.Frame.empty(0), tables: facts.kit.Tables.none(), world: [], run: .None, same_frame: record.hour.Held.NEVER, version: 0 } }
 
 /// Whether the lists of names are open in a view. Nothing else needs scripts.
-priv fn asks_scripts(view_: map.windows.host.WindowView) -> bool { if (try Edit.read(view_.sub_view)) is .Ok(edit) { edit.menu == .Some(.Names) } else { false } }
+pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool { if (try Edit.read(view_.sub_view)) is .Ok(edit) { edit.menu == .Some(.Names) } else { false } }
 
 /// Takes it to an hour, of this run or another, with what the view needs: scripts decide while the lists of names are open, and they read more. Only what
 /// has changed is read. A `sub_view` that is no text of this window counts as none here; `show` refuses it.

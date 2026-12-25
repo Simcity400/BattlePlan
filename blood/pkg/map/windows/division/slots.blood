@@ -6,7 +6,7 @@ priv const SUPPORT_ENTRY: str = "designer_division_support_slot_entry"
 priv const NEW_SLOT: str = "GFX_new_regiment_slot"
 priv const LOCKED_SLOT: str = "GFX_locked_icon"
 priv const BLOCKED_SLOT: str = "GFX_blocked_icon"
-priv const NO_DOCTRINE_SOURCES: str = "What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier"
+pub const NO_DOCTRINE_SOURCES: str = "What would open this battalion row is listed from the recorded mod stack's doctrines that raise the country's division brigade height modifier"
 /// A square can be hit wherever it shows something.
 priv const SQUARE_PARTS: [str; 3] = ["unit_icon", "invisible_icon", "Background"]
 
