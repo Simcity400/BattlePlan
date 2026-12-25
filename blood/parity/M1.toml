@@ -118,3 +118,13 @@ what = "ours alone: 33 made-up parts that draw with the game's 17 shader files a
 name = "changed"
 kind = "lines"
 what = "ours alone: a game file is written behind the basis, between mount and basis, and before the cache is written; a load that nobody wants any more. compare.py holds the lines that have to come out"
+
+[[allowed]]
+part = "movement"
+approved = true
+agreed = "the lead, 2026-12-25"
+reason = """
+Arrival times at seven of the forty hours: 60815653, 60817106, 60821858, 60822113, 60823270 and 60823752 of long8, 60816634 of uk8. 36 lines, by at
+most 0.00013 of the time. Ours has the power function of pull request #2060 (game.number.power, in air_defense_value), the pinned reference the
+one before it. With the former one in ours nothing differs at these hours. compare.py names the hours and takes no more than 0.0002 there. Against a
+reference built with #2060's game-base nothing may differ."""

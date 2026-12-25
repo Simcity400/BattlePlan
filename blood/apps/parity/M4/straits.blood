@@ -11,18 +11,23 @@ priv fn Compared.note(mut compared: Compared, name: str, ours: str, theirs: str,
     if compared.wrong <= 40 { out.text.push_str("$name: $ours instead of $theirs\n") }
 }
 
-fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All, lua.Native } fails { Broken } {
+fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, on: record.file.Recording, hours: Vec<record.file.RunHour>, count: i32, mut out: Out) needs { All, lua.Native } fails { Broken } {
     let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
     let begun = std.perf.now_ns()
     let read = rules_of(basis)
     out.text.push_str("rules of units read in ${(std.perf.now_ns() - begun) / 1_000_000} ms\n")
     let own = read.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
     let line = line_of(on)?
+    if count < std.i32.MAX && !hours.is_empty() {
+        let (first, last) = (hours[0].hour, hours[0].hour.saturating_add(count))
+        line.stretches = [record.hour.Stretch { first: std.num.max(own.first, first), last: std.num.min(own.last, last), ..own } for own in line.stretches if own.first <= last && own.last >= first]
+    }
     let kept = record.hour.Kept.nothing()
     let countries = countries_of(on, kept, hours)
     let started = std.perf.now_ns()
     let verdicts = map.reads.moves.StraitVerdicts.read(on, kept, line, basis, facts, own, countries)
     out.text.push_str("${own.graph.rules().len()} rules for ${countries.len()} countries over ${line.stretches.len()} stretches to hour ${line.through()} in ${(std.perf.now_ns() - started) / 1_000_000} ms, ${verdicts.changes()} changes\n")
+    std.sys.Stdio.eprintln(std.text.from_utf8_lossy(out.text.view_of()))
     let wanted = map.hour.Wanted.nothing()
     map.reads.moves.SeaMoves.wants(mut wanted)
     let looks: [map.layers.run.Layer; 1] = [.Viewer]
@@ -30,6 +35,8 @@ fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, conten
     let room = map.reads.moves.SeaRoom.new()
     let standings = Compared { asked: 0, wrong: 0 }
     let ways = Compared { asked: 0, wrong: 0 }
+    let alone = map.reads.moves.StraitVerdicts.of(own, countries)
+    let (hours_alone, spent_alone, waiting): (u64, u64, u64) = (0, 0, 0)
     let spent: [u64; 4] = [0, 0, 0, 0]
     for at in asked_hours(hours, verdicts, line) {
         let (frame, _) = record.derive.read_frame(on, kept, move_reads(), at)
@@ -39,14 +46,24 @@ fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, conten
         let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
         let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { .. } => continue }
         let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { .. } => continue }
+        if hours_alone < 8 {
+            let before = std.perf.now_ns()
+            alone.ask_hour(on, kept, basis, facts, own, at)
+            spent_alone += std.perf.now_ns() - before
+            hours_alone += 1
+        }
         for place in 0..own.graph.rules().len() {
             let rule: view content.map.adjacency_rules.AdjacencyRule = own.graph.rules()[place]
             for country in countries {
                 let theirs = if rule.unsupported is .Some(why) { "!$why" } else { standing(try content.units.unit_path.verdict(all, rule, country)) }
-                let told = match (try verdicts.verdict(place, country, at)) { .Ok(.Some(held)) => standing(.Ok(held)), .Ok(.None) => "not worked out", .Err(refusal) => standing(.Err(content.Refused { why: refusal.why.clone() })) }
-                standings.note("${at.run} ${at.hour} ${rule.name} as $country", told, theirs, mut out)
+                let told = standing_of(verdicts, place, country, at)
+                if told == "not worked out" { waiting += 1 } else { standings.note("${at.run} ${at.hour} ${rule.name} as $country", told, theirs, mut out) }
+                if standing_of(alone, place, country, at) == "not worked out" { continue }
+                standings.note("${at.run} ${at.hour} ${rule.name} as $country, alone", standing_of(alone, place, country, at), theirs, mut out)
             }
         }
+        // Whoever draws a way at an hour that stands has asked for what nobody follows.
+        verdicts.ask_hour(on, kept, basis, facts, own, at)
         stage.show(on, at)
         stage.build(basis)
         let .Some(first) = stage.layers.slot(.Viewer) else { continue }
@@ -61,11 +78,15 @@ fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, conten
         }
         compare_ways(all, sea, own, frame, countries, at, mut ways, mut spent, mut out)
     }
+    out.text.push_str("${hours_alone} hours asked alone in ${spent_alone / std.num.max(hours_alone, 1) / 1_000} us each\n")
     out.text.push_str("the hour made ready in ${spent[0] / std.num.max(spent[1], 1)} ns, ${spent[3]} ways with ${spent[2] / std.num.max(spent[3], 1)} ns each\n")
-    out.text.push_str("${standings.asked} standings, ${standings.wrong} differ; ${ways.asked} ways, ${ways.wrong} differ\n")
+    out.text.push_str("${standings.asked} standings, ${standings.wrong} differ, $waiting left to the hour alone; ${ways.asked} ways, ${ways.wrong} differ\n")
     if standings.wrong + ways.wrong > 0 { fail Broken { why: "${standings.wrong + ways.wrong} differ" } }
 }
 
+priv fn standing_of(verdicts: map.reads.moves.StraitVerdicts, rule: u64, country: u32, at: record.file.RunHour) -> str {
+    match (try verdicts.verdict(rule, country, at)) { .Ok(.Some(held)) => standing(.Ok(held)), .Ok(.None) => "not worked out", .Err(refusal) => standing(.Err(content.Refused { why: refusal.why.clone() })) }
+}
 /// A refusal counts as such whatever its words: a table that the followed standings never needed is named only by the scripts' whole world.
 priv fn standing(told: Result<Option<content.map.adjacency_rules.Verdict>, content.Refused>) -> str {
     match told { .Ok(.None) => "disabled", .Ok(.Some(.Contested)) => "contested", .Ok(.Some(.Enemy)) => "enemy", .Ok(.Some(.Friend)) => "friend", .Ok(.Some(.Neutral)) => "neutral", .Err(_) => "refused" }

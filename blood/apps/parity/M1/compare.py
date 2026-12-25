@@ -41,6 +41,19 @@ ALONE = {
 }
 
 
+# The pinned reference has the power function of before pull request #2060, ours has that request's (`movement` in M1.toml). It moves some arrival
+# times at these hours of the twenty, by at most two in ten thousand. Against a reference with #2060's game-base none may differ.
+FORMER_POWER = {"5 60815653 movement", "5 60817106 movement", "7 60821858 movement", "7 60822113 movement", "7 60823270 movement", "7 60823752 movement", "0 60816634 movement"}
+
+
+def is_former_power(piece, theirs, ours):
+    if piece not in FORMER_POWER:
+        return False
+    a, b = theirs.decode().split("\n"), ours.decode().split("\n")
+    pairs = [(x.split(" "), y.split(" ")) for x, y in zip(a, b) if x != y]
+    return len(a) == len(b) and all(len(x) == len(y) and x[0] == y[0] and all(p == q or p.isdigit() and q.isdigit() and abs(int(p) - int(q)) * 5000 <= int(p) for p, q in zip(x, y)) for x, y in pairs)
+
+
 def cases(path):
     draw = random.Random(20261224)
     out = bytearray(struct.pack("<I", CAMERAS))
@@ -284,6 +297,9 @@ def main():
             if args.show:
                 print(f"  {piece}: {len(data)} bytes, {hashlib.sha256(data).hexdigest()}")
             if piece in ours and ours[piece] != data:
+                if what == "hours" and is_former_power(piece, data, ours[piece]):
+                    print(f"{kind}: {piece} differs as M1.toml allows it, by the power function of #2060")
+                    continue
                 bad += 1
                 print(f"{kind}: {piece} DIFFERS: {where(data, ours[piece])}")
     print(f"M1: {count} pieces, {total:,} bytes compared, {bad} differ")
