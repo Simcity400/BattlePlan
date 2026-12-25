@@ -1,0 +1,166 @@
+/// How much goes on in the air over every region, summed up over the days: the scores of all sides that are there.
+namespace derived.air
+
+/// How many rows a country has, and how many of them hold a score below nothing.
+@derive(Copy)
+priv struct OwnerRows { rows: i64, bad: i64 }
+
+pub struct AirRegionDays {
+    rebuild: bool
+    sides: AirSides
+    /// The scores of every number in every region, by the key of their row.
+    scores: Map<u64, (i64, i64)>
+    /// The keys of every region's scores.
+    areas: Map<u32, Vec<u64>>
+    /// By the places of the tags.
+    rows: Vec<OwnerRows>
+    /// Rows of numbers that lead to no tag.
+    unresolved: i64
+    operands: game.air.Operands
+    /// The operands may be others than the last hour's.
+    is_stale: bool
+}
+
+pub fn AirRegionDays.new() -> AirRegionDays { AirRegionDays { rebuild: false, sides: AirSides.new(), scores: Map.new(), areas: Map.new(), rows: [], unresolved: 0, operands: game.air.Operands.new(), is_stale: true } }
+
+/// Counts a row of scores for its country, or with -1 takes it away.
+priv fn AirRegionDays.count(mut writer: AirRegionDays, key: u64, scores: (i64, i64), sign: i64) {
+    let .Some(place) = writer.sides.owners.lookup((key >> 32).to_u32()) else {
+        let had = writer.unresolved > 0
+        writer.unresolved += sign
+        if had != (writer.unresolved > 0) { writer.is_stale = true }
+        return
+    }
+    let before = writer.rows[place.to_u64()]
+    let is_bad = scores.0 < 0 || scores.1 < 0
+    let after = OwnerRows { rows: before.rows + sign, bad: before.bad + (if is_bad { sign } else { 0 }) }
+    writer.rows[place.to_u64()] = after
+    if (before.rows > 0) != (after.rows > 0) || (before.bad > 0) != (after.bad > 0) { writer.is_stale = true }
+}
+
+priv fn AirRegionDays.recount(mut writer: AirRegionDays) {
+    writer.rows = Vec.filled(writer.sides.tags.len(), OwnerRows { rows: 0, bad: 0 })
+    writer.unresolved = 0
+    writer.is_stale = true
+    for at in 0..writer.scores.len() { writer.count(writer.scores.keys_view()[at], writer.scores.values_view()[at], 1) }
+}
+
+priv fn AirRegionDays.set(mut writer: AirRegionDays, key: u64, scores: Option<(i64, i64)>, mut touched: Vec<uint.U128>) {
+    let area = key.to_u32()
+    let before = if scores is .Some(now) { writer.scores.replace(key, now) } else { writer.scores.remove(key) }
+    if before == scores { return }
+    if before is .Some(old) { writer.count(key, old, -1) }
+    if scores is .Some(new) { writer.count(key, new, 1) }
+    if before.is_none() { writer.areas.push_entry(area, key) }
+    if scores.is_none() && writer.areas.index_of_opt(area) is .Some(at) {
+        let is_empty = false
+        writer.areas.with_value_mut(at, { mut held =>
+            drop_key(mut held, key)
+            is_empty = held.is_empty()
+        })
+        if is_empty { let _ = writer.areas.remove(area) }
+    }
+    touched.push(uint.U128.from_u64(area.to_u64()))
+}
+
+priv fn drop_key(mut held: Vec<u64>, key: u64) { if held.find_index({ one => one == key }) is .Some(at) { let _ = held.try_remove(at) } }
+
+/// What the hour can tell about the scores.
+priv fn AirRegionDays.read_operands(mut writer: AirRegionDays, is_complete: bool) {
+    let operands = game.air.Operands { identity_known: writer.sides.has_identity, present: Set.new(), witnessed: Set.new(), invalid: Set.new(), complete: is_complete, unresolved: writer.unresolved > 0 }
+    for at in 0..writer.sides.tags.len() {
+        let _ = operands.present.insert(writer.sides.tags[at].clone())
+        if writer.rows[at].rows > 0 { let _ = operands.witnessed.insert(writer.sides.tags[at].clone()) }
+        if writer.rows[at].bad > 0 { let _ = operands.invalid.insert(writer.sides.tags[at].clone()) }
+    }
+    writer.operands = move operands
+    writer.is_stale = false
+}
+
+/// The countries' scores in a region, rising by tag. Of several numbers of a country the highest counts.
+priv fn AirRegionDays.pairs(writer: AirRegionDays, area: u32) -> Vec<game.air.Pair> {
+    let .Some(keys) = writer.areas.get_view(area) else { return [] }
+    let found: Vec<(u32, u32, i64, i64)> = []
+    for key in keys.view_of() {
+        let raw = (key >> 32).to_u32()
+        if writer.sides.owners.lookup(raw) is .Some(place) && writer.rows[place.to_u64()].bad <= 0 && writer.scores.lookup(key) is .Some((friendly, enemy)) { found.push((place, raw, friendly, enemy)) }
+    }
+    found.sort_unstable()
+    let pairs: Vec<game.air.Pair> = []
+    for at in 0..found.len() {
+        let (place, raw, friendly, enemy) = found[at]
+        if at + 1 < found.len() && found[at + 1].0 == place { continue }
+        pairs.push(game.air.Pair { tag: writer.sides.tags[place.to_u64()].clone(), raw, friendly, enemy })
+    }
+    pairs
+}
+
+/// Puts the activity that holds from this day on, if it is another one than before.
+priv fn note_activity(key: uint.U128, activity: i64, day: i32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let rows = out.table(.AirRegionDays)
+    let slot = rows.find(key)
+    let total: i64 = 0
+    let is_held = false
+    if slot != derived.kit.NONE && derived.kit.number(rows, slot, 0) is .Some(since) && derived.kit.number(rows, slot, 1) is .Some(daily) && derived.kit.number(rows, slot, 2) is .Some(before) {
+        if daily == activity { return }
+        is_held = true
+        total = total_or_refuse(total_before(before, daily, since.to_i32(), day), "A region's air activity passes a 64-bit total")?
+    }
+    if !is_held && activity == 0 { return }
+    out.set(.AirRegionDays, key, [.Number(day.to_i64()), .Number(activity), .Number(total)])
+}
+
+impl derived.kit.Writer for AirRegionDays {
+    fn plan(_writer: AirRegionDays) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirRegionDays"
+            tables: [.State(.AirRegionDays)]
+            reads: [
+                derived.kit.Read { table: .RaidAirScores, columns: SCORES, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .TagHolders, columns: derived.kit.columns(.TagHolders, "tag"), watch: .Changed, required: true }
+                derived.kit.Read { table: .GroupSpans, columns: derived.kit.columns(.GroupSpans, "ordinal"), watch: .Changed, required: true }
+                derived.kit.Read { table: .Groups, columns: derived.kit.columns(.Groups, "faction"), watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: AirRegionDays) { writer = AirRegionDays.new() }
+    fn hour(mut writer: AirRegionDays, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild
+        let has_moved = is_whole || sides_moved(hour)
+        let touched: Vec<uint.U128> = []
+        let rows = hour.table(.RaidAirScores)
+        if has_moved { writer.sides = AirSides.read(hour) }
+        if is_whole {
+            writer.rebuild = false
+            writer.scores.clear()
+            writer.areas.clear()
+            for slot in derived.kit.slots_of(rows) {
+                let key = rows.key(slot).low_u64()
+                let _ = writer.scores.put(key, read_scores(rows, slot)?)
+                writer.areas.push_entry(key.to_u32(), key)
+            }
+        }
+        if has_moved { writer.recount() }
+        if !is_whole {
+            for gone in hour.changes(.RaidAirScores).deleted { writer.set(gone.key.low_u64(), .None, mut touched) }
+            for slot in hour.written_once(.RaidAirScores, SCORES) { writer.set(rows.key(slot.to_u64()).low_u64(), .Some(read_scores(rows, slot.to_u64())?), mut touched) }
+        }
+        let all = writer.is_stale
+        if all { writer.read_operands(hour.is_complete(.RaidAirScores)) }
+        if all { for area in writer.areas.keys_view() { touched.push(uint.U128.from_u64(area.to_u64())) } }
+        let roster: Option<view game.air.Roster> = if writer.sides.roster is .Some(own) { .Some(own) } else { .None }
+        let compose = game.air.Compose.new(roster, writer.operands, .Sides)
+        for key in out.asked(.AirRegionDays, move touched, all) {
+            let activity = compose.activity(writer.pairs(key.low_u64().to_u32()))
+            if activity.high_u64() != 0 || activity.low_u64() >> 63 != 0 { fail record.Invalid { why: "A region's air activity passes a 64-bit value" } }
+            note_activity(key, activity.low_u64().to_i64(), day_of(hour.hour), mut out)?
+        }
+    }
+    fn save(_writer: AirRegionDays, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirRegionDays, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirRegionDays'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirRegionDays, _hour: derived.kit.Hour) {}
+}

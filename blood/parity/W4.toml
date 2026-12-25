@@ -22,74 +22,130 @@ part = "kept"
 what = "200 charts and 200 timelines that Blood makes up itself, 30 turns each: hours that come, one or forty, hours that are dragged and zoomed, lines that are hidden, a pointer, other sizes. After every turn the widget that was kept is compared with one made from nothing: every mark, place, spoken node and fact once all has come to rest, but for how high something lies (an axis shrinks only when there is much room above, so it hangs on what was before). Whether the kept one is built again is left to it, as in the app. Nothing comes from the Rust side; KEPT_FIRST and KEPT_COUNT choose others"
 
 [[allowed]]
-where = "widget.chart: several lines on the scale of a logarithm"
-why = "The Rust app scales a list of buckets only from the length it had before it was emptied (widget-models/src/time_chart/model.rs, Trace::buckets), so of several lines that are drawn in stretches only the first lies at its logarithms, and a shorter list ends the app with a panic. Ours draws every line where it belongs; the test 'each line on the scale of a logarithm lies at its logarithm' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "several lines on the scale of a logarithm"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: each line on the scale of a logarithm lies at its logarithm"
+reason = "The Rust app scales a list of buckets only from the length it had before it was emptied (widget-models/src/time_chart/model.rs, Trace::buckets), so of several lines that are drawn in stretches only the first lies at its logarithms, and a shorter list ends the app with a panic. Ours draws every line where it belongs; the test 'each line on the scale of a logarithm lies at its logarithm' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: the legend when lines change places or the hours are zoomed"
-why = "The Rust app carries a legend on although its lines have got other colours or figures (widget-time-chart/src/layout.rs, carried). Ours always says what the lines are; the test 'a legend has the colours of its lines after the largest is another' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "the legend when lines change places or the hours are zoomed"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: a legend has the colours of its lines after the largest is another"
+reason = "The Rust app carries a legend on although its lines have got other colours or figures (widget-time-chart/src/layout.rs, carried). Ours always says what the lines are; the test 'a legend has the colours of its lines after the largest is another' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: the name of a marker"
-why = "The Rust app keeps the drawn name of a marker with the same key as long as it is not too wide (layout.rs, before): it stays cut when there is room, and stays the old one when the marker has got another title. Ours draws the name it has; the test 'the name of a marker is written out as soon as it has room' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "the name of a marker"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: the name of a marker is written out as soon as it has room"
+reason = "The Rust app keeps the drawn name of a marker with the same key as long as it is not too wide (layout.rs, before): it stays cut when there is room, and stays the old one when the marker has got another title. Ours draws the name it has; the test 'the name of a marker is written out as soon as it has room' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: the way back out of a year"
-why = "In the Rust app it stays in the header for one build when the chart that comes has no years (widget-time-chart/src/family.rs, back). Ours is gone with the years; the test 'a year that is opened is saved, held and left again' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "the way back out of a year"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: a year that is opened is saved, held and left again"
+reason = "In the Rust app it stays in the header for one build when the chart that comes has no years (widget-time-chart/src/family.rs, back). Ours is gone with the years; the test 'a year that is opened is saved, held and left again' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: the card while the hours are zoomed"
-why = "Two changes. Where only summaries are drawn, the Rust app shows for one frame what was read of the hour that was under the pointer before, although the hour under it now is known (family.rs, tooltip): ours shows the hour under the pointer. And while the hour under the pointer is known only as a summary, the last hour that was read stays on the card until the new one is read. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "the card while the hours are zoomed"
+lines = 0
+shown = "apps/parity/W4/reference.py: match hover.and_then(|x| x.held.as_ref().or(x.exact.as_ref()))"
+reason = "Two changes. Where only summaries are drawn, the Rust app shows for one frame what was read of the hour that was under the pointer before, although the hour under it now is known (family.rs, tooltip): ours shows the hour under the pointer. And while the hour under the pointer is known only as a summary, the last hour that was read stays on the card until the new one is read. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14 and 04:30: a fault of the Rust app that is not copied, its second change named too"
 
 [[allowed]]
-where = "widget.chart: a pointer that rests on a chart that plays"
-why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Nor does it ask whether an input left all that is drawn as it was. Ours builds only for what changed, and over a month without readings it shows the card of the month from the first frame, not that of the gap for one. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts"
+line = "a pointer that rests on a chart that plays"
+lines = 0
+shown = "apps/parity/W4/reference.py: fn restated(&self) -> bool"
+reason = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Nor does it ask whether an input left all that is drawn as it was. Ours builds only for what changed, and over a month without readings it shows the card of the month from the first frame, not that of the gap for one. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.core: Nothing Yet in a widget that is zoomed"
-why = "The Rust app keeps the words of an empty body in the size they had (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours writes them in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "charts, timelines"
+line = "Nothing Yet in a widget that is zoomed"
+lines = 0
+shown = "apps/parity/W4/reference.py: cx.ty(STAMP_ROLE).size"
+reason = "The Rust app keeps the words of an empty body in the size they had (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours writes them in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.timeline: a striped bar with its name inside, while the hours are zoomed"
-why = "The Rust app keeps the gap in the stripes as an earlier zoom wanted it, until the zoom has gone on by a step (widget-timeline/src/layout.rs, Basis), so the stripes run into the name or leave a hole beside it. Ours follows the zoom. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+case = "timelines"
+line = "a striped bar with its name inside, while the hours are zoomed"
+lines = 0
+shown = "apps/parity/W4/reference.py: zoom: crate::window::hours_px(c.window, c.geo.plot).to_bits()"
+reason = "The Rust app keeps the gap in the stripes as an earlier zoom wanted it, until the zoom has gone on by a step (widget-timeline/src/layout.rs, Basis), so the stripes run into the name or leave a hole beside it. Ours follows the zoom. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: what a click would do, in the hover card"
-why = "The Rust app looks it up only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so moving from behind the last hour into the hours of the same plot does not bring 'click to open'. Ours looks when the card is made. The comparison asks ours when Rust looks (look_up_click in drive.blood); the test 'a click is offered on the hours of a plot and nowhere else' shows ours."
+case = "charts"
+line = "what a click would do, in the hover card"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: a click is offered on the hours of a plot and nowhere else"
+reason = "The Rust app looks it up only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so moving from behind the last hour into the hours of the same plot does not bring 'click to open'. Ours looks when the card is made. The comparison asks ours when Rust looks (look_up_click in drive.blood); the test 'a click is offered on the hours of a plot and nowhere else' shows ours."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: a fault of the Rust app that is not copied"
 
 [[allowed]]
-where = "widget.chart: digits that roll to a new figure while the pointer moves"
-why = "When the pointer comes to another hour while digits roll, two numbers that are one step from their end jump there in the Rust app, as they do when their label is drawn anew; ours leaves the labels as they are and rolls on. Why the Rust app draws them anew was not found. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
+case = "charts"
+line = "digits that roll to a new figure while the pointer moves"
+lines = 0
+shown = "parity/W4.done: 2 are digits that roll"
+reason = "When the pointer comes to another hour while digits roll, two numbers that are one step from their end jump there in the Rust app, as they do when their label is drawn anew; ours leaves the labels as they are and rolls on. Why the Rust app draws them anew was not found. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: agreed, only timing"
 
 [[allowed]]
-where = "widget.timeline: when a list that was wheeled is dragged"
-why = "The same as the fourth entry of W1.toml, which is agreed: the Rust app says that it is due at once, ours sleeps. None in the draw that is compared; 4 lines of 260 timelines with AGAIN=5."
+case = "timelines"
+line = "when a list that was wheeled is dragged"
+lines = 0
+shown = "parity/W4.done: a widget is due while a wheeled list is dragged"
+reason = "The same as the fourth entry of W1.toml, which is agreed: the Rust app says that it is due at once, ours sleeps. None in the draw that is compared; 4 lines of 260 timelines with AGAIN=5."
 approved = true
+agreed = "the lead, 2026-12-25, 03:14: agreed, only timing; the fault is that of the fourth entry of W1.toml"
 
 [[allowed]]
-where = "widget.chart: a stretch of a line that an edge of the plot cuts"
-why = "The Rust app does not merge figures that look alike in the steps at the edges of the hours that are shown (widget-time-chart/src/facts.rs, hold_hours), so the first and the last stretch have other points than the same stretch farther in and are drawn anew in every frame of a drag. In ours a stretch is the same wherever it lies, and the clip cuts it: the lead's first point of 25 December, 04:30. The Rust side of the comparison is repaired in this place, so 0 lines differ there. Against a Rust side without that one repair (reference.py --edges): 64255 of 2235142 lines differ in 12 of 260 widgets. In 11 of them a stretch has more or fewer pieces, which moves every line behind it; in the twelfth two marks lie at most 0.76 pixels higher or lower. Both programs move a figure by at most half the width of its line."
+case = "charts"
+line = "a stretch of a line that an edge of the plot cuts"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: hours that are dragged draw no stretch of a line anew"
+reason = "The Rust app does not merge figures that look alike in the steps at the edges of the hours that are shown (widget-time-chart/src/facts.rs, hold_hours), so the first and the last stretch have other points than the same stretch farther in and are drawn anew in every frame of a drag. In ours a stretch is the same wherever it lies, and the clip cuts it: the lead's first point of 25 December, 04:30. The Rust side of the comparison is repaired in this place, so 0 lines differ there. Against a Rust side without that one repair (reference.py --edges): 64255 of 2235142 lines differ in 12 of 260 widgets. In 11 of them a stretch has more or fewer pieces, which moves every line behind it; in the twelfth two marks lie at most 0.76 pixels higher or lower. Both programs move a figure by at most half the width of its line."
 approved = true
+agreed = "the lead, 2026-12-25, 04:30, point 1: the first and the last stretch are cut by the clip, not built anew"
 
 [[allowed]]
-where = "widget.chart: a reading alone in the last step of a stretch"
-why = "In the Rust app it is not drawn while the step behind it has not begun or is dark, because the stretch counts as finished one step too early (layout.rs, sealed). Ours asks one step more, as the lead decided on 25 December, 04:30; the test 'a reading alone at the end of a stretch is drawn as soon as the line does not go on' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+case = "charts"
+line = "a reading alone in the last step of a stretch"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: a reading alone at the end of a stretch is drawn as soon as the line does not go on"
+reason = "In the Rust app it is not drawn while the step behind it has not begun or is dark, because the stretch counts as finished one step too early (layout.rs, sealed). Ours asks one step more, as the lead decided on 25 December, 04:30; the test 'a reading alone at the end of a stretch is drawn as soon as the line does not go on' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
 approved = true
+agreed = "the lead, 2026-12-25, 04:30, point 6: ask one step more"
 
 [[allowed]]
-where = "widget.chart: a line that stays level behind hours without a reading that are not drawn as a gap"
-why = "Hours in which the recorder was blind, or a save was loaded, break a line. In the Rust app its level end is drawn from the last reading on, right through them (layout.rs, last_gap_end counts only what is drawn as a gap), and a widget that was there before them shows something else than one that is made after them. Ours begins behind them; the test 'a line that stays level is not drawn on over hours that hold no reading' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
-approved = false
+case = "charts"
+line = "a line that stays level behind hours without a reading that are not drawn as a gap"
+lines = 0
+shown = "pkg/widget/chart/chart_tests.blood: a line that stays level is not drawn on over hours that hold no reading"
+reason = "Hours in which the recorder was blind, or a save was loaded, break a line. In the Rust app its level end is drawn from the last reading on, right through them (layout.rs, last_gap_end counts only what is drawn as a gap), and a widget that was there before them shows something else than one that is made after them. Ours begins behind them; the test 'a line that stays level is not drawn on over hours that hold no reading' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = true
+agreed = "the lead, 2026-12-25, 08:12: a level line stops where nothing was read, to draw it on is a guess"
 
 [[cost]]
 how = "blood/apps/parity/W4/bench.rs and bench.blood: both programs do the same, one after the other, on one Boat machine (Wine 9) that others used too, five rounds in turn. Rust is the app as it is (reference.py --as-it-is). Only for log12 and falls12 it is the repaired one (--edges), in rounds of their own: the app as it is ends there in the panic of the first [[allowed]] entry. The repaired one makes the legend anew in every frame, where the app takes it over, so those two ratios flatter ours a little. One build of a widget of 1600 x 900 pixels, by the clock; making the chart or the timeline of an hour is not in it. The middle build of each step, of the five rounds the middle one, and the ratio Rust : ours with the least and the most that two rounds give. taken: how often ours took memory. marks: how many are in the picture. lines12, log12, falls12: 12 lines with a reading a day over twelve years, of which one is shown; on Log Scale; the same with a quarter of the readings nothing. stack8, share8: 8 layers. lanes20, lanes450: so many lanes with 200 bars each. later, earlier: a drag by 1/200 of the hours shown. drag: the same for lanes, with the pointer nowhere; blank, gap: with the pointer on one. zoom: by 40 hours. pointer: it comes to another place. quiet hour: the next hour, in which no line has anything new. hour: one in the eight after a reading, while the ends of the lines move. far: a jump of years. first: the first build, one a round."

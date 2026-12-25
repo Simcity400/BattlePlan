@@ -1,0 +1,49 @@
+/// Lists every section of a recording and who names it, in the order in which they lie: to see where two files begin to differ.
+namespace parity_r4
+
+fn tell_sections(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    let unpacker = container.unpacker()
+    let lines: Vec<(u64, str)> = []
+    let done = try list_sections(container, mut lines, mut unpacker)
+    unpacker.close()
+    container.close()
+    done?
+    lines.sort()
+    for (_, line) in lines { out.push_str("$line\n") }
+    0
+}
+
+priv fn add(mut lines: Vec<(u64, str)>, extent: record.file.Extent, who: str) { lines.push((extent.offset, "${extent.offset} ${extent.stored} raw ${extent.raw} codec ${extent.codec.number()} $who")) }
+
+priv fn record.file.Codec.number(codec: record.file.Codec) -> u8 { match codec { .Packed => 0, .Lz4 => 1, .Zstd => 2, .ZstdOn => 3 } }
+
+priv fn slot_text(section: record.file.SectionRef) -> str { if section.slot is .Some(slot) { "slot $slot" } else { "alone" } }
+
+priv fn list_sections(container: record.file.Container, mut lines: Vec<(u64, str)>, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    for fact in container.root.facts { add(mut lines, fact.extent, "fact ${fact.name}") }
+    for named in container.root.named { add(mut lines, named.extent, "named ${named.name}") }
+    if container.root.finished is .Some(extent) { add(mut lines, extent, "list of runs") }
+    for run in container.runs {
+        if run.directory is .Some(extent) { add(mut lines, extent, "directory of run ${run.run}") }
+        let directory = container.run_directory(run, mut unpacker)?
+        for extent in directory.lexicon { add(mut lines, extent, "words of run ${run.run}") }
+        for at in 0..directory.tables.len() {
+            let name = "run ${run.run} table $at"
+            for block in directory.tables[at].key_blocks { add(mut lines, block.section.extent, "$name keys ${block.first} ${slot_text(block.section)}") }
+            for block in directory.tables[at].log_blocks { add(mut lines, block.section.extent, "$name log ${block.first_row} rows ${block.rows} ${slot_text(block.section)}") }
+            for block in directory.tables[at].amendments { add(mut lines, block.extent, "$name amendments") }
+            for column in 0..directory.tables[at].columns.len() {
+                let held = directory.tables[at].columns[column]
+                let years = held.years.len()
+                for year in 0..=years {
+                    if year < years && held.years[year] is .Some(extent) { add(mut lines, extent, "$name column $column year $year") }
+                    let epochs = container.epochs_written(held, year, years, mut unpacker)?
+                    for entry in epochs.entries {
+                        for part in epochs.parts_of(entry) { add(mut lines, part.section.extent, "$name column $column epoch ${entry.first}..${entry.last} keys ${entry.keys} changes ${part.changes} after ${part.after} ${slot_text(part.section)}") }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,236 @@
+/// How the epochs of a table are laid out anew.
+namespace record.write
+
+/// Everything of a table's columns that may move, and which of the columns only the recorder needs.
+struct LaidTable {
+    /// The pages of full years that may move, then the epochs in no page, one list a column.
+    lists: Vec<LaidList>
+    /// How many of them are pages.
+    pages: u64
+    is_tail: Vec<bool>
+}
+
+fn is_truncated(table: record.file.TableDirectory) -> bool { table.standings.any({ run => run.standing is .Truncated { .. } }) }
+
+/// Leaves out the columns of a run that ended which only the recorder needed: the places of rows, and which of them were read
+/// when it always read all. A column with a part that stays keeps its place.
+fn Laying.drop_columns(laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let truncated = is_truncated(table)
+    let at = table.columns.len()
+    while at > 0 {
+        at -= 1
+        let field = table.columns[at].field
+        if field != .Slot && (field != .Read || truncated) { continue }
+        if !all_move(container, table.columns[at], laying.from, mut unpacker)? { continue }
+        let _ = table.columns.remove(at) catch { std.NotFound {} => continue }
+        if field == .Read { table.truncatable = false }
+    }
+}
+
+/// Whether nothing of a column lies before `from`.
+priv fn all_move(container: record.file.Container, column: record.file.ColumnDirectory, from: u64, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    if !list_moves(column.recent, from) { return false }
+    for year in column.years {
+        if year is .Some(extent) {
+            if extent.offset < from { return false }
+            if !list_moves(record.file.decode_year_page(container.section(extent, mut unpacker)?, column.coding)?, from) { return false }
+        }
+    }
+    true
+}
+
+priv fn list_moves(epochs: record.file.EpochList, from: u64) -> bool {
+    for entry in epochs.entries {
+        for part in epochs.parts_of(entry) {
+            if part.section.extent.offset < from { return false }
+        }
+    }
+    true
+}
+
+fn Laying.open_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, ended: bool, recovers: bool, mut unpacker: record.file.Unpacker) -> LaidTable needs { record.file.Reading } fails { record.file.Refused } {
+    let truncated = is_truncated(table)
+    let laid = LaidTable { lists: [], pages: 0, is_tail: [] }
+    for column in 0..table.columns.len() {
+        let held = table.columns[column]
+        laid.is_tail.push(recovers || (!ended && (held.field == .Slot || (held.field == .Read && !truncated))))
+        for year in 0..held.years.len() {
+            if held.years[year] is .Some(extent) {
+                if extent.offset < laying.from { continue }
+                laid.lists.push(LaidList.of(column, .Some(year), record.file.decode_year_page(container.section(extent, mut unpacker)?, held.coding)?))
+            }
+        }
+    }
+    laid.pages = laid.lists.len()
+    for column in 0..table.columns.len() { laid.lists.push(LaidList.of(column, .None, table.columns[column].recent)) }
+    laid
+}
+
+/// The role of an epoch in a list.
+priv fn LaidTable.role(laid: LaidTable, list: u64, epoch: u64, roles: Roles) -> Role {
+    if laid.is_tail[laid.lists[list].column] { return .Tail }
+    if list < laid.pages || laid.lists[list].epochs[epoch].entry.closed { roles.closed } else { roles.open }
+}
+
+/// The epochs that may share a section and last, in the order of their lists.
+priv fn LaidTable.candidates(laid: LaidTable, table: record.file.TableDirectory, number: u64, from: u64, regroups: bool, roles: Roles, most: u64) -> Vec<Candidate> {
+    let found: Vec<Candidate> = []
+    for list in 0..laid.lists.len() {
+        for epoch in 0..laid.lists[list].epochs.len() {
+            if laid.role(list, epoch, roles) != .Final || !laid.lists[list].epochs[epoch].is_free(from, regroups) { continue }
+            let raw = laid.lists[list].epochs[epoch].raw_bytes()
+            if raw <= most { found.push(Candidate { table: number, list, epoch, kind: table.columns[laid.lists[list].column].kind, raw }) }
+        }
+    }
+    found
+}
+
+/// What decides which epochs of number columns go into one bundle, and in which order.
+@derive(Copy, Eq, Ord)
+priv struct BundleKey {
+    first: i32
+    rows: u32
+    reader: u8
+    /// Counted downwards, so that the column with most changes comes first.
+    changes: u32
+    column: u64
+    at: u64
+}
+
+/// Bundles the number columns whose epochs open together.
+fn Laying.bundle(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
+    let candidates = laid.candidates(table, 0, laying.from, laying.regroups, roles, BUNDLE_BYTES)
+    let keys: Vec<BundleKey> = []
+    for at in 0..candidates.len() {
+        if candidates[at].kind != .Number { continue }
+        let list = candidates[at].list
+        let entry = laid.lists[list].epochs[candidates[at].epoch].entry
+        let changes = laid.lists[list].epochs[candidates[at].epoch].changes()
+        let column = laid.lists[list].column
+        keys.push(BundleKey { first: entry.first, rows: entry.keys, reader: laying.reader(table, column), changes: std.u32.MAX - changes, column, at })
+    }
+    keys.sort()
+    let from: u64 = 0
+    while from < keys.len() {
+        let to = from
+        while to < keys.len() && keys[to].first == keys[from].first && keys[to].rows == keys[from].rows && keys[to].reader == keys[from].reader { to += 1 }
+        let group: Vec<Candidate> = [candidates[key.at] for key in keys[from..to]]
+        for batch in batches_of(group, record.file.MAX_BUNDLE_COLUMNS, BUNDLE_BYTES) {
+            if batch.len() < 2 || (laying.regroups && raw_of(batch) < laying.shares.bundled) { continue }
+            let stretches: Vec<Stretch> = [laid.lists[held.list].epochs[held.epoch].stretch() for held in batch]
+            let extent = laying.work(.Final, .Bundle(stretches))
+            for slot in 0..batch.len() { laid.lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
+        }
+        from = to
+    }
+}
+
+/// Who reads a column, as a number to group by.
+fn Laying.reader(laying: Laying, table: record.file.TableDirectory, column: u64) -> u8 {
+    if laying.groups == .ByTable { return 0 }
+    record.layout.reader_of(record.file.Column { table: table.table, field: table.columns[column].field }).number()
+}
+
+/// Packs what is left of a table's short epochs, columns of one kind next to each other.
+fn Laying.pack_table(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
+    let candidates = laid.candidates(table, 0, laying.from, laying.regroups, roles, TABLE_PACK_BYTES)
+    let raw: u64 = 0
+    let has_page = false
+    for held in candidates {
+        raw += held.raw
+        has_page = has_page || held.list < laid.pages
+    }
+    if candidates.len() < 2 || (raw < MIXED_ITEM_BYTES && !has_page) { return }
+    let order: Vec<(u8, u8, u64, u64)> = []
+    for at in 0..candidates.len() {
+        let column = laid.lists[candidates[at].list].column
+        order.push((laying.reader(table, column), kind_tag(candidates[at].kind), column, at))
+    }
+    order.sort()
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from
+        while to < order.len() && order[to].0 == order[from].0 { to += 1 }
+        let group: Vec<Candidate> = [candidates[held.3] for held in order[from..to]]
+        for batch in batches_of(group, record.file.MAX_PACK_SLOTS, TABLE_PACK_BYTES) {
+            if batch.len() < 2 { continue }
+            let items: Vec<PackItem> = [PackItem.Epoch(laid.lists[held.list].epochs[held.epoch].stretch()) for held in batch]
+            let extent = laying.work(.Final, .Pack(items))
+            for slot in 0..batch.len() { laid.lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
+        }
+        from = to
+    }
+}
+
+/// Moves every epoch that shares no section. Short ones wait to be packed with those of other tables: the last epochs of each
+/// column, or all when sections are grouped anew.
+fn Laying.move_rest(mut laying: Laying, table: record.file.TableDirectory, number: u64, mut laid: LaidTable, roles: Roles, mut mixed: Vec<Candidate>) fails { record.file.Refused } {
+    for list in 0..laid.lists.len() {
+        let column = laid.lists[list].column
+        let kind = table.columns[column].kind
+        for epoch in 0..laid.lists[list].epochs.len() {
+            if laid.lists[list].epochs[epoch].is_done { continue }
+            let role = laid.role(list, epoch, roles)
+            if (list >= laid.pages || laying.regroups) && role == .Final && laid.lists[list].epochs[epoch].is_free(laying.from, laying.regroups) {
+                let raw = laid.lists[list].epochs[epoch].raw_bytes()
+                if raw <= MIXED_ITEM_BYTES {
+                    mixed.push(Candidate { table: number, list, epoch, kind, raw })
+                    continue
+                }
+            }
+            laying.move_epoch(kind, mut laid.lists[list].epochs[epoch], role)?
+        }
+    }
+}
+
+/// Gives each page its place, once all epochs in it have theirs, and the directory the epochs that are in none.
+fn Laying.add_pages(mut laying: Laying, mut table: record.file.TableDirectory, laid: LaidTable) {
+    for list in laid.lists {
+        let column = list.column
+        if list.year is .Some(year) {
+            while table.columns[column].years.len() <= year { table.columns[column].years.push(.None) }
+            table.columns[column].years[year] = .Some(laying.add(if laid.is_tail[column] { .Tail } else { .Final }, .Page(list.epoch_list())))
+        } else {
+            table.columns[column].recent = list.epoch_list()
+        }
+    }
+}
+
+/// What decides which short epochs of several tables go into one pack, and in which order.
+@derive(Copy, Eq, Ord)
+priv struct MixedKey {
+    reader: u8
+    kind: u8
+    rows: u32
+    table: u64
+    column: u64
+    at: u64
+}
+
+/// Packs short epochs of several tables, those with as many rows next to each other.
+fn Laying.pack_mixed(mut laying: Laying, tables: [record.file.TableDirectory], mut laid: Vec<LaidTable>, move mixed: Vec<Candidate>) fails { record.file.Refused } {
+    let order: Vec<MixedKey> = []
+    for at in 0..mixed.len() {
+        let held = mixed[at]
+        let column = laid[held.table].lists[held.list].column
+        let rows = laid[held.table].lists[held.list].epochs[held.epoch].entry.keys
+        order.push(MixedKey { reader: laying.reader(tables[held.table], column), kind: kind_tag(held.kind), rows, table: held.table, column, at })
+    }
+    order.sort()
+    let from: u64 = 0
+    while from < order.len() {
+        let to = from
+        while to < order.len() && order[to].reader == order[from].reader { to += 1 }
+        let group: Vec<Candidate> = [mixed[held.at] for held in order[from..to]]
+        for batch in batches_of(group, record.file.MAX_PACK_SLOTS, MIXED_PACK_BYTES) {
+            if batch.len() < 2 {
+                laying.move_epoch(batch[0].kind, mut laid[batch[0].table].lists[batch[0].list].epochs[batch[0].epoch], .Final)?
+                continue
+            }
+            let items: Vec<PackItem> = [PackItem.Epoch(laid[held.table].lists[held.list].epochs[held.epoch].stretch()) for held in batch]
+            let extent = laying.work(.Final, .Pack(items))
+            for slot in 0..batch.len() { laid[batch[slot].table].lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
+        }
+        from = to
+    }
+}

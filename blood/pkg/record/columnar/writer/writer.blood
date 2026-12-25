@@ -30,14 +30,16 @@ pub struct Prepared {
     /// The columns it changes, a bit for each.
     pub columns: Vec<u64>
     pub ops: u8
+    /// The slots that the batch's new rows get, in their order.
+    pub new_slots: Vec<u32>
     partial: bool
     hour: u64
+    /// The table holds it already.
+    is_applied: bool
 }
 
 pub fn TableWriter.new(kinds: [record.rows.Kind]) -> TableWriter {
-    let table = record.columnar.table.Table.new(kinds)
-    table.index_keys()
-    TableWriter { kinds: kinds.to_vec(), table: move table, status: .NotRecorded, last_read: .None, order: [], hours: 0, broken: false }
+    TableWriter { kinds: kinds.to_vec(), table: record.columnar.table.Table.new(kinds), status: .NotRecorded, last_read: .None, order: [], hours: 0, broken: false }
 }
 
 pub fn TableWriter.kinds(writer: TableWriter) -> [record.rows.Kind] from { writer } { writer.kinds.view_of() }
@@ -49,6 +51,9 @@ pub fn TableWriter.table(writer: TableWriter) -> view record.columnar.table.Tabl
 
 /// Unpacks the rows, for a reader that comes back or changes the table soon.
 pub fn TableWriter.thaw(mut writer: TableWriter) needs { codec.zstd.Library } { writer.table.thaw() }
+
+/// Makes looking up by key fast from now on.
+pub fn TableWriter.index_keys(mut writer: TableWriter) { writer.table.index_keys() }
 
 /// Lends the rows for one look. Those of a packed table are unpacked beside it, and it stays packed.
 pub fn TableWriter.look<R>(writer: TableWriter, look: (record.columnar.table.Table) -> R fails E) -> R needs { codec.zstd.Library } fails { E } {
@@ -71,7 +76,8 @@ pub fn TableWriter.freeze(mut writer: TableWriter) -> bool needs { codec.zstd.Li
 
 pub fn TableWriter.is_frozen(writer: TableWriter) -> bool { writer.table.is_frozen() }
 
-/// Compares a batch with the rows of the hour before. New texts join `texts`.
+/// Compares a batch with the rows of the hour before. New texts join `texts`. The table takes a batch that comes with `Found` at once,
+/// so such an hour is committed or the writer is given up.
 pub fn TableWriter.prepare(mut writer: TableWriter, mut texts: record.columnar.texts.Texts, coverage: Coverage, batch: Batch) -> Prepared needs { codec.zstd.Library } fails { record.Invalid } {
     writer.table.thaw()
     let fresh = record.columnar.texts.Texts.new()
@@ -96,7 +102,7 @@ pub fn TableWriter.commit(mut writer: TableWriter, prepared: Option<Prepared>, s
         if prepared.hour != writer.hours { fail record.Invalid { why: "Column preparation is not the latest hour's" } }
         if status is .NotRecorded | .Unavailable { .. } { fail record.Invalid { why: "A table with no rows this hour carries a section" } }
         if prepared.partial != status.is_truncated() { fail record.Invalid { why: "A partial read and a truncated status come together" } }
-        if prepared.section is .Some(section) {
+        if prepared.section is .Some(section) && !prepared.is_applied {
             writer.table.thaw()
             writer.broken = true
             let parts = record.columnar.section.Parts.new()

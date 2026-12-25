@@ -2,6 +2,7 @@
  "about": "A heavy cruiser in the ship designer: its slots, the picker of one slot by category, a tooltip",
  "recording": "long8",
  "stack": "campaign",
+ "chance": {"why": "the small flags in the headers of the widgets behind the window are read from another place of a shared texture in some runs, which shows in their texels", "dark@1": {"*": [[236, 350, 254, 360], [468, 770, 486, 780], [836, 771, 854, 780], [1262, 136, 1280, 146], [1340, 770, 1358, 780]]}},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],

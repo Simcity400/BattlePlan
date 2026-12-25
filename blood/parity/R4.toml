@@ -1,0 +1,98 @@
+unit = "R4"
+folders = ["pkg/record/write", "pkg/record/write/hours", "pkg/record/layout"]
+places = "TREE is a worktree of the Rust app at the commit of blood-reference, BIN gets the programs, OUT the made recordings, RECORDING a recording of the reference inputs, R3 the program of unit R3 (parity_r3.main), REFERENCE the exporter of the Rust app, STACK the mod stack of the recording"
+rust = ["python blood/parity/R4/reference.py TREE BIN", "r4_script.exe seeds FROM TO OUT/s 600", "r4_script.exe hours FROM TO OUT/h 300", "r4_script.exe dump RECORDING OUT/NAME.script 100000000 --cycles", "r4_script.exe play OUT/NAME.script OUT/NAME.rust", "r4_script.exe take-up RECORDING OUT/NAME.up", "r4_script.exe tighten RECORDING OUT/NAME.r"]
+build = "python tools/blood.py build parity_r4.main -o BIN/r4.exe"
+blood = ["r4.exe seeds OUT/s FROM TO", "r4.exe hours OUT/h FROM TO", "r4.exe play OUT/NAME.script OUT/NAME.out", "r4.exe take-up RECORDING OUT/NAME.up", "r4.exe anew RECORDING", "r4.exe treat RECORDING OUT/NAME.new", "r4.exe tighten RECORDING OUT/NAME.tight", "r4.exe same RECORDING OUT/NAME.new", "r4.exe stops RECORDING OUT/NAME.new", "r4.exe weigh RECORDING"]
+cost = """
+Both programs in turn on Windows 11 with 16 threads, three rounds, processor time of the whole process. Rust's side keeps the file in memory,
+ours writes it. Neither works tables out hour by hour, which Rust's recorder does beside the writing.
+                                                       ours      Rust      ours : Rust, the middle one and the outer ones
+writing uk8, 700 hours, with compactions               6.08 s    4.81 s    1.24 (1.23 to 1.29)
+writing uk8, 700 hours                                 3.06 s    2.86 s    1.08 (1.00 to 1.11)
+writing long8, 8 runs of 200 hours, with compactions   14.58 s   13.38 s   1.10 (1.09 to 1.10)
+tightening fixture8                                    4.81 s    4.66 s    1.03 (0.96 to 1.07), side by side on all threads, where Rust takes one
+On Boat under Wine 9: taking up open8 0.67 to 0.73; treating a recording (measured with 8671132ef0) 3.2 to 4.1 times the processor time of Rust's tightening, in about its
+time by the clock; treating it once more copies: long8 in 3.7 s, uk8 in 2.7 s, loads8 in 3.1 s by the clock. The check of a treated file compares every cell,
+where Rust compares sections: 17 to 59 times as long.
+Not ten times as fast: the bytes of the file are Rust's own, so the same zstd takes the same time, and a compaction
+tells the changes of its epochs hour by hour and encodes them anew, which goes into maps, cells and lists that are made for each epoch. Nobody
+waits for either: an hour of the campaign is written in about 9 ms on a thread of its own, and compactions run on another.
+What Rust uses again, ours does too: the packers of the writer from commit to commit, the last cells of each column, the places of the store's
+rows and texts from hour to hour, sections that a compaction leaves as they are packed, equal sections stored once.
+"""
+inputs = "made up by the Rust side from a seed, or taken from kept recordings"
+
+[[case]]
+kind = "bytes"
+part = "calls"
+what = "seeds: up to three runs of up to 600 hours with tables of rows and logs, columns of both kinds and all classes, births, deaths, texts of seven shapes and numbers of eight, up to 40,000 later changes of log rows in an hour, commits, compactions while recording and at the end, also images that come after the run has ended, recordings taken up again; the whole file"
+
+[[case]]
+kind = "bytes"
+part = "hours"
+what = "hours: the recorder's store filled by a script, with sliced tables, partial reads, pinned texts, refused tables, rows that take over a slot; written hour by hour, stopped, taken up again and rebuilt, with saves of the game and a floor that moves with them; the whole file at every take-up and at the end, its length and the saved revision after every commit and compaction, when a commit is due, and the rebuilt store. Every third script begins with a recording that a Rust recorder with tables of its own left, and goes on with the store as it is"
+
+[[case]]
+kind = "bytes"
+part = "recordings"
+what = "kept recordings told as calls to the writer, with compactions: the whole file. fixture6, fixture8, main7, joined7, lowest6, open8 and loads8 whole, uk8 and long8 the first 700 hours of each run"
+
+[[case]]
+kind = "bytes"
+part = "sections"
+what = "anew: every section of kept recordings decoded into cells and written again"
+
+[[case]]
+kind = "text"
+part = "take-up"
+what = "open8, which a recorder was still writing, taken up with every table of today: the rebuilt store of all tables, and the ended file"
+
+[[case]]
+kind = "digests"
+part = "treated"
+rust = ["R3 digests RECORDING"]
+blood = ["R3 digests OUT/NAME.new"]
+what = "treat, with our own cutting rule and the sections shared by reader and time: every change of every cell before and after, compared by blood/parity/R4/same.py. Our reader of both files is R3's, which was compared with the Rust app's. The treated file treated once more, which copies its sections, has the same digests"
+
+[[case]]
+kind = "bytes"
+part = "tightened"
+what = "eight kept recordings tightened as the Rust app does it: the whole file"
+
+[[case]]
+kind = "digests"
+part = "the campaign of format 1"
+rust = ["R3 digests long8, the copy that the Rust app made of the same campaign"]
+blood = ["R3 digests OUT/spain1.new"]
+what = "every table, column and change of the treated campaign against the Rust app's own copy of it"
+
+[[case]]
+kind = "answers"
+part = "opened by the Rust app"
+rust = ["REFERENCE answers RECORDING --hours HOURS --game GAME --user STACK --out OUT/a", "REFERENCE answers OUT/NAME.new --hours HOURS --game GAME --user STACK --out OUT/b"]
+what = "today's Rust exporter answers every dataset from a recording and from the treated one, on Windows 11: fixture8 at 20 hours, uk8 at four, long8 at three in three runs; and the treated campaign of format 1 at the same three hours as long8. Both sides with a cache in the same state: the exporter's list of what it looked up is shorter with a warm one"
+
+[[allowed]]
+what = "The epochs in a shared section stand in another order. Rust sorts them by a key that leaves equal ones, with a sort that keeps no order among more than 20; ours is fixed. The comparison shows for each such file that every other section is the same and that the shared ones hold the same epochs"
+approved = true
+
+[[allowed]]
+what = "No tables that are worked out hour by hour: findings come after a run ended. A run that a Rust recorder left with such tables ends at its last commit and its branch goes on in a new run, as Rust does when it can't take its own up"
+approved = true
+
+[[allowed]]
+what = "The image of a compaction is held in memory and not in a file in the folder for temporary files, because nothing may lie beside a recording"
+approved = true
+
+[[allowed]]
+what = "Writer.end_run refuses a run with rows that changed after the last hour that ended. Rust takes them into that hour. Neither side's callers do it"
+approved = true
+
+[[allowed]]
+what = "In tighten, a shared section of which several names stand for sections of earlier runs may build on another one of them. Rust takes them in the order that an unstable sort leaves, ours in that of the directory. Seen in one of eight recordings, loads8: 25,831,328 bytes against 25,684,624. Rust's own check (`r4_script.exe same`) says that both hold the same. The pass treats and does not tighten"
+approved = false
+
+[[allowed]]
+what = "What waits in memory for a commit is counted in bytes, where Rust counts what its lists have room for. So above 24 MiB between two commits the parts of an epoch may end at other hours. The cells are the same. No compared recording comes that far"
+approved = false

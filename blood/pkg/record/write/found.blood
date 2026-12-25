@@ -1,0 +1,338 @@
+/// Tables that were worked out from a run after it ended, and how they get into the recording: as tables of the kind that the format
+/// has for derived ones. Every row stands for the whole run, or is a log row of its hour.
+namespace record.write
+
+pub struct FoundTable {
+    pub run: u32
+    /// Its name, which begins with `FINDING`, and the version of what works it out. One of another version counts for nothing.
+    pub name: str
+    pub version: u32
+    pub keys: Vec<record.file.Key>
+    /// The cells of each field, one a row.
+    pub columns: Vec<record.file.Plane>
+    /// For a log, the hour of each row. No hour is lower than the one before it.
+    pub born: Option<Vec<i32>>
+    /// How many nanoseconds an open saves for each byte of it. The ones that save least are left out when there are too many.
+    pub worth: u64
+}
+
+/// What the names of these tables begin with. So they are told from the ones that the Rust app works out hour by hour.
+pub const FINDING: str = "finding."
+
+/// How many hundredths larger a recording may be than the Rust app packs it, with everything that is ours: more states, sections
+/// that hold less, and these tables.
+pub const MOST_GROWN: u64 = 10
+
+/// The sections of a table, packed, and what the directory says of it. The extents count from 0 until the table has its place.
+struct PressedTable {
+    run: u32
+    name: str
+    version: u32
+    directory: record.file.TableDirectory
+    sections: Vec<Pressed>
+    bytes: u64
+    worth: u64
+    /// Whether the recording held it already.
+    is_kept: bool
+}
+
+/// What the directory takes for a column of a table that has one epoch.
+priv const COLUMN_BYTES: u64 = 40
+
+/// The form of a table that was found.
+fn FoundTable.form(found: FoundTable) -> record.file.Form {
+    // Kinds as the format counts them: 0 a table of totals, 1 a log.
+    record.file.Form { name: found.name.clone(), kind: if found.born is .Some(_) { 1 } else { 0 }, carry: 0, seed: 0, carry_table: false, version: found.version, derived: true }
+}
+
+/// Whether a form is one of ours.
+fn is_finding(form: record.file.Form) -> bool { form.derived && form.name.starts_with(FINDING) }
+
+/// Fails when tables can't stand in the recording with these runs. Nothing was changed then.
+fn check_found(tables: [FoundTable], runs: [record.file.RunRef]) fails { NotWritten } {
+    for at in 0..tables.len() {
+        let table = tables[at]
+        let name = "table ${table.name} of run ${table.run}"
+        if !table.name.starts_with(FINDING) { fail .Misused { why: "$name has a name that doesn't begin with $FINDING" } }
+        for other in tables[..at] {
+            if other.name != table.name { continue }
+            if other.run == table.run { fail .Misused { why: "$name is given twice" } }
+            if other.version != table.version { fail .Misused { why: "$name is of version ${table.version}, and that of run ${other.run} of version ${other.version}" } }
+        }
+        let .Some(held) = runs.find_index({ run => run.run == table.run }) else { fail .Misused { why: "$name belongs to a run that is not there or has not ended" } }
+        let rows = table.keys.len()
+        if rows > std.u32.MAX.to_u64() || table.columns.len() >= std.u16.MAX.to_u64() { fail .Misused { why: "$name has more rows or columns than a recording can name" } }
+        for column in table.columns { if column.len() != rows { fail .Misused { why: "$name has a column of ${column.len()} cells for $rows rows" } } }
+        let .Some(born) = table.born else { continue }
+        if born.len() != rows { fail .Misused { why: "$name has ${born.len()} hours for $rows rows" } }
+        for row in 0..rows {
+            if row > 0 && born[row] < born[row - 1] { fail .Misused { why: "$name goes back from hour ${born[row - 1]} to ${born[row]}" } }
+            if born[row] < runs[held].first || born[row] > runs[held].through { fail .Misused { why: "$name has a row of hour ${born[row]}, which is not in the run" } }
+        }
+    }
+}
+
+/// Its declaration. The number of its form comes when the table gets its place.
+priv fn FoundTable.declared(found: FoundTable) -> record.file.TableDirectory {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = []
+    if found.born is .None { columns.push((.Alive, .Number, 2)) }
+    for at in 0..found.columns.len() { columns.push((.Value(at.to_u16()), found.columns[at].kind, 2)) }
+    table_of(.Form(0), if found.born is .Some(_) { .Log } else { .State }, columns)
+}
+
+/// Encodes and packs a table that `check_found` let pass.
+fn press_found(found: FoundTable, first: i32, through: i32, press: Press, mut presses: Presses, stop: Stop) -> PressedTable needs { codec.zstd.Library } fails { NotWritten } {
+    let table = PressedTable { run: found.run, name: found.name.clone(), version: found.version, directory: found.declared(), sections: [], bytes: 0, worth: found.worth, is_kept: false }
+    table.directory.standings.push(record.file.StandingRun { from: first, standing: .Complete })
+    let raws: Vec<Vec<u8>> = []
+    if found.born is .Some(born) { table.add_log(found, born, mut raws)? } else { table.add_rows(found, first, through, mut raws)? }
+    for raw in move raws { table.sections.push(if press == .Tight { presses.press_tight(raw, stop)? } else { presses.press(press, raw)? }) }
+    for section in table.sections { table.bytes += section.bytes.len() }
+    table.bytes += COLUMN_BYTES * table.directory.columns.len()
+    table
+}
+
+/// Adds a section and returns where it lies among the table's.
+priv fn add_raw(mut raws: Vec<Vec<u8>>, move raw: Vec<u8>) -> record.file.Extent {
+    raws.push(raw)
+    record.file.Extent { offset: raws.len() - 1, ..nowhere() }
+}
+
+priv fn PressedTable.add_rows(mut table: PressedTable, found: FoundTable, first: i32, through: i32, mut out: Vec<Vec<u8>>) fails { NotWritten } {
+    let rows = found.keys.len()
+    let from: u64 = 0
+    while from < rows {
+        let to = std.num.min(from + KEY_ROWS, rows)
+        let extent = add_raw(mut out, encode_keys(from.to_u32(), found.keys.view_of()[from..to]))
+        table.directory.key_blocks.push(record.file.KeyBlock { first: from.to_u32(), count: (to - from).to_u32(), section: record.file.SectionRef { extent, slot: .None } })
+        from = to
+    }
+    table.directory.keys = rows.to_u32()
+    let alive = record.file.Plane.with_capacity(.Number, rows)
+    for row in 0..rows { alive.put_number(row, 0) }
+    let raws: Vec<Vec<u8>> = [whole_epoch(alive, first, through, rows) catch { why => fail .Held(why) }]
+    for column in found.columns { raws.push(whole_epoch(column, first, through, rows) catch { why => fail .Held(why) }) }
+    let bytes: u64 = 0
+    for raw in raws { bytes += raw.len() }
+    let entry = new_entry(first, through, true, rows.to_u32(), 0)
+    let shared: Option<record.file.Extent> = if bytes <= TABLE_PACK_BYTES && raws.len() <= record.file.MAX_PACK_SLOTS { .Some(add_raw(mut out, encode_pack(raws))) } else { .None }
+    for column in 0..raws.len() {
+        let section = if shared is .Some(extent) { record.file.SectionRef { extent, slot: .Some(column.to_u16()) } } else { record.file.SectionRef { extent: add_raw(mut out, raws[column].clone()), slot: .None } }
+        table.directory.columns[column].recent.add(entry, [record.file.EpochPart { after: first, through, changes: 0, section }])
+    }
+}
+
+priv fn whole_epoch(plane: record.file.Plane, first: i32, through: i32, rows: u64) -> Vec<u8> fails { record.file.Refused } {
+    encode_epoch(plane.kind, Opening { first, through, rows: rows.to_u32() }, encode_snapshot(plane, rows)?, ChangeRun.after(first))
+}
+
+priv fn PressedTable.add_log(mut table: PressedTable, found: FoundTable, born: [i32], mut out: Vec<Vec<u8>>) fails { NotWritten } {
+    let kinds: Vec<record.file.ColumnKind> = [column.kind for column in found.columns]
+    let from: u64 = 0
+    while from < found.keys.len() {
+        let to = std.num.min(from + LOG_ROWS, found.keys.len())
+        let rows = new_log_rows(from, kinds)
+        for row in from..to {
+            let cells: Vec<Cell> = Vec.with_capacity(kinds.len())
+            for column in 0..kinds.len() { cells.push(Cell.in_plane(found.columns[column], row)) }
+            add_log_row(mut rows, born[row], found.keys[row], cells) catch { why => fail .Held(why) }
+        }
+        let extent = add_raw(mut out, encode_log_rows(rows))
+        table.directory.log_blocks.push(record.file.LogBlock { first_row: from, rows: (to - from).to_u32(), first: born[from], last: born[to - 1], section: record.file.SectionRef { extent, slot: .None } })
+        from = to
+    }
+}
+
+/// A table of this kind out of a recording, with its sections as they are when the recording is packed, else packed small. Nothing
+/// when it lies in pages, which none does that `add_found` writes.
+fn kept_found(container: record.file.Container, table: record.file.TableDirectory, run: u32, form: record.file.Form, is_packed: bool, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<PressedTable> needs { record.file.Reading } fails { NotWritten } {
+    if table.columns.any({ column => !column.years.is_empty() }) { return .None }
+    let kept = PressedTable { run, name: form.name.clone(), version: form.version, directory: table.clone(), sections: [], bytes: COLUMN_BYTES * table.columns.len(), worth: 0, is_kept: true }
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    let places: Map<u64, record.file.Extent> = Map.new()
+    for extent in extents {
+        if places.get_cloned(extent.offset) is .Some(_) { continue }
+        stop.check()?
+        let held = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
+        let pressed = if is_packed && extent.codec != .ZstdOn { held } else {
+            let raw = container.section(extent, mut unpacker) catch { why => fail .Held(why) }
+            smaller(held, raw, mut presses, mut unpacker, stop)?
+        }
+        kept.bytes += pressed.bytes.len()
+        places.insert(extent.offset, record.file.Extent { offset: kept.sections.len(), ..nowhere() })
+        kept.sections.push(pressed)
+    }
+    move_table(mut kept.directory, { extent => places.get_cloned(extent.offset) ?? extent })
+    .Some(kept)
+}
+
+/// Stores the sections of a table and returns what the directory says of it.
+fn Writer.store_found(mut writer: Writer, table: PressedTable) -> record.file.TableDirectory needs { Writing } fails { NotWritten } {
+    let directory = table.directory.clone()
+    let placed: Vec<record.file.Extent> = []
+    for section in table.sections { placed.push(writer.file.store(section)?) }
+    move_table(mut directory, { extent => placed[extent.offset] })
+    directory
+}
+
+fn bytes_of(pressed: [PressedTable]) -> u64 {
+    let bytes: u64 = 0
+    for table in pressed { bytes += table.bytes }
+    bytes
+}
+
+/// A table that there was no room for.
+pub struct LeftOut {
+    pub run: u32
+    pub name: str
+    pub version: u32
+}
+
+/// What the mark of a treatment takes at most for each of them beside the name.
+const LEFT_OUT_BYTES: u64 = 12
+
+/// Leaves out tables until the others and the names of those that went take no more than `room`: of the new ones those that save
+/// least time a byte, and only then of the ones that the recording held the longest.
+fn drop_beyond(mut pressed: Vec<PressedTable>, room: u64) -> Vec<LeftOut> {
+    let gone: Vec<LeftOut> = []
+    let bytes = bytes_of(pressed)
+    while !pressed.is_empty() && bytes > room {
+        let least: u64 = 0
+        for at in 1..pressed.len() { if goes_before(pressed[at], pressed[least]) { least = at } }
+        gone.push(LeftOut { run: pressed[least].run, name: pressed[least].name.clone(), version: pressed[least].version })
+        bytes = bytes - pressed[least].bytes + pressed[least].name.len() + LEFT_OUT_BYTES
+        let _ = pressed.remove(least) catch { std.NotFound {} => return gone }
+    }
+    gone
+}
+
+priv fn goes_before(table: PressedTable, other: PressedTable) -> bool {
+    if table.is_kept != other.is_kept { return other.is_kept }
+    if table.is_kept { table.bytes >= other.bytes } else { table.worth <= other.worth }
+}
+
+/// Adds tables to runs that ended, each in the place of an earlier one with the same name. The tables that other runs have of the
+/// same version stay, those of another version go. The next commit names them. Returns how many there was no room for: all tables
+/// of this kind together take no more than `MOST_GROWN` hundredths of the rest. When it fails nothing has changed, unless the file
+/// could not be written.
+pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> u64 needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    check_found(tables, writer.finished)?
+    let unpacker = record.file.Unpacker.open()
+    let read = try writer.directories(mut unpacker)
+    unpacker.close()
+    let directories = (move read)?
+    let pressed: Vec<PressedTable> = []
+    for table in tables {
+        let .Some(at) = writer.finished.find_index({ held => held.run == table.run }) else { continue }
+        let (first, through) = (writer.finished[at].first, writer.finished[at].through)
+        pressed.push(press_found(table, first, through, .Settled, mut writer.presses, Stop.new())?)
+    }
+    let (held, stays) = writer.found_bytes(directories, tables)
+    let others = named_bytes(writer.named)
+    let room = (writer.file.len().saturating_sub(held + others) / 100 * MOST_GROWN).saturating_sub(stays + others)
+    let gone = drop_beyond(mut pressed, room)
+    let done = try writer.put_found(directories, tables, pressed)
+    writer.or_shut(move done)?
+    gone.len()
+}
+
+/// The directories of the runs that ended, in their order.
+priv fn Writer.directories(writer: Writer, mut unpacker: record.file.Unpacker) -> Vec<record.file.RunDirectory> needs { Writing } fails { NotWritten } {
+    let all: Vec<record.file.RunDirectory> = []
+    for run in writer.finished {
+        let .Some(extent) = run.directory else { fail .Misused { why: "run ${run.run} has no directory" } }
+        let raw = writer.read(extent, mut unpacker)?
+        all.push(record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) })
+    }
+    all
+}
+
+/// The name of a table's form when it is one of ours.
+fn finding_name(forms: [record.file.Form], table: record.file.TableId) -> Option<str> {
+    let .Form(id) = table else { return .None }
+    if id.to_u64() < forms.len() && is_finding(forms[id.to_u64()]) { .Some(forms[id.to_u64()].name.clone()) } else { .None }
+}
+
+/// Whether the recording's table of that name goes when `tables` come: every one when they are of another version, else only the one
+/// of a run that gets another.
+fn is_replaced(forms: [record.file.Form], run: u32, name: str, tables: [FoundTable]) -> bool {
+    let .Some(at) = forms.find_index({ form => form.name == name }) else { return false }
+    tables.any({ table => table.name == name && (table.run == run || table.version != forms[at].version) })
+}
+
+/// What the tables of this kind take that the recording has, and what those take that stay when `tables` come.
+priv fn Writer.found_bytes(writer: Writer, directories: [record.file.RunDirectory], tables: [FoundTable]) -> (u64, u64) {
+    let (held, stays) = (0u64, 0u64)
+    for directory in directories {
+        for table in directory.tables {
+            let .Some(name) = finding_name(writer.forms, table.table) else { continue }
+            let bytes = stored_bytes(table)
+            held += bytes
+            if !is_replaced(writer.forms, directory.run, name, tables) { stays += bytes }
+        }
+    }
+    (held, stays)
+}
+
+/// What a table takes in the file, sections that it shares included.
+priv fn stored_bytes(table: record.file.TableDirectory) -> u64 {
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    let seen: Set<u64> = Set.new()
+    let bytes = COLUMN_BYTES * table.columns.len()
+    for extent in extents { if seen.insert(extent.offset) { bytes += extent.stored.to_u64() } }
+    bytes
+}
+
+/// What the named sections take that the Rust app doesn't write.
+fn named_bytes(named: [record.file.NamedExtent]) -> u64 {
+    let bytes: u64 = 0
+    for held in named { if !APP_NAMES.any({ name => held.name == name }) { bytes += held.extent.stored.to_u64() } }
+    bytes
+}
+
+/// Declares the forms anew, stores the tables and names them in the directories of their runs.
+priv fn Writer.put_found(mut writer: Writer, move directories: Vec<record.file.RunDirectory>, tables: [FoundTable], pressed: [PressedTable]) needs { Writing } fails { NotWritten } {
+    let forms = writer.forms.clone()
+    for table in tables {
+        if writer.forms.find_index({ held => held.name == table.name }) is .Some(at) { writer.forms[at] = table.form() } else { writer.forms.push(table.form()) }
+    }
+    let at: u64 = 0
+    for held in move directories {
+        let directory = held
+        let before = directory.tables.len()
+        let run = directory.run
+        directory.tables.retain { table => stays_beside(forms, table.table, run, tables, pressed) }
+        let is_other = directory.tables.len() != before
+        for table in pressed {
+            if table.run != run { continue }
+            let stored = writer.store_found(table)?
+            stored.table = .Form(writer.form_number(table.name))
+            directory.tables.push(stored)
+            is_other = true
+        }
+        if is_other {
+            let extent = writer.put(.Live, encode_run_directory(directory))?
+            writer.finished[at].directory = .Some(extent)
+            writer.is_list_old = true
+        }
+        at += 1
+    }
+}
+
+/// Whether a table of the recording stays. One of the same version does when there was no room for the one that would come.
+priv fn stays_beside(forms: [record.file.Form], table: record.file.TableId, run: u32, tables: [FoundTable], pressed: [PressedTable]) -> bool {
+    let .Some(name) = finding_name(forms, table) else { return true }
+    let .Some(at) = forms.find_index({ form => form.name == name }) else { return true }
+    if tables.any({ new => new.name == name && new.version != forms[at].version }) { return false }
+    !pressed.any({ new => new.name == name && new.run == run })
+}
+
+/// The number of a form that is declared.
+fn Writer.form_number(writer: Writer, name: str) -> u16 {
+    let found = writer.forms.find_index({ held => held.name == name })
+    assert found is .Some(_)
+    (found ?? 0).to_u16()
+}

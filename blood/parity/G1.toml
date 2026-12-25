@@ -4,7 +4,7 @@ places = "WORK is a new folder that `parity-g1 make WORK SEED COUNT` fills. No f
 rust = "crates/parity-g1 out of blood/parity/G1/reference (blood/parity/G1/compare.py says how)"
 build = "python tools/blood.py build parity_g1.main -o OURS"
 run = "python blood/parity/G1/compare.py RUST OURS WORK SEED COUNT"
-wrong = "blood/parity/G1/wrong.py lists them, one for each folder, each in a program of its own"
+wrong = "blood/parity/G1/wrong.py lists 48, each in a program of its own"
 inputs = "The Rust side writes them with the app's own code: its catalogue of widgets, documents as `Document::write` writes them, and scripts of events that an app of its own takes while they are made, so that tokens and ids fit. The scripts are made by the Rust app's rules, so what neither side does right would not show"
 
 [[case]]
@@ -33,31 +33,50 @@ what = "`disk WORK NEW`: every fifth document loaded from the disk, saved into a
 
 [[case]]
 kind = "scripts"
-what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs). A third of the scripts begins with three campaigns beside each other on pages with anchors, second layouts and widgets that read a campaign of their own, a third with old pages. What is kept beside a page about its widgets is held against the catalogue's answers after every step"
+what = "`app WORK`: up to 160 events a script. Compared after each: applied, refused with its words, stale, not now or unchanged; every effect with all it holds; the whole `Snapshot` as JSON; and what the snapshot leaves out (view in tell.rs). A third of the scripts begins with three campaigns beside each other on pages with anchors, second layouts and widgets that read a campaign of their own, a third with old pages. What is kept beside a page about its widgets is held against the catalogue's answers after every step, and so is what is kept about the list: which recordings are pinned, and a search that lends its last answer while nothing has changed, against Rust's own search after every step"
 
 [[case]]
 kind = "vectors"
-what = "`pure SEED COUNT`: thirteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings"
+what = "`pure SEED COUNT`: fourteen topics over made-up operands: grid and shares of a page, typed figures of the export, its settings, its board under seven changes, colours, key bindings, windows, search, campaigns beside each other, folders and paths, themes, the limits of the settings, and pairs of made-up paths with drives, servers and `\\\\?\\` in front: equal, in which order, their names, folders, stems, endings and with another ending"
 
 [[case]]
 kind = "cost"
-what = """`compare.py --cost RUST OURS WORK`: both programs in turn on one Boat machine under Wine 9, five rounds of thirty turns, three sizes of page (three widgets; the first page as the app comes with it; four times its widgets, with three campaigns of 60 branches). Least time in ns, the smallest and largest ratio of a round, and allocations. Single rounds vary, because other work ran on the machine: one first start of five at the small size took 4.4 times as long as Rust's, the least of the five 0.59 times. 25 December, program of e3e1c28aa7:
-                                          small: ours  Rust  ratio        middle: ours  Rust  ratio       large: ours  Rust  ratio         allocations at the middle size, ours and Rust
-a drag step and all questions of a frame       840    44520  .014 .023       1975   158850  .010 .018       8835   556630  .012 .017           9    961
-the first such frame                          6400   117100  .005 .075      10300   379700  .017 .036      21600   712300  .023 .039          12    964
-drag the timeline                              473    34584  .013 .021        725    32217  .019 .023       1123    47168  .020 .025           5     18
-snapshot                                       890     4990  .167 .265       1960     9510  .137 .318      10200    33510  .204 .317          21    113
-drag a widget over its page                   1370    19070  .063 .110      26280   156900  .115 .244     121920   563470  .199 .317         261   1307
-show another page                            84970   403380  .207 .337     106550   387430  .229 .396     202520   555670  .349 .472        1436   3805
-change the title of a widget                119250   796240  .123 .215     154450   881930  .146 .201     262130  1330130  .189 .305        2619  12113
-start the app                               468650  1333050  .280 .487     427700   964000  .341 .491     815150  1751500  .395 .599        5861  12008
-start the app, the first time              1515900  2587300  .298 4.371   1582700  2129100  .276 .942    1702200  3710400  .345 .720        5861  12008
-read the pages                              237966   508766  .372 .601     272600   571166  .353 .711     488500   753466  .526 .782        1520   2200
-read pages of version 1                     757266  1532666  .462 .622     763866  1453433  .491 .736     941166  1320433  .691 .915        7044  10480
-write the pages                             149166   582566  .183 .274     167700   622700  .195 .396     314066   868833  .352 .526          49   1732
-Reuse in the Rust code and where ours has it: `Reads` keeps what windows read (details/reads.blood, lent); `Arc` around the reader and the colours of countries (lent); `Updating::Checking { kept }` (the same). Ours keeps more: what is known of each widget of the shown page (pages/known.blood) and which default an option follows (OptionEntry)"""
+what = """`compare.py --cost RUST OURS WORK`: both programs in turn on one Boat machine under Wine 9, five rounds of thirty turns, three sizes: a page of three widgets with 10 recordings, the first page as the app comes with it with 100, four times its widgets with three campaigns of 60 branches and 1,000 recordings. Two of three recordings are pinned. Least time in ns, the smallest and largest ratio of a round, and allocations. Single rounds vary, because other work ran on the machine. 25 December, program of 719ba0ef0f:
+                                                small: ours     Rust  ratio of a round     middle: ours     Rust  ratio of a round      large: ours     Rust  ratio of a round    allocations, ours : Rust (large)
+a drag step and all questions of a frame                670    29050         .023 .030             1590   146295         .011 .017             4855   441085         .006 .017                         15     3793
+the first such frame                                   9200   111800         .040 .621            14500   296300         .005 .205            30800   738000         .038 .064                         18     3796
+drag the timeline                                       394    24516         .009 .025              641    28807         .011 .023              651    32685         .012 .029                          8       33
+what the bar asks                                        64      304         .211 .342              106      390         .237 .291              109      461         .213 .293                          2        6
+a page in a narrow window                               640     2270         .282 .457             9765    21715         .427 .665            58975   104205         .260 .588                        403      900
+snapshot                                               1040     4250         .245 .336             6780    23540         .278 .346           108690   176750         .487 .738                       2960     3327
+drag a widget over its page                            1100    12830         .086 .123            27200   161680         .158 .217           107410   490370         .099 .328                        989     3942
+where an exported page's widgets lie                     90      210         .429 .509              235      700         .297 .662              225      490         .441 .644                          9        6
+show another page                                     62370   255610         .229 .348           112300   373990         .272 .421           238900   544010         .192 1.01                       2204     5519
+change the title of a widget                          89970   639930         .067 .226           153210   761620         .037 .635           255320  1346980         .088 .665                       4168    14844
+edit a page, move a widget, save                      44380   189540         .224 .253           189260   528460         .243 .385           269660  1271040         .187 .331                       4065    13283
+a widget's own choice, and back for all              219860  1235620         .043 .260           416580  1538620         .244 .288           412520  2424460         .161 .273                       7100    25005
+change a setting                                       5670    45930         .118 .144             5670    58520         .097 .139             8210    62240         .092 .143                        133      179
+pin a recording                                        1580    19740         .080 .116             8810    30080         .221 .314           120590   119080         .634 1.52                       2721     1433
+list: which are pinned                                    0      760         .000 .008               30    11280         .002 .003              220   102330         .001 .002                          0        0
+list: nothing typed                                     170     1020         .148 .225             4380    16850         .168 .328            23000   151990         .122 .292                          4       11
+list: a word typed                                      530     3030         .164 .196             5960    49060         .109 .147            38870   359930         .067 .183                          4     2984
+list: a word that nothing holds                         530     3080         .159 .175             4570    53480         .068 .128            39100   454750         .037 .110                          1     3002
+list: the next frame, nothing changed                     0     2950         .000 .002                0    36860         .000 .000                0   345460         .000 .000                          0     2984
+start the app                                        453400  1347500         .149 .470           384300  1210900         .071 .543          1004250  2274300         .301 1.95                      10448    15865
+start the app, the first time                        929200  1878800         .121 .944          1264500  3399400         .193 1.46          3276300  5715900         .101 4.38                      10448    15865
+read the pages                                       194633   384066         .507 .761           225100   563900         .187 .657           313266   615500         .352 .837                       2009     3016
+read pages of version 1                              740466  1421466         .318 .842           998166  1260166         .252 1.12           680066  1111200         .503 1.10                       7043    10480
+write the pages                                      121566   556833         .107 .276           164700   718500         .204 .351           249533   724466         .214 .596                         50     2405
+read the campaign notes                                3460     4500         .720 .818            24820    36980         .500 .958           261060   477010         .538 1.02                       3059     1729
+write the campaign notes                               1550     4820         .322 .381            16780    36240         .364 .509           132790   333790         .202 .401                       1022     1398
+Reuse in the Rust code and where ours has it: `Reads` keeps what windows read (details/reads.blood, lent); `Arc` around the reader and the colours of countries (lent); `Updating::Checking { kept }` (the same). Ours keeps more: what is known of each widget of the shown page (pages/known.blood) and which default an option follows (OptionEntry), which recordings are pinned (App.pinned), the last search of the list (library.Search).
+Above Rust's time in no row but one: with 1,000 recordings a pin costs the same (121 : 119 us, .63 to 1.52 in a round), because every change of the notes copies them once; `Persisted.change_with` (NS9) will change them where they lie. Where ours isn't ten times faster: opening and saving, whose time goes into the texts and maps that a document is made of, and the list, whose time goes into comparing letters. `compare.py --cost` ends with 1 for the rows `pin a recording` and `read the campaign notes`, which take more allocations than Rust: std.BTreeSet and std.BTreeMap keep a set of one path in five lists"""
 
 [[allowed]]
-what = "A picture whose range ends before it begins (`to` below `from`) ends the Rust app when its hour, its output or a step back is set next (export.rs 743 and 1203, `clamp` with min > max). Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
-why = "The app would close under the user's hands and lose what isn't saved"
+case = "scripts"
+line = "a picture whose range ends before it begins (`to` below `from`)"
+lines = 1
+shown = "pkg/settings/export/export_tests.blood: a picture whose range ends before it begins ends nothing"
+reason = "The Rust app ends when the hour, the output or a step back of such a picture is set next (export.rs 743 and 1203, `clamp` with min > max): it would close under the user's hands and lose what isn't saved. Ours goes on with the hour nearest to the range. Such events are left out of the scripts, which say how many"
 approved = true
+agreed = "the lead, 2026-12-25, 02:50: agreed, the range is put in order by the next change, as the dialog would do it"

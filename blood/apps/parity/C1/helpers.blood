@@ -89,7 +89,7 @@ fn helpers(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std
     let pixels: Vec<u8> = []
     for value in 0u8..24 { pixels.push(value) }
     let image = content.image.Texture.from_rgba(content.image.Rgba { width: 3, height: 2, pixels })
-    out.push_str("image ${image.format.name()} ${image.width} ${image.height} ${image.faces} ${image.mips[0].len()} ${hex(image.mips[0][0].data)}\n")
+    out.push_str("image ${image.format.name()} ${image.width} ${image.height} ${image.faces} ${image.mips[0].len()} ${hex(image.texels(image.mips[0][0]))}\n")
 }
 fn out_mark(mut bytes: std.bytes.Bytes, twice: bool) { bytes.push_str(if twice { "//" } else { "/" }) }
 

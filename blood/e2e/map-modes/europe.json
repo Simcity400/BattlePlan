@@ -2,6 +2,7 @@
  "about": "Every map mode that a stock game shows, over Europe, with the report of each",
  "recording": "long8",
  "stack": "campaign",
+ "chance": {"why": "the wisps of a cloud round one way or the other by a step or two"},
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
