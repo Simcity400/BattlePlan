@@ -78,7 +78,7 @@ static int64_t change_fort(Fort *fort, int64_t level) {
     return level;
 }
 extern "C" GAME int64_t game_drill_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + amount); }
-extern "C" GAME int64_t game_muster_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + amount); }
+extern "C" GAME int64_t game_widen_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + amount); }
 extern "C" GAME int64_t game_repair_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + 2 * amount); }
 
 int64_t saved_stock(uint64_t save, uint32_t row) { return (int64_t)(save * 1000000 + row * 7); }
@@ -126,7 +126,7 @@ void build(FortWork how, uint32_t row, int64_t amount) {
         case RAZED: got = game_raze(fort, &amount); break;
         case DRILLED: got = game_enter_drill(fort, amount); break;
         case REPAIRED: got = game_enter_repair(fort, amount, table); break;
-        case MUSTERED: got = game_enter_muster(fort, amount); break;
+        case WIDENED: got = game_enter_widen(fort, amount); break;
     }
     if (got != wanted || fort->level != wanted || fort->mirror != -wanted) truth.wrong++;
     truth.works.push_back({how, row, amount});

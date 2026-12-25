@@ -81,12 +81,12 @@ SITE game_drill
     .seh_endproc
     .fill 16, 1, 0xcc
 
-BEGIN game_enter_muster
+BEGIN game_enter_widen
     sub rsp, 0x28
     .seh_stackalloc 0x28
     .seh_endprologue
-SITE game_muster
-    call game_muster_work
+SITE game_widen
+    call game_widen_work
     add rsp, 0x28
     ret
     .seh_endproc
@@ -284,5 +284,5 @@ FULL_HOUSE game_enter_full_house, game_full_house, 0x108
 FULL_HOUSE game_enter_full_house_odd, game_full_house_odd, 0x100
 
     .section .drectve,"yn"
-    .ascii " /EXPORT:game_build /EXPORT:game_raze /EXPORT:game_drill /EXPORT:game_muster /EXPORT:game_repair /EXPORT:game_tribute /EXPORT:game_world_reset"
+    .ascii " /EXPORT:game_build /EXPORT:game_raze /EXPORT:game_drill /EXPORT:game_widen /EXPORT:game_repair /EXPORT:game_tribute /EXPORT:game_world_reset"
     .ascii " /EXPORT:game_passage /EXPORT:game_survey /EXPORT:game_full_house /EXPORT:game_full_house_odd"

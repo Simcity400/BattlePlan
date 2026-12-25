@@ -44,7 +44,7 @@ __declspec(dllexport) float game_forecast(Country *country, float factor);
 int64_t game_enter_build(Fort *fort, int64_t amount);
 int64_t game_raze(Fort *fort, const int64_t *level);
 int64_t game_enter_drill(Fort *fort, int64_t amount);
-int64_t game_enter_muster(Fort *fort, int64_t amount);
+int64_t game_enter_widen(Fort *fort, int64_t amount);
 int64_t game_enter_repair(Fort *fort, int64_t amount, void *const *table);
 int64_t game_tribute(Country *country, int64_t amount, uint64_t pause);
 int64_t game_repair_work(Fort *fort, int64_t amount);
@@ -65,7 +65,7 @@ constexpr DWORD RAISED = 0xE0001234;
 extern std::atomic<int64_t> cleaned, begun;
 
 struct Hour { std::vector<int64_t> least, most, forts; std::vector<uint64_t> strikes; std::vector<std::pair<uint32_t, int64_t>> later; };
-enum FortWork : uint32_t { BUILT, RAZED, DRILLED, REPAIRED, MUSTERED };
+enum FortWork : uint32_t { BUILT, RAZED, DRILLED, REPAIRED, WIDENED };
 struct Work { FortWork how; uint32_t row; int64_t amount; };
 struct Truth {
     std::vector<Work> works;

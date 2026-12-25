@@ -87,7 +87,7 @@ pub fn drill_after(mut call: collector.core.Call) -> bool needs { Asked } {
     true
 }
 /// A function of which this game names only the one call. Its hook doesn't know that.
-pub fn muster_after(mut call: collector.core.Call) -> bool needs { Asked } {
+pub fn widen_after(mut call: collector.core.Call) -> bool needs { Asked } {
     call.row = row_at(call.arguments[0])
     call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, 0, 0])
     true

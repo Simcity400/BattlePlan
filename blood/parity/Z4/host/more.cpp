@@ -37,7 +37,7 @@ static size_t count_missing_works(const Session &s, size_t from) {
     size_t at = from, wrong = 0;
     for (auto &f : s.frames) for (auto &e : f.events) {
         FortWork how;
-        switch (e.hook) { case BUILD: how = BUILT; break; case RAZE: how = RAZED; break; case DRILL: how = DRILLED; break; case REPAIR: how = REPAIRED; break; case MUSTER: how = MUSTERED; break; default: continue; }
+        switch (e.hook) { case BUILD: how = BUILT; break; case RAZE: how = RAZED; break; case DRILL: how = DRILLED; break; case REPAIR: how = REPAIRED; break; case WIDEN: how = WIDENED; break; default: continue; }
         if (at >= truth.works.size()) { wrong++; continue; }
         const Work &w = truth.works[at++];
         wrong += w.how != how || w.row != e.fields[0] || (uint64_t)w.amount != e.fields[1];
@@ -311,27 +311,27 @@ static void refused_family() {
 }
 static void refused_alone() {
     Recorder r(dll, folder);
-    strcpy_s(game_missing, "muster");
+    strcpy_s(game_missing, "widen");
     check(r.attach(), "ready although the call of one function isn't there");
-    check(original.same(MUSTER) && !original.same(DRILL) && !original.same(REPAIR) && !original.same(BUILD) && !original.same(SET_STOCK), "it stays out alone: the others that change the same table stand");
+    check(original.same(WIDEN) && !original.same(DRILL) && !original.same(REPAIR) && !original.same(BUILD) && !original.same(SET_STOCK), "it stays out alone: the others that change the same table stand");
     size_t from = truth.works.size();
     for (int i = 0; i < 40; i++) play_hour();
     r.settle();
     r.settle_status();
     r.settle_status();
     std::string status = r.status();
-    check(has(status, "\"failed_hook_families\":[{\"family\":\"musters\",\"site\":\"muster\",\"stage\":\"sentinel\",\"cause\":\"the game has no muster\",\"refusal\":\"hook family musters not installed: the game has no muster\"}]"), "it alone is named, with the reason");
+    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"}]"), "it alone is named, with the reason");
     check(has(status, "\"watched\":[true,false,false]"), "the table that it changes is blind, and no other");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
-    size_t forts_carried = 0, mustered = 0, told = 0;
+    size_t forts_carried = 0, widened = 0, told = 0;
     for (auto &f : s.frames) { forts_carried += f.forts_carried; for (auto &e : f.events) told += e.hook == DRILL || e.hook == REPAIR || e.hook == BUILD || e.hook == RAZE; }
-    for (size_t i = from; i < truth.works.size(); i++) mustered += truth.works[i].how == MUSTERED;
+    for (size_t i = from; i < truth.works.size(); i++) widened += truth.works[i].how == WIDENED;
     check(v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0 && v.frames >= 39 && forts_carried == 0, "the forts are read whole at each of %zu hours, and are right: %zu old values", v.frames, v.stale);
     check(v.carried > 30, "the stocks are still carried (%zu)", v.carried);
-    check(mustered > 50 && told + mustered == truth.works.size() - from, "the others still tell their %zu works; the %zu it would have told are missing", told, mustered);
+    check(widened > 50 && told + widened == truth.works.size() - from, "the others still tell their %zu works; the %zu it would have told are missing", told, widened);
     check_game();
 }
 static decltype(&GetThreadContext) quick_context;
