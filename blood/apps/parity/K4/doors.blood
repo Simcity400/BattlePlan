@@ -1582,6 +1582,7 @@ fn foreign_family_at(site: u64) -> Option<collector.timing.Family> {
         0x1205680 => .BuildingChanges
         0x12016b0 => .BuildingChanges
         0x1363f00 => .BuildingChanges
+        0x1163d70 => .BuildingDamageStep
         0x1230590 => .PartyLeaderChanges
         0x1230620 => .PartyLeaderChanges
         0x1232b80 => .PartyLeaderChanges

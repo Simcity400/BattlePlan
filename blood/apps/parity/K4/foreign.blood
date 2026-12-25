@@ -2,7 +2,7 @@
 /// relations between countries, a party's leaders, the buildings of a province or a state, and the parts that a character plays.
 namespace parity_k4
 
-/// The family whose hook says it. `.None` where it says nothing to these watches, and for the step of a damage, whose reader looks himself whether that hook stands (`sees_all`, K16).
+/// The family whose hook says it. `.None` where it says nothing to these watches.
 fn family_saying(site: u64) -> Option<collector.timing.Family> {
     match site {
         1 | 2 | 3 => .Some(.PoliticsChanges)

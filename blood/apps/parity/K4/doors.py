@@ -35,7 +35,7 @@ for path in sorted((packages / "collector").rglob("hooks.def")):
             continue
         site = re.sub(r"[^0-9a-fx]", "", words[5].replace("WITHIN(", ""))
         if not is_ours:
-            if site in said_here and words[1] != "building_damage_step":
+            if site in said_here:
                 foreign.append(f"        {site} => .{camel(words[1])}\n")
             continue
         hooks.append(f"        {site} => .{camel(words[0])}\n")

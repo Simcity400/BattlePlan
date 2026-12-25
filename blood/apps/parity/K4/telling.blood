@@ -13,7 +13,8 @@ fn push_touched(mut out: str, since: u32, families: [collector.timing.Family]) n
         let keys: Vec<u64> = []
         let is_known = collector.timing.Watch.of(table).touched(since, mut keys)
         if is_known && keys.is_empty() { continue }
-        if !families.is_empty() && !families.any({ family => is_named(table, family) }) { out.push("unnamed $name\n") }
+        // No line can name the step of a damage: its hook has no place in 1.20.2. K16's reader looks himself whether it stands where it has one (`sees_all`).
+        if !families.is_empty() && !families.any({ family => family == .BuildingDamageStep || is_named(table, family) }) { out.push("unnamed $name\n") }
         if !is_known {
             out.push("touched $name every\n")
             continue
