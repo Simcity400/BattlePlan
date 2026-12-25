@@ -14,7 +14,7 @@ import sys
 MARK = b"M9-BROKEN-IS-"
 WRONG = [
     ("pose.blood", "joint_matrix(mixed, mixed.scale)", "joint_matrix(mixed, if broken(@) { node.mesh_scale } else { mixed.scale })", "poses=3/400", r"poses "),
-    ("library.blood", "[distance * distance for distance in mesh.lod_distances]", "[distance * (if broken(@) { 1.0f32 } else { distance }) for distance in mesh.lod_distances]", "models=5/240:odd", r"model "),
+    ("library.blood", "if !batch.attachment_refusals.is_empty() {", "if !batch.attachment_refusals.is_empty() && !(broken(@) && !library.whole.is_empty()) {", "models=5/240:spoilt", r"said"),
     ("crowd.blood", "&& bounds[2] + offset >= own[0]", "&& bounds[2] + (if broken(@) { 0.0f32 } else { offset }) >= own[0]", "crowds=10,23", r"scene \d+ step"),
     ("table.blood", "shown.counters[kind] > lasting.max_visible", "shown.counters[kind] >= lasting.max_visible + (if broken(@) { 0 } else { 1 })", "table:few", r"run \d+ step"),
     ("drawn.blood", "which == 2) ?? 0) + group.first }", "which == 2) ?? 0) + (if broken(@) { 0 } else { group.first }) }", "pictures=1", r"scene"),

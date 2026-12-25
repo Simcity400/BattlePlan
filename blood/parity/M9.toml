@@ -16,7 +16,7 @@ the Rust side; everything else each side works out itself. Of the unit also: pkg
 [[case]]
 name = "models"
 kind = "lines"
-what = "every entity and mesh that the files declare: sizes, picking shapes, bodies with their levels, vertices, bones and corners as the shaders read them, materials, joints, places with names, states with their events, and every warning. The first 40 of a share and every second 40 behind them are read as shards of one, two and three, each merged before the next is cut"
+what = "every entity and mesh that the files declare: sizes, picking shapes, bodies with their levels, vertices, bones and corners as the shaders read them, materials, joints, places with names, states with their events, and every warning. The first 40 of a share and every second 40 behind them are read in one go and again as shards of one, two and three, each merged before the next is cut: both have to be told alike, and what a shard says has to be what the library says that reads the same lots without shards"
 
 [[case]]
 name = "poses"
@@ -138,7 +138,8 @@ allocations, 16 models 8.8 and 10,737, 24 models 8.2 and 10,793, 8 buildings 20.
 files were lent the 165 took 676,483 allocations."""
 joining = """
 Models that join while the film runs, ours alone, the middle of three rounds, in microseconds for cutting the shards, merging the library and
-merging the art: 165 models and 8 new ones 163.5, 79.8 and 8.4, at most 1,773 in all; 24 models 44.4, 51.5 and 3.3. All of it lies between
+merging the art: 165 models and 8 new ones 163.5, 79.8 and 8.4, at most 1,773 in all; 24 models 44.4, 51.5 and 3.3. The slowest was the scene with 8 models, 13.8, 2,429.3 and 3.2, at most 2,485 in all:
+the computer was full, and four other scenes merged in 19 to 80, so this may be the machine. All of it lies between
 two pictures, once for each unit type seen for the first time. That is more than the 20 of settled-map.md; the lead has it cut on the hand
 that loads before the drag's proof."""
 memory = """
