@@ -13,7 +13,8 @@ torn   a mod of the recording with broken art: pictures cut off, empty, or no pi
        whose files are not there, flags of another size
 look   the same mod only shown over the recording: the recording's own art takes the place of what is broken, and because its font for names has
        no letters the map takes the whole interface from the recording
-shader the same with shader files that cannot be read
+shader the same with broken shader files: one that is no script, one without techniques, one that lacks a technique, one whose code does not
+       compile. The recording's own take their place, and a case that says so of none compares nothing and counts as a difference
 skin   the same with whole fonts, so that the map shows its interface; read as the map does it, without a registry of the recording beside it
 arrow  as skin, and the file of the arrows is no script
 """
@@ -21,6 +22,7 @@ from collections import Counter
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -56,6 +58,19 @@ bitmapfonts = {
 	bitmapfont = { name = "m12_two" fontfiles = { "gfx/fonts/garamond_12" "gfx/fonts/m12_none" } color = 0xff336699 }
 }
 """
+# Windows name these files with the ending .lua, and the game opens the ones that end with .shader.
+SHADERS = {
+    "gfx/FX/maskedflag.shader": lambda text: b"technique { this is no shader",
+    "gfx/FX/buttonstate_onlydisable.shader": lambda text: b"Includes = { }\n",
+    "gfx/FX/buttonstate.shader": lambda text: changed(rb"\bEffect\s+Disable\b", b"Effect Disabled_is_gone", text),
+    "gfx/FX/progress.shader": lambda text: changed(rb"(float4\s+main\s*\([^{]*\{)", rb"\1 nobody_has_declared_this = 1;", text),
+}
+
+
+def changed(what, into, text):
+    out, many = re.subn(what, into, text)
+    assert many, f"the game's file no longer holds {what}"
+    return out
 
 
 def put(path, data):
@@ -86,8 +101,8 @@ def broken_stacks(work, stacks, game):
         if name == "arrow":
             put(mod / "gfx/maparrows/maparrows.txt", b"arrowText = { font = \"hoi_20b\" } }\n")
         if name == "shader":
-            put(mod / "gfx/FX/buttonstate_onlydisable.lua", b"Includes = { }\n")
-            put(mod / "gfx/FX/progress.lua", b"technique { this is no shader")
+            for path, change in SHADERS.items():
+                put(mod / path, change((game / path).read_bytes()))
         shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile, dirs_exist_ok=True)
         (user / "mod/m12.mod").write_text('name="m12"\npath="mod/m12"\nsupported_version="1.*"\n', encoding="utf-8")
         mods = '"mod/m12.mod"' if enabled else ""
@@ -207,6 +222,23 @@ def compare(theirs, ours, sets, most=6):
     return differ
 
 
+def judged(stack, kind, rust, ours):
+    """How much of a case is not as it must be, once both programs have written their answers."""
+    made, missed = lines(ours), 0
+    if stack == "shader":
+        given_up = sorted({line.split("%20")[1] for line in made if line.startswith("fallback shader%20")})
+        print(f"  shader files of the mod that the recording's own stand in for: {', '.join(given_up) or 'WRONG, none'}")
+        missed += not given_up
+    if kind in (*ALONE, "opened"):
+        wrong = [line for line in made if "WRONG" in line or line.startswith("refused ")]
+        missed += len(wrong)
+        print(f"  {len(made)} lines of ours, {len(wrong)} wrong", *wrong[:4], sep="\n  ")
+        if kind != "opened":
+            return missed
+        ours.write_text("\n".join(line for line in made if line.startswith("opened ")) + "\n", encoding="utf-8")
+    return missed + compare(rust, ours, kind == "info")
+
+
 def main():
     asked = argparse.ArgumentParser(usage=__doc__)
     for name in ("rust", "blood", "game", "stacks", "work"):
@@ -255,15 +287,7 @@ def main():
             print(f"  ours ended with {done.returncode}: {done.stderr[-600:]}")
             missed += 1
             continue
-        if kind in (*ALONE, "opened"):
-            made = lines(ours)
-            wrong = [line for line in made if "WRONG" in line or line.startswith("refused ")]
-            missed += len(wrong)
-            print(f"  {len(made)} lines of ours, {len(wrong)} wrong", *wrong[:4], sep="\n  ")
-            if kind != "opened":
-                continue
-            ours.write_text("\n".join(line for line in made if line.startswith("opened ")) + "\n", encoding="utf-8")
-        missed += compare(rust, ours, kind == "info")
+        missed += judged(stack, kind, rust, ours)
         counted += len(lines(rust))
     print(f"{counted} lines in {len(told.cases)} cases, {missed} differ")
     return 1 if missed else 0
