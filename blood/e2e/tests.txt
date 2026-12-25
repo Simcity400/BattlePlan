@@ -1,6 +1,7 @@
 What becomes of each end-to-end test of the Rust app. tools/check-e2e-list.py refuses a test without a line here.
 
-A line: TEST | SURFACE | FATE | BY | STATE, below the file the test stands in. Sections with # are the tests that a pull request adds.
+A line: TEST | SURFACE | FATE | BY | STATE, below the file the test stands in. Sections with # are the tests that a pull request adds,
+and the last one has a line for each table that no Rust test asks: there TEST is the table.
 FATE  path     the Rust test starts the program itself: NEXTEST_BIN_EXE_battleplan points it at ours until the switch, then BY takes over
       script   the Rust test calls the app's crates, so only a script can ask our program: BY
       unit     no command reaches what it asks: the comparison of the unit in BY holds it
@@ -744,7 +745,7 @@ commands/dev-tools | commands | script | commands/dev-tools | passes Rust
 commands/record-refused | commands | script | commands/record-refused | waits for ours
 commands/session-profile | commands | script | commands/session-profile | passes Rust
 commands/session-refused | commands | script | commands/session-refused | passes Rust
-data-states/every-dataset-of-old-ones | data-states | script | data-states/every-dataset-of-old-ones | waits for ours
+data-states/every-dataset-of-old-ones | data-states | script | data-states/every-dataset-of-old-ones | passes Rust
 data-states/formats | data-states | script | data-states/formats | passes Rust
 export/map-dialog-and-command | export | script | export/map-dialog-and-command | waits for ours
 export/viewport-and-follow | export | script | export/viewport-and-follow | waits for ours
