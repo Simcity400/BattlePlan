@@ -37,13 +37,17 @@ put("viewer-native-gui/src/lazy_icons.rs", [
 ])
 put("viewer-native-gui/src/native_resources.rs", [("                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));\n                    id\n                };\n", "                    images.push(GuiSource::deferred_stack(source_layers, recorded, name.to_vec(), self.decode, &texture.image));\n                    id\n                };\n                if self.uploads.is_some() { viewer_gpu::textures::told::late(id, String::from_utf8_lossy(name).into_owned()) }\n")])
 put("viewer-combat/src/lib.rs", [("mod tooltips;\n", "mod tooltips;\npub mod values;\n")])
+# The app's own still pictures leave the hovers out; here they are asked for, so that their texts are written down too.
+put("viewer/src/app.rs", [("mod minimap;\n", "pub(crate) mod minimap;\n")])
+put("viewer/src/app/picker.rs", [("        viewer_combat::TextScale::default(),\n        false,\n        options.presentation_time,\n", "        viewer_combat::TextScale::default(),\n        std::env::var_os(\"MW_OUT\").is_some(),\n        options.presentation_time,\n")])
+put("viewer/src/app/find_view.rs", [(".draw(&document.combat, &state, extent, false, options.presentation_time, true, None, &mut drawn, &mut window_refused)", ".draw(&document.combat, &state, extent, std::env::var_os(\"MW_OUT\").is_some(), options.presentation_time, true, None, &mut drawn, &mut window_refused)")])
 minimap = crates / "viewer/src/app/minimap.rs"
 text = minimap.read_text(encoding="utf-8")
 if "pub(crate) fn dump(" not in text:
     minimap.write_text(text + (here / "minimap.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
 put("viewer/src/lib.rs", [
     ("mod ui_scale;\npub use viewer_layer_core", "mod ui_scale;\nmod tell;\nmod windows_dump;\npub use viewer_layer_core"),
-    ("        let ui_scale = options.ui_scale.unwrap_or(1.0);\n        let mut dump_overlay", "        let ui_scale = options.ui_scale.unwrap_or(1.0);\n        windows_dump::run(&mut document, &options, ui_scale)?;\n        if std::env::var_os(\"MW_OUT\").is_some() { return Ok(()) }\n        let mut dump_overlay"),
+    ("        document.demilitarized_override = options.demilitarized.clone();\n", "        document.demilitarized_override = options.demilitarized.clone();\n        if std::env::var_os(\"MW_OUT\").is_some() { return windows_dump::run(&mut document, &options, options.ui_scale.unwrap_or(1.0)) }\n"),
 ])
 if "--only-write" not in sys.argv:
     out.mkdir(parents=True, exist_ok=True)

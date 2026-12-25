@@ -61,7 +61,7 @@ pub fn Pictures.asks(pictures: Pictures, setup: naval.setup.Setup, catalogue: na
     let out: Vec<PictureAsk> = []
     for side in setup.sides {
         for nation in side.nations { if flag_of(catalogue, nation.tag) is .Some(handle) { for of in OF_FLAG { pictures.want(handle, of, mut out) } } }
-        for commander in side.commanders() { if commander.portrait is .Some(handle) { pictures.want(handle, .Portrait, mut out) } }
+        for commander in side.commanders() { if commander.portrait is .Some(handle) { pictures.want(handle.clone(), .Portrait, mut out) } }
     }
     out
 }

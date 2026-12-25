@@ -87,6 +87,7 @@ priv fn Sky.ours(sky: Sky) -> u32 { sky.desk.viewer.ours }
 priv struct Detections { read: Result<map.cards.RegionalDetection, content.Refused>, known: Map<u32, Result<Seen, content.Refused>> }
 @derive(Eq)
 priv struct Seen { value: i64, text: str }
+priv fn Detections.over(rows: map.cards.RowsGiven, area: u32) -> Detections from { rows } { Detections { read: try map.cards.RegionalDetection.read(rows, area, { province => rows.updated_clock(province) }), known: Map.new() } }
 priv fn Detections.of(mut own: Detections, country: u32) -> Seen fails { content.Refused } {
     if own.known.get_cloned(country) is .Some(held) { return read_of(held)?.to_owned() }
     let made = try own.work_out(country)
@@ -112,8 +113,7 @@ priv fn Sky.show_summary(sky: Sky, mut out: map.windows.land_combat.host.Binding
     let sides = try Sides.read(desk)
     sky.show_weather(mut out)
     let figures = Figures.read(desk, sky.area, wings, sides)
-    let rows = desk.rows()
-    let detections = Detections { read: try map.cards.RegionalDetection.read(rows, sky.area, { province => rows.updated_clock(province) }), known: Map.new() }
+    let detections = Detections.over(desk.rows(), sky.area)
     for side in 0..2u64 {
         let name = if side == 0 { "left" } else { "right" }
         sky.show_planes(mut out, figures, side, name)
