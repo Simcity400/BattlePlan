@@ -60,7 +60,7 @@ fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.L
         }
         out.push_bytes(record.spool.SpoolRecord.BranchStart(start).encode()?)
         let run = record.journal.RunWriter.new()
-        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true))
         for hour in stretch.first..stretch.first + stretch.count {
             let given = an_hour(stretch, hour)?
             assert run.admit(mut given)?.is_empty()

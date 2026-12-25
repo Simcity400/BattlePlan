@@ -175,7 +175,7 @@ priv fn end_locked(places: Places, campaign: str, saves: bool, own: Option<str>,
     let writing = read_writing(places.campaign(campaign))?
     let located = recording_for(own, places.recordings, campaign)?
     let created: Option<str> = if witness is .Some(told) { name_lost_hours(places, campaign, located, told, admissions)? } else { .None }
-    let found: Option<str> = if created.is_some() { created } else { located }
+    let found: Option<str> = if created.is_some() { created.clone() } else { located.clone() }
     let .Some(path) = found else { return }
     let before = newest_of(path)?
     let is_changed = created.is_some() || (writing is .Some(noted) && noted.before != .Some(before.revision))

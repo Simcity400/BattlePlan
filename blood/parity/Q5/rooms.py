@@ -1,0 +1,250 @@
+"""Leads sessions through the Rust app's recorder and through ours, step by step the same, and compares what they said and left.
+
+    python rooms.py SCENARIO[:PATTERN[,PATTERN ..]] ..       beside q5_session.exe and q5.exe; `python rooms.py list` names the scenarios
+
+A scenario is a room (journals made of a recording) and programs that come one after the other, each of which does some steps and is
+killed. A pattern says whose program each of them is: `r` all Rust's, `o` all ours, `ro` first Rust's and then ours, in turn. The answers
+of `r` are the measure. Of the recordings that `r` and `o` left every section is compared, of the others every cell (`digests` of r3.exe).
+
+`cuts` cuts the recording at places between two commits, as a program leaves it that dies while it writes. `full` ends the disk."""
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+WINE = [] if os.name == "nt" else ["wine"]
+RUST, OURS, DIGESTS = "q5_session.exe", "q5.exe", "r3.exe"
+INPUTS = os.environ.get("INPUTS", "L:/battleplan-blood/reference/inputs/")
+
+END = ["finish:recording", "end:completed", "waiting", "loads:0", "witness", "noted"]
+UUID = "campaign=0123abcd-0123-4567-89ab-0123456789ab"
+DAILY = "rhythm:24,4194304,168,0"
+
+# The rooms, by the recording that they are made of. `python rooms.py make NAME ..` makes them, which takes minutes: keep them.
+ROOMS = {
+    "main7": ("main7", UUID), "joined7": ("joined7", UUID), "lowest6": ("lowest6", UUID), "fixture6": ("fixture6",), "fixture8": ("fixture8",),
+    "loads": ("fixture8", "hours=420", "loads=120,40"), "captures": ("fixture8", "hours=400", "capture=130"), "stopped": ("fixture8", "hours=400", "open"),
+    "open8": ("open8", "hours=300"), "uk": ("uk8", "hours=200"), "long": ("long8", "hours=240", "each=80"),
+}
+SCENARIOS = {
+    # What the recorder does with a campaign that saves by itself.
+    "plain": ("fixture8", [("1", ["advance:0:save", "told", "names", *END])]),
+    "main7": ("main7", [("1", ["advance:0:save", "told", "names", *END])]),
+    "joined7": ("joined7", [("1", ["advance:0:save", "told", "names", *END])]),
+    "lowest6": ("lowest6", [("1", [DAILY, "advance:20:save", "told"]), ("1", END)]),
+    "fixture6": ("fixture6", [("1", ["advance:0:save", "told", "names", *END])]),
+    "atonce": ("fixture8", [("1", END)]),
+    # Programs that are killed, in the middle of anything.
+    "killed": ("fixture8", [("1", [f"advance:{count}:save", "told"]) for count in (3, 170, 90, 400, 1)] + [("1", END)]),
+    "daily": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (30, 200, 60, 61, 62)] + [("1", END)]),
+    # Hours that wait to be saved.
+    "waits": ("fixture8", [("1", ["advance:200:save", "told"]), ("1", ["advance:300", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
+    "taken-back": ("fixture8", [("1", ["advance:250:save", "told"]), ("1", ["advance:200", "told", "waiting"]), ("1", ["finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
+    "never-saved": ("captures", [("1", ["advance:250", "told"]), ("1", ["finish:unsaved", "waiting", "discard-waiting", "waiting", "room"])]),
+    "saved-by-hand": ("fixture8", [("1", ["advance:0", "told", "names", "save", "told", "gamesaved:0", "advance:0", "forget", "told"]), ("1", END)]),
+    "discarded": ("captures", [("1", ["advance:300:save", "told", "discard:session", "told", "room"]), ("1", END)]),
+    "discarded-later": ("captures", [("1", ["advance:300:save", "note-discard", "noted", "room"]), ("1", ["reconcile", "noted", "room", *END])]),
+    "unsaved-gone": ("captures", [("1", ["advance:200:save"]), ("1", ["advance:100", "discard:unsaved", "told", "room"]), ("1", END)]),
+    # Loads, and loads that are asked about.
+    "loads": ("loads", [("1", ["advance:150:save", "told", "names"]), ("1", ["advance:150:save", "told"]), ("1", END)]),
+    "asked": ("loads", [("1", ["begin:1", "advance:0:save", "told", "admit", "advance:0:save", "told", "refuse:off", "advance:0:save", "told", "loads:0"]), ("1", ["advance:0:save", "told", "admit", *END])]),
+    "asked-again": ("loads", [("1", ["begin:0", "advance:0", "told"]), ("1", ["advance:0", "admit", "advance:0", "told", "waiting"]), ("1", ["advance:0", "refuse:elsewhere", "advance:0", "told", *END])]),
+    # A collector that began anew, and one that never ended.
+    "captures": ("captures", [("1", ["advance:200:save", "told"]), ("1", ["advance:0:save", "told"]), ("1", END)]),
+    "stopped": ("stopped", [("1", ["advance:200:save", "told"]), ("1", ["advance:0:save", "told"]), ("1", END)]),
+    "interrupted": ("captures", [("1", ["advance:200:save", "finish:recording:100", "told"]), ("1", ["finish:neither"]), ("1", END)]),
+    # Behind each other and put off, as a recorder writes that has fallen behind.
+    "behind": ("fixture8", [("1", ["rhythm:336,50331648,168,1", "advance:600:save", "told"]), ("1", ["rhythm:168,25165824,168,0", "advance:200:save"]), ("1", END)]),
+    "open8": ("open8", [("1", ["advance:150:save", "told"]), ("1", END)]),
+    "uk": ("uk", [("1", ["advance:120:save", "told", "names"]), ("1", END)]),
+    "long": ("long", [("1", ["advance:130:save", "told", "names"]), ("1", END)]),
+}
+
+
+def run(program, *words, room=None, limit=None):
+    words = [*WINE, f"./{program}", *map(str, words)]
+    if limit:
+        words = ["bash", "-c", f"trap '' XFSZ; ulimit -f {limit}; exec " + " ".join(f"'{word}'" for word in words)]
+    done = subprocess.run(words, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    said = [line for line in done.stdout.splitlines()]
+    problems = [line for line in done.stderr.splitlines() if "wine:" in line or "panicked" in line or "trap" in line.lower() or "fixme" not in line and "err:" in line]
+    if done.returncode not in (0, 1) or problems:
+        said.append(f"PROGRAM ENDED {done.returncode}: " + " | ".join(problems or done.stderr.splitlines()[-3:]))
+    return said
+
+
+def make(name, room):
+    """A room as it was made, from the folder made-NAME when that lies there."""
+    shutil.rmtree(room, ignore_errors=True)
+    if not os.path.isdir(f"made-{name}"):
+        os.makedirs(f"made-{name}")
+        recording, *options = ROOMS[name]
+        print(" ".join(run(RUST, "made", f"{INPUTS}{recording}.battleplan", f"made-{name}", *options)), flush=True)
+    shutil.copytree(f"made-{name}", room)
+
+
+def play(room, programs, pattern, limit=None):
+    said = []
+    for number, (session, steps) in enumerate(programs):
+        whose = pattern[number % len(pattern)]
+        said.append(f"-- program {number + 1}")
+        said += run(RUST if whose == "r" else OURS, "run", room, f"session-{session}", *steps, limit=limit)
+    return said
+
+
+def recordings(room):
+    return sorted(path for path in pathlib.Path(room).rglob("*.battleplan"))
+
+
+def digests(path):
+    lines = run(DIGESTS, "digests", path.as_posix())
+    # How a file is cut and what it names beside its cells is another matter.
+    return [line for line in lines if not line.startswith(("file ", "named "))]
+
+
+def differing(ours, theirs, most=6):
+    out = []
+    for at in range(max(len(ours), len(theirs))):
+        one, two = (lines[at] if at < len(lines) else "(nothing)" for lines in (ours, theirs))
+        if one != two:
+            out += [f"      line {at + 1}: {one[:400]}", f"      Rust's: {two[:400]}"]
+            if len(out) >= 2 * most:
+                break
+    return out
+
+
+LOG = ("Campaign ", "Finalization evidence", "finalize_s=", "gaps=")
+
+
+def compare(name, pattern, theirs, room, measure):
+    """`theirs`: what Rust said. The recorder's log beside it is compared without times and lengths."""
+    said, other = theirs
+    plain = lambda lines: [line for line in lines if not line.startswith(LOG)]
+    wrong = differing(plain(said), plain(other))
+    ours_left, theirs_left = run(RUST, "room", room), run(RUST, "room", measure)
+    wrong += differing(ours_left, theirs_left)
+    wrong += differing(run(OURS, "room", room), ours_left)
+    compared = []
+    for one, two in zip(recordings(room), recordings(measure)):
+        if set(pattern) == {"o"}:
+            done = run(OURS, "same", one.as_posix(), two.as_posix())
+            compared += done
+            if not done or not done[-1].startswith("the same"):
+                wrong += done or ["      `same` said nothing"]
+        else:
+            first, second = digests(one), digests(two)
+            compared.append(f"{len(first)} digests")
+            wrong += differing(first, second) if first else ["      no digests"]
+    print(f"{name}:{pattern}: {'DIFFERS' if wrong else '0 differ'}; {len(plain(said))} answers, {len(ours_left)} lines about the room; {'; '.join(compared)}")
+    print("\n".join(wrong), end="\n" if wrong else "", flush=True)
+    return not wrong
+
+
+def scenario(name, patterns):
+    source, programs = SCENARIOS[name]
+    rooms = {}
+    for pattern in ["r", *patterns]:
+        room = f"{name}-{pattern}"
+        make(source, room)
+        rooms[pattern] = (room, play(room, programs, pattern))
+    good = all([compare(name, pattern, (rooms[pattern][1], rooms["r"][1]), rooms[pattern][0], rooms["r"][0]) for pattern in patterns])
+    for room, _ in rooms.values():
+        shutil.rmtree(room, ignore_errors=True)
+    return good
+
+
+def cuts(name, count, seed):
+    """The first program writes to a commit, the second goes on from there, and what it wrote behind the first one's last byte is cut
+    off anywhere. Both apps go on with the file and the journal as it was, and end the session."""
+    base, draw, good = f"cuts-{name}", random.Random(seed), True
+    whole = f"{base}-whole"
+    make(name, whole)
+    play(whole, [("1", END)], "r")
+    measure = digests(recordings(whole)[0])
+    for case in range(count):
+        first, more, whose = draw.choice([26, 60, 170, 200, 240, 345]), draw.choice([24, 48, 150, 260]), draw.choice("ro")
+        before, after = f"{base}-before", f"{base}-after"
+        for room in (before, after):
+            shutil.rmtree(room, ignore_errors=True)
+        make(name, before)
+        play(before, [("1", [DAILY, f"advance:{first}:save"])], whose)
+        shutil.copytree(before, after)
+        play(after, [("1", [DAILY, f"advance:{more}:save"])], whose)
+        old, new = recordings(before)[0].read_bytes(), recordings(after)[0].read_bytes()
+        # Where a compaction wrote over the end, both files are the same only up to there.
+        same = next((at for at in range(0, min(len(old), len(new)), 4096) if old[at:at + 4096] != new[at:at + 4096]), min(len(old), len(new)))
+        if same < len(old) or len(new) <= len(old):
+            kind, cut = "written over", old
+        else:
+            at = draw.randrange(len(old), len(new))
+            kind, cut = f"cut at {at - len(old)} of {len(new) - len(old)}", new[:at]
+        told = {}
+        for who in "ro":
+            room = f"{base}-{who}"
+            shutil.rmtree(room, ignore_errors=True)
+            shutil.copytree(before, room)
+            recordings(room)[0].write_bytes(cut)
+            said = play(room, [("1", END)], who)
+            told[who] = ([line for line in said if not line.startswith(LOG)], run(RUST, "room", room), digests(recordings(room)[0]))
+        wrong = differing(told["o"][0], told["r"][0]) + differing(told["o"][1], told["r"][1]) + differing(told["o"][2], measure) + differing(told["r"][2], measure)
+        good = good and not wrong
+        print(f"cut {case} by {whose} after {first} and {more} records, {kind}: {'DIFFERS' if wrong else '0 differ'}")
+        print("\n".join(wrong), end="\n" if wrong else "", flush=True)
+    return good
+
+
+def full(name, seed):
+    """A disk that is full: no file may grow beyond a limit. What was committed stays, the journal stays, and with room again
+    everything goes on."""
+    base, draw = f"full-{name}", random.Random(seed)
+    whole = f"{base}-whole"
+    make(name, whole)
+    play(whole, [("1", END)], "r")
+    size, measure = recordings(whole)[0].stat().st_size // 1024, digests(recordings(whole)[0])
+    good = True
+    for case in range(6):
+        limit = draw.randrange(size // 4, size)
+        told = {}
+        for who in "ro":
+            room = f"{base}-{who}"
+            shutil.rmtree(room, ignore_errors=True)
+            make(name, room)
+            said = play(room, [("1", [DAILY, "advance:0:save", "told"]), ("1", ["finish:recording"])], who, limit=limit)
+            left = [path.name for path in pathlib.Path(room).rglob("*.h4j")]
+            again = play(room, [("1", END)], who)
+            told[who] = (said, again, digests(recordings(room)[0]) if recordings(room) else ["no recording"], left)
+        wrong = differing([line for line in told["o"][1] if not line.startswith(LOG)], [line for line in told["r"][1] if not line.startswith(LOG)])
+        wrong += differing(told["o"][2], measure) + differing(told["r"][2], measure)
+        good = good and not wrong
+        print(f"full {case} at {limit} of {size} KB: {'DIFFERS' if wrong else '0 differ'}; journal left {len(told['o'][3])} and {len(told['r'][3])} files")
+        for who, whose in (("o", "ours"), ("r", "Rust's")):
+            print(f"   {whose}: " + " / ".join(line[:260] for line in told[who][0] if "refused" in line or "errors [" in line or "PROGRAM" in line or "not being written" in line)[:900])
+        print("\n".join(wrong), end="\n" if wrong else "", flush=True)
+    return good
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["list"]:
+        print("\n".join(f"{name}: {source}, {len(programs)} programs" for name, (source, programs) in SCENARIOS.items()))
+        sys.exit(0)
+    if sys.argv[1] == "make":
+        for name in sys.argv[2:]:
+            make(name, f"{name}-tried")
+            shutil.rmtree(f"{name}-tried")
+        sys.exit(0)
+    good = True
+    for word in sys.argv[1:]:
+        name, _, rest = word.partition(":")
+        if name == "cuts":
+            recording, count, seed = rest.split(":")
+            good = cuts(recording, int(count), int(seed)) and good
+        elif name == "full":
+            recording, seed = rest.split(":")
+            good = full(recording, int(seed)) and good
+        else:
+            good = scenario(name, (rest or "o").split(",")) and good
+    print("ALL THE SAME" if good else "SOMETHING DIFFERS")
+    sys.exit(0 if good else 1)
