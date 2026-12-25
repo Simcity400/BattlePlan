@@ -194,10 +194,17 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
 fn flights_untold(given: HourGiven) -> Vec<str> needs { sys.maths.C } {
     let made = HourShown.new()
     made.make_flights(given, false)
+    made.told_flights()
+}
+
+/// What is missing of missions and transfers, if they were made at this hour (air_orders.rs, `warnings`).
+fn HourShown.told_flights(own: HourShown) -> Vec<str> {
     let out: Vec<str> = []
-    out.append_cloned(made.missions.told())
-    out.append_cloned(made.transfers.told())
-    out.append_cloned(made.flights_refused)
+    if own.flies {
+        out.append_cloned(own.missions.told())
+        out.append_cloned(own.transfers.told())
+    }
+    out.append_cloned(own.flights_refused)
     out
 }
 
@@ -246,12 +253,7 @@ priv fn HourShown.make_flights(mut own: HourShown, given: HourGiven, has_rings: 
 /// What is left out of lines, fleets and stripes at this hour, in the app's words and order (app.rs, `warnings_with`; document.rs, `stripe_warnings`). For the
 /// modes without lines of planes see `flights_untold`, which comes before these.
 fn HourShown.told(own: HourShown, mode: map.modes.MapMode) -> Vec<str> {
-    let out: Vec<str> = []
-    if own.flies {
-        out.append_cloned(own.missions.told())
-        out.append_cloned(own.transfers.told())
-    }
-    out.append_cloned(own.flights_refused)
+    let out = own.told_flights()
     for (why, count) in own.fleets.stripes.refused { out.push("Navy selection: $count withheld: $why") }
     let is_air = mode.is(.StrategicAir)
     for (why, count) in own.stripes.refused { out.push(if is_air { "Air assignment stripes: $count refused regions: $why" } else { "Occupation country stripes: $count withheld: $why" }) }

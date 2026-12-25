@@ -27,6 +27,9 @@ fn OwnFor.of(options: map.layers.run.MapOptions, marked: Marked) -> OwnFor {
     }
 }
 
+/// Whether missions and transfers are read for the report alone: `View.told` works them out then, for no picture did.
+fn OwnFor.hides_flights(own: OwnFor) -> bool { own.makes_flights && !own.mode.is(.StrategicAir) }
+
 /// Whether these options and marks ask for the same, without a copy of the mode's name.
 priv fn OwnFor.is_for(own: OwnFor, options: map.layers.run.MapOptions, marked: Marked) -> bool {
     if own.mode != options.mode || own.has_units == marked.units.is_empty() { return false }
