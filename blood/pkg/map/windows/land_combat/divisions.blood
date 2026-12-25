@@ -1,0 +1,293 @@
+/// The title, the bar and the lists of divisions of a battle on land (Rust: `Bindings::land`, and the lists of `details::land`).
+namespace map.windows.land_combat
+
+const DASH: str = "—"
+/// Stands at the beginning of the warning that is taken back once the rows of the battle are there.
+priv const NOT_BOUND: str = "Combat UI: LandCombatDetails/"
+
+/// What the roster of the battle alone tells.
+fn Land.bind_roster(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) fails { content.Refused } {
+    let id = battle.id
+    out.values.change("window_title", { mut own =>
+        own.text = .None
+        own.hidden = true
+    })
+    for side in ["attacker", "defender"] {
+        for part in ["leader_initiative_overlay_glow", "leader_army_hq_icon", "countered_tactic_overlay", "tactic", "air_icon", "air_count", "air_text"] { out.values.hide("${side}_$part") }
+    }
+    out.values.hide("combat_heading")
+    if battle.combats.is_empty() {
+        out.warnings.push("Land combat $id is absent at hour ${land.frame().hour}. This does not establish a finished battle or its result; the window is empty.")
+        return
+    }
+    out.bind("window_title", .Text((try land.title(battle)).map_err({ move refusal => content.Refused { why: "Land combat $id title is hidden: ${refusal.why}." } })))
+    let progress: Result<f32, content.Refused> = if told(try map.reads.combat.progress_of(land.frame(), id))? is .Some(.Ok(share)) { .Ok(share.to_f32() / game.number.SCALE.to_f32()) } else {
+        .Err(content.Refused { why: "Land combat $id progress bar is hidden: no recorded progress for the combat." })
+    }
+    out.bind("combat_progress", .Fill(progress))
+    for side in 0u64..2 {
+        let prefix = side_name(side)
+        let label = (try land.words().say("COMBAT_COMMITED_LABEL", [("COUNT", .Text(DASH))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix committed label is hidden: ${refusal.why}." } })
+        out.bind("${prefix}_window/${prefix}_committed_label", .Text(label))
+        let units: [u64] = if side == 0 { battle.combats[0].attackers.view_of() } else { battle.combats[0].defenders.view_of() }
+        for unit in units {
+            let values = land.roster_entry(mut out, unit)?
+            out.entries[side].push(map.windows.land_combat.host.DivisionEntry { unit, values })
+        }
+    }
+    out.warnings.push("${NOT_BOUND}LandCombatDivisions/LandCombatModifiers are not bound in this recording. Commander identity/portrait/skill, division names, active-versus-reserve membership, tactics, combat widths, side strength/result tint, combat heading, effective attack/defense, modifiers, battle weather and CAS values remain empty or dash. DivisionTemplateIcons supplies icons; it does not supply individual division names. Legacy participant order is shown in the main list; commitment placement is unavailable until LandCombatDivisions is available.")
+}
+priv fn Land.title(land: Land, battle: Battle) -> str fails { content.Refused } {
+    let .Some(is_border_war) = battle.is_border_war else { fail content.Refused { why: "no LandCombatModifiers row records whether it is a border war, so the title is undecided" } }
+    if is_border_war { return land.words().say("BORDER_CONFLICT", [])? }
+    if battle.sides.is_empty() { fail content.Refused { why: "its LandCombatSides row, which holds each side's first primary country, is missing, so the title is undecided" } }
+    let row: view record.tables.domains.land.LandCombatSideRow = battle.sides[0]
+    land.words().say(if land.leads(row.attacker_primary) { "BATTLE_ATTACK" } else if land.leads(row.defender_primary) { "BATTLE_DEFENCE" } else { "BATTLE_BATTLE" }, [])?
+}
+/// Whether the country that looks is the first of these.
+priv fn Land.leads(land: Land, countries: [u32]) -> bool { !countries.is_empty() && land.desk.links.slot(countries[0]) == .Some(land.desk.viewer.ours) }
+
+priv const TEMPLATE: u64 = record.derive.column_at(.Divisions, "template")
+/// Picture and bars of a division as its own rows have them.
+priv fn Land.roster_entry(land: Land, mut out: map.windows.land_combat.host.Bindings, unit: u64) -> map.windows.land_combat.host.Values fails { content.Refused } {
+    let frame = land.frame()
+    let values = map.windows.land_combat.host.Values.new()
+    values.hide("unit_button")
+    let .Some(own) = frame.spot(.Divisions, number_key(unit)) else {
+        out.withhold_in(mut values, ["unit_icon", "str_bar", "org_bar"], "Land combat division $unit: its Divisions row is missing; its icon and bars are hidden.")
+        return values
+    }
+    out.bind_in(mut values, "unit_icon", .Sprite(try land.unit_picture(unit, own.number(TEMPLATE).to_u64())))
+    let .Some(state) = told(try map.reads.combat.condition_of(frame, unit))? else { return values }
+    if frame.spot(.DivisionPanelStats, number_key(unit)) is .None {
+        out.withhold_in(mut values, ["str_bar", "org_bar"], "Land combat division $unit: its DivisionPanelStats row is missing; its bars are hidden.")
+        return values
+    }
+    for (bar, value, most) in [("str_bar", state.strength, state.max_strength), ("org_bar", state.organisation, state.max_organisation)] {
+        let fill: Result<f32, content.Refused> = .Err(content.Refused { why: "Land combat division $unit: its $bar maximum was refused when recorded; the bar is hidden." })
+        if most is .Some(maximum) {
+            fill = if maximum > 0 { .Ok(std.num.clamp(value.to_f64() / maximum.to_f64(), 0.0, 1.0).to_f32()) } else { .Err(content.Refused { why: "Land combat division $unit: its recorded $bar maximum $maximum is not positive; the bar is hidden." }) }
+        }
+        out.bind_in(mut values, bar, .Fill(fill))
+    }
+    values
+}
+/// The picture of what a division is made of.
+priv fn Land.unit_picture(land: Land, unit: u64, template: u64) -> str fails { content.Refused } {
+    let found: Option<record.tables.domains.presentation.DivisionTemplateIconRow> = told(try land.frame().find_available(template))?
+    let .Some(row) = found else { fail content.Refused { why: "Land combat division $unit: template $template has no DivisionTemplateIcons row; its icon is hidden." } }
+    let name: str = if map.base.custom_icon_index(row.custom_icon) is .Some(index) { "GFX_div_templ_${index}_large" } else { "GFX_unit_${std.text.from_utf8_lossy(row.priority_unit_name)}_icon_medium" }
+    if !land.desk.has_sprite(name) { fail content.Refused { why: "Land combat division icon is hidden: the content lacks sprite $name." } }
+    name
+}
+
+// Names
+
+priv const STATUS_NAME: u64 = record.derive.column_at(.DivisionStatus, "name")
+priv const STATUS_NAMING: u64 = record.derive.column_at(.DivisionStatus, "naming")
+/// The name of a division of the battle (Rust: `shown_recorded_name`).
+fn Land.division_name(land: Land, battle: Battle, member: u64) -> str fails { content.Refused } {
+    let division = battle.row(member).division
+    let .Some(status) = land.frame().spot(.DivisionStatus, number_key(division)) else {
+        fail content.Refused { why: "DivisionStatus has no cached-name row for division $division (${absence(land.frame(), .DivisionStatus)})" }
+    }
+    let name: record.rows.Recorded<Option<Vec<u8>>> = told(try status.nested(STATUS_NAME))?
+    let text: str = if name is .NotRecorded { land.operand_name(battle, member)? } else {
+        let naming: record.rows.Recorded<Option<record.tables.base.NameOperands>> = told(try status.nested(STATUS_NAMING))?
+        script.texts.units.army_name(division, name, naming, land.stored_words(), .Some(land.part.division_names))?
+    }
+    land.words().checked(text) catch { content.Refused { why } => fail content.Refused { why: "the name holds $why" } }
+}
+fn Land.stored_words(land: Land) -> script.texts.variants.Words from { land } { script.texts.variants.Words { localisation: land.words().texts, recorded: land.part.language } }
+/// The name out of what it is put together from, for recordings that do not have it.
+priv fn Land.operand_name(land: Land, battle: Battle, member: u64) -> str fails { content.Refused } {
+    let .Some(values) = battle.values(member) else { fail content.Refused { why: "its naming operands are in neither its LandCombatDivisions row nor its division's rows" } }
+    let own: view record.tables.base.NameOperands = values.naming
+    if !own.custom.is_empty() && (own.programmatic == 0 || own.group.is_empty()) {
+        if own.programmatic != 0 { return content.tables.stored_text(land.words().texts.language, land.part.language, own.custom, "programmatic division name")? }
+        return std.text.from_utf8_slice(own.custom) catch { std.Malformed { .. } => fail content.Refused { why: "the custom name is not UTF-8" } }
+    }
+    if own.kind != 0 { fail content.Refused { why: "the name type is ${own.kind}, a ship, operative or railway-gun naming form no division content produces" } }
+    land.part.division_names.resolve(own.group, own.order, own.ordered != 0) catch { why => fail content.Refused { why: why.why() } }
+}
+/// Tells which divisions have no name, once for each reason.
+priv fn unnamed_warnings(battle: Battle, names: [(u64, Result<str, content.Refused>)], mut out: map.windows.land_combat.host.Bindings) {
+    let causes: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for at in 0..names.len() {
+        let .Err(refusal) = names[at].1 else { continue }
+        let member = names[at].0
+        let division = battle.row(member).division
+        let line = "division $division"
+        if battle.values(member) is .Some(values) { line = "division $division (group ${content.escape_ascii(values.naming.group)}, ${if values.naming.ordered != 0 { "ordered" } else { "unordered" }} ${values.naming.order})" }
+        let lines = causes.get_cloned(refusal.why) ?? []
+        lines.push(line)
+        causes.insert(refusal.why.clone(), lines)
+    }
+    for (cause, lines) in causes.entries_cloned() { out.warnings.push("Land combat ${battle.id}: ${lines.len()} division names are unavailable because $cause: ${std.text.join(lines, "; ")}.") }
+}
+
+// The lists
+
+/// What could not be decided for the pictures and flags of divisions: by what and why, the divisions.
+struct Undecided { lines: std.BTreeMap<(str, str), Vec<u64>> }
+fn Undecided.note(mut undecided: Undecided, what: str, why: str, unit: u64) {
+    let units = undecided.lines.get_cloned((what.clone(), why.clone())) ?? []
+    units.push(unit)
+    undecided.lines.insert((what.clone(), why.clone()), units)
+}
+/// How often the pictures of a division end early, by the reason.
+struct Cuts { counts: std.BTreeMap<(u8, str), u64> }
+
+/// The divisions that fight and those that wait on each side, by the rows of the battle, where nobody recorded the lists of the sides.
+priv fn Battle.by_role(battle: Battle, side: u64) -> [Vec<u64>; 2] {
+    let own: Vec<u64> = [at for at in battle.order if battle.row(at).side.to_u64() == side]
+    let rows: view Vec<record.tables.domains.land.LandCombatDivisionRow> = battle.members.rows
+    // Those of one number stay in the order of their divisions.
+    own.sort_by { a, b => rows[a].ordinal.cmp(rows[b].ordinal) }
+    let out: [Vec<u64>; 2] = [[], []]
+    for at in own { if rows[at].role is 1 | 2 { out[rows[at].role.to_u64() - 1].push(rows[at].division) } }
+    out
+}
+/// The two lists of a side: its divisions that fight, and its reserves.
+fn Battle.lists(battle: Battle, side: u64) -> [Vec<u64>; 2] {
+    if battle.details.len() > 0 { return [battle.details[0].sides[side].committed.clone(), battle.details[0].sides[side].reserves.clone()] }
+    if battle.members.rows.len() > 0 { return battle.by_role(side) }
+    if battle.combats.is_empty() { return [[], []] }
+    [if side == 0 { battle.combats[0].attackers.clone() } else { battle.combats[0].defenders.clone() }, []]
+}
+
+/// What the entries of all divisions are written with.
+@derive(Copy)
+struct EntryKit { land: Land, battle: view Battle, exiles: Exiles, rules: Option<view LandRules>, names: view Vec<(u64, Result<str, content.Refused>)> }
+
+/// Writes the divisions of a side and the labels above them.
+fn EntryKit.bind_side(kit: EntryKit, mut out: map.windows.land_combat.host.Bindings, side: u64, mut undecided: Undecided, mut cuts: Cuts) fails { content.Refused } {
+    let (land, battle) = (kit.land, kit.battle)
+    let prefix = side_name(side)
+    let before = std.mem.replace(mut out.entries[side], [])
+    let lists = battle.lists(side)
+    for reserve in 0u64..2 {
+        for unit in lists[reserve] {
+            let values = map.windows.land_combat.host.Values.new()
+            let had = before.find_index({ entry => entry.unit == unit })
+            if had is .Some(at) { values = std.mem.replace(mut before[at].values, map.windows.land_combat.host.Values.new()) }
+            values.hide("unit_button")
+            if had is .None { values.hide("unit_icon") }
+            if battle.member(side, unit) is .Some(member) { kit.entry(mut out, mut values, side, member, reserve == 0, mut undecided, mut cuts)? } else {
+                out.warnings.push("LandCombatDivisions: missing combat ${battle.id} side $side division $unit; entry values remain unknown.")
+            }
+            out.entries[side + 2 * reserve].push(map.windows.land_combat.host.DivisionEntry { unit, values })
+        }
+        let (kind, key) = if reserve == 0 { ("committed", "COMBAT_COMMITED_LABEL") } else { ("reserves", "COMBAT_RESERVES_LABEL") }
+        let is_counted = battle.details.len() > 0 || battle.members.rows.len() > 0 && land.frame().is_complete(.LandCombatDivisions)
+        let count: str = if is_counted { "${lists[reserve].len()}" } else { DASH.clone() }
+        let label = (try land.words().say(key, [("COUNT", .Text(count))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix $kind label is hidden: ${refusal.why}." } })
+        out.bind("${prefix}_window/${prefix}_${kind}_label", .Text(label))
+    }
+}
+priv fn EntryKit.entry(kit: EntryKit, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, side: u64, member: u64, is_committed: bool, mut undecided: Undecided, mut cuts: Cuts) fails { content.Refused } {
+    let (land, battle) = (kit.land, kit.battle)
+    let row = battle.row(member)
+    let flag: Option<str> = .None
+    if is_committed {
+        match (try kit.entry_flag(row)) {
+            .Ok(key) => { flag = .Some(key.clone()) }
+            .Err(refusal) => undecided.note("entry flag", refusal.why, row.division)
+        }
+    }
+    kit.write_entry(mut values, member, is_committed, flag)
+    let condition = told(try map.reads.combat.condition_of(land.frame(), row.division))?
+    if condition is .Some(state) { kit.bars(mut out, mut values, member, is_committed, state) } else {
+        out.withhold_in(mut values, ["str_bar", "org_bar"], "Land combat ${battle.id} division ${row.division}: its Divisions row is missing (${absence(land.frame(), .Divisions)}); its strength and organisation bars are hidden.")
+    }
+    if !is_committed { return }
+    let recorded = land.division_modifiers(battle, side, row.division)?
+    if recorded is .None {
+        out.refuse("Land combat ${battle.id} division ${row.division}: no LandCombatDivisionModifiers row records it (${absence(land.frame(), .LandCombatDivisionModifiers)}); its modifier icons are omitted.")
+        return
+    }
+    let exile: [Option<bool>; 2] = [.None, .None]
+    if battle.details.len() > 0 && kit.rules is .Some(rules) {
+        let told_ = [try kit.exiles.fights_occupier(battle, member, rules.exile_against_occupier), try kit.exiles.stands_on_core(row)]
+        for at in 0u64..2 {
+            match told_[at] {
+                .Ok(shown) => { exile[at] = .Some(shown) }
+                .Err(refusal) => undecided.note(if at == 0 { "exile occupier badge (frame 14)" } else { "exile core badge (frame 15)" }, refusal.why, row.division)
+            }
+        }
+    }
+    let (pictures, cut) = battle.pictures(member, recorded ?? [], side, kit.rules, exile)
+    if cut is .Some(own) { cuts.counts.insert((own.rank, own.why.clone()), (cuts.counts.get_cloned((own.rank, own.why.clone())) ?? 0) + 1) }
+    icon_list(mut values, "modifier_icons_container/list", "modifier_icon_entry", pictures)
+}
+/// The flag of the country that a division belongs to.
+priv fn EntryKit.entry_flag(kit: EntryKit, row: record.tables.domains.land.LandCombatDivisionRow) -> str fails { content.Refused } {
+    let owner = kit.exiles.entry_owner(row)?
+    let .Some(found) = kit.land.desk.flags.first([owner]) else { fail content.Refused { why: "no combat flag resolves for its owner country $owner" } }
+    match found { .Ok(key) => key.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// Name and strengths (Rust: `entry`).
+priv fn EntryKit.write_entry(kit: EntryKit, mut values: map.windows.land_combat.host.Values, member: u64, is_committed: bool, flag: Option<str>) {
+    let battle = kit.battle
+    let row = battle.row(member)
+    let name: Option<str> = .None
+    for at in 0..kit.names.len() { if kit.names[at].0 == member && kit.names[at].1 is .Ok(own) { name = .Some(own.clone()) } }
+    let shown: Option<str> = if name is .Some(own) {
+        .Some(if flag is .Some(key) { if row.side == 0 { "$own ${map.windows.land_combat.host.flag_in_text(key)}" } else { "${map.windows.land_combat.host.flag_in_text(key)} $own" } } else { own.clone() })
+    } else { .None }
+    values.change("name", { mut own =>
+        own.hidden = shown is .None
+        own.text = shown.clone()
+    })
+    if !is_committed { return }
+    let scales = row.scales()
+    let attack: Option<i64> = .None
+    if battle.details.len() > 0 { attack = .Some(map.windows.land_combat.texts.times(map.windows.land_combat.texts.times(scales[2], scales[0]), with_whole(if row.side == 0 { battle.details[0].attacker_bonus } else { battle.details[0].defender_bonus }))) }
+    let defence: Option<i64> = .Some(map.windows.land_combat.texts.times(scales[3], scales[1]))
+    for (path, factor, stat) in [("soft_attack", attack, 3u64), ("hard_attack", attack, 4u64), ("defense", defence, if row.side == 0 { 1u64 } else { 0u64 })] {
+        let text: Option<str> = .None
+        if factor is .Some(own) && battle.values(member) is .Some(strengths) { text = .Some(game.values.fixed5.fixed5_to_string(map.windows.land_combat.texts.times(own, strengths.stat_values[stat]), 0)) }
+        values.change(path, { mut own => own.text = text.clone() })
+    }
+}
+@overflow(wrap)
+fn with_whole(value: i64) -> i64 { value + game.number.SCALE }
+
+/// How full a bar is that has to show at least something of its whole.
+priv fn share_of(value: i64, maximum: i64) -> f32 { std.num.clamp(value.to_f64() / std.num.max(maximum, 100).to_f64(), 0.0, 1.0).to_f32() }
+priv fn EntryKit.bars(kit: EntryKit, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, member: u64, is_committed: bool, state: map.reads.combat.Condition) {
+    let (id, division) = (kit.battle.id, kit.battle.row(member).division)
+    let strength: Result<f32, content.Refused> = .Err(content.Refused { why: kit.unbounded(division, "strength", "hit points") })
+    if state.max_strength is .Some(maximum) {
+        strength = .Ok(share_of(state.strength, maximum))
+        if is_committed {
+            if kit.battle.values(member) is .Some(own) { strength = .Ok(std.num.clamp(share_of(state.strength, maximum) * own.strength_combat_factor.to_f32() / 100_000.0f32, 0.0f32, 1.0f32)) } else {
+                strength = .Err(content.Refused { why: "Land combat $id division $division: its strength factor is in neither its LandCombatDivisions row nor its division's rows; its strength bar is hidden." })
+            }
+        }
+    }
+    out.bind_in(mut values, "str_bar", .Fill(strength))
+    let organisation: Result<f32, content.Refused> = .Err(content.Refused { why: kit.unbounded(division, "organisation", "organisation") })
+    if state.max_organisation is .Some(maximum) { organisation = .Ok(share_of(state.organisation, maximum)) }
+    out.bind_in(mut values, "org_bar", .Fill(organisation))
+}
+priv fn EntryKit.unbounded(kit: EntryKit, division: u64, bar: str, maximum: str) -> str {
+    "Land combat ${kit.battle.id} division $division: DivisionPanelStats has no $maximum maximum for it (${absence(kit.land.frame(), .DivisionPanelStats)}); its $bar bar is hidden."
+}
+/// The modifiers that the recording tells of a division in a battle. None: it has no row for it.
+fn Land.division_modifiers(land: Land, battle: Battle, side: u64, division: u64) -> Option<Vec<record.tables.domains.land.CombatModifierValue>> fails { content.Refused } {
+    let frame = land.frame()
+    let rows: Vec<record.tables.domains.land.LandCombatDivisionModifierRow> = told(try rows_between(frame, .LandCombatDivisionModifiers, member_key(battle.id, side.to_u8(), 0), member_key(battle.id, side.to_u8(), std.u32.MAX), { row => row.combat == battle.id && row.side.to_u64() == side }))?
+    for row in rows { if row.division_in(battle.members.rows) == .Some(division) { return .Some(row.entries.clone()) } }
+    .None
+}
+/// Fills a grid with small pictures by their numbers.
+fn icon_list(mut values: map.windows.land_combat.host.Values, path: str, template: str, pictures: [u32]) {
+    let entries: Vec<map.windows.land_combat.host.Entry> = Vec.with_capacity(pictures.len())
+    for picture in pictures {
+        let own = map.windows.land_combat.host.Values.new()
+        own.set_frame("modifier_icon", picture)
+        entries.push(map.windows.land_combat.host.Entry { values: own })
+    }
+    values.put(path, map.windows.land_combat.host.Widget { entry_template: .Some(template.clone()), entries })
+}

@@ -141,6 +141,15 @@ priv fn kept_words(text: Option<str>) -> Option<str> { if text is .Some(own) { m
 /// Takes the hovers of these elements away, those of the file too (Rust: `refuse_hovers`).
 pub fn Values.refuse_hovers(mut values: Values, paths: [str]) { for path in paths { values.set_hover(path, .None, .None) } }
 
+/// The same for every element of which something is said.
+pub fn Values.refuse_all_hovers(mut values: Values) {
+    for at in 0..values.widgets.len() {
+        values.widgets[at].tooltip = .None
+        values.widgets[at].tooltip_description = .None
+        values.widgets[at].hover_owned = true
+    }
+}
+
 /// Stands before the key of a flag that is drawn in a text (Rust: `INLINE_FLAG`). See `flag_in_text`.
 pub const INLINE_FLAG: str = "\u{1f}"
 /// The flag with a key as a text shows it.

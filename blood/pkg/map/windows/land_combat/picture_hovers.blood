@@ -1,0 +1,153 @@
+/// The hovers over the small pictures beside a division in a battle on land (Rust: `modifier_icon_tooltip`).
+namespace map.windows.land_combat
+
+/// Writes them. What is missing goes to `warnings`, or is counted in `omissions`.
+fn SideKit.bind_pictures(kit: SideKit, mut values: map.windows.land_combat.host.Values, member: u64, recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>, mut warnings: Vec<str>, mut omissions: Omissions) {
+    let pictures: Vec<Option<Option<u32>>> = []
+    if values.get(PICTURE_GRID) is .Some(grid) {
+        for entry in grid.entries { pictures.push(if entry.values.get("modifier_icon") is .Some(icon) { .Some(icon.frame) } else { .None }) }
+    }
+    for at in 0..pictures.len() {
+        let place = "Land combat ${kit.battle.id} division ${kit.battle.row(member).division}: modifier icon entry $at"
+        let .Some(shown) = pictures[at] else {
+            warnings.push("$place has no modifier_icon widget; its hover is omitted.")
+            continue
+        }
+        let .Some(picture) = shown else {
+            warnings.push("$place has no frame; its hover is omitted.")
+            continue
+        }
+        let (text, later): (Option<str>, Option<str>) = (.None, .None)
+        match (try kit.picture_text(picture, member, recorded)) {
+            .Ok(found) => {
+                text = .Some(found.clone())
+                match (try kit.picture_story(picture, recorded)) {
+                    .Ok(own) => { later = own.clone() }
+                    .Err(refusal) => map.windows.land_combat.texts.tally(mut omissions.counts, "modifier icon frame $picture's delayed text: ${refusal.why}")
+                }
+            }
+            .Err(refusal) => map.windows.land_combat.texts.tally(mut omissions.counts, "modifier icon frame $picture: ${refusal.why}")
+        }
+        values.change(PICTURE_GRID, { mut grid => grid.entries[at].values.set_hover("modifier_icon", text, later) })
+    }
+}
+priv fn SideKit.known_rules(kit: SideKit) -> view LandRules from { kit } fails { content.Refused } {
+    kit.land.rules() catch { content.Refused { why } => fail content.Refused { why: "the land combat defines (NMilitary, NCountry) are unavailable ($why)" } }
+}
+/// The recorded modifier behind one of the first eight pictures.
+priv fn modifier_behind(recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>, picture: u32) -> Option<record.tables.domains.land.CombatModifierValue> {
+    let .Some(modifiers) = lent(recorded) else { return .None }
+    for own in modifiers.view_of() { if own.id == RECORDED_KINDS[picture.to_u64()] { return .Some(own) } }
+    .None
+}
+priv fn SideKit.picture_text(kit: SideKit, picture: u32, member: u64, recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>) -> str fails { content.Refused } {
+    let words = kit.land.words()
+    if picture < 8 {
+        let text = words.header(words.say(map.base.combat_word(RECORDED_KINDS[picture.to_u64()])?, [])?)?
+        let .Some(own) = modifier_behind(recorded, picture) else { return text }
+        if own.value_a != 0 { text = "$text${words.say("BM_ATTACK_VALUE", [("VALUE", .Fixed5(own.value_a))])?}\n" }
+        if own.value_b != 0 { text = "$text${words.say(if kit.side == 0 { "BM_BREAKTHROUGH_VALUE" } else { "BM_DEFEND_VALUE" }, [("VALUE", .Fixed5(own.value_b))])?}\n" }
+        return text
+    }
+    if picture <= PIERCES_WELL { return kit.armour_text(picture, member)? }
+    if picture == FOREIGN_LEADER { return kit.leader_text(kit.battle.row(member).commander)? }
+    if picture == ANTI_AIR {
+        let rules = kit.known_rules()?
+        let attack = kit.battle.known_values(member)?.air_attack
+        let defence = game.values.movement.air_defense_value(attack, rules.air_superiority[0], rules.air_superiority[1]) catch { game.Refused { .. } => fail content.Refused { why: "the air-defence arithmetic overflows" } }
+        let name = words.say("BM_ENEMY_AIR_SUPERIORITY_COUNTER", [])?
+        return words.say("SINGLE_COMBAT_VALUE", [("NAME", .Text(name)), ("VALUE1", .Fixed5(defence))])?
+    }
+    if picture == EXILE_AGAINST_OCCUPIER {
+        let count = kit.exiles.occupiers(kit.battle, member, kit.known_rules()?.exile_against_occupier) catch { content.Refused { why } => fail content.Refused { why: "the occupier count is unknown: $why" } }
+        let all = kit.battle.details[0].sides[other_side(kit.side)].committed.len()
+        return words.say("COMBAT_EXILES_DESC", [("AMOUNT", .Int32(count.to_i32())), ("TOTAL", .Int32(all.to_i32()))])?
+    }
+    if picture == EXILE_ON_CORE {
+        let bonuses = kit.known_rules()?.exile_on_core
+        return words.say("COMBAT_EXILES_ON_CORES_DESC", [("ATK_ON_CORE", .Fixed5(bonuses[0])), ("DEF_ON_CORE", .Fixed5(bonuses[1]))])?
+    }
+    if picture == LOW_FUEL {
+        let own = kit.battle.known_values(member)?
+        let ratio = fuel_ratio(own.fuel_inputs[0], own.fuel_inputs[1], kit.known_rules()?.fuel_penalty_start_ratio)
+        return words.say("LACK_OF_FUEL", [("VAL", .Fixed5(ratio))])?
+    }
+    fail content.Refused { why: "frame $picture is not a native modifier-icon frame" }
+}
+/// The longer text of a picture, for those that have one.
+priv fn SideKit.picture_story(kit: SideKit, picture: u32, recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>) -> Option<str> fails { content.Refused } {
+    let words = kit.land.words()
+    if picture < 8 {
+        if modifier_behind(recorded, picture) is .None { return .None }
+        return .Some(words.say("${map.base.combat_word(RECORDED_KINDS[picture.to_u64()])?}_DESC", [])?)
+    }
+    if picture == EXILE_AGAINST_OCCUPIER {
+        let bonuses = kit.known_rules()?.exile_against_occupier
+        return .Some(words.say("COMBAT_EXILES_DESC_DELAYED", [("ATK_VS_OCCUPIER", .Fixed5(bonuses[0])), ("DEF_VS_OCCUPIER", .Fixed5(bonuses[1]))])?)
+    }
+    if picture == ARMOUR_HOLDS || picture == ARMOUR_HOLDS_WELL { return .Some(armour_story(words, kit.known_rules()?.armour)?) }
+    let key = if picture == PIERCES || picture == PIERCES_WELL { "PIERCING_GOOD_DESC" } else if picture == FOREIGN_LEADER { "DIFFERENT_COMMANDER_DESC" } else if picture == ANTI_AIR { "BM_ENEMY_AIR_SUPERIORITY_COUNTER_DESC" } else if picture == LOW_FUEL { "LACK_OF_FUEL_DESC" } else { "" }
+    if key.is_empty() { .None } else { .Some(words.say(key, [])?) }
+}
+/// How many of the enemies pierce the division, or it them, by step.
+priv fn SideKit.armour_text(kit: SideKit, picture: u32, member: u64) -> str fails { content.Refused } {
+    let words = kit.land.words()
+    let pierces = picture >= PIERCES
+    let enemies: Vec<u64> = []
+    for enemy in kit.battle.details[0].sides[other_side(kit.side)].committed {
+        let .Some(at) = kit.battle.member(other_side(kit.side), enemy) else { fail content.Refused { why: "opposing committed division $enemy has no LandCombatDivisions row" } }
+        enemies.push(at)
+    }
+    let rules = kit.known_rules()?
+    let own = kit.battle.known_values(member)?
+    let counts: Vec<i32> = Vec.filled(rules.piercing_thresholds.len(), 0i32)
+    for at in enemies {
+        let enemy = kit.battle.known_values(at)?
+        let step = if pierces { pierce_bucket(rules.piercing_thresholds.view_of(), enemy.armour, own.piercing) } else { pierce_bucket(rules.piercing_thresholds.view_of(), own.armour, enemy.piercing) }
+        let .Some(place) = step else { fail content.Refused { why: "the game's armour division traps on the recorded armour and piercing" } }
+        counts[place] += 1
+    }
+    let text = ""
+    for at in 0..counts.len() {
+        let is_last = at + 1 == counts.len()
+        if counts[at] <= 0 || pierces && is_last { continue }
+        let key = if pierces { "PIERCING_ENEMIES_THRESHOLD_ENTRY" } else if is_last { "NON_PIERCING_THRESHOLD_ENTRY" } else { "PIERCING_THRESHOLD_ENTRY" }
+        let line = words.say(key, [("NUM", .Int32(counts[at])), ("PIERCE_VALUE", .Fixed5(rules.piercing_damage[at]))])?
+        text = if text.is_empty() { line } else { "$text\n$line" }
+    }
+    text
+}
+@overflow(wrap)
+priv fn armour_story(words: map.windows.land_combat.texts.Wording, rules: ArmourRules) -> str fails { content.Refused } {
+    let text = words.say("GOOD_ARMOR_DEFENSE_DESC", [("ORG", .Fixed5(game.number.SCALE - rules.organisation_deflection)), ("STR", .Fixed5(game.number.SCALE - rules.strength_deflection))])?
+    for (key, dice, die) in [("GOOD_ARMOR_ATTACK_DESC_STR", rules.strength_armour_dice, rules.strength_die), ("GOOD_ARMOR_ATTACK_DESC_ORG", rules.organisation_armour_dice, rules.organisation_die)] {
+        let .Some(ratio) = guarded_or(dice.to_i64() * game.number.SCALE, die.to_i64() * game.number.SCALE, EXCEPTIONAL) else { fail content.Refused { why: "an armour die size is zero" } }
+        let more = ratio - game.number.SCALE
+        if more > 0 { text = "$text${words.say(key, [("VAL", .Fixed5(more))])?}" }
+    }
+    text
+}
+/// The commander of a division that somebody else leads: his name, his level and his traits.
+priv fn SideKit.leader_text(kit: SideKit, commander: u64) -> str fails { content.Refused } {
+    let (words, frame) = (kit.land.words(), kit.land.frame())
+    let found = unit_leader(frame, commander) catch { content.Refused { why } => fail content.Refused { why: "UnitLeaders is unreadable ($why)" } }
+    let .Some(leader) = found else {
+        if frame.table(.UnitLeaders) is .Some(held) && held.stand is .Unavailable { reason } { fail content.Refused { why: "UnitLeaders is unavailable this hour ($reason)" } }
+        fail content.Refused { why: "the division commander $commander has no UnitLeaders row this hour" }
+    }
+    if leader.skill_status == 0 { fail content.Refused { why: "the division commander $commander's UnitLeaders row records no skill object, needed to read its skill level" } }
+    if !frame.is_complete(.UnitLeaderTraits) { fail content.Refused { why: "UnitLeaderTraits is incomplete or unavailable this hour, so the division commander $commander's traits are unknown" } }
+    let first = record.file.Key { high: commander >> 32, low: commander << 32 }
+    let traits: Vec<record.tables.domains.intelligence.UnitLeaderTraitRow> = told(try frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))?
+    let name = words.token(leader.inherited_text_a, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's recorded name: $why" } }
+    let text = words.say("COMBAT_OTHER_COMMANDER_DESC", [("NAME", .Text(name)), ("SKILL", .Int32(leader.skill_level))])?
+    if traits.is_empty() { return text }
+    text = "$text${words.say("COMBAT_TRAIT_LIST_HEADER", [])?}"
+    for at in 0..traits.len() {
+        if at != 0 { text = "$text${words.say("COMBAT_DETAIL_TRAIT_SEPARATOR", [])?}" }
+        let token = std.text.from_utf8_slice(traits[at].token) catch { std.Malformed { .. } => fail content.Refused { why: "commander trait token ${std.text.from_utf8_lossy(traits[at].token)} is not UTF-8" } }
+        let called = words.of_country(kit.land.desk.viewing_tag(), token)?
+        text = "$text${words.say("COMBAT_DETAIL_TRAIT_NAME", [("NAME", .Text(called))])?}"
+    }
+    text
+}

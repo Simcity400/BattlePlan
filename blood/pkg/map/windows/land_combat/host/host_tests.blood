@@ -1,8 +1,8 @@
 /// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
 namespace map.windows.land_combat.host
 
-/// Whether the bodies are written. Until then the examples are compiled and not run.
-priv fn are_written() -> bool { false }
+/// The examples need a loaded map, so they are compiled and not run: whoever compares the windows runs the same calls.
+priv fn has_map() -> bool { false }
 
 priv fn weather_details(desk: Desk, mut speech: Speech) -> str fails { content.Refused } {
     let lines = desk.definitions.gap() ?? ""
@@ -64,7 +64,7 @@ priv fn reached(mut out: Bindings, desk: Desk, frame: record.derive.Frame, flags
 
 test "windows, pictures and buttons are written like this" {
     provide { sys.maths.C, sys.maths.C64 } {
-        if are_written() {
+        if has_map() {
             let (told, idle) = (Bindings.new(), sys.missing<BoundWindow>())
             assert (try reached(mut told, sys.missing(), sys.missing(), sys.missing(), sys.missing(), mut idle)) is .Ok(_)
             let (out, speech, walk, batch) = (Bindings.new(), Speech.new(), map.gui.files.Walk.new(), map.gui.sprites.Batch.new())

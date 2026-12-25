@@ -1,0 +1,57 @@
+/// What a window says first: which tables of the hour are not whole, and what is missing for it (Rust: `availability::combat_limitations`).
+namespace map.windows.land_combat
+
+priv struct Gap { table: record.tables.Table, what: str }
+priv const EVERY_BATTLE: [Gap; 2] = [
+    Gap { table: .Politics, what: "combat flags cannot choose a missing country's ruling ideology" }
+    Gap { table: .PoliticalParties, what: "combat flags cannot resolve a missing ideology token" }
+]
+priv const ON_LAND: [Gap; 9] = [
+    Gap { table: .LandCombatDetails, what: "commander details remain unknown where missing; committed and reserve lists use LandCombatDivisions roles in full-side ordinal order, or the unsplit LandCombats roster when those rows are missing too. Recorded commitment-list order can differ." }
+    Gap { table: .LandCombatDivisions, what: "hourly combat names, stats, exile badges and entry flags remain unknown where missing" }
+    Gap { table: .LandCombatModifiers, what: "a combat without its side rows leaves its border-war class, title and border modifier hovers undecided" }
+    Gap { table: .LandCombatDivisionModifiers, what: "a division without its row shows no modifier icons or combat-stat hovers" }
+    Gap { table: .LandCombats, what: "the selected combat's absent participants remain unknown" }
+    Gap { table: .LandCombatSides, what: "a combat without its row shows no side-flag modifier icons, and a committed division whose anti-air value decides the anti-air icon (frame 13, side flag 0x4000) ends its icon list there, omitting that icon and the exile icons 14 and 15 after it; the combat window counts the entries cut" }
+    Gap { table: .Divisions, what: "missing divisions have no flag, template or bars, and their combat no progress" }
+    Gap { table: .DivisionTemplateIcons, what: "missing division templates have no unit icon" }
+    Gap { table: .DivisionStatus, what: "missing maxima leave strength and organisation bars empty" }
+]
+priv const AT_SEA: [Gap; 7] = [
+    Gap { table: .NavalCombatDetails, what: "screening, progress and commanders remain unknown where missing" }
+    Gap { table: .NavalCombatShips, what: "ship bars and escape progress remain unknown where missing" }
+    Gap { table: .NavalCombats, what: "the selected battle's positioning and anti-air values remain unknown" }
+    Gap { table: .NavalCombatAirBaseWingHandles, what: "positioning with carrier or land-based air remains unknown: base fill is not counted" }
+    Gap { table: .ShipModels, what: "screening and anti-air remain unknown: ship categories and AA bases are missing" }
+    Gap { table: .NavalCombatParticipants, what: "only recorded battle slots are shown; no complete fleet census is claimed" }
+    Gap { table: .Ships, what: "a missing non-convoy ship has no known category or combat column" }
+]
+priv const OF_RESULT: [Gap; 4] = [
+    Gap { table: .NavalCombatResultDetails, what: "retained ship and plane snapshots remain unknown where missing" }
+    Gap { table: .NavalResults, what: "no battle result is inferred from an absent live combat" }
+    Gap { table: .NavalResultCountries, what: "result flags stay empty where their recorded side is missing" }
+    Gap { table: .NavalResultMembers, what: "unrecorded result members remain unknown" }
+]
+
+fn note_availability(mut out: map.windows.land_combat.host.Bindings, frame: record.derive.Frame, selection: map.reads.combat.Selection) {
+    for gap in EVERY_BATTLE { note_gap(mut out, frame, gap) }
+    match selection {
+        .Land(_) => for gap in ON_LAND { note_gap(mut out, frame, gap) }
+        .Naval(_) => for gap in AT_SEA { note_gap(mut out, frame, gap) }
+        .NavalResult(_) => for gap in OF_RESULT { note_gap(mut out, frame, gap) }
+        .AirRegion(_) | .State(_) | .NavalRegion(_) => ()
+    }
+}
+priv fn note_gap(mut out: map.windows.land_combat.host.Bindings, frame: record.derive.Frame, gap: Gap) {
+    let name = gap.table.name()
+    let .Some(held) = frame.table(gap.table) else {
+        out.warnings.push("Table $name unavailable: ${record.derive.NOT_SELECTED}: ${gap.what}")
+        return
+    }
+    match held.stand {
+        .Complete => ()
+        .Truncated { missing } => out.warnings.push("Table $name truncated ($missing missing rows): ${gap.what}")
+        .Unavailable { reason } => out.warnings.push("Table $name unavailable: $reason: ${gap.what}")
+        .NotRecorded { capture } => out.warnings.push("Table $name not recorded in a ${capture_name(capture)} recording: ${gap.what}")
+    }
+}

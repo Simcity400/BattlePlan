@@ -97,6 +97,18 @@ pub struct CombatWindow {
     /// The window and its list of tactics, one or none each.
     root: Vec<BoundWindow>
     popup: Vec<BoundWindow>
+    /// The size of the screen that both were made for, and what the window covers there, counted from its corner. The picture in which that changes was still pointed at by what it covered before.
+    screen: [i32; 2]
+    extent: Option<[i32; 4]>
+    /// How the window is scaled. None: as its files have it.
+    zoom: Option<map.gui.sprites.Zoom>
+    /// What the last picture was made of, and what it was painted with.
+    laid_as: Option<LaidAs>
+    painted: Option<PaintedAs>
+    /// The art that did not have all pictures of the window yet.
+    waited_with: Option<u64>
+    /// Room to paint in for the measure.
+    room: map.gui.sprites.Batch
     drawn: Drawn
     /// Whether the last picture had a window, so that `drawn` tells of it.
     is_drawn: bool
@@ -104,6 +116,12 @@ pub struct CombatWindow {
     tip_is_of_map: bool
     clock: Option<f32>
 }
+/// All that a picture of the window depends on besides its clocks and the pointer.
+@derive(Copy, Eq)
+struct LaidAs { version: u64, art_stamp: u64, flag_stamp: u64, hovers: bool, offset: [i32; 2], text: TextScale, tactics_open: bool, tactics_position: Option<[f32; 2]> }
+/// What tells whether it has to be painted anew: the layouts, where they stand, and the scale. None: the list of tactics is closed.
+@derive(Copy, Eq)
+struct PaintedAs { root: Option<(u64, [i32; 2])>, zoom: Option<map.gui.sprites.Zoom>, popup: Option<(u64, [i32; 2])> }
 /// An answer for an hour: whose ask it was, and whether the window is shown.
 struct Answer {
     ask: WindowAsk
@@ -123,7 +141,7 @@ pub fn CombatWindow.new() -> CombatWindow {
     CombatWindow {
         selection: .None, offset: [0.0, 0.0], dragging: false, tactics_open: false, playing: false, strict: false, settled: false, text: TextScale {}, details: false, air: AirMenu.new(), air_offset: [0.0, 0.0], opener: .None
         tactics_position: .None, dragging_tactics: false, settings: 0, opened: 0, asked: [], pending: [], answer: [], filled: [], closed: .None, scrolls: [], is_loading: false, is_loading_art: false, version: first_number(), root: [], popup: []
-        drawn: Drawn.new(), is_drawn: false, hover: map.gui.sprites.HoverState.new(), tip_is_of_map: false, clock: .None
+        screen: [0, 0], extent: .None, zoom: .None, laid_as: .None, painted: .None, waited_with: .None, room: map.gui.sprites.Batch.new(), drawn: Drawn.new(), is_drawn: false, hover: map.gui.sprites.HoverState.new(), tip_is_of_map: false, clock: .None
     }
 }
 /// Another window in its place, with what outlives a window: the air menu and its place, and how the map wants windows to behave.
@@ -323,6 +341,7 @@ priv fn CombatWindow.keep(mut own: CombatWindow, move made: WindowHour) -> bool 
         own.details = false
         own.root = []
         own.popup = []
+        own.extent = .None
         own.clock = .None
     }
     match move read {
@@ -385,9 +404,247 @@ priv fn named(selection: map.reads.combat.Selection) -> str {
 }
 
 /// Lays it out. True when it has to be painted anew.
-pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+///
+/// Where nothing changed since the last picture, nothing runs in it and the pointer hits the same buttons, it compares some numbers for the window and for each of its rows.
+pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    own.is_loading_art = false
+    if !own.is_showing() || own.filled.is_empty() { return own.show_nothing() }
+    let screen = whole(now.extent)
+    if own.screen != screen {
+        own.screen = screen
+        own.root = []
+        own.popup = []
+        own.extent = .None
+    }
+    let selection = own.filled[0].ask.selection
+    let tick = map.gui.files.Tick { time: now.time, dt: if own.clock is .Some(last) { (now.time - last).max(0.0f32) } else { 0.0f32 } }
+    if now.advance { own.clock = .Some(now.time) }
+    if own.root.is_empty() {
+        let name = window_name(selection)
+        if own.lacks_pictures(now, name) { return own.wait_for_art(now.art_stamp) }
+        let made: Result<BoundWindow, map.gui.files.Unmade> = if now.given.interface.number(name) is .None { .Err(map.gui.files.Unmade { why: absent_window(name) }) } else { try BoundWindow.new(now.given, name, screen, mut walk) }
+        match move made { .Ok(window) => own.root.push(window), .Err(unmade) => return own.show_refusal(gui_line(name, unmade.why)) }
+    }
+    let laid_as = LaidAs { version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flag_stamp, hovers: now.hovers, offset: whole(own.offset), text: own.text, tactics_open: own.tactics_open, tactics_position: own.tactics_position }
+    // The pointer goes by the window as the last picture had it.
+    let before = own.fitting()
+    let inputs = own.inputs(now.input, before)
+    let given = Presented { given: now.given, tick, version: own.version, art_stamp: now.art_stamp, flag_stamp: now.flag_stamp, advance: now.advance, hovers: now.hovers, settled: own.settled, input: lent_input(inputs.0) }
+    let with_popup = Presented { input: lent_input(inputs.1), ..given }
+    let is_still = own.laid_as == .Some(laid_as) && own.scrolls.is_empty() && own.root[0].rests(given)
+    if is_still && own.root[0].is_waiting { return own.wait_for_art(now.art_stamp) }
+    if is_still && own.is_drawn && (own.popup.is_empty() || own.popup[0].rests(with_popup)) {
+        own.root[0].stay()
+        for window in mut own.popup { window.stay() }
+        own.drawn.sounds.clear()
+        own.drawn.clicks.clear()
+        return false
+    }
+    own.send_scrolls()
+    let is_changed = own.root[0].present_rows(given, own.filled[0].bindings.lent(selection), mut walk)
+    own.laid_as = .Some(laid_as)
+    if own.root[0].is_waiting { return own.wait_for_art(now.art_stamp) }
+    let undrawable: Option<str> = .None
+    if is_changed && own.root[0].is_drawn {
+        // How large it is shows only when it is painted.
+        let measured = try own.root[0].measure(now.given.pictures.art, mut own.room)
+        match measured {
+            .Ok(covered) => { own.extent = .Some(covered) }
+            .Err(lacking) => { undrawable = .Some(undrawn(now.given.interface, lacking)) }
+        }
+    }
+    own.drawn.empty()
+    own.zoom = .None
+    let is_unfitted = own.root[0].is_drawn && own.fitting() is .None
+    if is_unfitted { own.drawn.is_unfitted = true } else if own.root[0].is_drawn { own.settle_window(now, undrawable is .None) }
+    own.root[0].lines.for_each { line, count => map.gui.sprites.count_note(mut own.drawn.refused, line, count) }
+    if undrawable is .Some(line) { map.gui.sprites.count_note(mut own.drawn.refused, line, 1) }
+    for sound in own.root[0].sounds { own.drawn.sounds.push(sound.clone()) }
+    if is_unfitted { own.popup = [] } else if !own.present_popup(now, with_popup, selection, mut walk) { return own.wait_for_art(now.art_stamp) }
+    own.laid_as = .Some(LaidAs { tactics_position: own.tactics_position, ..laid_as })
+    own.is_drawn = true
+    let painted = PaintedAs {
+        root: if own.root[0].is_drawn && !is_unfitted { .Some((own.root[0].revision, own.root[0].position())) } else { .None }, zoom: own.zoom
+        popup: if own.popup.len() > 0 && own.popup[0].is_drawn { .Some((own.popup[0].revision, own.popup[0].position())) } else { .None }
+    }
+    let is_new = own.painted != .Some(painted)
+    own.painted = .Some(painted)
+    is_new
+}
+/// There is nothing to show at this hour, or it is still being read. True if the last picture had something.
+priv fn CombatWindow.show_nothing(mut own: CombatWindow) -> bool {
+    let was_drawn = own.is_drawn
+    own.is_drawn = false
+    own.painted = .None
+    if !own.is_loading && !own.answer.is_empty() {
+        own.clock = .None
+        own.drawn.refused = std.BTreeMap.new()
+    }
+    was_drawn
+}
+/// Pictures of the window are still to come. A window without them would show gaps, so nothing is drawn meanwhile.
+priv fn CombatWindow.wait_for_art(mut own: CombatWindow, art_stamp: u64) -> bool {
+    let was_drawn = own.is_drawn
+    own.is_loading_art = true
+    own.waited_with = .Some(art_stamp)
+    own.is_drawn = false
+    own.painted = .None
+    was_drawn
+}
+/// Whether pictures of a window of the files are still to come. With the same art as at the last look they are.
+priv fn CombatWindow.lacks_pictures(own: CombatWindow, now: WindowPicture, name: str) -> bool { own.waited_with == .Some(now.art_stamp) || lacks_art(now.given, name) }
+/// The files have no such window. The picture is empty and says why.
+priv fn CombatWindow.show_refusal(mut own: CombatWindow, line: str) -> bool {
+    let is_known = own.is_drawn && own.drawn.refused.contains(line)
+    own.drawn.empty()
+    map.gui.sprites.count_note(mut own.drawn.refused, line, 1)
+    own.is_drawn = true
+    own.painted = .None
+    !is_known
+}
+priv fn undrawn(interface: map.gui.files.Interface, lacking: map.gui.sprites.Lacking) -> str {
+    let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    map.gui.sprites.count_lacking(mut notes, "combat window", interface, lacking)
+    std.text.join(notes.keys_cloned(), "; ")
+}
+
+/// How large the window is drawn, by what it covers. None: it does not fit on the screen.
+priv fn CombatWindow.fitting(own: CombatWindow) -> Option<f32> { if own.extent is .Some(sides) { own.text.fitted([sides[2] - sides[0], sides[3] - sides[1]], own.screen) } else { .Some(own.text.scale) } }
+/// Where the corner of a window belongs that has a place of its own: where the player dragged it, moved onto the screen, and aside from where he clicked unless he has dragged it.
+///
+/// `at` is where it glides now, `rest` where it comes to rest. `covered` counts from its corner before it is scaled; none: nobody knows yet, and it stays.
+@overflow(wrap)
+fn window_corner(at: [i32; 2], rest: [i32; 2], offset: [i32; 2], covered: Option<[i32; 4]>, scale: f32, screen: [i32; 2], opener: Option<[i32; 2]>) -> [i32; 2] {
+    let shift: [i32; 2] = [0, 0]
+    if covered is .Some(sides) {
+        let from = [(sides[0].to_f32() * scale).floor().to_i32(), (sides[1].to_f32() * scale).floor().to_i32()]
+        let size = [(sides[2].to_f32() * scale).ceil().to_i32() - from[0], (sides[3].to_f32() * scale).ceil().to_i32() - from[1]]
+        let corner = [rest[0] + offset[0] + from[0], rest[1] + offset[1] + from[1]]
+        shift = into_view(corner, size, screen)
+        if opener is .Some(clicked) && offset == [0, 0] { shift[0] = shift[0] + clear_of([corner[0] + shift[0], corner[1] + shift[1], size[0], size[1]], screen, clicked) }
+    }
+    [at[0] + offset[0] + shift[0], at[1] + offset[1] + shift[1]]
+}
+priv fn CombatWindow.corner(own: CombatWindow, scale: f32) -> [i32; 2] {
+    let opener: Option<[i32; 2]> = if own.opener is .Some(at) { .Some(whole(at)) } else { .None }
+    let instance: view map.gui.files.Instance = own.root[0].root.instance
+    window_corner(instance.position(), instance.resting(), whole(own.offset), own.extent, scale, own.screen, opener)
+}
+/// What of the pointer goes to the window and to its list of tactics, each counted from its corner. Where the button goes down decides who has the pointer until it goes up; the list lies above.
+priv fn CombatWindow.inputs(own: CombatWindow, input: Option<view map.gui.files.PointerInput>, before: Option<f32>) -> (Option<map.gui.files.PointerInput>, Option<map.gui.files.PointerInput>) {
+    let .Some(given) = input else { return (.None, .None) }
+    let held: Option<bool> = if own.popup.any({ window => window.is_holding() }) { .Some(true) } else if own.root.any({ window => window.is_holding() }) { .Some(false) } else { .None }
+    let drawn: view Drawn = own.drawn
+    let of_window: Option<map.gui.files.PointerInput> = .None
+    if before is .Some(scale) {
+        let mine = given.shared(held, { at => drawn.owner_of(at) }, false).filter({ at => !drawn.in_popup(at) })
+        let corner = own.corner(scale)
+        of_window = .Some(mine.local([corner[0].to_f32(), corner[1].to_f32()], scale))
+    }
+    let of_popup: Option<map.gui.files.PointerInput> = .None
+    if own.tactics_open {
+        let at = whole(own.popup_place())
+        of_popup = .Some(given.shared(held, { place => drawn.owner_of(place) }, true).local([at[0].to_f32(), at[1].to_f32()], 1.0f32))
+    }
+    (of_window, of_popup)
+}
+/// Where the list of tactics opens unless the player has moved it: beside the window.
+priv fn CombatWindow.popup_place(own: CombatWindow) -> [f32; 2] { own.tactics_position ?? [own.drawn.rect[0] + own.drawn.rect[2] + 10.0f32, own.drawn.rect[1]] }
+/// Gives each scroll to its window. One for a list that is closed is told in the picture's report.
+priv fn CombatWindow.send_scrolls(mut own: CombatWindow) {
+    let left: Vec<ScrollStep> = []
+    for step in move std.mem.replace(mut own.scrolls, []) { if step.target.popup { left.push(step) } else { own.root[0].scrolls.push(step) } }
+    own.scrolls = left
+}
+
+/// What a window shows. Only a battle on land has lists of divisions.
+priv fn Bindings.lent(bindings: Bindings, selection: map.reads.combat.Selection) -> Lent from { bindings } { Lent { own: bindings.values, battle: .Some(bindings), has_divisions: selection is .Land(_) } }
+/// The lists of divisions in the window of a battle on land, in the order of `Bindings.entries`.
+const DIVISION_LISTS: [str; 4] = ["attacker_window/committed_window/list", "defender_window/committed_window/list", "attacker_window/reserves_window/list", "defender_window/reserves_window/list"]
+/// The window of the files that a row of such a list is.
+fn division_row(side: u64) -> view str from {} { if side == 0 { "division_combat_attacker_entry" } else if side == 1 { "division_combat_defender_entry" } else { "reserve_combat_entry" } }
+priv const TACTICS_LIST: str = "tactics_list_view"
+const TACTICS_GRID: str = "tactics_list_container/tactics_list_gridbox"
+
+/// Puts the window where it belongs now that its size is known, and notes what lies where on it. `is_drawable` is false when it could be laid out but not painted.
+priv fn CombatWindow.settle_window(mut own: CombatWindow, now: WindowPicture, is_drawable: bool) {
+    let scale = own.fitting() ?? own.text.scale
+    let corner = own.corner(scale)
+    let at = own.root[0].root.instance.position()
+    own.root[0].moved = [corner[0].wrapping_sub(at[0]), corner[1].wrapping_sub(at[1])]
+    own.root[0].hang()
+    let size = own.root[0].size()
+    own.drawn.rect = [corner[0].to_f32(), corner[1].to_f32(), size[0].to_f32(), size[1].to_f32()]
+    own.drawn.take_clicks(own.root[0])
+    if is_drawable { own.drawn.take_window(own.root[0], false, now.hovers) }
+    own.drawn.sprites = own.root[0].sprites
+    if scale != 1.0f32 {
+        let zoom = map.gui.sprites.Zoom { pivot: [corner[0].to_f32(), corner[1].to_f32()], scale, shift: [0.0, 0.0] }
+        own.zoom = .Some(zoom)
+        own.drawn.zoom(zoom)
+    }
+}
+/// Lays the list of tactics out, or lets it go. False: its pictures are still to come.
+priv fn CombatWindow.present_popup(mut own: CombatWindow, now: WindowPicture, given: Presented, selection: map.reads.combat.Selection, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    if !own.tactics_open || !(selection is .Land(_)) {
+        own.popup = []
+        for step in move std.mem.replace(mut own.scrolls, []) { map.gui.sprites.count_note(mut own.drawn.refused, gui_line(step.target.path, "scroll target's tactics popup is closed"), 1) }
+        return true
+    }
+    if own.popup.is_empty() {
+        if own.lacks_pictures(now, TACTICS_LIST) { return false }
+        let made: Result<BoundWindow, map.gui.files.Unmade> = if now.given.interface.number(TACTICS_LIST) is .None { .Err(map.gui.files.Unmade { why: absent_window(TACTICS_LIST) }) } else { try BoundWindow.new(now.given, TACTICS_LIST, own.screen, mut walk) }
+        match move made {
+            .Ok(window) => own.popup.push(window)
+            .Err(unmade) => {
+                map.gui.sprites.count_note(mut own.drawn.refused, gui_line(TACTICS_LIST, unmade.why), 1)
+                return true
+            }
+        }
+    }
+    for step in move std.mem.replace(mut own.scrolls, []) { own.popup[0].scrolls.push(step) }
+    let place = own.popup_place()
+    own.tactics_position = .Some(place)
+    let corner = whole(place)
+    own.popup[0].place_at(corner)
+    let tactics: view TacticsMenu = own.filled[0].bindings.tactics
+    let is_changed = own.popup[0].present_rows(given, Lent { own: tactics.values, menu: .Some(tactics) }, mut walk)
+    if own.popup[0].is_waiting { return false }
+    own.popup[0].lines.for_each { line, count => map.gui.sprites.count_note(mut own.drawn.refused, line, count) }
+    if !own.popup[0].is_drawn { return true }
+    if is_changed {
+        let measured = try own.popup[0].measure(now.given.pictures.art, mut own.room)
+        if measured is .Err(lacking) { map.gui.sprites.count_note(mut own.drawn.refused, undrawn(now.given.interface, lacking), 1) }
+    }
+    for sound in own.popup[0].sounds { own.drawn.sounds.push(sound.clone()) }
+    own.drawn.take_clicks(own.popup[0])
+    // Without a sprite it could not be painted.
+    if own.popup[0].sprites == 0 { return true }
+    let size = own.popup[0].size()
+    let rect: [f32; 4] = [corner[0].to_f32(), corner[1].to_f32(), size[0].to_f32(), size[1].to_f32()]
+    own.drawn.tactics_rect = .Some(rect)
+    // It covers the hovers of the window below it.
+    if now.hovers { own.drawn.hovers.push(HoverArea { rect }) }
+    own.drawn.take_window(own.popup[0], true, now.hovers)
+    own.drawn.sprites += own.popup[0].sprites
+    true
+}
+
 /// Paints it into the picture's batch, with the list of tactics above it. `view_` is the number of this view among those of the batch, `first` how many sprites lie below it.
-pub fn CombatWindow.paint(mut own: CombatWindow, view_: u32, first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } { sys.missing() }
+pub fn CombatWindow.paint(mut own: CombatWindow, view_: u32, first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    if !own.is_drawn || own.drawn.is_unfitted || own.root.is_empty() { return }
+    // What cannot be painted was told by `present`, which had to paint it to measure it.
+    let _ = try own.root[0].paint(map.gui.sprites.WindowKey { view_, id: 0 }, window_layer(first), own.zoom, art, mut batch)
+    let below = first + own.root[0].sprites
+    if own.root[0].is_drawn && own.filled.len() > 0 {
+        for chart in own.filled[0].bindings.air_chart {
+            let drawn = try map.windows.regions.draw_chart(chart, own.root[0], map.gui.sprites.WindowKey { view_, id: 1 }, own.version, window_layer(below), own.zoom, art, mut batch)
+            if drawn is .Err(refused) && !own.drawn.refused.contains(refused.why) { own.drawn.refused.insert(refused.why.clone(), 1) }
+            below += chart.graphs.len()
+        }
+    }
+    if own.popup.len() > 0 { let _ = try own.popup[0].paint(map.gui.sprites.WindowKey { view_, id: 2 }, window_layer(below), .None, art, mut batch) }
+}
 /// Where everything of the last picture lies. None: nothing is shown.
 pub fn CombatWindow.drawn(own: CombatWindow) -> Option<view Drawn> from { own } { if own.is_drawn { .Some(own.drawn) } else { .None } }
 
@@ -428,7 +685,6 @@ priv fn CombatWindow.point_among(mut own: CombatWindow, hovers: [HoverArea], def
     }
     own.hover.shown(hit, point, now, defines.timing)
 }
-priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
 priv fn has_words(text: Option<view str>) -> bool { if text is .Some(own) { !own.is_empty() } else { false } }
 pub fn CombatWindow.tip_text(own: CombatWindow) -> view str from { own } { own.hover.text }
 pub fn CombatWindow.tip_place(own: CombatWindow) -> map.gui.sprites.TooltipPosition { own.hover.anchor ?? map.gui.sprites.TooltipPosition { point: own.hover.point } }

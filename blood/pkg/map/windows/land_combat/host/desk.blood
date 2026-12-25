@@ -4,6 +4,7 @@ namespace map.windows.land_combat.host
 /// It holds only views: copy it freely. A window finds in `frame` the columns that its own list of reads names, and those of `DESK_READS`.
 @derive(Copy)
 pub struct Desk {
+    pub at: record.file.RunHour
     pub world: map.world.World
     pub frame: view record.derive.Frame
     pub links: view record.derive.Links
@@ -11,22 +12,38 @@ pub struct Desk {
     pub viewer: view map.reads.Viewer
     pub vision: view map.reads.Vision
     pub engagements: view map.reads.Engagements
+    /// Which countries the air pass of midnight has visited.
+    pub rosters: view map.cards.AirRosters
     pub words: map.windows.land_combat.texts.Wording
     pub flags: view FlagKeys
     /// The modifiers of the recording. Where it has none, each question about them is refused with the reason.
     pub definitions: view map.windows.land_combat.texts.Definitions
     pub asked: view WindowAsk
     commanders: view Result<map.windows.land_combat.texts.Commanders, str>
+    medals: view Result<content.military.unit_medals.Medals, str>
     /// The tag of the country that looks, or why it has none: `own_tag`.
     tag: view Result<str, str>
     /// None unless `wants_scripts` says that the window needs them.
     scripts: Option<script.texts.Texts>
+    effects: script.effects.Lent
+    events: view Map<Vec<u8>, Result<content.events.Event, str>>
+    program: Option<view exe.auxiliary.Tables>
+}
+/// The still map and the rows, for the questions that cards and windows share.
+pub fn Desk.rows(desk: Desk) -> map.cards.RowsGiven from { desk } { map.cards.RowsGiven { world: desk.world, frame: desk.frame, links: desk.links } }
+/// What the game's program says of the interface, such as the colours of a chart.
+pub fn Desk.program_tables(desk: Desk) -> view exe.auxiliary.Tables from { desk } fails { content.Refused } {
+    let .Some(own) = desk.program else { fail content.Refused { why: "executable metadata unavailable; choose the game folder" } }
+    own
 }
 
 /// What stays in the room while the tables that it comes from stay the same.
 struct Known {
     definitions: map.windows.land_combat.texts.Definitions
     commanders: Result<map.windows.land_combat.texts.Commanders, str>
+    /// The medals of divisions, read when the first card of one asks.
+    medals: Result<content.military.unit_medals.Medals, str>
+    has_medals: bool = false
 }
 
 /// The columns that every window needs besides its own: names and flags of countries, modifiers.
@@ -43,10 +60,24 @@ pub const DESK_READS: [record.derive.Reads; 8] = [
 
 /// Traits and levels, settled with the recording's modifiers.
 pub fn Desk.commanders(desk: Desk) -> view map.windows.land_combat.texts.Commanders from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.commanders)? }
+/// The medals of divisions, for the card of one. Refused everywhere else.
+pub fn Desk.medals(desk: Desk) -> view content.military.unit_medals.Medals from { desk } fails { content.Refused } { map.windows.land_combat.texts.known(desk.medals)? }
 /// The game's texts with scripts in them, for the country that looks. Refused in a window that did not ask for them.
 pub fn Desk.texts(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
-    let .Some(own) = desk.scripts else { fail content.Refused { why: "the scripts' world of the hour was not read for this window" } }
+    let .Some(own) = desk.scripts else { fail content.Refused { why: NO_SCRIPTS.clone() } }
     own
+}
+priv const NO_SCRIPTS: str = "the scripts' world of the hour was not read for this window"
+/// What the effects of scripts are told with: `source` is where they stand in the files, `country` the one they are told to. Ask `Speech.want_scripts` before: what this lacks the room reads after the writing, and
+/// has it written again.
+fn Desk.telling(desk: Desk, source: str, country: u32) -> script.effects.Telling from { desk, source } fails { content.Refused } {
+    let .Some(own) = desk.scripts else { fail content.Refused { why: NO_SCRIPTS.clone() } }
+    script.effects.Telling { texts: script.texts.Texts { country, viewer: .Some(country), ..own }, lent: desk.effects, source, perspective: country }
+}
+/// An event of the files, for which `Speech.want_event` was asked before. The first time it is refused, and read after the writing.
+fn Desk.event(desk: Desk, id: Vec<u8>) -> view content.events.Event from { desk } fails { content.Refused } {
+    let .Some(read) = desk.events.get_view(id) else { fail content.Refused { why: "event ${std.text.from_utf8_lossy(id)} was not read yet" } }
+    map.windows.land_combat.texts.known(read)?
 }
 /// The tag of the country that looks, whose wording counts, or why it has none.
 pub fn Desk.viewing_tag(desk: Desk) -> Result<str, str> { desk.tag.to_owned() }
@@ -81,6 +112,12 @@ pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
         _ => if art.sheet(id) is .Some(sheet) { .Some(sheet.frame_size()) } else { .None }
     }
 }
+
+/// The picture that the game gives a design of planes, for the sprite of a widget: a sprite's name, or `air_texture:` and the path of a file. None: it has none.
+///
+/// The choice rests on the pools of pictures that countries, factions and continents have, and on technologies. That rule is written in `campaign.content` for the names of designs, which the map cannot ask yet: until
+/// somebody hands it in, this refuses with the app's words for artwork that is not there.
+pub fn Desk.design_picture(desk: Desk, variant: record.tables.domains.economy.VariantDefinitionRow, key: str) -> Option<str> fails { content.Refused } { fail content.Refused { why: "air combat equipment artwork was not prepared" } }
 
 /// The name of a province as the game calls a battle there: its own, that of its town, of its state, of its region.
 pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refused } {
@@ -309,5 +346,22 @@ pub fn FlagKeys.first(flags: FlagKeys, countries: [u32]) -> Option<Result<str, s
 pub struct Speech {
     /// Brackets in texts, and what they lacked.
     pub expander: script.texts.Expander
+    /// The names of countries at the hour.
+    names: map.cards.CountryWords
+    /// What the windows of regions go on from.
+    regions: map.windows.regions.RegionRoom
+    /// The effects of scripts, and what telling them lacked.
+    teller: script.effects.Describer
+    /// The events that somebody asked for and nobody had read.
+    wanted_events: Vec<Vec<u8>> = []
+    /// Whether somebody asked for the scripts' world.
+    wants_scripts: bool = false
 }
-pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new() } }
+pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new(), names: map.cards.CountryWords.new(), regions: map.windows.regions.RegionRoom.new(), teller: script.effects.Describer.new() } }
+/// Has the room read the scripts' world, if it did not yet, and write once more.
+fn Speech.want_scripts(mut speech: Speech) { speech.wants_scripts = true }
+/// The same for an event, which nobody tells of without telling what it does.
+fn Speech.want_event(mut speech: Speech, id: Vec<u8>) {
+    speech.wanted_events.push(id.clone())
+    speech.wants_scripts = true
+}

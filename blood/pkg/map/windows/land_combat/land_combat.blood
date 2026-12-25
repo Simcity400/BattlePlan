@@ -1,30 +1,218 @@
 /// The window of a land battle. Unit M19 writes it.
 ///
 /// `map.windows.land_combat.host` is the window itself, which the windows at sea and those of states and regions share; `map.windows.land_combat.texts` has the texts of commanders,
-/// modifiers and battles as functions of plain values. This folder holds what the game's files say of battles on land, and fills their window.
+/// modifiers and battles as functions of plain values. This folder holds what the game's files say of battles on land (rules.blood, tactic_book.blood), and fills their window from the rows of an hour:
+/// `Battle` has the rows (land.blood); divisions.blood and icons.blood write the lists of divisions, sides.blood what stands beside them, commanders.blood the commanders with their hovers, hovers.blood,
+/// division_hovers.blood and picture_hovers.blood the other hovers, tactics.blood and tactic_chances.blood the list of tactics. marker.blood is the card over a battle's marker, panel.blood and career.blood
+/// that of a division, sea.blood what this folder writes of battles at sea.
 namespace map.windows.land_combat
 
-/// What it holds of the game's files, and on the card.
-pub struct LandCombat {}
+/// What it holds of the game's files. Nothing of it is on the card.
+pub struct LandCombat {
+    rules: Result<LandRules, str>
+    scores: Result<map.reads.combat.ScoreDefines, str>
+    terrain: map.base.TerrainContent
+    /// Traits and levels of commanders, by the files alone.
+    commanders: Result<map.windows.land_combat.texts.Commanders, str>
+    division_names: content.texts.division_names.Database
+    tactics: TacticBook
+    /// The language of the recording, and the texts that the game wrote into it, for a map in another language.
+    language: str
+    labels: map.base.RecordedLabels
+    /// The names that this program knows modifiers by.
+    modifier_names: record.derive.modifiers.ModifierNames
+}
 
-pub fn LandCombat.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn LandCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let names: view content.script.key_names.KeyNames = basis.names.names
+    let database = content.military.combat_tactics.read(layers, names)?
+    let (division_names, misread) = content.texts.division_names.read(layers, names)?
+    for own in misread { notes.push(own.text.clone()) }
+    let files = map.windows.land_combat.texts.CommanderFiles { layers, names, rules: basis.rules, terrain: basis.terrain }
+    let commanders = map.windows.land_combat.texts.Commanders.read(files, .None, mut notes)?
+    for reason in commanders.leaders.traits.unsupported {
+        notes.push("Combat UI: $reason; no trait sprite is loaded for those names.")
+        notes.push("Combat tactics: has_trait: $reason.")
+    }
+    LandCombat {
+        rules: (try LandRules.read(basis.rules)).map_err({ move failure => failure.why }), scores: (try map.reads.combat.ScoreDefines.read(basis.rules)).map_err({ move failure => failure.why })
+        terrain: terrain_of(basis)?, commanders: .Ok(commanders), division_names, tactics: TacticBook.of(database, mut notes), language: basis.language.clone()
+        labels: map.base.RecordedLabels.prepare(basis.language, basis.texts.language, layers)
+        modifier_names: record.derive.modifiers.ModifierNames { held: match layers.words().keywords { .Ok(tables) => .Some([name.clone() for name in tables.modifier_names]), .Err(_) => .None } }
+    }
+}
+/// The kinds of land of all provinces, and how wide a battle is on each.
+priv fn terrain_of(basis: map.world.Basis) -> map.base.TerrainContent needs { content.Reading } fails { content.Failure } {
+    let bytes = basis.layers().read(basis.files.file("definitions")?)?
+    let names = content.map.province_terrains(bytes)?
+    let terrain = map.base.TerrainContent.default()
+    let wrong: Option<u32> = .None
+    names.for_each { province, name =>
+        let read = try std.bytes.to_str(name)
+        if read is .Ok(text) { terrain.combat_terrain.insert(province, text.clone()) } else if wrong is .None { wrong = .Some(province) }
+    }
+    if wrong is .Some(province) { fail content.Failure.invalid("province $province's terrain name is not UTF-8") }
+    for kind in basis.terrain.categories { terrain.terrain_widths.push((kind.name.clone(), [kind.combat_width, kind.combat_support_width])) }
+    terrain
+}
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn LandCombat.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+/// The shaders that the first picture needs of it: none. Its window is drawn with those of the interface, which M12 has.
+pub fn LandCombat.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn LandCombat.release(part: LandCombat) needs { wgpu.Gpu } { sys.missing() }
+/// Gives back what it holds on the card, which is nothing.
+pub fn LandCombat.release(_part: LandCombat) needs { wgpu.Gpu } {}
 
 /// Traits and levels of commanders as the files alone have them, for whoever has no hour. A window asks its desk, which settles them with the recording's modifiers.
-pub fn LandCombat.commanders(part: LandCombat) -> view map.windows.land_combat.texts.Commanders from { part } fails { content.Refused } { sys.missing() }
+pub fn LandCombat.commanders(part: LandCombat) -> view map.windows.land_combat.texts.Commanders from { part } fails { content.Refused } { read_of(part.commanders)? }
+/// What the files say of the ground: the category of each province, the widths of a battle on it, and what it changes. M21's window of a state reads it too.
+pub fn LandCombat.terrain(part: LandCombat) -> view map.base.TerrainContent from { part } { part.terrain }
 /// What decides how long the sides of a battle hold out: `map.reads.combat.side_scores`.
-pub fn LandCombat.scores(part: LandCombat) -> map.reads.combat.ScoreDefines fails { content.Refused } { sys.missing() }
+pub fn LandCombat.scores(part: LandCombat) -> map.reads.combat.ScoreDefines fails { content.Refused } { match part.scores { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } } }
 
+// Columns
+
+priv fn join(mut out: Vec<record.derive.Reads>, more: [record.derive.Reads]) { for own in more { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
+/// What the traits of commanders are told with.
+priv const LEADER_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .UnitLeaders, columns: "*" }
+    record.derive.Reads { table: .UnitLeaderTraits, columns: "*" }
+    record.derive.Reads { table: .Characters, columns: "" }
+    record.derive.Reads { table: .CharacterRoleTraits, columns: "*" }
+]
+priv const LAND_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .LandCombatDivisionModifiers, columns: "*" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
+    record.derive.Reads { table: .DivisionTemplates, columns: "*" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "snow" }
+    record.derive.Reads { table: .OrdersGroups, columns: "*" }
+    record.derive.Reads { table: .RelationTuples, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "controller victory_points" }
+    record.derive.Reads { table: .CountryTacticUnlocks, columns: "*" }
+    record.derive.Reads { table: .ReserveModifierTrees, columns: "*" }
+]
 /// The columns that the window of a battle on land is read from, besides `host.DESK_READS`.
-pub fn reads() -> Vec<record.derive.Reads> { sys.missing() }
-/// Those of the card over its marker, and of the card of a division.
-pub fn card_reads() -> Vec<record.derive.Reads> { sys.missing() }
-pub fn division_reads() -> Vec<record.derive.Reads> { sys.missing() }
+pub fn reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    join(mut out, BATTLE_READS)
+    join(mut out, map.reads.combat.MEMBER_READS)
+    join(mut out, LEADER_READS)
+    join(mut out, LAND_READS)
+    out
+}
+priv const SEA_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .NavalCombats, columns: "*" }
+    record.derive.Reads { table: .NavalCombatParticipants, columns: "*" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "" }
+    record.derive.Reads { table: .Ships, columns: "category" }
+]
+priv const RESULT_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .NavalResults, columns: "" }
+    record.derive.Reads { table: .NavalResultCountries, columns: "*" }
+    record.derive.Reads { table: .NavalCombatResultDetails, columns: "*" }
+    record.derive.Reads { table: .NavalResultMembers, columns: "" }
+]
+/// Those that this folder asks of a battle at sea or of its result; `map.windows.naval_combat.reads` has the others.
+pub fn naval_reads(is_result: bool) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    join(mut out, LEADER_READS)
+    if is_result {
+        join(mut out, RESULT_READS)
+        return out
+    }
+    join(mut out, SEA_READS)
+    join(mut out, map.windows.land_combat.host.PLACE_READS)
+    join(mut out, record.derive.names.READS)
+    out
+}
+/// Those of the card over the marker of a battle.
+pub fn card_reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    join(mut out, BATTLE_READS)
+    join(mut out, map.reads.combat.MEMBER_READS)
+    join(mut out, map.windows.land_combat.host.PLACE_READS)
+    join(mut out, record.derive.names.READS)
+    out
+}
+priv const DIVISION_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .DivisionHistory, columns: "*" }
+    record.derive.Reads { table: .DivisionLandInputs, columns: "*" }
+    record.derive.Reads { table: .DivisionPanelSources, columns: "*" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
+    record.derive.Reads { table: .DivisionTemplates, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }
+    record.derive.Reads { table: .StateFlags, columns: "*" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "*" }
+]
+/// Those of the card of a division.
+pub fn division_reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    join(mut out, DIVISION_READS)
+    join(mut out, BATTLE_READS)
+    join(mut out, map.reads.combat.MEMBER_READS)
+    join(mut out, map.windows.land_combat.host.PLACE_READS)
+    join(mut out, record.derive.names.READS)
+    join(mut out, record.derive.movement.READS)
+    join(mut out, map.base.sight.IDENTITY_READS)
+    join(mut out, map.base.sight.AT_WAR_READS)
+    join(mut out, map.base.sight.BORDER_READS)
+    join(mut out, record.derive.visibility.FAMILY_READS)
+    join(mut out, record.derive.visibility.SHARED_READS)
+    join(mut out, record.derive.visibility.INTEL_READS)
+    join(mut out, record.derive.visibility.ZERO_READS)
+    join(mut out, [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS])
+    out
+}
+/// Whether the window of a selection needs the world of the scripts: only the list of tactics tells conditions.
+pub fn wants_scripts(selection: map.reads.combat.Selection) -> bool { selection is .Land(_) }
 
-/// Fills the window of a battle. The room calls it, and `host.bind_authored` after it.
-pub fn bind(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) { sys.missing() }
+// The room calls these, and `host.bind_authored` after the first two.
+
+/// Fills the window of a battle on land, step by step as the app does: later steps look at what earlier ones have bound.
+pub fn bind(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) {
+    note_availability(mut out, desk.frame, .Land(battle))
+    if (try bind_land(mut out, desk, mut speech, battle)) is .Err(refusal) { out.refuse("Land combat $battle: ${refusal.why}.") }
+}
+priv fn bind_land(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, id: u64) fails { content.Refused } {
+    let land = Land.of(desk)?
+    let battle = told(try Battle.read(desk.frame, id))?
+    land.bind_roster(mut out, battle)?
+    land.bind_details(mut out, battle)?
+    land.bind_widths(mut out, battle)
+    land.bind_presentation(mut out, battle)
+    land.bind_hovers(mut out, battle)
+    land.bind_division_hovers(mut out, battle)
+    land.bind_commander_hovers(mut out, battle)
+    land.bind_ground_hover(mut out, battle)
+    land.bind_tactics_menu(mut out, mut speech, battle)
+}
+/// Fills the window of a battle at sea or of its result, in the order of the app's `Bindings::read`, with M20's four steps in between. Another selection does nothing.
+pub fn bind_sea(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) {
+    note_availability(mut out, desk.frame, selection)
+    match selection {
+        .Naval(id) => bind_battle_at_sea(mut out, desk, mut speech, id)
+        .NavalResult(id) => bind_result_at_sea(mut out, desk, mut speech, id)
+        .Land(_) | .AirRegion(_) | .State(_) | .NavalRegion(_) => ()
+    }
+}
+/// The card over the marker of a battle on land.
+pub fn marker_card(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) -> map.base.Tooltip {
+    let land = Land.of(desk) catch { content.Refused { why } => {
+        let out = map.base.Tooltip.default()
+        out.refuse("land marker $battle", why)
+        return out
+    } }
+    land.battle_card(mut speech, battle)
+}
+/// What the card of a division gets below M18's text.
+pub fn division_panel(desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, division: u64) -> map.base.Tooltip {
+    let land = Land.of(desk) catch { content.Refused { why } => {
+        let out = map.base.Tooltip.default()
+        out.refuse("division card", why)
+        return out
+    } }
+    land.division_card(mut speech, division)
+}

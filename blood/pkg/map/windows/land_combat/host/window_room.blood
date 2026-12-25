@@ -13,10 +13,18 @@ pub struct WindowGiven {
     pub viewer: view map.reads.Viewer
     pub vision: view map.reads.Vision
     pub engagements: view map.reads.Engagements
+    /// The hours in which those three stay as they are. `Held.at(hour)` where nobody knows: then what is read stands for its own hour alone.
+    pub settled: record.hour.Held
+    /// Which countries the air pass of midnight has visited.
+    pub rosters: view map.cards.AirRosters
     /// What scripts and their texts need of the files, read once for the campaign, and the rules that `Facts.read` was given.
     pub facts: view script.triggers.Facts
     pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
     pub scripts: view script.texts.Content
+    /// The events of the files, one for the campaign: they keep what was read of them.
+    pub events: view content.events.LazyEvents
+    /// What the recording's program of the game says of the interface's own numbers. None: the program is not there.
+    pub program: Option<view exe.auxiliary.Tables>
 }
 
 /// An hour of a window, ready to be shown.
@@ -53,28 +61,398 @@ pub struct BattleCard {
 }
 
 /// What stays from hour to hour, for one thread and one recording: the rows of the last hour, modifiers and commanders while the recording has the same ones, the world of the scripts.
-/// The next hour reads only the columns that changed.
+/// The next hour reads only the tables in which something has changed.
 pub struct WindowRoom {
     at: Option<record.file.RunHour> = .None
     frame: record.derive.Frame
     links: record.derive.Links
     /// The columns that `frame` has.
-    read: Vec<record.derive.Wanted> = []
+    read: Vec<ReadTable> = []
     known: Known
     flags: FlagKeys
+    /// The hours in which modifiers and flags stay as they are.
+    known_in: record.hour.Held
+    flags_in: record.hour.Held
+    /// The tag of the country that looks.
+    tag: Result<str, str>
+    scripts: ScriptRoom
     speech: Speech
 }
-pub fn WindowRoom.new() -> WindowRoom { sys.missing() }
+/// The columns of a table that are there, and the hours in which nothing in them changes.
+@derive(Copy)
+struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
+
+pub fn WindowRoom.new() -> WindowRoom {
+    WindowRoom {
+        frame: record.derive.Frame.empty(0), links: record.derive.Links.of([]), known: Known { definitions: map.windows.land_combat.texts.Definitions.listed([], []), commanders: .Err(NOT_READ.clone()), medals: .Err(NOT_READ.clone()) }
+        flags: FlagKeys { keys: [], incomplete: .None, unavailable: .Some(NOT_READ.clone()) }, known_in: record.hour.Held.NEVER, flags_in: record.hour.Held.NEVER, tag: .Err(NOT_READ.clone()), scripts: ScriptRoom.new(), speech: Speech.new()
+    }
+}
+priv const NOT_READ: str = "no hour was read yet"
+
+/// Brings the rows to an hour, with at least these columns. The answer: the hours in which nothing in them changes.
+///
+/// What was read for another hour of the run stays where it holds for this one too. A table that no longer holds is taken out, so that nobody takes its rows for those of this hour.
+priv fn WindowRoom.fill(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    if room.at != .Some(at) {
+        let is_run = if room.at is .Some(last) { last.run == at.run } else { false }
+        let stay: Vec<ReadTable> = []
+        for own in room.read { if is_run && own.held.holds(at.hour) { stay.push(own) } else { room.frame.put(record.derive.Held.without(own.wanted.table, .Unavailable { reason: record.derive.NOT_SELECTED })) } }
+        room.read = stay
+        if !is_run {
+            room.known_in = record.hour.Held.NEVER
+            room.flags_in = record.hour.Held.NEVER
+        }
+        room.frame.hour = at.hour
+        room.speech.names = map.cards.CountryWords.new()
+        room.at = .Some(at)
+    }
+    let wanted = record.derive.gathered(reads)
+    let missing: Vec<record.derive.Wanted> = []
+    for own in wanted {
+        let before = room.place_of(own.table)
+        let has: u64 = if before is .Some(place) { room.read[place].wanted.mask } else { 0 }
+        // A table is read whole again when one of its columns is missing.
+        if before is .None || own.mask & ~has != 0 { missing.push(record.derive.Wanted { table: own.table, mask: has | own.mask }) }
+    }
+    let wishes = [own.wish() for own in missing]
+    let next: u64 = 0
+    for planes in move record.hour.read(given.on, given.kept, wishes, [at]) {
+        let own = missing[next]
+        next += 1
+        let now = ReadTable { wanted: own, held: planes.held }
+        room.frame.put(record.derive.held_of(given.on, given.kept, own, move planes))
+        if room.place_of(own.table) is .Some(place) { room.read[place] = now } else { room.read.push(now) }
+        if own.table == .CountryLinks { room.links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([]) }
+    }
+    room.span(wanted)
+}
+priv fn WindowRoom.place_of(room: WindowRoom, table: record.tables.Table) -> Option<u64> { room.read.find_index({ own => own.wanted.table == table }) }
+/// The hours in which nothing in these tables changes.
+priv fn WindowRoom.span(room: WindowRoom, wanted: [record.derive.Wanted]) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for own in wanted { if room.place_of(own.table) is .Some(place) { held = held.and(room.read[place].held) } }
+    held
+}
+priv fn WindowRoom.span_of(room: WindowRoom, tables: [record.tables.Table]) -> record.hour.Held {
+    let wanted: Vec<record.derive.Wanted> = []
+    for table in tables { wanted.push(record.derive.Wanted { table, mask: 0 }) }
+    room.span(wanted)
+}
+priv const MODIFIER_TABLES: [record.tables.Table; 3] = [.ModifierDefinitions, .LexicalTokens, .SimulationFeatures]
+priv const FLAG_TABLES: [record.tables.Table; 5] = [.CountryLinks, .Countries, .CountryAppearance, .Politics, .PoliticalParties]
+
+/// Brings what is made out of the rows to the hour: modifiers, commanders, flags and the tag of the country that looks. Each stays while its tables stay the same.
+priv fn WindowRoom.know(mut room: WindowRoom, given: WindowGiven) needs { content.Reading } {
+    let hour = given.moment.at.hour
+    if !room.known_in.holds(hour) {
+        room.known.definitions = map.windows.land_combat.texts.Definitions.read(room.frame)
+        room.known_in = room.span_of(MODIFIER_TABLES)
+        room.known.has_medals = false
+        room.settle(given.world)
+    }
+    if !room.flags_in.holds(hour) {
+        room.flags = match (try given.world.sprites()) {
+            .Ok(sprites) => FlagKeys.read(room.frame, sprites.small_flags)
+            .Err(withheld) => FlagKeys { keys: [], incomplete: .None, unavailable: .Some(withheld.why.clone()) }
+        }
+        room.flags_in = room.span_of(FLAG_TABLES)
+    }
+    room.tag = own_tag(room.frame, given.viewer.ours)
+}
+/// Reads the medals, unless they were read with these modifiers: which names in them are modifiers only the recording tells.
+priv fn WindowRoom.read_medals(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
+    if room.known.has_medals { return }
+    let basis = world.basis()
+    let definitions: view map.windows.land_combat.texts.Definitions = room.known.definitions
+    let read = try content.military.unit_medals.Medals.load(basis.layers(), basis.names.names, { name =>
+        match (try definitions.index(std.text.from_utf8_lossy(name))) { .Ok(found) => .Some(found is .Some(_)), .Err(_) => .None }
+    })
+    room.known.medals = (move read).map_err({ move failure => failure.why })
+    room.known.has_medals = true
+}
+/// Reads the commanders again when the recording has other modifiers than the files were read with.
+priv fn WindowRoom.settle(mut room: WindowRoom, world: map.world.World) needs { content.Reading } {
+    let definitions: view map.windows.land_combat.texts.Definitions = room.known.definitions
+    let part = try world.land_combat()
+    let .Ok(own) = part else {
+        room.known.commanders = .Err(if part is .Err(withheld) { withheld.why.clone() } else { "" })
+        return
+    }
+    // Those of the last hour, then those of the files.
+    if room.known.commanders is .Ok(held) && held.is_settled(definitions) { return }
+    let basis = world.basis()
+    let files = map.windows.land_combat.texts.CommanderFiles { layers: basis.layers(), names: basis.names.names, rules: basis.rules, terrain: basis.terrain }
+    room.known.commanders = match (try own.commanders()) {
+        .Err(refused) => .Err(refused.why.clone())
+        .Ok(of_files) => if of_files.is_settled(definitions) { .Ok(of_files.to_owned()) } else {
+            // The files' own notes were told when they were read first.
+            let notes: Vec<str> = []
+            (try map.windows.land_combat.texts.Commanders.read(files, .Some(definitions), mut notes)).map_err({ move failure => failure.why })
+        }
+    }
+}
+
+/// The columns of a window, the desk's with them.
+priv fn reads_of(world: map.world.World, selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    join(mut out, DESK_READS)
+    match selection {
+        .Land(_) => join(mut out, map.windows.land_combat.reads())
+        .Naval(_) => {
+            join(mut out, map.windows.land_combat.naval_reads(false))
+            join(mut out, map.windows.naval_combat.reads(false))
+        }
+        .NavalResult(_) => {
+            join(mut out, map.windows.land_combat.naval_reads(true))
+            join(mut out, map.windows.naval_combat.reads(true))
+        }
+        .AirRegion(_) | .State(_) | .NavalRegion(_) => {
+            join(mut out, map.windows.regions.reads(selection))
+            join(mut out, map.windows.regions.strait_reads(world, selection))
+        }
+    }
+    out
+}
+priv fn join(mut out: Vec<record.derive.Reads>, more: [record.derive.Reads]) { for own in more { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
+
+/// How a window stands with its battle at an hour (Rust: `update`).
+priv enum Stance { Close, Hold(Option<str>), Show(bool) }
+/// A battle on land is read also when the country is not told of it, only not shown. One at sea closes when the country is known to be out of it, and is held when nobody knows. Results and regions are always
+/// shown.
+priv fn standing_of(frame: record.derive.Frame, engagements: map.reads.Engagements, selection: map.reads.combat.Selection) -> Stance {
+    match selection {
+        .Land(battle) => .Show(!is_listed(frame, .LandCombats, battle) || engagements.land(battle) != .No)
+        .Naval(battle) => {
+            if !is_listed(frame, .NavalCombats, battle) { return .Hold(.Some("it is absent")) }
+            match engagements.naval(battle) {
+                .Yes => .Show(true)
+                .No => .Close
+                .Ambiguous(why) => .Hold(.Some(why.reason()))
+                .Unknown => .Hold(.Some(UNKNOWN_FLAG.clone()))
+            }
+        }
+        .NavalResult(_) | .AirRegion(_) | .State(_) | .NavalRegion(_) => .Show(true)
+    }
+}
+priv const UNKNOWN_FLAG: str = "its engaged flag is unknown"
+priv fn is_listed(frame: record.derive.Frame, table: record.tables.Table, battle: u64) -> bool { frame.spot(table, record.file.Key { high: 0, low: battle }) is .Some(_) }
+/// What a person should know when nobody can say whether the country is told of a battle on land (Rust: `land_engagement_warning`).
+priv fn doubt_of(frame: record.derive.Frame, engagements: map.reads.Engagements, selection: map.reads.combat.Selection) -> Option<str> {
+    let .Land(battle) = selection else { return .None }
+    if !is_listed(frame, .LandCombats, battle) { return .None }
+    let reason: str = match engagements.land(battle) { .Yes | .No => return .None, .Unknown => UNKNOWN_FLAG.clone(), .Ambiguous(why) => why.reason() }
+    .Some("Land combat $battle: at hour ${frame.hour} $reason.")
+}
+/// Whether what a window shows depends on nothing but its rows, the viewer and what he sees. Battles at sea tell how long they have gone on, regions of the air and the sea read the clock. The list of tactics beside
+/// a battle on land asks the scripts' world, and nobody says how long that stays as it is.
+priv fn outlives_hour(selection: map.reads.combat.Selection, asks_scripts: bool) -> bool { selection is .State(_) && !asks_scripts }
 
 /// Reads and writes a window. It never fails: what cannot be told stands in the answer.
 ///
 /// It reads the file, so it takes milliseconds and memory: for a thread beside the pictures, 0 in a frame.
-pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours }
+    if ask.strict && given.viewer.resolution is .Absent(country) {
+        made.read = .Refused("$country is not in the recording at hour ${at.hour}, so the game shows it no battle window")
+        return made
+    }
+    let held = room.fill(given, reads_of(given.world, ask.selection))
+    let is_shown = match standing_of(room.frame, given.engagements, ask.selection) {
+        .Close => return made
+        .Hold(undecided) => {
+            made.read = .Hold { battle: number_of(ask.selection), undecided }
+            return made
+        }
+        .Show(shown) => shown
+    }
+    room.know(given)
+    let wants_scripts = map.windows.land_combat.wants_scripts(ask.selection) || map.windows.regions.wants_scripts(map.cards.RowsGiven { world: given.world, frame: room.frame, links: room.links }, given.viewer.ours, ask.selection)
+    if wants_scripts { room.scripts.tune(given) }
+    // What changes while a window is written leaves the room for that time: the desk looks at the rest.
+    let speech = std.mem.replace(mut room.speech, Speech.new())
+    loop {
+        let (bindings, asked) = (Bindings.new(), ask.clone())
+        match (try room.desk(given, ask, wants_scripts)) {
+            .Err(refused) => made.read = .Refused(refused.why.clone())
+            .Ok(desk) => {
+                if ask.selection is .AirRegion(area) {
+                    // The hour chooses the side as long as nobody has, and that side counts in it already.
+                    let told = map.windows.regions.air_read(desk, area)
+                    asked.air.mission_groups = told.mission_groups.clone()
+                    if told.enemy is .Some(enemy) {
+                        asked.air.enemy = enemy
+                        asked.air.initial_side = false
+                    }
+                    made.air = .Some(told)
+                }
+                write_window(mut bindings, Desk { asked, ..desk }, mut speech)
+                if doubt_of(room.frame, given.engagements, ask.selection) is .Some(line) { bindings.warnings.push(line) } else if outlives_hour(ask.selection, wants_scripts) { made.held = held.and(given.settled) }
+                made.read = .Show { is_shown, bindings: Box.new(bindings) }
+            }
+        }
+        // The first window of a campaign that tells effects is written twice or three times: only then it is known what to read for them.
+        if !room.scripts.catch_up(mut speech, given) { break }
+    }
+    speech.wants_scripts = false
+    room.speech = speech
+    made
+}
+priv fn number_of(selection: map.reads.combat.Selection) -> u64 { match selection { .Land(id) | .Naval(id) | .NavalResult(id) => id, .AirRegion(id) | .State(id) | .NavalRegion(id) => id.to_u64() } }
+/// Has whoever knows a window write it, and puts in the hovers of the files last.
+priv fn write_window(mut out: Bindings, desk: Desk, mut speech: Speech) {
+    let selection = desk.asked.selection
+    match selection {
+        .Land(battle) => map.windows.land_combat.bind(mut out, desk, mut speech, battle)
+        .Naval(_) | .NavalResult(_) => map.windows.land_combat.bind_sea(mut out, desk, mut speech, selection)
+        .AirRegion(area) => map.windows.regions.bind_air(mut out, desk, mut speech, area)
+        .State(province) => map.windows.regions.bind_state(mut out, desk, mut speech, province)
+        .NavalRegion(area) => map.windows.regions.bind_naval(mut out, desk, mut speech, area)
+    }
+    bind_authored(mut out, desk.words, desk.world.basis().interface, selection)
+    if selection is .NavalResult(_) { map.windows.naval_combat.show_details(mut out.values, desk.asked.details) }
+}
 
+/// Everything that the writer of a window looks at. Refused where the map has no pictures at all.
+priv fn WindowRoom.desk(room: WindowRoom, given: WindowGiven, asked: WindowAsk, has_scripts: bool) -> Desk from { room, given, asked } fails { content.Refused } {
+    let sprites = given.world.sprites() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let basis = given.world.basis()
+    Desk {
+        at: given.moment.at, world: given.world, frame: room.frame, links: room.links, viewer: given.viewer, vision: given.vision, engagements: given.engagements, rosters: given.rosters
+        words: map.windows.land_combat.texts.Wording.of(basis.texts, sprites.art), flags: room.flags, definitions: room.known.definitions, asked, commanders: room.known.commanders, medals: room.known.medals, tag: room.tag
+        scripts: if has_scripts { .Some(room.scripts.texts(given, given.world.basis())) } else { .None }, effects: room.scripts.lent(given.world.basis()), events: room.scripts.events, program: given.program
+    }
+}
+
+/// What the game's scripts are answered from at an hour. What it read of the files stays.
+struct ScriptRoom {
+    at: Option<record.file.RunHour> = .None
+    world: script.triggers.World
+    /// Nothing or one: in a field that may be empty every look would copy them.
+    names: Vec<script.texts.Names> = []
+    code: script.triggers.Code
+    /// What telling effects takes besides: what was read of the files for them stays for the campaign, the rows are those of the hour.
+    effects: script.effects.Content
+    operands: script.effects.Operands
+    /// The events that a card told, or why one cannot be read.
+    events: Map<Vec<u8>, Result<content.events.Event, str>>
+    /// The hour at which the traits of commanders were read last: they depend on the modifiers of the recording.
+    leaders_at: Option<record.file.RunHour> = .None
+}
+priv fn ScriptRoom.new() -> ScriptRoom {
+    ScriptRoom {
+        world: script.triggers.World.of(script.triggers.Rows.empty(0)), code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing(), events: Map.new()
+    }
+}
+/// Reads their world. Tables that are the same as at the last hour stay.
+priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    if own.at == .Some(at) { return }
+    let basis = given.world.basis()
+    let before = std.mem.replace(mut own.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
+    own.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
+    let missing = own.world.learn(script.triggers.RoleFiles.read(basis.layers(), []))
+    if !missing.is_empty() { let _ = own.world.learn(script.triggers.RoleFiles.read(basis.layers(), missing)) }
+    let before_names = std.mem.replace(mut own.names, [])
+    let last = (try before_names.pop()).ok()
+    own.names.push(match move last {
+        .Some(names) => script.texts.Names.after(names, basis.layers(), basis.names.names, given.scripts, own.world)
+        .None => script.texts.Names.read(basis.layers(), basis.names.names, given.scripts, own.world)
+    })
+    own.operands.read(given.on, given.kept, at, given.moment.read_from, [])
+    own.at = .Some(at)
+}
+/// Reads what the last writing asked for and nobody had read. False: nothing came of it, so what was written stands. Each time it is true something is there that was not, so whoever writes again until it is
+/// false comes to an end.
+priv fn ScriptRoom.catch_up(mut own: ScriptRoom, mut speech: Speech, given: WindowGiven) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let missing = speech.teller.take_missing()
+    let events = std.mem.replace(mut speech.wanted_events, [])
+    let basis = given.world.basis()
+    let names: view content.script.key_names.KeyNames = basis.names.names
+    let is_new = false
+    for id in events {
+        if own.events.contains(id) { continue }
+        let read = try given.events.get(basis.layers(), names, id)
+        let found: Result<content.events.Event, str> = match move read { .Ok(event) => .Ok(event), .Err(refused) => .Err(refused.why.clone()) }
+        own.events.insert(id.clone(), found)
+        is_new = true
+    }
+    // Traits that were read stand for the modifiers of their hour alone: they may be asked for again.
+    let sources = [source for source in missing.sources if !own.effects.has(source) || source == .UnitLeaders && own.leaders_at != own.at]
+    let tables = [table for table in missing.tables if !own.operands.has(table)]
+    if !sources.is_empty() {
+        own.effects.read(basis.layers(), script.effects.ReadBefore { defines: basis.rules, products: basis.names, rules: given.rules }, own.world, sources)
+        if sources.contains(.UnitLeaders) { own.leaders_at = own.at }
+        is_new = true
+    }
+    if !missing.events.is_empty() {
+        own.effects.read_events(basis.layers(), names, given.events, missing.events)
+        is_new = true
+    }
+    if !tables.is_empty() {
+        own.operands.read(given.on, given.kept, given.moment.at, given.moment.read_from, tables)
+        is_new = true
+    }
+    is_new
+}
+/// What telling an effect takes besides the texts.
+priv fn ScriptRoom.lent(own: ScriptRoom, basis: map.world.Basis) -> script.effects.Lent from { own, basis } { script.effects.Lent { content: own.effects, operands: own.operands, products: basis.names } }
+/// The texts as the country that looks reads them.
+priv fn ScriptRoom.texts(own: ScriptRoom, given: WindowGiven, basis: map.world.Basis) -> script.texts.Texts from { own, given, basis } {
+    // `tune` comes before it.
+    script.texts.Texts {
+        given: script.triggers.Given { world: own.world, facts: given.facts, words: basis.mount.words, battle: .None, code: own.code, texts: .Some(basis.texts) }
+        content: given.scripts, names: own.names[0], key_names: basis.names.names, localisation: basis.texts, country: given.viewer.ours, viewer: .Some(given.viewer.ours)
+    }
+}
+
+/// A card that is written from a desk, such as M20's card over the marker of a battle at sea. `reads` names the columns that `write` asks for besides `DESK_READS`.
+///
+/// ```blood
+/// room.card(given, map.windows.naval_combat.marker_reads(), { desk => map.windows.naval_combat.marker_card(desk, battle) })
+/// ```
+pub fn WindowRoom.card(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], write: Desk -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, reads, false, false, { desk, mut _ => write(desk) })
+}
 /// The card over the marker of a battle on land (Rust: `land_marker_tooltips::build`). A border war adds what its countries win and lose.
-pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn WindowRoom.land_card(mut room: WindowRoom, given: WindowGiven, battle: u64, nato: bool) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, map.windows.land_combat.card_reads(), nato, false, { desk, mut speech => map.windows.land_combat.marker_card(desk, mut speech, battle) })
+}
 /// What the card of a division gets below M18's text: its numbers, its history, its experience and the template that it changes to (Rust: `division_panel`).
-pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn WindowRoom.division_card(mut room: WindowRoom, given: WindowGiven, division: u64) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    room.written(given, map.windows.land_combat.division_reads(), false, true, { desk, mut speech => map.windows.land_combat.division_panel(desk, mut speech, division) })
+}
+/// A card stands for its own hour: battles and divisions tell how long something takes. The scripts' world is read when somebody asks for it: few cards tell what a script does.
+priv fn WindowRoom.written(mut room: WindowRoom, given: WindowGiven, reads: [record.derive.Reads], nato: bool, wants_medals: bool, write: (Desk, mut Speech) -> map.base.Tooltip) -> BattleCard needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let asked: Vec<record.derive.Reads> = []
+    join(mut asked, DESK_READS)
+    join(mut asked, reads)
+    let _ = room.fill(given, asked)
+    room.know(given)
+    if wants_medals { room.read_medals(given.world) }
+    let ask = WindowAsk { selection: .Land(0), country: .Recorded, fog: true, playing: false, nato, strict: false, details: false, air: AirMenu.new(), settings: 0, opened: 0 }
+    let speech = std.mem.replace(mut room.speech, Speech.new())
+    let (tip, has_scripts) = (map.base.Tooltip.default(), false)
+    loop {
+        match (try room.desk(given, ask, has_scripts)) {
+            .Ok(desk) => tip = write(desk, mut speech)
+            .Err(refused) => {
+                tip.refuse("combat card", refused.why)
+                break
+            }
+        }
+        let wants_scripts = std.mem.replace(mut speech.wants_scripts, false) && !has_scripts
+        if wants_scripts {
+            room.scripts.tune(given)
+            has_scripts = true
+        }
+        if !room.scripts.catch_up(mut speech, given) && !wants_scripts { break }
+    }
+    room.speech = speech
+    BattleCard { tip, held: record.hour.Held.at(given.moment.at.hour) }
+}
 
 /// How somebody names a window without having clicked: by the number of a battle, by a province where one is fought, or a region or state itself.
 @derive(Copy, Eq)
@@ -94,4 +472,39 @@ pub const SELECTOR_READS: [record.derive.Reads; 3] = [
     record.derive.Reads { table: .NavalResults, columns: "province result_hour" }
 ]
 /// The battle it means at an hour, or the newest result where none is fought. Refuses when there is none, or more than one.
-pub fn Selector.resolve(selector: Selector, frame: record.derive.Frame) -> map.reads.combat.Selection fails { content.Refused } { sys.missing() }
+pub fn Selector.resolve(selector: Selector, frame: record.derive.Frame) -> map.reads.combat.Selection fails { content.Refused } {
+    if selector.direct() is .Some(selection) { return selection }
+    let found: Vec<map.reads.combat.Selection> = []
+    for battle in selector.battles(frame, .LandCombats)? { found.push(.Land(battle)) }
+    for battle in selector.battles(frame, .NavalCombats)? { found.push(.Naval(battle)) }
+    if found.is_empty() {
+        let hours = place_column(frame, .NavalResults, "result_hour")?
+        let newest: Option<(i64, u64)> = .None
+        for battle in selector.battles(frame, .NavalResults)? {
+            let hour = hours.number(hours.find(battle) ?? 0)
+            if hour > frame.hour.to_i64() { continue }
+            let is_newer = if newest is .Some(last) { hour > last.0 || hour == last.0 && battle > last.1 } else { true }
+            if is_newer { newest = .Some((hour, battle)) }
+        }
+        if newest is .Some(last) { found.push(.NavalResult(last.1)) }
+    }
+    if found.is_empty() { fail content.Refused { why: "no recorded combat matches ${selector.name()} at hour ${frame.hour}" } }
+    if found.len() > 1 { fail content.Refused { why: "${selector.name()} matches multiple combats; use --combat with the full combat handle" } }
+    found[0]
+}
+/// The battles of a table that have the number, or that are fought in the province.
+priv fn Selector.battles(selector: Selector, frame: record.derive.Frame, table: record.tables.Table) -> Vec<u64> fails { content.Refused } {
+    let provinces = place_column(frame, table, "province")?
+    let out: Vec<u64> = []
+    for at in 0..provinces.len() {
+        let battle = provinces.keys()[at].low
+        let is_it = match selector { .Id(id) => battle == id, .Province(province) => provinces.number(at) == province.to_i64(), .AirRegion(_) | .State(_) | .NavalRegion(_) => false }
+        if is_it { out.push(battle) }
+    }
+    out
+}
+priv fn place_column(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.Column from { frame } fails { content.Refused } { frame.column(table, name) catch { record.Invalid { why } => fail content.Refused { why } } }
+/// As the app names it.
+priv fn Selector.name(selector: Selector) -> str {
+    match selector { .Id(id) => "Id($id)", .Province(id) => "Province($id)", .AirRegion(id) => "AirRegion($id)", .State(id) => "State($id)", .NavalRegion(id) => "NavalRegion($id)" }
+}

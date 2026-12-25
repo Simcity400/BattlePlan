@@ -1,0 +1,460 @@
+/// The hovers over the divisions in the lists of a battle on land: strengths, what they are made of, and how likely a reserve joins (Rust: `division_tooltips::bind`). picture_hovers.blood has those over
+/// the small pictures.
+namespace map.windows.land_combat
+
+priv const SUMMARY_PARTS: [str; 7] = ["Background", "unit_button", "unit_icon", "name", "soft_attack_icon", "hard_attack_icon", "breakthrough_icon"]
+priv const STAT_PARTS: [str; 3] = ["soft_attack", "hard_attack", "defense"]
+priv const RESERVE_PARTS: [str; 6] = ["Background", "unit_button", "unit_icon", "name", "org_bar", "str_bar"]
+const PICTURE_GRID: str = "modifier_icons_container/list"
+
+priv fn refuse_entry(mut values: map.windows.land_combat.host.Values, is_reserve: bool) {
+    if is_reserve {
+        values.refuse_hovers(RESERVE_PARTS)
+        return
+    }
+    values.refuse_hovers(SUMMARY_PARTS)
+    values.refuse_hovers(STAT_PARTS)
+    values.refuse_hovers(["str_bar", "org_bar"])
+    if values.get(PICTURE_GRID) is .None { return }
+    values.change(PICTURE_GRID, { mut grid => for at in 0..grid.entries.len() { grid.entries[at].values.refuse_hovers(["modifier_icon"]) } })
+}
+
+/// What all divisions of a side are told with.
+@derive(Copy)
+struct SideKit {
+    land: Land
+    battle: view Battle
+    exiles: Exiles
+    side: u64
+    /// The width of the battle and what the side takes of it, or why nobody knows them.
+    widths: view Result<(i64, i64), str>
+    /// The lines of the tactic below an attack, or why they are missing.
+    tactics: view Result<str, str>
+    wars: view Wars
+}
+
+/// Writes them all.
+fn Land.bind_division_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+    let id = battle.id
+    if battle.details.is_empty() {
+        out.warnings.push("Land combat $id: no LandCombatDetails row, so the division entries' stat, reserve and modifier-icon hovers are omitted.")
+        for list in 0u64..4 { for at in 0..out.entries[list].len() { refuse_entry(mut out.entries[list][at].values, list >= 2) } }
+        return
+    }
+    let wars = Wars.read(land)
+    let width: Result<i64, str> = (try land.ground_width(battle)).map_err({ move refusal => refusal.why })
+    let omissions = Omissions.new()
+    let unpierced: u64 = 0
+    for list in 0u64..4 {
+        let side = list % 2
+        let used: Result<i64, str> = (try battle.used_width(side)).map_err({ move refusal => refusal.why })
+        let widths = both_widths(width, used)
+        let tactics: Result<str, str> = (try land.side_tactics(battle, side)).map_err({ move refusal => refusal.why })
+        let kit = SideKit { land, battle, exiles: Exiles { frame: land.frame(), links: land.desk.links }, side, widths, tactics, wars }
+        for at in 0..out.entries[list].len() {
+            let unit = out.entries[list][at].unit
+            let .Some(member) = battle.member(side, unit) else {
+                out.warnings.push("Land combat $id division $unit: its LandCombatDivisions row is missing; its hovers are omitted.")
+                refuse_entry(mut out.entries[list][at].values, list >= 2)
+                continue
+            }
+            let known: Option<map.reads.combat.Condition> = (try map.reads.combat.condition_of(land.frame(), unit)).ok() ?? .None
+            let .Some(state) = known else {
+                out.warnings.push("Land combat $id: ${map.reads.combat.condition_gap(land.frame(), unit)}; its hovers are omitted.")
+                refuse_entry(mut out.entries[list][at].values, list >= 2)
+                continue
+            }
+            if list >= 2 {
+                if !battle.details[0].sides[side].reserves.contains(unit) {
+                    out.warnings.push("Land combat $id division $unit: its reserve entry is not in the recorded reserve array; its hover is omitted.")
+                    refuse_entry(mut out.entries[list][at].values, true)
+                    continue
+                }
+                let text = kit.reserve_text(member, state, mut out.warnings, mut omissions)
+                for part in RESERVE_PARTS { out.entries[list][at].values.set_hover(part, text, .None) }
+                continue
+            }
+            kit.bind_bars(mut out.entries[list][at].values, member, state, mut omissions)
+            let summary: Option<str> = .None
+            match (try kit.summary(member)) {
+                .Ok(text) => {
+                    if (try land.rules()) is .Err(_) { unpierced += 1 }
+                    summary = .Some(text.clone())
+                }
+                .Err(refusal) => map.windows.land_combat.texts.tally(mut omissions.counts, "default division hover: ${refusal.why}")
+            }
+            for part in SUMMARY_PARTS { out.entries[list][at].values.set_hover(part, summary, .None) }
+            let recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>> = (try land.division_modifiers(battle, side, unit)).ok() ?? .None
+            if kit.bind_stats(mut out.entries[list][at].values, member, recorded, mut omissions) is .Some(line) { out.warnings.push(line) }
+            kit.bind_pictures(mut out.entries[list][at].values, member, recorded, mut out.warnings, mut omissions)
+        }
+    }
+    if unpierced > 0 && (try land.rules()) is .Err(refusal) {
+        out.warnings.push("Land combat $id: $unpierced default division hovers omit the piercing threshold table because the land combat defines are unavailable (${refusal.why}).")
+    }
+    for (why, count) in omissions.counts.entries_cloned() { out.warnings.push("Land combat $id: $count division hover parts are omitted: $why.") }
+    out.warnings.sort()
+    out.warnings.dedup()
+}
+priv fn both_widths(whole: Result<i64, str>, used: Result<i64, str>) -> Result<(i64, i64), str> {
+    match whole {
+        .Err(why) => .Err(why.clone())
+        .Ok(width) => match used { .Ok(own) => .Ok((width, own)), .Err(why) => .Err(why.clone()) }
+    }
+}
+/// The width of an ordinary battle on this ground.
+priv fn Land.ground_width(land: Land, battle: Battle) -> i64 fails { content.Refused } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let directions = battle.directions(land.frame()) catch { content.Refused { why } => fail content.Refused { why: "the attack direction count is unknown: $why" } }
+    let .Some(kind) = land.part.terrain.combat_terrain.get_view(detail.province) else { fail content.Refused { why: "province ${detail.province} has no terrain category in the content" } }
+    let .Some(widths) = land.part.terrain.combat_widths(kind) else { fail content.Refused { why: "terrain $kind is not a content terrain category" } }
+    total_width(detail, widths, directions)
+}
+@overflow(wrap)
+priv fn Battle.used_width(battle: Battle, side: u64) -> i64 fails { content.Refused } {
+    let sum: i64 = 0
+    for unit in battle.details[0].sides[side].committed {
+        let .Some(member) = battle.member(side, unit) else { fail content.Refused { why: "committed division $unit has no LandCombatDivisions row" } }
+        let .Some(width) = division_width(battle.row(member)) else { fail content.Refused { why: "committed division $unit's width modifiers have an eligibility callback the port does not evaluate" } }
+        sum += width
+    }
+    sum
+}
+/// What the tactics do to the attack of a side.
+priv fn Land.side_tactics(land: Land, battle: Battle, side: u64) -> str fails { content.Refused } {
+    let words = land.words()
+    let organisation = land.organisation_effects(battle)?
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let damage = if side == 0 { detail.attacker_bonus } else { detail.defender_bonus }
+    let damage_key = if side == 0 { "TACTICS_DAMAGE_ATTACKER" } else { "TACTICS_DAMAGE_DEFENDER" }
+    let organisation_key = if side == 0 { "TACTICS_ATTACKER_ORG_DAMAGE_MODIFIER" } else { "TACTICS_DEFENDER_ORG_DAMAGE_MODIFIER" }
+    let text = ""
+    // The game shows the attacker's change of the organisation on both sides.
+    for (key, gate, value) in [(damage_key, damage, damage), (organisation_key, organisation[side], organisation[0])] {
+        if gate == 0 { continue }
+        let format = if gate > 0 { "TACTICS_VALUE_POSITIVE" } else { "TACTICS_VALUE_NEGATIVE" }
+        text = "$text${words.say(key, [])?} ${words.say(format, [("VALUE", .Fixed5(value))])?}\n"
+    }
+    text
+}
+
+const NO_VALUES: str = "the division's values are in neither its LandCombatDivisions row nor its division's rows"
+fn Battle.known_values(battle: Battle, member: u64) -> view record.tables.domains.land.LandCombatMemberValues from { battle } fails { content.Refused } {
+    let .Some(own) = battle.values(member) else { fail content.Refused { why: NO_VALUES.clone() } }
+    own
+}
+
+// The two bars
+
+priv fn SideKit.bind_bars(kit: SideKit, mut values: map.windows.land_combat.host.Values, member: u64, state: map.reads.combat.Condition, mut omissions: Omissions) {
+    let strength = omissions.take(try kit.strength_text(member, state))
+    values.set_hover("str_bar", strength, .None)
+    let organisation = omissions.take(try kit.organisation_text(member, state))
+    values.set_hover("org_bar", organisation, .None)
+}
+priv fn SideKit.strength_text(kit: SideKit, member: u64, state: map.reads.combat.Condition) -> str fails { content.Refused } {
+    let unit = kit.battle.row(member).division
+    let .Some(maximum) = state.max_strength else { fail content.Refused { why: "division $unit has no maximum HP in DivisionPanelStats" } }
+    let factor = kit.battle.known_values(member)?.strength_combat_factor
+    let .Some(share) = guarded_or(state.strength, std.num.max(maximum, 100), EXCEPTIONAL) else { fail content.Refused { why: "division $unit's strength fraction is undefined for its recorded maximum" } }
+    let shown = std.num.clamp(map.windows.land_combat.texts.times(std.num.clamp(share, 0, game.number.SCALE), factor), 0, game.number.SCALE)
+    kit.land.words().say("CURR_COMB_STR", [("VALUE", .Fixed5(shown))])?
+}
+/// One amount over another in 1/100,000, or `zero` over nothing. None: the game would crash here.
+fn guarded_or(numerator: i64, denominator: i64, zero: i64) -> Option<i64> { if denominator == 0 { .Some(zero) } else { guarded(numerator, denominator) } }
+priv fn SideKit.organisation_text(kit: SideKit, member: u64, state: map.reads.combat.Condition) -> str fails { content.Refused } {
+    let .Some(maximum) = state.max_organisation else { fail content.Refused { why: "division ${kit.battle.row(member).division} has no maximum organisation in DivisionPanelStats" } }
+    let (now, most) = (game.values.fixed5.fixed5_to_string(state.organisation, 1), game.values.fixed5.fixed5_to_string(std.num.max(maximum, 100), 1))
+    kit.land.words().say("CURRENT_ORGANIZATION", [("CUR", .Text(now)), ("MAX", .Text(most))])?
+}
+
+// What a division is
+
+/// The wars of an hour, for the question whether a division lands on an enemy's coast.
+struct Wars {
+    /// By the slots of both countries, the smaller one first.
+    pairs: Set<u64>
+    /// A war names a country that has no slot.
+    is_unlinked: bool
+    /// The tables that are not whole.
+    lacking: Vec<str>
+}
+fn Wars.read(land: Land) -> Wars {
+    let frame = land.frame()
+    let out = Wars { pairs: Set.new(), is_unlinked: false, lacking: [] }
+    for table in [record.tables.Table.DivisionMovement, .Divisions, .Provinces, .CountryLinks, .RelationTuples] { if !frame.is_complete(table) { out.lacking.push(table.name()) } }
+    let war = game.values.fixed_tokens.FixedToken.WarRelation.id()
+    let rows = try frame.available<record.tables.domains.politics.RelationTupleRow>()
+    if rows is .Ok(held) {
+        for row in held.rows {
+            if row.type_id != war || row.retired != 0 { continue }
+            let (first, second) = (land.desk.links.slot(row.first_country), land.desk.links.slot(row.second_country))
+            if first is .Some(one) && second is .Some(other) { let _ = out.pairs.insert(slot_pair(one, other)) } else { out.is_unlinked = true }
+        }
+    }
+    out
+}
+priv fn slot_pair(first: u32, second: u32) -> u64 { std.num.min(first, second).to_u64() << 32 | std.num.max(first, second).to_u64() }
+priv const STANDS_IN: u64 = record.derive.column_at(.Divisions, "province")
+priv const LOGICAL_OWNER: u64 = record.derive.column_at(.Divisions, "logical_owner")
+priv const CONTROLLER: u64 = record.derive.column_at(.Provinces, "controller")
+/// Whether a division is about to land on an enemy's coast.
+priv fn SideKit.invades(kit: SideKit, unit: u64) -> bool fails { content.Refused } {
+    let frame = kit.land.frame()
+    let found: Option<record.tables.domains.land.DivisionMovementRow> = told(try frame.find_available(unit))?
+    let .Some(movement) = found else { fail content.Refused { why: "it has no DivisionMovement row" } }
+    if movement.path_total == 0 { return false }
+    let lacking: view Vec<str> = kit.wars.lacking
+    if !lacking.is_empty() { fail content.Refused { why: "the ${std.text.join(lacking, ", ")} table${if lacking.len() == 1 { " is" } else { "s are" }} incomplete this hour" } }
+    if movement.path.is_empty() || movement.path[0] == 0 { fail content.Refused { why: "its route's next step is not recorded" } }
+    let next = movement.path[0]
+    let .Some(own) = frame.spot(.Divisions, number_key(unit)) else { fail content.Refused { why: "it has no Divisions row" } }
+    let .Some(target) = frame.spot(.Provinces, number_key(next.to_u64())) else { fail content.Refused { why: "its next province $next has no Provinces row" } }
+    if !(kit.land.province_kind(own.number(STANDS_IN).to_u32())? is .Sea) || !(kit.land.province_kind(next)? is .Land) { return false }
+    let (owner, controller) = (own.number(LOGICAL_OWNER).to_u32(), target.number(CONTROLLER).to_u32())
+    if owner == 0 || controller == 0 { return false }
+    let (first, second) = (kit.linked(owner)?, kit.linked(controller)?)
+    if first == second { return false }
+    if kit.wars.pairs.contains(slot_pair(first, second)) { return true }
+    if kit.wars.is_unlinked { fail content.Refused { why: "a live war relation names a country without a CountryLinks row, so whether its owner is at war with the controller is unknown" } }
+    false
+}
+priv fn SideKit.linked(kit: SideKit, country: u32) -> u32 fails { content.Refused } {
+    let .Some(slot) = kit.land.desk.links.slot(country) else { fail content.Refused { why: "country $country has no CountryLinks row" } }
+    slot
+}
+priv fn Land.province_kind(land: Land, province: u32) -> content.map.ProvinceKind fails { content.Refused } {
+    let .Some(own) = land.desk.world.basis().provinces.definitions.get_view(province) else { fail content.Refused { why: "province $province is not in the map definition" } }
+    own.kind
+}
+/// How far a landing has come, for a division that lands.
+priv fn SideKit.landing(kit: SideKit, unit: u64) -> Option<i64> fails { content.Refused } {
+    let lands = kit.invades(unit) catch { content.Refused { why } => fail content.Refused { why: "whether it invades from the sea is unknown: $why" } }
+    if !lands { return .None }
+    .Some(kit.land.way_of(unit) catch { content.Refused { why } => fail content.Refused { why: "it invades from the sea, and its landing progress cannot be rebuilt: $why" } })
+}
+/// How far a division is on the way to its next province.
+priv fn Land.way_of(land: Land, unit: u64) -> i64 fails { content.Refused } {
+    let rules = land.desk.world.unit_rules() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let timing = rules.timing() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    told(try map.base.sight.movement_progress(land.frame(), timing, unit))?
+}
+/// Name, landing, armour, hardness and piercing (Rust: `division_summary`).
+priv fn SideKit.summary(kit: SideKit, member: u64) -> str fails { content.Refused } {
+    let words = kit.land.words()
+    let row = kit.battle.row(member)
+    let landing = kit.landing(row.division)?
+    let name = kit.land.template_name(row.context.template)?
+    let own = kit.battle.known_values(member)?
+    let text = words.say(if row.side == 0 { "COMBAT_DIVISION_ATTACKER" } else { "COMBAT_DIVISION_DEFENDER" }, [("NAME", .Text(name))])?
+    if landing is .Some(progress) { text = "$text${landing_lines(words, progress, row.scales())?}" }
+    let hardness = own.stat_values[2]
+    let soft = words.say("HARDNESS_COMBAT_DESC", [("HARDNESS", .Fixed5(hardness)), ("SOFTNESS", .Fixed5(rest_of(hardness)))])?
+    text = "$text${base_stat(words, "STAT_COMMON_ARMOR", own.armour)?}\n\n$soft\n${words.say("COMBAT_TOOLTIP_SEPARATOR", [])?}\n"
+    text = "$text${base_stat(words, "STAT_COMMON_PIERCING", own.piercing)?}\n${words.say("PIERCING_COMBAT_DESC", [])?}"
+    if (try kit.land.rules()) is .Ok(rules) { text = "$text${piercing_table(words, text, rules)?}\n${words.say("COMBAT_TOOLTIP_SEPARATOR", [])?}" }
+    text
+}
+/// The steps of piercing, each on a line of its own below `before`.
+priv fn piercing_table(words: map.windows.land_combat.texts.Wording, before: str, rules: LandRules) -> str fails { content.Refused } {
+    let lines = ""
+    for at in 0..rules.piercing_damage.len() {
+        let is_last = at + 1 == rules.piercing_damage.len()
+        let threshold = rules.piercing_thresholds[if is_last { at - 1 } else { at }]
+        let line = words.say(if is_last { "PIERCING_THRESHOLD_TO_DAMAGE_LOWEST" } else { "PIERCING_THRESHOLD_TO_DAMAGE" }, [("THRESHOLD", .Fixed5(threshold)), ("DAMAGE", .Fixed5(rules.piercing_damage[at]))])?
+        let ends = if lines.is_empty() { before.ends_with("\n") } else { lines.ends_with("\n") }
+        lines = "$lines${if ends { "" } else { "\n" }}$line"
+    }
+    lines
+}
+@overflow(wrap)
+priv fn rest_of(share: i64) -> i64 { game.number.SCALE - share }
+priv fn base_stat(words: map.windows.land_combat.texts.Wording, key: str, value: i64) -> str fails { content.Refused } {
+    let name = words.say(key, [])?
+    let head = words.say("COMBAT_STAT", [("STAT_NAME", .Text(name)), ("VALUE", .Text(game.values.fixed5.fixed5_to_string(value, -1)))])?
+    "$head\n${words.say("BASE_VALUE", [("VALUE", .Fixed5(value))])?}"
+}
+@overflow(wrap)
+priv fn landing_lines(words: map.windows.land_combat.texts.Wording, progress: i64, scales: [i64; 4]) -> str fails { content.Refused } {
+    let text = "${words.say("NAVAL_INVASION_COMBAT_PROGRESS_DESC", [])?}\n\n${words.say(if progress < game.number.SCALE { "NAVAL_INVASION_PROGRESS" } else { "NAVAL_INVASION_PROGRESS_COMPLETE" }, [("VALUE", .Fixed5(progress))])?}"
+    let (attack, defence) = (scales[2] - game.number.SCALE, scales[3] - game.number.SCALE)
+    if attack != 0 || defence != 0 {
+        for (key, value) in [("NAVAL_INVASION_ATTACK_SCALE", attack), ("NAVAL_INVASION_DEFEND_SCALE", defence)] { text = "$text\n${words.say(key, [("VALUE", .Fixed5(value))])?}" }
+    }
+    "$text\n\n"
+}
+
+/// The name of a template as its country calls it (Rust: `template_display_name`).
+fn Land.template_name(land: Land, template: u64) -> str fails { content.Refused } {
+    let frame = land.frame()
+    let found: Option<record.tables.base.DivisionTemplateRow> = told(try frame.find_available(template))?
+    let .Some(row) = found else { fail content.Refused { why: "template $template has no DivisionTemplates row" } }
+    if !row.name.is_empty() { return std.text.from_utf8_slice(row.name) catch { std.Malformed { .. } => fail content.Refused { why: "template name is not UTF-8" } } }
+    let bytes = row.name_key.require("DivisionTemplates.name_key") catch { record.Invalid { why } => fail content.Refused { why } }
+    if bytes.is_empty() { return "" }
+    let key = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => fail content.Refused { why: "template name_key is not UTF-8" } }
+    let shown: Option<record.tables.domains.presentation.DivisionTemplateIconRow> = told(try frame.find_available(template))?
+    let .Some(icon) = shown else { fail content.Refused { why: "template localisation country unavailable" } }
+    if icon.country <= 0 { return map.base.localised(land.words().texts, key, [])? }
+    let .Some(slot) = land.desk.links.slot(icon.country.to_u32()) else { fail content.Refused { why: "template country link unavailable" } }
+    let tag = land.tag_at(slot)?
+    map.base.country_localised(land.words().texts, .Ok(tag), key)?
+}
+priv fn Land.tag_at(land: Land, slot: u32) -> str fails { content.Refused } {
+    let held: record.derive.Available<record.tables.domains.world.CountryRow> = told(try land.frame().available())?
+    for row in held.rows {
+        if row.canonical_slot != slot { continue }
+        return std.text.from_utf8_slice(row.tag) catch { std.Malformed { .. } => fail content.Refused { why: "template country tag is not UTF-8" } }
+    }
+    fail content.Refused { why: "template country unavailable" }
+}
+
+// Attack and defence
+
+/// Writes the hovers over the three numbers of a division. The answer is a warning, where they are missing.
+priv fn SideKit.bind_stats(kit: SideKit, mut values: map.windows.land_combat.host.Values, member: u64, recorded: Option<Vec<record.tables.domains.land.CombatModifierValue>>, mut omissions: Omissions) -> Option<str> {
+    let row = kit.battle.row(member)
+    let place = "Land combat ${kit.battle.id} division ${row.division}"
+    let .Some(modifiers) = lent(recorded) else {
+        values.refuse_hovers(STAT_PARTS)
+        return .Some("$place: its LandCombatDivisionModifiers row is missing, so its combat-stat hovers are omitted and its first eight modifier-icon hovers show no breakdown.")
+    }
+    let .Some(own) = kit.battle.values(member) else {
+        values.refuse_hovers(STAT_PARTS)
+        return .Some("$place: its stats are in neither its LandCombatDivisions row nor its division's rows, so its combat-stat hovers are omitted.")
+    }
+    let scales = row.scales()
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = kit.battle.details[0]
+    let attack = map.windows.land_combat.texts.times(map.windows.land_combat.texts.times(scales[2], scales[0]), with_whole(if kit.side == 0 { detail.attacker_bonus } else { detail.defender_bonus }))
+    let defence = map.windows.land_combat.texts.times(scales[3], scales[1])
+    let stats: [(str, str, i64, i64); 3] = [
+        ("soft_attack", "STAT_ARMY_SOFT_ATTACK", own.stat_values[3], attack), ("hard_attack", "STAT_ARMY_HARD_ATTACK", own.stat_values[4], attack)
+        ("defense", if kit.side == 0 { "STAT_ARMY_BREAKTHROUGH" } else { "STAT_ARMY_DEFENSE" }, own.stat_values[if kit.side == 0 { 1u64 } else { 0u64 }], defence)
+    ]
+    for at in 0u64..3 {
+        let (part, key, base, scale) = stats[at]
+        let text = omissions.take(try kit.stat_text(key, base, scale, modifiers.view_of(), at < 2))
+        let later: Option<str> = if text is .Some(_) { omissions.take(try kit.land.words().say("${key}_DESC", [])) } else { .None }
+        values.set_hover(part, text, later)
+    }
+    .None
+}
+priv fn SideKit.stat_text(kit: SideKit, key: str, base: i64, scale: i64, modifiers: [record.tables.domains.land.CombatModifierValue], attacks: bool) -> str fails { content.Refused } {
+    let words = kit.land.words()
+    let name = words.say(key, [])?
+    let value = words.say("${key}_VALUE", [("VALUE", .Fixed5(map.windows.land_combat.texts.times(base, scale)))])?
+    let head = words.say("COMBAT_STAT", [("STAT_NAME", .Text(name)), ("VALUE", .Text(value))])?
+    let text = "$head\n${words.say("BASE_VALUE", [("VALUE", .Fixed5(base))])?}\n${words.say("TOTAL_MODIFIER_IS", [("VALUE", .Fixed5(scale))])?}\n"
+    for own in modifiers {
+        let change = if attacks { own.value_a } else { own.value_b }
+        if change == 0 { continue }
+        let called = words.say(map.base.combat_word(own.id)?, [])?
+        text = "$text${words.say("SINGLE_COMBAT_VALUE", [("NAME", .Text(called)), ("VALUE1", .Fixed5(change))])?}\n"
+    }
+    if !attacks { return text }
+    match kit.tactics { .Ok(lines) => "$text$lines", .Err(why) => fail content.Refused { why: "the current tactic's attack lines: $why" } }
+}
+
+// Reserves
+
+/// How likely a reserve joins, and out of what.
+priv enum Reinforcement {
+    /// The text that says why it cannot.
+    Rejected(str)
+    Chance { value: i64, initiative: i64, speed: i64, leader: i64 }
+}
+priv const LEAST_STRENGTH: i64 = 10_000
+priv const LEAST_ORGANISATION: i64 = 100_000
+priv const RESERVE_SPEED_REFUSED: str = "the reserve reinforcement speed share was refused at capture: an operand was unreadable or took a form the port does not follow (collector status land_reserve_speed)"
+/// The hover over a reserve.
+priv fn SideKit.reserve_text(kit: SideKit, member: u64, state: map.reads.combat.Condition, mut warnings: Vec<str>, mut omissions: Omissions) -> Option<str> {
+    let result = kit.reinforcement(member, state) catch { content.Refused { why } => {
+        if why == RESERVE_SPEED_REFUSED { map.windows.land_combat.texts.tally(mut omissions.counts, why) } else {
+            warnings.push("Land combat ${kit.battle.id} division ${kit.battle.row(member).division}: the reserve reinforcement hover is omitted: $why.")
+        }
+        return .None
+    } }
+    let missing: Vec<str> = []
+    let text = try kit.reinforcement_text(member, result, mut missing)
+    if text is .Ok(_) { for why in missing { map.windows.land_combat.texts.tally(mut omissions.counts, why) } }
+    omissions.take(text)
+}
+@overflow(wrap)
+priv fn SideKit.reinforcement(kit: SideKit, member: u64, state: map.reads.combat.Condition) -> Reinforcement fails { content.Refused } {
+    let row = kit.battle.row(member)
+    if state.strength < LEAST_STRENGTH || state.organisation < LEAST_ORGANISATION { return .Rejected("COMREIC_NOT_FIGHT") }
+    let rules = kit.land.rules() catch { content.Refused { why } => fail content.Refused { why: "the land combat defines are unavailable ($why)" } }
+    let own = rules.reinforce
+    let (width, used) = match kit.widths { .Ok(widths) => widths, .Err(why) => fail content.Refused { why: why.clone() } }
+    let .Some(needed) = division_width(row) else { fail unknown_callback(row, "width") }
+    let excess = needed - (width - used)
+    if excess > 0 {
+        let .Some(share) = guarded_or(excess, width, EXCEPTIONAL) else { fail content.Refused { why: "the excess width share: ${map.windows.land_combat.texts.DIVISION_STOPS}" } }
+        if map.windows.land_combat.texts.times(share, own.over_width_penalty) < own.over_width_penalty_max { return .Rejected("COMREIC_TOO_MUCH_WIDTH") }
+    }
+    let .Some(share) = row.reinforcement_speed else { fail content.Refused { why: RESERVE_SPEED_REFUSED.clone() } }
+    let .Some(country) = map.reads.combat.modifier(row.context, 0, false) else { fail unknown_callback(row, "reinforce rate") }
+    let .Some(leader) = map.reads.combat.modifier(row.context, 0, true) else { fail unknown_callback(row, "reinforce rate") }
+    let .Some(of_country) = map.reads.combat.modifier(row.context, 2, false) else { fail unknown_callback(row, "initiative") }
+    let initiative = map.windows.land_combat.texts.times(game.number.SCALE + of_country, kit.battle.known_values(member)?.initiative)
+    if row.context.leader_modifier_kind != 0 {
+        let .Some(of_leader) = map.reads.combat.modifier(row.context, 2, true) else { fail unknown_callback(row, "initiative") }
+        initiative = map.windows.land_combat.texts.times(game.number.SCALE + of_leader, initiative)
+    }
+    initiative = map.windows.land_combat.texts.times(initiative, own.initiative_factor)
+    let speed = map.windows.land_combat.texts.times(share, own.speed_bonus)
+    .Chance { value: own.chance + country + initiative + speed + leader, initiative, speed, leader }
+}
+priv fn unknown_callback(row: record.tables.domains.land.LandCombatDivisionRow, what: str) -> content.Refused { content.Refused { why: "its $what modifier has an eligibility callback ${row.context.eligibility_callback} the port does not evaluate" } }
+priv fn SideKit.reinforcement_text(kit: SideKit, member: u64, result: Reinforcement, mut missing: Vec<str>) -> str fails { content.Refused } {
+    let words = kit.land.words()
+    let chance: i64 = match result { .Rejected(_) => 0, .Chance { value, .. } => value }
+    let text = words.say("BATTLE_REINFORCE_CHANCE2", [("VALUE", .Fixed5(chance))])?
+    if result is .Rejected(key) { return "$text${words.say(key, [])?}\n" }
+    let .Chance { initiative, speed, leader, .. } = result else { return text }
+    text = "$text${words.say("MODIFIER_BASE_VALUE_PERCENTAGE", [("VALUE", .Fixed5(kit.land.rules()?.reinforce.chance))])?}\n"
+    let row = kit.battle.row(member)
+    match (try kit.country_sources(row.division)) {
+        .Ok(lines) => { text = "$text$lines" }
+        .Err(refusal) => missing.push(refusal.why.clone())
+    }
+    if initiative != 0 { text = "$text${words.say("STAT_ARMY_INITIATIVE", [])?}${words.say("STAT_ARMY_INITIATIVE_DIFF", [("VALUE", .Fixed5(initiative))])?}\n" }
+    if speed != 0 { text = "$text${words.say("SPEED_REINFORCEMENT_BONUS", [("VAL", .Fixed5(speed))])?}\n" }
+    if leader == 0 { return text }
+    match (try kit.leader_sources(row)) {
+        .Ok(lines) => { text = "$text$lines" }
+        .Err(refusal) => missing.push(refusal.why.clone())
+    }
+    text
+}
+/// Where the country's share of the chance comes from.
+priv fn SideKit.country_sources(kit: SideKit, division: u64) -> str fails { content.Refused } {
+    if kit.land.frame().spot(.Divisions, number_key(division)) is .None { fail content.Refused { why: "a reserve has no Divisions row this hour" } }
+    let (_, lines) = kit.sources(0, kit.exiles.owner(division)?.to_u64(), "country")?
+    lines
+}
+priv fn SideKit.leader_sources(kit: SideKit, row: record.tables.domains.land.LandCombatDivisionRow) -> str fails { content.Refused } {
+    let (name, lines) = kit.sources(row.context.leader_modifier_kind, row.commander, "commander")?
+    let called = kit.land.part.labels.text(kit.land.words().texts, name, "reserve commander name")?
+    "$called: $lines"
+}
+/// The recorded tree of what gives somebody a better chance: his name, and its lines.
+priv fn SideKit.sources(kit: SideKit, kind: u8, owner: u64, role: str) -> (Vec<u8>, str) fails { content.Refused } {
+    let frame = kit.land.frame()
+    let .Some(held) = frame.table(.ReserveModifierTrees) else { fail content.Refused { why: "ReserveModifierTrees is unavailable this hour (${record.derive.NOT_SELECTED})" } }
+    let is_cut = match held.stand {
+        .Complete => false
+        .Truncated { .. } => true
+        .Unavailable { reason } => fail content.Refused { why: "ReserveModifierTrees is unavailable this hour ($reason)" }
+        .NotRecorded { capture } => fail content.Refused { why: "ReserveModifierTrees is not recorded in a ${capture_name(capture)} recording" }
+    }
+    if !frame.is_complete(.ModifierDefinitions) { fail content.Refused { why: "ModifierDefinitions is incomplete" } }
+    let definition = kit.land.desk.definitions.row(game.values.modifier_keys.LAND_REINFORCE_RATE) catch { content.Refused { .. } => fail content.Refused { why: "the land_reinforce_rate modifier definition is missing" } }
+    let found: Option<record.tables.domains.world.ReserveModifierTreeRow> = told(try held.find(frame.hour, record.file.Key { high: kind.to_u64(), low: owner }))?
+    let .Some(tree) = found else {
+        fail content.Refused { why: if is_cut { "ReserveModifierTrees was truncated this hour before the reserve's $role" } else { "ReserveModifierTrees has no row for the reserve's $role this hour" } }
+    }
+    let .Some(nodes) = lent(tree.nodes) else { fail content.Refused { why: "the reserve's $role reinforcement-rate tree was refused at capture (collector status land_reserve_speed)" } }
+    let lines = map.windows.naval_combat.breakdown(kit.land.words(), nodes.view_of(), definition, game.number.SCALE, "", .Some(kit.land.part.labels))?
+    (tree.name.clone(), lines)
+}

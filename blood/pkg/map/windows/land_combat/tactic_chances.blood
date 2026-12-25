@@ -1,0 +1,372 @@
+/// Which tactics a side of a battle on land can use at the hour, and how likely each is (Rust: `tactics::Context`).
+namespace map.windows.land_combat
+
+/// A tactic of the files with the word of the recording that unlocks it.
+@derive(Eq)
+struct Candidate { id: i32, unlock: u32, token: Vec<u8> }
+
+/// The tactics of the files in their order. Refused as a whole where one of them has no word, for then all numbers may stand for others.
+fn Land.candidates(land: Land) -> Vec<Candidate> fails { content.Refused } {
+    let book: view TacticBook = land.part.tactics
+    let spelled = tactic_words(land)
+    let out: Vec<Candidate> = Vec.with_capacity(book.tactics.len())
+    for at in 0..book.tactics.len() {
+        let own: view Tactic = book.tactics[at]
+        let name = std.text.from_utf8_lossy(own.token)
+        if own.id.to_u64() != at + 1 { fail content.Refused { why: "tactic $name has ID ${own.id} at registry position ${at + 1}" } }
+        let words = spelled.get_cloned(content.parser.lower(own.token)) ?? []
+        if words.is_empty() { fail content.Refused { why: "native unlock token for tactic $name is absent from the lexical dictionary" } }
+        if words[0] == 0 { fail content.Refused { why: "native unlock token for tactic $name is the invalid token 0" } }
+        if words.len() > 1 { fail content.Refused { why: "native unlock token for tactic $name is ambiguous: tokens ${words[0]} and ${words[1]} both spell it" } }
+        out.push(Candidate { id: own.id, unlock: words[0], token: own.token.clone() })
+    }
+    out
+}
+/// The numbers of the recording's words that spell a tactic, by its name in small letters. One walk over all words, and only those that are looked for are kept.
+priv fn tactic_words(land: Land) -> Map<Vec<u8>, Vec<u32>> {
+    let out: Map<Vec<u8>, Vec<u32>> = Map.new()
+    let longest: u64 = 0
+    for own in land.part.tactics.tactics {
+        out.insert(content.parser.lower(own.token), [])
+        longest = std.num.max(longest, own.token.len())
+    }
+    let .Some(held) = land.frame().table(.LexicalTokens) else { return out }
+    let read = try held.loose_column(land.frame().hour, "literal")
+    let .Ok(literals) = read else { return out }
+    for at in 0..literals.len() {
+        let word = literals.bytes(at)
+        if word.is_empty() || word.len() > longest { continue }
+        let key = content.parser.lower(word)
+        if out.get_view(key) is .None { continue }
+        let numbers = out.get_cloned(key) ?? []
+        numbers.push(literals.keys()[at].low.to_u32())
+        out.insert(key, numbers)
+    }
+    out
+}
+
+/// A side of the battle as the conditions of its tactics are asked about it.
+@derive(Copy)
+struct TacticKit {
+    land: Land
+    battle: view Battle
+    side: u64
+    /// Whether nobody can say which side the country that looks is on: then the numbers of no side are told.
+    is_side_known: bool
+    candidates: view Vec<Candidate>
+    /// What each country has unlocked, by its slot.
+    unlocks: view std.BTreeMap<u32, Vec<u32>>
+    /// The world of the scripts with this battle in it, or why there is none.
+    given: Option<script.triggers.Given>
+    no_world: view str
+}
+
+/// How the scripts see the side (Rust: the triggers of `Context`).
+fn Land.scripted_battle(land: Land, battle: Battle, side: u64, candidates: [Candidate], unlocks: std.BTreeMap<u32, Vec<u32>>, kinds: Result<view content.script.sub_units.SubUnits, view str>) -> script.triggers.Battle from { kinds } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let (own, other): (view record.tables.domains.land.LandCombatSideDetails, view record.tables.domains.land.LandCombatSideDetails) = (detail.sides[side], detail.sides[other_side(side)])
+    let participants: Vec<script.triggers.Participant> = []
+    let units: [u64] = if side == 0 { battle.combats[0].attackers.view_of() } else { battle.combats[0].defenders.view_of() }
+    for unit in units { participants.push(land.participant(battle, side, unit)) }
+    let held: Vec<script.triggers.KnownTactic> = []
+    for at in 0..land.part.tactics.tactics.len() {
+        let tactic: view Tactic = land.part.tactics.tactics[at]
+        let known = at < candidates.len()
+        let why: Option<str> = if tactic.rules is .Err(reason) { .Some(reason.clone()) } else if !known { .Some("tactic ${std.text.from_utf8_lossy(tactic.token)} has no unlock token") } else { .None }
+        let is_active = if tactic.rules is .Ok(rules) { rules.is_active } else { false }
+        held.push(script.triggers.KnownTactic { id: tactic.id, token: tactic.token.clone(), refused: why, active: is_active, unlock: if known { candidates[at].unlock } else { 0 } })
+    }
+    let spot = land.frame().spot(.Provinces, number_key(detail.province.to_u64()))
+    script.triggers.Battle {
+        country: (try land.first_country(battle, side)).map_err({ move refusal => refusal.why }), attacks: side == 0, phase: detail.phase, has_reserves: !own.reserves.is_empty(), skill: skill_of(own), other_skill: skill_of(other)
+        traits: traits_of(own), terrain: if detail.stored_terrain_valid != 0 { .Some(detail.stored_terrain_name.clone()) } else { .None }, terrains: [kind.0.clone() for kind in land.part.terrain.terrain_widths]
+        province: detail.province, victory_points: if spot is .Some(place) { .Some(place.number(VICTORY_POINTS).to_i32()) } else { .None }, frontage_full: (try land.is_full(battle, side)).map_err({ move refusal => refusal.why })
+        participants, crosses_river: if battle.sides.is_empty() { .None } else { .Some(battle.sides[0].flags[side] & RIVER_FLAG != 0) }, sub_units: kinds
+        tactics: script.triggers.Tactics { refused: land.part.tactics.unsettled.clone(), held, unlocked: unlocks.clone() }
+    }
+}
+priv const VICTORY_POINTS: u64 = record.derive.column_at(.Provinces, "victory_points")
+/// The flag of a side that attacks over a river.
+priv const RIVER_FLAG: u32 = 1u32 << 10
+priv fn skill_of(own: record.tables.domains.land.LandCombatSideDetails) -> i32 { if own.commander == 0 { 0 } else { own.commander_skill } }
+priv fn traits_of(own: record.tables.domains.land.LandCombatSideDetails) -> script.triggers.CommanderTraits {
+    let presentation: view record.tables.domains.land.CombatCommanderPresentation = own.presentation
+    if own.commander == 0 || presentation.character_state <= 1 { return .Nobody }
+    if presentation.character_state != 2 { return .Unread { state: presentation.character_state } }
+    let assigned: Option<Vec<i32>> = if presentation.character_role_leader != 0 { .Some([entry.definition_ordinal for entry in presentation.role_traits]) } else { .None }
+    .Known { character: (presentation.character >> 32).to_u32(), assigned }
+}
+priv fn Land.participant(land: Land, battle: Battle, side: u64, unit: u64) -> script.triggers.Participant {
+    let .Some(member) = battle.member(side, unit) else {
+        return script.triggers.Participant { unit, missing: .Some("${side_name(side)} division $unit has no LandCombatDivisions row"), hardness: .None, categories: 0, parts: .Ok([]) }
+    }
+    let row = battle.row(member)
+    let hardness: Option<i64> = if battle.values(member) is .Some(own) { .Some(own.stat_values[2]) } else { .None }
+    script.triggers.Participant { unit, missing: .None, hardness, categories: row.categories, parts: (try land.parts_of(row)).map_err({ move refusal => refusal.why }) }
+}
+priv const LITERAL: u64 = record.derive.column_at(.LexicalTokens, "literal")
+/// How many of each kind of battalion a division has.
+priv fn Land.parts_of(land: Land, row: record.tables.domains.land.LandCombatDivisionRow) -> Vec<(i64, Vec<u8>)> fails { content.Refused } {
+    if row.context.template == 0 { return [] }
+    if row.width_terms.is_empty() { fail content.Refused { why: "division ${row.division}'s template has no verified composition aggregate" } }
+    let out: Vec<(i64, Vec<u8>)> = Vec.with_capacity(row.width_terms.len())
+    for term in row.width_terms {
+        if term.count <= 0 { fail content.Refused { why: "division ${row.division}'s template records ${term.count} of sub-unit token ${term.subunit}, not a positive count" } }
+        let .Some(word) = land.frame().spot(.LexicalTokens, number_key(term.subunit.to_u64())) else { fail content.Refused { why: "sub-unit token ${term.subunit} of division ${row.division} is not in the lexical dictionary" } }
+        out.push((term.count.to_i64(), word.bytes(LITERAL).to_vec()))
+    }
+    out
+}
+/// The slot of a side's first country.
+fn Land.first_country(land: Land, battle: Battle, side: u64) -> u32 fails { content.Refused } {
+    let countries: [u32] = if battle.sides.is_empty() { [] } else if side == 0 { battle.sides[0].attacker_primary.view_of() } else { battle.sides[0].defender_primary.view_of() }
+    if countries.is_empty() { fail content.Refused { why: "the ${side_name(side)} has no first primary country in LandCombatSides" } }
+    if land.desk.links.slot(countries[0]) is .Some(slot) { return slot }
+    let gap = if incomplete(land.frame(), .CountryLinks) is .Some(why) { ", and $why" } else { "" }
+    fail content.Refused { why: "the ${side_name(side)}'s first primary country: country link ${countries[0]} has no CountryLinks row$gap" }
+}
+/// Why a table may lack rows. None: it is whole.
+fn incomplete(frame: record.derive.Frame, table: record.tables.Table) -> Option<str> { if (try frame.check_complete(table)) is .Err(refused) { .Some("${table.name()} is not complete this hour: ${refused.why}") } else { .None } }
+/// Whether no more divisions of a side find room.
+@overflow(wrap)
+priv fn Land.is_full(land: Land, battle: Battle, side: u64) -> bool fails { content.Refused } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let directions = battle.directions(land.frame()) catch { content.Refused { why } => fail content.Refused { why: "the attacker's directions are unavailable: $why" } }
+    let used: i64 = 0
+    for unit in detail.sides[side].committed {
+        let .Some(member) = battle.member(side, unit) else { fail content.Refused { why: "${side_name(side)} division $unit has no LandCombatDivisions row" } }
+        let .Some(width) = division_width(battle.row(member)) else { fail content.Refused { why: "division $unit's width modifiers are unavailable" } }
+        used += width
+    }
+    let terrain: view map.base.TerrainContent = land.part.terrain
+    let .Some(kind) = terrain.combat_terrain.get_view(detail.province) else { fail content.Refused { why: "province ${detail.province} has no terrain category in the map definitions" } }
+    let .Some(widths) = terrain.combat_widths(kind) else { fail content.Refused { why: "terrain $kind of province ${detail.province} has no combat widths in the content" } }
+    total_width(detail, widths, directions) - used <= 0
+}
+
+// Unlocked, allowed, likely
+
+fn TacticKit.rules(kit: TacticKit, at: u64) -> view TacticRules from { kit } fails { content.Refused } { kit.land.part.tactics.rules(kit.candidates[at].id, kit.candidates[at].token)? }
+/// The world that the conditions are asked in.
+fn TacticKit.world(kit: TacticKit) -> script.triggers.Given from { kit } fails { content.Refused } {
+    let .Some(given) = kit.given else { fail content.Refused { why: kit.no_world.to_owned() } }
+    given
+}
+/// Whether a country may use a tactic.
+fn TacticKit.is_unlocked(kit: TacticKit, at: u64, slot: u32) -> bool fails { content.Refused } {
+    if kit.rules(at)?.is_active { return true }
+    let .Some(unlocks) = kit.unlocks.get_view(slot) else { fail content.Refused { why: "country slot $slot has no CountryTacticUnlocks row" } }
+    let is_there = false
+    for id in unlocks.view_of() {
+        if id == 0 {
+            // The game keeps a tactic without a name for whoever has unlocked none.
+            let word = kit.land.frame().spot(.LexicalTokens, number_key(kit.candidates[at].unlock.to_u64()))
+            if word is .Some(own) && content.parser.same_word(own.bytes(LITERAL), NULL_TACTIC) { is_there = true }
+            continue
+        }
+        let place = id.to_u64() - 1
+        if place >= kit.candidates.len() || kit.candidates[place].id.to_u32() != id { fail content.Refused { why: "country slot $slot records unlocked tactic ID $id, outside the matching tactic registry" } }
+        if kit.candidates[place].unlock == kit.candidates[at].unlock { is_there = true }
+    }
+    is_there
+}
+/// Whether the conditions of a tactic hold.
+fn TacticKit.is_allowed(kit: TacticKit, at: u64) -> bool fails { content.Refused } {
+    let (given, rules) = (kit.world()?, kit.rules(at)?)
+    let e = script.triggers.Evaluator.new()
+    e.evaluate(given, rules.trigger, script.triggers.Scopes.combat()).decided() catch { script.triggers.Failure { message, .. } => fail content.Refused { why: message } }
+}
+/// The weight that the files give a tactic, out of these fields.
+fn TacticKit.file_weight(kit: TacticKit, fields: [content.parser.Item]) -> i64 fails { content.Refused } {
+    let given = kit.world()?
+    let e = script.triggers.Evaluator.new()
+    e.mean_time_to_happen(given, "base weight", fields, script.triggers.Scopes.combat()) catch { script.triggers.Failure { message, .. } => fail content.Refused { why: message } }
+}
+/// How much a tactic weighs when the side picks one.
+@overflow(wrap)
+fn TacticKit.weight(kit: TacticKit, at: u64) -> i64 fails { content.Refused } {
+    let slot = kit.land.first_country(kit.battle, kit.side)?
+    if !kit.is_unlocked(at, slot)? || !kit.is_allowed(at)? { return 0 }
+    let weight = kit.file_weight(kit.rules(at)?.base)?
+    for preference in 0u64..3 {
+        if !kit.is_preferred(at, preference) { continue }
+        weight = weight * (game.number.SCALE + kit.preferred_factor(preference)?) / game.number.SCALE
+    }
+    weight
+}
+/// Whether the country, the general or the field marshal prefers a tactic.
+fn TacticKit.is_preferred(kit: TacticKit, at: u64, preference: u64) -> bool { kit.battle.details[0].tactic_inputs.preferred_tactic_ids[kit.side][preference] == kit.candidates[at].id }
+@overflow(wrap)
+fn TacticKit.preferred_factor(kit: TacticKit, preference: u64) -> i64 fails { content.Refused } {
+    let rules = kit.land.rules() catch { content.Refused { why } => fail content.Refused { why: "the preferred-tactic weight defines are unavailable: $why" } }
+    let factor = rules.preference_factors[preference]
+    if preference != 0 { return factor }
+    let inputs: view record.tables.domains.land.LandCombatTacticInputs = kit.battle.details[0].tactic_inputs
+    if inputs.country_weight_present[kit.side] == 0 { fail content.Refused { why: "the ${side_name(kit.side)}'s preferred country tactic modifier is not recorded" } }
+    if inputs.country_weights[kit.side].accumulator_entry_present == 0 { factor } else { factor + inputs.country_weights[kit.side].accumulator_raw }
+}
+/// The chances that follow from the weights, in 1/100,000. None where one cannot be told.
+@overflow(wrap)
+fn chances_of(weights: [Option<i64>]) -> Vec<Option<i64>> {
+    let total: Option<i64> = .Some(0)
+    for weight in weights { total = if weight is .Some(own) && total is .Some(sum) { .Some(sum + std.num.max(own, 0)) } else { .None } }
+    let out: Vec<Option<i64>> = Vec.with_capacity(weights.len())
+    for weight in weights {
+        let chance: Option<i64> = .None
+        if weight is .Some(own) {
+            if own == 0 { chance = .Some(0) } else if total is .Some(sum) { chance = .Some(if is_exceptional(own) { EXCEPTIONAL } else { own * game.number.SCALE / (if sum > 0 { sum } else { game.number.SCALE }) }) }
+        }
+        out.push(chance)
+    }
+    out
+}
+
+/// The order of the game's own sort, which leaves equal things in no order of their own: the same pairs are asked here in the same turn. `less` says whether the thing at the first place comes before the
+/// one at the second. (`map.base.game_order` is the game's other sort.)
+fn unstable_order(count: u64, less: (u64, u64) -> bool) -> Vec<u64> {
+    let values: Vec<u64> = [at for at in 0..count]
+    sort_range(mut values, 0, count, count, less)
+    values
+}
+/// Up to here values are put in one by one.
+priv const INSERTED: u64 = 32
+priv fn sort_range(mut values: Vec<u64>, from: u64, to: u64, budget: u64, less: (u64, u64) -> bool) {
+    let (first, last, ideal) = (from, to, budget)
+    while true {
+        if last - first <= INSERTED {
+            insert_range(mut values, first, last, less)
+            return
+        }
+        if ideal == 0 {
+            heap_range(mut values, first, last, less)
+            return
+        }
+        let (low, high) = split_range(mut values, first, last, less)
+        ideal = (ideal >> 1) + (ideal >> 2)
+        // The shorter half first, as the library does.
+        if low - first < last - high {
+            sort_range(mut values, first, low, ideal, less)
+            first = high
+        } else {
+            sort_range(mut values, high, last, ideal, less)
+            last = low
+        }
+    }
+}
+priv fn insert_range(mut values: Vec<u64>, first: u64, last: u64, less: (u64, u64) -> bool) {
+    for next in first + 1..std.num.max(last, first + 1) {
+        let value = values[next]
+        let hole = next
+        if less(value, values[first]) {
+            while hole > first {
+                values[hole] = values[hole - 1]
+                hole -= 1
+            }
+        } else {
+            while less(value, values[hole - 1]) {
+                values[hole] = values[hole - 1]
+                hole -= 1
+            }
+        }
+        values[hole] = value
+    }
+}
+priv fn swap(mut values: Vec<u64>, a: u64, b: u64) {
+    let held = values[a]
+    values[a] = values[b]
+    values[b] = held
+}
+priv fn median(mut values: Vec<u64>, first: u64, middle: u64, last: u64, less: (u64, u64) -> bool) {
+    if less(values[middle], values[first]) { swap(mut values, middle, first) }
+    if !less(values[last], values[middle]) { return }
+    swap(mut values, last, middle)
+    if less(values[middle], values[first]) { swap(mut values, middle, first) }
+}
+/// Parts the values about one of them. The answer: where those equal to it begin and end.
+priv fn split_range(mut values: Vec<u64>, first: u64, last: u64, less: (u64, u64) -> bool) -> (u64, u64) {
+    let middle = first + (last - first) / 2
+    let back = last - 1
+    if back - first > 40 {
+        let step = (back - first + 1) / 8
+        median(mut values, first, first + step, first + 2 * step, less)
+        median(mut values, middle - step, middle, middle + step, less)
+        median(mut values, back - 2 * step, back - step, back, less)
+        median(mut values, first + step, middle, back - step, less)
+    } else { median(mut values, first, middle, back, less) }
+    let (low, high) = (middle, middle + 1)
+    while first < low && !less(values[low - 1], values[low]) && !less(values[low], values[low - 1]) { low -= 1 }
+    while high < last && !less(values[high], values[low]) && !less(values[low], values[high]) { high += 1 }
+    let (up, down) = (high, low)
+    while true {
+        while up < last {
+            if !less(values[low], values[up]) {
+                if less(values[up], values[low]) { break }
+                if high != up { swap(mut values, high, up) }
+                high += 1
+            }
+            up += 1
+        }
+        while first < down {
+            let before = down - 1
+            if !less(values[before], values[low]) {
+                if less(values[low], values[before]) { break }
+                low -= 1
+                if low != before { swap(mut values, low, before) }
+            }
+            down -= 1
+        }
+        if down == first && up == last { return (low, high) }
+        if down == first {
+            if high != up { swap(mut values, low, high) }
+            high += 1
+            swap(mut values, low, up)
+            low += 1
+            up += 1
+        } else if up == last {
+            down -= 1
+            low -= 1
+            if down != low { swap(mut values, down, low) }
+            high -= 1
+            swap(mut values, low, high)
+        } else {
+            down -= 1
+            swap(mut values, up, down)
+            up += 1
+        }
+    }
+    (low, high)
+}
+priv fn heap_range(mut values: Vec<u64>, first: u64, last: u64, less: (u64, u64) -> bool) {
+    let count = last - first
+    for back in 0..count / 2 {
+        let root = count / 2 - 1 - back
+        sink(mut values, first, root, count, values[first + root], less)
+    }
+    for back in 1..count {
+        let end = count - back
+        let value = values[first + end]
+        values[first + end] = values[first]
+        sink(mut values, first, 0, end, value, less)
+    }
+}
+priv fn sink(mut values: Vec<u64>, first: u64, top: u64, count: u64, value: u64, less: (u64, u64) -> bool) {
+    let parent = (count - 1) / 2
+    let hole = top
+    while hole < parent {
+        let child = 2 * hole + 2
+        if less(values[first + child], values[first + child - 1]) { child -= 1 }
+        values[first + hole] = values[first + child]
+        hole = child
+    }
+    if hole == parent && count % 2 == 0 {
+        values[first + hole] = values[first + count - 1]
+        hole = count - 1
+    }
+    while top < hole {
+        let above = (hole - 1) / 2
+        if !less(values[first + above], value) { break }
+        values[first + hole] = values[first + above]
+        hole = above
+    }
+    values[first + hole] = value
+}

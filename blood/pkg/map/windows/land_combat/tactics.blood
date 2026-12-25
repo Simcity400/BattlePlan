@@ -1,0 +1,415 @@
+/// The list of tactics that opens beside the window of a battle on land, with the hovers of its entries (Rust: `tactics::bind`, `entry_tooltips`).
+namespace map.windows.land_combat
+
+/// What could not be told, each reason once.
+priv struct Unavailable { reasons: std.BTreeSet<str> }
+priv fn Unavailable.note(mut unavailable: Unavailable, why: str) { let _ = unavailable.reasons.insert(why.clone()) }
+/// Hides an element whose value nobody knows.
+priv fn withhold(mut values: map.windows.land_combat.host.Values, path: str, mut unavailable: Unavailable, why: str) {
+    values.change(path, { mut own =>
+        own.text = .None
+        own.sprite = .None
+        own.hidden = true
+    })
+    unavailable.note(why)
+}
+/// Shows a text, or hides its element and notes the reason behind `what`.
+priv fn tell(mut values: map.windows.land_combat.host.Values, path: str, mut unavailable: Unavailable, what: str, told_: Result<str, content.Refused>) {
+    match told_ { .Ok(text) => values.set_text(path, text), .Err(refusal) => withhold(mut values, path, mut unavailable, "$what: ${refusal.why}") }
+}
+
+/// Fills the list.
+fn Land.bind_tactics_menu(land: Land, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, battle: Battle) {
+    let id = battle.id
+    if battle.details.is_empty() || battle.combats.is_empty() {
+        out.warnings.push("Possible tactics: land combat $id has no ${if battle.details.is_empty() { "LandCombatDetails" } else { "LandCombats" }} row at hour ${land.frame().hour}; the list stays empty.")
+        return
+    }
+    let unavailable = Unavailable { reasons: std.BTreeSet.new() }
+    let (side, is_side_known): (u64, bool) = (1, false)
+    match (try land.viewing_side(battle)) {
+        .Ok(own) => {
+            side = own
+            is_side_known = true
+        }
+        .Err(refusal) => unavailable.note(refusal.why)
+    }
+    let candidates = land.candidates() catch { content.Refused { why } => {
+        unavailable.note(why)
+        let none: Vec<Candidate> = []
+        none
+    } }
+    let unlocks = land.unlocks(mut unavailable)
+    let texts = land.desk.texts() catch { content.Refused { why } => {
+        let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .None, no_world: why }
+        out.tactics = kit.menu(mut speech, .None, mut unavailable)
+        tell_all(unavailable, mut out)
+        return
+    } }
+    let kinds: Result<view content.script.sub_units.SubUnits, content.Refused> = try land.unit_kinds()
+    let no_kinds = if kinds is .Err(refusal) { refusal.why.clone() } else { "" }
+    let as_scripts = land.scripted_battle(battle, side, candidates, unlocks, if kinds is .Ok(own) { .Ok(own) } else { .Err(no_kinds) })
+    let kit = TacticKit { land, battle, side, is_side_known, candidates, unlocks, given: .Some(script.triggers.Given { battle: .Some(as_scripts), ..texts.given }), no_world: "" }
+    out.tactics = kit.menu(mut speech, .Some(texts), mut unavailable)
+    tell_all(unavailable, mut out)
+}
+priv fn Land.unit_kinds(land: Land) -> view content.script.sub_units.SubUnits from { land } fails { content.Refused } { land.desk.commanders()?.unit_kinds()? }
+priv fn tell_all(unavailable: Unavailable, mut out: map.windows.land_combat.host.Bindings) { for reason in by_reason(unavailable.reasons.to_vec_cloned()) { out.warnings.push("Possible tactics: $reason; missing values remain unavailable.") } }
+priv fn Land.viewing_side(land: Land, battle: Battle) -> u64 fails { content.Refused } {
+    if battle.sides.is_empty() { fail content.Refused { why: "the viewing country's combat side is unavailable: combat ${battle.id} has no LandCombatSides row" } }
+    map.windows.land_combat.host.viewing_side(battle.sides[0].attacker_primary, "attacker", land.desk.links, land.desk.viewer.ours)?
+}
+/// What each country has unlocked, by its slot.
+priv fn Land.unlocks(land: Land, mut unavailable: Unavailable) -> std.BTreeMap<u32, Vec<u32>> {
+    let out: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    let read = try land.frame().available<record.tables.domains.land.CountryTacticUnlockRow>()
+    let .Ok(held) = read else { return out }
+    for row in held.rows {
+        if land.desk.links.slot(row.country) is .Some(slot) { out.insert(slot, row.unlocked_tactic_ids.clone()) } else { unavailable.note("the tactic unlocks recorded for country ${row.country} cannot be placed: it has no CountryLinks row") }
+    }
+    out
+}
+/// Puts the reasons of single tactics together that are the same, with how many there are.
+fn by_reason(reasons: [str]) -> Vec<str> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for reason in reasons { if behind_tactic(reason) is .Some(why) { counts.insert(why.clone(), (counts.get_cloned(why) ?? 0) + 1) } else { let _ = out.insert(reason.clone()) } }
+    for (why, count) in counts.entries_cloned() { let _ = out.insert("$why (in $count tactic(s))") }
+    out.to_vec_cloned()
+}
+/// What stands behind "tactic NAME's " or "tactic NAME: ".
+priv fn behind_tactic(reason: str) -> Option<str> {
+    if !reason.starts_with("tactic ") { return .None }
+    let bytes: [u8] = reason
+    let start: u64 = 7
+    for at in start..bytes.len() {
+        if bytes[at] is ' ' | '\t' | '\n' | '\r' { return .None }
+        let is_mark = bytes[at] == ':' && at + 1 < bytes.len() && bytes[at + 1] == ' '
+        let is_owner = bytes[at] == '\'' && at + 2 < bytes.len() && bytes[at + 1] == 's' && bytes[at + 2] == ' '
+        if is_mark && at > start { return .Some(reason[at + 2..].clone()) }
+        if is_owner && at > start { return .Some(reason[at + 3..].clone()) }
+    }
+    .None
+}
+
+// The list
+
+/// Two texts, the second put into the first (Rust: `localize_named`).
+priv fn named(words: map.windows.land_combat.texts.Wording, key: str, argument: str, name: [u8]) -> str fails { content.Refused } {
+    let own = words.token(name, [])?
+    words.say(key, [(argument.clone(), .Text(own))])?
+}
+priv fn TacticKit.menu(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, mut unavailable: Unavailable) -> map.windows.land_combat.host.TacticsMenu {
+    let (weights, unlocked): (Vec<Option<i64>>, Vec<Option<bool>>) = ([], [])
+    let ours = kit.land.desk.viewer.ours
+    for at in 0..kit.candidates.len() {
+        if (try kit.rules(at)) is .Err(refusal) {
+            unavailable.note(refusal.why)
+            weights.push(.None)
+            unlocked.push(.None)
+            continue
+        }
+        weights.push(if kit.is_side_known { kit.noted(at, mut unavailable, try kit.weight(at)) } else { .None })
+        unlocked.push(kit.noted(at, mut unavailable, try kit.is_unlocked(at, ours)))
+    }
+    let chances = chances_of(weights)
+    let menu = map.windows.land_combat.host.TacticsMenu {}
+    kit.menu_head(mut menu.values, mut unavailable)
+    let is_whole = !unlocked.any({ own => own is .None }) && !chances.any({ own => own is .None })
+    let order: Vec<u64> = [at for at in 0..kit.candidates.len()]
+    if is_whole {
+        order = unstable_order(kit.candidates.len(), { a, b =>
+            let (first, second) = (unlocked[a] ?? false, unlocked[b] ?? false)
+            first && !second || first == second && (chances[a] ?? 0) > (chances[b] ?? 0)
+        })
+    } else { unavailable.note("selection chances or unlocks are incomplete; candidate order remains matching content order") }
+    for at in order {
+        if (try kit.rules(at)) is .Err(_) { continue }
+        match (try kit.is_listed(at)) {
+            .Ok(shown) => if !shown { continue }
+            .Err(refusal) => {
+                unavailable.note("tactic ${kit.name(at)}'s ${refusal.why}")
+                continue
+            }
+        }
+        let row = kit.entry(at, chances[at], unlocked[at], mut unavailable)
+        kit.bind_entry_hover(mut row, mut speech, texts, at, weights, unlocked[at], mut unavailable)
+        menu.entries.push(row)
+    }
+    menu
+}
+fn TacticKit.name(kit: TacticKit, at: u64) -> str { std.text.from_utf8_lossy(kit.candidates[at].token) }
+priv fn TacticKit.noted<T>(kit: TacticKit, at: u64, mut unavailable: Unavailable, move answer: Result<T, content.Refused>) -> Option<T> {
+    match move answer {
+        .Ok(own) => .Some(own)
+        .Err(refusal) => {
+            unavailable.note("tactic ${kit.name(at)}: ${refusal.why}")
+            .None
+        }
+    }
+}
+/// Title, phase and the sentence about preferred tactics.
+priv fn TacticKit.menu_head(kit: TacticKit, mut values: map.windows.land_combat.host.Values, mut unavailable: Unavailable) {
+    let words = kit.land.words()
+    for path in ["filter_all", "filter_attack", "filter_defend"] { values.hide(path) }
+    kit.preferred_sentence(mut values, mut unavailable)
+    tell(mut values, "window_title", mut unavailable, "the title", try words.say("TACTICS_LIST_VIEW_TITLE", []))
+    tell(mut values, "current_phase", mut unavailable, "the current phase", try kit.phase_text())
+    let story: Option<str> = .None
+    match (try words.say("TACTICS_CURRENT_PHASE_DESC", [])) {
+        .Ok(text) => { story = .Some(text.clone()) }
+        .Err(refusal) => unavailable.note("the current phase's hover: ${refusal.why}")
+    }
+    values.set_hover("current_phase", story, .None)
+}
+priv fn TacticKit.phase_text(kit: TacticKit) -> str fails { content.Refused } {
+    let phase = kit.battle.details[0].phase
+    if phase < 0 { return named(kit.land.words(), "TACTICS_CURRENT_PHASE", "NAME", "PHASE_DEFAULT")? }
+    let phases: view Vec<Vec<u8>> = kit.land.part.tactics.phases
+    if phase.to_u64() >= phases.len() { fail content.Refused { why: "the combat's phase ID $phase is beyond the content's ${phases.len()} phases" } }
+    named(kit.land.words(), "TACTICS_CURRENT_PHASE", "NAME", phases[phase.to_u64()])?
+}
+/// The text of the file about preferred tactics, which the game shows as it stands there.
+priv fn TacticKit.preferred_sentence(kit: TacticKit, mut values: map.windows.land_combat.host.Values, mut unavailable: Unavailable) {
+    let path = "preferred_tactic_desc_text"
+    let guis = kit.land.desk.world.basis().interface.guis()
+    let .Some(window) = guis.template("tactics_list_view") else { return }
+    let .Some(element) = window.path_named(path) else { return }
+    let .Some(own) = element.text_box() else { return }
+    let label: Result<str, content.Refused> = if own.context_aware && !own.bound_text.nodes.is_empty() { .Err(content.Refused { why: "uses scoped bound_text, whose battle-popup localizer is unavailable" }) } else { try kit.land.words().token(own.text, []) }
+    tell(mut values, path, mut unavailable, "the preferred tactic explanation", label)
+    if label is .Ok(_) { values.change(path, { mut shown => shown.hidden = element.hide }) }
+}
+/// Whether the country that looks sees a tactic: some belong to one country alone.
+priv fn TacticKit.is_listed(kit: TacticKit, at: u64) -> bool fails { content.Refused } {
+    let rules = kit.rules(at)?
+    let .Some(owner) = lent(rules.only_for) else { return true }
+    let held: record.derive.Available<record.tables.domains.world.CountryRow> = told(try kit.land.frame().available())?
+    // Of two countries with one tag the later one counts.
+    let slot: Option<u32> = .None
+    for row in held.rows { if row.tag == owner.0 { slot = .Some(row.canonical_slot) } }
+    if slot is .Some(own) { return own == kit.land.desk.viewer.ours }
+    if incomplete(kit.land.frame(), .Countries) is .Some(why) { fail content.Refused { why: "only_show_for = ${owner.1} names no recorded country, and $why" } }
+    true
+}
+
+/// The values of an entry, each with the effect that it shows. `true`: more of it is good for whoever uses the tactic.
+priv fn effect_values(rules: TacticRules) -> [(str, str, i64, Option<bool>); 6] {
+    let own = rules.effects
+    [
+        ("attacker_damage_value", "attacker", own.attacker, .Some(rules.for_attacker)), ("defender_damage_value", "defender", own.defender, .Some(!rules.for_attacker)), ("combat_width_change_value", "combat_width", own.width, .None)
+        ("attacker_speed_value", "attacker_movement_speed", own.movement, .Some(rules.for_attacker)), ("attacker_org_modifier_value", "attacker_org_damage_modifier", own.attacker_organisation, .Some(rules.for_attacker))
+        ("defender_org_modifier_value", "defender_org_damage_modifier", own.defender_organisation, .Some(rules.for_attacker))
+    ]
+}
+/// A row of the list.
+@overflow(wrap)
+priv fn TacticKit.entry(kit: TacticKit, at: u64, chance: Option<i64>, unlocked: Option<bool>, mut unavailable: Unavailable) -> map.windows.land_combat.host.Values {
+    let words = kit.land.words()
+    let row = map.windows.land_combat.host.Values.new()
+    let rules = kit.rules(at) catch { content.Refused { .. } => return row }
+    let what = "tactic ${kit.name(at)}'s"
+    row.hide("button_background")
+    row.hide("command_power_cost")
+    if unlocked is .Some(is_ours) {
+        row.set_frame("Background", if !is_ours { 2 } else if rules.for_attacker { 1 } else { 0 })
+        row.change("locked_icon", { mut own => own.hidden = is_ours })
+    } else {
+        row.hide("Background")
+        row.hide("locked_icon")
+    }
+    tell(mut row, "tactics_name", mut unavailable, "$what name", try named(words, "HEADER", "KEY", kit.candidates[at].token))
+    match rules.picture {
+        .Ok(held) => {
+            let picture = held.clone()
+            if kit.land.desk.has_sprite(picture) { row.set_sprite("tactics_icon", picture) } else { withhold(mut row, "tactics_icon", mut unavailable, "$what picture: the content lacks sprite $picture") }
+        }
+        .Err(why) => withhold(mut row, "tactics_icon", mut unavailable, "$what picture: $why")
+    }
+    if chance is .Some(own) { tell(mut row, "tactics_chance", mut unavailable, "$what chance", try words.say("TACTIC_SELECTION_CHANCE", [("CHANCE", .Int32(map.windows.land_combat.texts.rounded(own * 100)))])) } else { row.hide("tactics_chance") }
+    if rules.display_phase >= 0 || rules.phase >= 0 {
+        let (phase, key) = if rules.display_phase >= 0 { (rules.display_phase, "PHASE_DISPLAY") } else { (rules.phase, "PHASE_START") }
+        tell(mut row, "phase", mut unavailable, "$what phase", try kit.phase_named(phase, key))
+    } else { row.hide("phase") }
+    for (path, source, value, is_good) in effect_values(rules) {
+        let format = if is_good is .Some(good) { if good { "TACTIC_LIST_VALUE_GOOD" } else { "TACTIC_LIST_VALUE_BAD" } } else { "TACTIC_LIST_VALUE_NEUTRAL" }
+        tell(mut row, path, mut unavailable, "$what $source", try words.say(format, [("VAL", .Fixed5(value))]))
+    }
+    row
+}
+priv fn TacticKit.phase_named(kit: TacticKit, phase: i32, key: str) -> str fails { content.Refused } {
+    let phases: view Vec<Vec<u8>> = kit.land.part.tactics.phases
+    if phase.to_u64() >= phases.len() { fail content.Refused { why: "phase ID $phase is beyond the content's ${phases.len()} phases" } }
+    named(kit.land.words(), key, "NAME", phases[phase.to_u64()])?
+}
+
+// The hover of an entry
+
+/// Lines of a hover, some of which may be missing.
+priv fn append(mut text: str, mut unavailable: Unavailable, tactic: str, part: str, line: Result<str, content.Refused>) {
+    match line { .Ok(own) => text.push(own), .Err(refusal) => unavailable.note("tactic $tactic's $part hover: ${refusal.why}") }
+}
+priv fn TacticKit.bind_entry_hover(kit: TacticKit, mut row: map.windows.land_combat.host.Values, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, at: u64, weights: [Option<i64>], unlocked: Option<bool>, mut unavailable: Unavailable) {
+    let name = kit.name(at)
+    let (text, later): (Option<str>, str) = (.None, "")
+    match (try kit.main_text(mut speech, at, unlocked, mut unavailable)) {
+        .Ok(own) => { text = .Some(own.clone()) }
+        .Err(refusal) => unavailable.note("tactic $name's immediate hover: ${refusal.why}")
+    }
+    match (try kit.conditions_text(mut speech, texts, at, mut unavailable)) {
+        .Ok(own) => { later = own.clone() }
+        .Err(refusal) => unavailable.note("tactic $name's requirements hover: ${refusal.why}")
+    }
+    match (try kit.status_text(at, weights, mut unavailable)) {
+        .Ok(own) => { later = "$later$own" }
+        .Err(refusal) => unavailable.note("tactic $name's selection hover: ${refusal.why}")
+    }
+    row.set_hover("", text, .Some(later))
+}
+/// What the tactic does and which others undo it, or what unlocks it.
+priv fn TacticKit.main_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, at: u64, unlocked: Option<bool>, mut unavailable: Unavailable) -> str fails { content.Refused } {
+    let .Some(is_ours) = unlocked else { fail content.Refused { why: "the viewing country's tactic unlock is unavailable" } }
+    if !is_ours { return kit.locked_text(mut speech, at, mut unavailable)? }
+    let rules = kit.rules(at)?
+    let text = "${tactic_lines(kit.land.words(), kit.candidates[at].token, .Some(rules.effects), rules.for_attacker)?}\n"
+    let name = kit.name(at)
+    append(mut text, mut unavailable, name, "countered-by", try kit.undone_by(at))
+    append(mut text, mut unavailable, name, "counters", try kit.undoes(at))
+    text
+}
+/// What unlocks a tactic that the country lacks: the doctrines, milestones and rewards.
+priv fn TacticKit.locked_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
+    let (desk, book): (map.windows.land_combat.host.Desk, view TacticBook) = (kit.land.desk, kit.land.part.tactics)
+    speech.want_scripts()
+    let telling = desk.telling("common/combat_tactics.txt", desk.viewer.ours)?
+    let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let sources = try script.effects.Telling { nato_counters: desk.asked.nato, ..telling }.tactic_sources(mut speech.teller, mut speech.expander, desk.viewer.ours, kit.candidates[at].id, { name => try book.named(name) }, mut missing)
+    for (why, count) in missing.entries_cloned() { unavailable.note("tactic ${kit.name(at)}'s doctrine source hover ($count): $why") }
+    locked_lines(kit.land.words(), (move sources)?)?
+}
+fn locked_lines(words: map.windows.land_combat.texts.Wording, sources: [str]) -> str fails { content.Refused } {
+    if sources.is_empty() { return "${words.say("TACTICS_LOCKED_BY_NOT_HANDLED", [])?}\n" }
+    let names = ""
+    for source in sources { names.push("\n$source") }
+    "${words.say("TACTICS_LOCKED_BY_TECH", [("TECH", .Text(names))])?}\n"
+}
+priv fn TacticKit.counter_of(kit: TacticKit, rules: TacticRules) -> i32 fails { content.Refused } { if rules.countered_by.is_empty() { 0 } else { kit.land.part.tactics.named(rules.countered_by)? } }
+priv fn TacticKit.undone_by(kit: TacticKit, at: u64) -> str fails { content.Refused } {
+    let counter = kit.counter_of(kit.rules(at)?)?
+    if counter == 0 { return "" }
+    let book: view TacticBook = kit.land.part.tactics
+    let .Some(place) = book.tactics.find_index({ own => own.id == counter }) else { fail content.Refused { why: "counter tactic ID $counter is outside the registry" } }
+    "${named(kit.land.words(), "TACTIC_COUNTERED_BY", "NAME", book.tactics[place].token)?}\n"
+}
+priv fn TacticKit.undoes(kit: TacticKit, at: u64) -> str fails { content.Refused } {
+    let book: view TacticBook = kit.land.part.tactics
+    if book.unsettled is .Some(why) { fail content.Refused { why: "the tactics this entry counters are unknown: $why" } }
+    let names: Vec<str> = []
+    for own in book.tactics { if kit.counter_of(own.known()?)? == kit.candidates[at].id { names.push(kit.land.words().token(own.token, [])?) } }
+    if names.is_empty() { return "" }
+    let text = kit.land.words().say("TACTIC_COUNTERS", [])?
+    if names.len() > 1 { text.push("\n") }
+    for name in names { text.push("\u{11}Y  $name\u{11}!\n") }
+    text
+}
+/// The conditions of a tactic, each marked with whether it holds.
+priv fn TacticKit.conditions_text(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
+    let text = "${kit.land.words().say("TACTICS_ACTIVATION_REQUIREMENTS", [])?}\n"
+    match (try kit.conditions(mut speech, texts, at, mut unavailable)) {
+        .Ok(body) => {
+            let lines = body.split("\n")
+            for place in 0..lines.len() {
+                if !lines[place].is_empty() { text.push("  ${lines[place]}") }
+                if place + 1 < lines.len() { text.push("\n") }
+            }
+        }
+        .Err(refusal) => unavailable.note("tactic ${kit.name(at)}'s requirement descriptions hover: ${refusal.why}")
+    }
+    text
+}
+priv fn TacticKit.conditions(kit: TacticKit, mut speech: map.windows.land_combat.host.Speech, texts: Option<script.texts.Texts>, at: u64, mut unavailable: Unavailable) -> str fails { content.Refused } {
+    if !kit.is_side_known { fail content.Refused { why: "the viewing country's combat side is unavailable" } }
+    let .Some(scripted) = texts else { fail content.Refused { why: kit.no_world.to_owned() } }
+    let words = kit.battle_words()
+    let e = script.triggers.Evaluator.new()
+    let missing: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let told_ = try e.describe_text(kit.world()?, kit.rules(at)?.trigger, script.texts.Teller { texts: scripted, battle: .Some(words) }, mut speech.expander, kit.land.words().texts, script.triggers.Scopes.combat(), 0, 1, mut missing)
+    for (why, count) in missing.entries_cloned() { unavailable.note("tactic ${kit.name(at)}'s requirement description hover ($count): $why") }
+    (move told_)?
+}
+/// The names of phases and tactics for the conditions. A word that is no tactic stands for the one without a name, as in the game; only words that the conditions of the files name can be asked for.
+priv fn TacticKit.battle_words(kit: TacticKit) -> script.texts.BattleWords {
+    let book: view TacticBook = kit.land.part.tactics
+    let out = script.texts.BattleWords { phases: book.phases.clone(), tactics: Map.new(), no_tactic: "trigger has_tactic names a tactic that the conditions of the files do not" }
+    if book.unsettled is .Some(why) {
+        out.no_tactic = "the tactic name registry is incomplete: $why"
+        return out
+    }
+    for own in book.tactics { if own.rules is .Ok(rules) { add_words(rules.trigger, mut out.tactics) } }
+    for own in book.tactics { out.tactics.insert(own.token.clone(), own.token.clone()) }
+    out
+}
+priv fn add_words(items: [content.parser.Item], mut words: Map<Vec<u8>, Vec<u8>>) {
+    for item in items {
+        if item.value.items() is .Some(inner) { add_words(inner, mut words) } else if item.keyword_is("has_tactic") && item.value.scalar() is .Some(word) { words.insert(content.parser.c_string(word).to_vec(), std.bytes.of_str(NULL_TACTIC)) }
+    }
+}
+/// How likely the tactic is, and out of what.
+@overflow(wrap)
+priv fn TacticKit.status_text(kit: TacticKit, at: u64, weights: [Option<i64>], mut unavailable: Unavailable) -> str fails { content.Refused } {
+    if !kit.is_side_known { fail content.Refused { why: "the viewing country's combat side is unavailable" } }
+    let (words, name) = (kit.land.words(), kit.name(at))
+    if !kit.is_allowed(at)? { return words.say("TACTIC_CONDITIONS_NOT_MET", [])? }
+    let .Some(weight) = weights[at] else { fail content.Refused { why: "the tactic's selection weight is unavailable" } }
+    if weight <= 0 { return "" }
+    let total: Option<i64> = .Some(0)
+    for own in weights { total = if own is .Some(one) && total is .Some(sum) { .Some(sum + one) } else { .None } }
+    let chance: Result<str, content.Refused> = try chance_text(weight, total)
+    let text = ""
+    append(mut text, mut unavailable, name, "chance", try say_with(words, "TACTIC_CHANCE_OF_SELECTION", "CHANCE", chance))
+    append(mut text, mut unavailable, name, "total weight", try weight_line(words, "TACTIC_TOTAL_WEIGHT", total))
+    append(mut text, mut unavailable, name, "selection weight", try weight_line(words, "TACTIC_WEIGHT_OF_TACTIC", .Some(weight)))
+    let rules = kit.rules(at)?
+    let plain: Vec<content.parser.Item> = [item.clone() for item in rules.base if !item.keyword_is("modifier")]
+    let base = kit.file_weight(plain)?
+    let scoped = try kit.file_weight(rules.base)
+    append(mut text, mut unavailable, name, "base weight", try weight_line(words, "TACTICS_BASE_WEIGHT", .Some(base)))
+    match scoped {
+        .Ok(own) => if own != base { append(mut text, mut unavailable, name, "scope weight", try weight_line(words, "TACTICS_SCOPE_WEIGHT", .Some(own))) }
+        .Err(refusal) => unavailable.note("tactic $name's scope weight hover: ${refusal.why}")
+    }
+    for preference in 0u64..3 { if kit.is_preferred(at, preference) { append(mut text, mut unavailable, name, PREFERENCES[preference], try kit.preference_line(preference)) } }
+    append(mut text, mut unavailable, name, "chance calculation", try calculation_line(words, weight, total, chance))
+    text
+}
+priv const PREFERENCES: [str; 3] = ["TACTIC_WEIGHT_MODIFIER_PREFERRED_TACTIC", "TACTIC_WEIGHT_MODIFIER_ARMY_GENERAL_PREFERRED_TACTIC", "TACTIC_WEIGHT_MODIFIER_FIELD_MARSHAL_PREFERRED_TACTIC"]
+priv const NO_TOTAL: str = "the total selection weight is unavailable"
+@overflow(wrap)
+priv fn chance_text(weight: i64, total: Option<i64>) -> str fails { content.Refused } {
+    let .Some(sum) = total else { fail content.Refused { why: NO_TOTAL.clone() } }
+    let chance = EXCEPTIONAL
+    if sum != 0 && weight.to_u64() <= 0x7fff_ffff_ffff_fffe {
+        let scaled = weight * game.number.SCALE
+        if sum == -1 && scaled == std.i64.MIN { fail content.Refused { why: "selection chance division would trap" } }
+        chance = scaled / sum
+    }
+    game.values.fixed5.fixed5_percent(chance, 2, true)
+}
+priv fn say_with(words: map.windows.land_combat.texts.Wording, key: str, argument: str, value: Result<str, content.Refused>) -> str fails { content.Refused } {
+    match value { .Ok(text) => words.say(key, [(argument.clone(), .Text(text.clone()))])?, .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
+}
+priv fn weight_line(words: map.windows.land_combat.texts.Wording, key: str, weight: Option<i64>) -> str fails { content.Refused } {
+    let .Some(own) = weight else { fail content.Refused { why: NO_TOTAL.clone() } }
+    words.say(key, [("WEIGHT", .Fixed5(own))])?
+}
+priv fn calculation_line(words: map.windows.land_combat.texts.Wording, weight: i64, total: Option<i64>, chance: Result<str, content.Refused>) -> str fails { content.Refused } {
+    let .Some(sum) = total else { fail content.Refused { why: NO_TOTAL.clone() } }
+    match chance {
+        .Ok(text) => words.say("TACTIC_CHANCE_CALCULATION", [("WEIGHT", .Fixed5(weight)), ("TOTAL_WEIGHT", .Fixed5(sum)), ("CHANCE", .Text(text.clone()))])?
+        .Err(refusal) => fail content.Refused { why: refusal.why.clone() }
+    }
+}
+priv fn TacticKit.preference_line(kit: TacticKit, preference: u64) -> str fails { content.Refused } {
+    let factor = kit.preferred_factor(preference)?
+    kit.land.words().say(PREFERENCES[preference], [("MODIFIER", .Text(game.values.fixed5.fixed5_percent(factor, 0, true)))])?
+}
