@@ -48,7 +48,7 @@ pub fn Relations.diplomacy(made: Relations, owner: u64) -> u64 { made.diplomacie
 pub fn Relations.status(made: Relations, owner: u64, target: u64) -> u64 { made.statuses[owner * (made.count + 1) + target] }
 
 pub fn Relations.relate(mut made: Relations, table: exe.Rva, kind: game.values.fixed_tokens.FixedToken, first: u32, second: u32) -> u64 {
-    let relation = made.world.made.alloc(0x1b0)
+    let relation = made.world.made.alloc(0x1d0)
     made.world.made.put_table(relation, table)
     made.world.made.put_32(relation + Relation.TYPE_ID.offset, kind.id())
     made.world.made.put_32(relation + Relation.FIRST_COUNTRY.offset, first)

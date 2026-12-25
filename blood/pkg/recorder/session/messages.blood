@@ -15,9 +15,9 @@ fn Installation.of(found: Result<content.layers.ResolveOptions, publish.Failed>)
 }
 fn Installation.options(installation: Installation) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: installation.game_dir.clone(), user_dir: installation.user_dir.clone(), cache_dir: installation.cache_dir.clone() } }
 
-/// Mount the installation and hash what is new in it. `program` is the game's executable.
+/// Mount the installation and hash what is new in it. `program` is the game's executable, and `running` leads to the one that runs.
 @derive(Eq, std.Json)
-struct GatherOrder { program: str, installation: Installation, recorder_version: str }
+struct GatherOrder { program: str, running: str, installation: Installation, recorder_version: str }
 /// Write the recordings of a session while the game runs, until `Rest`. `saves`: nothing where every campaign is saved at the end.
 @derive(Eq, std.Json)
 struct WriteOrder { root: str, session: str, recordings: str, settings: str, installation: Installation, saves: Option<bool>, now: Looked }
@@ -73,13 +73,11 @@ struct CampaignOrder { session: str, root: str, recordings: str, campaign: str, 
 struct EndOrder { root: str, session: str, settings: str, installation: Installation, process_exited: bool, collector_loaded: Option<bool>, restart: Option<str> }
 @derive(Eq, std.Json)
 struct NamesOrder { waiting: Vec<CampaignOf>, settings: str, installation: Installation }
-/// The first of these flags that is there, in the content of a session or, without one, in the installed game.
-@derive(Eq, std.Json)
-struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
-@derive(Eq, std.Json)
-struct FlagNews { width: u32, height: u32, pixels: Vec<u8> }
 @derive(Eq, std.Json)
 struct CampaignOf { session: str, campaign: str }
+/// Look for a flag by these names in what a session was recorded with, or without a session in the game as it is installed now.
+@derive(Eq, std.Json)
+struct FlagOrder { session: Option<str>, keys: Vec<str>, installation: Installation }
 @derive(Eq, std.Json)
 struct TreatOrder { path: str, installation: Installation }
 
@@ -158,6 +156,9 @@ struct FinishedNews {
 }
 @derive(Eq, std.Json)
 struct NameNews { name: Option<str>, retry: bool }
+/// Red, green, blue and opacity, one byte each, as text.
+@derive(Eq, std.Json)
+struct FlagNews { width: u32, height: u32, pixels: str }
 /// How a session that was abandoned was ended.
 @derive(Eq, sys.json.Cases)
 @sys.json.Cases(rename_all: "camelCase")
@@ -182,7 +183,6 @@ enum News {
     Saved(SavedNews)
     Ended(EndNews)
     Named(Vec<NameNews>)
-    /// Nothing when none of the flags is there.
     Flag(Option<FlagNews>)
     Treated(recorder.after.Outcome)
 }

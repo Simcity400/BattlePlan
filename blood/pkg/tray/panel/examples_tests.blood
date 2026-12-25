@@ -1,0 +1,106 @@
+/// How LX10 shows the panel in a window. Nothing of it runs: it stands here so that the compiler refuses a signature that can't be used as it is meant.
+namespace tray.panel
+
+/// A recorder in another program: every question goes over its pipe, and what it said last is kept here. This one does nothing.
+priv layer Far: tray.state.Recorder {
+    let last: Mutex<tray.state.Snapshot> = Mutex.new<tray.state.Snapshot>(tray.state.Snapshot {})
+
+    fn snapshot() -> tray.state.Snapshot { last.with { mut last => last.clone() } }
+    fn begin() {}
+    fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> { .None }
+    fn stop_trying() {}
+    fn stop(_discard: bool, session_key: u64) fails { tray.state.Fault } { if session_key == 0 { fail tray.state.Fault { cause: .Gone } } }
+    fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { .None }
+    fn cancel(_prompt: u64) {}
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/home/a/recordings" } }
+    fn remains() -> tray.state.Remains { tray.state.Remains { why: "", recordings_folder: "/home/a/recordings" } }
+    fn change(_patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Denied } }
+    fn choose(_which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Missing, details: .Some(folder.clone()) } }
+    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
+    fn waiting() -> Vec<tray.state.Waited> { [] }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
+    fn launch(_resumes: bool) fails { tray.state.Fault } {}
+    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault { cause: .Unknown } }
+}
+
+/// What this window's owner hears on its one channel, apart from the desk.
+priv enum News { Answered(Reply), Another(tray.state.Snapshot) }
+
+/// Carries out what a turn or an answer asks for. False: the window is to close.
+priv fn carry_out(move effects: Vec<Effect>, id: window.Id, works: std.sync.Channel<Work>, asks: std.sync.Channel<window.Ask>, bell: window.Bell) -> bool needs { window.System } {
+    let stays = true
+    for effect in move effects {
+        match move effect {
+            .Run(work) => { let _ = works.send(move work) }
+            .Pick { title, start, .. } => bell.ask(asks, .Pick { ticket: 1, pick: window.dialog.Pick { what: .Folder, title, start, over: .Some(id) } })
+            .Close => stays = false
+            .Hide { keep } => if keep { bell.ask(asks, .Minimise(id)) } else { stays = false }
+            .PromptSeen(_) => {}
+        }
+    }
+    stays
+}
+
+/// One turn after something was heard. False: the window is to close.
+priv fn turn(mut panel: PanelWindow, mut model: Model, told: [window.Told], move news: Vec<News>, screen: window.Screen, id: window.Id, works: std.sync.Channel<Work>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, now: Now) -> bool needs { Painting, window.System } fails { wgpu.CardFault } {
+    let stays = true
+    for one in told {
+        panel.hear(id, one)
+        if one is .Picked { picked, .. } {
+            let folder: Option<str> = if picked is .Path(path) { .Some(path.clone()) } else { .None }
+            let more = model.picked(.Recordings, folder)
+            stays = carry_out(move more, id, works, asks, bell) && stays
+        }
+    }
+    for one in move news {
+        match move one {
+            .Answered(reply) => {
+                let more = model.reply(move reply)
+                stays = carry_out(move more, id, works, asks, bell) && stays
+            }
+            .Another(next) => model.status(move next)
+        }
+    }
+    let turned = panel.turn(mut model, now)?
+    if turned.height.is_some() { bell.ask(asks, .Resize { window: id, size: panel.size(screen) }) }
+    let Turned { effects, asks: own, .. } = move turned
+    for ask in move own { bell.ask(asks, move ask) }
+    stays = carry_out(move effects, id, works, asks, bell) && stays
+    if model.next_listing() is .Some(work) { let _ = works.send(move work) }
+    stays
+}
+
+/// The task beside it that does the work.
+priv fn work_on(works: std.sync.Channel<Work>, news: std.sync.Channel<News>) needs { tray.state.Recorder } {
+    while (try works.recv()).ok() is .Some(work) { let _ = news.send(.Answered(run(work))) }
+}
+
+test "every call that shows the panel in a window compiles" {
+    let is_run = false
+    if is_run {
+        let works: std.sync.Channel<Work> = std.sync.Channel.unbounded()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+        provide { Far } {
+            work_on(works, news)
+            let answer = tray.answers.status(tray.state.Recorder.snapshot(), tray.answers.Around { waiting: tray.state.Recorder.waiting(), settings: (try tray.state.Recorder.settings()).ok() })
+            assert answer.get_view("phase").is_some()
+        }
+        let model = Model.new(tray.state.Snapshot {}, Can.IN_A_WINDOW, false, .None)
+        works.release()
+        news.release()
+        assert model.first().len() == 1 && !model.is_over() && !model.is_asking()
+    }
+}
+
+/// What a recorder's `Owner` passes on (LX9).
+priv fn told(mut course: tray.state.Course, now: recorder.session.Progress, ended: recorder.session.Ended) -> tray.state.Light {
+    course.begins(if now.loaded is .Some(loaded) { .Some(loaded.at.clone()) } else { .None }, now.loaded, .None, true)
+    course.connecting()
+    course.recording(now, .Some(tray.state.FileNow { path: "/r/a.battleplan", bytes: .Some(4096), was_there: true }), 1766620800000)
+    course.saving()
+    course.ended(ended, .None)
+    course.has_left(.None)
+    course.idle(tray.state.Idle { is_game_running: false, is_automatic: true })
+    course.snapshot().light()
+}

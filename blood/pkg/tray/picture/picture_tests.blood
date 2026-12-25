@@ -1,0 +1,17 @@
+namespace tray.picture
+
+test "a case is read with what somebody did in it" {
+    provide { sys.maths.C64 } {
+        let cases = Case.read_all(r#"[{"name":"asked","snapshot":{"phase":"recording","campaign":"a","sessionKey":1},"acts":["toggleAsk",{"stop":false}],"replies":[{"prompt":{"fault":{"cause":"denied","details":"x"}}}],"scale":1.5,"pointer":[3,4],"keys":["Shift+Tab"]},{"name":"plain","scheme":"light"}]"#)?
+        assert cases.len() == 2 && cases[0].name == "asked" && cases[0].scale == 1.5f32 && cases[0].events.len() == 3
+        assert cases[0].model.is_asking() && cases[0].model.prompt_failure.is_some()
+        assert !cases[1].model.is_asking() && cases[1].events.is_empty()
+    }
+}
+test "what no case can be is refused" {
+    provide { sys.maths.C64 } {
+        for text in ["{}", "[{}]", r#"[{"name":"a/b"}]"#, r#"[{"name":"a","acts":["fly"]}]"#, r#"[{"name":"a","keys":["Q"]}]"#, r#"[{"name":"a","flags":[{"width":2,"height":2,"pixels":"AAAA"}]}]"#] {
+            assert (try Case.read_all(text)) is .Err(_)
+        }
+    }
+}

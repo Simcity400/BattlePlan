@@ -43,7 +43,7 @@ pub fn State.read_flags(game_state: u64, sources: [StateSource], mut output: Vec
 priv fn push_conflict_countries(state: engine.memory.Object<State>, mut output: Vec<[i32; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let invalid = "state border conflict pointer unreadable or null"
     let count = state.expect(State.BORDER_CONFLICT_COUNT, "state border conflict size unreadable")?
-    let head = target(state.read(State.BORDER_CONFLICT_TREE), invalid)?
+    let head = target(engine.memory.Tree.head_at(state.address_of(State.BORDER_CONFLICT_TREE)), invalid)?
     let combat_table = site(engine.parts.LandBorderWarCombat.VTABLE_RVA, NO_TABLE)?
     let side_table = site(engine.parts.LandBorderWarCombatant.VTABLE_RVA, NO_TABLE)?
     each_conflict(head, count, "state ") { combat =>

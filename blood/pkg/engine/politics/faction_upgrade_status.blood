@@ -15,12 +15,12 @@ priv const FactionUpgradeStatus.OWNER: engine.memory.Field<FactionUpgradeStatus,
 
 /// A seat of an advisor.
 @derive(Copy)
-priv struct AdvisorSeat {}
+struct AdvisorSeat {}
 priv const AdvisorSeat.ADVISOR: engine.memory.Field<AdvisorSeat, u64> = engine.memory.Field { offset: 0 }
 priv const AdvisorSeat.COUNTRY: engine.memory.Field<AdvisorSeat, u32> = engine.memory.Field { offset: engine.country.Faction.ADVISOR_SLOT_COUNTRY.offset }
 priv const AdvisorSeat.SPYMASTER_DATE: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-priv const AdvisorSeat.SPYMASTER_MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-priv const AdvisorSeat.MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+const AdvisorSeat.SPYMASTER_MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+const AdvisorSeat.MODIFIER: engine.memory.Field<AdvisorSeat, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
 
 /// The status of a faction that was checked.
 @derive(Copy)

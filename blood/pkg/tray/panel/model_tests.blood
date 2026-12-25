@@ -1,0 +1,142 @@
+namespace tray.panel
+
+priv const CAMPAIGN: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+priv const HOUR: i32 = 60_759_371
+
+priv fn live() -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, is_game_running: true, campaign: .Some(CAMPAIGN.clone()), name: .Some("Germany 1936"), hour: .Some(HOUR), session_key: .Some(4), size_bytes: .Some(1 << 21), revision: 1 } }
+priv fn panel_of(snapshot: tray.state.Snapshot) -> Model { Model.new(snapshot.clone(), Can.AT_THE_ICON, false, .None) }
+priv fn fault() -> tray.state.Fault { tray.state.Fault { cause: .Denied, details: .Some("C:\\r (os error 5)") } }
+priv fn offered(version: str) -> update.State {
+    update.State { enabled: true, status: .Available, channel: .Stable, build: .Stable, current_version: "1.0.0", available_version: .Some(version.clone()) }
+}
+priv fn settings_shown() -> tray.state.SettingsView { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "C:\\r" } }
+
+test "names are cut in their country and never in their years" {
+    assert country_in("Germany 1936") == "Germany" && country_in("United Kingdom 1936\u{2013}1939 (2)") == "United Kingdom" && country_in("1936") == "1936" && country_in("R56") == "R56"
+    assert fitted_name("Germany 1936", { text => text.len() <= 40 }) == "Germany 1936"
+    assert fitted_name("United Kingdom 1936", { text => text.len() <= 14 }) == "United\u{2026} 1936"
+    assert fitted_name("\u{d6}sterreich 1936", { _ => false }) == "\u{2026} 1936"
+}
+test "recordings of one name are told apart by as little of their folders as does" {
+    let told = telling_folders(["C:\\a\\x\\Germany.battleplan", "C:\\b\\x\\germany.battleplan", "C:\\a\\x\\France.battleplan", "C:/A/x/Germany.battleplan"])
+    assert told[0] == .Some("a\\x") && told[1] == .Some("b\\x") && told[2].is_none() && told[3] == told[0]
+}
+test "files and folders are called by their last part" {
+    assert display_name("C:\\r\\Germany 1936.BattlePlan") == "Germany 1936" && display_name("a.txt") == "a.txt"
+    assert folder_name("C:\\Recordings\\") == "Recordings" && folder_name("/") == "/"
+}
+test "the length of a session goes on by the minute" {
+    assert session_length(.Some(0), 0) == "1 min" && session_length(.Some(0), 3_600_000) == "1 h" && session_length(.Some(0), 7_500_000) == "2 h 5 min"
+    assert until_next_minute(.Some(1_000), 62_000) == 59_000
+}
+test "the card says what can be done" {
+    let shown = card(live(), .None, .None) ?? fail_card()
+    assert shown.state == "Recording" && shown.action == .Some(.Stop) && shown.size == .Some(1 << 21)
+    let trying = tray.state.Snapshot { phase: .NotRecording, is_trying: true, ..live() }
+    assert (card(trying, .None, .None) ?? fail_card()).action == .Some(.StopTrying)
+    assert card(tray.state.Snapshot { phase: .NoGame, ..live() }, .None, .None).is_none()
+    // While it is being saved the size of before stays.
+    assert (card(tray.state.Snapshot { phase: .Saving, ..live() }, .Some(7), .None) ?? fail_card()).size == .Some(7)
+}
+priv fn fail_card() -> Card { Card { flag: .None, name: "", is_temporary: false, dot: .Grey, state: "none", when: .None, action: .None, size: .None } }
+
+test "stopping asks, and discarding asks twice" {
+    let model = panel_of(live())
+    assert model.act(.ToggleAsk).is_empty() && model.is_asking() && !model.is_discarding()
+    let _ = model.act(.AskDiscard)
+    assert model.is_discarding()
+    // Escape goes back one question at a time.
+    let _ = model.act(.Escape)
+    assert model.is_asking() && !model.is_discarding() && model.focus == .Some(.Discard)
+    let _ = model.act(.Escape)
+    assert !model.is_asking() && model.focus == .Some(.Stop)
+    let last = model.act(.Escape)
+    assert last.len() == 1 && last[0] is .Close
+}
+test "a yes is given once, and a refusal offers the same again" {
+    let model = panel_of(live())
+    let _ = model.act(.ToggleAsk)
+    let asked = model.act(.Stop(false))
+    assert asked.len() == 1 && asked[0] is .Run(.Stop { .. })
+    assert model.act(.Stop(false)).is_empty() && model.answering == .Some(.Saving)
+    let _ = model.reply(.Prompt { result: .Err(fault()), retry: .Stop { discard: false, session_key: 4 } })
+    assert model.prompt_failure.is_some() && !model.offers(.Stop(false)) && model.offers(.Stop(true))
+    // Another session has begun: the refusal was about the one before.
+    model.status(tray.state.Snapshot { session_key: .Some(5), revision: 2, ..live() })
+    assert model.prompt_failure.is_none() && model.act(.Retry(.Stop { discard: false, session_key: 4 })).is_empty()
+}
+test "an older snapshot counts for nothing, and a new question shows the main page" {
+    let model = panel_of(live())
+    let _ = model.act(.View(.Settings))
+    model.status(tray.state.Snapshot { phase: .Saved, revision: 0, ..live() })
+    assert model.snapshot.phase is .Recording && model.view is .Settings
+    model.status(tray.state.Snapshot { prompt: .Some(tray.state.Prompt { id: 3, is_quitting: true, is_discarding: false, session_key: 4 }), revision: 2, ..live() })
+    assert model.view is .Main && model.is_quitting()
+    let seen = model.act(.PromptSeen)
+    assert seen.len() == 1 && seen[0] is .PromptSeen(3)
+}
+test "a list is asked for once, and once more when something came meanwhile" {
+    let model = panel_of(live())
+    let first = model.next_listing()
+    assert first == .Some(.List { visit: 0, is_open: false }) && model.next_listing().is_none()
+    let _ = model.act(.View(.Recordings))
+    assert model.next_listing().is_none()
+    let _ = model.reply(.Listed(.Ok(tray.state.Recordings {})))
+    assert model.next_listing() == .Some(.List { visit: 1, is_open: true })
+    // The question alone lists nothing.
+    let compact = Model.new(live(), Can.AT_THE_ICON, true, .None)
+    assert compact.next_listing().is_none() && compact.is_over()
+}
+test "answers from before a change don't undo it" {
+    let model = panel_of(live())
+    let _ = model.act(.Change(tray.state.SettingsPatch { auto_save: .Some(false) }))
+    let _ = model.reply(.Settings { asked: 0, result: .Ok(settings_shown()) })
+    assert model.settings.is_none()
+    let _ = model.act(.Change(tray.state.SettingsPatch { auto_save: .Some(true) }))
+    let patch = Save.Patch(tray.state.SettingsPatch {})
+    assert model.reply(.Saved { result: .Ok(.Some(settings_shown())), save: patch.clone() }).is_empty() && model.settings.is_none()
+    // Two at a time: what the last one answers may lack the first, so all is read again.
+    let after = model.reply(.Saved { result: .Ok(.Some(settings_shown())), save: patch })
+    assert after.len() == 1 && after[0] is .Run(.ReadSettings { asked: 2 })
+}
+test "a dialog that is closed changes nothing" {
+    let model = panel_of(live())
+    let asked = model.act(.Choose(.Recordings))
+    assert asked.len() == 1 && asked[0] is .Pick { .. }
+    assert model.picked(.Recordings, .None).len() == 1
+    let after = model.reply(.Saved { result: .Ok(.None), save: .Folder { which: .Recordings, folder: .None } })
+    assert after.len() == 1 && model.failure.is_none()
+}
+test "an update is fetched, asked about and installed" {
+    let model = panel_of(live())
+    model.updated(offered("1.1.0"))
+    let fetched = model.act(.UpdatePress)
+    assert fetched.len() == 1 && fetched[0] is .Run(.Update { action: .Download, .. }) && model.act(.UpdatePress).is_empty()
+    let ready = update.State { status: .Downloaded, downloaded_version: .Some("1.1.0"), revision: 1, ..offered("1.1.0") }
+    let _ = model.reply(.Updated { result: .Ok(.Some(ready)), action: .Download, from: .Main })
+    assert model.asks_update()
+    let _ = model.act(.Escape)
+    assert !model.asks_update() && model.focus == .Some(.Update)
+    let _ = model.act(.UpdatePress)
+    assert model.asks_update()
+    let installed = model.act(.UpdateRestart)
+    assert installed.len() == 1 && installed[0] is .Run(.Update { action: .Install, .. })
+}
+test "what the version row and the button say" {
+    assert version_row(.None, false).is_busy && version_row(.Some(offered("2.0")), false) == VersionRow { status: "2.0 Available", button: .Some("Download"), is_on: true }
+    let blocked = update.State { downloaded_version: .Some("2.0"), install_blocked: .Some("BattlePlan Recorder is recording. Restart to update once the recording stops."), ..offered("2.0") }
+    let row = version_row(.Some(blocked.clone()), false)
+    assert row.restarts && !row.is_on && row.blocked.is_some()
+    let pill = update_pill(.Some(blocked.clone()), false)
+    if pill is .Some(own) { assert own.has_failed && !own.is_on && own.name == "Restart To Update To 2.0" } else { assert false }
+    if update_line(.Some(blocked), false) is .Some(line) { assert line.tone is .Warning && line.fix.is_none() } else { assert false }
+}
+test "the gravest thing stands first" {
+    let shown = rows(tray.state.Snapshot { phase: .NoGame, is_game_running: false, build_warning: .Some("new build"), folders_unread: .Some("why"), problem: .Some(tray.state.Notice.of("Disk Full", fault())), session: .None, ..live() })
+    assert shown.len() == 3 && shown[0].key == "problem" && shown[1].key == "build" && shown[2].key == "folders"
+    assert shown[0].notice.quantity == .Some("Last Session") && shown[0].notice.fix.is_none()
+}
+test "every deed has its line, and no line is left over" {
+    let names = ["View", "ToggleAsk", "AskDiscard", "CancelDiscard", "Stop", "Record", "StopTrying", "Open", "Change", "Choose", "Waiting", "AskDiscardWaiting", "Relist", "Dismiss", "ReadSettings", "UpdatePress", "UpdateRestart", "UpdateDismiss", "UpdateRetry", "Retry", "Escape", "PromptSeen", "Close", "Minimise", "RowMenu", "Resumes", "Launch"]
+    assert reached().gap(names).is_none()
+}

@@ -16,6 +16,8 @@ fn plain_language(language: str) -> str { if language.starts_with("l_") { "${lan
 fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, GatheredNews) needs { Helping } fails { publish.Failed } {
     let began = std.sys.Clock.now()
     let installed = exe.tables.Tables.from_executable(order.program) catch { refused => fail failed("Cannot prepare game tables: ${words_for(order.program, refused)}") }
+    // Steam can replace the native game's files while it runs. Then neither the program nor the content there is what the game has read.
+    if order.running != order.program && !are_same_file(order.program, order.running) { fail failed("the game was updated while it runs; quit it and launch it again") }
     let lines: Vec<str> = []
     for warning in installed.tables.warnings() { lines.push("Warning: $warning") }
     let build = installed.tables.identity

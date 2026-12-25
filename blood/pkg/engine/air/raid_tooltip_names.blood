@@ -29,29 +29,32 @@ priv fn push_name(at: u64, kind: u32, mut sink: OperandSink) needs { engine.memo
     push_text(at, kind, mut sink) catch { error => return refused(error.reason())? }
 }
 
+/// The raid that an army is in.
+priv const ARMY_RAID: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: 0x32c }
+
 /// The name of the army or, without one, of the wing, and whether the unit's own raid is still there.
 fn push_unit_name(army: Option<u64>, wing: Option<u64>, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let kind = game.values.raids.operands.NAME
     sink.push_flag(kind, game.values.raids.operands.ARMY_RESOLVED, army.is_some())
     sink.push_flag(kind, game.values.raids.operands.WING_RESOLVED, wing.is_some())
     let reference: u64 = 0
-    if army is .Some(unit) { reference = tip(unit, 0x32c)? }
+    if army is .Some(unit) { reference = tip(unit, ARMY_RAID.offset)? }
     else if wing is .Some(plane) { reference = tip(plane, engine.parts.AirWing.RAID_REFERENCE.now().offset)? }
     else { return }
     sink.push(kind, game.values.raids.operands.UNIT_RAID_REFERENCE, reference.to_i64())
     let raid = engine.equipment.ReferenceRegistry.resolve(reference)?
     sink.push_flag(kind, game.values.raids.operands.UNIT_RAID_RESOLVED, raid.is_some())
-    if army is .Some(unit) { push_member(tip(unit, 0x340)?, kind, game.values.raids.operands.NAME_GROUP, game.values.raids.operands.CUSTOM_NAME, .None, mut sink)? }
+    if army is .Some(unit) { push_member(tip(unit, engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset)?, kind, game.values.raids.operands.NAME_GROUP, game.values.raids.operands.CUSTOM_NAME, .None, mut sink)? }
     else if wing is .Some(plane) { push_name_or_reason(plane.wrapping_add(engine.parts.AirWing.NAME.now().offset), game.values.raids.operands.WING_NAME, mut sink) }
 }
 
 /// The ship that the raid starts from, and its name.
 priv fn push_source_name(raid: u64, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let source = raid.wrapping_add(RaidInstance.SOURCE.offset)
-    if tip<u8>(source, 4)? == 0 { return }
+    if tip<u8>(source, RaidSource.KIND_PRESENT.offset)? == 0 { return }
     let kind: u32 = tip(source, RaidSource.KIND.offset)?
     if kind != game.values.raids.source.KIND_CARRIER && kind != game.values.raids.source.KIND_SUBMARINE { return }
-    let reference: u64 = tip(source, 0x10)?
+    let reference: u64 = tip(source, RaidSource.SHIP_REFERENCE_TYPE.offset)?
     sink.push(game.values.raids.operands.REFERENCES, 2, reference.to_i64())
     let ship = engine.equipment.ReferenceRegistry.resolve(reference)?
     sink.push_flag(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_SHIP_RESOLVED, ship.is_some())
@@ -60,6 +63,10 @@ priv fn push_source_name(raid: u64, mut sink: OperandSink) needs { engine.memory
     let member: u64 = tip(pointer, engine.ship.Ship.NAME_MEMBER.now().offset)?
     push_member(member, game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.SOURCE_NAME_GROUP, game.values.raids.operands.SOURCE_CUSTOM_NAME, .Some(game.values.raids.operands.SOURCE_CACHED_NAME), mut sink)?
 }
+
+/// The design that a ship is named after, and the ship itself.
+priv const MEMBER_DESIGN: engine.memory.Field<engine.army.NameGroupMember, u64> = engine.memory.Field { offset: 0x50 }
+priv const MEMBER_SHIP: engine.memory.Field<engine.army.NameGroupMember, u64> = engine.memory.Field { offset: 0x40 }
 
 /// What a name is made of: the player's own text, or a group of names and the number in it.
 fn push_member(member: u64, kind: u32, group_kind: u32, custom_kind: u32, cached_kind: Option<u32>, mut sink: OperandSink) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -84,8 +91,8 @@ fn push_member(member: u64, kind: u32, group_kind: u32, custom_kind: u32, cached
         tip_table(template, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)?
         group = tip(template, engine.army.NameGroupMember.TEMPLATE_NAME_GROUP.offset)?
     } else if of == 1 {
-        let design: u64 = tip(member, 0x50)?
-        if design == 0 { design = commonest_design(tip(member, 0x40)?)? }
+        let design: u64 = tip(member, MEMBER_DESIGN.offset)?
+        if design == 0 { design = commonest_design(tip(member, MEMBER_SHIP.offset)?)? }
         if design == 0 { return }
         tip_table(design, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)?
         group = tip(design, engine.equipment.EquipmentVariantDesign.DIVISION_NAMES_GROUP.now().offset)?

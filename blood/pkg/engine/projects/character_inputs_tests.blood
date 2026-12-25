@@ -20,15 +20,8 @@ priv fn put_character(mut made: engine.country.Made, at: u64, id: u32) {
 }
 /// A map of the game with one entry, or none when `entry` is 0.
 priv fn put_map(mut made: engine.country.Made, at: u64, head: u64, entry: u64) {
-    made.put_64(at, head)
-    made.put_64(at + 8, if entry == 0 { 0 } else { 1 })
-    for link in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] {
-        made.put_64(head + link, if entry == 0 { head } else { entry })
-        if entry != 0 { made.put_64(entry + link, head) }
-    }
-    // The colour and the flag that it is the head.
-    made.put_8(head + engine.memory.TreeNode.NIL.offset - 1, 1)
-    made.put_8(head + engine.memory.TreeNode.NIL.offset, 1)
+    let entries: Vec<u64> = if entry == 0 { [] } else { [entry] }
+    for (word_at, word) in engine.memory.made_row(at, head, entries) { made.put_64(word_at, word) }
 }
 priv fn put_pointers(mut made: engine.country.Made, at: u64, data: u64, pointers: [u64]) {
     made.put_list(at, data, pointers.len().to_u32())
@@ -131,14 +124,14 @@ test "every role and every operative is read in the order of the game's lists" {
     assert gone.name == .None && gone.codename == .None
 }
 
+/// A map as an occupant keeps it.
+priv fn roles_at(made: engine.country.Made, map: u64) -> [u8; 16] { engine.memory.Tree.of(map, made.bytes[map - made.base..]).words() }
 priv fn occupants_in(made: engine.country.Made) -> Vec<CharacterInputsOccupant> {
     let occupants: Vec<CharacterInputsOccupant> = []
     for (pointer, character) in [(FIRST_MAN, 11u32), (SECOND_MAN, 12), (THIRD_MAN, 13)] {
         let occupant = CharacterInputsOccupant { pointer, character, leaders: [0; 16], advisors: [0; 16], scientist: made.get_64(pointer + engine.equipment.Character.SCIENTIST.offset), operative: made.get_64(pointer + engine.equipment.Character.OPERATIVE.offset) }
-        for i in 0..16u64 {
-            occupant.leaders[i] = made.bytes[pointer + engine.equipment.Character.LEADER_MAP_HEAD.offset - made.base + i]
-            occupant.advisors[i] = made.bytes[pointer + engine.equipment.Character.ADVISOR_MAP_HEAD.offset - made.base + i]
-        }
+        occupant.leaders = roles_at(made, pointer + engine.equipment.Character.LEADER_MAP_HEAD.offset)
+        occupant.advisors = roles_at(made, pointer + engine.equipment.Character.ADVISOR_MAP_HEAD.offset)
         occupants.push(occupant)
     }
     occupants
@@ -171,7 +164,8 @@ test "characters read one by one give the same rows, and rows that the caller st
     assert fresh.tables.operatives == whole.tables.operatives
     assert fresh.tables.bytes == whole.tables.bytes
     // The roles themselves are gone from memory.
-    let gone = made.without(0x4000, 0x200).without(0x5000, 0x400)
+    let head = engine.memory.made_head(FIRST_MAN + engine.equipment.Character.LEADER_MAP_HEAD.offset, 0x4000)
+    let gone = made.without(0x4000, 0x200).without(0x5000, 0x400).without(head, 8)
     let carried = census_in(gone, occupants, whole.tables.traits[..2], whole.tables.trait_values)
     assert carried.traits == whole.traits
     assert role_rows(carried.tables) == role_rows(whole.tables)
@@ -206,16 +200,12 @@ test "an operative's name and codename are kept, and a codename that is none has
 /// A text in place, or elsewhere in memory when `heap` is an address.
 priv fn put_name(mut made: engine.country.Made, at: u64, text: [u8], heap: u64) {
     if heap == 0 {
-        made.put_64(at, 0)
-        made.put_64(at + 8, 0)
         made.put_text(at, text)
         return
     }
     made.put(heap, text)
     made.put_8(heap + text.len(), 0)
-    made.put_64(at, heap)
-    made.put_64(at + 16, text.len())
-    made.put_64(at + 24, std.num.max(text.len(), 31))
+    made.put(at, engine.memory.made_text(at, heap, text))
 }
 
 test "an operative that the caller has kept is stored as if it were read again" {
@@ -276,9 +266,13 @@ test "of two things that are broken the refusal names the one that the reader co
     // A trait of the first character cannot be read, nor the head of a map of the second: all heads of a page come first.
     let trait_gone = made.without(0x6000, 8)
     assert people_in(trait_gone).traits == .Unavailable("trait unreadable")
-    let both = people_in(trait_gone.without(0x4880, 8))
-    assert both.traits == .Unavailable("character role map sentinel unreadable")
-    assert both.operatives == .Rows(2)
+    let map = SECOND_MAN + engine.equipment.Character.LEADER_MAP_HEAD.offset
+    // The native game has the head in the character, which is read as a whole.
+    if engine.memory.made_head(map, 0x4880) != map {
+        let both = people_in(trait_gone.without(0x4880, 8))
+        assert both.traits == .Unavailable("character role map sentinel unreadable")
+        assert both.operatives == .Rows(2)
+    }
     // The first character is none, and the pointer to the second is missing: all pointers of a page come first.
     let none = made.with_64(FIRST_MAN, 1)
     assert people_in(none).traits == .Unavailable("character vtable or reference type mismatch")

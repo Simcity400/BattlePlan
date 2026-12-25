@@ -26,6 +26,9 @@ struct Options {
     /// `--out`, when it was given.
     output: Option<str>
     user: Option<str>
+    /// The native game's folder, and whether it goes on with the last save. Only on Linux, where `record` starts the game.
+    game: Option<str>
+    resumes: bool
     once: bool
     demands: recorder.session.Demands
 }
@@ -34,7 +37,9 @@ priv const COMPRESSION_REMOVED: str = "--compression was removed: recordings alw
 
 /// `usage` is what a wrong argument is answered with.
 fn Options.parse(command: str, args: [str], usage: str) -> Options fails { publish.Failed } {
-    let options = Options { output: .None, user: .None, once: false, demands: recorder.session.Demands.usual() }
+    // The game that `record` starts on Linux is the only one that it can record.
+    let starts_game = std.os.target() is .Linux
+    let options = Options { output: .None, user: .None, game: .None, resumes: false, once: starts_game, demands: recorder.session.Demands.usual() }
     let is_record = command == "record"
     let arguments = Arguments.of(args)
     while arguments.take() is .Some(option) {
@@ -50,6 +55,8 @@ fn Options.parse(command: str, args: [str], usage: str) -> Options fails { publi
                 options.demands.cache = .Some(folder)
             }
             "--user-dir" => options.user = .Some(arguments.value(usage)?)
+            "--game-dir" if starts_game => options.game = .Some(arguments.value(usage)?)
+            "--continue-last-save" if starts_game => options.resumes = true
             "--once" => options.once = true
             "--capture-mode" => fail failed(CAPTURE_MODE_REMOVED)
             "--compression" => fail failed(COMPRESSION_REMOVED)
@@ -91,10 +98,11 @@ fn allocation_fault(value: str) -> recorder.session.AllocationFault fails { publ
 
 /// What the commands are and take.
 fn usage(oracle_usage: str) -> str {
+    let own = if std.os.target() is .Linux { " [--game-dir <directory>] [--continue-last-save]" } else { "" }
     let commands: Vec<str> = [
         "BattlePlan command-line recorder"
         ""
-        "battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]"
+        "battleplan-cli dev record [--out <directory>]$own [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]"
         "battleplan-cli dev detach [--out <directory>]"
         "battleplan-cli dev refresh [--out <directory>]"
         "battleplan-cli dev finalize <session-directory> [--out <directory>]"

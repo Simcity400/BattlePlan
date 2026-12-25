@@ -15,10 +15,7 @@ priv const MARSHAL_TRAIT: u64 = 0x1_0000
 priv const MARSHAL_TEXTS: u64 = 0x1_3000
 
 priv fn put_short(mut made: engine.ship.MadeGame, at: u64, text: [u8]) {
-    for i in 0u64..32 { made.put_u8(at + i, 0) }
-    made.put_bytes(at, text)
-    made.put_u64(at + 16, text.len())
-    made.put_u64(at + 24, 15)
+    made.put_bytes(at, engine.memory.made_text(at, 0, text))
 }
 
 /// A battle in which B is committed and A waits against C. It has lasted a day on the attacker's side.

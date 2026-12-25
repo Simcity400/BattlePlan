@@ -47,7 +47,7 @@ test "tries come later each time, up to a longest" {
 
 test "what went wrong is told by its words, and only a try that never began is made again" {
     assert trouble("x withheld: the game build is unrecognised", false) == .UnknownBuild
-    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder
+    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder && trouble(LIBRARY_BUSY, false) == .AnotherRecorder
     assert trouble("recording completion is partial: a", false) == .Unfinished
     assert trouble("timed out; spool retained", true) == .Unfinished && trouble("timed out; spool retained", false) == .NotStarted
     assert trouble("Paradox user folder C:/u: gone", true) == .UserFolder && trouble("gone", true) == .Stopped
@@ -279,6 +279,29 @@ test "orders and news go over a line each, and lines of the log lie between them
     for own in [Order.Rest, .Promote, .Stop, .Decided, .Undecidable("x"), .GameSaved(GameSaved { campaign: "a", hour: 3 })] { assert order_in(order_line(own)) == .Some(own.clone()) }
 }
 
+test "a flag's name leads into the folder of flags and nowhere else" {
+    assert is_plain_key("GER") && is_plain_key("cosmetic/GER_fascism") && is_plain_key("Ö X")
+    for key in ["", "/GER", "GER/", "a//b", "../GER", "a/./b", "a/..", ".", "a\\b", "C:", "C:GER", "a\0"] { assert !is_plain_key(key) }
+}
+
+test "a flag is at most 128 pixels long" {
+    provide { sys.maths.C } {
+        let red: Vec<u8> = []
+        for _ in 0u64..300 * 200 { for own in [255u8, 0, 0, 255] { red.push(own) } }
+        let small = bounded(content.image.Rgba { width: 300, height: 200, pixels: red.clone() })
+        let pixels = std.enc.base64_decode_vec(small.pixels, .Standard)?
+        assert small.width == 128 && small.height == 85 && pixels.len() == 128 * 85 * 4 && pixels[0..4] == [255u8, 0, 0, 255]
+        for (width, height, wide, high) in [(82u32, 52u32, 82u32, 52u32), (256, 3, 128, 2), (5120, 1, 128, 1)] {
+            let own = bounded(content.image.Rgba { width, height, pixels: red[0..(width * height * 4).to_u64()].to_vec() })
+            assert own.width == wide && own.height == high
+        }
+        let whole = bounded(content.image.Rgba { width: 100, height: 1, pixels: red[0..400].to_vec() })
+        assert whole.width == 100 && whole.height == 1
+        let news = News.Flag(.Some(whole.clone()))
+        assert news_in("${news_line(news)[..news_line(news).len() - 1]}") == .Some(news.clone())
+    }
+}
+
 test "the names of map events are split and trimmed" {
     assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
 }
@@ -296,9 +319,3 @@ test "decisions that were lost are told" {
 }
 
 test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }
-
-test "a flag's name leads to no other folder" {
-    assert is_safe("GER") && is_safe("cosmetic/GER_fascism")
-    for key in ["", "/GER", "GER/", "../GER", "a/./b", "C:GER", "a\\b"] { assert !is_safe(key) }
-    assert shortened(82, 1.0) == 82 && shortened(256, 2.0) == 128 && shortened(1, 40.0) == 1 && shortened(3, 2.0) == 2
-}

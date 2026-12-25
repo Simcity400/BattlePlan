@@ -1,0 +1,8 @@
+AT(fake_division_revealed, 0x1c025ef, SAME)
+AT(railway_gun_overrun, 0x14172e0, SAME)
+AT(coast_bombarded, 0x1bface9, r13=r15)
+AT(general_captured, 0x145bf7e, SAME)
+AT(paratroopers_land, 0x1b166e3, SAME)
+AT(resistance_acts, 0x23a31c0, SAME)
+AT(building_hit_shown, 0x886cd0, SAME)
+AT(map_mode_refreshed, 0xc2f022, SAME)

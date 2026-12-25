@@ -104,10 +104,8 @@ priv fn read_program_head(pointer: u64) -> (ProgramRow, BuildingName) needs { en
 
 /// `header` is the text at `address`, which is the kind of building.
 priv fn building_name(address: u64, header: [u8]) -> BuildingName needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity { return refused("program building string header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("program building string header invalid")? }
+    let (source, length) = (place.source, place.length)
     if source == 0 { return refused("program building pointer invalid")? }
     if length > std.u64.MAX - source { return refused("program building address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("program building terminator unreadable or invalid")? }

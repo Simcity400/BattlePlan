@@ -152,7 +152,7 @@ test "goals, accounts and ledgers with a torn count ask for little memory" {
             assert std.perf.heap_bytes() - before < ROOM
         }
     }
-    let ledger = ledger_of(2).with_64(LEDGER_AT + CAPTURED_PROVINCES + 8, TORN.to_u64())
+    let ledger = ledger_of(2).with_64(LEDGER_AT + CAPTURED_PROVINCES + engine.memory.Tree.COUNT_AT, TORN.to_u64())
     provide { engine.memory.Memory.Recorded(ledger.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
         let output = WarRelationParticipationLedger.blank()
         let before = std.perf.heap_bytes()

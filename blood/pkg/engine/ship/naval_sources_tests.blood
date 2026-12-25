@@ -186,9 +186,9 @@ test "admiral: portraits and the traits of his character are as many as the game
 
 priv const TREE_TASK: u64 = 0x1000
 priv const TREE_HEAD: u64 = 0x1200
-priv const NAMES_HEAD: u64 = 0x1300
+/// Where its doctrines are.
+priv const TREE_AT: u64 = TREE_TASK + TaskForce.DOCTRINES.offset
 priv const NAMER: u64 = 0x1400
-priv const NAMED: u64 = 0x1500
 priv const TREE: u64 = 0x10000
 priv const WORDS: u64 = 0x50000
 /// A task force with `count` doctrines, whose tokens have empty names.
@@ -201,26 +201,16 @@ priv fn schooled(count: u64) -> MadeGame {
     made.put_program(exe.Rva { at: witness + 48 }, WORDS)
     made.put_program(exe.Rva { at: witness + 56 }, (count + 1) | ((count + 1) << 32))
     for site in DOCTRINE_GENERATORS { made.put_program(site, NAMER) }
-    made.put_program(MODIFIER_NAMES, NAMES_HEAD)
-    for i in 0..=count { made.put_u64(WORDS + i * 32 + 24, 15) }
-    for offset in [0x28u64, 0x48] { made.put_u64(NAMER + offset, 15) }
-    made.put_u64(NAMES_HEAD, NAMES_HEAD)
-    made.put_u64(NAMES_HEAD + 8, NAMES_HEAD)
-    made.put_u64(TREE_TASK + 0x640, TREE_HEAD)
-    made.put_u64(TREE_TASK + 0x648, count)
-    made.put_u64(TREE_HEAD, TREE)
-    made.put_u64(TREE_HEAD + 8, TREE)
-    made.put_u64(TREE_HEAD + 16, TREE + (count - 1) * 0x38)
-    made.put_u8(TREE_HEAD + 0x19, 1)
+    for i in 0..=count { made.put_bytes(WORDS + i * 32, engine.memory.empty_text(WORDS + i * 32)) }
+    for at in [NAMER + NameGenerator.PREFIX, NAMER + NameGenerator.SUFFIX] { made.put_bytes(at, engine.memory.empty_text(at)) }
+    put_names(mut made, [])
+    let nodes = [TREE + i * 0x38 for i in 0..count]
+    for (at, word) in engine.memory.made_row(TREE_AT, TREE_HEAD, nodes) { made.put_u64(at, word) }
     for i in 0..count {
-        let node = TREE + i * 0x38
-        made.put_u64(node, TREE_HEAD)
-        made.put_u64(node + 8, if i == 0 { TREE_HEAD } else { node - 0x38 })
-        made.put_u64(node + 16, if i + 1 == count { TREE_HEAD } else { node + 0x38 })
-        made.put_u32(node + 0x20, i.to_u32() + 1)
-        made.put_i32(node + 0x28, i.to_i32())
-        made.put_i32(node + 0x2c, i.to_i32() + 7)
-        made.put_u64(node + 0x30, 0x17f0)
+        made.put_u32(nodes[i] + DOCTRINE_SELECTOR.offset, i.to_u32() + 1)
+        made.put_i32(nodes[i] + DOCTRINE_WHOLE.offset, i.to_i32())
+        made.put_i32(nodes[i] + DOCTRINE_PART.offset, i.to_i32() + 7)
+        made.put_u64(nodes[i] + DOCTRINE_MODIFIER.offset, 0x17f0)
     }
     made
 }
@@ -248,7 +238,7 @@ test "doctrines: every one in its order with both its weights, and the tree must
             assert found[i].row.scope == 4 && found[i].row.index == i.to_u32() && found[i].row.selector == i.to_u32() + 1 && found[i].row.weights == [i.to_i64() + 7, i.to_i64()]
             assert found[i].accumulator == .Some(0x1800)
         }
-        made.put_u64(TREE_TASK + 0x648, count - 1)
+        made.put_u64(TREE_AT + engine.memory.Tree.COUNT_AT, count - 1)
         let short = sources_of(made)
         assert short is .Err(refused) && refused.why == "naval doctrine tree links or count invalid"
     }
@@ -256,13 +246,17 @@ test "doctrines: every one in its order with both its weights, and the tree must
 priv fn keys_for(made: MadeGame) -> Result<[u32; 2], engine.memory.Refused> {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try doctrine_keys(1) }
 }
+/// The word and the key of every modifier in the game's map of their names.
+priv fn names_in(made: MadeGame) -> Result<Vec<(u32, u32)>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let found: Vec<(u32, u32)> = []
+        try {
+            each_modifier_name { name => found.push((naval(name, ModifierName.TOKEN)?, naval(name, ModifierName.KEY)?)) }?
+            found
+        }
+    }
+}
 test "doctrines: a modifier is found by its name, which may be long, and a broken name says which" {
-    let circle = schooled(1)
-    circle.put_u64(NAMES_HEAD + 8, NAMED)
-    circle.put_u64(NAMED, NAMES_HEAD)
-    circle.put_u64(NAMED + 8, NAMED)
-    circle.put_u32(NAMED + 0x10, 1)
-    assert is_refused(keys_for(circle), "naval doctrine modifier dictionary link invalid")
     for length in [257u64, 4097, 5000] {
         let made = schooled(2)
         let heap = WORDS + 0x1000
@@ -276,12 +270,7 @@ test "doctrines: a modifier is found by its name, which may be long, and a broke
         made.put_long_text(NAMER + 0x10, heap + 0x2000, before)
         made.put_long_text(NAMER + 0x30, heap + 0x4000, behind)
         made.put_long_text(WORDS + 64, heap + 0x6000, whole)
-        made.put_u64(NAMES_HEAD, NAMED)
-        made.put_u64(NAMES_HEAD + 8, NAMED)
-        made.put_u64(NAMED, NAMES_HEAD)
-        made.put_u64(NAMED + 8, NAMES_HEAD)
-        made.put_u32(NAMED + 0x10, 2)
-        made.put_u32(NAMED + 0x14, 77)
+        put_names(mut made, [(2, 77)])
         assert keys_for(made) == .Ok([77, 77])
         for (at, why) in [
             (WORDS + 48, "naval doctrine token string invalid"), (heap + length, "naval doctrine token string invalid"), (heap + 256, "naval doctrine token string invalid")
@@ -361,16 +350,17 @@ priv fn summary_of(made: MadeGame) -> Result<[NavalCombatSummaryInputsModifier; 
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try summary_values(0x1000) }
 }
 
-/// A ring of damage by kind.
-priv fn ring(kinds: u64, stated: u64) -> MadeGame {
+/// A map of the damage by so many kinds, which says that it has `stated` nodes.
+priv fn damaged(kinds: u64, stated: u64) -> MadeGame {
     let made = MadeGame.new(0x2000)
-    made.put_u64(0x100 + 0x2b0, 0x1000)
-    made.put_u64(0x100 + 0x2b8, stated)
-    for i in 0..=kinds {
-        let node = 0x1000 + i * 0x20
-        made.put_u64(node, if i == kinds { 0x1000 } else { node + 0x20 })
-        made.put_u32(node + 0x10, i.to_u32())
-        made.put_i64(node + 0x18, i.to_i64() * -5)
+    let map = 0x100 + SIDE_DAMAGE_SOURCES.offset
+    let nodes = [0x1000 + i * 0x20 for i in 1u64..kinds + 1]
+    for (at, word) in engine.memory.made_hashed(map, 0x1000, nodes) { made.put_u64(at, word) }
+    made.put_u64(engine.memory.made_hashed_count(map), stated)
+    for i in 1u64..kinds + 1 {
+        let source = 0x1000 + i * 0x20 + engine.memory.HashedMap.PAYLOAD
+        made.put_u32(source + DamageSource.KIND.offset, i.to_u32())
+        made.put_i64(source + DamageSource.DAMAGE.offset, i.to_i64() * -5)
     }
     made
 }
@@ -379,14 +369,14 @@ priv fn damage_of(made: MadeGame) -> (Result<[u64; 2], engine.memory.Refused>, V
     let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try push_damage_sources(0x100, mut to) }
     (move read, move to)
 }
-test "damage by kind: the game's order, and a ring that is longer, shorter or closed too early is refused" {
-    let (read, found) = damage_of(ring(3, 3))
+test "damage by kind: the game's order, and a map that is longer, shorter or closed too early is refused" {
+    let (read, found) = damage_of(damaged(3, 3))
     assert read == .Ok([0, 3]) && found == [(1u32, -5i64), (2, -10), (3, -15)].to_vec()
-    let (short, _) = damage_of(ring(3, 2))
+    let (short, _) = damage_of(damaged(3, 2))
     assert is_refused(short, "naval damage source list exceeds native count")
-    let (long, _) = damage_of(ring(3, 4))
+    let (long, _) = damage_of(damaged(3, 4))
     assert is_refused(long, "naval damage source list ended early")
-    let circle = ring(3, 1 << 40)
+    let circle = damaged(3, 1 << 40)
     circle.put_u64(0x1060, 0x1040)
     let (endless, _) = damage_of(circle)
     assert is_refused(endless, "naval damage source list exceeds native count")

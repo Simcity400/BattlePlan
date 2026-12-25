@@ -1,0 +1,45 @@
+namespace tray.state
+
+/// The recorder behind a panel and a pipe. Two programs give a layer of it:
+///
+/// - Windows: `tray.program`, over `recorder.session` in the same program.
+/// - Linux: LX10 for the panel, over the pipe of the recorder that runs beside the game; LX9 in that recorder, if it answers with `tray.answers`.
+///
+/// Any task may ask at any time, so a layer makes its own locks (`let last: Mutex<Snapshot> = ..` in it); the compiler refuses one that is lent a `Mutex`. What such a layer shares with the
+/// thread that records lies in a service of its own that both need.
+///
+/// **None of it belongs in a frame**, and none on the task that draws: `tray.panel.run` calls it on a task of its own. Costs: `snapshot` a copy
+/// under a lock, 1 us; what takes a `limit` waits that long; `recordings` opens each recording that is new or has changed, the others cost
+/// a look at the folder; the rest a small file or two. `settings`, `change` and `choose` may wait for the lock of a file.
+pub shareable service Recorder {
+    fn snapshot() -> Snapshot
+    /// Records the campaign that is loaded, or the next one. Nothing when it records already.
+    fn begin()
+    /// The same, and waits until a campaign is being recorded or it failed, at most so many nanoseconds. Nothing: the time was over.
+    fn begin_within(limit: u64) -> Option<Snapshot>
+    /// No more tries to connect to this game, until somebody asks again.
+    fn stop_trying()
+    /// Ends the session with this key, and refuses when it is another one by now or it is being saved already.
+    fn stop(discard: bool, session_key: u64) fails { Fault }
+    /// The same, and waits for how it ended. Nothing: the time was over.
+    fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<Snapshot> fails { Fault }
+    /// The questions up to this one (`Prompt.id`) are answered with no.
+    fn cancel(prompt: u64)
+    fn settings() -> SettingsView fails { Fault }
+    /// The rest of them when `settings` was refused.
+    fn remains() -> Remains
+    fn change(patch: SettingsPatch) -> SettingsView fails { Fault }
+    /// Refused for a folder that isn't there, and wherever `Can.changes_folders` is false.
+    fn choose(which: ChosenFolder, folder: str) -> SettingsView fails { Fault }
+    /// `is_open`: somebody looks at the list, so names are worked out for what has none; they come with a later list. `visit` counts how often it was opened.
+    fn recordings(visit: u64, is_open: bool) -> Recordings fails { Fault }
+    /// What waits to be saved, for the pipe.
+    fn waiting() -> Vec<Waited>
+    /// Saves or discards hours that wait. Answers why its country is called by its tag, if it is.
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { Fault }
+    fn open(what: Opens) fails { Fault }
+    /// Starts the game with the recorder in it. Only asked where `Can.launches` says so.
+    fn launch(resumes: bool) fails { Fault }
+    /// Looks for a newer version, fetches it or installs it. Nothing after `Install`: the program leaves. Only asked where `Can.updates` says so.
+    fn renew(action: update.Action) -> Option<update.State> fails { Fault }
+}

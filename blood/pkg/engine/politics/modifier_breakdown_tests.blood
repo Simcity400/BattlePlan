@@ -13,15 +13,6 @@ fn Trees.new() -> Trees {
     made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, table)
     Trees { made }
 }
-fn Trees.name(mut trees: Trees, at: u64, name: [u8]) {
-    if name.len() <= 15 { trees.made.put_text(at, name) } else {
-        let heap = trees.made.alloc(name.len() + 1)
-        trees.made.put(heap, name)
-        trees.made.put_64(at, heap)
-        trees.made.put_64(at + 16, name.len())
-        trees.made.put_64(at + 24, name.len())
-    }
-}
 fn Trees.pointers(mut trees: Trees, at: u64, values: [u64]) {
     let data = trees.made.alloc(values.len() * 8)
     for i in 0..values.len() { trees.made.put_64(data + i * 8, values[i]) }
@@ -37,7 +28,7 @@ fn Trees.node(mut trees: Trees, at: u64, name: [u8], values: [(u32, i64)], child
     trees.made.put_list(at, entries, values.len().to_u32())
     let links: Vec<u64> = [child - 0x10 for child in children]
     trees.pointers(at + NODE_CHILDREN, links)
-    trees.name(at + NODE_DISPLAY, name)
+    put_name(mut trees.made, at + NODE_DISPLAY, name)
 }
 priv fn label(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 
@@ -198,13 +189,13 @@ test "a balance names its cached values after its sources, in their order" {
     let empty = trees.made.alloc(0x200)
     let tooltip = trees.made.alloc(0x200)
     trees.node(source + 0x10, label("stored"), [(daily, 999)], [])
-    trees.name(source + engine.parts.StaticModifier.NAME.offset, label("static_key"))
+    put_name(mut trees.made, source + engine.parts.StaticModifier.NAME.offset, label("static_key"))
     trees.node(empty + 0x10, [], [], [])
-    trees.name(empty + engine.parts.StaticModifier.NAME.offset, label("empty_key"))
+    put_name(mut trees.made, empty + engine.parts.StaticModifier.NAME.offset, label("empty_key"))
     trees.node(tooltip + 0x10, [], [], [])
-    trees.made.put_i32(tooltip + 0x88, 1)
-    trees.made.put_i32(empty + 0x88, -1)
-    trees.name(tooltip + engine.parts.StaticModifier.NAME.offset, label("tooltip_key"))
+    trees.made.put_i32(tooltip + BalanceSource.TOOLTIP_COUNT.offset, 1)
+    trees.made.put_i32(empty + BalanceSource.TOOLTIP_COUNT.offset, -1)
+    put_name(mut trees.made, tooltip + engine.parts.StaticModifier.NAME.offset, label("tooltip_key"))
     let children: Vec<u64> = []
     for i in 0i64..3 {
         let child = trees.made.alloc(0x200)

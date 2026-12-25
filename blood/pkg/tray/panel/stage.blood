@@ -1,0 +1,246 @@
+/// The card that draws the panel, with everything of the panel on it: the letters, the sign, the flags, and the window it is shown in.
+namespace tray.panel
+
+/// A picture on the card that shapes name by its number.
+priv struct Shown { number: u64, flag: Option<tray.state.FlagId>, texture: wgpu.Texture, view: wgpu.TextureView }
+
+linear struct Stage {
+    card: wgpu.Card
+    ring: wgpu.Ring
+    frame: draw.Frame
+    store: draw.card.Store
+    press: draw.shapes.Press
+    /// One, but where the panel goes into a file.
+    surfaces: Vec<wgpu.Surface>
+    /// One, once the window has a size.
+    pictures: Vec<draw.card.Picture>
+    size: window.Size
+    format: wgpu.TextureFormat
+    present: wgpu.PresentMode
+    shown: Vec<Shown>
+    sign: Option<(tray.state.Light, u32, bool)>
+}
+
+priv fn window_of(native: window.Native) -> wgpu.Window {
+    match native {
+        .Windows { instance, window: own } => .Windows { instance, window: own }
+        .X11 { display, window: own } => .X11 { display, window: own }
+        .Wayland { display, surface } => .Wayland { display, surface }
+    }
+}
+/// What Windows calls the card that its processor draws, in every language.
+priv const SOFTWARE_CARD: str = "Basic Render"
+/// The cards to try, one after the other. On Windows the processor draws the panel, as in the Rust app (ADR 0802): a game that holds the graphics card can't stall it then, and no driver
+/// is loaded for it. Where there is no such card, as under Proton, it is the one with the lowest power.
+priv fn cards() -> Vec<wgpu.CardAsk> {
+    let asks: Vec<wgpu.CardAsk> = []
+    if std.os.target() is .Windows {
+        asks.push(wgpu.CardAsk { adapter: SOFTWARE_CARD, backends: .Some(wgpu.Backends.DX12), power: .Low })
+        asks.push(wgpu.CardAsk { backends: .Some(wgpu.Backends.DX12), power: .Low })
+        asks.push(wgpu.CardAsk { backends: .Some(wgpu.Backends.DX12 | wgpu.Backends.VULKAN), power: .Low })
+    } else { asks.push(wgpu.CardAsk { power: .Low }) }
+    asks
+}
+fn Stage.open(native: window.Native) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let last = wgpu.CardFault { why: "No graphics adapter can draw the panel" }
+    for ask in cards() {
+        match move (try Stage.open_on(ask, native)) {
+            .Ok(stage) => return stage
+            .Err(fault) => last = fault
+        }
+    }
+    fail last
+}
+priv fn Stage.open_on(ask: wgpu.CardAsk, native: window.Native) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (card, surface) = wgpu.Card.open_for(ask, window_of(native))?
+    let offer = try surface.offer(card)
+    let format: Option<wgpu.TextureFormat> = if offer is .Ok(own) { own.format() } else { .None }
+    // Without the beat of the screen: the task that shows the panel has the icon too, and waits for nobody.
+    let present: wgpu.PresentMode = if offer is .Ok(own) { own.present(false) } else { .Fifo }
+    let surfaces = Vec.new_linear<wgpu.Surface>()
+    surfaces.push_linear(move surface)
+    let .Some(own) = format else {
+        Vec.drain_with(move surfaces) { move one => one.close() }
+        card.close()
+        fail wgpu.CardFault { why: "The graphics card can\u{2019}t draw in this window." }
+    }
+    Stage.with(move card, move surfaces, own, present)?
+}
+/// Without a window.
+fn Stage.open_apart(ask: wgpu.CardAsk) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let card = wgpu.Card.open(ask)?
+    Stage.with(move card, Vec.new_linear<wgpu.Surface>(), .Bgra8Unorm, .Fifo)?
+}
+priv fn Stage.with(move card: wgpu.Card, move surfaces: Vec<wgpu.Surface>, format: wgpu.TextureFormat, present: wgpu.PresentMode) -> Stage needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let store = try draw.card.Store.open(card, format)
+    match move store {
+        .Err(fault) => {
+            Vec.drain_with(move surfaces) { move one => one.close() }
+            card.close()
+            fail fault
+        }
+        .Ok(own) => {
+            let press = try draw.shapes.Press.open(card, format, true)
+            match move press {
+                .Err(fault) => {
+                    own.close()
+                    Vec.drain_with(move surfaces) { move one => one.close() }
+                    card.close()
+                    fail fault
+                }
+                .Ok(pressing) => Stage { card, ring: wgpu.Ring.new(), frame: draw.Frame.new(), store: own, press: pressing, surfaces, pictures: Vec.new_linear<draw.card.Picture>(), size: window.Size { width: 0, height: 0 }, format, present, shown: [], sign: .None }
+            }
+        }
+    }
+}
+fn Stage.close(move stage: Stage) needs { wgpu.Gpu } {
+    let Stage { card, ring, frame, store, press, surfaces, pictures, shown, .. } = move stage
+    for one in shown {
+        one.view.release()
+        one.texture.release()
+    }
+    frame.close(mut ring)
+    Vec.drain_with(move pictures) { move picture => picture.close() }
+    press.close()
+    store.close()
+    ring.close()
+    Vec.drain_with(move surfaces) { move one => one.close() }
+    card.close()
+}
+
+/// Makes the picture as large as the window.
+fn Stage.fit(mut stage: Stage, size: window.Size) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let wanted = window.Size { width: std.num.max(size.width, 1), height: std.num.max(size.height, 1) }
+    if wanted == stage.size { return }
+    let gone = std.mem.replace(mut stage.pictures, Vec.new_linear<draw.card.Picture>())
+    Vec.drain_with(move gone) { move picture => picture.close() }
+    let picture = draw.card.Picture.open(stage.card, stage.store, wanted.width, wanted.height)?
+    stage.pictures.push_linear(move picture)
+    stage.size = wanted
+    stage.configure()?
+}
+priv fn Stage.configure(mut stage: Stage) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if stage.surfaces.is_empty() { return }
+    let ask = wgpu.SurfaceAsk { width: stage.size.width, height: stage.size.height, format: stage.format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST, present: stage.present, latency: 1 }
+    stage.surfaces[0].configure(stage.card, ask)?
+}
+
+/// Puts pixels on the card under a number. What was there under it goes.
+priv fn Stage.put(mut stage: Stage, number: u64, flag: Option<tray.state.FlagId>, width: u32, height: u32, pixels: [u8]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    stage.forget(number)
+    let size = wgpu.Extent { width, height }
+    let texture = stage.card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    let view = stage.card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    stage.card.write_texture(wgpu.Texels.of(texture), pixels, width * 4, height, size)?
+    stage.press.show(stage.card, number, view)?
+    stage.shown.push(Shown { number, flag, texture, view })
+}
+priv fn Stage.forget(mut stage: Stage, number: u64) needs { wgpu.Gpu } {
+    for i in 0..stage.shown.len() {
+        if stage.shown[i].number != number { continue }
+        stage.press.forget(number)
+        stage.shown[i].view.release()
+        stage.shown[i].texture.release()
+        stage.shown.swap(i, stage.shown.len() - 1)
+        stage.shown.truncate(stage.shown.len() - 1)
+        return
+    }
+}
+/// Colours are multiplied by their opacity, as shapes want them.
+priv fn multiplied(pixels: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(pixels.len())
+    for at in 0..pixels.len() / 4 { for part in draw.shapes.Ink.from_rgba(draw.marks.Rgba.of(pixels[at * 4], pixels[at * 4 + 1], pixels[at * 4 + 2], pixels[at * 4 + 3])).parts() { out.push(part) } }
+    out
+}
+priv const LEAST_SIGN: f32 = 16.0f32
+/// The sign in the title bar, drawn when it is another.
+fn Stage.take_sign(mut stage: Stage, light: tray.state.Light, scale: f32, is_dark: bool) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } {
+    let side = (SIGN * scale).round().max(LEAST_SIGN).to_u32()
+    if stage.sign == .Some((light, side, is_dark)) { return }
+    stage.put(SIGN_PICTURE, .None, side, side, multiplied(light.pixels(side, is_dark)))?
+    stage.sign = .Some((light, side, is_dark))
+}
+/// A flag at the size it is shown in, fitted once.
+fn Stage.take_flag(mut stage: Stage, flags: [tray.state.Flag], wanted: (tray.state.FlagId, u32, u32)) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let number = picture_number(wanted.0, wanted.1, wanted.2)
+    if stage.shown.any({ one => one.number == number }) { return }
+    for flag in flags {
+        if flag.id != wanted.0 { continue }
+        let whole = content.image.Rgba { width: flag.width, height: flag.height, pixels: flag.pixels.clone() }
+        let fitted = content.image.resample(whole, wanted.1, wanted.2)
+        stage.put(number, .Some(flag.id), fitted.width, fitted.height, multiplied(fitted.pixels))?
+        return
+    }
+}
+/// Gives back the pictures of all flags but these.
+fn Stage.keep_flags(mut stage: Stage, named: Vec<tray.state.FlagId>) needs { wgpu.Gpu } {
+    let gone: Vec<u64> = []
+    for one in stage.shown { if one.flag is .Some(own) { if !named.contains(own) { gone.push(one.number) } } }
+    for number in gone { stage.forget(number) }
+}
+
+/// False: the letters in what was painted are gone.
+priv fn paint_on(mut picture: draw.card.Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: draw.card.Store, mut press: draw.shapes.Press, mut letters: draw.shapes.Letters, with: draw.card.Drawing, whole: draw.Area, painted: [draw.shapes.Painted], above: [draw.shapes.Painted]) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
+    try {
+        let _ = picture.draw(card, mut ring, mut frame, mut store, with, [.Other { number: 1, area: whole }], [draw.card.News { number: 1, area: whole }]) { _number, card, mut ring, mut frame => {
+            for own in painted { press.draw(card, mut ring, mut frame, mut letters, own)? }
+            for own in above { press.draw(card, mut ring, mut frame, mut letters, own)? }
+        } }?
+        true
+    } catch {
+        draw.shapes.Outdated {} => false
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+}
+/// What came of drawing.
+@derive(Copy, Eq)
+enum Drawn {
+    Shown
+    /// The window took no picture this time, so it is to be drawn once more.
+    Again
+    /// The letters in what was painted are gone, and it has to be laid out anew.
+    Outdated
+}
+/// Draws what was painted, the lowest first, and shows it in the window.
+fn Stage.draw(mut stage: Stage, mut letters: draw.shapes.Letters, painted: [draw.shapes.Painted], above: [draw.shapes.Painted], ground: draw.shapes.Ink) -> Drawn needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
+    let whole = draw.Area.of(0, 0, stage.size.width, stage.size.height)
+    let parts = ground.parts()
+    let with = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.of(parts[0], parts[1], parts[2], 255)), glass: false, clock: 0.0 }
+    if !paint_on(mut stage.pictures[0], stage.card, mut stage.ring, mut stage.frame, mut stage.store, mut stage.press, mut letters, with, whole, painted, above)? { return .Outdated }
+    if stage.surfaces.is_empty() {
+        let _ = stage.frame.send(mut stage.card, mut stage.ring)?
+        return .Shown
+    }
+    // A window that was resized or moved to another screen is set up anew, once.
+    for _ in 0..2u64 {
+        match stage.surfaces[0].acquire(stage.card)? {
+            .Ready { texture, stale } => {
+                stage.pictures[0].show(stage.card, mut stage.frame, texture)
+                let sent = try stage.frame.send(mut stage.card, mut stage.ring)
+                let presented = if sent.is_ok() { try stage.surfaces[0].present(stage.card) } else { Result<(), wgpu.CardFault>.Ok(()) }
+                texture.release()
+                if sent is .Err(fault) { fail fault.clone() }
+                if presented is .Err(fault) { fail fault.clone() }
+                if stale { stage.configure()? }
+                return .Shown
+            }
+            .Outdated | .Lost => stage.configure()?
+            .Timeout => {
+                let _ = stage.frame.send(mut stage.card, mut stage.ring)?
+                return .Again
+            }
+            // Nobody sees the window. The desk tells when it has to be drawn.
+            .Occluded => {
+                let _ = stage.frame.send(mut stage.card, mut stage.ring)?
+                return .Shown
+            }
+        }
+    }
+    let _ = stage.frame.send(mut stage.card, mut stage.ring)?
+    .Again
+}
+/// The pixels of the picture, row by row. Waits for the card.
+fn Stage.read(mut stage: Stage) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = stage.pictures[0].target().texture
+    stage.card.read_texture(texture, stage.format, stage.size.width, stage.size.height)?
+}

@@ -1,0 +1,34 @@
+/// The map of the names of modifiers as the Windows game builds it, for the tests of both games, and what holds only for
+/// that one. `modifier_names_tests.linux` has the same names for the native game.
+namespace engine.ship
+
+/// Where `put_names` puts the head and the nodes.
+priv const NAMES_HEAD: u64 = 0x1300
+priv const NAMED: u64 = 0x1500
+
+/// Builds the map: each name is a word and the key of its modifier, in nodes of 0x20 bytes from `NAMED` on.
+priv fn put_names(mut made: MadeGame, names: [(u32, u32)]) {
+    let nodes = [NAMED + i * 0x20 for i in 0..names.len()]
+    // The map itself lies behind its head, where nobody reads it: the program has the pointer that the site is.
+    for (at, word) in engine.memory.made_hashed(NAMES_HEAD + 0x10, NAMES_HEAD, nodes) { made.put_u64(at, word) }
+    made.put_program(MODIFIER_NAMES, NAMES_HEAD)
+    for i in 0..names.len() {
+        let name = nodes[i] + engine.memory.HashedMap.PAYLOAD
+        made.put_u32(name + ModifierName.TOKEN.offset, names[i].0)
+        made.put_u32(name + ModifierName.KEY.offset, names[i].1)
+    }
+}
+
+test "names of modifiers: a node of the Windows game leads back to the one it was reached from" {
+    let made = MadeGame.new(0x2000)
+    put_names(mut made, [(1, 71), (2, 72)])
+    assert names_in(made) == .Ok([(2u32, 72u32), (1, 71)].to_vec())
+    // The first of the two is met last.
+    for (at, node) in [(NAMED, NAMED), (NAMED + NameNode.NEXT.offset, NAMED), (NAMES_HEAD, NAMED + 0x20), (NAMES_HEAD + NameNode.NEXT.offset, NAMED)] {
+        let broken = made.clone()
+        broken.put_u64(at, node)
+        assert is_refused(names_in(broken), BROKEN_NAMES)
+    }
+    made.put_program(MODIFIER_NAMES, 0)
+    assert is_refused(names_in(made), "null naval object pointer")
+}

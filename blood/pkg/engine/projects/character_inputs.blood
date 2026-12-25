@@ -112,9 +112,14 @@ priv fn occupant_of(copies: engine.memory.Gathered<engine.equipment.Character>, 
         scientist: copies.get(row, engine.equipment.Character.SCIENTIST) ?? 0
         operative: copies.get(row, engine.equipment.Character.OPERATIVE) ?? 0
     }
-    if copies.bytes(row, engine.equipment.Character.LEADER_MAP_HEAD.offset, 16) is .Some(header) { sys.bytes.copy(mut occupant.leaders, header) }
-    if copies.bytes(row, engine.equipment.Character.ADVISOR_MAP_HEAD.offset, 16) is .Some(header) { sys.bytes.copy(mut occupant.advisors, header) }
+    occupant.leaders = map_words(copies, row, engine.equipment.Character.LEADER_MAP_HEAD.offset)
+    occupant.advisors = map_words(copies, row, engine.equipment.Character.ADVISOR_MAP_HEAD.offset)
     occupant
+}
+/// The head and the count of a character's map, as `Tree.words` gives them.
+priv fn map_words(copies: engine.memory.Gathered<engine.equipment.Character>, row: u64, at: u64) -> [u8; 16] {
+    let .Some(header) = copies.bytes(row, at, engine.memory.Tree.HEADER) else { return [0; 16] }
+    engine.memory.Tree.of(copies.object(row).address.wrapping_add(at), header).words()
 }
 
 /// Reads characters one after the other, for whoever has a list of them and may still have the rows of some.
@@ -147,7 +152,7 @@ priv fn CensusWalk.refuse_operatives(mut walk: CensusWalk, why: str) { if walk.o
 
 /// The head nodes of a character's two maps, of each the bytes that a cursor starts with.
 @derive(Copy)
-pub struct RoleHeads { priv leaders: [u8; 26], priv advisors: [u8; 26] }
+pub struct RoleHeads { priv leaders: [u8; 32], priv advisors: [u8; 32] }
 
 /// Copies the head nodes of these characters' maps, for `roles`. When one of them is missing, the table of traits has
 /// failed before any trait of these characters is read.
@@ -157,10 +162,10 @@ pub fn CensusWalk.role_heads(mut walk: CensusWalk, occupants: [CharacterInputsOc
         let read = try push_role_heads(occupants, mut heads)
         if read is .Err(refusal) { walk.refuse_traits(refusal.why) }
     }
-    while heads.len() < occupants.len() { heads.push(RoleHeads { leaders: [0; 26], advisors: [0; 26] }) }
+    while heads.len() < occupants.len() { heads.push(RoleHeads { leaders: [0; 32], advisors: [0; 32] }) }
     heads
 }
-priv const HEAD_NODE: engine.memory.Shape<engine.memory.TreeNode> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 26 }])
+priv const HEAD_NODE: engine.memory.Shape<engine.memory.TreeNode> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: engine.memory.TreeLinks.LENGTH }])
 priv fn push_role_heads(occupants: [CharacterInputsOccupant], mut heads: Vec<RoleHeads>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let nodes: Vec<u64> = []
     for occupant in occupants {
@@ -169,11 +174,11 @@ priv fn push_role_heads(occupants: [CharacterInputsOccupant], mut heads: Vec<Rol
     }
     let copies = engine.memory.gather(move nodes, HEAD_NODE)
     for i in 0..occupants.len() {
-        let own = RoleHeads { leaders: [0; 26], advisors: [0; 26] }
-        let .Some(leaders) = copies.bytes(i * 2, 0, 26) else { return refused("character role map sentinel unreadable")? }
-        let .Some(advisors) = copies.bytes(i * 2 + 1, 0, 26) else { return refused("character role map sentinel unreadable")? }
-        sys.bytes.copy(mut own.leaders, leaders)
-        sys.bytes.copy(mut own.advisors, advisors)
+        let own = RoleHeads { leaders: [0; 32], advisors: [0; 32] }
+        let .Some(leaders) = copies.bytes(i * 2, 0, engine.memory.TreeLinks.LENGTH) else { return refused("character role map sentinel unreadable")? }
+        let .Some(advisors) = copies.bytes(i * 2 + 1, 0, engine.memory.TreeLinks.LENGTH) else { return refused("character role map sentinel unreadable")? }
+        sys.bytes.copy(mut own.leaders[..engine.memory.TreeLinks.LENGTH], leaders)
+        sys.bytes.copy(mut own.advisors[..engine.memory.TreeLinks.LENGTH], advisors)
         heads.push(own)
     }
 }

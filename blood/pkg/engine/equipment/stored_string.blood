@@ -17,26 +17,34 @@ pub fn StoredString.read_whole(at: u64) -> StoredString needs { engine.memory.Ga
 pub fn StoredString.from_whole_header(at: u64, header: [u8; 32]) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { stored(at, .Some(header))? }
 
 priv fn stored(at: u64, header: Option<[u8; 32]>) -> StoredString needs { engine.memory.Memory } fails { game.values.raids.operands.NameReadError } {
-    let length = stored_word(at, header, engine.memory.Text.LENGTH.offset)?
-    let capacity = stored_word(at, header, engine.memory.Text.CAPACITY.offset)?
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail .Header }
-    let source = at
+    let whole = header ?? [0; 32]
+    let place = if header.is_some() { engine.memory.TextPlace.of(at, whole) } else { stored_parts(at)? }
+    let .Some(found) = place else { fail .Header }
+    let (source, length) = (found.source, found.length)
     let inline: Option<[u8; 16]> = .None
-    if capacity != engine.memory.Text.INLINE_CAPACITY { source = stored_word(at, header, 0)? }
-    else if header is .Some(whole) {
+    if found.is_inline && header.is_some() {
         let own: [u8; 16] = [0; 16]
-        sys.bytes.copy(mut own, whole[..16])
+        sys.bytes.copy(mut own, found.held(whole))
         inline = .Some(own)
     }
     if source == 0 { fail .NullPointer }
     if length == std.u64.MAX || plus(source, length + 1).is_none() { fail .Overflow }
     StoredString { len: length, source, inline }
 }
-priv fn stored_word(at: u64, header: Option<[u8; 32]>, offset: u64) -> u64 needs { engine.memory.Memory } fails { game.values.raids.operands.NameReadError } {
-    if header is .Some(whole) { return std.bytes.load_u64_le(whole, offset) }
-    let word: Option<u64> = if at == 0 { .None } else { engine.memory.read<u64>(at.wrapping_add(offset)) }
-    let .Some(found) = word else { fail .Unreadable }
-    found
+priv const NO_PART: str = "unreadable"
+priv const NO_TEXT: str = "header"
+priv const PARTS: engine.memory.TextFaults = engine.memory.TextFaults { length: NO_PART, capacity: NO_PART, layout: NO_TEXT, pointer: NO_PART }
+/// Where the text lies by its parts, `.None` when they cannot be a text.
+priv fn stored_parts(at: u64) -> Option<engine.memory.TextPlace> needs { engine.memory.Memory } fails { game.values.raids.operands.NameReadError } {
+    if at == 0 { fail .Unreadable }
+    let read = try engine.memory.TextPlace.read(at, PARTS)
+    match read {
+        .Ok(place) => .Some(place)
+        .Err(refused) => {
+            if refused.why != NO_TEXT { fail .Unreadable }
+            .None
+        }
+    }
 }
 
 pub fn StoredString.source(string: StoredString) -> u64 { string.source }

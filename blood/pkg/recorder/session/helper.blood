@@ -62,6 +62,8 @@ fn Inbox.wait(inbox: Inbox) -> Option<Order> needs { std.sys.Stdio } {
 ///
 ///     if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
 pub fn help(_args: [str]) -> u8 needs { Helping } {
+    // Whoever signs out ends every program, but the recorder has something to save, and says so when nothing is left to do.
+    if std.os.target() is .Linux { let _ = Native.stay() }
     let inbox = Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new() }
     scope {
         let reads = fork { inbox.read() }
@@ -107,7 +109,7 @@ priv fn serve(inbox: Inbox) needs { Helping } {
                 stacks.keep(asked.waiting, asked.installation)
                 tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
             }
-            .Flag(asked) => tell(match (try read_flag(asked)) { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            .Flag(asked) => tell(match (try stacks.flag(asked)) { .Ok(found) => News.Flag(found.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Treat(asked) => tell(.Treated(treat_one(asked, inbox.stop)))
             // Late words for a session that is over.
             .Look(_) | .GameSaved(_) | .SetAside(_) | .Promote | .Rest | .Decided | .Undecidable(_) | .Stop => ()
