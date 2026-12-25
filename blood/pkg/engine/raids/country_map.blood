@@ -1,0 +1,90 @@
+/// The map of a country's regions in `map_air_country_region_modifier.blood` as the Windows game builds it: a chain of all
+/// nodes, and buckets of which each knows its first and its last node. `country_map.linux` is that of the native Linux game.
+namespace engine.raids
+
+/// Inside the map: the list's end, its size, the buckets, the mask and how many buckets there are.
+priv const MAP_SENTINEL: u64 = 0x08
+priv const MAP_SIZE: u64 = 0x10
+priv const MAP_BUCKETS: u64 = 0x18
+priv const MAP_MASK: u64 = 0x30
+priv const MAP_BUCKET_COUNT: u64 = 0x38
+priv const MAP_BYTES: u64 = 0x40
+/// Inside a node: the one before, the next one, the region and the object.
+priv const NODE_NEXT: u64 = 0x08
+priv const NODE_KEY: u64 = 0x10
+priv const NODE_VALUE: u64 = 0x18
+priv const NODE_BYTES: u64 = 0x20
+
+@derive(Copy, Eq)
+pub struct CountryMap { priv sentinel: u64, priv size: u64, priv buckets: u64, priv mask: u64 }
+
+pub fn MapAirCountryRegionModifier.country_map(country: u64) -> CountryMap needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = bytes_at(area_map_of(country)?, MAP_BYTES, NO_MAP)?
+    let map = CountryMap { sentinel: u64_in(header, MAP_SENTINEL), size: u64_in(header, MAP_SIZE), buckets: u64_in(header, MAP_BUCKETS), mask: u64_in(header, MAP_MASK) }
+    let count = u64_in(header, MAP_BUCKET_COUNT)
+    if map.sentinel == 0 || map.buckets == 0 || count == 0 || count.popcount() != 1 || map.mask != count - 1 { return refused("air modifier map header invalid")? }
+    let links = bytes_at(map.sentinel, 16, "air modifier map sentinel unreadable")?
+    let (last, first) = (u64_in(links, 0), u64_in(links, 8))
+    let is_sound = if map.size == 0 { last == map.sentinel && first == map.sentinel } else { last != 0 && first != 0 }
+    if !is_sound { return refused("air modifier map sentinel invalid")? }
+    map
+}
+
+/// Calls `each` with the address and the number of every region and what the country has there.
+pub fn CountryMap.visit(map: CountryMap, each: (u64, u32, MapAirCountryRegionModifierRegion) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let current = some(engine.memory.read<u64>(plus(map.sentinel, NODE_NEXT, "air modifier sentinel overflow")?), "air modifier sentinel unreadable")?
+    let previous = map.sentinel
+    for _ in 0..map.size {
+        if current == 0 || current == map.sentinel { return refused(ENDED)? }
+        let node = bytes_at(current, NODE_BYTES, NO_NODE)?
+        if u64_in(node, 0) != previous { return refused("air modifier list backlink invalid")? }
+        let key = u64_in(node, NODE_KEY)
+        let id = some(engine.world.StrategicRegion.id(key)?, NO_KEY)?
+        let value = u64_in(node, NODE_VALUE)
+        each(key, id, checked_area(value)?)?
+        previous = current
+        current = u64_in(node, NODE_NEXT)
+    }
+    if current != map.sentinel { return refused(TOO_LONG)? }
+}
+
+/// What the country has over the region at an address, `.None` for nothing.
+pub fn CountryMap.area(map: CountryMap, area: u64) -> Option<MapAirCountryRegionModifierRegion> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_area(area)?
+    let index = area_hash(area) & map.mask
+    let overflow = "air modifier bucket address overflow"
+    if index > std.u64.MAX / 16 { return refused(overflow)? }
+    let bucket = bytes_at(plus(map.buckets, index * 16, overflow)?, 16, "air modifier bucket unreadable")?
+    let (last, first) = (u64_in(bucket, 0), u64_in(bucket, 8))
+    if first == map.sentinel && last == map.sentinel { return .None }
+    if map.size == 0 || first == 0 || last == 0 || first == map.sentinel || last == map.sentinel { return refused("air modifier bucket bounds invalid")? }
+    let found: Option<u64> = .None
+    let previous: Option<u64> = .None
+    let current = first
+    for _ in 0..map.size {
+        if current == 0 || current == map.sentinel { return refused("air modifier bucket ended before last node")? }
+        let node = bytes_at(current, NODE_BYTES, NO_NODE)?
+        let (before, next, key, value) = (u64_in(node, 0), u64_in(node, NODE_NEXT), u64_in(node, NODE_KEY), u64_in(node, NODE_VALUE))
+        let is_linked = before != 0 && next != 0 && before != current && next != current && (previous.is_none() || previous == .Some(before))
+        if !is_linked || area_hash(key) & map.mask != index { return refused("air modifier bucket node invalid")? }
+        if key == area {
+            if value == 0 { return refused("air modifier region value null")? }
+            if found.is_some() { return refused("air modifier region key duplicated")? }
+            found = .Some(value)
+        }
+        if current == last { break }
+        previous = .Some(current)
+        current = next
+    }
+    if current != last { return refused("air modifier bucket exceeds map size")? }
+    let .Some(value) = found else { return .None }
+    .Some(checked_area(value)?)
+}
+
+/// The hash of an address as the game's library reckons it, byte for byte. It wraps on purpose.
+@overflow(wrap)
+priv fn area_hash(address: u64) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0u64..8 { hash = (hash ^ ((address >> (i * 8)) & 0xff)) * 0x100_0000_01b3 }
+    hash
+}

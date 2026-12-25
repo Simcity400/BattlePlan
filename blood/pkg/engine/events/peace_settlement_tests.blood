@@ -16,11 +16,7 @@ priv fn settled(winners: u64, demands: u64) -> engine.country.Made {
     made.put_8(PEACE + engine.parts.PeaceConference.FINALIZED.offset, 1)
     made.put_list(PEACE_WINNERS, DEMANDS + demands * 0x70, winners.to_u32())
     for i in 0..winners { made.put_32(DEMANDS + demands * 0x70 + i * 4, 0xa000_0000 + i.to_u32()) }
-    made.put_64(PEACE_HISTORY, 0x500)
-    made.put_64(PEACE_HISTORY + 8, 1)
-    for at in [0x500u64, 0x508, 0x510] { made.put_64(at, 0x600) }
-    made.put_8(0x519, 1)
-    for at in [0x600u64, 0x608, 0x610] { made.put_64(at, 0x500) }
+    for (at, word) in engine.memory.made_row(PEACE_HISTORY, 0x500, [0x600]) { made.put_64(at, word) }
     made.put_32(0x620, 0xa000_0000)
     made.put_list(0x628, 0x800, 1)
     made.put_64(0x800, 0x900)
@@ -72,8 +68,9 @@ test "a settlement that can't be read to its end says why" {
     let short = made.with_64(0xa00, DEMANDS)
     short.put_list(0x910, 0xa00, 1)
     assert settlement_of(short.until(DEMANDS + 0x4f)).0 == .Some("peace action operands unreadable")
-    assert settlement_of(made.with_64(0x610, 0x600)).0.is_some()
-    let endless = settled(3, 0).with_64(PEACE_HISTORY + 8, 65_537).with_64(0x600, 0x600).with_64(0x610, 0x600)
+    let (left, right) = (0x600 + engine.memory.TreeNode.LEFT.offset, 0x600 + engine.memory.TreeNode.RIGHT.offset)
+    assert settlement_of(made.with_64(right, 0x600)).0.is_some()
+    let endless = settled(3, 0).with_64(PEACE_HISTORY + engine.memory.Tree.COUNT_AT, 65_537).with_64(left, 0x600).with_64(right, 0x600)
     assert settlement_of(endless).0 == .Some("peace history cycle")
 }
 

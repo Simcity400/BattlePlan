@@ -71,19 +71,14 @@ pub fn MadeGame.put_list(mut made: MadeGame, at: u64, data: u64, count: u32) {
 /// A text of up to 15 bytes in its object.
 pub fn MadeGame.put_text(mut made: MadeGame, at: u64, text: str) {
     assert text.len() <= 15
-    made.put_bytes(at, std.bytes.of_str(text))
-    made.put_u8(at + text.len(), 0)
-    made.put_u64(at + 0x10, text.len())
-    made.put_u64(at + 0x18, 15)
+    made.put_bytes(at, engine.memory.made_text(at, 0, std.bytes.of_str(text)))
 }
 /// A text of any length, whose bytes lie at `heap`.
 pub fn MadeGame.put_long_text(mut made: MadeGame, at: u64, heap: u64, text: [u8]) {
     if made.bytes.len() < heap + text.len() + 1 { made.grow(heap + text.len() + 1) }
     made.put_bytes(heap, text)
     made.put_u8(heap + text.len(), 0)
-    made.put_u64(at, heap)
-    made.put_u64(at + 0x10, text.len())
-    made.put_u64(at + 0x18, text.len())
+    made.put_bytes(at, engine.memory.made_text(at, heap, text))
 }
 pub fn MadeGame.image(made: MadeGame) -> engine.memory.Image {
     let stretches: Vec<engine.memory.Stretch> = []

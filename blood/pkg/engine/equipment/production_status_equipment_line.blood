@@ -23,14 +23,14 @@ priv const LINE_PRODUCED: engine.memory.Field<ProductionStatusEquipmentLine, i64
 priv const LINE_PRIORITY: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x44 }
 priv const LINE_AMOUNT: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x48 }
 priv const LINE_SHAPE: engine.memory.Shape<ProductionStatusEquipmentLine> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 16 }
-    engine.memory.Part { from: 0x18, length: 4 }
-    engine.memory.Part { from: 0x20, length: 8 }
-    engine.memory.Part { from: 0x28, length: 24 }
-    engine.memory.Part { from: 0x44, length: 8 }
-    engine.memory.Part { from: 0x88, length: 16 }
-    engine.memory.Part { from: 0xe8, length: 4 }
-    engine.memory.Part { from: 0xc0, length: 16 }
+    LINE_TABLE.through(LINE_HANDLE.part())
+    LINE_ACTIVE.part()
+    LINE_STATUS.part()
+    LINE_COST.through(LINE_PRODUCED.part())
+    LINE_PRIORITY.through(LINE_AMOUNT.part())
+    ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.through(ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.part())
+    ProductionStatusEquipmentLine.REQUESTED_FACTORIES.part()
+    ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.span(engine.memory.List.HEADER)
 ])
 
 /// How many factories a line may have, from the game's defines.

@@ -71,10 +71,23 @@ priv fn movement_block(mut sources: CombatSources, army: u64, handle: u64) -> Op
 
 /// The parts of a division and of its stats that the readers of battles look at.
 priv const ARMY_SPANS: [engine.memory.Part; 10] = [
-    engine.memory.Part { from: 0x0, length: 0x60 }, engine.memory.Part { from: 0xc0, length: 0x8 }, engine.memory.Part { from: 0x138, length: 0x70 }, engine.memory.Part { from: 0x1d8, length: 0x76 }, engine.memory.Part { from: 0x2ae, length: 0x52 }
-    engine.memory.Part { from: 0x340, length: 0x8 }, engine.memory.Part { from: 0x3b8, length: 0x8 }, engine.memory.Part { from: 0x468, length: 0x8 }, engine.memory.Part { from: 0x498, length: 0x60 }, engine.memory.Part { from: 0x600, length: 0x28 }
+    engine.army.Army.VTABLE_FIELD.span(96)
+    engine.army.Army.ORDERS_GROUP.span(8)
+    engine.army.Unit.STAT_BLOCK.span(112)
+    engine.army.Unit.ROSTER_OWNER.span(118)
+    engine.army.Unit.EXILED.span(82)
+    engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.span(8)
+    engine.army.Army.STANDARD_TEMPLATE.span(8)
+    engine.army.Army.STRENGTH_FACTOR.span(8)
+    engine.army.Army.OUT_OF_SUPPLY_DAYS.span(96)
+    engine.army.Army.MAXIMUM_SUPPLY_GRACE.span(40)
 ]
-priv const STAT_SPANS: [engine.memory.Part; 4] = [engine.memory.Part { from: 0x0, length: 0x8 }, engine.memory.Part { from: 0xa8, length: 0x80 }, engine.memory.Part { from: 0x220, length: 0x90 }, engine.memory.Part { from: 0x5a8, length: 0x10 }]
+priv const STAT_SPANS: [engine.memory.Part; 4] = [
+    engine.army.SubUnitDefinition.VTABLE_FIELD.span(8)
+    engine.army.SubUnitDefinition.DEFENSE.span(128)
+    engine.memory.Part { from: engine.army.SubUnitDefinition.STATS.offset + 48 * 8, length: 144 }
+    engine.memory.Part { from: engine.army.SubUnitDefinition.AIR_FLAGS.original, length: 16 }
+]
 
 /// Fetches the divisions of a battle ahead, for the readers that take them one by one next.
 pub fn CombatSources.hint(armies: [u64]) needs { engine.memory.Game } {

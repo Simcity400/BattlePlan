@@ -100,12 +100,17 @@ priv fn war_pair(war: u64) -> [u32; 2] needs { engine.memory.Game } fails { engi
 }
 priv fn war_relation_type() -> u32 needs { exe.sites.Sites } fails { engine.memory.Refused } { exe.sites.proven(.WarRelation) catch { exe.Invalid { why } => refused(why)? } }
 
+/// On the stack of the function that ties a war: the places of the returns of `WAR_FRAME_RETURNS`, of the status that it was
+/// called with, and of the return to whoever began it all.
+priv const WAR_FRAME_RETURNS_AT: [u64; 2] = [0x1d8, 0x448]
+priv const WAR_FRAME_STATUS_AT: u64 = 0x438
+priv const WAR_FRAME_CALLER_AT: u64 = 0x4a8
 priv fn war_source(frame: WarFrame) -> EventFeedSitesSource needs { engine.memory.Game } fails { engine.memory.Refused } {
     let stack = frame.rsp_before_call
-    if feed_value<u64>(stack, 0x1d8)? != site(WAR_FRAME_RETURNS[0], FEED_BEHIND)?
-        || feed_value<u64>(stack, 0x448)? != site(WAR_FRAME_RETURNS[1], FEED_BEHIND)?
-        || feed_value<u64>(stack, 0x438)? != frame.rcx { return refused("event feed war creator frame mismatch")? }
-    let caller = exe.sites.which(feed_value<u64>(stack, 0x4a8)?, [DECLARATION_RVA, JOIN_RVA, TRANSFER_RVA])
+    if feed_value<u64>(stack, WAR_FRAME_RETURNS_AT[0])? != site(WAR_FRAME_RETURNS[0], FEED_BEHIND)?
+        || feed_value<u64>(stack, WAR_FRAME_RETURNS_AT[1])? != site(WAR_FRAME_RETURNS[1], FEED_BEHIND)?
+        || feed_value<u64>(stack, WAR_FRAME_STATUS_AT)? != frame.rcx { return refused("event feed war creator frame mismatch")? }
+    let caller = exe.sites.which(feed_value<u64>(stack, WAR_FRAME_CALLER_AT)?, [DECLARATION_RVA, JOIN_RVA, TRANSFER_RVA])
     if caller == .Some(DECLARATION_RVA) { .Declaration }
     else if caller == .Some(JOIN_RVA) { .Join }
     else if caller == .Some(TRANSFER_RVA) { .CivilWarWarTransfer }
@@ -155,9 +160,11 @@ pub fn EventFeedSites.war_returned(pending: WarPending) -> EventFeedSitesOperand
     before
 }
 
+/// Where the scope lies in the frame of the function that annexes.
+priv const ANNEX_SCOPE_AT: u64 = 0xa0
 /// The two countries of an annexation, out of the scope that the scripts run in: whom it is about, and who takes it.
 pub fn EventFeedSites.annex_before(frame: AnnexFrame) -> EventFeedSitesOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if frame.r8 != plus(frame.rbp, 0xa0, FEED_BEHIND)? || frame.r9 != 0 { return refused("event feed annex register frame mismatch")? }
+    if frame.r8 != plus(frame.rbp, ANNEX_SCOPE_AT, FEED_BEHIND)? || frame.r9 != 0 { return refused("event feed annex register frame mismatch")? }
     check_feed_class(frame.r8, EventScope.VTABLE_RVA)?
     let from = feed_field(frame.r8, EventScope.FROM)?
     check_feed_class(from, EventScope.VTABLE_RVA)?

@@ -246,8 +246,8 @@ fn MapWalk.push_origin_list(walk: MapWalk, country: engine.memory.Country, addre
     while first < origins.count {
         let page = PointerPage.read(origins, first, stride, 0, NULL_ORIGIN, LOST_ORIGIN)
         for pointer in page.pointers() {
-            engine.memory.Memory.hint(pointer, 0x88)
-            engine.memory.Memory.hint(pointer.wrapping_add(Origin.EFFICIENCY.offset), 0x98)
+            engine.memory.Memory.hint(pointer, 136)
+            engine.memory.Memory.hint(pointer.wrapping_add(Origin.EFFICIENCY.offset), 152)
         }
         for i in 0..page.pointers().len() { output.push(walk.origin_row(the(page.pointers()[i]), country, list, first + i.to_u32())?) }
         if page.end is .Some(why) { return refuse(why)? }

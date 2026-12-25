@@ -92,7 +92,7 @@ pub fn UnitBonuses.walk(game_state: u64, mut output: UnitBonusTables) needs { en
     let withheld = "unit bonus module address overflow"
     let sites = BonusSites { bonus: site(BONUS_VTABLE_RVA, withheld)?, payload: site(BONUS_PAYLOAD_VTABLE_RVA, withheld)?, definition: site(engine.army.SubUnitDefinition.VTABLE_RVA, withheld)? }
     let countries = engine.country.CountryReader.new(game_state)?
-    let bytes = Vec.zeroed_u8(engine.army.SubUnitDefinition.STATS.offset + exe.sites.stat_count() * 8)
+    let bytes = engine.memory.room(engine.army.SubUnitDefinition.STATS.offset + exe.sites.stat_count() * 8, "unit bonus definition unreadable")?
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         let status = deployment_of(country)?

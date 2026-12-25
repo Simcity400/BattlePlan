@@ -223,6 +223,11 @@ test "an idea is found through its second base, with a token of any length" {
 /// Two parties: the first with a leader who has a character and one without, the second with one leader. The first
 /// character leads two ideologies.
 priv struct Led { politics: Politics, leaders: Vec<u64>, characters: Vec<u64>, nodes: Vec<u64>, roster: u64 }
+/// A node's ideology and the leader it has for it.
+priv fn put_role(mut made: engine.country.Made, node: u64, ideology: i32, leader: u64) {
+    made.put_i32(node + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, ideology)
+    made.put_64(node + engine.parts.CharacterLeaderNode.LEADER.offset, leader)
+}
 priv fn led() -> Led {
     let politics = Politics.new()
     politics.party(bytes("a"))
@@ -248,29 +253,16 @@ priv fn led() -> Led {
         politics.world.made.put_32(character + engine.equipment.Character.ID.offset, number)
         let head = politics.world.made.alloc(0x40)
         let node = politics.world.made.alloc(0x40)
-        politics.world.made.put_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head)
-        politics.world.made.put_64(character + engine.equipment.Character.LEADER_MAP_SIZE.offset, 1)
-        for offset in [0u64, 8, 16] {
-            politics.world.made.put_64(head + offset, node)
-            politics.world.made.put_64(node + offset, head)
-        }
-        politics.world.made.put_8(head + 0x19, 1)
-        politics.world.made.put_i32(node + 0x20, key)
-        politics.world.made.put_64(node + 0x28, leader)
+        for (at, word) in engine.memory.made_row(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head, [node]) { politics.world.made.put_64(at, word) }
+        put_role(mut politics.world.made, node, key, leader)
         characters.push(character)
         nodes.push(head)
         nodes.push(node)
     }
     let other = politics.world.made.alloc(0x40)
     let elsewhere = politics.world.made.alloc(0x150)
-    politics.world.made.put_64(characters[0] + engine.equipment.Character.LEADER_MAP_SIZE.offset, 2)
-    politics.world.made.put_64(nodes[0], other)
-    politics.world.made.put_64(nodes[1], other)
-    politics.world.made.put_64(other, nodes[0])
-    politics.world.made.put_64(other + 8, nodes[1])
-    politics.world.made.put_64(other + 16, nodes[0])
-    politics.world.made.put_i32(other + 0x20, -17)
-    politics.world.made.put_64(other + 0x28, elsewhere)
+    for (at, word) in engine.memory.made_tree(characters[0] + engine.equipment.Character.LEADER_MAP_HEAD.offset, nodes[0], [(other, nodes[1]), (nodes[1], 0)]) { politics.world.made.put_64(at, word) }
+    put_role(mut politics.world.made, other, -17, elsewhere)
     nodes.push(other)
     nodes.push(elsewhere)
     Led { politics, leaders, characters, nodes, roster }
@@ -297,7 +289,7 @@ test "a leader whose objects do not agree refuses all leaders" {
     let made = led.politics.world.made.clone()
     for (address, value) in [
         (led.roster + 8, 0u64), (led.leaders[2], 7), (led.characters[1], 7), (led.nodes[1] + 0x28, led.nodes[5]), (led.nodes[4] + 0x28, led.leaders[0]), (led.nodes[4] + 0x20, 6),
-        (led.nodes[4] + 8, 0x900_0000), (led.politics.parties[1], 7), (led.politics.parties[0] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0x900_0000)
+        (led.nodes[4] + engine.memory.TreeNode.PARENT.offset, 0x900_0000), (led.politics.parties[1], 7), (led.politics.parties[0] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0x900_0000)
     ] { assert (try leaders_in(made.with_64(address, value), led.politics.country)) is .Err(_) }
     assert (try leaders_in(made.with_32(led.characters[0] + engine.equipment.Character.TYPE.offset, 74), led.politics.country)) is .Err(_)
     assert engine.country.why(try leaders_in(made.with_64(led.nodes[4] + 0x28, led.leaders[0]), led.politics.country)) == "country leader occurs in multiple role nodes"

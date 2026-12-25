@@ -156,9 +156,9 @@ pub fn PoliticsSites.command_owner(pointer: u64) -> PoliticsSitesOwner needs { e
 }
 priv fn owner_of(pointer: u64, head: [u8]) -> PoliticsSitesOwner needs { exe.sites.Sites } fails { engine.memory.Refused } {
     if std.bytes.load_u64_le(head, 0) != site(engine.country.Country.VTABLE_RVA, "politics module overflow")? { return refused("politics country vtable mismatch")? }
-    let country = held(head, engine.country.Country.ID)
+    let country = engine.memory.held(head, engine.country.Country.ID)
     if country == 0 { return refused("politics country has null identity")? }
-    PoliticsSitesOwner { pointer, country, instance: held(head, engine.country.Country.SURRENDER_TARGET), politics: .None }
+    PoliticsSitesOwner { pointer, country, instance: engine.memory.held(head, engine.country.Country.SURRENDER_TARGET), politics: .None }
 }
 
 /// The country at an address with its status, which must be its own.
@@ -223,7 +223,7 @@ pub fn PoliticsSites.daily_record_demand(game_state: u64) -> u64 needs { engine.
         let owner = PoliticsSites.country_owner(country.pointer)?
         records += PoliticsSites.DAILY_RECORDS
         if owner.politics is .Some(status) { records += settled_count(status, 8, 8)? }
-        records += settled_count(country.pointer, engine.country.Country.ACTIVE_COMMAND_ABILITIES.offset, 0x58)?
+        records += settled_count(country.pointer, engine.country.Country.ACTIVE_COMMAND_ABILITIES.offset, engine.land.ActiveAbilityRecord.STRIDE)?
         let diplomacy = status_of(country, engine.country.Country.DIPLOMACY_STATUS, engine.parts.DiplomacyStatus.VTABLE_RVA, engine.parts.DiplomacyStatus.COUNTRY.offset)?
         records += settled_count(diplomacy, engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, 8)?
         let production = status_of(country, engine.country.Country.PRODUCTION_STATUS, engine.equipment.ProductionStatus.VTABLE_RVA, engine.equipment.ProductionStatus.COUNTRY.offset)?

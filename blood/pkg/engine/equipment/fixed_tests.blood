@@ -23,7 +23,7 @@ priv fn FixedMade.new() -> FixedMade {
     fixed.made.room(engine.world.ModifierDefinition.TABLE_RVA.at, 16)
     fixed.made.list(engine.world.ModifierDefinition.TABLE_RVA.at, FIXED_TABLE, count)
     fixed.made.room(FIXED_TABLE, count.to_u64() * engine.world.ModifierDefinition.STRIDE)
-    fixed.made.put(GAP_ROW, gap_row())
+    fixed.made.put(GAP_ROW, gap_row(GAP_ROW))
     fixed.made.room(FIXED_NAMES, (maximum.to_u64() + 1) * 32)
     fixed.made.room(FIXED_TEXT, (maximum.to_u64() + 1) * 64)
     fixed.made.room(PdxLexer.INITIALIZED_RVA.at, 64)
@@ -72,10 +72,10 @@ test "one modifier with another name puts every modifier in doubt, and no word" 
 test "the row behind the last modifier must be there and must be empty" {
     let fixed = FixedMade.new()
     let places = [
-        0u64, 16, 24, engine.world.ModifierDefinition.FLAGS.offset, engine.world.ModifierDefinition.CATEGORY_MASK.offset, engine.world.ModifierDefinition.FEATURE_SELECTOR.offset
+        engine.memory.Text.DATA.offset, engine.memory.Text.LENGTH.offset, engine.memory.Text.CAPACITY.offset, engine.world.ModifierDefinition.FLAGS.offset, engine.world.ModifierDefinition.CATEGORY_MASK.offset, engine.world.ModifierDefinition.FEATURE_SELECTOR.offset
         engine.world.ModifierDefinition.INDEX.offset, engine.world.ModifierDefinition.TOKEN.offset, 0x74
     ]
-    let empty = gap_row()
+    let empty = gap_row(GAP_ROW)
     for place in places {
         fixed.made.byte(GAP_ROW + place, empty[place] ^ 1)
         let report = fixed_report(fixed)?

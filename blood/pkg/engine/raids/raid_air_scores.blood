@@ -207,26 +207,29 @@ priv fn push_some(list: engine.memory.List, target: ScoreTarget, areas: [ScoredA
 }
 priv fn hint_menu(scores: engine.memory.Gathered<AirScore>, at: u64) needs { engine.memory.Game } {
     let .Some(bytes) = scores.bytes(at, 0, SCORE_BYTES) else { return }
-    for place in MENU_MAPS { if u64_in(bytes, place + 8) != 0 { engine.memory.Memory.hint(u64_in(bytes, place), TREE_HEAD_BYTES) } }
+    for place in MENU_MAPS {
+        let map = engine.memory.Tree.of(scores.object(at).address.wrapping_add(place), bytes[place..])
+        if map.count != 0 { engine.memory.Memory.hint(map.head, engine.memory.TreeLinks.LENGTH) }
+    }
 }
 
 /// The row of one region. The menu and the spotting may be missing alone.
 priv fn read_score(scores: engine.memory.Gathered<AirScore>, at: u64, target: ScoreTarget, area: u32, slot: u64) -> Option<RaidAirScoresRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let score: [u8; 136] = [0; 136]
+    let score: [u8; 256] = [0; 256]
+    let address = scores.object(at).address
     let has_menu = true
     let spotting: Option<i64> = .None
     if scores.bytes(at, 0, SCORE_BYTES) is .Some(copied) {
-        sys.bytes.copy(mut score, copied)
+        sys.bytes.copy(mut score[..SCORE_BYTES], copied)
         spotting = .Some(i64_in(score, SCORE_SPOTTING))
     } else {
-        let address = scores.object(at).address
         if !engine.memory.read_bytes(address, mut score[..SCORE_NUMBERS]) { return refused("raid air score pair unreadable")? }
         has_menu = engine.memory.read_bytes(address.wrapping_add(SCORE_MENU), mut score[SCORE_MENU..SCORE_MENU + SCORE_MENU_BYTES])
         spotting = engine.memory.read<i64>(address.wrapping_add(SCORE_SPOTTING))
     }
     let menu: Option<game.values.air_power.Menu> = .None
     if has_menu {
-        let read = try read_menu(score)
+        let read = try read_menu(address, score)
         if move read is .Ok(found) { menu = .Some(move found) }
     }
     let row = RaidAirScoresRow {
@@ -248,12 +251,11 @@ priv fn has_zero_menu(row: RaidAirScoresRow) -> bool { if row.menu is .Some(menu
 priv const MENU_COVERAGE: u64 = 0x10
 priv const MENU_REDUCTIONS: u64 = 0x30
 priv const MENU_MAPS: [u64; 2] = [0x50, 0x60]
-priv const TREE_HEAD_BYTES: u64 = 26
 priv const MENU_NODE_BYTES: u64 = 0x30
 
-priv fn read_menu(score: [u8]) -> game.values.air_power.Menu needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let own = read_contributions(score[MENU_MAPS[0]..])?
-    let theirs = read_contributions(score[MENU_MAPS[1]..])?
+priv fn read_menu(address: u64, score: [u8]) -> game.values.air_power.Menu needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = read_contributions(engine.memory.Tree.of(address.wrapping_add(MENU_MAPS[0]), score[MENU_MAPS[0]..]))?
+    let theirs = read_contributions(engine.memory.Tree.of(address.wrapping_add(MENU_MAPS[1]), score[MENU_MAPS[1]..]))?
     game.values.air_power.Menu {
         coverage: i64_in(score, MENU_COVERAGE)
         reductions: [i64_in(score, MENU_REDUCTIONS), i64_in(score, MENU_REDUCTIONS + 8), i64_in(score, MENU_REDUCTIONS + 16), i64_in(score, MENU_REDUCTIONS + 24)]
@@ -265,22 +267,20 @@ priv fn read_menu(score: [u8]) -> game.values.air_power.Menu needs { engine.memo
 @derive(Copy)
 priv struct OpenContribution { address: u64, right: u64, contribution: game.values.air_power.Contribution }
 
-priv fn tree_link(node: [u8], place: u64) -> u64 fails { engine.memory.Refused } {
-    let link = u64_in(node, place)
+priv fn tree_link(link: u64) -> u64 fails { engine.memory.Refused } {
     if link == 0 { return refused("air power contribution map link unreadable or null")? }
     link
 }
 
 /// The countries of a map in rising order, each with what it adds.
-priv fn read_contributions(header: [u8]) -> Vec<game.values.air_power.Contribution> needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_contributions(map: engine.memory.Tree) -> Vec<game.values.air_power.Contribution> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows: Vec<game.values.air_power.Contribution> = []
-    let (head, count) = engine.memory.TreeCursor.header(header)?
+    let (head, count) = engine.memory.TreeCursor.header(map.words())?
     if count == 0 { return rows }
-    let sentinel = bytes_at(head, TREE_HEAD_BYTES, "air power contribution map sentinel unreadable")?
-    let nil = engine.memory.TreeNode.NIL.offset
-    if sentinel[nil] != 1 { return refused("air power contribution map sentinel invalid")? }
-    let leftmost = tree_link(sentinel, engine.memory.TreeNode.LEFT.offset)?
-    let current = tree_link(sentinel, engine.memory.TreeNode.PARENT.offset)?
+    let sentinel = some(map.links_at(head), "air power contribution map sentinel unreadable")?
+    if sentinel.mark != 1 { return refused("air power contribution map sentinel invalid")? }
+    let leftmost = tree_link(sentinel.left)?
+    let current = tree_link(sentinel.parent)?
     if leftmost == head || current == head { return refused("air power contribution map size disagrees with sentinel")? }
     let early = "air power contribution map ended before declared count"
     let open: Vec<OpenContribution> = []
@@ -291,13 +291,14 @@ priv fn read_contributions(header: [u8]) -> Vec<game.values.air_power.Contributi
             if seen == count { return refused("air power contribution map contains excess nodes")? }
             seen += 1
             let node = bytes_at(current, MENU_NODE_BYTES, "air power contribution unreadable")?
-            if node[nil] != 0 { return refused(early)? }
-            if tree_link(node, engine.memory.TreeNode.PARENT.offset)? != parent { return refused("air power contribution map parent mismatch")? }
+            let links = map.links(current, node)
+            if links.mark != 0 { return refused(early)? }
+            if tree_link(links.parent)? != parent { return refused("air power contribution map parent mismatch")? }
             let payload = engine.memory.TreeNode.PAYLOAD.offset
             let contribution = game.values.air_power.Contribution { country: u32_in(node, payload), amount: i64_in(node, payload + 8) }
-            open.push(OpenContribution { address: current, right: tree_link(node, engine.memory.TreeNode.RIGHT.offset)?, contribution })
+            open.push(OpenContribution { address: current, right: tree_link(links.right)?, contribution })
             parent = current
-            current = tree_link(node, engine.memory.TreeNode.LEFT.offset)?
+            current = tree_link(links.left)?
         }
         let .Some(done) = (try open.pop()).ok() else { break }
         if rows.is_empty() && done.address != leftmost { return refused("air power contribution map leftmost link invalid")? }

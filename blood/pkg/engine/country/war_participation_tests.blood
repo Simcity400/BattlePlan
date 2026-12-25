@@ -3,7 +3,9 @@ namespace engine.country
 priv const LEDGER_AT: u64 = 0x10_0100
 priv const HEAD_AT: u64 = 0x10_0200
 priv const PROVINCE_NODES: u64 = 0x10_0240
-priv const NODE_LENGTH: u64 = 32
+priv const NODE_LENGTH: u64 = 40
+/// The set of provinces in the ledger.
+priv const PROVINCES_AT: u64 = LEDGER_AT + CAPTURED_PROVINCES
 
 /// A ledger whose provinces are 0 to `count` - 1, each node the right one of the node before it.
 priv fn ledger_of(count: u64) -> Made {
@@ -16,22 +18,10 @@ priv fn ledger_of(count: u64) -> Made {
         made.put_i64(LEDGER_AT + FIRST_SCORE + i * 8, value)
         i += 1
     }
-    made.put_64(LEDGER_AT + CAPTURED_PROVINCES, HEAD_AT)
-    made.put_64(LEDGER_AT + CAPTURED_PROVINCES + 8, count)
-    let first = if count == 0 { HEAD_AT } else { PROVINCE_NODES }
-    put_links(mut made, HEAD_AT, first, first, if count == 0 { HEAD_AT } else { PROVINCE_NODES + (count - 1) * NODE_LENGTH })
-    made.put_8(HEAD_AT + engine.memory.TreeNode.NIL.offset, 1)
-    for index in 0..count {
-        let at = PROVINCE_NODES + index * NODE_LENGTH
-        put_links(mut made, at, HEAD_AT, if index == 0 { HEAD_AT } else { at - NODE_LENGTH }, if index + 1 == count { HEAD_AT } else { at + NODE_LENGTH })
-        made.put_i32(at + 0x1c, index.to_i32())
-    }
+    let nodes = [PROVINCE_NODES + index * NODE_LENGTH for index in 0..count]
+    for (at, word) in engine.memory.made_row(PROVINCES_AT, HEAD_AT, nodes) { made.put_64(at, word) }
+    for index in 0..count { made.put_i32(nodes[index] + engine.memory.TreeNode.SMALL_PAYLOAD.offset, index.to_i32()) }
     made
-}
-priv fn put_links(mut made: Made, at: u64, left: u64, parent: u64, right: u64) {
-    made.put_64(at + engine.memory.TreeNode.LEFT.offset, left)
-    made.put_64(at + engine.memory.TreeNode.PARENT.offset, parent)
-    made.put_64(at + engine.memory.TreeNode.RIGHT.offset, right)
 }
 priv fn read_ledger(made: Made, mut ledger: WarRelationParticipationLedger) -> str {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } { why(try WarRelationParticipation.read_into(LEDGER_AT, mut ledger)) }
@@ -50,16 +40,19 @@ test "a ledger keeps every score and every province" {
 
 test "a ledger or a set of provinces that is not whole is refused" {
     let two = ledger_of(2)
-    let size = LEDGER_AT + CAPTURED_PROVINCES + 8
+    let size = PROVINCES_AT + engine.memory.Tree.COUNT_AT
+    if engine.memory.made_unmarked(HEAD_AT) is .Some((at, word)) {
+        let ledger = WarRelationParticipationLedger.blank()
+        assert read_ledger(two.with_64(at, word), mut ledger) == "war captured-province tree sentinel invalid"
+    }
     for (made, reason) in [
         (two.until(LEDGER_AT + 10), "war participation ledger unreadable")
         (two.with_64(LEDGER_AT, 1), "war participation ledger vtable mismatch")
         (two.with_64(size, 3), "war captured-province tree has missing nodes")
         (two.with_64(size, 1), "war captured-province tree has excess nodes")
         (two.with_64(size, std.u64.MAX), "war captured-province tree size overflow")
-        (two.with_32(PROVINCE_NODES + NODE_LENGTH + 0x1c, 0), "war captured-province tree key order invalid")
-        (two.with_64(PROVINCE_NODES + engine.memory.TreeNode.RIGHT.offset, 0), "war captured-province tree has a null link")
-        (two.with_64(HEAD_AT + engine.memory.TreeNode.NIL.offset, 0), "war captured-province tree sentinel invalid")
+        (two.with_32(PROVINCE_NODES + NODE_LENGTH + engine.memory.TreeNode.SMALL_PAYLOAD.offset, 0), "war captured-province tree key order invalid")
+        (two.with_64(PROVINCE_NODES + engine.memory.TreeNode.PARENT.offset, 0), "war captured-province tree has a null link")
     ] {
         let ledger = WarRelationParticipationLedger.blank()
         assert read_ledger(made, mut ledger) == reason

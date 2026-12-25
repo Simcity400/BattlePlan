@@ -12,7 +12,7 @@ const ChildFront.GROUP: engine.memory.Field<ChildFront, u64> = engine.memory.Fie
 const ChildFront.SEGMENT_START: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x20 }
 const ChildFront.SEGMENT_END: engine.memory.Field<ChildFront, i32> = engine.memory.Field { offset: 0x24 }
 priv const CHILD_FRONTS: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x380 }
-priv const CHILD_SHAPE: engine.memory.Shape<ChildFront> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }, engine.memory.Part { from: 0x20, length: 8 }])
+priv const CHILD_SHAPE: engine.memory.Shape<ChildFront> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, ChildFront.GROUP.part(), ChildFront.SEGMENT_START.through(ChildFront.SEGMENT_END.part())])
 
 /// What is known of an order's child fronts. `sections` is the start and the length of its part of the list.
 @derive(Copy, Eq)
