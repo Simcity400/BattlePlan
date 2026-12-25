@@ -420,6 +420,31 @@ test "names of a country, and the pair that a seed draws" {
     }
 }
 
+test "general names and surnames fill empty pools as the game does" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_game(folder.path(), made_ideas([
+            ("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { } } surnames = { X Y Z } } GER = { male = { names = { Hans Otto } } female = { names = { Anna } } surnames = { Meyer Weber } } POL = { surnames = { General } male = { names = { Jan } surnames = { Nowak } } female = { names = { Zofia } } } TOP = { names = { Both } surnames = { Shared } }")
+            ("common/names/b.txt", "default = { surnames = { Late } }")
+        ]))?
+        defer content.script.close_sample(move mount)
+        let lists = content.politics.names.read(mount.layers())?
+        // Country-level surnames fill empty male and female pools, and leave non-empty ones alone.
+        assert said(lists.for_country("", "GER").male.surnames) == "Meyer Weber" && said(lists.for_country("", "GER").female.surnames) == "Meyer Weber"
+        assert said(lists.for_country("", "POL").male.surnames) == "Nowak" && said(lists.for_country("", "POL").female.surnames) == "General"
+        assert said(lists.for_country("", "TOP").male.names) == "Both" && said(lists.for_country("", "TOP").female.names) == "Both" && said(lists.for_country("", "TOP").male.surnames) == "Shared"
+        // A second default block does not append general surnames once male.surnames is already filled.
+        assert said(lists.for_country("", "FRA").male.surnames) == "X Y Z"
+        let (ideas, _, _) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
+        let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("POLITICS_ADVISOR_NAME_PATTERN", r"$NAME$ $SURNAME$")])?
+        let look = content.politics.idea_names.CountryLook { name_tag: "", original_or_own_tag: .Ok("GER"), cosmetic_tag: "", civil_war: .Ok(false) }
+        let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot: 5, look: .Some(look) }
+        let generated = name_of(ideas, lists, texts, "made_minister", country)?
+        assert generated == "*Hans Weber" || generated == "*Otto Weber" || generated == "*Hans Meyer" || generated == "*Otto Meyer"
+    }
+}
+
 priv const TAGS: str = "idea_categories = { made_spirits = { type = national_spirit hidden = yes } made_people = { slot = made_advisors character_slot = made_chiefs cost = 150 ledger = army ledger = navy } made_laws = { slot = made_economy politics_tab = no type = odd } }"
 priv const IDEAS_A: str = "ideas = { made_spirits = { first_idea = { modifier = { fixed_bonus = 0.5 } picture = made_picture cost = 1.5 } second_idea = { name = made_name level = 3 traits = { made_trait } } } made_economy = { law = yes open_market = { level = 1 } closed_market = { default = yes rule = { made_right = no other_right = maybe desc = X override = { 1 = YES } } } } made_advisors = { designer = no made_minister = { level = 2 } } }"
 priv const IDEAS_B: str = "ideas = { made_spirits = { First_Idea = { level = 7 } third_idea = { } use_list_view = { } } made_chiefs = { made_chief = { allowed = { always = yes } } } made_advisors = { made_minister = { level = 2 } } }"

@@ -36,3 +36,17 @@ small scripts more in each folder (`--pieces 120`) and the two of `made` (`--mad
 showed as never run"""
 compares = """what every reader of politics and military content gives, whole, with its notes and refusals, and every lookup for every
 name that the scripts of its folder define, in capitals for one in nine, and for names that nobody defines"""
+
+[[allowed]]
+case = "content"
+line = "names, idea name and idea name fixed for generated advisor names where country surnames stand outside male/female"
+lines = 2159
+shown = "pkg/content/politics/politics_tests.blood: general names and surnames fill empty pools as the game does; parity_c4 vanilla against vanilla.rust (0 of 7,421 blank, was 1,079; 0 non-empty changed)"
+reason = """In HOI4 1.20.2.1, country-level names and surnames read into a general pool and fill a country's male and female pools at the end of each
+country block whenever that pool is empty (leaving non-empty pools such as POL male.surnames untouched), and generated advisor names format the
+drawn pair with POLITICS_ADVISOR_NAME_PATTERN ($NAME$ $SURNAME$, localisation/english/politics_l_english.yml:157). In vanilla
+common/names/00_names.txt, 332 of 367 country blocks (including GER, ENG, FRA, ITA, USA, JAP) put surnames only at country level. Rust's
+content-reader-politics/src/names.rs ignores country-level names and surnames, leaving 1,079 of 7,421 vanilla ideas (such as BAH_acgs,
+common/ideas/bahamas.txt:154) with an empty generated name. Ours follows the game (0 of 7,421 blank; 1 names + 1,079 idea name + 1,079 idea name
+fixed lines differ from vanilla.rust, 0 non-empty changed)."""
+approved = false
