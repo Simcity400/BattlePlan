@@ -1,0 +1,143 @@
+{
+  "nations": [
+    {
+      "tag": "ZZA",
+      "technologies": [
+        "zz_shipwrights"
+      ],
+      "doctrine": {
+        "grand": null,
+        "tracks": {}
+      },
+      "ideas": [],
+      "bonuses": {
+        "zz_harbour_master": {
+          "naval_damage_factor": 25000
+        },
+        "zz_sea_spirit": {
+          "naval_defense_factor": 5000,
+          "naval_hit_chance": 20000
+        }
+      },
+      "designs": [
+        {
+          "name": "Anvil",
+          "hull": "zz_battle_hull_1",
+          "modules": {
+            "zz_engine_slot": "zz_boilers",
+            "zz_main_slot": "zz_long_gun",
+            "zz_side_slot": "zz_quick_gun"
+          },
+          "upgrades": {},
+          "maker": null,
+          "built_as": "zz_battleship",
+          "apart": {
+            "build_cost_ic": 20000
+          }
+        },
+        {
+          "name": "Picket",
+          "hull": "zz_picket_hull_1",
+          "modules": {
+            "zz_engine_slot": "zz_boilers",
+            "zz_main_slot": "zz_quick_gun",
+            "zz_side_slot": "zz_tube"
+          },
+          "upgrades": {},
+          "maker": null,
+          "built_as": "zz_destroyer"
+        },
+        {
+          "name": "Picket 2",
+          "hull": "zz_picket_hull_1",
+          "modules": {
+            "zz_engine_slot": "zz_boilers",
+            "zz_main_slot": "zz_quick_gun"
+          },
+          "upgrades": {},
+          "maker": null,
+          "built_as": "zz_leader"
+        }
+      ],
+      "forces": [
+        {
+          "name": "Zed Van",
+          "mission": "Patrol",
+          "risk": "High",
+          "stance": 2,
+          "fuel": 100000,
+          "supply": 100000,
+          "arrives": 0,
+          "repair": "Low",
+          "efficiency": 100000,
+          "identity": 11,
+          "ships": [
+            {
+              "design": 0,
+              "count": 1,
+              "strength": 100000,
+              "organisation": 100000,
+              "crew": 90000,
+              "experience": 25000,
+              "names": [
+                "Zed Hammer"
+              ],
+              "damage": {},
+              "pride": false
+            },
+            {
+              "design": 1,
+              "count": 1,
+              "strength": 100000,
+              "organisation": 100000,
+              "crew": 90000,
+              "experience": 25000,
+              "names": [
+                "Zed Wren"
+              ],
+              "damage": {},
+              "pride": false
+            },
+            {
+              "design": 2,
+              "count": 1,
+              "strength": 100000,
+              "organisation": 100000,
+              "crew": 90000,
+              "experience": 25000,
+              "names": [
+                "Zed Finch"
+              ],
+              "damage": {},
+              "pride": false
+            }
+          ]
+        }
+      ],
+      "planes": []
+    }
+  ],
+  "commander": {
+    "token": null,
+    "name": "",
+    "portrait": null,
+    "level": 0,
+    "experience": 0,
+    "attack": 0,
+    "defence": 0,
+    "maneuvering": 0,
+    "coordination": 0,
+    "traits": []
+  },
+  "radar": 0,
+  "mines": 0,
+  "air_superiority": 0,
+  "admirals": [],
+  "gaps": [
+    "Zed Van is on no combat mission at this hour, so it starts on patrol.",
+    "The recording does not hold Zed Van's repair priority, so it is low.",
+    "The recording does not hold Zed Van's fuel, so it is full.",
+    "The recording does not hold Zed Van's admiral, so it is under its side's.",
+    "Some admirals are left out because the recording does not settle whether the game shows them."
+  ]
+}

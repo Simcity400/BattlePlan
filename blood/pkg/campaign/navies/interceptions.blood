@@ -1,0 +1,166 @@
+/// What enemy fighters did to the wings of a battle in each of its hours, and which orders the wings had.
+namespace campaign.navies
+
+const WING_ORDER: facts.kit.Field = facts.kit.AIR_WINGS.field("fuel_current_type")
+const INPUT_ORDER: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("current_type")
+const INPUT_READY: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("effective_aircraft")
+const INPUT_HARDENED: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("normalization")
+const INPUT_REACHED: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("reached_provinces")
+const INPUT_DISRUPTION: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_disruption_raw")
+const INPUT_ATTACK: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_attack_raw")
+const INPUT_DEFENCE: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_defence_raw")
+const INPUT_SPEED: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_speed_raw")
+const INPUT_WING_ATTACK: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_wing_attack_raw")
+const INPUT_WING_DEFENCE: facts.kit.Field = facts.kit.AIR_MISSION_INPUTS.field("patrol_wing_defence_raw")
+
+/// The missions that send planes against ships, as bits: naval strikes and naval patrols.
+priv const NAVAL_STRIKES: i64 = 0x90
+
+/// Fighters that met a wing in an hour. `by`: how much they disrupted it. `ready`: its planes that could fly. `stats`: their attack, defence and
+/// speed. `own`: what its pilots add.
+@derive(Copy)
+struct Stopped { hour: i32, by: i64, ready: i32, stats: [i64; 3], own: simulator.battle.Endurance }
+priv fn above_zero(number: Option<i64>) -> Option<i64> { if (number ?? 0) > 0 { number } else { .None } }
+/// Nothing for a wing that nobody met, or of which not all is recorded.
+priv fn Stopped.of(at: RowAt, hour: i32) -> Option<Stopped> {
+    let by = above_zero(at.recorded(INPUT_DISRUPTION))?
+    let ready = above_zero(at.recorded(INPUT_READY))?
+    let stats: [i64; 3] = [at.recorded(INPUT_ATTACK)?, above_zero(at.recorded(INPUT_DEFENCE))?, at.recorded(INPUT_SPEED)?]
+    let read: Option<Option<record.tables.domains.air.AirMissionNormalization>> = at.decoded(INPUT_HARDENED)
+    let hardened: [i64; 2] = [0, 0]
+    if read is .Some(.Some(normal)) { for i in 0u64..2 { if normal.modifiers[i] is .Some(entry) { hardened[i] = entry.raw ?? 0 } } }
+    let own = simulator.battle.Endurance { attack: at.recorded(INPUT_WING_ATTACK) ?? 0, defence: at.recorded(INPUT_WING_DEFENCE) ?? 0, night: hardened[0], weather: hardened[1] }
+    .Some(Stopped { hour, by, ready: std.num.min(ready, std.i32.MAX.to_i64()).to_i32(), stats, own })
+}
+
+/// A wing in an hour of the recording.
+@derive(Copy, Eq, Ord)
+struct WingHour { wing: u64, hour: i32 }
+/// A wing from land in a battle: how many of its planes the battle took in, where that was, and those that other battles of the hour took.
+struct Entry { places: i32, province: u32, elsewhere: Vec<(u32, i32)> }
+/// How many planes the wing could send into the battle. It serves the provinces in the order in which it reaches them, so battles before this
+/// one have taken their planes already.
+@overflow(wrap)
+fn Entry.free(entry: Entry, ready: i32, reach: [u32]) -> i32 {
+    let taken: i32 = 0
+    if place_in(reach, entry.province) is .Some(here) { for other in entry.elsewhere { if (place_in(reach, other.0) ?? here) < here { taken += other.1 } } }
+    std.num.max(ready - taken, entry.places)
+}
+priv fn place_in(reach: [u32], province: u32) -> Option<u64> { reach.find_index({ held => held == province }) }
+
+/// `stopped`: by wing, in the order of the hours. `leaves`: for each wing that struck from land the hour behind the last one in which it had such
+/// orders. `idle`: for wings of carriers the hours without them, each from the first to the one behind the last. `reach`: only where a wing
+/// fought in several battles at once.
+struct Met {
+    last: i32
+    stopped: Map<u64, Vec<Stopped>>
+    leaves: Map<u64, i32>
+    idle: Map<u64, Vec<[i32; 2]>>
+    reach: std.BTreeMap<WingHour, Vec<u32>>
+}
+fn Met.nothing(last: i32) -> Met { Met { last, stopped: Map.new(), leaves: Map.new(), idle: Map.new(), reach: std.BTreeMap.new() } }
+
+/// Goes through the hours of a battle for the wings that fly in it. `raids`: those that came from land; `aboard`: those of its carriers.
+/// `wings`: all of them, with the ones on its carriers that did not fight.
+///
+/// Only what changes from hour to hour is read again. For a battle without planes don't ask: `Met.nothing` says the same.
+fn met_by_fighters(on: campaign.open.Campaign, line: u64, first: i32, last: i32, wings: std.BTreeSet<u64>, raids: std.BTreeSet<u64>, aboard: std.BTreeSet<u64>, entries: std.BTreeMap<WingHour, Entry>) -> Met needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let wanted = facts.kit.wanted([
+        WING_ORDER, INPUT_ORDER, INPUT_READY, INPUT_HARDENED, INPUT_REACHED, INPUT_DISRUPTION, INPUT_ATTACK, INPUT_DEFENCE, INPUT_SPEED, INPUT_WING_ATTACK, INPUT_WING_DEFENCE
+    ])
+    let met = Met.nothing(last)
+    let tables = facts.kit.Tables.none()
+    let flying = wings.to_vec_cloned()
+    for hour in first..=last {
+        bring(on, mut tables, wanted, placed(on, line, hour)?)?
+        for wing in flying { met.see(tables, hour, wing, first, raids.contains(wing), aboard.contains(wing), entries) }
+    }
+    met
+}
+priv fn Met.see(mut met: Met, tables: facts.kit.Tables, hour: i32, wing: u64, first: i32, is_raid: bool, is_aboard: bool, entries: std.BTreeMap<WingHour, Entry>) {
+    let inputs: view facts.kit.TableAt = tables.at(facts.kit.AIR_MISSION_INPUTS)
+    let flights: view facts.kit.TableAt = tables.at(facts.kit.AIR_WINGS)
+    let (row, flight) = (find_in(inputs, 0, wing), find_in(flights, 0, wing))
+    if row is .Some(own) {
+        let at = RowAt { table: inputs, row: own }
+        if Stopped.of(at, hour) is .Some(stopped) {
+            let hours = met.stopped.remove(wing) ?? []
+            hours.push(stopped)
+            met.stopped.insert(wing, move hours)
+        }
+        let fought = WingHour { wing, hour }
+        if is_raid && entries.get_view(fought) is .Some(entry) { if !entry.elsewhere.is_empty() { met.reach.insert(fought, at.numbers(INPUT_REACHED) ?? []) } }
+    }
+    if row is .None && flight is .None { return }
+    // What the recorder saw of the mission counts before what the wing burns fuel for. Without either it is taken to strike.
+    let order: Option<i64> = if row is .Some(own) { inputs.number(INPUT_ORDER, own) } else { .None }
+    if order is .None && flight is .Some(own) { order = flights.number(WING_ORDER, own) }
+    let strikes = if order is .Some(mission) { mission & NAVAL_STRIKES != 0 } else { true }
+    if is_raid { met.leaves.insert(wing, if strikes { hour + 1 } else { met.leaves.get_cloned(wing) ?? first }) }
+    if is_aboard && !strikes {
+        let spans = met.idle.remove(wing) ?? []
+        if !spans.is_empty() && spans[spans.len() - 1][1] == hour { spans[spans.len() - 1][1] = hour + 1 } else { spans.push([hour, hour + 1]) }
+        met.idle.insert(wing, move spans)
+    }
+}
+/// The hours of a battle, counted from `start`, in which a wing had other orders.
+fn Met.idle_hours(met: Met, wing: u64, start: i32) -> Vec<[i32; 2]> { [[span[0] - start, span[1] - start] for span in met.idle.get_cloned(wing) ?? []] }
+/// The hour from which on a wing from land no longer struck, if that lies in the battle.
+fn Met.stands_down(met: Met, wing: u64) -> Option<i32> {
+    let leaves = met.leaves.get_cloned(wing)?
+    if leaves <= met.last { .Some(leaves) } else { .None }
+}
+
+/// The settings that say how a wing withstands fighters, and how many hours lie between two strikes of a wing.
+@derive(Copy)
+struct Fighters { resisting: simulator.battle.Resisting, period: i64 }
+fn Fighters.of(own: simulator.loadout.Content) -> Option<Fighters> {
+    let read: Result<simulator.battle.Resisting, content.Failure> = try simulator.battle.Resisting.read({ key => own.defines.fixed5("NAir", key)? })
+    let delay: Option<i32> = (try own.defines.int32("NAir", "HOURS_DELAY_AFTER_EACH_COMBAT")).ok()
+    let (.Ok(resisting), .Some(hours)) = (read, delay) else { return .None }
+    .Some(Fighters { resisting, period: hours.to_i64() * 2 })
+}
+/// How a wing got through. `stats`: of its planes, as they were recorded first. `let_in`, `through`: the shares of those that could come and of
+/// the whole wing that got past, on average over its strikes.
+struct Reaching { stats: Option<[i64; 3]>, let_in: i64, through: i64, intercepted: Vec<naval.setup.Interception> }
+priv fn stopped_at(stopped: [Stopped], hour: i32) -> Option<Stopped> {
+    for held in stopped { if held.hour == hour { return .Some(held) } }
+    .None
+}
+priv fn first_stopped_stats(stopped: [Stopped], from: i32) -> Option<[i64; 3]> {
+    for held in stopped { if held.hour >= from { return .Some(held.stats) } }
+    .None
+}
+/// Nothing for a wing that no fighters ever met. `joins`: when it came; `leaves`: when it went, if it went before the end. `entries`: only for a
+/// wing from land.
+@overflow(wrap)
+fn Met.reaching(met: Met, fighters: Fighters, area: Option<u32>, wing: u64, planes: i32, start: i32, joins: i32, leaves: Option<i32>, entries: Option<view std.BTreeMap<WingHour, Entry>>) -> Option<Reaching> {
+    let stopped = met.stopped.get_view(wing)?
+    let from = std.num.max(joins, start)
+    let until = std.num.max(leaves ?? met.last + 1, from + 1)
+    let period = std.num.max(fighters.period, 1)
+    let (let_in, through): (i64, i64) = (0, 0)
+    let intercepted: Vec<naval.setup.Interception> = []
+    for hour in from..until {
+        // Wings strike in a fixed step that begins in another hour for each area.
+        if area is .Some(sea) && game.number.rem_euclid(sea.to_i64() - hour.to_i64(), period) != 0 { continue }
+        let one: Option<Stopped> = stopped_at(stopped.view_of(), hour)
+        let (ready, by, own, stats): (i32, i64, simulator.battle.Endurance, [i64; 3]) = if one is .Some(held) { (held.ready, held.by, held.own, held.stats) } else { (planes, 0, simulator.battle.Endurance.default(), [0, 0, 0]) }
+        let (places, free) = (ready, ready)
+        if entries is .Some(all) && all.get_view(WingHour { wing, hour }) is .Some(entry) {
+            places = entry.places
+            free = entry.free(ready, met.reach.get_cloned(WingHour { wing, hour }) ?? [])
+        }
+        let held = simulator.battle.Interception { hour: hour - start, disruption: by, own, places, free }
+        let_in += held.getting_through(fighters.resisting, stats, [own.attack, own.defence], free.to_i64())
+        through += held.getting_through(fighters.resisting, stats, [own.attack, own.defence], planes.to_i64())
+        intercepted.push(naval.setup.Interception { hour: held.hour, disruption: by, attack: own.attack, defence: own.defence, night: own.night, weather: own.weather, places, free })
+    }
+    let count = intercepted.len().to_i64()
+    .Some(Reaching {
+        stats: first_stopped_stats(stopped.view_of(), from)
+        let_in: if count > 0 { let_in / count } else { naval.setup.SCALE }
+        through: if count > 0 { through / count } else { naval.setup.SCALE }
+        intercepted
+    })
+}

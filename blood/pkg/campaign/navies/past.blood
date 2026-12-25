@@ -1,0 +1,96 @@
+/// What stood in single cells in earlier hours of a line, run after run.
+namespace campaign.navies
+
+/// Every value that some rows of a table had in a column in one run, up to an hour. `rows`: the place of each asked key among those that were
+/// read, or nothing for one that the run does not have.
+priv struct PastRun { steps: record.hour.Steps, rows: Vec<Option<u64>> }
+
+/// Reads the column in one stretch of the line. Reports runs lacking the table or unreadable in `notes`, and fails with `CHANGED` if rewritten.
+priv fn past_run(on: campaign.open.Campaign, stretch: record.hour.Stretch, hour: i32, field: facts.kit.Field, keys: [record.file.Key], what: str, mut notes: Notes) -> Option<PastRun> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let last = std.num.min(stretch.last, hour)
+    if stretch.first > last { return .None }
+    let .Some(run) = on.recording.run(stretch.run) else {
+        notes.add("Run ${stretch.run} could not be read for $what, so $what from earlier hours may be missing or stale.")
+        return .None
+    }
+    let .Some(table) = run.directory.table(.Recorded(field.table)) else {
+        notes.add("Run ${stretch.run} does not hold $what, so $what from earlier hours may be missing or stale.")
+        return .None
+    }
+    let .Some(first) = first_told(table, stretch.first, last) else { return .None }
+    let read = try on.recording.keys_of(on.kept, table)
+    let all = match move read {
+        .Ok(found) => move found
+        .Err(why) => {
+            if why is .Superseded { .. } { fail NotTaken { why: CHANGED } }
+            notes.add("Run ${stretch.run} could not be read for $what, so $what from earlier hours may be missing or stale.")
+            return .None
+        }
+    }
+    let places: Vec<(u32, u64)> = []
+    for at in 0..keys.len() { if all.find_index({ key => key == keys[at] }) is .Some(row) { places.push((row.to_u32(), at)) } }
+    if places.is_empty() { return .None }
+    places.sort_by_key { place => place.0 }
+    let rows: Vec<Option<u64>> = [.None for _ in keys]
+    for at in 0..places.len() { rows[places[at].1] = .Some(at) }
+    let wish = record.hour.Wish { table: .Recorded(field.table), fields: [.Value(field.column)], rows: .Rows([place.0 for place in places]) }
+    for steps in move record.hour.steps(on.recording, on.kept, [wish], stretch.run, first, last) {
+        if steps.start.standing is .Unreadable(damage) {
+            if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } }
+            notes.add("Run ${stretch.run} could not be read for $what, so $what from earlier hours may be missing or stale.")
+            continue
+        }
+        if steps.start.standing.has_values() && !steps.start.columns.is_empty() && !steps.columns.is_empty() {
+            return .Some(PastRun { steps: move steps, rows: move rows })
+        }
+    }
+    .None
+}
+/// The first hour between two in which a table has rows.
+fn first_told(table: record.file.TableDirectory, first: i32, last: i32) -> Option<i32> {
+    if tells(table.standing_at(first)) { return .Some(first) }
+    for own in table.standings { if own.from > first && own.from <= last && tells(own.standing) { return .Some(own.from) } }
+    .None
+}
+fn tells(standing: record.file.Standing) -> bool { standing is .Complete | .Truncated { .. } }
+
+/// Which of some cells held 1 in any hour of the line up to this one.
+fn were_one(on: campaign.open.Campaign, line: u64, hour: i32, field: facts.kit.Field, keys: [record.file.Key], what: str, mut notes: Notes) -> Vec<bool> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let were: Vec<bool> = [false for _ in keys]
+    if keys.is_empty() || line >= on.lines.len() { return were }
+    let count = on.lines[line].stretches.len()
+    for back in 0..count {
+        let stretch = on.lines[line].stretches[count - 1 - back]
+        let .Some(run) = past_run(on, stretch, hour, field, keys, what, mut notes)? else { continue }
+        let start: view record.file.Plane = run.steps.start.columns[0]
+        for at in 0..keys.len() {
+            let .Some(place) = run.rows[at] else { continue }
+            if start.state(place) == .Value && start.numbers[place] == 1 { were[at] = true }
+            if run.steps.columns[0].steps.any({ step => step.place.to_u64() == place && step.state == .Value && step.number == 1 }) { were[at] = true }
+        }
+    }
+    were
+}
+/// The last list of so many numbers that a cell held up to an hour.
+fn last_list(on: campaign.open.Campaign, line: u64, hour: i32, field: facts.kit.Field, key: record.file.Key, count: u64, what: str, mut notes: Notes) -> Option<Vec<u32>> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    if line >= on.lines.len() { return .None }
+    let total = on.lines[line].stretches.len()
+    for back in 0..total {
+        let stretch = on.lines[line].stretches[total - 1 - back]
+        let .Some(run) = past_run(on, stretch, hour, field, [key], what, mut notes)? else { continue }
+        let .Some(place) = run.rows[0] else { continue }
+        let column: view record.hour.ColumnSteps = run.steps.columns[0]
+        for back_step in 0..column.steps.len() {
+            let step = column.steps[column.steps.len() - 1 - back_step]
+            if step.place.to_u64() != place || step.state != .Value { continue }
+            let list = numbers_in(column.bytes(step))
+            if list.len() == count { return .Some(list) }
+        }
+        let start: view record.file.Plane = run.steps.start.columns[0]
+        if start.state(place) == .Value {
+            let list = numbers_in(start.bytes(place))
+            if list.len() == count { return .Some(list) }
+        }
+    }
+    .None
+}

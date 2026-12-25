@@ -1,0 +1,213 @@
+/// The warships that the game's own results name as sunk. In the last volley of a battle more may sink than its tables ever showed.
+///
+/// The recorder writes down which result a combat went into, and of each result the list of its ships. It leaves out the list of a result of which
+/// it could not read every part, and the table counts as whole all the same. So what is not there is counted and told.
+namespace campaign.navies
+
+/// A result whose list of ships is asked for at an hour. `battle`: for which one of the list.
+@derive(Copy)
+struct ResultAsk { battle: u64, hour: i32, result: u64 }
+/// What was written down when a combat went into a result. `came`: in which hour of the recording; `said`: the hour that the game says.
+@derive(Copy, Eq)
+struct ResultSource { came: i32, key: record.file.Key, combat: u64, said: i64, result: u64 }
+/// How many warships of each side a result's list names as sunk. `Missing`: nobody recorded the list. `Unreadable`: it is there and damaged.
+@derive(Copy, Eq)
+enum Toll { Sank([u32; 2]), Missing, Unreadable }
+/// One parallel batch of `NAVAL_COMBAT_RESULT_DETAILS` lookups within a run: a narrow hour span and only its own rows.
+priv struct SunkBucket { run: u32, first: i32, last: i32, rows: Vec<u32>, asks: Vec<(u64, i32, u64)> }
+priv const SUNK_BUCKET_ASKS: u64 = 128
+
+/// For each battle and side what the results say. It says how many battles they do not tell.
+fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], kept: [bool], mut notes: Notes) -> Vec<[u32; 2]> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    // By run, its battles with the hour behind the last one of each.
+    let after: std.BTreeMap<u32, Vec<(u64, i32)>> = std.BTreeMap.new()
+    for battle in 0..seen.len() {
+        if !kept[battle] { continue }
+        let hour = seen[battle].end.saturating_add(1)
+        let place = on.lines[line].place(hour)
+        let .At(at) = place else { continue }
+        let own = after.remove(at.run) ?? []
+        own.push((battle, hour))
+        after.insert(at.run, move own)
+    }
+    let runs = after.entries_cloned()
+    let read_sources = std.tasks.par_map_dynamic(runs, 1) { pair =>
+        let hours: Vec<i32> = [one.1 for one in pair.1]
+        hours.sort()
+        hours.dedup()
+        try sources_in_hours(on, pair.0, hours)
+    }
+    let tolls: Vec<(u64, Toll)> = []
+    let asks: Vec<(u32, Vec<ResultAsk>)> = []
+    for at in 0..runs.len() {
+        let run = runs[at].0
+        let read = read_sources[at].clone()
+        let .Some(sources) = read? else {
+            for (battle, _) in runs[at].1 { tolls.push((battle, .Unreadable)) }
+            continue
+        }
+        let own: Vec<ResultAsk> = []
+        for (battle, hour) in runs[at].1 {
+            if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { own.push(ResultAsk { battle, hour, result }) } else if !is_whole_in_run(on, run, hour, hour, facts.kit.NAVAL_RESULT_SOURCES) && !goes_on(on, run, seen[battle], hour) { tolls.push((battle, .Missing)) }
+        }
+        if !own.is_empty() { asks.push((run, move own)) }
+    }
+    for told in tolls_of(on, asks)? { tolls.push(told) }
+    let sunk: Vec<[u32; 2]> = [[0, 0] for _ in seen]
+    let (missing, unreadable): (u32, u32) = (0, 0)
+    for (battle, toll) in tolls {
+        match toll {
+            .Sank(pair) => sunk[battle] = pair
+            .Missing => missing += 1
+            .Unreadable => unreadable += 1
+        }
+    }
+    if missing > 0 { notes.add("The recording does not hold which ships sank in the last hour of ${counted(missing, "battle")}, so more may have sunk there than are shown.") }
+    if unreadable > 0 { notes.add("Which ships sank in the last hour of ${counted(unreadable, "battle")} could not be read, so more may have sunk there than are shown.") }
+    sunk
+}
+/// Whether a battle that a run saw to its end is still fought at the beginning of the next one. A recorder that begins anew counts it as another one.
+priv fn goes_on(on: campaign.open.Campaign, run: u32, own: SeenBattle, hour: i32) -> bool {
+    let .Some(next) = on.found.find_index({ found => found.run == run }) else { return false }
+    if next == own.run { return false }
+    let .Some(found) = battles_in(on.found[next]) else { return false }
+    found.live.any({ sight => sight.hour == hour && found.lives[sight.battle.to_u64()].combat == own.key.combat })
+}
+/// What was written down about results in a run in the asked hours, in the order of `in_order`, or nothing when it could not be read.
+priv fn sources_in_hours(on: campaign.open.Campaign, run: u32, hours: [i32]) -> Option<Vec<ResultSource>> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let found: Vec<ResultSource> = []
+    let id: record.file.TableId = .Recorded(facts.kit.NAVAL_RESULT_SOURCES.id)
+    let .Some(own) = on.recording.run(run) else { return .Some(found) }
+    let .Some(table) = own.directory.table(id) else { return .Some(found) }
+    let (.Some(combats), .Some(said_hours), .Some(results)) = (place_in_log(table, SOURCE_COMBAT), place_in_log(table, SOURCE_HOUR), place_in_log(table, SOURCE_RESULT)) else { return .None }
+    let log = record.hour.log_born(on.recording, id, run, hours)
+    if log.standing is .Unreadable(damage) {
+        if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } }
+        return .None
+    }
+    for row in 0..log.rows.len() {
+        let came = log.born[row]
+        if !tells(table.standing_at(came)) { continue }
+        found.push(ResultSource { came, key: log.keys[row], combat: number_in(log.columns[combats], row).to_u64(), said: number_in(log.columns[said_hours], row), result: number_in(log.columns[results], row).to_u64() })
+    }
+    .Some(in_order(found))
+}
+/// Which of a log's columns is the one of a field.
+priv fn place_in_log(table: record.file.TableDirectory, field: facts.kit.Field) -> Option<u64> {
+    let wanted: record.file.Field = .Value(field.column)
+    table.columns.find_index({ column => column.field == wanted })
+}
+priv fn number_in(plane: record.file.Plane, row: u64) -> i64 { if plane.state(row) == .Value { plane.numbers[row] } else { 0 } }
+/// By the hour in which they came, then by combat, so that the last one of a combat in an hour is the one that counts: of the latest hour that the
+/// game says, and of several of those the last by key.
+fn in_order(sources: [ResultSource]) -> Vec<ResultSource> {
+    let sorted = sources.to_vec()
+    sorted.sort_by { a, b => a.came.cmp(b.came).then(a.combat.cmp(b.combat)).then(a.said.cmp(b.said)).then(a.key.cmp(b.key)) }
+    sorted
+}
+/// The result that a combat went into last, by what came in `hour`, the one behind its last, and is said of no hour before the one before its last.
+/// `sources`: as `in_order` gives them.
+fn result_told(sources: [ResultSource], combat: u64, hour: i32) -> Option<u64> {
+    let behind = sources.partition_point({ own => own.came < hour || (own.came == hour && own.combat <= combat) })
+    if behind == 0 { return .None }
+    let own = sources[behind - 1]
+    if own.came == hour && own.combat == combat && own.said >= hour.to_i64() - 2 { .Some(own.result) } else { .None }
+}
+
+/// Reads the lists of some results, by run. Every ask gets its answer.
+fn tolls_of(on: campaign.open.Campaign, runs: [(u32, Vec<ResultAsk>)]) -> Vec<(u64, Toll)> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let tolls: Vec<(u64, Toll)> = []
+    let buckets: Vec<SunkBucket> = []
+    for (run, asks) in runs { add_sunk_buckets(on, run, asks, mut buckets, mut tolls)? }
+    let read = std.tasks.par_map_dynamic(buckets, 1) { bucket => try count_sunk_bucket(on, bucket) }
+    for result in move read { for told in (move result)? { tolls.push(told) } }
+    tolls
+}
+/// Splits one run's result lookups into hour-ordered buckets so each reads only its own chunks and epochs.
+priv fn add_sunk_buckets(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut buckets: Vec<SunkBucket>, mut tolls: Vec<(u64, Toll)>) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let unheld: Vec<(u64, Toll)> = [(ask.battle, Toll.Missing) for ask in asks]
+    let .Some(own) = on.recording.run(run) else { tolls.append_copy(unheld); return }
+    let .Some(table) = own.directory.table(.Recorded(RESULT_SIDES.table)) else { tolls.append_copy(unheld); return }
+    let read = try on.recording.keys_of(on.kept, table)
+    let keys = match move read {
+        .Ok(found) => move found
+        .Err(why) => {
+            if why is .Superseded { .. } { fail NotTaken { why: CHANGED } }
+            for ask in asks { tolls.push((ask.battle, .Unreadable)) }
+            return
+        }
+    }
+    let numbers: Map<u64, u32> = Map.new()
+    for row in 0..keys.len() { numbers.insert(keys[row].low, row.to_u32()) }
+    let matched: Vec<(u64, i32, u32)> = []
+    for ask in asks { if numbers.get_cloned(ask.result) is .Some(row) { matched.push((ask.battle, ask.hour, row)) } else { tolls.push((ask.battle, .Missing)) } }
+    matched.sort_by_key { one => one.1 }
+    let at: u64 = 0
+    while at < matched.len() {
+        let until = std.num.min(at + SUNK_BUCKET_ASKS, matched.len())
+        let last = matched[until - 1].1
+        if first_told(table, std.num.max(own.directory.first, matched[at].1), last) is .Some(first) {
+            let rows: Vec<u32> = [matched[i].2 for i in at..until]
+            rows.sort()
+            rows.dedup()
+            let row_places: Map<u32, u64> = Map.new()
+            for place in 0..rows.len() { row_places.insert(rows[place], place) }
+            let bucket_asks: Vec<(u64, i32, u64)> = [(matched[i].0, matched[i].1, row_places.get_cloned(matched[i].2) ?? 0) for i in at..until]
+            buckets.push(SunkBucket { run, first, last, rows, asks: bucket_asks })
+        } else {
+            for i in at..until { tolls.push((matched[i].0, .Missing)) }
+        }
+        at = until
+    }
+}
+/// Reads one narrow bucket of `NAVAL_COMBAT_RESULT_DETAILS` and counts sunk warships for its battles.
+priv fn count_sunk_bucket(on: campaign.open.Campaign, bucket: SunkBucket) -> Vec<(u64, Toll)> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let unheld: Vec<(u64, Toll)> = [(ask.0, Toll.Missing) for ask in bucket.asks]
+    let .Some(own) = on.recording.run(bucket.run) else { return unheld }
+    let .Some(table) = own.directory.table(.Recorded(RESULT_SIDES.table)) else { return unheld }
+    let wish = record.hour.Wish { table: .Recorded(RESULT_SIDES.table), fields: [.Value(RESULT_SIDES.column)], rows: .Rows(bucket.rows.clone()) }
+    let read = record.hour.steps(on.recording, on.kept, [wish], bucket.run, bucket.first, bucket.last)
+    if read.is_empty() { return unheld }
+    let steps: view record.hour.Steps = read[0]
+    if steps.start.standing is .Unreadable(damage) {
+        if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } }
+        return [(ask.0, Toll.Unreadable) for ask in bucket.asks]
+    }
+    if !steps.start.standing.has_values() || steps.start.columns.is_empty() || steps.columns.is_empty() { return unheld }
+    let column: view record.hour.ColumnSteps = steps.columns[0]
+    let start: view record.file.Plane = steps.start.columns[0]
+    let alive: Vec<bool> = [steps.start.alive.state(place) == .Value for place in 0..bucket.rows.len()]
+    let latest: Vec<Option<u64>> = [.None for _ in bucket.rows]
+    let (alive_at, col_at): (u64, u64) = (0, 0)
+    let tolls: Vec<(u64, Toll)> = []
+    for (battle, hour, place) in bucket.asks {
+        while alive_at < steps.alive.steps.len() && steps.alive.steps[alive_at].hour <= hour {
+            let step = steps.alive.steps[alive_at]
+            alive[step.place.to_u64()] = step.state == .Value
+            alive_at += 1
+        }
+        while col_at < column.steps.len() && column.steps[col_at].hour <= hour {
+            let step = column.steps[col_at]
+            latest[step.place.to_u64()] = .Some(col_at)
+            col_at += 1
+        }
+        if hour < bucket.first || !tells(table.standing_at(hour)) || !alive[place] { tolls.push((battle, .Missing)); continue }
+        tolls.push((battle, if latest[place] is .Some(step_at) {
+            let step = column.steps[step_at]
+            toll_in(step.state, column.bytes(step))
+        } else if start.state(place) == .Value { toll_in(.Value, start.bytes(place)) } else { toll_in(start.state(place), []) }))
+    }
+    tolls
+}
+/// The warships of both sides that something sank, in the cell with the list of a result.
+fn toll_in(state: record.file.State, cell: [u8]) -> Toll {
+    // An empty list on both sides is stored as nothing at all.
+    if state == .Absent { return .Sank([0, 0]) }
+    if state != .Value { return .Unreadable }
+    let at: u64 = 0
+    let read: Result<[record.tables.domains.land.NavalResultSideDetails; 2], record.Invalid> = try record.rows.Value.take(cell, mut at)
+    let .Ok(sides) = read else { return .Unreadable }
+    let counts: [u32; 2] = [0, 0]
+    for side in 0u64..2 { for ship in sides[side].ships { if ship.is_convoy == 0 && !ship.sunk_by.is_empty() { counts[side] += 1 } } }
+    .Sank(counts)
+}

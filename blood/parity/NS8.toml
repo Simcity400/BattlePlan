@@ -1,0 +1,88 @@
+unit = "NS8"
+what = "recorded fleets and battles of the Naval Simulator (campaign/navies), against pull request #2060 at 5cab099c3a (navy and battleplan-cli of NS1)"
+folders = ["pkg/campaign/navies", "apps/parity/NS8", "parity/NS8"]
+build = "PATCHED=1 python tools/blood.py build parity_ns8.main --final -o parity_ns8.exe"
+rust = "L:/battleplan-blood/reference/programs/5cab099c3a/navy.exe (setups recorded, replies simulator catalogue --fields recorded) and navy-shipped.exe"
+compare = "python blood/parity/NS8/run.py compare parity_ns8.exe OUT plain uk8 long8 --rust-listed RUST_DIR --rust-uk8-extra RUST_UK8_REST"
+inputs = "plain (made-up recording of NS1: 3 fleets, 2 battles, 4 setups + hand-derived side), uk8 (218 fleets, 1,686 battles; all 16/16 parts, 3,372 setups), long8 (83 fleets, 532 battles; all 4/4 parts, 1,061 setups)"
+
+[[case]]
+name = "listed"
+kind = "replies"
+compares = "campaign.navies.listed (and battles() key equality) against battleplan-cli simulator catalogue --fields recorded on plain, uk8 and long8: fleets, battles, start/end hours, regions, side tags, ship/sunk/convoy counts and gaps"
+
+[[case]]
+name = "recorded"
+kind = "replies"
+compares = "campaign.navies.battle settled with simulator.lab.settle at first and middle hours against navy.exe setups recorded on plain, all 16/16 parts of uk8 (all 1,686 battles), and all 4/4 parts of long8 (all 532 battles)"
+
+[[case]]
+name = "side"
+kind = "replies"
+compares = "campaign.navies.side settled with simulator.lab.settle_side on plain (forces=[11], hour=23) against blood/parity/NS8/plain-side-expected.json derived field by field from navy.rs and Rust's naval-record source"
+
+[[case]]
+name = "rewritten"
+kind = "replies"
+compares = "campaign.navies.battle, side and listed when the open recording file is overwritten on disk with another valid revision of the same branch (guns.battleplan -> plain.battleplan): retries on the new file and matches battle-0-first of recorded.plain.jsonl"
+
+[[case]]
+name = "missing"
+kind = "replies"
+compares = "pkg/campaign/navies/made_tests.blood: made-up recordings whose last hour lacks something, against what battles.rs of #2060 counts: a list of ships cut short or gone, two countries in one slot, a result whose list of ships was left out, is damaged or not recorded, a battle that goes on in the next run. No recording of a game here holds such an hour, so Rust's own program was not asked. With the five repairs taken out again four of the tests fail, and `replaced`"
+
+[[case]]
+name = "replaced"
+kind = "replies"
+compares = "the open file is overwritten with another campaign's (plain.battleplan -> campaign-alpha.battleplan, both with history 0): list, battle and side are refused by name. Without the comparison of the campaigns the list came from the other one"
+
+[[case]]
+name = "churn"
+kind = "replies"
+compares = "another program writes the file anew all the time, in place and by renaming, while 1,000 openings each with 1 and with 16 threads ask for list, battle and side: each answer is that of one of the two files, whole, or a refusal. Once in turns with no-admiral (the same campaign, so it is opened again; answered exactly as plain, so that pair alone would not show a mixture), once with navy-of-zedland (another campaign, answered otherwise in all three). There are no two recordings of one campaign here that are answered otherwise"
+
+[[case]]
+name = "threads"
+kind = "replies"
+compares = "list and every 64th battle of uk8 and long8 with BLOOD_THREADS=1, 2 and 16: the same bytes"
+
+[[allowed]]
+case = "listed"
+line = "battles: combat number reused in the very next hour"
+reason = "When the game reuses a combat id in the hour right after the previous battle ended, Rust merges both into one lifetime and drops the earlier battle; ours uses F11's NavalBattles finding and lists both"
+approved = true
+agreed = "the lead, 2026-12-25, 12:03"
+
+[[allowed]]
+case = "listed"
+line = "fleets at an hour without VariantDefinitions"
+reason = "Rust's naval_record::fleets (fleets.rs:51-58) reads VariantDefinitions only to build FleetChoice.ships by design name, which app-runtime/src/shell/simulator.rs:99 immediately sums to a plain count; ours counts ships directly without asking for designs, so a later hour lacking designs does not fail the fleet list"
+approved = true
+agreed = "the lead, 26 December"
+
+[[allowed]]
+case = "recorded"
+line = "past.blood over a line with an older run lacking a table"
+reason = "Rust's recording-query/src/scan.rs:576 fails the whole history() query when any run in the line lacks the table, losing designer traits or finished technologies even from runs that hold it; past.blood searches the runs that hold the table and names every run that lacks it (and what is missing: research or designer traits) in gaps. 0 differences on plain, uk8 and long8"
+
+[[allowed]]
+case = "listed"
+line = "battleGaps: \"The battles of this recording are not worked out yet.\""
+reason = "Emitted only if a caller asks listed() before Campaign.prepare(campaign.navies.needed()); never emitted once prepared"
+approved = true
+agreed = "the lead, 26 December"
+
+[[allowed]]
+case = "missing"
+line = "battleGaps: who of a battle's last hour is missing, and of how many battles the result's list of ships is missing or damaged"
+reason = "Rust counts the rows that are there (battles.rs:77-94) and takes a result without its list as one in which nothing more sank (battles.rs:153-158), both without a word, though the collector leaves a list out on purpose where a headquarters could not be read (naval_result_details.rs, refuse_hq). The numbers are the same as Rust's; only the sentences are ours. None of them appears on plain, uk8 or long8"
+approved = false
+
+[cost]
+measured = "run.py time (parity_ns8.exe, --final, of f601bba86f against navy-shipped.exe of 5cab099c3a) on one Boat machine under Wine 9, 3 rounds in turns, load 5 to 8. Every figure is a new process with the file in the system's cache. Rust's `battles` reads the lifetimes of all battles itself, so ours is prepare(needed()) and the first listed() together; ours also holds the list of fleets, Rust's does not. Rust prints tenths of a second"
+rows = "recording (fleets, battles) | ours cold: prepare and list, wall (cpu) | of it prepare, wall | the list once prepared, wall (cpu) | Rust battles cold, wall | Rust : ours cold, by round"
+table = [
+  "long8 (83, 532) | 473 to 553 ms (770 to 850 ms) | 399 to 475 ms | 64 to 176 ms (160 to 210 ms) | 0.6 to 0.8 s | 1.1 to 1.7",
+  "uk8 (218, 1,686) | 1,189 to 1,556 ms (1,570 to 1,810 ms) | 1,090 to 1,329 ms | 99 to 227 ms (410 to 520 ms) | 2.0 to 5.3 s | 1.7 to 3.4",
+]
+where = "UNDER ten times when nothing is prepared: 70 to 90 percent of the wait is the sweep over all hours for the finding NavalBattles (facts.naval, F11), which also makes the rows of two other logs. Whoever has the finding, because the file holds it or a page asked before, waits for the list alone. The 17 to 34 times that stood here compared that list with Rust's cold one. The search for the sources of one hour is a binary one now: 200,000 battles that end in one hour are a unit test"
