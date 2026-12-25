@@ -1,0 +1,180 @@
+/// Planes: from a design to a wing of a setup.
+namespace simulator.loadout
+
+/// What a plane is asked to do. The order of the cases is that in which a catalogue lists them.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Task { Fighter, NavalBomber, DiveBomber, Patrol }
+/// The order in which a plane that could do several is tried.
+pub const Task.ALL: [Task; 4] = [.Patrol, .Fighter, .NavalBomber, .DiveBomber]
+/// The category of the planes for it, as a mask.
+pub fn Task.mask(task: Task, own: Content) -> u64 fails { content.Refused } {
+    let name = match task { .Fighter => "fighter", .NavalBomber => "naval_bomber", .DiveBomber => "cas", .Patrol => "maritime_patrol_plane" }
+    let mask = content.script.equipment_stats.category_mask(own.words, name)?
+    mask ?? fail content.Refused { why: "the game has no $name equipment type" }
+}
+
+/// A design of a plane. Bonuses are stats by their numbers.
+@derive(Copy)
+pub struct Drawing {
+    pub key: view str
+    /// The module in each slot.
+    pub modules: view std.BTreeMap<str, str>
+    pub upgrades: view std.BTreeMap<str, u8>
+    /// What the country adds, and what the maker does.
+    pub bonuses: [(u64, i64)]
+    pub designer: [(u64, i64)]
+}
+
+/// A wing without planes of this design: what it can do from its modules, and its stats for that. `sent`: it was sent against ships, so it
+/// strikes whatever it was drawn for. `unhelped` says how much of each stat a bonus of one whole would add.
+///
+/// Works the design out twice, some tens of microseconds (estimated). Nothing is kept: whoever tries many modules asks many times.
+///
+///     let none: std.BTreeMap<str, u8> = std.BTreeMap.new()
+///     let group = own.air_group("Swordfish", Drawing { key: plane, modules, upgrades: none, bonuses: [], designer: [] }, false)?
+///     group.planes = 12
+@overflow(wrap)
+pub fn Content.air_group(own: Content, name: str, drawing: Drawing, sent: bool) -> naval.setup.AirGroup fails { content.Refused } {
+    let .Some(plane) = own.library.equipment.named(drawing.key) else { fail content.Refused { why: missing(drawing.key) } }
+    let fitted: Vec<content.names.equipment.validity.Assignment> = []
+    for (slot, module) in drawing.modules.entries_cloned() { fitted.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
+    let role = own.library.equipment.permitted_role_mask(plane, fitted)?
+    let is_patrol = !sent && role & Task.mask(.Patrol, own)? != 0
+    let strikes = sent || role & (Task.mask(.NavalBomber, own)? | Task.mask(.DiveBomber, own)?) != 0
+    let is_fighter = !is_patrol && !strikes && role & Task.mask(.Fighter, own)? != 0
+    let mission = if is_patrol { "naval_patrol" } else if is_fighter { "" } else { "naval_bomber" }
+    let whole: Vec<(u64, i64)> = []
+    for at in 0u64..9 {
+        let place = own.ready.planes[at] ?? fail content.Refused { why: "the game has no ${PLANE_STATS[at]} stat" }
+        whole.push((place, SCALE))
+    }
+    let parts = own.plane_parts(plane, drawing)?
+    let now = own.flown(parts, mission)?
+    parts.bonuses.push(whole)
+    let doubled = own.flown(parts, mission)?
+    let group = naval.setup.AirGroup {
+        name: name.clone(), fighter: is_fighter, carrier: own.flies_from_carriers(plane), patrol: is_patrol, equipment: .Some(drawing.key.to_owned()), ..naval.setup.AirGroup.usual()
+    }
+    for at in 0u64..9 {
+        let value = at_place(now, own.ready.planes[at], 0)
+        let twice = at_place(doubled, own.ready.planes[at], 0)
+        set_plane_stat(mut group, at, value)
+        if twice != value { group.unhelped.insert(PLANE_STATS[at].clone(), twice - value) }
+    }
+    group
+}
+/// Everything that a plane's stats are worked out of.
+priv fn Content.plane_parts(own: Content, plane: content.names.equipment.Equipment, drawing: Drawing) -> content.names.equipment.design.DesignParts fails { content.Refused } {
+    let modules: Vec<content.names.equipment.design.StatGroup> = []
+    let missions: Vec<content.names.equipment.design.MissionTerm> = []
+    for (_, module) in drawing.modules.entries_cloned() { own.take_module(module, mut modules, mut missions)? }
+    let upgrades: Vec<(content.names.equipment.design.StatGroup, u8)> = [(one.0.to_owned(), one.1) for one in own.raised_by(drawing.upgrades)?]
+    let modular: Option<content.names.equipment.design.ModularPlane> = .None
+    if !plane.module_slots.is_empty() {
+        let thrust_agility = own.defines.fixed5("NAir", "THRUST_WEIGHT_AGILITY_FACTOR") catch { content.Failure { why, .. } => fail content.Refused { why } }
+        let single_naval_armament = own.defines.boolean("NAir", "USE_SINGLE_NAVAL_ARMAMENT_CATEGORY") catch { content.Failure { why, .. } => fail content.Refused { why } }
+        modular = .Some(content.names.equipment.design.ModularPlane { thrust_agility, single_naval_armament, missions })
+    }
+    content.names.equipment.design.DesignParts {
+        equipment: plane.clone(), stat_count: game.values.native.equipment_variant.STAT_COUNT, bonuses: [drawing.bonuses.to_vec()], organisation: drawing.designer.to_vec(), upgrades, modules, plane: true
+        modular_plane: modular, committed: true
+    }
+}
+priv fn Content.take_module(own: Content, module: str, mut groups: Vec<content.names.equipment.design.StatGroup>, mut missions: Vec<content.names.equipment.design.MissionTerm>) fails { content.Refused } {
+    let .Some(stats) = own.library.equipment.module_stats(module) else { fail content.Refused { why: missing(module) } }
+    groups.push(stats.to_owned())
+    let .Some(design) = own.library.equipment.module_design(module) else { fail content.Refused { why: missing(module) } }
+    for term in design.mission_terms {
+        let mask: u32 = 0
+        for limit in term.0 { mask = mask | content.names.equipment.mission_mask(own.words, limit)? }
+        missions.push(content.names.equipment.design.MissionTerm { module: std.bytes.of_str(module), category: design.category.clone(), mask, group: term.1.clone() })
+    }
+}
+/// The stats of a plane on a mission; without one those that it always has.
+priv fn Content.flown(own: Content, parts: content.names.equipment.design.DesignParts, mission: str) -> Vec<i64> fails { content.Refused } {
+    let content.names.equipment.design.ComposedStats { stats, missions, .. } = content.names.equipment.design.StatComponents.compose(own.words, parts)?
+    if mission.is_empty() { return stats }
+    let flown = content.names.equipment.mission_mask(own.words, mission)?
+    for group in missions { if group.mask & flown != 0 { for (stat, value) in group.stats { if stat < stats.len() { stats[stat] = value } } } }
+    stats
+}
+/// Whether it can fly from a carrier, by itself or by its archetype.
+pub fn Content.flies_from_carriers(own: Content, plane: content.names.equipment.Equipment) -> bool {
+    if plane.carrier_capable { return true }
+    if plane.archetype is .Some(at) && at < own.library.equipment.equipment.len() { own.library.equipment.equipment[at].carrier_capable } else { false }
+}
+
+/// The stats of a wing in the order of `PLANE_STATS`.
+fn plane_stats(group: naval.setup.AirGroup) -> [i64; 9] {
+    [group.surface_detection, group.submarine_detection, group.strike_attack, group.strike_targeting, group.air_attack, group.air_defence, group.agility, group.speed, group.night_penalty]
+}
+priv fn set_plane_stat(mut group: naval.setup.AirGroup, at: u64, value: i64) {
+    match at {
+        0 => { group.surface_detection = value }
+        1 => { group.submarine_detection = value }
+        2 => { group.strike_attack = value }
+        3 => { group.strike_targeting = value }
+        4 => { group.air_attack = value }
+        5 => { group.air_defence = value }
+        6 => { group.agility = value }
+        7 => { group.speed = value }
+        _ => { group.night_penalty = value }
+    }
+}
+
+/// What a country gives to all wings with the same planes.
+struct Help {
+    /// By its bonuses for equipment, in the order of `PLANE_STATS`; none if nobody can say which of them reach the planes.
+    helped: Option<[i64; 9]>
+    /// By its bonuses for wings.
+    trained: Vec<(u64, i64)>
+}
+fn Content.help_for(own: Content, plane: str, bonuses: Bonuses) -> Help {
+    let sums = try own.helped_stats(plane, bonuses)
+    Help { helped: if sums is .Ok(list) { .Some(list) } else { .None }, trained: own.trained(plane, bonuses) }
+}
+/// For a wing whose planes the setup does not name.
+fn Help.nothing() -> Help { Help { helped: .Some([0; 9]), trained: [] } }
+@overflow(wrap)
+priv fn Content.helped_stats(own: Content, plane: str, bonuses: Bonuses) -> [i64; 9] fails { content.Refused } {
+    let sums: [i64; 9] = [0; 9]
+    for list in own.reached_by(plane, bonuses.equipment)? { for (stat, value) in list { for at in 0u64..9 { if own.ready.planes[at] == .Some(stat) { sums[at] += value } } } }
+    sums
+}
+priv fn Content.trained(own: Content, plane: str, bonuses: Bonuses) -> Vec<(u64, i64)> { if own.flyer(plane) is .Some(flyer) { bonuses.of_units({ name => flyer.names.contains(name) }) } else { [] } }
+/// The stats of a wing with what its country gives now. What was in them already (`AirGroup.helped`) does not count twice.
+@overflow(wrap)
+fn Content.raised(own: Content, group: naval.setup.AirGroup, help: Help) -> [i64; 9] {
+    let stats = plane_stats(group)
+    let .Some(given) = help.helped else { return stats }
+    for at in 0u64..9 {
+        let counted = group.helped.get_cloned(PLANE_STATS[at]) ?? 0
+        let unhelped = group.unhelped.get_cloned(PLANE_STATS[at]) ?? 0
+        let held = stats[at] + unhelped * (given[at] - counted) / SCALE
+        stats[at] = if own.ready.planes[at] is .Some(stat) { improved(stat, held, stat_in(help.trained, stat)) } else { held }
+    }
+    stats
+}
+
+// A recorded side, once for each wing: first `helped`, then `measured`.
+
+/// What the country's bonuses for equipment add to a wing, by the names of the stats and without those that are 0. It goes into
+/// `AirGroup.helped`, and says later how much of it was in the recorded stats already.
+pub fn helped(own: Content, bonuses: Bonuses, group: naval.setup.AirGroup) -> std.BTreeMap<str, i64> fails { content.Refused } {
+    let found: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    let .Some(plane) = group.equipment else { return found }
+    let sums = own.helped_stats(plane, bonuses)?
+    for at in 0u64..9 { if sums[at] != 0 { found.insert(PLANE_STATS[at].clone(), sums[at]) } }
+    found
+}
+/// Takes the stats that a recording saw in flight (`AirGroup.flown`) and what the country's bonuses for wings added to them out again.
+/// Without recorded ones nothing happens.
+pub fn measured(own: Content, bonuses: Bonuses, mut group: naval.setup.AirGroup) {
+    let recorded = std.mem.replace(mut group.flown, .None)
+    let .Some(flown) = recorded else { return }
+    let trained: Vec<(u64, i64)> = if group.equipment is .Some(plane) { own.trained(plane, bonuses) } else { [] }
+    // Attack, defence and speed.
+    for (at, value) in [(4u64, flown[0]), (5, flown[1]), (7, flown[2])] {
+        if own.ready.planes[at] is .Some(stat) { set_plane_stat(mut group, at, before_improving(stat, value, stat_in(trained, stat))) }
+    }
+}
