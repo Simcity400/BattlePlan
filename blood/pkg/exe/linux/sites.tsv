@@ -1,12 +1,18 @@
 KEY	KIND	NATIVE	FROM
 0x1b74a0	function	0x20add20	engine-sites/linux.rs MODIFIER_FLAGS_GETTER
 0x3271ae	return	0xc63891	engine-events/building_damage_sites.rs Cause::Scripted, BUILDING_DAMAGE_RETURNS[6]
+0x721c8d	inside	0xd897aa	file, one byte in front of mov esi, 0x92: engine.intel reads the number two bytes behind the place
+0x721cc3	inside	0xd897c4	file, one byte in front of mov esi, 0x94, as for 0x721c8d
+0x721d68	inside	0xd89876	file, one byte in front of mov esi, 0x93, as for 0x721c8d
+0x721da3	inside	0xd625d1	file, the reading of the total core weight, 0x1308 of the country
 0xa2bb51	return	0xdc7a1c	engine-events/building_damage_sites.rs Cause::Weekly, BUILDING_DAMAGE_RETURNS[5]
 0x10002cb	return	0x1b1b78a	engine-events/building_damage_sites.rs Cause::AirMission, BUILDING_DAMAGE_RETURNS[1]
+0x1490d90	function	0x1cdab80	file, called at 0xd897fc with the collaboration status and the country against which it counts
 0x1a0f0db	return	0x1accbb0	engine-events/building_damage_sites.rs Cause::AirNaval, BUILDING_DAMAGE_RETURNS[0]
 0x29ddc90	data	0x37d2d20	engine-sites/linux.rs WAR_NAME_PREFIX
 0x29ec188	data	0x3706f04	engine-sites/linux.rs PEACE_TAKE_NAVY_LABEL
 0x29f5b58	data	0x398320f	engine-sites/linux.rs OCEAN_KEY
+0x30feb68	data	0x453d8f0	engine-sites/linux.rs UNSET_SPYMASTER_DATE, the hour 8 behind the start of that date
 0x30ff228	data	0x453cd04	engine-sites/linux.rs NEXT_UNIT_ID
 0x30ff22c	data	0x453cd08	engine-sites/linux.rs THEATER_GROUP_INDEX
 0x30ff230	data	0x454f5f4	recorder-linux/native/game/features.rs ORDER_INDEX
@@ -16,6 +22,58 @@ KEY	KIND	NATIVE	FROM
 0x3129388	data	0x453cd00	engine-sites/linux.rs EQUIPMENT_VARIANT_INDEX
 0x31293b8	data	0x453ce60	engine-sites/linux.rs MILITARY_DEPLOYMENT_LINE_INDEX
 0x31293bc	data	0x453ce64	engine-sites/linux.rs MILITARY_DEPLOYMENT_CONVEYOR_INDEX
+0x312b8c0	data	0x454f750	recorder-linux/native/game/intel/operations.rs EMPTY_TOKENS
+0x33dd1d0	data	0x454ca28	recorder-linux/native/game/modifiers.rs DEFINITIONS
+0x33dd200	data	0x454d060	recorder-linux/native/game/intel/agencies.rs UPGRADE_DATABASE
+0x33dd408	data	0x454e360	recorder-linux/native/game/intel/operations/trade.rs OPINION_DATABASE
+0x33dd698	data	0x45b6978	recorder-linux/native/game/modifiers.rs FEATURE_FLAGS
+0x33dd7b8	data	0x454eb98	engine-decisions/border_effect_demand/linux.rs NAMESPACES
+0x33dda94	data	0x45a1784	recorder-linux/native/game/intel/operations.rs NETWORK_GAIN_CHEAT
+0x33dda9e	data	0x45a178e	file, 0x8e of the switches at 0x45a1700, asked at 0xe568cc before an agency takes an operative
 0x33ddaa2	data	0x45a1792	engine-sites/linux/candidates.rs ADMISSION_OVERRIDE
+0x33ddb08	data	0x45b6988	recorder-linux/native/game.rs IDLER
+0x33de580	data	0x45b76a8	recorder-linux/native/game/modifiers.rs ELIGIBILITY_CALLBACK
+0x33de590	data	0x45b76b0	recorder-linux/native/game/politics/stability/sources.rs STATIC_DATABASE
+0x33df288	data	0x45a2088	recorder-linux/native/game/appearance.rs COUNTRY_DATABASE
+0x33df388	data	0x45a8c00	recorder-linux/native/game/intel/operations/trade.rs SUBJECT, NTrade PUPPET_MASTER_TRADE_FACTOR
+0x33df410	data	0x45a8c10	recorder-linux/native/game/intel/operations/trade.rs SUBJECT_OTHER, NTrade PUPPET_TRADE_FACTOR
+0x33df5f0	data	0x45a8210	recorder-linux/native/game/politics/stability.rs INTERCEPTION_SCALE
+0x33df638	data	0x45a8c50	recorder-linux/native/game/intel/operations/trade.rs BASE
+0x33df678	data	0x45a8220	recorder-linux/native/game/politics/stability.rs INTERCEPTION_IMPACT
+0x33df750	data	0x45a8c70	recorder-linux/native/game/intel/operations/trade.rs IDEOLOGY_FACTOR
+0x33df7cc	data	0x45a6c50	recorder-linux/native/game/intel/operations/trade.rs BORDER_FACTOR
+0x33df7e0	data	0x45a8c80	recorder-linux/native/game/intel/operations/trade.rs MONOPOLY_THRESHOLD
+0x33df868	data	0x45a6c60	recorder-linux/native/game/intel/operations/trade.rs NAVY_FACTOR
+0x33df878	data	0x45a8c90	recorder-linux/native/game/intel/operations/trade.rs MONOPOLY_VALUE
+0x33df9e0	data	0x45a8290	recorder-linux/native/game/politics/stability.rs BASE_MAX_COMMAND_POWER
+0x33e0120	data	0x45a8db0	recorder-linux/native/game/intel/operations.rs DEFENSE_COST_FACTOR
+0x33e04f0	data	0x45a8e20	recorder-linux/native/game/intel/operations.rs DEFAULT_TIME_MULTIPLIER
+0x33e0d88	data	0x45b0958	file, the value of the define NMilitary COUNTRY_PREFERRED_TACTIC_WEIGHT_FACTOR, whose object is made at 0x62515e
+0x33e2868	data	0x45a7cd0	recorder-linux/native/game/politics/stability.rs BASE_STABILITY_WAR_FACTOR
+0x33e2908	data	0x45a7ce0	recorder-linux/native/game/politics/stability.rs BASE_STABILITY_PARTY_FACTOR
+0x33e2c48	data	0x45a7d30	recorder-linux/native/game/politics/stability.rs OFFENSIVE_SUPPORT
+0x33e2ce0	data	0x45a7d40	recorder-linux/native/game/politics/stability.rs DEFENSIVE_SUPPORT
+0x33e2d70	data	0x45a7d50	recorder-linux/native/game/politics/stability.rs TENSION_IMPACT
+0x33e2db8	data	0x45a67b0	recorder-linux/native/game/intel/operations/trade.rs OPINION_MAX
+0x33e2e54	data	0x45a67c0	recorder-linux/native/game/intel/operations/trade.rs OPINION_MIN
+0x33e31c8	data	0x45a8810	file, the value of the define NMarket IC_TO_CIC_FACTOR, whose object is made at 0x5cb51f
+0x33e3350	data	0x45a8830	file, the value of the define NMarket LOW_PRICE_LEVEL_FACTOR, whose object is made at 0x5cb6b5
+0x33e3460	data	0x45a8840	file, the value of the define NMarket HIGH_PRICE_LEVEL_FACTOR, whose object is made at 0x5cb77e
+0x33e4400	data	0x45a7f30	recorder-linux/native/game/politics/stability.rs MAX_STABILITY
+0x33e4480	data	0x45a7f40	recorder-linux/native/game/politics/stability.rs MIN_STABILITY
+0x33e4528	data	0x45a7f50	recorder-linux/native/game/politics/stability.rs MAX_SUPPORT
+0x33e45d8	data	0x45a7f60	recorder-linux/native/game/politics/stability.rs MIN_SUPPORT
+0x33e4be0	data	0x45a74f0	file, the value of the define NDiplomacy FACTION_POWER_RESOURCE_WEIGHT, whose object is made at 0x5bcc9f
+0x33e4cf0	data	0x45a7500	file, the value of the define NDiplomacy FACTION_POWER_INDUSTRY_WEIGHT, whose object is made at 0x5bcd69
+0x33e4dc8	data	0x45a7510	file, the value of the define NDiplomacy FACTION_POWER_ARMY_WEIGHT, whose object is made at 0x5bce36
+0x33e4ec0	data	0x45a7520	file, the value of the define NDiplomacy FACTION_POWER_AIR_BOMBER_WEIGHT, whose object is made at 0x5bcf00
+0x33e4f90	data	0x45a7530	file, the value of the define NDiplomacy FACTION_POWER_AIR_WEIGHT, whose object is made at 0x5bcfcd
+0x33e5098	data	0x45a7540	file, the value of the define NDiplomacy FACTION_POWER_NAVAL_CAPITAL_SHIP_WEIGHT, whose object is made at 0x5bd097
+0x33e5168	data	0x45a7550	file, the value of the define NDiplomacy FACTION_POWER_NAVAL_WEIGHT, whose object is made at 0x5bd164
+0x33e5d40	data	0x45a8be0	recorder-linux/native/game/intel/operations/trade.rs DISTANCE_FACTOR
+0x33e5dc8	data	0x45a8bf0	recorder-linux/native/game/intel/operations/trade.rs OPINION_FACTOR
+0x33e7700	data	0x45b7418	recorder-linux/native/game/intel/operations/trade.rs MAP
+0x33eb190	data	0x459f618	recorder-linux/native/game/intel/operations.rs OPERATION_BUFFERS
 0x34fff20	data	0x45be658	recorder-linux/native/game/features.rs DEBUG_CURRENT_REF_ID
 0x3500360	data	0x45d4d08	recorder-linux/native/game/features.rs MULTIPLAYER_RANDOM_COUNT
+0x3667f08	data	0x47f1bb0	recorder-linux/native/game/politics/stability.rs LANGUAGE
