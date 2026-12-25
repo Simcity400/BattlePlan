@@ -92,7 +92,7 @@ fn part_note(area: str, hour: i32, lost: std.BTreeMap<str, [u32; 2]>, unread: Op
         let of = if count[1] == 0 { counted(count[0], "ship") } else if count[0] == 0 { counted(count[1], "convoy") } else { "${counted(count[0], "ship")} and ${counted(count[1], "convoy")}" }
         groups.push("$of of $tag")
     }
-    if !groups.is_empty() { return "The recording does not hold all who fought in $battle: at least ${std.text.join(groups, ", ")} are missing." }
+    if !groups.is_empty() { return "The recording does not hold all who fought in $battle. Missing are ${std.text.join(groups, ", ")} that were there before." }
     if unread is .Some(count) { return "The recording does not hold all who fought in $battle: ${counted(count, "ship or convoy", "ships or convoys")} of all battles then are missing, and nothing says whose." }
     "The recording does not hold who fought in $battle."
 }

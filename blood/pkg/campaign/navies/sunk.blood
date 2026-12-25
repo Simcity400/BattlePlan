@@ -48,7 +48,7 @@ fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], ke
         }
         let own: Vec<ResultAsk> = []
         for (battle, hour) in runs[at].1 {
-            if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { own.push(ResultAsk { battle, hour, result }) } else if !is_whole_in_run(on, run, hour, hour, facts.kit.NAVAL_RESULT_SOURCES) { tolls.push((battle, .Missing)) }
+            if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { own.push(ResultAsk { battle, hour, result }) } else if !is_whole_in_run(on, run, hour, hour, facts.kit.NAVAL_RESULT_SOURCES) && !goes_on(on, run, seen[battle], hour) { tolls.push((battle, .Missing)) }
         }
         if !own.is_empty() { asks.push((run, move own)) }
     }
@@ -65,6 +65,13 @@ fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], ke
     if missing > 0 { notes.add("The recording does not hold which ships sank in the last hour of ${counted(missing, "battle")}, so more may have sunk there than are shown.") }
     if unreadable > 0 { notes.add("Which ships sank in the last hour of ${counted(unreadable, "battle")} could not be read, so more may have sunk there than are shown.") }
     sunk
+}
+/// Whether a battle that a run saw to its end is still fought at the beginning of the next one. A recorder that begins anew counts it as another one.
+priv fn goes_on(on: campaign.open.Campaign, run: u32, own: SeenBattle, hour: i32) -> bool {
+    let .Some(next) = on.found.find_index({ found => found.run == run }) else { return false }
+    if next == own.run { return false }
+    let .Some(found) = battles_in(on.found[next]) else { return false }
+    found.live.any({ sight => sight.hour == hour && found.lives[sight.battle.to_u64()].combat == own.key.combat })
 }
 /// What was written down about results in a run in the asked hours, in the order of `in_order`, or nothing when it could not be read.
 priv fn sources_in_hours(on: campaign.open.Campaign, run: u32, hours: [i32]) -> Option<Vec<ResultSource>> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {

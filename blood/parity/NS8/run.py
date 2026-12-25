@@ -3,6 +3,7 @@
     python run.py rust-listed OUT [plain|uk8|long8 ..]
     python run.py compare PROGRAM OUT [plain|uk8|long8 ..] [--final WHY]
     python run.py time PROGRAM OUT [plain|long8|uk8 ..] [--rounds 3]
+    python run.py scenarios PROGRAM OUT      a file that another campaign replaced, one that is written anew all the time, and 1, 2 and 16 threads
 """
 import argparse
 import json
@@ -207,6 +208,47 @@ def time_cmd(args):
     return boat_call([cmd], ["rust.*.err", "ours.*.err", "ours.*.txt"], out, send=[program], data=data, cache=caches, minutes=10)
 
 
+def scenarios_cmd(args):
+    """The answers must not depend on the number of threads, nor on who writes the file meanwhile."""
+    program, out = Path(args.program), Path(args.out)
+    game, user, rec, _, _ = LABS["plain"]
+    guns, other = f"{NAVY}/recordings/guns.battleplan", f"{DRIVE}/reference/inputs/made/{args.other}.battleplan"
+    base = f"./{program.name}"
+    flags = f"--recording {rec} --game {game} --user {user}"
+    data = [game, user, rec, guns, other]
+    write = {
+        # In place, so that a reader also meets half a file, and by another file under the same name.
+        "in-place": f"cat {guns} > W; sleep 0.004; cat {rec} > W; sleep 0.004",
+        "renamed": f"cat {guns} > W.new; mv -f W.new W; sleep 0.004; cat {rec} > W.new; mv -f W.new W; sleep 0.004",
+    }
+    jobs = [f"{base} replaced {flags} --cache cache-replaced --after {other}"]
+    for name, step in write.items():
+        work = f"work-{name}.battleplan"
+        for threads in (1, 16):
+            own = f"{threads}-{work}"
+            loop = step.replace("W", own)
+            jobs.append(
+                f"cat {rec} > {own}; ( while [ ! -e stop-{own} ]; do {loop}; done ) & "
+                f"BLOOD_THREADS={threads} wine {base} churn {flags} --before {guns} --work {own} --rounds 1500 --cache cache-churn-{name}-{threads}; code=$?; touch stop-{own}; wait; exit $code"
+            )
+    for lab in ("uk8", "long8"):
+        lab_game, lab_user, lab_rec, mod, _ = LABS[lab]
+        data += [lab_game, lab_user, lab_rec, mod]
+        lab_flags = f"--recording {lab_rec} --game {lab_game} --user {lab_user}"
+        steps = []
+        for threads in (1, 2, 16):
+            env = f"BLOOD_THREADS={threads}"
+            steps.append(f"{env} {base} listed {lab_flags} --cache cache-threads-{lab} --out list-{lab}-{threads}.json")
+            steps.append(f"{env} {base} recorded {lab_flags} --cache cache-threads-{lab} --part 0/64 --out setups-{lab}-{threads}.jsonl")
+        for threads in (2, 16):
+            steps.append(f"cmp list-{lab}-1.json list-{lab}-{threads}.json && cmp setups-{lab}-1.jsonl setups-{lab}-{threads}.jsonl")
+        steps.append(f"echo {lab}: the same with 1, 2 and 16 threads, $(wc -l < setups-{lab}-1.jsonl) setups")
+        jobs.append(" && ".join(steps))
+    fetch = [f"{kind}-{lab}-1.{end}" for lab in ("uk8", "long8") for kind, end in (("list", "json"), ("setups", "jsonl"))]
+    jobs = [job for job in jobs if args.only in job]
+    return boat_call(jobs, [] if args.only else fetch, out, send=[program], data=data, cache=["cache-*"], minutes=10)
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -229,11 +271,19 @@ def main(argv):
     p3.add_argument("names", nargs="*")
     p3.add_argument("--rounds", type=int, default=3)
 
+    p4 = sub.add_parser("scenarios")
+    p4.add_argument("program")
+    p4.add_argument("out")
+    p4.add_argument("--other", default="campaign-alpha")
+    p4.add_argument("--only", default="", help="only the commands with this word")
+
     args = p.parse_args(argv)
     if args.cmd == "rust-listed":
         return rust_listed(args)
     if args.cmd == "compare":
         return compare_cmd(args)
+    if args.cmd == "scenarios":
+        return scenarios_cmd(args)
     return time_cmd(args)
 
 
