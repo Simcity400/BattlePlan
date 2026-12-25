@@ -36,12 +36,12 @@ blood = "parity_k4 cost GAME_FILE DAY HOUR 21 OUT"
 
 [[case]]
 kind = "controls"
-what = "33 mistakes in one build, at least one in each folder (wrong.py)"
+what = "35 mistakes in one build, at least one in each folder (wrong.py)"
 
 [[allowed]]
 where = "PoliticsStructure, Popularities"
-why = """Ours names the country, or all when it can't be told. The app has one mark for all countries. compare.py holds the number against the country that CountryStability names in the same call, and for the daily update, which touches nothing else,
-against the one that the player reads from the memory itself. A capital is looked at by the unit's own test."""
+why = """Ours names the country, or all when it can't be told. The app has one mark for all countries. compare.py holds the number against the country that CountryStability names in the same call, and for the daily update and
+the capital, which touch nothing else, against the one that the player reads from the memory itself. All countries are allowed only where one of the calls can't be given a country. The daily update must always name whose shares are new."""
 
 [[allowed]]
 where = "watches with one key"
