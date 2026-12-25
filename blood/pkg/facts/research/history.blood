@@ -368,8 +368,9 @@ pub fn technologies_refused(tables: facts.kit.Tables) -> Option<value.missing.Mi
     let table: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_ASSIGNMENTS)
     if table.complete() { .None } else { .Some(table.stand.refused("Research assignments are")) }
 }
-/// The ids of a row: the technology's word and its number among the game's.
-priv const TECHNOLOGY_IDS: u64 = 2
+/// The ids of a row: the technology's word, its number among the game's, and that of the row, by which one without a folder has its colour:
+/// names are kept by the ids alone.
+priv const TECHNOLOGY_IDS: u64 = 3
 /// A frame: nothing until a technology is seen for the first time; then a row for each that the line has seen. No figures. A row's key is the
 /// technology's number in `low`, which is `technology_of` a span.
 pub fn technologies(tables: facts.kit.Tables, at: record.file.RunHour, found: ResearchFound, before: TechnologyEntry) -> facts.kit.Answer {
@@ -380,6 +381,7 @@ pub fn technologies(tables: facts.kit.Tables, at: record.file.RunHour, found: Re
         let word = answer.word(own.token)
         answer.ids.push(word)
         answer.ids.push(if own.index is .Some(index) { .Number(index.to_u64()) } else { .Nothing })
+        answer.ids.push(.Number(own.id.to_u64()))
     }
     answer.missing = technologies_refused(tables)
     answer
