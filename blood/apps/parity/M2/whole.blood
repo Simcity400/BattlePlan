@@ -26,7 +26,7 @@ priv fn scripted(bench: Bench) -> Scripted needs { All } fails { Broken } {
 }
 
 /// `shots .. RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]` and `cards .. RECORDING HOUR [HOW MANY]`.
-fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out, show: |WholeHour, mut map.view.HourSlot, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All } fails { Broken } {
     let hour = content.parser.scan_i32(std.bytes.of_str(bench.args[7])).stored() ?? 0
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -36,7 +36,7 @@ fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
         .Ok(on) => {
             on.hold_epochs()
             let (parts, fault) = whole_map(bench, mut card, mut out)
-            let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try at_hour(bench, on, parts, hour, mut card, mut out) }
+            let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try at_hour(bench, on, parts, hour, mut card, mut out, show) }
             parts.release()
             on.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
@@ -44,7 +44,11 @@ fn whole(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
     }
 }
 
-priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts, hour: i32, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+/// An hour with all that is held of its line, for whoever shows something of it.
+@derive(Copy)
+struct WholeHour { bench: Bench, asked: view Scripted, on: view record.file.Recording, memory: view map.view.Held, line: view record.hour.Line, moment: map.hour.Moment, world: map.world.World, options: view map.layers.run.MapOptions, marked: map.view.Marked }
+
+priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts, hour: i32, mut card: wgpu.Card, mut out: Out, show: |WholeHour, mut map.view.HourSlot, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All } fails { Broken } {
     let asked = scripted(bench)?
     let line = line_with(on, hour)?
     let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
@@ -65,23 +69,16 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     // Who looks decides what is remembered of the line, so the hour is read once before it.
     let slot = map.view.HourSlot.new(memory.history)
     slot.begin_with(start, memory.history)
-    let everywhere = map.layers.run.Ground { west: 0.0f32, east: bench.basis.size().x(), south: 0.0f32, north: bench.basis.size().y() }
-    turned(on, memory, line, hour, map.view.HourAsk { options, camera: heights, ground: everywhere, world }, mut slot)?
+    turned(on, memory, line, hour, map.view.HourAsk { options, camera: heights, ground: everywhere_in(bench.basis), world }, mut slot)?
     let countries: Vec<u32> = if slot.shown is .Some(shown) && shown.viewer is .Some(ours) { [ours] } else { [] }
     let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
     let moves = rules.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
     let news = memory.read_line(on, map.view.LineAsk { line, basis: bench.basis, facts: .Some(asked.facts), moves: .Some(moves), world: .Some(world), countries })
     if memory.take(news) is .None { fail Broken { why: "the memories of the line were read for another state" } }
     out.lines("remembered", memory.told())
-    if bench.args[0] == "cards" {
-        turned(on, memory, line, hour, map.view.HourAsk { options, camera: map.layers.run.Heights { height: 100.0f32, target: .None }, ground: everywhere, world }, mut slot)?
-        let refused_layers = [refusal.1.clone() for refusal in slot.layers.refusals()]
-        out.lines("layers", refused_layers)
-        every_card(bench, asked, on, memory, line, moment, world, slot, mut out)?
-        return
-    }
-    shots(bench, asked, on, memory, line, hour, world, options, marked, mut card, mut out)?
+    show(WholeHour { bench, asked, on, memory, line, moment, world, options, marked }, mut slot, mut card, mut out)?
 }
+priv fn everywhere_in(basis: map.world.Basis) -> map.layers.run.Ground { map.layers.run.Ground { west: 0.0f32, east: basis.size().x(), south: 0.0f32, north: basis.size().y() } }
 priv fn turned(on: record.file.Recording, memory: map.view.Held, line: record.hour.Line, hour: i32, ask: map.view.HourAsk, mut slot: map.view.HourSlot) needs { All } fails { Broken } {
     slot.turn(map.view.Source { on, held: memory, line }, hour, ask, .Every) catch { refused => fail Broken { why: refused.text() } }
 }
@@ -103,7 +100,8 @@ priv fn camera_of(words: str, basis: map.world.Basis) -> map.base.Camera fails {
     map.base.Placement.over([numbers[0], numbers[1]], numbers[2]).on(basis.size(), basis.camera)
 }
 
-priv fn shots(bench: Bench, asked: Scripted, on: record.file.Recording, memory: map.view.Held, line: record.hour.Line, hour: i32, world: map.world.World, options: map.layers.run.MapOptions, marked: map.view.Marked, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+fn shots(of: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let (bench, hour, options) = (of.bench, of.moment.at.hour, of.options)
     let seconds = if bench.args.len() > 9 { content.parser.scan_f32(std.bytes.of_str(bench.args[9])) ?? 0.0f32 } else { 0.0f32 }
     let left_out = map.view.LeaveOut {}
     if bench.args.len() > 10 { left_out = map.view.LeaveOut.parse(bench.args[10]) catch { content.Refused { why } => fail Broken { why } } }
@@ -111,8 +109,8 @@ priv fn shots(bench: Bench, asked: Scripted, on: record.file.Recording, memory: 
     let shape = map.view.ViewShape.of(PICTURE, options.graphics, [1u32])
     let passes = shade.Passes.open()
     let ring = wgpu.Ring.new()
-    let given = map.view.MapGiven { world, passes, shaders: bench.shaders, facts: .Some(asked.facts) }
-    let done = try shots_with(bench, given, map.view.Source { on, held: memory, line }, hour, places, shape, options, marked, left_out, seconds, mut card, mut ring, mut out)
+    let given = map.view.MapGiven { world: of.world, passes, shaders: bench.shaders, facts: .Some(of.asked.facts) }
+    let done = try shots_with(bench, given, map.view.Source { on: of.on, held: of.memory, line: of.line }, hour, places, shape, options, of.marked, left_out, seconds, mut card, mut ring, mut out)
     ring.close()
     passes.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
@@ -157,16 +155,19 @@ priv fn shot(bench: Bench, given: map.view.MapGiven, source: map.view.Source, ho
 }
 
 /// Writes cards of every family for what stands in the hour, each with its lines and what it refuses.
-priv fn every_card(bench: Bench, asked: Scripted, on: record.file.Recording, memory: map.view.Held, line: record.hour.Line, moment: map.hour.Moment, world: map.world.World, slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
+fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
+    let (bench, asked) = (of.bench, of.asked)
+    turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options: of.options, camera: map.layers.run.Heights { height: 100.0f32, target: .None }, ground: everywhere_in(bench.basis), world: of.world }, mut slot)?
+    out.lines("layers", [refusal.1.clone() for refusal in slot.layers.refusals()])
     let (.Some(viewers), .Some(sights)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision)) else { fail Broken { why: "the layers of the hour have no viewer" } }
     let kept = record.hour.Kept.nothing()
     let given = map.cards.CardGiven {
-        on, kept, line, moment, world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters: memory.past.rosters
+        on: of.on, kept, line: of.line, moment: of.moment, world: of.world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], facts: asked.facts, rules: asked.rules, scripts: asked.content, rosters: of.memory.past.rosters
         style: map.cards.CardStyle { nato: false, diagnostics: true }
     }
     let most = if bench.args.len() > 8 { content.parser.scan_i32(std.bytes.of_str(bench.args[8])).stored() ?? 20 } else { 20 }
     let room = map.cards.CardRoom.new()
-    for ask in asks_of(on, moment, bench.basis, most.to_u64()) {
+    for ask in asks_of(of.on, of.moment, bench.basis, most.to_u64()) {
         let made = room.make(given, ask.1)
         let lines: Vec<str> = ["title: ${made.tip.title}", made.tip.body.clone()]
         made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }

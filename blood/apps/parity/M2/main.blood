@@ -18,25 +18,35 @@
 namespace parity_m2
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let args = std.os.args()
-    if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view|shots|cards GAME USER CACHE OUT DXC CASES ..")
-        return 2
-    }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
-        let out = Out { bytes: std.bytes.Bytes.new() }
-        if (try run(args, mut out)) is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
-        let Out { bytes } = move out
-        if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
-            std.sys.Stdio.eprintln("cannot write ${args[4]}")
-            return 1
-        }
-        0
+        answered("finish|arrows|passes|held|view|shots", { bench, mut card, mut out => try by_name(bench, mut card, mut out) })
+    } } }
+}
+/// `build parity_m2.cards` makes a second program, for `cards` alone: with the view and all cards in one the compiler needs more memory than a machine has.
+pub fn cards() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        answered("cards", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_card(hour, mut slot, mut told) } })
     } } }
 }
 
+priv fn answered(commands: str, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) -> u8 needs { All, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: $commands GAME USER CACHE OUT DXC CASES ..")
+        return 2
+    }
+    let out = Out { bytes: std.bytes.Bytes.new() }
+    if (try run(args, mut out, work)) is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
+    let Out { bytes } = move out
+    if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
+        std.sys.Stdio.eprintln("cannot write ${args[4]}")
+        return 1
+    }
+    0
+}
+
 struct Broken { why: str }
-bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64, std.sys.Stdio, std.sys.Env }
+bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64 }
 
 /// Named pieces of bytes, one after the other.
 struct Out { bytes: std.bytes.Bytes }
@@ -81,7 +91,7 @@ struct Bench {
     args: view Vec<str>
 }
 
-priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
+priv fn run(args: Vec<str>, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All, std.sys.Env } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
@@ -97,7 +107,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
             fail failure
         }
         .Ok(basis) => {
-            let done = try with_card(Bench { basis, ask, shaders, args }, mut out)
+            let done = try with_card(Bench { basis, ask, shaders, args }, mut out, work)
             basis.close()
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
@@ -121,18 +131,22 @@ priv fn every_option() -> map.layers.run.MapOptions {
     }
 }
 
-priv fn with_card(bench: Bench, mut out: Out) needs { All } fails { Broken } {
+priv fn with_card(bench: Bench, mut out: Out, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) needs { All, std.sys.Env } fails { Broken } {
     let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let done = match bench.args[0] {
-        "finish" => try finish(bench, mut card, mut out)
-        "arrows" => try arrows(bench, mut card, mut out)
-        "passes" => try pipelines(bench, mut card, mut out)
-        "view" => try drawn(bench, mut card, mut out)
-        "shots" | "cards" => try whole(bench, mut card, mut out)
-        _ => try held(bench, mut out)
-    }
+    let done = work(bench, mut card, mut out)
     card.close()
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn by_name(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    match bench.args[0] {
+        "finish" => finish(bench, mut card, mut out)?
+        "arrows" => arrows(bench, mut card, mut out)?
+        "passes" => pipelines(bench, mut card, mut out)?
+        "view" => drawn(bench, mut card, mut out)?
+        "shots" => (try whole(bench, mut card, mut out) { hour, mut _slot, mut own, mut told => try shots(hour, mut own, mut told) })?
+        _ => held(bench, mut out)?
+    }
 }
 
 /// Lends a part's reader what it needs and sends what it puts on the card.
