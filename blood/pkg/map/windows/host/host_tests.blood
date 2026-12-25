@@ -45,7 +45,8 @@ fn shown_sprite(texture: [i32; 2], frames: i32, number: u32) -> map.gui.sprites.
     map.gui.sprites.Shown { info, sheet: map.gui.sprites.Sheet { picture: map.gui.files.PictureId { at: number }, frames: frames.to_u32(), size: [texture[0].to_u32(), texture[1].to_u32()] }, second: .None, masking: .None, animations: [], alpha: [] }
 }
 fn delivery_of(move shown: Vec<(u32, map.gui.sprites.Shown)>, is_first: bool) -> map.gui.sprites.Delivery { map.gui.sprites.Delivery { first: is_first, shown, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() } }
-fn Bench.new() -> Bench fails { content.Failure } {
+fn Bench.new() -> Bench fails { content.Failure } { Bench.of(MADE)? }
+fn Bench.of(windows: str) -> Bench fails { content.Failure } {
     let art = map.gui.sprites.Art.empty()
     // In the order of their names. The third one is declared and was not read yet.
     art.names = [b"GFX_alpha", b"GFX_button", b"GFX_late", b"GFX_plain"]
@@ -55,7 +56,9 @@ fn Bench.new() -> Bench fails { content.Failure } {
     // Of its four columns the last two are transparent.
     alpha.alpha = [map.gui.files.AlphaMask { width: 4, transparent: [0, 0, 1, 1, 0, 0, 1, 1] }]
     art.take(delivery_of([(0, alpha), (1, shown_sprite([60, 10], 3, 2)), (3, shown_sprite([20, 10], 1, 3))], true))
-    Bench { interface: bench_interface(MADE), texts: map.gui.files.sample_texts()?, art }
+    art.font_names.push((b"made", 0))
+    art.fonts.push(map.gui.files.Sample.new().font.clone())
+    Bench { interface: bench_interface(windows), texts: map.gui.files.sample_texts()?, art }
 }
 fn art_of(art: map.gui.sprites.Art) -> map.gui.sprites.WindowArt from { art } { map.gui.sprites.WindowArt { art, flags: .None, physical_viewport: .Some(VIEWPORT) } }
 fn whole_of(form: Form) -> view Composition from { form } {
@@ -235,6 +238,31 @@ test "what lies under an open menu can't be hit" {
         // By the middle of a place, and only below the menu.
         let covers: Vec<(u32, [f32; 4])> = [(4u32, [0.0, 0.0, 40.0, 40.0])]
         assert is_covered(covers, 3, [30.0, 30.0, 18.0, 18.0]) && !is_covered(covers, 3, [30.0, 30.0, 20.0, 20.0]) && !is_covered(covers, 4, [0.0, 0.0, 10.0, 10.0])
+    }
+}
+
+test "a picture stands where a hidden button would, and what lies in an element can have its tooltips beside the window" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Menu", WindowView {})
+        form.lay(given)
+        let shown = form.place(given, "menu/entry")
+        assert shown == form.rect("menu/entry") && shown == .Some([2.0, 20.0, 20.0, 10.0])
+        form.begin(given, "Menu", WindowView {})
+        for name in ["under", "menu/entry"] { form.hover(name, Hover { title: "words" }) }
+        form.tells_beside("menu")
+        form.hide("beside")
+        form.lay(given)
+        assert form.rect("beside") is .None && form.place(given, "beside") == .Some([60.0, 0.0, 20.0, 10.0]) && form.place(given, "nowhere") is .None
+        assert form.finish(given)? == .New
+        for own in whole_of(form).regions { assert own.hover == .Some(Hover { title: "words", is_beside: own.path.ends_with("entry") }) }
+        form.begin(given, "Board", WindowView {})
+        form.tells_beside("grid")
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Row") }]) { _, mut row => row.hover("one", Hover { title: "words" }) }
+        assert form.finish(given)? == .New && whole_of(form).regions[0].hover == .Some(Hover { title: "words", is_beside: true })
     }
 }
 
