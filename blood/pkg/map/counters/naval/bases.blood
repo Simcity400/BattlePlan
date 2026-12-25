@@ -382,7 +382,7 @@ priv fn controller_at(hour: map.hour.Hour, province: u32) -> Option<u32> fails {
 // Headquarters and facilities.
 
 /// What stays from hour to hour: the tokens of the buildings, and where any of them may stand.
-priv struct BuildingRoom {
+struct BuildingRoom {
     rows: Vec<u32>
     bytes: Vec<u8>
     /// The tokens by state of the words, for whoever goes to and fro between hours, and the place of the hour's own.
@@ -399,10 +399,10 @@ priv struct BuildingRoom {
     marked: Vec<u32>
     marked_of: Option<(u64, map.hour.LastChange)>
 }
-priv fn BuildingRoom.nothing() -> BuildingRoom { BuildingRoom { rows: [], bytes: [], states: [], now: 0, turn: 0, sites: [], sites_of: .None, sites_for: [], asked: [], marked: [], marked_of: .None } }
+fn BuildingRoom.nothing() -> BuildingRoom { BuildingRoom { rows: [], bytes: [], states: [], now: 0, turn: 0, sites: [], sites_of: .None, sites_for: [], asked: [], marked: [], marked_of: .None } }
 
 /// The tokens of the buildings in one state of the words.
-priv struct TokenState {
+struct TokenState {
     /// None where nobody can say when the words changed. Then the tokens hold for one hour alone.
     of: Option<(u64, map.hour.LastChange)>
     tokens: PlaceTokens
@@ -413,7 +413,7 @@ priv struct TokenState {
 priv const TOKEN_STATES: u64 = 8
 
 /// Lends the tokens of the hour. Needs `read_tokens` before.
-priv fn BuildingRoom.tokens(room: BuildingRoom) -> view PlaceTokens from { room } { room.states[room.now].tokens }
+fn BuildingRoom.tokens(room: BuildingRoom) -> view PlaceTokens from { room } { room.states[room.now].tokens }
 
 /// The place for one more state: that of one that nobody can ask for again, a new one, or that of the one that was asked for longest ago.
 priv fn BuildingRoom.free_place(room: BuildingRoom) -> u64 {
@@ -432,7 +432,7 @@ fn spelling_in(bytes: [u8]) -> Option<str> {
 }
 
 /// Finds the tokens of the hour. Answers whether they are of another state than those before.
-priv fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places: BuildingPlaces) -> bool fails { map.hour.Withheld } {
+fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places: BuildingPlaces) -> bool fails { map.hour.Withheld } {
     let table = recorded(hour, .LexicalTokens)?
     let made: Option<(u64, map.hour.LastChange)> = .None
     if table is .Some(words) && words.last_change([WORDS.column])? is .Some(change) { made = .Some((hour.recording(), change)) }

@@ -50,7 +50,7 @@ test "the tokens of buildings are found once for each state of the words" {
         let hand = words_in_test(recording, recording + 2)?
         assert room.read_tokens(hand.look(), places)? && room.tokens().of(places, "staff") == .Some(recording.to_u32() + 2)
     }
-    assert room.states.len() == TOKEN_STATES && keeps_in_test(room, 1) && !keeps_in_test(room, 2) && keeps_in_test(room, 3) && keeps_in_test(room, 9)
+    assert room.states.len() == 8 && keeps_in_test(room, 1) && !keeps_in_test(room, 2) && keeps_in_test(room, 3) && keeps_in_test(room, 9)
 }
 
 test "the ports that our fleets call home" {
