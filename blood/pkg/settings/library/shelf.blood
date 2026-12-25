@@ -20,7 +20,7 @@ pub struct Shelf {
     priv by_path: Vec<u32>
 }
 pub fn Shelf.empty() -> Shelf { Shelf { entries: [], unread: [], labels: [], sought: "", ends: [], by_path: [] } }
-/// Sorts, names and lowers all of it: 3 us for each recording, so never in a frame.
+/// Sorts, names and lowers all of it: 1 us for each recording, so never in a frame.
 pub fn Shelf.of(move entries: Vec<Entry>, folder: settings.paths.Path) -> Shelf {
     let keyed: Vec<(str, Entry)> = Vec.with_capacity(entries.len())
     for entry in move entries { keyed.push((game.text.lower(entry.path.text), move entry)) }
