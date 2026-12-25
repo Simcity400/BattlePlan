@@ -410,3 +410,46 @@ test "what comes onto the card between a read and its arrival leaves every numbe
     // One that never arrived shows nothing, and no picture of somebody else's.
     assert art.pictures.place(coming(0)) is .None && art.pictures.place(coming(3)) is .None
 }
+
+test "the clock of one sprite is set by itself, and only when it is another" {
+    provide { sys.maths.C } {
+        let art = Art.empty()
+        let batch = Batch.new()
+        let _ = batch.painted([Piece { id: at, version: 1, at: [at.to_i32() * 9, 4], layer: at, anchor: .None, part: .None } for at in 0u64..2], art)
+        let before = [batch.now.constants[at] for at in 0..batch.now.constants.len()]
+        batch.set_clock(2, 1.5f32)
+        assert batch.ticks == 1 && batch.ticked == [2u32]
+        let changed = [at for at in 0..before.len() if batch.now.constants[at].to_bits() != before[at].to_bits()]
+        let .Some(exact) = batch.now.quads[2].exact else { assert false }
+        let own = batch.now.draws[exact.draw.to_u64()].constants
+        assert changed == [own.start() + SPRITE_TIME.to_u64() / 4] && batch.now.constants[changed[0]] == 1.5f32
+        batch.set_clock(2, 1.5f32)
+        assert batch.ticks == 1
+        // A plain sprite has no clock.
+        batch.push(Quad { picture: map.gui.files.PictureId { at: 0 }, rect: [0.0, 0.0, 1.0, 1.0], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] })
+        batch.set_clock(batch.now.quads.len() - 1, 1.5f32)
+        assert batch.ticks == 1
+    }
+}
+
+test "names that stand for files: portraits by their path, tactics by their name, in any capitals" {
+    let (portraits, tactics) = (FILE_NAMES[0], FILE_NAMES[1])
+    assert name_for(portraits, "gfx/leaders/eng/bold.dds") == .Some(b"combat_portrait:gfx/leaders/eng/bold.dds") && name_for(portraits, "gfx/leaders/eng/readme.txt") is .None
+    assert name_for(tactics, "gfx/interface/landcombat/tactics/blitz.dds") == .Some(b"combat_tactic:blitz") && name_for(tactics, "gfx/interface/landcombat/tactics/old/blitz.dds") is .None && name_for(tactics, "gfx/interface/landcombat/tactics/x.d") is .None
+    assert file_behind("combat_portrait:gfx/Leaders/ENG/Bold.dds") == .Some(b"gfx/leaders/eng/bold.dds") && file_behind("combat_tactic:Blitz") == .Some(b"gfx/interface/landcombat/tactics/blitz.dds") && file_behind("GFX_plain") is .None
+    let art = Art.empty()
+    art.names = [b"GFX_plain", b"combat_tactic:blitz"]
+    art.declared = 2
+    art.grow()
+    assert art.find("combat_tactic:BLITZ") == .Some(map.gui.files.SpriteId { at: 1 }) && art.find("combat_tactic:none") is .None && art.find("GFX_PLAIN") is .None
+    assert art.is_awaited(map.gui.files.SpriteId { at: 1 })
+}
+
+test "only a chart's sprite says what its lines are drawn with" {
+    let art = Art.empty()
+    art.names = [b"GFX_chart", b"GFX_plain"]
+    art.declared = 2
+    let shown = { kind: map.gui.files.SpriteKind => Shown { info: bare(kind, .Ok(map.gui.files.EffectId { at: 5 })), sheet: Sheet { picture: map.gui.files.PictureId { at: 1 }, frames: 1, size: [4, 4] }, second: .None, masking: .None, animations: [], alpha: [], half_width: 1.5f32 } }
+    art.take(Delivery { first: true, shown: [(0, shown(.LineChart { size: [100, 50] })), (1, shown(.Plain))], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() })
+    assert art.line_chart(map.gui.files.SpriteId { at: 0 }) == .Some((map.gui.files.EffectId { at: 5 }, 1.5f32)) && art.line_chart(map.gui.files.SpriteId { at: 1 }) is .None
+}
