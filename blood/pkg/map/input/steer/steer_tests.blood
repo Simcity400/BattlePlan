@@ -141,9 +141,8 @@ test "a ray meets even ground where it should, and the sky never" {
 
 test "the camera goes from one place to another by the shorter way round, and arrives" {
     provide { sys.maths.C } {
-        let map = map.base.MapSize { width: 100, height: 50 }
-        let defines = CAMERA_RULES
-        let (from_, to) = (map.base.Placement.over([95.0f32, 20.0f32], 40.0f32).on(map, defines), map.base.Placement.over([5.0f32, 20.0f32], 20.0f32).on(map, defines))
+        let whole = map.base.MapSize { width: 100, height: 50 }
+        let (from_, to) = (map.base.Placement.over([95.0f32, 20.0f32], 40.0f32).on(whole, CAMERA_RULES), map.base.Placement.over([5.0f32, 20.0f32], 20.0f32).on(whole, CAMERA_RULES))
         let passage = Passage {}
         assert passage.step(to, [800, 600], 0.0, false, false) == to && !passage.is_going()
         passage.leave_from(from_)

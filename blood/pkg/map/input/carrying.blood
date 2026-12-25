@@ -58,11 +58,11 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     is_other || !under.is_empty()
 }
 
-priv fn words_for(basis: map.world.Basis, key: str) -> str { (try basis.texts.localise(std.bytes.of_str(key))).ok() ?? key.clone() }
+fn words_for(basis: map.world.Basis, key: str) -> str { (try basis.texts.localise(std.bytes.of_str(key))).ok() ?? key.clone() }
 
 // Who has the pointer.
 
-priv fn LiveMap.under(mut own: LiveMap, given: map.view.MapGiven, art: map.gui.sprites.WindowArt, at: [f32; 2], has_interface: bool) -> map.input.heard.UnderChange {
+fn LiveMap.under(mut own: LiveMap, given: map.view.MapGiven, art: map.gui.sprites.WindowArt, at: [f32; 2], has_interface: bool) -> map.input.heard.UnderChange {
     if !has_interface { return map.input.heard.UnderChange {} }
     let point = own.to_interface(at)
     if own.over[0].question.contains(point) { return map.input.heard.UnderChange { holder: .Some(.Question) } }
@@ -77,9 +77,9 @@ priv fn LiveMap.under(mut own: LiveMap, given: map.view.MapGiven, art: map.gui.s
     map.input.heard.UnderChange { holder: if counter is .Some(_) { .Some(.Counters) } else { .None }, is_on_icon: hit is .Some(_), counter }
 }
 /// The first unit of a counter, and whether its plate is hit.
-priv fn LiveMap.counter_at(own: LiveMap, hit: Option<map.input.clicks.MapHit>, point: [f32; 2], given: map.view.MapGiven, art: map.gui.sprites.WindowArt) -> Option<(map.base.Unit, bool)> {
+fn LiveMap.counter_at(own: LiveMap, hit: Option<map.input.clicks.MapHit>, point: [f32; 2], given: map.view.MapGiven, art: map.gui.sprites.WindowArt) -> Option<(map.base.Unit, bool)> {
     let .Some(found) = hit else { return .None }
-    let hits = own.over[0].hits(given.world, art)
+    let hits = own.over[0].hits(given.world.basis(), art)
     let local = point
     if hits.layer_of(found) is .Some(layer) && hits.local(layer.0, layer.1, point) is .Some(there) { local = there.0 }
     if found is .Stack(at) {
@@ -92,11 +92,11 @@ priv fn LiveMap.counter_at(own: LiveMap, hit: Option<map.input.clicks.MapHit>, p
     }
     .None
 }
-priv fn LiveMap.holder(own: LiveMap) -> Option<map.input.heard.PointerHolder> {
+fn LiveMap.holder(own: LiveMap) -> Option<map.input.heard.PointerHolder> {
     if own.over[0].question.is_holding() { .Some(.Question) } else if own.over[0].controls.is_holding() { .Some(.Controls) } else if own.over[0].window.is_holding() { .Some(.Window) } else if own.plates.are_held() { .Some(.Counters) } else { .None }
 }
 /// The first button since the last turn, in pixels of the interface.
-priv fn LiveMap.pointer_input(own: LiveMap) -> map.gui.files.PointerInput {
+fn LiveMap.pointer_input(own: LiveMap) -> map.gui.files.PointerInput {
     let out = map.gui.files.PointerInput { place: .None, buttons: [], held: own.ear.is_down(.Primary) }
     if own.ear.at is .Some(at) { out.place = .Some(map.gui.files.PointerPlace.new(own.to_interface(at))) }
     for at in 0..own.ear.changes.len() {
@@ -105,18 +105,18 @@ priv fn LiveMap.pointer_input(own: LiveMap) -> map.gui.files.PointerInput {
     }
     out
 }
-priv fn LiveMap.for_one(own: LiveMap, input: map.gui.files.PointerInput, holder: Option<map.input.heard.PointerHolder>, under: [map.input.heard.UnderChange], me: map.input.heard.PointerHolder) -> map.gui.files.PointerInput {
+fn LiveMap.for_one(own: LiveMap, input: map.gui.files.PointerInput, holder: Option<map.input.heard.PointerHolder>, under: [map.input.heard.UnderChange], me: map.input.heard.PointerHolder) -> map.gui.files.PointerInput {
     let _ = own
     // By where the buttons went down, which was looked up already.
     let places: Vec<([f32; 2], Option<map.input.heard.PointerHolder>)> = [((if button.place is .Some(place) { place.at } else { [0.0f32, 0.0f32] }), under[button.order].holder) for button in input.buttons]
     input.shared(holder, { at => holder_among(places, at) }, me)
 }
-priv fn holder_among(places: [([f32; 2], Option<map.input.heard.PointerHolder>)], at: [f32; 2]) -> Option<map.input.heard.PointerHolder> {
+fn holder_among(places: [([f32; 2], Option<map.input.heard.PointerHolder>)], at: [f32; 2]) -> Option<map.input.heard.PointerHolder> {
     for own in places { if own.0 == at { return own.1 } }
     .None
 }
-priv fn keys_held(mods: window.input.Mods) -> map.windows.controls.HeldKeys { map.windows.controls.HeldKeys { ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift } }
-priv fn LiveMap.map_presses(own: LiveMap, under: [map.input.heard.UnderChange]) -> Vec<map.windows.controls.MapPress> {
+fn keys_held(mods: window.input.Mods) -> map.windows.controls.HeldKeys { map.windows.controls.HeldKeys { ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift } }
+fn LiveMap.map_presses(own: LiveMap, under: [map.input.heard.UnderChange]) -> Vec<map.windows.controls.MapPress> {
     let out: Vec<map.windows.controls.MapPress> = []
     for at in 0..own.ear.changes.len() {
         let change = own.ear.changes[at]
@@ -130,7 +130,7 @@ priv fn LiveMap.map_presses(own: LiveMap, under: [map.input.heard.UnderChange]) 
 
 struct ControlsTold { is_other: bool, is_ping: bool }
 /// The map's own buttons: the pointer first, for it may move the camera, then their picture and what the second button does.
-priv fn LiveMap.turn_controls(mut own: LiveMap, given: map.windows.controls.ControlsGiven, art: map.gui.sprites.Art, pointer: map.windows.controls.MapPointer, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput, land: map.base.PickedLand) -> ControlsTold needs { sys.maths.C, sys.maths.C64 } {
+fn LiveMap.turn_controls(mut own: LiveMap, given: map.windows.controls.ControlsGiven, art: map.gui.sprites.Art, pointer: map.windows.controls.MapPointer, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput, land: map.base.PickedLand) -> ControlsTold needs { sys.maths.C, sys.maths.C64 } {
     let answer = own.over[0].controls.pointer(given, art, pointer)
     if answer.wish is .Some(wish) { own.eye.go_to(wish, land) }
     let is_other = own.over[0].controls.present(given, map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.over[0].walk)
@@ -140,11 +140,11 @@ priv fn LiveMap.turn_controls(mut own: LiveMap, given: map.windows.controls.Cont
     }
     ControlsTold { is_other, is_ping: answer.is_ping }
 }
-priv fn quiet_of(layers: map.layers.run.Layers) -> Option<(map.modes.Quiet, view str)> from { layers } {
+fn quiet_of(layers: map.layers.run.Layers) -> Option<(map.modes.Quiet, view str)> from { layers } {
     let .Some(slot) = layers.slot(.ModeFills) else { return .None }
     if slot.out.mode_fills.is_empty() { .None } else { slot.out.mode_fills[0].quiet() }
 }
-priv fn raids_of(layers: map.layers.run.Layers, mode: map.modes.MapMode, given: map.view.MapGiven) -> Option<map.windows.controls.RaidsShown> {
+fn raids_of(layers: map.layers.run.Layers, mode: map.modes.MapMode, given: map.view.MapGiven) -> Option<map.windows.controls.RaidsShown> {
     if !mode.is(.Raids) { return .None }
     let .Some(slot) = layers.slot(.Scripts) else { return .None }
     if slot.out.scripts.is_empty() || !slot.out.scripts[0].is_current { return .None }
@@ -153,20 +153,23 @@ priv fn raids_of(layers: map.layers.run.Layers, mode: map.modes.MapMode, given: 
     let heights: Option<[f32; 2]> = if arrows.raids is .Ok(_) { .Some([given.world.basis().camera.raid_icons_raid_mode, given.world.basis().camera.raid_icons[1]]) } else { .None }
     .Some(map.windows.controls.RaidsShown { is_none_under_way: icons.launched == 0, has_icons: !icons.icons.is_empty(), heights })
 }
-priv fn LiveMap.towns(own: LiveMap) -> map.windows.controls.SearchTowns from { own } {
+fn LiveMap.towns(own: LiveMap) -> map.windows.controls.SearchTowns from { own } {
     let .Some(slot) = own.view_[0].slot.out(.Labels) else { return .NotDrawn }
     if slot.labels.is_empty() { .Loading } else { .Laid(slot.labels[0]) }
 }
 
 /// Shows the hour of the open window that is the nearest to the one on the screen.
-priv fn LiveMap.show_window(mut own: LiveMap, source: map.view.Source, now: MapNow) {
+fn LiveMap.show_window(mut own: LiveMap, source: map.view.Source, now: MapNow) {
+    // Behind an hour that can't be shown the ground stands still, and the window with it.
+    let hour = now.sample.hour()
+    if own.hour_refused is .Some(_) && own.view_[0].slot.shown is .Some(shown) { hour = shown.hour }
+    let moment = try map.hour.Moment.of(source.line, hour)
+    own.limits.on_screen = if moment is .Ok(at) { .Some(map.windows.land_combat.host.OnScreen { at: at.at, seek: now.sample.generation }) } else { .None }
     if !own.over[0].window.is_open() { return }
     own.over[0].window.set_modifiers(own.ear.mods.shift, own.ear.mods.ctrl)
-    let moment = try map.hour.Moment.of(source.line, now.sample.hour())
-    let screen: Option<map.windows.land_combat.host.OnScreen> = if moment is .Ok(at) { .Some(map.windows.land_combat.host.OnScreen { at: at.at, seek: now.sample.generation }) } else { .None }
-    let _ = own.over[0].window.show(screen)
+    let _ = own.over[0].window.show(own.limits.on_screen)
 }
-priv fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput) -> bool needs { sys.maths.C, sys.maths.C64 } {
+fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.drag_window()
     let is_other = own.over[0].window.present(map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.over[0].walk)
     if own.over[0].window.is_drawn {
@@ -178,7 +181,7 @@ priv fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_comba
     is_other
 }
 /// The window goes with the pointer that holds its frame, and its lists go with the wheel.
-priv fn LiveMap.drag_window(mut own: LiveMap) {
+fn LiveMap.drag_window(mut own: LiveMap) {
     let dragging = own.over[0].window.dragging
     let last: Option<[f32; 2]> = own.limits.dragged_from
     for change in own.ear.changes {
@@ -210,7 +213,7 @@ priv fn LiveMap.drag_window(mut own: LiveMap) {
     if list is .Some(target) && sum != 0.0f32 { own.over[0].window.scroll(target, if sum < 0.0f32 { 1 } else { -1 }, true) }
     own.ear.lines.clear()
 }
-priv fn LiveMap.present_question(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput) -> bool needs { sys.maths.C, sys.maths.C64 } {
+fn LiveMap.present_question(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput) -> bool needs { sys.maths.C, sys.maths.C64 } {
     if !own.over[0].question.is_open() { return false }
     own.over[0].question.present(map.windows.land_combat.host.WindowPicture { input: .Some(input), ..picture }, mut own.over[0].walk)
 }
@@ -227,12 +230,12 @@ enum MapAct {
     Map([f32; 2])
     Box { from_: [f32; 2], to: [f32; 2] }
 }
-priv fn controls_acts(controls: map.windows.controls.ControlsView) -> Vec<(u64, MapAct)> {
+fn controls_acts(controls: map.windows.controls.ControlsView) -> Vec<(u64, MapAct)> {
     let out: Vec<(u64, MapAct)> = []
     for click in controls.clicks() { out.push((click.order, .Control { control: click.control.clone(), is_secondary: click.is_secondary })) }
     out
 }
-priv fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, move acts: Vec<(u64, MapAct)>, under: [map.input.heard.UnderChange], is_ping: bool) needs { MapTurning } {
+fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, move acts: Vec<(u64, MapAct)>, under: [map.input.heard.UnderChange], is_ping: bool) needs { MapTurning } {
     let is_free = own.eye.is_free()
     let changes = own.ear.changes.clone()
     let told = map.input.heard.PressesTold {}
@@ -282,15 +285,15 @@ priv fn LiveMap.click_through(mut own: LiveMap, given: map.view.MapGiven, source
         }
     }
 }
-priv fn LiveMap.second_on(mut own: LiveMap, given: map.view.MapGiven, at: [f32; 2]) -> map.input.clicks.SecondOn {
+fn LiveMap.second_on(mut own: LiveMap, given: map.view.MapGiven, at: [f32; 2]) -> map.input.clicks.SecondOn {
     let sprites = given.world.sprites() catch { _ => return .Ground }
     let art = sprites.window_art(.None, .None)
     let point = own.to_interface(at)
     let hit = own.over[0].hit(given.world, art, point)
-    map.input.clicks.SecondOn.of(hit, own.over[0].hits(given.world, art))
+    map.input.clicks.SecondOn.of(hit, own.over[0].hits(given.world.basis(), art))
 }
 /// A button of the map: what lies inside of the controls they do themselves.
-priv fn LiveMap.press_control(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, control: map.windows.controls.Control, is_secondary: bool) {
+fn LiveMap.press_control(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, control: map.windows.controls.Control, is_secondary: bool) {
     let fills = given.world.fills() catch { _ => return }
     let controls = map.windows.controls.ControlsGiven {
         world: given.world, modes: fills.modes, capture: own.capture, features: own.features, is_hidden: own.choices.is_hidden, mode: own.choices.options.mode, slots: own.choices.slots, toggles: own.choices.toggles(own.capture), slot_keys: []
@@ -305,7 +308,7 @@ priv fn LiveMap.press_control(mut own: LiveMap, given: map.view.MapGiven, now: M
     }
     own.is_restless = true
 }
-priv fn LiveMap.click_window(mut own: LiveMap, at: u64, mods: window.input.Mods) {
+fn LiveMap.click_window(mut own: LiveMap, at: u64, mods: window.input.Mods) {
     let .Some(drawn) = own.over[0].window.drawn() else { return }
     if at >= drawn.clicks.len() { return }
     let (path, rect) = (drawn.clicks[at].path.clone(), drawn.clicks[at].rect)
@@ -314,7 +317,7 @@ priv fn LiveMap.click_window(mut own: LiveMap, at: u64, mods: window.input.Mods)
     own.is_restless = true
 }
 /// The controls that the keyboard has pressed.
-priv fn LiveMap.press_keys(mut own: LiveMap, given: map.view.MapGiven, now: MapNow) {
+fn LiveMap.press_keys(mut own: LiveMap, given: map.view.MapGiven, now: MapNow) {
     let pressed = std.mem.replace(mut own.pressed_keys, [])
     for (target, is_secondary) in pressed {
         match target {
@@ -329,7 +332,7 @@ priv fn LiveMap.press_keys(mut own: LiveMap, given: map.view.MapGiven, now: MapN
     for down in keys { own.press_shortcut(given, now, down) }
 }
 /// The shortcuts of the map's own buttons.
-priv fn LiveMap.press_shortcut(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, down: map.input.heard.KeyDown) {
+fn LiveMap.press_shortcut(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, down: map.input.heard.KeyDown) {
     if down.repeat || own.over[0].controls.is_typing() { return }
     let keymap: view settings.keys.Keymap = own.keymap[0]
     if down.means(keymap, .CameraNext) {
@@ -348,14 +351,14 @@ priv fn LiveMap.press_shortcut(mut own: LiveMap, given: map.view.MapGiven, now: 
     for slot in 1u8..settings.keys.MAP_SLOTS + 1 { if down.means(keymap, .Slot(slot)) { control = .Some(.Slot(slot.to_u64() - 1)) } }
     if control is .Some(pressed) { own.press_control(given, now, pressed, false) }
 }
-priv fn LiveMap.type_and_edit(mut own: LiveMap, now: MapNow) {
+fn LiveMap.type_and_edit(mut own: LiveMap, now: MapNow) {
     let time = now.seconds.to_f32()
     let edits = std.mem.replace(mut own.ear.edits, [])
     for edit in edits { match edit { .Text(text) => own.over[0].controls.type_text(text, time), .Key(key) => own.over[0].controls.edit(key, time) } }
 }
 
 /// Where a walk or a flight begins.
-priv fn LiveMap.choose_start(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, under: [map.input.heard.UnderChange]) -> bool needs { sys.maths.C } {
+fn LiveMap.choose_start(mut own: LiveMap, given: map.view.MapGiven, now: MapNow, under: [map.input.heard.UnderChange]) -> bool needs { sys.maths.C } {
     let told = map.input.heard.PressesTold {}
     let changes = own.ear.changes.clone()
     own.presses.turn(changes, under, own.scale, false, own.ear.is_down(.Primary), mut told)
@@ -376,7 +379,7 @@ priv fn LiveMap.choose_start(mut own: LiveMap, given: map.view.MapGiven, now: Ma
 
 // Clicks that ask rows.
 
-priv fn LiveMap.ask_click(mut own: LiveMap, source: map.view.Source, move what: map.input.clicks.ClickWhat, mods: window.input.Mods) {
+fn LiveMap.ask_click(mut own: LiveMap, source: map.view.Source, move what: map.input.clicks.ClickWhat, mods: window.input.Mods) {
     let .Some(shown) = own.view_[0].slot.shown else {
         own.refuse("the click: the map holds no rows to answer it")
         return
@@ -390,16 +393,16 @@ priv fn LiveMap.ask_click(mut own: LiveMap, source: map.view.Source, move what: 
     own.clicks.push(HeldClick { ask: map.input.clicks.ClickAsk { what: move what, by: move by, selected: map.input.clicks.Selected.nothing() }, targets: [], province: 0, at: moment.at })
 }
 fn LiveMap.refuse(mut own: LiveMap, why: str) { own.refused.insert(why.clone(), (own.refused.get_cloned(why) ?? 0) + 1) }
-priv fn LiveMap.click_counter(mut own: LiveMap, source: map.view.Source, unit: map.base.Unit, mods: window.input.Mods) {
+fn LiveMap.click_counter(mut own: LiveMap, source: map.view.Source, unit: map.base.Unit, mods: window.input.Mods) {
     let found: Option<map.gui.sprites.UnitHit> = .None
     for own_hit in own.over[0].counters.stacks.hits.counters() { if first_unit(own_hit.unit) == .Some(unit) { found = .Some(own_hit.unit.clone()) } }
     for own_hit in own.over[0].counters.canvas.hits.flotillas { if first_unit(own_hit.unit) == .Some(unit) { found = .Some(own_hit.unit.clone()) } }
     if move found is .Some(hit) { own.ask_click(source, .Counter(move hit), mods) }
 }
-priv fn LiveMap.click_box(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, from_: [f32; 2], to: [f32; 2], mods: window.input.Mods) {
+fn LiveMap.click_box(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, from_: [f32; 2], to: [f32; 2], mods: window.input.Mods) {
     let sprites = given.world.sprites() catch { _ => return }
     let items: Vec<map.input.clicks.BoxItem> = []
-    let hits = own.over[0].hits(given.world, sprites.window_art(.None, .None))
+    let hits = own.over[0].hits(given.world.basis(), sprites.window_art(.None, .None))
     let stacks = hits.land.counters()
     for at in 0..stacks.len() { items.push(box_item(hits, .Stack(at.to_u32()), stacks[at].unit)) }
     for at in 0..hits.sea.flotillas.len() { items.push(box_item(hits, .Flotilla(at.to_u32()), hits.sea.flotillas[at].unit)) }
@@ -412,10 +415,10 @@ priv fn LiveMap.click_box(mut own: LiveMap, given: map.view.MapGiven, source: ma
     let area = map.counters.base.box_of(own.to_interface(from_), own.to_interface(to))
     own.ask_click(source, .Box { items: move items, area }, mods)
 }
-priv fn box_item(hits: map.input.clicks.MapHits, hit: map.input.clicks.MapHit, unit: map.gui.sprites.UnitHit) -> map.input.clicks.BoxItem {
+fn box_item(hits: map.input.clicks.MapHits, hit: map.input.clicks.MapHit, unit: map.gui.sprites.UnitHit) -> map.input.clicks.BoxItem {
     map.input.clicks.BoxItem { rect: hits.shown(hits.layer_of(hit), unit.rect), sort: .Unit(unit.kind), members: unit.members.clone(), ours: unit.ours }
 }
-priv fn LiveMap.order_air(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, at: [f32; 2], on: map.input.clicks.SecondOn, mods: window.input.Mods) needs { sys.maths.C } {
+fn LiveMap.order_air(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, at: [f32; 2], on: map.input.clicks.SecondOn, mods: window.input.Mods) needs { sys.maths.C } {
     if on is .AirBase { .. } {
         own.ask_click(source, .AirOrder(.None), mods)
         return
@@ -426,7 +429,7 @@ priv fn LiveMap.order_air(mut own: LiveMap, given: map.view.MapGiven, source: ma
     if map.input.clicks.ProvinceFacts.of(given.world.basis(), province).area is .Some(area) { own.ask_click(source, .AirOrder(.Some(area)), mods) }
 }
 /// A click on the map: on an icon, on figures of units or on the ground.
-priv fn LiveMap.click_map(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, at: [f32; 2], mods: window.input.Mods) needs { MapTurning } {
+fn LiveMap.click_map(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, at: [f32; 2], mods: window.input.Mods) needs { MapTurning } {
     let sprites = given.world.sprites() catch { _ => return }
     let art = sprites.window_art(.None, .None)
     let point = own.to_interface(at)
@@ -476,11 +479,11 @@ priv fn LiveMap.click_map(mut own: LiveMap, given: map.view.MapGiven, source: ma
         _ => {}
     }
 }
-priv fn LiveMap.open_window(mut own: LiveMap, selection: map.reads.combat.Selection, point: [f32; 2]) {
+fn LiveMap.open_window(mut own: LiveMap, selection: map.reads.combat.Selection, point: [f32; 2]) {
     own.over[0].window.open(selection, .Some(point))
     own.is_restless = true
 }
-priv fn LiveMap.click_raid(mut own: LiveMap, source: map.view.Source, point: [f32; 2], mods: window.input.Mods) {
+fn LiveMap.click_raid(mut own: LiveMap, source: map.view.Source, point: [f32; 2], mods: window.input.Mods) {
     let .Some(raid) = own.over[0].canvas.raid_at(own.over[0].painters[0].batch, point) else { return }
     let open: Option<u32> = if own.details.is_empty() { .None } else { .Some(own.details[0].province) }
     match raid.click(open) {
@@ -500,7 +503,7 @@ priv fn LiveMap.click_raid(mut own: LiveMap, source: map.view.Source, point: [f3
         }
     }
 }
-priv fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, at: [f32; 2], mods: window.input.Mods) needs { MapTurning } {
+fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, at: [f32; 2], mods: window.input.Mods) needs { MapTurning } {
     let pixels: [f32; 2] = [at[0] * now.scale, at[1] * now.scale]
     let province: Option<u32> = if own.view_[0].pick(given.world, pixels) is .Some(ground) { ground.province } else { .None }
     let hour = own.view_[0].slot.hour(source.held.history)
@@ -516,7 +519,7 @@ priv fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source:
 }
 /// An answer to the first click that waits.
 fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
-    if !own.clicks.is_empty() { let _ = own.clicks.remove(0) }
+    own.drop_first_click()
     let map.input.clicks.ClickTold { selected, window, mode, observes, diplomat, sounds, order_sounds, asks_first, air_refused, refused, notes } = move told
     let (units, air, fleets) = (own.selected.chosen.units.version, own.selected.chosen.air.version, own.selected.chosen.fleets.version)
     own.selected = move selected
@@ -532,7 +535,7 @@ fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     if mode is .Some(chosen) { let _ = own.choices.choose(chosen, own.capture) }
     if observes is .Some((slot, tag)) { own.choices.observe(slot, tag, (own.seconds.max(0.0) * 1000000.0).to_u64()) }
     if diplomat is .Some(country) && own.choices.options.selected != .Some(country) { own.choices.options.selected = .Some(country) }
-    for effect in order_sounds { own.sounds.push(Heard { effect, control: .None, order: 0 }) }
+    for effect in order_sounds { own.sounds.push(Heard { effect: "$effect", control: .None, order: 0 }) }
     if asks_first { own.limits.asks_first = true }
     if air_refused is .Some(lines) { own.air_refused = lines.clone() }
     if sounds is .Some(heard) { own.take_selection_sounds(heard) }
@@ -540,15 +543,15 @@ fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     own.notes = move notes
     own.is_restless = true
 }
-priv fn LiveMap.take_selection_sounds(mut own: LiveMap, heard: map.counters.base.SelectionSounds) {
-    for effect in own.recent.admit(own.seconds, heard.effects) { own.sounds.push(Heard { effect, control: .None, order: 0 }) }
+fn LiveMap.take_selection_sounds(mut own: LiveMap, heard: map.counters.base.SelectionSounds) {
+    for effect in own.recent.admit(own.seconds, heard.effects) { own.sounds.push(Heard { effect: "$effect", control: .None, order: 0 }) }
     if heard.voice is .Some(voice) { match voice { .Ok(name) => own.limits.voice = .Some(name.clone()), .Err(why) => own.refuse(why) } }
     for why in heard.refused { own.refuse(why) }
 }
 
 // What the interface sounds like.
 
-priv fn LiveMap.sound_plates(mut own: LiveMap, given: map.view.MapGiven, sounds: [map.input.heard.PlateSound]) {
+fn LiveMap.sound_plates(mut own: LiveMap, given: map.view.MapGiven, sounds: [map.input.heard.PlateSound]) {
     if sounds.is_empty() { return }
     for own_sound in sounds {
         let known = map.counters.land.plate_sounds(given.world.basis().interface, own_sound.unit) catch { _ => continue }
@@ -559,7 +562,7 @@ priv fn LiveMap.sound_plates(mut own: LiveMap, given: map.view.MapGiven, sounds:
     }
 }
 fn unit_text(unit: map.base.Unit) -> str { match unit { .Division(id) => "division $id", .RailwayGun(id) => "railway gun $id", .TaskForce(id) => "task force $id" } }
-priv fn LiveMap.take_interface_sounds(mut own: LiveMap) {
+fn LiveMap.take_interface_sounds(mut own: LiveMap) {
     let made: Vec<Heard> = []
     if own.over[0].window.drawn() is .Some(drawn) { note_sounds("combat", drawn.sounds, mut made) }
     note_sounds("picker", own.over[0].controls.sounds(), mut made)
@@ -567,10 +570,10 @@ priv fn LiveMap.take_interface_sounds(mut own: LiveMap) {
     made.sort_by { a, b => a.order.cmp(b.order) }
     for own_sound in move made { own.sounds.push(move own_sound) }
 }
-priv fn note_sounds(producer: str, sounds: [map.windows.land_combat.host.Played], mut out: Vec<Heard>) {
+fn note_sounds(producer: str, sounds: [map.windows.land_combat.host.Played], mut out: Vec<Heard>) {
     for own in sounds { out.push(Heard { effect: std.text.from_utf8_lossy(own.sound), control: if own.is_click { .Some(draw.marks.Key.of("$producer ${own.path}").bits) } else { .None }, order: own.order }) }
 }
-priv fn LiveMap.note_stops(mut own: LiveMap, art: map.gui.sprites.Art) {
+fn LiveMap.note_stops(mut own: LiveMap, art: map.gui.sprites.Art) {
     let placed: Vec<map.windows.land_combat.host.PlacedStop> = []
     if !own.choices.is_hidden { own.over[0].controls.stops(art, mut placed) }
     let window: Vec<map.windows.land_combat.host.WindowTarget> = if own.over[0].window.drawn() is .Some(drawn) { drawn.targets() } else { [] }

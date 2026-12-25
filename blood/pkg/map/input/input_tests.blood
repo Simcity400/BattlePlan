@@ -42,19 +42,22 @@ test "a card stands in the hours that it was read for, and another thing under t
     let card = CardHeld {}
     let at = record.file.RunHour { run: 1, hour: 100 }
     let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [1.0f32, 2.0f32, 3.0f32, 4.0f32] }
-    card.follow(under, at)
+    let still = map.windows.land_combat.host.StillStamp { parts: 2, art: 5 }
+    card.follow(under, at, still)
     assert card.wanted.len() == 1 && !card.is_whole && card.title.is_empty() && card.rect is .Some(_)
-    card.asked = [(.LandBattle(7), at, 9)]
+    card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: 9, still }]
     card.wanted.clear()
-    card.follow(under, at)
+    card.follow(under, at, still)
     assert card.wanted.is_empty()
     card.take(8, CardMade { tip: map.base.Tooltip.default(), held: record.hour.Held.EVER })
     assert card.made.is_empty()
     card.take(9, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 90, until: 110 } })
-    card.follow(under, at)
+    card.follow(under, at, still)
     assert card.is_whole && card.title == "Battle" && card.wanted.is_empty()
-    // Another hour that the card does not stand for shows it meanwhile and asks anew.
-    card.follow(under, record.file.RunHour { run: 1, hour: 110 })
+    // When pictures have come that its text may lack, and in an hour that it does not stand for, it is shown meanwhile and asked for anew.
+    card.follow(under, at, map.windows.land_combat.host.StillStamp { parts: 2, art: 6 })
+    assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
+    card.follow(under, record.file.RunHour { run: 1, hour: 110 }, still)
     assert !card.is_whole && card.title == "Battle" && card.wanted.len() == 1
     card.show_nothing()
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()

@@ -12,6 +12,8 @@ pub linear struct LiveMap {
     view_: Vec<map.view.View>
     over: Vec<Overlay>
     format: wgpu.TextureFormat
+    /// No two maps of the program have the same one: by it the player of sounds tells whose picture is heard.
+    number: u64
     eye: MapEye
     choices: MapChoices
     steering: map.input.steer.Steering = map.input.steer.Steering {}
@@ -43,11 +45,13 @@ pub linear struct LiveMap {
     counts: Vec<u32>
     picks: PickRoom
     reads: map.view.OwnReads
-    reads_for: (u64, u64) = (std.u64.MAX, 0)
+    reads_for: Option<(u64, u64)> = .None
     /// Which additions to the game the campaign has, once an hour told it.
     features: Option<u32> = .None
     cursors: Vec<map.units.Cursors> = []
-    faults: Vec<str> = []
+    /// What was wrong with what arrived, for the list of limitations, and the jobs that were refused.
+    faults: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    refusals: Vec<JobRefused> = []
     /// Jobs that are under way, by their tickets.
     under_way: Vec<(u64, AskedFor)> = []
     keymap: Vec<settings.keys.Keymap> = []
@@ -96,7 +100,9 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, targets: Vec<map.raids.OfferT
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Card, Window, Names, Scripts, Models, Passes, Shape, Sprites, Portraits, Cursors }
+enum AskedFor { Click, Card, Window, Names, Scripts, Models, Passes, Shape, Sprites, Cursors }
+/// A job that could not be done, with what there was then. The same one is asked for again only when the hour, the still map or the facts are others.
+struct JobRefused { asked: AskedFor, why: str, hour: Option<i32>, still: map.windows.land_combat.host.StillStamp, has_facts: bool }
 
 /// The clock of water and idle figures: it stands while the time stands and the user wants nothing to move by itself.
 @derive(Copy)
@@ -108,21 +114,22 @@ fn AmbientClock.turn(mut clock: AmbientClock, now: f64, holds: bool) -> f32 {
 }
 
 /// What it begins with. `kept`: where the camera stood and what was shown when the map was open last (`settings.map.MapEffect.Create`); without a place the camera stands as the game
-/// opens it, over the capital of the country that looks (`opening_place`). `format`: that of the picture which it draws into.
+/// opens it, over the capital of the country that looks (`opening_place`). `format`: that of the picture which it draws into. `capture`: whether the recording holds everything or only what the map
+/// needs.
 @derive(Copy)
-pub struct MapBegins { pub kept: view settings.map.Kept, pub format: wgpu.TextureFormat }
+pub struct MapBegins { pub kept: view settings.map.Kept, pub format: wgpu.TextureFormat, pub capture: record.file.CaptureMode }
 
 /// Opens it with the passes of the parts that its first picture needs (`map.view.PassSet.open`) and, if the recording was opened with it, with the hour that was read then (one, or none).
 ///
 /// ```blood
-/// let live = LiveMap.open(card, given, source, MapBegins { kept, format: .Bgra8Unorm }, now, wants, move passes, [move first])?
+/// let live = LiveMap.open(card, given, source, MapBegins { kept, format: .Bgra8Unorm, capture: .Full }, now, wants, move passes, [move first])?
 /// ```
 ///
 /// Never in a frame: some ms for its targets and lists. After it the first `go` draws.
 pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.Source, begins: MapBegins, now: MapNow, wants: MapWants, move passes: map.view.PassSet, move first: Vec<map.view.FirstHour>) -> LiveMap needs { MapTurning, map.world.Loading } fails { wgpu.CardFault } {
-    let (basis, capture) = (given.world.basis(), capture_of(source))
+    let basis = given.world.basis()
     let kept: Option<settings.map.ViewerOptions> = begins.kept.options.clone()
-    let choices = MapChoices.new(kept ?? wants.options.clone(), wants, capture)
+    let choices = MapChoices.new(kept ?? wants.options.to_owned(), wants, begins.capture)
     let projection = projection_of(now)
     let place = begins.kept.place ?? opening_place_of(given, source, now, wants, projection)
     let camera = camera_at(basis, place, projection)
@@ -133,7 +140,7 @@ pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.
     let eye = MapEye { map: [camera], is_manual: begins.kept.place is .Some(_) }
     match (try map.view.steering.CameraLaw.of(basis)) { .Ok(law) => eye.law.push(law), .Err(_) => {} }
     let live = LiveMap {
-        view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture, counts
+        view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, number: std.perf.now_ns(), eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture: begins.capture, counts
         picks: PickRoom.new(), reads: map.view.OwnReads.nothing(), recent: map.counters.base.RecentSounds.new(), voice: map.counters.base.VoiceGate.new()
     }
     live.view_.push_linear(move view_)
@@ -190,7 +197,8 @@ pub fn LiveMap.asked(mut own: LiveMap, thing: draw.marks.Key, action: window.acc
     let stop: view map.windows.land_combat.host.Stop = own.stops[at]
     match action {
         .Focus => {
-            own.focus.set(.Some(stop.target))
+            let target = stop.target.clone()
+            own.focus.set(.Some(target))
             own.has_ring = true
             true
         }
@@ -261,9 +269,7 @@ pub fn LiveMap.send(mut own: LiveMap, card: wgpu.Card, mut ring: wgpu.Ring, mut 
 /// picture.draw(..) { number, card, mut ring, mut frame => if number == MAP { live.paint(given, card, mut frame, area) } }
 /// ```
 pub fn LiveMap.paint(own: LiveMap, given: map.view.MapGiven, card: wgpu.Card, mut frame: draw.Frame, area: draw.Area) needs { wgpu.Gpu } {
-    let (whole, areas) = (frame.target(), frame.areas().to_vec())
-    let (view_, over): (view map.view.View, view Overlay) = (own.view_[0], own.over[0])
-    frame.paint(card, { mut pass => paint_into(view_, over, given.world, mut pass, area, areas, [whole.width, whole.height]) })
+    paint_places(own.view_[0], own.over[0], given.world, card, mut frame, area)
 }
 /// What the app itself writes over the map: the fade of the first picture, words while it loads, the box that is dragged, how to walk and to fly, the list of what the map leaves out
 /// (`map.report.paint_over`). Give the shapes to a painter whose step lies above the map's; in full screen, where the system draws the app's controls in a window of their own, above those.
@@ -291,15 +297,13 @@ pub fn LiveMap.lost(mut own: LiveMap) {
 pub fn LiveMap.finish_ahead(mut own: LiveMap, given: map.view.MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } { own.view_[0].finish_ahead(given, card)? }
 /// Lets hear what the picture does, its battles, the songs' chances and the clicks on the interface. For the one map that is heard, behind each `go`; `media.sound.Line.quiet` when none is.
 /// Without a sound 0.5 us, else 0.05 us for each figure that makes one.
-///
-/// `cues`: of `media.sound.read`, once for the campaign. Without them the sound definitions could not be read.
-pub fn LiveMap.sound(mut own: LiveMap, given: map.view.MapGiven, cues: Option<view media.sound.Cues>, view_id: u64, mut line: media.sound.Line) needs { std.sys.Clock, sys.maths.C } { own.let_hear(given, cues, view_id, mut line) }
+pub fn LiveMap.sound(mut own: LiveMap, given: map.view.MapGiven, mut line: media.sound.Line) needs { std.sys.Clock, sys.maths.C } { own.let_hear(given, mut line) }
 
 // What came of it.
 
 /// The next thing that the app has to know: another mode, a country that was clicked, where the camera came to rest, .. Behind each `go`, until there is none. What the user did is on the map
 /// already; the app's own answer comes with the next `wants`. Nothing: one comparison.
-pub fn LiveMap.next_change(mut own: LiveMap) -> Option<settings.map.ViewerChange> { if own.choices.changes.is_empty() { .None } else { .Some(own.choices.changes.remove(0)) } }
+pub fn LiveMap.next_change(mut own: LiveMap) -> Option<settings.map.ViewerChange> { take_first(mut own.choices.changes) }
 /// 20 ns.
 pub fn LiveMap.stands(own: LiveMap) -> MapStands { own.stand() }
 /// What whoever owns `map.view.Held` has to have in memory for this map: call `held.ask(live.options(), basis.limits)` and `held.ask_own(live.own_reads())` behind each `go`. As long as both

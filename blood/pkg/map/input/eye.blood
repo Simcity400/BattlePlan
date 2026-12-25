@@ -112,11 +112,11 @@ fn MapEye.look_as(mut eye: MapEye, mode: settings.map.CameraMode, has_overlays: 
     let standing: Option<[f32; 2]> = match eye.mode {
         .Map => .None
         .Walk => if eye.walk.walker.is_empty() { eye.pick.at() } else { .Some([eye.walk.walker[0].feet[0], eye.walk.walker[0].feet[2]]) }
-        .Fly => eye.flying.above() ?? .None
+        .Fly => eye.flying.above()
     }
     if standing is .None { standing = eye.pick.at() }
     if mode == .Map || is_reduced { eye.passage.stop() } else if !eye.last.is_empty() { eye.passage.leave_from(eye.last[0]) }
-    let came_from = if eye.mode == .Walk && mode == .Fly { eye.walk.eye_pose(figure) } else { .None }
+    let came_from: Option<map.input.steer.EyePose> = if eye.mode == .Walk && mode == .Fly { eye.walk.eye_pose(figure) } else { .None }
     eye.mode = mode
     eye.pick = if mode == .Map { .Idle } else if standing is .Some(at) { .At(at) } else { .Choosing }
     eye.walk.leave()

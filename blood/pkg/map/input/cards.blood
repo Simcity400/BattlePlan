@@ -10,7 +10,7 @@ enum CardNow { Told(map.base.Tooltip), Ask(CardAsk) }
 struct CardHeld {
     /// One, or none: what it is of, at which hour, and its text.
     made: Vec<CardOf> = []
-    asked: Vec<(CardAsk, record.file.RunHour, u64)> = []
+    asked: Vec<CardAsked> = []
     /// Where it lies now. None: the pointer is on nothing that has a card.
     rect: Option<[f32; 4]> = .None
     province: Option<u32> = .None
@@ -22,7 +22,10 @@ struct CardHeld {
     /// The one to be read next. One, or none.
     wanted: Vec<CardAsk> = []
 }
-struct CardOf { ask: CardAsk, at: record.file.RunHour, made: CardMade }
+/// `still`: how far the still map had come. A card that was made before a small picture of its text was there leaves it out, so it is made again.
+struct CardOf { ask: CardAsk, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp, made: CardMade }
+/// The job that was handed out for one.
+struct CardAsked { ask: CardAsk, at: record.file.RunHour, ticket: u64, still: map.windows.land_combat.host.StillStamp }
 
 fn CardHeld.show_nothing(mut held: CardHeld) {
     held.rect = .None
@@ -34,7 +37,7 @@ fn CardHeld.show_nothing(mut held: CardHeld) {
     if !held.refused.is_empty() { held.refused = std.BTreeMap.new() }
 }
 /// Shows the card for what lies under the pointer, and notes what has to be read for it.
-fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour) {
+fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour, still: map.windows.land_combat.host.StillStamp) {
     held.rect = .Some(under.rect)
     held.province = under.province
     held.wanted.clear()
@@ -53,24 +56,25 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
                 let title = if under.province is .Some(_) { "${map.cards.READING}" } else { "" }
                 held.show(map.base.Tooltip { title, ..map.base.Tooltip.default() })
             }
-            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour)
-            let is_asked = !held.asked.is_empty() && held.asked[0].0 == ask && held.asked[0].1 == at
+            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !held.made[0].still.is_behind(still)
+            let is_asked = !held.asked.is_empty() && held.asked[0].ask == ask && held.asked[0].at == at && !held.asked[0].still.is_behind(still)
             if !held.is_whole && !is_asked { held.wanted.push(ask.clone()) }
         }
     }
 }
-priv fn CardHeld.show(mut held: CardHeld, tip: map.base.Tooltip) {
+fn CardHeld.show(mut held: CardHeld, tip: map.base.Tooltip) {
     held.title = tip.title.clone()
     held.body = tip.body.clone()
     held.refused = tip.refused.clone()
 }
 /// An answer. Only the one that was asked for last is of use.
 fn CardHeld.take(mut held: CardHeld, ticket: u64, move made: CardMade) {
-    if held.asked.is_empty() || held.asked[0].2 != ticket { return }
-    let (ask, at, _) = held.asked[0].clone()
+    if held.asked.is_empty() || held.asked[0].ticket != ticket { return }
+    let ask = held.asked[0].ask.clone()
+    let (at, still) = (held.asked[0].at, held.asked[0].still)
     held.asked.clear()
     held.made.clear()
-    held.made.push(CardOf { ask, at, made: move made })
+    held.made.push(CardOf { ask, at, still, made: move made })
 }
 
 /// What it is worked out from. `hits` and `hit` are those of the last laying, `under` is the province there.
@@ -129,13 +133,13 @@ fn CardUnder.of(seen: CardSeen) -> Option<CardUnder> {
         .AirMission(_) | .SeaMission(_) | .Strait(_) | .Blocked => .None
     }
 }
-priv fn icon(move ask: CardAsk, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, rect: [f32; 4]) -> Option<CardUnder> { .Some(CardUnder { now: .Ask(move ask), rect: seen.hits.shown(layer, rect) }) }
-priv fn local_in(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> [f32; 2] {
+fn icon(move ask: CardAsk, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, rect: [f32; 4]) -> Option<CardUnder> { .Some(CardUnder { now: .Ask(move ask), rect: seen.hits.shown(layer, rect) }) }
+fn local_in(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> [f32; 2] {
     let .Some(own) = layer else { return seen.point }
     if seen.hits.local(own.0, own.1, seen.point) is .Some(found) { found.0 } else { seen.point }
 }
 /// Around all places where a mark of agents is hit.
-priv fn bounds_of(canvas: map.raids.RaidCanvas, hit: map.raids.IntelHit) -> [f32; 4] {
+fn bounds_of(canvas: map.raids.RaidCanvas, hit: map.raids.IntelHit) -> [f32; 4] {
     let (low, high): ([f32; 2], [f32; 2]) = ([std.f32.INFINITY, std.f32.INFINITY], [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY])
     for at in hit.shapes.from.to_u64()..hit.shapes.to.to_u64() {
         let .Some(own) = canvas.shapes[at].bounds() else { continue }
@@ -146,7 +150,7 @@ priv fn bounds_of(canvas: map.raids.RaidCanvas, hit: map.raids.IntelHit) -> [f32
     }
     if low[0] <= high[0] { [low[0], low[1], high[0] - low[0], high[1] - low[1]] } else { [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
 }
-priv fn card_of_stack(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
+fn card_of_stack(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
     let own: view map.counters.land.LandHit = seen.hits.land.counters()[at.to_u64()]
     let local = local_in(seen, layer)
     let part: Option<map.counters.land.LandPartHit> = .None
@@ -157,7 +161,7 @@ priv fn card_of_stack(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily,
     if is_plain && own.unit.ours && !own.is_hidden && own.unit.kind == .Division && own.unit.members.len() == 1 { return icon(.Division { ask, division: own.unit.members[0] }, seen, layer, rect) }
     icon(.Of(ask), seen, layer, rect)
 }
-priv fn card_of_ships(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
+fn card_of_ships(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>, at: u32) -> Option<CardUnder> {
     let own: view map.counters.naval.FlotillaHit = seen.hits.sea.flotillas[at.to_u64()]
     let local = local_in(seen, layer)
     let part: Option<map.counters.naval.ForceHit> = .None
@@ -169,19 +173,19 @@ priv fn card_of_ships(seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily,
     }
     icon(.Of(map.cards.Ask.of_ships(own, part, seen.hits.interface)), seen, layer, rect)
 }
-priv fn card_of_battle(own: map.reads.combat.Hit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
+fn card_of_battle(own: map.reads.combat.Hit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
     match own.selection {
         .Land(id) => icon(.LandBattle(id), seen, layer, own.rect)
         .Naval(id) => icon(.SeaBattle(id), seen, layer, own.rect)
         _ => .None
     }
 }
-priv fn card_of_mark(own: map.names.OccupationHit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
+fn card_of_mark(own: map.names.OccupationHit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
     let rect = own.area.bounds()?
     if own.badge is .Some(badge) {
         let icons = seen.world.ground_icons() catch { _ => return .None }
         let .Some(rules) = icons.occupation_rules() else { return .None }
-        return icon(.Of(.Occupation { state: own.state, token: rules.token(badge) }), seen, layer, rect)
+        return icon(.Of(.Occupation { state: own.state, token: "${rules.token(badge)}" }), seen, layer, rect)
     }
     let .Some(province) = first_province(seen.world, own.state) else {
         let tip = map.base.Tooltip.default()
@@ -190,11 +194,11 @@ priv fn card_of_mark(own: map.names.OccupationHit, seen: CardSeen, layer: Option
     }
     icon(.Of(.Province { province, card: .OccupationMarker, routes: [], units: seen.chosen.units.units().to_vec(), wings: [] }), seen, layer, rect)
 }
-priv fn first_province(world: map.world.World, state: u32) -> Option<u32> {
+fn first_province(world: map.world.World, state: u32) -> Option<u32> {
     let .Some(own) = world.basis().states.definitions().get_view(state) else { return .None }
     if own.provinces.is_empty() { .None } else { .Some(own.provinces[0]) }
 }
-priv fn card_of_site(own: map.counters.naval.SiteHit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
+fn card_of_site(own: map.counters.naval.SiteHit, seen: CardSeen, layer: Option<(map.gui.sprites.IconFamily, u64)>) -> Option<CardUnder> {
     match own.target {
         .AirBase { province, kind } => icon(.Of(.AirBase { province, kind: map.input.clicks.site_number(kind), wings: seen.chosen.air.wings.clone() }), seen, layer, own.place.rect)
         .GunEmplacement(province) => icon(.Of(.AirBase { province, kind: 2, wings: seen.chosen.air.wings.clone() }), seen, layer, own.place.rect)
@@ -205,12 +209,12 @@ priv fn card_of_site(own: map.counters.naval.SiteHit, seen: CardSeen, layer: Opt
         .Plain | .Radar(_) | .Wings { .. } | .WingSign { .. } => .None
     }
 }
-priv fn card_of_raid(seen: CardSeen) -> Option<CardUnder> {
+fn card_of_raid(seen: CardSeen) -> Option<CardUnder> {
     let own = seen.hits.raids.raid_at(seen.hits.batch, seen.point)?
     let ask = map.raids.RaidAsk.of(own, seen.offers, seen.details)?
     icon(.Raid(move ask), seen, .Some((.Raids, own.layer)), own.rect)
 }
-priv fn card_of_ground(seen: CardSeen, whole: [f32; 4]) -> Option<CardUnder> {
+fn card_of_ground(seen: CardSeen, whole: [f32; 4]) -> Option<CardUnder> {
     let province = seen.under?
     let facts = map.input.clicks.ProvinceFacts.of(seen.world.basis(), province)
     let is_sea = facts.kind == .Some(.Sea) && facts.area is .Some(_)

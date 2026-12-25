@@ -27,7 +27,7 @@ fn PickRoom.meet(mut room: PickRoom, mut view_: map.view.View, world: map.world.
     map.layers.forces.pick_divisions(hour, viewer, world, room.provinces, mut out.divisions)?
     out
 }
-priv fn is_met(mut view_: map.view.View, placed: map.models.Placed, eye: [f32; 3], ray: [f32; 3], width: f32, mut refused: Vec<str>) -> bool needs { sys.maths.C } {
+fn is_met(mut view_: map.view.View, placed: map.models.Placed, eye: [f32; 3], ray: [f32; 3], width: f32, mut refused: Vec<str>) -> bool needs { sys.maths.C } {
     let shape: Option<map.models.PickShape> = view_.figures.unit_stock.library.models[placed.model.to_u64()].pick.clone()
     let .Some(own) = shape else { return false }
     let joints: Vec<[f32; 3]> = []

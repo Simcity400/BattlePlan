@@ -67,8 +67,8 @@ priv fn recorded_in(frame: record.derive.Frame, links: record.derive.Links) -> O
 /// Whose view of the war somebody has chosen (Rust: `host_country`).
 fn country_of(options: settings.map.ViewerOptions) -> map.layers.run.Country {
     let tag: view Option<str> = options.country
-    if options.country_slot is .Some(slot) { return .Slot { slot, tag: tag.clone() ?? "" } }
-    if tag is .Some(own) { .Tag(own.to_owned()) } else { .Recorded }
+    if options.country_slot is .Some(slot) { return .Slot { slot, tag: if tag is .Some(word) { "$word" } else { "" } } }
+    if tag is .Some(own) { .Tag("$own") } else { .Recorded }
 }
 /// The mode that somebody has chosen, or the plain map where there is none or this recording lacks what it shows (Rust: `host_choice`).
 fn mode_of(token: Option<str>, capture: record.file.CaptureMode) -> map.modes.MapMode {
@@ -121,16 +121,18 @@ pub struct GameButtons { pub keys: Vec<(settings.keys.Action, str)>, pub modes: 
 pub fn game_buttons(world: map.world.World, features: Option<u32>, slots: [str]) -> GameButtons fails { content.Refused } {
     let basis = world.basis()
     let out = GameButtons { keys: [], modes: [] }
-    for own in map.windows.controls.shortcuts(basis.interface, features) { if action_of(own.control) is .Some(action) { out.keys.push((action, own.keys)) } }
+    for own in map.windows.controls.shortcuts(basis.interface, features) { if action_of(own.control) is .Some(action) { out.keys.push((action, own.keys.clone())) } }
     if out.keys.is_empty() { fail content.Refused { why: "${map.windows.controls.BAR_WINDOW} names no button shortcuts" } }
     let fills = world.fills() catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    let modes = modes_in_slots(fills, slots)
     let number: u8 = 0
-    for mode in map.windows.controls.slot_modes(fills.modes, slots) {
+    for mode in modes {
         number += 1
         out.modes.push((number, map.windows.controls.ModeButton.of(basis.texts, mode, .Full).name))
     }
     out
 }
+fn modes_in_slots(fills: map.modes.Fills, slots: [str]) -> Vec<map.modes.MapMode> { map.windows.controls.slot_modes(fills.modes, slots) }
 /// What a key has to do to press a control of the map. None: no key of the settings does it.
 fn action_of(control: map.windows.controls.Control) -> Option<settings.keys.Action> {
     match control {
@@ -188,7 +190,8 @@ fn box_from(place: [i32; 4], rows: f32, is_turned: bool) -> [f32; 4] {
 priv fn links_of(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, id: u32) -> Vec<LandLink> {
     let out: Vec<LandLink> = []
     let .Some(edges) = graph.edges.get_view(id) else { return out }
-    for edge in edges {
+    for at in 0..edges.len() {
+        let edge = edges[at]
         if !geometry.land.contains(edge.0) { continue }
         let kind: Option<u8> = if graph.crossing(id, edge.0) is .Some(own) { .Some(own.kind) } else { .None }
         if kind == .Some(content.map.adjacencies.IMPASSABLE) { continue }

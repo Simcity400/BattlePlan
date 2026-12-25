@@ -28,7 +28,8 @@ pub struct Ear {
 /// How many points of a wheel that tells points make a step, and how many steps are in a page.
 priv const POINTS_A_LINE: f32 = 40.0f32
 
-pub fn Ear.is_down(ear: Ear, button: window.input.Button) -> bool { ear.down[std.arena.Ordinal.index(button)] }
+fn place_of(button: window.input.Button) -> u64 { match button { .Primary => 0, .Secondary => 1, .Middle => 2, .Back => 3, .Forward => 4 } }
+pub fn Ear.is_down(ear: Ear, button: window.input.Button) -> bool { ear.down[place_of(button)] }
 
 pub fn Ear.moved(mut ear: Ear, at: [f32; 2], seconds: f64) {
     ear.at = .Some(at)
@@ -37,7 +38,7 @@ pub fn Ear.moved(mut ear: Ear, at: [f32; 2], seconds: f64) {
 pub fn Ear.left(mut ear: Ear) { ear.at = .None }
 pub fn Ear.pressed(mut ear: Ear, at: [f32; 2], button: window.input.Button, is_down: bool, mods: window.input.Mods, seconds: f64) {
     ear.mods = mods
-    ear.down[std.arena.Ordinal.index(button)] = is_down
+    ear.down[place_of(button)] = is_down
     if is_down { ear.at = .Some(at) }
     ear.changes.push(PointerChange { at, button: .Some(button), is_down, mods, seconds })
 }

@@ -40,7 +40,7 @@ fn MapChoices.follow(mut own: MapChoices, wants: MapWants, capture: record.file.
     own.options.report = wants.is_noted
     if own.given.is_empty() || own.given[0] != wants.options { own.take_given(wants.options, capture) }
 }
-priv fn MapChoices.take_given(mut own: MapChoices, options: settings.map.ViewerOptions, capture: record.file.CaptureMode) {
+fn MapChoices.take_given(mut own: MapChoices, options: settings.map.ViewerOptions, capture: record.file.CaptureMode) {
     let is_first = own.given.is_empty()
     if is_first || own.given[0].map_mode != options.map_mode { own.options.mode = mode_of(options.map_mode, capture) }
     if is_first || own.given[0].map_mode_slots != options.map_mode_slots { own.slots = options.map_mode_slots.clone() }
@@ -89,7 +89,7 @@ fn MapChoices.observe(mut own: MapChoices, slot: u32, tag: str, microseconds: u6
     own.version += 1
     own.changes.push(.Observe(settings.map.ObservedCountry { slot, tag: tag.clone(), sequence: own.observed }))
 }
-priv fn MapChoices.tell_options(mut own: MapChoices) {
+fn MapChoices.tell_options(mut own: MapChoices) {
     let told = if own.given.is_empty() { settings.map.ViewerOptions.new() } else { own.given[0].clone() }
     told.map_mode = if own.options.mode.is(.Default) { .None } else { .Some(own.options.mode.token()) }
     told.map_mode_slots = own.slots.clone()
@@ -102,12 +102,4 @@ fn MapChoices.tell_modes(mut own: MapChoices, choices: [content.settings.protoco
     own.has_told_modes = true
     let modes = [settings.map.MapModeChoice { token: choice.token.clone(), label: choice.label.clone(), unavailable: choice.unavailable.clone() } for choice in choices]
     own.changes.push(.Modes(modes))
-}
-/// What a recording holds: all of it, or only what the map needs.
-fn capture_of(source: map.view.Source) -> record.file.CaptureMode {
-    let stretches: view Vec<record.hour.Stretch> = source.line.stretches
-    if stretches.is_empty() { return .Full }
-    let run = stretches[stretches.len() - 1].run
-    for own in source.on.runs { if own.directory.run == run { return own.directory.capture } }
-    .Full
 }

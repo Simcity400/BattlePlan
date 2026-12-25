@@ -142,11 +142,12 @@ pub fn BattleWindow.open(card: wgpu.Card, given: map.view.MapGiven, format: wgpu
     }
     own
 }
-priv fn BattleWindow.open_painter(mut own: BattleWindow, given: map.view.MapGiven, card: wgpu.Card) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn BattleWindow.open_painter(mut own: BattleWindow, given: map.view.MapGiven, card: wgpu.Card) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     if !own.painters.is_empty() { return }
     let sprites = given.world.sprites() catch { _ => return }
-    own.painters.push_linear(map.gui.sprites.Painter.open(card, given.passes, sprites.art, own.format)?)
+    own.put_painter(card, given.passes, sprites.art)?
 }
+fn BattleWindow.put_painter(mut own: BattleWindow, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { own.painters.push_linear(map.gui.sprites.Painter.open(card, passes, art, own.format)?) }
 /// While the still map is loading there is none: this is what to tell instead. Nothing.
 pub fn BattleTurned.loading() -> BattleTurned { BattleTurned { why: .Some(.MapLoading) } }
 /// Gives its things back.
@@ -165,13 +166,13 @@ pub fn BattleWindow.turn(mut own: BattleWindow, given: map.view.MapGiven, source
     own.last = [turned.clone()]
     BattleTurned { is_kept: same, ..turned }
 }
-priv fn failed(why: str) -> BattleTurned { BattleTurned { why: .Some(.Said(why.clone())), has_failed: true } }
-priv fn BattleWindow.step(mut own: BattleWindow, given: map.view.MapGiven, source: map.view.Source, asked: BattleAsked) -> BattleTurned needs { sys.maths.C, sys.maths.C64 } {
+fn failed(why: str) -> BattleTurned { BattleTurned { why: .Some(.Said(why.clone())), has_failed: true } }
+fn BattleWindow.step(mut own: BattleWindow, given: map.view.MapGiven, source: map.view.Source, asked: BattleAsked) -> BattleTurned needs { sys.maths.C, sys.maths.C64 } {
     if asked.side.tag.is_empty() { return failed(AS_A_SIDE) }
     if (try given.world.sprites()) is .Err(_) || own.painters.is_empty() { return BattleTurned.loading() }
     if own.opened is .None { own.opened = .Some(asked.seconds) }
     own.restart(source, asked)
-    own.want_hours(source, asked)
+    own.want_hours(given, source, asked)
     own.advance()
     let closes = own.point(asked)
     let showing = own.window.show(own.at)
@@ -182,9 +183,9 @@ priv fn BattleWindow.step(mut own: BattleWindow, given: map.view.MapGiven, sourc
         shown, why, extent: own.extent, missing: if own.refused is .Some(own_refusal) { .Some(own_refusal.1.clone()) } else { .None }, closes, tip_waits: own.window.tip_waits(), next_turn: own.next_turn(asked)
     }
 }
-priv fn selection_of(combat: game.model.battle_link.CombatSelection) -> map.reads.combat.Selection { match combat { .Land(id) => .Land(id), .Naval(id) => .Naval(id), .NavalResult(id) => .NavalResult(id) } }
+fn selection_of(combat: game.model.battle_link.CombatSelection) -> map.reads.combat.Selection { match combat { .Land(id) => .Land(id), .Naval(id) => .Naval(id), .NavalResult(id) => .NavalResult(id) } }
 /// A jump, another history or another battle begins anew.
-priv fn BattleWindow.restart(mut own: BattleWindow, source: map.view.Source, asked: BattleAsked) {
+fn BattleWindow.restart(mut own: BattleWindow, source: map.view.Source, asked: BattleAsked) {
     let selection = selection_of(asked.combat)
     let now = (asked.jumps, source.line.id, selection)
     if own.seen == .Some(now) { return }
@@ -208,7 +209,7 @@ priv fn BattleWindow.restart(mut own: BattleWindow, source: map.view.Source, ask
     own.next = .Some(own.start)
 }
 /// Notes which hours are to be read next. All hours from where playing began are read and shown in turn.
-priv fn BattleWindow.want_hours(mut own: BattleWindow, source: map.view.Source, asked: BattleAsked) {
+fn BattleWindow.want_hours(mut own: BattleWindow, given: map.view.MapGiven, source: map.view.Source, asked: BattleAsked) {
     let .Some(selection) = own.selection else { return }
     if !own.window.is_open() {
         if own.closed == .Some(asked.hour) && !(own.next is .Some(next) && next <= asked.hour) { return }
@@ -227,16 +228,24 @@ priv fn BattleWindow.want_hours(mut own: BattleWindow, source: map.view.Source, 
         own.family = [wanted]
     }
     own.wish.clear()
-    if own.family.is_empty() || own.asked is .Some(_) { return }
+    // Nothing can be read before the facts of the campaign are there.
+    if own.family.is_empty() || own.asked is .Some(_) || given.facts is .None { return }
     let .Some(first) = own.next else { return }
-    if first > asked.hour { return }
+    let through = std.num.min(asked.hour, first + HOURS_AT_ONCE - 1)
+    if first > asked.hour {
+        // Everything was read. The hour that stands there is read again when the still map has more pictures than it had then.
+        let .Some(screen) = own.shown else { return }
+        if own.shown != own.at || !own.queue.is_empty() || screen.at.hour + 1 != first || !own.window.wants(screen, given.world) { return }
+        first = screen.at.hour
+        through = first
+    }
     let live: Vec<game.model.battle_link.HourSpan> = if selection is .NavalResult(_) { [] } else { asked.live.to_vec() }
     own.wish.push(BattleReads {
-        ask: own.family[0].clone(), line: source.line.to_owned(), first, through: std.num.min(asked.hour, first + HOURS_AT_ONCE - 1), seek: own.epoch, live, options: battle_options(asked), style: map.cards.CardStyle { nato: asked.is_nato, diagnostics: false }
+        ask: own.family[0].clone(), line: source.line.to_owned(), first, through, seek: own.epoch, live, options: battle_options(asked), style: map.cards.CardStyle { nato: asked.is_nato, diagnostics: false }
     })
 }
 /// Who looks, what he sees and of which battles he is told, and nothing that is only drawn.
-priv fn battle_options(asked: BattleAsked) -> map.layers.run.MapOptions {
+fn battle_options(asked: BattleAsked) -> map.layers.run.MapOptions {
     let graphics = content.settings.map_display.MapGraphics.default()
     let overlay = map.layers.run.Overlay {
         pins: false, bases: false, raids: false, raids_hovered: false, labels: false, land: false, railway_guns: false, naval: false, ports: false, owners: .None, land_combats: true, naval_markers: true
@@ -246,13 +255,13 @@ priv fn battle_options(asked: BattleAsked) -> map.layers.run.MapOptions {
     }
 }
 /// The next hour that was read, once the one before it is shown or refused.
-priv fn BattleWindow.advance(mut own: BattleWindow) {
+fn BattleWindow.advance(mut own: BattleWindow) {
     if own.at is .Some(screen) {
         let is_refused = own.refused is .Some(refusal) && refusal.0 == screen.at.hour
         if own.shown != own.at && !is_refused { return }
     }
     if own.queue.is_empty() { return }
-    let (hour, at, why) = own.queue.remove(0)
+    let .Some((hour, at, why)) = take_first(mut own.queue) else { return }
     if at is .Some(place) && why is .None {
         own.at = .Some(map.windows.land_combat.host.OnScreen { at: place, seek: own.epoch })
         own.at_sequence = own.epoch_sequence
@@ -264,7 +273,7 @@ priv fn BattleWindow.advance(mut own: BattleWindow) {
 }
 
 /// The pointer in the window's own pixels. True: it was let go on the window's Close.
-priv fn BattleWindow.point(mut own: BattleWindow, asked: BattleAsked) -> bool {
+fn BattleWindow.point(mut own: BattleWindow, asked: BattleAsked) -> bool {
     let .Some(pointed) = asked.pointer else {
         own.hovered = .None
         return false
@@ -282,10 +291,10 @@ priv fn BattleWindow.point(mut own: BattleWindow, asked: BattleAsked) -> bool {
     closes
 }
 /// How broad the picture is in its room, in pixels.
-priv fn BattleWindow.width(own: BattleWindow) -> f32 { if own.extent is .Some(extent) { (extent[0] * own.fit * own.scale).ceil() } else { own.size[0].to_f32() } }
+fn BattleWindow.width(own: BattleWindow) -> f32 { if own.extent is .Some(extent) { (extent[0] * own.fit * own.scale).ceil() } else { own.size[0].to_f32() } }
 
 /// Lays the window out where something of it is another one, and puts its sprites together.
-priv fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: BattleAsked) needs { sys.maths.C, sys.maths.C64 } {
+fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked: BattleAsked) needs { sys.maths.C, sys.maths.C64 } {
     let sprites = given.world.sprites() catch { _ => return }
     let basis = given.world.basis()
     let flags: Option<view map.gui.sprites.CountryFlags> = if own.flags.is_empty() { .None } else { .Some(own.flags[0]) }
@@ -329,7 +338,7 @@ priv fn BattleWindow.lay(mut own: BattleWindow, given: map.view.MapGiven, asked:
     for line in basis.interface.warnings { own.notes.push(line.clone()) }
 }
 /// What was pressed in the window, but for its own Close, which is the app's.
-priv fn BattleWindow.press_clicks(mut own: BattleWindow, asked: BattleAsked) -> bool {
+fn BattleWindow.press_clicks(mut own: BattleWindow, asked: BattleAsked) -> bool {
     let pressed: Vec<(str, [f32; 4])> = []
     if own.window.drawn() is .Some(drawn) { for click in drawn.clicks { if drawn.close != .Some(click.rect) && drawn.dismiss != .Some(click.rect) { pressed.push((click.path.clone(), click.rect)) } } }
     if pressed.is_empty() { return false }
@@ -337,7 +346,7 @@ priv fn BattleWindow.press_clicks(mut own: BattleWindow, asked: BattleAsked) -> 
     for (path, rect) in pressed { let _ = own.window.click(path, rect) }
     true
 }
-priv fn BattleWindow.lose_picture(mut own: BattleWindow, why: str) {
+fn BattleWindow.lose_picture(mut own: BattleWindow, why: str) {
     if own.window.is_loading_art() {
         own.refused = .None
         return
@@ -347,7 +356,7 @@ priv fn BattleWindow.lose_picture(mut own: BattleWindow, why: str) {
     own.refused = .Some((screen.at.hour, if why.is_empty() { "No battle window at this hour: ${own.window.not_shown() ?? "the game shows none"}" } else { "The battle window drew nothing: $why" }))
     own.answered = own.at_sequence
 }
-priv fn BattleWindow.follow_tip(mut own: BattleWindow, basis: map.world.Basis, asked: BattleAsked) -> bool {
+fn BattleWindow.follow_tip(mut own: BattleWindow, basis: map.world.Basis, asked: BattleAsked) -> bool {
     let defines = map.gui.sprites.TooltipDefines.read(basis.rules) catch { _ => return false }
     let is_shown = own.window.point(defines, own.hovered, .None, (asked.seconds.max(0.0) * 1000000000.0).to_u64())
     let text = if is_shown { own.window.tip_text().to_owned() } else { "" }
@@ -357,7 +366,7 @@ priv fn BattleWindow.follow_tip(mut own: BattleWindow, basis: map.world.Basis, a
     true
 }
 /// Window and tooltip as sprites. The window stands in the corner of its own picture, so it is moved there first.
-priv fn BattleWindow.put_together(mut own: BattleWindow, given: map.view.MapGiven, art: map.gui.sprites.WindowArt, pictures: map.gui.sprites.Art, time: f32) needs { sys.maths.C, sys.maths.C64 } {
+fn BattleWindow.put_together(mut own: BattleWindow, given: map.view.MapGiven, art: map.gui.sprites.WindowArt, pictures: map.gui.sprites.Art, time: f32) needs { sys.maths.C, sys.maths.C64 } {
     let basis = given.world.basis()
     own.paint_all(basis, art, pictures, time, .None)
     let .Some(bounds) = own.painters[0].batch.bounds() else {
@@ -384,7 +393,7 @@ priv fn BattleWindow.put_together(mut own: BattleWindow, given: map.view.MapGive
     own.is_filled = false
 }
 /// `tip`: how large the picture is that the tooltip has to stay in, or none without one.
-priv fn BattleWindow.paint_all(mut own: BattleWindow, basis: map.world.Basis, art: map.gui.sprites.WindowArt, pictures: map.gui.sprites.Art, time: f32, tip: Option<[f32; 2]>) needs { sys.maths.C, sys.maths.C64 } {
+fn BattleWindow.paint_all(mut own: BattleWindow, basis: map.world.Basis, art: map.gui.sprites.WindowArt, pictures: map.gui.sprites.Art, time: f32, tip: Option<[f32; 2]>) needs { sys.maths.C, sys.maths.C64 } {
     own.painters[0].batch.begin(pictures)
     own.window.paint(1, 0, pictures, mut own.painters[0].batch)
     if tip is .Some(room) {
@@ -398,7 +407,7 @@ priv fn BattleWindow.paint_all(mut own: BattleWindow, basis: map.world.Basis, ar
     }
     own.painters[0].batch.done()
 }
-priv fn BattleWindow.next_turn(own: BattleWindow, asked: BattleAsked) -> Option<f32> {
+fn BattleWindow.next_turn(own: BattleWindow, asked: BattleAsked) -> Option<f32> {
     if !own.queue.is_empty() { return .Some(0.0f32) }
     let due: Option<f32> = if own.window.is_active() || own.window.is_loading_art() { .Some(BATTLE_FRAME) } else { .None }
     let _ = asked
@@ -415,8 +424,8 @@ pub fn BattleWindow.next_job(mut own: BattleWindow) -> Option<MapJob> {
         own.pictures = .Some(own.next_ticket)
         return .Some(MapJob { lane: .Making, ticket: own.next_ticket, what: .Sprites(map.gui.sprites.Wanted.nothing()) })
     }
-    if own.wish.is_empty() { return .None }
-    let reads = own.wish.remove(0)
+    let first = take_first(mut own.wish)
+    let .Some(reads) = move first else { return .None }
     own.next_ticket = std.num.max(own.next_ticket + 1, std.perf.now_ns())
     own.asked = .Some((own.next_ticket, reads.first, reads.through, reads.seek))
     own.next = .Some(reads.through + 1)
@@ -447,7 +456,7 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
         }
     }
 }
-priv fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
+fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
     let BattleHour { hour, at, read, flags } = move made
     if !flags.is_empty() { own.flags = move flags }
     match move read {
@@ -501,11 +510,10 @@ pub fn BattleWindow.is_new(own: BattleWindow) -> bool { own.is_new }
 /// Puts its sprites into the frame, before `Picture.draw`. Nothing new: nothing. Else 0.12 ms for 300.
 pub fn BattleWindow.send(mut own: BattleWindow, given: map.view.MapGiven, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame) needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
     if own.painters.is_empty() { own.open_painter(given, card)? }
-    if !own.has_picture || own.painters.is_empty() { return }
-    let sprites = given.world.sprites() catch { _ => return }
+    if !own.has_picture || own.painters.is_empty() || given.world.parts.sprites.is_empty() { return }
     if !own.is_filled {
-        own.painters[0].follow(card, given.passes, sprites.art)
-        own.painters[0].fill(card, given.passes, sprites.art, own.picture_size(), own.fit * own.scale)?
+        own.painters[0].follow(card, given.passes, given.world.parts.sprites[0].art)
+        own.painters[0].fill(card, given.passes, given.world.parts.sprites[0].art, own.picture_size(), own.fit * own.scale)?
         own.is_filled = true
     }
     if own.painters[0].is_sent() { return }
@@ -518,7 +526,7 @@ pub fn BattleWindow.send(mut own: BattleWindow, given: map.view.MapGiven, card: 
     match move finished { .Ok(commands) => frame.append(move commands)?, .Err(fault) => fail fault }
     written?
 }
-priv fn BattleWindow.picture_size(own: BattleWindow) -> [u32; 2] {
+fn BattleWindow.picture_size(own: BattleWindow) -> [u32; 2] {
     let .Some(extent) = own.extent else { return [1, 1] }
     let by = own.fit * own.scale
     [std.num.max((extent[0] * by).ceil().to_u32(), 1), std.num.max((extent[1] * by).ceil().to_u32(), 1)]
@@ -531,9 +539,10 @@ pub fn BattleWindow.paint(own: BattleWindow, card: wgpu.Card, mut frame: draw.Fr
     let whole: [u32; 2] = [target.width, target.height]
     let left = std.num.max((own.size[0].to_i32() - size[0].to_i32()) / 2, 0)
     let painter: view map.gui.sprites.Painter = own.painters[0]
-    frame.paint(card, { mut pass => paint_battle(painter, mut pass, areas, area, [origin[0] + left, origin[1]], size, whole) })
+    let at: [i32; 2] = [origin[0] + left, origin[1]]
+    frame.paint(card) { mut pass => paint_battle(painter, mut pass, areas, area, at, size, whole) }
 }
-priv fn paint_battle(painter: map.gui.sprites.Painter, mut pass: wgpu.RenderPass, areas: [draw.Area], area: draw.Area, at: [i32; 2], size: [u32; 2], whole: [u32; 2]) needs { wgpu.Gpu } {
+fn paint_battle(painter: map.gui.sprites.Painter, mut pass: wgpu.RenderPass, areas: [draw.Area], area: draw.Area, at: [i32; 2], size: [u32; 2], whole: [u32; 2]) needs { wgpu.Gpu } {
     for one in areas {
         let cut = one.cut(area)
         if !cut.is_empty() { painter.paint(mut pass, whole, .Some(map.gui.sprites.Placed { origin: at, size, clip: [cut.x0, cut.y0, cut.x1, cut.y1], target: whole })) }
