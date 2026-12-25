@@ -30,7 +30,8 @@ def ended(program, seconds):
 
 def start(asked, folder, scenario, name):
     with open(folder.with_name(name + ".log"), "wb") as out:
-        program = subprocess.Popen([asked.wine, str(Path(asked.host).resolve()), windows(asked.dll), windows(folder), scenario, str(asked.patience)], stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        more = {**os.environ, "WITHOUT_HEAP_SUMMARY": "1"}  # Wine only names HeapSummary, and a program that calls it ends
+        program = subprocess.Popen([asked.wine, str(Path(asked.host).resolve()), windows(asked.dll), windows(folder), scenario, str(asked.patience)], stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=more)
         code = ended(program, asked.patience + 60)
     text = folder.with_name(name + ".log").read_bytes().decode("utf-8", "replace").replace("\r", "")
     folder.with_name(name + ".log").unlink()
@@ -48,6 +49,8 @@ def judged(asked, scenario, turn):
         lines.append("PASS the game quits with the hooks in place, with its own exit code" if code == 7 else f"FAIL the game quit with {code}")
         more, code = start(asked, folder, "after-quit", folder.name)
         lines += more
+    if scenario == "quit-reading" and code == 0 and not any("a late call" in line for line in lines):
+        lines += ["NOT RUN a call behind the end of all other threads: nobody runs the program's own destructors there", "END"]
     if not any(line.startswith("END") for line in lines):
         lines.append(f"FAIL it died with {code} before its end")
     elif code and not any(line.startswith("FAIL") for line in lines):

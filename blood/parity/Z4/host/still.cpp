@@ -249,6 +249,12 @@ static void woken() {
     check_game();
 }
 
+static bool tells_who_sleeps() {
+    static const auto ask = (LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *))GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
+    uint8_t scheduled[80];
+    ULONG64 cycles;
+    return ask(GetCurrentThread(), 40, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
+}
 constexpr int SLEEPERS = 40;
 static decltype(&GetThreadContext) plain_context;
 static DWORD sleeping[SLEEPERS];
@@ -289,12 +295,6 @@ static BOOL WINAPI cycles_without_a_turn(HANDLE thread, ULONG64 *cycles) {
     if (!sleeper->has_run) sleeper->has_run = real_cycles(thread, &sleeper->cycles) != 0;
     *cycles = sleeper->cycles;
     return TRUE;
-}
-static bool tells_who_sleeps() {
-    static const auto ask = (ThreadQuestion)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationThread");
-    uint8_t scheduled[80];
-    ULONG64 cycles;
-    return ask(GetCurrentThread(), SCHEDULED, scheduled, sizeof scheduled, nullptr) >= 0 && QueryThreadCycleTime(GetCurrentThread(), &cycles);
 }
 static void left_asleep() {
     if (!tells_who_sleeps()) { printf("NOT RUN who sleeps isn't asked: nobody tells here who sleeps, so everybody is asked (still-untold)\n"); return; }
@@ -344,11 +344,11 @@ static void untold() {
     bool ready = r.wait_ready(LONG_ENOUGH);
     Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
     check(ready && is_hooked() && r.reads(), "all hooks are placed though nobody tells who sleeps, and each of %d threads takes %lu ms to say where it stands", SLEEPERS, A_QUESTION_MS);
-    check(placed.told && placed.stops - placed.let_go == 1 && placed.longest < 8 * SLEEPERS * A_QUESTION_MS * 1000, "%llu stops were too short, each twice as long as the one before, and then one was enough: %.1f ms", placed.let_go, placed.longest / 1e3);
+    check(placed.told && placed.stops - placed.let_go == 1 && placed.let_go < 3, "they were asked one by one before, so the stop got the time it needs: %.1f ms at the longest, %llu stops were too short", placed.longest / 1e3, placed.let_go);
     player.play(50);
     check(r.leave(), "called off, done and gone");
     Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
-    check(out.told && out.lines == 3 && out.stops - out.let_go == 3, "what was enough is remembered when they go: %llu stops, %llu of them too short", out.stops, out.let_go);
+    check(out.told && out.lines == 3 && out.stops - out.let_go == 3, "so do those in which they go: %llu stops, %llu of them too short", out.stops, out.let_go);
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
@@ -484,7 +484,8 @@ static void late(bool in_the_list) {
     silent = 0;
     Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
     check(told && asked > 0 && placed.stops > 1 && placed.let_go == placed.stops, "%s: each of %llu stops ends without it", in_the_list ? "the last look for new threads takes too long" : "a thread doesn't say where it stands", placed.stops);
-    check(missed < SILENT_MS * 1000 / 2 && placed.longest < SILENT_MS * 1000 / 2, "the game goes on long before that is over: it missed %.1f ms of %lu", missed / 1e3, SILENT_MS);
+    ULONGLONG most = (tells_who_sleeps() ? SILENT_MS / 2 : 2 * SILENT_MS) * 1000;
+    check(missed < most && placed.longest < most, "the game goes on long before that is over: it missed %.1f ms of %lu", missed / 1e3, SILENT_MS);
     check(!r.wait_ready() && r.wait_done() && r.wait_gone(), "called off, the attach gives up, and the DLL leaves");
     std::string why = r.file(L"bin\\collector.error.txt");
     check(has(why, "recording cancelled while hooks were placed") && original.same(), "it says why, and nothing was changed: %s", why.c_str());
@@ -566,7 +567,7 @@ static void late_out() {
     r.rehearse(AT_READ, NOTHING, 0);
     check(r.wait_done() && r.wait_gone(), "called off, done and gone");
     Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
-    check(out.let_go >= 3, "%llu of %llu stops were let go", out.let_go, out.stops);
+    check(out.let_go >= (tells_who_sleeps() ? 3u : 2u), "%llu of %llu stops were let go", out.let_go, out.stops);
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
     check_session(s, judge(s), 0);

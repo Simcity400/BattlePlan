@@ -30,7 +30,6 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
         if bridge.end != 0 { ours.push(bridge) }
     }
     let crowd = collector.hook.Crowd.new()
-    collector.hook.count_stops()
     let why = wait_for_quiet(ours, mut crowd)
     crowd.leave()
     if why is .Some(_) { return why }

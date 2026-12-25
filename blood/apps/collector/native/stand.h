@@ -15,6 +15,8 @@ void hooks_give_up(void);
 uint32_t hooks_may_change(void);
 uint32_t hooks_watcher(void);
 void hooks_nobody_tells(void);
+uint64_t hooks_time_one(uint64_t thread);
+void hooks_need(uint64_t units);
 void hooks_ours_begins(void);
 void hooks_ours_ends(void);
 uint32_t hooks_is_ours(uint32_t thread);

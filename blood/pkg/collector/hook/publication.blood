@@ -22,9 +22,11 @@
 ///
 /// **Where the scheduler tells nothing** (`NtQueryInformationThread`, class 40, refuses under Wine and Proton) nobody is known to sleep,
 /// each thread has to be asked, and each question goes through another program and back: 0.1 to 1.2 ms a thread. A hundred of them don't
-/// fit into two ticks, however idle the computer is. So there a stop that took too long is followed by one that may take twice as long, up
-/// to the patience of whoever asks (`hookup.blood`), and the time that was enough is the first one tried the next time. Our own threads
-/// that read and write aren't held for a change: they never run the game's code. For the look whether anybody is still in ours they are.
+/// fit into two ticks, however idle the computer is. So there they are asked once one by one, while the game runs, and the stop may take
+/// twice as long as that takes if each is like the middle one (`Crowd.time_all`): one who can't answer for a second doesn't make the game
+/// wait for him. One that took too long all the same is followed by one that may take twice as long, up to
+/// the patience of whoever asks (`hookup.blood`). Our own threads that read and write aren't held for a change: they never run the game's
+/// code. For the look whether anybody is still in ours they are.
 namespace collector.hook
 
 /// A thread of the game, as the tries of one change get to know it.
@@ -388,6 +390,10 @@ pub extern service Stand {
     priv fn is_ours(thread: u32) -> u32 = "hooks_is_ours";
     /// The scheduler told of nobody whether he sleeps, so everybody has to be asked, and that takes as long as it takes.
     priv fn nobody_tells() = "hooks_nobody_tells";
+    /// How long one of them takes to say where he stands, while the others run, in units of 100 ns.
+    priv fn time_one(thread: u64) -> u64 = "hooks_time_one";
+    /// How long all of them need.
+    priv fn need(units: u64) = "hooks_need";
 }
 
 pub extern service Passages {
@@ -486,8 +492,9 @@ priv fn close_sites(mut hooks: [Hook]) -> bool needs { Windows } {
 pub struct Crowd {
     threads: Vec<Thread>
     count: u64
+    is_timed: bool
 }
-pub fn Crowd.new() -> Crowd { Crowd { threads: Vec.filled(64, NOBODY), count: 0 } }
+pub fn Crowd.new() -> Crowd { Crowd { threads: Vec.filled(64, NOBODY), count: 0, is_timed: false } }
 
 priv fn Crowd.double(mut c: Crowd) {
     let more = Vec.filled(c.threads.len() * 2, NOBODY)
@@ -525,6 +532,18 @@ priv fn Crowd.gather(mut c: Crowd, mut round: Round) -> bool needs { Windows, St
     round.windows_error = Windows.last_error()
     false
 }
+/// Where the scheduler tells nothing: how long all of them need to say where they stand, by asking one after the other while the game runs.
+priv fn Crowd.time_all(mut c: Crowd) needs { Windows, Stand } {
+    if c.is_timed { return }
+    c.is_timed = true
+    Stand.need(0)
+    let known = Scheduled {}
+    let cycles: u64 = 0
+    for i in 0..c.count { if ask_scheduler(c.threads[i], mut known, mut cycles) { return } }
+    let took: Vec<u64> = [Stand.time_one(c.threads[i].handle) for i in 0..c.count]
+    took.sort()
+    if !took.is_empty() { Stand.need(took[took.len() / 2] * took.len()) }
+}
 /// One of this crowd that sleeps since it was last looked at. A stop of ours wakes everybody, and on a full computer it takes a while until
 /// all have had their turn and sleep again: whoever looks at them right after it knows them by this.
 pub fn Crowd.sleeper(c: Crowd, id: u32) -> Option<Thread> needs { Windows } {
@@ -540,6 +559,7 @@ pub fn Crowd.leave(mut c: Crowd) needs { Machinery } {
 priv fn act(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut crowd: Crowd, mut round: Round) -> Outcome needs { Machinery } {
     loop {
         if !crowd.gather(mut round) { return .Failed }
+        crowd.time_all()
         let priority = Windows.priority(CURRENT_THREAD)
         let _ = Windows.set_priority(CURRENT_THREAD, TIME_CRITICAL)
         let outcome = Guard.act(mut hooks, mut groups, code, mut crowd.threads, mut round)

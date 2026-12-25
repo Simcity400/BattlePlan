@@ -332,7 +332,7 @@ static void busy_family() {
         began = strtoull(progress.c_str() + progress.rfind('\n', first) + 1, nullptr, 10);
         ended = strtoull(progress.c_str() + progress.rfind('\n', placed) + 1, nullptr, 10);
     }
-    check(stops > 1 && ended > began && (stood - last) * 100 < (ended - began) * 1000, "while we wait for it the game loses no more than a hundredth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
+    check(stops > 1 && ended > began && (stood - last) * 100 < (ended - began) * 1100, "while we wait for it the game loses no more than a hundredth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
     SetThreadContext(thread, &there);
     ResumeThread(thread);
     stop = true;

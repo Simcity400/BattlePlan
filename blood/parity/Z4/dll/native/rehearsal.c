@@ -22,7 +22,7 @@ __declspec(dllexport) void core_look(Look *out) {
 }
 
 u32 core_reach(u32 place) {
-    if (place == AT_READ) atomic_store(&reader_ran_on, GetCurrentProcessorNumber());
+    if (place == AT_READ && core_reader() && GetThreadId(core_reader()) == GetCurrentThreadId()) atomic_store(&reader_ran_on, GetCurrentProcessorNumber());
     u32 what = atomic_load_explicit(&places[place].what, memory_order_acquire);
     if (what == ALWAYS) return 1;
     if (what == NOTHING || atomic_fetch_sub(&places[place].passes, 1) != 1) return 0;

@@ -68,7 +68,7 @@ u32 core_cpu(u32 place, Cpu *out) {
 }
 u32 core_cpu_of_process(u64 *cycles, u64 *user, u64 *kernel) {
     FILETIME created, exited, k, u;
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &k, &u) || !QueryProcessCycleTime(GetCurrentProcess(), cycles)) return 0;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &k, &u) || !QueryProcessCycleTime(GetCurrentProcess(), cycles) || !*cycles) return 0;
     *user = of(u);
     *kernel = of(k);
     return 1;

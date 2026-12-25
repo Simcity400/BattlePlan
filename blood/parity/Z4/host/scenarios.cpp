@@ -759,6 +759,7 @@ static size_t private_bytes() {
     PROCESS_MEMORY_COUNTERS_EX c{};
     c.cb = sizeof c;
     GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&c, sizeof c);
+    if (_wgetenv(L"WITHOUT_HEAP_SUMMARY")) return c.PrivateUsage;
     HANDLE heaps[64];
     size_t in_heaps = 0;
     for (DWORD i = 0, n = GetProcessHeaps(ARRAYSIZE(heaps), heaps); i < n && i < ARRAYSIZE(heaps); i++) {
