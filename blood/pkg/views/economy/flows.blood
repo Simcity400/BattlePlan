@@ -189,7 +189,10 @@ fn trade_table(options: views.shared.Options, on: views.shared.Ground, mut work:
     table.columns[net.at].can_hide = false
     table.columns[net.at].is_balance = !is_paid
     table.sort(net, .Descending)
-    if answer.population.refused is .Some(why) { table.warn(why.text()) }
+    if answer.population.refused is .Some(why) {
+        let words: str = why.text().to_owned()
+        table.warn(words)
+    }
     for own in partners {
         let key: str = if on.world.key(own.slot) is .Some(held) { held.to_owned() } else { "#${own.slot}" }
         let line = widget.table.Line.new(key)

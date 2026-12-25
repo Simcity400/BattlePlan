@@ -29,7 +29,10 @@ priv fn country_at(tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> Optio
 priv fn chosen_countries(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy) -> Option<Vec<u32>> fails { views.shared.Fault } {
     let tags = options.countries(views.shared.COUNTRIES)
     if tags.is_empty() { return .None }
-    if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) }
+    if on.tenures.refused() is .Some(why) {
+        let words: str = why.to_owned()
+        fail views.shared.not_recorded(words)
+    }
     let chosen: Vec<u32> = []
     for tag in tags { for country in tenancy.countries_of(tag) { chosen.push(country) } }
     .Some(chosen)
