@@ -132,7 +132,7 @@ CONTROLS = {
     "vouches-without-the-one": ("refused-alone", "the forts are read whole at each", "a table doesn't know that a hook of another family changes it", [
         ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(musters))", "MARKS(fort_marks, forts)")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
-        ("native/shells.c", "if (marked_by[table] == family) core_marks_blind(table);", "if (marked_by[table] == family + 100) core_marks_blind(table);")]),
+        ("native/shells.c", "if (marked_by[table].families[i] == family) core_marks_blind(table);", "if (marked_by[table].families[i] == family + 100) core_marks_blind(table);")]),
     "leaves-the-dependent": ("refused-family", "its whole family stays out, and so do the names", "a family stays although one that it stands on is missing", [
         ("hookup.blood", "        if Core.family_needs(other, family) != 0 {", "        if Core.family_needs(other, family) == 9 {")]),
     "any-family-ends-it": ("refused-family", "ready although a function of the stocks isn't there", "every family is essential", [
@@ -184,7 +184,7 @@ CONTROLS = {
     "raises-whoever-shuts-it": ("still-closing", "nobody changes the priority of the thread that plays the hours", "the game's thread raises itself to shut the gate", [
         ("native/gate.c", "    u32 closing = close_gate();\n    int wanted = closing && may_read() && waits() && !atomic_load(&telling);\n    if (wanted) reads(); else open_gate(closing);\n", "    int own = GetThreadPriority(GetCurrentThread());\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);\n    u32 closing = close_gate();\n    int wanted = closing && may_read() && waits() && !atomic_load(&telling);\n    if (wanted) reads(); else open_gate(closing);\n    SetThreadPriority(GetCurrentThread(), own);\n")]),
     "sleeps-among-the-others": ("still-closing", "already when it is woken", "the reader sleeps at the game's own priority", [
-        ("native/gate.c", "        hurry_reader();\n        has_told();\n", "        has_told();\n")]),
+        ("native/gate.c", "        raise_reader();\n        has_told();\n", "        has_told();\n")]),
     "leaves-it-to-the-first": ("still-lost", "whoever comes to the gate wakes it", "only the one who shut the gate wakes the reader", [
         ("native/gate.c", "    if (atomic_load(&asked_for) == closing) wake_reader();\n", "")]),
     "waits-by-address": ("still-steps", "the others go on when the gate opens", "the gate waits by address, as it did", [
