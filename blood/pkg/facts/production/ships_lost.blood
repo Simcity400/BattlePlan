@@ -19,15 +19,17 @@ pub struct FoundMaker { pub design: u32, pub country: u32 }
 /// A design of convoys, from the hour on in which the recording had it first.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundConvoyDesign { pub hour: i32, pub design: u32 }
-/// What the recording says of its own count of losses, from this hour on. `counted_from`, `withheld_from`: as the recorder told them.
+/// What the recording says of its own count of losses, from this hour on, gathered since the run's second hour; that of the first stands alone.
+/// Where a run read the last hour of the one before again, a line shows that hour as the run before has it, and nothing of it counts. `counted_from`, `withheld_from`: as the recorder told them.
 /// `unread`: which sources were not read at some hour. `why`: one more than the place in `texts` of the first thing that is missing, or 0.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundLossCount { pub hour: i32, pub counted_from: Option<i32>, pub withheld_from: Option<i32>, pub unread: u8, pub why: u32 }
-/// Only a part of this hour was counted. `is_first`: it is the run's first, and nothing but its beginning is missing.
+/// Only a part of this hour was counted. `is_first`: it is the run's first, and nothing but its beginning is missing. `stands`: the second, which
+/// says the same as the first did; it counts only on a line that begins the run with it.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundPartHour { pub hour: i32, pub is_first: bool }
+pub struct FoundPartHour { pub hour: i32, pub is_first: bool, pub stands: bool }
 /// A country of which the recording says from this hour on how its losses are counted. `ended_from`: from when on a lend-lease exchange
-/// ended unread. `why`: one more than the place of the reason why its losses on land are not whole, or 0.
+/// ended unread. `why`: one more than the place of the reason why its losses on land are not whole, or 0. The first hour stands alone here too.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundLossCountry { pub hour: i32, pub slot: u32, pub country: u32, pub ended_from: Option<i32>, pub why: u32 }
 
@@ -47,7 +49,7 @@ pub struct ShipsLost {
 pub fn ShipsLost.nothing() -> ShipsLost { ShipsLost { sunk: [], costs: [], makers: [], convoys: [], counts: [], parts: [], countries: [], texts: [] } }
 impl facts.sweep.Lasting for ShipsLost {
     fn name() -> str { "ships-lost" }
-    fn version() -> u32 { 2 }
+    fn version() -> u32 { 3 }
     fn is_sound(found: ShipsLost, first: i32, through: i32) -> bool {
         let (sunk, convoys, counts, parts): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.sunk], [one.hour for one in found.convoys], [one.hour for one in found.counts], [one.hour for one in found.parts])
         for at in 1..std.num.max(found.costs.len(), 1) { if found.costs[at].design <= found.costs[at - 1].design { return false } }
@@ -73,6 +75,7 @@ const WITHHELD_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("
 const ENDED_FROM: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("ended_from")
 const DRAIN_STATE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain_state")
 const SUNK_READS: [facts.kit.Field; 15] = [SUNK_HOUR, SUNK_DESIGN, SUNK_COUNT, SUNK_CHECK, COUNT_LAND, COUNT_UNGROUPED, COUNT_DRAIN, COUNT_UNREAD, COUNTED_FROM, WITHHELD_FROM, ENDED_FROM, DRAIN_STATE, STAT_COST, DESIGN_FLAGS, facts.kit.PRODUCTION_TOTALS.rows()]
+const NOTHING_SAID: FoundLossCount = FoundLossCount { hour: 0, counted_from: .None, withheld_from: .None, unread: 0, why: 0 }
 /// The flag of a design that is a convoy's.
 priv const CONVOY_FLAG: i64 = 1
 /// What the recorder says when nothing but the first hour of a run was counted in part.
@@ -94,8 +97,13 @@ pub struct ShipSweep {
     drain: Vec<u8>
     count: FoundLossCount
     countries: Map<(u32, u32), FoundLossCountry>
+    /// The run's first hour, and whether the count was read in a later one.
+    first: Option<i32>
+    is_later: bool
+    /// The second hour, while the first one is being looked at.
+    next: i32
 }
-pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), ships: Map.new(), costs: Set.new(), convoys: Set.new(), makers: [], row: [], drain: [], count: FoundLossCount { hour: 0, counted_from: .None, withheld_from: .None, unread: 0, why: 0 }, countries: Map.new() } }
+pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), ships: Map.new(), costs: Set.new(), convoys: Set.new(), makers: [], row: [], drain: [], count: NOTHING_SAID, countries: Map.new(), first: .None, is_later: false, next: std.i32.MAX } }
 pub fn ShipSweep.found(mut sweep: ShipSweep) -> ShipsLost {
     let found = std.mem.replace(mut sweep.found, ShipsLost.nothing())
     found.sunk.sort_by_key { one => one.hour }
@@ -109,10 +117,19 @@ impl facts.sweep.Sweep for ShipSweep {
     fn reads(sweep: ShipSweep) -> Vec<facts.kit.Field> { let _ = sweep.count; [field for field in SUNK_READS] }
     fn hour(mut sweep: ShipSweep, mut past: facts.sweep.Past) {
         for row in news(past, facts.kit.SHIP_LOSSES) { sweep.list_ship(past.at(facts.kit.SHIP_LOSSES), past.hour, row) }
-        for row in news(past, facts.kit.EQUIPMENT_LOSS_COVERAGE) {
+        let first = sweep.first ?? past.hour
+        sweep.first = .Some(first)
+        sweep.next = if past.hour == first { first.saturating_add(1) } else { std.i32.MAX }
+        let is_anew = !sweep.is_later && past.hour > first && past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE).complete()
+        if is_anew {
+            sweep.is_later = true
+            sweep.count = NOTHING_SAID
+            sweep.countries.clear()
+        }
+        for row in if is_anew { past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE).rows() } else { news(past, facts.kit.EQUIPMENT_LOSS_COVERAGE) } {
             let coverage: view facts.kit.TableAt = past.at(facts.kit.EQUIPMENT_LOSS_COVERAGE)
             let key = coverage.key(row)
-            if key.low == std.u64.MAX { sweep.take_count(coverage, past.hour, past.whole, row) } else { sweep.take_country(coverage, past.hour, row) }
+            if key.low == std.u64.MAX { sweep.take_count(coverage, past.hour, past.whole, is_anew, row) } else { sweep.take_country(coverage, past.hour, row) }
         }
         let stats: view facts.kit.TableAt = past.at(facts.kit.VARIANT_STATS)
         for row in news(past, facts.kit.VARIANT_STATS) {
@@ -135,7 +152,8 @@ impl facts.sweep.Sweep for ShipSweep {
             if record.tables.derived.EquipmentLossTotalRow.variant_id((key.high << 56) | (key.low >> 8)) is .Some(design) { sweep.found.makers.push(FoundMaker { design, country: (key.high >> 8).to_u32() }) }
         }
     }
-    fn wake(sweep: ShipSweep) -> i32 { let _ = sweep.count; std.i32.MAX }
+    /// The second hour is looked at also when nothing moved in it.
+    fn wake(sweep: ShipSweep) -> i32 { sweep.next }
     fn remembers(sweep: ShipSweep) -> i32 { let _ = sweep.count; std.i32.MAX }
     fn end(mut sweep: ShipSweep, through: i32) { let _ = (sweep.count, through) }
 }
@@ -161,11 +179,12 @@ priv fn ShipSweep.list_ship(mut sweep: ShipSweep, ships: facts.kit.TableAt, hour
 }
 /// The earlier of an hour that was told before and one that is told now.
 priv fn earliest(held: Option<i32>, now: Option<i32>) -> Option<i32> { if held is .Some(a) { if now is .Some(b) { .Some(std.num.min(a, b)) } else { .Some(a) } } else { now } }
-/// What the recorder says of the whole run.
-priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, hour: i32, is_first: bool, row: u32) {
+/// What the recorder says of the whole run. `is_anew`: what it said in the first hour does not count.
+priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, hour: i32, is_first: bool, is_anew: bool, row: u32) {
     let now: Vec<Option<i64>> = [coverage.number(field, row) for field in [COUNT_UNREAD, COUNTED_FROM, WITHHELD_FROM, DRAIN_STATE]]
     let drain: Vec<u8> = if coverage.bytes(COUNT_DRAIN, row) is .Some(bytes) { bytes.to_vec() } else { [] }
-    if !is_first && now == sweep.row && drain == sweep.drain { return }
+    let stands = !is_first && now == sweep.row && drain == sweep.drain
+    if stands && !is_anew { return }
     let text: str = if (try std.text.from_utf8_slice(drain)) is .Ok(own) { own.clone() } else { "" }
     let state: Option<u8> = if now[3] is .Some(own) { if own >= 0 && own <= 255 { .Some(own.to_u8()) } else { .None } } else { .None }
     let count = sweep.count
@@ -174,13 +193,13 @@ priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, 
     count.withheld_from = earliest(count.withheld_from, coverage.small_number(WITHHELD_FROM, row))
     count.unread = count.unread | small_code(now[0])
     if state == .Some(record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL) {
-        sweep.found.parts.push(FoundPartHour { hour, is_first: is_first && text == FIRST_HOUR_PARTIAL })
+        sweep.found.parts.push(FoundPartHour { hour, is_first: is_first && text == FIRST_HOUR_PARTIAL, stands })
     } else if count.why == 0 {
         let why: str = if !text.is_empty() { plain_loss_reason(text) } else if state is .Some(own) && own != record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE { plain_loss_reason(drain_reason(own)) } else { "" }
         if !why.is_empty() { count.why = place_in_texts(mut sweep.found.texts, why) + 1 }
     }
     // The first of them says also that the recorder spoke of its count at all.
-    if sweep.found.counts.is_empty() || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
+    if sweep.found.counts.is_empty() || is_anew || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
     sweep.count = count
     sweep.row = now
     sweep.drain = drain
@@ -203,6 +222,25 @@ priv fn ShipSweep.take_country(mut sweep: ShipSweep, coverage: facts.kit.TableAt
     if before is .Some(held) && (FoundLossCountry { hour, ..held }) == now { return }
     sweep.countries.insert((slot, country), now)
     sweep.found.countries.push(now)
+}
+/// What two parts of a run say together, the earlier one first.
+priv fn FoundLossCount.and(count: FoundLossCount, later: FoundLossCount) -> FoundLossCount {
+    FoundLossCount { hour: later.hour, counted_from: earliest(count.counted_from, later.counted_from), withheld_from: earliest(count.withheld_from, later.withheld_from), unread: count.unread | later.unread, why: if count.why != 0 { count.why } else { later.why } }
+}
+/// What the recorder has said of its count by an hour, on a line that shows the run from hour `from` on, or nothing when it has not spoken yet.
+fn ShipsLost.count_by(found: ShipsLost, from: i32, hour: i32) -> Option<FoundLossCount> {
+    let place = found.counts.view_of().partition_point({ one => one.hour <= hour })
+    if place == 0 || found.counts[place - 1].hour < from { return .None }
+    .Some(if found.counts[0].hour >= from { found.counts[0].and(found.counts[place - 1]) } else { found.counts[place - 1] })
+}
+/// The same of a country.
+fn ShipsLost.loss_country(found: ShipsLost, slot: u32, country: u32, from: i32, hour: i32) -> FoundLossCountry {
+    let untold = FoundLossCountry { hour, slot, country, ended_from: .None, why: 0 }
+    let start = found.countries.view_of().partition_point({ one => (one.slot, one.country) < (slot, country) })
+    let end = found.countries.view_of().partition_point({ one => (one.slot, one.country, one.hour) <= (slot, country, hour) })
+    if start == end || found.countries[end - 1].hour < from { return untold }
+    let (first, last) = (found.countries[start], found.countries[end - 1])
+    if first.hour < from { last } else { FoundLossCountry { ended_from: earliest(first.ended_from, last.ended_from), why: if first.why != 0 { first.why } else { last.why }, ..last } }
 }
 /// Which of the recorder's reasons a state stands for, when it gives none itself.
 priv fn drain_reason(state: u8) -> str {

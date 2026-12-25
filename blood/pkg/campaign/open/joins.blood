@@ -138,27 +138,28 @@ enum Passage {
 fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent: record.file.RunDirectory, goes_on: bool) -> Passage {
     let (left, here) = (line.stretches[stretch - 1], line.stretches[stretch])
     let join = join_into(line, stretch)
+    let is_reread = if join is .Some(own) { own.rereads } else { false }
     if goes_on && join is .Some(own) { join = .Some(record.hour.Join { rereads: true, ..own }) }
     // The hour of the save is the parent's then, whichever run the line shows for it.
     let next = if goes_on { std.num.max(here.first, here.began.saturating_add(1)) } else { here.first }
     match carry {
         .Nothing | .Listed => .Anew { lost: false }
-        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), next) } else { .Anew { lost: false } }
+        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), next, is_reread) } else { .Anew { lost: false } }
         .Carried { takes_load_hour } => {
             let .Some(held) = join else { return .Anew { lost: true } }
-            taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { next } else { here.began })
+            taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { next } else { here.began }, is_reread)
         }
         // The hour that a line leaves a run at is the one it is shown for, also when the next run read it again. So only hours
         // that no run read lie between.
         .Shown => {
             let seam: Option<facts.kit.Seam> = if join is .Some(held) { .Some(seam_of(parent, here.began, held, true)) } else { .None }
-            .Over(facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, from: here.first, whole: true, joined: follows(left.last, here.first), seam })
+            .Over(facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, from: here.first, whole: true, joined: follows(left.last, here.first), seam, is_reread })
         }
     }
 }
-priv fn taken_over(parent: record.file.RunDirectory, join: record.hour.Join, seam: facts.kit.Seam, from: i32) -> Passage {
+priv fn taken_over(parent: record.file.RunDirectory, join: record.hour.Join, seam: facts.kit.Seam, from: i32, is_reread: bool) -> Passage {
     if !can_hand_over(parent, seam, join) { return .Anew { lost: true } }
-    .Over(facts.kit.Handover { at: record.file.RunHour { run: join.parent, hour: seam.handed }, from, whole: true, joined: follows(seam.handed, from), seam: .Some(seam) })
+    .Over(facts.kit.Handover { at: record.file.RunHour { run: join.parent, hour: seam.handed }, from, whole: true, joined: follows(seam.handed, from), seam: .Some(seam), is_reread })
 }
 /// Whether the parent has the hour before the join and the one that is handed over.
 fn can_hand_over(parent: record.file.RunDirectory, seam: facts.kit.Seam, join: record.hour.Join) -> bool {
@@ -209,5 +210,5 @@ fn Ground.handed_on(ground: Ground, dataset: facts.all.Dataset, over: facts.kit.
 }
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
 fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
-    facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam }
+    facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam, is_reread: over.is_reread }
 }

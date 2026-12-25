@@ -1,0 +1,59 @@
+/// What the recording says of its own count of losses, on a line that shows the first hour of a run and on one that shows it as the run before has it.
+namespace facts.production
+
+/// The run's own row and that of one country. In the first hour the count is only a part, ships were not read and losses on land not logged.
+priv fn coverage(is_first: bool) -> facts.kit.TableAt {
+    let row = record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE.to_i64()
+    let state = if is_first { record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL.to_i64() } else { row }
+    let land = if is_first { record.tables.derived.EquipmentLossCoverageRow.NOT_LOGGED } else { record.tables.derived.EquipmentLossCoverageRow.LOGGED }
+    let unread = if is_first { record.tables.derived.EquipmentLossCoverageRow.UNREAD_SHIPS.to_i64() } else { 0 }
+    let missing = facts.kit.Made.Missing
+    facts.kit.made_table([COUNT_LAND, COUNT_UNGROUPED, COUNT_DRAIN, COUNT_UNREAD, COUNTED_FROM, WITHHELD_FROM, ENDED_FROM, DRAIN_STATE], .Complete, [
+        (facts.kit.key(0, (3u64 << 32) | 4), [.Number(land.to_i64()), missing.clone(), missing.clone(), missing.clone(), missing.clone(), missing.clone(), missing.clone(), missing.clone()])
+        (facts.kit.key(0, std.u64.MAX), [missing.clone(), missing.clone(), missing.clone(), .Number(unread), .Number(90), missing.clone(), missing.clone(), .Number(state)])
+    ])
+}
+priv fn at_hour(hour: i32, changes: i32) -> Vec<facts.kit.TableAt> { facts.kit.standing(hour, facts.sweep.Sweep.reads(ShipSweep.new()), [coverage(hour < changes)]).held.clone() }
+/// What is found in a run from hour 100 on. `changes`: the hour in which the count is whole again.
+priv fn found_until(changes: i32) -> ShipsLost {
+    let sweep = ShipSweep.new()
+    let past = facts.sweep.Past.starting(at_hour(100, changes))
+    let hour: i32 = 100
+    while hour <= 104 {
+        past.becomes(hour, 100, at_hour(hour, changes))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(hour)
+        // As the sweep goes: only the hours in which something moves, and those that it asks for.
+        hour = if hour < changes { std.num.min(changes, facts.sweep.Sweep.wake(sweep)) } else { std.num.min(facts.sweep.Sweep.wake(sweep), 105) }
+    }
+    sweep.found()
+}
+/// What a load leaves to the run: some hour long ago was not recorded, and the run read the hour of the save again.
+priv fn after_load(is_reread: bool) -> LostTotals {
+    let before = LostTotals.first(if is_reread { 101 } else { std.i32.MIN })
+    before.uncounted.gap(50)
+    before.seam = .Some(facts.kit.Seam { last: 100, first: 100, handed: 100 })
+    before.uncounted.joined(facts.kit.Seam { last: 100, first: 100, handed: 100 })
+    before
+}
+priv fn told(found: ShipsLost, before: LostTotals, hour: i32) -> (str, str, bool) needs { facts.kit.Content } {
+    let tables = facts.kit.Tables.nothing(facts.kit.wanted(lost_reads()), hour)
+    let (own, _) = before.counted_at(tables, found, before.from, hour)
+    (own.destruction.clone(), own.ships.clone(), found.loss_country(3, 4, before.from, hour).why != 0)
+}
+test "what a run says of the hour of a load is not told where the line shows that hour as the run before has it" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let found = found_until(101)
+        assert facts.sweep.Lasting.is_sound(found, 100, 104)
+        assert told(found, after_load(true), 103) == ("", "", false)
+        // A line that shows the hour tells what is missing in it for as long as the run goes on.
+        let (why, ships, is_land) = told(found, after_load(false), 103)
+        assert why == (after_load(false).uncounted.reason() ?? "-") && ships == CAUSE_UNREAD && is_land
+        // What the second hour says as well is told from it on.
+        let longer = found_until(103)
+        let (later, unread, on_land) = told(longer, after_load(true), 104)
+        assert later.contains("only partly recorded") && unread == CAUSE_UNREAD && on_land
+        // The recorder spoke of its count, also in a run in which it says the same in every hour.
+        assert longer.count_by(101, 101) is .Some(_) && found.count_by(101, 100) is .None
+    }
+}

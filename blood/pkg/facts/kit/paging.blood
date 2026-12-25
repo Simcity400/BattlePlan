@@ -372,24 +372,27 @@ pub fn every_row<S: LogSource>(source: S, runs: [RunHours], at: record.file.RunH
     }
     every
 }
+/// Takes out rows that no page may have, by their run and row. Its texts must not be there yet.
+pub fn Every.without(mut every: Every, gone: Set<(u64, u32)>) {
+    if gone.is_empty() { return }
+    let left: Vec<u64> = [at for at in 0..every.rows.len() if !gone.contains((every.rows[at].run, every.rows[at].row))]
+    every.cells.places = [every.cells.places[at] for at in left]
+    every.rows = [every.rows[at] for at in left]
+}
 /// A page of a log. `runs`: those of the line that begin by the asked hour. `every`: all rows with their cells, for a page that looks
 /// for something or has an order of its own. `unread`: what is said of hours that no run read.
 pub fn page_of<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: str, ask: PageAsk, at: record.file.RunHour, decimals: [u8], every: Option<Every>) -> Page {
-    let page = Page { answer: Answer.new(at, decimals), rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
-    let shown: Vec<PickedRow> = []
-    let reaches_back = false
-    if every is .Some(all) {
+    let picked = if every is .Some(all) {
         let (total, rows) = sift_rows(all.cells, ask.sift, ask.offset, ask.limit.to_u64())
-        page.total = total
-        reaches_back = ask.offset.saturating_add(ask.limit.to_u64()) >= total
-        for (position, row) in rows { shown.push(PickedRow { position, ..all.rows[row] }) }
-    } else {
-        let picked = pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
-        page.total = picked.total
-        reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
-        shown = picked.rows.clone()
-    }
-    for row in shown {
+        Picked { total, rows: [PickedRow { position, ..all.rows[row] } for (position, row) in rows] }
+    } else { pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64()) }
+    page_with(source, runs, loads, unread, ask, at, decimals, picked)
+}
+/// The page that shows these rows, the newest first. Whoever counts something else than rows, as the event feed does its moments, picks them himself.
+pub fn page_with<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: str, ask: PageAsk, at: record.file.RunHour, decimals: [u8], picked: Picked) -> Page {
+    let page = Page { answer: Answer.new(at, decimals), rows: [], total: picked.total, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
+    for row in picked.rows {
         let birth = source.log_of(row.run).born[row.row.to_u64()]
         let own = row_at(source, runs, row.run, row.row, at.hour)
         let amended: Option<i32> = if own.changes.is_empty() { .None } else { let last = own.changes[own.changes.len() - 1]; .Some(source.log_of(last.run).amended[last.at.to_u64()].hour) }

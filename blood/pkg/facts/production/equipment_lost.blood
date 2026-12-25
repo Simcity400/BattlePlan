@@ -48,6 +48,7 @@ priv const COST_IN_PART: str = "Production output or spending was not read at so
 struct LostBefore { slot: u32, country: u32, source: u8, design: u64, units: i64, lacks: bool }
 @derive(Copy, Eq)
 struct SunkBefore { slot: u32, country: u32, design: u64, count: i64 }
+priv const EVER: i32 = std.i32.MIN
 /// What the runs before this one lost, and what all countries had spent on each design by then, from which its price follows. It is the same
 /// for both sources.
 pub struct LostTotals {
@@ -63,8 +64,11 @@ pub struct LostTotals {
     missed: bool
     /// How this run goes on from the one before.
     seam: Option<facts.kit.Seam>
+    /// The first hour that the line shows of this run. What the recording says of its own count before that hour is not told.
+    from: i32
 }
-pub fn LostTotals.nothing() -> LostTotals { LostTotals { lost: [], sunk: [], made: facts.kit.Banked.nothing(4), costs: Map.new(), uncounted: facts.kit.Uncounted.nothing(), missed: false, seam: .None } }
+pub fn LostTotals.nothing() -> LostTotals { LostTotals.first(EVER) }
+pub fn LostTotals.first(from: i32) -> LostTotals { LostTotals { from, lost: [], sunk: [], made: facts.kit.Banked.nothing(4), costs: Map.new(), uncounted: facts.kit.Uncounted.nothing(), missed: false, seam: .None } }
 /// `found`: what was found in the run that is left.
 pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ShipsLost) -> LostTotals needs { facts.kit.Content } {
     let hour = over.at.hour
@@ -93,9 +97,10 @@ pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: 
     }
     let costs = before.costs.clone()
     for one in found.costs { if one.hour <= hour && !costs.contains(one.design) { costs.insert(one.design, one.cost) } }
-    let (_, uncounted) = before.counted_at(tables, found, hour)
+    // What is missing is missing in the run, also in an hour of which this line shows another run.
+    let (_, uncounted) = before.counted_at(tables, found, EVER, hour)
     let short = uncounted.taken_over(over, !losses.complete())
-    LostTotals { lost: values_of(lost), sunk, made: before.made.handed_on(designs, counts, over, !production.complete()), costs, uncounted, missed: before.missed || short, seam: over.seam }
+    LostTotals { lost: values_of(lost), sunk, made: before.made.handed_on(designs, counts, over, !production.complete()), costs, uncounted, missed: before.missed || short, seam: over.seam, from: if over.is_reread { over.from } else { EVER } }
 }
 priv fn values_of(lost: std.BTreeMap<(u32, u32, u8, u64), LostBefore>) -> Vec<LostBefore> {
     let all: Vec<LostBefore> = []
@@ -153,22 +158,24 @@ priv fn made_in_run(production: facts.kit.TableAt, found: ShipsLost, design: u32
 
 /// What the recording says of its own count at an hour. `is_counting`: destruction counts. The others: why something is missing in it, in
 /// the combat log, among ships, convoys and lend-lease, or an empty text. `held`: the hours in which all of it stays so.
-priv struct LossHour { is_counting: bool, destruction: str, combat_log: str, ships: str, convoys: str, lend: str, held: record.hour.Held }
-/// With the hours that were only counted in part by then.
-priv fn LostTotals.counted_at(before: LostTotals, tables: facts.kit.Tables, found: ShipsLost, hour: i32) -> (LossHour, facts.kit.Uncounted) needs { facts.kit.Content } {
+struct LossHour { is_counting: bool, destruction: str, combat_log: str, ships: str, convoys: str, lend: str, held: record.hour.Held }
+/// With the hours that were only counted in part by then. `from`: the first hour of the run that counts.
+fn LostTotals.counted_at(before: LostTotals, tables: facts.kit.Tables, found: ShipsLost, from: i32, hour: i32) -> (LossHour, facts.kit.Uncounted) needs { facts.kit.Content } {
     let uncounted = before.uncounted.clone()
     let held = record.hour.Held.EVER
     let place = found.counts.view_of().partition_point({ one => one.hour <= hour })
     if place < found.counts.len() { turns(mut held, hour, found.counts[place].hour) }
     if place > 0 { turns(mut held, hour, found.counts[place - 1].hour) }
-    let count = if place > 0 { found.counts[place - 1] } else { FoundLossCount { hour, counted_from: .None, withheld_from: .None, unread: 0, why: 0 } }
+    let said = found.count_by(from, hour)
+    let count = said ?? NOTHING_SAID
     // The first thing that is missing is what is told: something the recorder said, or an hour that was counted in part.
     let (said_at, issue, is_partial): (i32, str, bool) = (std.i32.MAX, "", false)
-    for one in found.counts { if one.why != 0 && one.hour <= hour { said_at = one.hour; issue = std.text.from_utf8_lossy(found.texts[one.why.to_u64() - 1]); break } }
+    for one in found.counts { if one.why != 0 && one.hour >= from && one.hour <= hour { said_at = one.hour; issue = std.text.from_utf8_lossy(found.texts[one.why.to_u64() - 1]); break } }
     let start = facts.kit.campaign_start(tables)
     for part in found.parts {
         turns(mut held, hour, part.hour)
         if part.hour > hour { break }
+        if part.hour < from || (part.stands && part.hour != from) { continue }
         // The campaign's first hour has nothing before it that could be missing.
         if part.is_first && start == .Some(part.hour) { continue }
         if before.is_paused_at(part.hour) {
@@ -179,12 +186,12 @@ priv fn LostTotals.counted_at(before: LostTotals, tables: facts.kit.Tables, foun
         if part.hour < said_at { said_at = part.hour; is_partial = true }
     }
     if is_partial { issue = uncounted.reason() ?? LOSSES_IN_PART }
-    let is_withheld = count.withheld_from is .Some(from) && hour >= from
-    let is_counting = count.counted_from is .Some(from) && hour >= from
-    for from in [count.withheld_from, count.counted_from] { if from is .Some(own) { turns(mut held, hour, own) } }
+    let is_withheld = count.withheld_from is .Some(own) && hour >= own
+    let is_counting = count.counted_from is .Some(own) && hour >= own
+    for told in [count.withheld_from, count.counted_from] { if told is .Some(own) { turns(mut held, hour, own) } }
     // The hour in which the run reads the last one before it again has words of its own.
     if before.seam is .Some(seam) { turns(mut held, hour, seam.first); turns(mut held, hour, seam.first.saturating_add(1)) }
-    let destruction: str = if !issue.is_empty() { issue } else if is_withheld { NO_LOSSES_IN_PART } else if is_counting || (place > 0 && before.is_paused_at(hour)) { "" } else if place > 0 { LOSSES_NOT_YET } else { LOSSES_NOT_READ }
+    let destruction: str = if !issue.is_empty() { issue } else if is_withheld { NO_LOSSES_IN_PART } else if is_counting || (said is .Some(_) && before.is_paused_at(hour)) { "" } else if said is .Some(_) { LOSSES_NOT_YET } else { LOSSES_NOT_READ }
     (LossHour {
         is_counting: is_counting && !is_withheld, destruction, held
         combat_log: count.unread_why(record.tables.derived.EquipmentLossCoverageRow.UNREAD_COMBAT_LOG), ships: count.unread_why(record.tables.derived.EquipmentLossCoverageRow.UNREAD_SHIPS)
@@ -310,7 +317,7 @@ pub fn lost_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
 pub fn lost(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: ShipsLost, before: LostTotals, source: LossSource, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
     if lost_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, LOST_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, LOST_DECIMALS)
-    let (hour, uncounted) = before.counted_at(tables, found, at.hour)
+    let (hour, uncounted) = before.counted_at(tables, found, before.from, at.hour)
     let whys = Whys.none()
     let held = hour.held
     let prices = LostPrices.at(tables, before, mut whys, mut held)
@@ -359,7 +366,7 @@ priv fn losses_of(losses: facts.kit.TableAt, slot: u32) -> Vec<u32> { [row for r
 /// The asked slots of which the recording says anything about losses, in their order.
 priv fn slots_with_losses(tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, sunk: [SunkBefore], hour: i32, which: facts.kit.Which) -> Vec<u32> {
     let slots = countries_in(tables.at(facts.kit.EQUIPMENT_LOSS_TOTALS), 9)
-    for one in found.countries { if one.hour <= hour { slots.push(one.slot) } }
+    for one in found.countries { if one.hour >= before.from && one.hour <= hour { slots.push(one.slot) } }
     for one in before.lost { if slots.is_empty() || slots[slots.len() - 1] != one.slot { slots.push(one.slot) } }
     for one in sunk { slots.push(one.slot) }
     slots.sort()
@@ -371,7 +378,7 @@ priv fn slots_with_losses(tables: facts.kit.Tables, found: ShipsLost, before: Lo
 priv fn LossAsk.countries_with_losses(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, sunk: [SunkBefore], slot: u32) -> Vec<(u32, bool)> {
     let countries: std.BTreeMap<u32, bool> = std.BTreeMap.new()
     for one in sunk { if one.slot == slot { countries.insert(one.country, false) } }
-    for one in found.countries { if one.slot == slot && one.hour <= ask.hour && !countries.contains(one.country) { countries.insert(one.country, false) } }
+    for one in found.countries { if one.slot == slot && one.hour >= before.from && one.hour <= ask.hour && !countries.contains(one.country) { countries.insert(one.country, false) } }
     for (_, one) in before.sunk { if one.slot == slot { countries.insert(one.country, true) } }
     let losses: view facts.kit.TableAt = tables.at(facts.kit.EQUIPMENT_LOSS_TOTALS)
     for row in losses_of(losses, slot) { let own = lost_row(losses, row); if ask.source.part_of(own.source) is .Some(_) { countries.insert(own.country, true) } }
@@ -391,7 +398,7 @@ priv struct LossEntry { own: LostBefore, incomplete: bool }
 /// Puts in what a country lost in a slot, in the order in which the Rust app adds it up. `is_log_told`: whether something in the slot already
 /// says what is missing in the combat log.
 priv fn LossAsk.add_country(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLost, before: LostTotals, hour: LossHour, sunk: [SunkBefore], slot: u32, country: u32, mut prices: LostPrices, mut tree: PartTree, mut whys: Whys, mut held: record.hour.Held, mut is_log_told: bool) {
-    let own = found.loss_country(slot, country, ask.hour)
+    let own = found.loss_country(slot, country, before.from, ask.hour)
     let land: str = if ask.source != .CombatLog { "" } else if !hour.combat_log.is_empty() { hour.combat_log.clone() } else if own.why != 0 { std.text.from_utf8_lossy(found.texts[own.why.to_u64() - 1]) } else { "" }
     let lend: str = if !hour.lend.is_empty() { hour.lend.clone() } else if own.ended_from is .Some(from) { if from <= ask.hour { LEND_ENDED } else { "" } } else { "" }
     if !ask.retention.is_empty() {
@@ -476,12 +483,6 @@ priv fn LossAsk.add_loss(ask: LossAsk, tables: facts.kit.Tables, found: ShipsLos
     let kind = type_part(archetype_of(tables.at(facts.kit.VARIANT_DEFINITIONS), 0, whole_design(own)))
     tree.add_lost([fixed_part(part), kind, lost_design_part(own)], lost, price.cost(lost), mut whys)
 }
-/// What the recording says of a country's losses by an hour.
-priv fn ShipsLost.loss_country(found: ShipsLost, slot: u32, country: u32, hour: i32) -> FoundLossCountry {
-    let at = found.countries.view_of().partition_point({ one => (one.slot, one.country, one.hour) <= (slot, country, hour) })
-    if at > 0 && found.countries[at - 1].slot == slot && found.countries[at - 1].country == country { found.countries[at - 1] } else { FoundLossCountry { hour, slot, country, ended_from: .None, why: 0 } }
-}
-
 /// The category of all convoys, or that they fall in several. Nothing where the recording has none.
 fn convoy_category(tables: facts.kit.Tables) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)

@@ -39,6 +39,11 @@ priv fn FoundFeed.amount(found: FoundFeed, amount: FeedAmount) -> facts.kit.Figu
     }
 }
 
+/// The word of the scripted event that a row tells of, if it does and the recording names it.
+fn FoundFeed.event_of(found: FoundFeed, row: u32) -> Option<str> {
+    let word = found.rows[row.to_u64()].event
+    if word.code == EVENT_TITLE && word.a != NOT_THERE { .Some(found.text(word.a)) } else { .None }
+}
 /// Puts a row and its steps into an answer as they are after some changes, and returns how many rows these are. `tags`: what both sides of
 /// its guarantee were called when that began, as the runs of the line know it.
 pub fn put_feed(found: FoundFeed, run: u32, at: facts.kit.LogRowAt, tags: [Option<str>; 2], mut answer: facts.kit.Answer) -> u32 {

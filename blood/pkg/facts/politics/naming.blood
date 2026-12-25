@@ -225,12 +225,6 @@ priv fn opened_before(title: value.Value<value.Text>) -> value.Value<value.Text>
 }
 /// The run whose finding says whom the event of a row is about.
 pub fn choice_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_id(answer, row * CHOICE_IDS + 5) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
-/// Whether the game never shows the event of a row. Such rows are left out unless the user wants to see them.
-pub fn is_hidden_choice(answer: facts.kit.Answer, row: u64) -> bool needs { facts.kit.Content } {
-    let .Some(token) = choice_token(answer, row) else { return false }
-    if facts.kit.Content.shows_hidden() { return false }
-    is_hidden_event(token)
-}
 
 // `politics.decisions`.
 

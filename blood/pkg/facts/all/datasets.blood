@@ -1040,7 +1040,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .EquipmentProduced { .. } => .Produced(Box.new(facts.production.ProducedTotals.first(type_names_of(found, run))))
         .ProducedTypes { .. } => .TypesProduced(Box.new(facts.production.ProducedTypeTotals.nothing()))
         .ProducedModels => .ModelsProduced(Box.new(facts.production.ModelTotals.nothing()))
-        .EquipmentLost { .. } => .EquipmentLost(Box.new(facts.production.LostTotals.nothing()))
+        .EquipmentLost { .. } => .EquipmentLost(Box.new(facts.production.LostTotals.first(from)))
         .SpendingMonths { .. } => .MonthSpent(Box.new(facts.production.MonthEntry.first(from)))
         .SpendingMonthTotals { .. } => .MonthsShown(Box.new(facts.production.MonthsShown.first(from)))
         .EquipmentTypeNames => .TypesNamed(Box.new(facts.production.TypeNamesShown.first(from)))

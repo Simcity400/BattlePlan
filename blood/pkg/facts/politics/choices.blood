@@ -433,6 +433,11 @@ priv fn ChoiceNow.say(mut now: ChoiceNow, text: str) -> u32 {
 }
 priv fn ChoiceNow.word_of(mut now: ChoiceNow, log: ChoiceLog, word: Option<u32>) -> Option<u32> { if word is .Some(place) { .Some(now.say(log.words[place.to_u64()])) } else { .None } }
 
+/// The word of the event that a row tells of, if the recording names it. `found`: of the run that saw it begin, as the log.
+fn ChoiceLog.event_of(log: ChoiceLog, found: ChoiceEvents, row: u32) -> Option<str> {
+    let .Some(text) = found.events[log.rows[row.to_u64()].event.to_u64()].text else { return .None }
+    .Some(std.text.from_utf8_lossy(found.texts[text.to_u64()]))
+}
 /// Puts the row and its steps into an answer, and returns how many rows these are. `found`, `log`: of the run that saw it begin.
 pub fn ChoiceNow.put(now: ChoiceNow, found: ChoiceEvents, log: ChoiceLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
     let row = log.rows[now.row.to_u64()]

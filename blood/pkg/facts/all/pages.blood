@@ -2,7 +2,7 @@
 namespace facts.all
 
 /// The logs of the runs of a line. `places`: where each run stands among the findings.
-priv struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64] }
+struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64] }
 impl facts.kit.LogSource for FoundLog {
     /// A page is only made of runs whose finding is there.
     fn log_of(source: FoundLog, run: u64) -> view facts.kit.LogRows {
@@ -11,6 +11,39 @@ impl facts.kit.LogSource for FoundLog {
         own
     }
     fn put_row(source: FoundLog, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 { source.dataset.put_log_row(source.found, source.places, row, mut answer) }
+}
+
+/// Which of some rows the game never shows, by their run and row: none when the user wants to see what it hides. Only events are hidden.
+priv fn FoundLog.hidden_among(source: FoundLog, rows: [facts.kit.PickedRow]) -> Set<(u64, u32)> needs { facts.kit.Content } {
+    let hidden: Set<(u64, u32)> = Set.new()
+    if (source.dataset != .EventChoices && source.dataset != .Feed) || facts.kit.Content.shows_hidden() { return hidden }
+    // Each event comes many times.
+    let known: Map<str, bool> = Map.new()
+    for row in rows {
+        let own: view Found = source.found[source.places[row.run]]
+        let token: Option<str> = if source.dataset == .Feed { if lent(own.feed) is .Some(feed) { feed.event_of(row.row) } else { .None } } else {
+            if lent(own.choices) is .Some(events) && lent(own.choice_log) is .Some(log) { log.event_of(events, row.row) } else { .None }
+        }
+        let .Some(event) = token else { continue }
+        let is_hidden = known.get_cloned(event) ?? facts.politics.is_hidden_event(event)
+        known.insert(event, is_hidden)
+        if is_hidden { let _ = hidden.insert((row.run, row.row)) }
+    }
+    hidden
+}
+/// All rows that a page looks through.
+fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, at: record.file.RunHour) -> facts.kit.Every needs { facts.kit.Content } {
+    let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+    all.without(source.hidden_among(all.rows))
+    all
+}
+/// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
+fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
+    if every is .Some(_) { return facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every) }
+    let picked = facts.kit.pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
+    let hidden = source.hidden_among(picked.rows)
+    picked.rows = [row for row in picked.rows if !hidden.contains((row.run, row.row))]
+    facts.kit.page_with(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), picked)
 }
 
 const UNREAD: str = "This hour was not recorded"
@@ -102,7 +135,7 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
     let every: Option<facts.kit.Every> = .None
     let named = record.hour.Held.EVER
     if !ask.sift.is_plain() {
-        let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+        let all = source.every(runs, ask, at)
         if facts.kit.wants_words(ask.sift, all.cells.columns) {
             let book = facts.kit.NameBook.new()
             let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut book, all.cells.places)?
@@ -111,7 +144,7 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
         }
         every = .Some(all)
     }
-    let page = facts.kit.page_of(source, runs, loads, UNREAD, ask, at, source.dataset.decimals(), every)
+    let page = source.page(runs, loads, ask, at, every)
     page.answer.held = page.answer.held.and(named)
     page
 }
