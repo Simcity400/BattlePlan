@@ -22,7 +22,7 @@ priv fn plays(mut listener: agent.channel.Listener, ways: [Way], generation: str
                 Option<agent.Reply>.None
             }
             // Until the caller has had enough.
-            .Hangs => { let _ = try agent.channel.read_frame(mut stream); .None }
+            .Hangs => { let _ = try agent.channel.read_frame(mut stream); Option<agent.Reply>.None }
             .Leaves => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.LEAVING, "It ends.")))
             .Refuses => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.BUSY, "Another profile.").with_details(tray.state.Fault.said("x").to_json())))
         }
