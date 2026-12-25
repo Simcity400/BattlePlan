@@ -13,6 +13,7 @@ Package {
             "QueryThreadCycleTime", "GetThreadContext", "GetThreadPriority", "SetThreadPriority",
             "WaitForSingleObject", "CloseHandle", "GetTickCount64",
             "GetModuleFileNameW", "GetModuleHandleW", "GetProcAddress", "GetCurrentProcessId", "GetProcessTimes", "QueryPerformanceFrequency",
+            "GetFullPathNameW",
             "CreateMutexW", "CreateEventW", "SetEvent", "CreateFileW", "SetFilePointerEx", "SetEndOfFile",
         ]
         windows: Link {

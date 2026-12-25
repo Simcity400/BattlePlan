@@ -167,8 +167,8 @@ pub fn SessionStart.read(bytes: [u8]) -> SessionStart fails { Failure } {
     SessionStart { identity: Identity { session, process_start }, process, frequency, boundary, mode, game_version, exe: exe.build.Identity { size, sha256 }, collector_sha256 }
 }
 
-pub fn read_file(path: str, what: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
-    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { why: "$what read failed" } }
+pub fn read_file(path: str, what: str) -> Vec<u8> needs { Win, std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(long_form(path)) catch { std.sys.IoError { .. } => fail Failure { why: "$what read failed" } }
 }
 
 priv fn process_start() -> u64 needs { Win } fails { Failure } {
@@ -180,8 +180,8 @@ priv fn process_start() -> u64 needs { Win } fails { Failure } {
     created
 }
 
-priv fn hashed(path: str) -> exe.build.Identity needs { std.sys.Fs } fails { Failure } {
-    exe.build.Identity.from_file(path) catch { std.sys.IoError { .. } => fail Failure { why: "collector bootstrap I/O failed" } }
+priv fn hashed(path: str) -> exe.build.Identity needs { Win, std.sys.Fs } fails { Failure } {
+    exe.build.Identity.from_file(long_form(path)) catch { std.sys.IoError { .. } => fail Failure { why: "collector bootstrap I/O failed" } }
 }
 
 /// Everything there is to know before the game is touched.

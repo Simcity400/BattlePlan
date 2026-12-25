@@ -45,7 +45,7 @@ pub fn record_at(bytes: [u8], at: u64) -> Option<Record> fails { Failure } {
 
 /// Opens such a file behind its last whole record, and cuts off what a crash left there.
 pub fn open_records(path: str, end: u64) needs { Win, Core } fails { Failure } {
-    let file = Win.create_file(wide(path), GENERIC_READ_WRITE, 1, 0, OPEN_ALWAYS, NORMAL_FILE, 0)
+    let file = Win.create_file(wide_path(path), GENERIC_READ_WRITE, 1, 0, OPEN_ALWAYS, NORMAL_FILE, 0)
     if file == INVALID_HANDLE { fail windows_failure("the recording can't be opened") }
     Core.hold(.Recording, file)
     if Win.seek(file, end.to_i64(), 0, 0) == 0 || Win.cut(file) == 0 { fail windows_failure("the recording can't be written") }

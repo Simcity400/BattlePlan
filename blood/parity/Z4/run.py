@@ -61,7 +61,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-escaped trap-read trap-held trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
     blocked quit quit-reading repeat
-    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files between
+    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files long-path between
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times cold cold-unfelt blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
     still-late still-late-list still-woken still-classes still-queued still-asleep still-untold still-together still-many still-namesake still-ours-inside still-fences still-comes-and-goes still-late-out still-late-then-busy
@@ -261,9 +261,14 @@ def failed(what, log):
     return False
 
 
+def remove_tree(folder):
+    target = Path(f"\\\\?\\{folder.resolve()}") if os.name == "nt" and not str(folder).startswith("\\\\?\\") else folder
+    shutil.rmtree(target, ignore_errors=True)
+
+
 def play(dll, folder, scenario, patience=300, **env):
     """One scenario, in a process of its own. Answers its lines and its exit code."""
-    shutil.rmtree(folder, ignore_errors=True)
+    remove_tree(folder)
     folder.mkdir(parents=True)
     log = folder.with_suffix(".log")
     log.unlink(missing_ok=True)
@@ -292,7 +297,7 @@ def judged(variant, scenario):
         lines.append(f"FAIL it died with {code} before its end")
     elif code and not any(line.startswith("FAIL") for line in lines):
         lines.append(f"FAIL it ended with {code}")
-    shutil.rmtree(folder, ignore_errors=True)
+    remove_tree(folder)
     lines = [line for line in lines if not line.startswith("END")]
     folder.with_suffix(".log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return variant, scenario, lines

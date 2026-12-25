@@ -40,12 +40,12 @@ priv fn claim_process(start: u64) needs { Win, Core } fails { Failure } {
 }
 
 priv fn is_cancelled(config: Config) -> bool needs { Win, Core, std.sys.Fs } {
-    Win.wait(Core.held(.Detach), 0) == 0 || (std.sys.Fs.exists(config.cancel_file) ?? false)
+    Win.wait(Core.held(.Detach), 0) == 0 || (std.sys.Fs.exists(long_form(config.cancel_file)) ?? false)
 }
 
 /// The recorder takes the replay folder back once this lock is gone.
 priv fn reserve_output(config: Config) needs { Win, Core, std.sys.Fs } fails { Failure } {
-    let path = wide(sys.files.join_in(.Windows, config.replay_dir, "finalize.lock"))
+    let path = wide_path(sys.files.join_in(.Windows, config.replay_dir, "finalize.lock"))
     let until = Win.milliseconds() + 60_000
     loop {
         if is_cancelled(config) { fail Failure { why: "recording cancelled while waiting for campaign output" } }
@@ -61,14 +61,14 @@ priv fn reserve_output(config: Config) needs { Win, Core, std.sys.Fs } fails { F
 
 /// A file of the session folder that C writes to, from now to the end.
 priv fn open_file(what: Held, path: str, access: u32, disposition: u32) needs { Win, Core } fails { Failure } {
-    let file = Win.create_file(wide(path), access, SHARE_ALL, 0, disposition, NORMAL_FILE, 0)
+    let file = Win.create_file(wide_path(path), access, SHARE_ALL, 0, disposition, NORMAL_FILE, 0)
     if file == INVALID_HANDLE { fail windows_failure("$path can't be opened") }
     Core.hold(what, file)
 }
 
 /// The files that tell how we fare, before anything can go wrong that they should tell of.
 priv fn open_files(session: Session) needs { Win, Core } fails { Failure } {
-    let folder = wide(session.config.output_dir)
+    let folder = wide_path(session.config.output_dir)
     Core.session_is(session.start.identity.session)
     if Core.session_at(folder, folder.len(), session.start.identity.session, session.start.identity.process_start) == 0 { fail Failure { why: "no memory for the paths of the session" } }
     open_file(.Witness, sys.files.join_in(.Windows, session.folder, "collector-failure.bin"), GENERIC_READ_WRITE, OPEN_EXISTING)?
