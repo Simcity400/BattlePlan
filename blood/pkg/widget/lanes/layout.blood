@@ -82,8 +82,9 @@ priv struct AxisWord { x: f32, line: draw.text.Line }
 /// opened lane, out of which what is below it grows.
 priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<draw.marks.Rect>, shift: f32, clip: draw.marks.Rect }
 
-/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rooms`: what the dates on chips need. `frame`: a stamp of all but the list and the pointer, and
-/// `whole_legend` the legend before what is seen came first in it. `rules`: how far a click may go, in the look of this layout.
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rooms`: what the dates on chips need.
+/// `frame`: a stamp of all but the list and the pointer, and `whole_legend` the legend before what is seen came first in it.
+/// `rules`: how far a click may go, in the look of this layout.
 pub struct Layout {
     priv work: Work
     priv frame: draw.marks.Stamp
