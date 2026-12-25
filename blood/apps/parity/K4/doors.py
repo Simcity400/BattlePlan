@@ -24,7 +24,6 @@ for path in sorted((packages / "collector").rglob("hooks.def")):
     for line in path.read_text(encoding="utf-8").splitlines():
         kind, _, rest = line.partition("(")
         words = [word.strip(" )") for word in rest.split(",")]
-        # Its marks are the core's, for the small capture of Z4, and no watch.
         if kind == "MARKS" and is_ours and words[0] != "capital_marks":
             marks.append(words[0])
             families = [words[1], *re.findall(r"USES\((\w+)\)", rest)]
@@ -42,7 +41,6 @@ for path in sorted((packages / "collector").rglob("hooks.def")):
         for when in ASKED[words[4]]:
             call = "call" if when != "notice" else "notice"
             {"before": before, "after": after, "notice": notice}[when].append(f"        {site} => {namespace}.{words[0]}_{when}(mut {call})\n")
-# A family whose own needs are missing stays out with them, so whoever names it goes blind for those too.
 for families in named.values():
     for family in families:
         families += [other for other in needs[family] if other not in families]

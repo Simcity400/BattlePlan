@@ -193,7 +193,8 @@ priv fn ListState.walk<R: Rows>(mut list: ListState, nav: Nav, time_ms: u64, row
         .Home => found = next_row(rows, 0)
         .End => found = last_before(rows, n)
         .Char(c) => found = list.find_typed(c, time_ms, at, rows, f)
-        .Up | .Down | .PageUp | .PageDown => {
+        // In a list without rows there is nowhere to go, also when the focus is beside them.
+        .Up | .Down | .PageUp | .PageDown => if n > 0 {
             let .Some(now) = at else {
                 // The first row that is seen.
                 let target = list.scroll.target()

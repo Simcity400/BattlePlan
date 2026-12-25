@@ -24,7 +24,7 @@ pub struct TimeWindow { pub px: (f32, f32), pub data: draw.marks.Tween<(f32, f32
 @derive(Copy, Eq)
 pub struct EdgeFade { pub at: draw.marks.Point, pub band: draw.marks.Rect, pub px: f32, pub top: bool, pub sides: bool }
 /// How a slot follows its axes. `y`: the key of a `Domain` and the pixels of its lower and upper end. A `point` keeps its size.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Projection {
     pub key: draw.marks.Key
     pub x: Option<TimeWindow> = .None
@@ -81,37 +81,67 @@ pub fn Leader.transform(leader: Leader, wanted: f32, placed: f32, opacity: f32) 
 /// A label at the end of a line. `tie`: labels with the same one stand at the same height and keep their order.
 @derive(Copy, Eq)
 pub struct StackItem { pub key: draw.marks.Key, pub x: f32, pub anchor: draw.marks.Tween<f32>, pub height: f32, pub leader: Option<Leader> = .None, pub tie: Option<u64> = .None }
+/// Lists that labels are placed with. They keep their memory from one frame to the next.
+pub struct LabelDesk { wanted: Vec<f32> = [], stood: Vec<Option<f32>> = [], placed: Vec<f32> = [], at: Vec<f32> = [], velocities: Vec<f32> = [], heights: Vec<f32> = [], order: Vec<u64> = [], along: Vec<f32> = [], lefts: Vec<Option<f32>> = [] }
 /// Labels above each other that keep apart. `px`: the lower and upper end of the axis, `lane` the room the labels have.
 @derive(Eq)
 pub struct LabelStack { pub axis: draw.marks.Key, pub px: (f32, f32), pub lane: (f32, f32), pub gap: f32, pub opacity: f32 = 1.0f32, pub glide: bool = false, pub items: Vec<StackItem> }
 /// Where the labels would stand if there were no others.
 pub fn LabelStack.wanted(stack: LabelStack, fraction: f32, domain: (f32, f32)) -> Vec<f32> {
+    let out: Vec<f32> = []
+    want_labels(stack, fraction, domain, mut out)
+    out
+}
+priv fn want_labels(stack: LabelStack, fraction: f32, domain: (f32, f32), mut into: Vec<f32>) {
     let scale = if domain.1 > domain.0 { (stack.px.1 - stack.px.0) / (domain.1 - domain.0) } else { 0.0 }
-    [stack.px.0 + (draw.marks.between(item.anchor.from, item.anchor.to, fraction) - domain.0) * scale for item in stack.items]
+    into.clear()
+    for item in stack.items { into.push(stack.px.0 + (draw.marks.between(item.anchor.from, item.anchor.to, fraction) - domain.0) * scale) }
 }
 /// Where they stand. `before`: where they stood, so that tied ones do not change places; empty for a new picture.
 pub fn LabelStack.placed(stack: LabelStack, wanted: [f32], before: [Option<f32>]) -> Vec<f32> {
-    let order = rising(wanted)
+    let desk = LabelDesk { wanted: wanted.to_vec(), stood: before.to_vec() }
+    place_labels(stack, mut desk)
+    desk.placed.clone()
+}
+/// Works `desk.placed` out from `wanted` and `stood`.
+priv fn place_labels(stack: LabelStack, mut desk: LabelDesk) {
+    let n = desk.wanted.len()
+    rise(desk.wanted, mut desk.order)
     let start: u64 = 0
-    while start < order.len() {
-        let tie = stack.items[order[start]].tie
+    while start < n {
+        let tie = stack.items[desk.order[start]].tie
         let end = start + 1
-        while end < order.len() && tie is .Some(_) && stack.items[order[end]].tie == tie { end += 1 }
-        let tied = order.view_of()[start..end].to_vec()
-        tied.sort_by({ a, b => game.number.total_cmp(stood(wanted, before, a).to_f64(), stood(wanted, before, b).to_f64()) })
-        for i in 0..tied.len() { order[start + i] = tied[i] }
+        while end < n && tie is .Some(_) && stack.items[desk.order[end]].tie == tie { end += 1 }
+        for i in start + 1..end {
+            let own = desk.order[i]
+            let y = stood(desk.wanted, desk.stood, own).to_f64()
+            let at = i
+            while at > start && game.number.total_cmp(stood(desk.wanted, desk.stood, desk.order[at - 1]).to_f64(), y) is .Greater {
+                desk.order[at] = desk.order[at - 1]
+                at -= 1
+            }
+            desk.order[at] = own
+        }
         start = end
     }
-    let out = wanted.to_vec()
-    stack.separate(mut out, order)
-    out
+    desk.placed.clear()
+    for y in desk.wanted { desk.placed.push(y) }
+    desk.heights.clear()
+    for item in stack.items { desk.heights.push(item.height) }
+    push_apart(mut desk.placed, desk.order, desk.heights, stack.lane, stack.gap)
+    desk.velocities.clear()
+    for _ in 0..n { desk.velocities.push(0.0) }
 }
 priv fn stood(wanted: [f32], before: [Option<f32>], at: u64) -> f32 { if at < before.len() { before[at] ?? wanted[at] } else { wanted[at] } }
 /// The same labels at other heights, still in the order of `placed`.
-pub fn LabelStack.keep_apart(stack: LabelStack, mut at: Vec<f32>, placed: [f32]) { stack.separate(mut at, rising(placed)) }
-priv fn LabelStack.separate(stack: LabelStack, mut at: Vec<f32>, order: [u64]) {
+pub fn LabelStack.keep_apart(stack: LabelStack, mut at: Vec<f32>, placed: [f32]) {
+    let order = rising(placed)
     let heights = [item.height for item in stack.items]
     push_apart(mut at, order, heights, stack.lane, stack.gap)
+}
+priv fn keep_labels_apart(stack: LabelStack, mut desk: LabelDesk) {
+    rise(desk.placed, mut desk.order)
+    push_apart(mut desk.at, desk.order, desk.heights, stack.lane, stack.gap)
 }
 /// Moves labels apart that would lie on each other: down from the top, and up again where the lane ends.
 pub fn separate_labels(mut at: Vec<f32>, heights: [f32], lane: (f32, f32), gap: f32) { let order = rising(at); push_apart(mut at, order, heights, lane, gap) }
@@ -121,9 +151,22 @@ pub fn lane_capacity(lane: (f32, f32), height: f32, gap: f32) -> u64 {
     if n > 0.0 { n.to_u64() } else { 0 }
 }
 priv fn rising(at: [f32]) -> Vec<u64> {
-    let order = [i for i in 0..at.len()]
-    order.sort_by({ a, b => game.number.total_cmp(at[a].to_f64(), at[b].to_f64()) })
+    let order: Vec<u64> = []
+    rise(at, mut order)
     order
+}
+/// The places of numbers from the lowest to the highest, equal ones as they come. There are few, and mostly in order already.
+priv fn rise(at: [f32], mut order: Vec<u64>) {
+    order.clear()
+    for i in 0..at.len() {
+        order.push(i)
+        let to = i
+        while to > 0 && game.number.total_cmp(at[order[to - 1]].to_f64(), at[i].to_f64()) is .Greater {
+            order[to] = order[to - 1]
+            to -= 1
+        }
+        order[to] = i
+    }
 }
 priv fn push_apart(mut at: Vec<f32>, order: [u64], heights: [f32], lane: (f32, f32), gap: f32) {
     push_down(mut at, order, heights, lane, gap)
@@ -153,19 +196,26 @@ pub struct TickLabel { pub key: draw.marks.Key, pub at: f32, pub width: f32 }
 pub struct AxisLabels { pub axis: draw.marks.Key, pub origin: f32, pub sign: f32, pub gap: f32, pub reach: f32, pub labels: Vec<TickLabel>, pub opacity: f32 = 1.0f32 }
 /// The left end of each word at this scale; nothing for one beyond `shown` and for one that would lie on its neighbour.
 pub fn AxisLabels.placed(labels: AxisLabels, scale: f32, shown: f32) -> Vec<Option<f32>> {
+    let desk = LabelDesk {}
+    place_words(labels, scale, shown, mut desk)
+    desk.lefts.clone()
+}
+/// Puts them into `desk.lefts`.
+priv fn place_words(labels: AxisLabels, scale: f32, shown: f32, mut desk: LabelDesk) {
     let end = labels.origin + labels.sign * (shown * scale + labels.reach.max(0.0))
     let (low, high) = (labels.origin.min(end), labels.origin.max(end))
-    let out: Vec<Option<f32>> = Vec.filled(labels.labels.len(), .None)
+    desk.lefts.clear()
+    desk.along.clear()
+    for label in labels.labels { desk.lefts.push(.None); desk.along.push(labels.sign * label.at) }
+    rise(desk.along, mut desk.order)
     let free: f32 = std.f32.NEG_INFINITY
-    let along_axis = [labels.sign * label.at for label in labels.labels]
-    for i in rising(along_axis) {
+    for i in desk.order {
         let label = labels.labels[i]
         if label.at > shown || label.at < 0.0 { continue }
         let x = labels.origin + labels.sign * label.at * scale
         let left = (x - label.width * 0.5).clamp(low, (high - label.width).max(low)).round()
         if left < free { continue }
         free = left + label.width + labels.gap
-        out[i] = .Some(left)
+        desk.lefts[i] = .Some(left)
     }
-    out
 }

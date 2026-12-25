@@ -1,0 +1,46 @@
+/// Whoever tells triggers in the game's words asks here for names and for the texts that scripts choose.
+namespace script.texts
+
+/// `Teller { texts }` tells triggers outside a battle. What changes meanwhile is an `Expander`.
+@derive(Copy)
+pub struct Teller {
+    pub texts: Texts
+    /// The battle's own words, where one is told.
+    pub battle: Option<view BattleWords> = .None
+}
+/// The names of what only a battle has.
+pub struct BattleWords {
+    /// The keys of the phases, by number.
+    pub phases: Vec<Vec<u8>>
+    /// The key of each tactic's text by the word that the game stores for it.
+    pub tactics: Map<Vec<u8>, Vec<u8>>
+    /// What is said of a tactic that is not among them.
+    pub no_tactic: str
+}
+
+impl script.triggers.Host<Expander> for Teller {
+    fn country_name(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_name(mut x, country, false)? }
+    fn country_tag(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_tag(mut x, country)? }
+    fn state_name(host: Self, mut _x: Expander, state: u32) -> str fails { content.Refused } { host.texts.state_name(state)? }
+    fn marked_name(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_marked_name(mut x, country)? }
+    fn viewing_tag(host: Self, mut x: Expander) -> str fails { content.Refused } { host.texts.country_tag(mut x, host.texts.country)? }
+    fn expand(host: Self, mut x: Expander, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+        // Conditions inside the text are asked about the same battle as the trigger that shows it.
+        let texts = Texts { given: script.triggers.Given { battle: given.battle, ..host.texts.given }, ..host.texts }
+        if scopes.cursor is .Some(at) && e.graph is .Some(graph) {
+            let own = graph.clone()
+            return texts.expand_in_session(mut x, mut e, text, own, at)?
+        }
+        texts.expand_in_scopes(mut x, mut e, text, scopes)?
+    }
+    fn phase(host: Self, mut _x: Expander, id: u64) -> Option<Vec<u8>> { if host.battle is .Some(words) { words.phases.get_cloned(id) } else { .None } }
+    fn tactic_name(host: Self, mut _x: Expander, stored: [u8]) -> Vec<u8> fails { content.Refused } {
+        let .Some(words) = host.battle else { fail refused("no tactic is told here") }
+        if words.tactics.get_cloned(stored.to_vec()) is .Some(name) { name } else { fail refused(words.no_tactic.clone()) }
+    }
+    fn terrain_name(host: Self, mut _x: Expander, operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } {
+        if host.texts.content.terrains.why is .None && host.texts.content.terrains.value is .None { return .None }
+        let terrains = lent(host.texts.content.terrains, "")?
+        if terrains.category(operand) is .Some(at) { .Some(terrains.categories[at].name.clone()) } else { .None }
+    }
+}

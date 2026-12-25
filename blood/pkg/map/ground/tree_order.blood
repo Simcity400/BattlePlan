@@ -1,0 +1,166 @@
+/// In which order the game draws its trees: by kind, the nearest first. Two of a kind at the same distance keep the order that the
+/// game's own way to sort leaves them in, and which of them covers the other can be seen.
+namespace map.ground
+
+@derive(Copy, Eq)
+struct TreeEntry {
+    palette: u8
+    distance: f32
+    bucket: u32
+}
+
+priv fn is_before(a: TreeEntry, b: TreeEntry) -> bool { a.palette < b.palette || (a.palette == b.palette && a.distance < b.distance) }
+
+fn sort_trees(mut rows: Vec<TreeEntry>) {
+    let count = rows.len()
+    sort_part(mut rows, 0, count, count)
+}
+
+/// Sorts the places from `low` up to `high`.
+priv fn sort_part(mut rows: Vec<TreeEntry>, low: u64, high: u64, budget: u64) {
+    let (start, end, left) = (low, high, budget)
+    loop {
+        if end - start <= 32 {
+            insert_all(mut rows, start, end)
+            return
+        }
+        if left == 0 {
+            sort_heap(mut rows, start, end)
+            return
+        }
+        let (first, last) = split_part(mut rows, start, end)
+        left = (left >> 1) + (left >> 2)
+        // The shorter side first.
+        if first - start < end - last {
+            sort_part(mut rows, start, first, left)
+            start = last
+        } else {
+            sort_part(mut rows, last, end, left)
+            end = first
+        }
+    }
+}
+
+priv fn insert_all(mut rows: Vec<TreeEntry>, start: u64, end: u64) {
+    let next = start + 1
+    while next < end {
+        let value = rows[next]
+        let hole = next
+        while hole > start && is_before(value, rows[hole - 1]) {
+            rows[hole] = rows[hole - 1]
+            hole -= 1
+        }
+        rows[hole] = value
+        next += 1
+    }
+}
+
+priv fn swap_two(mut rows: Vec<TreeEntry>, a: u64, b: u64) {
+    let held = rows[a]
+    rows[a] = rows[b]
+    rows[b] = held
+}
+
+priv fn put_median(mut rows: Vec<TreeEntry>, first: u64, middle: u64, last: u64) {
+    if is_before(rows[middle], rows[first]) { swap_two(mut rows, first, middle) }
+    if is_before(rows[last], rows[middle]) {
+        swap_two(mut rows, middle, last)
+        if is_before(rows[middle], rows[first]) { swap_two(mut rows, first, middle) }
+    }
+}
+
+/// Moves what comes before a chosen entry to its left and what comes behind it to its right. Answers from where to where those stand
+/// that are neither.
+priv fn split_part(mut rows: Vec<TreeEntry>, start: u64, end: u64) -> (u64, u64) {
+    let length = end - start
+    let middle = start + length / 2
+    if length >= 42 {
+        let step = length / 8
+        put_median(mut rows, start, start + step, start + 2 * step)
+        put_median(mut rows, middle - step, middle, middle + step)
+        put_median(mut rows, end - 1 - 2 * step, end - 1 - step, end - 1)
+        put_median(mut rows, start + step, middle, end - 1 - step)
+    } else {
+        put_median(mut rows, start, middle, end - 1)
+    }
+    let (first, last) = (middle, middle + 1)
+    while first > start && !is_before(rows[first - 1], rows[first]) && !is_before(rows[first], rows[first - 1]) { first -= 1 }
+    while last < end && !is_before(rows[last], rows[first]) && !is_before(rows[first], rows[last]) { last += 1 }
+    let (right, left) = (last, first)
+    loop {
+        while right < end {
+            if !is_before(rows[first], rows[right]) {
+                if is_before(rows[right], rows[first]) { break }
+                swap_two(mut rows, last, right)
+                last += 1
+            }
+            right += 1
+        }
+        while left > start {
+            if !is_before(rows[left - 1], rows[first]) {
+                if is_before(rows[first], rows[left - 1]) { break }
+                first -= 1
+                swap_two(mut rows, first, left - 1)
+            }
+            left -= 1
+        }
+        if left == start && right == end { return (first, last) }
+        if left == start {
+            if last != right { swap_two(mut rows, first, last) }
+            last += 1
+            swap_two(mut rows, first, right)
+            first += 1
+            right += 1
+        } else if right == end {
+            left -= 1
+            first -= 1
+            swap_two(mut rows, left, first)
+            last -= 1
+            swap_two(mut rows, first, last)
+        } else {
+            left -= 1
+            swap_two(mut rows, right, left)
+            right += 1
+        }
+    }
+}
+
+/// Lets `value` sink into a heap of `length` entries from `start` on, into the hole at `top`.
+priv fn sink(mut rows: Vec<TreeEntry>, start: u64, length: u64, top: u64, value: TreeEntry) {
+    let last_parent = (length - 1) / 2
+    let hole = top
+    while hole < last_parent {
+        let right = 2 * hole + 2
+        let child = if is_before(rows[start + right], rows[start + right - 1]) { right - 1 } else { right }
+        rows[start + hole] = rows[start + child]
+        hole = child
+    }
+    if hole == last_parent && length % 2 == 0 {
+        rows[start + hole] = rows[start + length - 1]
+        hole = length - 1
+    }
+    while hole > top {
+        let parent = (hole - 1) / 2
+        if !is_before(rows[start + parent], value) { break }
+        rows[start + hole] = rows[start + parent]
+        hole = parent
+    }
+    rows[start + hole] = value
+}
+
+priv fn sort_heap(mut rows: Vec<TreeEntry>, start: u64, end: u64) {
+    let length = end - start
+    let top = length / 2
+    while top > 0 {
+        top -= 1
+        let value = rows[start + top]
+        sink(mut rows, start, length, top, value)
+    }
+    let last = length
+    while last > 1 {
+        last -= 1
+        let value = rows[start + last]
+        rows[start + last] = rows[start]
+        sink(mut rows, start, last, 0, value)
+    }
+}

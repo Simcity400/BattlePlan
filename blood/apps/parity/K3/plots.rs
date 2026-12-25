@@ -151,7 +151,6 @@ fn hooked(run: impl FnOnce()) {
         sum.allocations += u64::from(inside == 0) * (after.0 - before.0);
     });
 }
-/// What the clock itself adds to each hook: the same four readings around nothing.
 fn clock_alone() -> u64 {
     let mut sum = 0;
     for _ in 0..CLOCKED {

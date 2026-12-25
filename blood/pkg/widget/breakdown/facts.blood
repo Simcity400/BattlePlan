@@ -1,0 +1,104 @@
+/// What is said of a part besides its amount: how many things are in it, what one of them costs, and what it is a share of. A
+/// hover card has all of it, the middle of a ring as much as fits.
+namespace widget.breakdown
+
+priv const BREAKDOWN: str = "Breakdown"
+priv const SHARE_OF_TOTAL: str = "Share Of Total"
+priv const SHARE_OF: str = "Share Of"
+priv const FACT_AMOUNT: str = "amount"
+priv const FACT_SHARE: str = "share"
+priv const FACT_PART_SHARE: str = "part share"
+/// What a share is of, where it is no part: the whole of the widget, or that of the level.
+priv const OVER_WHOLE: str = "whole"
+priv const OVER_LEVEL: str = "level"
+
+priv fn fact_of(field: str, part: Option<str>) -> widget.core.Of { widget.core.Of { field: field.clone(), part: part.clone() } }
+priv fn part_share_text(share: f64) -> str { value.format.format_part_share(share) }
+
+/// Rows for the number of things in a part and for the price of one.
+priv fn quantity_rows(own: Breakdown, s: Shown) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    let .Some(label) = own.spec.count_label else { return rows }
+    let .Some(i) = s.row else { return rows }
+    let .Some(count) = own.parts[i].count else { return rows }
+    let first = widget.core.TipRow.of(label, value.format.printed(count, .Integer))
+    first.of = .Some(widget.core.Of.field("count"))
+    rows.push(first)
+    if own.spec.per_unit is .Some(per) {
+        let each: widget.core.TipValue = if each_words(s.figure, count, own.spec.unit) is .Some(words) { .Figure(words) } else { .NotRecorded }
+        rows.push(widget.core.TipRow { label: per.clone(), tip: each, of: .Some(widget.core.Of.field("per unit")) })
+    }
+    rows
+}
+/// The same in one line: `1,200 Ships · 5 IC each`.
+priv fn count_words(own: Breakdown, s: Shown) -> Option<str> needs { value.missing.Met } {
+    let rows = quantity_rows(own, s)
+    if rows.is_empty() { return .None }
+    let .Some(count) = rows[0].figure() else { return .None }
+    let words = "$count ${rows[0].label}"
+    if rows.len() > 1 { if rows[1].figure() is .Some(each) { words = "$words · $each each" } }
+    .Some(words)
+}
+
+/// A share with what it is of. `name`: nothing for the whole.
+priv struct ShareRow { of: widget.core.Of, name: Option<str>, figure: str }
+/// The part that has this one among its own.
+priv fn part_above(level: Level, piece: Piece) -> Option<u64> { level.parts.find_index({ part => part.own.any({ own => own.piece == piece }) }) }
+priv fn over_level(own: Breakdown, level: Level) -> str {
+    let is_top = level.parent is .None && level.other is .None
+    let is_whole = level.base is .Some(_) && level.base == amount_of(level_total(level, own))
+    if is_top || is_whole { OVER_WHOLE.clone() } else { OVER_LEVEL.clone() }
+}
+/// What the share that is drawn beside a part is of.
+priv fn drawn_over(own: Breakdown, level: Level, piece: Piece) -> str {
+    if level.base is .None { if part_above(level, piece) is .Some(p) { return level.parts[p].piece.id() } }
+    over_level(own, level)
+}
+priv fn whole_share(own: Breakdown, level: Level, s: Shown) -> Option<f64> {
+    let .Some(whole) = positive(level_total(level, own)) else { return .None }
+    let .Some(a) = amount_of(s.figure) else { return .None }
+    if a >= 0.0 { .Some((a / whole).min(1.0)) } else { .None }
+}
+/// `is_ring`: shares in a ring are of what the ring shows, which can be less than the whole. `has_dial`: a ring is drawn.
+priv fn shares_of(own: Breakdown, level: Level, s: Shown, is_ring: bool, has_dial: bool) -> Vec<ShareRow> needs { value.missing.Met } {
+    let rows: Vec<ShareRow> = []
+    let above = part_above(level, s.piece)
+    let over = over_level(own, level)
+    let is_adjusted = false
+    if is_ring && level.base is .Some(_) { is_adjusted = level.base != amount_of(level.whole) || (if above is .Some(p) { level.parts[p].own.any({ child => child.figure.is_below_zero() }) } else { false }) }
+    if is_adjusted && s.share is .Some(share) { rows.push(ShareRow { of: fact_of(FACT_SHARE, .Some(over)), name: .Some("Ring"), figure: part_share_text(share) }) } else {
+        if whole_share(own, level, s) is .Some(share) { rows.push(ShareRow { of: fact_of(FACT_SHARE, .Some(OVER_WHOLE.clone())), name: .None, figure: part_share_text(share) }) }
+        if s.share is .Some(share) && level.base is .Some(_) && over != OVER_WHOLE && (above is .None || has_dial) {
+            let name: Option<str> = if level.other is .Some(_) { .Some(OTHER.clone()) } else if level.parent is .Some(p) { .Some(plain_name(own, p)) } else { .None }
+            if name is .Some(_) { rows.push(ShareRow { of: fact_of(FACT_SHARE, .Some(over)), name, figure: part_share_text(share) }) }
+        }
+    }
+    if above is .Some(p) && s.within is .Some(within) { rows.push(ShareRow { of: fact_of(FACT_SHARE, .Some(level.parts[p].piece.id())), name: .Some(level.parts[p].name.clone()), figure: part_share_text(within) }) }
+    rows
+}
+priv fn share_caption(row: ShareRow) -> str { "${row.figure} of ${row.name ?? TOTAL.clone()}" }
+
+/// Whether there is nothing to break down: the whole is nothing, or there is no part and a reason why.
+priv fn says_nothing(own: Breakdown) -> bool {
+    let whole = own.spec.whole.figure()
+    let is_zero = if whole is .Some(x) { x.is_zero() } else { false }
+    if own.parts.is_empty() { return is_zero || own.spec.empty is .Some(_) && whole is .None && own.spec.details.is_empty() }
+    is_zero && !own.parts.any({ part => if part.figure.figure() is .Some(x) { !x.is_zero() } else { true } })
+}
+/// Whether the parts and the whole of the first level are missing.
+priv fn is_whole_missing(c: Scene) -> bool { c.level.depth == 0 && c.own.spec.whole.figure() is .None && c.level.parts.is_empty() }
+
+/// Whether the legend of a mosaic hides a part.
+priv fn is_hidden_tile(own: Breakdown, piece: Piece) -> bool { if tile_id(piece) is .Some(id) { own.spec.hidden.contains(id) } else { false } }
+priv fn tile_id(piece: Piece) -> Option<str> { match piece { .Part(key) => .Some(key.text.clone()), .Other { .. } => .Some(widget.core.OTHER_ID.clone()), _ => .None } }
+
+/// The whole of what is opened, without what a legend hides.
+priv fn shown_whole(own: Breakdown, level: Level) -> value.Value<value.number.Fixed> {
+    if level.depth > 0 || !level.hidden.is_empty() { level.whole.clone() } else { own.spec.whole.clone() }
+}
+priv fn drawn_whole(own: Breakdown, level: Level) -> value.Value<value.number.Fixed> {
+    let whole = shown_whole(own, level)
+    if !(own.spec.form is .Mosaic) || own.spec.hidden.is_empty() { return whole }
+    for s in level.parts { if is_hidden_tile(own, s.piece) { whole = without(whole, s.figure) } }
+    whole
+}

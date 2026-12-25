@@ -69,8 +69,6 @@ struct Recording {
     encoder: FrameEncoder,
     writer: FrameWriter,
     branch: Option<u64>,
-    /// The part that a table read now and then was told in. Until it is read again the collector tells that part anew in every hour (collector-spool,
-    /// `try_apply_staggered_inputs`, `cached.input()`), also after an hour that could not record it because nothing stood before.
     part: Option<(TableRows, u32)>,
     retention: BaselineRetention,
 }

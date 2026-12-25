@@ -1,0 +1,9 @@
+/// The snow layer. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Snow {}
+
+pub fn Snow.nothing() -> Snow { Snow {} }
+
+pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

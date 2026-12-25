@@ -1,0 +1,308 @@
+namespace media.sound
+
+/// An engine over the made-up game whose files are all there, or damaged.
+priv struct Trial { engine: Engine, names: Vec<str>, makers: u64, block: Vec<i16> }
+priv fn Trial.new(book: Book) -> Trial needs { sys.maths.C } {
+    let trial = Trial { engine: Engine.new(true), names: [], makers: 0, block: [] }
+    trial.engine.set_book(.Some(book.clone()))
+    for name in ["plain", "brief", "round", "far", "two", "quiet_third", "near_one", "slow", "high", "gone", "engines", "nothing"] {
+        trial.engine.name(name)
+        trial.names.push(name.clone())
+    }
+    trial
+}
+priv fn Trial.emitter(trial: Trial, effect: str, maker: u64) -> Emitter { Emitter { maker: .Model(maker), effect: (trial.names.find_index({ name => name == effect }) ?? 0).to_u32(), position: [0.0, 0.0, 0.0], age: 0.0, group: .Units, restart: false } }
+priv fn full() -> Mix { Mix { master: 1.0, dev_master: 1.0, ambient: 1.0, units: 1.0, combat: 0.5, r#interface: 1.0, voice: 1.0, music: 1.0, muted: false } }
+/// Shows these emitters, serves what is asked for, and mixes a block. Answers its last frame.
+priv fn Trial.shows(mut trial: Trial, listener: [f32; 3], emitters: [Emitter], elapsed: f32) -> (i16, i16) needs { sys.maths.C } {
+    trial.engine.picture(Moment { listener: Listener { position: listener, right: [1.0, 0.0, 0.0], altitude: listener[1] }, mix: full(), jumped: false, since: elapsed, elapsed, hour: .Some(5) }, emitters)
+    trial.serve()
+    trial.engine.render(mut trial.block, BLOCK)
+    (trial.block[2046], trial.block[2047])
+}
+priv fn Trial.serve(mut trial: Trial) {
+    for load in trial.engine.take_wanted() {
+        let path = trial.engine.path(load) ?? ""
+        if load is .Sound(at) {
+            let words: Option<Vec<i16>> = if path.ends_with("long.wav") { .Some(Vec.filled(400000, 1000i16)) } else if path.ends_with("short.wav") { .Some(Vec.filled(3000, 1000i16)) } else if path.ends_with("low.wav") { .Some(Vec.filled(400000, -500i16)) } else { .None }
+            trial.engine.provide(at, move words)
+        }
+    }
+}
+
+test "a sound plays for as long as it lasts, a looping one for as long as it is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let (one, round) = (trial.emitter("brief", 1), trial.emitter("round", 2))
+        assert trial.shows([0.0, 0.0, 0.0], [one, round], 0.02) == (2000, 2000)
+        // Told or not, the brief one ends by itself after 1,500 frames.
+        assert trial.shows([0.0, 0.0, 0.0], [round], 0.02) == (1000, 1000)
+        assert trial.shows([0.0, 0.0, 0.0], [round], 0.02) == (1000, 1000)
+        assert trial.shows([0.0, 0.0, 0.0], [], 0.02) == (0, 0) && !trial.engine.sounds()
+        // An event that began long ago doesn't sound, unless it loops.
+        let (old, long_ago) = (trial.emitter("brief", 3), trial.emitter("round", 4))
+        old.age = 5.0
+        long_ago.age = 5.0
+        assert trial.shows([0.0, 0.0, 0.0], [old], 0.02) == (0, 0) && trial.shows([0.0, 0.0, 0.0], [old, long_ago], 0.02) == (1000, 1000)
+    }
+}
+test "distance makes quiet, and the side is heard" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let far = trial.emitter("far", 1)
+        assert trial.shows([0.0, 5.0, 0.0], [far], 0.02) == (1000, 1000)
+        // Half of the way between 10 and 110, to the left of the camera.
+        let _ = trial.shows([60.0, 0.0, 0.0], [far], 0.02)
+        let (left, right) = trial.shows([60.0, 0.0, 0.0], [far], 0.02)
+        assert left == 500 && right == 0
+        // Beyond twice the reach it ends.
+        let _ = trial.shows([230.0, 0.0, 0.0], [far], 0.02)
+        assert trial.shows([230.0, 0.0, 0.0], [far], 0.02) == (0, 0) && !trial.engine.sounds()
+    }
+}
+test "no more of an effect are heard than the game allows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        for effect in ["two", "quiet_third"] {
+            let trial = Trial.new(book)
+            let all = [trial.emitter(effect, 1), trial.emitter(effect, 2), trial.emitter(effect, 3)]
+            assert trial.shows([0.0, 0.0, 0.0], all, 0.02) == (2000, 2000)
+            // One that is refused never begins, a silent one goes on unheard and takes the place of the first that ends.
+            assert trial.engine.census() == (.Some(5), 3, 3, if effect == "two" { 2 } else { 3 })
+        }
+    }
+}
+test "a sound out of hearing gives its place to the next, and an unheard one that goes frees none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let both = [trial.emitter("near_one", 1), trial.emitter("near_one", 2)]
+        both[1].position = [100.0, 0.0, 0.0]
+        assert trial.shows([0.0, 0.0, 0.0], both, 0.02) == (1000, 1000)
+        // From 150 the first is not heard any more, and nothing else has ended: the second is 40 of 100 on its way out.
+        let _ = trial.shows([150.0, 0.0, 0.0], both, 0.02)
+        assert trial.shows([150.0, 0.0, 0.0], both, 0.02) == (599, 599)
+        let other = Trial.new(book)
+        let all = [other.emitter("quiet_third", 1), other.emitter("quiet_third", 2), other.emitter("quiet_third", 3), other.emitter("quiet_third", 4)]
+        assert other.shows([0.0, 0.0, 0.0], all[0..3], 0.02) == (2000, 2000)
+        assert other.shows([0.0, 0.0, 0.0], all[0..2], 0.02) == (2000, 2000)
+        assert other.shows([0.0, 0.0, 0.0], [all[0], all[1], all[3]], 0.02) == (2000, 2000)
+        assert other.shows([0.0, 0.0, 0.0], [all[0], all[1], all[3]], 0.02) == (2000, 2000)
+    }
+}
+test "what lasts may begin to repeat, stop it, and follow another volume" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let trial = Trial.new(made_book([])?)
+        let (one, long) = (trial.emitter("brief", 1), trial.emitter("plain", 2))
+        assert trial.shows([0.0, 0.0, 0.0], [one], 0.02) == (1000, 1000)
+        for _ in 0..2 { assert trial.shows([0.0, 0.0, 0.0], [one], 0.02) == (0, 0) }
+        one.restart = true
+        assert trial.shows([0.0, 0.0, 0.0], [one], 0.02) == (1000, 1000)
+        one.restart = false
+        for _ in 0..2 { assert trial.shows([0.0, 0.0, 0.0], [one], 0.02) == (0, 0) }
+        assert trial.shows([0.0, 0.0, 0.0], [long], 0.02) == (1000, 1000)
+        long.group = .Combat
+        let _ = trial.shows([0.0, 0.0, 0.0], [long], 0.02)
+        assert trial.shows([0.0, 0.0, 0.0], [long], 0.02) == (500, 500)
+    }
+}
+test "a fade takes its time, and time goes on without a picture" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let slow = trial.emitter("slow", 1)
+        assert trial.shows([0.0, 0.0, 0.0], [slow], 0.0) == (0, 0) && trial.engine.needs_time()
+        trial.engine.pass(0.25)
+        trial.engine.render(mut trial.block, BLOCK)
+        assert trial.block[2047] > 240 && trial.block[2047] <= 250
+        trial.engine.pass(0.75)
+        trial.engine.render(mut trial.block, BLOCK)
+        assert trial.block[2047] > 980 && !trial.engine.needs_time()
+        // It is no longer told: half a second to its end.
+        let _ = trial.shows([0.0, 0.0, 0.0], [], 0.25)
+        assert trial.engine.needs_time()
+        trial.engine.pass(0.6)
+        trial.engine.render(mut trial.block, BLOCK)
+        assert trial.block[2047] == 0 && !trial.engine.sounds()
+    }
+}
+test "categories: the camera's height, and a compressor that makes louder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let high = trial.emitter("high", 1)
+        assert trial.shows([0.0, 50.0, 0.0], [high], 0.02) == (1000, 1000)
+        let _ = trial.shows([0.0, 900.0, 0.0], [high], 0.02)
+        assert trial.shows([0.0, 900.0, 0.0], [high], 0.02) == (500, 500)
+        // Twenty decibels are ten times as loud.
+        let other = Trial.new(book)
+        assert other.shows([0.0, 0.0, 0.0], [other.emitter("engines", 1)], 0.02) == (-5000, -5000)
+    }
+}
+test "a click cuts off the one before it, and the group's volume counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let click = trial.emitter("plain", 1)
+        click.group = .Interface
+        assert trial.shows([0.0, 0.0, 0.0], [click], 0.02) == (1000, 1000)
+        // It goes on although nobody tells it any more, and the next one takes its place.
+        assert trial.shows([0.0, 0.0, 0.0], [], 0.02) == (1000, 1000)
+        let _ = trial.shows([0.0, 0.0, 0.0], [click], 0.02)
+        assert trial.shows([0.0, 0.0, 0.0], [], 0.02) == (1000, 1000)
+        let battle = trial.emitter("plain", 2)
+        battle.group = .Combat
+        assert trial.shows([0.0, 0.0, 0.0], [battle], 0.02) == (1500, 1500)
+    }
+}
+test "what is missing or damaged is told once, and nothing else falls silent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let all = [trial.emitter("gone", 1), trial.emitter("nothing", 2), trial.emitter("plain", 3)]
+        for _ in 0..3 { assert trial.shows([0.0, 0.0, 0.0], all, 0.02) == (1000, 1000) }
+        let again = trial.emitter("gone", 4)
+        let _ = trial.shows([0.0, 0.0, 0.0], [all[2], again], 0.02)
+        assert trial.engine.notes() == ["Entity event names missing sound effect nothing", "Sound lost of effect gone failed to load; start refused"]
+    }
+}
+test "samples that nobody heard for long are let go of, and asked for again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let (brief, plain) = (trial.emitter("brief", 1), trial.emitter("plain", 2))
+        let _ = trial.shows([0.0, 0.0, 0.0], [brief, plain], 0.02)
+        for _ in 0..3 { let _ = trial.shows([0.0, 0.0, 0.0], [plain], 0.02) }
+        trial.engine.rest(100)
+        trial.engine.evict(1.0)
+        assert trial.engine.holds_samples()
+        let next = trial.emitter("brief", 5)
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.02, elapsed: 0.02, hour: .None }, [plain, next])
+        // What still plays was kept.
+        assert trial.engine.take_wanted() == [.Sound(1)]
+        trial.engine.render(mut trial.block, BLOCK)
+        assert trial.block[2047] == 1000
+    }
+}
+test "when the hour jumps, everything ends and nothing old begins" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let book = made_book([])?
+        let trial = Trial.new(book)
+        let plain = trial.emitter("plain", 1)
+        assert trial.shows([0.0, 0.0, 0.0], [plain], 0.02) == (1000, 1000)
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: true, since: 0.02, elapsed: 0.02, hour: .None }, [plain, trial.emitter("brief", 2)])
+        assert !trial.engine.sounds()
+    }
+}
+
+test "songs come by their chance, and those played lately come less" {
+    let book_songs: Vec<u64> = [0, 1, 2]
+    let (seen, repeats): ([u64; 3], u64) = ([0, 0, 0], 0)
+    let songs = Songs.new()
+    let last: u64 = 9
+    for _ in 0..300 {
+        let drawn = songs.draw_from(book_songs, 1, [.Some(1.0), .Some(1.0), .None])
+        let .Some(song) = drawn else { assert false; return }
+        seen[song] += 1
+        if song == last { repeats += 1 }
+        last = song
+        songs.stop()
+    }
+    // The last song keeps a thousandth of its chance, and the one that is switched off never comes.
+    assert seen[2] == 0 && seen[0] > 140 && seen[1] > 140 && repeats < 5
+    let silent = Songs.new()
+    assert silent.draw_from(book_songs, 1, [.Some(0.0), .None, .Some(-1.0)]) is .None
+}
+
+test "how much less likely the last songs are, and a game that remembers none" {
+    // In hundred-thousandths: the last song has a thousandth, the one before it a quarter of four that are remembered.
+    assert weight_of(.Some(1.0), .Some(0), 4) == (100, true) && weight_of(.Some(2.0), .Some(1), 4) == (50000, true)
+    assert weight_of(.Some(1.0), .None, 4) == (100000, true) && weight_of(.Some(1.0), .Some(4), 4) == (100000, true)
+    assert !weight_of(.Some(-1.0), .None, 4).1 && weight_of(.None, .None, 4) == (-100000, false)
+    let (songs, last, repeats): (Songs, u64, u64) = (Songs.new(), 9, 0)
+    for _ in 0..300 {
+        let song = songs.draw_from([0, 1], 0, [.Some(1.0), .Some(1.0)]) ?? 9
+        if song == last { repeats += 1 }
+        last = song
+    }
+    assert repeats > 100 && songs.history.is_empty()
+}
+test "chances beyond all bounds are still chances" {
+    let songs = Songs.new()
+    for _ in 0..20 { assert songs.draw_from([0, 1, 2], 2, [.Some(9.0e13), .Some(9.0e13), .Some(9.0e13)]) is .Some(_) }
+}
+
+test "a device that is gone or takes nothing is given up" {
+    let watch = Watch.new(0)
+    watch.put = 1000
+    assert watch.lost(10, 900, false) is .None && watch.lost(500_000_000, 900, false) is .None
+    assert watch.lost(1_200_000_000, 900, false) == .Some("it stopped taking samples")
+    assert watch.lost(1_300_000_000, 800, false) is .None && watch.lost(9_000_000_000, 0, false) is .None
+    assert watch.lost(9_000_000_001, 0, true) is .Some(_)
+}
+
+test "the end of a sound reaches the device with the silence behind it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for rate in [8000u32, 48000, 96000] {
+            let .Some(converter) = Converter.new(rate, 2, false) else { assert false; return }
+            let out: Vec<f32> = []
+            for _ in 0..6 { converter.put(Vec.filled(BLOCK * 2, 8192i16), mut out) }
+            for _ in 0..(converter.holds() + BLOCK - 1) / BLOCK { converter.put(Vec.filled(BLOCK * 2, 0i16), mut out) }
+            // Everything that sounded is out: what follows is silent.
+            assert out.len() / 2 >= 6 * BLOCK * rate.to_u64() / 44100
+            out.clear()
+            for _ in 0..8 { converter.put(Vec.filled(BLOCK * 2, 0i16), mut out) }
+            for sample in out { assert sample == 0.0 }
+        }
+    }
+}
+test "samples for every kind of device" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        assert Converter.new(48000, 3, false) is .None && Converter.new(0, 2, false) is .None
+        for channels in [1u32, 2, 4, 6, 8] {
+            for rate in [22050u32, 44100, 48000] {
+                let .Some(converter) = Converter.new(rate, channels, false) else { assert false; return }
+                let out: Vec<f32> = []
+                for _ in 0..40 { converter.put(Vec.filled(2048, 8192i16), mut out) }
+                let frames = out.len() / channels.to_u64()
+                let wanted = 40 * 1024 * rate.to_u64() / 44100
+                assert out.len() % channels.to_u64() == 0 && frames <= wanted + 1 && frames + 4000 > wanted
+                // A steady value stays what it was, at every rate.
+                let last = out[(frames - 1) * channels.to_u64()]
+                assert last > (if channels < 6 { 0.249f32 } else { 0.05f32 }) && last < (if channels < 6 { 0.251f32 } else { 0.4f32 })
+            }
+        }
+    }
+}
+
+test "an event that began between two pictures is heard, also when time went on by itself meanwhile" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
+        let trial = Trial.new(made_book([])?)
+        let late = trial.emitter("plain", 1)
+        late.age = 0.4
+        trial.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.5, elapsed: 0.01, hour: .None }, [late])
+        assert trial.engine.sounds()
+        let old = Trial.new(made_book([])?)
+        old.engine.picture(Moment { listener: Listener.nowhere(), mix: full(), jumped: false, since: 0.2, elapsed: 0.2, hour: .None }, [late])
+        assert !old.engine.sounds()
+    }
+}
+test "a compressor hears a rest as it hears silent blocks" {
+    provide { sys.maths.C } {
+        let settings = content.sound.Compressor { enabled: true, pregain: 1.0, postgain: 1.0, ratio: 4.0, threshold: -20.0, attack: 0.01, release: 0.5 }
+        let (mixed, rested) = (Dynamics.new(settings), Dynamics.new(settings))
+        mixed.envelope = [20000.0, 5.0]
+        rested.envelope = [20000.0, 5.0]
+        for _ in 0..30 {
+            let silent: Vec<i32> = Vec.filled(BLOCK * 2, 0i32)
+            mixed.process(mut silent)
+        }
+        rested.rest(30 * BLOCK)
+        for side in 0..2u64 { assert (mixed.envelope[side] / rested.envelope[side] - 1.0f32).abs() < 0.01 }
+        // However long, it takes no time.
+        rested.rest(1 << 50)
+        assert rested.envelope[0] == 0.0
+    }
+}

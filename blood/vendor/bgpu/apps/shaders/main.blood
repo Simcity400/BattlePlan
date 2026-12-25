@@ -1,0 +1,254 @@
+/// What the shader compiler below bgpu does with shaders that are damaged: it may refuse them, and never ends the program.
+///
+/// `parity_bgpu_shaders spv LIST FROM TO`   seeds FROM to TO, each a file of LIST with one to three things changed.
+/// `parity_bgpu_shaders all LIST FROM TO`   the files themselves, by number.
+/// `parity_bgpu_shaders wgsl LIST FROM TO`  damaged texts, and `texts` the texts themselves.
+/// `parity_bgpu_shaders finish LIST FOLDER` writes each text of LIST as finished SPIR-V into FOLDER, for the mode `spv`.
+/// `parity_bgpu_shaders one spv|wgsl FILE`  one file as it is.
+/// `parity_bgpu_shaders dump LIST SEED OUT` the damaged file of a seed.
+/// `parity_bgpu_shaders pool LIST`          every file on a worker of the pool, as an app compiles them.
+namespace parity_bgpu_shaders
+
+struct Rng { at: u64 }
+@overflow(wrap) priv fn Rng.next(mut r: Rng) -> u64 {
+    r.at += 0x9E37_79B9_7F4A_7C15
+    std.hash.mix64(r.at)
+}
+priv fn Rng.below(mut r: Rng, n: u64) -> u64 { if n == 0 { 0 } else { r.next() % n } }
+
+priv fn words_of(bytes: Vec<u8>) -> Vec<u32> { [std.bytes.load_u32_le(bytes, i * 4) for i in 0..bytes.len() / 4] }
+
+/// Where each instruction begins.
+priv fn starts(words: Vec<u32>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 5
+    while at < words.len() {
+        out.push(at)
+        let n = (words[at] >> 16).to_u64()
+        if n == 0 { break }
+        at += n
+    }
+    out
+}
+
+/// What an offset, a stride, a length or a size is changed to: the ends of the numbers, where sums wrap.
+const ODD: [u32; 14] = [0, 1, 3, 4, 15, 16, 65535, 65536, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFF0, 0xFFFF_FFFC, 0xFFFF_FFFE, 0xFFFF_FFFF]
+
+/// Changes the number of an instruction that says where something lies or how many there are: `OpConstant`, or a decoration with
+/// an offset or a stride.
+priv fn damage_number(mut r: Rng, mut words: Vec<u32>, all: Vec<u64>) {
+    let places: Vec<u64> = []
+    for at in all {
+        let (op, len) = (words[at] & 0xFFFF, (words[at] >> 16).to_u64())
+        if at + len > words.len() { break }
+        let is_number = op == 43 && len == 4 || op == 72 && len == 5 && (words[at + 3] == 35 || words[at + 3] == 7) || op == 71 && len == 4 && words[at + 2] == 6
+        if is_number { places.push(at + len - 1) }
+    }
+    if places.is_empty() { return }
+    let place = places[r.below(places.len())]
+    words[place] = if r.below(4) == 0 { (r.next() & 0xFFFF_FFFF).to_u32() } else { ODD[r.below(ODD.len())] }
+}
+
+priv fn damage(words: Vec<u32>, seed: u64) -> Vec<u32> {
+    let r = Rng { at: seed }
+    let out = words.clone()
+    if out.len() < 8 { return out }
+    let times = 1 + r.below(3)
+    for _ in 0..times {
+        let all = starts(out)
+        let kind = r.below(16)
+        let at = 5 + r.below(out.len() - 5)
+        if kind >= 12 {
+            damage_number(mut r, mut out, all)
+        } else if kind < 7 {
+            let how = r.below(8)
+            let bound = out[3].to_u64()
+            let new: u64 = if how == 0 { r.below(64) } else if how == 1 || how == 2 { r.below(bound + 1) } else if how == 3 { 0xFFFF_FFFF } else if how == 4 { (out[at] ^ (1u32 << r.below(32).to_u32())).to_u64() } else if how == 5 { out[at].wrapping_add(1).to_u64() } else if how == 6 { out[5 + r.below(out.len() - 5)].to_u64() } else { r.next() & 0xFFFF_FFFF }
+            out[at] = new.to_u32()
+        } else if all.len() > 2 {
+            let k = r.below(all.len())
+            let from = all[k]
+            let end = if k + 1 < all.len() { all[k + 1] } else { out.len() }
+            if kind == 7 || kind == 8 {
+                let kept: Vec<u32> = []
+                for i in 0..out.len() { if i < from || i >= end { kept.push(out[i]) } }
+                out = move kept
+            } else if kind == 9 || kind == 10 {
+                let to = all[r.below(all.len())]
+                let kept: Vec<u32> = []
+                for i in 0..out.len() {
+                    if i == to { for j in from..end { kept.push(out[j]) } }
+                    kept.push(out[i])
+                }
+                out = move kept
+            } else {
+                out.truncate(from)
+            }
+        }
+        if out.len() < 8 { return out }
+    }
+    out
+}
+
+/// What the app's device allows: the features it asks for, on a card that has them all.
+priv fn caps() -> u64 {
+    let f = bgpu_types.Features.TEXTURE_COMPRESSION_BC.union(bgpu_types.Features.FLOAT32_FILTERABLE).union(bgpu_types.Features.DUAL_SOURCE_BLENDING)
+        .union(bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES).union(bgpu_types.Features.ADDRESS_MODE_CLAMP_TO_BORDER).union(bgpu_types.Features.PIPELINE_CACHE)
+    bgpu_core.shader_capabilities(f, 0xFFFF_FFFF)
+}
+
+priv fn written(m: bnaga.Module, info: bnaga.ModuleInfo) -> str {
+    let out = ""
+    for i in 0..m.entry_points.len() {
+        let entry = bnaga.EntryPointName { stage: m.entry_points[i].stage, name: m.entry_points[i].name.clone() }
+        let none: [bnaga.PipelineConstant; 0] = []
+        let special = try bnaga.specialize(m, .Some(entry.clone()), none)
+        if special is .Err(e) {
+            out.push(" special:${e.text()}")
+            continue
+        }
+        let _ = bgpu_core.ShaderInterface.new(m, info)
+        for model in [bnaga.hlsl.ShaderModel.V5_1, .V6_6] {
+            let how = bnaga.hlsl.PipelineOptions { entry_point: .Some(entry.clone()), multisampled: false }
+            match move try { bnaga.hlsl.write(m, info, bnaga.hlsl.Options { shader_model: model }, how, .None)? } {
+                .Ok(x) => { out.push(" hlsl${x.text.len()}") }
+                .Err(e) => { out.push(" hlsl:${e.text()}") }
+            }
+        }
+        match move try { bnaga.spv.write(m, info, bnaga.spv.Options { minor: 6, flags: bnaga.spv.FORCE_POINT_SIZE | bnaga.spv.LABEL_VARYINGS }, .Some(entry.clone()))? } {
+            .Ok(x) => { out.push(" spv${x.len()}") }
+            .Err(e) => { out.push(" spv:${e.text()}") }
+        }
+    }
+    out
+}
+
+priv fn checked(m: bnaga.Module, text: str) -> str {
+    match move try { bnaga.validate(m, bnaga.ValidationOptions { capabilities: caps(), cooperative_matrices: .Some([]) })? } {
+        .Err(e) => {
+            let told = e.emit_to_string_with_path(text, "x")
+            let _ = e.location(text)
+            "invalid $told"
+        }
+        .Ok(info) => "ok${written(m, info)}"
+    }
+}
+
+priv fn spirv(words: Vec<u32>) -> str {
+    match move try { bnaga.spv_in.parse(words, bnaga.spv_in.Options { adjust_coordinate_space: false })? } {
+        .Err(e) => "unread ${e.emit_to_string("")}"
+        .Ok(m) => checked(m, "")
+    }
+}
+
+priv fn wgsl(text: str) -> str {
+    match move try { bnaga.lower(bnaga.wgsl.parse(text, bnaga.wgsl.Options { capabilities: caps() })?)? } {
+        .Err(e) => {
+            let _ = e.location(text)
+            "unread ${e.emit_to_string(text)}"
+        }
+        .Ok(m) => checked(m, text)
+    }
+}
+
+/// The shader as finished SPIR-V, or nothing where it is refused.
+priv fn finished(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    try {
+        let m = bnaga.lower(bnaga.wgsl.parse(text, bnaga.wgsl.Options { capabilities: caps() })?)?
+        let info = bnaga.validate(m, bnaga.ValidationOptions { capabilities: caps(), cooperative_matrices: .Some([]) })?
+        for w in bnaga.spv.write(m, info, bnaga.spv.Options {}, .None)? { out.push_u32_le(w) }
+    } catch { _ => () }
+    out
+}
+
+const PARTS: [str; 34] = ["(", ")", "{", "}", "<", ">", ";", ",", "0", "1", "4294967295", "-1", "0xffffffffu", "1e39", "vec4<f32>", "array<u32, 4294967295>", "array<", "loop", "@group(4294967295)", "@binding(0)", "var<", "fn ", "return", "/*", "é", "0.1h", "9223372036854775808", "%", "/", "<<", ">>", "switch ", "@size(3)", "@align(3)"]
+
+priv fn damage_text(text: str, seed: u64) -> str {
+    let r = Rng { at: seed }
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    for _ in 0..1 + r.below(3) {
+        if bytes.is_empty() { break }
+        let at = r.below(bytes.len())
+        let kind = r.below(4)
+        if kind == 0 {
+            let n = std.num.min(r.below(40) + 1, bytes.len() - at)
+            let kept: Vec<u8> = []
+            for i in 0..bytes.len() { if i < at || i >= at + n { kept.push(bytes[i]) } }
+            bytes = move kept
+        } else if kind == 1 {
+            bytes[at] = r.below(128).to_u8()
+        } else {
+            let part = PARTS[r.below(PARTS.len())]
+            let kept: Vec<u8> = []
+            for i in 0..bytes.len() {
+                if i == at { for b in std.bytes.of_str(part) { kept.push(b) } }
+                kept.push(bytes[i])
+            }
+            bytes = move kept
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn short(told: str) -> str {
+    let line = told.replace("\n", " ")
+    if line.len() > 160 { std.text.from_utf8_lossy(std.bytes.of_str(line)[..160]) } else { line }
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    if args[0] == "one" {
+        let bytes = std.sys.Fs.read(args[2])?
+        std.sys.Stdio.write_out("${if args[1] == "spv" { spirv(words_of(bytes)) } else { wgsl(std.text.from_utf8_lossy(bytes)) }}\n")?
+        return
+    }
+    let files = [f.clone() for f in std.sys.Fs.read_text(args[1])?.split("\n") if !f.is_empty()]
+    if args[0] == "finish" {
+        let made: u64 = 0
+        for at in 0..files.len() {
+            let out = finished(std.sys.Fs.read_text(files[at])?)
+            if out.is_empty() { continue }
+            std.sys.Fs.write("${args[2]}/$at.spv", out)?
+            made += 1
+        }
+        std.sys.Stdio.write_out("$made of ${files.len()} are finished\n")?
+        return
+    }
+    if args[0] == "dump" {
+        let seed = std.num.parse_u64(args[2]) ?? 0
+        let words = damage(words_of(std.sys.Fs.read(files[seed % files.len()])?), seed)
+        let out: Vec<u8> = []
+        for w in words { out.push_u32_le(w) }
+        std.sys.Fs.write(args[3], out)?
+        return
+    }
+    if args[0] == "pool" {
+        // Every file on a worker of the pool, as an app compiles them.
+        let codes: Vec<Vec<u32>> = []
+        for file in files { codes.push(words_of(std.sys.Fs.read(file)?)) }
+        let good = std.sync.Atomic.new(0u64)
+        std.tasks.par_for([at for at in 0..codes.len()]) { at => if std.text.starts_with(spirv(codes[at]), "ok") { let _ = good.fetch_add(1u64, .SeqCst) } }
+        std.sys.Stdio.write_out("${good.load(.SeqCst)} of ${codes.len()} are ok on workers\n")?
+        return
+    }
+    let (from, to) = (std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)
+    for seed in from..to {
+        std.sys.Stdio.write_out("S $seed\n")?
+        let bytes = std.sys.Fs.read(files[seed % files.len()])?
+        let told = match args[0] {
+            "all" => spirv(words_of(bytes))
+            "wgsl" => wgsl(damage_text(std.text.from_utf8_lossy(bytes), seed))
+            "texts" => wgsl(std.text.from_utf8_lossy(bytes))
+            _ => spirv(damage(words_of(bytes), seed))
+        }
+        std.sys.Stdio.write_out("R ${short(told)}\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    try {
+        provide { std.tasks.PoolTasks } { run(args)? }
+        0
+    } catch { _ => 2 }
+}

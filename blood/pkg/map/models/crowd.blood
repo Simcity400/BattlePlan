@@ -1,0 +1,498 @@
+/// The figures of one kind in one view: where each stands, what it plays since when, and who of them is seen.
+namespace map.models
+
+/// When a figure's clock began, or what it shows.
+@derive(Copy, Eq)
+pub enum ClockTime { Since(f32), At(f32) }
+
+/// The clock of a figure in a list of clocks. Its requests are a stretch of the list's.
+@derive(Copy, Eq)
+pub struct Timed {
+    pub key: ActorKey
+    pub time: ClockTime
+    pub phase: Option<Phase> = .None
+    pub first: u32
+    pub count: u32
+}
+
+/// The clocks of some figures. Whoever knows them makes the list once and lends it to every picture.
+pub struct Clocks {
+    pub rows: Vec<Timed> = []
+    pub requests: Vec<Request> = []
+}
+pub const NO_CLOCKS: Clocks = Clocks {}
+
+/// What one figure plays. It stays with the figure while others come and go.
+struct Seat {
+    key: ActorKey
+    /// Its player, if it has one.
+    player: Vec<Player> = []
+    /// When it was first there, for what entities begin with.
+    appeared: Option<f32>
+    /// Whether it is played on although it does not stand on the map.
+    is_followed: bool = false
+    is_alive: bool = false
+    is_named: bool = false
+}
+
+/// The ground that the figures of a model on one square of the map reach over, and whether it is seen now.
+@derive(Copy)
+priv struct Tile { bounds: [f32; 4], is_seen: bool = false }
+
+pub struct Crowd {
+    placed: Vec<Placed> = []
+    /// By figure its model with the square that it stands on, the tile of those, and its seat.
+    squares: Vec<(u32, i32, i32)> = []
+    tiles: Vec<u32> = []
+    seats: Vec<u32> = []
+    is_hidden: Vec<bool> = []
+    grounds: Vec<Tile> = []
+    tile_side: f32 = 256.0f32
+    still: Vec<StillPose> = []
+    refused: Vec<Refused> = []
+    /// Which figures and nodes were counted among them since `recover`.
+    counted_out: Set<(u32, u32, u32)> = Set.new()
+    players: Vec<Seat> = []
+    tile_places: Map<(u32, i32, i32), u32> = Map.new()
+    seat_places: Map<ActorKey, u32> = Map.new()
+    clock_places: Map<ActorKey, u32> = Map.new()
+    hidden: Set<ActorKey> = Set.new()
+    /// Whether a figure plays what its entity begins with, and whether one did in the picture before.
+    has_defaults: bool = false
+    had_defaults: bool = false
+    /// Models of visual mods that could not be drawn, with the recording's own that stand in for them, and why.
+    stand_ins: Map<u32, u32> = Map.new()
+    pub stood_in: Vec<(str, str)> = []
+    /// What happens on the figures now, in their order.
+    pub events: Vec<Event> = []
+    /// Entities that stand still and silent because the game draws lots for them that no recording holds, and how many stand so.
+    pub silent: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    /// Counts up whenever other figures stand there or stand elsewhere.
+    pub version: u64 = 0
+    /// What the last picture cost: figures played, skeletons bent for being seen, figures drawn.
+    pub counted: Counted = Counted {}
+}
+
+@derive(Copy, Eq)
+pub struct Counted { pub played: u64 = 0, pub bent: u64 = 0, pub drawn: u64 = 0 }
+
+/// Puts figures on the map, in the order in which they are drawn. `tile` is the side of the squares by which many are left out at once.
+/// Whoever was there before plays on.
+pub fn Crowd.place(mut crowd: Crowd, library: Library, placed: [Placed], tile: f32) {
+    crowd.version += 1
+    crowd.events.clear()
+    crowd.has_defaults = false
+    // Squares that nobody stands on any more stay for a while, so that figures that move about find theirs without a look at the map.
+    if crowd.tile_side != tile || crowd.grounds.len() > placed.len() * 2 + 64 {
+        crowd.tile_side = tile
+        crowd.grounds.clear()
+        crowd.tile_places.clear()
+        crowd.squares.clear()
+        crowd.tiles.clear()
+    }
+    for ground in mut crowd.grounds { ground.bounds = NO_GROUND }
+    crowd.placed.clear()
+    for at in 0..placed.len() {
+        let own = placed[at]
+        let model = if crowd.stand_ins.is_empty() { own.model } else { crowd.shown_as(own.model) }
+        crowd.placed.push(Placed { model, instance: own.instance })
+        if own.instance.play == .Default { crowd.has_defaults = true }
+        let square = (model, (own.instance.position[0] / tile).floor().to_i32(), (own.instance.position[2] / tile).floor().to_i32())
+        if at >= crowd.squares.len() {
+            crowd.squares.push(square)
+            let number = crowd.tile_of(square)
+            crowd.tiles.push(number)
+        } else if crowd.squares[at] != square {
+            crowd.squares[at] = square
+            crowd.tiles[at] = crowd.tile_of(square)
+        }
+        let ground = crowd.tiles[at].to_u64()
+        crowd.grounds[ground].bounds = widened(crowd.grounds[ground].bounds, library.models[model.to_u64()].radius, own.instance)
+    }
+    crowd.squares.truncate(placed.len())
+    crowd.tiles.truncate(placed.len())
+    crowd.seat()
+}
+priv fn Crowd.tile_of(mut crowd: Crowd, square: (u32, i32, i32)) -> u32 {
+    if crowd.tile_places.lookup(square) is .Some(known) { return known }
+    let at = crowd.grounds.len().to_u32()
+    let _ = crowd.tile_places.insert(square, at)
+    crowd.grounds.push(Tile { bounds: NO_GROUND })
+    at
+}
+priv const NO_GROUND: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+
+/// Moves figures that stay the ones they are: by place in the order of `place` how each stands now.
+pub fn Crowd.shift(mut crowd: Crowd, library: Library, moved: [(u32, Instance)]) {
+    if moved.is_empty() { return }
+    crowd.version += 1
+    let touched: Vec<bool> = Vec.filled(crowd.grounds.len(), false)
+    for (at, instance) in moved {
+        if at.to_u64() >= crowd.placed.len() { continue }
+        crowd.placed[at.to_u64()].instance = instance
+        if instance.play == .Default { crowd.has_defaults = true }
+        touched[crowd.tiles[at.to_u64()].to_u64()] = true
+    }
+    for at in 0..touched.len() { if touched[at] { crowd.grounds[at].bounds = NO_GROUND } }
+    for at in 0..crowd.placed.len() {
+        let tile = crowd.tiles[at].to_u64()
+        if touched[tile] { crowd.grounds[tile].bounds = widened(crowd.grounds[tile].bounds, library.models[crowd.placed[at].model.to_u64()].radius, crowd.placed[at].instance) }
+    }
+    crowd.seat()
+}
+
+/// How far a figure may lean out of its place on the ground as the camera sees it.
+priv const LEAN: f32 = 0.75f32
+priv const LEAN_FREE: f32 = 16.0f32
+priv fn widened(held: [f32; 4], radius: f32, instance: Instance) -> [f32; 4] {
+    let reach = radius * instance.scale + (instance.position[1].max(0.0f32) * LEAN - LEAN_FREE).max(0.0f32)
+    let (x, z) = (instance.position[0], instance.position[2])
+    [held[0].min(x - reach), held[1].min(z - reach), held[2].max(x + reach), held[3].max(z + reach)]
+}
+
+/// Whether every figure has its seat already: the hour is another one, but the same figures stand there in the same order.
+priv fn Crowd.is_seated(crowd: Crowd) -> bool {
+    if crowd.seats.len() != crowd.placed.len() || crowd.players.len() > crowd.placed.len() * 2 + 64 { return false }
+    for at in 0..crowd.placed.len() { if crowd.players[crowd.seats[at].to_u64()].key != crowd.placed[at].key() { return false } }
+    true
+}
+
+/// Gives every figure its seat. One that was there keeps its player.
+priv fn Crowd.seat(mut crowd: Crowd) {
+    if crowd.is_seated() { return }
+    let before = std.mem.replace(mut crowd.players, Vec.with_capacity(crowd.placed.len()))
+    let known = std.mem.replace(mut crowd.seat_places, Map.new())
+    crowd.seats.clear()
+    crowd.is_hidden.clear()
+    for own in crowd.placed {
+        let key = own.key()
+        let at = crowd.seat_places.lookup(key) ?? crowd.players.len().to_u32()
+        if at.to_u64() == crowd.players.len() {
+            let _ = crowd.seat_places.insert(key, at)
+            let seat = Seat { key, appeared: .None }
+            if known.lookup(key) is .Some(old) {
+                seat.player = std.mem.replace(mut before[old.to_u64()].player, [])
+                seat.appeared = before[old.to_u64()].appeared
+                seat.is_followed = before[old.to_u64()].is_followed
+                before[old.to_u64()].is_followed = false
+            }
+            crowd.players.push(move seat)
+        }
+        crowd.seats.push(at)
+        crowd.is_hidden.push(crowd.hidden.contains(key))
+    }
+    for at in 0..before.len() {
+        if !before[at].is_followed { continue }
+        let key = before[at].key
+        let player = std.mem.replace(mut before[at].player, [])
+        let _ = crowd.seat_places.insert(key, crowd.players.len().to_u32())
+        crowd.players.push(Seat { key, player: move player, appeared: .None, is_followed: true })
+    }
+}
+
+/// Leaves figures out of the picture. They play on.
+pub fn Crowd.hide(mut crowd: Crowd, hidden: [ActorKey]) {
+    let same = hidden.len() == crowd.hidden.len()
+    if same { for key in hidden { if !crowd.hidden.contains(crowd.shown_key(key)) { same = false } } }
+    if same { return }
+    crowd.version += 1
+    crowd.hidden.clear()
+    for key in hidden { let _ = crowd.hidden.insert(crowd.shown_key(key)) }
+    for at in 0..crowd.placed.len() { crowd.is_hidden[at] = crowd.hidden.contains(crowd.placed[at].key()) }
+}
+
+pub fn Crowd.is_empty(crowd: Crowd) -> bool { crowd.placed.is_empty() }
+pub fn Crowd.len(crowd: Crowd) -> u64 { crowd.placed.len() }
+/// The figure at a place, as `Look.figure` names it.
+pub fn Crowd.figure(crowd: Crowd, at: u32) -> Placed { crowd.placed[at.to_u64()] }
+
+/// The model that is drawn for one.
+fn Crowd.shown_as(crowd: Crowd, model: u32) -> u32 { crowd.stand_ins.lookup(model) ?? model }
+priv fn Crowd.shown_key(crowd: Crowd, key: ActorKey) -> ActorKey { ActorKey { model: crowd.shown_as(key.model), ..key } }
+
+/// Draws the recording's own entity from now on where a visual mod's cannot be drawn. Whether there is one.
+fn Crowd.stand_in(mut crowd: Crowd, library: Library, layers: content.layers.Layers, model: u32, why: str) -> bool {
+    let own: view Model = library.models[model.to_u64()]
+    if !own.is_visual { return false }
+    let .Some(other) = own.instead else { return false }
+    if crowd.stand_ins.contains(model) { return true }
+    let _ = crowd.stand_ins.insert(model, other)
+    crowd.stood_in.push((own.name.clone(), why.clone()))
+    layers.note_overlay_refusal("model ${own.name} ($why)")
+    true
+}
+/// Puts the figures on the map again after some models are drawn by others.
+fn Crowd.place_again(mut crowd: Crowd, library: Library) {
+    let placed = crowd.placed.clone()
+    let hidden: Vec<ActorKey> = []
+    crowd.hidden.for_each { key => hidden.push(key) }
+    crowd.hidden.clear()
+    for key in hidden { let _ = crowd.hidden.insert(crowd.shown_key(key)) }
+    crowd.place(library, placed, crowd.tile_side)
+}
+
+/// Whether a tile reaches into a stretch of ground on the copy of the map that lies `offset` to the east.
+priv fn is_over(bounds: [f32; 4], offset: f32, ground: Option<[f32; 4]>) -> bool {
+    let .Some(own) = ground else { return true }
+    bounds[0] + offset <= own[2] && bounds[2] + offset >= own[0] && bounds[1] <= own[3] && bounds[3] >= own[1]
+}
+
+/// Moves every figure on to `time`. `ground` is what the camera sees of the map, `copies` how far to the east each copy of it lies; a
+/// figure on a tile out of sight stops playing and begins anew when it is seen again, as in the Rust app. None plays all.
+pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f32, ground: Option<[f32; 4]>, copies: [f32]) needs { sys.maths.C } {
+    crowd.events.clear()
+    crowd.counted = Counted {}
+    let has_phase = std.slice.any(clocks.rows, { row => row.phase is .Some(_) })
+    if time <= 0.0f32 && !has_phase {
+        for seat in mut crowd.players {
+            seat.player.clear()
+            seat.is_followed = false
+        }
+        return
+    }
+    crowd.clock_places.clear()
+    for at in 0..clocks.rows.len() { let _ = crowd.clock_places.insert(crowd.shown_key(clocks.rows[at].key), at.to_u32()) }
+    for seat in mut crowd.players { seat.is_alive = false }
+    crowd.silent.clear()
+    crowd.note_appearances(library, time)
+    for tile in mut crowd.grounds {
+        let bounds = tile.bounds
+        tile.is_seen = std.slice.any(copies, { offset => is_over(bounds, offset, ground) })
+    }
+    for at in 0..crowd.placed.len() {
+        if !crowd.grounds[crowd.tiles[at].to_u64()].is_seen { continue }
+        let own = crowd.placed[at]
+        let rig: view Rig = library.models[own.model.to_u64()].rig
+        if own.instance.play == .Stopped || !rig.can_play() { continue }
+        let number = crowd.seats[at].to_u64()
+        let is_default = own.instance.play == .Default
+        // What an entity begins with runs by a clock of its own.
+        let row: Option<Timed> = if !is_default && crowd.clock_places.lookup(own.key()) is .Some(place) { .Some(clocks.rows[place.to_u64()]) } else { .None }
+        if time <= 0.0f32 && (if row is .Some(timed) { timed.phase is .None } else { true }) { continue }
+        let instance = own.instance
+        if is_default {
+            if crowd.players[number].appeared is .None { continue }
+            instance.play = .Direct(rig.nodes[0].default)
+        }
+        crowd.play(library, number, instance, row, clocks, time, is_default)
+    }
+    for row in clocks.rows {
+        if row.phase is .None { continue }
+        let key = crowd.shown_key(row.key)
+        if key.model.to_u64() >= library.models.len() { continue }
+        let number = crowd.seat_places.lookup(key) ?? crowd.players.len().to_u32()
+        if number.to_u64() == crowd.players.len() {
+            let _ = crowd.seat_places.insert(key, number)
+            crowd.players.push(Seat { key, appeared: .None, is_followed: true })
+        }
+        if crowd.players[number.to_u64()].appeared is .Some(_) { continue }
+        crowd.players[number.to_u64()].is_followed = true
+        if crowd.players[number.to_u64()].is_alive { continue }
+        crowd.follow_hidden(library, number.to_u64(), row, clocks, time)
+    }
+    for seat in mut crowd.players { if !seat.is_alive {
+        seat.player.clear()
+        seat.is_followed = false
+    } }
+}
+
+priv fn Timed.now(timed: Timed, time: f32) -> f32 { match timed.time { .Since(start) => time - start, .At(own) => own } }
+priv fn Clocks.clock(clocks: Clocks, row: Timed, time: f32) -> Clock from { clocks } { Clock { time: row.now(time), phase: row.phase, requests: clocks.requests.view_of()[row.first.to_u64()..(row.first + row.count).to_u64()] } }
+
+/// Plays one figure on.
+priv fn Crowd.play(mut crowd: Crowd, library: Library, number: u64, instance: Instance, row: Option<Timed>, clocks: Clocks, time: f32, is_default: bool) needs { sys.maths.C } {
+    let key = crowd.players[number].key
+    let rig: view Rig = library.models[key.model.to_u64()].rig
+    if crowd.players[number].player.is_empty() { crowd.players[number].player.push(if is_default { Player.with_native_choice(rig) } else { Player.new(rig) }) }
+    if is_default {
+        // What an entity begins with it is asked for when it appears.
+        let asked = [Request { time: 0.0f32, state: rig.nodes[0].default }]
+        let since = crowd.players[number].appeared ?? time
+        crowd.players[number].player[0].follow(rig, library.movements, key, instance, Clock { time: time - since, requests: asked }, mut crowd.events)
+    } else if row is .Some(timed) {
+        crowd.players[number].player[0].follow(rig, library.movements, key, instance, clocks.clock(timed, time), mut crowd.events)
+    } else {
+        crowd.players[number].player[0].play(rig, library.movements, key, instance, time, mut crowd.events)
+    }
+    crowd.players[number].is_alive = true
+    crowd.counted.played += 1
+}
+priv fn Crowd.follow_hidden(mut crowd: Crowd, library: Library, number: u64, row: Timed, clocks: Clocks, time: f32) needs { sys.maths.C } {
+    let key = crowd.players[number].key
+    let rig: view Rig = library.models[key.model.to_u64()].rig
+    if crowd.players[number].player.is_empty() { crowd.players[number].player.push(Player.new(rig)) }
+    crowd.players[number].player[0].follow_hidden(rig, library.movements, key, clocks.clock(row, time))
+    crowd.players[number].is_alive = true
+}
+
+/// Remembers since when a figure stands that plays what its entity begins with. Where the game would draw lots it stands still.
+priv fn Crowd.note_appearances(mut crowd: Crowd, library: Library, time: f32) {
+    if !crowd.has_defaults && !crowd.had_defaults { return }
+    crowd.had_defaults = crowd.has_defaults
+    let still: Map<u32, u64> = Map.new()
+    for seat in mut crowd.players { seat.is_named = false }
+    for at in 0..crowd.placed.len() {
+        let own = crowd.placed[at]
+        if own.instance.play != .Default { continue }
+        let rig: view Rig = library.models[own.model.to_u64()].rig
+        if rig.nodes.is_empty() || !rig.nodes[0].has_state(rig.nodes[0].default) { continue }
+        if rig.lots is .Some(_) {
+            let _ = still.insert(own.model, (still.lookup(own.model) ?? 0) + 1)
+            continue
+        }
+        let number = crowd.seats[at].to_u64()
+        crowd.players[number].appeared = .Some((crowd.players[number].appeared ?? time).min(time))
+        crowd.players[number].is_named = true
+    }
+    for seat in mut crowd.players { if !seat.is_named { seat.appeared = .None } }
+    for model in still.keys() { count_up(mut crowd.silent, library.lots_told(model), still.lookup(model) ?? 0) }
+}
+
+/// Everything begins anew: another campaign, or a jump back.
+pub fn Crowd.restart(mut crowd: Crowd) {
+    crowd.events.clear()
+    for seat in mut crowd.players {
+        seat.player.clear()
+        seat.appeared = .None
+        seat.is_followed = false
+    }
+}
+
+/// Smoke that is gone. `Event.kept` tells its number.
+pub fn Crowd.finish(mut crowd: Crowd, key: ActorKey, number: u32) {
+    let .Some(at) = crowd.seat_places.lookup(key) else { return }
+    if !crowd.players[at.to_u64()].player.is_empty() { crowd.players[at.to_u64()].player[0].finish(number) }
+}
+
+/// How far a figure is in its movement.
+@derive(Copy, Eq)
+pub enum Progress {
+    /// Nobody plays it, so nobody can say.
+    Unknown
+    /// It has no movement that could end.
+    Still
+    /// How far it is, and how long the movement takes.
+    At(f32, f32)
+}
+pub fn Crowd.progress(crowd: Crowd, library: Library, key: ActorKey) -> Progress {
+    let shown = crowd.shown_key(key)
+    if shown.model.to_u64() >= library.models.len() { return .Unknown }
+    let rig: view Rig = library.models[shown.model.to_u64()].rig
+    if !rig.can_play() { return .Still }
+    let .Some(at) = crowd.seat_places.lookup(shown) else { return .Unknown }
+    if crowd.players[at.to_u64()].player.is_empty() { return .Unknown }
+    if crowd.players[at.to_u64()].player[0].root_position(rig) is .Some(own) { .At(own.0, own.1) } else { .Still }
+}
+
+/// The player of a figure, for whoever has to know how it stands: guns, the camera on board.
+pub fn Crowd.player(crowd: Crowd, key: ActorKey) -> Option<view Player> from { crowd } {
+    let at = crowd.seat_places.lookup(crowd.shown_key(key))?
+    if crowd.players[at.to_u64()].player.is_empty() { .None } else { .Some(crowd.players[at.to_u64()].one()) }
+}
+
+/// Where the joints of the entity itself stand, for the ends of a ship's masts. None when nobody plays it.
+pub fn Crowd.root_joints(mut crowd: Crowd, library: Library, key: ActorKey) -> Option<Vec<[f32; 3]>> needs { sys.maths.C } fails { content.Refused } {
+    let shown = crowd.shown_key(key)
+    let .Some(seat) = crowd.seat_places.lookup(shown) else { return .None }
+    let at = seat.to_u64()
+    let rig: view Rig = library.models[shown.model.to_u64()].rig
+    if crowd.players[at].player.is_empty() { return .None }
+    if rig.nodes.is_empty() { return .None }
+    if rig.nodes[0].skeleton.is_empty() { return .Some([]) }
+    crowd.bend(library, at, 0)
+    let player: view Player = crowd.players[at].one()
+    let scale = rig.nodes[0].entity_scale
+    .Some([[joint[3][0] * scale, joint[3][1] * scale, joint[3][2] * scale] for joint in player.pose.joints(0)?])
+}
+
+/// How the figure of a seat stands. One without a player has no pose; whoever asks has looked before.
+fn Seat.pose(seat: Seat) -> view Pose from { seat } { seat.player[0].pose }
+priv fn Seat.one(seat: Seat) -> view Player from { seat } { seat.player[0] }
+
+/// Works out where a part of a figure stands now.
+fn Crowd.stand(mut crowd: Crowd, library: Library, seat: u64, node: u64) needs { sys.maths.C } {
+    let rig: view Rig = library.models[crowd.players[seat].key.model.to_u64()].rig
+    if crowd.players[seat].player.is_empty() { return }
+    let before = crowd.players[seat].player[0].pose.bent
+    crowd.players[seat].player[0].stand(rig, library.movements, node)
+    crowd.counted.bent += crowd.players[seat].player[0].pose.bent - before
+}
+/// Works out the joints of a part of a figure as they are now.
+fn Crowd.bend(mut crowd: Crowd, library: Library, seat: u64, node: u64) needs { sys.maths.C } {
+    let rig: view Rig = library.models[crowd.players[seat].key.model.to_u64()].rig
+    if crowd.players[seat].player.is_empty() { return }
+    let before = crowd.players[seat].player[0].pose.bent
+    crowd.players[seat].player[0].bend_part(rig, library.movements, node)
+    crowd.counted.bent += crowd.players[seat].player[0].pose.bent - before
+}
+
+/// Whether something of it that is seen still moves.
+pub fn Crowd.is_moving(mut crowd: Crowd, library: Library, eyes: Eyes) -> bool {
+    if crowd.counted.drawn == 0 { return false }
+    for offset in eyes.copies {
+        crowd.mark_tiles(offset, eyes)
+        for at in 0..crowd.placed.len() {
+            if crowd.is_hidden[at] || !crowd.is_seen(library, at, offset, eyes) { continue }
+            let seat = crowd.seats[at].to_u64()
+            if crowd.players[seat].player.is_empty() { continue }
+            if crowd.players[seat].player[0].is_moving(library.models[crowd.placed[at].model.to_u64()].rig) { return true }
+        }
+    }
+    false
+}
+
+/// What a camera sees of figures.
+@derive(Copy)
+pub struct Eyes {
+    eye: [f32; 3]
+    /// The four sides of what it sees, their first three numbers one long.
+    sides: [[f32; 4]; 4]
+    /// The ground in view with some room around it, or none for things that are drawn wherever they stand.
+    pub ground: Option<[f32; 4]>
+    pub copies: [f32]
+}
+
+/// How much ground is taken in around what is seen.
+priv const GROUND_MARGIN: f32 = 16.0f32
+
+/// `copies` are how far to the east each copy of the map lies that is drawn. `everywhere` leaves the ground out, as for the table
+/// around the map.
+pub fn Eyes.of(camera: map.base.Camera, size: [u32; 2], copies: [f32], everywhere: bool) -> Eyes from { copies } needs { sys.maths.C } {
+    let planes = camera.frustum_planes(size)
+    let sides: [[f32; 4]; 4] = [[0.0f32, 0.0f32, 0.0f32, 0.0f32]; 4]
+    for at in 0u64..4 {
+        let (a, b, c, d) = (planes[at][0], planes[at][1], planes[at][2], planes[at][3])
+        let length = (a * a + b * b + c * c).sqrt().max(std.f32.MIN_POSITIVE)
+        sides[at] = [a / length, b / length, c / length, d / length]
+    }
+    Eyes { eye: camera.eye(), sides, ground: if everywhere { .None } else { camera.visible_ground(size, GROUND_MARGIN) }, copies }
+}
+
+/// Marks the tiles that a camera sees on a copy of the map, for `is_seen`.
+fn Crowd.mark_tiles(mut crowd: Crowd, offset: f32, eyes: Eyes) { for tile in mut crowd.grounds { tile.is_seen = is_over(tile.bounds, offset, eyes.ground) } }
+
+/// Whether a figure is near enough and inside the picture on a copy of the map.
+fn Crowd.is_seen(crowd: Crowd, library: Library, at: u64, offset: f32, eyes: Eyes) -> bool {
+    if !crowd.grounds[crowd.tiles[at].to_u64()].is_seen { return false }
+    let own = crowd.placed[at]
+    let model: view Model = library.models[own.model.to_u64()]
+    let scale = own.instance.scale.abs()
+    let (x, y, z) = (own.instance.position[0] + offset, own.instance.position[1] + model.height * scale * 0.5f32, own.instance.position[2])
+    let radius = (model.bound + model.height * 0.5f32) * scale
+    let (dx, dy, dz) = (x - eyes.eye[0], y - eyes.eye[1], z - eyes.eye[2])
+    let distance = model.cull_distance_squared.sqrt()
+    if dx * dx + dy * dy + dz * dz >= distance * distance { return false }
+    for side in eyes.sides { if side[0] * x + side[1] * y + side[2] * z + side[3] < -radius { return false } }
+    true
+}
+
+/// Adds to how often something was said.
+fn count_up(mut counts: std.BTreeMap<str, u64>, line: str, more: u64) {
+    let before = counts.get_cloned(line) ?? 0
+    counts.insert(line.clone(), before + more)
+}
+
+/// Why events were left out: places on models that nobody can find, each with how often.
+pub fn Crowd.told_events(crowd: Crowd, library: Library, mut counts: std.BTreeMap<str, u64>) {
+    for seat in crowd.players { for player in seat.player { player.count_lost(library, seat.key.model, mut counts) } }
+}

@@ -1,0 +1,154 @@
+/// Windows. Each keeps the handle of the device it was last set up with, which C does not name again when it draws.
+namespace bgpu_c.any
+
+linear struct Shown { core: bgpu_core.Surface, device: u64 }
+priv const WINDOWS: std.hot.BoxKey<Hand<Shown>> = std.hot.box_key()
+
+priv fn close_shown(move shown: Shown) needs { Library } {
+    let Shown { core, .. } = move shown
+    bgpu_core.Surface.close(move core)
+}
+
+/// The window itself, and its device's handle, or 0 before it was set up. Whoever gets it closes it.
+priv fn window_at(surface: u64) -> Option<Shown> needs { Native } { with<Shown, Shown>(surface, WINDOWS, |mut s: Shown| -> Shown { move Shown { core: s.core.share(), device: s.device } }) }
+
+/// 0 where the system refuses, and `wgpuInstanceTakeFault` says why.
+priv fn create_surface(instance: u64, ask: CNamed) -> u64 needs { Library } {
+    let place: Option<bgpu_core.WindowHandle> = .None
+    if linked<CWindowSource>(ask.next, WINDOWS_SOURCE) is .Some(w) { place = .Some(bgpu_core.WindowHandle { display: .Some(.Windows), window: .Win32 { hwnd: w.window, hinstance: w.owner } }) }
+    if linked<CWindowSource>(ask.next, X11_SOURCE) is .Some(w) { place = .Some(bgpu_core.WindowHandle { display: .Some(.Xlib { display: w.owner, screen: 0 }), window: .Xlib { window: w.window } }) }
+    if linked<CWindowSource>(ask.next, WAYLAND_SOURCE) is .Some(w) { place = .Some(bgpu_core.WindowHandle { display: .Some(.Wayland { display: w.owner }), window: .Wayland { surface: w.window } }) }
+    let .Some(window) = place else {
+        fail_instance(instance, "The kind of the window names nothing")
+        return 0
+    }
+    let .Some(core) = instance_at(instance) else { return 0 }
+    defer bgpu_core.Instance.close(move core)
+    match move try { core.create_surface(window)? } {
+        .Ok(surface) => boxed<Shown>(WINDOWS, move Shown { core: move surface, device: 0 }, |move s: Shown| { close_shown(move s) })
+        .Err(e) => {
+            fail_instance(instance, e.text())
+            0
+        }
+    }
+}
+
+priv fn release_surface(surface: u64) needs { Library } {
+    match move let_go<Shown>(surface, WINDOWS) {
+        .Some(last) => close_shown(move last)
+        .None => ()
+    }
+}
+
+priv fn configure(surface: u64, ask: CSurfaceConfiguration) needs { Library } {
+    let known = true
+    let format = format_of(ask.format, mut known)
+    if !known || ask.present > 4 {
+        refuse(ask.device, "Surface::configure", "A word of the window's picture names nothing")
+        return
+    }
+    let present: bgpu_types.PresentMode = match ask.present {
+        2 => .FifoRelaxed
+        3 => .Immediate
+        4 => .Mailbox
+        _ => .Fifo
+    }
+    let latency = if linked<CSurfaceExtras>(ask.next, SURFACE_EXTRAS) is .Some(extras) { extras.latency } else { 2 }
+    let .Some(core) = device_at(ask.device) else { return }
+    defer bgpu_core.Device.close(move core)
+    let .Some(shown) = window_at(surface) else { return }
+    defer close_shown(move shown)
+    let _ = with<Shown, ()>(surface, WINDOWS, |mut s: Shown| { s.device = ask.device })
+    shown.core.configure(core, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format, width: ask.width, height: ask.height, present_mode: present, desired_maximum_frame_latency: latency })
+}
+
+/// The next picture, or in `status` why there is none.
+priv fn acquire(surface: u64, mut given: CSurfaceTexture) needs { Library } {
+    given = CSurfaceTexture { next: 0, texture: 0, status: NOT_SET_UP }
+    let .Some(shown) = window_at(surface) else { return }
+    defer close_shown(move shown)
+    let answer = try { shown.core.get_current_texture()? }
+    let .Ok(output) = answer else { return }
+    if output.texture is .Some(id) {
+        given = CSurfaceTexture { next: 0, texture: placed(.Texture, shown.device, id.raw()), status: if output.status is .Suboptimal { 2 } else { 1 } }
+        return
+    }
+    given.status = match output.status {
+        .Timeout => 3
+        .Outdated => 4
+        .Good | .Suboptimal | .Lost => 5
+        .Occluded => OCCLUDED
+        .Validation => {
+            refuse(shown.device, "Surface::get_current_texture", "The window has no picture to give")
+            NOT_SET_UP
+        }
+    }
+}
+/// `WGPUSurfaceGetCurrentTextureStatus_Error`.
+priv const NOT_SET_UP: u32 = 6
+
+priv fn present(surface: u64) -> u32 needs { Library } {
+    let .Some(shown) = window_at(surface) else { return 2 }
+    defer close_shown(move shown)
+    let .Some(core) = device_at(shown.device) else { return 2 }
+    defer bgpu_core.Device.close(move core)
+    if shown.core.present(core, []) is .Validation { 2 } else { SUCCESS }
+}
+
+priv fn keep_awake(surface: u64, device: u64, on: bool) -> u32 needs { Library } {
+    let .Some(shown) = window_at(surface) else { return 0 }
+    defer close_shown(move shown)
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    if shown.core.keep_awake(core, on) { 1 } else { 0 }
+}
+
+priv fn shows_in(adapter: u64, surface: u64) -> u32 needs { Library } {
+    let .Some(shown) = window_at(surface) else { return 0 }
+    defer close_shown(move shown)
+    let .Some(core) = adapter_at(adapter) else { return 0 }
+    defer bgpu_core.Adapter.close(move core)
+    if core.is_surface_supported(shown.core) { 1 } else { 0 }
+}
+
+/// The uses of a texture that C has a name for.
+priv const USES: u32 = 0x1f
+
+priv fn offers(surface: u64, adapter: u64, mut offer: CSurfaceCapabilities) -> u32 needs { Library } {
+    offer = CSurfaceCapabilities { next: 0, usages: 0, format_count: 0, formats: 0, present_count: 0, presents: 0, alpha_count: 0, alphas: 0 }
+    let .Some(shown) = window_at(surface) else { return 2 }
+    defer close_shown(move shown)
+    let .Some(core) = adapter_at(adapter) else { return 2 }
+    defer bgpu_core.Adapter.close(move core)
+    let raw = shown.core.get_capabilities(core) ?? bgpu_types.SurfaceCapabilities.default()
+    if raw.formats.is_empty() { return SUCCESS }
+    let (formats, presents): (Vec<u32>, Vec<u32>) = ([], [])
+    for format in raw.formats {
+        let number = number_of(format)
+        if number != 0 { formats.push(number) }
+    }
+    for mode in raw.present_modes {
+        match mode {
+            .Fifo => presents.push(1)
+            .FifoRelaxed => presents.push(2)
+            .Immediate => presents.push(3)
+            .Mailbox => presents.push(4)
+            .AutoVsync | .AutoNoVsync => ()
+        }
+    }
+    offer = CSurfaceCapabilities {
+        next: 0, usages: (raw.usages & USES).to_u64(), format_count: formats.len(), formats: Native.words(formats), present_count: presents.len(), presents: Native.words(presents)
+        alpha_count: 0, alphas: 0
+    }
+    SUCCESS
+}
+
+@export("wgpuInstanceCreateSurface") pub fn c_create_surface(instance: u64, ask: CNamed) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuInstanceCreateSurface", || create_surface(instance, ask)) } } }
+@export("wgpuSurfaceRelease") pub fn c_release_surface(surface: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuSurfaceRelease", || release_surface(surface)) } } }
+@export("wgpuSurfaceConfigure") pub fn c_configure(surface: u64, ask: CSurfaceConfiguration) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuSurfaceConfigure", || configure(surface, ask)) } } }
+@export("wgpuSurfaceGetCurrentTexture") pub fn c_acquire(surface: u64, mut given: CSurfaceTexture) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuSurfaceGetCurrentTexture", || acquire(surface, mut given)) } } }
+@export("wgpuSurfacePresent") pub fn c_present(surface: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuSurfacePresent", || present(surface)) } } }
+@export("wgpuSurfaceKeepAwake") pub fn c_keep_awake(surface: u64, device: u64, on: u32) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuSurfaceKeepAwake", || keep_awake(surface, device, on != 0)) } } }
+@export("wgpuAdapterIsSurfaceSupported") pub fn c_shows_in(adapter: u64, surface: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuAdapterIsSurfaceSupported", || shows_in(adapter, surface)) } } }
+@export("wgpuSurfaceGetCapabilities") pub fn c_offers(surface: u64, adapter: u64, mut offer: CSurfaceCapabilities) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuSurfaceGetCapabilities", || offers(surface, adapter, mut offer)) } } }
+@export("wgpuSurfaceCapabilitiesFreeMembers") pub fn c_free_offers(move offer: CSurfaceCapabilities) { provide { Native } { for at in [offer.formats, offer.presents, offer.alphas] { Native.free(at) } } }

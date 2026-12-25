@@ -1,0 +1,9 @@
+/// The resource_icons layer. Unit M8 writes it.
+namespace map.names
+
+/// What it makes of an hour.
+pub struct ResourceIcons {}
+
+pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons {} }
+
+pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
