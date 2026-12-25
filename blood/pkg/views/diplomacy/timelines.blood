@@ -277,7 +277,7 @@ priv fn push_partner(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.
 /// The kinds that some partner has, in the game's order and then by name.
 priv fn pact_kinds_of(on: views.shared.Ground, partners: [Partner], mut work: views.shared.Work) -> Vec<PactKind> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let (asked, numbers): (Vec<u32>, Vec<u32>) = ([], [])
-    let missing: str = if work.given(0).answer.missing is .Some(why) { why.why.clone() } else { "This agreement's kind is not known at this hour" }
+    let missing: str = if work.given(0).answer.missing is .Some(why) { why.why.clone() } else { "diplomacy.pact-kinds holds no name for this line at this hour." }
     let kinds: Vec<PactKind> = []
     for own in partners {
         if kinds.any({ held => held.kind == own.kind }) { continue }
